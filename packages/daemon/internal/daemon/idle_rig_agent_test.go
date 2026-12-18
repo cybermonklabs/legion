@@ -355,7 +355,7 @@ func writeIdleRigJSON(w http.ResponseWriter, body any) {
 	_ = json.NewEncoder(w).Encode(body)
 }
 
-// TestIdleRigRoleProcess is the role process of a pod of TestIdleReleaseAndWake: the whole of
+// TestIdleRigRoleProcess is the role process of a pod of the idle wake rig (newIdleWakeRig): the whole of
 // `legion worker-shim … -- <omp argv>` as a pod runs it, with Oh My Pi's own part scripted. The
 // pod's real launcher starts it, through the `legion` the runtime was configured with
 // (idleRigLegionTool), with the argv and environment a role is given.

@@ -112,7 +112,7 @@ func TestNoReaderConfirmationAllowsLeftPodClose(t *testing.T) {
 	if suspended := suspendedPods(rig); suspended != parked+1 {
 		t.Fatalf("Sandbox suspensions = %d after the confirmation, want the park's and the close's (%d)", suspended, parked+1)
 	}
-	if got := rig.machine.Claim(); got.State != supervise.StateSuspended {
+	if got := rig.machine.Claim(); got.State != supervise.StateQueued {
 		t.Fatalf("the planner = %s, want it stopped by the close", got.State)
 	}
 	wantUsed(t, rig.st, rig.issue.Key, confirmed.ID, store.PodReleaseLeftPodClose)
@@ -129,7 +129,7 @@ func TestNoReaderConfirmationAllowsNonbreakingReplacement(t *testing.T) {
 	// The sweeps after the keep settle the round's end, and the implementer's turn after them lets
 	// the next round's ask reach its session again, as in round_unread_disk_test.go; the person
 	// confirms after that turn, so it is no turn after the confirmation. This rig's asks start no
-	// turn of their own, which a live session's would (TestALiveRoundKeepsAStaleConfirmationAndTheIdleReleaseTakesAFreshOne).
+	// turn of their own, which a live session's would.
 	rig.noRoundOver("after the keep", claim.RoleImplementer, claim.RoleTester)
 	rig.turn(claim.RoleImplementer, nil)
 	confirmed := confirmRelease(t, rig.st, podUpdateIssue, podUpdatePod)
@@ -326,7 +326,7 @@ func TestAWorkspaceReleaseProofCannotDeleteAPodThatArrivedAfterTheCheck(t *testi
 	t.Run("nonbreaking_replacement_after_a_clean_read", func(t *testing.T) {
 		t.Parallel()
 		rig := newPodUpdateRig(t, controllers(answeredThenSuspended(claim.RoleTester)),
-			controllers(podlessMember(claim.RoleReviewer, supervise.StateSuspended, supervise.SuspendedByDaemon, false)))
+			controllers(podlessMember(claim.RoleReviewer, supervise.StateQueued, false)))
 		rig.rt.ScriptIssuePod(podUpdateIssue, podUpdatePod)
 		readsClean(rig.rt, podUpdateIssue, podUpdatePod)
 		rig.rt.HoldReplaceIssuePod(func() { rig.rt.ScriptIssuePod(podUpdateIssue, readerOtherPod) })

@@ -213,7 +213,7 @@ func TestAHookPromptNoSessionHeldForAnHourEndsWithAMessageOnTheIssue(t *testing.
 // is the base, which finishes the row with no message.
 func TestAHookPromptToARoleThatIsNotComingEndsAtOnceWithAMessageOnTheIssue(t *testing.T) {
 	t.Parallel()
-	for _, state := range []supervise.ClaimState{supervise.StateFailed, supervise.StateRetired} {
+	for _, state := range []supervise.ClaimState{supervise.StateFailed, supervise.StateQueued} {
 		t.Run(string(state), func(t *testing.T) {
 			runner, sup, pool, _, _ := unheldHookRunner(t)
 			if _, _, err := sup.Create(context.Background(), supervise.Claim{Token: mustClaimToken(t, "LEGION-208", claim.RoleImplementer),

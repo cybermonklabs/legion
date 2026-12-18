@@ -373,7 +373,9 @@ func TestANewStartClearsTheStartTotalsOfTheRunBefore(t *testing.T) {
 // architect of its tree, the root's and each child's, which sign a step off and stand in its
 // acceptance, whichever claim of them is not retired. A claim of another issue of the tree that is
 // no architect's, a retired claim, a retired architect of the tree among them, and an architect of
-// another tree are none of them. An issue the record does not hold has its own claims alone.
+// another tree are none of them; a retired claim is a row an earlier release left in the state
+// `retired`, which the claims table still admits and no claim of this release takes. An issue the
+// record does not hold has its own claims alone.
 func TestStepAgentClaimsAreTheIssuesClaimsAndItsTreesArchitect(t *testing.T) {
 	st := migratedStore(t)
 	store := NewStore()
@@ -384,10 +386,10 @@ func TestStepAgentClaimsAreTheIssuesClaimsAndItsTreesArchitect(t *testing.T) {
 		must(t, writeIssue(t.Context(), tx, store, issueFixture("LEGION-208")))
 		for _, c := range []agentClaim{
 			{token: "legion-legion-legion-209-implementer", issue: "LEGION-209", tree: "LEGION-208", role: claim.RoleImplementer, live: true},
-			{token: "legion-legion-legion-209-planner", issue: "LEGION-209", tree: "LEGION-208", role: claim.RolePlanner, state: supervise.StateSuspended},
-			{token: "legion-legion-legion-209-tester", issue: "LEGION-209", tree: "LEGION-208", role: claim.RoleTester, state: supervise.StateRetired},
+			{token: "legion-legion-legion-209-planner", issue: "LEGION-209", tree: "LEGION-208", role: claim.RolePlanner, state: supervise.StateQueued},
+			{token: "legion-legion-legion-209-tester", issue: "LEGION-209", tree: "LEGION-208", role: claim.RoleTester, state: supervise.StateQueued},
 			{token: "legion-legion-legion-208-architect", issue: "LEGION-208", tree: "LEGION-208", role: claim.RoleArchitect, live: true},
-			{token: "legion-legion-legion-208-architect-2", issue: "LEGION-208", tree: "LEGION-208", role: claim.RoleArchitect, state: supervise.StateRetired},
+			{token: "legion-legion-legion-208-architect-2", issue: "LEGION-208", tree: "LEGION-208", role: claim.RoleArchitect, state: supervise.ClaimState("retired")},
 			{token: "legion-legion-legion-209-architect", issue: "LEGION-209", tree: "LEGION-208", role: claim.RoleArchitect, live: true},
 			{token: "legion-legion-legion-208-implementer", issue: "LEGION-208", tree: "LEGION-208", role: claim.RoleImplementer, live: true},
 			{token: "legion-legion-legion-210-implementer", issue: "LEGION-210", tree: "LEGION-208", role: claim.RoleImplementer, live: true},

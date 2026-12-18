@@ -346,9 +346,8 @@ type plan struct {
 	// for an issue no record holds (recordedRepositoryOf, over workflowRuntime.recordedIssue);
 	// nil without a workflow, which records no issue's repository and so has nothing a pod could
 	// disagree with. It is the whole of the record the update-round sweep needs to read a pod
-	// built from the repository the issue has left (supervision.repositoryDrift, groupDrift) and
-	// the idle rule's repository hold reads it through that same comparison
-	// (supervision.podRepositoryDrifted). A function for the reason enqueue is one: threading
+	// built from the repository the issue has left (supervision.repositoryDrift, groupDrift). A
+	// function for the reason enqueue is one: threading
 	// the workflow's record store into supervision to read one column would tie every claim
 	// decision to the workflow. A nil field adds no reason, as an issue the record does not hold
 	// adds none.
@@ -476,12 +475,6 @@ type plan struct {
 	// workflow, where neither is reported to anyone.
 	sessionLost       func(c supervise.Claim, cause supervise.SessionLoss, detail string)
 	sessionStoreFault func(c supervise.Claim, detail string)
-	// branchStarted and markBranchStarted read and raise the issue's mark that a turn began of a
-	// task of its generation whose acknowledged prompt carried the start of the working copy at its
-	// branch, the line of the next change's task that names `legion working-copy`; nil without a
-	// workflow, where every task that owes the start carries that line.
-	branchStarted     func(ctx context.Context, c supervise.Claim, d supervise.Delivery) (bool, error)
-	markBranchStarted func(ctx context.Context, c supervise.Claim, d supervise.Delivery) error
 	// providerErrorRunReached tells of a claim whose turns keep ending in a provider error, to the
 	// roles its own doc comment names; nil without a workflow, where nobody is told.
 	providerErrorRunReached func(c supervise.Claim, reason string)

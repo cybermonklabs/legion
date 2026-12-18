@@ -92,7 +92,7 @@ func TestTheCloseFromVerifyingKeepsTheOpenRetroBesideTheMerge(t *testing.T) {
 			tc.seed(t, r)
 			r.runTo(t, tc.key, phase.Merging)
 			agent := treeRoleToken(t, tc.key, claim.RoleImplementer)
-			seedRunClaim(t, r.pool, tc.key, claim.RoleImplementer, tc.run, "working", "", "ses-implementer-"+tc.key)
+			seedRunClaim(t, r.pool, tc.key, claim.RoleImplementer, tc.run, "working", "ses-implementer-"+tc.key)
 			if row, found := runRetroOf(t, r.pool, tc.key, tc.run); !found || !row.open() || row.agent != agent {
 				t.Fatalf("the run_retros row of %s in merging = %+v (found %t), want the retro beside the merge open, run by %s", tc.key, row, found, agent)
 			}

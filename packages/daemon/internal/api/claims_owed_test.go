@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
+	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
@@ -1166,10 +1167,12 @@ func TestClaimOwedResponseGolden(t *testing.T) {
 
 // The answer names the architect that owns the claim now, the end of the owner walk the daemon's
 // own notices about the claim's issue take (record.OwnerWalk.Architect from the issue itself): a
-// child's worker is owned by the child's own architect while that claim holds its role, and once
-// the child's architect is retired, by the nearest architect above it whose claim does, here the
-// tree root's. It is named whether or not the claim owes. An architect's own ask names none, and
-// neither does a worker on an issue the workflow does not record, which has no tree to walk.
+// child's worker is owned by the child's own architect while that claim holds its role — a stop
+// leaves it queued with its session kept, and a queued claim still holds its role
+// (supervise.HoldsRole) — and once the child's architect has failed, by the nearest architect
+// above it whose claim does, here the tree root's. It is named whether or not the claim owes. An
+// architect's own ask names none, and neither does a worker on an issue the workflow does not
+// record, which has no tree to walk.
 func TestClaimOwedNamesTheArchitectThatOwnsTheClaim(t *testing.T) {
 	h, _, _ := newEntryHarness(t)
 	seedTree(t, h, "LEGION-208", "LEGION-209")
@@ -1202,11 +1205,26 @@ func TestClaimOwedNamesTheArchitectThatOwnsTheClaim(t *testing.T) {
 	if err := machine.Handle(h.ctx, supervise.RequestStop{Claim: childArchitect.token, By: supervise.AskedByOperator}); err != nil {
 		t.Fatalf("stop %s: %v", childArchitect.token, err)
 	}
-	if state := h.stored(childArchitect.token).State; state != supervise.StateRetired {
-		t.Fatalf("the stopped child architect is %s, want retired: the case's own premise", state)
+	if stopped := h.stored(childArchitect.token); stopped.State != supervise.StateQueued || stopped.Session == "" {
+		t.Fatalf("the stopped child architect is %s on session %q, want it queued with its session kept: the case's own premise",
+			stopped.State, stopped.Session)
+	}
+	if got, want := planner.owed(t), (OwedResponse{Owes: true, Work: planning, Architect: childArchitect.token}); got != want {
+		t.Fatalf("the child's planner, its architect stopped and so queued, still holding its role, is told %+v, want %+v", got, want)
+	}
+
+	// The start of the queued architect resumes its kept session, and the runtime refuses every
+	// try, so the claim fails: a failed claim holds no role.
+	refused := fake.SpawnResult{Err: errors.New("the runtime refused the launch")}
+	h.runtime.ScriptResume(refused, refused, refused)
+	if err := machine.Handle(h.ctx, supervise.RequestSpawn{Claim: childArchitect.token}); err == nil {
+		t.Fatal("the starts the runtime refused answered no error")
+	}
+	if state := h.stored(childArchitect.token).State; state != supervise.StateFailed {
+		t.Fatalf("the child architect whose every start was refused is %s, want failed: the case's own premise", state)
 	}
 	if got, want := planner.owed(t), (OwedResponse{Owes: true, Work: planning, Architect: rootArchitect.token}); got != want {
-		t.Fatalf("the child's planner, its architect retired, is told %+v, want %+v", got, want)
+		t.Fatalf("the child's planner, its architect failed, is told %+v, want %+v", got, want)
 	}
 	if got := rootArchitect.owed(t); got != (OwedResponse{}) {
 		t.Fatalf("the root's architect is told %+v, want nothing at all", got)

@@ -64,7 +64,7 @@ func twoRunningTasks(t *testing.T, pool *pgxpool.Pool, key string, generation ui
 // of the reviewer's, each once, and not the tester's, whose task runs no step. The paths are the
 // readers of the worker of an issue's open step:
 //   - the boot's resume by rule names each step's suspended claim as an owner, at the phase its step
-//     runs as (suspendedPhaseOwners);
+//     runs as (queuedPhaseOwners);
 //   - the catch-up gives the ready claim of each step its step's task (readyStep, which
 //     readyWorkerTask reads), at the phase its step runs as (record.RunningStep.Phase);
 //   - the silence repair names each step's worker its unprompted worker (unpromptedPhaseWorker,
@@ -107,13 +107,13 @@ func TestEachResumePathReachesEachRunningStep(t *testing.T) {
 		var owners phaseOwners
 		if err := pgx.BeginFunc(t.Context(), pool, func(tx pgx.Tx) error {
 			var err error
-			owners, err = engine.suspendedPhaseOwners(t.Context(), tx)
+			owners, err = engine.queuedPhaseOwners(t.Context(), tx)
 			return err
 		}); err != nil {
 			t.Fatalf("read the boot's owners: %v", err)
 		}
 		var got []claim.Role
-		for _, owner := range owners.suspended {
+		for _, owner := range owners.queued {
 			if owner.scope.issue.Key == key {
 				got = append(got, owner.role)
 				if at := owner.scope.at(); at != stepPhase[owner.role] {
@@ -153,13 +153,13 @@ func TestEachResumePathReachesEachRunningStep(t *testing.T) {
 		var owners phaseOwners
 		if err := pgx.BeginFunc(t.Context(), pool, func(tx pgx.Tx) error {
 			var err error
-			owners, err = engine.suspendedPhaseOwners(t.Context(), tx)
+			owners, err = engine.queuedPhaseOwners(t.Context(), tx)
 			return err
 		}); err != nil {
 			t.Fatalf("read the boot's owners: %v", err)
 		}
 		var got []claim.Role
-		for _, owner := range owners.suspended {
+		for _, owner := range owners.queued {
 			if owner.scope.issue.Key == atStep {
 				got = append(got, owner.role)
 				if at := owner.scope.at(); at != phase.Step {

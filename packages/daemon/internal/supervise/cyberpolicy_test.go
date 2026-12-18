@@ -203,7 +203,7 @@ func TestEveryRetryResumesAClaimAnEarlierDaemonHeldForCyberPolicy(t *testing.T) 
 				failedByAnEarlierDaemon(h, cause)
 				if tc.stopped {
 					h.must(RequestStop{Claim: h.token, By: AskedByOperator})
-					h.wantState(StateRetired)
+					h.wantState(StateQueued)
 				}
 				resumes, spawns := len(h.calls("Resume")), len(h.calls("Spawn"))
 				h.must(tc.retry)

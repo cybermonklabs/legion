@@ -15,7 +15,7 @@ import (
 // count. The operator's retry of a failed phase worker starts the issue's phase again, and that
 // start reaches the claim as the workflow's own retry (supervise.RequestRetry, the outbox's
 // startRetry), which leaves the count of the hour. So the route empties the claim's window before
-// the restart (Machine.ForgetLaunchFailures), and the start launches the worker at once. A worker
+// the restart (Machine.PrepareAskedRetry), and the start launches the worker at once. A worker
 // whose launch the workflow's retry already holds out of the pacing for that hour is launching, not
 // failed, so the operator's retry reaches its machine (supervise.RequestAskedRetry) and launches it
 // at once there.

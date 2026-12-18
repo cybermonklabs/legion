@@ -47,8 +47,9 @@ type Supervisor interface {
 	// IssueClaims is every claim of issue, in any state: the operator's request for one issue, and
 	// the placement of a caller by its pod's issue.
 	IssueClaims(ctx context.Context, issue string) ([]supervise.Claim, error)
-	// TreeLiveClaims is every claim of tree that is not retired: what an operator's close of the
-	// tree stops.
+	// TreeLiveClaims is the claims of tree the store reads through its claims_live index, which
+	// leaves none out now that no claim is retired: what an operator's close of the tree reads, of
+	// which it stops each whose session has not ended (treeOthers).
 	TreeLiveClaims(ctx context.Context, tree string) ([]supervise.Claim, error)
 	// GrantClaim is the first claim, in token order, of issue that stands in tree and holds
 	// session: what a claim grant proves itself against.
@@ -384,8 +385,8 @@ func (s *server) capabilityReport(c supervise.Claim, req claim.ReadyRequest) cap
 	}
 }
 
-// exit is the agent reporting its own end: a worker's claim is released and retires, the tree's
-// root claim is suspended until its tree closes, and the reason is logged.
+// exit is the agent reporting its own end: the claim's session ends, the claim is left queued with
+// its session kept and released, a tree root's architect's as a worker's, and the reason is logged.
 func (s *server) exit(w http.ResponseWriter, r *http.Request) {
 	var req claim.ExitRequest
 	if !s.readBody(w, r, &req, s.claimSecretCheck) || !s.requireFields(w, r,
@@ -475,8 +476,8 @@ func (s *server) turnOutcome(w http.ResponseWriter, r *http.Request) {
 	})
 	if err != nil {
 		var refused *supervise.RefusedError
-		if errors.As(err, &refused) && refused.State == supervise.StateRetired {
-			s.refuseRetiredReport(w, r)
+		if errors.As(err, &refused) && refused.State == supervise.StateQueued {
+			s.writeFailure(w, r, http.StatusConflict, claimRetired, "the claim's session has ended; the report was not recorded")
 		} else {
 			s.claimFailure(w, r, "turn outcome", token, err)
 		}
@@ -537,8 +538,8 @@ func (s *server) claimByBootToken(w http.ResponseWriter, r *http.Request, caller
 			if !read {
 				return "", nil, false
 			}
-			if found && c.State == supervise.StateRetired && c.Generation == launch.Generation {
-				s.writeFailure(w, r, http.StatusConflict, claim.RetiredClaimCode, operation.retiredRefusal())
+			if found && c.State == supervise.StateQueued && c.Generation == launch.Generation {
+				s.writeFailure(w, r, http.StatusConflict, claimRetired, operation.endedRefusal())
 				return "", nil, false
 			}
 		}
@@ -581,9 +582,10 @@ func (s *server) turnOutcomeBySecret(w http.ResponseWriter, r *http.Request, cal
 // recorded is dropped rather than written. It is written onto the launch whose secret
 // authenticated it — the generation read with the capability check — and nowhere else.
 //
-// A retired claim answers 409 CLAIM_RETIRED, even after its machine has left memory. Retirement
-// clears the capability, so after authentication fails the machine's state decides the refusal,
-// or the stored claim does when no machine exists. Other unknown claims and wrong secrets answer
+// A claim whose session has ended (queued) answers 409 CLAIM_RETIRED, the code's wire name, even
+// after its machine has left memory. The end clears the capability, so after authentication fails
+// the machine's state decides the refusal, or the stored claim does when no machine exists. Other
+// unknown claims and wrong secrets answer
 // claim.InvalidSecret; a stale plugin gets the stale-contract 409. A successful report answers
 // 204, as ready and exit do. A relaunch can move the claim on after the check, while the report
 // is on its way to the store, and what it is answered
@@ -631,6 +633,31 @@ func (s *server) activity(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
+const claimRetired = "CLAIM_RETIRED"
+
+// refuseReportClaim names a claim whose session has ended (queued) after a report's
+// authentication fails. A live machine's state takes precedence over the row; a machine absent
+// from memory is read from the store. Neither report records anything on this path.
+func (s *server) refuseReportClaim(w http.ResponseWriter, r *http.Request, token claim.Token) {
+	var ended bool
+	if machine, found := s.supervisor.Machine(token); found {
+		ended = machine.Claim().State == supervise.StateQueued
+	} else {
+		c, found, err := s.supervisor.ClaimOfProject(r.Context(), token)
+		if err != nil {
+			s.logRequestFailure(r, err, "api: could not read the claim of a report", "claim", token)
+			s.refuse(w, r, http.StatusInternalServerError, "could not read the claim of the report")
+			return
+		}
+		ended = found && c.State == supervise.StateQueued
+	}
+	if ended {
+		s.writeFailure(w, r, http.StatusConflict, claimRetired, "the claim's session has ended; the report was not recorded")
+		return
+	}
+	s.writeAnswer(w, r, AnswerRefusal, claim.InvalidSecret.Status, claim.InvalidSecret)
+}
+
 // removedReleaseRecordsRoute answers an older plugin's read_release_records, which this daemon no
 // longer serves: it releases no issue pod that a claim holds, so it keeps no release records. So
 // the route reads no body and changes nothing, and answers 410 ROUTE_REMOVED with why, as
@@ -644,8 +671,8 @@ func (s *server) removedReleaseRecordsRoute(w http.ResponseWriter, r *http.Reque
 // authenticated is the claim's machine, with the claim as it stood when secret was checked
 // against it, when secret is the one its registration was issued. A claim the daemon does not
 // supervise, one no agent has registered on, and a wrong secret return false. Each route decides
-// what to answer: activity and turn outcome name a retired claim even without its secret, and
-// owed answers a retired claim's recorded session that it owes nothing.
+// what to answer: activity and turn outcome name a claim whose session ended even without its
+// secret, and owed answers such a claim's recorded session that it owes nothing.
 func (s *server) authenticated(token claim.Token, secret string) (*supervise.Machine, supervise.Claim, bool) {
 	m, ok := s.supervisor.Machine(token)
 	if !ok {

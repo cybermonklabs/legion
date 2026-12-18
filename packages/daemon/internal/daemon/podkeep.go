@@ -196,8 +196,8 @@ type podWaitKey struct {
 // (reviewRolePods.held), not its start (podWaitLead). unasked is whether the
 // wait runs in a slot of another name than its role (runtime.OtherSlot) and was judged by the zero
 // podPlanRoles, which asks the plan nothing and reads that role as no role of the plan
-// (podPlanRoles.judged): a claim (awaitingPodClaims) or a start the idle release names
-// (unownedPodWaiters). Such a role can be one the issue's plan defines rather than the deployment,
+// (podPlanRoles.judged): a claim (awaitingPodClaims). Such a role can be one the issue's plan
+// defines rather than the deployment,
 // so the notice does not say the deployment defined it.
 type podWaiter struct {
 	role          claim.Role
@@ -241,7 +241,7 @@ func (s *supervision) waitingRoles(issue, pod string, group []supervise.Claim, w
 		if named(podWaitKey{role: start.Role, slot: start.Slot, branch: start.Branch, startAt: start.StartAt}) {
 			continue
 		}
-		if lack := startPodLack(s.runtime, issue, pod, start.Slot, start.Role, runsWorkingCopy(start.Branch, start.StartAt), plans); lack.Any() {
+		if lack := startPodLack(s.runtime, issue, pod, start.Slot, start.Role, start.Phase, plans); lack.Any() {
 			waiters = append(waiters, podWaiter{role: start.Role, slot: start.Slot, branch: start.Branch, startAt: start.StartAt, lack: lack})
 		}
 	}

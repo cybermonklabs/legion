@@ -22,7 +22,7 @@ import (
 // holds the reviewer's entry, and the recovery's line names it.
 func TestARetriedClaimIsNamedInTheRecoveredReplacementsReport(t *testing.T) {
 	t.Parallel()
-	retired := podUpdateRole{role: claim.RoleReviewer, state: supervise.StateRetired, session: true, contract: api.DaemonAPIVersion()}
+	retired := podUpdateRole{role: claim.RoleReviewer, state: supervise.StateQueued, session: true, contract: api.DaemonAPIVersion()}
 	rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer), readyWorker(claim.RoleTester), retired)
 	rig.rt.ScriptWorkspaceWork(podUpdateIssue, roundClean)
 	rig.rt.FailReplacePodAfterItsSuspension(errWaitedOut)
@@ -38,7 +38,7 @@ func TestARetriedClaimIsNamedInTheRecoveredReplacementsReport(t *testing.T) {
 	if err != nil {
 		t.Fatalf("the sweep's read: %v", err)
 	}
-	if at := slices.IndexFunc(claims, func(c supervise.Claim) bool { return c.Token == token }); at < 0 || claims[at].State != supervise.StateRetired {
+	if at := slices.IndexFunc(claims, func(c supervise.Claim) bool { return c.Token == token }); at < 0 || claims[at].State != supervise.StateQueued {
 		t.Fatalf("the sweep's list holds no retired entry of the reviewer's machine: %v", tokensOf(claims))
 	}
 

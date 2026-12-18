@@ -389,9 +389,8 @@ type RoleHolder struct {
 // HoldSessions, plan E's t-e-54), and none of those names is one no hold can cover
 // (supervise.UnholdableNames). Every session a registration records is held first, and the boot
 // holds every recorded name no row held before any machine exists. So a claim that holds its role
-// is left out only where it records a session it does not hold, which the boot suspends: a
-// name two claims recorded under a daemon from before the hold, or one past the bound, while that
-// claim's suspension waits for the end of its turn, or after a suspension the runtime refused.
+// is left out only where it records a session it does not hold, which the boot fails: a
+// name two claims recorded under a daemon from before the hold, or one past the bound.
 // Published, such a session would name the claim's role as the holder of another claim's session,
 // or of one no claim holds. The names are the supervise package's one rule, read here rather than
 // spelled again in SQL, and the holds of an issue's few claims are read in one statement.

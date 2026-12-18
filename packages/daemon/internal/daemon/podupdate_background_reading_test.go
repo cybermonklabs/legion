@@ -44,13 +44,9 @@ func runningReport(c supervise.Claim, kinds ...string) supervise.Claim {
 	return c
 }
 
-// inState is c in state; a suspended claim is the daemon's suspension, which is no hold
-// (supervise.SuspendSource.Holds).
+// inState is c in state.
 func inState(c supervise.Claim, state supervise.ClaimState) supervise.Claim {
 	c.State = state
-	if state == supervise.StateSuspended {
-		c.SuspendedBy = supervise.SuspendedByDaemon
-	}
 	return c
 }
 
@@ -112,22 +108,11 @@ func TestPodUpdateBackgroundReadingOfEachClaimOfTheRound(t *testing.T) {
 			unreported: []string{string(claim.RoleImplementer)},
 		},
 		{
-			name: "a suspended claim that still records the round's pod holds nothing, whatever its report says",
-			group: func(t *testing.T) []supervise.Claim {
-				return []supervise.Claim{
-					roundMember(t, claim.RoleImplementer, podUpdatePod),
-					inState(runningReport(roundMember(t, claim.RoleTester, podUpdatePod), "subagent"), supervise.StateSuspended),
-				}
-			},
-			now:  before,
-			wait: replacementReady,
-		},
-		{
 			name: "a retired claim holds nothing, whatever its report says",
 			group: func(t *testing.T) []supervise.Claim {
 				return []supervise.Claim{
 					roundMember(t, claim.RoleImplementer, podUpdatePod),
-					inState(runningReport(roundMember(t, claim.RoleTester, podUpdatePod), "subagent"), supervise.StateRetired),
+					inState(runningReport(roundMember(t, claim.RoleTester, podUpdatePod), "subagent"), supervise.StateQueued),
 				}
 			},
 			now:  before,

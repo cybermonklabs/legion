@@ -219,8 +219,6 @@ The default runs same-tree panes; explicit server and plugin refs use the separa
 
 ## [first-message-lifecycle.sh](docs/first-message-lifecycle.md)
 
-## [first-message-suspension.sh](docs/first-message-suspension.md)
-
 ## [first-message-completion.sh](docs/first-message-completion.md)
 
 ## [first-message-unkept.sh](docs/first-message-unkept.md)

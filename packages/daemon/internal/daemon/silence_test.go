@@ -674,13 +674,13 @@ func TestSilentPhaseWorkerExits(t *testing.T) {
 			quiet: claim.RoleTester,
 		},
 		"the claim is suspended": {
-			roles: []podUpdateRole{suspendedWorker(claim.RoleImplementer, supervise.StateSuspended)},
+			roles: []podUpdateRole{suspendedWorker(claim.RoleImplementer, supervise.StateQueued)},
 		},
 		"the claim has failed": {
 			roles: []podUpdateRole{suspendedWorker(claim.RoleImplementer, supervise.StateFailed)},
 		},
 		"the claim is retired": {
-			roles: []podUpdateRole{suspendedWorker(claim.RoleImplementer, supervise.StateRetired)},
+			roles: []podUpdateRole{suspendedWorker(claim.RoleImplementer, supervise.StateQueued)},
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -748,11 +748,8 @@ func TestTheSilenceTimerTellsASilentPhaseWorker(t *testing.T) {
 func suspendedWorker(role claim.Role, state supervise.ClaimState) podUpdateRole {
 	worker := silentWorker(role)
 	worker.state = state
-	if state != supervise.StateSuspended {
+	if state != supervise.StateQueued {
 		worker.inPod = false
-	}
-	if state == supervise.StateSuspended {
-		worker.suspendedBy = supervise.SuspendedByDaemon
 	}
 	return worker
 }

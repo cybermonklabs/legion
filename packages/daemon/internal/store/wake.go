@@ -15,8 +15,8 @@ import (
 
 // wakeClaimSelect reads a claim of this daemon's project as a listener's report reads it. It is
 // deliberately not claimSelect: a report reads no delivery and no launch state, only who the claim
-// is, the session it kept, the run it was serving, and its state with the source of a suspension.
-const wakeClaimSelect = `select token, project, tree, issue, role, session, serving_generation, state, suspended_by
+// is, the session it kept, the run it was serving, and its state.
+const wakeClaimSelect = `select token, project, tree, issue, role, session, serving_generation, state
 	from claims where project = $1`
 
 func scanWakeClaims(rows pgx.Rows) ([]supervise.Claim, error) {
@@ -25,7 +25,7 @@ func scanWakeClaims(rows pgx.Rows) ([]supervise.Claim, error) {
 	for rows.Next() {
 		var c supervise.Claim
 		var generation int64
-		if err := rows.Scan(&c.Token, &c.Project, &c.Tree, &c.Issue, &c.Role, &c.Session, &generation, &c.State, &c.SuspendedBy); err != nil {
+		if err := rows.Scan(&c.Token, &c.Project, &c.Tree, &c.Issue, &c.Role, &c.Session, &generation, &c.State); err != nil {
 			return nil, err
 		}
 		if generation > 0 {
@@ -122,15 +122,15 @@ func MarkClaimMessage(ctx context.Context, pool *Pool, token claim.Token, at tim
 // (PodRecords.MarkMessage).
 func MarkClaimMessageTx(ctx context.Context, tx pgx.Tx, token claim.Token, at time.Time) (time.Time, error) {
 	var mark *time.Time
-	err := tx.QueryRow(ctx, `update claims set message_mark_at = $2 where token = $1 and state <> $3 and (
+	err := tx.QueryRow(ctx, `update claims set message_mark_at = $2 where token = $1 and state <> 'retired' and (
 			message_mark_at is null or message_mark_at <= last_turn_start or
 			($2 < message_mark_at and (last_turn_start is null or $2 > last_turn_start)))
 		returning message_mark_at`,
-		string(token), at, string(supervise.StateRetired)).Scan(&mark)
+		string(token), at).Scan(&mark)
 	if errors.Is(err, pgx.ErrNoRows) {
-		err = tx.QueryRow(ctx, `select message_mark_at from claims where token = $1 and state <> $2
+		err = tx.QueryRow(ctx, `select message_mark_at from claims where token = $1 and state <> 'retired'
 			and message_mark_at > coalesce(last_turn_start, '-infinity')`,
-			string(token), string(supervise.StateRetired)).Scan(&mark)
+			string(token)).Scan(&mark)
 	}
 	if errors.Is(err, pgx.ErrNoRows) {
 		return time.Time{}, nil
@@ -210,7 +210,7 @@ type ClaimRoleState struct {
 // ClaimStates is every claim of one issue, in role order, in the one shape a log line renders:
 // `architect=retired implementer=failed`. The release of a pod no role can use logs it beside
 // the issue and the Sandbox it deleted (outbox.releaseIssue), since the whole case for that
-// release is that every one of those claims is failed, retired or suspended, and the line is
+// release is that every one of those claims is queued, failed or retired, and the line is
 // what lets a reader of the daemon's log check that for themselves.
 type ClaimStates []ClaimRoleState
 

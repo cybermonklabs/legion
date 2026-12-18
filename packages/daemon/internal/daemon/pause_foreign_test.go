@@ -53,9 +53,9 @@ func TestAPauseStopsAndHoldsAClaimOfAnotherProjectsIssue(t *testing.T) {
 
 	// The pause succeeds, and stops that claim as it stops the project's own architect.
 	r.pauseProject()
-	r.awaitState(r.token(X, claim.RoleArchitect), supervise.StateSuspended, "the pause stops the project's own idle architect")
+	r.awaitState(r.token(X, claim.RoleArchitect), supervise.StateQueued, "the pause stops the project's own idle architect")
 	if !testwait.Holds(testwait.Bounded(t, 10*time.Second, time.Second), testwait.Poll, func() bool {
-		return r.claim(foreign).State == supervise.StateSuspended
+		return r.claim(foreign).State == supervise.StateQueued
 	}) {
 		c := r.claim(foreign)
 		t.Fatalf("the spawn of %s is %s ten seconds into the pause, want it stopped: the daemon runs it, so the pause stops it (R2)", foreignIssue, c.State)

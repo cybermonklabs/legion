@@ -154,8 +154,6 @@ func SilenceBound(issue record.Issue, configured time.Duration) time.Duration {
 // issue is silent to each of them only past WaitSilenceBound.
 //
 // Terms the code does not show:
-//   - a suspension held for the agent's turn is not a term: no record carries it
-//     (supervise.Claim.SuspensionHeld), and the outbox refuses the start while it holds.
 //   - a finished phase or an accepted completion is not a term: this reads no store, so its
 //     callers ask PhaseWorkerOwedTurn as well.
 func SilentPhaseWorker(issue, root record.Issue, role claim.Role, current phase.Phase, run record.RoleRun, bound time.Duration, now time.Time) bool {
@@ -270,33 +268,6 @@ func refused(code, message string) intake.Result {
 // member where it stood (record.TreeLingers), so the request changed nothing.
 func refusedLingering(issue record.Issue, request string) intake.Result {
 	return refused("TREE_LINGERING", fmt.Sprintf("the tree %s is lingering after it left the workflow, so %s of %s changed nothing", issue.Tree, request, issue.Key))
-}
-
-// suspend stops every claim role holds on issue, for reason, which each suspended claim logs: a
-// role can hold two claims (a second agent's numbered claim beside its own) — and each gets a
-// suspend row naming it (claimTargets, record.SuperviseRequest.Claim), which the executor reads to
-// suspend that claim (record.SuperviseRequest.ClaimOf). A role with no claim enqueues the role's
-// own suspend, which the executor finds no claim for and finishes.
-func (e *Engine) suspend(ctx context.Context, tx pgx.Tx, issue record.Issue, role claim.Role, reason string) error {
-	targets, err := e.claimTargets(ctx, tx, issue)
-	if err != nil {
-		return err
-	}
-	found := false
-	for _, target := range targets {
-		if target.role != role {
-			continue
-		}
-		found = true
-		if err := e.enqueue(ctx, tx, issue.Key, record.SuperviseRequest{Op: "suspend", Tree: issue.Tree, Role: role,
-			Claim: target.token, Generation: issue.Generation, Reason: reason}); err != nil {
-			return err
-		}
-	}
-	if found {
-		return nil
-	}
-	return e.enqueue(ctx, tx, issue.Key, record.SuperviseRequest{Op: "suspend", Tree: issue.Tree, Role: role, Generation: issue.Generation, Reason: reason})
 }
 
 // endSlotBinding clears the stored approval and the copy a later start in this fact would read.

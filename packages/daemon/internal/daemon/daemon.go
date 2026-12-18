@@ -489,8 +489,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		plan.knownIdentity = workflow.knownIdentity
 		plan.repository, plan.launchRepository = workflow.issueRepository, workflow.issueLaunchRepository
 		// The repository the record holds for an issue, which the update-round sweep reads a pod
-		// built from the repository the issue has left by (supervision.repositoryDrift) and the
-		// idle rule's repository hold reads through it (supervision.podRepositoryDrifted). It is
+		// built from the repository the issue has left by (supervision.repositoryDrift). It is
 		// on the plan, as every other answer the workflow lends supervision is, so a supervision
 		// built from this plan holds it however it was built: a relaunched one of a test's rig
 		// copies the plan and would otherwise read no drift at all.
@@ -520,7 +519,6 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		plan.taskConfirmed = workflow.taskConfirmed
 		plan.launchStarted = workflow.launchStarted
 		plan.sessionLost, plan.sessionStoreFault = workflow.sessionLost, workflow.sessionStoreFault
-		plan.branchStarted, plan.markBranchStarted = workflow.branchStarted, workflow.markBranchStarted
 		plan.claimWriteRefused = workflow.claimWriteRefused
 		// The run's boot event, and from it on the state event of every write the run makes. The
 		// boot row is queued in a transaction of its own, which commits before either switch below

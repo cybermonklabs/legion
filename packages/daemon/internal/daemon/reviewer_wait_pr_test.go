@@ -250,19 +250,17 @@ func TestReviewerWaitingForPullRequestStopsWhenIssueLeaves(t *testing.T) {
 	clock := reviewerWaitRig(t, sup, pool)
 	rt := sup.deps.Runtime.(*fake.Runtime)
 	machine, token := waitingReviewer(t, sup, pool)
-	// The issue leaves the workflow: the suspension is held, as one of any launching claim is, and
-	// the retry ends the wait in that suspension rather than a launch, even with the pull request
-	// recorded by then.
-	if err := machine.Handle(context.Background(), supervise.RequestSuspend{Claim: token, By: supervise.SuspendedByDaemon, Reason: "the issue left the workflow"}); !errors.Is(err, supervise.ErrSuspendHeld) {
-		t.Fatalf("suspend the waiting reviewer = %v, want it held", err)
+	// The issue leaves the workflow: the daemon ends the waiting reviewer's session, and the end
+	// takes the wait with it, since a launch that made no process has nothing to stop, so the wait's
+	// retry launches nothing, even with the pull request recorded by then.
+	if err := machine.Handle(context.Background(), supervise.RequestEnd{Claim: token, Reason: "the issue left the workflow"}); err != nil {
+		t.Fatalf("end the waiting reviewer = %v, want it ended", err)
 	}
 	recordReviewPullRequest(t, pool)
-	if n := clock.fire(30 * time.Second); n != 1 {
-		t.Fatalf("fired %d retries, want the one the wait armed", n)
-	}
+	clock.fire(30 * time.Second)
 	machine.Wait()
-	if c := machine.Claim(); c.State != supervise.StateSuspended || c.SuspendedBy != supervise.SuspendedByDaemon || c.Locator != nil {
-		t.Fatalf("the claim after its retry = %+v, want suspended by the daemon with no process", c)
+	if c := machine.Claim(); c.State != supervise.StateQueued || c.Locator != nil {
+		t.Fatalf("the claim after the wait's retry = %+v, want queued with no process", c)
 	}
 	if starts := rt.CallsOf("Spawn"); len(starts) != 0 {
 		t.Fatalf("launches after the issue left = %+v, want none", starts)
@@ -389,7 +387,7 @@ func nextChangeWithoutPullRequest(t *testing.T, pool *store.Pool, at phase.Phase
 // at generation 2, its production check open on the merge its snapshot keeps, which the tester
 // checks (a check's role is the implementer or the tester), and no pull request recorded on its
 // branch (nextChangeWithoutPullRequest). The architect's message wakes the reviewer, which holds a
-// claim suspended by the daemon from generation 1 (the message's rule resume): a launch
+// claim queued with its session kept from generation 1 (the message's start): a launch
 // no first message's start raised. The reviewer reviews only recorded commits, so its launch
 // is refused and charged, and the claim fails once its launch budget runs out, as on main.
 func TestAReviewerWokenInAProductionCheckGenerationFailsAsOnMain(t *testing.T) {
@@ -406,8 +404,8 @@ func TestAReviewerWokenInAProductionCheckGenerationFailsAsOnMain(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("open LEGION-208's production check of generation 2: %v", err)
 	}
-	machine := suspendedClaim(t, sup, claim.RoleReviewer)
-	launched := machine.Handle(ctx, supervise.RequestRuleResume{Claim: machine.Claim().Token, Reason: "a message for the reviewer woke it"})
+	machine := queuedClaim(t, sup, claim.RoleReviewer)
+	launched := machine.Handle(ctx, supervise.RequestSpawn{Claim: machine.Claim().Token})
 	failsAsOnMain(t, sup, machine, launched)
 }
 
@@ -485,7 +483,7 @@ func TestARetriedReviewerOfANextChangeFailsAsOnMain(t *testing.T) {
 }
 
 // TestAClaimedReviewerWhoseStepHasComeFailsAsOnMain is the claimed reviewer whose own step has
-// come. The fixture issue's reviewer holds a claim suspended by the daemon, and its step's start resumes it for the
+// come. The fixture issue's reviewer holds a claim queued with its session kept, and its step's start launches it for the
 // reviewing phase while no pull request is recorded. A launch for the reviewer's step is no
 // first message's (only a launch before the step waits), so it is
 // refused and charged, and the claim fails once its launch budget runs out, as on main.
@@ -496,11 +494,11 @@ func TestAClaimedReviewerWhoseStepHasComeFailsAsOnMain(t *testing.T) {
 	reviewerWaitRig(t, sup, pool)
 	noReviewPullRequest(t, pool)
 	step := queueReviewerStart(t, pool, reviewerStep(1))
-	machine := suspendedClaim(t, sup, claim.RoleReviewer)
+	machine := queuedClaim(t, sup, claim.RoleReviewer)
 	if err := machine.StartedBy(ctx, step, nil); err != nil {
 		t.Fatalf("record the step's start against the reviewer's claim: %v", err)
 	}
-	launched := machine.Handle(ctx, supervise.RequestRuleResume{Claim: machine.Claim().Token, Reason: "start row of LEGION-208 (phase \"reviewing\")",
+	launched := machine.Handle(ctx, supervise.RequestSpawn{Claim: machine.Claim().Token,
 		Start: supervise.StartWork{Phase: phase.Reviewing, Generation: 1}})
 	failsAsOnMain(t, sup, machine, launched)
 }

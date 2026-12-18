@@ -161,7 +161,7 @@ func TestACleanReadForgetsTheDecline(t *testing.T) {
 	if read, _ := rig.rt.reads(); !slices.Equal(read, []claim.Role{claim.RolePlanner}) {
 		t.Fatalf("the workspace was read through %v, want one clean read through the planner", read)
 	}
-	if got := rig.machine.Claim(); got.State != supervise.StateSuspended {
+	if got := rig.machine.Claim(); got.State != supervise.StateQueued {
 		t.Fatalf("the planner after the clean read = %s, want it stopped by the close", got.State)
 	}
 	if rig.declined(t) {

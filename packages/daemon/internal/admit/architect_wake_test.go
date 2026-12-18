@@ -118,7 +118,7 @@ func seedArchitectWakeRoot(t *testing.T, pool *pgxpool.Pool, f architectWakeFixt
 	if !f.claimed {
 		return
 	}
-	token := putWorkerClaim(t, pool, f.key, f.key, claim.RoleArchitect, f.generation, f.state, "")
+	token := putWorkerClaim(t, pool, f.key, f.key, claim.RoleArchitect, f.generation, f.state)
 	if f.given != 0 {
 		markGivenEntry(t, pool, token, f.given)
 	}
@@ -738,12 +738,12 @@ func TestTheUnreachableClaimArchitectWakeIsRaisedOnlyWhereNoQueuedStartRelaunche
 		says string
 		why  string
 	}{
-		{name: "a retired claim with a start of its run queued", state: supervise.StateRetired, queued: architectWakeGeneration,
+		{name: "a retired claim with a start of its run queued", state: supervise.StateQueued, queued: architectWakeGeneration,
 			why: "the queued start relaunches the retired claim on its kept session"},
-		{name: "a retired claim with no start queued", state: supervise.StateRetired, woken: true,
+		{name: "a retired claim with no start queued", state: supervise.StateQueued, woken: true,
 			says: "no start of its run queued in the last 10m0s waits to relaunch it",
 			why:  "nothing the daemon has queued will relaunch the retired claim"},
-		{name: "a retired claim with a start of an earlier run queued", state: supervise.StateRetired, queued: architectWakeGeneration - 1,
+		{name: "a retired claim with a start of an earlier run queued", state: supervise.StateQueued, queued: architectWakeGeneration - 1,
 			woken: true, says: "no start of its run queued in the last 10m0s waits to relaunch it",
 			why: "a start of the run before reaches no claim of this run"},
 		{name: "a failed claim with a start of its run queued", state: supervise.StateFailed, queued: architectWakeGeneration,
@@ -751,7 +751,7 @@ func TestTheUnreachableClaimArchitectWakeIsRaisedOnlyWhereNoQueuedStartRelaunche
 		{name: "a failed claim with no start queued", state: supervise.StateFailed, woken: true,
 			says: "no start of its run queued in the last 10m0s waits to relaunch it",
 			why:  "nothing the daemon has queued will relaunch the failed claim"},
-		{name: "a retired claim of a root waiting on a person", state: supervise.StateRetired,
+		{name: "a retired claim of a root waiting on a person", state: supervise.StateQueued,
 			awaiting: &record.Awaiting{Ask: "ask-q", Since: seqMark(10)}, woken: true,
 			says: "The root waits on a person, and the daemon queues the next start of its architect when that wait is answered.",
 			why:  "the root is in the workflow and no start the daemon has queued relaunches the retired claim"},
@@ -759,7 +759,7 @@ func TestTheUnreachableClaimArchitectWakeIsRaisedOnlyWhereNoQueuedStartRelaunche
 			awaiting: &record.Awaiting{Ask: "ask-q", Since: seqMark(10)}, woken: true,
 			says: "The root waits on a person, and the daemon queues the next start of its architect when that wait is answered.",
 			why:  "the root is in the workflow and no start the daemon has queued relaunches the failed claim"},
-		{name: "a retired claim whose start is in its first run against it", state: supervise.StateRetired,
+		{name: "a retired claim whose start is in its first run against it", state: supervise.StateQueued,
 			queued: architectWakeGeneration, ran: true, lease: time.Minute,
 			why: "the outbox records the start on the claim before it relaunches the claim, so that start is still the daemon's next move"},
 		{name: "a failed claim whose start is in its first run against it", state: supervise.StateFailed,
@@ -768,7 +768,7 @@ func TestTheUnreachableClaimArchitectWakeIsRaisedOnlyWhereNoQueuedStartRelaunche
 		{name: "a failed claim whose start no run has ended yet, though it stands as the claim's last start", state: supervise.StateFailed,
 			queued: architectWakeGeneration, ran: true,
 			why: "no run of the start has ended without success, so nothing says it failed against the claim, and it was queued inside the bound"},
-		{name: "a retired claim whose start the outbox is running now, after an earlier run of it waited", state: supervise.StateRetired,
+		{name: "a retired claim whose start the outbox is running now, after an earlier run of it waited", state: supervise.StateQueued,
 			queued: architectWakeGeneration, ran: true, attempts: 1, lease: time.Minute,
 			why: "a lane holds the start under a live lease, so the outbox is relaunching the claim now, whatever the earlier run that waited added to its attempts"},
 		{name: "a failed claim whose own start has run against it and left it failed", state: supervise.StateFailed,

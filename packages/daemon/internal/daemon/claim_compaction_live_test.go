@@ -380,7 +380,7 @@ func (r *claimCompactionLive) seed() {
 		if _, err := r.st.OpenTreeLifecycle(ctx, r.project, seeded.issue, treelifecycle.AuthorityWorkflow); err != nil {
 			t.Fatalf("open the lifecycle of %s: %v", seeded.issue, err)
 		}
-		r.seedClaim(ctx, seeded.issue, seeded.role, supervise.StateLaunching, "")
+		r.seedClaim(ctx, seeded.issue, seeded.role, supervise.StateLaunching)
 		if seeded.role == claim.RoleArchitect {
 			continue
 		}
@@ -394,7 +394,7 @@ func (r *claimCompactionLive) seed() {
 			t.Fatalf("record the task %s's start left pending: %v", token, err)
 		}
 	}
-	r.seedClaim(ctx, r.ladder, r.onClaude, supervise.StateRetired, "")
+	r.seedClaim(ctx, r.ladder, r.onClaude, supervise.StateQueued)
 	r.note("seeded %s (%s, %s), %s (%s, %s), %s (%s, %s) and %s (%s, %s), each with its worker mid-launch — every phase "+
 		"worker holding the task its start left pending, which is what admission's repair of a slotted worker passes "+
 		"over — and %s's %s stopped",
@@ -410,13 +410,13 @@ func startTask(role claim.Role) string {
 }
 
 // seedClaim records one claim of issue in state, with the prompt file every launch reads.
-func (r *claimCompactionLive) seedClaim(ctx context.Context, issue string, role claim.Role, state supervise.ClaimState, by supervise.SuspendSource) {
+func (r *claimCompactionLive) seedClaim(ctx context.Context, issue string, role claim.Role, state supervise.ClaimState) {
 	t := r.t
 	t.Helper()
 	token := r.token(issue, role)
 	if _, err := r.st.AdmitClaim(ctx, supervise.Claim{
 		Token: token, Project: r.project, Tree: issue, Issue: issue, Role: role,
-		Generation: 1, State: state, SuspendedBy: by,
+		Generation: 1, State: state,
 		BootTokenHash: supervise.HashBootToken("seeded-" + randomSuffix(t)), ServingGeneration: 1,
 	}); err != nil {
 		t.Fatalf("record the claim %s: %v", token, err)
@@ -829,10 +829,10 @@ func (r *claimCompactionLive) everyRefusalGetsItsMessage() {
 	r.answeredTurn(planner, "CLEAR")
 	r.note("%s", r.legionClaims("stop", "--claim", string(planner)))
 	r.await(string(planner)+" to retire", 2*time.Minute, func() bool {
-		return r.claim(planner).State == string(supervise.StateRetired)
+		return r.claim(planner).State == string(supervise.StateQueued)
 	})
 	r.refusedThroughBothDoors("a worker an operator stopped", compactDoors, planner, r.ladder, claim.RolePlanner,
-		http.StatusConflict, "CLAIM_NOT_RUNNING", string(supervise.StateRetired), compactNamesFreshSession)
+		http.StatusConflict, "CLAIM_NOT_RUNNING", string(supervise.StateQueued), compactNamesFreshSession)
 
 	// A failed claim: an HTTP 400 is a client error that is none of 401, 403, 408 and 429, so the
 	// turn fails the claim rather than going again (supervise's classifyProviderError).
@@ -930,7 +930,7 @@ func (r *claimCompactionLive) freshSessionStartsAWorkerWhoseProcessIsGone() {
 // how a planner is handed that task (api's restartWorkedPhase), and the stand-in holds the turn
 // that task starts open. The recovery itself restarts no phase — the claim comes back owing the
 // task of its dead turn, taken back unconfirmed and marked interrupted (supervise's
-// suspendOverADeadProcess, interrupted), and a claim that owes a task is handed no other.
+// endOverADeadProcess, interrupted), and a claim that owes a task is handed no other.
 func (r *claimCompactionLive) plannerComesBackThroughTheOperatorsDoor() {
 	t := r.t
 	token := r.token(r.ladder, claim.RolePlanner)
@@ -1203,7 +1203,7 @@ func (r *claimCompactionLive) awaitErroredTurnFrom(token claim.Token, run, from 
 // daemon accepted ran, together with what that command printed.
 //
 // It asks again while the daemon refuses: the operation reaches a claim whose agent is
-// registered, ready or idle and one that is suspended, failed or retired, and refuses one it is
+// registered, ready or idle and one that is queued, failed or retired, and refuses one it is
 // in the middle of starting or one in a turn. A worker an operator stopped is one the daemon
 // starts again by itself — its issue holds a slot in a worker phase and its claim owes no task,
 // the state admission repairs (internal/admit/admit.go's resumeSlottedWorkers) — so the claim

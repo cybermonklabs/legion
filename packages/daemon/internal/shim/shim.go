@@ -31,8 +31,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
-	"github.com/sjawhar/legion/daemon/internal/procgroup"
-	"github.com/sjawhar/legion/daemon/internal/programbound"
 	"github.com/sjawhar/legion/daemon/internal/redact"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/subreaper"
@@ -53,51 +51,17 @@ const (
 	// (packages/pi-legion/src/host-stop.ts) copies it as the longest a failed claim's exit waits
 	// for Oh My Pi's own stop: a change of either is made to both.
 	DefaultGrace = 5 * time.Second
-	// DefaultStopGrace is the stop grace a shim assumes when its runtime names none
-	// (Config.StopGrace): the daemon's default `worker_stop_timeout_seconds`, which is also what a
-	// pod's launcher gets as its own stop grace (internal/runtime/sandbox's launcherCommand passes
-	// both the same value, the pod's terminationGracePeriodSeconds).
-	DefaultStopGrace = 10 * time.Second
 	// DrainTimeout bounds reading OMP's stdout after OMP has exited. What OMP wrote is in the pipe
 	// by then; only a process it started and left holding the pipe keeps it open past this.
 	// Exported so internal/config can name it in the message that refuses a stop grace under
 	// MinStopGrace.
 	DrainTimeout = time.Second
-	// MinWarmUpDrain is the least Run waits for an in-flight CodeGraph warm-up to return
-	// (warmUpDrain), whatever the stop grace leaves: the warm-up's own kill grace for its
-	// codegraph child (internal/workspace's codegraphStopGrace, 2 s) plus one second for reaping
-	// the child and releasing the lease, measured at 0.1–0.3 s in LEGION-629.
-	MinWarmUpDrain = 3 * time.Second
-	// MinStopGrace is the smallest stop grace the whole stop fits, 9 s: the agent SIGTERMed and,
-	// ignoring it, killed at DefaultGrace; its stdout drained for DrainTimeout; the warm-up given
-	// MinWarmUpDrain to release its lease. That is why the daemon refuses a smaller
-	// `worker_stop_timeout_seconds` under `runtime: kubernetes` at configuration load
-	// (internal/config).
-	MinStopGrace = DefaultGrace + DrainTimeout + MinWarmUpDrain
+	// MinStopGrace is the smallest stop grace the whole stop fits, 6 s: the agent SIGTERMed and,
+	// ignoring it, killed at DefaultGrace, and its stdout drained for DrainTimeout. That is why the
+	// daemon refuses a smaller `worker_stop_timeout_seconds` under `runtime: kubernetes` at
+	// configuration load (internal/config), since the pod's launcher kills the shim at that grace.
+	MinStopGrace = DefaultGrace + DrainTimeout
 )
-
-// warmUpDrain is how long Run waits for an in-flight CodeGraph warm-up once the shim's loop has
-// ended, before it returns without it: what is left of the role's stop grace once the agent's own
-// grace and the stdout drain are spent, and never below MinWarmUpDrain. The whole stop — the agent
-// SIGTERMed and, ignoring it, killed at grace; its stdout drained for DrainTimeout; the warm-up's
-// codegraph child SIGTERMed and, ignoring it, killed at workspace's codegraphStopGrace; the lease
-// released — fits inside the stop grace exactly from MinStopGrace up, so a runtime that gives less
-// is refused by the daemon's configuration load (internal/config) rather than waited out here: the
-// launcher SIGKILLs the shim at the stop grace (endGeneration, internal/launcher/process.go),
-// which would leave the lease behind. With the defaults, 10 s − 5 s − 1 s = 4 s.
-func warmUpDrain(stopGrace, grace time.Duration) time.Duration {
-	return max(stopGrace-grace-DrainTimeout, programbound.Of(&warmUpDrainFloor))
-}
-
-// warmUpDrainFloor is MinWarmUpDrain as warmUpDrain reads it, through programbound: a variable so
-// that cmd/legion's tests can give it their own deadline, since a warm-up a loaded machine makes
-// slow to release its lease is not left at 3 s there. MinWarmUpDrain stays the constant
-// internal/config sizes MinStopGrace by.
-var warmUpDrainFloor = MinWarmUpDrain
-
-func init() {
-	programbound.Register(&warmUpDrainFloor)
-}
 
 // Clock is the time the shim waits on: dial backoff, kill grace and command budgets.
 type Clock interface {
@@ -133,21 +97,6 @@ type Config struct {
 	// AgentSecrets is the pod's enrollment with the secrets broker (cipher.go); nil on a
 	// tmux pane, which is never enrolled.
 	AgentSecrets *AgentSecrets
-	// WarmCodegraph, when set, is started once with the workspace the shim's LEGION_WORKSPACE
-	// names, on the first line the wrapped process writes: Oh My Pi's `ready` frame comes once its
-	// extensions are loaded and its RPC loop serves, so the index build the pod needs starts
-	// behind the launch, never on it (`legion worker-shim --warm-codegraph`,
-	// workspace.WarmCodegraphIndex). It runs in its own goroutine under a context the shim ends
-	// when its loop ends — the wrapped process has exited — and it must return once that context
-	// ends, its build stopped and its lease released, since Run waits for it (bounded by
-	// warmUpDrain) before returning the agent's exit status: a stop mid-build then leaves no lease
-	// behind for the role's relaunch to read as a live build. start is how the warm-up starts each
-	// codegraph it runs: the shim's own guard (Config.ReapOrphans), so a reaper of this process's
-	// orphans never takes that codegraph's exit. `launched` is when the shim's Run
-	// began — the role's launcher starting this generation — which the warm-up's success
-	// line reports its build against. Nil on a tmux pane, whose workspace the daemon warms itself,
-	// and on the controller, which has no workspace: nothing runs.
-	WarmCodegraph func(ctx context.Context, start procgroup.Starter, dir string, launched time.Time)
 	// ReapOrphans makes the shim the child subreaper of everything it starts and reaps every
 	// exited child it does not wait for itself (subreaper.Guard.Serve): `legion worker-shim
 	// --reap-orphans`, which the controller pod's launcher passes when it runs the shim as its own
@@ -196,6 +145,10 @@ type Config struct {
 	Log io.Writer
 	// Grace is how long a SIGTERMed child has before it is killed; zero is DefaultGrace.
 	Grace time.Duration
+	// RemoveOwnCopies removes each working copy of the shim's agent session that holds nothing
+	// origin does not hold once its agent has exited (removeOwnCopies): a tmux pane's shim, which no
+	// role-init stands above to remove them when the role ends (`legion worker-shim --dir`).
+	RemoveOwnCopies bool
 	// StopGrace is how long the shim's runtime gives the whole shim to exit after its stop signal
 	// before it is killed — a pod's terminationGracePeriodSeconds, which the launcher passes as
 	// `--stop-grace`; zero is DefaultStopGrace. Run keeps its wait for the warm-up (warmUpDrain)
@@ -211,15 +164,12 @@ type Config struct {
 // the shim exits 143 as that signal would have. The error is the shim's own failure to start
 // the child, never the child's.
 func Run(ctx context.Context, cfg Config) (int, error) {
-	s := &shim{cfg: cfg, clock: cfg.Clock, grace: cfg.Grace, stopGrace: cfg.StopGrace, childExited: make(chan struct{}), started: time.Now(), children: subreaper.NewGuard()}
+	s := &shim{cfg: cfg, clock: cfg.Clock, grace: cfg.Grace, childExited: make(chan struct{}), started: time.Now(), children: subreaper.NewGuard()}
 	if s.clock == nil {
 		s.clock = realClock{}
 	}
 	if s.grace == 0 {
 		s.grace = DefaultGrace
-	}
-	if s.stopGrace == 0 {
-		s.stopGrace = DefaultStopGrace
 	}
 	out := cfg.Log
 	if out == nil {
@@ -238,31 +188,45 @@ func Run(ctx context.Context, cfg Config) (int, error) {
 		s.log.Print("[worker-shim] this shim is the child subreaper of everything it starts, and reaps their orphans")
 	}
 	s.loop, s.stop = context.WithCancel(context.Background())
-	s.warm, s.stopWarm = context.WithCancel(s.loop)
 	// The commands take the stop the shim was given, and end with the agent's own SIGTERM
 	// (terminate) and with the shim's loop as well, so that whichever of the three comes first
 	// ends them (s.commands).
 	s.commands, s.cancelCommands = context.WithCancel(ctx)
 	context.AfterFunc(s.loop, s.endCommands)
 	// Deferred in this order so that they run in reverse: the loop ends, which ends the commands
-	// the daemon asked for and which the wait behind it reaps; the renewer ends with the loop as
-	// well; and the warm-up — ended with the loop too — is waited for last, inside the stop grace.
-	defer s.drainWarmUp()
+	// the daemon asked for and which the wait behind it reaps; and the renewer ends with the loop
+	// as well.
 	defer s.renewers.Wait()
 	defer s.drainCommands()
 	defer s.stop()
 	go s.watch(ctx)
-	return s.run()
+	release := func() {}
+	if s.cfg.RemoveOwnCopies {
+		held, err := s.holdSession(ctx)
+		if err != nil {
+			return 1, err
+		}
+		release = held
+	}
+	if err := s.checkOutForReleaseBefore(); err != nil {
+		release()
+		return 1, err
+	}
+	code, err := s.run()
+	release()
+	if s.cfg.RemoveOwnCopies {
+		s.removeOwnCopies()
+	}
+	return code, err
 }
 
 type shim struct {
-	cfg       Config
-	clock     Clock
-	grace     time.Duration
-	stopGrace time.Duration
-	log       *log.Logger
-	dedupe    shimwire.Dedupe
-	out       outbox
+	cfg    Config
+	clock  Clock
+	grace  time.Duration
+	log    *log.Logger
+	dedupe shimwire.Dedupe
+	out    outbox
 	// totals is what the shim counted of its launch's calls, which the daemon reads (totals.go).
 	totals totals
 	// stateSizeLogged logs the size of the harness's first answer to a get_state of the shim's
@@ -276,21 +240,14 @@ type shim struct {
 
 	// children is the guard every child the shim starts and waits for itself starts through: Oh
 	// My Pi (spawnOnce), the secrets keygen and renewer (identity, startRenewer), every command the
-	// daemon asked for (openWorkspace) and the warm-up's codegraph (warmCodegraph). Under
+	// daemon asked for (openWorkspace). Under
 	// Config.ReapOrphans its reaper passes each of them over until its own wait has read its exit.
 	children *subreaper.Guard
 
 	// loop ends with the shim: every dial, connection, and backoff is bound to it.
 	loop context.Context
 	stop context.CancelFunc
-	// warm is the warm-up's context, a child of loop that also ends the moment the child is told
-	// to stop (terminate): the build has nothing to wait for once the agent is on its way out, and
-	// ending it then, not at the agent's exit, keeps the whole stop inside the stop grace even when
-	// the agent spends its own grace ignoring SIGTERM.
-	warm     context.Context
-	stopWarm context.CancelFunc
-	// started is when Run began: the launch the warm-up's success line reports its build against
-	// (Config.WarmCodegraph's launched).
+	// started is when Run began, the origin of the monotonic offsets commandsEnded counts in.
 	started time.Time
 
 	// commands is what every jj the shim starts builds its budget on (readWorkspaceWork), keeping a
@@ -341,18 +298,6 @@ type shim struct {
 	// renewers is the agent-secrets renewer goroutine (cipher.go's startRenewer), reaped by
 	// Run's deferred Wait before it returns.
 	renewers sync.WaitGroup
-
-	// warmed guards the warm-up of LEGION_WORKSPACE: started on the child's first line and never
-	// again, not for a later frame and not when a redialled connection finds the child already
-	// running. warmUps is its goroutine, which Run waits for (drainWarmUp) before returning. warmMu
-	// holds warmStarted, whether the warm-up was started, which drainWarmUp reads so that a shim
-	// that never warmed registers no wait on its clock, and warmsOver, which drainWarmUp sets before
-	// it waits, so no warm-up starts once that wait has begun.
-	warmed      sync.Once
-	warmUps     sync.WaitGroup
-	warmMu      sync.Mutex
-	warmStarted bool
-	warmsOver   bool
 
 	once sync.Once
 	code int
@@ -622,9 +567,7 @@ func (s *shim) spawnOnce() bool {
 
 // pump carries OMP's stdout to the daemon, frame by frame and unchanged, after the dedupe has
 // seen each frame. The answers the dedupe owes other requests follow the frame that settled them
-// (createShimBridge's forwardToSocket, worker-shim.ts). The child's first line is also when the
-// workspace's CodeGraph warm-up starts (Config.WarmCodegraph), in its own goroutine so the pump
-// never waits on it.
+// (createShimBridge's forwardToSocket, worker-shim.ts).
 //
 // The pump reads whole frames. It holds the chunk lines of an rpc_chunk sequence until the
 // sequence is whole. Then it counts the frame (totals.go), shows it to the dedupe, and sends its
@@ -656,7 +599,6 @@ func (s *shim) pump(stdout *os.File, done chan<- struct{}) {
 			}
 			return
 		}
-		s.warmed.Do(s.warmCodegraph)
 		s.harnessLine(&frames, bytes.Clone(line))
 	}
 }
@@ -770,62 +712,6 @@ func (s *shim) ownAnswer(response shimwire.Response, size int) {
 	}
 }
 
-// warmCodegraph starts cfg.WarmCodegraph for the workspace LEGION_WORKSPACE names, once the
-// wrapped process has written its first line (pump), in a goroutine of its own under s.warm: the
-// build ends when the child is told to stop or has exited, and Run waits for its return
-// (drainWarmUp). A warm-up asked for once that wait has begun is not started. The command refuses
-// --warm-codegraph without the variable (cmd/legion/worker_shim.go), so an empty value here is a
-// Config built by hand.
-func (s *shim) warmCodegraph() {
-	if s.cfg.WarmCodegraph == nil {
-		return
-	}
-	dir := shimwire.EnvValue(s.cfg.Env, "LEGION_WORKSPACE")
-	if dir == "" {
-		s.log.Printf("[worker-shim] no CodeGraph warm-up: LEGION_WORKSPACE is unset")
-		return
-	}
-	s.warmMu.Lock()
-	defer s.warmMu.Unlock()
-	if s.warmsOver {
-		return
-	}
-	s.warmStarted = true
-	s.warmUps.Add(1)
-	go func() {
-		defer s.warmUps.Done()
-		s.cfg.WarmCodegraph(s.warm, s.children.Starter(), dir, s.started)
-	}()
-}
-
-// drainWarmUp waits for the warm-up warmCodegraph started, if any, to return — its codegraph
-// child ended by s.warm's end, its lease released — before Run returns the agent's exit status,
-// so a role stopped mid-build leaves no lease its relaunch would read as a live build. The wait is
-// bounded by warmUpDrain — what the role's stop grace leaves, never under MinWarmUpDrain: a
-// warm-up still running past it is logged and left, so the shim's exit still reaches the daemon
-// before the launcher's kill. A shim whose warm-up never started has nothing to drain and
-// registers no wait on its clock.
-func (s *shim) drainWarmUp() {
-	s.warmMu.Lock()
-	s.warmsOver = true
-	started := s.warmStarted
-	s.warmMu.Unlock()
-	if !started {
-		return
-	}
-	drained := make(chan struct{})
-	go func() {
-		s.warmUps.Wait()
-		close(drained)
-	}()
-	bound := warmUpDrain(s.stopGrace, s.grace)
-	select {
-	case <-drained:
-	case <-s.clock.After(bound):
-		s.log.Printf("[worker-shim] the CodeGraph warm-up is still running %v after the wrapped process exited; leaving it", bound)
-	}
-}
-
 // reap waits for the wrapped process and lets the pump forward what it wrote before exiting. It
 // then sends the launch's final totals and ends the shim with its status. Each read the harness
 // left unanswered is refused first: the final totals answer it.
@@ -872,12 +758,11 @@ func (s *shim) watch(ctx context.Context) {
 
 // terminate SIGTERMs the child and kills it if it is still running when the grace runs out. The
 // bridge keeps running meanwhile, so what OMP says on its way out still reaches the daemon. The
-// warm-up's context ends here too (s.warm), and so does the one every command the daemon asked
-// for runs on (s.commands): neither a build nor a jj against the issue's shared clone has
-// anything left to serve once the agent is on its way out, and ending them now rather than at the
-// agent's exit spends their own stops inside the grace the agent is being given rather than after
-// it — which is what keeps the whole stop inside the stop grace whatever the agent does with its
-// own. It reports false, having done nothing but settle that no child will be spawned, when none
+// context every command the daemon asked for runs on ends here too (s.commands): no jj against
+// the issue's shared clone has anything left to serve once the agent is on its way out, and ending
+// them now rather than at the agent's exit spends their own stops inside the grace the agent is
+// being given rather than after it — which is what keeps the whole stop inside the stop grace
+// whatever the agent does with its own. It reports false, having done nothing but settle that no child will be spawned, when none
 // was.
 func (s *shim) terminate(reason string) bool {
 	s.mu.Lock()
@@ -895,7 +780,6 @@ func (s *shim) terminate(reason string) bool {
 	s.mu.Unlock()
 
 	s.log.Printf("[worker-shim] %s: sending SIGTERM to the wrapped process", reason)
-	s.stopWarm()
 	s.endCommands()
 	_ = child.Process.Signal(syscall.SIGTERM)
 	expired := s.clock.After(s.grace)

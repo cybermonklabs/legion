@@ -129,9 +129,9 @@ type State struct {
 	//
 	// It is the number that says which shapes the serving-down must still cover, and the one to
 	// read before the floor this daemon shapes an answer from (ServingFloor) is raised: no claim
-	// holding a process reads below it. A claim that is suspended, failed or retired gave its
-	// locator up with its process and lowers it by nothing, however old the plugin it last
-	// recorded (contract 193).
+	// holding a process reads below it. A claim that is queued or failed gave its locator up with
+	// its process and lowers it by nothing, however old the plugin it last recorded (contract
+	// 193).
 	LowestPluginContract *int `json:"lowestPluginContract,omitempty"`
 	// IntakeGiveUps is the intake's open give-ups: the messages it gave up on that no replay or
 	// discard has closed, counted per consumer with the newest stream sequence among each

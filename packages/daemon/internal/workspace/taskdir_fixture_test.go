@@ -11,7 +11,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testgolden"
 )
 
-var updateTaskDirs = flag.Bool("update", false, "rewrite the TaskDir fixture that the plugins read")
+var updateTaskDirs = flag.Bool("update", false, "rewrite the CopyDir fixture that the plugins read")
 
 type taskDirCase struct {
 	Name      string `json:"name"`
@@ -21,16 +21,21 @@ type taskDirCase struct {
 	Refused   bool   `json:"refused,omitempty"`
 }
 
-// TestTheTaskDirFixture keeps the plugins' directory derivation tied to TaskDir,
-// which derives task working copies from the issue's own working copy.
+// TestTheTaskDirFixture keeps the plugins' directory derivation tied to CopyDir, which derives an
+// agent session's working copy of a branch from the issue's own workspace, the branch and the
+// agent, here fixtureAgent.
 func TestTheTaskDirFixture(t *testing.T) {
 	t.Parallel()
 	const workspace = "/state/workspaces/acme/widgets/widgets-42"
 	const review = "/state/reviews/acme/widgets/widgets-42"
 	const own = "legion/WIDGETS-42"
+	// fixtureAgent is the agent session every case's working copy is of, a numbered agent's name,
+	// which the plugins name as LEGION_AGENT.
+	const fixtureAgent = "implementer-2"
 	fixture := struct {
+		Agent string        `json:"agent"`
 		Cases []taskDirCase `json:"cases"`
-	}{Cases: []taskDirCase{
+	}{Agent: fixtureAgent, Cases: []taskDirCase{
 		{Name: "no branch", Workspace: workspace},
 		{Name: "the issue's own branch", Workspace: workspace, Branch: own},
 		{Name: "a slug's first give", Workspace: workspace, Branch: own + ".b"},
@@ -77,7 +82,7 @@ func TestTheTaskDirFixture(t *testing.T) {
 	var refused int
 	for i := range fixture.Cases {
 		row := &fixture.Cases[i]
-		dir, err := TaskDir(row.Workspace, row.Branch)
+		dir, err := CopyDir(row.Workspace, row.Branch, fixtureAgent)
 		if err != nil {
 			row.Refused = true
 			refused++
@@ -86,7 +91,7 @@ func TestTheTaskDirFixture(t *testing.T) {
 		}
 	}
 	if refused == 0 || refused == len(fixture.Cases) {
-		t.Fatalf("TaskDir refused %d of %d cases; want both answers and refusals", refused, len(fixture.Cases))
+		t.Fatalf("CopyDir refused %d of %d cases; want both answers and refusals", refused, len(fixture.Cases))
 	}
 	testgolden.Check(t, filepath.Join("..", "..", "..", "contracts", "fixtures", "daemon-api", "task-dirs.json"), fixture, *updateTaskDirs,
 		"go test ./internal/workspace/ -run '^TestTheTaskDirFixture$' -update")

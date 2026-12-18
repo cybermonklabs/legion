@@ -27,7 +27,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/signals"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
-	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
@@ -1834,7 +1833,7 @@ func (a *Admission) applyListed(ctx context.Context, tx pgx.Tx, summary intake.D
 		// its own sequence fence (record.Issue.Outdates, as of an event); pre-filtering by status
 		// here to OutOfWorkflow alone left the re-entry of a child out of the workflow unreached, stranding it
 		// recorded todo at phase done under a live tree. Left to recordObservation alone, the
-		// record would move to the snapshot's status with no suspend and no linger, and the
+		// record would move to the snapshot's status with no end of its sessions and no linger, and the
 		// record's LastDispatchSeq would reach the snapshot's own sequence, so the real event, once
 		// it finally arrives, would be dropped by that same sequence fence — nothing would ever run
 		// the transition this snapshot stands in for. A snapshot no newer than the record — a
@@ -2706,7 +2705,7 @@ func (a *Admission) releaseSlots(ctx context.Context, tx pgx.Tx, issues []record
 // The cap counts the issues Legion is working on, and an issue waiting for another issue to
 // finish is not one of them, so its row goes to the line and it stands there for a row of its
 // own again. Nothing else of it moves —
-// no claim is suspended, no phase changes, no Dispatch status is written.
+// no session is ended, no phase changes, no Dispatch status is written.
 //
 // The release is one statement an issue (record.Store.ReleaseSlotForWait): the delete of the row
 // and the mark that says why are written together, so no pass can read one without the other.
@@ -4396,9 +4395,9 @@ func slottedIssues(slots []record.Slot) map[string]struct{} {
 // the gate's row (record.RecordsWritten). It answers whether it wrote anything, so the caller
 // reads the records again.
 //
-// The mark is what says a member waits for its tree's first run: a suspended member is no sign of
-// it, since an idle release and a tester between production-check looks leave the same state, and
-// only the re-admission knows which trees it left mid-phase.
+// The mark is what says a member waits for its tree's first run: a member whose sessions ended is
+// no sign of it, since a tester between production-check looks leaves the same state, and only the
+// re-admission knows which trees it left mid-phase.
 //
 // heldKeys is the promotion's own hold (promoteHolds): a root the Dispatch consumer's pending
 // Reconcile summary or the boot's catch-up still holds is passed over, as the promotion stops at
@@ -5171,26 +5170,7 @@ func (a *Admission) owedOf(ctx context.Context, tx pgx.Tx, read slotReading) ([]
 		// which is the release working rather than a worker that lost its task, and the wake
 		// brings the pod back with the one task that says so (workflow's wakeRow). One below
 		// that entry is behind like any other claim: no wake is armed for work it was never
-		// given, and sending that entry's task is what brings its pod back. The one other start
-		// of a released claim is the boot's one-time repair of a merger the `awaiting_merge`
-		// cutover left stopped (workflow's cutoverMergerRepair), which no wake would start.
-
-		// A retired claim was stopped, and two stops reach this repair: an operator's `legion
-		// claims stop`, and an agent's own report of its exit, which retires a worker's claim in
-		// the same way (api's exit, supervise's table) though no shipped agent sends one. The
-		// workflow's own retires never reach it: it retires a claim at its tree's close and at
-		// its issue's close, and each of those takes the issue out of the live records or
-		// lingers its root, which the loop above passes over already. Starting the phase again
-		// here would hand the operator back, a second later, the worker they stopped. The ways
-		// back are the workflow's own starts — the held phase's retry, the tree's re-admission —
-		// and this skip touches none of them; no operator command starts a retired phase worker
-		// at this head, and INFRA-956 is where one is added. What it costs: the issue keeps its
-		// admission slot with no worker in it until one of those starts or a person moves the
-		// issue, and a claim reading retired from an earlier run is passed over for as long as
-		// it reads so.
-		if c := run.Claim; c != nil && c.State == supervise.StateRetired {
-			continue
-		}
+		// given, and sending that entry's task is what brings its pod back.
 		if held.role == claim.RoleArchitect {
 			reached, err := a.architectReached(ctx, tx, held.issue, entry, run)
 			if err != nil {
@@ -5439,12 +5419,6 @@ func (a *operation) convergeEntries(ctx context.Context, tx pgx.Tx) error {
 // issue stood in the line's first part with the old row's place and took a slot ahead of its
 // own root.
 //
-// A row the fences keep is weighed once more, against the actual claim its payload starts
-// (record.OwedStart.Claim): a stop that outlived the row's own start ends the row too, since its
-// retry would otherwise start the stopped worker again when a slot came (stopOutlivedStart).
-// OwedStarts projects the shared task/run fence (record.OwedStart.Stands) and that claim from
-// the same payload; one batched RoleClaims call reads those kept claims after the queued rows.
-//
 // It runs before the waiting line is judged, and so before the cap loop hands out any slot
 // (promoteHolds). That is what keeps the line and this repair from disagreeing: the line offers
 // a slot to any unslotted issue that owes a start and reads no claim at all (record.Waiting), so
@@ -5458,15 +5432,11 @@ func (a *Admission) finishFencedStarts(ctx context.Context, tx pgx.Tx, issues []
 		byKey[issue.Key] = issue
 	}
 	finished := false
-	kept := make([]record.OwedStart, 0, len(facts.OwedRows))
-	tokens := make([]claim.Token, 0, len(facts.OwedRows))
 	for _, owed := range facts.OwedRows {
 		issue, recorded := byKey[owed.Issue]
 		root, rooted := byKey[issue.Tree]
 		if recorded && rooted && !record.OutOfWorkflow(issue.Status) && !root.Lingers() &&
 			owed.Generation == issue.Generation && owed.Stands {
-			kept = append(kept, owed)
-			tokens = append(tokens, owed.Claim)
 			continue
 		}
 		// No live lease holds the row (record.Store.OwedStarts), so the token it carries is
@@ -5482,75 +5452,7 @@ func (a *Admission) finishFencedStarts(ctx context.Context, tx pgx.Tx, issues []
 				"role", owed.Role, "phase", owed.Phase, "generation", owed.Generation)
 		})
 	}
-	if len(kept) == 0 {
-		return finished, nil
-	}
-	held, err := a.store.RoleClaims(ctx, tx, tokens)
-	if err != nil {
-		return finished, err
-	}
-	for _, owed := range kept {
-		if !stopOutlivedStart(held[owed.Claim], owed) {
-			continue
-		}
-		if err := a.store.FinishOutbox(ctx, tx, owed.ID, owed.LeaseToken); err != nil {
-			return finished, fmt.Errorf("finish the start %s owed a stopped worker: %w", owed.Issue, err)
-		}
-		finished = true
-		pg.OnCommit(ctx, func() {
-			a.log.Info("admission: finished a held start owed a stopped worker", "issue", owed.Issue,
-				"row", owed.ID, "role", owed.Role, "phase", owed.Phase, "generation", owed.Generation)
-		})
-	}
 	return finished, nil
-}
-
-// stopOutlivedStart says whether owed is a start the stop of its worker outlived, and so a row
-// that would only ever start a stopped worker. Its three terms together say the stop is the whole
-// of this row's story, and held, the claim as record.Store.RoleClaims reads it (nil for a role
-// the store holds no claim of), carries all three: its state, the write mark its retirement took,
-// and the task it holds. That read runs after the owed rows the fences kept, so a stop made
-// between the two reads is in the claim read here.
-//
-// That second term compares write marks and not row ids, and both sides take their numbers from
-// one sequence (store's putClaim, whose doc holds what that sequence orders and what it does
-// not): a row's write mark is the write that last set its payload, and the claim's is the write
-// that recorded its retirement. A creation time cannot stand in for it, because
-// record.Store.EnqueueStart writes the start an issue already owes as a row of its own carrying
-// the earlier row's creation time — so a start written after a stop can carry a creation time
-// from before it, which is exactly what `legion claims stop` and then `legion claims retry`,
-// with no admission pass between them, writes.
-func stopOutlivedStart(held *record.RoleClaim, owed record.OwedStart) bool {
-	// The retired state says the worker was ended.
-	if held == nil || held.State != supervise.StateRetired {
-		return false
-	}
-	// A row at or below the mark took its number before the retirement took its own (store's
-	// putClaim says what that order does and does not show of two writes in flight together),
-	// so the stop is the whole of its story: whatever it was written for, the worker it would
-	// reach is gone, and its only effect when a slot came would be to start a stopped worker.
-	//
-	// A row above the mark took its number after it, so it is the workflow's own next start of
-	// this worker — a re-admitted tree's promotion, the held phase's retry — and the row is the
-	// whole of that start. Ending it would end the way back: the issue would leave the waiting
-	// line, since the line's first part is the issues that owe a start (record.Waiting), and
-	// nothing would start that phase again, the slot repair being no backstop, as it skips a
-	// retired claim on purpose (resumeSlottedWorkers).
-	//
-	// A claim an earlier release retired carries 0, below every write mark, so none of its owed
-	// rows is ended and its stop reads as that release read it. What the rule still does not
-	// reach is an owed row a lane has already leased, which is not in this read at all
-	// (record.Store.OwedStarts).
-	if owed.WriteMark > held.RetiredAtWriteMark {
-		return false
-	}
-	// A task the claim still works would say the claim kept the work of this very row — the row
-	// gave it that task on the run above and the stop came before the claim was done with it — so
-	// the row is not simply a start the stop outlived.
-	if p := held.Pending; p != nil && p.StillWorked(owed.Generation, owed.Phase, held.State) {
-		return false
-	}
-	return true
 }
 
 // reenterStrandedChildren re-enters, at the first run of candidate's tree, every tree member

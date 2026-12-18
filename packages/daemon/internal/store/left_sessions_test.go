@@ -97,13 +97,6 @@ func forgotten(c supervise.Claim) supervise.Claim {
 	return c
 }
 
-// stoppedByPause is c suspended by the daemon, as a pause's stop suspends a claim: its session kept
-// for the launch that resumes it.
-func stoppedByPause(c supervise.Claim) supervise.Claim {
-	c.SuspendedBy = supervise.SuspendedByDaemon
-	return c
-}
-
 // A claim write that moves a claim off a session it recorded leaves that session behind: no claims
 // row names it after the write, and while the claim's issue runs, no move's row and no boot row
 // (the outbox's releaseClaim) releases the Dispatch claim it holds. So the write queues, in its
@@ -162,7 +155,7 @@ func TestEveryClaimWriteThatLeavesASessionBehindQueuesItsRelease(t *testing.T) {
 		task := func(id string) supervise.Delivery {
 			return supervise.Delivery{ID: id, Task: "test it", QueuedAt: at(1), DeliveredAt: at(2), ConfirmedAt: at(3), Generation: 1}
 		}
-		releasedHold := forgotten(holderClaim(supervise.StateSuspended, "ses-5"))
+		releasedHold := forgotten(holderClaim(supervise.StateQueued, "ses-5"))
 		releasedHold.Abandoned.Released = at(40)
 
 		for _, w := range []struct {
@@ -180,26 +173,26 @@ func TestEveryClaimWriteThatLeavesASessionBehindQueuesItsRelease(t *testing.T) {
 			{"PutClaimAndDelivery of a confirmed task in the same session", delivered(holderClaim(supervise.StateWorking, "ses-3"), task("delivery-1")), ""},
 			{"PutClaimAndDelivery of a fresh session written with its task", delivered(forgotten(holderClaim(supervise.StateQueued, "ses-3")), task("delivery-1")), "ses-3"},
 			{"PutClaim of the registration over it", put(holderClaim(supervise.StateRegistered, "ses-4")), ""},
-			{"RetireDelivery of a retirement that keeps the session", retired(holderClaim(supervise.StateRetired, "ses-4"), "delivery-1"), ""},
+			{"RetireDelivery of a retirement that keeps the session", retired(holderClaim(supervise.StateQueued, "ses-4"), "delivery-1"), ""},
 			{"PutClaimAndDelivery of a second task in the same session", delivered(holderClaim(supervise.StateWorking, "ses-4"), task("delivery-2")), ""},
-			{"RetireDelivery of a retirement written with a fresh session", retired(forgotten(holderClaim(supervise.StateRetired, "ses-4")), "delivery-2"), "ses-4"},
+			{"RetireDelivery of a retirement written with a fresh session", retired(forgotten(holderClaim(supervise.StateQueued, "ses-4")), "delivery-2"), "ses-4"},
 			{"PutClaim of the registration over the retirement", put(holderClaim(supervise.StateRegistered, "ses-5")), ""},
 			// An operator's release writes the claim through putClaim like any write, so one that
 			// moved the session would leave it behind too.
-			{"ReleaseHolds of a write that moves the session", releasedNames(forgotten(holderClaim(supervise.StateSuspended, "ses-5"))), "ses-5"},
+			{"ReleaseHolds of a write that moves the session", releasedNames(forgotten(holderClaim(supervise.StateQueued, "ses-5"))), "ses-5"},
 			{"ReleaseHolds of the release that marks the abandoned session released", releasedNames(releasedHold,
 				supervise.Hold{Kind: supervise.HoldSessionID, Name: "ses-5"}), ""},
 			{"PutClaim of the registration after the release", put(holderClaim(supervise.StateRegistered, "ses-6")), ""},
 			{"AdmitClaim that launches the claim again over the session it kept", admit(holderClaim(supervise.StateLaunching, "ses-6")), ""},
 			{"AdmitClaim that launches the claim in a fresh session", admit(forgotten(holderClaim(supervise.StateLaunching, "ses-6"))), "ses-6"},
 			{"PutClaim of the fresh session's registration", put(holderClaim(supervise.StateRegistered, "ses-7")), ""},
-			{"PutClaimTx of a pause's stop, which keeps the session", putTx(stoppedByPause(holderClaim(supervise.StateSuspended, "ses-7"))), ""},
-			{"PutClaimTx of a fresh session", putTx(forgotten(holderClaim(supervise.StateSuspended, "ses-7"))), "ses-7"},
+			{"PutClaimTx of a pause's stop, which keeps the session", putTx(holderClaim(supervise.StateQueued, "ses-7")), ""},
+			{"PutClaimTx of a fresh session", putTx(forgotten(holderClaim(supervise.StateQueued, "ses-7"))), "ses-7"},
 			{"PutClaim of the registration after it", put(holderClaim(supervise.StateRegistered, "ses-8")), ""},
 			{"PutClaimAndDeliveryTx of a pause's stop with its task, which keeps the session",
-				deliveredTx(stoppedByPause(holderClaim(supervise.StateSuspended, "ses-8")), task("delivery-3")), ""},
+				deliveredTx(holderClaim(supervise.StateQueued, "ses-8"), task("delivery-3")), ""},
 			{"PutClaimAndDeliveryTx of a fresh session written with its task",
-				deliveredTx(forgotten(holderClaim(supervise.StateSuspended, "ses-8")), task("delivery-3")), "ses-8"},
+				deliveredTx(forgotten(holderClaim(supervise.StateQueued, "ses-8")), task("delivery-3")), "ses-8"},
 		} {
 			*told = nil
 			if err := w.write(); err != nil {
@@ -324,7 +317,7 @@ func TestEveryClaimWriteThatLeavesASessionBehindQueuesItsRelease(t *testing.T) {
 		}
 		rolledBack := errors.New("the caller's transaction fails after the claim write")
 		err := Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
-			if err := s.PutClaimTx(ctx, tx, forgotten(holderClaim(supervise.StateSuspended, "ses-1"))); err != nil {
+			if err := s.PutClaimTx(ctx, tx, forgotten(holderClaim(supervise.StateQueued, "ses-1"))); err != nil {
 				return err
 			}
 			return rolledBack

@@ -225,7 +225,7 @@ func TestTheStateCountsTheClaimsTheStalePluginLaneHasLeftToRefresh(t *testing.T)
 		{issue: cfg.Project + "-4", role: claim.RoleImplementer, state: supervise.StateRegistered, counted: true},
 		{issue: cfg.Project + "-5", role: claim.RoleImplementer, state: supervise.StateIdle,
 			shape: func(c *supervise.Claim) { c.PluginContract = api.DaemonAPIVersion() }},
-		{issue: cfg.Project + "-6", role: claim.RoleImplementer, state: supervise.StateSuspended},
+		{issue: cfg.Project + "-6", role: claim.RoleImplementer, state: supervise.StateQueued},
 		{issue: cfg.Project + "-7", role: claim.RoleImplementer, state: supervise.StateIdle, counted: true,
 			shape: func(c *supervise.Claim) {
 				c.UpdateRound = supervise.PluginRoundPrefix + strconv.Itoa(api.DaemonAPIVersion())

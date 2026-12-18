@@ -156,7 +156,7 @@ func TestStartsWaitingForPodSinceDatesEachWaitFromItsFirstTry(t *testing.T) {
 
 		waiting, err := records.StartsWaitingForPodSince(ctx, tx, "LEGION")
 		must(t, err)
-		want := []WaitingStart{{Role: "critic", Since: second}, {Role: "checker", Since: first}}
+		want := []WaitingStart{{Role: "critic", Phase: true, Since: second}, {Role: "checker", Phase: true, Since: first}}
 		got := waiting[podWaitIssue]
 		if len(waiting) != 1 || len(got) != len(want) {
 			t.Fatalf("the starts of LEGION that wait for their pod are %v, want those of %s alone, %v", waiting, podWaitIssue, want)
@@ -228,8 +228,8 @@ func TestStartsWaitingForPodNamesEachStartByTheClaimItsRowActsOn(t *testing.T) {
 		waiting, err := records.StartsWaitingForPodSince(ctx, tx, "LEGION")
 		must(t, err)
 		want := []WaitingStart{
-			{Role: claim.RoleImplementer, Token: own, Slot: claim.Agent(claim.RoleImplementer), Since: at},
-			{Role: claim.RoleImplementer, Token: second, Slot: "implementer-2", Since: at},
+			{Role: claim.RoleImplementer, Token: own, Slot: claim.Agent(claim.RoleImplementer), Phase: true, Since: at},
+			{Role: claim.RoleImplementer, Token: second, Slot: "implementer-2", Phase: true, Since: at},
 		}
 		got := waiting[podWaitIssue]
 		if len(got) != len(want) {

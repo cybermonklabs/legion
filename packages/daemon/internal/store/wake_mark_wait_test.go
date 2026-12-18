@@ -104,7 +104,11 @@ func TestAMessageMarkThatWaitsOnTheClaimsRetirementAnswersNoMark(t *testing.T) {
 		t.Fatalf("the first mark answers %s, %v; want the mark it wrote, %s", got, err, standing)
 	}
 
-	c.State = supervise.StateRetired
+	// The state an earlier release stored for a retired claim, which the claims table still admits
+	// and which the mark's statement still names (MarkClaimMessageTx); no claim of this release takes
+	// it.
+	retired := supervise.ClaimState("retired")
+	c.State = retired
 	var mark time.Time
 	err := markWhileAWriteHolds(t, st, "the earlier mark", nil, func(ctx context.Context, tx pgx.Tx) error {
 		return st.PutClaimTx(ctx, tx, c)
@@ -121,7 +125,7 @@ func TestAMessageMarkThatWaitsOnTheClaimsRetirementAnswersNoMark(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := claims[0]; got.State != supervise.StateRetired || !got.MessageMarkAt.IsZero() {
+	if got := claims[0]; got.State != retired || !got.MessageMarkAt.IsZero() {
 		t.Fatalf("the claim is %s holding mark %s; want it retired holding none", got.State, got.MessageMarkAt)
 	}
 }

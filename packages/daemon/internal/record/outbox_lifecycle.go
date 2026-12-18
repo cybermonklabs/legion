@@ -261,7 +261,7 @@ type IssueWorkspaceCheck struct {
 	TreeGeneration uint64     `json:"treeGeneration"`
 	Role           claim.Role `json:"role"`
 	// Claim is the claim whose shim is asked, the live claim that works the first of the steps the
-	// check reads for (internal/daemon's checkClaim), where it is not Role's own token
+	// check reads for (internal/daemon's checkOf), where it is not Role's own token
 	// (SuperviseClaimNamed). A row that names none asks Role's own claim (ClaimOrOwn), as a row the
 	// release before wrote does. A launcher's row names none, since no claim's shim reads it. A
 	// release before this field refuses a row that carries it (DisallowUnknownFields).

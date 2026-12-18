@@ -515,8 +515,8 @@ func (r *controllerExchangeRun) leg(t *testing.T, c controllerExchangeConfigurat
 	defer l.d.stop()
 	l.d.client.Timeout = 15 * time.Minute
 	if c.resumes {
-		r.operator(l, l.controller, "resume", nil)
-		r.operator(l, l.worker, "resume", nil)
+		r.operator(l, l.controller, "retry", api.RetryRequest{})
+		r.operator(l, l.worker, "retry", api.RetryRequest{})
 		r.operator(l, l.controller, "deliver", api.DeliverRequest{Task: "Read the unchanged global-broker identity."})
 		r.operator(l, l.worker, "deliver", api.DeliverRequest{Task: "Read the unchanged global-broker identity."})
 	} else {
@@ -556,8 +556,8 @@ func (r *controllerExchangeRun) leg(t *testing.T, c controllerExchangeConfigurat
 			t.Fatal("FAIL issue-identity-preserved: configuration 3 moved the issue role")
 		}
 		first := controller.Session
-		r.suspend(l, l.controller)
-		r.operator(l, l.controller, "resume", nil)
+		r.stopClaim(l, l.controller)
+		r.operator(l, l.controller, "retry", api.RetryRequest{})
 		r.operator(l, l.controller, "deliver", api.DeliverRequest{Task: "Read the Dispatch credential after resume."})
 		resumed := r.agent(l, l.controller, "controller", controller.Generation)
 		if resumed.Session != first {
@@ -565,9 +565,8 @@ func (r *controllerExchangeRun) leg(t *testing.T, c controllerExchangeConfigurat
 		}
 		r.ownSession("controller-resume", resumed.Identity, resumed.Session)
 		observation.Resumed = &resumed.Identity
-		r.suspend(l, l.controller)
-		r.operator(l, l.controller, "forget-session", api.ForgetSessionRequest{Session: resumed.Session})
-		r.operator(l, l.controller, "resume", nil)
+		r.stopClaim(l, l.controller)
+		r.operator(l, l.controller, "retry", api.RetryRequest{FreshSession: true})
 		r.operator(l, l.controller, "deliver", api.DeliverRequest{Task: "Read the Dispatch credential after fresh replacement."})
 		fresh := r.agent(l, l.controller, "controller", resumed.Generation)
 		if fresh.Session == first {
@@ -584,8 +583,8 @@ func (r *controllerExchangeRun) leg(t *testing.T, c controllerExchangeConfigurat
 		}
 	}
 	if keep != nil {
-		r.suspend(l, l.controller)
-		r.suspend(l, l.worker)
+		r.stopClaim(l, l.controller)
+		r.stopClaim(l, l.worker)
 		*keep = l
 	} else {
 		defer func() {
@@ -730,9 +729,9 @@ func (r *controllerExchangeRun) listed(l *controllerExchangeLeg, token claim.Tok
 	return nil
 }
 
-func (r *controllerExchangeRun) suspend(l *controllerExchangeLeg, token claim.Token) {
-	r.operator(l, token, "suspend", nil)
-	r.await("claim-suspended", func() bool { return r.listed(l, token)["state"] == "suspended" })
+func (r *controllerExchangeRun) stopClaim(l *controllerExchangeLeg, token claim.Token) {
+	r.operator(l, token, "stop", nil)
+	r.await("claim-stopped", func() bool { return r.listed(l, token)["state"] == "retired" })
 }
 
 func (r *controllerExchangeRun) agent(l *controllerExchangeLeg, token claim.Token, role string, after uint64) controllerExchangeAgent {

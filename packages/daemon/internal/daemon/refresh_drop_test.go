@@ -172,9 +172,9 @@ func TestARefreshPassSpendsNoCreditOnAClaimThatLeftTheLaneSinceItsSnapshot(t *te
 		// posted is whether the first claim is posted at all, with no credit.
 		posted bool
 	}{
-		{name: "suspended since the snapshot", now: func(c supervise.Claim) supervise.Claim {
-			// A suspension lets the process go (supervise's letGo), so the claim records none.
-			c.State, c.SuspendedBy, c.Locator = supervise.StateSuspended, supervise.SuspendedByDaemon, nil
+		{name: "its session ended since the snapshot", now: func(c supervise.Claim) supervise.Claim {
+			// The end of a session lets the process go (supervise's letGo), so the claim records none.
+			c.State, c.Locator = supervise.StateQueued, nil
 			return c
 		}},
 		{name: "in a turn since the snapshot", now: func(c supervise.Claim) supervise.Claim {

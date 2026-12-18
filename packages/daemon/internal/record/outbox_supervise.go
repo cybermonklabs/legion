@@ -11,11 +11,11 @@ import (
 )
 
 // SuperviseOp identifies a worker-session operation: "start" starts, resumes, or retries the role's
-// claim; "suspend" stops its process and keeps its session; "step_stop" stops the process
-// of the step a stopped task ran and keeps its session, as a suspend does and from the same source
-// (the daemon), and is its own op because the stopped task's issue stays in the workflow, held,
-// until a later version of its plan starts the task again (workflow's stopTask); "tree_close" is
-// the tree's
+// claim; "end_session" ends its session, keeping it, and leaves the claim queued
+// (supervise.RequestEnd); "step_stop" ends the session of the step a stopped task ran in the same
+// way, and is its own op because the stopped task's issue stays in the workflow, held, until a
+// later version of its plan starts the task again (workflow's stopTask); "tree_close" is the
+// tree's
 // close — the request that ends the claim, the tree's root claim included; "issue_close" is a
 // child issue's close as done, which ends the claim as a tree close does and keeps its session, so
 // the issue's next run, should a person set it todo again, resumes each claim's session rather
@@ -162,8 +162,7 @@ type SuperviseRequest struct {
 	// the way back of 20261116234034_phase_reviewed_head deletes the key from each row before that
 	// release boots.
 	RoundNamed bool `json:"roundNamed,omitempty"`
-	// RuleResume marks the boot's resume-by-rule start, and the boot's one-time start of a merger
-	// the `awaiting_merge` cutover left released (workflow's cutoverMergerRepair). If its resumed
+	// RuleResume marks the boot's resume-by-rule start. If its resumed
 	// claim spends its launch budget, the runner finishes this row rather than retrying it as
 	// RequestRetry with fresh budgets: the failed claim stays failed for the boot report to name.
 	RuleResume bool `json:"ruleResume,omitempty"`
@@ -225,8 +224,8 @@ type SuperviseRequest struct {
 	// (ChildrenWait.Readmission, WaitedStart.Readmission). Such a start is a
 	// person's retry of its claim, and it starts the hour of the claim's failed launches over
 	// (supervise.Claim.LaunchFailureTimes): the outbox hands the
-	// re-admission to the decision that brings the claim back (supervise's RequestSpawn,
-	// RequestRuleResume and RequestRetry, which reaches a claim held for its failed launches too),
+	// re-admission to the decision that brings the claim back (supervise's RequestSpawn and
+	// RequestRetry, which reaches a claim held for its failed launches too),
 	// and the claim records it as taken with the reset, so it resets each claim once, however often
 	// the outbox attempts the row, however many of the re-admission's starts reach the claim and
 	// whatever re-admission of another issue the claim took between (supervise.Claim.Readmissions).
@@ -334,14 +333,12 @@ type SuperviseRequest struct {
 	// or a moved phase took the role over while the row waited (decision 10).
 	// A start that is no wake, and every request of another op, carries none.
 	WakeKind string `json:"wakeKind,omitempty"`
-	// StartAt is where a phase worker's start of a next change starts the working copy before its
-	// role changes a file: the task's first line names `legion working-copy`, which the role runs
-	// to start the working copy at the branch the merge moved (supervise's workingCopyLine). Every
+	// StartAt is where a phase worker's start of a next change starts the role's own working copy
+	// before its role changes a file: the task's first line names `legion working-copy`, which the
+	// role runs to start its copy at the branch the merge moved (supervise's workingCopyLine). Every
 	// start of a phase worker on a next change whose start merge names a merge
-	// (Issue.NextChangeStart) carries it until the issue's mark says a task of that generation was
-	// sent with that start (Issue.BranchStartedGeneration,
-	// workflow's started), and a start that replaces a start carrying it in the outbox carries it
-	// too (Store.EnqueueStart). Every other request carries none, a start of a next change whose
+	// (Issue.NextChangeStart) carries it (workflow's started), and a start that replaces a start
+	// carrying it in the outbox carries it too (Store.EnqueueStart). Every other request carries none, a start of a next change whose
 	// run before merged nothing in the issue's own repository among them.
 	// A release before the field refuses a row that carries it (DisallowUnknownFields), so the way
 	// back of the done-by-checks migration deletes such rows.

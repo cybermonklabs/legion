@@ -78,21 +78,23 @@ type SessionClaim struct {
 }
 
 // WaitingStart is a start row that waits because its issue's pod was built without the slot its
-// claim runs in or the role of its step, or before its `legion` could run `legion working-copy`,
-// which the start's role runs, and when that wait began: the oldest awaits_pod_since of the rows
-// that wait with that role, claim, branch and start at the branch
-// (Store.StartsWaitingForPodSince). Role is the role of the step; Token is the claim the start acts
+// claim runs in or the role of its step, or before it could tell its roles their agent session,
+// which a start of a phase needs to run `legion working-copy`, and when that wait began: the oldest
+// awaits_pod_since of the rows that wait with that role, claim, branch, start at the branch and
+// phase-ness (Store.StartsWaitingForPodSince). Role is the role of the step; Token is the claim the start acts
 // on, the claim its row names or the role's own, which the served state names it by; Slot is the
 // slot that claim runs in, by claim.ResolveSlot, a name no role need have (`implementer-2`), which
 // the walk and a launch ask the pod for; Branch is the start's task branch
 // (SuperviseRequest.Branch), "" for the issue's own; StartAt is whether the start names a start of
-// the issue's working copy at its branch (SuperviseRequest.StartAt).
+// the session's own working copy at its branch (SuperviseRequest.StartAt); Phase is whether the
+// start is of a phase (SuperviseRequest.Phase), whose task opens with `legion working-copy`.
 type WaitingStart struct {
 	Role    claim.Role
 	Token   claim.Token
 	Slot    claim.Agent
 	Branch  string
 	StartAt bool
+	Phase   bool
 	Since   time.Time
 }
 
@@ -172,9 +174,9 @@ type QueuedSupervise struct {
 }
 
 // RoleClaim is a claim as RoleRun reads it: its state, its launch (generation), the word for what
-// last failed it (failure_cause), the tree it is in, who suspended it while it is suspended, the
+// last failed it (failure_cause), the tree it is in, the
 // newest start the outbox ran against it (last_start_row), the update round it is in
-// (update_round), the write mark its retirement took (retired_at_write_mark), the phase entry
+// (update_round), the phase entry
 // it was last given work of (given_entry), the moment its agent last said it was ready
 // (last_ready), its handshake of the last entry it was queued a task of (handshake_entry,
 // handshake_generation, handshake_queued_at, handshake_confirmed_at), the moment its agent last
@@ -200,7 +202,6 @@ type RoleClaim struct {
 	Session        string
 	CompletedPhase supervise.PhaseCompletion
 	WorkRevision   supervise.WorkRevision
-	SuspendedBy    supervise.SuspendSource
 	LastStartRow   int64
 	// UpdateRound is the round the claim is in, "" when none is open: a pod round over its pod
 	// or its own plugin round (supervise.Claim.UpdateRound). A rule over a run reads it to tell
@@ -242,14 +243,6 @@ type RoleClaim struct {
 	ActivityAt             time.Time
 	ActivityBackground     bool
 	ActivityNextReminderAt time.Time
-	// RetiredAtWriteMark is the number outbox_write_mark_seq handed the write that recorded this
-	// claim's retirement (store's putClaim, whose doc holds what that sequence orders and what it
-	// does not), and 0 for a claim that has never retired and for one an earlier release retired,
-	// which recorded the moment nowhere. What it is for: its one reader weighs the write mark of a
-	// start row the issue owes against it, to tell a row the workflow wrote after the stop from one
-	// already written when the stop was recorded (admit's stopOutlivedStart). It says nothing about
-	// a claim that is not retired now, which is the only state that reader looks at.
-	RetiredAtWriteMark int64
 	// Role is the claim's own role (claims.role, supervise.Claim.Role), the role whose entries
 	// GivenEntry and Handshake are. A RoleRun read for a step of another role, which a claim whose
 	// agent works steps of two roles is, reads that role's entry through GivenEntryOf.
@@ -297,6 +290,10 @@ type RoleClaim struct {
 	ServingCheckLook supervise.CheckLook
 	Pending          *supervise.Delivery
 }
+
+// RunsNothing is whether the claim has no process of its own, running or coming up: queued,
+// failed or retired (supervise.Claim.RunsNothing, read off the state alone).
+func (c RoleClaim) RunsNothing() bool { return supervise.RunsNothingState(c.State) }
 
 // GivenEntryOf is the entry of role's last task the claim was queued (supervise.GivenEntryOf):
 // GivenEntry for the claim's own role, and what RoleEntries records of any other, 0 for a role

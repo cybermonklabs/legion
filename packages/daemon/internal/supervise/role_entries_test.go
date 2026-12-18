@@ -98,7 +98,7 @@ func TestTheRetirementOfAnotherRolesTaskMovesThatRolesEntriesAlone(t *testing.T)
 
 	h.must(RequestDeliver{Claim: testToken, Task: "review task b again", ID: "outbox:42", Row: 42,
 		Phase: phase.Reviewing, Generation: 7, Entry: 2, Role: claim.RoleReviewer})
-	h.must(RequestSuspend{Claim: testToken, Reason: "the tree of LEGION-208 lingers", By: SuspendedByDaemon})
+	h.must(RequestEnd{Claim: testToken, Reason: "the tree of LEGION-208 lingers"})
 
 	if p := h.claim().Pending; p != nil {
 		t.Fatalf("the suspension left %+v pending, want the reviewer's entry 2 retired with its phase", p)

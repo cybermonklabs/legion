@@ -137,7 +137,7 @@ func TestAPendingReportKeepsTheTesterLiveBetweenLooks(t *testing.T) {
 	if check == nil || !check.Open() || check.Looks != 1 || check.LookOpen {
 		t.Fatalf("the check after pending = %+v, want it open at look 1 with the look closed", check)
 	}
-	suspends := superviseRowsOf(t, rig.pool, "LEGION-209", "suspend")
+	suspends := superviseRowsOf(t, rig.pool, "LEGION-209", "end_session")
 	if len(suspends) != 0 {
 		t.Fatalf("suspend rows = %+v, want none while the check remains open", suspends)
 	}
@@ -244,14 +244,14 @@ func TestCheckLookEndedEndsASilentLook(t *testing.T) {
 	if !check.Open() || check.Looks != 1 || check.LookOpen {
 		t.Fatalf("the check after its look's bound = %+v, want it open at look 1 with the look ended", check)
 	}
-	if got := superviseRequests(t, rig.pool, "suspend"); len(got) != 0 {
+	if got := superviseRequests(t, rig.pool, "end_session"); len(got) != 0 {
 		t.Fatalf("suspend rows = %v, want none between looks", got)
 	}
 	if got := issueSuspensions(t, rig.pool, "LEGION-209"); len(got) != 0 {
 		t.Fatalf("issue suspensions = %+v, want ordinary idle release to decide the pod", got)
 	}
 	rig.apply("look-bound-again", intake.CheckLookEnded{Issue: "LEGION-209", Look: 1, Cause: "look bound"})
-	if got := superviseRequests(t, rig.pool, "suspend"); len(got) != 0 {
+	if got := superviseRequests(t, rig.pool, "end_session"); len(got) != 0 {
 		t.Fatalf("suspend rows after a second row of the ended look = %v, want none", got)
 	}
 }
@@ -284,14 +284,14 @@ func TestAFactOfAReplacedCheckChangesNothingOfItsSuccessor(t *testing.T) {
 	if check := productionCheck(t, rig.pool, "LEGION-209"); !check.LookOpen || check.Looks != 1 {
 		t.Fatalf("the second check after the first check's look bound = %+v, want its look 1 still open", check)
 	}
-	if got := superviseRequests(t, rig.pool, "suspend"); len(got) != 0 {
+	if got := superviseRequests(t, rig.pool, "end_session"); len(got) != 0 {
 		t.Fatalf("suspend rows after the first check's look bound = %v, want none", got)
 	}
 	rig.apply("bound", intake.CheckLookEnded{Issue: "LEGION-209", Look: 1, Cause: "look bound", OpenedAt: checkOpened})
 	if check := productionCheck(t, rig.pool, "LEGION-209"); check.LookOpen || check.Looks != 1 || !check.Open() {
 		t.Fatalf("the second check after its own look bound = %+v, want it open at look 1 with the look ended", check)
 	}
-	if got := superviseRequests(t, rig.pool, "suspend"); len(got) != 0 {
+	if got := superviseRequests(t, rig.pool, "end_session"); len(got) != 0 {
 		t.Fatalf("suspend rows after the second check's look bound = %v, want none between looks", got)
 	}
 }
@@ -344,7 +344,7 @@ func TestAReportOfAReplacedCheckIsNotRecordedOnItsSuccessor(t *testing.T) {
 	if got := superviseRequests(t, rig.pool, "issue_close")["LEGION-209/tester"]; got != closesBefore {
 		t.Fatalf("the tester's issue_close rows after the first check's report = %d, want %d: no report closed the second check", got, closesBefore)
 	}
-	if got := superviseRequests(t, rig.pool, "suspend"); len(got) != 0 {
+	if got := superviseRequests(t, rig.pool, "end_session"); len(got) != 0 {
 		t.Fatalf("suspend rows after the first check's report = %v, want none", got)
 	}
 
@@ -425,7 +425,7 @@ func TestTheTestersFailedClaimEndsItsLook(t *testing.T) {
 	if len(retired) != 1 || retired[0].Role != claim.RoleTester || retired[0].CheckLook != 1 || !retired[0].CheckOpenedAt.Equal(checkOpened) || retired[0].Reported {
 		t.Fatalf("retire_look rows = %+v, want one, unreported, of the tester's look 1 of the check opened at %s", retired, checkOpened)
 	}
-	if suspends, closes := superviseRowsOf(t, rig.pool, "LEGION-209", "suspend"), superviseRequests(t, rig.pool, "issue_close")["LEGION-209/tester"]; len(suspends) != 0 || closes != 0 {
+	if suspends, closes := superviseRowsOf(t, rig.pool, "LEGION-209", "end_session"), superviseRequests(t, rig.pool, "issue_close")["LEGION-209/tester"]; len(suspends) != 0 || closes != 0 {
 		t.Fatalf("suspend rows %+v and %d issue_close rows of the tester, want neither: the failed look ends its task, not the tester's claim", suspends, closes)
 	}
 	if got := issueSuspensions(t, rig.pool, "LEGION-209"); len(got) != 0 {
@@ -493,7 +493,7 @@ func TestACheckOpenedUnderTheTesterKeepsItWhenTheSettingGoesOff(t *testing.T) {
 	apply := applyFacts(t, rig.pool, off)
 
 	apply("pending", intake.CheckReport{Issue: "LEGION-209", Look: 1, Verdict: "pending", Summary: "not deployed yet"})
-	suspends := superviseRowsOf(t, rig.pool, "LEGION-209", "suspend")
+	suspends := superviseRowsOf(t, rig.pool, "LEGION-209", "end_session")
 	if len(suspends) != 0 {
 		t.Fatalf("suspend rows = %+v, want the checker's session to remain messageable", suspends)
 	}
@@ -521,7 +521,7 @@ func TestAReopenedRootsCheckStartsNoLookWhileItRunsAgain(t *testing.T) {
 	if _, err := rig.pool.Exec(context.Background(), "update issues set generation = 8, phase = 'admitted', issue_state = 'admitted', status = 'todo', linger_until = null where key = 'LEGION-208'"); err != nil {
 		t.Fatal(err)
 	}
-	before := len(superviseRowsOf(t, rig.pool, "LEGION-208", "suspend"))
+	before := len(superviseRowsOf(t, rig.pool, "LEGION-208", "end_session"))
 	suspensions := len(issueSuspensions(t, rig.pool, "LEGION-208"))
 
 	rig.apply("implementer-failed", failedClaim("LEGION-208", claim.RoleImplementer))
@@ -537,7 +537,7 @@ func TestAReopenedRootsCheckStartsNoLookWhileItRunsAgain(t *testing.T) {
 	if !check.Open() || check.Looks != 1 || check.LookOpen {
 		t.Fatalf("the check after its look's bound = %+v, want open at look 1 with the look ended", check)
 	}
-	if got := len(superviseRowsOf(t, rig.pool, "LEGION-208", "suspend")); got != before {
+	if got := len(superviseRowsOf(t, rig.pool, "LEGION-208", "end_session")); got != before {
 		t.Fatalf("suspend rows = %d, want %d: the look's end suspends nothing of a run", got, before)
 	}
 	if got := len(issueSuspensions(t, rig.pool, "LEGION-208")); got != suspensions {
@@ -793,7 +793,7 @@ func TestReenterChildKeepsItsOpenCheckAndItsLook(t *testing.T) {
 
 	rig.clock.now = checkOpened.Add(CheckLookBound)
 	lookWaitsWhileTheChildRuns(t, rig)
-	if suspends := superviseRowsOf(t, rig.pool, "LEGION-209", "suspend"); len(suspends) != 0 {
+	if suspends := superviseRowsOf(t, rig.pool, "LEGION-209", "end_session"); len(suspends) != 0 {
 		t.Fatalf("suspend rows = %+v, want none while the child is back in the workflow", suspends)
 	}
 	if got := issueSuspensions(t, rig.pool, "LEGION-209"); len(got) != 0 {
@@ -1451,7 +1451,7 @@ func lastOutboxID(t *testing.T, q outboxReader) int64 {
 func closeAndSuspendRows(t *testing.T, pool *pgxpool.Pool, after int64) []string {
 	t.Helper()
 	rows, err := pool.Query(context.Background(), `select issue || ' ' || kind || ' ' || payload::text from outbox where id > $1
-		and (kind in ('issue_suspend', 'dispatch_status') or (kind = 'supervise' and payload->>'op' in ('issue_close', 'suspend')))
+		and (kind in ('issue_suspend', 'dispatch_status') or (kind = 'supervise' and payload->>'op' in ('issue_close', 'end_session')))
 		order by id`, after)
 	if err != nil {
 		t.Fatalf("read the close and suspend rows: %v", err)

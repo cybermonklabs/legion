@@ -58,7 +58,7 @@
 #                                  CHECK_NOT_OPEN and records nothing; the change's next merge (part
 #                                  9) and a move to backlog (part 10, a child and then a root) leave
 #                                  that check as the change closed it, the move queuing the issue
-#                                  close and suspension rows a twin with no check queues; and the
+#                                  close and end_session rows a twin with no check queues; and the
 #                                  ready after a fresh session sends nothing of a look that ended
 #                                  (fresh session)
 #   upgrade                        c-upgrade: each part writes into the store, with the daemon

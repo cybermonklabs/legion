@@ -271,7 +271,7 @@ func (s *supervisor) podUpdateGroups(claims []supervise.Claim) ([]string, map[st
 	byIssue := map[string][]supervise.Claim{}
 	var issues []string
 	for _, c := range claims {
-		if c.Issue == "" || c.State == supervise.StateRetired {
+		if c.Issue == "" {
 			continue
 		}
 		// c is a copy of the claim in claims, so what is set on it stays in the group. Only a
@@ -1389,9 +1389,9 @@ func (s *supervision) replacePodForRound(ctx context.Context, replace podReplace
 	}
 	// While the project is paused, a claim whose machine was deciding at the read of the claims
 	// gives this replacement up, whatever the round's bound, as a replacement by issue gives itself
-	// up for any machine in a decision (issuePodKept). The decision can be the pause's own stop of
-	// that claim (supervise's suspendNow), which stops the claim's process first and writes the
-	// claim after (supervise.Deps.PauseStopped), so the claim read above can still show the
+	// up for any machine in a decision (issuePodKept). The decision can be the pause's own end of
+	// that claim's session (supervise.RequestEnd), which stops the claim's process first and writes
+	// the claim after, so the claim read above can still show the
 	// process this replacement would read the workspace through. The bound does not step over it:
 	// the pause keeps the pod so that a round past its bound does not take a pod that holds the work
 	// of a role the pause stopped. The flag is the one every machine reads
@@ -2879,7 +2879,7 @@ func (s *supervision) endRoundALaunchReplaced(ctx context.Context, issue string,
 func (s *supervision) viewsRecordRound(issue, round string) bool {
 	for _, m := range s.supervisor.supervised() {
 		c := m.Published()
-		if c.Issue == issue && c.State != supervise.StateRetired && memberOf(c, round) {
+		if c.Issue == issue && memberOf(c, round) {
 			return true
 		}
 	}
@@ -2997,9 +2997,6 @@ func (s *supervision) roundGroup(group []supervise.Claim) (read []supervise.Clai
 				viewed.ActivityKinds, viewed.ActivityNextReminderAt = nil, time.Time{}
 			}
 			busy = m.Deciding() != nil
-		}
-		if viewed.State == supervise.StateRetired {
-			continue
 		}
 		if busy {
 			deciding = append(deciding, len(read))
@@ -4024,8 +4021,7 @@ type podDrift struct {
 // The repository is asked once for the group, through the one helper every reader of the pod's
 // repository asks it by (podRepository), because it is the pod's and not the claim's: every role
 // of the issue runs in that one pod and works the one workspace its fetch cloned, so one
-// correction opens one round rather than one per claim, and the idle rule's repository hold
-// reads the pod through the same claim (podRepositoryDrifted). A runtime that answers nothing —
+// correction opens one round rather than one per claim. A runtime that answers nothing —
 // one whose processes share no such place, a pod that clones no repository — and a group no
 // claim of which records a process end the question there. A read that fails reads podUnread, as
 // a failed drift read does: a round opened on it would record no repository for its whole life,
@@ -4177,7 +4173,7 @@ func (s *supervision) waitingStartDrift(issue, pod string, waiting []record.Wait
 // and the wait a decline is read against is dated from each start it gives a reason (waitBegan), so
 // no round opens over a start whose wait goes undated.
 func waitReasons(rt runtime.Runtime, issue, pod string, start record.WaitingStart, plans podPlanRoles) runtime.DriftReasons {
-	lack := startPodLack(rt, issue, pod, start.Slot, start.Role, runsWorkingCopy(start.Branch, start.StartAt), plans)
+	lack := startPodLack(rt, issue, pod, start.Slot, start.Role, start.Phase, plans)
 	var reasons runtime.DriftReasons
 	if lack.PodLack.Any() {
 		judged, _ := plans.judged(start.Slot, start.Role)
@@ -4340,14 +4336,10 @@ type startLack struct {
 // Any reports whether the pod lacks anything of the start, so it waits for the pod's update round.
 func (l startLack) Any() bool { return l.PodLack.Any() || l.WorkingCopy }
 
-// runsWorkingCopy is whether the role of a start on branch, a task's own branch ("" for the
-// issue's own), that names a start at the issue's branch where startAt is set, runs `legion
-// working-copy`, which the first line of its task names (the outbox's workingCopyWaitsForItsPod).
-func runsWorkingCopy(branch string, startAt bool) bool { return branch != "" || startAt }
-
 // startPodLack is what the issue's live pod, still pod, lacks of a start or a claim that runs in
-// slot on a step of role, whose role runs `legion working-copy` where workingCopy is set
-// (runsWorkingCopy), as plans judges it (podPlanRoles.judged): the slot and the role the pod was
+// slot on a step of role, whose role runs `legion working-copy` where workingCopy is set — every
+// start, whose task opens with that command, since each agent session works in a copy of its own —
+// as plans judges it (podPlanRoles.judged): the slot and the role the pod was
 // built without (runtime.IssuePodRoles.PodLacks of the role the start is judged by, its slot where
 // the issue's plan defines role and slot names another role, named as the outbox names it,
 // runtime.JudgedLack), and whether its `legion` cannot run that command
@@ -4357,11 +4349,11 @@ func runsWorkingCopy(branch string, startAt bool) bool { return branch != "" || 
 // start waits for it. It is the one rule of what a pod lacks of a start's slot, role and command.
 // waitReasons reads it of a start, which opens the round and dates the wait (waitBegan), and
 // waitBegan reads it of a claim; waitingRoles and awaitingPodClaims read it, which name the wait
-// in a notice; and so does the idle release's notice (unownedPodWaiters). The walk's readers judge
-// a start by the sweep's one reading of the plan (podDrift.plans); a claim, and a start the idle
-// release names, are judged by the zero reading, by the role of the step. So one rule judges the
-// waits that are dated and the waits that are named, but each reader calls it apart: where the pod
-// is replaced between two calls, the waits one call dates and the waits another names can differ.
+// in a notice. The walk's readers judge a start by the sweep's one reading of the plan
+// (podDrift.plans); a claim is judged by the zero reading, by the role of the step. So one rule
+// judges the waits that are dated and the waits that are named, but each reader calls it apart:
+// where the pod is replaced between two calls, the waits one call dates and the waits another
+// names can differ.
 // The recorded review commits a review role's start or claim waits for are no part of it
 // (reviewCommitsLack): waitReasons reads them beside it of a start, so they open the round and
 // date its wait, reviewCommitsDrift of each claim on the pod, so they open the round, waitBegan of
@@ -4949,7 +4941,7 @@ func awaitsAnswer(c supervise.Claim, round string, clock roundClock) bool {
 // claim and each claim the round passed over that it did not wait for and that had not answered
 // (notWaitedFor), and what the read found.
 func roundAsks(c supervise.Claim, round string, clock roundClock) bool {
-	return c.Session != "" && c.State != supervise.StateFailed && c.State != supervise.StateRetired &&
+	return c.Session != "" && c.State != supervise.StateFailed &&
 		!c.LeftPodRound(round) && !c.PassedOverByRound()
 }
 

@@ -191,18 +191,18 @@ func pauseStopsReachSecondClaim(t *testing.T) {
 			ctx := context.Background()
 			st := migratedStore(t)
 			own, second := rootToken(claim.RoleImplementer), secondAgentClaimToken(t, claim.RoleImplementer)
-			put := func(token claim.Token, state supervise.ClaimState, by supervise.SuspendSource) {
+			put := func(token claim.Token, state supervise.ClaimState) {
 				t.Helper()
 				if err := st.PutClaim(ctx, supervise.Claim{Token: token, Project: "legion", Tree: rootIssue, Issue: rootIssue,
-					Role: claim.RoleImplementer, TreeEpoch: 1, Generation: 1, State: state, SuspendedBy: by}); err != nil {
+					Role: claim.RoleImplementer, TreeEpoch: 1, Generation: 1, State: state}); err != nil {
 					t.Fatalf("seed the %s claim %s: %v", state, token, err)
 				}
 			}
-			put(own, supervise.StateIdle, "")
+			put(own, supervise.StateIdle)
 			if tc.ask == nil {
-				put(second, supervise.StateIdle, "")
+				put(second, supervise.StateIdle)
 			} else {
-				put(second, supervise.StateSuspended, supervise.SuspendedByDaemon)
+				put(second, supervise.StateQueued)
 			}
 			pause, asked, err := st.Pause(ctx, PauseRequest{Project: "LEGION", By: PauseActor{Kind: PauseByOperator},
 				Reason: "the model provider is down", At: pausedAt, StopRow: claimNamingPauseStopRow})
@@ -211,9 +211,9 @@ func pauseStopsReachSecondClaim(t *testing.T) {
 			}
 			if tc.ask != nil {
 				if got := stopsAsked(asked); !slices.Equal(got, []claim.Token{own}) {
-					t.Fatalf("the pause's transaction asked %v, want the role's own claim %s alone: the second claim stood suspended when it read the claims", got, own)
+					t.Fatalf("the pause's transaction asked %v, want the role's own claim %s alone: the second claim stood queued when it read the claims", got, own)
 				}
-				put(second, supervise.StateLaunching, "")
+				put(second, supervise.StateLaunching)
 				stops := []PauseStopClaim{
 					{Claim: own, Tree: rootIssue, Issue: rootIssue, Role: claim.RoleImplementer, Generation: 1},
 					{Claim: second, Tree: rootIssue, Issue: rootIssue, Role: claim.RoleImplementer, Generation: 1},
@@ -255,7 +255,7 @@ func issueStopFencesWaitsForSecondClaim(t *testing.T) {
 	for _, c := range []struct {
 		token claim.Token
 		state supervise.ClaimState
-	}{{own, supervise.StateSuspended}, {second, supervise.StateWorking}} {
+	}{{own, supervise.StateQueued}, {second, supervise.StateWorking}} {
 		if err := st.PutClaim(ctx, supervise.Claim{Token: c.token, Project: "legion", Tree: rootIssue, Issue: rootIssue,
 			Role: claim.RoleImplementer, TreeEpoch: 1, Generation: 1, State: c.state}); err != nil {
 			t.Fatalf("seed the %s claim %s: %v", c.state, c.token, err)
@@ -291,7 +291,7 @@ func pendingTreeClaimsWaitsForSecondClaim(t *testing.T) {
 	if _, err := st.AdmitClaim(ctx, second); err != nil {
 		t.Fatalf("admit the second claim %s: %v", second.Token, err)
 	}
-	bound.State = supervise.StateRetired
+	bound.State = supervise.StateQueued
 	if err := st.PutClaim(ctx, bound); err != nil {
 		t.Fatalf("retire the own claim %s: %v", own.Token, err)
 	}

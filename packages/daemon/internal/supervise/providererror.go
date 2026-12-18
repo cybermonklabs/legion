@@ -28,6 +28,13 @@ const (
 	providerErrorRunTold = 6
 )
 
+// ProviderErrorsTold is whether the claim's run of provider-error turns has reached the count at
+// which the run is handed to Deps.ProviderErrorRunReached (providerErrorRunTold), and has not gone
+// back to zero since: the daemon has told of the outage that run is part of, so another claim's
+// run reaching the count while this one stands there is the same outage (internal/daemon's
+// outageTold).
+func (c Claim) ProviderErrorsTold() bool { return c.ProviderErrorRun >= providerErrorRunTold }
+
 // This code can arrive in a failed prompt (StreamPromptResult.Code, shimwire.PromptError.Code)
 // or in a refused turn's report (RequestTurnOutcome.Code). Oh My Pi declares it on
 // RpcPromptError.code (packages/coding-agent/src/modes/rpc/rpc-types.ts of

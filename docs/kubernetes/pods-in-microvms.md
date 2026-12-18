@@ -177,7 +177,7 @@ A launch that installs nothing replaces a live controller pod whose shape differ
 A launch that installs a stale-plugin pair replaces it only where its image differs (`podImageDrift`, [Pinning a release that drops what a running pod still uses](pinning-a-release-that-drops-what-a-running-pod-still-uses.md#pinning-a-release-that-drops-what-a-running-pod-still-uses)), and the fresh pod is built in the sandbox `type` names.
 A change of `microvm.compute_class`, `microvm.runtime_class`, `microvm.default_memory` or `microvm.metadata` moves a microVM controller pod at its next launch that installs nothing, and a change of `microvm.storage_class` or `microvm.keep_volume` alone moves no controller pod.
 Neither `canary_issues` nor a `microvm` block on a gVisor project moves it.
-To move the controller at once, stop its claim: `legion claims stop --operator-token-file <file> --claim legion-<project>-controller`, after which the daemon's controller keeper retries the retired controller.
+To move the controller at once, stop its claim: `legion claims stop --operator-token-file <file> --claim legion-<project>-controller`, after which the daemon's controller keeper launches the queued controller.
 The stop releases the claim, and the release of the controller's claim deletes its Sandbox, with its pod and its disk (`releaseControllerSandbox`, `sandbox.go`), so the keeper's launch builds a new pod in the sandbox the configuration gives the controller.
 A role launched into an issue pod that the launch keeps starts as that pod was built:
 the launcher's `--microvm` and metadata flags and the projected token are fixed when the pod is created, and nothing the daemon sends a generation depends on the sandbox.

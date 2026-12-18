@@ -49,7 +49,7 @@ Each step prints `== <step>`, what it read, and `ok <step>` or `FAIL <step>: <wh
 |`boot-on-the-image-the-run-starts-from`|the daemon loads the boot's file, seeds the task through its start path and serves|
 |`the-task-holds-unpushed-work-and-an-open-person-request`|the implementer committed work 1 and origin does not hold it; the daemon's record of the person's question is open on the person's turn; the task runs in one pod of the first image; the claim's session is recorded|
 |`part1-the-daemon-and-worker-image-upgrade-drains-the-pod`|the daemon stops and boots again on the second image while the implementer is still in its first turn; the pod keeps running on the first image and no update round opens|
-|`part1-the-task-stays-in-its-pod-on-the-first-image`|for three minutes after the first turn ends, the task stays in the same pod on the first image, its implementer is neither suspended nor failed and keeps its session, origin does not hold work 1, and no round opens|
+|`part1-the-task-stays-in-its-pod-on-the-first-image`|for three minutes after the first turn ends, the task stays in the same pod on the first image, its implementer is neither queued nor failed and keeps its session, origin does not hold work 1, and no round opens|
 |`part2-the-plan-names-a-slot-the-pod-was-built-without`|the driver gives version 2 of the plan, which changes waiting task `b` to `implementer:followup`; the daemon names that agent `implementer-2`, a slot the pod was built without, and opens an update round over the pod|
 |`part2-the-first-round-keeps-the-pod-with-unpushed-work`|the round's read finds work 1 and keeps the pod: the round ends with no replacement, the keep names the pod and the work, the pod is the same pod 15 s later, and origin does not hold work 1|
 |`part2-the-role-pushes-the-work-in-a-later-turn`|a turn that opened after the keep pushes work 1, and origin's issue branch holds it; the stand-in keeps that turn open|
@@ -68,7 +68,7 @@ Each control runs the driver again on the same cluster with `LEGION_E2E_UPGRADE_
 |:---|:---|:---|
 |`controller-minute`|the upgrade waits for the project's controller to agree its minute, which no controller of this run does|`part1-the-controller-agrees-the-upgrade-minute`|
 |`replace-unsafe`|the pod the first round keeps is deleted behind the daemon's back, a worker replaced silently while its work is not safe|`part2-the-first-round-keeps-the-pod-with-unpushed-work`|
-|`discard-task`|the operator suspends the implementer, forgets its session and resumes it while its pod stands on the first image, so the task comes back with nothing of what it did|`part2-the-task-resumes-in-its-session-with-its-work`|
+|`discard-task`|the operator asks a fresh session of the implementer (`retry --fresh-session`) while its pod stands on the first image, so the task comes back with nothing of what it did|`part2-the-task-resumes-in-its-session-with-its-work`|
 |`discard-work`|origin's issue branch is set back to the default branch as soon as the second round takes the pod, so the replacement's workspace does not hold the work|`part2-the-task-resumes-in-its-session-with-its-work`|
 
 It runs on an amd64 (x86_64) Linux host with `docker`, `go`, `git`, `jq`, `kubectl`, `curl`, `zstd`, a tar with `--zstd`, `awk`, `sha256sum` and `sha512sum`.

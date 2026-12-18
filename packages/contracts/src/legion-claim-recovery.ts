@@ -58,25 +58,24 @@ export const legionStepRole = z.string().refine(isStepRole, {
  * Leave the field out for a daemon below that entry.
  *
  * For the step's worker, compaction and fresh session check under the claim's lock that the
- * claim still works the step. A fresh session that cancels a start in flight checks at the
- * cancel, before taking the lock. If the step already moved, the daemon returns 409.
+ * claim still works the step. If the step already moved, the daemon returns 409.
  *
  * `fresh_session` has that claim leave the session it recorded behind and start again in a new
  * one, the effect `legion claims retry --fresh-session` runs for an operator. It reaches a claim
- * whose agent is registered, ready or idle, one that is suspended, failed or retired, and one
- * stored working that no process stands behind, with no suspension held over it, a root
- * architect included: one idle on the provider-error ladder, one whose agent has registered and
- * is not ready yet, a suspended one, a failed one, one an operator stopped, which retires it,
- * and a dead architect its project controller has no other recovery for. That last claim is
- * suspended where the request arrives, leaves the session it recorded behind, and is started
- * again with the task its dead turn held. The daemon tells it from a claim in a turn by reading
+ * whose agent is registered, ready or idle, one that is queued, failed or retired, and one
+ * stored working that no process stands behind, a root architect included: one idle on the
+ * provider-error ladder, one whose agent has registered and is not ready yet, one whose session
+ * the daemon ended, a failed one, one an operator stopped, which retires it, and a dead
+ * architect its project controller has no other recovery for. That last claim leaves the
+ * session it recorded behind where the request arrives, and is started again with the task its
+ * dead turn held. The daemon tells it from a claim in a turn by reading
  * the claim's process at the request: the record says `working` for both, and what the daemon
  * last heard of that process is memory a restart forgets.
  *
  * `compact` shortens the session instead, the effect `legion claims compact` runs for one: the
  * claim keeps its session, its workspace and everything it knows of its issue, and whatever task
- * it owed goes to it again. It reaches a narrower set, a claim whose agent is ready or idle and
- * no suspension is held over, since there has to be a running Oh My Pi session to ask.
+ * it owed goes to it again. It reaches a narrower set, a claim whose agent is ready or idle,
+ * since there has to be a running Oh My Pi session to ask.
  *
  * The daemon refuses each with the code and the sentence the controller reads. Each sentence says
  * what the claim is doing when the refusal is given, which operation reaches each state a caller
@@ -87,12 +86,10 @@ export const legionStepRole = z.string().refine(isStepRole, {
  * which is not read at all. Where that read found the process running and the claim is no longer
  * working when read after it (for example because the read gave the claim back from a compaction a
  * false death dropped), both doors still give `CLAIM_IN_A_TURN`, with a sentence saying the claim
- * is no longer stored working and naming its state. An agent whose claim is stored working and
- * that a suspension is held over takes that code too, in the words of the hold. No agent with no
+ * is no longer stored working and naming its state. No agent with no
  * process behind it takes it at either door, and nor does an agent whose process nobody read. Both
- * give `CLAIM_UNSETTLED` for an agent whose claim has no settled state: one queued, one with a
- * launch in flight, one a suspension is held over in any state but working, and three whose
- * claims are stored working that take this code
+ * give `CLAIM_UNSETTLED` for an agent whose claim has no settled state: one with a launch in
+ * flight, and three whose claims are stored working that take this code
  * rather than the turn's — one left working under a relaunch the daemon is pacing, one whose
  * process the runtime would not answer for, and one whose claim records no process to read. The
  * last two are left exactly as the request found them and told which read did not happen;
@@ -102,16 +99,15 @@ export const legionStepRole = z.string().refine(isStepRole, {
  * finds it, and the compaction gives `CLAIM_UNSETTLED` for an agent whose claim moved out of
  * working before the shared read (without being read as running).
  * The compaction adds three refusals of its own: `CLAIM_NOT_RUNNING` for an agent whose claim is
- * suspended, failed or retired, and for one whose claim is stored working and that no process
+ * queued, failed or retired, and for one whose claim is stored working and that no process
  * stands behind, which has no live agent to ask either; all four run no session at all and
  * `fresh_session` reaches them.
  * `CLAIM_NOT_ON_OMP` is for a role running on Claude Code, which has no Oh My Pi session; and
- * `COMPACTION_FAILED` for an ask that did not happen, an end the daemon could not write, an agent
- * that lost its process while its session was being compacted, and an end a suspension held over
- * the agent took, which suspends the agent instead. None of those four gave the agent back, so
- * none sent the task it owes. Where its read of the harness the claim's role runs on fails, a read
- * that can reach the plan of the claim's issue, the compaction answers 500 `RECORD_UNAVAILABLE` and
- * changes nothing of the claim. A registered agent no suspension is held over is the compaction's
+ * `COMPACTION_FAILED` for an ask that did not happen, an end the daemon could not write, and an
+ * agent that lost its process while its session was being compacted. None of those three gave the
+ * agent back, so none sent the task it owes. Where its read of the harness the claim's role runs
+ * on fails, a read that can reach the plan of the claim's issue, the compaction answers 500
+ * `RECORD_UNAVAILABLE` and changes nothing of the claim. A registered agent is the compaction's
  * `CLAIM_UNSETTLED` and no refusal at all for `fresh_session`. */
 export const LegionClaimRequest = z.strictObject({
   grantId: nonEmptyString,

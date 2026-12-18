@@ -46,8 +46,8 @@ import type { StallLimits } from "./stall-limits";
  *
  * The first reminder of a run is the `session_stop` continuation, which the host turns into one
  * more turn of the same session, and it is the only one of that run: every one after it is a
- * timer, so the run settles and the daemon sees the turn end, can deliver a queued task and can
- * land a held suspension. A turn the provider refused earns no continuation, since the worker
+ * timer, so the run settles and the daemon sees the turn end and can deliver a queued task.
+ * A turn the provider refused earns no continuation, since the worker
  * never read the last reminder and the next turn would be refused the same way; it earns one
  * timer instead, so a single transient refusal cannot leave the worker idle. The host's timer
  * cannot be cancelled (`SessionContext.setTimeout` returns void and there is no clearTimeout), so
@@ -441,14 +441,14 @@ export function createPhaseReminder(deps: PhaseReminderDeps): PhaseReminder {
    * What this session's claim owes, asked of the daemon and bounded. The reminder is dropped when
    * the daemon answers that the claim owes nothing — a worker whose phase has finished, whether
    * through the tool, from the shell, or by a move of the issue it did not make. It is dropped too
-   * for a claim the daemon has failed or retired: its recorded session is told that it owes
-   * nothing (`claimOwed` in `packages/daemon/internal/api/owed.go`), so no reminder is sent. A
-   * claim the daemon failed runs no further turn in this process — its retry relaunches this
-   * session in a new process, or starts a new session once the daemon's `forgetSession` has
-   * dropped this one — and a reminder written now reaches nobody who can act on it. That ends
-   * the reminding of a session whose provider refuses a turn with a status that cannot clear; a
-   * refusal that can clear fails no claim, so its reminders keep their pace. An architect's claim
-   * owes nothing by the daemon's own rule, since it works no phase of its own (`claimOwed` in
+   * for a claim the daemon has failed: its recorded session is told that it owes nothing
+   * (`claimOwed` in `packages/daemon/internal/api/owed.go`), so no reminder is sent. A claim the
+   * daemon failed runs no further turn in this process — its retry relaunches this session in a
+   * new process, or starts a new session where the retry asks for one (`--fresh-session`) — and a
+   * reminder written now reaches nobody who can act on it. That ends the reminding of a session
+   * whose provider refuses a turn with a status that cannot clear; a refusal that can clear fails
+   * no claim, so its reminders keep their pace. An architect's claim owes nothing by the daemon's
+   * own rule, since it works no phase of its own (`claimOwed` in
    * `packages/daemon/internal/api/owed.go` answers it without a read), so that answer is given
    * here and nothing is asked. An answer that could not be read is `UNREAD_CHECK`:
    * it reminds no one, and its cause goes to the log (`logUnread`). The cause of a read past the

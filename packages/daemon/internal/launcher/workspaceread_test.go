@@ -510,7 +510,7 @@ func TestAMicroVMLaunchersWorkspaceReadEndsEveryProcessItStarted(t *testing.T) {
 
 // The launcher's read counts a file a task's agent edited in its task's working copy and no jj
 // command has recorded yet, as a role's shim's read does: a task's working copy is another jj
-// workspace of the issue's clone, beside the issue's own (workspace.TaskDir), and jj counts its
+// workspace of the issue's clone, beside the issue's own (workspace.CopyDir), and jj counts its
 // working copy (working_copies()) only as its last snapshot left it, so the read records each one
 // first (workspace.SnapshotTaskWorkingCopies). A pod no claim owns, or a left pod, whose task
 // holds such an edit is then not deleted. The clean read before the edit is the row's own check

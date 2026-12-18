@@ -100,8 +100,8 @@ func (s *server) claimOwed(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		failed := held && c.State == supervise.StateFailed && (c.Session == "" || c.HoldsSession(req.SessionID))
-		retired := found && c.State == supervise.StateRetired && c.Session != "" && c.HoldsSession(req.SessionID)
-		if failed || retired {
+		ended := found && c.State == supervise.StateQueued && c.Session != "" && c.HoldsSession(req.SessionID)
+		if failed || ended {
 			s.writeAnswer(w, r, AnswerOwed, http.StatusOK, OwedResponse{})
 			return
 		}

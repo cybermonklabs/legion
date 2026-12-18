@@ -43,15 +43,14 @@ func retroTaskOfTheMerge(t *testing.T, who, task string) {
 	}
 }
 
-// suspendIdleWorker is the daemon's suspension of c, the walk's implementer, once c has ended its
-// turn and holds no task: the store holds c's claim suspended by the daemon
-// (supervise.SuspendedByDaemon), with no process and its session kept. The issue's phase is not
-// c's, so the boot's resume by rule leaves it, and the start of c's next task resumes it. The fake
-// runtime keeps no pod, so the suspension is written while no daemon runs (restartWith), and the
-// next boot restores the claim suspended. The walk forgets c's pane, which the suspension stopped,
-// until the claim's next launch (reattach).
+// suspendIdleWorker is the daemon's end of c's session, c the walk's implementer, once c has ended
+// its turn and holds no task: the store holds c's claim queued, with no process and its session
+// kept. The issue's phase is not c's, so the boot starts nothing of it, and the start of c's next
+// task launches it again over its session. The fake runtime keeps no pod, so the end is written
+// while no daemon runs (restartWith), and the next boot restores the claim queued. The walk forgets
+// c's pane, which the end stopped, until the claim's next launch (reattach).
 //
-// The suspension waits for the implementer's claim to be idle in memory and in the store, for no
+// The end waits for the implementer's claim to be idle in memory and in the store, for no
 // start of the issue to be queued, and for the architect's pane to be out of every turn of its
 // own, so it cuts off nothing in flight.
 func (r *ownerStepsRig) suspendIdleWorker(c *stepClaimant) {
@@ -65,13 +64,13 @@ func (r *ownerStepsRig) suspendIdleWorker(c *stepClaimant) {
 	architect.awaitAlone(architect.workedAlone())
 	delete(r.claims, c.token)
 	r.restartWith(func() {
-		r.exec(`update claims set state = $2, suspended_by = $3, locator = null where token = $1`,
-			string(c.token), string(supervise.StateSuspended), string(supervise.SuspendedByDaemon))
+		r.exec(`update claims set state = $2, locator = null where token = $1`,
+			string(c.token), string(supervise.StateQueued))
 	})
-	if held := r.d.claim(c.token); held.State != string(supervise.StateSuspended) || held.SuspendedBy != string(supervise.SuspendedByDaemon) ||
+	if held := r.d.claim(c.token); held.State != string(supervise.StateQueued) ||
 		held.Locator != nil || held.Pending != nil {
-		t.Fatalf("the implementer after its suspension = %s by %q, process %v, holding %+v; want it suspended by the daemon with no process and no task",
-			held.State, held.SuspendedBy, held.Locator, held.Pending)
+		t.Fatalf("the implementer after its suspension = %s, process %v, holding %+v; want it queued with no process and no task",
+			held.State, held.Locator, held.Pending)
 	}
 }
 

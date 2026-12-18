@@ -16,7 +16,7 @@
 // previous daemon began launching), and on five more children in their phases the implementer, the
 // tester, the reviewer, the merger and the implementer's retro; the daemon launches its controller
 // itself (`controller: daemon`). The proof holds each start row the outbox would run
-// (overrides.holdOutbox) and lets one through at a time, suspending each role through the
+// (overrides.holdOutbox) and lets one through at a time, stopping each role through the
 // operator's API once its first request is read, so at most three agents run at once on the
 // pod or the node: the controller, the role under read, and for a moment the one before it.
 //
@@ -1403,8 +1403,8 @@ func (l *roleProfileLeg) session(token claim.Token) string {
 	return session
 }
 
-// deliver gives c a task of the proof's own through the operator's API, the route that revives a
-// suspended claim (supervise's deliverResuming).
+// deliver gives c a task of the proof's own through the operator's API, the route that starts a
+// queued claim again.
 func (l *roleProfileLeg) deliver(c *roleProfileCheck, w *roleProfileClaim) {
 	l.operator(c, w, "deliver", api.DeliverRequest{Task: "Role profile proof " + randomSuffix(l.run.t) + ": end your turn."})
 }
@@ -1418,7 +1418,7 @@ func (l *roleProfileLeg) stopClaim(c *roleProfileCheck, w *roleProfileClaim) {
 	deadline := time.Now().Add(3 * time.Minute)
 	for time.Now().Before(deadline) {
 		state, _ := l.listed(w.token)["state"].(string)
-		if state == string(supervise.StateRetired) || state == string(supervise.StateFailed) || state == "" {
+		if state == string(supervise.StateQueued) || state == string(supervise.StateFailed) || state == "" {
 			if state != "" {
 				l.releaseCapturedIssue(w)
 			}
@@ -1430,7 +1430,7 @@ func (l *roleProfileLeg) stopClaim(c *roleProfileCheck, w *roleProfileClaim) {
 }
 
 // releaseCapturedIssue keeps a shared issue Sandbox until every selected role on it has finished
-// capture and suspension. Requests and prompt copies remain available for the later checks.
+// capture and its stop. Requests and prompt copies remain available for the later checks.
 func (l *roleProfileLeg) releaseCapturedIssue(w *roleProfileClaim) {
 	if l.run.runtime != "kubernetes" || w.issue == "" {
 		return

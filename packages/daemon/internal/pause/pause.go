@@ -111,6 +111,9 @@ type Service struct {
 	mu sync.Mutex
 	// paused is the open pause's id, 0 while the project runs. A pause's id is never 0 (bigserial).
 	paused atomic.Int64
+	// controller is the open pause's id where that pause holds the controller too
+	// (store.Pause.HoldsController), else 0 (ControllerPaused).
+	controller atomic.Int64
 	// owed is this daemon's own acts that committed and whose Effects have not run.
 	owed owedEffects
 }
@@ -207,6 +210,27 @@ func (s *Service) Paused() (int64, bool) {
 	return id, id != 0
 }
 
+// ControllerPaused is the open pause's id and true while the project is paused by a pause that
+// holds the controller too (store.Pause.HoldsController: an operator's), and 0 and false while it
+// runs or the controller's own pause stands (supervise's Deps.PausedController). The open pause
+// is read first, so a resume that cleared it, or a later pause whose id the controller's mark does
+// not hold, reads as none.
+func (s *Service) ControllerPaused() (int64, bool) {
+	id := s.paused.Load()
+	return id, id != 0 && s.controller.Load() == id
+}
+
+// hold sets the flag to pause: its id, and whether it holds the controller. The controller's mark
+// is set before the id, so no reader finds the id open with the mark of an earlier pause.
+func (s *Service) hold(pause store.Pause) {
+	if pause.HoldsController() {
+		s.controller.Store(pause.ID)
+	} else {
+		s.controller.Store(0)
+	}
+	s.paused.Store(pause.ID)
+}
+
 // Pause pauses the project for reason, by `by` (decisions 3, 20 and 24). It refuses a blank reason
 // (ErrReasonRequired), then runs the
 // store's pause transaction, which refuses a second pause with the *store.AlreadyPausedError it
@@ -252,13 +276,13 @@ func (s *Service) Pause(ctx context.Context, by store.PauseActor, reason string)
 		// during an upgrade (such a daemon takes no project hold) since this one's last Refresh, or
 		// this daemon's own pause whose outcome the store could not say: the flag holds it from now.
 		// Its owed Effects are the next Refresh's, which reads the store under the owed acts' lock.
-		s.paused.Store(standing.Standing.ID)
+		s.hold(standing.Standing)
 	}
 	if err != nil {
 		return store.Pause{}, err
 	}
 	s.owed.takePause(pause.ID)
-	s.paused.Store(pause.ID)
+	s.hold(pause)
 	if s.effects != nil {
 		s.effects.Paused(ctx, pause, asked)
 	}
@@ -325,14 +349,14 @@ func (s *Service) Resume(ctx context.Context, by store.PauseActor) (store.Pause,
 		// an upgrade since this one's last Refresh, or this daemon's own resume whose outcome the
 		// store could not say: the flag reads none from now. Its owed Effects are the next
 		// Refresh's, as for a refused pause.
-		s.paused.Store(0)
+		s.hold(store.Pause{})
 	}
 	if err != nil {
 		return store.Pause{}, nil, err
 	}
 	ended := resumed.Pause
 	s.owed.takeResume(ended.ID)
-	s.paused.Store(0)
+	s.hold(store.Pause{})
 	if s.effects != nil {
 		s.effects.Resumed(ctx, ended)
 	}
@@ -364,7 +388,7 @@ func (s *Service) Load(ctx context.Context) (store.Pause, bool, error) {
 	if err != nil {
 		return store.Pause{}, false, err
 	}
-	s.paused.Store(open.ID)
+	s.hold(open)
 	return open, found, nil
 }
 
@@ -393,7 +417,7 @@ func (s *Service) Refresh(ctx context.Context) error {
 	}
 	pauses, resumes := s.owed.due(open, found)
 	s.owed.mu.Unlock()
-	s.paused.Store(open.ID)
+	s.hold(open)
 	if s.effects == nil {
 		return nil
 	}

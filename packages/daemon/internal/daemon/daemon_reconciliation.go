@@ -464,21 +464,19 @@ func (s *supervision) reconcileOrphans(ctx context.Context) {
 }
 
 // sweepClaims is the minute sweep's list of claims, which every consumer of the sweep takes: every
-// claim live at the read, through claims_live (store.LiveClaims), and a retired entry for each
+// claim live at the read, through claims_live (store.LiveClaims), and a queued entry for each
 // machine the supervisor holds when that read returns whose token the read lacks, carrying the
 // identity its machine publishes (project, tree, issue, role, generation) and no step and no
 // activity of its own, all in token byte order.
 //
-// A token the read lacks was retired at the read, or made after it, so a claim made during the
-// read can appear a sweep early, as a retired entry. The orphan reconciliation knows every claim
-// that is not retired (knownClaims), the plugin refresh and the replacement recovery judge each
-// token by its machine as it stands when they run (refreshStalePlugins, finishReplacements), the
-// hold recovery reads each entry's hold and, where it differs, the hold its token's machine
+// A token the read lacks was made after it, so a claim made during the read can appear a sweep
+// early, as a queued entry with no process. The plugin refresh and the replacement recovery judge
+// each token by its machine as it stands when they run (refreshStalePlugins, finishReplacements),
+// the hold recovery reads each entry's hold and, where it differs, the hold its token's machine
 // publishes when it runs (reconcilePodReplacementHolds), so a machine-only entry, which carries
 // none, is judged by its machine, and the stall backstop and the silence pass judge each claim by
-// its listed state, so they pass a machine-only entry over as they pass over a retired claim. A
-// claim retired at the read and retried during the reconciliation is refreshed in that same
-// sweep: the list names its token, and the refresh judges it by its machine.
+// its listed state, so they pass a machine-only entry over as they pass over any claim that runs
+// nothing.
 func (s *supervision) sweepClaims(ctx context.Context) ([]supervise.Claim, error) {
 	live, err := s.supervisor.LiveClaims(ctx)
 	if err != nil {
@@ -500,7 +498,7 @@ func (s *supervision) sweepClaims(ctx context.Context) ([]supervise.Claim, error
 		listed[published.Token] = struct{}{}
 		claims = append(claims, supervise.Claim{
 			Token: published.Token, Project: published.Project, Tree: published.Tree, Issue: published.Issue,
-			Role: published.Role, Generation: published.Generation, State: supervise.StateRetired,
+			Role: published.Role, Generation: published.Generation, State: supervise.StateQueued,
 		})
 	}
 	slices.SortFunc(claims, func(a, b supervise.Claim) int { return strings.Compare(string(a.Token), string(b.Token)) })

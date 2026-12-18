@@ -1021,12 +1021,8 @@ func (r *Runtime) launcherBound(ctx context.Context, s *sandbox, pod *corev1.Pod
 // whose path the agent's argv names, Oh My Pi's and Claude Code's alike (systemPromptPath says
 // where it is and who can read it; runtime.SystemPromptFile why it is a file).
 //
-// The shim is told the pod's stop grace, the same TerminationGrace its launcher runs with, so the
-// wait it makes for an in-flight CodeGraph warm-up on its way out stays inside the grace after
-// which the launcher kills it. A tree role's shim is told --warm-codegraph: once its Oh My Pi has
-// started it builds the CodeGraph index of the workspace LEGION_WORKSPACE names, which
-// launchEnvironment carries for every role but the controller (issuePod.agentEnv, podkind.go),
-// whose pod has no workspace. When the launch installs a stale-plugin relaunch's pair (l.spec.Plugins
+// The shim builds no CodeGraph index: the issue's workspace, where a role starts, holds no file,
+// and each session's copy gets its index from its own `legion working-copy`. When the launch installs a stale-plugin relaunch's pair (l.spec.Plugins
 // set, LEGION-164) or the deployment names a setup command (runtime.kubernetes.setup, r.setup), the
 // agent's own argv is itself wrapped in the start script (startArgv): the shim's child is then
 // `/bin/sh -c '<script>' legion-start <n> <setup…> <agent argv…>`, which installs the pair, runs
@@ -1065,10 +1061,7 @@ func (r *Runtime) launcherBound(ctx context.Context, s *sandbox, pod *corev1.Pod
 // none: its agent opens no session socket of its own.
 func launcherCommand(l launch, r *Runtime) shimwire.LauncherStart {
 	dir := generationDir(l.spec.Generation)
-	shim := []string{r.tools.Legion, "worker-shim", connectFlag, r.streamURL, "--boot-token-file", dir + "/" + bootTokenKey, "--pod-safety", "--stop-grace", r.terminationGrace.String()}
-	if l.spec.Role != claim.RoleController {
-		shim = append(shim, "--warm-codegraph")
-	}
+	shim := []string{r.tools.Legion, "worker-shim", connectFlag, r.streamURL, "--boot-token-file", dir + "/" + bootTokenKey, "--pod-safety"}
 	// The shim is told the providers directory only where the pod mounts the providers Secret there,
 	// which it does when something needs it (mountsProviders: a provider key, a providers secret, or
 	// a session database URL key); a directory it is told and cannot read refuses its start

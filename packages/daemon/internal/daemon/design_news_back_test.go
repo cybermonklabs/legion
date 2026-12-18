@@ -87,7 +87,7 @@ func TestTheAcceptingAnswerReadsTheTasksStepsBeforeTheAcceptance(t *testing.T) {
 			}
 			r.told(reconcileRoot, record.AudienceHolder, 5)
 			r.told(reconcileChild, record.AudienceHolder, 4)
-			r.holder(reconcileRoot, claim.RoleArchitect, supervise.StateWorking, "", 0)
+			r.holder(reconcileRoot, claim.RoleArchitect, supervise.StateWorking, 0)
 
 			var drafts []memberDraft
 			r.inTx(func(tx pgx.Tx) error {

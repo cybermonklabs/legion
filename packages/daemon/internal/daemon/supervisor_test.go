@@ -312,8 +312,8 @@ func (s *relaunchingStore) ReadClaim(_ context.Context, token claim.Token) (supe
 // once restoration ends and judges generation 1's hello by that second resolve. This process
 // writes generation 1's claim before generation 2's however the claim reaches the restart:
 // supervisor.restore rewrites one stored launching, or queued after a release, to
-// StateLaunchUncertain, and one already stored StateLaunchUncertain is written by its release
-// (supervise's ReleaseUncertainLaunch), before the launch writes generation 2. Every write goes
+// StateLaunching, and one already stored StateLaunching is written by its release
+// (supervise's ReleaseUnfinishedLaunch), before the launch writes generation 2. Every write goes
 // through the Recording-wrapped store, which records generation 1's hash in this process's own
 // BootTokens though it never minted it, so the second resolve comes back Stale, refused as "stale
 // worker generation", and generation 2's own, freshly minted hello is accepted.
@@ -325,7 +325,7 @@ func TestHelloResolverResolvesAgainAfterRestorationSoARelaunchDuringTheHoldIsNot
 		err   error
 	}
 	rewrite := func(ctx context.Context, recording supervise.Store, c supervise.Claim) error {
-		c.State = supervise.StateLaunchUncertain
+		c.State = supervise.StateLaunching
 		return recording.PutClaim(ctx, c)
 	}
 	release := func(ctx context.Context, recording supervise.Store, c supervise.Claim) error {
@@ -342,7 +342,7 @@ func TestHelloResolverResolvesAgainAfterRestorationSoARelaunchDuringTheHoldIsNot
 	}{
 		{name: "generation 1 stored launching: restore's rewrite records it", seeded: supervise.StateLaunching, first: rewrite},
 		{name: "generation 1 stored queued after a release: restore's rewrite records it", seeded: supervise.StateQueued, first: rewrite},
-		{name: "generation 1 stored launch_uncertain: its release records it", seeded: supervise.StateLaunchUncertain, first: release},
+		{name: "generation 1 stored launch_uncertain: its release records it", seeded: supervise.StateLaunching, first: release},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			store := &relaunchingStore{}
@@ -539,7 +539,7 @@ func TestARegistrationInFlightWhenTheStopCutsItsLaunchShortIsRestoredAsAnUnfinis
 	if len(unfinished) != 1 || unfinished[0] != token {
 		t.Fatalf("the next boot's unfinished launches = %v, want %s", unfinished, token)
 	}
-	if restored, _ := next.Machine(token); restored.Claim().State != supervise.StateLaunchUncertain || restored.Claim().Locator != nil {
+	if restored, _ := next.Machine(token); restored.Claim().State != supervise.StateLaunching || restored.Claim().Locator != nil {
 		t.Fatalf("the next boot restored %+v, want launch_uncertain with no process", restored.Claim())
 	}
 }
@@ -586,16 +586,16 @@ func TestALiveClaimStoredWithNoProcessIsRestoredAsAnUnfinishedLaunchAndRelaunche
 				t.Fatalf("the unfinished launches = %v, want %s", unfinished, token)
 			}
 			m, _ := sup.Machine(token)
-			if c := m.Claim(); c.State != supervise.StateLaunchUncertain || c.Locator != nil || len(c.CapabilityHash) != 0 || c.Enrollment != nil {
+			if c := m.Claim(); c.State != supervise.StateLaunching || c.Locator != nil || len(c.CapabilityHash) != 0 || c.Enrollment != nil {
 				t.Fatalf("restored %+v, want launch_uncertain with no process, capability or enrollment", c)
 			}
 			store.mu.Lock()
 			written := store.claims[token]
 			store.mu.Unlock()
-			if written.State != supervise.StateLaunchUncertain || len(written.CapabilityHash) != 0 || written.Enrollment != nil {
+			if written.State != supervise.StateLaunching || len(written.CapabilityHash) != 0 || written.Enrollment != nil {
 				t.Fatalf("the store holds %+v, want launch_uncertain with no capability or enrollment", written)
 			}
-			if claims[0].State != supervise.StateLaunchUncertain || len(claims[0].CapabilityHash) != 0 || claims[0].Enrollment != nil {
+			if claims[0].State != supervise.StateLaunching || len(claims[0].CapabilityHash) != 0 || claims[0].Enrollment != nil {
 				t.Fatalf("the boot's claims hold %+v, want launch_uncertain with no capability or enrollment for its later passes", claims[0])
 			}
 

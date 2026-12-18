@@ -736,11 +736,10 @@ func TestRunReadoptsEveryClaimWithALiveLocatorOnRestart(t *testing.T) {
 }
 
 // A launch the previous daemon began and never finished has no process to re-adopt; boot launches
-// it again rather than leave a claim that waits on a process nothing knows. The previous daemon
-// left one of two rows: launching with no locator, its process (if one opened at all) never
-// recorded; or queued at the generation it had, a launch it released at boot (supervise's
-// ReleaseUncertainLaunch writes the release) and stopped before the relaunch wrote its next
-// generation (LEGION-650).
+// it again rather than leave a claim that waits on a process nothing knows: the row is launching
+// with no locator, its process (if one opened at all) never recorded. A claim the previous daemon
+// left queued is no unfinished launch: the boot's start of every queued owner of an open step
+// starts it where its step wants it.
 func TestRunLaunchesAgainALaunchThePreviousDaemonDidNotFinish(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -748,7 +747,6 @@ func TestRunLaunchesAgainALaunchThePreviousDaemonDidNotFinish(t *testing.T) {
 		state supervise.ClaimState
 	}{
 		{name: "stored launching with no process recorded", state: supervise.StateLaunching},
-		{name: "stored queued at its generation, released and never relaunched", state: supervise.StateQueued},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cfg := testConfig(t)
@@ -845,7 +843,7 @@ func TestRunRetriesAReleaseTheStoreRefusedAtTheNextOrphanSweep(t *testing.T) {
 	testwait.Eventually(t, "the store to refuse the release", func() bool {
 		return strings.Contains(logs.String(), `"msg":"supervise: release an uncertain launch`)
 	})
-	if c := storedClaim(t, cfg, token); c.State != supervise.StateLaunchUncertain || c.Locator != nil {
+	if c := storedClaim(t, cfg, token); c.State != supervise.StateLaunching || c.Locator != nil {
 		t.Fatalf("after the refused release the store holds %s with locator %+v, want launch_uncertain with none", c.State, c.Locator)
 	}
 	if spawns := rt.CallsOf("Spawn"); len(spawns) != 0 {
@@ -998,7 +996,7 @@ func TestRunBootRepairRevokesAStaleSecretBeforeItMintsAGrant(t *testing.T) {
 	if status != http.StatusForbidden || !strings.Contains(string(body), claim.InvalidSecret.Message) {
 		t.Fatalf("a stale registration secret minted a grant = %d %s, want %q", status, body, claim.InvalidSecret.Message)
 	}
-	if stored := storedClaim(t, cfg, token); stored.State != supervise.StateLaunchUncertain || len(stored.CapabilityHash) != 0 || stored.Enrollment != nil {
+	if stored := storedClaim(t, cfg, token); stored.State != supervise.StateLaunching || len(stored.CapabilityHash) != 0 || stored.Enrollment != nil {
 		t.Fatalf("the repaired store claim is %+v, want launch_uncertain with no capability or enrollment", stored)
 	}
 }
@@ -1105,7 +1103,7 @@ func TestRunPrunesTheSecretFilesOfClaimsWithNoProcess(t *testing.T) {
 	})
 	putClaim(t, cfg, supervise.Claim{
 		Token: suspended, Project: project, Tree: "LEGION-2", Issue: "LEGION-2", Role: claim.RoleArchitect, Generation: 1,
-		State: supervise.StateSuspended, Session: "ses_suspended", SessionFile: "/sessions/suspended.jsonl",
+		State: supervise.StateQueued, Session: "ses_suspended", SessionFile: "/sessions/suspended.jsonl",
 	})
 	secrets := filepath.Join(cfg.StateDir, "secrets")
 	for _, name := range []string{string(live), string(live) + "-envoy_token", string(live) + "-nats_nkey_seed", string(suspended), string(suspended) + "-envoy_token", string(suspended) + "-nats_nkey_seed", "left-by-a-crash"} {
@@ -1247,8 +1245,8 @@ func TestRunKnowsEverySuspendedClaimToTheOrphanSweep(t *testing.T) {
 		t.Fatalf("stop = %d; body %s", status, body)
 	}
 	for token, want := range map[claim.Token]supervise.ClaimState{
-		root: supervise.StateSuspended, failed: supervise.StateFailed,
-		retired: supervise.StateRetired,
+		root: supervise.StateQueued, failed: supervise.StateFailed,
+		retired: supervise.StateQueued,
 	} {
 		if c := d.claim(token); c.State != string(want) || c.Locator != nil {
 			t.Fatalf("%s is %s with locator %+v, want %s with none", token, c.State, c.Locator, want)

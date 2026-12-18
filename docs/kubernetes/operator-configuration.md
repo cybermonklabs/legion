@@ -667,9 +667,9 @@ each issue's pod (every role of it alike) and the image probe's.
   Only a boot whose time runs out on the failures fails.
 
 - An operator settles what the boot names; each `legion claims` command below also takes `--operator-token-file`.
-  For each claim in an Error line's `claims` that is not the rightful holder, the operator gives it a new session and retries it with `legion claims retry --fresh-session --claim <token>`, as its state allows.
-  A queued one launches by itself; a failed controller is retried by the controller keeper whatever failed it; and a retired one, which was stopped on purpose, takes the fresh session only when it is to run again.
-  A claim launching uncertainly takes no forget until its launch settles.
+  For each claim in an Error line's `claims` that is not the rightful holder, the operator gives it a new session and starts it in that session with `legion claims retry --fresh-session --claim <token>`, as its state allows.
+  A queued one launches by itself; a failed controller is retried by the controller keeper whatever failed it; and a retired one was stopped on purpose, so give it a fresh session only where it should run again, since the fresh session starts it.
+  A claim launching uncertainly takes no fresh session until its launch settles.
   A claim whose failure did not land is still live and takes no forget either: stop it with `legion claims stop --claim <token>` once its runtime answers, or stop its pod or pane by hand, then give it a new session or record it as the holder as below.
   A forget of a claim whose session another claim's live process runs under is refused while the listener names that session as the claim's role holder; stop that other claim first, as the refusal says (above).
   A claim named only in a line's `abandoned` needs nothing: its current session is its own, and nothing resumes or enrolls the abandoned one.

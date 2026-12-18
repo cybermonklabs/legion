@@ -161,7 +161,7 @@ func TestACheckRolesOneAttemptThatFailsEndsTheLookAndItsStartRunAgainLaunchesNot
 	putProductionCheck(t, r.pool, r.records, check)
 	r.openTree(root.Key)
 	failed := r.suspended(root.Key, root.Key, claim.RoleImplementer)
-	failed.State, failed.SuspendedBy = supervise.StateFailed, ""
+	failed.State = supervise.StateFailed
 	failed.Failure, failed.FailureCause, failed.FailedAt = "the claim failed for the test", supervise.CauseNeverRegistered, time.Now().Add(-time.Hour)
 	failed.Budgets = supervise.Budgets{LaunchFailures: 2}
 	r.admitClaims(failed)

@@ -9,14 +9,15 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// No agent is suspended or resumed on its own any more: the controller's `agents/suspend` and
-// `agents/resume` and the operator's `claims/{token}/suspend` and `claims/{token}/resume` stay
-// registered only to refuse an older caller, 410 ROUTE_REMOVED with what to do instead, as the
-// removed child route does. The refusal reads no body and changes nothing of the claim.
+// No agent is suspended, resumed or made to forget its session on its own any more: the
+// controller's `agents/suspend` and `agents/resume` and the operator's `claims/{token}/suspend`,
+// `claims/{token}/resume` and `claims/{token}/forget-session` stay registered only to refuse a
+// released caller, 410 ROUTE_REMOVED with what to do instead, as the removed child route does.
+// The refusal reads no body and changes nothing of the claim.
 func TestTheRemovedSuspensionRoutesAnswerRouteRemoved(t *testing.T) {
-	const reason = "This route is removed: no agent is suspended or resumed on its own. " +
+	const reason = "This route is removed: no agent is suspended, resumed or made to forget its session on its own. " +
 		"To stop an issue's work, move the issue to backlog in Dispatch, and back to todo to start it again. " +
-		"To end one agent, stop it; to start a failed or stopped agent again, retry it."
+		"To end one agent, stop it; to start an agent again, retry it, with a fresh session where it needs a new one."
 	h := freshSessionHarness(t, &phaseRestarter{})
 	token := readyImplementer(t, h)
 	asController := func(route string) *httptest.ResponseRecorder {
@@ -33,6 +34,7 @@ func TestTheRemovedSuspensionRoutesAnswerRouteRemoved(t *testing.T) {
 		{"/legion/v1/agents/resume", asController},
 		{"/legion/v1/operator/claims/" + string(token) + "/suspend", asOperator},
 		{"/legion/v1/operator/claims/" + string(token) + "/resume", asOperator},
+		{"/legion/v1/operator/claims/" + string(token) + "/forget-session", asOperator},
 	} {
 		t.Run(ask.route, func(t *testing.T) {
 			refusedSaying(t, ask.post(ask.route), http.StatusGone, "ROUTE_REMOVED", reason)
@@ -47,6 +49,7 @@ func TestTheRemovedSuspensionRoutesAnswerRouteRemoved(t *testing.T) {
 	for _, route := range []string{
 		"POST /legion/v1/agents/suspend", "POST /legion/v1/agents/resume",
 		"POST /legion/v1/operator/claims/{token}/suspend", "POST /legion/v1/operator/claims/{token}/resume",
+		"POST /legion/v1/operator/claims/{token}/forget-session",
 	} {
 		if _, removed := RemovedRoutes()[route]; !removed {
 			t.Errorf("RemovedRoutes holds no %s", route)

@@ -512,8 +512,8 @@ func HoldsUntakenTask(held *RoleClaim) bool {
 // it names none), since a claim behind that entry is owed its phase start, which
 // carries the news — a root's architect among them, whose start of an entry carries its summary
 // as a phase worker's carries its news; and it has not ended (ClaimEnded), since a failed or
-// retired claim is revived by its phase's own repair, whose start carries the news. A suspended
-// claim takes the news, and the start that carries it wakes the claim as any start wakes one. A
+// retired claim is revived by its phase's own repair, whose start carries the news. A queued
+// claim takes the news, and the start that carries it starts the claim as any start does. A
 // phase worker's entry is the entry of its own step's run, the run its claim works
 // (ReadOwedHolders, EntryRuns), so where two claims of one role work steps of two tasks, each is
 // weighed at its own step's entry; an architect's is its own phases row. Both readers state it

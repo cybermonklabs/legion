@@ -8,6 +8,8 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
@@ -114,15 +116,15 @@ func TestTheControllerStopsAnAgentAndRetriesIt(t *testing.T) {
 	token := readyImplementer(t, h)
 
 	wantAgentActionAnswer(t, askAgentAction(t, h, "/legion/v1/agents/stop", "LEGION-209", claim.RoleImplementer),
-		http.StatusOK, AgentActionResponse{State: "retired"})
-	if got := h.stored(token); got.State != supervise.StateRetired || got.Session != "ses_implementer" {
-		t.Fatalf("the stopped agent's claim is %s on session %q, want it retired with its session kept", got.State, got.Session)
+		http.StatusOK, AgentActionResponse{State: "queued"})
+	if got := h.stored(token); got.State != supervise.StateQueued || got.Session != "ses_implementer" {
+		t.Fatalf("the stopped agent's claim is %s on session %q, want it queued with its session kept", got.State, got.Session)
 	}
 
 	// The issue holds no admission slot here, so the phase's start waits for one and the answer
 	// names the wait (dispatch://INFRA-5649 R1).
 	wantAgentActionAnswer(t, askAgentAction(t, h, "/legion/v1/agents/retry", "LEGION-209", claim.RoleImplementer),
-		http.StatusAccepted, AgentActionResponse{State: "retired", PhaseNotRestarted: string(token) + " stays retired, and the start of its phase implementing " +
+		http.StatusAccepted, AgentActionResponse{State: "queued", PhaseNotRestarted: string(token) + " stays queued, and the start of its phase implementing " +
 			"waits for an admission slot of LEGION-209, which holds none; `read_state` (`legion claims list`) shows its state"})
 	applied := facts.recorded()
 	if len(applied) != 1 {
@@ -137,18 +139,64 @@ func TestTheControllerStopsAnAgentAndRetriesIt(t *testing.T) {
 	}
 }
 
+// The controller's stop reaches a tree root's architect whatever its tree's state, as it reaches a
+// worker: the architect of a root parked in backlog, or of a done root, is stopped, its process
+// released and its claim retired with its session kept. Nothing waits for the tree to close
+// (dispatch://INFRA-3570/comment/9310eb63-4609-47d9-ab73-acd5b9722a14).
+func TestTheControllerStopsTheArchitectOfABacklogOrDoneRoot(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		at     phase.Phase
+		status string
+	}{
+		{"parked in backlog", phase.Implementing, "backlog"},
+		{"done", phase.Done, "done"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := freshSessionHarness(t, &phaseRestarter{})
+			token, _ := h.launchIn("LEGION-208", "LEGION-208", claim.RoleArchitect)
+			h.ready(token, "ses_architect", 1)
+			h.recordIssue(record.Issue{
+				Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "LEGION-208",
+				Project: testProject, Title: "LEGION-208", Phase: tc.at, Generation: 1, Status: tc.status,
+			})
+			loc := h.stored(token).Locator
+			if loc == nil {
+				t.Fatalf("the root's architect records no process before the stop")
+			}
+			releases := len(h.runtime.CallsOf("Release"))
+
+			wantAgentActionAnswer(t, askAgentAction(t, h, "/legion/v1/agents/stop", "LEGION-208", claim.RoleArchitect),
+				http.StatusOK, AgentActionResponse{State: string(supervise.StateQueued)})
+
+			if got := h.stored(token); got.State != supervise.StateQueued || got.Locator != nil || got.Session != "ses_architect" {
+				t.Fatalf("the stopped root architect's claim is %s with process %+v on session %q, want it queued with no process and its session kept",
+					got.State, got.Locator, got.Session)
+			}
+			calls := h.runtime.CallsOf("Release")
+			if len(calls) != releases+1 || calls[len(calls)-1].Released.Claim != token || calls[len(calls)-1].Released.Locator == nil ||
+				!reflect.DeepEqual(*calls[len(calls)-1].Released.Locator, *loc) {
+				t.Fatalf("the runtime's releases after the stop are %+v, want one more, of %s's process %+v", calls[releases:], token, *loc)
+			}
+		})
+	}
+}
+
 // The retry reaches no agent in a turn, and refuses it before anything is asked in the code both
-// recoveries give a claim stored working, with nothing of the claim changed.
+// recoveries give a claim stored working, with nothing of the claim changed. The states the
+// refusal names the retry as reaching are spelled here rather than read off the route, so a route
+// that changes them fails: the asked retry reaches a claim that is queued, its session ended, or
+// failed (supervise's onAskedRetry row).
 func TestTheControllersRetryRefusesAnAgentInATurn(t *testing.T) {
 	h := freshSessionHarness(t, &phaseRestarter{})
 	token := workingImplementer(t, h)
 
 	refusedSaying(t, askAgentAction(t, h, "/legion/v1/agents/retry", "LEGION-209", claim.RoleImplementer),
 		http.StatusConflict, claimInATurn,
-		string(token)+" is stored working, and "+retryOp.name+" reaches no agent in a turn. "+retryOp.reaches+". "+wantAskAgainLater)
+		string(token)+" is stored working, and a retry reaches no agent in a turn. A retry reaches an agent that is queued or failed. "+wantAskAgainLater)
 	m, _ := h.supervisor.Machine(token)
-	if view := m.View(); view.State != supervise.StateWorking || view.SuspensionHeld {
-		t.Fatalf("after the refusal the claim is %s with a suspension held %t, want it working with none", view.State, view.SuspensionHeld)
+	if view := m.View(); view.State != supervise.StateWorking {
+		t.Fatalf("after the refusal the claim is %s, want it working", view.State)
 	}
 }
 
@@ -234,9 +282,9 @@ func TestAnArchitectsGrantIsRefusedAtEveryAgentDoor(t *testing.T) {
 				t.Fatalf("the refused request changed the claim:\nbefore %+v\nafter  %+v", before, after)
 			}
 			m, _ := h.supervisor.Machine(token)
-			if view := m.View(); view.State != before.State || view.SuspensionHeld {
-				t.Fatalf("the refused request left the claim %s with a suspension held %t, want it %s with none",
-					view.State, view.SuspensionHeld, before.State)
+			if view := m.View(); view.State != before.State {
+				t.Fatalf("the refused request left the claim %s, want it %s",
+					view.State, before.State)
 			}
 			if got := len(h.runtime.Calls()); got != calls {
 				t.Fatalf("the refused request reached the runtime: %v", h.runtime.Methods()[calls:])

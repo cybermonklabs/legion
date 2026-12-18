@@ -58,7 +58,7 @@ func TestOpenPhaseWorkerReadsEachTasksStepsAgent(t *testing.T) {
 		{
 			name:   "both tasks are open and only task b's agent is live in the round's pod",
 			aState: record.TaskRunning,
-			aClaim: supervise.StateRetired,
+			aClaim: supervise.StateQueued,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

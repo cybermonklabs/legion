@@ -530,7 +530,9 @@ func (r *outbox) reholdNotice(ctx context.Context, reported reportedNotice, reas
 	mark := reholdMark(key, notice.Resends)
 	topic := notify.RoleTopicPrefix + string(reported.architect)
 	held := r.supervisedClaim(reported.architect)
-	if !holdsRole(held) {
+	// A claim the daemon's end left queued holds its role still, so a notice waits for its next
+	// start — unless its tree is finished, when no start is coming (stoppedWithTree).
+	if !holdsRole(held) || supervise.RunsNothingState(held.State) {
 		root, lingers, err := r.issueTree(ctx, issue)
 		if err != nil {
 			return err

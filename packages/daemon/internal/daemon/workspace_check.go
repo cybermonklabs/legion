@@ -141,7 +141,7 @@ func (r *outbox) readIssueWorkspace(ctx context.Context, issue string, payload r
 
 // checkedClaim is the claim a check that a role's shim reads (payload.Launcher false) reads
 // through and tells of what it found: the claim the row names, the live claim that works the open
-// step where that is not its role's own token (checkClaim, record.SuperviseClaimNamed), else the
+// step where that is not its role's own token (checkOf, record.SuperviseClaimNamed), else the
 // role's own token (record.ClaimOrOwn), which is also what a row the release before wrote names.
 func (r *outbox) checkedClaim(issue string, payload record.IssueWorkspaceCheck) (claim.Token, error) {
 	token, err := record.ClaimOrOwn(r.project, issue, payload.Role, payload.Claim)

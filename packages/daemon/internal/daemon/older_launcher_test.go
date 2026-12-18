@@ -373,14 +373,14 @@ func resumedByAgent(call fake.Call) bool {
 // generation. It answers the second Resume. A launch that went any other way ends the test here,
 // since everything after it reads what follows that start.
 //
-// The claim is stored queued at a generation above zero, so the boot restores it launch_uncertain
-// (supervise.Claim.ReleasedLaunch), and it is released to queued before the spawn, as the daemon's
-// own path for an unfinished launch does (releaseUnfinishedClaim, launchUnfinished). That release
+// The claim is stored queued at a generation above zero, and it is released to queued before the
+// spawn, as the daemon's own path for an unfinished launch does (releaseUnfinishedClaim,
+// launchUnfinished). That release
 // keeps its session.
 func (r *olderLauncherRig) startByAgentLookup() fake.Call {
 	r.t.Helper()
-	if r.claim().State == supervise.StateLaunchUncertain {
-		if _, err := r.machine.ReleaseUncertainLaunch(r.ctx); err != nil {
+	if r.claim().State == supervise.StateLaunching {
+		if _, err := r.machine.ReleaseUnfinishedLaunch(r.ctx); err != nil {
 			r.t.Fatalf("release the claim's unfinished launch: %v", err)
 		}
 	}
@@ -829,7 +829,7 @@ func TestAForgetADaemonStopCutShortIsToldOnce(t *testing.T) {
 		}
 	}
 	r.restart()
-	if _, err := r.machine.ReleaseUncertainLaunch(r.ctx); err != nil {
+	if _, err := r.machine.ReleaseUnfinishedLaunch(r.ctx); err != nil {
 		t.Fatalf("release the claim's unfinished launch: %v", err)
 	}
 	from := len(r.rt.Calls())

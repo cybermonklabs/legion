@@ -164,11 +164,10 @@ func RunsAgain(issue Issue) bool {
 // work merged (Issue.NextChange, workflow's StartNextChange and StartRequestedChange), still open.
 // The branch row of such a generation starts from the newest merge of the run it left in the
 // issue's own repository (Issue.NextChangeStart, IssueBranchOf), from none where that run merged
-// nothing there, and while such a merge stands each start of a phase worker moves the working copy
-// to that branch until a start there has run (Issue.BranchStartedGeneration, workflow's started),
-// its first step takes no plan of an earlier generation (workflow's planFirstStep), and neither the
-// hold under an accepted ancestor nor another tree's release takes it (acceptedAncestorHolding,
-// workflow's closedTreesMember).
+// nothing there, and while such a merge stands each start of a phase worker names that branch to
+// its role (workflow's started), its first step takes no plan of an earlier generation (workflow's
+// planFirstStep), and neither the hold under an accepted ancestor nor another tree's release takes
+// it (acceptedAncestorHolding, workflow's closedTreesMember).
 func OnNextChange(issue Issue) bool {
 	return issue.NextChange != 0 && issue.NextChange == issue.Generation
 }
@@ -1245,7 +1244,7 @@ func ReadLineFacts(ctx context.Context, tx pgx.Tx, store Store, project string, 
 // release, the line, the waits, the held words — reads the one rule its reader was given rather
 // than one of its own choosing. It is how each reader of the slot rule that reads its own facts
 // sets the rule: the admission pass with its engine's (workflow.Engine.SlotRule), the engine with
-// its own (workflow's suspendedPhaseOwners), and the state projection with the one it was handed
+// its own (workflow's queuedPhaseOwners), and the state projection with the one it was handed
 // (projection.Inputs.SlotRule), which for the daemon is its own.
 func ReadLineFactsUnder(ctx context.Context, tx pgx.Tx, store Store, project string, issues []Issue, steps []DesignStep,
 	rule SlotRule,
@@ -2272,10 +2271,10 @@ func TreeLive(ctx context.Context, store Store, tx pgx.Tx, root Issue, steps []D
 // close, and the root is not itself waiting in the line for that tree to be opened (QueuedRoot).
 //
 // It is the one statement of "the tree runs", and the two readers that must agree both call it:
-// the boot's resume of a suspended phase worker (workflow's booted) and the question whether a
+// the boot's start of a queued phase worker (workflow's booted) and the question whether a
 // session's status write lands on a running tree (workflow's sessionStatusWrite). Each of them
 // acts on the tree as it stands now, and a root waiting in the line runs nothing yet: its
-// architect's first task comes with its promotion, so a suspended worker of it is not resumed,
+// architect's first task comes with its promotion, so a queued worker of it is not started,
 // and a status write on it is a person's move. The last clause is what a re-admission inside a
 // linger needs: readmit clears the linger while the lifecycle of the run that ended still
 // stands open, so the lifecycle alone would call such a root running.
