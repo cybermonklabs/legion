@@ -210,8 +210,8 @@ var _ = declareRoute(routeDecl{
 		" after the request ends, so the last store can run about " +
 		countInWords(wholeDurationUnits(keepFetchedBound+recordAnsweredBound, time.Second), "second") + " after it, the read " +
 		"applies each such answer under a claim of its own, as the read would have, and asks GitHub nothing more. " +
-		"An answer the read asked for in its own serial walk, rather than ahead of it, is not kept: the request's end " +
-		"releases that claim and stores nothing. " +
+		"An answer the read asked for in its own serial walk, rather than ahead of it, and had not finished storing " +
+		"when the request ended, is not kept: its claim is released, and the heads already stored remain. " +
 		"Each claim its holder completed or settled is also recorded for every Dispatch process, so each later read on " +
 		"any process takes the pair as answered and asks GitHub nothing about it until that hold ends: " +
 		countInWords(wholeDurationUnits(delivery.CommitPullReadStaleAfter, time.Minute), "minute") + " after the claim, or " +
