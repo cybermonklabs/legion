@@ -221,15 +221,15 @@ structure Task where
   pullMergeForward : MergeForward
   pullMergedIntoIssueBase : Bool := false
   agentHeldByChildren : Bool := false
+  /-- The task's last passed head is an ancestor of the head of the issue's base branch, from the ancestry read the
+  engine makes for attestation (LEGION, 2026-12-17 23:45Z and 2026-12-18 00:51Z, R7: "a task whose work is already on
+  main"). With the task's own pull request merged to main, the facts `onMain` reads. -/
+  passedHeadOnMain : Bool := false
   /-- The repository and number of the task's own pull request (the record's row of it, `PullRequestRowOfTask`):
   the pull request a merge of this task takes (LEGION, 2026-12-17 23:11Z: each merging task merges on its own pull
   request, and the core decides each merge from it). -/
   pullRepo : String := ""
   pullNumber : Int64 := 0
-  /-- The task's work is on main: its last passed head is an ancestor of the head of the issue's base branch, from
-  the ancestry read the engine makes for attestation (LEGION, 2026-12-17 23:45Z, R7: "a task whose work is already on
-  main"). The one fact `onMain` reads. -/
-  passedHeadOnMain : Bool := false
   deriving DecidableEq, Repr, Inhabited
 
 structure Run where

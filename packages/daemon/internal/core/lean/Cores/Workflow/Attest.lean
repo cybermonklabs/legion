@@ -20,7 +20,20 @@ def VerdictRead : String := "read"
 
 def WaitJoin : String := "join"
 def WaitAgent : String := "agent"
+/-- The wait of a task held at its merge's gate (`passAttested`), and since LEGION's decision of 2026-12-18 03:18Z only
+that. -/
 def WaitAttestation : String := "attestation"
+
+/-- The wait of an attester whose attestation returned inputs to their implementation (`returnAttested`): it waits
+until each input it returned passed again, then joins again (R7, R24). LEGION's decision of 2026-12-18 03:18Z: two wait
+kinds, so `WaitAttestation` names the merge's gate alone. -/
+def WaitReturned : String := "returned"
+
+/-- `t` waits for attestation of either kind: at its merge's gate or for the inputs it returned. Every reader of the
+wait reads both kinds, as each read the one kind before LEGION's decision of 2026-12-18 03:18Z, but `gatedPassed`, which
+reads the gate alone. -/
+def waitsAttestation (t : Task) : Bool :=
+  t.wait == WaitAttestation || t.wait == WaitReturned
 
 def EffectTell : EffectKind := "tell"
 def EffectLateReview : EffectKind := "late_review"
@@ -45,9 +58,11 @@ def isDone (t : Task) : Bool :=
   t.state == TaskVerifying || t.state == TaskDone
 
 /-- Go's `gatedPassed`: `t` merges, runs, and waits for attestation at its last step's place: each of its steps passed
-and only its merge's gate holds it (LEGION's decision of 2026-12-18 02:08Z). LEGION's words read that step's row too
-(completed, not failed, with no request for changes, as `lastStepPassed`'s gate clause does); the copy and the Go read
-the task alone, which agrees with the row wherever the copy holds a task at its gate (`GatedRows.gated_row`). -/
+and only its merge's gate holds it (LEGION's decisions of 2026-12-18 02:08Z and 03:12Z). LEGION's words: a task waiting
+at its merge's gate has its last step's row completed and, where that step attests, not failed and with no request for
+changes (an implementer's verdict is no judgement of its own work, so rule 17 moves it as it stands). The copy and the Go
+read the task alone; `GatedRows.gated_row` proves, over every event, that every task the copy holds at its gate has that
+row. -/
 def gatedPassed (t : Task) : Bool :=
   merges t && t.state == TaskRunning && t.wait == WaitAttestation && isStepPlace t t.«at» &&
     !isStepPlace t (t.«at» + 1)
@@ -776,14 +791,11 @@ def attestsInput (s : State) (w : Task) (id : String) : Bool := Id.run do
   return false
 
 /-- Go's `lastStepPassed`: the merging task `n` passed its last step: its steps passed (passed, verifying or done); it
-stands past its steps, at its retro or its merge; or it waits for attestation at its merge's gate, the row of its last
-step completed and not failed. -/
-def lastStepPassed (s : State) (n : Task) : Bool :=
-  let (step, ok) := stepAt n n.«at»
-  let row := rowAt s.rows n.id n.«at» step.role
-  stepsPassed n || ok && !isStepPlace n n.«at» ||
-    n.wait == WaitAttestation && isStepPlace n n.«at» && !isStepPlace n (n.«at» + 1) && row.completed != 0 &&
-      row.verdict != VerdictFail && row.decision.state != DecisionChangesRequested
+stands past its steps, at its retro or its merge; or it waits at its merge's gate (`gatedPassed`, LEGION's decisions of
+2026-12-18 02:08Z and 03:12Z: its last step's row completed and, where that step attests, not failed and with no request
+for changes, `GatedRows.gated_row`). -/
+def lastStepPassed (n : Task) : Bool :=
+  stepsPassed n || (stepAt n n.«at»).2 && !isStepPlace n n.«at» || gatedPassed n
 
 /-- Go's `needReady`: the need `n` lets `w` start. LEGION's rule of 2026-12-17 23:11Z (item 2), the spec's R7: "Legion
 starts a task when each task that it needs passed its last step. Where a task that it needs merges by itself, a task
@@ -793,7 +805,7 @@ itself (`merges`) and that `w` does not attest is ready once its work is on main
 `needsDone` reads it today: done, or passed on a plan that attests. -/
 def needReady (s : State) (w n : Task) : Bool :=
   if merges n && !attestsInput s w n.id then onMain n
-  else if merges n then lastStepPassed s n
+  else if merges n then lastStepPassed n
   else isDone n || s.attests && n.state == TaskPassed
 
 /-- Go's `startsReady`: `t` waits for its needs (it stands before its first step, running, waiting for nothing, with a
@@ -824,16 +836,17 @@ def mergeAttested (st : Stepping) (ti : Nat) : Bool × Stepping := Id.run do
   return ((onMain t || (passedHeadCurrent t && inputsDone st.s.tasks t && joinedCurrent st.s.tasks t &&
     taskAttested st.s t.id && attesterCovered st.s t && containsAttestationHeads st.s t)), st)
 
-/-- Go's `waitAttestation`: the task waits for its attestation. It withdraws the starts still owed at its place and
-role (entry superseded), as `enter`'s busy branch and `awaitAgent` do before a wait, since a wait's release owes a
-fresh entry (LEGION, 2026-12-16 17:05Z, on INFRA-6532's finding that an owed start outlived the occupant this
-forgets), then forgets the task's occupant. -/
-def waitAttestation (st : Stepping) (ti : Nat) : Stepping :=
+/-- Go's `waitAttestation`: the task waits with the wait `w`, at its merge's gate (`WaitAttestation`, `passAttested`)
+or for the inputs it returned (`WaitReturned`, `returnAttested`; LEGION's decision of 2026-12-18 03:18Z). It withdraws
+the starts still owed at its place and role (entry superseded), as `enter`'s busy branch and `awaitAgent` do before a
+wait, since a wait's release owes a fresh entry (LEGION, 2026-12-16 17:05Z, on INFRA-6532's finding that an owed start
+outlived the occupant this forgets), then forgets the task's occupant. -/
+def waitAttestation (st : Stepping) (ti : Nat) (w : String := WaitAttestation) : Stepping :=
   let t := st.s.tasks.getD ti default
-  if t.wait != WaitAttestation then
+  if t.wait != w then
     let st := mootOwed st (fun o => o.task == t.id && o.place == t.«at» && o.role == (stepAt t t.«at»).1.role) Core.EntrySuperseded
     let st := forgetRunningAgent st t.id
-    { st with s.tasks := putTask st.s.tasks ti { t with wait := WaitAttestation } }
+    { st with s.tasks := putTask st.s.tasks ti { t with wait := w } }
   else st
 
 /-- Go's `ownPull`: the pull request of `t`'s own branch, which a review round counted on `t` reads.

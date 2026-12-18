@@ -15,9 +15,11 @@ request (`onMainByOwnPullRequest`) is main's: the report is refused (FAILED_INPU
 
 The theorems, each over every state the statement reads:
 
-- `revocable_iff`: the inputs the revoke sends back are exactly those whose steps passed and whose own pull request did
-  not merge to main: it did not merge, or merged into another issue's branch, which is no merge of the task's work (the
-  spec's R24 at v105, 2026-12-17 04:15Z). `Rows.returnInputs_spec` (`Rows/Inputs.lean`) states the return of exactly
+- `revocable_iff`: the inputs the revoke sends back are exactly those whose steps passed, or that wait at their merge's
+  gate having passed them (`gatedPassed`, LEGION's decision of 2026-12-18 02:08Z), and whose work is not on main: their
+  own pull request did not merge to main (it did not merge, or merged into another issue's branch, which is no merge
+  of the task's work, the spec's R24 at v105) and their last passed head is no ancestor of the base branch's head
+  (`passedHeadOnMain`, LEGION's decisions of 2026-12-17 23:45Z and 2026-12-18 00:51Z). `Rows.returnInputs_spec` (`Rows/Inputs.lean`) states the return of exactly
   those inputs (`Goes`), each returned with its start owed or held and every other task as it was; clause 23 of
   `valid_report_advances` (`ReturnsInputs`, `InputReturn`) states it inside a report. `revoke_skips_merged`
   (`MergedGate.lean`): a task that stands as on main is never returned by the revoke.
@@ -48,12 +50,14 @@ namespace Workflow.RevokeRules
 open Workflow SettleAttest
 
 theorem revocable_iff (X : Task) :
-    revocable X = true ↔ (X.state = TaskPassed ∨ X.state = TaskVerifying ∨ X.state = TaskDone) ∧
-      (X.pullState ≠ PullRequestMerged ∨ X.pullMergedIntoIssueBase = true) := by
-  unfold revocable stepsPassed onMainByOwnPullRequest
-  cases X.pullMergedIntoIssueBase <;>
+    revocable X = true ↔ ((X.state = TaskPassed ∨ X.state = TaskVerifying ∨ X.state = TaskDone) ∨
+        gatedPassed X = true) ∧
+      (X.pullState ≠ PullRequestMerged ∨ X.pullMergedIntoIssueBase = true) ∧ X.passedHeadOnMain = false := by
+  unfold revocable inputPassed stepsPassed onMain onMainByOwnPullRequest
+  cases X.pullMergedIntoIssueBase <;> cases X.passedHeadOnMain <;>
     simp only [Bool.and_eq_true, Bool.or_eq_true, beq_iff_eq, Bool.not_eq_true', beq_eq_false_iff_ne, ne_eq, or_assoc,
-      Bool.not_false, Bool.not_true, Bool.and_true, Bool.and_false, Bool.false_eq_true, or_false, or_true, and_true]
+      Bool.not_false, Bool.not_true, Bool.and_true, Bool.and_false, Bool.false_eq_true, or_false, or_true, and_true,
+      Bool.or_false, Bool.or_true, Bool.not_or, and_false, Bool.true_eq_false, not_false_eq_true, and_self]
 
 theorem returnAttested_claims (st : Stepping) (ti : Nat) (c : Handoff) (ha : st.s.attests = true)
     (himp : implements (st.s.tasks.getD ti default) = false)
@@ -168,25 +172,34 @@ the attester keeps no start owed at its place and role, and each revoked input's
 step, or held there. -/
 
 /-- The revoked input `X` as the step leaves it, `Y` in the state `s`: the same id and line, at `X`'s last
-implementation step, running or waiting for its children, and its start owed there (`OwedAt`) or held, in a wait for
-its agent (R7's held start) or for its children. -/
+implementation step, running or waiting for its children, its start owed there (`OwedAt`) or held, in a wait for its
+agent (R7's held start) or for its children, and waiting for nothing, for its agent, or for its children (so not at
+its merge's gate, `gatedPassed`, LEGION's decision of 2026-12-18 02:08Z). -/
 def Started (X : Task) (s : State) (Y : Task) : Prop :=
   Y.id = X.id ∧ Y.line = X.line ∧ Y.«at» = lastImplementation X ∧
     (Y.state = TaskRunning ∨ Y.state = TaskAwaitingChildren) ∧
-    (OwedAt s Y ∨ Y.wait = WaitAgent ∨ Y.state = TaskAwaitingChildren)
+    (OwedAt s Y ∨ Y.wait = WaitAgent ∨ Y.state = TaskAwaitingChildren) ∧
+    (Y.wait = "" ∨ Y.wait = WaitAgent ∨ Y.state = TaskAwaitingChildren)
 
-/-- A started input runs or waits for its children, so its steps have not passed: a later return skips it. -/
+/-- A started input runs or waits for its children, so its steps have not passed, nor does it wait at its merge's
+gate: a later return skips it. -/
 theorem Started.not_revocable {X Y : Task} {s : State} (h : Started X s Y) : revocable Y = false := by
   have hp : stepsPassed Y = false := by
     unfold stepsPassed
     rcases h.2.2.2.1 with hs | hs <;> rw [hs] <;> decide
-  unfold revocable
-  rw [hp]
+  have hg : gatedPassed Y = false := by
+    unfold gatedPassed
+    rcases h.2.2.2.2.2 with hw | hw | hs
+    · rw [hw]; simp [WaitAttestation]
+    · rw [hw]; simp [WaitAgent, WaitAttestation]
+    · rw [hs]; simp [TaskAwaitingChildren, TaskRunning]
+  unfold revocable inputPassed
+  rw [hp, hg]
   rfl
 
 theorem Started.owed {X Y : Task} {s s' : State} (h : Started X s Y) (ho : OwedAt s' Y ↔ OwedAt s Y) :
     Started X s' Y :=
-  ⟨h.1, h.2.1, h.2.2.1, h.2.2.2.1, h.2.2.2.2.imp_left ho.2⟩
+  ⟨h.1, h.2.1, h.2.2.1, h.2.2.2.1, h.2.2.2.2.1.imp_left ho.2, h.2.2.2.2.2⟩
 
 /-- A retro hold applies only where `heldBefore` holds the task: at its retro, or at a merge beside no retro. -/
 theorem retroHold_held {s : State} {t : Task} (h : (retroHoldOf s t).2 = true) : (heldBefore t).2 = true := by
@@ -236,8 +249,8 @@ theorem entry_owedAt_other {B : Stepping} {i : Nat} {T' : Task} {mb : Bool} {c :
   · exact same (h1 hh) rfl
 
 /-- An entry at a step that is no hold point, no acceptance and no merge leaves the entered task with its id, line and
-place, in its state or waiting for its children, and its start owed there (the ready case, `OwedAt`) or held, waiting
-for its agent or for its children. -/
+place, in its state or waiting for its children, its start owed there (the ready case, `OwedAt`) or held, waiting for
+its agent or for its children, and waiting as it did, for its agent, or for its children. -/
 theorem entry_started {B : Stepping} {i : Nat} {T' : Task} {mb : Bool} {c : Handoff} {reason : String}
     {ended : Notice} {suffix : List Effect} {s' : State} {effs : List Effect}
     (h : Entry B i T' mb c reason ended suffix s' effs) (hi : i < B.s.tasks.length) (hhp : ¬ HoldPoint T')
@@ -246,6 +259,8 @@ theorem entry_started {B : Stepping} {i : Nat} {T' : Task} {mb : Bool} {c : Hand
       (s'.tasks.getD i default).«at» = T'.«at» ∧
       ((s'.tasks.getD i default).state = T'.state ∨ (s'.tasks.getD i default).state = TaskAwaitingChildren) ∧
       (OwedAt s' (s'.tasks.getD i default) ∨ (s'.tasks.getD i default).wait = WaitAgent ∨
+        (s'.tasks.getD i default).state = TaskAwaitingChildren) ∧
+      ((s'.tasks.getD i default).wait = T'.wait ∨ (s'.tasks.getD i default).wait = WaitAgent ∨
         (s'.tasks.getD i default).state = TaskAwaitingChildren) := by
   have hout : ∀ {next : State} {last : Core.EffectID} {ra : List AgentOccupant} {pre suf : List Effect},
       EntryOutput next last ra pre suf s' effs → s'.owed = next.owed :=
@@ -268,7 +283,7 @@ theorem entry_started {B : Stepping} {i : Nat} {T' : Task} {mb : Bool} {c : Hand
       (fun hb => And.intro (h5 hh hc hacc hb) (And.intro (h6 hh hc hacc hb) (h7 hh hc hacc hb)))
       (fun ho => ?_) (fun hr => ?_)
     · rw [hget _ ho rfl, hw]
-      exact ⟨rfl, rfl, rfl, Or.inl rfl, Or.inr (Or.inl rfl)⟩
+      exact ⟨rfl, rfl, rfl, Or.inl rfl, Or.inr (Or.inl rfl), Or.inr (Or.inl rfl)⟩
     · obtain ⟨i5, i6, i7⟩ := hr
       refine by_bool (fun ht => And.intro ht (i5 ht)) (fun ht => And.intro (i6 ht) (i7 ht)) (fun hq => ?_)
         (fun hr => ?_)
@@ -277,12 +292,12 @@ theorem entry_started {B : Stepping} {i : Nat} {T' : Task} {mb : Bool} {c : Hand
         refine by_bool (fun ht => And.intro ht (j6 ht)) j7 (fun hq => ?_) (fun ho => ?_)
         · exact absurd hq.1 (by simp [hmer])
         · rw [hget _ ho rfl, hw]
-          refine ⟨rfl, rfl, rfl, Or.inl rfl, Or.inl ?_⟩
+          refine ⟨rfl, rfl, rfl, Or.inl rfl, Or.inl ?_, Or.inl rfl⟩
           unfold OwedAt
           rw [hout ho]
           exact ⟨_, List.mem_append_right _ (List.mem_singleton_self _), rfl, rfl, rfl⟩
   · rw [hget _ (h2 hh hc) rfl]
-    exact ⟨rfl, rfl, rfl, Or.inr rfl, Or.inr (Or.inr rfl)⟩
+    exact ⟨rfl, rfl, rfl, Or.inr rfl, Or.inr (Or.inr rfl), Or.inr (Or.inr rfl)⟩
 
 /-- The attestation wait of a task that did not wait for it already leaves it owed no start at its place and role. -/
 theorem waitAttestation_owed (st : Stepping) (ti : Nat)
@@ -441,11 +456,15 @@ theorem revokeInv_step {st W q : Stepping} {T : Task} {ti : Nat} {done : List St
   have hmid : (returnedInput q.s a).id = (q.s.tasks.getD (taskIndex q.s.tasks a).1 default).id := rfl
   have hYk : Started (W.s.tasks.getD (taskIndex q.s.tasks a).1 default) { E.s with agentWaiters := ws }
       (E.s.tasks.getD (taskIndex q.s.tasks a).1 default) := by
-    obtain ⟨s1, s2, s3, s4, s5⟩ := hS
-    refine ⟨s1.trans (by rw [hmoved]), s2.trans (by rw [hmoved]), s3.trans (by rw [hmoved]), ?_, s5⟩
-    rcases s4 with h | h
-    · exact Or.inl (h.trans (by rw [hmoved]))
-    · exact Or.inr h
+    obtain ⟨s1, s2, s3, s4, s5, s6⟩ := hS
+    refine ⟨s1.trans (by rw [hmoved]), s2.trans (by rw [hmoved]), s3.trans (by rw [hmoved]), ?_, s5, ?_⟩
+    · rcases s4 with h | h
+      · exact Or.inl (h.trans (by rw [hmoved]))
+      · exact Or.inr h
+    · rcases s6 with h | h | h
+      · exact Or.inl (h.trans rfl)
+      · exact Or.inr (Or.inl h)
+      · exact Or.inr (Or.inr h)
   have htransport : ∀ j, j < q.s.tasks.length → j ≠ (taskIndex q.s.tasks a).1 →
       ∀ X, Started X q.s (q.s.tasks.getD j default) →
       Started X { E.s with agentWaiters := ws } (E.s.tasks.getD j default) := by

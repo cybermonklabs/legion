@@ -359,7 +359,9 @@ theorem startReady_keeps (st : Stepping) (h : AgentInv st.s) : AgentInv (startRe
   · rename_i hr
     simp only [Bool.or_eq_true, Bool.not_eq_true', not_or, Bool.not_eq_false] at hr
     have hlt : (taskIndex b.s.tasks t.id).1 < b.s.tasks.length := (C5Frames.taskIndex_found hr.2).1
-    exact (enter_keeps rfl hlt false default "" default (by rw [emit_eq]; exact hb)).1
+    have he : AgentInv (emit b (startEffect st.s t)).2.s := by rw [emit_eq]; exact hb
+    exact (enter_keeps (B := (emit b (startEffect st.s t)).2) (by rw [emit_eq]) (by rw [emit_eq]; exact hlt)
+      false default "" default he).1
 
 /-- A whole `Settle` keeps the invariant, where every move on keeps it: the attestations' settle, the run end, the
 release of held retros, the join of the carried joins, the return pass and the start pass, in that order. -/

@@ -251,7 +251,7 @@ theorem merged_gate_takes_merge (x : Stepping) (j : Nat) (c : Handoff) (n : Noti
   have hout := h5 (by rw [hrh]; exact hhold)
     (by
       unfold childrenHold
-      split <;> simp [hm'.1, hm'.2])
+      simp [hm'.1, hm'.2])
     (by rw [hph]; decide)
     (fun hb => hb.2.2.1 hph)
     (by
@@ -263,9 +263,13 @@ theorem merged_gate_takes_merge (x : Stepping) (j : Nat) (c : Handoff) (n : Noti
   refine ⟨?_, ?_, ?_⟩
   · rw [hs']
     simp only [List.getD_eq_getElem?_getD, List.getElem?_set_self hlen, Option.getD_some]
-    split <;> rw [othersMerged_set _ _ _ (by rw [hid]; split <;> rfl)] <;>
-      exact congrArg (fun b => if b = true then TaskVerifying else TaskDone)
-        (othersMerged_congr _ (by rw [hB]) (by rw [hB]))
+    have key : ∀ W : Task, W.id = T.id → W.line = T.line →
+        othersMerged ((passAttested x j).2.s.tasks.set j W) W = othersMerged (passAttested x j).2.s.tasks T :=
+      fun W h1 h2 => by
+        rw [othersMerged_set _ _ _ (by rw [hid, h1])]
+        exact othersMerged_congr _ h1 h2
+    rw [key]
+    all_goals first | rfl | (split <;> rfl)
   · rw [he']
     refine ⟨_, List.mem_append_left _ (List.mem_append_right _ (List.mem_singleton_self _)), rfl, rfl, ?_⟩
     split <;> rfl

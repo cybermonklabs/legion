@@ -363,6 +363,10 @@ theorem awaitingChildren_ne_running : TaskAwaitingChildren ≠ TaskRunning := by
 theorem verifying_ne_running : TaskVerifying ≠ TaskRunning := by
   unfold TaskVerifying TaskRunning; decide
 
+/-- The state a take leaves its task in, verifying or done, is no running. -/
+theorem take_ne_running (b : Bool) : (if b = true then TaskVerifying else TaskDone) ≠ TaskRunning := by
+  cases b <;> decide
+
 /-- `startedAgents` puts in at most one occupant, of its task. -/
 theorem startedAgents_cases (s : State) (t : Task) (step : LineStep) (claim : String) :
     startedAgents s t step claim = s.runningAgents ∨
@@ -481,11 +485,7 @@ theorem move_entry_keeps {B : Stepping} {i : Nat} {T' : Task}
     subst hs
     exact entered_quiet (frame _ (by exact hwid) rfl rfl rfl (owedFilter _ mOwed [] (by simp)
       (by rw [List.append_nil]))) (Or.inl (by simp only; rw [hleft])) hsnap hap
-      (notRunning _ (by
-        dsimp only
-        split
-        · exact verifying_ne_running
-        · show TaskDone ≠ TaskRunning; unfold TaskDone TaskRunning; decide))
+      (notRunning _ (take_ne_running _))
   have htk' : ((stepAt T' T'.«at»).fst.phase == Merging && takesMergeAtMove working waiting) = false := by
     simpa using htk
   -- a merge already made into the issue's base

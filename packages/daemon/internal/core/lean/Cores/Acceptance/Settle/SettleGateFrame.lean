@@ -12,11 +12,11 @@ attestation), and `SettleChain` starts with the rounds whole (`RoundsWrite`); bo
 change, the effects are numbered from the last one, and each is an ancestry read or an input head's passed message told
 once). The chain is the copy's settle (`SettleAttest.chain_is_the_copy`).
 
-`gateBase` is `gateCase` (m waits for attestation at its last step before its merge, its row completed) with `m`
-needing `p`, which passed and is not attested (its tester's step has no pass), so the gate, which reads the tasks `m`
-reads (LEGION's decision of 2026-12-17 23:45Z), is shut; a read of `m`'s own head `h` standing, a core-owned held start
-of `o` (episode 3) and the allocator at 3. The copy's settle of the attestations changes nothing there (`base_facts`).
-The read of `h` stands
+`gateBase` is `gateCase` (m waits for attestation at its last step before its merge, its row completed) with `q`, which
+needs `m` and whose tester's step attests it with no pass yet, so `m` is not attested and its gate is shut (the gate no
+longer waits for a task `m` does not read, such as `o`: LEGION's decision of 2026-12-17 23:45Z); a read of `m`'s own
+head `h` standing, a core-owned held start of `o` (episode 3) and the allocator at 3. The copy's settle of the
+attestations changes nothing there (`base_facts`). The read of `h` stands
 because a task that waits at the merge's gate whose read is due and can never be asked, no run of it standing, is
 returned by the settle's last pass (LEGION's decision of 2026-12-17 08:05Z), and this module reads a shut gate the
 later passes keep. Each planted output below changes one field the held move does not write, and the statements
@@ -43,21 +43,19 @@ def w0 : AgentWaiter :=
   { generation := 0, task := "o", place := 1, role := Implementer, claim := "c", agent := "a", claimAgent := "a",
     since := 1, episode := 3, childrenHeld := false, start := default }
 
-/-- Task `p`: passed at `hp`, its own head's read standing, its tester's step attesting it with no pass yet. -/
-def pTask : Task :=
+/-- Task `q`: needs `m`, and runs its tester's step, which attests `m`, with no pass yet. -/
+def qTask : Task :=
   { (default : Task) with
-    id := "p", «at» := 2, state := TaskPassed, passedHead := "hp", joinedHead := "hp"
-    joinedInputs := [{ key := "head:p", head := "hp" }]
-    line := [dupStep, { (default : LineStep) with phase := Testing, role := Tester, attests := true }] }
+    id := "q", «at» := 1, state := TaskRunning, needs := ["m"]
+    line := [{ (default : LineStep) with phase := Testing, role := Tester, attests := true }] }
 
-/-- `gateCase` with an issue key and owner, `m` needing `p` and a read of `m`'s own head `h` standing, `o` waiting for
-its agent with its held start `w0`, the allocator at 3. -/
+/-- `gateCase` with an issue key and owner, a read of `m`'s own head `h` standing, `o` waiting for its agent with its
+held start `w0`, `q` attesting `m`, the allocator at 3. -/
 def gateBase : Stepping :=
   { gateCase with
     s.issue := "L-7", s.owner := "L-1/architect", s.agentWaiters := [w0], s.lastEffect := 3,
-    s.tasks := [{ gateCase.s.tasks.getD 0 default with
-                  needs := ["p"], joinedHead := "h", joinedInputs := [{ key := "head:m", head := "h" }] },
-      { gateCase.s.tasks.getD 1 default with wait := WaitAgent }, pTask] }
+    s.tasks := [{ gateCase.s.tasks.getD 0 default with joinedHead := "h", joinedInputs := [{ key := "head:m", head := "h" }] },
+      { gateCase.s.tasks.getD 1 default with wait := WaitAgent }, qTask] }
 
 /-- Controls: the copy's settle of the attestations is the identity at `gateBase`: `m` moves on by the rule, the gate
 is read and shut, and `m` still waits for attestation. -/

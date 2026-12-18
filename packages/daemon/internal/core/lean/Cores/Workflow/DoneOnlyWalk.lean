@@ -802,8 +802,8 @@ theorem KeepsDone.startReady {a x : Stepping} (h : KeepsDone a x) : KeepsDone a 
   split
   · exact hb
   · have he := KeepsDone.emit (f := startEffect x.s t) hb
-    have hput : KeepsDone a { (emit b (startEffect x.s t)).2 with
-        s.tasks := putTask (emit b (startEffect x.s t)).2.s.tasks (taskIndex b.s.tasks t.id).1
+    have hput : KeepsDone a { (Workflow.emit b (startEffect x.s t)).2 with
+        s.tasks := putTask (Workflow.emit b (startEffect x.s t)).2.s.tasks (taskIndex b.s.tasks t.id).1
           { b.s.tasks.getD (taskIndex b.s.tasks t.id).1 default with «at» := 1 } } :=
       KeepsDone.put he rfl rfl rfl (TaskOK.congr (hb.task _) rfl rfl)
     exact KeepsDone.enter hput (EnterOK.congr (KeepsDone.fresh_id hb t.id) rfl rfl)

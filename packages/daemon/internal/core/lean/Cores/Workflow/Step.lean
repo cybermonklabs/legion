@@ -880,23 +880,23 @@ def joinCarried (st : Stepping) : Stepping := Id.run do
   return st
 
 /-- Go's `returnsLacking`: the settle's last pass returns task `t` of `s`: the plan attests, the tree does not linger,
-`t`'s own pull request did not merge to main (it would stand as on main, `standsOnMain`, or as merged at the merge's
-gate, `mergeAttested`; a merge into another issue's branch is no merge of its work, spec v105), `t` passed, or merges
-and waits for attestation at the merge's gate, which has not merged it, and `t` is in one of the pass's cases: its own
-head's read stands and lacks an input (`readLacksInput`, LEGION's decisions of 2026-12-16 22:36Z and 22:53Z); or it
-implements and cannot be read, no run of it at its place standing in the current generation (`unreadable`, LEGION's
-decisions of 2026-12-17 06:33Z for a passed task and 08:05Z at the merge's gate). INFRA-3570. -/
+`t`'s work is not on main (`onMain`, LEGION's decisions of 2026-12-17 23:45Z and 2026-12-18 00:51Z: it would stand as
+on main, `standsOnMain`, or as merged at the merge's gate, `mergeAttested`), `t` passed, or merges and waits for
+attestation at the merge's gate, which has not merged it, and `t` is in one of the pass's cases: its own head's read
+stands and lacks an input (`readLacksInput`, LEGION's decisions of 2026-12-16 22:36Z and 22:53Z); or it implements and
+cannot be read, no run of it at its place standing in the current generation (`unreadable`, LEGION's decisions of
+2026-12-17 06:33Z for a passed task and 08:05Z at the merge's gate). INFRA-3570. -/
 def returnsLacking (s : State) (t : Task) : Bool :=
-  s.attests && !s.lingers && !onMainByOwnPullRequest t &&
+  s.attests && !s.lingers && !onMain t &&
     (t.state == TaskPassed || t.state == TaskRunning && t.wait == WaitAttestation && merges t) &&
     (readLacksInput s t || implements t && unreadable s t)
 
 /-- Go's `rejoinsUnread`: the settle's last pass rejoins task `t` of `s` (`rejoinAttester`: a new join, its own step
-runs again): the plan attests, the tree does not linger, `t`'s own pull request did not merge to main (it stands as on
-main and holds no task), `t` passed, implements nothing, and cannot be read (`unreadable`; LEGION's decision of
-2026-12-17 08:05Z). INFRA-3570. -/
+runs again): the plan attests, the tree does not linger, `t`'s work is not on main (`onMain`: it would stand as on main
+and hold no task), `t` passed, implements nothing, and cannot be read (`unreadable`; LEGION's decision of 2026-12-17
+08:05Z). INFRA-3570. -/
 def rejoinsUnread (s : State) (t : Task) : Bool :=
-  s.attests && !s.lingers && !onMainByOwnPullRequest t && t.state == TaskPassed && !implements t && unreadable s t
+  s.attests && !s.lingers && !onMain t && t.state == TaskPassed && !implements t && unreadable s t
 
 /-- Go's `lackingWhy`: what the return of `t` carries to its implementer, its own head as the one that failed, as the
 task `u` the stepping holds of its id. -/

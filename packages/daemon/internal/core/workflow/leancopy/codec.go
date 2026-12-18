@@ -508,11 +508,11 @@ func PutTask(w *leancodec.Writer, t workflow.Task) {
 	putTaskIn(w, workflow.PullRequest{}, t)
 }
 
-// putTaskIn writes t as the copy reads it, where pr is the state's pull request. The copy's Task.pullRepo,
-// Task.pullNumber and Task.passedHeadOnMain (INFRA-6532, several merges: LEGION's rule of 2026-12-17 23:11Z and
-// decisions of 23:45Z and 00:51Z) are not in the Go core yet (local/several-merges-for-go.md). The wire carries, for
-// the first two, pr's repository and number where pr is t's own (its Task is t's id), else none; for the third, false:
-// the copy's onMain reads t's own pull request merged to main beside it, the case the Go core reads as on main today.
+// putTaskIn writes t as the copy reads it, where pr is the state's pull request. The copy's Task.passedHeadOnMain,
+// Task.pullRepo and Task.pullNumber (INFRA-6532, several merges: LEGION's rule of 2026-12-17 23:11Z and decisions of
+// 23:45Z and 00:51Z) are not in the Go core yet (local/several-merges-for-go.md). The wire carries, for the first,
+// false: the copy's onMain reads t's own pull request merged to main beside it, the case the Go core reads as on main
+// today; for the other two, pr's repository and number where pr is t's own (its Task is t's id), else none.
 func putTaskIn(w *leancodec.Writer, pr workflow.PullRequest, t workflow.Task) {
 	w.String(t.ID)
 	leancodec.List(w, t.Line, PutLineStep)
@@ -534,13 +534,13 @@ func putTaskIn(w *leancodec.Writer, pr workflow.PullRequest, t workflow.Task) {
 	PutMergeForward(w, t.PullMergeForward)
 	w.Bool(t.PullMergedIntoIssueBase)
 	w.Bool(t.AgentHeldByChildren)
+	w.Bool(false)
 	repo, number := "", int64(0)
 	if pr.State != "" && pr.Task == t.ID {
 		repo, number = pr.Repo, pr.Number
 	}
 	w.String(repo)
 	w.Int64(number)
-	w.Bool(false)
 }
 
 func GetTask(r *leancodec.Reader) workflow.Task {
@@ -552,10 +552,10 @@ func GetTask(r *leancodec.Reader) workflow.Task {
 		JoinUnqueued: r.Bool(),
 		PullState:    r.String(), PullHead: r.String(), PullMergeForward: GetMergeForward(r),
 		PullMergedIntoIssueBase: r.Bool(), AgentHeldByChildren: r.Bool()}
-	// Task.pullRepo, Task.pullNumber and Task.passedHeadOnMain, which the Go core does not carry yet (putTaskIn).
+	// Task.passedHeadOnMain, Task.pullRepo and Task.pullNumber, which the Go core does not carry yet (putTaskIn).
+	_ = r.Bool()
 	_ = r.String()
 	_ = r.Int64()
-	_ = r.Bool()
 	return t
 }
 

@@ -133,7 +133,8 @@ theorem case_facts :
   decide +kernel
 
 /-- The planted gate is not the gate's stepping doc.go:569-574 states (`mergeAttested_reads`): on `gateReadCase` the
-rounds then `m`'s ancestry read ask `m`'s read, and the planted gate, which `o` shuts before the read, asks none. -/
+rounds then `m`'s ancestry read ask `m`'s read, and the planted gate, which `b` (read through `a`) shuts before the read,
+asks none. -/
 theorem refutes :
     ¬ ∀ (st : Stepping) (ti : Nat), (oldMergeAttested st ti).2 =
       (let F := finishAttested st; queueAttestationRead F F.s (F.s.tasks.getD ti default)) := by

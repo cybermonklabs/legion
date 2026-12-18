@@ -50,9 +50,11 @@ theorem control :
 task, is done, and the plant keeps the gate shut. -/
 theorem refutes : ¬ StandsMergedAtGate todayGate := by
   intro h
-  have hm : onMainByOwnPullRequest ((finishAttested stallCase).s.tasks.getD 1 default) = true := by decide +kernel
+  have hm : onMain ((finishAttested stallCase).s.tasks.getD 1 default) = true := by decide +kernel
   have ho : ∀ u ∈ (finishAttested stallCase).s.tasks,
-      u.id ≠ ((finishAttested stallCase).s.tasks.getD 1 default).id → inputDone u = true := by decide +kernel
+      u.id ≠ ((finishAttested stallCase).s.tasks.getD 1 default).id →
+      reads (finishAttested stallCase).s.tasks ((finishAttested stallCase).s.tasks.getD 1 default).id u.id = true →
+      inputDone u = true := by decide +kernel
   have hg := h stallCase 1 hm ho
   rw [control.1] at hg
   exact absurd hg (by decide)

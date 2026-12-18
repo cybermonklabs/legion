@@ -47,10 +47,11 @@ set_option linter.unusedSimpArgs false
 
 /-- The part the decided cases share, of task `t` in state `s`: the plan attests and the tree does not linger, `t`'s
 needs are done (its read would be due), no read of its own current head stands, no run of it at its place stands in
-the current generation (the runs `s` holds), and its own pull request did not merge to main. -/
+the current generation (the runs `s` holds), and its work is not on main (`onMain`, LEGION's decisions of 2026-12-17
+23:45Z and 2026-12-18 00:51Z). -/
 def Unread (s : State) (t : Task) : Prop :=
   s.attests = true ∧ s.lingers = false ∧ inputsDone s.tasks t = true ∧ ownHeadCovered t = false ∧
-    (latestRunAt s.runs t.id t.«at»).2 = false ∧ onMainByOwnPullRequest t = false
+    (latestRunAt s.runs t.id t.«at»).2 = false ∧ onMain t = false
 
 /-- LEGION's case of 2026-12-17 06:33Z: `t` is `Unread`, passed, and implements. -/
 def UnreadCase (s : State) (t : Task) : Prop :=
@@ -131,15 +132,16 @@ theorem attester_unread_rejoins : RejoinsIn UnreadAttesterCase returnLacking := 
 /-! ## Every other case is as it was -/
 
 /-- The case of the pass before the decisions (the copy at 953bf344): the plan attests, the tree does not linger, the
-task's own head's read stands and lacks an input, its own pull request did not merge to main, and it passed or waits
-for attestation at the merge's gate (LEGION's decisions of 2026-12-16 22:36Z and 22:53Z; "to main", the spec's v105). -/
+task's own head's read stands and lacks an input, its work is not on main (`onMain`; "on main" as LEGION's decisions of
+2026-12-17 23:45Z and 2026-12-18 00:51Z have it), and it passed or waits for attestation at the merge's gate (LEGION's
+decisions of 2026-12-16 22:36Z and 22:53Z). -/
 def lackingCase (s : State) (t : Task) : Bool :=
-  s.attests && !s.lingers && readLacksInput s t && !onMainByOwnPullRequest t &&
+  s.attests && !s.lingers && readLacksInput s t && !onMain t &&
     (t.state == TaskPassed || t.state == TaskRunning && t.wait == WaitAttestation && merges t)
 
 /-- The return cases the decisions add (06:33Z passed, 08:05Z at the merge's gate), as the copy reads them. -/
 def unreadCase (s : State) (t : Task) : Bool :=
-  s.attests && !s.lingers && !onMainByOwnPullRequest t &&
+  s.attests && !s.lingers && !onMain t &&
     (t.state == TaskPassed || t.state == TaskRunning && t.wait == WaitAttestation && merges t) &&
     implements t && unreadable s t
 
@@ -164,7 +166,7 @@ theorem returnsLacking_iff (s : State) (t : Task) : returnsLacking s t = (lackin
   generalize readLacksInput s t = r
   generalize unreadable s t = u
   generalize implements t = i
-  generalize onMainByOwnPullRequest t = m
+  generalize onMain t = m
   generalize (t.state == TaskPassed) = p
   generalize (t.state == TaskRunning && t.wait == WaitAttestation && merges t) = g
   revert a l r u i m p g
@@ -203,15 +205,15 @@ theorem returnLacking_frame (st : Stepping)
     · rw [← returnInput_moved]
     · rfl
 
-/-! ## A task whose own pull request merged to main -/
+/-! ## A task whose work is on main -/
 
-/-- A passed task no read of whose own current head stands and whose own pull request merged to main, whether it
+/-- A passed task no read of whose own current head stands and whose work is on main (`onMain`), whether it
 implements or not: the settle's last pass neither returns nor rejoins it, the finish does not make it done, and it
 holds no task, as it counts as done for every task that needs it and for the merge's gate (`inputDone`): it stands as
 on main (LEGION's decision of 2026-12-16 22:42Z), whether or not a run of it stands in the current generation. -/
 theorem merged_unread_stands (st : Stepping) (hc : Contract st.s) (j : Nat) (hj : j < st.s.tasks.length)
     (hp : (st.s.tasks.getD j default).state = TaskPassed)
-    (hm : onMainByOwnPullRequest (st.s.tasks.getD j default) = true)
+    (hm : onMain (st.s.tasks.getD j default) = true)
     (ho : ownHeadCovered (st.s.tasks.getD j default) = false) :
     (returnLacking st).s.tasks.getD j default = st.s.tasks.getD j default ∧
     ((finishAttested st).s.tasks.getD j default).state ≠ TaskDone ∧
@@ -227,7 +229,7 @@ theorem merged_unread_stands (st : Stepping) (hc : Contract st.s) (j : Nat) (hj 
     rw [hm]
     simp
   have hs : standsOnMain (st.s.tasks.getD j default) = true := by
-    unfold standsOnMain stepsPassed
+    unfold standsOnMain inputPassed stepsPassed
     rw [hp, hm]
     simp
   have hnd : ((finishAttested st).s.tasks.getD j default).state ≠ TaskDone := by

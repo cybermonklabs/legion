@@ -69,9 +69,9 @@ theorem entry_frame {s0 : State} {b : Stepping} {t : Task} (hf : (taskIndex b.s.
   have hX : Frame (taskIndex b.s.tasks t.id).1 b (entryFrom s0 b t) :=
     frame_of_set (entered b t) rfl rfl rfl rfl
       ⟨_, by show (emit b (startEffect s0 t)).2.effects = _; rw [emit_eq]⟩
-  have hN1 : ((entryFrom s0 b t).s.tasks.map (·.id)).Nodup := by
-    show ((b.s.tasks.set _ _).map (·.id)).Nodup
-    rw [map_id_set (x := entered b t) rfl]; exact hN
+  have hN1 : ((entryFrom s0 b t).s.tasks.map (·.id)).Nodup :=
+    (congrArg List.Nodup (map_id_set (l := b.s.tasks) (i := (taskIndex b.s.tasks t.id).1) (x := entered b t) rfl)).mpr
+      hN
   have hfX : taskIndex (entryFrom s0 b t).s.tasks (entered b t).id = ((taskIndex b.s.tasks t.id).1, true) := by
     have hlt' : (taskIndex b.s.tasks t.id).1 < (entryFrom s0 b t).s.tasks.length := by
       show _ < (b.s.tasks.set _ _).length
@@ -100,7 +100,7 @@ theorem startOne_frame (s0 : State) (b : Stepping) (t : Task) (hN : (b.s.tasks.m
     exact ⟨hF.1, Or.inr ⟨hr.1, hr.2, hF⟩⟩
   · have : startOne s0 b t = b := by
       unfold startOne
-      rw [if_pos]
+      rw [ite_eq_left]
       cases h1 : startsReady s0 t <;> cases h2 : (taskIndex b.s.tasks t.id).2 <;> simp_all
     rw [this]
     exact ⟨Keep.refl b, Or.inl rfl⟩
@@ -165,7 +165,7 @@ theorem startReady_starts (P : Stepping) (hN : (P.s.tasks.map (·.id)).Nodup)
     (hr : startsReady P.s t = true) :
     ∃ f ∈ (startReady P).effects, f.kind = EffectStartTask ∧ f.step.task = t.id := by
   unfold startReady
-  rw [if_neg (by simp [hw])]
+  rw [ite_eq_right (by simp [hw])]
   have key : ∀ (L : List Task) (b : Stepping), Keep P b → (∀ x ∈ L, x ∈ P.s.tasks) →
       ((∃ f ∈ b.effects, f.kind = EffectStartTask ∧ f.step.task = t.id) ∨ t ∈ L) →
       ∃ f ∈ (L.foldl (startOne P.s) b).effects, f.kind = EffectStartTask ∧ f.step.task = t.id := by
@@ -191,6 +191,15 @@ theorem startReady_starts (P : Stepping) (hN : (P.s.tasks.map (·.id)).Nodup)
           exact Or.inl ⟨f, hf, hk', by rw [ht', ← heq]⟩
         · exact Or.inr h
   exact key _ P (Keep.refl P) (fun _ h => h) (Or.inr ht)
+
+/-- info: 'Workflow.StartRules.needReady_merging' depends on axioms: [propext] -/
+#guard_msgs in #print axioms needReady_merging
+/-- info: 'Workflow.StartRules.startsReady_needs' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms startsReady_needs
+/-- info: 'Workflow.StartRules.startReady_frame' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms startReady_frame
+/-- info: 'Workflow.StartRules.startReady_starts' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms startReady_starts
 
 end StartRules
 
