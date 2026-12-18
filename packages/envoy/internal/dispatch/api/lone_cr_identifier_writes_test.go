@@ -16,6 +16,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -186,11 +187,11 @@ func TestIssueIdentifierWritesWarnOfALoneCR(t *testing.T) {
 						return dispatchRequest(t, handler, http.MethodGet, path, nil, "alice")
 					})
 					wantStatus(t, "list by label", response, http.StatusOK)
-					var rows []model.IssueSummary
+					var rows []displaymodel.IssueSummary
 					if prefix == "/api/v1" {
-						rows = decodeBody[[]model.IssueSummary](t, response)
+						rows = decodeBody[[]displaymodel.IssueSummary](t, response)
 					} else {
-						rows = decodeBody[page[model.IssueSummary]](t, response).Items
+						rows = decodeBody[page[displaymodel.IssueSummary]](t, response).Items
 					}
 					if len(rows) != 1 || rows[0].Key != key || !slices.Equal(issueLabels(t, database, key), []string{strings.TrimSpace(sent)}) {
 						t.Fatalf("label filter %q returned %+v or changed its stored label", sent, rows)

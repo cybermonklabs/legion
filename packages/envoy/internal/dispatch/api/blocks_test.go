@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -80,13 +81,13 @@ func TestTheBlocksRoutesSayWhereMeaningSearchStands(t *testing.T) {
 		}
 		return decodeBody[[]model.ArtifactBlock](t, response)
 	}
-	itemBlocks := func(step, path string) []model.ItemBlock {
+	itemBlocks := func(step, path string) []displaymodel.ItemBlock {
 		t.Helper()
 		response := dispatchRequest(t, handler, http.MethodGet, path, nil, "alice")
 		if response.Code != http.StatusOK {
 			t.Fatalf("%s: GET %s: status=%d body=%s", step, path, response.Code, response.Body.String())
 		}
-		return decodeBody[model.ItemBlocks](t, response).Blocks
+		return decodeBody[displaymodel.ItemBlocks](t, response).Blocks
 	}
 	requireEvery := func(step, what string, states []string, want string) {
 		t.Helper()

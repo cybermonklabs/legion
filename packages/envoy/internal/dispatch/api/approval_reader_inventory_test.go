@@ -50,8 +50,8 @@ var namesReviewTable = regexp.MustCompile(`(?:^|[^\w.])` + reviewTable)
 //     (reachesReview): a field, embedded or named, of a struct, anonymous ones included; the
 //     element of a pointer, slice, array, map or channel; a type argument, of another module's
 //     generic type too (atomic.Pointer[model.ArtifactReview]); and the storage of each named type
-//     of the module it reaches, as model.MyReviewsResponse reaches the review through its rows of
-//     model.MyReviewRow;
+//     of the module it reaches, as myReviewsRead reaches the review through its rows of
+//     myReviewRead;
 //   - a variable's type, or a type written in the source, that is the review or reaches it
 //     through storage of its own without entering a named type of the module (holdsReview): a
 //     variable, parameter or result of model.ArtifactReview or *model.ArtifactReview, a
