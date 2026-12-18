@@ -7,10 +7,14 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import type { ChildProcessWithoutNullStreams } from "node:child_process";
 import { randomUUID } from "node:crypto";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
 import { captureEnvironment } from "@legion/test-fixtures/environment";
 import { hostTool } from "@legion/test-fixtures/host-tools";
 
 import * as api from "../api";
+import { dumpBlockTemplate, importBlockTemplate, writeTemplateData } from "../harness-postgres";
 import { dropDatabase, resetSession, spawnPsql, sql, sqlAt } from "../psql";
 import { type BlockSeed, type BlockStateHarness, blockKey, blockStates } from "../reset";
 
@@ -317,6 +321,113 @@ test.skipIf(!live)(
       other?.kill();
       resetSession();
       await states.dispose();
+    }
+  },
+  copyBound
+);
+
+/** The client binaries a template's import runs (`pgClientDirectory` gives the harness's), and
+ *  whether the login may set `session_replication_role`, as a stack's own superuser may: the
+ *  import loads its rows in that role. */
+const pgRestore = hostTool("pg_restore");
+const superuser =
+  live &&
+  (await sqlAt(server, ["select rolsuper from pg_roles where rolname = current_user"])) === "t";
+if (live && (!superuser || pgRestore === null)) {
+  console.warn(
+    `Skipped the import test in ${import.meta.path}: it needs pg_restore on this host's PATH and a ` +
+      "superuser login in LEGION_TEST_PG_DSN."
+  );
+}
+
+test.skipIf(!superuser || pgRestore === null)(
+  "a stack's import of another stack's template holds the dump's rows of every table but the server-process ones, which stay the importing stack's, fires no trigger as it loads, and leaves each trigger in its mode",
+  async () => {
+    const bin = dirname(pgRestore as string);
+    const [seeding, importing, base, template] = ["seeding", "importing", "base", "template"].map(
+      (part) => `bi_${part}_${runId}`
+    ) as [string, string, string, string];
+    const urlOf = (name: string): string => {
+      const url = new URL(server);
+      url.pathname = `/${name}`;
+      return url.href;
+    };
+    // Two stacks of one schema: a comment's insert marks its issue's watermark, and a guard
+    // refuses a watermark's delete, both in every session (ENABLE ALWAYS), as migration
+    // 20261213074229's do; an issue's insert writes an audit row in replica sessions alone.
+    const schema = [
+      "create table issues (id serial primary key, title text not null)",
+      "create table comments (id serial primary key, issue_id int not null references issues (id), body text)",
+      "create table comment_watermarks (issue_id int primary key, seq bigint not null)",
+      "create function mark() returns trigger language plpgsql as $$ begin insert into public.comment_watermarks values (new.issue_id, 1) on conflict (issue_id) do update set seq = public.comment_watermarks.seq + 1; return null; end $$",
+      "create trigger comments_watermark after insert on comments for each row execute function mark()",
+      "alter table comments enable always trigger comments_watermark",
+      "create function guard() returns trigger language plpgsql as $$ begin raise exception 'a watermark is never deleted'; end $$",
+      "create trigger comment_watermarks_guard before delete on comment_watermarks for each row execute function guard()",
+      "alter table comment_watermarks enable always trigger comment_watermarks_guard",
+      "create table audit (issue_id int)",
+      "create function audit_it() returns trigger language plpgsql as $$ begin insert into public.audit values (new.id); return null; end $$",
+      "create trigger issues_audit after insert on issues for each row execute function audit_it()",
+      "alter table issues enable replica trigger issues_audit",
+      "create table events (id bigserial, at date not null) partition by range (at)",
+      "create table events_2026 partition of events for values from ('2026-01-01') to ('2027-01-01')",
+      "create table server_processes (id text primary key)",
+    ];
+    const rows = (name: string, table: string): Promise<string> =>
+      sqlAt(urlOf(name), [
+        `select coalesce(string_agg(t::text, ';' order by t::text), '') from ${table} t`,
+      ]);
+    const out = mkdtempSync(join(tmpdir(), "block-import-"));
+    try {
+      for (const [name, own, issues] of [
+        [seeding, "a", 3],
+        [importing, "b", 1],
+      ] as const) {
+        await sqlAt(server, [`create database ${name}`]);
+        await sqlAt(urlOf(name), [
+          ...schema,
+          `insert into server_processes values ('${own}')`,
+          `insert into issues (title) select '${name} ' || n from generate_series(1, ${issues}) n`,
+          `insert into comments (issue_id, body) select 1 + n % ${issues}, 'c' || n from generate_series(1, ${2 * issues}) n`,
+          `insert into events (at) select date '2026-03-01' + n from generate_series(1, ${issues}) n`,
+        ]);
+      }
+      await sqlAt(server, [`create database ${base} template ${importing} strategy file_copy`]);
+      const tables = ["issues", "comments", "comment_watermarks", "events", "audit"];
+      // The control: every table with rows holds other rows in the importing stack, so a load
+      // that left the base's rows in place reads otherwise than the seeding stack.
+      for (const table of tables.slice(0, 4)) {
+        expect(await rows(base, table)).not.toBe(await rows(seeding, table));
+      }
+      const dump = join(out, "seeding.dump");
+      await dumpBlockTemplate(bin, server, seeding, dump);
+      const data = await writeTemplateData(bin, dump, ["server_processes"], join(out, "rows.sql"));
+      expect(data.tables).not.toContain('"public"."server_processes"');
+      await importBlockTemplate({ base, bin, data, template, url: server });
+      for (const table of tables) {
+        expect(`${table}: ${await rows(template, table)}`).toBe(
+          `${table}: ${await rows(seeding, table)}`
+        );
+      }
+      expect(await rows(template, "server_processes")).toBe("(b)");
+      const modes =
+        "select string_agg(tgname || ' ' || tgenabled::text, ', ' order by tgname) from pg_trigger where not tgisinternal";
+      expect(await sqlAt(urlOf(template), [modes])).toBe(
+        "comment_watermarks_guard A, comments_watermark A, issues_audit R"
+      );
+      const sequences =
+        "select string_agg(sequencename || ' ' || last_value, ', ' order by sequencename) from pg_sequences";
+      expect(await sqlAt(urlOf(template), [sequences])).toBe(
+        await sqlAt(urlOf(seeding), [sequences])
+      );
+      expect(
+        await sqlAt(server, [`select count(*) from pg_database where datname = '${template}_next'`])
+      ).toBe("1");
+    } finally {
+      rmSync(out, { force: true, recursive: true });
+      for (const name of [seeding, importing, base, template, `${template}_next`]) {
+        await dropDatabase(server, name);
+      }
     }
   },
   copyBound
