@@ -190,18 +190,19 @@ func TestTheArchitectsBackwardMoveFromAcceptingStartsThePhaseAndCountsAPass(t *t
 				t.Fatalf("the status write posts %q on the issue, want nothing: the reason goes as its own message", posted)
 			}
 			var bodies []string
-			rows, err := pool.Query(context.Background(), "select payload->>'body' from outbox where kind = $1 and issue = 'LEGION-208' order by id",
+			messages, err := pool.Query(context.Background(), "select payload->>'body' from outbox where kind = $1 and issue = 'LEGION-208' order by id",
 				string(record.OutboxKindDispatchMessage))
 			if err != nil {
 				t.Fatalf("read the message rows: %v", err)
 			}
-			for rows.Next() {
+			for messages.Next() {
 				var body string
-				if err := rows.Scan(&body); err != nil {
+				if err := messages.Scan(&body); err != nil {
 					t.Fatalf("scan a message row: %v", err)
 				}
 				bodies = append(bodies, body)
 			}
+			messages.Close()
 			if want := "Legion moved this issue from accepting back to " + string(tc.to) +
 				" at the architect's request: the evidence does not cover the migration."; len(bodies) != 1 || bodies[0] != want {
 				t.Fatalf("the message rows = %q, want the one reason %q", bodies, want)
