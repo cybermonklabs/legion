@@ -324,15 +324,20 @@ func AppendBlockRun(runs []BlockRun, edit BlockEdit, blocks int) []BlockRun {
 //     markdown starts with the reference `&#xFEFF;` (leadingMarkReference): the renderer writes
 //     that character as the reference where it would be the rendering's first character and as
 //     itself elsewhere (writeInlineText), so such a block's kept bytes are not what a whole render
-//     writes in its new place.
+//     writes in its new place;
+//   - G10 no kept front-matter block moves into the first place or out of it: the renderer writes
+//     front matter as front matter in the first place and as a code block anywhere else
+//     (spelledTree), so such a block's kept bytes are not what a whole render writes in its new
+//     place.
 //
 // Why the rest of what a renderer carries across blocks is exact:
 //   - The bytes of a block do not depend on the bytes of the blocks before it, and depend on
-//     whether any block stands before it only where they start with a U+FEFF of its text (G9):
-//     every read back of the markdown written stops at the line feed that ends the separator
-//     before the block reading (each inline run's lines start no earlier than its block, and a
-//     line's start is found by scanning back to a line feed), so it reads the separator's line
-//     feed whatever block stands before it, changed, inserted, or the one a deletion left there.
+//     whether any block stands before it only where they start with a U+FEFF of its text (G9) or
+//     it is front matter (G10): every read back of the markdown written stops at the line feed
+//     that ends the separator before the block reading (each inline run's lines start no earlier
+//     than its block, and a line's start is found by scanning back to a line feed), so it reads the
+//     separator's line feed whatever block stands before it, changed, inserted, or the one a
+//     deletion left there.
 //   - footnoteLineAt and footnoteLabel: a block compares footnoteLineAt with the start of a line it
 //     writes, at or after its own start; a definition before the block began before its separator,
 //     so the comparison fails whatever offset it carries, and no rendered block holds a definition
@@ -504,16 +509,17 @@ func (l *Layout) movesALeadingMark(markdown string, runs []BlockRun) bool {
 // (definedFootnoteLabels over asWritten), at each one's index in the new document. It checks first
 // what the old layout alone tells and the first block, so a change that declines reads no more:
 // ok false where a changed or deleted block holds a footnote definition or charged span cells (G4,
-// G6), or where an old block other than the first comes first and is a rule (G3).
+// G6), where an old block other than the first comes first and is a rule (G3), or where a kept
+// front-matter block moves into the first place or out of it (G10).
 func (l *Layout) labelsAfter(runs []BlockRun, read func(index int) (*Node, error)) (footnoteLabelSet, bool) {
 	var defining []*Node
 	old, index := 0, 0
 	for _, run := range runs {
 		switch run.Edit {
 		case BlockKept:
-			if index == 0 && old != 0 {
-				first, err := read(0)
-				if err != nil || first == nil || first.Type == "hr" {
+			if (index == 0) != (old == 0) {
+				moved, err := read(index)
+				if err != nil || moved == nil || moved.Type == "frontmatter" || index == 0 && moved.Type == "hr" {
 					return footnoteLabelSet{}, false
 				}
 			}

@@ -1,6 +1,7 @@
 package pmdoc
 
 import (
+	"encoding/json"
 	"fmt"
 	"html"
 	"regexp"
@@ -140,8 +141,11 @@ func plain(markdown string) string {
 	// An attribute holding the empty string reads the same written bare, as the engine writes
 	// it (`title`), or quoted, as the renderer does (`title=""`).
 	markdown = emptyAttribute.ReplaceAllString(markdown, "$1")
-	// A setext underline's length is syntax: the engine writes one `=`, the renderer three.
-	markdown = setextEquals.ReplaceAllString(markdown, "$1=")
+	// A setext underline is syntax, as an ATX heading's `#` is: the two writers can choose
+	// different forms for one heading (the renderer writes a level-one heading holding a title's
+	// line feed setext where that is shorter), and the engine writes one `=` where the renderer
+	// writes three.
+	markdown = setextEquals.ReplaceAllString(markdown, "$1")
 	markdown = html.UnescapeString(markdown)
 	markdown = orderedMarker.ReplaceAllString(markdown, "")
 	markdown = spanTag.ReplaceAllString(markdown, "")
@@ -555,9 +559,7 @@ func TestRenderWritesALinkedImage(t *testing.T) {
 				}{
 					{"a linked image's link title", "[![x](i.png)](https://u.com)", "[![x](i.png)](https://u.com \"" + spelled + "\")", func(node *Node) {
 						if node.Type == "image" {
-							core := attrsOf[ImageAttrs](node.Attrs.Core)
-							core.LinkTitle = Some(title.value)
-							node.Attrs.Core = core
+							node.Attrs = attrsWithJSONValue(t, node, "linkTitle", title.value)
 						}
 					}},
 					{"a text link's title", "[x](https://u.com)", "[x](https://u.com \"" + spelled + "\")", func(node *Node) {
@@ -591,6 +593,35 @@ func TestRenderWritesALinkedImage(t *testing.T) {
 			})
 		}
 	}
+}
+
+// attrsWithJSONValue is node's attributes with name set to value through the node's JSON, a seam
+// every revision of the tree has whether or not its attribute struct names the attribute.
+func attrsWithJSONValue(t *testing.T, node *Node, name string, value any) Attrs {
+	t.Helper()
+	raw, err := node.JSON()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var decoded map[string]any
+	if err := json.Unmarshal(raw, &decoded); err != nil {
+		t.Fatal(err)
+	}
+	attrs, _ := decoded["attrs"].(map[string]any)
+	if attrs == nil {
+		attrs = map[string]any{}
+	}
+	attrs[name] = value
+	decoded["attrs"] = attrs
+	encoded, err := json.Marshal(decoded)
+	if err != nil {
+		t.Fatal(err)
+	}
+	back, err := FromJSON(encoded)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return back.Attrs
 }
 
 func TestRenderPrefixesNestedCodeBlockLines(t *testing.T) {

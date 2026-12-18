@@ -165,6 +165,11 @@ func spliceGuardOf(old *Node, layout *Layout, change blockChange) string {
 	case next.Children[0].Type == "hr":
 		return "G3: a rule first"
 	}
+	for index, from := range change.from {
+		if from >= 0 && !change.changed[index] && (index == 0) != (from == 0) && next.Children[index].Type == "frontmatter" {
+			return "G10: a kept front-matter block moved to or from the first place"
+		}
+	}
 	if oldMarkdown, _, _, err := RenderWithLayout(old); err == nil {
 		for index, from := range change.from {
 			if from < 0 || change.changed[index] || (index == 0) == (from == 0) {

@@ -170,11 +170,11 @@ func Install(value BlockSchema) error {
 }
 
 // asOfVersion is value as a build of version reads it: at that version, holding each typed
-// block, attribute and enum choice whose since is at or below it, and no target of a `block[]`
-// attribute that names a typed block it leaves out. A since the store leaves out is 1, as
-// normalizeVersions reads it. An element it keeps keeps its creatable_since, so one this build
-// reads but may not create yet stays one it does not create. It writes nothing of value's own:
-// every slice and map it changes is a new one.
+// block, attribute, enum choice and node attribute whose since is at or below it, and no target
+// of a `block[]` attribute that names a typed block it leaves out. A since the store leaves out is
+// 1, as normalizeVersions reads it. An element it keeps keeps its creatable_since, so one this
+// build reads but may not create yet stays one it does not create. It writes nothing of value's
+// own: every slice and map it changes is a new one.
 //
 // Two of the store's own values cannot stand once the elements they name are gone, and each is
 // answered here rather than left to the validation that would refuse the whole manifest and
@@ -258,6 +258,17 @@ func asOfVersion(value BlockSchema, version int) BlockSchema {
 		typ.Attributes = attributes
 	}
 	value.Types = types
+	if slices.ContainsFunc(value.Nodes, func(node BlockSchemaNode) bool { return len(node.AttributeVersions) > 0 }) {
+		value.Nodes = slices.Clone(value.Nodes)
+		for index := range value.Nodes {
+			node := &value.Nodes[index]
+			if len(node.AttributeVersions) == 0 {
+				continue
+			}
+			node.AttributeVersions = maps.Clone(node.AttributeVersions)
+			maps.DeleteFunc(node.AttributeVersions, func(_ string, versions BlockElementVersions) bool { return !reads(versions.Since) })
+		}
+	}
 	value.Version = version
 	return value
 }

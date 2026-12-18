@@ -48,11 +48,26 @@ type spellWalk struct {
 	// nearest spelling, by the node as given: the nodes whose fallback a bound may take
 	// (fallbackCandidates).
 	lossy map[*Node]bool
+	// containers are the blocks around the block being walked, outermost first, and indexes the
+	// index in each of the child the walk stands in.
+	containers []*Node
+	indexes    []int
 }
 
-type htmlKey struct {
-	value                               string
+// htmlPlace is where an HTML value stands in its textblock, as htmlReadsBack judges it: at a
+// line's start, on a later line, with text after it on its line, and on a line a hard break node
+// opens.
+type htmlPlace struct {
 	lineStart, later, after, afterBreak bool
+}
+
+// htmlKey is an HTML value, its place, and the innermost container around its textblock with the
+// index the walk stands at in it, which name the walk's whole path there.
+type htmlKey struct {
+	value     string
+	place     htmlPlace
+	container *Node
+	index     int
 }
 
 // blockContext is where a block stands: among the document's blocks, the first of them, and inside
@@ -78,6 +93,9 @@ func (w *spellWalk) blocks(nodes []*Node, context blockContext) []*Node {
 		inner.first = context.topLevel && index == 0
 		inner.afterCheckbox = context.checkbox && index == 0
 		inner.checkbox = false
+		if depth := len(w.indexes); depth > 0 {
+			w.indexes[depth-1] = index
+		}
 		spelled := w.block(node, inner)
 		if spelled == node {
 			continue
@@ -117,7 +135,9 @@ func (w *spellWalk) block(node *Node, context blockContext) *Node {
 	case IsTypedBlock(node.Type):
 		inner.inTyped = true
 	}
+	w.containers, w.indexes = append(w.containers, node), append(w.indexes, 0)
 	children := w.blocks(node.Children, inner)
+	w.containers, w.indexes = w.containers[:len(w.containers)-1], w.indexes[:len(w.indexes)-1]
 	if children == nil {
 		return node
 	}
@@ -476,7 +496,8 @@ func (w *spellWalk) htmlNodes(children []*Node, context blockContext, startsLine
 			}
 			shapes = append(shapes, "line-break")
 		} else {
-			written, kept, shapes = w.nearestHTML(value, lineStart, later, after, startsLines && afterBreak)
+			place := htmlPlace{lineStart: lineStart, later: later, after: after, afterBreak: startsLines && afterBreak}
+			written, kept, shapes = w.nearestHTML(value, place)
 		}
 		if kept && written == value {
 			continue
@@ -527,37 +548,35 @@ func lineStartAt(children []*Node, index int) (start, later, afterBreak bool) {
 // nearestHTML is an HTML value as its nearest spelling writes it: the value itself where it reads
 // back (htmlReadsBack); with each carriage return a line feed, as an HTML value still, where that
 // reads back; and otherwise that text written as text (kept false), with the shapes lost.
-func (w *spellWalk) nearestHTML(value string, lineStart, later, after, afterBreak bool) (written string, kept bool, shapes []string) {
-	if !strings.Contains(value, "\r") && w.htmlReadsBack(value, lineStart, later, after, afterBreak) {
+func (w *spellWalk) nearestHTML(value string, place htmlPlace) (written string, kept bool, shapes []string) {
+	if !strings.Contains(value, "\r") && w.htmlReadsBack(value, place) {
 		return value, true, nil
 	}
 	written = LineFeeds(value)
 	if written != value {
 		shapes = append(shapes, "carriage-return")
-		if w.htmlReadsBack(written, lineStart, later, after, afterBreak) {
+		if w.htmlReadsBack(written, place) {
 			return written, true, shapes
 		}
 	}
 	return written, false, append(shapes, "not-one-construct")
 }
 
-// htmlReadsBack reports whether an HTML value written as it stands reads back as that one HTML
-// node: the parser reads one paragraph holding it alone as HTML, at a line's start where lineStart
-// says (an HTML block opens only there) and after text otherwise, with text after it on its line
-// where after says (a complete tag alone on its line opens one). On a line a hard break opens
-// (afterBreak), where the render writes the line four columns in where it would open a block
-// (indentHTMLLine), the value reads back written either way. A value that is not one HTML
-// construct, holds a blank line or a line that opens a block, or opens a block of HTML where it
-// stands, does not.
-func (w *spellWalk) htmlReadsBack(value string, lineStart, later, after, afterBreak bool) bool {
-	key := htmlKey{value: value, lineStart: lineStart, later: later, after: after, afterBreak: afterBreak}
+// htmlReadsBack reports whether an HTML value reads back as that one HTML node as the release
+// before writes it (htmlProbeReadsBack), the base's bytes then standing, where place says: at a
+// line's start (an HTML block opens only there), on a later line, opened by a hard break node
+// (whose line the writer judges, indentHTMLLine and writeInlineHTML), with text after it on its
+// line (a complete tag alone on its line opens a block), inside the quotes and list items around it
+// (whose markers and laziness decide what its later lines open).
+func (w *spellWalk) htmlReadsBack(value string, place htmlPlace) bool {
+	key := htmlKey{value: value, place: place}
+	if depth := len(w.containers); depth > 0 {
+		key.container, key.index = w.containers[depth-1], w.indexes[depth-1]
+	}
 	if verdict, held := w.html[key]; held {
 		return verdict
 	}
-	verdict := htmlProbeReadsBack(value, lineStart, later, after, "")
-	if !verdict && lineStart && later && afterBreak {
-		verdict = htmlProbeReadsBack(value, lineStart, later, after, "    ")
-	}
+	verdict := htmlProbeReadsBack(value, place, w.containers, w.indexes)
 	if w.html == nil {
 		w.html = make(map[htmlKey]bool)
 	}
@@ -565,33 +584,106 @@ func (w *spellWalk) htmlReadsBack(value string, lineStart, later, after, afterBr
 	return verdict
 }
 
-// htmlProbeReadsBack reports whether value, written where htmlReadsBack says behind indent, reads
-// back as that one HTML node.
-func htmlProbeReadsBack(value string, lineStart, later, after bool, indent string) bool {
-	markdown := value
+// htmlProbeReadsBack writes value as the release before writes it (a base render, which spells
+// nothing) in a paragraph standing where place says, inside the quotes and list items of containers
+// (htmlProbeBlock), and reports whether the rendering reads back as those blocks around one
+// paragraph holding one HTML node of that value as a paragraph reads it: each later line without
+// the spaces and tabs it opens with, which a paragraph's later line drops, as it does on every line
+// of the release before's writing.
+func htmlProbeReadsBack(value string, place htmlPlace, containers []*Node, indexes []int) bool {
+	html := &Node{Type: "html", Attrs: Attrs{Core: HTMLAttrs{Value: Some(value)}}}
+	var children []*Node
 	switch {
-	case !lineStart:
-		markdown = "x " + markdown
-	case later:
-		markdown = "x\\\n" + indent + markdown
+	case !place.lineStart:
+		children = []*Node{{Type: "text", Text: "x "}, html}
+	case place.later && place.afterBreak:
+		children = []*Node{{Type: "text", Text: "x"}, {Type: "hardbreak", Attrs: Attrs{Core: HardbreakAttrs{IsInline: Some(false)}}}, html}
+	case place.later:
+		children = []*Node{{Type: "text", Text: "x\n"}, html}
+	default:
+		children = []*Node{html}
 	}
-	if after {
-		markdown += " y"
+	if place.after {
+		children = append(children, &Node{Type: "text", Text: " y"})
 	}
-	verdict := false
-	if parsed, err := parseMarkdown(renderingReader, markdown, fromStart, dropLeadingMark, false, "", readBackBudget(), nil); err == nil &&
-		len(parsed.Children) == 1 && parsed.Children[0].Type == "paragraph" {
-		count := 0
-		for _, child := range parsed.Children[0].Children {
-			if child.Type == "html" {
-				count++
-				held := attrsOf[HTMLAttrs](child.Attrs.Core).Value.Value()
-				verdict = held == value
-			}
+	probe := &Node{Type: "doc", Children: []*Node{htmlProbeBlock(&Node{Type: "paragraph", Children: children}, containers, indexes)}}
+	r, err := renderDocumentWith(probe, maxSpanCells, false, false, renderOptions{base: true})
+	if err != nil {
+		return false
+	}
+	read, err := parseMarkdown(renderingReader, r.b.String(), fromStart, dropLeadingMark, false, "", readBackBudget(), nil)
+	if err != nil {
+		return false
+	}
+	for probe.Type != "paragraph" {
+		children := read.Children
+		// A list item opening with a block other than a paragraph reads with an empty one first.
+		if probe.Type == "list_item" && len(children) == len(probe.Children)+1 && children[0].Type == "paragraph" && len(children[0].Children) == 0 {
+			children = children[1:]
 		}
-		verdict = verdict && count == 1
+		if read.Type != probe.Type || len(children) != len(probe.Children) {
+			return false
+		}
+		read, probe = children[len(children)-1], probe.Children[len(probe.Children)-1]
 	}
-	return verdict
+	if read.Type != "paragraph" {
+		return false
+	}
+	want := paragraphLinesAsRead(value)
+	count, verdict := 0, false
+	for _, child := range read.Children {
+		if child.Type == "html" {
+			count++
+			verdict = attrsOf[HTMLAttrs](child.Attrs.Core).Value.Value() == want
+		}
+	}
+	return verdict && count == 1
+}
+
+// htmlProbeBlock is paragraph inside the quotes and list items of containers, each holding the
+// block at the walk's index in it (indexes): a quote as itself, and a list item alone in a list of
+// its kind, numbered as it is, behind a fenced code block and with no checkbox where that block is
+// not the item's first, since an item's checkbox stands only before its first block. The other
+// containers write no prefix before a line of the blocks inside them, so the probe leaves them out.
+func htmlProbeBlock(paragraph *Node, containers []*Node, indexes []int) *Node {
+	block := paragraph
+	for depth := len(containers) - 1; depth >= 0; depth-- {
+		container, index := containers[depth], indexes[depth]
+		attrs := container.Attrs
+		children := []*Node{block}
+		switch container.Type {
+		case "blockquote", "bullet_list":
+		case "ordered_list":
+			list := attrsOf[OrderedListAttrs](attrs.Core)
+			list.Order = Some(float64(IntOr(list.Order, 1) + index))
+			attrs.Core = list
+		case "list_item":
+			if index > 0 {
+				item := attrsOf[ListItemAttrs](attrs.Core)
+				item.Checked = Null[bool]()
+				attrs.Core = item
+				filler := &Node{Type: "code_block", Attrs: Attrs{Core: CodeBlockAttrs{Language: Null[string]()}}, Children: []*Node{{Type: "text", Text: "p"}}}
+				children = []*Node{filler, block}
+			}
+		default:
+			continue
+		}
+		block = &Node{Type: container.Type, Attrs: attrs, Children: children}
+	}
+	return block
+}
+
+// paragraphLinesAsRead is text with each line after its first without the spaces and tabs it opens
+// with, as a paragraph's later line reads.
+func paragraphLinesAsRead(text string) string {
+	if strings.IndexByte(text, '\n') < 0 {
+		return text
+	}
+	lines := strings.Split(text, "\n")
+	for index := 1; index < len(lines); index++ {
+		lines[index] = strings.TrimLeft(lines[index], " \t")
+	}
+	return strings.Join(lines, "\n")
 }
 
 // codeLineReadsOn reports whether a code span's line, written raw after a line feed as the render

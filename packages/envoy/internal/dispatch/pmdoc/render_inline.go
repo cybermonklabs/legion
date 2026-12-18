@@ -238,8 +238,13 @@ func delimiterRunAfter(nodes []*Node, index int, next, following []Mark) bool {
 // text no mark closes after, or a link's opened before any other mark of following with none of
 // marks closed.
 func opensLabel(marks, following []Mark, after *Node) bool {
-	if _, _, linked := imageLink(after); linked || after.Type == "footnote_reference" {
+	switch after.Type {
+	case "footnote_reference":
 		return len(marks) == 0
+	case "image":
+		if _, _, linked := imageLink(after); linked {
+			return len(marks) == 0
+		}
 	}
 	shared := sharedMarks(marks, following)
 	return shared == len(marks) && shared < len(following) && following[shared].Type == "link"

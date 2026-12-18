@@ -1,6 +1,7 @@
 package pmdoc
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"runtime"
@@ -199,10 +200,25 @@ func TestParseKeepsALinkedImagesLink(t *testing.T) {
 		})
 		return found
 	}
-	// held is a string attribute's value, "" for one the image does not hold.
-	held := func(attr Attr[string]) string {
-		value, _ := attr.Get()
-		return value
+	// attrsOfImage is image's link, link title and title as its JSON writes them, "" for one it does
+	// not hold: the JSON is a seam the tree has whether or not its attribute struct names the two.
+	attrsOfImage := func(t *testing.T, image *Node) (link, linkTitle, title string) {
+		t.Helper()
+		raw, err := image.JSON()
+		if err != nil {
+			t.Fatal(err)
+		}
+		var decoded struct {
+			Attrs map[string]any `json:"attrs"`
+		}
+		if err := json.Unmarshal(raw, &decoded); err != nil {
+			t.Fatal(err)
+		}
+		text := func(name string) string {
+			value, _ := decoded.Attrs[name].(string)
+			return value
+		}
+		return text("link"), text("linkTitle"), text("title")
 	}
 	for _, test := range []struct {
 		markdown, stored       string
@@ -228,9 +244,9 @@ func TestParseKeepsALinkedImagesLink(t *testing.T) {
 			continue
 		}
 		image := found[0]
-		core := attrsOf[ImageAttrs](image.Attrs.Core)
+		link, linkTitle, title := attrsOfImage(t, image)
 		for name, values := range map[string][2]string{
-			"link": {held(core.Link), test.link}, "linkTitle": {held(core.LinkTitle), test.linkTitle}, "title": {held(core.Title), test.title},
+			"link": {link, test.link}, "linkTitle": {linkTitle, test.linkTitle}, "title": {title, test.title},
 		} {
 			if values[0] != values[1] {
 				t.Errorf("ParseForWrite(%q): the image's %s is %q, want %q", test.markdown, name, values[0], values[1])
@@ -264,8 +280,8 @@ func TestParseKeepsALinkedImagesLink(t *testing.T) {
 			continue
 		}
 		for _, image := range images(got) {
-			if core := attrsOf[ImageAttrs](image.Attrs.Core); core.Link.Present() || core.LinkTitle.Present() {
-				t.Errorf("ParseForWrite(%q) reads an image with a link, %#v, want it as the release before stores it", test.markdown, core)
+			if link, linkTitle, _ := attrsOfImage(t, image); link != "" || linkTitle != "" {
+				t.Errorf("ParseForWrite(%q) reads an image with link %q and link title %q, want it as the release before stores it", test.markdown, link, linkTitle)
 			}
 		}
 		if markdown, err := Render(got); err != nil || markdown != test.stored {
