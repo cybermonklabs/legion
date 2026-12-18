@@ -19,6 +19,8 @@ go_test(
         "project_owners_test.go",
     ],
     embed = [":projectowners"],
+    # storetest.Open needs the Postgres it starts, and fails on GitHub Actions without one.
+    services = ["postgres"],
     deps = [
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/storetest",
