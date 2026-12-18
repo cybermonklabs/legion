@@ -21,15 +21,18 @@ Both help forms accept `-h` and exit successfully without reading an API.
 
 - `staging` checks the merge bot's staging push run of `.github/workflows/ci.yaml`: a `push`
   run on a two-level staging ref `automation/merge-bot/<staging>/<n>`, at the staging's SHA. It
-  reads attempt 1 only. The run and its job `ci-ok` must pass: `ci-ok` is ci.yaml's own verdict
-  over every job the run's graph route started, and it decides a staging as main's ruleset decides
-  a merge group. A `pr-title` job, which does not run on that push, or a verdict job under a
-  `(dispatch)` or `(staging)` name fails the check. Each `bazel-bep-<job>-<leg>` artifact the
-  run's test legs uploaded must be this run's at this head, as GitHub's artifact listing names
-  them, and the run must have no later attempt, whose legs would replace the artifacts. Each
-  holds the leg's ordinary Bazel run's BEP at `ordinary/bep.json`, from which the checker reads
-  invocation options only, or `empty-part` for a leg that ran no test. Each invocation must name
-  a remote cache and enable
+  reads attempt 1 only. The run's `actor` and attempt 1's `triggering_actor` must each be App
+  5341240's bot user, `legion-implementer[bot]` with id 343353655, by login and id: any other
+  identity fails, and a missing or unreadable one gives UNKNOWN. A re-run, by anyone, is caught
+  by the later-attempt rule below. The run and its job `ci-ok` must pass: `ci-ok` is ci.yaml's
+  own verdict over every job the run's graph route started, and it decides a staging as main's
+  ruleset decides a merge group. A `pr-title` job, which does not run on that push, or a verdict
+  job under a `(dispatch)` or `(staging)` name fails the check. Each `bazel-bep-<job>-<leg>`
+  artifact the run's test legs uploaded must be this run's at this head, as GitHub's artifact
+  listing names them, and the run must have no later attempt, whose legs would replace the
+  artifacts. Each holds the leg's ordinary Bazel run's BEP at `ordinary/bep.json`, from which the
+  checker reads invocation options only, or `empty-part` for a leg that ran no test. Each
+  invocation must name a remote cache and enable
   `--remote_upload_local_results`. Disabled cache reads or test-result reuse fail the check. A run
   with no such artifact, or unreadable or replaced evidence, gives UNKNOWN. Recorded cache
   endpoints retain only scheme and host, not credentials or URL suffixes.

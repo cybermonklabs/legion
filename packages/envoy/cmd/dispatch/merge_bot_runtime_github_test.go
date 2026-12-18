@@ -41,8 +41,11 @@ func (h *mergeBotRuntime) runJSON(run runtimeRun, attemptOne bool) map[string]an
 	if run.ID == 900 {
 		path = ".github/workflows/ci-main-record.yaml"
 	}
-	// The bot's App pushed every branch a run here ran on, so GitHub names it the run's actor.
-	return map[string]any{"id": run.ID, "run_attempt": attempt, "head_sha": run.SHA, "head_branch": run.Branch, "event": run.Event, "display_title": run.Title, "path": path, "status": run.Status, "conclusion": conclusion, "run_started_at": started, "created_at": started, "updated_at": started.Add(time.Minute), "head_repository": map[string]any{"full_name": h.repo()}, "html_url": fmt.Sprintf("https://github.com/%s/actions/runs/%d", h.repo(), run.ID), "actor": map[string]any{"login": "runtime[bot]"}}
+	// The bot's App pushed every branch a run here ran on, so GitHub names its bot user the run's
+	// actor and triggering actor: App 5341240's, legion-implementer[bot], whose slug /app answers,
+	// since merge-bot-check staging fails a run started by any other identity.
+	bot := map[string]any{"login": "legion-implementer[bot]", "id": 343353655, "type": "Bot"}
+	return map[string]any{"id": run.ID, "run_attempt": attempt, "head_sha": run.SHA, "head_branch": run.Branch, "event": run.Event, "display_title": run.Title, "path": path, "status": run.Status, "conclusion": conclusion, "run_started_at": started, "created_at": started, "updated_at": started.Add(time.Minute), "head_repository": map[string]any{"full_name": h.repo()}, "html_url": fmt.Sprintf("https://github.com/%s/actions/runs/%d", h.repo(), run.ID), "actor": bot, "triggering_actor": bot}
 }
 
 // runtimeFailedLeg is the test leg the stand-in fails on a red staging's first push. Its
@@ -225,7 +228,7 @@ func (h *mergeBotRuntime) githubAnswer(w http.ResponseWriter, r *http.Request, b
 	case path == "/app/installations" || path == "/app/hook/deliveries":
 		return encode([]any{})
 	case path == "/app":
-		return encode(map[string]any{"id": mergebot.MergeBotApp, "slug": "runtime"})
+		return encode(map[string]any{"id": mergebot.MergeBotApp, "slug": "legion-implementer"})
 	case path == runtimeRepoPath+"/installation" || path == "/app/installations/1":
 		return encode(map[string]any{"id": 1, "permissions": permissions})
 	case path == runtimeRepoPath:
