@@ -122,7 +122,9 @@ var (
 // request it took (Verifier.known).
 //
 // Shortening it costs broker requests in that proportion; lengthening it leaves a revoked token
-// accepted for longer, which is the other half of the trade and why the window is seconds.
+// accepted for longer, which is the other half of the trade and why the window is seconds. It may
+// never pass ten minutes, the longest Dispatch may keep a broker answer
+// (internal/dispatch/api's TestDispatchKeepsABrokerAnswerTenMinutesAtMost).
 //
 // The window runs from the broker's answer, not from revocation. An answer is remembered when
 // its introspection completes. An introspection already in flight when the broker ends a token
@@ -185,10 +187,10 @@ var proofAlgorithmNames = func() []string {
 
 // Caller is who a verified token names, whether that token only reads, only writes results
 // (ResultsOnly), is an approve-only token (ApproveOnly) or a confirmed box sign-in's token that
-// holds approve (Approve), and whether it holds the scope legion-status: what a writer is
-// recorded under, and whether Dispatch holds its person, and nothing else the broker's answer
-// carries. It never carries the token. A Dispatch sign-in's Caller also carries its non-nil
-// Consented scope set.
+// holds approve (Approve), and whether it holds the scope legion-status (LegionStatus) or
+// issue-create (IssueCreate): what a writer is recorded under, and whether Dispatch holds its
+// person, and nothing else the broker's answer carries. It never carries the token. A Dispatch
+// sign-in's Caller also carries its non-nil Consented scope set.
 type Caller struct {
 	// Session is the session the writes are recorded as, which a Caller always names: an answer
 	// naming none is ErrNotASession and never reaches one.
@@ -274,6 +276,12 @@ type Caller struct {
 	// word and decides nothing with it: the reader decides what it allows (Dispatch,
 	// brokerTokenActor). A reader that ignores it reads the token as it reads one without it.
 	LegionStatus bool
+	// IssueCreate is true when the broker's answer's Scope holds the word ScopeIssueCreate on an
+	// ordinary (non-consented) token. The broker grants that scope to a marked project
+	// controller's own account entry alone. This package reads the word and decides nothing with
+	// it: the reader decides what it allows (Dispatch, brokerTokenActor). A Dispatch sign-in's
+	// consented token carries its approved scopes in Consented instead.
+	IssueCreate bool
 }
 
 // Options is what a Verifier needs. BrokerURL, Account, Origins, Replay and Address are required.
@@ -286,7 +294,8 @@ type Options struct {
 	// token (GoogleAccount).
 	Account Account
 	// Origins are every origin the mounting program is reached at, each an absolute http(s) URL
-	// with no path. For a listener they are ENVOY_PUBLIC_URL alone. For Dispatch they are
+	// with no path. For a listener they are ENVOY_PUBLIC_URL's first, then each ENVOY_PROOF_ORIGINS
+	// adds (cmd/listener: listenerBrokerConfig.origins). For Dispatch they are
 	// DISPATCH_SERVER_URL's first, then each DISPATCH_PROOF_ORIGINS adds, then each
 	// DISPATCH_SERVED_ORIGINS adds (cmd/dispatch: proofOrigins). A former address
 	// (DISPATCH_FORMER_ORIGINS) is never one of them. The boot refuses a former address on the host
@@ -296,7 +305,7 @@ type Options struct {
 	// checked against the first, and so refused as a target that is not this request's.
 	Origins []string
 	// Replay is where a spent proof is recorded, so a captured one cannot be presented twice
-	// (store.DPoPProofs for Dispatch, the spent-proof KV bucket for a listener).
+	// (dpopreplay.DPoPProofs for Dispatch, the spent-proof KV bucket for a listener).
 	Replay rfc9449.DPoPReplayStorage
 	// Address is the source address one introspection bucket is keyed on (DefaultAddressLimit),
 	// read from the request as the deployment's own proxy-trust rule reads it — Dispatch passes

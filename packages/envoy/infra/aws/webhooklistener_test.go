@@ -790,6 +790,7 @@ func TestListenerContainerDefinitionsWriteEachWebhookOnlyWhenListed(t *testing.T
 			ApiTokenSecretArn: listenerSecretArn + "api-token",
 			LogGroup:          "/ecs/envoy-listener",
 			Region:            "example-region-1",
+			EcsExec:           true, // the golden carries no Exec label
 		}
 	}
 	both := map[string]string{"github": listenerSecretArn + "github-webhook", "slack": listenerSecretArn + "slack-signing"}

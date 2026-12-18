@@ -1,8 +1,8 @@
 --- a/packages/envoy/cmd/dispatch/boot_config_features.go
 +++ b/packages/envoy/cmd/dispatch/boot_config_features.go
-@@ -160,8 +160,6 @@
- 		return bootConfig{}, err
- 	}
+@@ -163,8 +163,6 @@
+ 	// The value is strict, as DISPATCH_DEV_SIGNIN's is: a misspelt `on` must refuse the boot, not
+ 	// leave a deployment that meant to refuse issue creation taking it.
 -	if boot.IssueCreateScope, err = strictOnOffSetting(env, "DISPATCH_ISSUE_CREATE_SCOPE"); err != nil {
 -		return bootConfig{}, err
 -	}
