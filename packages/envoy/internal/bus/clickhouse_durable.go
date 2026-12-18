@@ -2,11 +2,13 @@ package bus
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"slices"
 	"time"
 
 	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 )
 
 // clickHouseFilters are the subjects ClickHouse's durable reads (ClickHouseDurable): the subjects
@@ -49,23 +51,28 @@ func ClickHouseDurableConfig() nats.ConsumerConfig {
 // EnsureClickHouseDurable creates ClickHouse's durable (ClickHouseDurableConfig) when the stream
 // has no consumer of its name, and never updates one that exists: one that differs from the
 // declaration is logged at WARN, naming each setting that differs, and left as it is, since
-// changing what a reader's durable reads is an operator's step. Two listeners that find it absent
-// together each send the create; nats.go's AddConsumer sends it with no create action, so the
-// server takes the second as an update of the first, and as both carry this build's declaration
-// the durable holds it either way. A failure is logged at WARN and returned, and the caller goes
-// on: ClickHouse's reader is no part of delivery, and the next start tries again. The listener
-// whose NATS user holds the session consumers' calls (natsgrant.Listener) calls it once at its
-// start; that grant holds the durable's info and create. Each request is bounded by ctx and
-// RequestTimeout.
+// changing what a reader's durable reads is an operator's step. The create carries action create
+// (createClickHouseDurable), so one that meets a durable another listener or an operator made
+// after this start's read changes nothing: two listeners that create together each get the
+// durable, as both carry this build's declaration, and a durable of another configuration is
+// read again and logged as one that differs. A failure is logged at WARN and returned, and the
+// caller goes on: ClickHouse's reader is no part of delivery, and the next start tries again. The
+// listener whose NATS user holds the session consumers' calls (natsgrant.Listener) calls it once
+// at its start; that grant holds the durable's info and create. Each request is bounded by ctx
+// and RequestTimeout.
 func (c *Client) EnsureClickHouseDurable(ctx context.Context) error {
 	ctx, cancel := context.WithTimeout(ctx, RequestTimeout)
 	defer cancel()
 	js, logger, want := c.JS(), c.log(), ClickHouseDurableConfig()
 	info, err := js.ConsumerInfo(Stream, ClickHouseDurable, nats.Context(ctx))
 	if errors.Is(err, nats.ErrConsumerNotFound) {
-		if _, err = js.AddConsumer(Stream, &want, nats.Context(ctx)); err == nil {
+		err = c.createClickHouseDurable(ctx, want)
+		if err == nil {
 			logger.Info("created ClickHouse's durable", "stream", Stream, "durable", ClickHouseDurable, "filters", want.FilterSubjects)
 			return nil
+		}
+		if errors.Is(err, jetstream.ErrConsumerExists) {
+			info, err = js.ConsumerInfo(Stream, ClickHouseDurable, nats.Context(ctx))
 		}
 	}
 	if err != nil {
@@ -76,6 +83,30 @@ func (c *Client) EnsureClickHouseDurable(ctx context.Context) error {
 		logger.Warn("ClickHouse's durable differs from this build's declaration and is left as it is", "stream", Stream, "durable", ClickHouseDurable, "differs", differs)
 	}
 	return nil
+}
+
+// createClickHouseDurable sends the create of ClickHouse's durable with action create, as
+// topology's apply makes a consumer (internal/topology, makeConsumer): the server makes the
+// durable when the stream has none of its name, answers with it when one of its name holds the
+// same configuration, and refuses with jetstream.ErrConsumerExists, changing nothing, when one
+// holds another. nats.go's AddConsumer decides on its own read and then sends a create with no
+// action, which the server takes as an update of a durable made after that read. The declaration
+// goes over as its JSON, the API's configuration in both packages' types.
+func (c *Client) createClickHouseDurable(ctx context.Context, want nats.ConsumerConfig) error {
+	body, err := json.Marshal(want)
+	if err != nil {
+		return err
+	}
+	var config jetstream.ConsumerConfig
+	if err := json.Unmarshal(body, &config); err != nil {
+		return err
+	}
+	js, err := jetstream.New(c.Conn, c.jetStreamOptions()...)
+	if err != nil {
+		return err
+	}
+	_, err = js.CreateConsumer(ctx, Stream, config)
+	return err
 }
 
 // clickHouseDurableDifferences names each setting of deployed, ClickHouse's durable as the server

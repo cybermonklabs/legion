@@ -855,15 +855,19 @@ code), and writing into `events.bus` on a ClickHouse server. The notification st
 server restarts (`RIG_RESTART_ROUNDS`, `RIG_RESTART_SIGNAL`, `RIG_REFUSE_RECONNECT`), then counts
 in the store every message published across the restarts and a credential rotation (a restart of
 the reader with a new JWT, as a rotation restarts its Deployment), once the durable's 60 s
-acknowledgement wait has passed since the last id or disruption: none missing and none unread,
-with the raw table's second deliveries reported, and failed only with `RIG_COUNT_RAW=1` (R23 keeps
-one row per owner's id in the typed views). Two controls must fail: the durable recreated with
-deliver policy new while messages are published, which leaves some unread, and a JWT left to
-expire. It shows that a pull from another identity's durable draws nothing, runs the negative
-control Verification writes (calloutd answering ClickHouse with the other identity's grant,
-`-clickhouse-grant`), and judges the subjects the reader sent, from the servers' trace logs,
-against `natsgrant.ClickHouse`. With `RIG_INBOX_INQUIRY=1` it also runs the inbox inquiry, no step
-of the check: Redpanda Connect takes no inbox prefix, so its grant subscribes `_INBOX.>`.
+acknowledgement wait has passed since the latest of the last id, the last disruption and the last
+row stored. Each message is counted by its rows in `events.bus` and in `rig.keyed`, a table keyed
+by the owner's id as the typed views keep it: the count passes with none missing, none unread and
+each read message one row in the keyed table (`one row per owner's id: N of N`); a second raw row
+is reported, and fails it only with `RIG_COUNT_RAW=1`. The background publisher must still be
+publishing when it is stopped, which a control shows the check can see. Two controls must fail:
+the durable recreated with deliver policy new while messages are published, which leaves some
+unread, and a JWT left to expire. It shows that a pull from another identity's durable draws
+nothing, runs the negative control Verification writes (calloutd answering ClickHouse with the
+other identity's grant, `-clickhouse-grant`), and judges the subjects the reader sent, from the
+servers' trace logs, against `natsgrant.ClickHouse`. With `RIG_INBOX_INQUIRY=1` it also runs the
+inbox inquiry, no step of the check: Redpanda Connect takes no inbox prefix, so its grant
+subscribes `_INBOX.>`.
 
 It needs a ClickHouse server that reads `$RIG_DIR/clickhouse/config.d` (linked into its own
 `config.d` once `$RIG_DIR/clickhouse/ready` exists), serves its native port on 127.0.0.1:9000 and
@@ -1586,8 +1590,12 @@ printed on lines that name it first, `(a1) the pins`, `(a2) the running clients`
   behind or beside the commit makes it false; a connection that names no build, a server that does
   not answer, a census that moved between its pages (a count that changed, or a page that does not
   begin with the connection the page before ended on, which a connection closing below the pages
-  read shifts at an unchanged count) and one with no connection but its own make it unknown. It
-  never reads port 8222.
+  read shifts at an unchanged count) and one with no connection but its own make it unknown. The
+  event store's reader, Redpanda Connect, is judged by its user, `clickhouse/<user key>`, which the
+  auth callout gives no other client (`natscallout`'s `decideClickHouse`): it names no build, as no
+  program but Legion's and its plugins' can, and builds no subject, reading only its durables, which
+  (b) judges; a census of no connection but its own and the reader's is unknown. It never reads port
+  8222.
 - **(a3) The publishers**: every user of the hub that may publish a notification subject runs a
   listener pin at or after `--new-form-commit`. The users are read from the hub's `auth.conf`, the
   key of the one ConfigMap the `--hub-statefulset`'s pods mount that holds it, in the shape

@@ -1,11 +1,14 @@
 package bus
 
 import (
+	"encoding/json"
+	"errors"
 	"slices"
 	"testing"
 	"time"
 
 	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/testnats"
 )
@@ -105,6 +108,71 @@ func TestADifferingClickHouseDurableIsLoggedAndLeft(t *testing.T) {
 	}
 	if created := logs.recordsWithMsg(t, "created ClickHouse's durable"); len(created) != 0 {
 		t.Fatalf("the ensure logged a create of a durable that exists: %v", created)
+	}
+}
+
+// The create of ClickHouse's durable never updates one that exists, also one another listener or
+// an operator made after this start's read and the create's own: the request it sends to the
+// server carries action create, which the server refuses for a durable of its name with another
+// configuration and changes nothing, where a request with no action updates it. Against a durable
+// with one filter fewer and another unacknowledged bound, the server is sent that request and
+// refuses it as one that exists, and the durable keeps its configuration. Against a durable that
+// holds the declaration, the create answers with it (the control: two listeners that create
+// together both succeed).
+func TestTheCreateOfClickHousesDurableNeverUpdatesOneThatExists(t *testing.T) {
+	t.Parallel()
+	_, uri := testnats.Start(t)
+	client, err := ConnectOwningStream([]string{uri}, WithReplicas(1), WithName(t.Name()), WithLogger(captureLogs().logger))
+	if err != nil {
+		t.Fatalf("connect the stream's owner: %v", err)
+	}
+	t.Cleanup(client.Close)
+	sniffer, err := nats.Connect(uri)
+	if err != nil {
+		t.Fatalf("connect the request reader: %v", err)
+	}
+	t.Cleanup(sniffer.Close)
+	requests, err := sniffer.SubscribeSync("$JS.API.CONSUMER.CREATE." + Stream + "." + ClickHouseDurable)
+	if err != nil || sniffer.Flush() != nil {
+		t.Fatalf("read the creates: %v", err)
+	}
+	declared := ClickHouseFilters()
+	deployed := ClickHouseDurableConfig()
+	deployed.FilterSubjects = declared[:len(declared)-1]
+	deployed.MaxAckPending = 5
+	if _, err := client.JS().AddConsumer(Stream, &deployed); err != nil {
+		t.Fatalf("make the differing durable: %v", err)
+	}
+	if _, err := requests.NextMsg(5 * time.Second); err != nil {
+		t.Fatalf("read the differing durable's own create: %v", err)
+	}
+	before, _ := durableFilters(t, client)
+	err = client.createClickHouseDurable(t.Context(), ClickHouseDurableConfig())
+	after, config := durableFilters(t, client)
+	if !slices.Equal(after, before) || config.MaxAckPending != 5 {
+		t.Fatalf("the create changed the durable (answer %v): filters %v (were %v), max_ack_pending %d (was 5)", err, after, before, config.MaxAckPending)
+	}
+	sent, readErr := requests.NextMsg(5 * time.Second)
+	if readErr != nil {
+		t.Fatalf("the create sent the server no request (answer %v): %v", err, readErr)
+	}
+	var request struct {
+		Action string `json:"action"`
+	}
+	if json.Unmarshal(sent.Data, &request) != nil || request.Action != "create" {
+		t.Fatalf("the create sent %s, want a request with action create", sent.Data)
+	}
+	if !errors.Is(err, jetstream.ErrConsumerExists) {
+		t.Fatalf("the create over a differing durable answered %v, want the server's consumer-exists refusal", err)
+	}
+	if err := client.JS().DeleteConsumer(Stream, ClickHouseDurable); err != nil {
+		t.Fatalf("delete the differing durable: %v", err)
+	}
+	if err := client.createClickHouseDurable(t.Context(), ClickHouseDurableConfig()); err != nil {
+		t.Fatalf("the first create = %v, want the durable made", err)
+	}
+	if err := client.createClickHouseDurable(t.Context(), ClickHouseDurableConfig()); err != nil {
+		t.Fatalf("a second create of the same declaration = %v, want it answered with the durable", err)
 	}
 }
 

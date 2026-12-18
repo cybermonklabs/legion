@@ -431,10 +431,12 @@ type streamDurable struct {
 // -replicas copies, then ClickHouse's durable on it as the listener makes it
 // (bus.Client.EnsureClickHouseDurable), with every declared filter while the stream does not carry
 // the lane of a refused message's end yet, and only then adds that lane to the stream, as
-// legion#10030's stream will. Unless -global, it then makes by hand what no code of this module
-// makes yet: the CI stream over notifications.ci.> and ClickHouse's durable of it
-// (natsgrant.ClickHouseCIDurable), and the second identity's durable over the whole notification
-// stream. On the global server it makes Redpanda Connect's durable rp-reader instead.
+// legion#10030's stream will. Unless -global, it then makes by hand the CI stream over
+// notifications.ci.>, which the webhook listener makes with ENVOY_CI_LANE on (cmd/listener's
+// ensureCIEventsStream) and the rig runs no listener to make, ClickHouse's durable of it
+// (natsgrant.ClickHouseCIDurable), which no code of this module makes yet, and the second
+// identity's durable over the whole notification stream. On the global server it makes Redpanda
+// Connect's durable rp-reader instead.
 func setup(args []string) error {
 	flags := flag.NewFlagSet("setup", flag.ContinueOnError)
 	urls := flags.String("urls", "", "the servers")
@@ -490,7 +492,7 @@ func setup(args []string) error {
 		if _, err := js.AddStream(&ci); err != nil {
 			return fmt.Errorf("create stream %s: %w", ci.Name, err)
 		}
-		fmt.Printf("setup: stream %s, %d copies, subjects %v, made by the rig: no code of this module makes it yet\n", ci.Name, ci.Replicas, ci.Subjects)
+		fmt.Printf("setup: stream %s, %d copies, subjects %v, made by the rig in place of the webhook listener, which makes it with ENVOY_CI_LANE on\n", ci.Name, ci.Replicas, ci.Subjects)
 		durables = append(durables,
 			streamDurable{topology.CIEventsStream, durableConfig(natsgrant.ClickHouseCIDurable, []string{topology.CIEventsSubjects})},
 			streamDurable{bus.Stream, &nats.ConsumerConfig{Durable: otherDurable, AckPolicy: nats.AckExplicitPolicy, DeliverPolicy: nats.DeliverAllPolicy}})

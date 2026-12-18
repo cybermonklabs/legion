@@ -26,11 +26,15 @@
 #       key and its process restarted, as a rotation restarts its Deployment, after which the
 #       servers report its connections under the new key;
 #   then every message published before, during and after them is counted in the store, once the
-#   durable's acknowledgement wait (60 s) has passed since the later of the last id published and
-#   the last restart or rotation, so a message whose acknowledgement was lost has come back by then.
-#   A count passes when no message the reader reads is missing and none it does not read is stored.
-#   "Once" is R23's: the typed views keep one row per owner's id, also when the bus delivers an
-#   event twice, so the count reports the raw table's second deliveries and fails on them only with
+#   durable's acknowledgement wait (60 s) has passed since the latest of the last id published, the
+#   last restart or rotation and the last row of the run's ids stored, so a message whose
+#   acknowledgement was lost has come back by then. The publisher must still be publishing when
+#   it is stopped after the rotation, which a control (a publisher that ended by itself) shows the
+#   check can see. As Verification v189 words it, each message is counted by its rows in
+#   events.bus and its rows in rig.keyed, a table keyed by the owner's id as the typed views keep
+#   it; the count passes when no message the reader reads is missing, none it does not read is
+#   stored, and each read message is one row in the keyed table ("one row per owner's id: N of
+#   N"). A second raw row in events.bus is reported as a number, and fails the count only with
 #   RIG_COUNT_RAW=1. Two controls must each fail that count or stop the reads: the reader's durable
 #   recreated with deliver policy new while messages are published, which leaves the messages
 #   published before it unread, and a JWT left to expire, at whose expiry the servers close the
@@ -74,21 +78,24 @@
 set -euo pipefail
 
 # judge compares the ids clickhouserig publish wrote to $1 (id, subject, read, stream, sequence,
-# time, tab separated) with the ids a store holds, in $2 (id and its row count, tab separated), and
-# prints one line: how many of the messages the reader reads (read true) the store holds, how many
-# it lacks, how many messages it does not read it holds, and how many it holds more than once. It
-# passes when none is missing and none unread is stored; with RIG_COUNT_RAW=1 a message held more
-# than once fails it too. A file with no published message is UNKNOWN: nothing was enumerated.
+# time, tab separated) with the ids a store holds, in $2 (id, its rows in events.bus and its rows
+# in the table keyed by the owner's id, rig.keyed, tab separated), and prints one line: how many of
+# the messages the reader reads (read true) the store holds, how many it lacks, how many messages
+# it does not read it holds, how many it holds as a second raw row, and how many of the read
+# messages are one row under their owner's id in the keyed table. It passes, as Verification v189
+# words it, when none is missing, none unread is stored, and each read message is one row in the
+# keyed table; a second raw row is reported as a number and fails it only with RIG_COUNT_RAW=1. A
+# file with no published message is UNKNOWN: nothing was enumerated.
 judge() {
   local published="$1" stored="$2"
   awk -F'\t' -v raw="${RIG_COUNT_RAW:-0}" '
-    FILENAME == ARGV[1] { rows[$1] = $2; next }
-    $3 == "true" { want++; if (!($1 in rows)) missing++; else { held++; if (rows[$1] > 1) dup++ } }
+    FILENAME == ARGV[1] { rows[$1] = $2; keyed[$1] = $3 + 0; next }
+    $3 == "true" { want++; if (!($1 in rows)) missing++; else { held++; if (rows[$1] > 1) dup++; if (keyed[$1] == 1) one++ } }
     $3 == "false" { if ($1 in rows) stray++ }
     END {
       if (want == 0) { print "UNKNOWN published no message the reader reads"; exit }
-      verdict = (missing + stray == 0 && (raw != 1 || dup == 0)) ? "PASS" : "FAIL"
-      printf "%s stored %d of %d, missing %d, unread stored %d, stored more than once %d%s\n", verdict, held + 0, want, missing + 0, stray + 0, dup + 0, (raw == 1 ? " [raw]" : "")
+      verdict = (missing + stray == 0 && one == want && (raw != 1 || dup == 0)) ? "PASS" : "FAIL"
+      printf "%s stored %d of %d, missing %d, unread stored %d, stored more than once %d%s; one row per owner'"'"'s id: %d of %d\n", verdict, held + 0, want, missing + 0, stray + 0, dup + 0, (raw == 1 ? " [raw]" : ""), one + 0, want
     }' "$stored" "$published"
 }
 
@@ -223,13 +230,18 @@ echo "nats-server: $("$NATS_SERVER" --version)"
 echo "redpanda-connect: $("$RP" --version 2>&1 | head -n 1)"
 # events.bus as legion#10058's schema makes it, on one server (MergeTree for its ReplicatedMergeTree),
 # with written_at the insert time, since the reader sends stream, subject and body; rig.bus is a view
-# that names each message's id, which the counts read.
+# that names each message's id, which the counts read; rig.keyed is a table keyed by the owner's id
+# (ReplacingMergeTree ordered by id, read with FINAL), fed from events.bus as each insert lands, as
+# the typed views keep one row per owner's id: Verification v189 counts each message's rows there.
 ch 'CREATE DATABASE IF NOT EXISTS events' >/dev/null
 ch "CREATE TABLE events.bus (stream LowCardinality(String), subject String, written_at DateTime64(3, 'UTC') DEFAULT now64(3, 'UTC'), body String)
     ENGINE = MergeTree PARTITION BY toYYYYMM(written_at) ORDER BY (stream, subject, written_at)
     SETTINGS fsync_after_insert = 1, fsync_part_directory = 1" >/dev/null
 ch 'CREATE DATABASE IF NOT EXISTS rig' >/dev/null
 ch "CREATE VIEW rig.bus AS SELECT stream, subject, JSONExtractString(body, 'id') AS id, body, written_at FROM events.bus" >/dev/null
+ch "CREATE TABLE rig.keyed (id String, stream LowCardinality(String), subject String, written_at DateTime64(3, 'UTC'))
+    ENGINE = ReplacingMergeTree(written_at) ORDER BY id" >/dev/null
+ch "CREATE MATERIALIZED VIEW rig.keyed_feed TO rig.keyed AS SELECT JSONExtractString(body, 'id') AS id, stream, subject, written_at FROM events.bus" >/dev/null
 
 # --- The reader: Redpanda Connect. ---
 
@@ -451,29 +463,36 @@ write_reader_config
 start_reader
 echo "reader: Redpanda Connect, nats_jetstream bound to clickhouse-notifications and clickhouse-ci as user clickhouse, sql_insert into events.bus"
 
-# store_ids writes the ids rig.bus holds with prefix $1 and each one's row count to $2.
+# store_ids writes to $2 each id with prefix $1 that rig.bus holds, its rows there, and its rows in
+# the table keyed by the owner's id, rig.keyed, read with FINAL as the typed views read it.
 store_ids() {
-  ch "SELECT id, count() FROM rig.bus WHERE startsWith(id, '$1') GROUP BY id FORMAT TSV" >"$2"
+  ch "SELECT b.id, b.n, k.n FROM (SELECT id, count() AS n FROM rig.bus WHERE startsWith(id, '$1') GROUP BY id) AS b
+      LEFT JOIN (SELECT id, count() AS n FROM rig.keyed FINAL WHERE startsWith(id, '$1') GROUP BY id) AS k ON b.id = k.id
+      FORMAT TSV" >"$2"
 }
 
 # settle waits until rig.bus holds every message of the publisher's file $1 that the reader reads,
 # or $WAIT seconds, then until the durable's acknowledgement wait and a margin have passed since
-# the later of the last id published and the last restart, rotation or recreate
-# (LAST_DISRUPTION), so a message whose acknowledgement was lost has been delivered again by the
-# count; it prints the judge's line for them, naming that wait.
+# the latest of the last id published, the last restart, rotation or recreate
+# (LAST_DISRUPTION), and the newest row of the run's ids in the store (written_at), so a message
+# whose acknowledgement was lost has been delivered again by the count, and the wait runs from
+# the last message's arrival in the store, as Verification words it; it prints the judge's line
+# for them, naming that wait.
 settle() {
-  local want last waited
+  local want last stored waited
   want="$(read_count "$1")"
   await_rows "SELECT uniqExact(id) FROM rig.bus WHERE startsWith(id, '$2')" "$want" >/dev/null
   last="$(date -d "$(tail -n 1 "$1" | cut -f 6)" +%s)"
   if [ "$LAST_DISRUPTION" -gt "$last" ]; then last=$LAST_DISRUPTION; fi
+  stored="$(ch "SELECT toUnixTimestamp(max(written_at)) FROM rig.bus WHERE startsWith(id, '$2')" 2>/dev/null || echo 0)"
+  if [ "${stored:-0}" -gt "$last" ]; then last=$stored; fi
   waited=$(($(date +%s) - last))
   if [ "$waited" -lt $((ACK_WAIT + ACK_MARGIN)) ]; then
     sleep $((ACK_WAIT + ACK_MARGIN - waited))
   fi
   waited=$(($(date +%s) - last))
   store_ids "$2" "$RIG_DIR/out/stored-$2.tsv"
-  echo "$(judge "$1" "$RIG_DIR/out/stored-$2.tsv"), counted ${waited} s after the last id or disruption (acknowledgement wait ${ACK_WAIT} s)"
+  echo "$(judge "$1" "$RIG_DIR/out/stored-$2.tsv"), counted ${waited} s after the latest of the last id, the last disruption and the last row stored (acknowledgement wait ${ACK_WAIT} s)"
 }
 
 # reader_users prints, once each, the user each member reports a connection of the reader
@@ -509,6 +528,33 @@ if [ "${verdict%% *}" != PASS ]; then
 fi
 before="$(reader_users)"
 echo "  the reader's connections are authorized as: $before"
+
+# stop_publisher stops the background publisher and returns 0 when it was still publishing, or
+# prints how it ended and returns 1 when it had already exited: a publisher that ended early, a
+# refused connection or a crash, stopped publishing, and a count over its file then judges fewer
+# messages than the run meant to send across the restarts and the rotation.
+stop_publisher() {
+  local pid=${PIDS[publisher]} rc=0
+  unset 'PIDS[publisher]'
+  if kill -0 "$pid" 2>/dev/null; then
+    kill "$pid" 2>/dev/null || true
+    wait "$pid" 2>/dev/null || true
+    return 0
+  fi
+  wait "$pid" 2>/dev/null || rc=$?
+  echo "  the publisher had already exited (exit code $rc) when it was to be stopped"
+  return 1
+}
+
+# The check's control: a publisher that ends by itself after 1 s is caught as one that had exited.
+"$RIG" publish -urls "$URLS" -seed "$KEYS/other.seed" -run ctl- -for 1s -every 50ms -out "$RIG_DIR/out/ctl.tsv" &
+PIDS[publisher]=$!
+sleep 5
+if stop_publisher; then
+  line FAIL "C1 control: a publisher that had ended by itself was taken for one still publishing, so the publisher check cannot fail"
+else
+  line PASS "C1 control: a publisher that had ended by itself is caught by the publisher check, as it must be"
+fi
 
 # (1) and (2), while the second identity publishes.
 "$RIG" publish -urls "$URLS" -seed "$KEYS/other.seed" -run c1- -for 30m -every 50ms -out "$RIG_DIR/out/c1.tsv" &
@@ -549,8 +595,11 @@ sleep 10
 after="$(reader_users)"
 echo "  the reader's connections are authorized as: $after"
 sleep 20
-kill "${PIDS[publisher]}" && wait "${PIDS[publisher]}" 2>/dev/null || true
-unset 'PIDS[publisher]'
+if stop_publisher; then
+  line PASS "C1+C2 the publisher was still publishing when it was stopped after the rotation"
+else
+  line FAIL "C1+C2 the publisher stopped before the rotation ended, so the count judges fewer messages than the run meant to send"
+fi
 if [ "$after" = "clickhouse/$CLICKHOUSE_USER2_PUBLIC " ] && [ "$before" = "clickhouse/$CLICKHOUSE_USER_PUBLIC " ]; then
   line PASS "C2 the rotation, a restart of the reader, took the new credential: its connections moved from the first JWT's key to the second's"
 else
