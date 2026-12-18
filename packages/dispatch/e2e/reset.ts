@@ -1,15 +1,25 @@
+import { createHash } from "node:crypto";
+
 import { resetFakeEnvoy } from "./agents";
-import { forgetSessions, quiesceDocuments, resetLogins } from "./api";
+import type * as ApiModule from "./api";
+import {
+  forgetSessions,
+  holdDatabase,
+  quiesceDocuments,
+  releaseDatabase,
+  resetLogins,
+} from "./api";
 import { restoreRetiredBuildsBlock } from "./build-retirement";
 import { resetFakeBroker } from "./fake-broker-helpers";
 import { resetFakeEmbedder } from "./fake-embedder-helpers";
 import { resetFakeGithub } from "./fake-github-helpers";
 import { resetFakeModel } from "./fake-model-helpers";
+import { dropTemplates, freezeDatabase, restoreDatabase } from "./harness-postgres";
 import { harnessProcessCount } from "./harness-processes";
 import { measured } from "./measure";
 import { recordedMigrationRegclassSql, scanMigrationTableCreators } from "./migration-tables";
 import { controlPort, restoreProcesses } from "./process-control";
-import { harnessApplicationName, sql } from "./psql";
+import { databaseUrl, harnessApplicationName, resetSession, sql } from "./psql";
 import { sqlLiteral } from "./seed";
 
 // The reset accounts for every table of the schema in one of five groups: it empties each table
@@ -835,19 +845,193 @@ export async function resetDatabase(): Promise<void> {
   }
   const resets = await Promise.allSettled([
     measured("reset-sql", () => quiesceDocuments().then(resetDatabaseOnce)),
-    measured("reset-fakes", async () => {
-      const fakes = await Promise.allSettled([
-        resetFakeEnvoy(),
-        resetFakeBroker(),
-        resetFakeGithub(),
-        resetFakeEmbedder(),
-        resetFakeModel(),
-      ]);
-      for (const fake of fakes) if (fake.status === "rejected") throw fake.reason;
-    }),
+    measured("reset-fakes", resetFakes),
   ]);
   for (const reset of resets) if (reset.status === "rejected") throw reset.reason;
   forgetSessions();
+}
+
+/** Clears every fake service a row can write to: the fake Envoy, the fake broker, the fake
+ *  GitHub, the fake embedder and the fake model (`resetDatabase` says why each). They settle
+ *  together, so one failing still lets the others finish. */
+async function resetFakes(): Promise<void> {
+  const fakes = await Promise.allSettled([
+    resetFakeEnvoy(),
+    resetFakeBroker(),
+    resetFakeGithub(),
+    resetFakeEmbedder(),
+    resetFakeModel(),
+  ]);
+  for (const fake of fakes) if (fake.status === "rejected") throw fake.reason;
+}
+
+/** The harness's product API, which a block's seed writes through: e2e/api.ts. */
+export type Api = typeof ApiModule;
+
+/** The ids a block's seed made, which each row of the block reads: a plain object, copied for each
+ *  row, so a row that changes its copy changes no other row's. */
+export type SeededIds = Readonly<Record<string, unknown>>;
+
+/** One state a describe block's rows share. `name` and `params` are its key: two seeds with the
+ *  same name and parameters are one state, and the same name with other parameters another. The
+ *  key is never the source text of `run`, which can change while the state it makes does not and
+ *  stay while that state changes.
+ *
+ *  `run` writes the state through the product API and returns the ids the rows read. What it
+ *  writes to the database is what each row gets a copy of; what it writes to a fake service is
+ *  cleared before each row, as the reset clears it, so `fakes` writes that again, after each
+ *  row's reset of the fake services, from the ids `run` returned. */
+export interface BlockSeed<Ids extends SeededIds = SeededIds> {
+  readonly name: string;
+  readonly params: Readonly<Record<string, unknown>>;
+  readonly run: (api: Api, params: Readonly<Record<string, unknown>>) => Promise<Ids>;
+  readonly fakes?: (ids: Ids) => Promise<void>;
+}
+
+/** What a block's seeded state needs of the harness: the steps `blockStates` takes, named so a
+ *  test can stand each one up without a stack (e2e/__tests__/block-state.test.ts). */
+export interface BlockStateHarness {
+  /** The stack's `DATABASE_URL`, which the copies replace. */
+  readonly databaseUrl: () => string;
+  readonly api: Api;
+  /** Empties the database and the fake services before a seed: `resetDatabase`. */
+  readonly reset: () => Promise<void>;
+  /** Closes every live document, so none writes the database the copy is taken of or replaces. */
+  readonly quiesce: () => Promise<unknown>;
+  /** The Dispatch server stops using its database (`holdDatabase`), and uses it again
+   *  (`releaseDatabase`). */
+  readonly hold: () => Promise<unknown>;
+  readonly release: () => Promise<unknown>;
+  /** Closes the harness's own sessions on the database (`resetSession`). */
+  readonly closeSessions: () => void;
+  /** Clears the fake services and the logins the harness holds after a copy is put back. */
+  readonly afterCopy: () => Promise<void>;
+  /** Runs `body` as a step of the row's report (Playwright's `test.step`): `lane-cost.ts` counts
+   *  the requests of the step titled `blockState seed …` once, as the block's seed. */
+  readonly step: <T>(title: string, body: () => Promise<T>) => Promise<T>;
+}
+
+/** The worker's seeded states: `state(seed)` gives a row its block's state, seeding it first in
+ *  the worker's first row of the block; `dispose()` drops every template the worker made. */
+export interface BlockStates {
+  state<Ids extends SeededIds>(seed: BlockSeed<Ids>): Promise<Ids>;
+  dispose(): Promise<void>;
+}
+
+/** A seed's key: the template's database name, from a hash of the name and the parameters with
+ *  their keys in order, and the words a step's title names it by. */
+function blockKey(seed: BlockSeed): { template: string; title: string } {
+  const ordered = (value: unknown): unknown =>
+    Array.isArray(value)
+      ? value.map(ordered)
+      : value !== null && typeof value === "object"
+        ? Object.fromEntries(
+            Object.entries(value)
+              .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+              .map(([key, entry]) => [key, ordered(entry)])
+          )
+        : value;
+  const hash = createHash("sha256")
+    .update(JSON.stringify([seed.name, ordered(seed.params)]))
+    .digest("hex")
+    .slice(0, 16);
+  return { template: `dispatch_e2e_block_${hash}`, title: `${seed.name} ${hash}` };
+}
+
+/** `ids` as a plain object of its own, refused where it is not one: a row's copy of what its seed
+ *  returned. */
+function plainCopy<Ids extends SeededIds>(seed: BlockSeed<Ids>, ids: Ids): Ids {
+  const copy = JSON.parse(JSON.stringify(ids)) as Ids;
+  if (JSON.stringify(copy) !== JSON.stringify(ids) || Array.isArray(copy) || copy === null) {
+    throw new Error(
+      `The seed ${JSON.stringify(seed.name)} returned ids that are not a plain object of ` +
+        "strings, numbers, booleans, arrays and plain objects, so no row can be given a copy."
+    );
+  }
+  return copy;
+}
+
+/**
+ * One seeded state for each describe block, cloned for each row. For the worker's first row of a
+ * block: the reset, as every row has today; the seed, through the product API; the ids recorded;
+ * then the Dispatch server held off its database and the harness's sessions closed, and the
+ * database copied as the block's template (`freezeDatabase`, e2e/harness-postgres.ts). For each
+ * row of the block, the first included: the server held again, the database replaced by a new copy
+ * of the template (`restoreDatabase`), the server released - which drops the answers it kept by
+ * the old database's ids and counts - then the fake services and the harness's logins cleared, as
+ * the reset clears them, the seed's own writes to them put back (`BlockSeed.fakes`), and the row
+ * given a copy of the recorded ids. A failure after the hold still releases the server.
+ *
+ * Each row still opens its own browser contexts and pages: what the block shares is the seeded
+ * database, never a page. In two-process mode each process holds its own pool, and the hold acts
+ * on the process the call lands on, so a block's state is refused there.
+ */
+export function blockStates(harness: BlockStateHarness): BlockStates {
+  const seeded = new Map<string, SeededIds>();
+  const swapped = async (copy: () => Promise<void>): Promise<void> => {
+    await harness.quiesce();
+    await harness.hold();
+    try {
+      harness.closeSessions();
+      await copy();
+    } finally {
+      await harness.release();
+    }
+  };
+  return {
+    async state<Ids extends SeededIds>(seed: BlockSeed<Ids>): Promise<Ids> {
+      if (harnessProcessCount === 2) {
+        throw new Error(
+          "A block's seeded state holds one Dispatch process off its database, and this run " +
+            "has two: seed each row of a two-process spec itself."
+        );
+      }
+      const { template, title } = blockKey(seed);
+      const url = harness.databaseUrl();
+      if (!seeded.has(template)) {
+        await harness.step(`blockState seed ${title}`, async () => {
+          await harness.reset();
+          const ids = plainCopy(seed, await seed.run(harness.api, seed.params));
+          await swapped(() => freezeDatabase(url, template));
+          seeded.set(template, ids);
+        });
+      }
+      const ids = seeded.get(template) as Ids;
+      await harness.step(`blockState restore ${title}`, async () => {
+        await swapped(() => restoreDatabase(url, template));
+        await harness.afterCopy();
+        await seed.fakes?.(ids);
+      });
+      return plainCopy(seed, ids);
+    },
+    async dispose(): Promise<void> {
+      const templates = [...seeded.keys()];
+      seeded.clear();
+      if (templates.length > 0) await dropTemplates(harness.databaseUrl(), templates);
+    },
+  };
+}
+
+/** The worker's real harness for `blockStates`: its stack's database and server, `step` being
+ *  the row's `test.step`. */
+export function stackBlockStates(
+  api: Api,
+  step: BlockStateHarness["step"]
+): BlockStates {
+  return blockStates({
+    afterCopy: async () => {
+      await measured("reset-fakes", resetFakes);
+      forgetSessions();
+    },
+    api,
+    closeSessions: resetSession,
+    databaseUrl,
+    hold: holdDatabase,
+    quiesce: quiesceDocuments,
+    release: releaseDatabase,
+    reset: resetDatabase,
+    step,
+  });
 }
 
 /**

@@ -101,6 +101,20 @@ const usage = [
   "  --json                the figures as one JSON document",
 ].join("\n");
 
+/** The steps of `blockStates` (e2e/reset.ts): every step it takes starts with the first, and the
+ *  step that seeds a block's state with the second, then the block's name and parameter hash. */
+const BLOCK_STATE_STEP = "blockState ";
+const BLOCK_SEED_STEP = "blockState seed ";
+
+/** The test hooks the harness's own reset and block copies call on the server, by method and route:
+ *  no seed of the row's, so no seed call. A product route a row calls is a seed call wherever the
+ *  row calls it from. */
+const HARNESS_HOOKS: Readonly<Record<string, true>> = {
+  "POST /api/v1/artifacts/_test/quiesce": true,
+  "POST /api/v1/database/_test/hold": true,
+  "POST /api/v1/database/_test/release": true,
+};
+
 /** The projects `--real-budget` counts. */
 const REAL_BUDGET_PROJECTS: readonly string[] = ["chromium", "iphone"];
 
@@ -134,13 +148,25 @@ interface TargetRecord {
 }
 
 /** An attempt as its target's blob report gives it, with what the seed measures read of its steps:
- *  the end of its Before Hooks (its start when it had none), and its first Navigate or Reload that
- *  started at or after that end. */
+ *  the end of its Before Hooks (its start when it had none), its first Navigate or Reload that
+ *  started at or after that end, the steps in which it seeded a block's state (`blockState seed
+ *  <name> <hash>`, e2e/reset.ts), and whether it took a block's state at all. */
 interface BlobAttempt extends Attempt {
   readonly record: TargetRecord;
   readonly parallelIndex: number;
+  /** The worker process: a worker that restarts after a failure is another one. */
+  readonly workerIndex: number;
   readonly hooksEndMs: number;
   readonly nav: { readonly startMs: number; readonly address: string } | undefined;
+  readonly blockSeeds: readonly BlockSeedStep[];
+  readonly blockState: boolean;
+}
+
+/** One `blockState seed` step: its block's name and hash, and its time. */
+interface BlockSeedStep {
+  readonly block: string;
+  readonly startMs: number;
+  durationMs: number;
 }
 
 /** An attempt and the target it ran in: the one its blob report names, or the one population
@@ -171,6 +197,7 @@ interface Group {
 /** One request line of a worker's server log. */
 interface Request {
   readonly whenMs: number;
+  readonly method: string;
   readonly route: string;
   readonly status: number;
   readonly elapsedMs: number;
@@ -211,6 +238,14 @@ interface SeedGroup {
   readonly rows: SeedRow[];
 }
 
+/** A block seeded more than once in one target and project: its seeds after the first. */
+interface BlockSeedRepeat {
+  readonly target: string;
+  readonly project: string;
+  readonly block: string;
+  readonly seeds: number;
+}
+
 /** The seed measures: `rows` and `known` hold attempts (a retried row has one for each), and every
  *  count the tool prints of them counts rows. */
 interface SeedFigures {
@@ -223,6 +258,9 @@ interface SeedFigures {
   readonly duplicates: readonly SeedGroup[];
   /** The rows in a duplicate seed group. */
   readonly duplicateRows: number;
+  /** The blocks each seeded once in each target and project, by their seed steps. */
+  readonly blockSeeds: number;
+  readonly repeatedBlocks: readonly BlockSeedRepeat[];
 }
 
 /** A target's time from its record. Undefined parts are not known. */
@@ -418,6 +456,7 @@ interface BlobEvent {
       readonly id?: string;
       readonly retry?: number;
       readonly parallelIndex?: number;
+      readonly workerIndex?: number;
       readonly startTime?: number;
       readonly duration?: number;
       readonly status?: string;
@@ -448,10 +487,13 @@ function readBlob(path: string, record: TargetRecord): BlobAttempt[] {
   const tests = new Map<string, { identity: string; spec: string; project: string }>();
   const begins = new Map<
     string,
-    { testId: string; retry: number; parallelIndex: number; startMs: number }
+    { testId: string; retry: number; parallelIndex: number; workerIndex: number; startMs: number }
   >();
   const hooks = new Map<string, { resultId: string; startMs: number; durationMs: number }>();
   const navs = new Map<string, { startMs: number; address: string }[]>();
+  const seedSteps = new Map<string, BlockSeedStep>();
+  const blockSeeds = new Map<string, BlockSeedStep[]>();
+  const blockStates = new Set<string>();
   const ends: { resultId: string; durationMs: number; status: string }[] = [];
   const project = (
     name: string,
@@ -515,6 +557,7 @@ function readBlob(path: string, record: TargetRecord): BlobAttempt[] {
             retry: result.retry ?? 0,
             startMs: result.startTime,
             testId: params.testId,
+            workerIndex: result.workerIndex ?? -1,
           });
           break;
         }
@@ -536,12 +579,28 @@ function readBlob(path: string, record: TargetRecord): BlobAttempt[] {
             const list = navs.get(params.resultId) ?? [];
             navs.set(params.resultId, list);
             list.push({ address: step.subtitle ?? "", startMs: step.startTime });
+          } else if (step.title?.startsWith(BLOCK_STATE_STEP)) {
+            blockStates.add(params.resultId);
+            if (step.title.startsWith(BLOCK_SEED_STEP)) {
+              const seed = {
+                block: step.title.slice(BLOCK_SEED_STEP.length),
+                durationMs: 0,
+                startMs: step.startTime,
+              };
+              seedSteps.set(step.id, seed);
+              const list = blockSeeds.get(params.resultId) ?? [];
+              blockSeeds.set(params.resultId, list);
+              list.push(seed);
+            }
           }
           break;
         }
         case "onStepEnd": {
-          const hook = params?.step?.id === undefined ? undefined : hooks.get(params.step.id);
+          const id = params?.step?.id;
+          const hook = id === undefined ? undefined : hooks.get(id);
           if (hook) hook.durationMs = params?.step?.duration ?? 0;
+          const seed = id === undefined ? undefined : seedSteps.get(id);
+          if (seed) seed.durationMs = params?.step?.duration ?? 0;
           break;
         }
         case "onTestEnd": {
@@ -583,6 +642,8 @@ function readBlob(path: string, record: TargetRecord): BlobAttempt[] {
       }
     }
     return {
+      blockSeeds: blockSeeds.get(end.resultId) ?? [],
+      blockState: blockStates.has(end.resultId),
       durationMs: end.durationMs,
       hooksEndMs,
       identity: test.identity,
@@ -594,6 +655,7 @@ function readBlob(path: string, record: TargetRecord): BlobAttempt[] {
       spec: test.spec,
       startMs: begin.startMs,
       status: end.status,
+      workerIndex: begin.workerIndex,
     };
   });
 }
@@ -644,6 +706,7 @@ function serverLog(path: string): ServerLog {
       dbMs: Number(match[6] ?? 0),
       elapsedMs: Number(match[5]),
       node: line.includes("user_agent=node "),
+      method: match[2] ?? "",
       route: match[3] ?? "",
       status: Number(match[4]),
       whenMs: epochMs(match[1] ?? ""),
@@ -1119,6 +1182,29 @@ function seedMeasures(
     string,
     { target: string; worker: number; path: string; why: "missing" | "empty"; rows: number }
   >();
+  // Each block's first seed in a worker of a target and project is the block's: its calls are left
+  // out of its row's seed calls. A later seed of the block in the same worker is the row's own, as
+  // a seed that runs in every row is; any seed of a block after its first in a target and project
+  // is a repeated block.
+  const blockSeedOf = new Map<BlobAttempt, BlockSeedStep[]>();
+  const seededIn = new Map<string, { workers: Set<number>; seeds: number }>();
+  for (const attempt of [...blobAttempts].sort((a, b) => a.startMs - b.startMs)) {
+    for (const step of attempt.blockSeeds) {
+      const key = JSON.stringify([attempt.record.label, attempt.project, step.block]);
+      const seen = seededIn.get(key) ?? { seeds: 0, workers: new Set<number>() };
+      seededIn.set(key, seen);
+      seen.seeds += 1;
+      if (seen.workers.has(attempt.workerIndex)) continue;
+      seen.workers.add(attempt.workerIndex);
+      blockSeedOf.set(attempt, [...(blockSeedOf.get(attempt) ?? []), step]);
+    }
+  }
+  const repeatedBlocks = [...seededIn]
+    .filter(([, seen]) => seen.seeds > 1)
+    .map(([key, seen]) => {
+      const [target, project, block] = JSON.parse(key) as [string, string, string];
+      return { block, project, seeds: seen.seeds, target };
+    });
   const rows = blobAttempts
     .filter((attempt) => attempt.status !== "skipped")
     .sort(
@@ -1163,10 +1249,19 @@ function seedMeasures(
       const seedEnd = attempt.nav?.startMs ?? attempt.startMs + attempt.durationMs;
       const rowEnd = attempt.startMs + attempt.durationMs;
       const served = { count: 0, dbMs: 0, ms: 0, nodeCount: 0, nodeMs: 0 };
+      const ofTheBlock = blockSeedOf.get(attempt) ?? [];
       for (let index = firstAt(log, attempt.startMs); index < log.length; index++) {
         const request = log[index];
         if (request === undefined || request.whenMs > Math.max(seedEnd, rowEnd)) break;
-        if (request.node && request.whenMs <= seedEnd)
+        if (
+          request.node &&
+          request.whenMs <= seedEnd &&
+          HARNESS_HOOKS[`${request.method} ${request.route}`] !== true &&
+          !ofTheBlock.some(
+            (step) =>
+              request.whenMs >= step.startMs && request.whenMs <= step.startMs + step.durationMs
+          )
+        )
           seed.set(request.route, (seed.get(request.route) ?? 0) + 1);
         // A WebSocket's upgrade logs the socket's whole life as its elapsed time.
         if (request.whenMs <= rowEnd && request.status !== 101) {
@@ -1191,6 +1286,8 @@ function seedMeasures(
   const known = rows.filter((row) => row.seed !== undefined);
   const groups = new Map<string, SeedGroup>();
   for (const row of known) {
+    // A row that sent no seed call repeats no seed, whatever page it opens first.
+    if (row.seed === undefined || row.seed.size === 0) continue;
     const calls = [...(row.seed ?? [])].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
     const key = JSON.stringify([row.attempt.spec, row.attempt.project, calls, row.firstPage]);
     const entry = groups.get(key) ?? {
@@ -1216,8 +1313,10 @@ function seedMeasures(
     );
   if (rows.length === 0 || known.length === 0) findings.incomplete = true;
   return {
+    blockSeeds: seededIn.size,
     duplicateRows: distinctRows(duplicates.flatMap((entry) => entry.rows)),
     duplicates,
+    repeatedBlocks,
     known,
     phaseMs: sum(rows.map((row) => row.seedPhaseMs)),
     phaseUnknown: reportGiven
@@ -1453,10 +1552,14 @@ function judgeBudgets(options: Options, figures: Figures): Budget[] {
       verdict(
         "--no-duplicate-seeds",
         "",
-        seed.duplicates.length === 0
+        seed.duplicates.length === 0 && seed.repeatedBlocks.length === 0
           ? undefined
           : [
-              `${head} passed, ${plural(seed.duplicateRows, "row")} ${many} in ${plural(seed.duplicates.length, "duplicate seed group")}`,
+              `${head} passed, ${plural(seed.duplicateRows, "row")} ${many} in ${plural(seed.duplicates.length, "duplicate seed group")}, and ${plural(seed.repeatedBlocks.length, "block")} seeded more than once in a target and project`,
+              ...seed.repeatedBlocks.map(
+                (block) =>
+                  `repeated block ${block.block} [${block.project}] in ${block.target}: seeded ${block.seeds} times`
+              ),
             ],
         unknown > 0 || seed.known.length === 0
           ? `${head} UNKNOWN, no two rows read share a seed, but the seed calls of ${plural(unknown, "row")} are not known`

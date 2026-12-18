@@ -50,13 +50,7 @@ import {
   setLiveSessions,
   setSessionLive,
 } from "./agents";
-import {
-  createAsk,
-  createIssue,
-  createMessage,
-  listIssues,
-  seedAgentStreamConversations,
-} from "./api";
+import { createAsk, createIssue, createMessage, seedAgentStreamConversations } from "./api";
 import { expectTimeout } from "./expect-timeout";
 import {
   discardPending,
@@ -86,10 +80,18 @@ import { APPROVAL_FOOT, inboxAt, seedApprovalPlace } from "./inbox-pane-scroll";
 import { withIssuePage } from "./issue-page-option";
 import { pendingWrites } from "./keyed-writes";
 import { expectConversationInFront } from "./live-view-cost";
-import { listedRequests, routeRows, waitForRouteSettled } from "./review-routes";
+import { listedRequests, type ReviewSeed, routeRows, waitForRouteSettled } from "./review-routes";
 import { seedReviewRoutes } from "./review-seed";
-import { type Browser, expect, type Page, test } from "./test";
+import { type BlockSeed, type Browser, expect, type Page, test } from "./test";
 import { asUser } from "./users";
+import { reviewSessions } from "./workspace";
+
+// Every row but the last, which reads a page it writes itself, reads a state its seed writes
+// through the server, and the rows that read one state share it: each takes a copy of it from
+// `blockState` (e2e/test.ts) rather than seeding it again. The file's rows run in order in one
+// worker, so each state is seeded once in a run rather than once in each worker.
+test.use({ seededByBlock: true });
+test.describe.configure({ mode: "default" });
 
 /** A size of the window. */
 type Size = { readonly width: number; readonly height: number };
@@ -226,25 +228,38 @@ const ROUTES_PER_ROW = 2;
  *  nothing a reviewed page draws. */
 const REFUSED_TITLE = "Snooze an Inbox row until tomorrow";
 
+/** The review corpus every row by route group reads, and the key of its issue those rows refuse a
+ *  change of. The seed's waits give up at the bound the rows' own assertions use, inside the
+ *  first row's clock. The corpus's registry of live sessions is the fake Envoy's, which each row's
+ *  reset of the fakes clears, so it is written again for each row. */
+const reviewCorpus: BlockSeed<{ readonly review: ReviewSeed; readonly refused: string }> = {
+  fakes: () => setLiveSessions(reviewSessions),
+  name: "foot-sweep review corpus",
+  params: {},
+  run: async (api) => {
+    const review = await seedReviewRoutes({ boundMs: expectTimeout });
+    const refused = (await api.listIssues("CORE")).find((issue) => issue.title === REFUSED_TITLE);
+    if (refused === undefined) throw new Error(`The review corpus holds no "${REFUSED_TITLE}"`);
+    return { refused: refused.key, review };
+  },
+};
+
 for (const routes of routeRows(ROUTES_PER_ROW)) {
   const names = routes.map((route) => route.name).join(", ");
-  // SLOW(>=2s): the review corpus, then for each route a refused change made on the issues table,
-  // a load with both floats and three settled readings of the foot, each at the end of every
-  // scroller.
+  // SLOW(>=2s): for each route a refused change made on the issues table, a load with both floats
+  // and three settled readings of the foot, each at the end of every scroller.
   test(`both floats leave the foot clear on ${names} at three desktop sizes, and no end room once closed @foot`, async ({
+    blockState,
     browser,
   }) => {
-    // The seed's waits give up at the bound this row's own assertions use, inside the row's clock.
-    const seed = await seedReviewRoutes({ boundMs: expectTimeout });
-    const refused = (await listIssues("CORE")).find((issue) => issue.title === REFUSED_TITLE);
-    if (refused === undefined) throw new Error(`The review corpus holds no "${REFUSED_TITLE}"`);
+    const { refused, review } = await blockState(reviewCorpus);
     const context = await asUser(browser, "alice");
     try {
       const page = await context.newPage();
-      await routeFloats(page, refused.key);
+      await routeFloats(page, refused);
       for (const route of routes) {
         await page.setViewportSize(ROUTE_SIZES[0]);
-        await openWithFloats(page, refused.key, route.path(seed));
+        await openWithFloats(page, refused, route.path(review));
         for (const size of ROUTE_SIZES) {
           await page.setViewportSize(size);
           await waitForRouteSettled(page, route, listedRequests(page));
@@ -350,6 +365,16 @@ async function seedMarginIssue(): Promise<string> {
   return issue.key;
 }
 
+/** The issue page's two rows' state: the refused move and the issue of `seedMarginIssue`. */
+const marginSeed: BlockSeed<{ readonly refused: string; readonly reviewed: string }> = {
+  name: "foot-sweep margin issue",
+  params: {},
+  run: async () => {
+    const refused = await seedRefusedMove();
+    return { refused: refused.key, reviewed: await seedMarginIssue() };
+  },
+};
+
 /** What the rows of the issues table press and read: the table's checkbox for an issue, its
  *  selection bar, and the walk of the table's box and the document back to their start, where
  *  the rows a press picks are drawn. */
@@ -366,26 +391,36 @@ function tableControls(page: Page) {
   };
 }
 
+/** The issues table's rows' state: the refused move, one issue more and the fillers that run the
+ *  table's box past the window. */
+const tableSeed: BlockSeed<{ readonly refused: string; readonly other: string }> = {
+  name: "foot-sweep issues table",
+  params: {},
+  run: async () => {
+    const refused = await seedRefusedMove();
+    const other = await createIssue({ project: "CORE", title: "Ship the parser" });
+    await seedFillers();
+    return { other: other.key, refused: refused.key };
+  },
+};
+
 /**
- * Seeds the issues table for its rows - the refused move, one issue more and the fillers that run
- * the table's box past the window - and opens it on a page of `browser` with the update banner
- * shown, as the table's own foot row shows it: the page asks for the builds at its load. Runs
- * `read` on that page with the refused issue and the other one, and closes the page after.
+ * Opens the issues table `table` seeded (`tableSeed`) on a page of `browser` with the update
+ * banner shown, as the table's own foot row shows it: the page asks for the builds at its load.
+ * Runs `read` on that page with the refused issue and the other one, and closes the page after.
  */
 async function withTable(
   browser: Browser,
+  table: { readonly refused: string; readonly other: string },
   read: (page: Page, refused: string, other: string) => Promise<void>
 ): Promise<void> {
-  const refused = await seedRefusedMove();
-  const other = await createIssue({ project: "CORE", title: "Ship the parser" });
-  await seedFillers();
   const context = await asUser(browser, "alice");
   try {
     const page = await context.newPage();
-    await routeFloats(page, refused.key);
+    await routeFloats(page, table.refused);
     await page.goto("/projects/CORE/issues");
     await page.evaluate(() => window.dispatchEvent(new Event("focus")));
-    await read(page, refused.key, other.key);
+    await read(page, table.refused, table.other);
   } finally {
     await context.close();
   }
@@ -397,9 +432,10 @@ async function withTable(
 // SLOW(>=2s): four combinations of the floats at seven sizes, each a settled reading at the end of
 // every scroller.
 test("the floats leave the foot of the issues table clear with the selection bar hidden, in every combination at seven sizes @foot", async ({
+  blockState,
   browser,
 }) => {
-  await withTable(browser, async (page, refused) => {
+  await withTable(browser, await blockState(tableSeed), async (page, refused) => {
     const { select, toolbar, toStart } = tableControls(page);
     await readEverySize(page, "issues-table", ["banner"]);
     await toStart();
@@ -423,9 +459,10 @@ test("the floats leave the foot of the issues table clear with the selection bar
 // SLOW(>=2s): two combinations of the floats and the bar at seven sizes, each a settled reading at
 // the end of every scroller.
 test("the floats leave the foot of the issues table clear with the selection bar and the update banner shown, at seven sizes @foot", async ({
+  blockState,
   browser,
 }) => {
-  await withTable(browser, async (page, refused, other) => {
+  await withTable(browser, await blockState(tableSeed), async (page, refused, other) => {
     const { select, toolbar, toStart } = tableControls(page);
     await select(refused).check();
     await readEverySize(page, "issues-table", ["banner", "bar"]);
@@ -443,9 +480,10 @@ test("the floats leave the foot of the issues table clear with the selection bar
 // SLOW(>=2s): two combinations of the floats and the bar at seven sizes, each a settled reading at
 // the end of every scroller.
 test("the floats leave the foot of the issues table clear with the selection bar shown and the update banner dismissed, at seven sizes @foot", async ({
+  blockState,
   browser,
 }) => {
-  await withTable(browser, async (page, refused, other) => {
+  await withTable(browser, await blockState(tableSeed), async (page, refused, other) => {
     const { select, toolbar } = tableControls(page);
     await dismissBanner(page);
     await select(refused).check();
@@ -465,15 +503,23 @@ test("the floats leave the foot of the issues table clear with the selection bar
 // SLOW(>=2s): four combinations of the floats at seven sizes, each a settled reading at the end
 // of every scroller.
 test("the floats leave the foot of the Board clear in every combination at seven sizes @foot", async ({
+  blockState,
   browser,
 }) => {
-  const refused = await seedRefusedMove();
-  await seedFillers();
+  const { refused } = await blockState({
+    name: "foot-sweep board",
+    params: {},
+    run: async () => {
+      const move = await seedRefusedMove();
+      await seedFillers();
+      return { refused: move.key };
+    },
+  });
   const context = await asUser(browser, "alice");
   try {
     const page = await context.newPage();
     const board = page.getByRole("region", { name: "Project board" });
-    await sweepSurface(page, refused.key, {
+    await sweepSurface(page, refused, {
       name: "board",
       path: "/projects/CORE/issues",
       ready: async () => {
@@ -500,6 +546,7 @@ test("the floats leave the foot of the Board clear in every combination at seven
 // SLOW(>=2s): four combinations of the floats at seven sizes, each a settled reading at the end
 // of every scroller.
 test("the floats leave the foot of the Agents page clear in every combination at seven sizes @foot", async ({
+  blockState,
   browser,
 }) => {
   const titles = Array.from(
@@ -507,29 +554,41 @@ test("the floats leave the foot of the Agents page clear in every combination at
     (_, index) => `Agent ${String(index + 1).padStart(2, "0")}`
   );
   const endedSession = "01a04731-0c07-7000-8000-000000000400";
-  // The Agents setup and the issues setup touch nothing in common, so each chain goes out beside
-  // the other, and each keeps its own order.
-  const [, refused] = await Promise.all([
-    (async () => {
-      await setLiveSessions([
-        ...titles.map((title, index) =>
-          listedSession(
-            `01a04731-0c07-7000-8000-0000000004${String(index + 1).padStart(2, "0")}`,
-            title
-          )
-        ),
-        listedSession(endedSession, "Ended"),
+  const sessions = [
+    ...titles.map((title, index) =>
+      listedSession(`01a04731-0c07-7000-8000-0000000004${String(index + 1).padStart(2, "0")}`, title)
+    ),
+    listedSession(endedSession, "Ended"),
+  ];
+  // The registry is the fake Envoy's, which each row's reset of the fakes clears: `fakes` writes
+  // it again, with the ended session no longer live.
+  const registry = async (): Promise<void> => {
+    await setLiveSessions(sessions);
+    await setSessionLive(endedSession, false);
+  };
+  const { refused } = await blockState({
+    fakes: registry,
+    name: "foot-sweep agents",
+    params: {},
+    // The Agents setup and the issues setup touch nothing in common, so each chain goes out
+    // beside the other, and each keeps its own order.
+    run: async () => {
+      const [, move] = await Promise.all([
+        (async () => {
+          await setLiveSessions(sessions);
+          await seedUnreadReply(endedSession);
+          await setSessionLive(endedSession, false);
+        })(),
+        seedRefusedMove(),
       ]);
-      await seedUnreadReply(endedSession);
-      await setSessionLive(endedSession, false);
-    })(),
-    seedRefusedMove(),
-  ]);
+      return { refused: move.key };
+    },
+  });
   const context = await asUser(browser, "alice");
   try {
     const page = await context.newPage();
     const broadcast = page.getByRole("region", { name: "Broadcast" });
-    await sweepSurface(page, refused.key, {
+    await sweepSurface(page, refused, {
       name: "agents",
       path: "/agents",
       ready: async () => {
@@ -554,14 +613,14 @@ test("the floats leave the foot of the Agents page clear in every combination at
 // SLOW(>=2s): twelve questions seeded one at a time, and four combinations of the floats at seven
 // sizes, each a settled reading at the end of every scroller.
 test("the floats leave the foot of the issue page clear in every combination at seven sizes @foot", async ({
+  blockState,
   browser,
 }) => {
-  const refused = await seedRefusedMove();
-  const reviewed = await seedMarginIssue();
+  const { refused, reviewed } = await blockState(marginSeed);
   const context = await asUser(browser, "alice");
   try {
     const page = await context.newPage();
-    await sweepSurface(page, refused.key, {
+    await sweepSurface(page, refused, {
       name: "issue-page",
       path: `/issues/${reviewed}/spec`,
       ready: async () => {
@@ -582,15 +641,15 @@ test("the floats leave the foot of the issue page clear in every combination at 
 // SLOW(>=2s): twelve questions seeded one at a time, and four combinations of the floats at seven
 // sizes, each a settled reading at the end of every scroller, and the stuck elements' places.
 test("the floats leave the foot of the new issue page's frame clear in every combination at seven sizes @foot", async ({
+  blockState,
   browser,
 }) => {
-  const refused = await seedRefusedMove();
-  const reviewed = await seedMarginIssue();
+  const { refused, reviewed } = await blockState(marginSeed);
   const context = await asUser(browser, "alice");
   try {
     await withIssuePage(context, "alice");
     const page = await context.newPage();
-    await sweepSurface(page, refused.key, {
+    await sweepSurface(page, refused, {
       name: "issue-frame",
       path: `/issues/${reviewed}/conversation`,
       ready: async () => {
@@ -609,17 +668,25 @@ test("the floats leave the foot of the new issue page's frame clear in every com
 // SLOW(>=2s): four combinations of the floats at seven sizes, each a settled reading at the end
 // of every scroller.
 test("the floats leave the foot of the Inbox clear in every combination at seven sizes @foot", async ({
+  blockState,
   browser,
 }) => {
-  const [refused, approval] = await Promise.all([seedRefusedMove(), seedApprovalPlace()]);
+  const { approvalAskId, refused } = await blockState({
+    name: "foot-sweep inbox",
+    params: {},
+    run: async () => {
+      const [move, approval] = await Promise.all([seedRefusedMove(), seedApprovalPlace()]);
+      return { approvalAskId: approval.approvalAskId, refused: move.key };
+    },
+  });
   const context = await asUser(browser, "alice");
   try {
     const page = await context.newPage();
-    await sweepSurface(page, refused.key, {
+    await sweepSurface(page, refused, {
       name: "inbox",
-      path: inboxAt(approval.approvalAskId),
+      path: inboxAt(approvalAskId),
       ready: async () => {
-        await expect(selectedRow(page)).toHaveAttribute("data-inbox-row", approval.approvalAskId);
+        await expect(selectedRow(page)).toHaveAttribute("data-inbox-row", approvalAskId);
         await expect(inboxPane(page)).toContainText(APPROVAL_FOOT);
       },
     });
@@ -628,36 +695,56 @@ test("the floats leave the foot of the Inbox clear in every combination at seven
   }
 });
 
-/**
- * Reads an agent's live view, its transcript at the stream's limit, as the live view row of
- * `e2e/issues-table.e2e.ts` seeds it, at `sizes` (`sweepSurface`).
- */
-async function sweepLiveView(browser: Browser, sizes: readonly Size[]): Promise<void> {
-  /** A live session whose conversation is at the stream's limit. Its id is a UUID, which
-   *  Dispatch's agent routes require. */
-  const live: FakeSession = {
+/** The live session the live view rows read. Its id is a UUID, which Dispatch's agent routes
+ *  require. */
+const LIVE_SESSION = "01a04731-0c07-7000-8000-000000000500";
+
+/** The live session, whose conversation is at the stream's limit, seen five seconds ago. */
+function liveSession(): FakeSession {
+  return {
     capabilities: ["aside", "btw", "steer"],
     dir: "/workspaces/foot-sweep",
     last_seen: Date.now() - 5_000,
     machine_id: "foot-sweep-host",
     roles: [],
-    session_id: "01a04731-0c07-7000-8000-000000000500",
+    session_id: LIVE_SESSION,
     title: "Sweep",
   };
-  const [refused] = await Promise.all([
-    seedRefusedMove(),
-    (async () => {
-      await setLiveSessions([live]);
-      await seedAgentStreamConversations([live.session_id]);
-    })(),
-  ]);
+}
+
+/** The live view's two rows' state, as the live view row of `e2e/issues-table.e2e.ts` seeds it:
+ *  the refused move, and the live session's transcript at the stream's limit. The session is the
+ *  fake Envoy's, which each row's reset of the fakes clears, so it is listed again for each row;
+ *  its transcript is the server's own stream's, which the reset leaves. */
+const liveSeed: BlockSeed<{ readonly refused: string }> = {
+  fakes: () => setLiveSessions([liveSession()]),
+  name: "foot-sweep live view",
+  params: {},
+  run: async () => {
+    const [refused] = await Promise.all([
+      seedRefusedMove(),
+      (async () => {
+        await setLiveSessions([liveSession()]);
+        await seedAgentStreamConversations([LIVE_SESSION]);
+      })(),
+    ]);
+    return { refused: refused.key };
+  },
+};
+
+/** Reads an agent's live view, its transcript at the stream's limit, at `sizes` (`sweepSurface`). */
+async function sweepLiveView(
+  browser: Browser,
+  refused: string,
+  sizes: readonly Size[]
+): Promise<void> {
   const context = await asUser(browser, "alice");
   try {
     const page = await context.newPage();
-    await sweepSurface(page, refused.key, {
+    await sweepSurface(page, refused, {
       name: "live-view",
-      path: `/agents/${live.session_id}/live`,
-      ready: () => expectConversationInFront(page, live.session_id),
+      path: `/agents/${LIVE_SESSION}/live`,
+      ready: () => expectConversationInFront(page, LIVE_SESSION),
       sizes,
     });
   } finally {
@@ -665,24 +752,28 @@ async function sweepLiveView(browser: Browser, sizes: readonly Size[]): Promise<
   }
 }
 
-// An agent's live view, read in two rows by size, each in its own row budget: a transcript at the
-// stream's limit is seeded for each, and each resize lays it out again, which took the one row of
-// all seven sizes to 51 s to 60 s on an issue pod. This row reads the four smaller sizes.
+// An agent's live view, read in two rows by size, each in its own row budget: each resize lays
+// the transcript out again, which took the one row of all seven sizes to 51 s to 60 s on an issue
+// pod. This row reads the four smaller sizes.
 // SLOW(>=2s): a transcript at the stream's limit, and four combinations of the floats at four
 // sizes, each a settled reading at the end of every scroller.
 test("the floats leave the foot of an agent's live view clear in every combination at the four smaller sizes, 360x640 to 1024x500 @foot", async ({
+  blockState,
   browser,
 }) => {
-  await sweepLiveView(browser, SURFACE_SIZES.slice(0, 4));
+  const { refused } = await blockState(liveSeed);
+  await sweepLiveView(browser, refused, SURFACE_SIZES.slice(0, 4));
 });
 
 // The live view's second row: the three desktop sizes.
 // SLOW(>=2s): a transcript at the stream's limit, and four combinations of the floats at three
 // sizes, each a settled reading at the end of every scroller.
 test("the floats leave the foot of an agent's live view clear in every combination at the three desktop sizes, 1280x720 to 1920x1080 @foot", async ({
+  blockState,
   browser,
 }) => {
-  await sweepLiveView(browser, SURFACE_SIZES.slice(4));
+  const { refused } = await blockState(liveSeed);
+  await sweepLiveView(browser, refused, SURFACE_SIZES.slice(4));
 });
 
 /** How many messages the Conversation row seeds: forty run the tab thousands of pixels past a
@@ -710,14 +801,21 @@ async function seedLongConversation(): Promise<string> {
 // SLOW(>=2s): forty messages written one at a time, and four combinations of the floats at seven
 // sizes, each a settled reading at the end of every scroller.
 test("the floats leave the foot of an issue's Conversation clear in every combination at seven sizes @foot", async ({
+  blockState,
   browser,
 }) => {
-  const refused = await seedRefusedMove();
-  const conversation = await seedLongConversation();
+  const { conversation, refused } = await blockState({
+    name: "foot-sweep conversation",
+    params: {},
+    run: async () => {
+      const move = await seedRefusedMove();
+      return { conversation: await seedLongConversation(), refused: move.key };
+    },
+  });
   const context = await asUser(browser, "alice");
   try {
     const page = await context.newPage();
-    await sweepSurface(page, refused.key, {
+    await sweepSurface(page, refused, {
       name: "conversation",
       path: `/issues/${conversation}/conversation`,
       ready: async () => {
@@ -880,19 +978,27 @@ function readSideways(page: Page, toBanner: boolean): Promise<SidewaysReading> {
 // SLOW(>=2s): an issue page read at three sizes at the end of every scroll, and a code block read
 // at rest under the banner and after it closed.
 test("a float over a sticky column leaves body without end room and the Navigation on the screen, and a box that scrolls only sideways keeps its height under a float @foot", async ({
+  blockState,
   browser,
 }) => {
-  const refused = await seedRefusedMove();
-  const plain = await createIssue({ project: "CORE", title: "Ship the parser" });
-  const coded = await createIssue({ project: "CORE", spec: CODE_SPEC, title: "Sideways code" });
+  const { coded, plain, refused } = await blockState({
+    name: "foot-sweep sticky and sideways",
+    params: {},
+    run: async () => {
+      const move = await seedRefusedMove();
+      const shipped = await createIssue({ project: "CORE", title: "Ship the parser" });
+      const code = await createIssue({ project: "CORE", spec: CODE_SPEC, title: "Sideways code" });
+      return { coded: code.key, plain: shipped.key, refused: move.key };
+    },
+  });
   const context = await asUser(browser, "alice");
   try {
     const page = await context.newPage();
-    await routeFloats(page, refused.key);
+    await routeFloats(page, refused);
 
     // The float over a sticky column: Pending changes alone, over the Review margin.
     await page.setViewportSize(STICKY_SIZES[0]);
-    await openWithFloats(page, refused.key, `/issues/${plain.key}`);
+    await openWithFloats(page, refused, `/issues/${plain}`);
     await expect(page.getByRole("heading", { name: "Ship the parser" })).toBeVisible();
     await dismissBanner(page);
     for (const size of STICKY_SIZES) {
@@ -901,7 +1007,7 @@ test("a float over a sticky column leaves body without end room and the Navigati
     }
 
     // The box that scrolls only sideways: the update banner alone, over the code block.
-    await reloadWithBanner(page, refused.key, `/issues/${coded.key}/spec`);
+    await reloadWithBanner(page, refused, `/issues/${coded}/spec`);
     await discardPending(page);
     await page.setViewportSize(SIDEWAYS_SIZE);
     const at = `${SIDEWAYS_SIZE.width}x${SIDEWAYS_SIZE.height}`;
@@ -1230,14 +1336,23 @@ async function expectStillWhenItGoes(
 // SLOW(>=2s): forty issues and forty messages seeded, and at two sizes five readings, each from a
 // scroll to the real end until 500 ms after its float has gone, two of them through the chord's
 // one-second timeout.
-test("a float that shows for a moment moves no content when it goes @foot", async ({ browser }) => {
-  const refused = await seedRefusedMove();
-  await seedFillers();
-  const conversation = await seedLongConversation();
+test("a float that shows for a moment moves no content when it goes @foot", async ({
+  blockState,
+  browser,
+}) => {
+  const { conversation, refused } = await blockState({
+    name: "foot-sweep moment",
+    params: {},
+    run: async () => {
+      const move = await seedRefusedMove();
+      await seedFillers();
+      return { conversation: await seedLongConversation(), refused: move.key };
+    },
+  });
   const context = await asUser(browser, "alice");
   try {
     const page = await context.newPage();
-    await refuseChanges(page, refused.key);
+    await refuseChanges(page, refused);
     const { select, toolbar, toStart } = tableControls(page);
     const turns = page.getByRole("list", { name: "Conversation turns" });
     for (const size of MOMENT_SIZES) {
@@ -1247,7 +1362,7 @@ test("a float that shows for a moment moves no content when it goes @foot", asyn
       // The table does not draw every filler at its start, and the fillers go out side by side
       // in no order; the refused issue, seeded before them, is drawn there, as `withTable`'s rows
       // press it.
-      await expect(select(refused.key)).toBeVisible();
+      await expect(select(refused)).toBeVisible();
       for (const { end, name } of CHORD_ENDS) {
         await expectStillWhenItGoes(
           page,
@@ -1259,9 +1374,9 @@ test("a float that shows for a moment moves no content when it goes @foot", asyn
         );
       }
       await toStart();
-      await select(refused.key).check();
+      await select(refused).check();
       await toolbar.getByRole("button", { name: "Take out of epic" }).click({ timeout: 5_000 });
-      await expect(pendingWrites(page)).toContainText(refused.key);
+      await expect(pendingWrites(page)).toContainText(refused);
       await toolbar.getByRole("button", { name: "Clear selection" }).click({ timeout: 5_000 });
       await expect(toolbar).toHaveCount(0);
       await expectStillWhenItGoes(
@@ -1362,9 +1477,7 @@ function ownScrollerPage(tall: boolean): string {
 // they are read, while `Hidden`, which its containing block clips away, is still not read. And a
 // tall `main` whose last paragraph ends under Pending changes is a cover at the end of the
 // document's scroll, the one cover there.
-test("a list that scrolls inside Pending changes is not read against the floats, and a control goes unread only where a box that clips it hides its centre @foot", async ({
-  page,
-}) => {
+async function readPendingList({ page }: { readonly page: Page }): Promise<void> {
   const at = `${OWN_SCROLLER_SIZE.width}x${OWN_SCROLLER_SIZE.height}`;
   await page.setViewportSize(OWN_SCROLLER_SIZE);
   await page.setContent(ownScrollerPage(false));
@@ -1426,4 +1539,13 @@ test("a list that scrolls inside Pending changes is not read against the floats,
       navigation: [],
       unsettled: [],
     });
+}
+
+// The one row that seeds nothing: it writes its page itself, so it starts from the reset.
+test.describe(() => {
+  test.use({ seededByBlock: false });
+  test(
+    "a list that scrolls inside Pending changes is not read against the floats, and a control goes unread only where a box that clips it hides its centre @foot",
+    readPendingList
+  );
 });

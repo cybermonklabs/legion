@@ -1492,6 +1492,20 @@ export function quiesceDocuments(options: ApiOptions = {}) {
   return post("/api/v1/artifacts/_test/quiesce", {}, { as: "agent", ...options });
 }
 
+/** Stops the server process from using its database, so the harness can copy the database or put
+ *  a copy back under it (`blockStates`, e2e/reset.ts): no connection dials until
+ *  `releaseDatabase` or 30 s, and every pool closes its connections. Test-only, as
+ *  `quiesceDocuments` is. */
+export function holdDatabase(options: ApiOptions = {}) {
+  return post("/api/v1/database/_test/hold", {}, { as: "agent", ...options });
+}
+
+/** Lets the server use its database again after `holdDatabase`, and drops the answers it kept by
+ *  the database's ids and counts, which a copy put back holds again for other content. */
+export function releaseDatabase(options: ApiOptions = {}) {
+  return post("/api/v1/database/_test/release", {}, { as: "agent", ...options });
+}
+
 /**
  * Appends to the document, with no editor, a task item whose first paragraph is empty and that
  * holds a list, `B` under it, as a document already stored holds one. Test-only endpoint

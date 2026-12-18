@@ -363,6 +363,12 @@
 // POST /api/v1/artifacts/_test/quiesce closes all live document rooms and waits for their active
 // settlements. A 200 response means each called process that still holds its lock has quiesced.
 //
+// POST /api/v1/database/_test/hold stops the receiving process from using its database: no
+// connection dials until the release hook or 30 seconds, and every pool closes its connections.
+// POST /api/v1/database/_test/release lets it dial again and drops the answers it kept by the
+// database's ids and counts. The browser harness calls the two around a copy of the database it
+// takes or puts back under the server.
+//
 // GET /api/v1/artifacts/_test/rooms reads the current process.
 //
 // It returns {"rooms": [artifact id, ...]} for the rooms this process holds.

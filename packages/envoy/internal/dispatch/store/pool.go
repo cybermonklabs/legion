@@ -76,6 +76,9 @@ type Pool struct {
 	compaction   *pgxpool.Pool
 	textTrees    *pgxpool.Pool
 	horizon      *pgxpool.Pool
+	// gate is the connection gate WithConnectionGate gave Open, or nil
+	// (HoldConnectionsForTest).
+	gate *connectionGate
 	// sizes is what Sizes answers.
 	sizes PoolSizes
 	// closed refuses every separate pool but the health probe's from the moment Close begins

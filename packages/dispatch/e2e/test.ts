@@ -22,6 +22,24 @@
  *  `beforeAll` calls `resetDatabase` once before it seeds. Each of those rows still opens a
  *  browser context of its own.
  *
+ *  **A block's rows share one seeded state.** Rows that read the same seed take it from the
+ *  worker fixture `blockState`, whose value seeds once for each describe block and worker and
+ *  gives each row a fresh copy of what the seed left (`blockStates`, e2e/reset.ts):
+ *
+ *      const corpus: BlockSeed<{ issue: string }> = {
+ *        name: "review corpus", params: {}, run: async (api) => ({ issue: (await api.createIssue(…)).key }),
+ *      };
+ *      test.describe("the review routes", () => {
+ *        test.use({ seededByBlock: true });
+ *        test("…", async ({ blockState, browser }) => {
+ *          const { issue } = await blockState(corpus);
+ *          …
+ *
+ *  A block that declares `seededByBlock` skips the reset, which the copy replaces, and each of its
+ *  rows must call `blockState` in its body, where its seed phase is measured: a row of such a block
+ *  that never calls it fails, since it would read what the row before it left, and so does a row
+ *  that calls it outside such a block, which would pay for the reset and the copy both.
+ *
  *  **The sign-in is the default context's, not the row's.** Most rows of this suite open contexts
  *  of their own - `asUser(browser, "alice")`, `withAlice(browser, ...)` (e2e/users.ts) - and those
  *  are untouched: they take `{ browser }`, never instantiate the `context` fixture, and so never
@@ -58,14 +76,23 @@
 
 import { test as base } from "@playwright/test";
 
-import { resetDatabase } from "./reset";
+import * as api from "./api";
+import { type BlockSeed, resetDatabase, type SeededIds, stackBlockStates } from "./reset";
 import { signIn } from "./users";
+
+export type { BlockSeed, SeededIds } from "./reset";
+
+/** How many times this worker's rows have called `blockState`, which `freshDatabase` reads to
+ *  hold a row to its block's `seededByBlock`. */
+let blockStateCalls = 0;
 
 /** What a spec may set with `test.use`. */
 type DispatchOptions = {
   /** The login Playwright's own `context` is signed in as, or `false` for a context nobody
    *  signed in. */
   signedIn: string | false;
+  /** The block's rows each take their state from `blockState`, so no row of it is reset. */
+  seededByBlock: boolean;
 };
 
 /** What this `test` adds beyond the options. */
@@ -73,18 +100,56 @@ type DispatchFixtures = {
   /** The emptied database a row starts from by default. It is automatic, so no row asks for it,
    *  and it carries no value: what a row takes from it is that it ran. The serial group of
    *  e2e/conversation-large.e2e.ts overrides it with no reset, since its rows read the one seed
-   *  its `beforeAll` writes after a reset of its own. */
+   *  its `beforeAll` writes after a reset of its own; a block that declares `seededByBlock`
+   *  resets nothing either, and this holds each of its rows to calling `blockState`. */
   freshDatabase: undefined;
 };
 
-export const test = base.extend<DispatchOptions & DispatchFixtures>({
+/** What this `test` holds for each worker. */
+type DispatchWorkerFixtures = {
+  /** The row's block state: the ids `seed` made, from a fresh copy of the database the seed left,
+   *  which the worker's first row of the block seeds (`blockStates`, e2e/reset.ts). */
+  blockState: <Ids extends SeededIds>(seed: BlockSeed<Ids>) => Promise<Ids>;
+};
+
+export const test = base.extend<DispatchOptions & DispatchFixtures, DispatchWorkerFixtures>({
   signedIn: ["alice", { option: true }],
-  freshDatabase: [
-    // Playwright refuses a first argument that is not a destructuring pattern.
-    // biome-ignore lint/correctness/noEmptyPattern: the reset takes no other fixture.
+  seededByBlock: [false, { option: true }],
+  blockState: [
+    // biome-ignore lint/correctness/noEmptyPattern: the worker's states take no other fixture.
     async ({}, use) => {
-      await resetDatabase();
+      const states = stackBlockStates(api, (title, body) => base.step(title, body));
+      try {
+        await use((seed) => {
+          blockStateCalls += 1;
+          return states.state(seed);
+        });
+      } finally {
+        await states.dispose();
+      }
+    },
+    { scope: "worker" },
+  ],
+  freshDatabase: [
+    async ({ seededByBlock }, use, testInfo) => {
+      const before = blockStateCalls;
+      if (!seededByBlock) await resetDatabase();
       await use(undefined);
+      if (testInfo.status !== testInfo.expectedStatus) return;
+      if (seededByBlock && blockStateCalls === before) {
+        throw new Error(
+          "This row's block declares test.use({ seededByBlock: true }), so nothing reset the " +
+            "database before it, and the row never called blockState: it read what the row " +
+            "before it left. Call blockState in the row, or drop seededByBlock from its block."
+        );
+      }
+      if (!seededByBlock && blockStateCalls !== before) {
+        throw new Error(
+          "This row called blockState in a block that does not declare test.use({ " +
+            "seededByBlock: true }), so it paid for the reset that the copy replaces. Declare it " +
+            "in the row's describe block."
+        );
+      }
     },
     { auto: true },
   ],

@@ -115,6 +115,7 @@ type openOptions struct {
 	hasBudget          bool
 	maxConnIdleTime    time.Duration
 	hasMaxConnIdleTime bool
+	gate               bool
 }
 
 // WithPoolBudget scales the pools Open creates so a test process opens no more than budget
@@ -172,12 +173,17 @@ func Open(ctx context.Context, databaseURL string, opts ...OpenOption) (*Store, 
 	if options.hasMaxConnIdleTime && options.maxConnIdleTime <= 0 {
 		return nil, fmt.Errorf("max connection idle time %v (expected a positive Go duration)", options.maxConnIdleTime)
 	}
-	return open(ctx, databaseURL, sizes, options.maxConnIdleTime)
+	var gate *connectionGate
+	if options.gate {
+		gate = newConnectionGate()
+	}
+	return open(ctx, databaseURL, sizes, options.maxConnIdleTime, gate)
 }
 
 // open is Open with each pool PoolSizes names at sizes and, when maxConnIdleTime is positive,
-// idle retirement applied before the shared pool is created.
-func open(ctx context.Context, databaseURL string, sizes PoolSizes, maxConnIdleTime time.Duration) (*Store, error) {
+// idle retirement applied before the shared pool is created. A non-nil gate is the one every
+// connection dials through (WithConnectionGate).
+func open(ctx context.Context, databaseURL string, sizes PoolSizes, maxConnIdleTime time.Duration, gate *connectionGate) (*Store, error) {
 	if err := pgdsn.Refusal(DSNSetting, databaseURL); err != nil {
 		return nil, err
 	}
@@ -200,6 +206,9 @@ func open(ctx context.Context, databaseURL string, sizes PoolSizes, maxConnIdleT
 		config.HealthCheckPeriod = max(maxConnIdleTime/5, time.Second)
 	}
 	config.ConnConfig.Tracer = withArgumentRelease(withRequestTime(config.ConnConfig.Tracer))
+	if gate != nil {
+		gateDials(config, gate)
+	}
 	pool, err := pgxpool.NewWithConfig(ctx, config)
 	if err != nil {
 		return nil, pgdsn.ConnectError(DSNSetting, databaseURL, err)
@@ -208,7 +217,7 @@ func open(ctx context.Context, databaseURL string, sizes PoolSizes, maxConnIdleT
 		pool.Close()
 		return nil, pgdsn.ConnectError(DSNSetting, databaseURL, err)
 	}
-	return &Store{Pool: &Pool{pool: pool, sizes: sizes}}, nil
+	return &Store{Pool: &Pool{pool: pool, sizes: sizes, gate: gate}}, nil
 }
 
 // sessionSettings are the server settings every connection Dispatch opens on its database sends in

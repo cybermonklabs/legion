@@ -46,7 +46,7 @@ import { promisify } from "node:util";
 
 import { buildStallLibrary, diskStallDir, stallEnvironment } from "./disk-stall";
 import { Interrupted } from "./local-instance-support";
-import { sqlAt } from "./psql";
+import { harnessApplicationName, sqlAt } from "./psql";
 
 const execFileAsync = promisify(execFile);
 
@@ -626,4 +626,101 @@ export function stackPostgres(options: {
   if (image !== "") return imageProvider(image, options.dir, options.run, env, stall);
   if (bin !== "") return binariesProvider(options.dir, bin, env, stall);
   return undefined;
+}
+
+// One seeded state for each block (`blockStates`, e2e/reset.ts): the database a block's seed left
+// is copied once as a template, and each row of the block gets a fresh copy of it in place of the
+// stack's database. PostgreSQL copies a database only while no other session is connected to it
+// (https://www.postgresql.org/docs/current/manage-ag-templatedbs.html), and drops one only on the
+// same terms, so these statements run from a session on the server's `postgres` database, and
+// their caller has already held the Dispatch server's pool (`holdDatabase`, e2e/api.ts) and closed
+// the harness's own session (`resetSession`, e2e/psql.ts). Each ends the backends the held server
+// still has on the database first: its listeners' and its leases', which a pool hold does not
+// close. A harness psql is left alone, so one still open makes the copy wait for it and then
+// refuse, "source database ... is being accessed by other users": that the harness closes its
+// own sessions is something the copy checks, not something it covers over.
+//
+// The copies are `STRATEGY FILE_COPY`: the stack's database (46 MB) is copied at the file level
+// after a checkpoint, which `fsync=off` keeps cheap, rather than read through the 64 MB buffer
+// pool and written to the WAL page by page, which would push the database the rows use out of
+// that pool.
+
+/** A database name the harness makes: a lowercase unquoted identifier. */
+const harnessDatabaseName = /^[a-z_][a-z0-9_]{0,62}$/;
+
+/** The database `url` names, and the URL of the same server's `postgres` database. `url` is a
+ *  `DATABASE_URL` as `socketUrl` writes one, or a TCP one: the path is the database either way. */
+function databaseAt(url: string): { name: string; admin: string } {
+  const parts = /^(postgres(?:ql)?:\/\/[^/?#]*\/)([^?#]*)(.*)$/u.exec(url);
+  const name = parts === null ? "" : decodeURIComponent(parts[2] ?? "");
+  if (parts === null || !harnessDatabaseName.test(name)) {
+    throw new Error(
+      "A block's seeded state copies the database its DATABASE_URL names, which must be a " +
+        "postgres:// URL whose path is a lowercase unquoted identifier; this run's names " +
+        `${JSON.stringify(name)}.`
+    );
+  }
+  return { admin: `${parts[1]}postgres${parts[3]}`, name };
+}
+
+function harnessDatabase(name: string): string {
+  if (!harnessDatabaseName.test(name)) {
+    throw new Error(`${JSON.stringify(name)} is not a database name the harness makes`);
+  }
+  return name;
+}
+
+/** Ends every backend on `name` but this session's and the harness's own psqls. */
+function endServerBackends(name: string): string {
+  return (
+    "select count(pg_terminate_backend(pid)) from pg_stat_activity " +
+    `where datname = '${name}' and pid <> pg_backend_pid() ` +
+    `and application_name <> '${harnessApplicationName}'`
+  );
+}
+
+/** Copies the database `url` names to a new database `template`. */
+export async function freezeDatabase(url: string, template: string): Promise<void> {
+  const { admin, name } = databaseAt(url);
+  await sqlAt(admin, [
+    endServerBackends(name),
+    `create database ${harnessDatabase(template)} template ${name} strategy file_copy`,
+  ]);
+}
+
+/**
+ * Replaces the database `url` names with a new copy of `template`. Every sequence then stands where
+ * it stood before, if that is past where the template left it: the server keeps the ids it has
+ * seen in memory - the event log's relay and horizon read only above the last event id they
+ * passed - and the reset this replaces never turns a sequence back, so neither does this.
+ */
+export async function restoreDatabase(url: string, template: string): Promise<void> {
+  const { admin, name } = databaseAt(url);
+  await sqlAt(admin, [endServerBackends(name)]);
+  const sequences = await sqlAt(url, [
+    "select coalesce(json_agg(json_build_object('schemaname', schemaname, 'sequencename', " +
+      "sequencename, 'value', last_value)), '[]') from pg_sequences where last_value is not null",
+  ]);
+  await sqlAt(admin, [
+    endServerBackends(name),
+    `drop database ${name}`,
+    `create database ${name} template ${harnessDatabase(template)} strategy file_copy`,
+  ]);
+  await sqlAt(url, [
+    "select count(setval(format('%I.%I', w.schemaname, w.sequencename)::regclass, w.value)) " +
+      `from json_to_recordset('${sequences.replaceAll("'", "''")}'::json) ` +
+      "as w(schemaname text, sequencename text, value bigint) " +
+      "join pg_sequences s using (schemaname, sequencename) " +
+      "where s.last_value is null or s.last_value < w.value",
+  ]);
+}
+
+/** Drops each of `templates` from the server of the database `url` names. */
+export async function dropTemplates(url: string, templates: readonly string[]): Promise<void> {
+  if (templates.length === 0) return;
+  const { admin } = databaseAt(url);
+  await sqlAt(
+    admin,
+    templates.map((template) => `drop database if exists ${harnessDatabase(template)}`)
+  );
 }

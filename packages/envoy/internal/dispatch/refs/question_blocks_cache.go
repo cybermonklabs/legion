@@ -200,6 +200,16 @@ func (c *QuestionBlocksCache) dropDocument(doc string) {
 	delete(c.docs, doc)
 }
 
+// Clear removes every cached entry. The browser harness calls it, through the database release
+// hook, when it has put an earlier copy of the database back under the server: a version number
+// the copy holds again may then name other text than the entry kept for it.
+func (c *QuestionBlocksCache) Clear() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.docs = map[string]map[int32]cachedVersionBlocks{}
+	c.entries, c.approxBytes = 0, 0
+}
+
 func estimateQuestionBlocksBytes(blocks []pmdoc.QuestionBlock) int64 {
 	total := int64(cachedEntryBaseBytes)
 	for _, block := range blocks {
