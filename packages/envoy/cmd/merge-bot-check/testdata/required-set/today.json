@@ -222,23 +222,83 @@
           },
           "rules": [
             {
+              "type": "deletion",
+              "parameters": {
+                "required_status_checks": null,
+                "max_entries_to_build": null,
+                "max_entries_to_merge": null,
+                "grouping_strategy": null,
+                "merge_method": null,
+                "min_entries_to_merge": null,
+                "min_entries_to_merge_wait_minutes": null,
+                "check_response_timeout_minutes": null
+              }
+            },
+            {
+              "type": "non_fast_forward",
+              "parameters": {
+                "required_status_checks": null,
+                "max_entries_to_build": null,
+                "max_entries_to_merge": null,
+                "grouping_strategy": null,
+                "merge_method": null,
+                "min_entries_to_merge": null,
+                "min_entries_to_merge_wait_minutes": null,
+                "check_response_timeout_minutes": null
+              }
+            },
+            {
+              "type": "required_linear_history",
+              "parameters": {
+                "required_status_checks": null,
+                "max_entries_to_build": null,
+                "max_entries_to_merge": null,
+                "grouping_strategy": null,
+                "merge_method": null,
+                "min_entries_to_merge": null,
+                "min_entries_to_merge_wait_minutes": null,
+                "check_response_timeout_minutes": null
+              }
+            },
+            {
+              "type": "pull_request",
+              "parameters": {
+                "required_status_checks": null,
+                "max_entries_to_build": null,
+                "max_entries_to_merge": null,
+                "grouping_strategy": null,
+                "merge_method": null,
+                "min_entries_to_merge": null,
+                "min_entries_to_merge_wait_minutes": null,
+                "check_response_timeout_minutes": null
+              }
+            },
+            {
               "type": "required_status_checks",
               "parameters": {
                 "required_status_checks": [
                   {
-                    "context": "pr-title",
+                    "context": "ci-ok",
                     "integration_id": 15368
                   },
                   {
-                    "context": "merge-bot",
-                    "integration_id": 5341240
+                    "context": "pr-title",
+                    "integration_id": 15368
                   }
-                ]
+                ],
+                "max_entries_to_build": null,
+                "max_entries_to_merge": null,
+                "grouping_strategy": null,
+                "merge_method": null,
+                "min_entries_to_merge": null,
+                "min_entries_to_merge_wait_minutes": null,
+                "check_response_timeout_minutes": null
               }
             },
             {
               "type": "merge_queue",
               "parameters": {
+                "required_status_checks": null,
                 "max_entries_to_build": 5,
                 "max_entries_to_merge": 10,
                 "grouping_strategy": "HEADGREEN",

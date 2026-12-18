@@ -286,15 +286,5 @@
       "name": "ci-reading-after-build-longer.md",
       "markdown": "# CI and merge-path reading of cybermonklabs/legion, 2026-12-19T13:00:00Z to 2026-12-20T20:00:00Z\n\n**160 pull requests merged into `main`** in the window.\n\n| wait for a build slot: last enqueue -> first merge-group run of that entry | 9.0 / 45.0 | 26.0% |\n\n| last enqueue -> merge | 40.0 / 95.0 | 160 |\n"
     }
-  ],
-  "main_commits": [
-    {
-      "sha": "1111111111111111111111111111111111111111",
-      "at": "2026-12-18T07:30:00Z"
-    },
-    {
-      "sha": "2222222222222222222222222222222222222222",
-      "at": "2026-12-19T09:00:00Z"
-    }
   ]
 }

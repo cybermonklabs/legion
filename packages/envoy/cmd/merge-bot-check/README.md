@@ -61,24 +61,35 @@ Both help forms accept `-h` and exit successfully without reading an API.
   not a non-empty string or is a block scalar. It reads the history of ruleset
   12331919 (`GET /repos/{repo}/rulesets/12331919/history` and each version, back
   to the latest that made `merge-bot` required) and fails when that write, the
-  cutover's, changed `max_entries_to_build` or `max_entries_to_merge`, or leaves
-  them other than 5 and 10. GitHub serves the history only with admin read; a
-  refused history gives UNKNOWN.
+  cutover's, changed any merge-queue setting, or leaves other than 5 entries to
+  build and 10 to merge. GitHub serves the history only with admin read; a
+  refused history gives UNKNOWN. So does a history whose newest version holds
+  other rules than the ruleset read beside it, and one whose oldest version
+  already requires `merge-bot`: GitHub keeps 180 days of history.
 - `queue-settings` reads the same history from `--from` on, each version's
-  state, `main`'s commits up to the first queue-setting change, and the
-  documents of INFRA-6469 in Dispatch whose first line names a window as R1's
-  reading (`ci-reading.py`) prints it. The cutover's write, the first since
-  `--from` that made `merge-bot` required, must leave 5 entries to build and 10
-  to merge. A later write must raise `max_entries_to_build` to 50 alone, after
-  `main`'s first commit since `--from`, the first watched group; a later one
-  must raise `max_entries_to_merge` to 50 alone; a write that changes both fails.
-  Each raise needs a reading whose window ends before it and one whose window
-  starts after it and ends before the next queue-setting write. An after reading
-  is worse when merges per hour fall, or the median of last enqueue to merge
-  rises, by more than 10%; the build-slot wait is printed and does not decide. A
-  setting whose after reading was worse must stand back at its earlier value. A
-  reading of fewer than 100 merges or without those numbers, a refused history
-  and a history with no write since `--from` give UNKNOWN.
+  state, the merge bot's groups in Dispatch from `--from`'s day to the first
+  raise of `max_entries_to_build`, GitHub's read of each member of a group the
+  bot recorded in land mode, and the documents of INFRA-6469 in Dispatch whose
+  first line names a window as R1's reading (`ci-reading.py`) prints it. The
+  cutover's write, the first since `--from` that made `merge-bot` required, must
+  leave the merge-queue settings unchanged, at 5 entries to build and 10 to
+  merge. After it, a write may only raise `max_entries_to_build` from 5 to 50 or
+  `max_entries_to_merge` from 10 to 50, one setting alone, or return a setting
+  whose raise read worse; any other size, a write that changes both, and a write
+  that changes another merge-queue setting fail. The first raise of
+  `max_entries_to_build` must come after the first watched group merged: the
+  first land-mode group whose members all merged, at the group's heads, since
+  the cutover's write. `max_entries_to_merge` must rise after it. Each raise
+  needs a reading whose window lies between the previous write of the ruleset
+  and the raise, and readings whose windows lie between the raise and the next
+  write; every one of those is judged against the before reading nearest the
+  raise. An after reading is worse when merges per hour fall, or the median of
+  last enqueue to merge rises, by more than 10%; the build-slot wait is printed
+  and does not decide. A setting whose after reading was worse must stand back
+  at its earlier value. A reading of fewer than 100 merges or without those
+  numbers, a refused history, a history with no write since `--from`, a cutover
+  write whose state or predecessor it does not hold, and groups or pull requests
+  that cannot be read give UNKNOWN.
 - `writer` matches every queue addition and removal with a confirmed journal
   entry. A manual removal needs `dequeue`. Every other removal needs `removed`
   with the same reason. The ruleset's bypass list must pass the same rule as in

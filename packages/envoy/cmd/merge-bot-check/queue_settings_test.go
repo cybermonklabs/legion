@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestQueueSettingsFromFile(t *testing.T) {
@@ -119,9 +120,10 @@ func TestQueueSettingsReadingWorse(t *testing.T) {
 }
 
 // queueSettingsServer answers the live reads of queue-settings from a fixture: GitHub's ruleset
-// history and versions, main's commits, and the documents of the readings' issue in Dispatch,
-// one of which is not a reading, a page at a time.
-func queueSettingsServer(t *testing.T, fixture queueSettingsRecord, historyStatus int) *httptest.Server {
+// history and versions, the merge bot's groups of each day in Dispatch and their pull requests on
+// GitHub, and the documents of the readings' issue in Dispatch, one of which is not a reading, a
+// page at a time. unreadable names the read it answers with no usable answer: "groups" or "pull".
+func queueSettingsServer(t *testing.T, fixture queueSettingsRecord, historyStatus int, unreadable string) *httptest.Server {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch path := r.URL.Path; {
 		case path == "/repos/acme/widgets/rulesets/12331919/history":
@@ -145,15 +147,30 @@ func queueSettingsServer(t *testing.T, fixture queueSettingsRecord, historyStatu
 				}
 			}
 			http.NotFound(w, r)
-		case path == "/repos/acme/widgets/commits":
-			if q := r.URL.Query(); q.Get("sha") != "main" || q.Get("since") == "" || q.Get("until") == "" {
-				t.Errorf("commits read without main and its bounds: %s", r.URL.RawQuery)
+		case path == "/api/v2/merge-bot/groups":
+			if r.URL.Query().Get("repo") != "acme/widgets" {
+				t.Errorf("groups read for another repository: %s", r.URL.RawQuery)
 			}
-			list := []map[string]any{}
-			for _, c := range fixture.MainCommits {
-				list = append(list, map[string]any{"sha": c.SHA, "commit": map[string]any{"committer": map[string]any{"date": c.At}}})
+			if unreadable == "groups" {
+				_, _ = fmt.Fprint(w, `{}`)
+				return
 			}
-			_ = json.NewEncoder(w).Encode(list)
+			groups := []botGroup{}
+			for _, g := range fixture.Groups {
+				if g.PassAt.UTC().Format(time.DateOnly) == r.URL.Query().Get("day") {
+					groups = append(groups, g)
+				}
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"groups": groups})
+		case strings.HasPrefix(path, "/repos/acme/widgets/pulls/"):
+			number := strings.TrimPrefix(path, "/repos/acme/widgets/pulls/")
+			for _, pr := range fixture.PullRequests {
+				if strconv.Itoa(pr.Number) == number && unreadable != "pull" {
+					_ = json.NewEncoder(w).Encode(map[string]any{"number": pr.Number, "head": map[string]string{"sha": pr.Head}, "merged_at": pr.MergedAt, "merge_commit_sha": pr.MergeCommitSHA})
+					return
+				}
+			}
+			http.NotFound(w, r)
 		case path == "/api/v2/issues/INFRA-6469/artifacts":
 			if r.URL.Query().Get("include") != "text" {
 				t.Errorf("documents read without their text: %s", r.URL.RawQuery)
@@ -177,16 +194,19 @@ func queueSettingsServer(t *testing.T, fixture queueSettingsRecord, historyStatu
 func TestQueueSettingsLiveRead(t *testing.T) {
 	fixture := readFixture[queueSettingsRecord](t, "queue-settings", "pass")
 	for _, tc := range []struct {
-		name   string
-		status int
-		code   int
-		want   string
+		name       string
+		status     int
+		unreadable string
+		code       int
+		want       string
 	}{
-		{"the history and the readings pass", http.StatusOK, 0, "PASS: queue-settings"},
-		{"a history GitHub refuses", http.StatusForbidden, 3, "GitHub refused the history of ruleset 12331919: HTTP 403"},
+		{"the history and the readings pass", http.StatusOK, "", 0, "PASS: queue-settings"},
+		{"a history GitHub refuses", http.StatusForbidden, "", 3, "GitHub refused the history of ruleset 12331919: HTTP 403"},
+		{"groups Dispatch answers without a list", http.StatusOK, "groups", 3, "Dispatch's groups of acme/widgets for 2026-12-18 are unreadable"},
+		{"a member GitHub does not answer", http.StatusOK, "pull", 3, "GitHub GET /repos/acme/widgets/pulls/11: HTTP 404"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			server := queueSettingsServer(t, fixture, tc.status)
+			server := queueSettingsServer(t, fixture, tc.status, tc.unreadable)
 			t.Setenv("DISPATCH_URL", server.URL)
 			record := filepath.Join(t.TempDir(), "record.json")
 			var stdout, stderr bytes.Buffer
@@ -202,8 +222,8 @@ func TestQueueSettingsLiveRead(t *testing.T) {
 			if err := json.Unmarshal(b, &recorded); err != nil {
 				t.Fatal(err)
 			}
-			if tc.code == 0 && (len(recorded.Readings) != len(fixture.Readings) || len(recorded.History.Versions) != len(fixture.History.Versions) || len(recorded.MainCommits) != len(fixture.MainCommits)) {
-				t.Fatalf("record kept %d readings, %d versions and %d commits", len(recorded.Readings), len(recorded.History.Versions), len(recorded.MainCommits))
+			if tc.code == 0 && (len(recorded.Readings) != len(fixture.Readings) || len(recorded.History.Versions) != len(fixture.History.Versions) || len(recorded.Groups) != len(fixture.Groups) || len(recorded.PullRequests) != len(fixture.PullRequests)) {
+				t.Fatalf("record kept %d readings, %d versions, %d groups and %d pull requests", len(recorded.Readings), len(recorded.History.Versions), len(recorded.Groups), len(recorded.PullRequests))
 			}
 			stdout.Reset()
 			stderr.Reset()

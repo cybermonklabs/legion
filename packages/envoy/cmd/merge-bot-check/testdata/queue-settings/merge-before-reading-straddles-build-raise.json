@@ -290,15 +290,5 @@
       "name": "ci-reading-straddle.md",
       "markdown": "# CI and merge-path reading of cybermonklabs/legion, 2026-12-19T00:00:00Z to 2026-12-21T00:00:00Z\n\n- Window: 200 merges, runs created and pull requests merged in [2026-12-18T10:00:00Z, 2026-12-19T10:00:00Z).\n\n## Merged pull requests\n\n**200 pull requests merged into `main`** in the window.\n\n| Part | p50 / p90 (min) | Share of summed time |\n| --- | --- | --- |\n| wait for a build slot: last enqueue -> first merge-group run of that entry | 12.0 / 60.0 | 30.0% |\n\n| Time to merge | p50 / p90 (min) | PRs |\n| --- | --- | --- |\n| last enqueue -> merge | 30.0 / 90.0 | 200 |\n"
     }
-  ],
-  "main_commits": [
-    {
-      "sha": "1111111111111111111111111111111111111111",
-      "at": "2026-12-18T07:30:00Z"
-    },
-    {
-      "sha": "2222222222222222222222222222222222222222",
-      "at": "2026-12-19T09:00:00Z"
-    }
   ]
 }

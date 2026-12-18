@@ -91,7 +91,9 @@
           "updated_at": "2026-12-10T09:00:00Z",
           "conditions": {
             "ref_name": {
-              "include": ["~DEFAULT_BRANCH"],
+              "include": [
+                "~DEFAULT_BRANCH"
+              ],
               "exclude": []
             }
           },
@@ -140,7 +142,9 @@
           "updated_at": "2026-12-18T06:00:00Z",
           "conditions": {
             "ref_name": {
-              "include": ["~DEFAULT_BRANCH"],
+              "include": [
+                "~DEFAULT_BRANCH"
+              ],
               "exclude": []
             }
           },
@@ -155,6 +159,10 @@
                   },
                   {
                     "context": "merge-bot",
+                    "integration_id": 5341240
+                  },
+                  {
+                    "context": "legion-verdict",
                     "integration_id": 5341240
                   }
                 ]

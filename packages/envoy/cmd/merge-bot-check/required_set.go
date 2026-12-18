@@ -138,7 +138,7 @@ func checkRequiredSet(r *requiredSetRecord, _ options) result {
 	checkBypassActors(&out, r.Ruleset)
 	checkMainRules(&out, r.MainRules)
 	checkMainProtection(&out, r.MainProtection)
-	checkRequiredSetHistory(&out, r.RulesetHistory)
+	checkRequiredSetHistory(&out, r.RulesetHistory, r.Ruleset)
 	out.summary = append(out.summary, "required checks: "+strings.Join(contexts, ", "))
 	blob := gitBlobSHA(r.CIWorkflow.Text)
 	switch {

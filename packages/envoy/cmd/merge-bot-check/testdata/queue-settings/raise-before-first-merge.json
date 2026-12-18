@@ -17,7 +17,9 @@
           "updated_at": "2026-12-10T09:00:00Z",
           "conditions": {
             "ref_name": {
-              "include": ["~DEFAULT_BRANCH"],
+              "include": [
+                "~DEFAULT_BRANCH"
+              ],
               "exclude": []
             }
           },
@@ -66,7 +68,9 @@
           "updated_at": "2026-12-18T06:00:00Z",
           "conditions": {
             "ref_name": {
-              "include": ["~DEFAULT_BRANCH"],
+              "include": [
+                "~DEFAULT_BRANCH"
+              ],
               "exclude": []
             }
           },
@@ -115,7 +119,9 @@
           "updated_at": "2026-12-19T12:00:00Z",
           "conditions": {
             "ref_name": {
-              "include": ["~DEFAULT_BRANCH"],
+              "include": [
+                "~DEFAULT_BRANCH"
+              ],
               "exclude": []
             }
           },
@@ -164,7 +170,9 @@
           "updated_at": "2026-12-21T12:00:00Z",
           "conditions": {
             "ref_name": {
-              "include": ["~DEFAULT_BRANCH"],
+              "include": [
+                "~DEFAULT_BRANCH"
+              ],
               "exclude": []
             }
           },
@@ -201,10 +209,36 @@
       }
     ]
   },
-  "main_commits": [
+  "groups": [
     {
-      "sha": "3333333333333333333333333333333333333333",
-      "at": "2026-12-19T13:00:00Z"
+      "id": "group-1",
+      "pass_at": "2026-12-19T12:30:00Z",
+      "mode": "land",
+      "members": [
+        {
+          "number": 11,
+          "head": "head-11"
+        },
+        {
+          "number": 12,
+          "head": "head-12"
+        }
+      ],
+      "left_out": []
+    }
+  ],
+  "pull_requests": [
+    {
+      "number": 11,
+      "head": "head-11",
+      "merged_at": "2026-12-19T13:00:00Z",
+      "merge_commit_sha": "3333333333333333333333333333333333333333"
+    },
+    {
+      "number": 12,
+      "head": "head-12",
+      "merged_at": "2026-12-19T13:00:00Z",
+      "merge_commit_sha": "3333333333333333333333333333333333333333"
     }
   ],
   "readings": [

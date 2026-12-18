@@ -91,7 +91,9 @@
           "updated_at": "2026-12-10T09:00:00Z",
           "conditions": {
             "ref_name": {
-              "include": ["~DEFAULT_BRANCH"],
+              "include": [
+                "~DEFAULT_BRANCH"
+              ],
               "exclude": []
             }
           },
@@ -140,7 +142,9 @@
           "updated_at": "2026-12-18T06:00:00Z",
           "conditions": {
             "ref_name": {
-              "include": ["~DEFAULT_BRANCH"],
+              "include": [
+                "~DEFAULT_BRANCH"
+              ],
               "exclude": []
             }
           },
@@ -149,6 +153,10 @@
               "type": "required_status_checks",
               "parameters": {
                 "required_status_checks": [
+                  {
+                    "context": "ci-ok",
+                    "integration_id": 15368
+                  },
                   {
                     "context": "pr-title",
                     "integration_id": 15368
