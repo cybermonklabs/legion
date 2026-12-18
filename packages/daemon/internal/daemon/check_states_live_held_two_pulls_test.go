@@ -33,6 +33,11 @@ import (
 //     empty and whose head_branch is #c's branch goes onto both records too: each holds the suite,
 //     completed, success, listing no pull request (both-suites), and the listener settles #c and
 //     #d again, each settlement naming H4 (suite-settled).
+//   - held-after-restart: the listener is killed and started again, and the moment its /healthz
+//     answers healthy a new run at H4 that names no pull request is posted: the listener answers
+//     it 200 only once it reached the records, so both records hold the run (both-after-restart)
+//     and both pull requests are settled again (settled-after-restart), where a copy that had not
+//     read the bucket yet would answer 200 having written nothing.
 //
 // The counts come from the rig's own reads: the bucket's keys and records, the settlements the
 // driver read off the broker, and psql's read of ci_merged_head_runs.
@@ -76,6 +81,7 @@ func (r *statesProof) heldTwoPulls() {
 	r.row("both-merged", func() { r.heldBothMerged(m) })
 	r.row("rerun-reaches-both", func() { r.heldRerunReachesBoth(m) })
 	r.row("suite-reaches-both", func() { r.heldSuiteReachesBoth(m) })
+	r.row("held-after-restart", func() { r.heldAfterRestart(m) })
 	if len(r.failed) > failed {
 		fmt.Printf("FAIL %s: the rows %s failed\n", statesHeldTwoPullsCase, strings.Join(r.failed[failed:], ", "))
 		return
@@ -121,7 +127,7 @@ func (r *statesProof) heldBothMerged(m *heldTwoPullsRun) {
 		merged.updatedAt, merged.closed, merged.merged, merged.mergedAt = time.Now(), true, true, time.Now()
 		r.github.pull(merged)
 		delivery := "held-two-" + randomSuffix(r.t)
-		r.postAs("pull_request", delivery, pullRequestHook("closed", merged, ""))
+		r.listener.postAs("pull_request", delivery, pullRequestHook("closed", merged, ""))
 		r.awaitClaim(delivery, "kept-at-merge")
 	}
 	kept := r.awaitKept(m.head, "kept-at-merge", func(kept []keptRow) bool {
@@ -193,6 +199,45 @@ func (r *statesProof) heldRerunReachesBoth(m *heldTwoPullsRun) {
 			}
 			r.fail(assertion, "%s after the rerun's terminal delivery: #%d's record (%v) holds %s, #%d's record (%v) holds %s; the bucket holds %v at H4; %d settlements name H4, of %v; psql reads:\n%s",
 				statesWait, m.c.number, cKeys, recordLines(cRuns), m.d.number, dKeys, recordLines(dRuns), keys, len(settled), numbers, indent(raw))
+		}
+		time.Sleep(500 * time.Millisecond)
+	}
+}
+
+// heldAfterRestart is the row held-after-restart (the case's comment).
+func (r *statesProof) heldAfterRestart(m *heldTwoPullsRun) {
+	r.listener.kill()
+	r.listener.start()
+	healthy := time.Now()
+	run := mergedHeadRunOf("acme-restart", "completed", "success")
+	body := checkRunHook("completed", m.c, m.head, run)
+	object := body["check_run"].(map[string]any)
+	object["pull_requests"] = []any{}
+	object["check_suite"] = map[string]any{"id": run.id + 1_000_000, "head_branch": m.c.branch, "head_sha": m.head}
+	r.listener.post("check_run", body)
+	answered := time.Now()
+	r.note("killed the listener and started it again; %s after its /healthz answered healthy it answered 200 to acme-restart's run %d at H4, which names no pull request",
+		answered.Sub(healthy).Round(time.Millisecond), run.id)
+	want := strconv.FormatInt(run.id, 10)
+	deadline := time.Now().Add(statesWait)
+	for {
+		cRuns, cKeys := r.recordRuns(m.c.number, m.head)
+		dRuns, dKeys := r.recordRuns(m.d.number, m.head)
+		numbers := settlementNumbers(r.bus.settlementsAt(m.head, healthy))
+		reached := runOf(cRuns, "acme-restart").checkRunID == want && runOf(dRuns, "acme-restart").checkRunID == want
+		settled := slices.Contains(numbers, m.c.number) && slices.Contains(numbers, m.d.number)
+		if reached && settled {
+			r.note("read back: #%d's record (%s) and #%d's record (%s) hold acme-restart's run %d; settlements naming H4 since the restart: %v",
+				m.c.number, strings.Join(cKeys, ","), m.d.number, strings.Join(dKeys, ","), run.id, numbers)
+			return
+		}
+		if time.Now().After(deadline) {
+			assertion := "settled-after-restart"
+			if !reached {
+				assertion = "both-after-restart"
+			}
+			r.fail(assertion, "%s after the delivery: #%d's record (%v) holds %s, #%d's record (%v) holds %s; settlements naming H4 since the restart: %v",
+				statesWait, m.c.number, cKeys, recordLines(cRuns), m.d.number, dKeys, recordLines(dRuns), numbers)
 		}
 		time.Sleep(500 * time.Millisecond)
 	}
