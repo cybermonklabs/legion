@@ -3,7 +3,10 @@
   "protocol": "the workflow core's application of a phase worker's report: the next task owed, the current entry's task for a stale entry, a stop with its notice, or nothing for an applied retry (internal/core/workflow)",
   "owner": "INFRA-6532",
   "limit": "5m",
-  "code": ["packages/daemon/internal/core/workflow/", "packages/daemon/internal/core/core.go"],
+  "code": [
+    "packages/daemon/internal/core/workflow/",
+    "packages/daemon/internal/core/core.go"
+  ],
   "lean": {
     "modules": [
       "Cores.Workflow",
@@ -65,12 +68,19 @@
       "Cores.Workflow.StartRunOnce",
       "Cores.Workflow.Faults.HandOffOpensRun",
       "Cores.Workflow.SettleRerun",
-      "Cores.Workflow.Faults.RerunWithdrawsOwe"
+      "Cores.Workflow.Faults.RerunWithdrawsOwe",
+      "Cores.Workflow.StartRules",
+      "Cores.Workflow.SeveralMergesRules",
+      "Cores.Workflow.Witnesses.SeveralMerges",
+      "Cores.Workflow.Faults.GatedInputJoin",
+      "Cores.Workflow.Faults.ReturnedWait"
     ],
     "archive": "Cores.Workflow.Link"
   },
   "go": {
-    "packages": ["./internal/core/workflow/leancopy/..."],
+    "packages": [
+      "./internal/core/workflow/leancopy/..."
+    ],
     "fuzz": {
       "package": "./internal/core/workflow/leancopy",
       "target": "FuzzStepAgreesWithLean"
@@ -5321,6 +5331,101 @@
       "name": "Workflow.Faults.RerunWithdrawsOwe.control_here",
       "module": "Cores.Workflow.Faults.RerunWithdrawsOwe",
       "test": "TestLean_Faults_RerunWithdrawsOwe_control_here"
+    },
+    {
+      "name": "Workflow.StartRules.needReady_merging",
+      "module": "Cores.Workflow.StartRules",
+      "test": "TestLean_StartRules_needReady_merging"
+    },
+    {
+      "name": "Workflow.StartRules.startsReady_needs",
+      "module": "Cores.Workflow.StartRules",
+      "test": "TestLean_StartRules_startsReady_needs"
+    },
+    {
+      "name": "Workflow.StartRules.startReady_frame",
+      "module": "Cores.Workflow.StartRules",
+      "test": "TestLean_StartRules_startReady_frame"
+    },
+    {
+      "name": "Workflow.StartRules.startReady_starts",
+      "module": "Cores.Workflow.StartRules",
+      "test": "TestLean_StartRules_startReady_starts"
+    },
+    {
+      "name": "Workflow.SeveralMergesRules.take_verifies_iff",
+      "module": "Cores.Workflow.SeveralMergesRules",
+      "test": "TestLean_SeveralMergesRules_take_verifies_iff"
+    },
+    {
+      "name": "Workflow.SeveralMergesRules.take_effect",
+      "module": "Cores.Workflow.SeveralMergesRules",
+      "test": "TestLean_SeveralMergesRules_take_effect"
+    },
+    {
+      "name": "Workflow.SeveralMergesRules.holds",
+      "module": "Cores.Workflow.SeveralMergesRules",
+      "test": "TestLean_SeveralMergesRules_holds"
+    },
+    {
+      "name": "Workflow.SeveralMergesRules.control",
+      "module": "Cores.Workflow.SeveralMergesRules",
+      "test": "TestLean_SeveralMergesRules_control"
+    },
+    {
+      "name": "Workflow.Witnesses.SeveralMerges.first_merge_ends_its_task",
+      "module": "Cores.Workflow.Witnesses.SeveralMerges",
+      "test": "TestLean_Witnesses_SeveralMerges_first_merge_ends_its_task"
+    },
+    {
+      "name": "Workflow.Witnesses.SeveralMerges.last_merge_verifies",
+      "module": "Cores.Workflow.Witnesses.SeveralMerges",
+      "test": "TestLean_Witnesses_SeveralMerges_last_merge_verifies"
+    },
+    {
+      "name": "Workflow.Witnesses.SeveralMerges.gate_reads_only_its_inputs",
+      "module": "Cores.Workflow.Witnesses.SeveralMerges",
+      "test": "TestLean_Witnesses_SeveralMerges_gate_reads_only_its_inputs"
+    },
+    {
+      "name": "Workflow.Witnesses.SeveralMerges.then_last_verifies",
+      "module": "Cores.Workflow.Witnesses.SeveralMerges",
+      "test": "TestLean_Witnesses_SeveralMerges_then_last_verifies"
+    },
+    {
+      "name": "Workflow.Witnesses.SeveralMerges.each_take_from_its_own_pull_request",
+      "module": "Cores.Workflow.Witnesses.SeveralMerges",
+      "test": "TestLean_Witnesses_SeveralMerges_each_take_from_its_own_pull_request"
+    },
+    {
+      "name": "Workflow.Witnesses.SeveralMerges.each_merger_completion_its_own",
+      "module": "Cores.Workflow.Witnesses.SeveralMerges",
+      "test": "TestLean_Witnesses_SeveralMerges_each_merger_completion_its_own"
+    },
+    {
+      "name": "Workflow.Witnesses.SeveralMerges.start_after_input_merge",
+      "module": "Cores.Workflow.Witnesses.SeveralMerges",
+      "test": "TestLean_Witnesses_SeveralMerges_start_after_input_merge"
+    },
+    {
+      "name": "Workflow.Faults.GatedInputJoin.joins_c",
+      "module": "Cores.Workflow.Faults.GatedInputJoin",
+      "test": "TestLean_Faults_GatedInputJoin_joins_c"
+    },
+    {
+      "name": "Workflow.Faults.GatedInputJoin.control",
+      "module": "Cores.Workflow.Faults.GatedInputJoin",
+      "test": "TestLean_Faults_GatedInputJoin_control"
+    },
+    {
+      "name": "Workflow.Faults.ReturnedWait.returned",
+      "module": "Cores.Workflow.Faults.ReturnedWait",
+      "test": "TestLean_Faults_ReturnedWait_returned"
+    },
+    {
+      "name": "Workflow.Faults.ReturnedWait.control",
+      "module": "Cores.Workflow.Faults.ReturnedWait",
+      "test": "TestLean_Faults_ReturnedWait_control"
     }
   ],
   "faults": [
@@ -6860,6 +6965,30 @@
       "test": "TestLean_Faults_RerunWithdrawsOwe_refutes",
       "valid": "Workflow.Faults.RerunWithdrawsOwe.control",
       "valid_test": "TestLean_Faults_RerunWithdrawsOwe_control"
+    },
+    {
+      "id": "several-merges-first-merge-verifies",
+      "kind": "lean",
+      "module": "Cores.Workflow.SeveralMergesRules",
+      "refutes": "Workflow.SeveralMergesRules.holds",
+      "witness": "Workflow.SeveralMergesRules.refutes",
+      "test": "TestLean_SeveralMergesRules_refutes"
+    },
+    {
+      "id": "gated-input-join-waits",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.GatedInputJoin",
+      "refutes": "Workflow.Faults.GatedInputJoin.joins_c",
+      "witness": "Workflow.Faults.GatedInputJoin.refutes",
+      "test": "TestLean_Faults_GatedInputJoin_refutes"
+    },
+    {
+      "id": "returned-wait-counts-passed",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.ReturnedWait",
+      "refutes": "Workflow.Faults.ReturnedWait.returned",
+      "witness": "Workflow.Faults.ReturnedWait.refutes",
+      "test": "TestLean_Faults_ReturnedWait_refutes"
     }
   ]
 }
