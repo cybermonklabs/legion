@@ -1563,8 +1563,8 @@ FROM ghcr.io/cybermonklabs/legion/ci@sha256:f6b08b09a05725f9431502d3b5714f5c4576
 # because it is only a Recommends of gcc-14, and Recommends stay out here as everywhere. cgo stays off
 # by default all the same (the final stage's `ENV CGO_ENABLED=0` and the toolchain stage's go.env line
 # say how).
-# No make and no g++ are on this list, while cc and gcc are, so a dependency whose install falls
-# back to node-gyp, which needs python3, make and g++, fails in a pod with
+# No make and no g++ are on this list, while gcc, and with it cc, is, so a dependency whose
+# install falls back to node-gyp, which needs python3, make and g++, fails in a pod with
 # `gyp ERR! stack Error: not found: make`, and the exit status of that install says nothing about
 # its downloads: judge it by what it fetched (its download lines, a fault proxy's log, the
 # lockfile's sha512), or run it with --ignore-scripts on a cold cache, so its exit status is about

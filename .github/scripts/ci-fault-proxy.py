@@ -39,7 +39,9 @@ runner carries other versions, and curl 8.5.0, the ubuntu-24.04 runners', differ
   gh and git over https read https_proxy and HTTPS_PROXY: with HTTPS_PROXY the only proxy name
   set, `git ls-remote https://github.com/git/git refs/heads/master` exits 128 with
   `CONNECT tunnel failed, response 504`, and the proxy logs its CONNECT. curl and git also read
-  ALL_PROXY and all_proxy where neither name of the request's scheme is set. node's fetch reads
+  ALL_PROXY and all_proxy where no name of the request's scheme is set. curl counts an empty name
+  as unset, so an ALL_PROXY a step inherits still sends curl through that proxy after the names
+  are cleared; git counts an empty name as set and goes direct. node's fetch reads
   the two https names only beside NODE_USE_ENV_PROXY=1, and neither without it: with HTTPS_PROXY
   alone, `node -e 'fetch("https://api.github.com/")'` goes to the origin and the proxy logs
   nothing, and with NODE_USE_ENV_PROXY=1 beside it the fetch fails on one 504 to CONNECT.
