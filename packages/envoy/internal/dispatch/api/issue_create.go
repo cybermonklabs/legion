@@ -191,10 +191,6 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 				return
 			}
 		}
-		if !viewerSeesEveryRow(viewer) && !slices.Contains(viewer.Sees, input.Project) {
-			s.writeHandlerError(w, r, pgx.ErrNoRows)
-			return
-		}
 	}
 	// A scoped caller is asked here too about a parent or a blocked_by target
 	// (foreignDependencyTargets), with no lock held, before the near-copy gate and every other
