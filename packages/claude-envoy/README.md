@@ -491,13 +491,27 @@ and does not register.
   of the version. Codex then cannot remove it, and installs the newer version beside it. Once no
   live codex process holds a version, the next session start or server sweep gives the owner back
   the write bit, and removes the version where Codex runs a newer one.
-  A second install of the installed version moves the plugin's directory aside, a held version
-  with it: each server's sweep, every 15 s, moves the held version back while the plugin is still
-  installed, and removes it once no session holds it.
-  While a session holds a version, Codex 0.171.0's `codex plugin remove` stops with
-  `Permission denied`, and a person who removes the plugin cache by hand runs `chmod -R u+w` on it
-  first. File modes do not stop root: a codex process run as root still removes a held version,
-  and the hook and the server say so.
+  Because the held version stays byte for byte the same, the hook-approval hash Codex checks before
+  each hook still matches it.
+  A second install of the version already installed (`codex plugin add` again) is different:
+  Codex moves the whole plugin directory aside before it installs, and write bits inside a version
+  cannot stop that move of its parent. The session's own version is replaced by that release's
+  own copy, which it then runs. Another held version is missing from its path until a sweep moves
+  it back: each MCP server, and the standby that keeps a shared app server's threads after its MCP
+  child stopped, sweeps every 15 s, so a hook can fail for up to about 15 s after such an install.
+  Only a change in Codex, keeping a version in use in place, could close that gap.
+  Holds and sweeps share a cross-process lock; cleanup checks each directory's device, inode and
+  birth time, and skips linked cache entries and mounted filesystems.
+  A hook waits at most 3 s to acquire the hold lock, and shutdown waits for work that has already
+  acquired it to finish resealing. Where `/proc` is unavailable, hooks find Codex through `ps`, so
+  an intervening shell does not own a session's hold or registration.
+  While a session holds a version, Codex refuses two installs that would leave it in place:
+  `codex plugin remove` stops with `Permission denied` on 0.171.0, and an install of an older
+  version (a rollback) stops with `failed to activate updated plugin cache version ... while
+  <held version> remains active`. Both work again once the sessions on the held version end. A
+  person who removes the plugin cache by hand runs `chmod -R u+w` on it first. File modes do not
+  stop root: a codex process run as root still removes a held version, and the hook and the
+  server say so.
 - A BTW is answered by a separate `codex app-server` that forks the session's conversation
   ephemerally with plugins and hooks off, a read-only sandbox and no approvals
   (`src/codex/codex-cli.ts`); the session's own conversation is left as it was.

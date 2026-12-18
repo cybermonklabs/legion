@@ -822,34 +822,15 @@ export async function runCodexEnvoyServer(): Promise<void> {
   process.stdin.once("end", stop)
   for (const signal of signals) process.once(signal, stop)
 
-  // This server and its codex process's hooks run from `pluginRoot` until that process ends: hold
-  // it, so an install of a newer version leaves it in place, and sweep the holds while this runs,
-  // one hold or sweep at a time.
-  let versionWork = false
-  const onVersions = (work: () => Promise<void>, failure: string): void => {
-    if (versionWork) return
-    versionWork = true
-    void work()
-      .catch((error: unknown) => warn(`${failure}: ${messageFor(error)}`))
-      .finally(() => {
-        versionWork = false
-      })
-  }
+  // This server and its codex process's hooks run from `pluginRoot` until that process ends.
   const codexStarted = processStarted(codexPid)
-  if (codexStarted !== undefined) {
-    const holder = { pid: codexPid, started: codexStarted }
-    onVersions(
-      () => holdCodexPluginVersion(pluginRoot, stateDirectory, holder, warn),
-      "could not hold the plugin version this session runs, which an install of a newer one may remove",
-    )
-  }
-  const versionSweep = setInterval(() => {
-    onVersions(
-      () => sweepCodexPluginVersions(stateDirectory),
-      "could not sweep the plugin version holds",
-    )
-  }, VERSION_SWEEP_MS)
-  versionSweep.unref?.()
+  const versions = maintainPluginVersions(
+    pluginRoot,
+    stateDirectory,
+    codexStarted === undefined ? undefined : { pid: codexPid, started: codexStarted },
+    warn,
+    stopping.signal,
+  )
 
   try {
     await server.connect(new StdioServerTransport())
@@ -902,7 +883,8 @@ export async function runCodexEnvoyServer(): Promise<void> {
     }
   } finally {
     clearInterval(recheck)
-    clearInterval(versionSweep)
+    stopping.abort()
+    await versions.stopped()
     process.stdin.off("end", stop)
     for (const signal of signals) process.off(signal, stop)
     if (self !== undefined) await unregisterServer(serversDirectory, self).catch(() => undefined)
@@ -948,6 +930,15 @@ export async function runCodexEnvoyStandby(
   const stop = (): void => stopping.abort()
   const signals = ["SIGTERM", "SIGINT", "SIGHUP"] as const
   for (const signal of signals) process.once(signal, stop)
+  // The app server's loaded threads still run their hooks from `pluginRoot` after its MCP child
+  // stopped, so the standby keeps their version held and moved back as the server did.
+  const versions = maintainPluginVersions(
+    pluginRoot,
+    stateDirectory,
+    { pid: codexPid, started: appServerStart },
+    options.warn,
+    stopping.signal,
+  )
   let entry: CodexServerEntry | undefined
   let waiting = true
   let checking = false
@@ -1004,9 +995,61 @@ export async function runCodexEnvoyStandby(
     await runSharedCodexOwner(serversDirectory, owner, options, stopping.signal, appServerStart)
   } finally {
     clearInterval(lifetime)
+    stopping.abort()
+    await versions.stopped()
     for (const signal of signals) process.off(signal, stop)
     if (entry !== undefined) await unregisterServer(serversDirectory, entry).catch(() => undefined)
     await deregisterAfterAppServerExit(options, appServerStart)
+  }
+}
+
+/**
+ * Holds the plugin version at `pluginRoot` for codex process `holder` (`./codex-version-hold`), so
+ * an install of a newer version leaves it in place, and sweeps the holds every
+ * `VERSION_SWEEP_MS` until `signal` aborts, one hold or sweep at a time. `stopped` settles once the
+ * work in flight has ended, so a shutdown never leaves a version half moved back.
+ */
+function maintainPluginVersions(
+  pluginRoot: string,
+  stateDirectory: string,
+  holder: { readonly pid: number; readonly started: string } | undefined,
+  warn: (text: string) => void,
+  signal: AbortSignal,
+): { readonly stopped: () => Promise<void> } {
+  let work: Promise<void> | undefined
+  const run = (step: () => Promise<void>, failure: string): void => {
+    if (work !== undefined || signal.aborted) return
+    work = Promise.resolve()
+      .then(step)
+      .catch((error: unknown) => {
+        if (!signal.aborted) warn(`${failure}: ${messageFor(error)}`)
+      })
+      .finally(() => {
+        work = undefined
+      })
+  }
+  if (holder === undefined) {
+    warn(
+      "the start of the codex process cannot be read, so the plugin version this session runs is not held; an install of a newer one may remove it",
+    )
+  } else {
+    run(
+      () => holdCodexPluginVersion(pluginRoot, stateDirectory, holder, warn, signal),
+      "could not hold the plugin version this session runs, which an install of a newer one may remove",
+    )
+  }
+  const timer = setInterval(() => {
+    run(
+      () => sweepCodexPluginVersions(stateDirectory, undefined, signal),
+      "could not sweep the plugin version holds",
+    )
+  }, VERSION_SWEEP_MS)
+  timer.unref?.()
+  return {
+    stopped: async () => {
+      clearInterval(timer)
+      await work
+    },
   }
 }
 

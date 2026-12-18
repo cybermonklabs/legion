@@ -5,20 +5,27 @@
 // at `<home>/plugins/cache/<marketplace>/<plugin>/<version>`, and stand a live `sleep` in for each
 // codex process. tests/codex-real.test.ts runs the hold against the real `codex plugin add`.
 
-import { afterEach, describe, expect, test } from "bun:test"
+import { afterEach, describe, expect, spyOn, test } from "bun:test"
+import * as childProcess from "node:child_process"
+import * as fs from "node:fs"
 import {
+  chmodSync,
   existsSync,
   lstatSync,
   mkdirSync,
   readdirSync,
   readFileSync,
   renameSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs"
+import * as fsPromises from "node:fs/promises"
 import { rm } from "node:fs/promises"
 import { dirname, join, relative, resolve } from "node:path"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import type { Subprocess } from "bun"
+import { withSharedCodexMutation } from "../src/codex/codex-owner"
+import { codexProcessId } from "../src/codex/codex-session-record"
 import {
   type CodexProcess,
   holdCodexPluginVersion,
@@ -26,6 +33,7 @@ import {
   versionHoldsDirectory,
 } from "../src/codex/codex-version-hold"
 import { processStarted } from "../src/session-identity"
+import { waitFor } from "./channel-session-harness"
 import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
 
 const scratch = temporaryDirectories("codex-version-hold")
@@ -97,7 +105,7 @@ function writableDirectories(root: string): string[] {
       if (entry.isDirectory()) walk(join(directory, entry.name))
   }
   walk(root)
-  return writable
+  return writable.sort()
 }
 
 function holdFiles(pluginData: string): string[] {
@@ -151,20 +159,23 @@ describe("a plugin version a Codex session holds", () => {
   test.each([
     ["1.0.0", "1.0.1"],
     ["6.10.0", "10.4.0"],
-  ])("goes once no session holds it and Codex has installed a newer version (%s, then %s)", async (held, later) => {
-    const home = scratch("home")
-    const pluginData = scratch("data")
-    const old = install(home, held)
-    const holder = liveHolder()
-    await holdCodexPluginVersion(old, pluginData, holder, ignore)
-    const newer = install(home, later)
-    const installed = contents(newer)
-    await holder.end()
-    await sweepCodexPluginVersions(pluginData)
-    expect(existsSync(old)).toBe(false)
-    expect(contents(newer)).toEqual(installed)
-    expect(holdFiles(pluginData)).toEqual([])
-  })
+  ])(
+    "goes once no session holds it and Codex has installed a newer version (%s, then %s)",
+    async (held, later) => {
+      const home = scratch("home")
+      const pluginData = scratch("data")
+      const old = install(home, held)
+      const holder = liveHolder()
+      await holdCodexPluginVersion(old, pluginData, holder, ignore)
+      const newer = install(home, later)
+      const installed = contents(newer)
+      await holder.end()
+      await sweepCodexPluginVersions(pluginData)
+      expect(existsSync(old)).toBe(false)
+      expect(contents(newer)).toEqual(installed)
+      expect(holdFiles(pluginData)).toEqual([])
+    },
+  )
 
   test("stays, writable again, once no session holds it while it is the version Codex runs", async () => {
     const home = scratch("home")
@@ -217,6 +228,544 @@ describe("a plugin version a Codex session holds", () => {
     expect(holdFiles(pluginData)).toEqual([`${late.pid}-1.0.0.json`])
   })
 
+  test("does not unlink a replacement hold after reading an ended incarnation of the same pid", async () => {
+    const home = scratch("home")
+    const pluginData = scratch("data")
+    const root = install(home, "1.0.0")
+    install(home, "1.0.1")
+    const holder = liveHolder()
+    await holdCodexPluginVersion(root, pluginData, holder, ignore)
+    const file = join(versionHoldsDirectory(pluginData), `${holder.pid}-1.0.0.json`)
+    const current = readFileSync(file, "utf8")
+    writeFileSync(file, JSON.stringify({ ...JSON.parse(current), started: "previous-incarnation" }))
+    await sweepCodexPluginVersions(pluginData, (hold) => {
+      if (hold.started === "previous-incarnation") writeFileSync(file, current)
+      return hold.started === holder.started
+    })
+    expect(readFileSync(file, "utf8")).toBe(current)
+    expect(writableDirectories(root)).toEqual([])
+  })
+
+  test("rechecks new holds before removing a moved version", async () => {
+    const home = scratch("home")
+    const pluginData = scratch("data")
+    const root = install(home, "1.0.0")
+    const ended = liveHolder()
+    await holdCodexPluginVersion(root, pluginData, ended, ignore)
+    const backup = join(dirname(plugin(home)), "plugin-backup-Race", "codex-envoy")
+    mkdirSync(dirname(backup), { recursive: true })
+    renameSync(plugin(home), backup)
+    install(home, "1.0.1")
+    await ended.end()
+    const living = liveHolder()
+    const oldFile = join(versionHoldsDirectory(pluginData), `${ended.pid}-1.0.0.json`)
+    const newFile = join(versionHoldsDirectory(pluginData), `${living.pid}-1.0.0.json`)
+    await sweepCodexPluginVersions(pluginData, (hold) => {
+      if (hold.pid === ended.pid && !existsSync(newFile)) {
+        writeFileSync(
+          newFile,
+          JSON.stringify({ ...JSON.parse(readFileSync(oldFile, "utf8")), ...living }),
+        )
+      }
+      return hold.pid === living.pid
+    })
+    expect(existsSync(join(root, "dist", "codex-tool-hook.js"))).toBe(true)
+    expect(writableDirectories(root)).toEqual([])
+    expect(holdFiles(pluginData)).toEqual([`${living.pid}-1.0.0.json`])
+  })
+
+  test("never treats an arbitrary path in a hold record as an installed version", async () => {
+    const home = scratch("home")
+    const pluginData = scratch("data")
+    const root = install(home, "1.0.0")
+    const holder = liveHolder()
+    await holdCodexPluginVersion(root, pluginData, holder, ignore)
+    const file = join(versionHoldsDirectory(pluginData), `${holder.pid}-1.0.0.json`)
+    const elsewhere = join(home, "unrelated")
+    mkdirSync(elsewhere)
+    const unrelated = join(elsewhere, "1.0.0")
+    mkdirSync(unrelated)
+    mkdirSync(join(elsewhere, "2.0.0"))
+    writeFileSync(join(unrelated, "keep.txt"), "not a plugin")
+    const identity = lstatSync(unrelated, { bigint: true })
+    writeFileSync(
+      file,
+      JSON.stringify({
+        ...JSON.parse(readFileSync(file, "utf8")),
+        root: unrelated,
+        device: String(identity.dev),
+        inode: String(identity.ino),
+        birthtime: String(identity.birthtimeNs),
+      }),
+    )
+    await holder.end()
+    await sweepCodexPluginVersions(pluginData)
+    expect(readFileSync(join(unrelated, "keep.txt"), "utf8")).toBe("not a plugin")
+  })
+
+  test("does not collect a different plugin named in a hold record", async () => {
+    const home = scratch("home")
+    const pluginData = scratch("data")
+    const root = install(home, "1.0.0")
+    const holder = liveHolder()
+    await holdCodexPluginVersion(root, pluginData, holder, ignore)
+    const unrelated = join(dirname(plugin(home)), "another-plugin", "1.0.0")
+    mkdirSync(unrelated, { recursive: true })
+    mkdirSync(join(dirname(unrelated), "2.0.0"))
+    writeFileSync(join(unrelated, "keep.txt"), "another plugin")
+    const file = join(versionHoldsDirectory(pluginData), `${holder.pid}-1.0.0.json`)
+    const identity = lstatSync(unrelated, { bigint: true })
+    writeFileSync(
+      file,
+      JSON.stringify({
+        ...JSON.parse(readFileSync(file, "utf8")),
+        root: unrelated,
+        device: String(identity.dev),
+        inode: String(identity.ino),
+        birthtime: String(identity.birthtimeNs),
+      }),
+    )
+    await holder.end()
+    await sweepCodexPluginVersions(pluginData)
+    expect(readFileSync(join(unrelated, "keep.txt"), "utf8")).toBe("another plugin")
+  })
+
+  test("uses the codex ancestor rather than an intervening hook shell", () => {
+    const shell = process.ppid
+    const codex = shell + 100_000
+    expect(
+      codexProcessId(
+        (pid) => (pid === codex ? "codex" : "sh"),
+        (pid) => (pid === shell ? codex : undefined),
+      ),
+    ).toBe(codex)
+  })
+
+  test("uses ps command names and parents when the proc filesystem cannot be read", () => {
+    const shell = process.ppid
+    const codex = shell + 100_000
+    const read = fs.readFileSync
+    const reads = spyOn(fs, "readFileSync").mockImplementation(((...args) => {
+      if (/^\/proc\/\d+\/(comm|stat)$/.test(String(args[0])))
+        throw Object.assign(new Error("no proc filesystem"), { code: "ENOENT" })
+      return read(...args)
+    }) as typeof fs.readFileSync)
+    const spawn = childProcess.spawnSync
+    const commands = spyOn(childProcess, "spawnSync").mockImplementation(((...args) => {
+      const argv = args[1]
+      if (args[0] !== "ps" || !Array.isArray(argv)) return Reflect.apply(spawn, childProcess, args)
+      const pid = Number(argv[3])
+      const stdout =
+        argv[1] === "comm="
+          ? pid === codex
+            ? "/Applications/Codex App/bin/codex\n"
+            : "/bin/sh\n"
+          : pid === shell
+            ? `${codex}\n`
+            : "1\n"
+      return { pid: 0, output: [null, stdout, ""], stdout, stderr: "", status: 0, signal: null }
+    }) as typeof childProcess.spawnSync)
+    try {
+      expect(codexProcessId()).toBe(codex)
+    } finally {
+      reads.mockRestore()
+      commands.mockRestore()
+    }
+  })
+
+  test("never seals or sweeps through a symlinked plugin parent", async () => {
+    const home = scratch("home")
+    const pluginData = scratch("data")
+    const external = scratch("external")
+    mkdirSync(join(external, "1.0.0", "dist"), { recursive: true })
+    writeFileSync(join(external, "1.0.0", "dist", "keep.txt"), "outside the cache")
+    mkdirSync(dirname(plugin(home)), { recursive: true })
+    symlinkSync(external, plugin(home), "dir")
+    const holder = liveHolder()
+    await holdCodexPluginVersion(join(plugin(home), "1.0.0"), pluginData, holder, ignore)
+    expect(writableDirectories(join(external, "1.0.0"))).toEqual([".", "dist"])
+    expect(holdFiles(pluginData)).toEqual([])
+  })
+
+  test("treats a linked Codex home and its real path as the same held version", async () => {
+    const home = scratch("home")
+    const pluginData = scratch("data")
+    const root = install(home, "1.0.0")
+    install(home, "2.0.0")
+    const linkedHome = join(scratch("person"), ".codex")
+    symlinkSync(home, linkedHome, "dir")
+    const ended = liveHolder()
+    const living = liveHolder()
+    await holdCodexPluginVersion(root, pluginData, ended, ignore)
+    await holdCodexPluginVersion(join(plugin(linkedHome), "1.0.0"), pluginData, living, ignore)
+    await ended.end()
+    await sweepCodexPluginVersions(pluginData)
+    expect(existsSync(join(root, "dist", "codex-tool-hook.js"))).toBe(true)
+    expect(writableDirectories(root)).toEqual([])
+    expect(holdFiles(pluginData)).toEqual([`${living.pid}-1.0.0.json`])
+  })
+
+  test("does not unseal or remove an unheld replacement at the recorded path", async () => {
+    const home = scratch("home")
+    const pluginData = scratch("data")
+    const root = install(home, "1.0.0")
+    const holder = liveHolder()
+    await holdCodexPluginVersion(root, pluginData, holder, ignore)
+    const backup = join(dirname(plugin(home)), "plugin-backup-Replaced", "codex-envoy")
+    mkdirSync(dirname(backup), { recursive: true })
+    renameSync(plugin(home), backup)
+    const replacement = install(home, "1.0.0")
+    install(home, "2.0.0")
+    const before = contents(replacement)
+    await holder.end()
+    await sweepCodexPluginVersions(pluginData)
+    expect(contents(replacement)).toEqual(before)
+    expect(existsSync(dirname(backup))).toBe(false)
+  })
+
+  test("does not collect a held inode moved into another plugin's cache entry", async () => {
+    const home = scratch("home")
+    const pluginData = scratch("data")
+    const root = install(home, "1.0.0")
+    const holder = liveHolder()
+    await holdCodexPluginVersion(root, pluginData, holder, ignore)
+    const elsewhere = join(dirname(plugin(home)), "other-plugin", "1.0.0")
+    mkdirSync(dirname(elsewhere), { recursive: true })
+    chmodSync(root, lstatSync(root).mode | 0o200)
+    renameSync(root, elsewhere)
+    chmodSync(elsewhere, lstatSync(elsewhere).mode & ~0o222)
+    const before = contents(elsewhere)
+    await holder.end()
+    await sweepCodexPluginVersions(pluginData)
+    expect(contents(elsewhere)).toEqual(before)
+  })
+
+  test("does not trust an inode whose recorded birth time belongs to an earlier directory", async () => {
+    const home = scratch("home")
+    const pluginData = scratch("data")
+    const root = install(home, "1.0.0")
+    install(home, "2.0.0")
+    const holder = liveHolder()
+    await holdCodexPluginVersion(root, pluginData, holder, ignore)
+    const file = join(versionHoldsDirectory(pluginData), `${holder.pid}-1.0.0.json`)
+    writeFileSync(
+      file,
+      JSON.stringify({
+        ...JSON.parse(readFileSync(file, "utf8")),
+        birthtime: "0",
+      }),
+    )
+    const before = contents(root)
+    await holder.end()
+    await sweepCodexPluginVersions(pluginData)
+    expect(contents(root)).toEqual(before)
+    expect(writableDirectories(root)).toEqual([])
+  })
+
+  test("collects only its own entry inside a Codex backup", async () => {
+    const home = scratch("home")
+    const pluginData = scratch("data")
+    const root = install(home, "1.0.0")
+    const holder = liveHolder()
+    await holdCodexPluginVersion(root, pluginData, holder, ignore)
+    const backup = join(dirname(plugin(home)), "plugin-backup-Shared", "codex-envoy")
+    mkdirSync(dirname(backup), { recursive: true })
+    renameSync(plugin(home), backup)
+    const unrelated = join(dirname(backup), "recovery.txt")
+    writeFileSync(unrelated, "not part of this plugin")
+    install(home, "1.0.1")
+    await sweepCodexPluginVersions(pluginData)
+    expect(existsSync(join(root, "dist", "codex-tool-hook.js"))).toBe(true)
+    expect(readFileSync(unrelated, "utf8")).toBe("not part of this plugin")
+  })
+
+  test("does not seal a version mounted from another filesystem", async () => {
+    const home = scratch("home")
+    const pluginData = scratch("data")
+    const root = install(home, "1.0.0")
+    const holder = liveHolder()
+    // A mount needs privileges; expose the kernel's differing device identity at the I/O seam.
+    const realLstat = fsPromises.lstat
+    const reads = spyOn(fsPromises, "lstat").mockImplementation((async (...args) => {
+      const stats = await realLstat(...args)
+      if (String(args[0]) === root)
+        return Object.assign(stats, {
+          dev: typeof stats.dev === "bigint" ? stats.dev + 1n : stats.dev + 1,
+        })
+      return stats
+    }) as typeof fsPromises.lstat)
+    try {
+      await holdCodexPluginVersion(root, pluginData, holder, ignore)
+      expect(writableDirectories(root)).toEqual([
+        ".",
+        ".codex-plugin",
+        "dist",
+        "skills",
+        "skills/dispatch-first",
+      ])
+      expect(holdFiles(pluginData)).toEqual([])
+    } finally {
+      reads.mockRestore()
+    }
+  })
+
+  test("does not sweep into a mounted directory inside a held version", async () => {
+    const home = scratch("home")
+    const pluginData = scratch("data")
+    const root = install(home, "1.0.0")
+    install(home, "2.0.0")
+    const holder = liveHolder()
+    await holdCodexPluginVersion(root, pluginData, holder, ignore)
+    await holder.end()
+    const realLstat = fsPromises.lstat
+    const reads = spyOn(fsPromises, "lstat").mockImplementation((async (...args) => {
+      const stats = await realLstat(...args)
+      if (String(args[0]) === join(root, "dist"))
+        return Object.assign(stats, {
+          dev: typeof stats.dev === "bigint" ? stats.dev + 1n : stats.dev + 1,
+        })
+      return stats
+    }) as typeof fsPromises.lstat)
+    try {
+      await sweepCodexPluginVersions(pluginData)
+      expect(existsSync(join(root, "dist", "codex-tool-hook.js"))).toBe(true)
+      expect(writableDirectories(root)).toEqual([])
+    } finally {
+      reads.mockRestore()
+    }
+  })
+
+  test("reseals a retained copy when restoring its original path fails", async () => {
+    const home = scratch("home")
+    const pluginData = scratch("data")
+    const root = install(home, "1.0.0")
+    const holder = liveHolder()
+    await holdCodexPluginVersion(root, pluginData, holder, ignore)
+    const backup = join(dirname(plugin(home)), "plugin-backup-Restore", "codex-envoy")
+    mkdirSync(dirname(backup), { recursive: true })
+    renameSync(plugin(home), backup)
+    install(home, "1.0.1")
+    const moved = join(backup, "1.0.0")
+    const realRename = fsPromises.rename
+    const failRestore = spyOn(fsPromises, "rename").mockImplementation(async (from, to) => {
+      if (String(from) === moved)
+        throw Object.assign(new Error("restore refused"), { code: "EACCES" })
+      await realRename(from, to)
+    })
+    try {
+      await expect(sweepCodexPluginVersions(pluginData)).rejects.toThrow("restore refused")
+      expect(writableDirectories(moved)).toEqual([])
+      expect(existsSync(join(moved, "dist", "codex-tool-hook.js"))).toBe(true)
+    } finally {
+      failRestore.mockRestore()
+    }
+  })
+
+  test("releases other copies and hold records when a detached copy contains a mount", async () => {
+    const home = scratch("home")
+    const pluginData = scratch("data")
+    const root = install(home, "1.0.0")
+    const first = liveHolder()
+    await holdCodexPluginVersion(root, pluginData, first, ignore)
+    const backup = join(dirname(plugin(home)), "plugin-backup-Mounted", "codex-envoy")
+    mkdirSync(dirname(backup), { recursive: true })
+    renameSync(plugin(home), backup)
+    install(home, "1.0.0")
+    install(home, "2.0.0")
+    const second = liveHolder()
+    await holdCodexPluginVersion(root, pluginData, second, ignore)
+    await first.end()
+    await second.end()
+    const mounted = join(backup, "1.0.0", "dist")
+    const realLstat = fsPromises.lstat
+    const reads = spyOn(fsPromises, "lstat").mockImplementation((async (...args) => {
+      const stats = await realLstat(...args)
+      if (String(args[0]) === mounted)
+        return Object.assign(stats, {
+          dev: typeof stats.dev === "bigint" ? stats.dev + 1n : stats.dev + 1,
+        })
+      return stats
+    }) as typeof fsPromises.lstat)
+    try {
+      await sweepCodexPluginVersions(pluginData)
+      expect(existsSync(join(mounted, "codex-tool-hook.js"))).toBe(true)
+      expect(existsSync(root)).toBe(false)
+      expect(holdFiles(pluginData)).toEqual([])
+    } finally {
+      reads.mockRestore()
+    }
+  })
+
+  test("does not abort a sweep when an ended record becomes invalid JSON", async () => {
+    const home = scratch("home")
+    const pluginData = scratch("data")
+    const root = install(home, "1.0.0")
+    const holder = liveHolder()
+    await holdCodexPluginVersion(root, pluginData, holder, ignore)
+    await holder.end()
+    const file = join(versionHoldsDirectory(pluginData), `${holder.pid}-1.0.0.json`)
+    await sweepCodexPluginVersions(pluginData, () => {
+      writeFileSync(file, "{")
+      return false
+    })
+    expect(existsSync(root)).toBe(true)
+    expect(readFileSync(file, "utf8")).toBe("{")
+  })
+
+  test("cancels a hold and a sweep queued behind another mutation", async () => {
+    const home = scratch("home")
+    const pluginData = scratch("data")
+    const root = install(home, "1.0.0")
+    const holder = liveHolder()
+    let rejected: Promise<boolean[]> | undefined
+    await withSharedCodexMutation(join(pluginData, "version-hold-mutations"), async () => {
+      const stopping = new AbortController()
+      const holding = holdCodexPluginVersion(root, pluginData, holder, ignore, stopping.signal)
+      const sweeping = sweepCodexPluginVersions(pluginData, undefined, stopping.signal)
+      rejected = Promise.all([
+        holding.then(
+          () => false,
+          () => true,
+        ),
+        sweeping.then(
+          () => false,
+          () => true,
+        ),
+      ])
+      stopping.abort(new Error("session start stopped waiting"))
+    })
+    expect(await rejected).toEqual([true, true])
+    expect(holdFiles(pluginData)).toEqual([])
+  })
+
+  test("finishes resealing a moved version before aborted sweep work settles", async () => {
+    const home = scratch("home")
+    const pluginData = scratch("data")
+    const root = install(home, "1.0.0")
+    const holder = liveHolder()
+    await holdCodexPluginVersion(root, pluginData, holder, ignore)
+    const backup = join(dirname(plugin(home)), "plugin-backup-Stopping", "codex-envoy")
+    mkdirSync(dirname(backup), { recursive: true })
+    renameSync(plugin(home), backup)
+    install(home, "1.0.1")
+    const moved = join(backup, "1.0.0")
+    const reached = Promise.withResolvers<void>()
+    const release = Promise.withResolvers<void>()
+    const realRename = fsPromises.rename
+    const paused = spyOn(fsPromises, "rename").mockImplementation(async (from, to) => {
+      if (String(from) === moved) {
+        reached.resolve()
+        await release.promise
+      }
+      await realRename(from, to)
+    })
+    const stopping = new AbortController()
+    let finished = false
+    const work = sweepCodexPluginVersions(pluginData, undefined, stopping.signal).finally(() => {
+      finished = true
+    })
+    try {
+      await reached.promise
+      expect(writableDirectories(moved)).toEqual(["."])
+      stopping.abort()
+      expect(finished).toBe(false)
+      release.resolve()
+      await work
+      expect(writableDirectories(root)).toEqual([])
+    } finally {
+      release.resolve()
+      await work
+      paused.mockRestore()
+    }
+  })
+
+  test("gives back write bits when the filesystem provides no directory birth time", async () => {
+    const home = scratch("home")
+    const pluginData = scratch("data")
+    const root = install(home, "1.0.0")
+    const holder = liveHolder()
+    const realLstat = fsPromises.lstat
+    const reads = spyOn(fsPromises, "lstat").mockImplementation((async (...args) => {
+      const stats = await realLstat(...args)
+      if (String(args[0]) === root && typeof stats.dev === "bigint")
+        return Object.assign(stats, { birthtimeNs: 0n })
+      return stats
+    }) as typeof fsPromises.lstat)
+    try {
+      await holdCodexPluginVersion(root, pluginData, holder, ignore)
+      await holder.end()
+      await sweepCodexPluginVersions(pluginData)
+      expect(writableDirectories(root)).toEqual([
+        ".",
+        ".codex-plugin",
+        "dist",
+        "skills",
+        "skills/dispatch-first",
+      ])
+      expect(holdFiles(pluginData)).toEqual([])
+    } finally {
+      reads.mockRestore()
+    }
+  })
+
+  test("waits for another process's mutation before sweeping a held tree", async () => {
+    const home = scratch("home")
+    const pluginData = scratch("data")
+    const root = install(home, "1.0.0")
+    install(home, "1.0.1")
+    const holder = liveHolder()
+    await holdCodexPluginVersion(root, pluginData, holder, ignore)
+    await holder.end()
+    const lock = join(pluginData, "version-hold-mutations")
+    const ownerModule = resolve(import.meta.dir, "..", "src", "codex", "codex-owner.ts")
+    const worker = Bun.spawn(
+      [
+        process.execPath,
+        "-e",
+        `
+      import { withSharedCodexMutation } from ${JSON.stringify(ownerModule)};
+      await withSharedCodexMutation(${JSON.stringify(lock)}, async () => {
+        process.stdout.write("locked\\n");
+        await Bun.stdin.text();
+      });
+    `,
+      ],
+      {
+        env: { ...process.env, ...NO_TRANSPILER_CACHE },
+        stdin: "pipe",
+        stdout: "pipe",
+        stderr: "pipe",
+      },
+    )
+    holders.push(worker)
+    const reader = worker.stdout.getReader()
+    expect(new TextDecoder().decode((await reader.read()).value)).toBe("locked\n")
+    reader.releaseLock()
+    let finished = false
+    const pending = sweepCodexPluginVersions(pluginData).then(() => {
+      finished = true
+    })
+    try {
+      const queued = withSharedCodexMutation(lock, async () => "after sweep")
+      await waitFor(
+        async () =>
+          readdirSync(lock).filter((name) => /^\d+\.json$/.test(name)).length === 2 || finished,
+        "the sweep's ticket behind the other process",
+      )
+      expect(finished).toBe(false)
+      expect(writableDirectories(root)).toEqual([])
+      worker.stdin.end()
+      expect(await worker.exited).toBe(0)
+      await pending
+      expect(await queued).toBe("after sweep")
+      expect(existsSync(root)).toBe(false)
+    } finally {
+      worker.stdin.end()
+      await worker.exited
+      await pending
+    }
+  })
+
   // Where Codex moves the plugin's directory to replace it on a second install of the version
   // installed: `plugin-backup-*/<plugin>` beside it on 0.154.0 to 0.171.0, `.plugin-backup-*/entry`
   // after (codex-rs/plugin-materialization/src/store.rs, `detach`). It then removes the moved
@@ -245,6 +794,93 @@ describe("a plugin version a Codex session holds", () => {
     },
   )
 
+  test("stays whole when a reinstall replaces the version its session runs, and goes once it ends", async () => {
+    const home = scratch("home")
+    const pluginData = scratch("data")
+    const root = install(home, "1.0.0")
+    const before = contents(root)
+    const holder = liveHolder()
+    await holdCodexPluginVersion(root, pluginData, holder, ignore)
+    const backup = join(dirname(plugin(home)), "plugin-backup-Own123", "codex-envoy")
+    mkdirSync(dirname(backup), { recursive: true })
+    renameSync(plugin(home), backup)
+    install(home, "1.0.0")
+    await sweepCodexPluginVersions(pluginData)
+    expect(contents(root)).toEqual(before)
+    expect(writableDirectories(root)).toEqual([])
+    await holder.end()
+    install(home, "2.0.0")
+    await sweepCodexPluginVersions(pluginData)
+    expect(existsSync(root)).toBe(false)
+    expect(existsSync(dirname(backup))).toBe(false)
+    expect(holdFiles(pluginData)).toEqual([])
+  })
+
+  test("brings back two versions held by two sessions from one backup, and lets each go on its own", async () => {
+    const home = scratch("home")
+    const pluginData = scratch("data")
+    const first = install(home, "1.0.0")
+    const second = install(home, "2.0.0")
+    const firstBefore = contents(first)
+    const secondBefore = contents(second)
+    const one = liveHolder()
+    const two = liveHolder()
+    await holdCodexPluginVersion(first, pluginData, one, ignore)
+    await holdCodexPluginVersion(second, pluginData, two, ignore)
+    const backup = join(dirname(plugin(home)), "plugin-backup-Two123", "codex-envoy")
+    mkdirSync(dirname(backup), { recursive: true })
+    renameSync(plugin(home), backup)
+    install(home, "3.0.0")
+    await sweepCodexPluginVersions(pluginData)
+    expect(contents(first)).toEqual(firstBefore)
+    expect(contents(second)).toEqual(secondBefore)
+    expect(existsSync(dirname(backup))).toBe(false)
+    await one.end()
+    await sweepCodexPluginVersions(pluginData)
+    expect(existsSync(first)).toBe(false)
+    expect(contents(second)).toEqual(secondBefore)
+    expect(writableDirectories(second)).toEqual([])
+  })
+
+  test("neither restores nor removes a sealed directory in a backup that is not the held one", async () => {
+    const home = scratch("home")
+    const pluginData = scratch("data")
+    const root = install(home, "1.0.0")
+    const holder = liveHolder()
+    await holdCodexPluginVersion(root, pluginData, holder, ignore)
+    const decoy = join(dirname(plugin(home)), "plugin-backup-Decoy1", "codex-envoy", "1.0.0")
+    mkdirSync(join(decoy, "dist"), { recursive: true })
+    writeFileSync(join(decoy, "dist", "codex-tool-hook.js"), "// not the held version\n")
+    chmodSync(join(decoy, "dist"), 0o555)
+    chmodSync(decoy, 0o555)
+    const decoyBefore = contents(decoy)
+    // The held version leaves the cache altogether, so only the decoy is there to find.
+    chmodSync(root, 0o755)
+    renameSync(root, join(scratch("away"), "1.0.0"))
+    await sweepCodexPluginVersions(pluginData)
+    expect(existsSync(root)).toBe(false)
+    expect(contents(decoy)).toEqual(decoyBefore)
+    await holder.end()
+    await sweepCodexPluginVersions(pluginData)
+    expect(contents(decoy)).toEqual(decoyBefore)
+  })
+
+  // Codex's semver orders build metadata too (`compare_plugin_versions`), which Bun's does not:
+  // a sweep cannot tell which of two such versions Codex runs, so it removes neither.
+  test("keeps both of two versions that differ only in build metadata", async () => {
+    const home = scratch("home")
+    const pluginData = scratch("data")
+    const held = install(home, "1.0.0+build.10")
+    const other = install(home, "1.0.0+build.2")
+    const holder = liveHolder()
+    await holdCodexPluginVersion(held, pluginData, holder, ignore)
+    await holder.end()
+    await sweepCodexPluginVersions(pluginData)
+    expect(existsSync(join(held, "dist", "codex-tool-hook.js"))).toBe(true)
+    expect(existsSync(join(other, "dist", "codex-tool-hook.js"))).toBe(true)
+    expect(holdFiles(pluginData)).toEqual([])
+  })
+
   test("after an uninstall, stays where Codex moved it until no session holds it, then goes", async () => {
     const home = scratch("home")
     const pluginData = scratch("data")
@@ -268,7 +904,7 @@ describe("a plugin version a Codex session holds", () => {
     const pluginData = scratch("data")
     const root = install(home, "1.0.0")
     const hook = Bun.spawn(
-      ["bun", resolve(import.meta.dir, "..", "hooks", "codex-hook.ts"), "session-start"],
+      [process.execPath, resolve(import.meta.dir, "..", "hooks", "codex-hook.ts"), "session-start"],
       {
         env: {
           PATH: process.env["PATH"] ?? "",

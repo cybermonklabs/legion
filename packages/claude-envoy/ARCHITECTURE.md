@@ -38,7 +38,8 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
 - `.omp-plugin/plugin.json` declares an empty `mcpServers`, so Oh My Pi starts no server from this plugin: the server needs Claude Code's session identity, and Oh My Pi gets Envoy from pi-envoy.
 
 - A Codex session holds the plugin version it runs by taking the write bits off its directories (`src/codex/codex-version-hold.ts`), until its codex process ends.
-  Codex's install of a newer version removes every other version, a running session runs its hooks from its own, and Codex keeps an older version it cannot remove.
+  Codex's install of a newer version removes every other version, a running session runs its hooks from its own and Codex hashes it before each hook, and Codex keeps an older version it cannot remove.
+  A reinstall of the installed version moves the whole plugin directory, which write bits cannot stop: a sweep moves a held version back within about 15 s, and only a change in Codex could keep it in place.
 
 ## Build and deploy
 

@@ -121,9 +121,15 @@ async function sessionStart(raw: unknown): Promise<void> {
     const root = configuredValue(process.env["PLUGIN_ROOT"])
     if (root !== undefined && started !== undefined) {
       try {
-        await holdCodexPluginVersion(root, pluginData, { pid, started }, (text) => {
-          process.stderr.write(`envoy: ${text}\n`)
-        })
+        await holdCodexPluginVersion(
+          root,
+          pluginData,
+          { pid, started },
+          (text) => {
+            process.stderr.write(`envoy: ${text}\n`)
+          },
+          AbortSignal.timeout(3_000),
+        )
       } catch (error) {
         process.stderr.write(
           `envoy: could not hold the plugin version this session runs, which an install of a newer one may remove — ${messageFor(error)}\n`,
