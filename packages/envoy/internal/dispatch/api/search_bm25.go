@@ -640,13 +640,29 @@ const searchBM25ConditionCandidatesName = "condition_candidates"
 //
 // The words are read by searchConditionWordsFunction, whose own settings make the scan a bitmap scan
 // of the GIN index with an exact bitmap however many rows hold them
-// (TestTheConditionWordsAreReadThroughTheGINIndexHoweverManyRowsHoldThem).
+// (TestTheConditionWordsAreReadThroughTheGINIndexHoweverManyRowsHoldThem), and whose budget,
+// searchConditionWordsBudget, bounds the count's time.
 func searchBM25ConditionCandidates(must string, limit int) string {
 	return fmt.Sprintf(`%[1]s as materialized (
-  select w.kind, w.item from public.%[2]s(%[4]s, %[5]d) w
+  select w.kind, w.item from public.%[2]s(%[4]s, %[5]d, %[6]s) w
    where %[3]s)`, searchBM25ConditionCandidatesName, searchConditionWordsFunction, searchBM25ConditionBounded(must),
-		searchBM25ConditionWordsQuery(must), limit+1)
+		searchBM25ConditionWordsQuery(must), limit+1, searchConditionWordsBudgetLiteral)
 }
+
+// searchConditionWordsBudget is how long the words function counts a condition's words before it
+// stops and marks the count incomplete, so that the read takes its ordered scans
+// (searchBM25ConditionGate). The count reads one heap page for each page that holds a matching row.
+// Warm, the 11 searches of the words read (dispatch://INFRA-8556/artifact/infra8556-words2-production-txt)
+// took 9 to 148 ms to count to 100,001 rows; cold, at the 0.687 ms a read of storage that
+// LINUX-2878 measured for production, their 4,862 to 53,570 pages would take 3.3 to 36.8 s, past
+// the keyword half's 4.5 s. So a cold count adds at most the budget, and a little more for the 256
+// rows between two checks, before the ordered scans the read took before the count; a warm count
+// stays well inside it, so the budget changes no warm answer
+// (TestAWordsCountPastItsBudgetReadsTheOrderedScans).
+const searchConditionWordsBudget = 500 * time.Millisecond
+
+// searchConditionWordsBudgetLiteral is searchConditionWordsBudget as the read's text holds it.
+var searchConditionWordsBudgetLiteral = fmt.Sprintf(`'%d milliseconds'::interval`, searchConditionWordsBudget.Milliseconds())
 
 // searchConditionWordsFunction is the function that reads a condition's words: the kind and ctid
 // of the first rows of search_items that meet a tsquery, to a count (migration
@@ -659,9 +675,11 @@ func searchBM25ConditionCandidates(must string, limit int) string {
 // which tests each row's stored vector: 0.80 s to count 50,001 rows of a search on production on
 // 2026-12-18. And they hold work_mem at 16 MB, which keeps the bitmap exact: at the server's 4 MB
 // the bitmap of such a search went lossy, and its recheck tested the stored vectors anyway (0.72 s
-// for the same count), where at 16 MB the count took 86-109 ms. A TID bitmap holds about 64 bytes a
-// heap page exactly, so 16 MB holds about 262,000 pages; search_items had 155,902
-// (dispatch://INFRA-8556, the words2 read).
+// for the same count), where at 16 MB the count took 86-109 ms. PostgreSQL 18 keeps a bitmap exact
+// while its estimate of 64 bytes a heap page fits work_mem, so 16 MB keeps about 262,000 pages
+// exact; search_items had 155,902 (dispatch://INFRA-8556/artifact/infra8556-words2-production-txt).
+// The bitmap itself takes about 12 MiB at that size and about 36 MiB at most, and the function's
+// result about 4.7 MB at 100,001 rows (cmd/dispatch/README.md).
 const searchConditionWordsFunction = "search_condition_words"
 
 // searchBM25ConditionWordsQuery is the tsquery of the words of the query's condition, bound at
@@ -680,9 +698,10 @@ func searchBM25CandidatesOf(kind string) string {
 
 // searchBM25ConditionGate is the test that lets the read's kinds read their condition-first rows:
 // the query's condition, bound at must, is one its words bound (searchBM25ConditionBounded), and its
-// candidates are at most limit (searchBM25ConditionCandidates).
+// candidates are at most limit and complete (searchBM25ConditionCandidates): a count the words
+// function stopped at its budget ends in a row with no kind, which count(kind) leaves out.
 func searchBM25ConditionGate(must string, limit int) string {
-	return fmt.Sprintf(`%[1]s and (select count(*) from %[2]s) <= %[3]d`,
+	return fmt.Sprintf(`%[1]s and (select count(*) <= %[3]d and count(*) = count(c.kind) from %[2]s c)`,
 		searchBM25ConditionBounded(must), searchBM25ConditionCandidatesName, limit)
 }
 
@@ -1524,9 +1543,9 @@ var searchBM25PlanSettings = []struct{ name, value string }{
 // size (PostgreSQL 18 counts a plan's disabled nodes before its cost). default_text_search_config
 // is the configuration the title scans' `@@` parses a name with (searchBM25EveryWordNames): english,
 // as every bm25 index and search column is built, and pg_textsearch refuses a Boolean scan of an
-// index under any other. The read of the rows a query's condition meets through the GIN index plans
-// under these settings too, with bitmap scans off (searchBM25ConditionFirst says why it still reads
-// that index).
+// index under any other. The read of the words a query's condition holds, through the GIN index, is
+// the one statement that plans under other settings: the words function's own, which turn bitmap
+// scans on and sequential scans off for its statement alone (searchConditionWordsFunction).
 //
 // The reset sets each back to its session default. This is the previous value because Dispatch
 // does not set these options at session level. The settings go with the transaction's opening

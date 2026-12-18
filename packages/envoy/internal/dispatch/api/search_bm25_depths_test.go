@@ -83,16 +83,35 @@ func TestAConditionThatNegatesReadsTheOrderedScans(t *testing.T) {
 	if got := bm25ConditionCandidatesRead(t, plan); got != 0 {
 		t.Errorf("the read of a negation reads %v candidates of its words, want none", got)
 	}
+	// requireNoWords fails tb where plan ran the words function.
+	requireNoWords := func(tb testing.TB, name string, plan json.RawMessage) {
+		tb.Helper()
+		for _, node := range explaintest.Nodes(tb, plan) {
+			if node.Type == "Function Scan" && node.FunctionName == searchConditionWordsFunction && node.Loops > 0 {
+				tb.Errorf("%s runs %s %v times, want never: its bound is a literal Postgres folds to false", name, searchConditionWordsFunction, node.Loops)
+			}
+		}
+	}
+	requireNoWords(t, "the read of a negation", plan)
 	if got := answer(read); !slices.Equal(got, want) {
 		t.Errorf("the read of a negation answers %v, want the read without condition-first rows' %v", got, want)
 	}
 
 	must := searchParam(searchBM25ReadParams(searchSince).must)
-	bound := " and strpos(" + must + ", '!') = 0 and (select count(*) from " + searchBM25ConditionCandidatesName + ")"
-	drifted := strings.ReplaceAll(read, bound, " and (select count(*) from "+searchBM25ConditionCandidatesName+")")
+	bound := " and strpos(" + must + ", '!') = 0 and (select count(*) <= "
+	drifted := strings.ReplaceAll(read, bound, " and (select count(*) <= ")
 	if drifted == read {
 		t.Fatalf("the read's gate holds no %q to drop the negation from:\n%s", bound, read)
 	}
+	// The control's gate and words both drop the negation's bound, so its gate reads the words.
+	unbounded := strings.Replace(drifted, "   where "+searchBM25ConditionBounded(must)+")", "   where true)", 1)
+	if unbounded == drifted {
+		t.Fatal("the read's candidates hold no bound the control knows, so the control plants nothing")
+	}
+	unboundedPlan := explainBM25Read(t, ctx, w.database, "explain (analyze, format json) ", unbounded, searchBM25Narrow, parameters)
+	explaintest.RequireControlFails(t, "the read whose gate and candidates drop their bound", "the control",
+		"a read that never runs the words function from one that runs it", unboundedPlan,
+		func(tb testing.TB) { requireNoWords(tb, "the control", unboundedPlan) })
 	explaintest.RequireControlFails(t, "the read with the negation dropped from its gate alone", "the control",
 		"a read whose gate and words scan hold one rule from one whose gate lets a negation through",
 		json.RawMessage(drifted), func(tb testing.TB) {
@@ -123,11 +142,11 @@ func requireTheReadsDepths(tb testing.TB, name, read string, path searchBM25Path
 		}
 		return got[1]
 	}
-	candidates := regexp.MustCompile(regexp.QuoteMeta(searchConditionWordsFunction) + `\(.*, (\d+)\) w\n`).FindStringSubmatch(read)
+	candidates := regexp.MustCompile(regexp.QuoteMeta(searchConditionWordsFunction) + `\(.*, (\d+), ` + regexp.QuoteMeta(searchConditionWordsBudgetLiteral) + `\) w\n`).FindStringSubmatch(read)
 	if candidates == nil || candidates[1] != fmt.Sprint(depths.candidates+1) {
 		tb.Errorf("%s holds the condition's candidates to %v, want one past %d", name, candidates, depths.candidates)
 	}
-	if !strings.Contains(read, fmt.Sprintf("from %s) <= %d", searchBM25ConditionCandidatesName, depths.candidates)) {
+	if !strings.Contains(read, fmt.Sprintf("count(*) <= %d and count(*) = count(c.kind) from %s c)", depths.candidates, searchBM25ConditionCandidatesName)) {
 		tb.Errorf("%s's gate does not compare the candidates with %d", name, depths.candidates)
 	}
 	for _, kind := range searchIndexedKinds {
