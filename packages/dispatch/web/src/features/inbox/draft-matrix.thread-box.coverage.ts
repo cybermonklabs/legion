@@ -402,11 +402,11 @@ export const coverage: readonly CoverageEntry[] = [
     reason: REASONS[17],
   }),
   ...answers(
-    "InboxBody | AnsweredCardRow | early return | if (inbox.isPending || whoAmI.isPending) return …",
+    "InboxBody | AnsweredCardRow | early return | if ((inbox.isPending && !standsFailed(inbox)) || whoAmI.isPending) return …",
     { reason: REASONS[17] }
   ),
   ...answers(
-    "InboxBody | AnsweredCardRow | early return | if (inbox.isError || viewer === undefined || place === undefined) return …",
+    "InboxBody | AnsweredCardRow | early return | if (inbox.isError || standsFailed(inbox) || viewer === undefined || place === undefined) return …",
     { reason: REASONS[17] }
   ),
   ...answers(
