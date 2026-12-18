@@ -380,7 +380,7 @@ or done. So no state meeting `Ledger []` fails `NoHolds` in its `held`, `held_fo
 part. -/
 theorem ledger_unheld {s : State} (h : Ledger [] s) : ∀ t ∈ s.tasks, Unheld t := by
   intro t ht
-  rcases (h t ht List.not_mem_nil).1 with hs | hs | hs | hs <;>
+  rcases ((h t ht).2 List.not_mem_nil).1 with hs | hs | hs | hs <;>
     (unfold Unheld; rw [hs]; decide)
 
 /-- No engine write puts a task in a held state: each keeps every task's state, or moves one task to running or to
