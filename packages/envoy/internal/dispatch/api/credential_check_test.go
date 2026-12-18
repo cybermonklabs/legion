@@ -41,6 +41,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/ratelimit"
@@ -88,8 +89,8 @@ func (c cacheClock) Now() time.Time { return c.reads.now() }
 type checkProcess struct {
 	database  *store.Store
 	counter   *statementCounter
-	sessions  *store.PgSessionStore
-	people    *store.PgPeopleStore
+	sessions  *peoplestore.PgSessionStore
+	people    *peoplestore.PgPeopleStore
 	cache     *identity.Cache
 	clock     *clocktest.Fake
 	reads     *verifierClock
@@ -106,8 +107,8 @@ func newCheckProcess(t *testing.T, database *store.Store, check time.Duration) *
 	fake := clocktest.New(time.Now())
 	reads := &verifierClock{fake: fake}
 	cache := identity.NewCache(cacheClock{Fake: fake, reads: reads})
-	sessions := store.NewPgSessionStore(traced.Pool)
-	people := store.NewPgPeopleStore(traced.Pool, testSigningKey, nil)
+	sessions := peoplestore.NewPgSessionStore(traced.Pool)
+	people := peoplestore.NewPgPeopleStore(traced.Pool, testSigningKey, nil)
 	person := identity.CookieIdentity{SigningKey: testSigningKey, Sessions: sessions, Cache: cache, Membership: &identity.Membership{
 		People: people, Sessions: sessions, SignIn: endedIssuer{}, Rule: identity.GroupRule{Group: "dispatch-members"}, Cache: cache,
 	}}
@@ -207,10 +208,10 @@ type checkPair struct {
 func seedCheckCookie(t *testing.T, database *store.Store) http.Header {
 	t.Helper()
 	ctx := context.Background()
-	if err := store.NewPgPeopleStore(database.Pool, testSigningKey, nil).SignIn(ctx, checkPerson, "refresh-token", ""); err != nil {
+	if err := peoplestore.NewPgPeopleStore(database.Pool, testSigningKey, nil).SignIn(ctx, checkPerson, "refresh-token", ""); err != nil {
 		t.Fatalf("record the sign-in: %v", err)
 	}
-	generation, err := store.NewPgSessionStore(database.Pool).EnsureSession(ctx, checkPerson)
+	generation, err := peoplestore.NewPgSessionStore(database.Pool).EnsureSession(ctx, checkPerson)
 	if err != nil {
 		t.Fatalf("establish the session: %v", err)
 	}

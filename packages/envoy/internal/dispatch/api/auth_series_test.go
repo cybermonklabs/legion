@@ -25,7 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -279,7 +279,7 @@ func TestEachRequestIsTimedOnceUnderItsCredential(t *testing.T) {
 		t.Parallel()
 		registry := metrics.New()
 		database := storetest.Open(t)
-		sessions := store.NewPgSessionStore(database.Pool)
+		sessions := peoplestore.NewPgSessionStore(database.Pool)
 		// The cookie identity, counting its lookups, so the issue create's row can show it
 		// resolved its caller more than once.
 		logins := &countedLogins{Identity: identity.CookieIdentity{SigningKey: testSigningKey, Sessions: sessions}}
@@ -354,7 +354,7 @@ func TestEachRequestIsTimedOnceUnderItsCredential(t *testing.T) {
 func newAuthSocketRig(t *testing.T, check time.Duration, fake *clocktest.Fake, registry *metrics.Registry) *documentSocketTokenRig {
 	t.Helper()
 	database := storetest.Open(t)
-	rig := &documentSocketTokenRig{sessions: store.NewPgSessionStore(database.Pool)}
+	rig := &documentSocketTokenRig{sessions: peoplestore.NewPgSessionStore(database.Pool)}
 	person := identity.CookieIdentity{SigningKey: testSigningKey, Sessions: rig.sessions}
 	rig.logins = &countedLogins{Identity: person}
 	broker := events.NewBroker()
@@ -486,7 +486,7 @@ func TestTimeAuthAndTimeSignInTimeNonTableMounts(t *testing.T) {
 	t.Parallel()
 	registry := metrics.New()
 	database := storetest.Open(t)
-	sessions := store.NewPgSessionStore(database.Pool)
+	sessions := peoplestore.NewPgSessionStore(database.Pool)
 	const person = "alice@d.example"
 	seedPeople(t, database, person)
 	generation, err := sessions.EnsureSession(context.Background(), person)
@@ -498,7 +498,7 @@ func TestTimeAuthAndTimeSignInTimeNonTableMounts(t *testing.T) {
 		t.Fatalf("parse the session cookie: %v", err)
 	}
 	cookieIdentity := identity.CookieIdentity{SigningKey: testSigningKey, Sessions: sessions}
-	headerIdentity := identity.HeaderIdentity{People: store.NewPgPeopleStore(database.Pool, testSigningKey, nil)}
+	headerIdentity := identity.HeaderIdentity{People: peoplestore.NewPgPeopleStore(database.Pool, testSigningKey, nil)}
 
 	broker := events.NewBroker()
 	documents := docs.New(docs.Deps{Store: database, Events: broker, Settle: time.Hour})

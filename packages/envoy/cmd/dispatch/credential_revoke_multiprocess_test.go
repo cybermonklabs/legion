@@ -41,7 +41,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -396,8 +396,8 @@ func TestARevokedCredentialClosesItsSocketsOnTheOtherProcessWithinTenSeconds(t *
 		person := signInOn(t, a, login)
 		row := &revokeRow{name: "a sign-in Membership ends", bound: revokeBound, sockets: map[string]*revokeSocket{}}
 		row.sockets["live socket"] = openLiveOn(t, b, person)
-		people := store.NewPgPeopleStore(pair.database.Pool, auth.SingleSigningKey("credential-revoke"), nil)
-		if err := (identity.GroupRule{}).End(context.Background(), people, store.NewPgSessionStore(pair.database.Pool), login, "", "the row ends the sign-in"); !errors.Is(err, identity.ErrNoIdentity) {
+		people := peoplestore.NewPgPeopleStore(pair.database.Pool, auth.SingleSigningKey("credential-revoke"), nil)
+		if err := (identity.GroupRule{}).End(context.Background(), people, peoplestore.NewPgSessionStore(pair.database.Pool), login, "", "the row ends the sign-in"); !errors.Is(err, identity.ErrNoIdentity) {
 			t.Fatalf("end the sign-in as Membership does: %v, want the sign-in ended", err)
 		}
 		row.revoked = time.Now()

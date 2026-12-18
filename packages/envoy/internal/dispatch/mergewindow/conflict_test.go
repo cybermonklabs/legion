@@ -23,8 +23,8 @@ type scriptVerdict struct {
 	About                    string
 }
 
-// TestConflictWorkerMatchesTheScript holds the worker to the answers
-// .github/scripts/priority-conflicts.sh gave on its own test cases. The expectations are the
+// TestConflictWorkerMatchesTheScript holds the worker to the answers CI's former priority check,
+// .github/scripts/priority-conflicts.sh, gave on its own test cases. The expectations are the
 // script's, captured by testdata/gen-script-verdicts.sh, never computed by the port.
 //
 // Not parallel: its subtest "runs nothing from the pull request's tree" sets HOME and

@@ -34,7 +34,7 @@ body: |-
   empties the bucket of a socket's address no longer closes the listener's relay socket (`1013`)
   or Dispatch's `/ws/live` (`1008`).
 
-  `store.DPoPProofs.CheckAndSetDPoPProofUsed` now bounds its spend statement at 2 s
+  `dpopreplay.DPoPProofs.CheckAndSetDPoPProofUsed` now bounds its spend statement at 2 s
   (`proofSpendTimeout`), and a proof-store failure answers `503 PROOF_STORE_UNAVAILABLE` with
   `Retry-After: 1` (logging the failure class alone) instead of `503 BROKER_UNAVAILABLE`.
   `/metrics` now serves the histogram `envoy_dispatch_auth_duration_seconds{credential}` timing

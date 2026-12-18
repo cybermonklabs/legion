@@ -1577,7 +1577,7 @@ describe("dispatch result --project, as a CI job writes it", () => {
     },
     {
       name: "proof-spend wait is Go's proofSpendTimeout",
-      path: ["envoy", "internal", "dispatch", "store", "dpop_proofs.go"],
+      path: ["envoy", "internal", "dispatch", "store", "dpopreplay", "dpop_proofs.go"],
       pattern: /^const proofSpendTimeout = (\d+) \* time\.Second$/m,
       want: DISPATCH_PROOF_SPEND_WAIT_MS,
     },

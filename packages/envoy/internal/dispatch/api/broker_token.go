@@ -5,7 +5,7 @@ package api
 // is where that decision is made on a request, how it is carried to every layer that resolves
 // the caller, what each refusal says, and what an open connection's check asks instead.
 //
-// A DPoP proof is single use by its 'jti' and 'htu' (store.DPoPProofs), which is what the two
+// A DPoP proof is single use by its 'jti' and 'htu' (dpopreplay.DPoPProofs), which is what the two
 // pieces below are for: decideBrokerToken decides a request's presentation once however many
 // times its handler resolves the caller, and callerStillResolves asks at a connection's check only
 // whether the token is still live, never checking the proof the upgrade already spent.
@@ -129,7 +129,7 @@ func (s *server) seedBrokerSocketKept(handler http.HandlerFunc) http.HandlerFunc
 // callerStillResolves answers whether the caller a live socket was admitted as still resolves,
 // which is what whileCallerResolves asks at each of that socket's checks. For every credential
 // but one that is the request's own resolution, unchanged. The document socket asks something
-// narrower, the sign-in cookie alone, which is all it is admitted by (signInStillResolves).
+// narrower, the sign-in cookie alone, which is all it is admitted by (signInStillReadsRoom).
 //
 // The exception is a broker-issued token. The check's copy of the request still carries the
 // proof that opened the connection, and that proof is spent: checking it again would be the
@@ -217,7 +217,8 @@ var brokerSignInApproveScopes = []string{model.ScopePerson, model.ScopeApprove}
 
 // daemonTokenScopes is the scopes of a Legion daemon's own broker token: model.ScopeLegionStatus
 // alone, which proves that token for the records a daemon writes of an issue, its step records,
-// its plans and its role holders (isIssueDaemon). It is a slice of its own, as brokerPersonScopes is, so no
+// its plans, its role holders and the step_session of its own project's handoffs (isIssueDaemon).
+// It is a slice of its own, as brokerPersonScopes is, so no
 // request allocates one and nothing appends to another credential's scopes. Read it, never write
 // it: every daemon's credential shares this one slice.
 var daemonTokenScopes = []string{model.ScopeLegionStatus}
@@ -277,7 +278,8 @@ var issueCreateScopes = []string{model.ScopeIssueCreate}
 // and on GET /ws/live, ahead of the scope gate, the sign-in check, an account entry's write as its
 // account and everything else the route does. A token that carries a cut is answered as of its
 // cut on every read of kind answers (asOfGate); GET /api/v1/whoami and GET /api/v2/me name the cut
-// (asOfCaller), and caller-introspection routes answer with no cut. Every other read and GET
+// (asOfCaller), caller-introspection routes answer with no cut, and the reads of several records
+// (asOfMemberReads) leave each single read's own layers to answer it. Every other read and GET
 // /ws/live answer it 403 AS_OF_TOKEN_NOT_SERVED. On a read it serves, it is the session it names,
 // reading as that session does.
 //
@@ -325,8 +327,8 @@ var issueCreateScopes = []string{model.ScopeIssueCreate}
 //     Retry-After, rounded up to whole seconds. For example, the broker answers 503 with a wait
 //     when it cannot read the key set of Dispatch's own account token's issuer. Without a
 //     broker-provided wait, no Retry-After is supplied.
-//   - 503 PROOF_STORE_UNAVAILABLE — Dispatch's own DPoP proof store (store.DPoPProofs) did not
-//     record the proof: it failed, or did not answer within its 2-second bound (store's
+//   - 503 PROOF_STORE_UNAVAILABLE — Dispatch's own DPoP proof store (dpopreplay.DPoPProofs) did
+//     not record the proof: it failed, or did not answer within its 2-second bound (dpopreplay's
 //     proofSpendTimeout). It always follows the broker's live answer (Verify asks the broker
 //     first), so the answer names the store and never the broker. It is a 503 with
 //     Retry-After: 1 because the request did nothing, and a client does not retry a 401. Its log
@@ -431,7 +433,8 @@ func (s *server) brokerTokenActor(r *http.Request) (model.Actor, bool, error) {
 	// (daemonTokenScopes). The broker grants it to a Legion daemon's own token only. A named
 	// token that names no project, including the shared public-session account's token, which
 	// names a person, gets no scope: legion-status on it would prove it a daemon's own token for
-	// the step records, the plans and the role holders of no one project (isIssueDaemon). Dispatch does not
+	// the step records, the plans, the role holders and the handoffs' step_session of no one
+	// project (isIssueDaemon). Dispatch does not
 	// check the token's session: the broker decides
 	// who holds the scope. No credential holds it beside person, and no act records it: the act
 	// of a proven session (bearerSessionActor) and of a person (actingPerson) record the
@@ -548,7 +551,7 @@ func (s *server) brokerTokenActor(r *http.Request) (model.Actor, bool, error) {
 const brokerResultsWriterPrefix = "ci-results:"
 
 // proofStoreFault is the class a failure of the DPoP proof store goes into the log under, the
-// vocabulary an operator filters on: timeout (the spend's bound, store.DPoPProofs'
+// vocabulary an operator filters on: timeout (the spend's bound, dpopreplay.DPoPProofs'
 // proofSpendTimeout, or the request's own deadline, ran out), canceled (the request went away),
 // unreachable (no connection to the primary), sqlstate <code> (Postgres refused the statement), or
 // failed for anything else. It names what went wrong and never what was presented: the error

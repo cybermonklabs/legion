@@ -52,6 +52,10 @@ type CookieIdentity struct {
 	// Cache is the process's identity cache, which keeps the generation a cookie resolved under
 	// and how long its confirmation stands; nil keeps nothing.
 	Cache *Cache
+	// Principals reads the durable browser principals of the people a cookie names (Principal);
+	// nil names no principal for any cookie, as on a server whose people store keeps none.
+	// Login reads nothing of it.
+	Principals auth.PrincipalStore
 }
 
 // Login returns the email of a valid session cookie whose generation is current and whose person

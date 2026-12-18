@@ -13,5 +13,6 @@ go_test(
         "place_test.go",
         "placement_test.go",
     ],
+    data = ["//packages/envoy:tree"],  # keep
     embed = [":testtmp"],
 )

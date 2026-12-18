@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -29,8 +30,8 @@ func checkerDeployment() plan.Deployment {
 	return plan.Deployment{Roles: roles}
 }
 
-// seedCheckerStep writes the plan `implementer checker` of key at generation 1 with its task
-// running at step 2, the checker's, so the store reads key's running role as the checker.
+// seedCheckerStep writes the plan before the issue is seeded at step, because today's default
+// line has no custom role and cannot stand in that phase.
 func seedCheckerStep(t *testing.T, h *harness, key string) {
 	t.Helper()
 	err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
@@ -42,10 +43,7 @@ func seedCheckerStep(t *testing.T, h *harness, key string) {
 			{Issue: key, Generation: 1, Task: "a", Position: 1, Role: "implementer", Type: plan.TypeImplementation},
 			{Issue: key, Generation: 1, Task: "a", Position: 2, Role: "checker", Type: plan.TypeTesting},
 		}
-		if err := records.PutPlan(ctx, tx, v, []record.PlanTask{task}, steps); err != nil {
-			return err
-		}
-		return records.MoveTask(ctx, tx, key, 1, "a", record.TaskPlace{Kind: record.PlaceStep, Position: 2}, record.TaskRunning)
+		return records.PutPlan(ctx, tx, v, []record.PlanTask{task}, record.NameAgents(nil, nil, nil, steps))
 	})
 	if err != nil {
 		t.Fatalf("seed the checker's step of %s: %v", key, err)
@@ -98,8 +96,12 @@ func TestADeploymentRoleReportsWithAVerdictAndACommit(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			h, _, facts := newWorkflowHarness(t, workflow.Config{Project: testProject, Repositories: testRepositories,
 				Steps: config.DesignGateRootIssues.Steps(), ReviewRoundCap: 3, Deployment: checkerDeployment()})
-			seedIssueAt(t, h, key, phase.Step)
-			seedCheckerStep(t, h, key)
+			if claim.IsDeploymentRole(tc.role) {
+				seedCheckerStep(t, h, key)
+				seedIssueAt(t, h, key, phase.Step)
+			} else {
+				seedIssueAt(t, h, key, phase.Reviewing)
+			}
 			seedPullRequest(t, h, key, headSHA)
 			seedEntry(t, h, key, tc.role, 1)
 			worker := newLiveClaim(t, h, key, tc.role)
@@ -130,12 +132,8 @@ func TestADeploymentRoleReportsWithAVerdictAndACommit(t *testing.T) {
 	}
 }
 
-// A claim that has served no run takes the run and the entry of the task it holds only where that
-// task is the issue's current work (heldTaskNotCurrent): at step, the work of the running step's
-// role alone (record.Issue.StepIsOf, of its running steps), since every role the deployment
-// defines runs as step. In `implementer checker` at step 2, the checker holding a step task of the
-// issue's generation is taken; a critic holding a step task of the same generation, of a step the
-// task is not at, is refused HANDOFF_NO_RUN naming the checker, and nothing is recorded.
+// An unread step task backs a completion only for the role at that task's current place.
+// A second custom role cannot complete the checker's step merely because both run as step.
 func TestAHeldStepTaskBacksOnlyTheRunningStepsRole(t *testing.T) {
 	const key = "LEGION-208"
 	deployment := checkerDeployment()
@@ -147,10 +145,10 @@ func TestAHeldStepTaskBacksOnlyTheRunningStepsRole(t *testing.T) {
 		t.Run(string(tc.role), func(t *testing.T) {
 			h, _, facts := newWorkflowHarness(t, workflow.Config{Project: testProject, Repositories: testRepositories,
 				Steps: config.DesignGateRootIssues.Steps(), ReviewRoundCap: 3, Deployment: deployment})
-			seedIssueAt(t, h, key, phase.Step)
 			seedCheckerStep(t, h, key)
+			seedIssueAt(t, h, key, phase.Step)
 			seedPullRequest(t, h, key, headSHA)
-			seedEntry(t, h, key, tc.role, 1)
+			seedEntry(t, h, key, "checker", 1)
 			worker := untaskedClaim(t, h, key, tc.role)
 			holdingTask(t, h, worker, supervise.RequestDeliver{Task: "the step of " + key, ID: "outbox:77", Generation: 1, Phase: phase.Step, Entry: 1})
 
@@ -164,11 +162,81 @@ func TestAHeldStepTaskBacksOnlyTheRunningStepsRole(t *testing.T) {
 				return
 			}
 			message := refused(t, answer, http.StatusConflict, "HANDOFF_NO_RUN")
-			if want := "the task this claim holds (outbox:77) is the step phase's, and the running step of LEGION-208 is the checker's, not this claim's critic"; !strings.Contains(message, want) {
+			if want := "step 2 of task \"a\" of LEGION-208 is the checker's, not this claim's critic"; !strings.Contains(message, want) {
 				t.Fatalf("the refusal = %q, want it to say %q", message, want)
 			}
 			if got := facts.recorded(); len(got) != 0 {
 				t.Fatalf("the refused completion recorded %#v, want nothing", got)
+			}
+		})
+	}
+}
+
+// A keyed implementer claim can run a custom step. Its completion follows the stored run's
+// custom role for every configured type: commit and pass/fail verdict, with no handoff record.
+func TestAKeyedClaimReportsTheStoredCustomRoleRegardlessOfItsType(t *testing.T) {
+	const key = "LEGION-208"
+	for _, kind := range []plan.Type{plan.TypeTesting, plan.TypeReview, plan.TypeImplementation} {
+		t.Run(string(kind), func(t *testing.T) {
+			h, facts := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)
+			if err := store.Transact(h.ctx, h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+				v := record.PlanVersion{Issue: key, Generation: 1, Version: 1, ArtifactID: "plan-artifact", Source: record.PlanSourceOwner, GivenBy: "owner"}
+				task := record.PlanTask{Issue: key, Generation: 1, Task: "a", PlanVersion: 1, BlockText: "Build the widget.", State: record.TaskWaiting}
+				steps := []record.PlanStep{
+					{Issue: key, Generation: 1, Task: "a", Position: 1, Role: "implementer", Type: plan.TypeImplementation, AgentKey: "work", Agent: "implementer"},
+					{Issue: key, Generation: 1, Task: "a", Position: 2, Role: "checker", Type: kind, AgentKey: "work", Agent: "implementer"},
+				}
+				return record.NewStore().PutPlan(ctx, tx, v, []record.PlanTask{task}, steps)
+			}); err != nil {
+				t.Fatalf("seed the keyed custom step: %v", err)
+			}
+			seedIssueAt(t, h, key, phase.Step)
+			seedEntry(t, h, key, "checker", 2)
+			worker := newLiveClaim(t, h, key, claim.RoleImplementer)
+			run := entryRunOf(t, h, key, "checker")
+			if err := store.Transact(h.ctx, h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+				records := record.NewStore()
+				if _, _, err := records.EndRun(ctx, tx, run.Ref, ""); err != nil {
+					return err
+				}
+				_, err := records.StartRun(ctx, tx, run.Ref.Task(), run.Ref.Place().TaskPlace(), record.RunStart{
+					Claim: worker.token, StartedAt: run.StartedAt.Add(time.Microsecond), Entry: run.Entry,
+					Record: func(ref record.StepRef) record.StepRecord {
+						kept := run.Kept
+						kept.ID = workflow.StepID(key, ref.Generation(), ref.Place(), ref.Starts())
+						kept.Agent = string(worker.token)
+						return kept
+					},
+				})
+				return err
+			}); err != nil {
+				t.Fatalf("start the custom run under the keyed claim: %v", err)
+			}
+			worker.worksTask(t, supervise.RequestDeliver{ID: "outbox:checker-entry-2", Task: "Check the widget.",
+				Phase: phase.Step, Generation: 1, Entry: 2, Role: "checker", PlanTask: "a"})
+
+			for _, tc := range []struct {
+				req    HandoffCompleteRequest
+				status int
+				code   string
+			}{
+				{HandoffCompleteRequest{Summary: "checked", Commit: headSHA}, http.StatusBadRequest, "STEP_VERDICT_REQUIRED"},
+				{HandoffCompleteRequest{Summary: "checked", Verdict: "pass"}, http.StatusBadRequest, "MISSING_FIELD"},
+				{HandoffCompleteRequest{Summary: "checked", Commit: headSHA, Verdict: "pass", HandoffID: "record-1", HandoffVersion: 1}, http.StatusConflict, "HANDOFF_RECORD_MISMATCH"},
+			} {
+				req := tc.req
+				req.GrantID = worker.grant(t)
+				refused(t, h.complete(req), tc.status, tc.code)
+			}
+			if got := facts.recorded(); len(got) != 0 {
+				t.Fatalf("refused custom completions recorded %#v, want nothing", got)
+			}
+
+			completion(t, h.complete(HandoffCompleteRequest{GrantID: worker.grant(t), Summary: "checked", Commit: headSHA, Verdict: "pass"}))
+			taken := lastCompletion(t, facts)
+			if taken.Role != "checker" || taken.Claim != worker.token || taken.Task != "a" || taken.Entry != 2 ||
+				taken.Commit != headSHA || taken.Verdict != "pass" || taken.HandoffRecord != "" {
+				t.Fatalf("the implementer claim's custom completion = %+v, want checker's task a entry 2 with commit and verdict and no record", taken)
 			}
 		})
 	}

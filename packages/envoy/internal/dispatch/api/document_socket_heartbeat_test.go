@@ -25,7 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -41,7 +41,7 @@ type documentSocketTokenRig struct {
 	broker *ciphertokentest.StubBroker
 	// verifier is the broker-token check this server decides tokens with (Deps.BrokerTokens).
 	verifier *ciphertoken.Verifier
-	sessions *store.PgSessionStore
+	sessions *peoplestore.PgSessionStore
 	// logins is the API's Identity: the cookie identity the document service shares, counting
 	// the lookups made through it (countedLogins).
 	logins *countedLogins
@@ -81,7 +81,7 @@ func newDocumentSocketTokenRig(t *testing.T, check time.Duration, fake *clocktes
 	database := storetest.Open(t)
 	options := append([]func(*ciphertoken.Options){func(options *ciphertoken.Options) { options.Now = rig.verifierClock.now }}, verifierOptions...)
 	rig.verifier = stubBrokerTokens(t, rig.broker, options...)(database)
-	rig.sessions = store.NewPgSessionStore(database.Pool)
+	rig.sessions = peoplestore.NewPgSessionStore(database.Pool)
 	person := identity.CookieIdentity{SigningKey: testSigningKey, Sessions: rig.sessions}
 	rig.logins = &countedLogins{Identity: person}
 	broker := events.NewBroker()
@@ -154,7 +154,7 @@ func (rig *documentSocketTokenRig) createSpec(t *testing.T) {
 // (looked), those that return with the caller resolved (resolved) or refused (refused), and those
 // that start once the test has said the caller ended (end). On the rigs that take it it is the
 // API's Identity, whose only caller once the setup's requests have answered is a socket's
-// heartbeat: the document socket's signInStillResolves, and the live socket's callerStillResolves
+// heartbeat: the document socket's signInStillReadsRoom, and the live socket's callerStillResolves
 // for a caller with no bearer. A lookup counts as after the end when it starts after end, so one
 // already under way when the caller ended, which may find them either way, is not counted.
 type countedLogins struct {
@@ -333,7 +333,7 @@ func driveHeartbeats(t *testing.T, fake *clocktest.Fake, first time.Time, n int,
 
 // The document socket admits its caller by the sign-in cookie alone (docs.Service.requestActor),
 // so its heartbeat re-checks that cookie and nothing the request carries beside it
-// (signInStillResolves). A token sent beside the cookie admitted nothing, and the broker holding
+// (signInStillReadsRoom). A token sent beside the cookie admitted nothing, and the broker holding
 // it live must not keep the socket open once the cookie's session has ended: not a read-only
 // token, which may read a document through the API's reads and never through this socket, and
 // not a token that writes, which is its session's credential and still not what opened this

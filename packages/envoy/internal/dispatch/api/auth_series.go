@@ -248,15 +248,16 @@ func TimeSignIn(signIn identity.Identity, r *http.Request) (string, error) {
 	return signIn.Login(r)
 }
 
-// DocumentSocketIdentity is signIn as the document service's socket admission reads it
-// (docs.Service.requestActor): each Login there is the upgrade's one resolution of its caller, so
-// it adds its time to the upgrade's authentication time, under the browser credential signIn reads
-// (signInCredential), and observes it as it returns, because the upgraded request runs for the
-// socket's whole life (timeAuth). cmd/dispatch hands it to the document service alone, which it
-// builds before the API exists: the API reads signIn itself, its socket checks among it
-// (signInStillResolves), and observes each request once it ends, which a Login that observed
-// would cut short. A Login on a request no API mount timed, as a test's document server of its own
-// serves, adds and observes nothing.
+// DocumentSocketIdentity is signIn as a document socket's upgrade reads it: the API's own read of
+// the upgrade's sign-in (seenDocumentSocket), and the document service's socket admission
+// (docs.Service.requestActor) for a room the API hands it unread. Each Login there is the upgrade's
+// one resolution of its caller, so it adds its time to the upgrade's authentication time, under
+// the browser credential signIn reads (signInCredential), and observes it as it returns, because
+// the upgraded request runs for the socket's whole life (timeAuth). cmd/dispatch hands it to the
+// document service, which it builds before the API exists; the API's other reads of signIn, its
+// socket checks among them (signInStillReadsRoom), read it bare, and each request is observed once
+// it ends, which a Login that observed would cut short. A Login on a request no API mount timed,
+// as a test's document server of its own serves, adds and observes nothing.
 func DocumentSocketIdentity(signIn identity.Identity) identity.Identity {
 	return documentSocketIdentity{signIn: signIn}
 }

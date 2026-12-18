@@ -74,7 +74,7 @@ function airlockRefused(status: number, code: string | undefined, said: string):
 /**
  * `dispatch result --project`, a CI job's record of its result of a check of the spec files. The
  * job runs it under `agent-secrets result-grant`, and writes with the proxy placeholder of its
- * run alone (`ownIdentityDispatch`): no host, no session, no envoy.json, no AskGate and no
+ * run alone (`ownIdentityDispatch`): no host, no session, no envoy.json and no
  * listener, since a job has none of them, no bearer or person's sign-in, since the result must
  * carry the identity the airlock authenticated, and no trade, since the broker holds the run's
  * token. The call's own argument check runs first, as for every command, so a refused call sends
@@ -266,8 +266,8 @@ const RESERVE_MARGIN_MS = 2_000;
 export const DISPATCH_TOKEN_CHECK_WAIT_MS = 5_000;
 /** How long Dispatch's spend of a broker token's proof waits for its proof store, after the
  *  broker has answered, before it answers `503 PROOF_STORE_UNAVAILABLE`, with no handler run:
- *  `proofSpendTimeout`, packages/envoy/internal/dispatch/store/dpop_proofs.go, which a test holds
- *  this copy to. */
+ *  `proofSpendTimeout`, packages/envoy/internal/dispatch/store/dpopreplay/dpop_proofs.go, which a
+ *  test holds this copy to. */
 export const DISPATCH_PROOF_SPEND_WAIT_MS = 2_000;
 /**
  * `SPEC_CHECK_RESULT_BOUND_MS` (60 s) in all.

@@ -31,6 +31,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
@@ -42,9 +43,10 @@ import (
 var cacheSigningKey = auth.SingleSigningKey("identity-cache-signing-key")
 
 // identityStatements are the statements an identity read runs, each by what runs it, as the
-// server sends them: a cookie's session generation (store.PgSessionStore.CurrentSessionGeneration)
-// and its membership (store.PgPeopleStore.Membership), a person's record for IAP and header
-// identity (store.PgPeopleStore.Record), and a personal token's lookup, one statement over both of
+// server sends them: a cookie's session generation
+// (peoplestore.PgSessionStore.CurrentSessionGeneration) and its membership
+// (peoplestore.PgPeopleStore.Membership), a person's record for IAP and header identity
+// (peoplestore.PgPeopleStore.Record), and a personal token's lookup, one statement over both of
 // its tables (lookUpPersonalToken).
 var identityStatements = []struct {
 	name    string
@@ -129,8 +131,8 @@ func (c *statementCounter) take(t *testing.T) counted {
 type cacheProcess struct {
 	raw      *store.Store
 	counter  *statementCounter
-	people   *store.PgPeopleStore
-	sessions *store.PgSessionStore
+	people   *peoplestore.PgPeopleStore
+	sessions *peoplestore.PgSessionStore
 	cache    *identity.Cache
 	clock    *clocktest.Fake
 	handler  http.Handler
@@ -145,8 +147,8 @@ func newCacheStores(t *testing.T, off bool, raw *store.Store) (*cacheProcess, *s
 	process := &cacheProcess{
 		raw:      raw,
 		counter:  &statementCounter{sent: sent},
-		people:   store.NewPgPeopleStore(recorded.Pool, cacheSigningKey, nil),
-		sessions: store.NewPgSessionStore(recorded.Pool),
+		people:   peoplestore.NewPgPeopleStore(recorded.Pool, cacheSigningKey, nil),
+		sessions: peoplestore.NewPgSessionStore(recorded.Pool),
 		clock:    clocktest.New(time.Now()),
 	}
 	if !off {
@@ -743,7 +745,7 @@ func TestARevocationOnTheSameProcessIsRefusedAtTheNextRequest(t *testing.T) {
 			// Another process's sign-out and sign-in, as they leave the database: the session
 			// generation one past the old cookie's, and a cookie of it. The new sign-in's
 			// confirmation has lapsed since, and the issuer refuses its refresh.
-			sessions := store.NewPgSessionStore(p.raw.Pool)
+			sessions := peoplestore.NewPgSessionStore(p.raw.Pool)
 			if err := sessions.RevokeSessions(t.Context(), revokedPerson); err != nil {
 				t.Fatalf("sign out on another process: %v", err)
 			}
