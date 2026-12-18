@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
@@ -17,9 +18,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/searchorigin"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // The search record: one row of search_records for each search runSearch handles,
@@ -37,8 +38,11 @@ import (
 // search's once its handler has written its answer, with the status it wrote, and an answerer
 // search's when runSearch returns.
 
-// The steps a search's record lists, each one that ran, in the order it ran, with its time and
-// its outcome (searchStep). No two overlap, so their sum is at most the search's total time.
+// The steps a search's record lists, each one that ran, in the order it began, with its time and
+// its outcome (searchStep). No two overlap but the query's embedding, which a search of the present
+// makes beside its BM25 read (runSearch); embed_wait is the part of it the search waited for once
+// its read had answered. So every step but the embedding together take at most the search's total
+// time.
 const (
 	// searchStepIndexes records a present search that read around missing search indexes.
 	searchStepIndexes = "search_indexes"
@@ -52,8 +56,15 @@ const (
 	// keyword statement alone (runKeywordBusy), canceled where its own context ended first.
 	searchStepMeaningSlot = "meaning_slot"
 	// searchStepEmbed is the query's embedding (embedQuery), for a full search with an embedder.
+	// A search of the present makes it beside its BM25 read (queryEmbedding), and the step stands
+	// where the embedding began, before the read's.
 	searchStepEmbed = "embed"
-	// searchStepBM25Read is the candidate scoring read before the page statement.
+	// searchStepEmbedWait is how long a search of the present waited, once its BM25 read had
+	// answered, for the embedding it made beside the read (queryEmbedding.collect): zero where the
+	// embedding had already answered.
+	searchStepEmbedWait = "embed_wait"
+	// searchStepBM25Read is the candidate scoring read before the page statement, which names the
+	// path the read took (searchStep.Path).
 	searchStepBM25Read = "bm25_read"
 	// searchStepStatement is the keyword or meaning statement over the query as typed.
 	searchStepStatement = "statement"
@@ -153,11 +164,17 @@ const searchRecordWriteNote = "Writes nothing itself. Each search the route serv
 var errSearchWithoutOrigin = errors.New("dispatch search: the search names no origin (searchorigin.Origin's zero value), so it runs nothing and stores no record")
 
 // searchStep is one step of a search as its record lists it: its name (searchStepKeys and the
-// rest), how long it took in microseconds, and its outcome (searchOutcomeOK and the rest).
+// rest), how long it took in microseconds, its outcome (searchOutcomeOK and the rest), and for the
+// bm25_read step the path its read took.
 type searchStep struct {
 	Name    string `json:"name"`
 	US      int64  `json:"us"`
 	Outcome string `json:"outcome"`
+	// Path is the path the bm25_read step's read took, wide or narrow (searchBM25Path.String),
+	// which says which index each kind's candidates came from and how they were scored
+	// (searchBM25PathFor). Every other step, a read that failed before it chose its path, and every
+	// step of a record an older build stored leave it out.
+	Path string `json:"path,omitempty"`
 }
 
 // searchRecordFilters is what a search narrowed by, as its record's filters hold it, each left
@@ -236,11 +253,15 @@ type searchTrace struct {
 	textVersion int
 	embedUS     *int64
 	// resultKinds and resultIDs are each result the search answered, its kind and its id in rank
-	// order, the two arrays the record stores; with total they are what the search answered, and
-	// stay empty where it failed. The two are never nil, a failed search's included
-	// (newSearchTrace): pgx sends a nil slice as NULL, which their not-null columns refuse.
+	// order, the two arrays the record stores, and resultLists where each stood in the lists its
+	// search of the present fused (displaymodel.SearchLists), which the record stores as six more
+	// (searchRecordListArrays); with total they are what the search answered, and stay empty where
+	// it failed. They are never nil, a failed search's included (newSearchTrace): pgx sends a nil
+	// slice as NULL, which the kinds' and ids' not-null columns refuse and which the lists' columns
+	// keep for a record stored before them.
 	resultKinds []string
 	resultIDs   []string
+	resultLists []displaymodel.SearchLists
 	total       *int
 	status      string
 	totalUS     int64
@@ -253,7 +274,7 @@ type searchTrace struct {
 // (searchTrace.resultKinds).
 func newSearchTrace() *searchTrace {
 	return &searchTrace{id: uuid.NewString(), started: time.Now(), steps: make([]searchStep, 0, 9),
-		resultKinds: []string{}, resultIDs: []string{}}
+		resultKinds: []string{}, resultIDs: []string{}, resultLists: []displaymodel.SearchLists{}}
 }
 
 // searchTraceKey carries a search's trace on its context.
@@ -364,20 +385,31 @@ func (t *searchTrace) startBM25() searchStepClock {
 	return t.start(searchStepBM25Read)
 }
 
-// finishBM25 records the candidate read. Where the read answered, it moves the statement's start
+// finishBM25 records the candidate read, with path, the name of the path it took
+// (searchBM25Read.path), on its step. Where the read answered, it moves the statement's start
 // later by the read's recorded time, so the statement step is its whole time less the read's and
 // the two steps add up to the time the statement step spanned. Where the read failed, the page
 // statement never runs, and the statement step is dropped.
-func (c searchStepClock) finishBM25(ctx context.Context, err error) {
+func (c searchStepClock) finishBM25(ctx context.Context, err error, path string) {
 	if c.trace == nil {
 		return
 	}
 	us := c.end(searchOutcome(ctx, err))
+	c.trace.steps[len(c.trace.steps)-1].Path = path
 	if err != nil {
 		c.trace.statement = searchStepClock{}
 		return
 	}
-	c.trace.statement.started = c.trace.statement.started.Add(time.Duration(us) * time.Microsecond)
+	c.trace.outsideStatement(us)
+}
+
+// outsideStatement moves the open statement step's start later by us, so a step that ran inside it
+// (the BM25 read, the wait for the embedding made beside it) is not counted as the statement's own
+// time, and the steps add up to the time the statement step spanned.
+func (t *searchTrace) outsideStatement(us int64) {
+	if t != nil && t.statement.trace != nil {
+		t.statement.started = t.statement.started.Add(time.Duration(us) * time.Microsecond)
+	}
 }
 
 // endStatement ends the open statement step now with the outcome of err on ctx, and records
@@ -401,22 +433,55 @@ func (t *searchTrace) handOffStatement(outcome, next string) searchStepClock {
 }
 
 // endEmbedding records the query's embedding, which embedQuery timed, as ended now: its step,
-// with the outcome reason names (none for an embedding that answered), its time as the record's
-// embed_us, and the reason as the search's fallback reason.
+// with the outcome reason names (none for an embedding that answered), and the embedding as one
+// the search waited for (noteEmbedding).
 func (c searchStepClock) endEmbedding(reason string) {
-	outcome := searchOutcomeOK
+	c.trace.noteEmbedding(c.end(embeddingOutcome(reason)), reason)
+}
+
+// noteEmbedding records an embedding the search waited for: its time us as the record's embed_us,
+// and reason as the search's fallback reason.
+func (t *searchTrace) noteEmbedding(us int64, reason string) {
+	if t != nil {
+		t.embedUS, t.fallback = &us, reason
+	}
+}
+
+// embeddingOutcome is the outcome of an embedding's step whose fallback reason is reason
+// (searchFallbackReason): ok for none.
+func embeddingOutcome(reason string) string {
 	switch reason {
 	case searchFallbackEmbedCancelled:
-		outcome = searchOutcomeCanceled
+		return searchOutcomeCanceled
 	case searchFallbackEmbedTimeout:
-		outcome = searchOutcomeTimedOut
+		return searchOutcomeTimedOut
 	case searchFallbackEmbedFailed:
-		outcome = searchOutcomeFailed
+		return searchOutcomeFailed
 	}
-	us := c.end(outcome)
-	if c.trace != nil {
-		c.trace.embedUS, c.trace.fallback = &us, reason
+	return searchOutcomeOK
+}
+
+// reserveEmbedding holds the embedding's step's place, now, for an embedding made on a goroutine
+// of its own (queryEmbedding), which builds nothing of the trace; fillEmbedding writes the step
+// there once the search's own goroutine collects the embedding. It answers the place, -1 with no
+// trace.
+func (t *searchTrace) reserveEmbedding() int {
+	if t == nil {
+		return -1
 	}
+	t.steps = append(t.steps, searchStep{Name: searchStepEmbed})
+	return len(t.steps) - 1
+}
+
+// fillEmbedding writes the step of the embedding reserveEmbedding placed at at, with the outcome
+// reason names and its time us. Only an embedding the search collected is one it waited for
+// (noteEmbedding); one it ended without collecting, as where its read failed or ran out of time,
+// is a step and nothing else of the record.
+func (t *searchTrace) fillEmbedding(at int, us int64, reason string) {
+	if t == nil || at < 0 {
+		return
+	}
+	t.steps[at] = searchStep{Name: searchStepEmbed, US: us, Outcome: embeddingOutcome(reason)}
 }
 
 // noteShape records the shape of the statement the search chose (noteShape's), the last one
@@ -453,7 +518,7 @@ func (t *searchTrace) noteMeaningTimeout() {
 }
 
 // settle records how runSearch ended on ctx: its status, and where it answered, each result's
-// kind and id and the total.
+// kind, id and lists and the total.
 func (t *searchTrace) settle(ctx context.Context, response displaymodel.SearchResponse, err error) {
 	if t == nil {
 		return
@@ -463,8 +528,9 @@ func (t *searchTrace) settle(ctx context.Context, response displaymodel.SearchRe
 		total := response.Total
 		t.total = &total
 		t.resultKinds, t.resultIDs = make([]string, len(response.Results)), make([]string, len(response.Results))
+		t.resultLists = make([]displaymodel.SearchLists, len(response.Results))
 		for index, result := range response.Results {
-			t.resultKinds[index], t.resultIDs[index] = result.Kind, result.ID
+			t.resultKinds[index], t.resultIDs[index], t.resultLists[index] = result.Kind, result.ID, result.Lists
 		}
 	}
 }
@@ -545,15 +611,51 @@ func searchKeywordFallbackOutcome(search, bounded context.Context, err error) st
 const searchRecordBroadened = false
 
 // searchRecordInsert stores one record, its results among its columns, in one statement. The
-// results are two parallel arrays, each result's kind and id in rank order, which keeps the worst
-// row under 9,000 bytes (TestTheWorstSearchRecordRowFitsNineThousandBytes).
+// results are parallel arrays in rank order: each result's kind and id, and its place in the body,
+// the title and the meaning list and each list's score of it (searchRecordListArrays), which keeps
+// the worst row under 9,000 bytes (TestTheWorstSearchRecordRowFitsNineThousandBytes).
 const searchRecordInsert = `
 	insert into search_records (id, searched_at, source, caller_kind, caller_id, client, words, filters,
 		keywords_only, page_limit, page_offset, total, broadened, shape, result_kinds, result_ids,
 		fallback_reason, embedder, text_version, steps, total_us, embed_us, status, http_status, pipeline_version,
-		words_cut)
+		words_cut, result_body_places, result_title_places, result_meaning_places,
+		result_body_scores, result_title_scores, result_meaning_scores)
 	values ($1::uuid, $2, $3, $4, $5, $6, $7, $8::jsonb, $9, $10, $11, $12, $13, $14, $15::text[], $16::text[],
-		$17, $18, $19, $20::jsonb, $21, $22, $23, $24, $25, $26)`
+		$17, $18, $19, $20::jsonb, $21, $22, $23, $24, $25, $26, $27::integer[], $28::integer[], $29::integer[],
+		$30::real[], $31::real[], $32::real[])`
+
+// searchRecordListArrays is a record's results' lists (displaymodel.SearchLists) as the six arrays
+// it stores, each in rank order beside result_kinds: the body, title and meaning place of each
+// result, and each of those lists' score of it, each element null where the list does not hold the
+// result or holds it with no score. A score is stored as a real, of seven significant digits: the
+// meaning list's cosine is computed from vectors of real components, and a BM25 score read from an
+// index is one too.
+type searchRecordListArrays struct {
+	bodyPlaces, titlePlaces, meaningPlaces []*int32
+	bodyScores, titleScores, meaningScores []pgtype.Float4
+}
+
+// searchRecordListArraysOf is lists as the arrays a record stores.
+func searchRecordListArraysOf(lists []displaymodel.SearchLists) searchRecordListArrays {
+	arrays := searchRecordListArrays{
+		bodyPlaces: make([]*int32, len(lists)), titlePlaces: make([]*int32, len(lists)), meaningPlaces: make([]*int32, len(lists)),
+		bodyScores: make([]pgtype.Float4, len(lists)), titleScores: make([]pgtype.Float4, len(lists)), meaningScores: make([]pgtype.Float4, len(lists)),
+	}
+	for index, result := range lists {
+		arrays.bodyPlaces[index], arrays.bodyScores[index] = result.Body.Place, searchRecordScore(result.Body.Score)
+		arrays.titlePlaces[index], arrays.titleScores[index] = result.Title.Place, searchRecordScore(result.Title.Score)
+		arrays.meaningPlaces[index], arrays.meaningScores[index] = result.Meaning.Place, searchRecordScore(result.Meaning.Score)
+	}
+	return arrays
+}
+
+// searchRecordScore is score as a record stores it, a real, and null for none.
+func searchRecordScore(score *float64) pgtype.Float4 {
+	if score == nil {
+		return pgtype.Float4{}
+	}
+	return pgtype.Float4{Float32: float32(*score), Valid: true}
+}
 
 // storeSearchRecord stores trace's record, once the search is over and nothing adds to the trace,
 // with the server's pipeline version (searchPipelineVersion). A trace runSearch did not take, whose
@@ -568,11 +670,11 @@ const searchRecordInsert = `
 // refuses every write under a cut (asof.Bind). It is bounded by searchRecordStoreTimeout, which is
 // what bounds it once cancellation no longer does.
 //
-// The hold mark is the goroutine's own (store.ForConcurrentWorker), as every other detached run of
+// The hold mark is the goroutine's own (poolguard.ForConcurrentWorker), as every other detached run of
 // this server takes one: the caller's mark may still be in use when the store starts - a route's
 // keyed or traced layers, an answer run's next search - and the pool refuses a second connection
-// under a mark that already holds one (store.ErrNestedAcquire). It does not ask
-// store.HoldsPooledConnection first, as the display trees' store does (displayTreeReader.storeOf):
+// under a mark that already holds one (poolguard.ErrNestedAcquire). It does not ask
+// poolguard.HoldsPooledConnection first, as the display trees' store does (displayTreeReader.storeOf):
 // that store skips optional work, and a record is no optional work, each search storing exactly
 // one. Nor does the fresh mark risk the deadlock that rule guards: the caller never waits for this
 // goroutine, so a connection the caller holds is given back whatever the store waits on, and every
@@ -582,7 +684,7 @@ func (s *server) storeSearchRecord(ctx context.Context, trace *searchTrace) {
 	if !trace.origin.Valid() {
 		return
 	}
-	storing := store.ForConcurrentWorker(detachedFrom(asof.WithoutCut(ctx)))
+	storing := poolguard.ForConcurrentWorker(detachedFrom(asof.WithoutCut(ctx)))
 	pipeline := s.searchPipeline
 	s.detached.Go(func() {
 		ctx, cancel := context.WithTimeout(storing, searchRecordStoreTimeout)
@@ -615,11 +717,13 @@ func (s *server) insertSearchRecord(ctx context.Context, trace *searchTrace, pip
 		embedder, textVersion = &trace.embedder, &trace.textVersion
 	}
 	origin := trace.origin
+	lists := searchRecordListArraysOf(trace.resultLists)
 	_, err = s.deps.Store.Pool.Exec(ctx, searchRecordInsert,
 		trace.id, trace.started, origin.Source(), origin.CallerKind(), origin.CallerID(), origin.Client(),
 		trace.words, string(filters), trace.keywordsOnly, trace.limit, trace.offset, trace.total, searchRecordBroadened,
 		trace.shape, trace.resultKinds, trace.resultIDs, fallback, embedder, textVersion, string(steps), trace.totalUS,
-		trace.embedUS, trace.status, trace.httpStatus, pipeline, trace.wordsCut)
+		trace.embedUS, trace.status, trace.httpStatus, pipeline, trace.wordsCut, lists.bodyPlaces, lists.titlePlaces,
+		lists.meaningPlaces, lists.bodyScores, lists.titleScores, lists.meaningScores)
 	return err
 }
 

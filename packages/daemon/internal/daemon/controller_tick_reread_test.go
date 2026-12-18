@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
@@ -716,7 +717,7 @@ type countedTodoLog struct {
 }
 
 func (d *countedTodoLog) EventsAfter(ctx context.Context, key string, after int64) ([]json.RawMessage, error) {
-	if store.CommitScoped(ctx) {
+	if pg.CommitScoped(ctx) {
 		return nil, errors.New("the todo history read ran inside an intake transaction")
 	}
 	d.keys = append(d.keys, key)

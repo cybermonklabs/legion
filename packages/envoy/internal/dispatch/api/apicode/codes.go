@@ -740,6 +740,12 @@ var (
 	// whose If-Match names no ETag of that state: PUT /api/v2/comments/{id}/body sent with none, or
 	// with `*` (the api package's ifMatchMissingRefusal).
 	PreconditionRequired = v2Only("PRECONDITION_REQUIRED", http.StatusBadRequest)
+	// ProjectRepositoryReaderRequired refuses GET /api/v2/access/projects/{key}/repositories, a
+	// row served at /api/v2 alone whose answer names a private project's repositories, to an
+	// authenticated caller other than a verified service-account token whose subject
+	// DISPATCH_PROJECT_REPOSITORY_READERS lists. The rule is the api package's
+	// readsProjectRepositories (project_repositories.go).
+	ProjectRepositoryReaderRequired = v2Only("PROJECT_REPOSITORY_READER_REQUIRED", http.StatusForbidden)
 
 	// The objects a v2 path names that have no not-found code of their own under /api/v1, each
 	// the 404 of a path whose object does not exist (dispatch://INFRA-4071/spec R7). The broker's
@@ -985,4 +991,15 @@ var (
 	RiskInput            = v1Only("RISK_INPUT", http.StatusBadRequest)
 	SettleNotPermitted   = v1Only("SETTLE_NOT_PERMITTED", http.StatusForbidden)
 	StateNotPermitted    = v1Only("STATE_NOT_PERMITTED", http.StatusForbidden)
+
+	// The refusals of PUT /api/v1/asks/{id}/agreement, a person's agree mark on one answer
+	// (answer_agreements.go): a route a merge on main added after /api/v2's freeze, which awaits
+	// its /api/v2 route (testdata/v1-awaiting-v2-routes.txt), so only /api/v1 answers them until
+	// that route lands.
+	//
+	// AnswerNotFound refuses an answer_event_id that names none of the ask's answers.
+	AnswerNotFound = v1Only("ANSWER_NOT_FOUND", http.StatusConflict)
+	// AnswerNotCurrent refuses a mark on an answer the ask no longer holds: a person agrees with
+	// the answer that stands, and a changed answer is the mark of their disagreement.
+	AnswerNotCurrent = v1Only("ANSWER_NOT_CURRENT", http.StatusConflict)
 )

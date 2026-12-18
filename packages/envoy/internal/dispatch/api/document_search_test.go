@@ -346,9 +346,8 @@ func TestEveryDocumentArmSearchesTheDocumentSearchIndex(t *testing.T) {
 		t.Run(statement.name, func(t *testing.T) {
 			plan := planWithoutSeqScans(t, fixture.database, statement.statement, statement.arguments...)
 			if statement.present != nil {
-				requireBM25ReadThroughItsIndexes(t, statement.name,
-					bm25ReadPlan(t, context.Background(), fixture.database, *statement.present, "set local enable_seqscan = off"),
-					statement.present.kinds.candidateKinds())
+				read, path := bm25ReadPlan(t, context.Background(), fixture.database, *statement.present, "set local enable_seqscan = off")
+				requireBM25ReadThroughItsIndexes(t, statement.name, read, statement.present.kinds.candidateKinds(), path)
 				if requireSearchItemsReadThroughTheCount(t, statement.name, plan) == 0 {
 					t.Errorf("%s reads search_items nowhere, so its count reads no match:\n%s", statement.name, explaintest.Outline(t, plan))
 				}
@@ -537,7 +536,7 @@ func documentSearchRows(t *testing.T, ctx context.Context, database *store.Store
 }
 
 // runSearchStatement runs statement bound to arguments in a transaction of its own under
-// settings, as the route runs a search's statement in the scan it opens (beginSearchRead), and
+// settings, as the route runs a search's statement in the scan it opens (beginKeywordRead, beginMeaningRead), and
 // hands each row to read, in the order the statement answers them.
 func runSearchStatement(t *testing.T, ctx context.Context, database *store.Store, statement string, arguments []any, settings []string, read func(pgx.CollectableRow) error) {
 	t.Helper()

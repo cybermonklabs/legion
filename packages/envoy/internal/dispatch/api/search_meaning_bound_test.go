@@ -239,8 +239,9 @@ func holdKeywordStatements(t *testing.T, database *store.Store) (release func())
 	return holdLock(t, database, "lock table message_blocks in access exclusive mode")
 }
 
-// A present meaning search needs the BM25 plan settings before its first read. The non-present
-// control must retain the connection's setting, as related checks and cut searches do.
+// A meaning search of the present needs the BM25 plan settings before its first read, which
+// beginMeaningRead gives it; a meaning search at a cut and a related-item check
+// (beginMeaningScan) must keep the connection's setting.
 func TestMeaningScanUsesBM25SettingsOnlyForPresentSearch(t *testing.T) {
 	t.Parallel()
 	_, database, deps := newTestServer(t, testServerOptions{})
@@ -249,16 +250,25 @@ func TestMeaningScanUsesBM25SettingsOnlyForPresentSearch(t *testing.T) {
 	})
 	deps.Store = database
 	ctx := context.Background()
+	served := directServer(deps)
+	cut := databaseCut(t, database)
+	atCut := searchParameters{text: "orrery", project: "ORRERY", limit: searchDefaultLimit, viewer: everyProjectViewer,
+		versions: &store.TextVersions{Cut: cut.Time()}}
 	for _, tc := range []struct {
-		name    string
-		present bool
-		want    string
+		name  string
+		begin func() (pgx.Tx, error)
+		want  string
 	}{
-		{"related-or-cut control", false, "on"},
-		{"present search", true, "off"},
+		{"related-item check", func() (pgx.Tx, error) { return served.beginMeaningScan(ctx) }, "on"},
+		{"meaning search at a cut", func() (pgx.Tx, error) {
+			return served.beginMeaningRead(asof.WithCut(ctx, cut), atCut, searchStatementBound)
+		}, "on"},
+		{"meaning search of the present", func() (pgx.Tx, error) {
+			return served.beginMeaningRead(ctx, searchParameters{text: "orrery", limit: searchDefaultLimit, viewer: everyProjectViewer}, searchStatementBound)
+		}, "off"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			tx, err := directServer(deps).beginMeaningScan(ctx, tc.present)
+			tx, err := tc.begin()
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -280,52 +290,68 @@ func TestMeaningScanUsesBM25SettingsOnlyForPresentSearch(t *testing.T) {
 // own, so the statement has to end itself. The connection check is read beside it, the other half
 // of that: a backend whose client closed its connection ends its statement within a second. The
 // two index settings are read with them: all four reach a query the same way, and a list that
-// lost one of them fails here.
+// lost one of them fails here. It holds for the transaction a meaning search opens
+// (beginMeaningRead, under the bound searchBounds gives it, as runMeaningSearch does) and for a
+// related-item check's (beginMeaningScan).
 //
 // The settings are local to the transaction, so the connection goes back to the pool without them.
 func TestMeaningScanAppliesTheServersBoundToItsTransaction(t *testing.T) {
 	t.Parallel()
 	_, database, deps := newTestServer(t, testServerOptions{})
 	ctx := context.Background()
-	tx, err := directServer(deps).beginMeaningScan(ctx, false)
-	if err != nil {
-		t.Fatalf("begin the meaning scan: %v", err)
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
+	served := directServer(deps)
+	for _, scan := range []struct {
+		name  string
+		begin func() (pgx.Tx, error)
+	}{
+		{"meaning search", func() (pgx.Tx, error) {
+			bound, _ := served.searchBounds(ctx)
+			return served.beginMeaningRead(ctx, searchParameters{text: "orrery", project: "ORRERY", limit: searchDefaultLimit, viewer: everyProjectViewer}, bound)
+		}},
+		{"related-item check", func() (pgx.Tx, error) { return served.beginMeaningScan(ctx) }},
+	} {
+		t.Run(scan.name, func(t *testing.T) {
+			tx, err := scan.begin()
+			if err != nil {
+				t.Fatalf("begin the meaning scan: %v", err)
+			}
+			defer func() { _ = tx.Rollback(ctx) }()
 
-	var timeout, check, efSearch, iterativeScan string
-	if err := tx.QueryRow(ctx, `select current_setting('statement_timeout'), current_setting('client_connection_check_interval'),
-		current_setting('hnsw.ef_search'), current_setting('hnsw.iterative_scan')`).Scan(&timeout, &check, &efSearch, &iterativeScan); err != nil {
-		t.Fatalf("read the settings the meaning transaction applies: %v", err)
-	}
-	if timeout != "15s" {
-		t.Fatalf("statement_timeout = %q in a meaning query's transaction, want 15s: the server's own bound is what "+
-			"ends a search whose caller has gone, since pgx cannot deliver a cancellation when the pool is full", timeout)
-	}
-	if check != "1s" {
-		t.Fatalf("client_connection_check_interval = %q in a meaning query's transaction, want 1s: the check is what "+
-			"ends a statement whose client closed its connection before the bound does", check)
-	}
-	if efSearch != "400" || iterativeScan != "relaxed_order" {
-		t.Fatalf("hnsw.ef_search = %q and hnsw.iterative_scan = %q, want 400 and relaxed_order", efSearch, iterativeScan)
-	}
+			var timeout, check, efSearch, iterativeScan string
+			if err := tx.QueryRow(ctx, `select current_setting('statement_timeout'), current_setting('client_connection_check_interval'),
+				current_setting('hnsw.ef_search'), current_setting('hnsw.iterative_scan')`).Scan(&timeout, &check, &efSearch, &iterativeScan); err != nil {
+				t.Fatalf("read the settings the meaning transaction applies: %v", err)
+			}
+			if timeout != "15s" {
+				t.Fatalf("statement_timeout = %q in a meaning query's transaction, want 15s: the server's own bound is what "+
+					"ends a search whose caller has gone, since pgx cannot deliver a cancellation when the pool is full", timeout)
+			}
+			if check != "1s" {
+				t.Fatalf("client_connection_check_interval = %q in a meaning query's transaction, want 1s: the check is what "+
+					"ends a statement whose client closed its connection before the bound does", check)
+			}
+			if efSearch != "400" || iterativeScan != "relaxed_order" {
+				t.Fatalf("hnsw.ef_search = %q and hnsw.iterative_scan = %q, want 400 and relaxed_order", efSearch, iterativeScan)
+			}
 
-	if err := tx.Rollback(ctx); err != nil {
-		t.Fatalf("roll the meaning transaction back: %v", err)
-	}
-	var pooled, pooledCheck string
-	if err := database.Pool.QueryRow(ctx, `select current_setting('statement_timeout'),
-		current_setting('client_connection_check_interval')`).Scan(&pooled, &pooledCheck); err != nil {
-		t.Fatalf("read statement_timeout and client_connection_check_interval outside a meaning transaction: %v", err)
-	}
-	if pooled == "15s" || pooledCheck == "1s" {
-		t.Fatalf("statement_timeout = %q and client_connection_check_interval = %q outside the meaning transaction, "+
-			"want the server's own defaults: `set local` must not follow a pooled connection to the next request", pooled, pooledCheck)
+			if err := tx.Rollback(ctx); err != nil {
+				t.Fatalf("roll the meaning transaction back: %v", err)
+			}
+			var pooled, pooledCheck string
+			if err := database.Pool.QueryRow(ctx, `select current_setting('statement_timeout'),
+				current_setting('client_connection_check_interval')`).Scan(&pooled, &pooledCheck); err != nil {
+				t.Fatalf("read statement_timeout and client_connection_check_interval outside a meaning transaction: %v", err)
+			}
+			if pooled == "15s" || pooledCheck == "1s" {
+				t.Fatalf("statement_timeout = %q and client_connection_check_interval = %q outside the meaning transaction, "+
+					"want the server's own defaults: `set local` must not follow a pooled connection to the next request", pooled, pooledCheck)
+			}
+		})
 	}
 }
 
 // The keyword statement's transaction carries the same bound and the same connection check as a
-// meaning query's, read with `show` inside the transaction beginSearchRead opens, and the
+// meaning query's, read with `show` inside the transaction a keyword search opens (beginKeywordRead), and the
 // server's own defaults outside it before and after: both are local to the transaction, so the
 // connection goes back to the pool without them.
 func TestKeywordScanAppliesTheBoundAndTheConnectionCheckToItsTransaction(t *testing.T) {
@@ -338,7 +364,7 @@ func TestKeywordScanAppliesTheBoundAndTheConnectionCheckToItsTransaction(t *test
 			"want defaults other than the scan's, or this test reads nothing", defaultTimeout, defaultCheck)
 	}
 
-	tx, err := directServer(deps).beginSearchRead(ctx, searchKeywordScan, searchStatementBound, true)
+	tx, err := directServer(deps).beginKeywordRead(ctx, searchParameters{text: "orrery", limit: searchDefaultLimit, viewer: everyProjectViewer}, searchStatementBound)
 	if err != nil {
 		t.Fatalf("begin the keyword scan: %v", err)
 	}
@@ -393,7 +419,7 @@ func TestMeaningScanRollsBackWhenASettingFails(t *testing.T) {
 	testcleanup.Add(t, func() { searchMeaningScan = healthy })
 
 	before := database.Pool.Stat().AcquiredConns()
-	tx, err := directServer(deps).beginMeaningScan(ctx, false)
+	tx, err := directServer(deps).beginMeaningScan(ctx)
 	if err == nil {
 		_ = tx.Rollback(ctx)
 		t.Fatalf("begin the meaning scan over a setting the server refuses = no error, want the failure reported")
@@ -919,16 +945,21 @@ func TestEverySearchStatementRunsInsideItsBoundedTransaction(t *testing.T) {
 		t.Fatalf("the %d sets of kinds build %d distinct texts, want %d: a text two statements share is counted for one of them alone",
 			sets, len(texts), want)
 	}
-	// reads names every set's bm25 read, set 0's for searchNoKind too, whose read is set 0's text.
+	// reads names every set's bm25 read on each path, set 0's for searchNoKind too, whose read is
+	// set 0's text. A search of every project that names no other narrowing reads wide, and one
+	// narrowed by an author reads narrow, as does one of the fixture's project, which has no share:
+	// the test database's search_items has no statistics (searchBM25PathFor).
 	reads := map[string]string{}
 	for set := range searchKinds(sets) {
-		if read := set.statements().bm25Read; reads[read] == "" {
-			reads[read] = searchSetStatementName(set, "bm25Read")
+		for path := range searchBM25Paths {
+			if read := set.statements().bm25Read[path]; reads[read] == "" {
+				reads[read] = searchSetStatementName(set, fmt.Sprintf("bm25Read on path %d", path))
+			}
 		}
 	}
-	if len(reads) != sets-1 {
-		t.Fatalf("the %d sets of kinds build %d distinct bm25 reads, want %d: every set's but searchNoKind's, which is set 0's",
-			sets, len(reads), sets-1)
+	if want := (sets - 1) * int(searchBM25Paths); len(reads) != want {
+		t.Fatalf("the %d sets of kinds build %d distinct bm25 reads, want %d: every set's on each path but searchNoKind's, which are set 0's",
+			sets, len(reads), want)
 	}
 
 	// over is a search the route serves, on path with query, as alice. direct is a search of
@@ -962,34 +993,36 @@ func TestEverySearchStatementRunsInsideItsBoundedTransaction(t *testing.T) {
 		degraded  bool
 	}
 	every := searchKinds(0).statements()
+	wide, narrow := every.bm25Read[searchBM25Wide], every.bm25Read[searchBM25Narrow]
 	shapes := []searchShape{
 		{"keyword, keywords only", over("/api/v1/search/results",
-			url.Values{"q": {"lighthouse"}, "keywords_only": {"true"}}), every.keyword, every.bm25Read, false},
+			url.Values{"q": {"lighthouse"}, "keywords_only": {"true"}}), every.keyword, wide, false},
 		{"keyword, degraded because no embedder answered", over("/api/v1/search",
-			url.Values{"q": {degradedQuery}}), every.keyword, every.bm25Read, true},
+			url.Values{"q": {degradedQuery}}), every.keyword, wide, true},
 		{"meaning, every project", over("/api/v1/search",
-			url.Values{"q": {"lighthouse"}}), every.meaningEvery, every.bm25Read, false},
+			url.Values{"q": {"lighthouse"}}), every.meaningEvery, wide, false},
 		{"meaning, one project with the fill done", over("/api/v1/search",
-			url.Values{"q": {"lighthouse"}, "project": {"BOUND"}}), every.meaningScoped, every.bm25Read, false},
+			url.Values{"q": {"lighthouse"}, "project": {"BOUND"}}), every.meaningScoped, narrow, false},
 		{"meaning, joined for a filtered search", over("/api/v1/search/results",
-			url.Values{"q": {"lighthouse"}, "author": {"alice"}}), every.meaningJoined, every.bm25Read, false},
+			url.Values{"q": {"lighthouse"}, "author": {"alice"}}), every.meaningJoined, narrow, false},
 		{"keyword, any word", over("/api/v1/search/results",
-			url.Values{"q": {anyWordQuery}, "keywords_only": {"true"}}), every.keyword, every.bm25Read, false},
+			url.Values{"q": {anyWordQuery}, "keywords_only": {"true"}}), every.keyword, wide, false},
 		{"meaning, any word", over("/api/v1/search",
-			url.Values{"q": {anyWordQuery}}), every.meaningEvery, every.bm25Read, false},
+			url.Values{"q": {anyWordQuery}}), every.meaningEvery, wide, false},
 	}
 	for set := range searchKinds(sets) {
 		own := set.statements()
+		wide, narrow := own.bm25Read[searchBM25Wide], own.bm25Read[searchBM25Narrow]
 		if set == searchNoKind {
 			every := searchParameters{text: "lighthouse", kinds: set, limit: searchDefaultLimit, viewer: everyProjectViewer}
 			keywords, scoped, joined := every, every, every
 			keywords.keywordsOnly, scoped.project, joined.author = true, "BOUND", "alice"
 			name := fmt.Sprintf("set %d, every kind left out, which no request names", set)
 			shapes = append(shapes,
-				searchShape{name + ", keyword, keywords only", direct(keywords), own.keyword, own.bm25Read, false},
-				searchShape{name + ", meaning, every project", direct(every), own.meaningEvery, own.bm25Read, false},
-				searchShape{name + ", meaning, one project with the fill done", direct(scoped), own.meaningScoped, own.bm25Read, false},
-				searchShape{name + ", meaning, joined for a filtered search", direct(joined), own.meaningJoined, own.bm25Read, false},
+				searchShape{name + ", keyword, keywords only", direct(keywords), own.keyword, wide, false},
+				searchShape{name + ", meaning, every project", direct(every), own.meaningEvery, wide, false},
+				searchShape{name + ", meaning, one project with the fill done", direct(scoped), own.meaningScoped, narrow, false},
+				searchShape{name + ", meaning, joined for a filtered search", direct(joined), own.meaningJoined, narrow, false},
 			)
 			continue
 		}
@@ -1001,13 +1034,13 @@ func TestEverySearchStatementRunsInsideItsBoundedTransaction(t *testing.T) {
 		name := fmt.Sprintf("set %d, kind %s", set, strings.Join(kinds, " and "))
 		shapes = append(shapes,
 			searchShape{name + ", keyword, keywords only",
-				over("/api/v1/search/results", query(url.Values{"keywords_only": {"true"}})), own.keyword, own.bm25Read, false},
+				over("/api/v1/search/results", query(url.Values{"keywords_only": {"true"}})), own.keyword, wide, false},
 			searchShape{name + ", meaning, every project",
-				over("/api/v1/search", query(url.Values{})), own.meaningEvery, own.bm25Read, false},
+				over("/api/v1/search", query(url.Values{})), own.meaningEvery, wide, false},
 			searchShape{name + ", meaning, one project with the fill done",
-				over("/api/v1/search", query(url.Values{"project": {"BOUND"}})), own.meaningScoped, own.bm25Read, false},
+				over("/api/v1/search", query(url.Values{"project": {"BOUND"}})), own.meaningScoped, narrow, false},
 			searchShape{name + ", meaning, joined for a filtered search",
-				over("/api/v1/search/results", query(url.Values{"author": {"alice"}})), own.meaningJoined, own.bm25Read, false},
+				over("/api/v1/search/results", query(url.Values{"author": {"alice"}})), own.meaningJoined, narrow, false},
 		)
 	}
 
@@ -1139,7 +1172,7 @@ func TestReadBoundBetweenRefusesAPageBeforeTheReadAndAFreshBound(t *testing.T) {
 	}
 }
 
-// A search at a cut runs its statements in transactions beginSearchRead and beginMeaningScan open,
+// A search at a cut runs its statements in transactions beginKeywordRead and beginMeaningRead open,
 // under its bound and the same connection check as a search of the present. The
 // keyword scan's bound is the server's 15 s, and the meaning scan's 9 s, the 15 s less the 6 s a
 // search at a cut keeps for the keyword statement its meaning timeout falls back to
@@ -1157,7 +1190,10 @@ func TestSearchScansAtACutApplyTheBoundAndTheConnectionCheck(t *testing.T) {
 		t.Fatalf("statement_timeout = %q and client_connection_check_interval = %q on the pool before any scan, "+
 			"want defaults other than the scan's, or this test reads nothing", defaultTimeout, defaultCheck)
 	}
-	atCut := asof.WithCut(context.Background(), databaseCut(t, database))
+	cut := databaseCut(t, database)
+	atCut := asof.WithCut(context.Background(), cut)
+	cutSearch := searchParameters{text: "orrery", project: "ORRERY", limit: searchDefaultLimit, viewer: everyProjectViewer,
+		versions: &store.TextVersions{Cut: cut.Time()}}
 	served := directServer(deps)
 	for _, scan := range []struct {
 		name    string
@@ -1166,10 +1202,11 @@ func TestSearchScansAtACutApplyTheBoundAndTheConnectionCheck(t *testing.T) {
 		meaning bool
 	}{
 		{"keyword", func(ctx context.Context) (pgx.Tx, error) {
-			return served.beginSearchRead(ctx, searchKeywordScan, searchStatementBound, false)
+			return served.beginKeywordRead(ctx, cutSearch, searchStatementBound)
 		}, "15s", false},
 		{"meaning", func(ctx context.Context) (pgx.Tx, error) {
-			return served.beginMeaningScan(ctx, false)
+			bound, _ := served.searchBounds(ctx)
+			return served.beginMeaningRead(ctx, cutSearch, bound)
 		}, "9s", true},
 	} {
 		t.Run(scan.name, func(t *testing.T) {
@@ -1208,7 +1245,7 @@ func TestSearchScansAtACutApplyTheBoundAndTheConnectionCheck(t *testing.T) {
 // (TestSearchReportsAKeywordStatementTheServerEnded, TestSearchReportsAMeaningStatementTheServerEnded):
 // 503 SEARCH_TIMEOUT, naming the bound of the statement that ran out, and no result. A search at a
 // cut runs its keyword statement (searchAsOfQuery) and its meaning statement
-// (searchAsOfMeaningQuery) in transactions beginSearchRead and beginMeaningScan open, under
+// (searchAsOfMeaningQuery) in transactions beginKeywordRead and beginMeaningRead open, under
 // the server's bound, which a meaning statement at a cut shares with the keyword statement its
 // timeout falls back to (searchBoundsAtACut). At this test's 1 ms bound each share is 500 µs: the
 // meaning statement runs under 1 ms, the least statement_timeout store.StatementTimeout sends,

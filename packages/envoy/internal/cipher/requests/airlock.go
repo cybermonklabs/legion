@@ -900,8 +900,11 @@ type AirlockSecret struct {
 // holds a placeholder for is a slot this answers nothing for. A GitHub profile is minted here
 // exactly as the session's release mints it (release): its permissions, for the target its
 // request recorded, else for the profile's own accounts and repositories (gitHubScope), so the
-// token the proxy swaps in is the profile's for that target and its slots are the target's. The
-// proxy calls it on a grant's first connection on its own pod.
+// token the proxy swaps in is the profile's for that target and its slots are the target's. A
+// value-token profile's is its scope's token, which every release of that scope, of this grant or
+// another, is served once one of them has minted it (scope_tokens.go), after its own checks have
+// passed. The proxy calls it on a grant's first connection on its own pod, and again whenever
+// what it holds stops standing (proxy's valuesFor).
 //
 // It answers beside the values the policy version those checks ran under. The proxy holds the
 // two together and asks PolicyVersion whether that version still stands, which is what makes a

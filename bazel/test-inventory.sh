@@ -48,7 +48,8 @@
 # Bun or Go test when a lock file it reads but names in no rule of its own changes:
 # - lock inputs: bun.lock, the root package.json, each workspace's package.json, each file:
 #   tarball a manifest installs and each file under patches/ are inputs of every Bun test target
-#   that installs (a test whose srcs is the runner of bazel/bun/defs.bzl and that is not tagged
+#   that installs (a test bazel/bun/defs.bzl's macros make, which carries the tag bun-runner
+#   whatever runs first, the runner, deadline.sh or with-tools.sh, and that is not tagged
 #   bun-no-install, the tag of install = False, which runs with no node_modules and reads none of
 #   them);
 # - bazel-diff's own answers for the lock files: bazel/testdata/f1/go-sum.txt (an empty line after
@@ -103,7 +104,6 @@ packages/envoy/scripts/dev-airlock-lease.test.sh no job runs it today: a live le
 scripts/daemon-contract-convert.test.sh no job runs it today: a one-off proof of a branch conversion from a worktree of origin/main
 packages/envoy/internal/dispatch/legion/legionbench/*_farm_test.go no job runs it today: the tests of the benchmark farm behind //go:build farm, which r7.sh and r8.sh build with go test -c -tags farm by hand
 packages/envoy/internal/bus/kv_stored_keys_capture_test.go no job runs it today: the program behind //go:build capture that writes testdata/stream-info-*.json of the bus tests from a three-member NATS cluster, which a developer runs by hand with go test -tags capture
-packages/daemon/docker/omp-plugins/codegraph-text.test.ts the worker image build runs it, in the codegraph-text-check stage of worker.Dockerfile, against the installed @bopstack/pi-codegraph and the CodeGraph CLI of the image, which no Bun target holds: //packages/daemon:worker_image builds that image, and the file is in its data through //packages/daemon:context_tree
 '
 
 # The patterns of EXCLUDED, read once: reading the here-string again for each of the ten thousand
@@ -222,6 +222,9 @@ from bazel_patterns import QueryFailed, RuleGraph, path_of  # noqa: E402
 
 scratch = Path(sys.argv[1])
 BUN_RUNNER = "//bazel/bun:runner.sh"
+# Every test target bazel/bun/defs.bzl's macros make carries this tag, whatever runs first: the
+# runner, deadline.sh before it, or with-tools.sh.
+BUN_TAG = "bun-runner"
 F1 = Path("bazel/testdata/f1")
 
 try:
@@ -324,11 +327,17 @@ def f1(name):
         problems.append(f"{path}: bazel-diff's answer for the change to {changed} does not name {target}")
 
 
-# A Bun test target runs the runner of bazel/bun/defs.bzl; it installs unless tagged bun-no-install.
-bun = [name for name in tests if graph.listed(name, "srcs", re.escape(BUN_RUNNER))]
+# A Bun test target carries the tag bazel/bun/defs.bzl's macros give it, whatever runs first (the
+# runner, deadline.sh before it, or with-tools.sh); it installs unless tagged bun-no-install.
+bun = [name for name in tests if graph.listed(name, "tags", rf"\b{BUN_TAG}\b")]
 if not bun:
-    problems.append(f"no test target runs {BUN_RUNNER}, so no Bun test target exists")
+    problems.append(f"no test target carries the tag {BUN_TAG}, which bazel/bun/defs.bzl gives each that runs "
+                    f"{BUN_RUNNER}, so no Bun test target exists")
 else:
+    for name in bun:
+        if graph.rules[name].kind in ("service_test", "timed_service_test"):
+            problems.append(f"{name}: a {graph.rules[name].kind} carries the tag {BUN_TAG}, which belongs on "
+                            f"the inner test that runs {BUN_RUNNER}, not on the service test that starts its servers")
     installing = [name for name in bun if not graph.listed(name, "tags", "bun-no-install")]
     held_by(workspace_inputs(), installing, "every Bun test target that installs")
 for name in ("go-sum.txt", "module-bazel-lock.txt"):

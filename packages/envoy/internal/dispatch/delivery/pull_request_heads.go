@@ -1777,11 +1777,16 @@ const headWinsItsSpellings = `not exists (
 				select 1 from pull_request_heads other
 				where lower(other.repo) = lower(h.repo) and other.number = h.number and other.repo < h.repo)`
 
-// headsAttributedRead is headsAttributedQuery whole, for both callers, its linked pull requests
-// read by linkedPullRequestTerms. NewAttributor builds it once.
-func headsAttributedRead() headsStatement {
-	return newHeadsStatement(linkedPullRequestTerms(), headsAttributedQuery, 1, "")
-}
+// headsAttributedWriterRead and headsAttributedAnsweredRead are headsAttributedQuery whole, in the
+// two forms newHeadsStatement makes of a read (headsStatement's writer and answered), its linked
+// pull requests read by linkedPullRequestTerms. They are variables, not a headsStatement, so the
+// keyed-write guard (api's keyed_write_guard_test.go) reads their text where HeadsAttributedTo
+// sends them; TestTheHeadsAttributedReadsAreTheFormsOfTheirHeadsStatement holds them to
+// newHeadsStatement's.
+var (
+	headsAttributedWriterRead   = "with recursive " + linkedPullRequestTerms() + ",\n\t" + storedHeadsRelation + "\n" + headsAttributedQuery
+	headsAttributedAnsweredRead = "with recursive " + linkedPullRequestTerms() + ",\n\t" + answeredHeadsRelation(2, "") + "\n" + headsAttributedQuery
+)
 
 // HeadsAttributedTo is every open or merged pull request that is issueKey's — attributed to it,
 // or linked from it in a repository it does not resolve to (linkedPullRequestTerms) — newest
@@ -1802,8 +1807,13 @@ func headsAttributedRead() headsStatement {
 // writer's read passes none and reads the stored rows, and a read-only caller's read passes its
 // own and reads the stored rows with them laid on.
 func (a *Attributor) HeadsAttributedTo(ctx context.Context, q store.Queryer, issueKey string, answers HeadAnswers) ([]AttributedHead, error) {
-	query, args := a.headsRead.query(answers, issueKey)
-	rows, err := q.Query(ctx, query, args...)
+	var rows pgx.Rows
+	var err error
+	if answers.empty() {
+		rows, err = q.Query(ctx, headsAttributedWriterRead, issueKey)
+	} else {
+		rows, err = q.Query(ctx, headsAttributedAnsweredRead, append([]any{issueKey}, answers.args()...)...)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("read the pull request heads of %s: %w", issueKey, err)
 	}
@@ -2171,15 +2181,23 @@ var pullRequestLink = regexp.MustCompile(pullRequestURLPattern)
 // could make each wait for the other. A process that stops between the commit and this write
 // loses the mark, and the link then reaches the row at the pull request's next event, as the
 // attribution inputs no write reaches do; the window's read, owed in the transaction, is not lost.
+// The mark commits in a transaction of the shared pool of its own, which takes no commit step a
+// keyed request's context carries (store.WithoutBeforeCommit): it is the reconcile's bookkeeping of
+// a write that has committed and marked its request's Idempotency-Key, and no part of that write.
 func (a *Attributor) LeaveLinkedHeadsUnread(ctx context.Context, pool *store.Pool, urls []string) error {
 	repos, numbers := linkedPulls(urls)
 	if len(repos) == 0 {
 		return nil
 	}
-	if err := leaveHeadsUnread(ctx, pool, repos, numbers); err != nil {
+	tx, err := pool.Begin(store.WithoutBeforeCommit(ctx))
+	if err != nil {
+		return fmt.Errorf("begin leaving the heads of %d linked pull requests unread: %w", len(repos), err)
+	}
+	defer tx.Rollback(context.WithoutCancel(ctx))
+	if err := leaveHeadsUnread(ctx, tx, repos, numbers); err != nil {
 		return fmt.Errorf("leave the heads of %d linked pull requests unread: %w", len(repos), err)
 	}
-	return nil
+	return tx.Commit(ctx)
 }
 
 // linkedPulls is the pull request each of urls is the own URL of: its repository's name and its

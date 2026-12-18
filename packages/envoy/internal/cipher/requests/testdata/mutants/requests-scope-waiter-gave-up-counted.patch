@@ -1,0 +1,16 @@
+# requests-scope-waiter-gave-up-counted: a release that stops waiting for its scope's mint still counts as holding the token, so a mint a
+# reread dropped is marked shared and never given back.
+# Applied with patch -p1 from a copy; its tests need the Postgres BROKER_TEST_DATABASE_URL names.
+# must fail: TestAScopeWaiterThatGivesUpHoldsNoToken
+
+--- a/packages/envoy/internal/cipher/requests/scope_tokens.go
++++ b/packages/envoy/internal/cipher/requests/scope_tokens.go
+@@ -188,7 +188,7 @@
+ 			if c.fills[key] == fill {
+ 				// Still minting: this release takes no token, so it stops counting as one that
+ 				// holds it, and a mint nobody else holds is given back by the release that made it.
+-				fill.waiters--
++				// MUTANT: still counted as holding the token.
+ 				c.mu.Unlock()
+ 				return secrets.Minted{}, true, true, fmt.Errorf("%w: the release ended while it waited for its scope's token: %w", secrets.ErrMintUpstream, ctx.Err())
+ 			}

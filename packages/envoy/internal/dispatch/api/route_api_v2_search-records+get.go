@@ -32,15 +32,32 @@ var _ = declareRow(func(s *server) routeRow {
 			"meaning_timeout, its meaning statement ended at its bound and the one keyword read after it ran, " +
 			"whether that read found hits or none; null where its meaning half did not fall back), the vector " +
 			"set its meaning statement read (embedder and text_version, both null where it read none or fell " +
-			"back), each step that ran in order {name, us, outcome}, total_us, embed_us (its query embedding's step, " +
-			"null where none ran), less_embed_us (total_us less embed_us), status (ok, failed, timed_out or " +
+			"back), each step that ran in the order it began {name, us, outcome}, the bm25_read step with path besides (wide, " +
+			"each kind's keyword candidates read from the index over every kind and scored by that scan, the first " +
+			strconv.Itoa(searchBM25RescoreDepth) + " of each kind in its order again from their text, or narrow, " +
+			"read from each kind's own index and scored from their text, or by that scan while the index over every " +
+			"kind is missing; absent where the read failed before it " +
+			"chose one, and in a record an older build stored), total_us, embed_us (the time " +
+			"of the query embedding it waited for, null where none ran or where it ended before collecting it; a " +
+			"search of the present embeds beside its bm25_read step, so the two overlap, and its embed_wait step " +
+			"is how long it then waited for the embedding), " +
+			"less_embed_us (total_us less the time it waited for its embedding: its embed_wait step where it has " +
+			"one, embed_us otherwise), status (ok, failed, timed_out or " +
 			"canceled), http_status (the status the route answered, 499 where the request's access-log line names " +
 			"499, a failure that was its client's own close, null for an answerer search), pipeline_version, " +
 			"real_caller, its results by rank (each result's 1-based place " +
 			"in the answer's results plus its offset), and the hits a person opened from it, oldest first, each " +
 			"with its rank and opened_at. A result or an opened hit the caller may see - its node resolves for " +
 			"the caller and the caller sees its project - names its kind, id, ref (its dispatch:// address), " +
-			"owner {project, issue_key} and title; any other, and one gone since the search, a post its author " +
+			"owner {project, issue_key} and title, and such a result also names lists {body_place, body_score, " +
+			"title_place, title_score, meaning_place, meaning_score}: its 1-based place in the body, title and " +
+			"meaning list its search of the present fused by reciprocal rank, each null where that list does not " +
+			"hold it, and that list's own score of it (its BM25 score in the body and title lists, its best " +
+			"window's cosine similarity with the query in the meaning list, as a real), each null where that " +
+			"list does not hold it or holds it with no score; every list is null for a search at a past time, the " +
+			"meaning list for a keyword-only search, and each for a record stored before Dispatch kept them. A " +
+			"caller who may see a record and its item so reads the searcher's exact cosine of the item, taken " +
+			"over the windows the searcher could see. Any other result or opened hit, one gone since the search, a post its author " +
 			"deleted among them, names its rank alone. A record is listed, and counted in total, only where the " +
 			"caller may see it as it may see every other record: a record whose filters name projects only to a " +
 			"caller who sees each of them, and one whose search named more projects than the record keeps only to a " +
