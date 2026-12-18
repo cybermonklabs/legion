@@ -982,8 +982,9 @@ type searchStatements struct {
 	bm25ReadSeveral      string
 	bm25ReadUntil        string
 	bm25ReadSeveralUntil string
-	// bm25ReadNames says the generated reads use the optional name-query argument.
-	bm25ReadNames bool
+	// bm25ReadUses says which optional arguments the generated reads bind: the score arguments and
+	// the name arguments (searchBM25ReadUses).
+	bm25ReadUses searchBM25ReadUses
 	// bm25Count and its several and Until forms are the capped count each statement of the present
 	// binds the answer of (searchBM25CountSQL), run after the read in its transaction
 	// (countBM25), and "" where the count's GIN index is missing and the statement counts inside
@@ -1071,7 +1072,7 @@ func (pair *searchStatements) build(k searchKinds, missing store.SearchIndexSet)
 	pair.keywordSeveral = keyword(searchSeveralProjects, searchSince, searchSeenParam)
 	pair.keywordUntil = keyword(searchOneProject, searchUntil, searchSeenParamUntil)
 	pair.keywordSeveralUntil = keyword(searchSeveralProjects, searchUntil, searchSeenParamUntil)
-	pair.bm25Read, pair.bm25ReadNames = searchBM25ReadSQL(searchOneProject, searchSince, k, missing)
+	pair.bm25Read, pair.bm25ReadUses = searchBM25ReadSQL(searchOneProject, searchSince, k, missing)
 	pair.bm25ReadSeveral, _ = searchBM25ReadSQL(searchSeveralProjects, searchSince, k, missing)
 	pair.bm25ReadUntil, _ = searchBM25ReadSQL(searchOneProject, searchUntil, k, missing)
 	pair.bm25ReadSeveralUntil, _ = searchBM25ReadSQL(searchSeveralProjects, searchUntil, k, missing)
@@ -2834,6 +2835,18 @@ func (s *server) runSearch(ctx context.Context, origin searchorigin.Origin, para
 			parameters.noteShape(ctx, searchShapeNone)
 			return displaymodel.SearchResponse{Results: []displaymodel.SearchResult{}, Limit: parameters.limit, Offset: parameters.offset}, nil
 		}
+	}
+	// A search of the present reads the query's names and, in the keystroke tier, its last word's
+	// completions once, on the pool, before its transaction: every statement of it, the keyword
+	// fallback and the hedge's included, reads that one answer (readSearchNames).
+	if parameters.versions == nil {
+		step := trace.start(searchStepNameMatch)
+		names, err := readSearchNames(ctx, s.deps.Store.Pool, parameters, *parameters.engine, parameters.statements().bm25ReadUses.names)
+		step.endWith(ctx, err)
+		if err != nil {
+			return displaymodel.SearchResponse{}, err
+		}
+		parameters.names = &names
 	}
 	run := s.runKeywordOnlyDegraded
 	// busy is whether every meaning slot stayed held through an interactive search's wait for one,

@@ -237,7 +237,7 @@ func expectedSearchItems(t *testing.T, store *Store) map[searchItemKey]searchIte
 		case "issue":
 			return SearchNameOfIssue(first, second)
 		case "document":
-			return SearchNameOfDocument(first, second)
+			return SearchNameOfDocument(first)
 		}
 		return ""
 	})
@@ -964,12 +964,13 @@ func TestSearchTableReadsTextAsTodaysVectors(t *testing.T) {
 
 // The name field's one normalization, and the two names made with it. Each `-`, `_` and `.` is
 // a space, case is folded, white space runs to one space and the ends are trimmed. A document's
-// extension is left out of its name and of its slug's end: `.md`, the last of `.tar.gz`, an
-// extension in capitals; not `2` of `v1.2`, which holds no letter, not `env` of `.env`, which
-// has no stem, and not a word longer than ten. And a file-named document and a word-named one
-// give the one name.
+// extension is left out of its name: `.md`, the last of `.tar.gz`, an extension in capitals; not
+// `2` of `v1.2`, which holds no letter, not `env` of `.env`, which has no stem, and not a word
+// longer than ten. A file-named document and a word-named one give the one name, and a document's
+// name holds no word of its slug, which a rename leaves as it was.
 //
-// Negative control: a SearchNameOfDocument that keeps the extension fails the required equality;
+// Negative control: a SearchNameOfDocument that keeps the extension fails the required equality,
+// and one that adds the slug's words names `Design notes.md`, slug plan, `design notes plan`;
 // seen failing so.
 func TestSearchTableNormalizesNames(t *testing.T) {
 	t.Parallel()
@@ -984,24 +985,23 @@ func TestSearchTableNormalizesNames(t *testing.T) {
 			t.Errorf("SearchNameWords(%q) = %q, want %q", text, got, want)
 		}
 	}
-	for _, row := range []struct{ name, slug, want string }{
-		{"infra-controller.md", "infra-controller-md", "infra controller"},
-		{"Infra_Controller", "infra-controller", "infra controller"},
-		{"archive.tar.gz", "archive-tar-gz", "archive tar"},
-		{"README.MD", "readme-md", "readme"},
-		{"v1.2", "v1-2", "v1 2"},
-		{".env", "env", "env"},
-		{"report.2024", "report-2024", "report 2024"},
-		{"notes.abcdefghijk", "notes-abcdefghijk", "notes abcdefghijk"},
-		{"Design notes.md", "plan", "design notes plan"},
-		{"spec.md", "spec", "spec"},
+	for _, row := range []struct{ name, want string }{
+		{"infra-controller.md", "infra controller"},
+		{"Infra_Controller", "infra controller"},
+		{"archive.tar.gz", "archive tar"},
+		{"README.MD", "readme"},
+		{"v1.2", "v1 2"},
+		{".env", "env"},
+		{"report.2024", "report 2024"},
+		{"notes.abcdefghijk", "notes abcdefghijk"},
+		{"Design notes.md", "design notes"},
+		{"spec.md", "spec"},
 	} {
-		if got := SearchNameOfDocument(row.name, row.slug); got != row.want {
-			t.Errorf("SearchNameOfDocument(%q, %q) = %q, want %q", row.name, row.slug, got, row.want)
+		if got := SearchNameOfDocument(row.name); got != row.want {
+			t.Errorf("SearchNameOfDocument(%q) = %q, want %q", row.name, got, row.want)
 		}
 	}
-	if file, words := SearchNameOfDocument("infra-controller.md", "infra-controller-md"),
-		SearchNameOfDocument("Infra_Controller", "infra-controller"); file != words || file != "infra controller" {
+	if file, words := SearchNameOfDocument("infra-controller.md"), SearchNameOfDocument("Infra_Controller"); file != words || file != "infra controller" {
 		t.Errorf("a file-named document is named %q and a word-named one %q, want both \"infra controller\"", file, words)
 	}
 	if got := SearchNameOfIssue("ACME-7142", "Dispatch keeps a keyword search_table"); got != "acme 7142 dispatch keeps a keyword search table" {

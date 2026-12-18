@@ -837,7 +837,7 @@ func TestTheWorstSearchRecordRowFitsNineThousandBytes(t *testing.T) {
 	// once, so the measure bounds every row: each step a search records, the embedding's with the
 	// longest fallback reason and its time, the longest shape, a vector set beside it, a route's
 	// status and the whole time.
-	for _, step := range []string{searchStepIndexes, searchStepKeys, searchStepNumnode, searchStepMeaningSlot, searchStepEmbed, searchStepBM25Read, searchStepStatement, searchStepKeywordFallback,
+	for _, step := range []string{searchStepIndexes, searchStepKeys, searchStepNumnode, searchStepNameMatch, searchStepMeaningSlot, searchStepEmbed, searchStepBM25Read, searchStepStatement, searchStepKeywordFallback,
 		searchStepPostMarks, searchStepAsksAtCut, searchStepDisplay} {
 		if step == searchStepIndexes {
 			trace.start(step).end(contracts.SearchDegradedIndexesBuilding)
@@ -1491,6 +1491,7 @@ func requireTheKeywordFallbackRecorded(t *testing.T, hedgeAfter time.Duration) {
 	fellBack := []searchStep{
 		{Name: searchStepKeys, Outcome: searchOutcomeOK},
 		{Name: searchStepNumnode, Outcome: searchOutcomeOK},
+		{Name: searchStepNameMatch, Outcome: searchOutcomeOK},
 		{Name: searchStepEmbed, Outcome: searchOutcomeOK},
 		{Name: "bm25_read", Outcome: searchOutcomeOK},
 		{Name: searchStepStatement, Outcome: searchOutcomeTimedOut},
@@ -1684,9 +1685,9 @@ func TestASearchRecordListsEachStepThatRan(t *testing.T) {
 		steps       []string
 	}{
 		{"a full search", "dispatch/1.4.0 (steps-full)", url.Values{"q": {"lighthouse"}},
-			[]string{searchStepKeys, searchStepNumnode, searchStepEmbed, "bm25_read", searchStepStatement, searchStepPostMarks, searchStepDisplay}},
+			[]string{searchStepKeys, searchStepNumnode, searchStepNameMatch, searchStepEmbed, "bm25_read", searchStepStatement, searchStepPostMarks, searchStepDisplay}},
 		{"a keyword-only search", "pi-envoy/1.4.0 (steps-keywords-only)", url.Values{"q": {"lighthouse"}, "keywords_only": {"true"}},
-			[]string{searchStepKeys, searchStepNumnode, "bm25_read", searchStepStatement, searchStepPostMarks, searchStepDisplay}},
+			[]string{searchStepKeys, searchStepNumnode, searchStepNameMatch, "bm25_read", searchStepStatement, searchStepPostMarks, searchStepDisplay}},
 		{"a search at a cut", "codex-envoy/1.4.0 (steps-at-a-cut)", url.Values{"q": {"keeper"}, "keywords_only": {"true"}, asOfParameter: {cut.String()}},
 			[]string{searchStepKeys, searchStepNumnode, searchStepStatement, searchStepPostMarks, searchStepAsksAtCut, searchStepDisplay}},
 		{"comments alone at a cut", "dispatch/1.4.0 (steps-comments-at-a-cut)", url.Values{"q": {"keeper"}, "kind": {"comment"}, asOfParameter: {cut.String()}},
@@ -1814,7 +1815,7 @@ func TestARouteSearchRecordsTheHandlersTimeAndStatus(t *testing.T) {
 			t.Fatalf("the search whose ask states failed answered %d %s, want 500", failed.Code, failed.Body.String())
 		}
 		record := requireRecord(t, "keeper", searchOutcomeFailed, http.StatusInternalServerError)
-		want := []string{searchStepKeys, searchStepNumnode, "bm25_read", searchStepStatement, searchStepPostMarks, searchStepDisplay}
+		want := []string{searchStepKeys, searchStepNumnode, searchStepNameMatch, "bm25_read", searchStepStatement, searchStepPostMarks, searchStepDisplay}
 		if names := searchStepNames(record.Steps); !slices.Equal(names, want) {
 			t.Fatalf("the steps are %v, want %v", names, want)
 		}

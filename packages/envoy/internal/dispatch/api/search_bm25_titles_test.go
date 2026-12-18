@@ -138,8 +138,8 @@ func TestATitleListReadsOnlyTheNamesThatHoldEveryWord(t *testing.T) {
 		if titled != c.titled {
 			t.Errorf("q=%q: the title list holds %d issues; want %d, the names that hold every word up to the depth", c.q, titled, c.titled)
 		}
-		ranked := rankedTitleScansAlone(t, bm25ReadOf(parameters), parameters)
-		old := bm25ReadAnswerOf(t, ctx, database, ranked, parameters)
+		ranked := rankedTitleScansAlone(t, ctx, database, parameters)
+		old := bm25ReadAnswerOf(t, ctx, database, bm25ReadOf(ranked), ranked)
 		if !slices.Equal(read.lists, old.lists) || !slices.Equal(read.kinds, old.kinds) || !slices.Equal(read.ids, old.ids) ||
 			!slices.EqualFunc(read.written, old.written, time.Time.Equal) {
 			t.Errorf("q=%q answered %v %v; want the ordered title scans' answer %v %v", c.q, read.lists, read.ids, old.lists, old.ids)
@@ -147,7 +147,7 @@ func TestATitleListReadsOnlyTheNamesThatHoldEveryWord(t *testing.T) {
 		name := fmt.Sprintf("q=%q", c.q)
 		requireTitleScansHoldNoNameBack(t, name, explainBM25Read(t, ctx, database, "explain (analyze, buffers, format json) ", bm25ReadOf(parameters), parameters), titled)
 		if c.titled < contracts.SearchKindDepth {
-			control := explainBM25Read(t, ctx, database, "explain (analyze, buffers, format json) ", ranked, parameters)
+			control := explainBM25Read(t, ctx, database, "explain (analyze, buffers, format json) ", bm25ReadOf(ranked), ranked)
 			explaintest.RequireControlFails(t, name+" through the ordered title scans alone", "the control",
 				"a title list that reads only the names holding every word from one that reads every name holding any", control,
 				func(tb testing.TB) {
@@ -184,26 +184,29 @@ func requireTitleScansHoldNoNameBack(tb testing.TB, name string, plan json.RawMe
 	}
 }
 
-// rankedTitleScansAlone is read, the text of a bm25 read for parameters, with its title list taken
-// by the ordered title scans alone (searchBM25RankedTitleScan): the test that runs the ordered
-// scans true and the one that runs the scan of the few names false (searchBM25TitleTests), each
-// written for the name query of the read's own window.
-func rankedTitleScansAlone(t testing.TB, read string, parameters searchParameters) string {
+// rankedTitleScansAlone is parameters with its title list taken by the ordered title scans alone
+// (searchBM25RankedTitleScan): the names statement's answer for its search with many names
+// matching and none read by ctid, the answer that runs the ordered scans and not the scan of the
+// few names (searchBM25FewTitlesScan).
+func rankedTitleScansAlone(t testing.TB, ctx context.Context, database *store.Store, parameters searchParameters) searchParameters {
 	t.Helper()
-	window := searchSince
-	if parameters.until != nil {
-		window = searchUntil
+	engine, err := readSearchEngine(ctx, database.Pool, parameters.text)
+	if err != nil {
+		t.Fatalf("read %q: %v", parameters.text, err)
 	}
-	few, ranked := searchBM25TitleTests(searchBM25NameQuery(searchBM25ReadParams(window)))
-	if !strings.Contains(read, ranked) || !strings.Contains(read, few) {
-		t.Fatalf("the read's text does not hold both tests of its title scans:\n%s", read)
+	names := namesForTest(t, ctx, database.Pool, parameters, engine)
+	if names.query == "" {
+		t.Fatalf("the names statement reads no name query of %q", parameters.text)
 	}
-	return strings.ReplaceAll(strings.ReplaceAll(read, ranked, "true"), few, "false")
+	names.items, names.many = []string{}, true
+	parameters.names = &names
+	return parameters
 }
 
 // bm25ReadAnswerOf is the answer of read, the text of a bm25 read for parameters, each row's list,
 // kind, id and written time in its order, run as readBM25 runs its read (explainBM25Read), once
-// search_items_queue is drained.
+// search_items_queue is drained, binding parameters.names or the names statement's answer
+// (namesForTest).
 func bm25ReadAnswerOf(t testing.TB, ctx context.Context, database *store.Store, read string, parameters searchParameters) searchBM25Read {
 	t.Helper()
 	drainSearchItems(t, ctx, database)
@@ -216,10 +219,11 @@ func bm25ReadAnswerOf(t testing.TB, ctx context.Context, database *store.Store, 
 	if err != nil {
 		t.Fatalf("read %q: %v", parameters.text, err)
 	}
+	names := namesForTest(t, ctx, tx, parameters, engine)
 	if _, err := tx.Exec(ctx, searchBM25ReadPlanSettings); err != nil {
 		t.Fatalf("%s: %v", searchBM25ReadPlanSettings, err)
 	}
-	rows, err := tx.Query(ctx, read, searchBM25ReadArguments(parameters, engine, parameters.statements().bm25ReadNames)...)
+	rows, err := tx.Query(ctx, read, searchBM25ReadArguments(parameters, engine, names, parameters.statements().bm25ReadUses)...)
 	if err != nil {
 		t.Fatalf("run the bm25 read for %q: %v", parameters.text, err)
 	}

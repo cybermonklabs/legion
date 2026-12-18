@@ -865,6 +865,8 @@ func bm25ReadPlan(t testing.TB, ctx context.Context, database *store.Store, para
 // over pgx's simple protocol with its values written into its text (searchBM25ReadArguments), so
 // the plan is the one a search's read takes. It is read under settings as well, set before the
 // read's own, in a transaction of its own, after search_items_queue is drained (drainSearchItems).
+// The read binds parameters.names, or where that is nil the names statement's answer, read before
+// the settings as runSearch reads it (namesForTest).
 func explainBM25Read(t testing.TB, ctx context.Context, database *store.Store, explain, read string, parameters searchParameters,
 	settings ...string) json.RawMessage {
 	t.Helper()
@@ -878,13 +880,14 @@ func explainBM25Read(t testing.TB, ctx context.Context, database *store.Store, e
 	if err != nil {
 		t.Fatalf("read %q: %v", parameters.text, err)
 	}
+	names := namesForTest(t, ctx, tx, parameters, engine)
 	for _, setting := range append(slices.Clone(settings), searchBM25ReadPlanSettings) {
 		if _, err := tx.Exec(ctx, setting); err != nil {
 			t.Fatalf("%s: %v", setting, err)
 		}
 	}
 	var raw []byte
-	if err := tx.QueryRow(ctx, explain+read, searchBM25ReadArguments(parameters, engine, parameters.statements().bm25ReadNames)...).Scan(&raw); err != nil {
+	if err := tx.QueryRow(ctx, explain+read, searchBM25ReadArguments(parameters, engine, names, parameters.statements().bm25ReadUses)...).Scan(&raw); err != nil {
 		t.Fatalf("explain the bm25 read for %q: %v", parameters.text, err)
 	}
 	if _, err := tx.Exec(ctx, searchBM25ReadPlanReset); err != nil {
@@ -899,6 +902,21 @@ func readBM25ForTest(ctx context.Context, tx pgx.Tx, parameters searchParameters
 		return searchBM25Read{}, err
 	}
 	return readBM25(ctx, tx, parameters, bound)
+}
+
+// namesForTest is parameters.names where it is set, and otherwise the names statement's answer
+// for parameters' search, whose query engine read, run on querier as runSearch runs it on the pool
+// (readSearchNames).
+func namesForTest(t testing.TB, ctx context.Context, querier searchQuerier, parameters searchParameters, engine searchEngine) searchNames {
+	t.Helper()
+	if parameters.names != nil {
+		return *parameters.names
+	}
+	names, err := readSearchNames(ctx, querier, parameters, engine, parameters.statements().bm25ReadUses.names)
+	if err != nil {
+		t.Fatalf("read the names of %q: %v", parameters.text, err)
+	}
+	return names
 }
 
 // searchItemsPlanNode is what the bm25 plan assertions read of one plan node: the relation it
@@ -984,57 +1002,57 @@ func throughSearchItemsSearch(bitmap searchItemsPlanNode) bool {
 // requireBM25ReadThroughItsIndexes holds the plan of a bm25 read of a query with words
 // (bm25ReadPlan) to the reads of search_items that rank by BM25, one for each kind and list the
 // read takes (searchBM25ReadSQL): for each kind of kinds, the candidate kinds the search reads, an
-// index scan of that kind's index for the body list and, for a kind with a name, one of that kind's
-// name index for the title list, each carrying the ordering it answers its matches in, which is the
-// ranked top-k scan the read is a statement of its own for. Where the search asks for a kind with
-// a name, the title list's other reads are held too: the Boolean scans of the name index over every
-// kind that find the few names holding every word (searchBM25EveryWordNames), each through its
-// index condition, and the one read of those rows by ctid (searchBM25FewTitlesScan). Beside them
-// is one read of a candidate's text by its ctid (aliased candidate_text), which the candidate's
-// score is computed from. There is no other read of the table: the index over every kind's text
-// lends its statistics to the read's order and is scanned by none, and the newest items a query of
-// conditions alone reads are no read of a query with words.
+// index scan of that kind's index for the body list, each carrying the ordering it answers its
+// matches in, which is the ranked top-k scan the read is a statement of its own for. Where the
+// search asks for a kind with a name, the title list's reads are held too: one read by ctid of the
+// few rows whose names match, which the names statement found (searchBM25FewTitlesScan), and,
+// where more names match than a title scan keeps, which the names statement's answer binds as a
+// literal the planner reads, an index scan of each such kind's name index too
+// (searchBM25RankedTitleScan); a plan of the few names holds none of those, and one of many names
+// holds every one. Beside them is one read of a candidate's text by its ctid (aliased
+// candidate_text), which the candidate's score is computed from. There is no other read of the
+// table: the index over every kind's text lends its statistics to the read's order and is scanned
+// by none, and the newest items a query of conditions alone reads are no read of a query with
+// words.
 func requireBM25ReadThroughItsIndexes(t testing.TB, name string, plan json.RawMessage, kinds searchKinds) {
 	t.Helper()
-	var want []string
+	var bodies, titles []string
 	named := false
 	for index, kind := range searchIndexedKinds {
 		if kinds&(1<<index) != 0 {
 			continue
 		}
-		want = append(want, searchBM25KindIndex(kind))
+		bodies = append(bodies, searchBM25KindIndex(kind))
 		if searchBM25Named(kind) {
 			named = true
-			want = append(want, searchBM25KindNameIndex(kind))
+			titles = append(titles, searchBM25KindNameIndex(kind))
 		}
 	}
-	slices.Sort(want)
+	few, many := slices.Sorted(slices.Values(bodies)), slices.Sorted(slices.Values(slices.Concat(bodies, titles)))
 	var got []string
-	everyWord, byCtid, texts := 0, 0, 0
+	byCtid, texts := 0, 0
 	for _, read := range searchItemsReads(t, plan) {
 		switch {
 		case read.NodeType == "Index Scan" && strings.Contains(read.OrderBy, "<@>"):
 			got = append(got, read.Index)
-		case named && read.NodeType == "Index Scan" && read.Index == searchBM25NameIndex && strings.Contains(read.IndexCond, "@@"):
-			everyWord++
 		case read.NodeType == "Tid Scan" && read.Alias == "candidate_text":
 			texts++
 		case named && read.NodeType == "Tid Scan":
 			byCtid++
 		default:
 			t.Errorf("%s's bm25 read reads search_items by a %s of %q under %q ordered by %q, want an Index Scan ordered by its BM25 score, "+
-				"for the title list a Boolean scan of %s or a read by ctid, or a read of a candidate's text by ctid:\n%s",
-				name, read.NodeType, read.Index, read.IndexCond, read.OrderBy, searchBM25NameIndex, explaintest.Outline(t, plan))
+				"for the title list's few names a read by ctid, or a read of a candidate's text by ctid:\n%s",
+				name, read.NodeType, read.Index, read.IndexCond, read.OrderBy, explaintest.Outline(t, plan))
 		}
 	}
 	slices.Sort(got)
-	if !slices.Equal(got, want) {
-		t.Errorf("%s's bm25 read reads search_items through %q, want %q, one ordered scan for each list:\n%s",
-			name, got, want, explaintest.Outline(t, plan))
+	if !slices.Equal(got, few) && !slices.Equal(got, many) {
+		t.Errorf("%s's bm25 read reads search_items through %q, want %q, one ordered scan for each body list, or %q with one for each title list too:\n%s",
+			name, got, few, many, explaintest.Outline(t, plan))
 	}
-	if named && (everyWord == 0 || byCtid != 1) {
-		t.Errorf("%s's bm25 read holds %d Boolean scans of %s and %d reads by ctid, want the title list's few names read through "+
-			"at least one such scan and read once by ctid:\n%s", name, everyWord, searchBM25NameIndex, byCtid, explaintest.Outline(t, plan))
+	if named && byCtid != 1 {
+		t.Errorf("%s's bm25 read holds %d reads by ctid, want the title list's few names read once by ctid:\n%s",
+			name, byCtid, explaintest.Outline(t, plan))
 	}
 	if texts != 1 {
 		t.Errorf("%s's bm25 read holds %d reads of a candidate's text by ctid, want one, which its score is computed from:\n%s",
@@ -1191,7 +1209,7 @@ func TestBM25ReadArgumentsMatchEveryBuildStep(t *testing.T) {
 				if read == "" {
 					continue
 				}
-				arguments := searchBM25ReadArguments(parameters, searchEngine{ranked: "orrery"}, statements.bm25ReadNames)
+				arguments := searchBM25ReadArguments(parameters, searchEngine{ranked: "orrery"}, searchNames{score: "orrery"}, statements.bm25ReadUses)
 				if !matches(read, len(arguments)-1) {
 					t.Fatalf("step %d kinds %d %s: %d bound arguments do not match SQL placeholders", step, kinds, variant.name, len(arguments)-1)
 				}

@@ -44,27 +44,14 @@ func SearchNameOfIssue(key, title string) string {
 	return SearchNameWords(key + " " + title)
 }
 
-// SearchNameOfDocument is a document's name field: the words of its name with the name's
-// extension left out, then the words of its slug with that same extension left out of its end,
-// and the slug's words left out where they are the name's. A slug model.ArtifactSlug made from
-// the name spells the extension as its last word (`infra-controller.md` is
-// `infra-controller-md`), so a document named for a file and a document named in words give one
-// name: SearchNameOfDocument("infra-controller.md", "infra-controller-md") and
-// SearchNameOfDocument("Infra_Controller", "infra-controller") are both `infra controller`.
-func SearchNameOfDocument(name, slug string) string {
-	stem, extension := documentNameExtension(name)
-	nameWords := SearchNameWords(stem)
-	slugWords := SearchNameWords(slug)
-	if extension != "" {
-		slugWords = strings.TrimSuffix(slugWords, " "+extension)
-	}
-	switch {
-	case slugWords == "" || slugWords == nameWords:
-		return nameWords
-	case nameWords == "":
-		return slugWords
-	}
-	return nameWords + " " + slugWords
+// SearchNameOfDocument is a document's name field: the words of its name with the name's extension
+// left out, so a document named for a file and a document named in words give one name:
+// SearchNameOfDocument("infra-controller.md") and SearchNameOfDocument("Infra_Controller") are both
+// `infra controller`. Its slug is no part of it: a rename leaves the slug as it was, and a name
+// match is to read the name the document has now, not the words of a name it had.
+func SearchNameOfDocument(name string) string {
+	stem, _ := documentNameExtension(name)
+	return SearchNameWords(stem)
 }
 
 // documentNameExtension splits a document's name at its extension, answering the name before it
@@ -135,10 +122,11 @@ type searchItemSource struct {
 // the functions that make the kind's search column today, and each vector the vector today's arm
 // of the kind matches, copied as it stands: an issue's, a comment's, an ask's and a message's is
 // the item's own search column, and a document's is its document_search vector, the whole vector
-// of its latest version's markdown. A document's name and slug are in its text and its name, and
-// not in its vector, as they are not in the vector today's arm matches: a vector of the two
-// beside the markdown would pass Postgres's 1 MB limit where the markdown's alone does not, and
-// search_vector would then keep only the markdown's first half. A strict function is never handed
+// of its latest version's markdown. A document's name and slug are in its text, its name alone is
+// its name field (SearchNameOfDocument), and neither is in its vector, as they are not in the
+// vector today's arm matches: a vector of the two beside the markdown would pass Postgres's 1 MB
+// limit where the markdown's alone does not, and search_vector would then keep only the markdown's
+// first half. A strict function is never handed
 // a null: a null spec is the empty spec, a null markdown the empty markdown, and a null vector
 // the empty vector.
 var searchItemSources = withSearchItemStatements([]searchItemSource{
@@ -158,7 +146,7 @@ var searchItemSources = withSearchItemStatements([]searchItemSource{
 		kind: "document",
 		selected: `
 		select a.id::text, a.project_key, a.issue_key, a.created_by::text, d.created_at, 'artifact', a.ref_key,
-		       a.name, a.slug,
+		       a.name, '',
 		       search_text(a.name) || ' ' || search_text(a.slug) || E'\n' || search_document_text(coalesce(v.markdown, '')),
 		       coalesce(d.search, ''::tsvector)::text
 		  from artifacts a
@@ -167,7 +155,7 @@ var searchItemSources = withSearchItemStatements([]searchItemSource{
 		  join artifact_versions v on v.artifact_id = a.id and v.number = d.number`,
 		filter: `a.kind = 'doc'`,
 		key:    "a.id", keyType: "uuid",
-		nameParts: SearchNameOfDocument,
+		nameParts: func(name, _ string) string { return SearchNameOfDocument(name) },
 	},
 	{
 		kind: "comment",
