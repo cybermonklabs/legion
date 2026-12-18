@@ -325,6 +325,18 @@ func (r *busRig) store(e busEvent) {
 	r.board.storeEvent(e.Key, e.ID, e.raw())
 }
 
+// storeNext has the fake store, under its id, the event build makes of key at the issue's next
+// sequence (liveDispatch.storeAtNext), after every event of key already stored or appended, the
+// daemon's own status writes among them, and answers that event.
+func (r *busRig) storeNext(key string, build func(seq int64) busEvent) busEvent {
+	var e busEvent
+	r.board.storeAtNext(key, func(seq int64) (int64, json.RawMessage) {
+		e = build(seq)
+		return e.ID, e.raw()
+	})
+	return e
+}
+
 // dispatchSubject is the subject Dispatch's outbox publishes an event of type typ of key on.
 func dispatchSubject(key, typ string) string {
 	return "notifications.dispatch.issue." + key + "." + typ
