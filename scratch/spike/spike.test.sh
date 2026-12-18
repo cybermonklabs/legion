@@ -96,7 +96,14 @@ try hostnet-inspect docker inspect -f '{{.HostConfig.NetworkMode}} {{.HostConfig
 try egress-test curl -sS -m 5 -o /dev/null -w '%{http_code}\n' http://1.1.1.1/
 try egress-hostnet docker run --rm --network host "$SPIKE_BUSYBOX" wget -T 5 -q -O /dev/null http://1.1.1.1/
 try egress-bridge docker run --rm "$SPIKE_BUSYBOX" wget -T 5 -q -O /dev/null http://1.1.1.1/
-try loopback-out-of-range docker run --rm --network host "$SPIKE_BUSYBOX" wget -T 5 -q -O /dev/null http://127.0.0.1:80/
+# A listener on a loopback port below the local port range, which the closed cgroup refuses on
+# loopback: from the test and from a host-network container.
+python3 -u -m http.server 8099 --bind 127.0.0.1 --directory "$tree" > "$out/http-8099.log" 2>&1 &
+pids+=($!)
+sleep 1
+try low-port-from-test curl -sS -m 5 -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8099/index.html
+try low-port-from-hostnet docker run --rm --network host "$SPIKE_BUSYBOX" wget -T 5 -q -O /dev/null http://127.0.0.1:8099/index.html
+try low-port-listener cat "$out/http-8099.log"
 
 # The e2e harness's Postgres: bridged, --user postgres, its socket directory a bind mount of a
 # directory under TEST_TMPDIR, no TCP address.
