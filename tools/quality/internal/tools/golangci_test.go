@@ -70,12 +70,12 @@ func golangciModuleFile(require, extra string) string {
 	return "module example.com/server\n\ngo 1.22\n" + require + extra
 }
 
-// TestIntegrationGolangciPlanWidensToTheWholeModuleOnlyWhereItsBuildListMoved: a change of a
-// go.mod or go.sum that leaves what the module builds against as it was reads no package and is
-// settled, so the report does not read it as a tool that read nothing; one that moves a
-// requirement, the go directive or a replacement reads the whole module, which on this
-// repository's two large modules is every package of both sides.
-func TestIntegrationGolangciPlanWidensToTheWholeModuleOnlyWhereItsBuildListMoved(t *testing.T) {
+// TestIntegrationGolangciPlanWidensToTheWholeModuleOnlyWhereItsModuleFileChanged: a change of a
+// go.mod or go.sum that leaves `go mod edit -json` printing what it printed before, such as a
+// comment, reads no package and is settled, so the report does not read it as a tool that read
+// nothing; a change that prints anything else, the module's own path included, reads the whole
+// module, which on this repository's two large modules is every package of both sides.
+func TestIntegrationGolangciPlanWidensToTheWholeModuleOnlyWhereItsModuleFileChanged(t *testing.T) {
 	requireTools(t, "go", "git")
 	const require = "require example.com/dep v1.2.3\n"
 	base := golangciModuleFile(require, "")
@@ -85,6 +85,7 @@ func TestIntegrationGolangciPlanWidensToTheWholeModuleOnlyWhereItsBuildListMoved
 	}{
 		{"a comment", golangciModuleFile(require, "\n// the module of the server\n"), "dep sums\n", nil},
 		{"an unchanged go.mod beside a new sum", base, "dep sums\nmore sums\n", nil},
+		{"the module path renamed", "module example.com/daemon\n\ngo 1.22\n" + require, "dep sums\n", []string{"server/..."}},
 		{"a requirement moved", golangciModuleFile("require example.com/dep v1.2.4\n", ""), "dep sums\n", []string{"server/..."}},
 		{"a requirement added", golangciModuleFile(require+"require example.com/other v0.1.0\n", ""), "dep sums\n", []string{"server/..."}},
 		{"the go directive moved", "module example.com/server\n\ngo 1.23\n" + require, "dep sums\n", []string{"server/..."}},

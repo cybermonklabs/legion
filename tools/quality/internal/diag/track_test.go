@@ -97,3 +97,21 @@ func TestCompareLinesCountsFindingsNoneOfWhichIsShared(t *testing.T) {
 		t.Fatalf("with the head finding Shared: new, fixed, unchanged = %v, want [1 1 0]", got)
 	}
 }
+
+// TestCompareLinesReadsAnAnchorNoDetailSettlesAsNoNewFinding: a third callback of the name holds
+// the detail the edited one had, so a Detail no longer says which callback a finding is of, and
+// the dependency edit reads the same as a move between the two. The head finding is then not new.
+// The control is the same edit where each detail names one callback: the head finding is another
+// callback's, and reads as one fixed and one new.
+func TestCompareLinesReadsAnAnchorNoDetailSettlesAsNoNewFinding(t *testing.T) {
+	base := []diag.Finding{siblings(fn(3, 80, "…, [first]"), "…, [first]", "…, [first]", "…, [second]")}
+	head := []diag.Finding{siblings(fn(3, 80, "…, [second]"), "…, [second]", "…, [first]", "…, [second]")}
+	if got := counts(diag.CompareLines(base, head, nil, nil)); got != [3]int{0, 0, 1} {
+		t.Errorf("with a shared detail: new, fixed, unchanged = %v, want [0 0 1]", got)
+	}
+	base = []diag.Finding{siblings(fn(3, 80, "…, [first]"), "…, [first]", "…, [second]")}
+	head = []diag.Finding{siblings(fn(3, 80, "…, [second]"), "…, [first]", "…, [second]")}
+	if got := counts(diag.CompareLines(base, head, nil, nil)); got != [3]int{1, 1, 0} {
+		t.Errorf("with a detail of each callback: new, fixed, unchanged = %v, want [1 1 0]", got)
+	}
+}

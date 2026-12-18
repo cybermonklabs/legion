@@ -1112,3 +1112,30 @@ func TestIntegrationBiome(t *testing.T) {
 		t.Fatalf("head findings %+v, want %+v", after.Findings, want)
 	}
 }
+
+// TestBiomeRealEditingAnEffectWhoseDependenciesASiblingSharesAddsNoFinding: a third callback of
+// the name holds the dependency array the long one had, so the array no longer says which
+// callback a finding is of: the long callback taking the array of the one clean sibling reads
+// the same as a move between the two, and the comparison adds no new finding there (diag's
+// ambiguous). The control is the same edit with each array of one callback, where the head
+// finding is the other callback's, and the trade's reading stands.
+func TestBiomeRealEditingAnEffectWhoseDependenciesASiblingSharesAddsNoFinding(t *testing.T) {
+	r := biomeInstalled(t)
+	long := func(arguments string) string {
+		return biomeHeavy("  ", "useEffect((): number =>", arguments+");", false)
+	}
+	const cleanFirst = "  useEffect(() => 0, [first]);\n"
+	const cleanSecond = "  useEffect(() => 0, [second]);\n"
+	base := biomeEffects(long(", [first]"), cleanFirst, cleanSecond)
+	head := biomeEffects(long(", [second]"), cleanFirst, cleanSecond)
+	delta, before, after := biomeCompare(t, r, base, head)
+	if got := biomeCounts(delta); got[0] != 0 {
+		t.Errorf("with a sibling of the same array: new, fixed, unchanged = %v, want no new finding; before %+v; after %+v", got, before, after)
+	}
+	// The control: with each array of one callback, the trade still reads as new and fixed.
+	traded, _, _ := biomeCompare(t, r, biomeEffects(long(", [first]"), cleanSecond),
+		biomeEffects(cleanFirst, long(", [second]")))
+	if got := biomeCounts(traded); got != [3]int{2, 2, 1} {
+		t.Fatalf("the trade reads %v, want [2 2 1]", got)
+	}
+}

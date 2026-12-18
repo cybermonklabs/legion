@@ -22,7 +22,10 @@ type LineMap func(path string, line int) (int, bool)
 // pass. Those are followed through the change instead (track): a base finding is unchanged where
 // lines moves its lines into a head finding of that key whose Detail can name the same thing
 // (alike). Detail splits no key, since a change may edit it while the function it names stays as
-// it was.
+// it was. Where a Detail does not say which thing a finding is of, because two things of one
+// anchor carry the same Detail (ambiguous), no reading of the lines can be told from another, so
+// those findings are counted as a multiset instead: the anchor then adds a new finding only where
+// the head holds more findings of it than the base does.
 func CompareLines(base, head []Finding, renames map[string]string, lines LineMap) Delta {
 	base, head = sorted(base), sorted(head)
 	mapped := make([]Finding, len(base))
@@ -48,7 +51,7 @@ func CompareLines(base, head []Finding, renames map[string]string, lines LineMap
 	matchedBase, matchedHead := make([]bool, len(base)), make([]bool, len(head))
 	for key, bs := range baseOf {
 		hs := headOf[key]
-		if tracked[key] {
+		if tracked[key] && !ambiguous(mapped, bs) && !ambiguous(head, hs) {
 			track(mapped, head, bs, hs, lines, matchedBase, matchedHead)
 			continue
 		}
@@ -175,4 +178,28 @@ func another(base, head Finding) bool {
 		return false
 	}
 	return slices.Contains(base.Siblings, head.Detail) && slices.Contains(head.Siblings, base.Detail)
+}
+
+// ambiguous reports whether the Detail of any of the findings idx of one key leaves open which
+// thing of its anchor that finding is of, because another thing of the anchor carries the same
+// Detail. Two callbacks of one name passed the same dependency array carry one Detail between
+// them, so a finding of either reads the same, and a change that edits one cannot be told from a
+// change that moved the other.
+func ambiguous(findings []Finding, idx []int) bool {
+	for _, i := range idx {
+		f := findings[i]
+		if len(f.Siblings) == 0 {
+			continue
+		}
+		shares := 0
+		for _, sibling := range f.Siblings {
+			if sibling == f.Detail {
+				shares++
+			}
+		}
+		if shares > 1 {
+			return true
+		}
+	}
+	return false
 }

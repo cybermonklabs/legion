@@ -53,10 +53,10 @@ func (golangciTool) Configs() []string  { return []string{golangciConfig} }
 
 // Plan maps each changed file of either side to what golangci-lint reads, as a repository path:
 // a Go file to its package directory; a go.mod or go.sum to its whole module (the module's
-// directory and "/...") where the change moved what the module builds against, and to nothing
-// where it did not (golangciBuildListChanged); and a go.work or go.work.sum to every module that
-// go.work uses. A side's modules are that side's go.mod files whose class is go-module; a file in
-// none of them is a file the tool cannot read.
+// directory and "/...") where the change changed what the module file says, as `go mod edit
+// -json` prints it (golangciModuleChanged), and to nothing where it did not; and a go.work or
+// go.work.sum to every module that go.work uses. A side's modules are that side's go.mod files
+// whose class is go-module; a file in none of them is a file the tool cannot read.
 func (golangciTool) Plan(ctx context.Context, env run.Env, base, head []string, _ bool) (run.Plan, error) {
 	units := map[string]bool{}
 	settled := map[string]bool{}
@@ -163,10 +163,10 @@ func golangciPlanFile(ctx context.Context, env run.Env, side, rev string, module
 		units[path.Dir(file)] = true
 		return nil
 	}
-	// A go.mod or go.sum that leaves the module's build list as it was, such as a comment, a
-	// reordering or a tool directive, changes no package's analysis, so it reads no package; one
-	// that moves what the module builds against reads the whole module, both sides of it.
-	changed, err := golangciBuildListChanged(ctx, env, module, file)
+	// A go.mod or go.sum whose change leaves the module file saying the same thing, such as a
+	// comment or a change of spacing, changes no package's analysis, so it reads no package; one
+	// that says anything else reads the whole module, both sides of it.
+	changed, err := golangciModuleChanged(ctx, env, module, file)
 	if err != nil {
 		return err
 	}
@@ -178,14 +178,15 @@ func golangciPlanFile(ctx context.Context, env run.Env, side, rev string, module
 	return nil
 }
 
-// golangciBuildListChanged reports whether the change moved the build list of the module that the
-// changed go.mod or go.sum file belongs to: its go directive, its toolchain, and its requirements,
-// replacements, exclusions and retractions as `go mod edit -json` reads them, each side's go.mod
-// read from its own commit. A go.sum is read through its module's go.mod, which names what the
-// sums are for: a sum of a module the build list does not name changes no analysis. A side whose
+// golangciModuleChanged reports whether the change changed what the go.mod of the module that
+// the changed go.mod or go.sum file belongs to says, as `go mod edit -json` prints it, each
+// side's go.mod read from its own commit: its module path, its go directive, its toolchain, and
+// its requirements, replacements, exclusions and retractions. Only two sides that print the same
+// JSON leave the module settled. A go.sum is read through its module's go.mod, which names what
+// the sums are for: a sum of a module the go.mod does not name changes no analysis. A side whose
 // commit holds no go.mod for the module, which a change that adds or deletes one leaves, counts
-// as a move.
-func golangciBuildListChanged(ctx context.Context, env run.Env, module, file string) (bool, error) {
+// as a change.
+func golangciModuleChanged(ctx context.Context, env run.Env, module, file string) (bool, error) {
 	goMod := path.Join(module, "go.mod")
 	sides := [2]string{}
 	for i, rev := range [2]string{env.Base, env.Head} {
@@ -197,17 +198,20 @@ func golangciBuildListChanged(ctx context.Context, env run.Env, module, file str
 		if !ok {
 			return true, nil
 		}
-		if sides[i], err = golangciBuildList(ctx, env, content); err != nil {
+		if sides[i], err = golangciModuleJSON(ctx, env, content); err != nil {
 			return false, fmt.Errorf("%s at %s, for the changed %s: %w", goMod, rev, file, err)
 		}
 	}
 	return sides[0] != sides[1], nil
 }
 
-// golangciBuildList is what the go.mod content builds against, as one string: the JSON of
-// `go mod edit -json` less its comments and its line order, which the go command writes in a fixed
-// shape, so two sides' strings differ only where the module builds against something else.
-func golangciBuildList(ctx context.Context, env run.Env, content []byte) (string, error) {
+// golangciModuleJSON is what the go.mod content says, as the one string `go mod edit -json`
+// prints for it: the module's own path, its go directive, its toolchain, its requirements,
+// replacements, exclusions and retractions, less the file's comments and its spacing, which the
+// go command writes in a fixed shape. Two sides whose strings are the same say the same thing to
+// every tool that reads the module; any difference at all, the module's own path included, is a
+// change the linter's analysis can see.
+func golangciModuleJSON(ctx context.Context, env run.Env, content []byte) (string, error) {
 	copied, err := os.CreateTemp(env.Temp, "golangci-go.mod-")
 	if err != nil {
 		return "", err
@@ -231,25 +235,10 @@ func golangciBuildList(ctx context.Context, env run.Env, content []byte) (string
 	if out.Exit != 0 {
 		return "", &run.Unreadable{Reason: fmt.Sprintf("go mod edit -json exited %d: %s", out.Exit, lastLines(out.Stderr, 20))}
 	}
-	var parsed struct {
-		Go, Toolchain string
-		Require       []struct {
-			Path, Version string
-			Indirect      bool
-		}
-		Exclude, Retract []struct{ Path, Version, Low, High string }
-		Replace          []struct {
-			Old, New struct{ Path, Version string }
-		}
+	if !json.Valid(out.Stdout) {
+		return "", &run.Unreadable{Reason: "go mod edit -json printed no JSON"}
 	}
-	if err := json.Unmarshal(out.Stdout, &parsed); err != nil {
-		return "", &run.Unreadable{Reason: fmt.Sprintf("go mod edit -json printed no JSON: %v", err)}
-	}
-	list, err := json.Marshal(parsed)
-	if err != nil {
-		return "", err
-	}
-	return string(list), nil
+	return string(bytes.TrimSpace(out.Stdout)), nil
 }
 
 // golangciWhole is the unit of a whole module: its directory and "/...".
