@@ -2341,6 +2341,17 @@ func TestADiagnosisRunsAfterRollbackAndHoldsNoLock(t *testing.T) {
 // span of the subtest's own: such a span would start before testpg.URL makes the subtest's
 // database, which a loaded machine can take most of, and would then end the migration before its
 // cut, or the wait for the watch's readings past the cut before they came.
+//
+// No subtest reads an upper bound on the wall-clock span from its migration's start to the failed
+// attempt's return, because the package promises none: deadlineCleanup sums this package's bounds
+// on the path from the cut, and its own doc says the rollback of the attempt's transaction lies
+// outside them, as the watch's dial and each failed cutting reading do. A loaded machine spends
+// that span, so such a reading reads the machine rather than the cut. What ended the wait is read
+// from the error instead: Exec returns a *LockTimeoutError with RunDeadline true only for SQLSTATE
+// 57014 after the watch sent its cancel (watchExec), so neither the migration's own lock_timeout
+// (55P03, RunDeadline false) nor the subtest's give-up can give that error. The lower bounds here
+// are sound under any load, which only makes a span longer: the cut comes no earlier than the
+// run's budget, and in the late subtest no earlier than the statement that holds no lock.
 func TestARunsBudgetCutCancelsALockWait(t *testing.T) {
 	t.Parallel()
 	const (
@@ -2350,7 +2361,6 @@ func TestARunsBudgetCutCancelsALockWait(t *testing.T) {
 	)
 	t.Run("a lock wait running at the deadline", func(t *testing.T) {
 		t.Parallel()
-		bound := budget + deadlineInterval + deadlineCleanup
 		ctx := testwait.Context(t)
 		url := testpg.URL(t)
 		runner := connect(t, ctx, url)
@@ -2372,7 +2382,7 @@ func TestARunsBudgetCutCancelsALockWait(t *testing.T) {
 		done, _ := retryExec(t, ctx, run, runner, migration)
 		err = testwait.Receive(t, "RetryLockTimeouts to return", done)
 		elapsed := time.Since(began)
-		t.Logf("failed after %s (bound %s): %v", elapsed.Round(time.Millisecond), bound, err)
+		t.Logf("failed after %s: %v", elapsed.Round(time.Millisecond), err)
 		var timedOut *LockTimeoutError
 		if !errors.As(err, &timedOut) || !timedOut.RunDeadline {
 			t.Fatalf("RetryLockTimeouts = %v, want a *LockTimeoutError with RunDeadline true", err)
@@ -2380,9 +2390,9 @@ func TestARunsBudgetCutCancelsALockWait(t *testing.T) {
 		if timedOut.RetryBudget != budget {
 			t.Errorf("timedOut.RetryBudget = %v, want %v", timedOut.RetryBudget, budget)
 		}
-		if elapsed > bound {
-			t.Errorf("failed after %s, past bound %s (budget %s + deadlineInterval %s + deadlineCleanup %s)",
-				elapsed.Round(time.Millisecond), bound, budget, deadlineInterval, deadlineCleanup)
+		if elapsed < budget {
+			t.Errorf("failed after %s, before the run's budget of %s was spent: the watch cancelled a wait before its attempt's cut",
+				elapsed.Round(time.Millisecond), budget)
 		}
 		if timedOut.Wait == nil || timedOut.Wait.Object != "t" || timedOut.Wait.Mode != "AccessExclusiveLock" {
 			t.Errorf("timedOut.Wait = %+v, want AccessExclusiveLock on t", timedOut.Wait)
@@ -2411,7 +2421,6 @@ func TestARunsBudgetCutCancelsALockWait(t *testing.T) {
 
 	t.Run("a lock wait that starts after the deadline", func(t *testing.T) {
 		t.Parallel()
-		bound := lateSleep + deadlineInterval + deadlineCleanup
 		ctx := testwait.Context(t)
 		url := testpg.URL(t)
 		runner := connect(t, ctx, url)
@@ -2439,7 +2448,7 @@ func TestARunsBudgetCutCancelsALockWait(t *testing.T) {
 		done, _ := retryExec(t, ctx, run, runner, migration)
 		err = testwait.Receive(t, "RetryLockTimeouts to return", done)
 		elapsed := time.Since(began)
-		t.Logf("failed after %s (sleep %s, bound %s): %v", elapsed.Round(time.Millisecond), lateSleep, bound, err)
+		t.Logf("failed after %s (sleep %s): %v", elapsed.Round(time.Millisecond), lateSleep, err)
 		var timedOut *LockTimeoutError
 		if !errors.As(err, &timedOut) || !timedOut.RunDeadline {
 			t.Fatalf("RetryLockTimeouts = %v, want a *LockTimeoutError with RunDeadline true", err)
@@ -2447,10 +2456,6 @@ func TestARunsBudgetCutCancelsALockWait(t *testing.T) {
 		if elapsed < lateSleep {
 			t.Errorf("failed after %s, before pg_sleep(%s) finished: the watch interrupted work that was not waiting on a lock",
 				elapsed.Round(time.Millisecond), lateSleep)
-		}
-		if elapsed > bound {
-			t.Errorf("failed after %s, past bound %s (sleep %s + deadlineInterval %s + deadlineCleanup %s)",
-				elapsed.Round(time.Millisecond), bound, lateSleep, deadlineInterval, deadlineCleanup)
 		}
 		if timedOut.Wait == nil || timedOut.Wait.Object != "t" {
 			t.Errorf("timedOut.Wait = %+v, want wait on t", timedOut.Wait)
@@ -2621,7 +2626,6 @@ func TestARunsBudgetCutCancelsALockWait(t *testing.T) {
 
 	t.Run("a wait for share row exclusive while holding access exclusive is cancelled", func(t *testing.T) {
 		t.Parallel()
-		bound := budget + deadlineInterval + deadlineCleanup
 		ctx := testwait.Context(t)
 		url := testpg.URL(t)
 		runner := connect(t, ctx, url)
@@ -2651,14 +2655,14 @@ create table asks (id int primary key)`); err != nil {
 		done, _ := retryExec(t, ctx, run, runner, migration)
 		err = testwait.Receive(t, "RetryLockTimeouts to return", done)
 		elapsed := time.Since(began)
-		t.Logf("failed after %s (bound %s): %v", elapsed.Round(time.Millisecond), bound, err)
+		t.Logf("failed after %s: %v", elapsed.Round(time.Millisecond), err)
 		var timedOut *LockTimeoutError
 		if !errors.As(err, &timedOut) || !timedOut.RunDeadline {
 			t.Fatalf("RetryLockTimeouts = %v, want a *LockTimeoutError with RunDeadline true", err)
 		}
-		if elapsed > bound {
-			t.Errorf("failed after %s, past bound %s (budget %s + deadlineInterval %s + deadlineCleanup %s)",
-				elapsed.Round(time.Millisecond), bound, budget, deadlineInterval, deadlineCleanup)
+		if elapsed < budget {
+			t.Errorf("failed after %s, before the run's budget of %s was spent: the watch cancelled a wait before its attempt's cut",
+				elapsed.Round(time.Millisecond), budget)
 		}
 		if timedOut.Wait == nil || timedOut.Wait.Object != "graph_nodes" || timedOut.Wait.Mode != "ShareRowExclusiveLock" {
 			t.Errorf("timedOut.Wait = %+v, want ShareRowExclusiveLock on graph_nodes", timedOut.Wait)
