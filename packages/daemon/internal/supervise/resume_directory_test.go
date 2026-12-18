@@ -103,6 +103,7 @@ func resumedFile(call fake.Call) bool {
 // would register the fresh agent stale, and the stale relaunch's refused Resume would loop, each
 // pass charged, until the claim failed.
 func TestAResumeRefusedForAnUnknownResumeDirectoryStartsOneFreshAgentAndNoLoop(t *testing.T) {
+	t.Parallel()
 	t.Run("a stale-plugin relaunch of a claim that records a file", func(t *testing.T) {
 		r := newByIDRig(t, queuedClaim(), func(h *harness) { h.deps.PluginRelaunchable = true })
 		r.reach(StateIdle)

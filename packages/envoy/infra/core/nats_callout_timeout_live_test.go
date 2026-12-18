@@ -60,7 +60,10 @@ func TestACalloutAnswerInsideTheRenderedTimeoutAdmitsTheClient(t *testing.T) {
 			uri := rig.startOn(t, text, row.delay)
 			before := rig.requests.Load()
 			start := time.Now()
-			conn, err := testnats.ConnectSeed(t, uri, "", natsgo.Token(sessionToken), natsgo.Timeout(time.Duration(timeout+5)*time.Second))
+			// ConnectSeed's own connect timeout, which the test's deadline sets: the server's verdict,
+			// its admission or its refusal at the rendered timeout, decides the row, not the client
+			// giving up first.
+			conn, err := testnats.ConnectSeed(t, uri, "", natsgo.Token(sessionToken))
 			require.NoError(t, err, "the auth service's configured callback-to-publish target was %s against the rendered timeout of %d s, and the client was refused after %s",
 				row.delay, timeout, time.Since(start).Round(100*time.Millisecond))
 			conn.Close()

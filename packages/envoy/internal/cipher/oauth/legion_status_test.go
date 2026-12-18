@@ -29,9 +29,10 @@ import (
 // account, daemon, read and sign-in entries. Each one mints a token whose session name looks like a
 // Legion daemon's or a Legion role's, and none of them is a daemon's entry.
 const (
-	// legionStatusScope is the OAuth scope that lets a token write a Legion issue's status. The
-	// test spells the word out, so it holds the word on the wire and not a constant beside it.
-	legionStatusScope = "legion-status"
+	// scopeLegionStatus is the OAuth scope of a Legion daemon's own token, which proves that token
+	// to Dispatch for the records the daemon writes of an issue. The test spells the word out, so
+	// it holds the word on the wire and not a constant beside it.
+	scopeLegionStatus = "legion-status"
 	// otherProjectAccount's entry names the project OTHERP and fixes no session, so its pod
 	// names its session in the request.
 	otherProjectAccount = "system:serviceaccount:example-ns:example-otherp"
@@ -53,8 +54,9 @@ const (
 
 // TestTheBrokerGivesLegionStatusToTheDaemonAlone: the broker grants the OAuth scope legion-status
 // to one kind of token alone. An account entry mints it when the entry names a project and fixes
-// the session legion-daemon:<that project>, as a Legion daemon's entry does. Dispatch lets a token
-// that holds the scope write a Legion issue's status, so no other token may hold it. Each row
+// the session legion-daemon:<that project>, as a Legion daemon's entry does. Dispatch reads the
+// scope as the proof of the daemon's own token for its step records, its plans and its role-holder
+// publications, so no other token may hold it. Each row
 // below is one other entry or trade. Some fix a daemon's name for another project or for no
 // project, or under an entry that is not an account's. Each of them mints a token that holds no
 // scope. The read entry's token holds read alone, and so does the daemon's own token when its
@@ -108,7 +110,7 @@ func TestTheBrokerGivesLegionStatusToTheDaemonAlone(t *testing.T) {
 			trade: func(t *testing.T, key *ecdsa.PrivateKey) string {
 				return f.exchanged(t, exchangeForm(f.podTokenOf(t, daemonAccount, "pod-uid-daemon"), oauthwire.SubjectTokenTypeKubernetes, ""), key)
 			},
-			scope: legionStatusScope,
+			scope: scopeLegionStatus,
 			caller: ciphertoken.Caller{Session: daemonSession, Person: person, Projects: []string{project},
 				ProjectScope: ciphertoken.ProjectScopeNamed, LegionStatus: true}},
 		{name: "the daemon's entry, whose trade asks for read",
@@ -178,10 +180,10 @@ func TestTheBrokerGivesLegionStatusToTheDaemonAlone(t *testing.T) {
 	t.Run("the daemon's entry, whose request names legion-status in its scope parameter", func(t *testing.T) {
 		before := f.count(t, "oauth_access_tokens")
 		asked := exchangeForm(f.podTokenOf(t, daemonAccount, "pod-uid-daemon"), oauthwire.SubjectTokenTypeKubernetes, "")
-		asked.Set("scope", legionStatusScope)
+		asked.Set("scope", scopeLegionStatus)
 		status, body := f.exchange(t, asked, newKey(t))
 		if status != http.StatusBadRequest || body["error"] != "invalid_scope" || body["access_token"] != nil {
-			t.Fatalf("an exchange naming the scope %s = %d %v, want 400 invalid_scope and no access token", legionStatusScope, status, body)
+			t.Fatalf("an exchange naming the scope %s = %d %v, want 400 invalid_scope and no access token", scopeLegionStatus, status, body)
 		}
 		if after := f.count(t, "oauth_access_tokens"); after != before {
 			t.Fatalf("access tokens after the refused exchange = %d, want the %d there were", after, before)

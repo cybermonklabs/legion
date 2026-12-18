@@ -1,0 +1,9 @@
+kind: Fixed
+body: >-
+  `legion gh` no longer has a data race when it runs the leak guard's own visibility read. It
+  recorded the read's kind on its call after the read's GitHub relay had started serving, while the
+  relay reads that kind for each request it counts; the kind is now written under the call's lock.
+  A `-race` build of `legion` reported the race and exited 66 in the gh-relay tests.
+time: 2026-12-12T23:37:39Z
+custom:
+    Issue: pr9318

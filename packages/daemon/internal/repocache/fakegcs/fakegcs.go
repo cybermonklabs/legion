@@ -145,7 +145,7 @@ type Request struct {
 
 // Server is the double, an http.Handler. New makes one, and Serve serves it on a listener the
 // caller holds: a test passes a loopback listener from the module's own helper
-// (testnats.ListenLoopback), and cmd/fakegcs one it binds itself.
+// (testport.ListenLoopback), and cmd/fakegcs one it binds itself.
 //
 // Its fault switches are for tests of the cache's and the fetch's own refusals: FailUpload and
 // FailDelete make a later request answer an error, HoldNext stops an upload before its object

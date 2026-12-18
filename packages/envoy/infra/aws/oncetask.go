@@ -25,19 +25,11 @@ const (
 	waiterMinutes           = 10
 )
 
-// passingExit is a non-zero container exit the script passes while onlyIf, a shell test, succeeds;
-// describedAs completes "passes only while ...".
-type passingExit struct {
-	code        int
-	onlyIf      string
-	describedAs string
-}
-
 // onceTask is what runOnceScript runs: one task of taskDefinitionArn on cluster in subnets and
 // securityGroup. containerName's log stream is the one a failure names (each container's
 // awslogs-stream-prefix is its own name); exitContainer selects the container whose exit code
-// decides, the first container when empty; otherContainers' streams are named too. printLog prints
-// containerName's stream once the task stops; waitMinutes re-enters the waiter past its ten minutes.
+// decides, the first container when empty; otherContainers' streams are named too. waitMinutes
+// re-enters the waiter past its ten minutes.
 type onceTask struct {
 	cluster, taskDefinitionArn string
 	subnets                    []string
@@ -46,9 +38,7 @@ type onceTask struct {
 	region                     string
 	exitContainer              string
 	otherContainers            []string
-	printLog                   bool
 	waitMinutes                int
-	passing                    *passingExit
 }
 
 // pyRepr is Python's repr of s for the strings these scripts splice in: s in single quotes. A
@@ -63,8 +53,7 @@ func pyRepr(s string) string {
 	return "'" + s + "'"
 }
 
-// runOnceScript returns the bash that runs t once and fails on a non-zero exit t.passing does not
-// pass.
+// runOnceScript returns the bash that runs t once and fails on a non-zero exit.
 func runOnceScript(t onceTask) string {
 	runTask := "aws ecs run-task --cluster " + pyRepr(t.cluster) + " --task-definition " + pyRepr(t.taskDefinitionArn) +
 		" --launch-type FARGATE --network-configuration 'awsvpcConfiguration={subnets=[" + strings.Join(t.subnets, ",") +
@@ -96,32 +85,6 @@ func runOnceScript(t onceTask) string {
 			"done",
 		}
 	}
-	var logLines []string
-	if t.printLog {
-		logLines = []string{
-			`log_stream="` + t.containerName + "/" + t.containerName + `/${task_arn##*/}"`,
-			"log_stderr=$(mktemp)",
-			`trap 'rm -f "$log_stderr"' EXIT`,
-			"events=''",
-			"previous=''",
-			"for attempt in $(seq 1 12); do",
-			"  if read_events=$(aws logs get-log-events --log-group-name " + pyRepr(t.logGroup) + ` --log-stream-name "$log_stream" --start-from-head --region ` + pyRepr(t.region) + ` --query 'events[*].[message]' --output text 2>"$log_stderr") && [ -n "$read_events" ]; then`,
-			"    events=$read_events",
-			`    if [ "$events" = "$previous" ]; then`,
-			"      break",
-			"    fi",
-			"    previous=$events",
-			"  fi",
-			"  sleep 5",
-			"done",
-			`echo "== ` + t.containerName + " output (aws logs get-log-events " + pyRepr(t.logGroup) + ` $log_stream)"`,
-			`if [ -n "$events" ]; then`,
-			`  printf '%s\n' "$events"`,
-			"else",
-			`  echo "<no log events were delivered within 60 s; the last read said: $(cat "$log_stderr")>"`,
-			"fi",
-		}
-	}
 	lines := []string{
 		"set -euo pipefail",
 		"run_task_stderr=$(mktemp)",
@@ -139,34 +102,14 @@ func runOnceScript(t onceTask) string {
 		`test -n "$task_arn" && test "$task_arn" != None`,
 	}
 	lines = append(lines, waitLines...)
-	lines = append(lines, logLines...)
-	lines = append(lines, `exit_code="$(aws ecs describe-tasks --cluster `+pyRepr(t.cluster)+` --tasks "$task_arn" --region `+pyRepr(t.region)+" --query "+pyRepr(exitQuery)+` --output text)"`)
-	if p := t.passing; p != nil {
-		lines = append(lines,
-			fmt.Sprintf(`if [ "$exit_code" = %d ]; then`, p.code),
-			"  if "+p.onlyIf+"; then",
-			`    echo "`+t.containerName+` exited $exit_code while `+p.describedAs+`: this run reports it and passes" >&2`,
-			"    exit 0",
-			"  fi",
-			`  echo "`+t.containerName+` exited $exit_code, which passes only while `+p.describedAs+`" >&2`,
-			"fi",
-		)
-	}
 	lines = append(lines,
+		`exit_code="$(aws ecs describe-tasks --cluster `+pyRepr(t.cluster)+` --tasks "$task_arn" --region `+pyRepr(t.region)+" --query "+pyRepr(exitQuery)+` --output text)"`,
 		`if [ "$exit_code" != 0 ]; then`,
 		`  echo "`+t.containerName+` exited $exit_code; container output: aws logs tail `+pyRepr(t.logGroup)+" --log-stream-names "+strings.Join(streams, " ")+" --region "+pyRepr(t.region)+`" >&2`,
 		"  exit 1",
 		"fi",
 	)
 	return strings.Join(lines, "\n")
-}
-
-// whileNoTaskRuns passes the census's refusal (exit 1) only while no task of family runs on
-// cluster: a planned stop. A read that fails leaves the test false, so the refusal still fails.
-func whileNoTaskRuns(cluster, family, region string) *passingExit {
-	running := "aws ecs list-tasks --cluster " + core.ShellQuote(cluster) + " --family " + core.ShellQuote(family) +
-		" --region " + core.ShellQuote(region) + " --query 'length(taskArns)' --output text"
-	return &passingExit{code: 1, onlyIf: `[ "$(` + running + `)" = 0 ]`, describedAs: "no Dispatch task runs"}
 }
 
 // startIfStoppedScript starts service, which someone scaled to zero, with a new deployment, and
