@@ -72,10 +72,9 @@ export function useTableRecovery(project: string, report: (text: string | undefi
     const observeRows = () => {
       const rows = writes.rows();
       let ended = false;
-      for (const [id, failure] of failed.current) {
+      for (const failure of failed.current.values()) {
         if (failure.stop === undefined || failure.ended) continue;
-        const row = rows.find((row) => row.id === id);
-        if (row?.status === "refused" && row.refusal === failure.stop) continue;
+        if (writes.refusedWith(failure.stop)) continue;
         // Keep the failure for the eventual outcome, but stop reporting it as soon as
         // Pending changes sends it again or drops it.
         failure.ended = true;

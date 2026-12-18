@@ -193,6 +193,9 @@ function storeOf(tab = keptTab(), login = "alice", files = memoryFiles()) {
 const row = (writes: Writes, index = 0): Write | undefined => writes.rows()[index];
 
 const slot = (key: string) => `dispatch.write:${key}`;
+/** The row id of the kept write `writes` cannot take up under `key`, for its Discard. */
+const unreadId = (writes: Writes, key: string): number =>
+  writes.unreadable().find((row) => row.key === key)?.id ?? -1;
 const stopped = { refusal: { kind: "stopped" }, status: "refused" } as const;
 
 function revise(tab: KeptTab, key: string, change: object): void {
@@ -3239,7 +3242,7 @@ test("a kept write of a kind this build cannot read stays in storage until Disca
     const changed = jest.fn();
     const unsubscribe = writes.subscribe(changed);
     try {
-      expect(writes.discardUnreadable(slot(key))).toBe(true);
+      expect(writes.discardUnreadable(unreadId(writes, key))).toBe(true);
       expect(tab.storage.getItem(slot(key))).toBeNull();
       expect(writes.unreadable()).toEqual([]);
       expect(changed).toHaveBeenCalledTimes(1);
@@ -3274,7 +3277,7 @@ test("resume announces unreadable entries together without replacing the write r
       writes.resume("alice");
       expect(writes.rows()).toBe(rows);
       expect(snapshots).toEqual([[wrongVersion, unknownKind]]);
-      expect(writes.discardUnreadable(slot(unknownKind))).toBe(true);
+      expect(writes.discardUnreadable(unreadId(writes, unknownKind))).toBe(true);
       expect(writes.rows()).toBe(rows);
       expect(snapshots).toEqual([[wrongVersion, unknownKind], [wrongVersion]]);
     } finally {
@@ -3311,7 +3314,7 @@ test("a kept write whose record its kind rejects stays in storage and runs no ki
   expect(send.mock.calls.map(([, bounds]) => bounds.key)).toEqual([sibling]);
   expect(writes.rows().every((write) => write.key !== key)).toBe(true);
   expect(writes.unreadable()).toMatchObject([{ key, reloadable: true }]);
-  expect(writes.discardUnreadable(slot(key))).toBe(true);
+  expect(writes.discardUnreadable(unreadId(writes, key))).toBe(true);
   for (const callback of [restore, resume, started, undone, draft]) {
     expect(callback).not.toHaveBeenCalled();
   }
@@ -3329,7 +3332,7 @@ test("a kept write of another format version stays shown with Reload and Discard
     writes.resume("alice");
     expect(tab.storage.getItem(slot(key))).toBe(raw);
     expect(writes.unreadable()).toMatchObject([{ key, reloadable: true }]);
-    expect(writes.discardUnreadable(slot(key))).toBe(true);
+    expect(writes.discardUnreadable(unreadId(writes, key))).toBe(true);
     expect(tab.storage.getItem(slot(key))).toBeNull();
     expect(send).not.toHaveBeenCalled();
   } finally {
@@ -3410,7 +3413,7 @@ test("a kept upload whose file this build cannot read stays shown with Discard a
     expect(tab.storage.getItem(slot(key))).toBe(raw);
     expect(resume).not.toHaveBeenCalled();
     expect(writes.unreadable()).toMatchObject([{ key, reloadable: false }]);
-    expect(writes.discardUnreadable(slot(key))).toBe(true);
+    expect(writes.discardUnreadable(unreadId(writes, key))).toBe(true);
     expect(tab.storage.getItem(slot(key))).toBeNull();
     expect(send).not.toHaveBeenCalled();
   } finally {
@@ -4247,7 +4250,7 @@ test("an entry that does not parse stays in storage and shows with Discard", () 
     writes.resume("alice");
     expect(tab.storage.getItem(slot(key))).toBe("{ not json");
     expect(writes.unreadable()).toMatchObject([{ key, label: undefined, login: undefined }]);
-    expect(writes.discardUnreadable(slot(key))).toBe(true);
+    expect(writes.discardUnreadable(unreadId(writes, key))).toBe(true);
     expect(tab.storage.getItem(slot(key))).toBeNull();
     expect(send).not.toHaveBeenCalled();
   } finally {
@@ -4284,7 +4287,7 @@ test("an unregistered upload with an old file keeps both until Discard (old file
     expect((await files.get(key))?.name).toBe("old.bin");
     expect(writes.unreadable()).toMatchObject([{ key, reloadable: true }]);
 
-    expect(writes.discardUnreadable(slot(key))).toBe(true);
+    expect(writes.discardUnreadable(unreadId(writes, key))).toBe(true);
     await until(
       "the discarded upload's file to go",
       async () => (await files.get(key)) === undefined

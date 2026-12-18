@@ -428,9 +428,7 @@ export function useIssueTableActions({
         duplicate(error);
       } else if (
         error instanceof TableWriteFailure &&
-        error.stops.some(
-          (stop) => !writes.rows().some((row) => row.status === "refused" && row.refusal === stop)
-        )
+        error.stops.some((stop) => !writes.refusedWith(stop))
       ) {
         reportRecovery(recovery.remaining());
       } else {

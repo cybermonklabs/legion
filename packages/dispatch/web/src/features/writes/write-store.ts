@@ -36,7 +36,6 @@ import {
   type KeptWrite,
   keptRefusal,
   keptRequest,
-  keptSlot,
   type Presentation,
   refusalFrom,
   requestFrom,
@@ -466,9 +465,10 @@ export type WriteOutcome =
   | { readonly kind: "discarded"; readonly write: Write };
 
 /** A kept write this build cannot take up (`Writes.unreadable`): one of a kind it does not
- *  register, one whose record its kind rejects or makes nothing of, one of another format or one
- *  that does not parse (`WriteStorage.unreadable`), or an upload whose file the browser no longer
- *  holds. It stays in storage, sends nothing and is shown until the person discards it
+ *  register, one whose record its kind rejects, one with no request of a kind that makes nothing
+ *  again from its record (no `WriteKind.resume`), one of another format or one that does not parse
+ *  (`WriteStorage.load`), or an upload whose file the browser no longer holds. It stays in
+ *  storage, sends nothing and is shown until the person discards it
  *  (`Writes.discardUnreadable`): under `label` where its entry gives one and names a login, and
  *  with Reload where a build that reads it can send it (`reloadable`). */
 export interface UnreadableWrite extends UnreadableKeptWrite {
@@ -725,6 +725,11 @@ export class Writes {
 
   /** Every write held, in press order: one array until a write changes. */
   readonly rows = (): readonly Write[] => this.#rows;
+
+  /** Whether a refused write the store holds was refused with exactly `refusal`: a stop that
+   *  Pending changes has not retried or discarded yet. */
+  readonly refusedWith = (refusal: unknown): boolean =>
+    this.#rows.some((row) => row.status === "refused" && row.refusal === refusal);
 
   /** Every kept write this build cannot take up (`UnreadableWrite`), in the order it found them:
    *  one array until one comes or goes, which `subscribe`'s listeners are told of. */
@@ -1076,13 +1081,12 @@ export class Writes {
     return true;
   }
 
-  /** Drops the kept write this build cannot take up whose storage slot is `storageKey`, the
-   *  person's Discard (`unreadable`), with any file kept under its key, and says whether there
-   *  was one. */
-  discardUnreadable(storageKey: string): boolean {
-    const unread = this.#unreadable.find((item) => item.storageKey === storageKey);
+  /** Drops the kept write this build cannot take up whose row is `id`, the person's Discard
+   *  (`unreadable`), with any file kept under its key, and says whether there was one. */
+  discardUnreadable(id: number): boolean {
+    const unread = this.#unreadable.find((item) => item.id === id);
     if (unread === undefined) return false;
-    this.#kept.forgetName(storageKey);
+    this.#kept.forget(unread.key);
     void this.#files.delete(unread.key);
     this.#setUnreadable(this.#unreadable.filter((item) => item !== unread));
     return true;
@@ -1434,13 +1438,14 @@ export class Writes {
     // resumes in the shell's effect, which React runs after every effect of the shell's children,
     // so a write a child makes as it mounts is pressed first.
     const held = new Set([...this.#entries.values()].map((entry) => entry.write.key));
+    const { unreadable: unreadableKept, writes } = this.#kept.load(login);
     const unreadable: UnreadableWrite[] = [];
-    for (const unread of this.#kept.unreadable(login)) {
+    for (const unread of unreadableKept) {
       if (!held.has(unread.key)) unreadable.push(this.#unreadableOf(unread, true));
     }
     // The take-up each line waits on: a write behind an upload on its line is taken up after it.
     const lines = new Map<string, Promise<void>>();
-    for (const kept of this.#kept.load(login)) {
+    for (const kept of writes) {
       if (held.has(kept.key)) continue;
       // What the key has carried is the entry's own record of it (`KeptWrite.carried`): the
       // store wrote it from this map as the write was kept, so a write re-pressed under the key
@@ -1492,11 +1497,15 @@ export class Writes {
     }
     const request = kept.request === null ? null : (requestFrom(kept.request, file) ?? null);
     let attempt: Attempt<unknown> | undefined;
-    if (kind.resume !== undefined) attempt = kind.resume(detail, request);
-    else if (request !== null) attempt = (bounds) => api.send(request, bounds);
-    if (attempt === undefined) {
-      return this.#unreadableOf(kept, true);
-    }
+    if (kind.resume !== undefined) {
+      attempt = kind.resume(detail, request);
+      // A kind that makes nothing of its record after a reload (a Define) lets the record go.
+      if (attempt === undefined) {
+        this.#forgetRecord(kept.key, file !== undefined);
+        return undefined;
+      }
+    } else if (request !== null) attempt = (bounds) => api.send(request, bounds);
+    if (attempt === undefined) return this.#unreadableOf(kept, true);
     const { state } = kept;
     const stopping = state.status === "late" && state.stopping;
     // A refusal that answered only the request another build made of the write is no verdict
@@ -1866,10 +1875,15 @@ export class Writes {
    *  of that login goes and the page reads who is signed in again. A refused sign-out leaves
    *  its person signed in, so every write of theirs it held goes on (`#signOutEnded`). */
   #refused(entry: Entry, refusal: Error): void {
-    // A quiet write is a read mark, which Dispatch moves only forward and no row offers a Retry
-    // of, so a key spent with no answer is no end of it: before its press hears anything it goes
-    // on under a new key, the record under the spent one standing until the new one is kept.
-    if (refusal instanceof SendExpiredError && entry.write.presentation === "quiet") {
+    // A quiet write with no bound of its own (`endsAfterMs`) is a read mark (`useSendMarkOnce`),
+    // which Dispatch moves only forward and no row offers a Retry of, so a key spent with no
+    // answer is no end of it: before its press hears anything it goes on under a new key, the
+    // record under the spent one standing until the new one is kept.
+    if (
+      refusal instanceof SendExpiredError &&
+      entry.write.presentation === "quiet" &&
+      entry.endsAfterMs === undefined
+    ) {
       this.#moveTo(entry);
       return;
     }
@@ -2018,8 +2032,7 @@ export class Writes {
    *  (`Entry.takenUpFrom`), what a refused write it took the place of kept and that still stands
    *  for the reader's text (`Entry.replaces`), the record it moved from (`Entry.moved`), an
    *  upload's file, and the file of a keep still in flight under another key, whose row
-   *  `kept-files` drops rather than leaving it for `keepOnly` to reap a day later, and keeps a
-   *  put still in flight from writing it back. */
+   *  `kept-files` drops, and keeps a put still in flight from writing it back. */
   #forget(entry: Entry): void {
     this.#kept.forget(entry.write.key);
     if (entry.takenUpFrom !== undefined) this.#kept.forget(entry.takenUpFrom.key);
@@ -2166,14 +2179,13 @@ export class Writes {
     if (file) void this.#files.delete(key);
   }
 
-  /** Describes a kept write this build cannot take up, under its storage slot (its key's
-   *  slot, where `unread` names none), with Reload where `reloadable`. */
+  /** Describes a kept write this build cannot take up, with Reload where `reloadable`. */
   #unreadableOf(
-    unread: Omit<UnreadableKeptWrite, "storageKey"> & { readonly storageKey?: string },
+    unread: Pick<UnreadableKeptWrite, "key" | "label" | "login">,
     reloadable: boolean
   ): UnreadableWrite {
-    const { key, label, login, storageKey = keptSlot(key) } = unread;
-    return { id: this.#nextId(), key, label, login, reloadable, storageKey };
+    const { key, label, login } = unread;
+    return { id: this.#nextId(), key, label, login, reloadable };
   }
 
   /** Lets go of every kept write this build cannot take up that `drops` names, leaving what is

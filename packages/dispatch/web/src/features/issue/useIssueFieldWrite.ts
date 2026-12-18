@@ -300,10 +300,7 @@ export function useIssueFieldWrite<F extends IssueField>(
         standing.clear();
       }
       if (current === undefined || !sameField(of, current.write.detail)) return;
-      if (
-        current.refusal instanceof SendStoppedError &&
-        !writes.rows().some((row) => row.id === current.write.id && row.status === "refused")
-      ) {
+      if (current.refusal instanceof SendStoppedError && !writes.refusedWith(current.refusal)) {
         report(undefined);
         return;
       }

@@ -647,7 +647,7 @@ async function execute(model: Model, run: Run, action: Action): Promise<void> {
         const entry = tab.entries().find(({ key }) => key === unread.key);
         if (entry !== undefined)
           discard(model, Number(entry.detail), "Discard of unreadable write");
-        expect(writes.discardUnreadable(unread.storageKey)).toBe(true);
+        expect(writes.discardUnreadable(unread.id)).toBe(true);
       } else {
         const row = pick(
           rows.filter((candidate) => {

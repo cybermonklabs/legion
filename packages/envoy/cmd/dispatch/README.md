@@ -7732,41 +7732,9 @@ It also reads the echo to judge a 2xx: a 2xx without exactly the write's key is 
 ## Read marks
 
 A person's read marks of an issue and of a document only move forward, so a late or repeated write of an older mark takes no position back.
-Each route that writes one says so in its description in the route table, and `TestLateReadMarkRoutesAndGuideSayForwardOnly` (`internal/dispatch/api/late_read_mark_test.go`) holds that description and this list to the same rules.
-
-- `/api/v1/me/issues/{key}/state` (PUT; cookie, trusted header, or bearer; needs the `person` scope)
-
-  The caller's `last_read_seq` moves forward only.
-  A lower mark keeps the stored position and returns it.
-  A mark that moves no position leaves `last_read_seq` out of the `changed` list of its `user_state.updated` event.
-  The rules for `pinned`, `dismissed` and `seq` are the same whether or not the position moves.
-
-- `/api/v1/me/documents/{id}/read` (PUT; cookie, trusted header, or bearer; needs the `person` scope)
-
-  The caller's `version` moves forward only.
-  A lower mark keeps the stored version and its `read_at`.
-  A mark at or above the stored version refreshes `read_at`.
-  The response returns the stored read.
-
-- `/api/v2/me/marks/{kind}/{id}` (PATCH; cookie, trusted header, or bearer; needs the `person` scope)
-
-  An issue's `last_read_seq` moves forward only.
-  A lower mark keeps the stored position.
-  An issue mark that moves no position leaves `last_read_seq` out of the `changed` list of its `user_state.updated` event.
-  A document's `read_version` moves forward only.
-  A lower mark keeps the stored version and its `read_at`.
-  A mark at or above the stored version refreshes `read_at`.
-  The PATCH returns the stored mark.
-
-- `/api/v2/me/marks` (PATCH; cookie, trusted header, or bearer; needs the `person` scope)
-
-  An issue item's `last_read_seq` moves forward only.
-  A lower mark keeps the stored position.
-  An issue mark that moves no position leaves `last_read_seq` out of the `changed` list of its `user_state.updated` event.
-  A document item's `read_version` moves forward only.
-  A lower mark keeps the stored version and its `read_at`.
-  A mark at or above the stored version refreshes `read_at`.
-  The PATCH returns the number of items written as `updated`, and `GET /api/v2/me/marks/{kind}/{id}` returns the stored mark for an item.
+An issue's `last_read_seq` moves forward only: a lower mark keeps the stored position, and a mark that moves no position leaves `last_read_seq` out of the `changed` list of its `user_state.updated` event.
+A document's read version moves forward only: a lower mark keeps the stored version and its `read_at`, and a mark at or above the stored version refreshes `read_at`.
+The routes that write a read mark say so in their descriptions, which the HTTP API references list, and `TestLateReadMarkRoutesSayForwardOnly` (`internal/dispatch/api/late_read_mark_test.go`) holds each description to these rules.
 
 ## Access log
 

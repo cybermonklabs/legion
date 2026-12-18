@@ -890,17 +890,10 @@ export function useKeyedWrite<TData, TVariables = void, TContext = unknown, D = 
       writes.subscribe(() => {
         const presses = held.current;
         if (presses.length === 0) return;
-        const rows = writes.rows();
         let resetNewest = false;
         for (let index = presses.length - 1; index >= 0; index--) {
           const stopped = presses[index];
-          if (
-            stopped?.id === undefined ||
-            rows.some(
-              (row) =>
-                row.id === stopped.id && row.status === "refused" && row.refusal === stopped.refusal
-            )
-          ) {
+          if (stopped?.id === undefined || writes.refusedWith(stopped.refusal)) {
             continue;
           }
           presses.splice(index, 1);

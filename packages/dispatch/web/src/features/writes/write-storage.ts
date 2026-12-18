@@ -158,10 +158,16 @@ export interface KeptWrite {
 
 /** A slot this build cannot read. Without a readable login, no label from the entry is used. */
 export interface UnreadableKeptWrite {
-  readonly storageKey: string;
   readonly key: string;
   readonly label: string | undefined;
   readonly login: string | undefined;
+}
+
+/** What `WriteStorage.load` reads of one login's slots: the writes it can read, in press order,
+ *  and the slots it cannot read and does not remove, in storage order. */
+export interface LoadedKeptWrites {
+  readonly writes: KeptWrite[];
+  readonly unreadable: UnreadableKeptWrite[];
 }
 
 const keptRefusalShape = shape.either(
@@ -410,15 +416,8 @@ export class WriteStorage {
 
   /** Drops the write kept under `key`: it landed, or the reader discarded it. */
   forget(key: string): void {
-    this.forgetName(keptSlot(key));
-  }
-
-  /** Drops the exact slot, without trusting an embedded key that may name a different write. */
-  forgetName(storageKey: string): void {
     if (this.#retired) return;
-    removeEntry(this.#storage, storageKey);
-    if (!storageKey.startsWith(ENTRY_PREFIX)) return;
-    const key = keyOfSlot(storageKey);
+    removeEntry(this.#storage, keptSlot(key));
     this.#unconfirmed.delete(key);
     this.#storageRefused.delete(key);
     this.#stopped.delete(key);
@@ -441,8 +440,11 @@ export class WriteStorage {
     return this.#unconfirmed.size > 0 || this.#storageRefused.size > 0;
   }
 
-  /** Every readable write `login` kept, in press order. Only entries of another login are
-   *  dropped. The one place an entry of an older shape becomes a write of
+  /** What `login` kept, in one pass over the slots: every readable write, in press order, and
+   *  every slot this build cannot read and does not remove, in storage order. An entry with no
+   *  readable login is unreadable and shows no label; one of another login is dropped; one of
+   *  `login` that this build cannot read shows its label where the entry gives one. The one place
+   *  an entry of an older shape becomes a write of
    *  this one: it holds no `carried`, no `keyed`, or no `made`, and each is read as the release
    *  that wrote it read it, so none of the writes it kept is decided differently here, and one
    *  with no `made` is `saved`, the word that release said of every write. A write is marked
@@ -451,15 +453,23 @@ export class WriteStorage {
    *  only where `sent` says one did, and a key nothing went out under has never been seen by
    *  Dispatch. An entry this release wrote holds every field, `null` included, and is read as it
    *  was written. */
-  load(login: string): KeptWrite[] {
-    const loaded: KeptWrite[] = [];
+  load(login: string): LoadedKeptWrites {
+    const writes: KeptWrite[] = [];
+    const unreadable: UnreadableKeptWrite[] = [];
     for (const { name, entry, owner } of this.#slots()) {
-      if (owner === undefined) continue;
-      if (owner !== login) {
-        this.forgetName(name);
+      const key = keyOfSlot(name);
+      if (owner === undefined) {
+        unreadable.push({ key, label: undefined, login: undefined });
         continue;
       }
-      if (!readableEntry(entry, keyOfSlot(name))) continue;
+      if (owner !== login) {
+        this.forget(key);
+        continue;
+      }
+      if (!readableEntry(entry, key)) {
+        unreadable.push({ key, label: labelShape(entry) ? entry.label : undefined, login });
+        continue;
+      }
       const { carried: keptCarried, keyed, made, subject, version: _version, ...write } = entry;
       // What that older release derived, read only where the entry itself holds no record: one
       // this release wrote is read as written, the `null` of a key nothing went out under too.
@@ -471,7 +481,7 @@ export class WriteStorage {
       // the release that kept it said of every such write that its Retry asks again under its
       // key, which it is read as here.
       const method = write.request?.method ?? carried;
-      loaded.push({
+      writes.push({
         ...write,
         carried,
         keyed: keyed ?? (method === null || goesUnderKey(method)),
@@ -479,32 +489,13 @@ export class WriteStorage {
         ...(subject === undefined ? {} : { subject }),
       });
     }
-    return loaded.sort((a, b) => a.pressedAt - b.pressedAt);
-  }
-
-  /** Entries `load` cannot read and does not remove. Only an entry of `login` can show its label. */
-  unreadable(login: string): UnreadableKeptWrite[] {
-    const unreadable: UnreadableKeptWrite[] = [];
-    for (const { name: storageKey, entry, owner } of this.#slots()) {
-      const key = keyOfSlot(storageKey);
-      if (owner === undefined) {
-        unreadable.push({ key, label: undefined, login: undefined, storageKey });
-      } else if (owner === login && !readableEntry(entry, key)) {
-        unreadable.push({
-          key,
-          label: labelShape(entry) ? entry.label : undefined,
-          login,
-          storageKey,
-        });
-      }
-    }
-    return unreadable;
+    return { unreadable, writes: writes.sort((a, b) => a.pressedAt - b.pressedAt) };
   }
 
   /** Drops every entry known to belong to another login. */
   dropOtherLogins(login: string): void {
     for (const { name, owner } of this.#slots()) {
-      if (owner !== undefined && owner !== login) this.forgetName(name);
+      if (owner !== undefined && owner !== login) this.forget(keyOfSlot(name));
     }
   }
 
@@ -513,8 +504,9 @@ export class WriteStorage {
     const dropped: string[] = [];
     for (const { name, owner } of this.#slots()) {
       if (owner !== undefined && owner !== login) continue;
-      this.forgetName(name);
-      dropped.push(keyOfSlot(name));
+      const key = keyOfSlot(name);
+      this.forget(key);
+      dropped.push(key);
     }
     return dropped;
   }

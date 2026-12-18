@@ -3,8 +3,6 @@ package api
 import (
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -132,16 +130,14 @@ func TestLateReadMarkIssueForwardAdvancesPosition(t *testing.T) {
 	}
 }
 
-func TestLateReadMarkRoutesAndGuideSayForwardOnly(t *testing.T) {
+// Each route that writes a read mark says in its served description that the mark moves forward
+// only, which the HTTP API references list; the guide states the rules once, with no route list.
+func TestLateReadMarkRoutesSayForwardOnly(t *testing.T) {
 	t.Parallel()
 	mux := http.NewServeMux()
 	Register(mux, t.Context(), Deps{AgentTokens: sharedAgentTokens(t, "agent-token")})
 	v1 := decodeBody[routeIndex](t, lateReadRequest(t, mux, http.MethodGet, "/api/v1", nil)).Routes
 	v2 := decodeBody[page[routeIndexEntry]](t, lateReadRequest(t, mux, http.MethodGet, "/api/v2", nil)).Items
-	guide, err := os.ReadFile(filepath.Join("..", "..", "..", "cmd", "dispatch", "README.md"))
-	if err != nil {
-		t.Fatalf("read the guide: %v", err)
-	}
 
 	const issueForward = "last_read_seq moves forward only"
 	const issueLower = "a lower mark keeps the stored position"
@@ -164,17 +160,9 @@ func TestLateReadMarkRoutesAndGuideSayForwardOnly(t *testing.T) {
 				return entry.Method == route.method && entry.Path == route.path
 			})
 			if i < 0 {
-				t.Error("route is missing from the served index")
-			} else {
-				checkLateReadMarkWords(t, "served description", route.index[i].Description, route.rules)
+				t.Fatal("route is missing from the served index")
 			}
-			_, entry, found := strings.Cut(string(guide), "- `"+route.path+"` ("+route.method+";")
-			if !found {
-				t.Fatal("route is missing from the guide")
-			}
-			_, entry, _ = strings.Cut(entry, "\n\n")
-			entry, _, _ = strings.Cut(entry, "\n\n")
-			checkLateReadMarkWords(t, "guide entry", entry, route.rules)
+			checkLateReadMarkWords(t, "served description", route.index[i].Description, route.rules)
 		})
 	}
 }

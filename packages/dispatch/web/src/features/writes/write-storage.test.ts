@@ -86,7 +86,11 @@ test("one versioned format, every write method kept and read in press order", ()
     tab.storage.setItem("someone-else", "{");
 
     const later = tab.page();
-    expect(later.load("alice").map((write) => write.key)).toEqual(["patch", "delete", "put"]);
+    expect(later.load("alice").writes.map((write) => write.key)).toEqual([
+      "patch",
+      "delete",
+      "put",
+    ]);
     expect(
       Array.from({ length: tab.storage.length }, (_, index) => tab.storage.key(index)).sort()
     ).toEqual([
@@ -107,18 +111,16 @@ test("an entry of another format version stays in storage as unreadable", () => 
   tab.storage.setItem(storageKey, raw);
   try {
     const page = tab.page();
-    const loaded = page.load("alice");
+    const { unreadable, writes: loaded } = page.load("alice");
     expect(tab.storage.getItem(storageKey)).toBe(raw);
     expect(loaded).toEqual([]);
-    expect(page.unreadable("alice")).toEqual([
-      { key: "newer", label: "CORE-1 set to done", login: "alice", storageKey },
-    ]);
+    expect(unreadable).toEqual([{ key: "newer", label: "CORE-1 set to done", login: "alice" }]);
   } finally {
     tab.close();
   }
 });
 
-test("an entry that does not parse or fails shape stays in storage and Discard removes by exact storage slot", () => {
+test("an entry that does not parse or fails shape stays in storage and Discard removes that slot alone", () => {
   const tab = keptTab();
   const page = tab.page();
   const bad = {
@@ -139,7 +141,7 @@ test("an entry that does not parse or fails shape stays in storage and Discard r
     page.keep(good);
     for (const [key, raw] of Object.entries(bad)) tab.storage.setItem(`${SLOT}${key}`, raw);
 
-    const loaded = page.load("alice");
+    const { unreadable, writes: loaded } = page.load("alice");
     for (const [key, raw] of Object.entries(bad)) {
       expect(tab.storage.getItem(`${SLOT}${key}`)).toBe(raw);
     }
@@ -149,19 +151,17 @@ test("an entry that does not parse or fails shape stays in storage and Discard r
         .map((name) => name.slice("dispatch.write:".length))
         .sort()
     ).toEqual([...Object.keys(bad), "good"].sort());
-    const unreadable = page.unreadable("alice");
     expect(unreadable.map(({ key }) => key).sort()).toEqual(Object.keys(bad).sort());
     expect(unreadable.find(({ key }) => key === "moved")).toEqual({
       key: "moved",
       label: good.label,
       login: "alice",
-      storageKey: `${SLOT}moved`,
     });
     expect(unreadable.find(({ key }) => key === "moved-again")?.label).toBeUndefined();
-    page.forgetName(`${SLOT}moved`);
+    page.forget("moved");
     expect(tab.storage.getItem(`${SLOT}moved`)).toBeNull();
     expect(tab.storage.getItem(`${SLOT}moved-again`)).toBe(bad["moved-again"]);
-    expect(page.load("alice")).toEqual([good]);
+    expect(page.load("alice").writes).toEqual([good]);
   } finally {
     tab.close();
   }
@@ -180,18 +180,13 @@ test("an entry with no login hides its label and content", () => {
   try {
     const page = tab.page();
     for (const { storageKey, raw } of ownerless) tab.storage.setItem(storageKey, raw);
-    const loaded = page.load("alice");
+    const { unreadable, writes: loaded } = page.load("alice");
     for (const { storageKey, raw } of ownerless) expect(tab.storage.getItem(storageKey)).toBe(raw);
     expect(loaded).toEqual([]);
-    expect(page.unreadable("alice")).toEqual(
-      ownerless.map(({ key, storageKey }) => ({
-        key,
-        label: undefined,
-        login: undefined,
-        storageKey,
-      }))
+    expect(unreadable).toEqual(
+      ownerless.map(({ key }) => ({ key, label: undefined, login: undefined }))
     );
-    expect(page.unreadable("alice").map(({ label }) => label ?? UNREADABLE_KEEP_LABEL)).toEqual(
+    expect(unreadable.map(({ label }) => label ?? UNREADABLE_KEEP_LABEL)).toEqual(
       ownerless.map(() => "A change kept by another version of Dispatch")
     );
   } finally {
@@ -255,7 +250,7 @@ test("a missing carried is read as what the entry sent, and one that is written 
     entry("kept-carried", { carried: "POST", request: null, sent: false });
     entry("kept-nothing", { carried: null, sent: true });
 
-    const loaded = tab.page().load("alice");
+    const loaded = tab.page().load("alice").writes;
     const carriedOf = Object.fromEntries(loaded.map((write) => [write.key, write.carried]));
     expect(carriedOf).toEqual({
       "kept-carried": "POST",
@@ -289,7 +284,7 @@ test("a missing keyed is read from the entry's request or carried method, and on
     entry("older-nothing", { carried: null, request: null, sent: false });
     entry("kept-unkeyed", { keyed: false, request: null, sent: false });
 
-    const loaded = tab.page().load("alice");
+    const loaded = tab.page().load("alice").writes;
     expect(Object.fromEntries(loaded.map((write) => [write.key, write.keyed]))).toEqual({
       "kept-unkeyed": false,
       "older-carried-delete": false,
@@ -317,7 +312,7 @@ test("unknown outcome: what a write does once it lands is read back, and a missi
     entry("posted", { made: "posted" });
     entry("recorded", { made: "recorded" });
 
-    const loaded = tab.page().load("alice");
+    const loaded = tab.page().load("alice").writes;
     expect(Object.fromEntries(loaded.map((write) => [write.key, write.made]))).toEqual({
       older: "saved",
       posted: "posted",
@@ -598,7 +593,7 @@ test("a write the storage refuses leaves the record kept under that key, so a re
     expect(tab.storage.getItem(storageKey)).toBe(raw);
     expect(written).toBe(true);
     expect(refused).toBe(false);
-    expect(tab.page().load("alice")).toEqual([earlier]);
+    expect(tab.page().load("alice").writes).toEqual([earlier]);
     expect(page.holds("out", () => false)).toBe(true);
   } finally {
     tab.close();
@@ -617,7 +612,7 @@ test("a page with no storage keeps nothing and still asks before the tab is clos
   };
   page.keep(kept("out"));
   expect(asks()).toBe(true);
-  expect(page.load("alice")).toEqual([]);
+  expect(page.load("alice").writes).toEqual([]);
   page.forget("out");
   expect(asks()).toBe(false);
 });
@@ -648,14 +643,14 @@ test("a write whose setItem throws will not survive a reload and asks before unl
       true,
       1,
     ]);
-    expect(tab.page().load("alice")).toEqual([]);
+    expect(tab.page().load("alice").writes).toEqual([]);
 
     tab.storage.setItem = setItem;
     expect(page.keep(refused)).toBe(true);
     expect(unload.asks()).toBe(true);
     page.markUnkept(write.key, false);
     expect([page.holdsUnconfirmed(), unload.asks(), unload.listeners]).toEqual([false, false, 0]);
-    expect(tab.page().load("alice")).toEqual([refused]);
+    expect(tab.page().load("alice").writes).toEqual([refused]);
   } finally {
     tab.close();
   }
@@ -681,7 +676,7 @@ test("a page with no storage will not survive a reload and asks before unload ev
     true,
     1,
   ]);
-  expect(page.load("alice")).toEqual([]);
+  expect(page.load("alice").writes).toEqual([]);
   page.forget(write.key);
   expect([page.holdsUnconfirmed(), unload.asks(), unload.listeners]).toEqual([false, false, 0]);
 });
@@ -704,7 +699,7 @@ test("beforeunload asks for confirmation while any storage-refused write is out 
     expect(tab.storage.getItem(`${SLOT}refused`)).toBeNull();
     page.forget(out.key);
     expect([page.holdsUnconfirmed(), unload.asks(), unload.listeners]).toEqual([true, true, 1]);
-    page.forgetName(`${SLOT}refused`);
+    page.forget("refused");
     expect([page.holdsUnconfirmed(), unload.asks(), unload.listeners]).toEqual([false, false, 0]);
 
     expect(storageRefusedNote("the upload", true)).toBe(
@@ -907,7 +902,7 @@ test("stored format stays version 1 with optional what readable by rollback and 
   try {
     for (const { raw, storageKey } of fixtures) tab.storage.setItem(storageKey, raw);
     tab.storage.setItem(`${SLOT}version-2`, future);
-    const loaded = page.load("alice");
+    const loaded = page.load("alice").writes;
     // Unlike the v1 records, a newer entry cannot be read, but its bytes still belong to this tab.
     expect(tab.storage.getItem(`${SLOT}version-2`)).toBe(future);
     expect(loaded).toHaveLength(fixtures.length);
@@ -963,7 +958,7 @@ test("stored format stays version 1 with optional what readable by rollback and 
         expect(current).toEqual(entry.request);
       }
     }
-    expect(tab.page().load("alice")).toEqual(loaded.map((write) => ({ ...write, what })));
+    expect(tab.page().load("alice").writes).toEqual(loaded.map((write) => ({ ...write, what })));
   } finally {
     tab.close();
   }
@@ -976,7 +971,7 @@ test("subject is kept when set and read back as undefined when missing", () => {
   try {
     page.keep(kept("with-subject", { subject: "answer:ask-1" }));
     page.keep(kept("without-subject"));
-    const loaded = tab.page().load("alice");
+    const loaded = tab.page().load("alice").writes;
     const byKey = Object.fromEntries(loaded.map((write) => [write.key, write.subject]));
     expect(byKey).toEqual({
       "with-subject": "answer:ask-1",

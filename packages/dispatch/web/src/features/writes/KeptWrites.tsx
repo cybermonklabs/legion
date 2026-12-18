@@ -32,8 +32,7 @@ export function useUnreadableWrites(writes: Writes): readonly UnreadableWrite[] 
   return useSyncExternalStore(writes.subscribe, writes.unreadable);
 }
 
-/** Both lists give an unreadable entry the same label and controls. Its storage slot is used
- *  only to discard it, never to name the row. */
+/** Both lists give an unreadable entry the same label and controls. */
 export function UnreadableWriteContents({
   item,
   writes,
@@ -57,7 +56,7 @@ export function UnreadableWriteContents({
       ) : null}
       <button
         className={secondaryButtonCompact}
-        onClick={() => writes.discardUnreadable(item.storageKey)}
+        onClick={() => writes.discardUnreadable(item.id)}
         type="button"
       >
         Discard
