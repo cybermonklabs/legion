@@ -2812,12 +2812,11 @@ test("the fault tabs draw a holder's claim whole, and no status bar of these pag
   }
 });
 
-// The status strip's legend under a priority's work, on a phone 360 px wide, the narrowest of the
-// common Android phones: the names of the eight statuses a priority's work stands in take three
-// of the legend's lines there, and the legend draws every one whole and inside its own box and
-// the strip's, none of them cut off under the legend's last line. Its lines are as many as the
-// names take, and none is a fixed height that hides what does not fit.
-// SLOW(>=2s): a priority and eight issues written and moved, and its page read at 360 px.
+// The status strip's legend under a priority's work, on a phone 360 px wide: the names of the
+// eight statuses a priority's work stands in take three of the legend's lines there, one more
+// than at 390 px, and the legend draws every one whole and inside its own box and the strip's,
+// none of them cut off under the legend's last line. Its lines are as many as the names take, and
+// none is a fixed height that hides what does not fit.
 test("on a phone 360 px wide the status strip under a priority's work draws every status's name whole in its legend", async ({
   browser,
 }) => {

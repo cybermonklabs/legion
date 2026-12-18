@@ -77,7 +77,6 @@ async function twoFrames(page: Page): Promise<void> {
 // The page draws an empty description's box at the empty editor's height before the editor's
 // library is in, so the first row of the work under it stands where it will stand once the editor
 // is built. The library is held until that row is on the page, so the build lands after it.
-// SLOW(>=2s): a priority and two issues written, and the page read until its editor is built.
 test("a priority with no description: the first row of its work stays where it first stood while the description's editor is built", async ({
   page,
 }) => {
@@ -111,7 +110,6 @@ test("a priority with no description: the first row of its work stays where it f
 
 // The priorities table's open row draws an empty description's box at the empty editor's height
 // too, so the row under it stands still while the editor is built.
-// SLOW(>=2s): two priorities written, and the table read until the open row's editor is built.
 test("a priority with no description: the row under its open row stays where it first stood while the description's editor is built", async ({
   page,
 }) => {

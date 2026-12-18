@@ -28,8 +28,10 @@ const (
 	prioritiesReadReads    = 200
 	prioritiesReadQuantile = 0.9
 	// prioritiesReadReferenceStatements and prioritiesReadReferenceRoundTrips are what resolving
-	// the corpus's description references adds to the full form (readPriorityReferences): the
-	// corpus cites issues alone, read as a run of this test measured them.
+	// the corpus's description references adds to the full form (readPriorityReferences), as a
+	// run of this test measured them on PostgreSQL 18.6 (2026-12-18): the corpus cites issues
+	// alone, so the resolver reads the caller's projects (access.Resolve) and the cited issues
+	// (refs.TargetNames), a statement and a round trip each.
 	prioritiesReadReferenceStatements = 2
 	prioritiesReadReferenceRoundTrips = 2
 )
