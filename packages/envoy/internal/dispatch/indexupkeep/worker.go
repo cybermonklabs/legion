@@ -624,12 +624,12 @@ func (u *Upkeep) startNext(ctx context.Context, r *passReadings, catalog map[str
 		if c.step.Statement == "" {
 			continue
 		}
-		stop, err := u.tryStart(ctx, r, catalog, c, held)
+		stop, began, err := u.tryStart(ctx, r, catalog, c, held)
 		if err != nil {
 			return err
 		}
 		if stop {
-			if cut.applies && !r.state.paused && c.table == cycle.table && c.step == cycle.step && want.step.Statement != "" {
+			if began && cut.applies && !r.state.paused && c.table == cycle.table && c.step == cycle.step && want.step.Statement != "" {
 				return u.holdWant(ctx, want, cycle, cut)
 			}
 			return nil
@@ -729,11 +729,13 @@ func (u *Upkeep) holdWant(ctx context.Context, want, cycle candidate, cut wantCu
 	return nil
 }
 
-// tryStart starts c's statement if its guards admit it, and answers whether the pass should stop:
-// it started it, or the pause refused it. A wanted rebuild records the want as what held the cycle
-// dueTable names, where it names one, and sets cycle_turn so the next start goes to the due cycle;
-// a cycle's statement clears it.
-func (u *Upkeep) tryStart(ctx context.Context, r *passReadings, catalog map[string]*catalogTable, c candidate, dueTable string) (bool, error) {
+// tryStart starts c's statement if its guards admit it, and answers whether the pass should stop
+// (the statement began, the pause refused it, or the process's maintenance slot or UPKP was taken,
+// so no other start can begin either) and whether the statement began. Only a statement that began
+// writes the turn: a wanted rebuild records the want as what held the cycle dueTable names, where it
+// names one, and sets cycle_turn so the next start goes to the due cycle; a cycle's statement clears
+// it.
+func (u *Upkeep) tryStart(ctx context.Context, r *passReadings, catalog map[string]*catalogTable, c candidate, dueTable string) (stop, began bool, err error) {
 	step := c.step
 	t := catalog[c.table]
 	input := GuardInput{Statement: step.Statement, Paused: r.state.paused}
@@ -742,7 +744,7 @@ func (u *Upkeep) tryStart(ctx context.Context, r *passReadings, catalog map[stri
 		graph = t.graphs[slices.IndexFunc(t.graphs, func(g catalogIndex) bool { return g.qualified() == step.Target })]
 		builds, err := u.otherBuilds(ctx)
 		if err != nil {
-			return false, err
+			return false, false, err
 		}
 		statementCores := 1.0
 		if u.config.BuildWorkers > 0 {
@@ -759,10 +761,10 @@ func (u *Upkeep) tryStart(ctx context.Context, r *passReadings, catalog map[stri
 			fields["index"] = step.Target
 		}
 		if err := u.hold(ctx, c.table, "guard", r.now, nil, fields); err != nil {
-			return false, err
+			return false, false, err
 		}
 		if admission.Guard == GuardGauge && u.gauge == nil {
-			return false, nil
+			return false, false, nil
 		}
 		line := []any{"table", c.table, "statement", step.Statement}
 		if step.Statement == StatementRebuild {
@@ -772,28 +774,33 @@ func (u *Upkeep) tryStart(ctx context.Context, r *passReadings, catalog map[stri
 			}
 		}
 		u.log().Info(LineRefused, append(append(line, "guard", admission.Guard), readingFields(admission.Reading)...)...)
-		return admission.Guard == GuardPause, nil
+		return admission.Guard == GuardPause, false, nil
+	}
+	if step.Statement == StatementRebuild {
+		var population float64
+		if population, err = u.population(ctx, t, graph); err != nil {
+			return false, false, err
+		}
+		began, err = u.startRebuild(ctx, t, graph, population, admission.Reading, step.WantedXID)
+	} else {
+		began, err = u.startCleanup(ctx, t, admission.Reading)
+	}
+	if err != nil || !began {
+		return true, false, err
 	}
 	wanted := step.WantedXID != 0
 	if wanted != r.state.cycleTurn {
 		if err := u.exec(ctx, "record whose turn the next start is", `update public.index_upkeep_state set cycle_turn = $1`, wanted); err != nil {
-			return false, err
+			return true, true, err
 		}
 		r.state.cycleTurn = wanted
 	}
 	if wanted && dueTable != "" && dueTable != c.table {
 		if err := u.hold(ctx, dueTable, "want", r.now, nil, map[string]any{"table": c.table, "wanted_xid": step.WantedXID}); err != nil {
-			return false, err
+			return true, true, err
 		}
 	}
-	if step.Statement == StatementRebuild {
-		population, err := u.population(ctx, t, graph)
-		if err != nil {
-			return false, err
-		}
-		return true, u.startRebuild(ctx, t, graph, population, admission.Reading, step.WantedXID)
-	}
-	return true, u.startCleanup(ctx, t, admission.Reading)
+	return true, true, nil
 }
 
 // dueSteps is the next statement of each named table whose cycle is due, the cycle due longest
