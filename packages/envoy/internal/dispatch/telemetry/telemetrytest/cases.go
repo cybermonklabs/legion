@@ -400,7 +400,7 @@ func (c Case) redeliver(t testing.TB, s *Store, views map[string]string, publish
 				break
 			}
 			if time.Now().After(deadline) {
-				t.Fatalf("%s: first way: the stream did not deliver the message on %s again within %s: events.bus holds %d copies of it", name, message.Subject, redeliveryDeadline, copies)
+				t.Fatalf("%s: first way: the stream did not deliver the message on %s again within %s: events.bus holds %d copies of it\n%s", name, message.Subject, redeliveryDeadline, copies, s.readerState(t, subjects))
 			}
 			time.Sleep(250 * time.Millisecond)
 		}
@@ -735,6 +735,30 @@ func (s *Store) deliveredBy(t testing.TB, subjects []string) map[durable]uint64 
 		delivered[d] = info.Delivered.Consumer
 	}
 	return delivered
+}
+
+// readerLogTail is how many of the reader's last log lines readerState shows.
+const readerLogTail = 40
+
+// readerState says what a failed redelivery leaves to read: each durable that reads one of
+// subjects, as the server holds it; the reader's last inserts, with how long each took and how it
+// ended (system.query_log); and the reader's last log lines.
+func (s *Store) readerState(t testing.TB, subjects []string) string {
+	t.Helper()
+	var state strings.Builder
+	for d := range s.deliveredBy(t, subjects) {
+		info, err := s.JS.ConsumerInfo(d.stream, d.name)
+		if err != nil {
+			t.Fatalf("read durable %s of %s: %v", d.name, d.stream, err)
+		}
+		fmt.Fprintf(&state, "durable %s: ack wait %s, delivered %d (stream %d), acknowledged to %d (stream %d), %d unacknowledged, %d delivered again, %d pending, %d waiting pulls\n",
+			d.name, info.Config.AckWait, info.Delivered.Consumer, info.Delivered.Stream, info.AckFloor.Consumer, info.AckFloor.Stream, info.NumAckPending, info.NumRedelivered, info.NumPending, info.NumWaiting)
+	}
+	s.exec(t, "SYSTEM FLUSH LOGS")
+	fmt.Fprintf(&state, "the reader's last inserts (start, ms, rows, outcome):\n%s\n", s.Query(t, Admin, "SELECT query_start_time_microseconds, query_duration_ms, written_rows, if(exception = '', 'ok', exception) FROM system.query_log WHERE user = "+quote(Connect.User)+" AND query_kind = 'Insert' AND type != 'QueryStart' ORDER BY query_start_time_microseconds DESC LIMIT 12"))
+	lines := strings.Split(strings.TrimRight(s.ReaderLog(t), "\n"), "\n")
+	fmt.Fprintf(&state, "the reader's last %d log lines:\n%s", min(len(lines), readerLogTail), strings.Join(lines[max(0, len(lines)-readerLogTail):], "\n"))
+	return state.String()
 }
 
 // publishName names publish in a log line: its case and its file.
