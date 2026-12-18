@@ -1,0 +1,250 @@
+import Cores.Workflow.MainGateRules
+
+/-!
+# The `mainGate` route on the copy with the gate rule (INFRA-6532, LEGION 2026-12-18 15:49Z)
+
+ProgressProof's route to `mainGate` (`scratch/ClosePort/reach/MainGate.lean` in `infra-6532-progress`, kernel-checked
+there on the copy at `ce14c883`), its fixture and its five facts copied here and run on this copy's `step`, each fact
+its acts and then its close (`Settle`, then `AgentAvailable` of the issue's generation, as
+`Faults/StaleEvidenceStalls.lean` writes ProgressProof's facts):
+
+* `r0`: `t` implements, passed at `h0`; the merge task `m` (`[reviewStep (attests), mergeStep]`) reviews it, its pull
+  request #12 (the issue's) open at `hm` and approved there; `m`'s join took `t` at `h0` into `hm`.
+* Fact 1: `m`'s reviewer approves at `hm`, a pass of `t` at `h0`; `m` waits for attestation (`t` is not done).
+* Fact 2: the carried re-admission (generation 4, no runs); the close returns `t`, unreadable, to its implementation.
+* Fact 3: a person merges `m`'s own pull request #12 to main: `m` is on main.
+* Fact 4: `t`'s run starts, its start is delivered, its implementer passes it at `h1`. **Here the rule acts**: the
+  report's own settle of the attestations reaches `m`, on main, waiting at its review with its work standing; no
+  rejoin takes it (`!onMain`), its review step passes and its gate opens on main (`mergeAttested`), so it moves on to its
+  merge, which takes the merge already made: `m` is verifying and `take_merge` names #12. Before the rule its gate
+  waited for `t`.
+* Fact 5: the read of `t`'s head answers `h1`.
+
+`route_ends_merged`: the route ends with `m` merged (verifying, the merge taken at fact 4), `t` passed at `h1` with its
+own head read and not done (its finish still needs `m`'s pass at `h1`, which nothing asks of a merged task), and the
+close a fixpoint of the workflow core. `t`'s passed head `h1` is on no merged head: `m`'s merged head `hm` joined `t` at
+`h0` (`unmergedHeads`, the copy's reading of the close's new fact by its loader contract). By the mapping in
+`main-gate-for-go.md`, these are the close facts `Close.Unmerged.mainGateFacts` (`infra-6532/close-unmerged-head`),
+whose judge refuses the close and starts the next change carrying `t@h1` (`Close.Unmerged.main_gate_change`).
+-/
+
+namespace Workflow.Witnesses.MainGateRoute
+
+open Workflow
+
+/-! ## The facts, as ProgressProof's `Fact.lean` writes them -/
+
+/-- An act of a fact: an event, or the engine's write of a state. -/
+inductive Act
+  | event (e : Event)
+  | write (s : State)
+
+def applyAct (s : State) : Act → State
+  | .event e => (step s e).1
+  | .write s' => s'
+
+def runActs (s : State) (acts : List Act) : State := acts.foldl applyAct s
+
+/-- The close of a fact: `Settle`, then `AgentAvailable` at the issue's generation. -/
+def closeFact (s : State) («at» : Core.Time) : State :=
+  let s1 := (step s (NewSettle «at»)).1
+  (step s1 (NewAgentAvailable «at» s1.generation)).1
+
+def factOf (s : State) (acts : List Act) («at» : Core.Time) : State := closeFact (runActs s acts) «at»
+
+/-- `s` with its task at index `i` written as `t`. -/
+def withTask (s : State) (i : Nat) (t : Task) : State := { s with tasks := s.tasks.set i t }
+
+/-! ## The fixture (`MainGate.lean:126-161`) -/
+
+def implStep : LineStep :=
+  { (default : LineStep) with
+    phase := Implementing, role := Implementer, claim := "i", implements := true, type := TypeImplementation }
+def reviewStep : LineStep :=
+  { (default : LineStep) with phase := Reviewing, role := Reviewer, claim := "v", attests := true, type := TypeReview }
+def mergeStep : LineStep := { (default : LineStep) with phase := Merging, role := Merger, claim := "merger" }
+
+/-- `t`: implements, passed at `h0`; no read of its head stands yet. -/
+def tTask : Task :=
+  { (default : Task) with id := "t", line := [implStep], «at» := 1, state := TaskPassed, passedHead := "h0", joinedHead := "h0" }
+
+/-- `m`: the merge task; needs `t`, its join took `t` at `h0` into `hm`; its own pull request #12 open at `hm`. -/
+def mTask : Task :=
+  { (default : Task) with
+    id := "m", line := [reviewStep, mergeStep], «at» := 1, state := TaskRunning, needs := ["t"],
+    joinedHead := "hm", joinedInputs := [{ key := "head:m", head := "hm" }, { key := "t", head := "h0" }], joinAttempt := 1,
+    pullState := PullRequestOpen, pullHead := "hm" }
+
+def ownPull : PullRequest :=
+  { (default : PullRequest) with
+    state := PullRequestOpen, head := "hm", repo := "o/r", number := 12, task := "m", mergeState := "clean" }
+
+def reviewerRun : OpenRun :=
+  { (default : OpenRun) with generation := 3, task := "m", place := 1, role := Reviewer, claim := "v", entry := 1 }
+
+def r0 : State :=
+  { (default : State) with
+    issue := "L-7", tree := "L-1", generation := 3, owner := "L-1/architect", attests := true, movedAt := 100,
+    runningAgentsKnown := true, lastEffect := 4, pullRequest := ownPull, tasks := [tTask, mTask],
+    runs := [{ (default : Run) with task := "t", place := 1, role := Implementer, claim := "i", entry := 1, given := true },
+             { (default : Run) with task := "m", place := 1, role := Reviewer, claim := "v", entry := 1, given := true }],
+    rows := [{ (default : Row) with
+      task := "m", place := 1, role := Reviewer,
+      decision := { (default : ReviewDecision) with state := DecisionApproved, head := "hm", body := "lgtm" } }],
+    entries := [{ role := Implementer, entry := 1 }, { role := Reviewer, entry := 1 }],
+    openRuns := [reviewerRun] }
+
+/-! ## The five facts (`MainGate.lean:176-303`) -/
+
+def reviewerReport : Report :=
+  { (default : Report) with
+    key := "rev-1", claim := "v", role := Reviewer, task := "m", generation := 3, serving := 3, entry := 1,
+    commit := "hm", summary := "review", body := "{\"review\":1}", write := WriteWritten, record := "rec-rev",
+    version := 1, session := "s-rev" }
+
+def r1 : State := factOf r0 [.event (NewReport 200 reviewerReport)] 210
+
+def passH0 : Attestation :=
+  { task := "t", attester := "m", position := 1, entry := 1, attempt := 1, sourceHead := "h0", readHead := "hm",
+    verdict := VerdictPass, report := "rec-rev" }
+
+/-- The carried re-admission (`EngineWrite.readmit`): generation 4, no runs. -/
+def readmitted (s : State) : State := { s with generation := 4, runs := [] }
+
+def r2 : State := factOf r1 [.write (readmitted r1)] 310
+
+/-- GitHub's write: a person merges `m`'s own pull request #12 to main. -/
+def mergedM (s : State) : State :=
+  { s with pullRequest := { s.pullRequest with state := PullRequestMerged },
+           tasks := s.tasks.set 1 { (s.tasks.getD 1 default) with pullState := PullRequestMerged } }
+
+def r3 : State := factOf r2 [.write (mergedM r2)] 320
+
+def tRun : OpenRun :=
+  { (default : OpenRun) with generation := 4, task := "t", place := 1, role := Implementer, claim := "i", entry := 2 }
+def startedT (s : State) : State := { s with openRuns := s.openRuns ++ [tRun] }
+
+def implReport : Report :=
+  { (default : Report) with
+    key := "impl-2", claim := "i", role := Implementer, task := "t", generation := 4, serving := 4, entry := 2,
+    commit := "h1", summary := "again", body := "{\"impl\":2}", write := WriteWritten, record := "rec-impl",
+    version := 1, session := "s-impl" }
+
+def oweEffect : Core.EffectID := (r3.owed.headD default).effect
+
+/-- Fact 4's state before its report: `t`'s run started and its start delivered; `m`, on main, waits at its review. -/
+def beforeReport4 : State := runActs r3 [.write (startedT r3), .event (NewDelivered 400 oweEffect)]
+
+/-- Fact 4's report, `t`'s implementer's at `h1`, and what it emits: the step's own settle of the attestations runs
+in it. -/
+def report4 : State × List Effect := step beforeReport4 (NewReport 410 implReport)
+
+/-- Fact 4: its acts (`MainGate.lean:273-275`), then its close. -/
+def r4 : State := closeFact report4.1 420
+
+def answer : List Input := [{ key := "head:t", head := "h1" }]
+def readOf (s : State) : State := withTask s 0 { (s.tasks.getD 0 default) with joinedInputs := answer }
+
+def r5 : State := factOf r4 [.write (readOf r4)] 500
+
+/-! ## The close's new fact, read off a workflow state -/
+
+/-- The close's `unmerged` fact read off a workflow state by its loader contract (`Close.Rules.Facts.unmerged`): each
+task whose steps passed and whose passed head no merged head holds: it is not on main (`onMain`: neither its own pull
+request merged to main nor an ancestry read put its passed head on main), and no task whose own pull request merged to
+main joined it at that head (a join records trusted ancestry reads, `record/plan.go:326-328`). -/
+def unmergedHeads (s : State) : List (String × String) :=
+  (s.tasks.filter fun u => stepsPassed u && u.passedHead != "" && !onMain u &&
+    !s.tasks.any (fun m => onMainByOwnPullRequest m && headOf m.joinedInputs u.id == u.passedHead)).map
+    fun u => (u.id, u.passedHead)
+
+/-! ## The route -/
+
+/-- The route to fact 4's report is ProgressProof's: `m` waits for attestation with its pass of `t` at `h0` (fact 1);
+`t` is returned (fact 2); `m` is on main (fact 3); before fact 4's report `t` runs, and `m`, on main, still waits for
+attestation at its review, as it stood after fact 3. -/
+theorem route_to_fact4 :
+    r1.evidence = [passH0] ∧ (r1.tasks.getD 1 default).wait = WaitAttestation ∧
+      (r2.tasks.getD 0 default).state = TaskRunning ∧ (r2.tasks.getD 1 default).wait = WaitAttestation ∧
+      onMain (r3.tasks.getD 1 default) = true ∧ (r3.tasks.getD 1 default).wait = WaitAttestation ∧
+      (beforeReport4.tasks.getD 0 default).state = TaskRunning ∧
+      beforeReport4.tasks.getD 1 default = r3.tasks.getD 1 default := by
+  refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩ <;> decide +kernel
+
+/-- **Fact 4's report moves `m` on and takes its merge**: `t` passes at `h1`, and the report's settle reaches `m`, on
+main, waiting at its review with its work standing: no rejoin takes it (`!onMain`), its review step passes, its gate
+opens on main (`mergeAttested`), and its move into its merge takes the merge already made: `m` is verifying at its
+merge and `take_merge` names #12. -/
+theorem fact4_takes_merge :
+    (report4.1.tasks.getD 1 default).state = TaskVerifying ∧ (report4.1.tasks.getD 1 default).«at» = 2 ∧
+      report4.2.any (fun e => e.kind == EffectTakeMerge && e.merge.number == 12) = true ∧
+      (report4.1.tasks.getD 0 default).state = TaskPassed ∧ (report4.1.tasks.getD 0 default).passedHead = "h1" := by
+  refine ⟨?_, ?_, ?_, ?_, ?_⟩ <;> decide +kernel
+
+/-- **The route ends with `m` merged and `t@h1` on no merged head.** `m` is verifying, its merge taken; `t` passed at
+`h1`, its own head read, not done; `m`'s join holds `t` at `h0`; the close is a fixpoint of the workflow core; and the
+close's fact read off the state is `t@h1` alone. -/
+theorem route_ends_merged :
+    (r5.tasks.getD 1 default).state = TaskVerifying ∧ onMain (r5.tasks.getD 1 default) = true ∧
+      (r5.tasks.getD 0 default).state = TaskPassed ∧ (r5.tasks.getD 0 default).passedHead = "h1" ∧
+      ownHeadCovered (r5.tasks.getD 0 default) = true ∧ onMain (r5.tasks.getD 0 default) = false ∧
+      headOf (r5.tasks.getD 1 default).joinedInputs "t" = "h0" ∧
+      closeFact r5 600 = r5 ∧ unmergedHeads r5 = [("t", "h1")] := by
+  refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩ <;> decide +kernel
+
+/-! ## The Go table (`core/workflow/main_gate_table_test.go`, `TestMainGateTable`), field for field -/
+
+/-- `t` implements, passed at `h1`, a read of its own head `h1` standing, in `state`. -/
+def tableT (st : TaskState) : Task :=
+  { (default : Task) with
+    id := "t", line := [implStep], «at» := 1, state := st, passedHead := "h1", joinedHead := "h1",
+    joinedInputs := [{ key := "head:t", head := "h1" }] }
+
+/-- `m` waits for attestation at its review, its join holding `t` at `h0` in `hm`, its own pull request #12 in state
+`pull` at `hm`. -/
+def tableM (pull : String) : Task :=
+  { (default : Task) with
+    id := "m", line := [reviewStep, mergeStep], «at» := 1, state := TaskRunning, wait := WaitAttestation, needs := ["t"],
+    joinedHead := "hm", joinedInputs := [{ key := "head:m", head := "hm" }, { key := "t", head := "h0" }], joinAttempt := 1,
+    pullState := pull, pullHead := "hm" }
+
+/-- The issue at `mainGate`, as the Go test builds it. -/
+def tableAt (t : Task) (pull : String) : State :=
+  { (default : State) with
+    issue := "L-7", tree := "L-1", generation := 4, owner := "L-1/architect", attests := true, movedAt := 100,
+    tasks := [t, tableM pull],
+    pullRequest := { (default : PullRequest) with
+      state := pull, head := "hm", repo := "o/r", number := 12, task := "m", mergeState := "clean" },
+    rows := [{ (default : Row) with
+      task := "m", place := 1, role := Reviewer,
+      decision := { (default : ReviewDecision) with state := DecisionApproved, head := "hm", body := "lgtm" } }],
+    runs := [{ (default : Run) with task := "t", place := 1, role := Implementer, claim := "i", entry := 2, given := true }],
+    evidence := [passH0] }
+
+/-- `TestMainGateTable`'s three cases at a `Settle`: on main with `t` passed and not done, `m` moves on and takes #12
+(`main_gate_moves`); with `m`'s own pull request open it is rejoined (`open_rejoins`); with `t` done its gate opened
+before the rule too (`input_done_moves`). -/
+theorem go_table :
+    let moves := step (tableAt (tableT TaskPassed) PullRequestMerged) (NewSettle 600)
+    let open_ := step (tableAt (tableT TaskPassed) PullRequestOpen) (NewSettle 600)
+    let done := step (tableAt (tableT TaskDone) PullRequestMerged) (NewSettle 600)
+    (moves.1.tasks.getD 1 default).state = TaskVerifying ∧ (moves.1.tasks.getD 1 default).«at» = 2 ∧
+      moves.2.any (fun e => e.kind == EffectTakeMerge && e.merge.number == 12 && e.step.task == "m") = true ∧
+      (moves.1.tasks.getD 0 default).state = TaskPassed ∧
+      (open_.1.tasks.getD 1 default).state = TaskRunning ∧ (open_.1.tasks.getD 1 default).wait = WaitJoin ∧
+      (open_.1.tasks.getD 1 default).joinAttempt = 2 ∧
+      open_.2.any (fun e => e.kind == EffectTakeMerge) = false ∧
+      (done.1.tasks.getD 1 default).state = TaskVerifying ∧ (done.1.tasks.getD 1 default).«at» = 2 ∧
+      done.2.any (fun e => e.kind == EffectTakeMerge && e.merge.number == 12 && e.step.task == "m") = true := by
+  refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩ <;> decide +kernel
+
+/-- info: 'Workflow.Witnesses.MainGateRoute.route_to_fact4' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms route_to_fact4
+/-- info: 'Workflow.Witnesses.MainGateRoute.fact4_takes_merge' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms fact4_takes_merge
+/-- info: 'Workflow.Witnesses.MainGateRoute.route_ends_merged' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms route_ends_merged
+/-- info: 'Workflow.Witnesses.MainGateRoute.go_table' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms go_table
+
+end Workflow.Witnesses.MainGateRoute

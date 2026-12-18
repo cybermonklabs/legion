@@ -2227,3 +2227,89 @@ func TestLean_Faults_FinishedAttesterUncovered_controls(t *testing.T) {
 func TestLean_Faults_FinishedAttesterUncovered_refutes(t *testing.T) {
 	faultsFinishedAttesterUncovered.Check(t, "Workflow.Faults.FinishedAttesterUncovered.refutes")
 }
+
+var mainGateRules = leanlink.NewTheorems("../../lean", "Cores.Workflow.MainGateRules",
+	"Workflow.MainGate.mergeAttested_on_main",
+	"Workflow.MainGate.standsMerged_of_onMain",
+	"Workflow.MainGate.on_main_never_waits",
+	"Workflow.MainGate.on_main_gate_takes_merge",
+	"Workflow.MainGate.settleAt_onMain",
+	"Workflow.MainGate.pass_moves_on_main",
+	"Workflow.MainGate.settle_moves_on_main")
+
+func TestLean_MainGateRules_mergeAttested_on_main(t *testing.T) {
+	mainGateRules.Check(t, "Workflow.MainGate.mergeAttested_on_main")
+}
+
+func TestLean_MainGateRules_standsMerged_of_onMain(t *testing.T) {
+	mainGateRules.Check(t, "Workflow.MainGate.standsMerged_of_onMain")
+}
+
+func TestLean_MainGateRules_on_main_never_waits(t *testing.T) {
+	mainGateRules.Check(t, "Workflow.MainGate.on_main_never_waits")
+}
+
+func TestLean_MainGateRules_on_main_gate_takes_merge(t *testing.T) {
+	mainGateRules.Check(t, "Workflow.MainGate.on_main_gate_takes_merge")
+}
+
+func TestLean_MainGateRules_settleAt_onMain(t *testing.T) {
+	mainGateRules.Check(t, "Workflow.MainGate.settleAt_onMain")
+}
+
+func TestLean_MainGateRules_pass_moves_on_main(t *testing.T) {
+	mainGateRules.Check(t, "Workflow.MainGate.pass_moves_on_main")
+}
+
+func TestLean_MainGateRules_settle_moves_on_main(t *testing.T) {
+	mainGateRules.Check(t, "Workflow.MainGate.settle_moves_on_main")
+}
+
+var witnessesMainGateRoute = leanlink.NewTheorems("../../lean", "Cores.Workflow.Witnesses.MainGateRoute",
+	"Workflow.Witnesses.MainGateRoute.route_to_fact4",
+	"Workflow.Witnesses.MainGateRoute.fact4_takes_merge",
+	"Workflow.Witnesses.MainGateRoute.route_ends_merged",
+	"Workflow.Witnesses.MainGateRoute.go_table")
+
+func TestLean_Witnesses_MainGateRoute_route_to_fact4(t *testing.T) {
+	witnessesMainGateRoute.Check(t, "Workflow.Witnesses.MainGateRoute.route_to_fact4")
+}
+
+func TestLean_Witnesses_MainGateRoute_fact4_takes_merge(t *testing.T) {
+	witnessesMainGateRoute.Check(t, "Workflow.Witnesses.MainGateRoute.fact4_takes_merge")
+}
+
+func TestLean_Witnesses_MainGateRoute_route_ends_merged(t *testing.T) {
+	witnessesMainGateRoute.Check(t, "Workflow.Witnesses.MainGateRoute.route_ends_merged")
+}
+
+func TestLean_Witnesses_MainGateRoute_go_table(t *testing.T) {
+	witnessesMainGateRoute.Check(t, "Workflow.Witnesses.MainGateRoute.go_table")
+}
+
+var faultsMainGateStalls = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.MainGateStalls",
+	"Workflow.Faults.MainGateStalls.rule",
+	"Workflow.Faults.MainGateStalls.stuck_is_main_gate",
+	"Workflow.Faults.MainGateStalls.controls",
+	"Workflow.Faults.MainGateStalls.refutes_gate",
+	"Workflow.Faults.MainGateStalls.refutes_settle")
+
+func TestLean_Faults_MainGateStalls_rule(t *testing.T) {
+	faultsMainGateStalls.Check(t, "Workflow.Faults.MainGateStalls.rule")
+}
+
+func TestLean_Faults_MainGateStalls_stuck_is_main_gate(t *testing.T) {
+	faultsMainGateStalls.Check(t, "Workflow.Faults.MainGateStalls.stuck_is_main_gate")
+}
+
+func TestLean_Faults_MainGateStalls_controls(t *testing.T) {
+	faultsMainGateStalls.Check(t, "Workflow.Faults.MainGateStalls.controls")
+}
+
+func TestLean_Faults_MainGateStalls_refutes_gate(t *testing.T) {
+	faultsMainGateStalls.Check(t, "Workflow.Faults.MainGateStalls.refutes_gate")
+}
+
+func TestLean_Faults_MainGateStalls_refutes_settle(t *testing.T) {
+	faultsMainGateStalls.Check(t, "Workflow.Faults.MainGateStalls.refutes_settle")
+}

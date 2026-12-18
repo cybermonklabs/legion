@@ -553,10 +553,12 @@ theorem complete_rej {sa sb : State} (h : Rej sa sb) (t : Task) (hc : Attestatio
   · rw [← joinedCurrent_rej h.tasks t hr]; exact h2
   · rw [← containsAttestationHeads_rej h t]; exact h5
 
-/-- **A gate open on `sb` is open on `sa`**: a rejoined task holds the gate shut on both. -/
+/-- **A gate open on `sb` is open on `sa`**: a rejoined task holds the gate shut on both, unless the task at the gate
+is on main, which opens it on both. -/
 theorem gateOpen_rej {sa sb : State} (h : Rej sa sb) (t : Task) (hg : GateOpen sb t) : GateOpen sa t := by
-  obtain ⟨h1, h2⟩ := hg
-  refine ⟨fun u hu hne => ?_, h2.imp id (complete_rej h t)⟩
+  rcases hg with hm | ⟨h1, h2⟩
+  · exact Or.inl hm
+  refine Or.inr ⟨fun u hu hne => ?_, complete_rej h t h2⟩
   obtain ⟨i, hi, hiu⟩ := List.getElem_of_mem hu
   have hib : i < sb.tasks.length := by rw [← h.tasks.1]; exact hi
   have hga : sa.tasks.getD i default = u := by simp [List.getD_eq_getElem?_getD, hi, hiu]
