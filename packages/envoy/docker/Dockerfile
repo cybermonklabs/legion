@@ -35,6 +35,7 @@ COPY packages/pi-envoy/package.json packages/pi-envoy/package.json
 COPY packages/pi-legion/package.json packages/pi-legion/package.json
 COPY packages/pi-shared/package.json packages/pi-shared/package.json
 COPY packages/claude-envoy/package.json packages/claude-envoy/package.json
+COPY packages/design/package.json packages/design/package.json
 COPY packages/dispatch/package.json packages/dispatch/package.json
 COPY packages/dispatch/e2e/package.json packages/dispatch/e2e/package.json
 COPY packages/proof-editor/package.json packages/proof-editor/package.json
@@ -48,10 +49,12 @@ COPY docs/site/package.json docs/site/package.json
 # more: packages/dispatch, packages/contracts, packages/proof-editor, and the root workspace,
 # which supplies what scripts/third-party-notices.ts imports (that script is imported by
 # packages/dispatch/web/vite.config.ts). Every manifest is still copied above: the lockfile
-# resolves against all of them. Each pattern begins with ./ because Bun reads a pattern
-# without one as a package name, and the three packages are named @sjawhar/dispatch,
-# @legion/contracts and @legion/proof-editor. Remove `--filter './'` and `bun run build:web`
-# below fails with `Cannot find package 'spdx-expression-parse'`.
+# resolves against all of them. packages/design, a workspace dependency of packages/dispatch, is
+# linked with no filter of its own: the SPA reads only its theme stylesheet, which imports
+# nothing. Each pattern begins with ./ because Bun reads a pattern without one as a package name,
+# and the three packages are named @legion/dispatch-web, @legion/contracts and
+# @legion/proof-editor. Remove `--filter './'` and `bun run build:web` below fails with
+# `Cannot find package 'spdx-expression-parse'`.
 # --frozen-lockfile stays immediately after install:
 # .github/scripts/check-bun-workspace-manifests.sh matches `bun install --frozen-lockfile`, and a
 # flag written between the two takes this install out of that check's sight, silently.
@@ -69,6 +72,9 @@ RUN bun install --frozen-lockfile --ignore-scripts \
 COPY packages/contracts packages/contracts
 COPY packages/dispatch packages/dispatch
 COPY packages/proof-editor packages/proof-editor
+# The SPA's stylesheet imports the design language's theme (packages/dispatch/web/src/styles.css,
+# `@import "@legion/design/theme.css"`).
+COPY packages/design packages/design
 # The SPA compiles in the document schema manifest the server embeds (web/src/features/doc/schema.ts).
 COPY packages/envoy/internal/dispatch/pmdoc/schema/blocks.json packages/envoy/internal/dispatch/pmdoc/schema/blocks.json
 # The SPA build writes dist/THIRD_PARTY_NOTICES.txt with this (packages/dispatch/web/vite.config.ts).
