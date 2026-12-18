@@ -30,9 +30,10 @@ bun_test(
 )
 
 # The collab file's generator of other writers' typing beside a structural edit, at 1,500 seeds:
-# :bun_test runs its first 60, and the merge group runs all of them before each merge. Pull
-# requests leave it out by its tag. Its script is bun test itself, with the package script's
-# timeout and preload, since that script names every test directory.
+# :bun_test runs its first 60 and its stated self-tests, and the merge group runs seeds 61 to
+# 1,500 here before each merge. Pull requests leave it out by its tag. Its script is bun test
+# itself, with the package script's timeout and preload, since that script names every test
+# directory.
 bun_test(
     name = "bun_test_structural_carry_sweep",
     timeout = "long",
@@ -44,7 +45,8 @@ bun_test(
         "@legion/test-fixtures/row-deadline",
         "tests/structural-carry-collab.test.ts",
         "-t",
-        "generated: other writers type beside",
+        # One word with no space and $$ for $: Bazel tokenizes args and expands Make variables.
+        "generated:.other.writers.type.beside.*seed.[0-9]+$$",
     ],
     data = glob(
         ["**"],
@@ -53,7 +55,10 @@ bun_test(
         "//packages/contracts:srcs",
         "//packages/test-fixtures:srcs",
     ],
-    env = {"STRUCTURAL_CARRY_SEEDS": "1500"},
+    env = {
+        "STRUCTURAL_CARRY_SEEDS": "1500",
+        "STRUCTURAL_CARRY_SEEDS_FROM": "61",
+    },
     script = None,
     tags = ["merge-group-placement"],
 )

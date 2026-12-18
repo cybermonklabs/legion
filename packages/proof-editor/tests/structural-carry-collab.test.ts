@@ -4560,9 +4560,14 @@ function describeLook(look: string): string {
 
 describe("generated: other writers type beside Bob's deletes, then a structural edit", () => {
   const ALPHABET = "abcde";
-  // CI runs 60 seeds; a sweep runs more with the same bytes.
+  // CI runs 60 seeds; a sweep runs more with the same bytes. The merge group's sweep starts past
+  // the seeds :bun_test runs.
   const SEEDS = Number(process.env.STRUCTURAL_CARRY_SEEDS ?? "60");
   if (!Number.isInteger(SEEDS) || SEEDS < 1) throw new Error("STRUCTURAL_CARRY_SEEDS is no count");
+  const FIRST = Number(process.env.STRUCTURAL_CARRY_SEEDS_FROM ?? "1");
+  if (!Number.isInteger(FIRST) || FIRST < 1 || FIRST > SEEDS) {
+    throw new Error("STRUCTURAL_CARRY_SEEDS_FROM is no seed of the run");
+  }
   /**
    * Each stated case, and each spare the carry may leave out, with a seed whose document needs it:
    * a control takes it away, and the carry's run then misses the trace further. Each seed runs
@@ -7825,7 +7830,7 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
     return { atMain, bare, damaged, familyLetters, familyRuns, head, verdict, worse };
   }
 
-  const runs = Array.from({ length: SEEDS }, (_, index) => index + 1);
+  const runs = Array.from({ length: SEEDS - FIRST + 1 }, (_, index) => FIRST + index);
   const stated = new Set([...STATED.map(([run]) => run), ...PINNED].filter((run) => run > SEEDS));
   for (const run of [...runs, ...stated]) {
     test(`seed ${run}`, async () => {
