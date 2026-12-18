@@ -3,14 +3,14 @@
  * project, as production's issue holds, and as many tuples of block links as production's, so a
  * reading of a stand-in's Referenced by list on the preview reads what production's would.
  *
- *    DISPATCH_URL=... DISPATCH_TOKEN_FILE=... \
+ *    DISPATCH_URL=... \
  *      bun packages/dispatch/e2e/preview-links-seed.ts <preview address> <KEY>[=<tuples>]... \
  *      [--login <login>] [--reader <login>] [--seeded <file>] [--settle <seconds>] \
  *      [--churn <paragraphs>] [-- <preview log command>...]
  *
  * For each production key it reads `GET /api/v1/references?to=dispatch://<KEY>` on production
- * with this pod's token (read from the file `DISPATCH_TOKEN_FILE` names, sent only to
- * `DISPATCH_URL`, never printed), groups the links by source kind (a document's block, a comment's,
+ * with this pod's own credential, through `dispatch api` (the `dispatch` command, which reads
+ * `DISPATCH_URL`), groups the links by source kind (a document's block, a comment's,
  * a message's or an ask's block, an attached document, a child issue, a blocker, and any other kind
  * as `<edge kind> from <node kind>`) and by the source's project, and reads, for each source
  * document, how many blocks it holds (`GET /api/v1/artifacts/{id}/blocks`). Production is only
@@ -655,32 +655,39 @@ export async function ensureProjects(preview: Preview, projects: readonly string
   }
 }
 
-/** Production, read with this pod's token, which goes to `DISPATCH_URL` alone. */
+/** Production, read with this pod's own credential through the `dispatch` command (`dispatch api`),
+ *  which signs each request as the session the pod runs: a bare bearer token of that credential
+ *  answers nothing, since the broker binds it to a key that signs each request. */
 class Production {
-  private constructor(
-    private readonly base: URL,
-    private readonly token: string
-  ) {}
+  private constructor() {}
 
   static async open(preview: URL): Promise<Production> {
     const address = process.env.DISPATCH_URL ?? "";
-    const tokenFile = process.env.DISPATCH_TOKEN_FILE ?? "";
-    if (address === "" || tokenFile === "")
-      throw new UsageError("set DISPATCH_URL and DISPATCH_TOKEN_FILE");
-    const base = new URL(address);
-    if (base.origin === preview.origin)
+    if (address === "") throw new UsageError("set DISPATCH_URL, as the dispatch command reads it");
+    if (new URL(address).origin === preview.origin)
       throw new UsageError(
         "the preview address is production's: the seeder writes to a preview only"
       );
-    return new Production(base, (await Bun.file(tokenFile).text()).trim());
+    return new Production();
+  }
+
+  /** The answer of `path`, or the refusal's code and words where `dispatch api` refused it. */
+  private async send(path: string): Promise<{ body: unknown } | { refusal: string }> {
+    const run = Bun.spawn(["dispatch", "api", "--path", path], { stderr: "pipe", stdout: "pipe" });
+    const [body, errors, exit] = await Promise.all([
+      new Response(run.stdout).text(),
+      new Response(run.stderr).text(),
+      run.exited,
+    ]);
+    if (exit !== 0) return { refusal: (errors.trim() || body.trim()).split("\n")[0] ?? "" };
+    return { body: JSON.parse(body) };
   }
 
   private async read(path: string, what: string): Promise<unknown> {
-    const response = await fetch(new URL(path, this.base), {
-      headers: { Authorization: `Bearer ${this.token}` },
-    });
-    if (!response.ok) throw new Error(`production's read of ${what} answered ${response.status}`);
-    return response.json();
+    const answer = await this.send(path);
+    if ("refusal" in answer)
+      throw new Error(`production's read of ${what} failed: ${answer.refusal}`);
+    return answer.body;
   }
 
   async references(key: string, position: number): Promise<GraphEdge[]> {
@@ -692,11 +699,25 @@ class Production {
     );
   }
 
-  /** How many blocks the document `id` holds. */
+  /** How many blocks the document `id` holds: 0 for a file or a picture (`NOT_DOCUMENT`), which
+   *  holds none, and 0 where production refuses this pod the document (`ARTIFACT_NOT_FOUND`: a
+   *  document of a project its credential does not read, whose blocks still link the issue in the
+   *  whole read), whose stand-in then holds its linking blocks alone. */
   async blocks(id: string): Promise<number> {
-    const answer = await this.read(`/api/v1/artifacts/${id}/blocks`, `a source document's blocks`);
-    return Array.isArray(answer) ? answer.length : 0;
+    const answer = await this.send(`/api/v1/artifacts/${id}/blocks`);
+    if ("refusal" in answer) {
+      if (answer.refusal.startsWith("NOT_DOCUMENT")) return 0;
+      if (answer.refusal.startsWith("ARTIFACT_NOT_FOUND")) {
+        this.unreadDocuments += 1;
+        return 0;
+      }
+      throw new Error(`production's read of a source document's blocks failed: ${answer.refusal}`);
+    }
+    return Array.isArray(answer.body) ? answer.body.length : 0;
   }
+
+  /** How many source documents production refused this pod (`blocks`). */
+  unreadDocuments = 0;
 }
 
 /** How long after the log command ended it is run again. */
@@ -797,7 +818,7 @@ const CHURN_ROUNDS = 200;
 const PRIVATE_INTERVAL_MS = 10_000;
 const PRIVATE_TIMEOUT_MS = 300_000;
 
-const USAGE = `usage: DISPATCH_URL=... DISPATCH_TOKEN_FILE=... \\
+const USAGE = `usage: DISPATCH_URL=... \\
        bun packages/dispatch/e2e/preview-links-seed.ts <preview address> <KEY>[=<tuples>]... \\
        [--login <login>] [--reader <login>] [--seeded <file>] [--settle <seconds>] \\
        [--churn <paragraphs>] [-- <preview log command>...]
@@ -1069,6 +1090,10 @@ async function main(argv: readonly string[]): Promise<number> {
           blocks.set(source.key, await production.blocks(source.document));
         }
       }
+      if (production.unreadDocuments > 0)
+        console.error(
+          `preview-links-seed: production refused this pod ${production.unreadDocuments} source documents so far; each stand-in holds their linking blocks alone`
+        );
       const plan = seedPlan(
         mapped,
         productionCounts,
