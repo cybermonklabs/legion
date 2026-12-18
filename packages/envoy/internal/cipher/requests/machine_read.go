@@ -1979,6 +1979,7 @@ candidates:
 			return Request{}, false, nil
 		}
 		granted := match.granted
+		var err error
 		for _, kind := range match.kinds {
 			if granted[kind.index].kind, err = kindReachOf(kind.raw); err != nil {
 				return Request{}, false, err
