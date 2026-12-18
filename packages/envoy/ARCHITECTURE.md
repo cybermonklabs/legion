@@ -34,6 +34,9 @@ The three share one module, which pins their dependency versions, and one image;
 
 - Only the triggers that fill them write `artifacts.ref_key` and the `search` columns.
 
+- Each function that a trigger of `priority_members` runs, and each function it calls, runs as its owner, with `search_path` set to `pg_catalog, public` and every table named with its schema, so a writer whose row security shows it some projects still computes the projection from every issue.
+  The priorities read names none of them, so it reads the projection with its caller's rights, and each row carries the projects of the chain that gives it its priority (`chain_projects`), for a row-security policy to read (`TestThePriorityMembersKeepingFunctionsRunAsTheirOwner`).
+
 - Dispatch reads the result of a check carrying `ci_check` from CI, and refuses an agent's (`CHECK_PROVED_BY_CI`).
   Dispatch records GitHub's commit statuses, which the listener drops since they name no pull request; a commit status and a check run of the same name stay separate entries, so one cannot retire the other.
 

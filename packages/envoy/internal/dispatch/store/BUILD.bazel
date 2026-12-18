@@ -229,6 +229,7 @@ go_test(
         "pool_seams_test.go",
         "pool_sizes_test.go",
         "pool_test.go",
+        "priority_members_chain_migrations_test.go",
         "priority_members_fields_migrations_test.go",
         "priority_members_lock_twins_test.go",
         "priority_members_migrations_test.go",

@@ -241,7 +241,7 @@ func (c *appendCostClients) atRate(t *testing.T, rate int, more func(time.Durati
 func appendDuringFieldsFill(t *testing.T, database *store.Store, appends *appendCostClients) (took, batches []time.Duration) {
 	t.Helper()
 	ctx := context.Background()
-	resetFieldsFill(t, database)
+	resetFill(t, database, &store.PriorityMembersFieldsFill)
 	var fillErr error
 	filled := make(chan struct{})
 	began := time.Now()

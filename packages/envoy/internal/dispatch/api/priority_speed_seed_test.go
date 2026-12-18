@@ -253,15 +253,16 @@ func bootFill(passes ...*store.CursorFill) func(testing.TB, *store.Store) {
 	}
 }
 
-// fillPriorityMembers runs the three fills of priority_members, the membership's
-// (store.FillPriorityMembers), then its fields' (store.FillPriorityMembersFields) and then its
-// order's (store.FillPriorityMembersOrder), after which a server reads the stored membership and its
-// fields (priorityMembersFilled, priorityMembersFieldsFilled) and sends a page of one priority's
+// fillPriorityMembers runs the four fills of priority_members, the membership's
+// (store.FillPriorityMembers), then its fields' (store.FillPriorityMembersFields), its order's
+// (store.FillPriorityMembersOrder) and its chains' (store.FillPriorityMembersChain), after which a
+// server reads the stored membership and its fields (priorityMembersFilled,
+// priorityMembersChainFilled, priorityMembersFieldsFilled) and sends a page of one priority's
 // issues its own statement (priorityMembersOrderFilled, priorityPageSource); fillIssueResolved runs
 // the fill of issue_resolved (store.FillIssueResolved), after which a listing that names an
 // `advances` key reads each row's resolved values from the table (issueResolvedFilled).
 var (
-	fillPriorityMembers = bootFill(&store.PriorityMembersFill, &store.PriorityMembersFieldsFill, &store.PriorityMembersOrderFill)
+	fillPriorityMembers = bootFill(&store.PriorityMembersFill, &store.PriorityMembersFieldsFill, &store.PriorityMembersOrderFill, &store.PriorityMembersChainFill)
 	fillIssueResolved   = bootFill(&store.IssueResolvedFill)
 )
 
@@ -269,8 +270,10 @@ var (
 // where members is set and not done where it is not, so its reads take the stored membership or
 // walk the issues (priorityMembersFilled); and, where members is set, unless it reads the fill of
 // the fields priority_members stores done where fields is set and not done where it is not, so
-// those reads take the fields from the table or from issues (priorityMembersFieldsFilled). over
-// names the store s serves, for the message.
+// those reads take the fields from the table or from issues (priorityMembersFieldsFilled), and
+// reads the fill of the chains priority_members stores done, so those reads take the stored
+// membership rather than walk (priorityMembersChainFilled). over names the store s serves, for the
+// message.
 func requirePriorityMembersRead(t testing.TB, s *server, members, fields bool, over string) {
 	t.Helper()
 	if got := s.priorityMembersFilled(context.Background()); got != members {
@@ -281,6 +284,9 @@ func requirePriorityMembersRead(t testing.TB, s *server, members, fields bool, o
 	}
 	if got := s.priorityMembersFieldsFilled(context.Background()); got != fields {
 		t.Fatalf("the server over %s reads the fill of the fields of priority_members done = %t, want %t", over, got, fields)
+	}
+	if !s.priorityMembersChainFilled(context.Background()) {
+		t.Fatalf("the server over %s reads the fill of the chains of priority_members not done, want done, so it reads the stored membership rather than walk", over)
 	}
 }
 

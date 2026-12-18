@@ -21,13 +21,19 @@ var ErrPriorityMembersFieldsProgressGone = errors.New("the priority_members fiel
 // (FillPriorityMembersOrder), which api.RunPriorityMembersOrderFill stops on for good.
 var ErrPriorityMembersOrderProgressGone = errors.New("the priority_members order fill has no progress row to read")
 
+// ErrPriorityMembersChainProgressGone is ErrPriorityMembersProgressGone for the progress row
+// 20261218171511 creates for the fill of the chains of projects priority_members stores
+// (FillPriorityMembersChain), which api.RunPriorityMembersChainFill stops on for good.
+var ErrPriorityMembersChainProgressGone = errors.New("the priority_members chain fill has no progress row to read")
+
 // PriorityMembersBatch is how many issues one transaction of FillPriorityMembers recomputes.
 // Each batch takes the advisory transaction lock every writer of priority_members takes, exclusive,
 // reads the cursor row for update, recomputes priority_members for at most this many issues in key
 // order, and advances the cursor.
 // At 500 issues per batch, production's ~17,646 issues finish in ~36 short transactions, each
 // holding the advisory lock for milliseconds so concurrent writers wait at most one batch.
-// FillPriorityMembersFields and FillPriorityMembersOrder take batches of the same size.
+// FillPriorityMembersFields, FillPriorityMembersOrder and FillPriorityMembersChain take batches of
+// the same size.
 const PriorityMembersBatch = 500
 
 const (
@@ -48,6 +54,12 @@ const (
 	priorityMembersOrderFillFillingLine  = "dispatch: the priority_members order fill is filling"
 	priorityMembersOrderFillFinishedLine = "dispatch: the priority_members order fill finished"
 	priorityMembersOrderFillNothingLine  = "dispatch: the priority_members order fill has nothing to do: every row stored before this release has its issue's rank and creation time"
+
+	priorityMembersChainFillBeganLine    = "dispatch: the priority_members chain fill began"
+	priorityMembersChainFillWaitingLine  = "dispatch: the priority_members chain fill is waiting for transactions older than the migration"
+	priorityMembersChainFillFillingLine  = "dispatch: the priority_members chain fill is filling"
+	priorityMembersChainFillFinishedLine = "dispatch: the priority_members chain fill finished"
+	priorityMembersChainFillNothingLine  = "dispatch: the priority_members chain fill has nothing to do: every row stored before this release has its chain"
 )
 
 // PriorityMembersFill is the fill of the membership: it writes the rows of every issue and
@@ -77,8 +89,9 @@ var PriorityMembersFill = CursorFill{
 // whose issue is gone: the rows of an issue deleted before 20261206010101 created the trigger that
 // deletes a deleted issue's rows, which hold null values the update never writes, since it writes
 // rows from their issue. The read over the stored values counts priority_members with no join to
-// issues (api/priority_queries.go, priorityStoredFieldTerms), so once the pass is done it would
-// count such a row under no status, where the walk counts nothing of an issue that is gone.
+// issues (api/priority_queries.go, priorityReadQuery and prioritySummaryQuery), so once the pass is
+// done it would count such a row under no status, where the walk counts nothing of an issue that is
+// gone.
 var PriorityMembersFieldsFill = CursorFill{
 	name: "priority_members fields", table: "priority_members_fields_fill", article: "a",
 	gone: ErrPriorityMembersFieldsProgressGone,
@@ -127,6 +140,27 @@ var PriorityMembersOrderFill = CursorFill{
 	progressEvery: cursorFillProgressEvery,
 }
 
+// PriorityMembersChainFill is the fill of the chains: it writes the chain of projects
+// 20261218171509 stores on each row into the rows stored before the recompute wrote it and before
+// 20261218171510's trigger kept it, by recomputing each issue's own rows through
+// priority_members_recompute, the table's one writer of rows, as PriorityMembersFill does, so each
+// row takes its chain with the membership and the values it already holds, recording its progress
+// in the row 20261218171511 creates. The priorities read walks until it records itself done
+// (api/priority_queries.go, priorityMembersChainFilled), since a row it has not reached holds its
+// chain null.
+var PriorityMembersChainFill = CursorFill{
+	name: "priority_members chain", table: "priority_members_chain_fill", article: "a",
+	gone:          ErrPriorityMembersChainProgressGone,
+	recompute:     `select public.priority_members_recompute($1::text[], null, false)`,
+	beganLine:     priorityMembersChainFillBeganLine,
+	waitingLine:   priorityMembersChainFillWaitingLine,
+	fillingLine:   priorityMembersChainFillFillingLine,
+	finishedLine:  priorityMembersChainFillFinishedLine,
+	nothingLine:   priorityMembersChainFillNothingLine,
+	batchSize:     PriorityMembersBatch,
+	progressEvery: cursorFillProgressEvery,
+}
+
 // PriorityMembersFillDone answers whether the priority_members boot fill has recorded itself
 // finished. It reads the table's one row and takes no lock.
 func (s *Store) PriorityMembersFillDone(ctx context.Context) (bool, error) {
@@ -145,6 +179,13 @@ func (s *Store) PriorityMembersFieldsFillDone(ctx context.Context) (bool, error)
 // table's one row and takes no lock.
 func (s *Store) PriorityMembersOrderFillDone(ctx context.Context) (bool, error) {
 	return PriorityMembersOrderFill.Done(ctx, s)
+}
+
+// PriorityMembersChainFillDone answers whether the boot fill of the chains priority_members stores
+// (FillPriorityMembersChain) has recorded itself finished. It reads the table's one row and takes
+// no lock.
+func (s *Store) PriorityMembersChainFillDone(ctx context.Context) (bool, error) {
+	return PriorityMembersChainFill.Done(ctx, s)
 }
 
 // FillPriorityMembers populates priority_members for every issue stored before its triggers, and
@@ -177,4 +218,14 @@ func (s *Store) FillPriorityMembersFields(ctx context.Context) (int64, error) {
 // batch, as the other fills wait past theirs (CursorFill.Run).
 func (s *Store) FillPriorityMembersOrder(ctx context.Context) (int64, error) {
 	return PriorityMembersOrderFill.Run(ctx, s)
+}
+
+// FillPriorityMembersChain writes into priority_members the chain of projects 20261218171509
+// stores on each row for every row stored before that migration's recompute wrote it and
+// 20261218171510's trigger kept it, by recomputing each issue's own rows, and answers how many
+// issues its own batches processed. It takes no lease, for FillPriorityMembers' reason, and
+// records its place in priority_members_chain_fill (20261218171511), whose migration_xid it waits
+// past before its first batch, as the other fills wait past theirs (CursorFill.Run).
+func (s *Store) FillPriorityMembersChain(ctx context.Context) (int64, error) {
+	return PriorityMembersChainFill.Run(ctx, s)
 }

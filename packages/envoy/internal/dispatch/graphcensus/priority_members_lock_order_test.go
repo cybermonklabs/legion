@@ -36,9 +36,14 @@ import (
 //     that queue a trigger that takes the lock shared and then one that takes it exclusive. The
 //     later trigger's twin marks the transaction, so the first trigger takes the lock exclusive and
 //     no commit asks to raise a shared hold.
+//   - TestAProjectMoveAndAWriteBelowItCommitAtOnce: a move of an issue that states a priority to
+//     another project, in SQL, beside a write of its subtree or of itself. The move's project
+//     trigger recomputes the moved issue's subtree, whose chains of projects change, holding the
+//     lock exclusive, and the other write waits for it, at its trigger, or at its write behind a row
+//     the move holds, holding nothing the move waits for.
 //
 // Each test's own comment names its negative control: the change of the schema under which its
-// order deadlocks.
+// order deadlocks, or under which the census then reads a difference.
 
 // lockOrderSession is the one session every event of these tests is written by. Each event stamps
 // a title, so its insert fires events_session_title, which upserts this session's row.
@@ -92,12 +97,19 @@ func lockOrderExec(t *testing.T, ctx context.Context, tx pgx.Tx, what, sql strin
 // server path appends one: the event's insert and then the update of its issue, in one statement.
 func appendTitled(t *testing.T, ctx context.Context, tx pgx.Tx, issueKey, eventType string) {
 	t.Helper()
-	key := issueKey
-	if _, err := events.NewBroker().Append(ctx, tx, model.Event{
-		IssueKey: &key, Type: eventType, Actor: lockOrderActor, Payload: map[string]any{},
-	}); err != nil {
+	if err := appendTitledEvent(ctx, tx, issueKey, eventType); err != nil {
 		t.Fatalf("append %s to %s: %v", eventType, issueKey, err)
 	}
+}
+
+// appendTitledEvent is appendTitled answering its error, for a write a goroutine of the test
+// makes (runBehind).
+func appendTitledEvent(ctx context.Context, tx pgx.Tx, issueKey, eventType string) error {
+	key := issueKey
+	_, err := events.NewBroker().Append(ctx, tx, model.Event{
+		IssueKey: &key, Type: eventType, Actor: lockOrderActor, Payload: map[string]any{},
+	})
+	return err
 }
 
 // fireNow fires the pending events of one deferred constraint trigger of tx at once.
@@ -111,20 +123,29 @@ func fireNow(t *testing.T, ctx context.Context, tx pgx.Tx, constraint string) {
 // wait that waits for the firing's end is the caller's to run before it commits waiter.
 func fireBehind(t *testing.T, ctx context.Context, holder, waiter pgx.Tx, constraint string) func() error {
 	t.Helper()
-	fired := make(chan error, 1)
-	go func() {
+	return runBehind(t, ctx, holder, waiter, constraint, func(ctx context.Context) error {
 		_, err := waiter.Exec(ctx, `set constraints `+constraint+` immediate`)
-		fired <- err
-	}()
-	answer, early := storetest.WaitForQueuedBehind(t, holder, waiter.Conn().PgConn().PID(), fired)
+		return err
+	})
+}
+
+// runBehind runs run, which writes in waiter, on a goroutine of its own, and returns once run has
+// returned or once waiter queues behind a lock holder holds, at whichever of its statements meets
+// the lock. what names run in the log. The wait that waits for run's end is the caller's to run
+// before it commits waiter.
+func runBehind(t *testing.T, ctx context.Context, holder, waiter pgx.Tx, what string, run func(context.Context) error) func() error {
+	t.Helper()
+	ran := make(chan error, 1)
+	go func() { ran <- run(ctx) }()
+	answer, early := storetest.WaitForQueuedBehind(t, holder, waiter.Conn().PgConn().PID(), ran)
 	if early {
-		t.Logf("%s ran without waiting for the other transaction", constraint)
+		t.Logf("%s ran without waiting for the other transaction", what)
 		return func() error { return answer }
 	}
-	t.Logf("%s waits for a lock the other transaction holds", constraint)
+	t.Logf("%s waits for a lock the other transaction holds", what)
 	return func() error {
 		select {
-		case err := <-fired:
+		case err := <-ran:
 			return err
 		case <-ctx.Done():
 			return ctx.Err()
@@ -338,4 +359,105 @@ func TestATransactionThatTakesTheLockSharedAndThenExclusiveTakesItExclusiveFirst
 		requireStoredFields(t, database, commented, 1, "the commented issue")
 		requireSessionTitled(t, database)
 	})
+}
+
+// projectMoveFamily is the issues of one row of TestAProjectMoveAndAWriteBelowItCommitAtOnce:
+// moved states the row's priority, child stands under it and grandchild under child, and loose
+// stands under no issue until a row moves it.
+type projectMoveFamily struct {
+	moved, child, grandchild, loose string
+}
+
+// projectMoveTarget is the project every row of TestAProjectMoveAndAWriteBelowItCommitAtOnce
+// moves its issue to, a key no row's own project takes.
+const projectMoveTarget = "AWAY"
+
+// TestAProjectMoveAndAWriteBelowItCommitAtOnce commits at once a move of an issue that states a
+// priority to another project, in SQL as no route makes it (update issues set project_key), and a
+// second transaction that writes what priority_members follows in the moved issue's subtree or on
+// the moved issue itself. Each row's store records the chain fill done before any write
+// (setChainFillDone), so the census compares each row's chain of projects. The move fires its
+// project trigger (issues_priority_members_project), whose recompute of the moved issue's subtree
+// holds priority_members_lock exclusive, and the move holds the moved issue's row, which its update
+// of project_key, a column of a unique key, locks FOR UPDATE. The second transaction then makes its
+// write and fires its own trigger on a goroutine (runBehind), until it waits: at its trigger for
+// the lock, or at its write for the moved issue's row. Then both commit at once, neither commit
+// may fail (no 40P01), and the census reads no difference, the moved subtree's chains included:
+//
+//   - project-move-and-status-below: a status patch of the moved issue's grandchild, which moves
+//     its status and appends its event, as PATCH /api/v1/issues/{key} does, and fires its fields
+//     trigger (shared), which waits for the lock.
+//   - project-move-and-reparent-below: a reparent of an issue that stood under no issue to a child
+//     of the moved issue, whose foreign key's check waits for the moved issue's row, and whose
+//     recompute (issues_priority_members_parent) then takes the lock exclusive.
+//   - project-move-and-advance: an `advances` write on the moved issue, which asserts a second
+//     priority there, whose recompute (priority_tuples_priority_members) waits for the lock.
+//   - project-move-and-comment-below: a comment on the moved issue's child, an append, whose update
+//     of last_seq fires the pair's trigger (shared), which waits for the lock.
+//
+// Negative control: issues_priority_members_project's function returning before its recompute
+// leaves the moved issue's subtree with the chains of the project it left, and each row fails
+// with `after the move and <row>: priority_members disagrees with the walk`, the census naming
+// the moved issue's rows.
+func TestAProjectMoveAndAWriteBelowItCommitAtOnce(t *testing.T) {
+	t.Parallel()
+	for at, row := range []struct {
+		name string
+		// constraint is the deferred trigger of the second transaction's write that it fires.
+		constraint string
+		// write is the second transaction's write in tx, answering its error.
+		write func(ctx context.Context, tx pgx.Tx, family projectMoveFamily) error
+	}{
+		{"project-move-and-status-below", "issues_priority_members_fields", func(ctx context.Context, tx pgx.Tx, family projectMoveFamily) error {
+			if _, err := tx.Exec(ctx, `update issues set status = 'in_progress', updated_at = now() where key = $1`, family.grandchild); err != nil {
+				return fmt.Errorf("move the status of %s: %w", family.grandchild, err)
+			}
+			return appendTitledEvent(ctx, tx, family.grandchild, "issue.updated")
+		}},
+		{"project-move-and-reparent-below", "issues_priority_members_parent", func(ctx context.Context, tx pgx.Tx, family projectMoveFamily) error {
+			if _, err := tx.Exec(ctx, `update issues set parent_key = $1 where key = $2`, family.moved, family.loose); err != nil {
+				return fmt.Errorf("move %s under %s: %w", family.loose, family.moved, err)
+			}
+			return nil
+		}},
+		{"project-move-and-advance", "priority_tuples_priority_members", func(ctx context.Context, tx pgx.Tx, family projectMoveFamily) error {
+			return prioritystore.Advance(ctx, tx, family.moved, "move-second", priorityMembersActor, time.Now().UTC())
+		}},
+		{"project-move-and-comment-below", "issues_priority_members_pair", func(ctx context.Context, tx pgx.Tx, family projectMoveFamily) error {
+			return appendTitledEvent(ctx, tx, family.child, "comment.created")
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := testwait.Context(t)
+			project := fmt.Sprintf("MOVE%c", 'A'+at)
+			database := openLockOrderStore(t, project, "move-first")
+			seedPriorityProject(t, database, projectMoveTarget)
+			createPriorityNode(t, database, "move-second")
+			setChainFillDone(t, database, true)
+			family := projectMoveFamily{moved: lockOrderMember(t, database, project, 1, "move-first")}
+			family.child = insertPriorityIssue(t, database, project, 2, &family.moved)
+			family.grandchild = insertPriorityIssue(t, database, project, 3, &family.child)
+			family.loose = insertPriorityIssue(t, database, project, 4, nil)
+			requirePriorityMembersEqual(t, database, "before the move")
+
+			move := beginLockOrder(t, ctx, database)
+			lockOrderExec(t, ctx, move, "move "+family.moved+" to "+projectMoveTarget,
+				`update issues set project_key = $1 where key = $2`, projectMoveTarget, family.moved)
+			fireNow(t, ctx, move, "issues_priority_members_project")
+			second := beginLockOrder(t, ctx, database)
+			secondRan := runBehind(t, ctx, move, second, row.name, func(ctx context.Context) error {
+				if err := row.write(ctx, second, family); err != nil {
+					return err
+				}
+				_, err := second.Exec(ctx, `set constraints `+row.constraint+` immediate`)
+				return err
+			})
+			commitAtOnce(t, ctx,
+				lockOrderCommit{name: "the project move", tx: move},
+				lockOrderCommit{name: "the write of " + row.name, tx: second, before: secondRan})
+
+			requirePriorityMembersEqual(t, database, "after the move and "+row.name)
+		})
+	}
 }

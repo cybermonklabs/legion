@@ -141,5 +141,6 @@ The job sets the evidence variable of the script it runs, as `.github/e2e-script
 
 - `TYPED_BLOCK_PARITY_EVIDENCE_DIR`
 
-It also keeps the run's own output as `output.log` in the same directory, which is what `stage1-skeleton.sh`, `dispatch-claimant-delivery.sh`, `dispatch-broker.sh`, `verification-results.sh` and `check-states-publish.sh` leave a reader:
+It also keeps the run's own output as `output.log` in the same directory, which is what `stage1-skeleton.sh`, `dispatch-claimant-delivery.sh`, `dispatch-broker.sh`, `verification-results.sh`, `check-states-publish.sh` and `dispatch-priorities-both-forms.test.sh` leave a reader:
 they take no evidence variable, and that output names the path of what each keeps: a work directory of its own, or each test's tables and go test's output under `TMPDIR` for `dispatch-broker.sh`.
+`dispatch-priorities-both-forms.test.sh` keeps nothing else, its cases' lines being its whole record.

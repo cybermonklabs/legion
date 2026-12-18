@@ -1,0 +1,12 @@
+# dispatch-priorities-both-forms.sh
+
+- `dispatch-priorities-both-forms.sh`
+
+  c-both-forms of dispatch://INFRA-7285: the `envoy-dispatch` built at this checkout, stamped with its commit, answers `GET /api/v1/priorities` and `?summary=true` within 200 ms at p90 on the seed of production's counts, under `plan_cache_mode = force_generic_plan` and then `force_custom_plan`, over its own shared pool, in a build Job on one C4D machine kind beside a Postgres of the Job's own that preloads `pg_stat_statements` and `pg_textsearch`, as a superuser or with `vector` and `pg_textsearch` already in the database.
+  The run builds the seed into the empty database `--database-url` names with `TestBuildThePrioritiesReadCorpusInto`, sets `jit = off` and each plan on that database, starts the server with its settings passed through `start_held --setting`, waits until the records of the four fills of `priority_members` and of `issue_resolved`'s fill read done, and sends 10 warm reads and then 200 reads of each form, one at a time, with the agent bearer and `User-Agent: c-both-forms/<run id>/<form>`.
+  It holds the first answer of each form to the seed's counts with `TestThePrioritiesReadCorpusAnswerFileHoldsItsCounts`, takes each read's `elapsed_ms` from the server's request lines, and fails naming a request line that carries no `commit`, or another commit than the one it built.
+  It prints `c-both-forms: reading: form=<full|summary> plan=<generic|custom> p50=<ms> p90=<ms> db=<ms> machine=<kind>`, the p50 and the p90 at ranks ⌈0.5 n⌉ and ⌈0.9 n⌉, and a line for each statement `pg_stat_statements` counts once a read.
+  `--read <log>...` passes where three Jobs' logs ran on one machine kind, each form under each plan has three readings, and the median of their three p90s is at most 200 ms, and otherwise exits 1 naming the form and the plan.
+  Each Job runs `MACHINE_KIND=<the node's machine kind> bash scripts/e2e/dispatch-priorities-both-forms.sh --database-url <loopback PostgreSQL URL>`, which reads the metadata server's machine type where `MACHINE_KIND` is unset, and the step after the three runs `bash scripts/e2e/dispatch-priorities-both-forms.sh --read <log> <log> <log>`.
+  `dispatch-priorities-both-forms.test.sh` beside it drives the reading and the verdict on fixture lines, with no server, and runs as a hosted proof.
+  A scratch copy of the head whose summary statement adds `pg_sleep(0.25)` is the negative control: `--read` then fails naming `form=summary` under both plans
