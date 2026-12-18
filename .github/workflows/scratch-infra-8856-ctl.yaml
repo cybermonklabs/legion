@@ -1,0 +1,57 @@
+name: scratch INFRA-8856 c-key reader controls
+on:
+  push:
+    branches: ["scratch/infra-8856-*"]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  # c-key's negative controls: the same reader as recheck-host, (a) over H's traced runs with the
+  # harness's host-runtime file left out, and (b) over the traced runs of 660e8714, a head before
+  # own-network.sh bound the declared name files and before the harness keyed its host files.
+  # Each must fail.
+  control-host:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Read the traced runs with a rule removed
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set +e -uo pipefail
+          echo "image: ${ImageOS:-} ${ImageVersion:-}"
+          gh run download 50379018632 --repo "$GITHUB_REPOSITORY" -n scratch-trace-host-1 -D "$RUNNER_TEMP/h"
+          gh run download 50364659091 --repo "$GITHUB_REPOSITORY" -n scratch-trace-host-1 -D "$RUNNER_TEMP/old"
+          base=/home/runner/.cache/bazel/_bazel_runner/b3e0e13666350cf6864386d17a941f92
+          trees=(--tree /etc/fonts --tree /usr/share/fontconfig --tree /usr/share/fonts --tree /usr/local/share/fonts --tree /usr/lib/locale --tree /etc/vulkan)
+          mkdir -p "$RUNNER_TEMP/ctl"
+          verdict=0
+          for target in e2e_embedder e2e_ask_card; do
+            echo "=== (a) $target at H without the harness's host-runtime file"
+            python3 scratch/trace-check.py --log "$RUNNER_TEMP/h/strace-$target.log" --mode host \
+              --output-base "$base" --runner "$RUNNER_TEMP/h/runner.json" --identity "$RUNNER_TEMP/run-identity.env" \
+              --host-runtime "$RUNNER_TEMP/h/host-runtime.json" "${trees[@]}" \
+              > "$RUNNER_TEMP/ctl/a-$target.txt"
+            status=$?
+            cut -c1-300 "$RUNNER_TEMP/ctl/a-$target.txt" | grep -E 'outside every|^OUTSIDE' | head -20
+            echo "(a) $target: reader exited $status"
+            [ "$status" -ne 0 ] || verdict=1
+            echo "=== (b) $target at 660e8714, before the binds"
+            python3 scratch/trace-check.py --log "$RUNNER_TEMP/old/strace-$target.log" --mode host \
+              --output-base "$base" --runner "$RUNNER_TEMP/old/runner.json" --identity "$RUNNER_TEMP/run-identity.env" \
+              --host-runtime "$RUNNER_TEMP/old/host-runtime.json" --host-runtime "$RUNNER_TEMP/h/harness-host-runtime.json" "${trees[@]}" \
+              > "$RUNNER_TEMP/ctl/b-$target.txt"
+            status=$?
+            cut -c1-300 "$RUNNER_TEMP/ctl/b-$target.txt" | grep -E 'outside every|^OUTSIDE' | head -20
+            echo "(b) $target: reader exited $status"
+            [ "$status" -ne 0 ] || verdict=1
+          done
+          exit "$verdict"
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: always()
+        with:
+          name: scratch-control-host-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/ctl
