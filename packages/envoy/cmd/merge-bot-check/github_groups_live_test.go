@@ -65,6 +65,7 @@ func TestGithubGroupsLiveGuardsTheScratchRepository(t *testing.T) {
 		{"a name GitHub answers as another repository", func(s *groupsStandIn) { s.repoAs = "acme/renamed" }, "GitHub answers acme/spike as acme/renamed"},
 		{"a write GitHub redirects", func(s *groupsStandIn) { s.redirectWrite = true }, "refusing GitHub's redirect of a write"},
 		{"a disabled merge-queue ruleset", func(s *groupsStandIn) { s.enforcement = "disabled" }, "enforcement is disabled, not active"},
+		{"an evaluate-only merge-queue ruleset", func(s *groupsStandIn) { s.enforcement = "evaluate" }, "enforcement is evaluate, not active"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			fastGroupsBounds(t, 30*time.Second)
