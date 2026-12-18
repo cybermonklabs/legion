@@ -1556,6 +1556,7 @@ go_test(
         "parent_status_repair_test.go",
         "parent_status_rule_test.go",
         "parent_status_tree_cases_test.go",
+        "parent_status_tree_property_test.go",
         "pending_scope_read_test.go",
         "person_identity_test.go",
         "person_page_marks_test.go",
