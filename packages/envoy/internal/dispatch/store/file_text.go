@@ -1,0 +1,164 @@
+package store
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+
+	"github.com/sjawhar/envoy/internal/dispatch/files"
+)
+
+// file_text (migrations 20261218080734 and 20261218080735) holds the file text of the latest
+// version of each file: owed (pending) from the version's insert, by the trigger on
+// artifact_versions, until an upload of this build or the extractor writes it, in state text or
+// not_text. Every write of a result goes through WriteFileText, so a result is written only for
+// the version the row still owes.
+
+// WriteFileText writes the text test's result for version $2 of file $1: state $3, text or
+// not_text, and the file text $4 in state text, null otherwise (FileTextColumns). It writes only a
+// row that still owes that version, so a result read from an older version's bytes, written after
+// the trigger moved the row to a newer one, writes nothing. An upload queues it after its
+// version's insert, in the version's transaction (api's storeArtifact), and the extractor runs it
+// after it has read a claimed version's bytes (ExtractFileTexts).
+const WriteFileText = `
+	update file_text set state = $3, text = $4, claimed_at = null
+	 where artifact_id = $1 and number = $2 and state = 'pending'`
+
+// FileTextColumns is WriteFileText's state and text for a file's bytes: text and its file text
+// where they are a text file (files.Text), and not_text and no text where they are not.
+func FileTextColumns(content []byte) (state string, text *string) {
+	if text, isText := files.Text(content); isText {
+		return "text", &text
+	}
+	return "not_text", nil
+}
+
+// FileTextBatch is how many owed rows one batch of the extractor claims. The worker runs a batch
+// every second and runs another at once while one comes back full, so the size bounds a batch and
+// not the rate. Each row is a read of its version's bytes, up to files.MaxObjectSize from the row
+// or from the file store, one at a time, so 16 rows keep a batch to seconds and well inside the
+// claim's minute (claimFileTextsQuery) even for files near that size.
+const FileTextBatch = 16
+
+// claimFileTextsQuery claims up to $1 owed rows in key order, in one statement and so in one short
+// transaction of its own: a row is owed (state pending) and unclaimed, or claimed more than a
+// minute ago, by a process that stopped or whose read failed. `for update skip locked` passes over
+// a row another claim or a version's insert holds, so two processes' batches claim no row in
+// common, and a claim's time keeps every other batch from taking the row for a minute. It answers
+// each row's file and the version it owes.
+const claimFileTextsQuery = `
+	update file_text set claimed_at = now()
+	 where artifact_id in (
+	       select artifact_id from file_text
+	        where state = 'pending' and (claimed_at is null or claimed_at < now() - interval '1 minute')
+	        order by artifact_id
+	        limit $1
+	          for update skip locked)
+	returning artifact_id::text, number`
+
+// fileVersionBytesQuery reads what serving a version reads of its bytes (api's serveFileVersion):
+// the bytes the row holds, or the hash a file store holds them under and their size.
+const fileVersionBytesQuery = `select content, sha256, size from artifact_versions where artifact_id = $1 and number = $2`
+
+// fileTextClaim is one row a batch claimed: a file and the version it owes.
+type fileTextClaim struct {
+	artifactID string
+	number     int
+}
+
+// ExtractFileTexts runs one batch of the file text extractor: it claims up to FileTextBatch owed
+// rows of file_text (claimFileTextsQuery), and for each one reads its version's bytes as serving
+// the version reads them - from the row where the row holds them, and otherwise from objects by
+// the row's hash - applies the text test (files.Text, files.ReadText) and writes the result
+// (WriteFileText), which writes nothing where the row has moved to a newer version since the
+// claim. It answers how many rows it claimed, so the loop that calls it runs again at once while
+// a batch comes back full.
+//
+// No transaction is open, and no connection held, while it reads a file: the claim is a statement
+// of its own, the read of the row's bytes another, and each write a third, and the read from the
+// file store, bounded by nothing but the store's own timeouts and ctx, holds none. A row whose
+// bytes it cannot read - no bytes in the row and no file store (objects nil) or no hash, an object
+// missing from the store or of the wrong size, a failed read - is logged and stays owed, and its
+// claim keeps every batch from reading it again for a minute. A failure of the claim or of a write
+// is the batch's, answered as its error.
+func (s *Store) ExtractFileTexts(ctx context.Context, objects files.Store) (int, error) {
+	claims, err := s.claimFileTexts(ctx)
+	if err != nil {
+		return 0, err
+	}
+	for _, claim := range claims {
+		state, text, err := s.readFileText(ctx, objects, claim)
+		if err != nil {
+			if ctx.Err() != nil {
+				return len(claims), ctx.Err()
+			}
+			slog.Error("dispatch: the file text extractor could not read a file version's bytes; it stays owed and is read again once its claim lapses",
+				"artifact", claim.artifactID, "version", claim.number, "error", err)
+			continue
+		}
+		if _, err := s.Pool.Exec(ctx, WriteFileText, claim.artifactID, claim.number, state, text); err != nil {
+			return len(claims), fmt.Errorf("write the file text of version %d of %s: %w", claim.number, claim.artifactID, err)
+		}
+	}
+	return len(claims), nil
+}
+
+// claimFileTexts claims a batch's owed rows (claimFileTextsQuery).
+func (s *Store) claimFileTexts(ctx context.Context) ([]fileTextClaim, error) {
+	rows, err := s.Pool.Query(ctx, claimFileTextsQuery, FileTextBatch)
+	if err != nil {
+		return nil, fmt.Errorf("claim the owed file texts: %w", err)
+	}
+	defer rows.Close()
+	var claims []fileTextClaim
+	for rows.Next() {
+		var claim fileTextClaim
+		if err := rows.Scan(&claim.artifactID, &claim.number); err != nil {
+			return nil, fmt.Errorf("read a claimed file text: %w", err)
+		}
+		claims = append(claims, claim)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("claim the owed file texts: %w", err)
+	}
+	return claims, nil
+}
+
+// errNoFileBytes is a version whose row holds no bytes where no file store can serve them: none
+// is configured, or the row names no hash to read the object by (api's bytelessVersionRefusal).
+var errNoFileBytes = errors.New("the version's row holds no bytes and names no object a file store holds")
+
+// readFileText reads claim's version's bytes and answers WriteFileText's state and text for them.
+func (s *Store) readFileText(ctx context.Context, objects files.Store, claim fileTextClaim) (string, *string, error) {
+	var content []byte
+	var sha *string
+	var size *int64
+	if err := s.Pool.QueryRow(ctx, fileVersionBytesQuery, claim.artifactID, claim.number).Scan(&content, &sha, &size); err != nil {
+		return "", nil, fmt.Errorf("read the version's row: %w", err)
+	}
+	if content != nil {
+		state, text := FileTextColumns(content)
+		return state, text, nil
+	}
+	if objects == nil || sha == nil {
+		return "", nil, errNoFileBytes
+	}
+	object, err := objects.Get(ctx, *sha)
+	if err != nil {
+		return "", nil, fmt.Errorf("open the object %s: %w", *sha, err)
+	}
+	defer object.Body.Close()
+	// An object of another length than the row records is not the file, as serving it refuses it.
+	if size != nil && object.Size != *size {
+		return "", nil, fmt.Errorf("the object %s is %d bytes and the row records %d", *sha, object.Size, *size)
+	}
+	text, isText, err := files.ReadText(object.Body, object.Size)
+	if err != nil {
+		return "", nil, fmt.Errorf("read the object %s: %w", *sha, err)
+	}
+	if !isText {
+		return "not_text", nil, nil
+	}
+	return "text", &text, nil
+}

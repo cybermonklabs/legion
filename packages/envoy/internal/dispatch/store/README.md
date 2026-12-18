@@ -283,6 +283,17 @@ Both writers take one transaction-scoped advisory lock before they read, so a ro
 A fill batch reads at most `SearchItemsFillBatch` items: a pass starts at one item and each kind at one item again, and the size doubles after a batch that held that lock under half of `SearchItemsFillBatchTarget` and scales down by the target over the time held after a batch past it, since a worker batch waits behind the fill batch that holds it.
 A search of the present reads the table through its bm25, GIN and btree indexes (`../api/search_bm25.go`), refuses with `503 SEARCH_ITEMS_NOT_FILLED` until the fill is recorded done, and reads around any of those indexes still being built; [the server README's Search section](../../../cmd/dispatch/README.md#search) says how it reads them and what it answers meanwhile.
 
+**The file text table holds the text of each uploaded file's latest version.**
+Migration `20261218080734_file_text` creates `file_text`, one row for each artifact of kind `file` that has a version, keyed by the artifact with a foreign key that its delete cascades to.
+A row names the version it is about (`number`), its `state`, `pending`, `text` or `not_text`, the file text in state `text` alone, and `claimed_at`, when an extractor last claimed it.
+A file is text when all of its bytes are valid UTF-8 and none is NUL, whatever type its client declared, and its file text is its first 1 MiB cut back to the last whole character (`files.Text`, `files.ReadText`).
+The text is never put in `artifact_versions.markdown`, which other readers take as a document's.
+Migration `20261218080735`'s trigger on `artifact_versions` marks the row `pending` at each new version of a file, from either build of a roll, only where that version is at least the one the row names, and clears its text and its claim; the same migration marks `pending` the latest version of each file stored before it.
+Two writers then write the result, each only `where number = <its version> and state = 'pending'` (`store.WriteFileText`), so a result read from an older version's bytes never lands over a newer version:
+an upload of this build writes it after its version's insert, in that transaction, from the bytes it holds (`api`'s `storeArtifact`);
+and the extractor (`Store.ExtractFileTexts`, which `api.RunFileTextExtractor` runs every second in every process) claims up to `FileTextBatch` owed rows in one short statement, reads each version's bytes as serving the version reads them, from its row and otherwise from the file store by its hash, with no transaction open and no connection held during the read, and writes the result.
+A claim keeps every other batch off the row for a minute, with `for update skip locked` between two batches at once, so two processes read no file twice inside a minute; a row whose bytes could not be read stays `pending` and claimed, and a batch takes it again once its claim is a minute old, as it takes one a stopped process left.
+
 **The search indexes are built after the migrations, not by one.**
 The eleven indexes a search of the present reads on `search_items`, the nine `bm25` indexes, the GIN index `search_items_search` and the btree index `search_items_kind_written_at`, are a list in Go (`search_indexes.go`, `searchIndexes`), each with its `create index concurrently if not exists` statement, and `store.BuildSearchIndexes` builds them.
 Built by the migration runner they held the boot:
