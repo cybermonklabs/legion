@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/modelpace"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -357,6 +358,12 @@ type bootClock interface {
 // the router through it, so dropping any hand-off here fails a case.
 func appContextOptions(boot bootConfig, built routes.AppContextOptions) routes.AppContextOptions {
 	built.SignInRule = signInRule(boot)
+	// The sign-in membership answers whether a credential's person is held. Only a membership that
+	// is set is handed on: a cookie identity with no sign-in issuer holds a nil one
+	// (requestIdentityFor), which in the interface would pass the API's nil check and be called.
+	if cookie, ok := built.Identity.(identity.CookieIdentity); ok && cookie.Membership != nil {
+		built.Standing = cookie.Membership
+	}
 	built.AgentTokens = boot.AgentTokens
 	built.NewIssueLabel = boot.NewIssueLabel
 	built.NewIssueSession = boot.NewIssueSession

@@ -160,7 +160,7 @@ func cutOf(answer Introspection) (time.Time, error) {
 // read-only, a results or an approve-only answer through only with its switch set, which only a
 // verifier that serves one sets, so a Caller marked any of those ways is one such a verifier
 // accepted. A held answer is still live and is kept in the cache for AffirmativeCacheTTL; the
-// Envoy listener refuses a held Caller after its own checks, while Dispatch does not read Held yet.
+// Envoy listener and Dispatch each refuse a held Caller after their own checks.
 // A not-held answer's not_held_until is kept no later than its deadline (answerCache.remember);
 // the Envoy listener refuses a Caller past it (Verifier.Lapsed), while Dispatch does not read it
 // yet. Consented is non-nil only for a consented token, carrying its reader-supported scopes,

@@ -247,8 +247,8 @@ type Caller struct {
 	// Held is the broker's introspection answer's `held` (Introspection.Held): Dispatch holds
 	// Person until they sign in again, or until a refresh confirms them. The Verifier sets it from
 	// the answer and keeps it as long as it keeps any affirmative answer
-	// (AffirmativeCacheTTL). The Envoy listener reads it after its own checks and refuses a held
-	// caller 401 MEMBERSHIP_HELD; Dispatch does not read it yet.
+	// (AffirmativeCacheTTL). The Envoy listener and Dispatch each read it after their own checks
+	// and refuse a held caller 401 MEMBERSHIP_HELD.
 	Held bool
 	// NotHeldUntil is the broker's introspection answer's `not_held_until`
 	// (Introspection.NotHeldUntil): when its answer that Person is not held stops being good, the

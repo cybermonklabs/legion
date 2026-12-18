@@ -149,6 +149,9 @@ type AppContextOptions struct {
 	GitHubLink  GitHubLink
 	Store       *store.Store
 	AgentTokens *auth.SharedAgentTokens
+	// Standing answers whether a credential's person is held (cmd/dispatch: the sign-in
+	// membership, where a sign-in issuer is set); nil holds nobody. See api.DepsInput.
+	Standing identity.StandingReader
 	// NewIssueLabel and NewIssueSession configure the issue the search bar files from a person's
 	// typed words (cmd/dispatch: DISPATCH_NEW_ISSUE_LABEL, DISPATCH_NEW_ISSUE_SESSION); empty
 	// where the deployment configured neither. See api.DepsInput.
@@ -354,10 +357,15 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 	if link := opts.GitHubLink; link.ClientID != "" && link.ClientSecret != "" && link.WebOrigin != "" {
 		githubOAuth = githuboauth.New(link.ClientID, link.ClientSecret, link.WebOrigin, opts.GitHubAPIBase)
 	}
+	// A people store that locks a person's row (store.PgPeopleStore) gives the API's mints that
+	// lock; any other, a test's in-memory store among them, gives none.
+	peopleLocks, _ := opts.People.(api.PeopleLocks)
 	apiDeps, err := api.NewDeps(api.DepsInput{
 		Store:                    opts.Store,
 		Identity:                 opts.Identity,
 		AgentTokens:              opts.AgentTokens,
+		Standing:                 opts.Standing,
+		People:                   peopleLocks,
 		NewIssueLabel:            opts.NewIssueLabel,
 		NewIssueSession:          opts.NewIssueSession,
 		SpecForm:                 opts.SpecForm,

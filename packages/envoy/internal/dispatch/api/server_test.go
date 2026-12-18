@@ -248,6 +248,10 @@ type testServerOptions struct {
 	// identity resolves a cookie caller; nil is headerIdentity, which names the person the
 	// X-Dispatch-User header names.
 	identity identity.Identity
+	// standing answers whether a credential's person is held (Deps.Standing); nil holds nobody, as
+	// a deployment with no sign-in issuer does. The server's mints lock the people rows of its own
+	// database (Deps.People) whatever it is.
+	standing identity.StandingReader
 	// envoyURL points the Envoy listener client at a fake listener; empty leaves the client
 	// unconfigured, which is every test that never asks whether a session is live.
 	envoyURL string
@@ -661,6 +665,8 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 		Store:            database,
 		Identity:         people,
 		AgentTokens:      sharedAgentTokens(t, "agent-token"),
+		Standing:         options.standing,
+		People:           store.NewPgPeopleStore(database.Pool, testSigningKey, nil),
 		NewIssueLabel:    options.newIssueLabel,
 		NewIssueSession:  options.newIssueSession,
 		SpecForm:         specFormOn(t, options.specRoots, origins, documentService),

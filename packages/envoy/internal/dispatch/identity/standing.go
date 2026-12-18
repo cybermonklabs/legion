@@ -99,6 +99,13 @@ func DecideFromRow(holds bool, f RowFacts) (answer Standing, decided bool) {
 	}
 }
 
+// Holds is whether m's sign-in rule holds people (SignInRule.Holds). A credential's check that
+// reads its person's row in a statement of its own decides from it under this (DecideFromRow), as
+// Standing's first step does.
+func (m *Membership) Holds() bool {
+	return m.Rule != nil && m.Rule.Holds()
+}
+
 // Standing answers whether email is held (StandingReader). It reads email as model.CanonicalLogin
 // spells it, as people.email holds it, reading the row and the database's time in one statement,
 // and answers from that row where it can (DecideFromRow). Otherwise, within standingPause after a
