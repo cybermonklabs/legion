@@ -1502,6 +1502,7 @@ func sequences() []sequence {
 				{NewReport(200, reviewerReport()), with(atReviewing(DecisionApproved, "h1"), func(s *State) {
 					s.Applied = []Applied{{Key: "reviewer", Report: reviewBody}}
 					s.Rows[3] = reviewedRow(DecisionApproved, "h1")
+					s.Rows[3].Decision.Stuck = []string{"other-code@h2"} // told once per head and cause (S3, N2)
 					s.MovedAt = 200
 					s.LastEffect = 2
 				}), []Effect{{ID: 1, Kind: EffectNotice, Notice: Notice{To: owner, Kind: NoticeReviewStuck, Task: "a", Place: 4,
@@ -1517,6 +1518,7 @@ func sequences() []sequence {
 				{NewReport(200, reviewerReport()), with(atReviewing("", ""), func(s *State) {
 					s.Applied = []Applied{{Key: "reviewer", Report: reviewBody}}
 					s.Rows[3] = reviewedRow("", "")
+					s.Rows[3].Decision.Stuck = []string{"undecided@h2"} // told once per head and cause (S3, N2)
 					s.MovedAt = 200
 					s.LastEffect = 2
 				}), []Effect{{ID: 1, Kind: EffectNotice, Notice: Notice{To: owner, Kind: NoticeReviewStuck, Task: "a", Place: 4,

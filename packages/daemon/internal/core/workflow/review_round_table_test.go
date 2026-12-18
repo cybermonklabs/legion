@@ -15,10 +15,7 @@ const msRoundWordsC = "task c's review round at place 1 has answered nothing: no
 	"Approve the task's own pull request or request changes there if you have not; if you have, the round waits on GitHub. " +
 	"The architect is told if the round stays open."
 
-const (
-	msRoundC = "effect round to=v task=c place=1 entry=1"
-	msRoundM = "effect round to=v task=m place=2 entry=1"
-)
+const msRoundC = "effect round to=v task=c place=1 entry=1"
 
 func msNoRound(t *testing.T, effects []Effect) {
 	t.Helper()
@@ -134,7 +131,7 @@ func TestRoundCopyControls(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
-			c.st.settleRound(1, Row{Task: "c", Place: 1, Role: Reviewer}, round{}, 200, Handoff{}, Notice{}, worked)
+			c.st.settleRound(1, Row{Task: "c", Place: 1, Role: Reviewer}, byCompletion, 200, Handoff{}, Notice{}, worked)
 			if kinds := effectKindsOf(c.st.effects); !slices.Equal(kinds, c.kinds) {
 				t.Fatalf("settleRound emitted %v, want %v", kinds, c.kinds)
 			}

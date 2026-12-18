@@ -143,6 +143,20 @@ func roundAsked(id core.EffectID, task string, place int64) Effect {
 		Message: Message{To: cReviewer, Role: Reviewer, Body: roundWords(task, place)}}
 }
 
+// roundWaiting is roundAsked for a round that waits on GitHub (roundWaits): its work limit is R7's
+// row "a review round waits on GitHub's merge state" (S3, LEGION 2026-12-18 07:39Z).
+func roundWaiting(id core.EffectID, task string, place int64) Effect {
+	e := roundAsked(id, task, place)
+	e.Open.WorkLimit = core.ReviewWaitBound
+	return e
+}
+
+// mergeStateRead is the read of o/r#7's merge state a round that waits on GitHub asks (waitOnGitHub,
+// S3's N1).
+func mergeStateRead(id core.EffectID) Effect {
+	return Effect{ID: id, Kind: EffectReadMergeState, Read: PullRequestKey{Repo: "o/r", Number: 7}}
+}
+
 func lastEffect(s State, id core.EffectID) State {
 	return with(s, func(s *State) { s.LastEffect = id })
 }
@@ -221,6 +235,7 @@ func reviewSequences() []sequence {
 	alreadyStuck := with(reviewing(ReviewDecision{}, pull(nil)), func(s *State) {
 		s.Rows[3] = reviewedRow("", "")
 		s.Rows[3].Completed = 150
+		s.Rows[3].Decision.Stuck = []string{"undecided@h2"} // the owner was told this round is stuck at h2 (S3, N2)
 	})
 	reviewFail := reviewStepTask(2)
 	testingWithLinks := with(atTesting(), func(s *State) {
@@ -399,7 +414,10 @@ func reviewSequences() []sequence {
 			control: "a stuck linked round does not take the place of an approved own round",
 			start:   linkedUndecided,
 			steps: []step{
-				{NewReport(200, reviewerReport()), with(completed(linkedUndecided, "reviewer", 200), func(s *State) { s.LastEffect = 2 }),
+				{NewReport(200, reviewerReport()), with(completed(linkedUndecided, "reviewer", 200), func(s *State) {
+					s.Linked[0].Decision.Stuck = []string{"undecided@l1"} // told once per head and cause (S3, N2)
+					s.LastEffect = 2
+				}),
 					[]Effect{stuckNotice(1, "the reviewer completed its round on pull request o/r#9 with no review that decides it: only an APPROVE of head l1"+undecidedSuffix, reviewerTopic),
 						roundAsked(2, "a", 4)}},
 			},
@@ -409,10 +427,10 @@ func reviewSequences() []sequence {
 			control: "the told mark is not read, so the same finding is told again",
 			start:   behind,
 			steps: []step{
-				{NewReport(200, reviewerReport()), with(told(completed(behind, "reviewer", 200), "h2", "behind", StuckTold{State: "behind"}), func(s *State) { s.LastEffect = 3 }),
-					append(mergeStuck(1, behindWords), roundAsked(3, "a", 4))},
-				{again("reviewer-again", 300), with(told(completed(completed(behind, "reviewer", 200), "reviewer-again", 300), "h2", "behind", StuckTold{State: "behind"}), func(s *State) { s.LastEffect = 4 }),
-					[]Effect{roundAsked(4, "a", 4)}},
+				{NewReport(200, reviewerReport()), with(told(completed(behind, "reviewer", 200), "h2", "behind", StuckTold{State: "behind"}), func(s *State) { s.LastEffect = 4 }),
+					append(mergeStuck(1, behindWords), roundWaiting(3, "a", 4), mergeStateRead(4))},
+				{again("reviewer-again", 300), with(told(completed(completed(behind, "reviewer", 200), "reviewer-again", 300), "h2", "behind", StuckTold{State: "behind"}), func(s *State) { s.LastEffect = 6 }),
+					[]Effect{roundWaiting(5, "a", 4), mergeStateRead(6)}},
 			},
 		},
 		{
@@ -420,7 +438,7 @@ func reviewSequences() []sequence {
 			control: "a blocked head whose checks run is told",
 			start:   running,
 			steps: []step{
-				{NewReport(200, reviewerReport()), lastEffect(completed(running, "reviewer", 200), 1), []Effect{roundAsked(1, "a", 4)}},
+				{NewReport(200, reviewerReport()), lastEffect(completed(running, "reviewer", 200), 2), []Effect{roundWaiting(1, "a", 4), mergeStateRead(2)}},
 			},
 		},
 		{
@@ -428,9 +446,9 @@ func reviewSequences() []sequence {
 			control: "the clock's bound on a run of null mergeable reads is not read",
 			start:   nulls,
 			steps: []step{
-				{NewReport(2000, reviewerReport()), lastEffect(completed(nulls, "reviewer", 2000), 1), []Effect{roundAsked(1, "a", 4)}},
-				{again("reviewer-again", nullAt), with(told(completed(completed(nulls, "reviewer", 2000), "reviewer-again", nullAt), "h2", MergeStateBlocked, StuckTold{Hold: "mergeable-null"}), func(s *State) { s.LastEffect = 4 }),
-					append(mergeStuck(2, nullWords), roundAsked(4, "a", 4))},
+				{NewReport(2000, reviewerReport()), lastEffect(completed(nulls, "reviewer", 2000), 2), []Effect{roundWaiting(1, "a", 4), mergeStateRead(2)}},
+				{again("reviewer-again", nullAt), with(told(completed(completed(nulls, "reviewer", 2000), "reviewer-again", nullAt), "h2", MergeStateBlocked, StuckTold{Hold: "mergeable-null"}), func(s *State) { s.LastEffect = 6 }),
+					append(mergeStuck(3, nullWords), roundWaiting(5, "a", 4), mergeStateRead(6))},
 			},
 		},
 		{
@@ -438,8 +456,8 @@ func reviewSequences() []sequence {
 			control: "an open review request holds nothing, so the round ends",
 			start:   requested,
 			steps: []step{
-				{NewReport(200, reviewerReport()), with(told(completed(requested, "reviewer", 200), "h2", MergeStateBlocked, StuckTold{Hold: "review-requested"}), func(s *State) { s.LastEffect = 3 }),
-					append(mergeStuck(1, requestedWords), roundAsked(3, "a", 4))},
+				{NewReport(200, reviewerReport()), with(told(completed(requested, "reviewer", 200), "h2", MergeStateBlocked, StuckTold{Hold: "review-requested"}), func(s *State) { s.LastEffect = 4 }),
+					append(mergeStuck(1, requestedWords), roundWaiting(3, "a", 4), mergeStateRead(4))},
 			},
 		},
 		{
@@ -447,7 +465,7 @@ func reviewSequences() []sequence {
 			control: "evidence an older read wrote stands beside the merge state",
 			start:   olderEvidence,
 			steps: []step{
-				{NewReport(200, reviewerReport()), lastEffect(completed(olderEvidence, "reviewer", 200), 1), []Effect{roundAsked(1, "a", 4)}},
+				{NewReport(200, reviewerReport()), lastEffect(completed(olderEvidence, "reviewer", 200), 2), []Effect{roundWaiting(1, "a", 4), mergeStateRead(2)}},
 			},
 		},
 		{
@@ -463,7 +481,11 @@ func reviewSequences() []sequence {
 			control: "a person's approval ends a round its reviewer completed at another head",
 			start:   person,
 			steps: []step{
-				{NewReport(200, atH1), with(completed(person, "reviewer-at-h1", 200), func(s *State) { s.Rows[3].Commit = "h1"; s.LastEffect = 2 }),
+				{NewReport(200, atH1), with(completed(person, "reviewer-at-h1", 200), func(s *State) {
+					s.Rows[3].Commit = "h1"
+					s.Rows[3].Decision.Stuck = []string{"other-code@h2"} // told once per head and cause (S3, N2)
+					s.LastEffect = 2
+				}),
 					[]Effect{stuckNotice(1, "a person approved head h2 on pull request o/r#7, and the reviewer completed its round at h1, so it has not read the approved code: only the reviewer's own APPROVE of h2 or a REQUEST_CHANGES ends the round", reviewerTopic),
 						roundAsked(2, "a", 4)}},
 			},
@@ -481,7 +503,7 @@ func reviewSequences() []sequence {
 			control: "the deferred notice is not read",
 			start:   deferred,
 			steps: []step{
-				{NewReport(200, reviewerReport()), lastEffect(completed(deferred, "reviewer", 200), 1), []Effect{roundAsked(1, "a", 4)}},
+				{NewReport(200, reviewerReport()), lastEffect(completed(deferred, "reviewer", 200), 2), []Effect{roundWaiting(1, "a", 4), mergeStateRead(2)}},
 			},
 		},
 		{
@@ -489,7 +511,10 @@ func reviewSequences() []sequence {
 			control: "a deferral of another head is kept",
 			start:   deferredElsewhere,
 			steps: []step{
-				{NewReport(200, reviewerReport()), with(completed(deferredElsewhere, "reviewer", 200), func(s *State) { s.Rows[3].Decision = ReviewDecision{}; s.LastEffect = 2 }),
+				{NewReport(200, reviewerReport()), with(completed(deferredElsewhere, "reviewer", 200), func(s *State) {
+					s.Rows[3].Decision = ReviewDecision{Stuck: []string{"undecided@h2"}} // the empty decision keeps its told mark (S3, N2)
+					s.LastEffect = 2
+				}),
 					[]Effect{stuckNotice(1, undecidedPrefix+"h2"+undecidedSuffix, reviewerTopic), roundAsked(2, "a", 4)}},
 			},
 		},
@@ -502,8 +527,8 @@ func reviewSequences() []sequence {
 			},
 		},
 		{
-			name:    "a completion that leaves the round stuck as it found it tells nobody",
-			control: "the round as the completion found it is not read",
+			name:    "a completion that leaves the round stuck as it was told tells nobody",
+			control: "the told mark of the stuck cause and head is not read",
 			start:   alreadyStuck,
 			steps: []step{
 				{NewReport(200, reviewerReport()), lastEffect(completed(alreadyStuck, "reviewer", 200), 1), []Effect{roundAsked(1, "a", 4)}},

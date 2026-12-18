@@ -190,7 +190,7 @@ func techreadSequences() []sequence {
 			steps: []step{
 				{NewReport(200, reviewerReport()), with(trReviewed(trConflicting(), 4), func(s *State) {
 					s.Rows[3].Decision.Deferred = trDeferred()
-				}), []Effect{closeStep(2, reviewerSubject, 1, core.Advanced), roundAsked(3, "a", 4), trRead(4)}},
+				}), []Effect{closeStep(2, reviewerSubject, 1, core.Advanced), roundWaiting(3, "a", 4), trRead(4)}},
 			},
 		},
 		{
@@ -206,7 +206,9 @@ func techreadSequences() []sequence {
 			control: "technicalReadOwed reads no OutOfWorkflow",
 			start:   outside,
 			steps: []step{
-				{NewReport(200, reviewerReport()), trReviewed(outside, 4), []Effect{
+				{NewReport(200, reviewerReport()), with(trReviewed(outside, 4), func(s *State) {
+					s.Rows[3].Decision.Stuck = []string{"undecided@h2"} // told once per head and cause (S3, N2)
+				}), []Effect{
 					closeStep(2, reviewerSubject, 1, core.Advanced),
 					stuckNotice(3, "the reviewer completed its round on pull request acme/widgets#42 with no review that decides it: only an APPROVE of head h2"+undecidedSuffix, reviewerTopic),
 					roundAsked(4, "a", 4),

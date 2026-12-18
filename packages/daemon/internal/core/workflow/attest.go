@@ -244,7 +244,7 @@ func returnsTask(t Task, row Row, r Report) bool {
 // 2026-12-18 00:00Z that this holds for an integration task whose failure names inputs not merged:
 // their work is on main through the merged task's head, so R7's refusal applies as written.
 func ownOnMainFailure(t Task, row Row, r Report) bool {
-	return onMainByOwnPullRequest(t) && returnsTask(t, row, r)
+	return onMain(t) && returnsTask(t, row, r)
 }
 
 // implementsWithNoPullRequest says whether the current report is the completion of t's
@@ -693,7 +693,7 @@ func (st *stepping) tellLateReview(ti int, entry int64, carried Handoff, row Row
 	for _, id := range failedInputs(st.s, t, t.At, entry) {
 		input, _ := taskOf(st.s.Tasks, id)
 		place := lastImplementation(input)
-		if place == 0 || onMainByOwnPullRequest(input) {
+		if place == 0 || onMain(input) {
 			continue
 		}
 		role := input.Line[place-1].Role
@@ -776,7 +776,7 @@ func (st *stepping) mergeAttested(ti int) bool {
 			return false
 		}
 	}
-	if onMainByOwnPullRequest(t) {
+	if onMain(t) {
 		return true
 	}
 	return passedHeadCurrent(t) && inputsDone(st.s.Tasks, t) && joinedCurrent(st.s.Tasks, t) &&
@@ -856,10 +856,12 @@ func (st *stepping) returnAttested(ti int, carried Handoff) bool {
 // returnInput sends the task at index ii back to place, its last implementation step: running, its
 // Pass raised, entered moved back with carried, and the start its entry owes or holds carrying why.
 // returnAttested returns each revocable failed input so, and the settle's last pass (returnLacking)
-// each task whose own head's read lacks an input.
+// each task whose own head's read lacks an input. Since S3 it also leaves behind the stale steps it
+// owed where it stood (Reruns nil), as every other return out of the merge does (Q2: "that return
+// leaves the merge"; LEGION 2026-12-18 16:54Z): its steps run again in order on the way back.
 func (st *stepping) returnInput(ii int, place int64, why FailedInput, carried Handoff) {
 	input := st.s.Tasks[ii]
-	input.At, input.State, input.Wait, input.Pass = place, TaskRunning, "", input.Pass+1
+	input.At, input.State, input.Wait, input.Pass, input.Reruns = place, TaskRunning, "", input.Pass+1, nil
 	st.s.Tasks = putTask(st.s.Tasks, ii, input)
 	owed := len(st.effects)
 	st.enter(input, true, carried, "", Notice{})
@@ -972,7 +974,7 @@ func (st *stepping) settleAttestations() {
 	for _, t := range settled.Tasks {
 		ti, _ := taskIndex(st.s.Tasks, t.ID)
 		_, ready := joinInputs(settled.Tasks, t)
-		if !implements(t) && !onMainByOwnPullRequest(t) && ready &&
+		if !implements(t) && !onMain(t) && ready &&
 			(t.State == TaskPassed || t.State == TaskRunning && t.Wait == "" && !t.JoinBlocked) &&
 			!joinedCurrent(settled.Tasks, t) {
 			st.rejoinAttester(ti)
@@ -989,14 +991,20 @@ func (st *stepping) settleAttestations() {
 			continue
 		}
 		rejected := row.Verdict == VerdictFail || row.Decision.State == DecisionChangesRequested
-		if !implements(t) && !onMainByOwnPullRequest(t) && (rejected || !joinedCurrent(settled.Tasks, t)) {
+		if !implements(t) && !onMain(t) && (rejected || !joinedCurrent(settled.Tasks, t)) {
 			st.rejoinAttester(ti)
 			continue
 		}
 		// A merged task's wait is not held for its review either: it moves on, and its gate opens on its
 		// own merge (mergeAttested).
-		if step.Phase == Reviewing && !onMainByOwnPullRequest(t) &&
+		if step.Phase == Reviewing && !onMain(t) &&
 			!(row.Decision.State == DecisionApproved && row.Decision.Head == t.PullHead) {
+			continue
+		}
+		// S3: a task does not leave its merge while a stale step still has to pass again, here as at
+		// its entry (takesMergeNow) and at a return (clearReruns): LEGION 2026-12-18 16:27Z, "the take
+		// waits until every owed rerun has passed again"; A8; R24's order.
+		if step.Phase == Merging && len(t.Reruns) > 0 {
 			continue
 		}
 		word, writer := handoffOf(step.Phase)
@@ -1088,7 +1096,10 @@ func (st *stepping) rejoinAttester(ti int) {
 	}
 	from := standing(t)
 	st.mootOwed(func(o Owed) bool { return o.Task == t.ID }, core.EntrySuperseded)
-	t.At, t.State, t.Wait, t.Pass, t.JoinAttempt = place, TaskRunning, WaitJoin, t.Pass+1, t.JoinAttempt+1
+	// The join is a return out of wherever the task stood, so a task that stood at its merge leaves its
+	// owed reruns behind, as every other return out of the merge does (S3; Q2; LEGION 2026-12-18
+	// 16:54Z: "its steps all run again in order from the first attesting place").
+	t.At, t.State, t.Wait, t.Pass, t.JoinAttempt, t.Reruns = place, TaskRunning, WaitJoin, t.Pass+1, t.JoinAttempt+1, nil
 	st.s.Tasks = putTask(st.s.Tasks, ti, t)
 	st.emit(Effect{Kind: EffectJoin, Join: Join{Task: t.ID, Attempt: t.JoinAttempt, Role: step.Role, Place: place, Phase: step.Phase,
 		From: from, Reason: rejoinReason}})

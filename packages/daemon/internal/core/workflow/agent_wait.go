@@ -165,7 +165,7 @@ func invalidAgentWait(s State, w AgentWaiter) core.Withdrawal {
 		return core.TaskWithdrawn
 	}
 	t := s.Tasks[ti]
-	if t.Wait != WaitAgent || t.At != w.Place {
+	if !(t.Wait == WaitAgent && t.At == w.Place || rerunWaits(t, w.Place)) {
 		return core.EntrySuperseded
 	}
 	if t.State != TaskRunning && t.State != TaskAwaitingChildren && t.State != TaskHeldForChildren && t.State != TaskHeld {
@@ -253,10 +253,24 @@ func agentAvailable(s State, at core.Time, generation int64, point *WorkPoint) (
 		}
 		ti, _ := taskIndex(st.s.Tasks, w.Task)
 		t := st.s.Tasks[ti]
-		step, _ := stepAt(t, t.At)
+		// S3 (point 3): a stale step's held start starts at its own place; its task stays at its merge.
+		rerun := rerunWaits(t, w.Place)
+		at := t.At
+		if rerun {
+			at = w.Place
+		}
+		step, _ := stepAt(t, at)
 		st.emit(Effect{Kind: EffectClose, Close: core.Close{Kind: "start", Subject: agentWaitSubject(st.s.Issue, w),
 			Episode: int64(w.Episode), Outcome: core.Started}})
 		st.removeAgentWait(i)
+		if rerun {
+			tasks := slices.Clone(st.s.Tasks)
+			view := t
+			view.At = w.Place
+			st.enterReady(view, step, w.Claim, w.Start.MovedBack, w.Start.Report, w.Start.Reason, Notice{}, true, w.Start.Failed)
+			st.s.Tasks = tasks
+			continue
+		}
 		t.Wait = ""
 		st.s.Tasks = putTask(st.s.Tasks, ti, t)
 		// The re-entry runs the same entry checks as a direct entry: a child that opened while the
