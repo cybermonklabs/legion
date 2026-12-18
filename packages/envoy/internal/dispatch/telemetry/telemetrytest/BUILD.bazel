@@ -35,4 +35,5 @@ go_test(
     name = "telemetrytest_test",
     srcs = ["cases_test.go"],
     embed = [":telemetrytest"],
+    deps = ["//packages/envoy/internal/contracts"],
 )

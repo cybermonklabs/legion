@@ -29,7 +29,7 @@ import (
 // Publish is one recorded owner event, as a case file holds it: the route its producer publishes
 // it through and what that route takes.
 type Publish struct {
-	// Route is dispatch-outbox, listener-publish, github-webhook or stored.
+	// Route is dispatch-outbox, listener-publish, github-webhook, github-workflow-job or stored.
 	Route string `json:"route"`
 
 	// dispatch-outbox: Event is the row of Dispatch's event log (model.Event's JSON) and Slug the
@@ -48,10 +48,19 @@ type Publish struct {
 	Source    string          `json:"source"`
 
 	// github-webhook: the delivery's GUID, GitHub's body and the mention trigger the listener
-	// reads comments for.
+	// reads comments for. github-workflow-job: the delivery's GUID and GitHub's workflow_job body,
+	// which the CI lane's route stores whole (BodyBytes and Marker say otherwise).
 	Delivery string          `json:"delivery"`
 	Body     json.RawMessage `json:"body"`
 	Trigger  string          `json:"trigger"`
+
+	// github-workflow-job: BodyBytes, where set, is the size GitHub's body takes as sent: the body
+	// with a key no reader of the lane reads, "padding", filled to that many bytes, as a job of
+	// many steps sends (WorkflowJobBody). Marker, where set, is the reason the route gives for
+	// leaving the body out of a delivery past the hub's max payload, as the route words it: the
+	// route then stores a marker naming the delivery in place of the envelope.
+	BodyBytes int    `json:"body_bytes"`
+	Marker    string `json:"marker"`
 
 	// stored: the subject and, in Body, the bytes as the stream stores them.
 	Subject string `json:"subject"`
@@ -68,6 +77,10 @@ type Publish struct {
 //     at each call, on the topic;
 //   - github-webhook: each envelope of contracts.GithubEnvelopes on its own topic, with the new
 //     event_id and trace id the listener mints for each request GitHub sends;
+//   - github-workflow-job: the CI lane's envelope of the delivery on its subject,
+//     contracts.GithubWorkflowJobEnvelope over GitHub's body as sent (WorkflowJobBody), or, with
+//     Marker, contracts.GithubCIMarkerEnvelope naming that body's size and the reason, as the
+//     webhook route stores a delivery past the hub's max payload;
 //   - stored: the body on the subject, as is.
 func (p Publish) Messages() ([]Message, error) {
 	switch p.Route {
@@ -122,6 +135,25 @@ func (p Publish) Messages() ([]Message, error) {
 			messages = append(messages, Message{Subject: item.Topic, Data: data})
 		}
 		return messages, nil
+	case "github-workflow-job":
+		raw, err := p.WorkflowJobBody()
+		if err != nil {
+			return nil, err
+		}
+		var body map[string]any
+		if err := json.Unmarshal(raw, &body); err != nil {
+			return nil, fmt.Errorf("github-workflow-job: read the body: %w", err)
+		}
+		input := contracts.GithubEnvelopeInput{Event: contracts.GithubWorkflowJob, Delivery: p.Delivery, Body: body, EventID: uuid.NewString(), TraceID: uuid.NewString()}
+		item := contracts.GithubWorkflowJobEnvelope(input, raw)
+		if p.Marker != "" {
+			item = contracts.GithubCIMarkerEnvelope(input, len(raw), p.Marker)
+		}
+		data, err := json.Marshal(item)
+		if err != nil {
+			return nil, err
+		}
+		return []Message{{Subject: item.Topic, Data: data}}, nil
 	case "stored":
 		if p.Subject == "" || len(p.Body) == 0 {
 			return nil, errors.New("stored: a subject and a body are required")
@@ -132,7 +164,25 @@ func (p Publish) Messages() ([]Message, error) {
 		}
 		return []Message{{Subject: p.Subject, Data: []byte(body)}}, nil
 	}
-	return nil, fmt.Errorf("no route %q: want dispatch-outbox, listener-publish, github-webhook or stored", p.Route)
+	return nil, fmt.Errorf("no route %q: want dispatch-outbox, listener-publish, github-webhook, github-workflow-job or stored", p.Route)
+}
+
+// WorkflowJobBody is a github-workflow-job publish's body as GitHub sends it: Body compact, and,
+// with BodyBytes, a last key "padding" holding a string that makes the body that many bytes.
+func (p Publish) WorkflowJobBody() ([]byte, error) {
+	body, err := compact(p.Body)
+	if err != nil {
+		return nil, fmt.Errorf("github-workflow-job: the body: %w", err)
+	}
+	if p.BodyBytes == 0 {
+		return []byte(body), nil
+	}
+	const open, closing = `,"padding":"`, `"}`
+	fill := p.BodyBytes - (len(body) - 1) - len(open) - len(closing)
+	if !strings.HasSuffix(body, "}") || fill < 0 {
+		return nil, fmt.Errorf("github-workflow-job: a body of %d bytes is no JSON object %d bytes can hold padded", len(body), p.BodyBytes)
+	}
+	return []byte(body[:len(body)-1] + open + strings.Repeat("x", fill) + closing), nil
 }
 
 // compact is raw with the space a case file's indentation adds taken out, as a producer encodes
