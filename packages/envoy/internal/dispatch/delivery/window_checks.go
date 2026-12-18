@@ -164,16 +164,18 @@ func windowCheckResults(s cistore.Summary) (failed, passed, running, strict []st
 }
 
 // windowStatusContexts is the context of each commit status of the reduced view s, sorted, each
-// once, and nil where s holds none: windowCheckResults merges a status's result with the check
-// runs' of the same name, so a reader of check runs alone (the merge bot's gate) reads these to
-// tell a name a status shares.
+// once, as mergeWindowStatuses keeps a view's statuses, and nil where s holds none:
+// windowCheckResults merges a status's result with the check runs' of the same name, so a reader
+// of check runs alone (the merge bot's gate) reads these to tell a name a status shares.
 func windowStatusContexts(s cistore.Summary) []string {
-	var contexts []string
-	for _, status := range s.Statuses {
-		contexts = append(contexts, status.Context)
+	if len(s.Statuses) == 0 {
+		return nil
 	}
-	slices.Sort(contexts)
-	return slices.Compact(contexts)
+	contexts := make([]string, len(s.Statuses))
+	for index, status := range s.Statuses {
+		contexts[index] = status.Context
+	}
+	return contexts
 }
 
 // applyWindowChecks is held once in, a newer or mixed observation, is applied whole.
