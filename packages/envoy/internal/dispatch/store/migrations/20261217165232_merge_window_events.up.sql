@@ -28,14 +28,29 @@
 --                                  request's issue link (repo, number) that the journal holds a
 --                                  row of for each open pull request it touches: its kind,
 --                                  source_id and Dispatch's time. The trigger of the change's own
---                                  write inserts it and reads nothing, so that write does not
---                                  depend on the window's tables; each pass of the evaluator
---                                  turns the rows into journal rows and deletes them
+--                                  write inserts it, and reads only whether the window has read
+--                                  any repository (merge_window_repositories), so that write does
+--                                  not depend on the window's other tables, and a Dispatch whose
+--                                  window never ran, which runs no evaluator to take the rows,
+--                                  records none; each pass of the evaluator turns the rows into
+--                                  journal rows and deletes them
 --                                  (merge_window_journal_dispatch_changes) before it reads the
 --                                  journal. Each insert wakes the evaluator.
 --
 -- Rollout: new tables, and triggers that write only them, which no released build reads; a
--- release before this one keeps posting as it does.
+-- release before this one keeps posting as it does. Such a release, after a rollback, neither
+-- journals nor prunes, so while it runs a window's Dispatch changes stay in
+-- merge_window_dispatch_changes; this release's next pass journals them, and its prune
+-- (mergewindow.RunJournalPrune) deletes those older than a day.
+--
+-- The create trigger statements lock events, design_gate_changes, workflow_nodes and
+-- merge_bot_stagings in that order, each held to the commit while the next is waited for, so
+-- every write of a locked table waits behind this migration. Half a second makes the migration
+-- give up first (55P03, nothing applied) rather than hold those writes or close a deadlock with a
+-- writer of two of them; the runner applies it again (pgmigrate.LockTimeoutAttempts), as
+-- 20261101182522_search_term_queue_triggers.up.sql explains.
+set local lock_timeout = '500ms';
+
 create table merge_window_events (
     id bigint generated always as identity primary key,
     repo text not null,
@@ -60,6 +75,8 @@ create table merge_window_events (
 create unique index merge_window_events_once on merge_window_events (repo, source, kind, number, head, source_id, event_at);
 create index merge_window_events_undecided on merge_window_events (repo, id) where decided_at is null;
 create index merge_window_events_day on merge_window_events (repo, event_at, id);
+-- The prune of rows past the journal's life, of every repository (mergewindow.PruneJournal).
+create index merge_window_events_age on merge_window_events (event_at);
 
 create table merge_window_decisions (
     repo text not null,
@@ -122,13 +139,14 @@ create trigger merge_window_dispatch_changes_notify after insert on merge_window
     referencing new table as added for each statement execute function merge_window_events_notify();
 
 -- merge_window_dispatch_rows records one Dispatch change of kind, of the issues p_issues, with
--- p_source_id and Dispatch's time p_at, for the evaluator's next pass to journal.
+-- p_source_id and Dispatch's time p_at, for the evaluator's next pass to journal, where the window
+-- has read a repository.
 create function merge_window_dispatch_rows(p_issues text[], p_kind text, p_source_id text, p_at timestamptz)
 returns void language sql as $$
     insert into merge_window_dispatch_changes (issue, kind, source_id, changed_at)
     select distinct i.issue, p_kind, p_source_id, p_at
     from unnest(p_issues) as i (issue)
-    where i.issue is not null
+    where i.issue is not null and exists (select from merge_window_repositories)
 $$;
 
 -- merge_window_journal_dispatch_changes journals each recorded Dispatch change for each open pull
@@ -173,7 +191,8 @@ begin
     when 'issue.pull_request_attribution_changed' then
         if new.payload ->> 'repo' <> '' and new.payload ->> 'number' ~ '^[0-9]{1,9}$' then
             insert into merge_window_dispatch_changes (repo, number, kind, source_id, changed_at)
-            values (new.payload ->> 'repo', (new.payload ->> 'number')::integer, 'issue_link', new.id::text, new.created_at);
+            select new.payload ->> 'repo', (new.payload ->> 'number')::integer, 'issue_link', new.id::text, new.created_at
+            where exists (select from merge_window_repositories);
         end if;
     when 'result.recorded', 'result.retracted' then
         perform merge_window_dispatch_rows(array[new.issue_key, new.payload ->> 'issue'], 'result', new.id::text, new.created_at);
@@ -194,6 +213,22 @@ end $$;
 
 create trigger merge_window_design_gate_rows after insert on design_gate_changes
     for each row execute function merge_window_design_gate_rows();
+
+-- A write of an issue's plan, or of a run of one of its acceptance steps, records a change of
+-- result, with the node's id: the merge bot reads an issue's acceptance:owner runs of its newest
+-- plan as a readiness fact (api.GateReader.ResultsAt), and neither write appends an event
+-- (workflowstore.NoEvent). Each write that sets an attribute updates the node's attributes, which
+-- hold its issue and its role.
+create function merge_window_workflow_rows() returns trigger language plpgsql as $$
+begin
+    if new.kind = 'plan' or new.kind = 'step' and new.attributes ->> 'role' = 'acceptance' then
+        perform merge_window_dispatch_rows(array[new.attributes ->> 'issue'], 'result', new.id, clock_timestamp());
+    end if;
+    return null;
+end $$;
+
+create trigger merge_window_workflow_rows after update of attributes on workflow_nodes
+    for each row execute function merge_window_workflow_rows();
 
 -- A staging of the merge bot journals group_started for each member when it starts, and
 -- group_ended for each member when it ends, with the staging's id.

@@ -264,7 +264,7 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 	intakeCtx, stopIntakeCtx := context.WithCancel(t.Context())
 	stopIntakes, err := delivery.StartIntakes(intakeCtx, func(name string) (*bus.Client, error) {
 		return bus.Connect([]string{natsURL}, bus.WithName(name))
-	}, database.Pool, intakeLeasesOf(t, database.Pool), appCtx.GitHub(), broker, nil, appCtx.Architecture(), attributor, nil, nil)
+	}, database.Pool, intakeLeasesOf(t, database.Pool), appCtx.GitHub(), broker, nil, appCtx.Architecture(), attributor, nil, nil, nil)
 	if err != nil {
 		t.Fatalf("start the intakes: %v", err)
 	}
@@ -338,7 +338,7 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 			return kinds.rowTotal() > 0
 		})
 	}
-	window := delivery.NewWindowReconcile(database.Pool, appCtx.GitHub(), &windowCIRecords{client: natsClient}, []string{"acme/window"}, nil).
+	window := delivery.NewWindowReconcile(database.Pool, appCtx.GitHub(), cistore.NewClientReader(natsClient), []string{"acme/window"}, nil).
 		WithHeads(attributor, broker)
 	// Each merge_bot row but the first reads a repository no other row reads, so the client's
 	// repository cache holds none of it and the row's first read of it is a call the fake answers.

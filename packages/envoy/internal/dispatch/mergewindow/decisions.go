@@ -3,19 +3,26 @@ package mergewindow
 import (
 	"context"
 	"encoding/json"
+	"log/slog"
 	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 const (
 	// journalReadLimit bounds the undecided journal rows one pass reads of a repository; the
 	// rows it leaves wait for the next pass, which their own inserts wake.
 	journalReadLimit = 10_000
-	// journalLife is how long a decided journal row is kept: the verdict-time checker reads a
-	// day's rows on the days after it.
+	// journalLife is how long a journal row is kept: the verdict-time checker reads a day's rows
+	// on the days after it.
 	journalLife = 30 * 24 * time.Hour
+	// dispatchChangeLife is how long a Dispatch change waits for an evaluator's pass to journal
+	// it (merge_window_dispatch_changes): a day, far past any outage of the passes that should
+	// still journal it once they resume.
+	dispatchChangeLife = 24 * time.Hour
 )
 
 // The verdicts the decision journal keeps of a pull request the window judged.
@@ -91,9 +98,9 @@ func (e *Evaluator) undecided(ctx context.Context, lease *pgxpool.Conn, repo str
 // decide records decisions, judged of input at now, as repo's decisions, and fills the journal
 // rows ids with them: each row's verdict is that of its pull request, "" where the pass judged no
 // such pull request, and changed says it differs from the pull request's decision before, where no
-// decision and no verdict count as free. It prunes the rows decided past journalLife. One
-// transaction holds it all, so a pass whose input did not change fills from what this wrote
-// (fillDecided).
+// decision and no verdict count as free. A decision that stands as recorded is not written again.
+// One transaction holds it all, so a pass whose input did not change fills from what this wrote
+// (fillDecided). PruneJournal deletes old rows.
 func (e *Evaluator) decide(ctx context.Context, lease *pgxpool.Conn, repo, input string, decisions []decision, ids []int64, now time.Time) error {
 	numbers := make([]int32, len(decisions))
 	heads, verdicts, holders, mergeables := make([]string, len(decisions)), make([]string, len(decisions)), make([]string, len(decisions)), make([]string, len(decisions))
@@ -128,15 +135,14 @@ func (e *Evaluator) decide(ctx context.Context, lease *pgxpool.Conn, repo, input
 	if _, err := tx.Exec(ctx, `insert into merge_window_decisions (repo, number, head, verdict, holders, mergeable)
 		select $1, d.number, d.head, d.verdict, d.holders::jsonb, d.mergeable
 		from unnest($2::int[], $3::text[], $4::text[], $5::text[], $6::text[]) as d (number, head, verdict, holders, mergeable)
-		on conflict (repo, number) do update set head = excluded.head, verdict = excluded.verdict, holders = excluded.holders, mergeable = excluded.mergeable`,
+		on conflict (repo, number) do update set head = excluded.head, verdict = excluded.verdict, holders = excluded.holders, mergeable = excluded.mergeable
+		where (merge_window_decisions.head, merge_window_decisions.verdict, merge_window_decisions.holders, merge_window_decisions.mergeable)
+			is distinct from (excluded.head, excluded.verdict, excluded.holders, excluded.mergeable)`,
 		repo, numbers, heads, verdicts, holders, mergeables); err != nil {
 		return err
 	}
 	if _, err := tx.Exec(ctx, `insert into merge_window_decision_inputs (repo, input, decided_at) values ($1, $2, $3)
 		on conflict (repo) do update set input = excluded.input, decided_at = excluded.decided_at`, repo, input, now); err != nil {
-		return err
-	}
-	if _, err := tx.Exec(ctx, `delete from merge_window_events where repo = $1 and event_at < $2 and decided_at is not null`, repo, now.Add(-journalLife)); err != nil {
 		return err
 	}
 	return tx.Commit(ctx)
@@ -151,5 +157,35 @@ func (e *Evaluator) fillDecided(ctx context.Context, lease *pgxpool.Conn, repo s
 		from merge_window_events x
 		left join merge_window_decisions d on d.repo = x.repo and d.number = x.number
 		where e.id = x.id and x.repo = $1 and x.id = any($2::bigint[]) and x.decided_at is null`, repo, ids, now)
+	return err
+}
+
+// RunJournalPrune runs PruneJournal at once and then every PassInterval until ctx ends. Every
+// process runs it, whether or not its window runs: two processes delete the same rows, so no lease
+// orders them, and a process whose evaluator does not run still bounds the tables.
+func RunJournalPrune(ctx context.Context, pool *store.Pool, log *slog.Logger) {
+	ticker := time.NewTicker(PassInterval)
+	defer ticker.Stop()
+	for {
+		if err := PruneJournal(ctx, pool, time.Now()); err != nil && ctx.Err() == nil {
+			log.Warn("dispatch: merge window: prune the decision journal", "error", err)
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+	}
+}
+
+// PruneJournal deletes, as of now, the journal rows of every repository whose event is older than
+// journalLife, decided or not, so a repository the window stopped reading, and a row no pass
+// decided, are not kept for ever; and each Dispatch change no evaluator journalled within
+// dispatchChangeLife, which a Dispatch whose window stopped running would otherwise keep.
+func PruneJournal(ctx context.Context, pool *store.Pool, now time.Time) error {
+	if _, err := pool.Exec(ctx, `delete from merge_window_events where event_at < $1`, now.Add(-journalLife)); err != nil {
+		return err
+	}
+	_, err := pool.Exec(ctx, `delete from merge_window_dispatch_changes where changed_at < $1`, now.Add(-dispatchChangeLife))
 	return err
 }

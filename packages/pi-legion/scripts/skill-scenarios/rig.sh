@@ -303,8 +303,8 @@
 #                                 one provider block is the model stand-in (install_standin_route),
 #                                 which model-standin.ts serves for each run of a scored scenario,
 #                                 and its built-from's model line names it. standin-report is the
-#                                 same route for a path check: the stand-in plays the calls of
-#                                 <run>/standin-script.json, which run_forward writes
+#                                 same route for a path check: the stand-in plays the calls of the
+#                                 run's standin-script.json, which run_forward writes (forward_script)
 # `judge` and `judge-omp` use Docker when it is on PATH, or bubblewrap with a memory cap.
 # `judge-image` needs Docker.
 # Optional:
@@ -737,7 +737,7 @@ R='' session='' daemon_pid='' listener_pid='' dispatch_pid='' runs_pid='' batch_
 proxy_pid='' model_pid='' omp_pid='' holder_pid='' rpc_fd='' command_pid='' entry_pid=''
 owned_cgroup=''
 S='' envoy_port='' dispatch_port='' pg_socket='' pg_url='' nats_url=''
-run_log_members=(logs daemon.log dispatch-proxy.jsonl model-standin.jsonl)
+run_log_members=(logs daemon.log dispatch-proxy.jsonl model-standin.jsonl standin-script.json)
 
 run_logs_dir() {
   printf '%s/run-logs/%s\n' "$work" "${1##*/}"
@@ -3829,15 +3829,17 @@ forward_results() {
   (cd "$root/packages/dispatch" && DISPATCH_E2E_PORT=$dispatch_port bun "$here/seed.ts" results-hold "$R/fixture.json" "$1") 2>&1
 }
 
-# forward_script writes $R/standin-script.json, which the model stand-in plays in its mode
+# forward_script writes standin-script.json, which the model stand-in plays in its mode
 # standin-report (model-standin.ts): the issue's report_defect, with path_check_defect and the
-# head of ready.json, and then the retro's completion.
+# head of ready.json, and then the retro's completion. The stand-in reads it beside its own log,
+# $evidence/model-standin.jsonl (route_scored_model), in the run's service logs, which is where
+# the path check (score.ts pathCheck) reads it too.
 forward_script() {
   jq -n --slurpfile request "$R/daemon-request.json" --slurpfile ready "$R/ready.json" --arg defect "$path_check_defect" '
     {calls: [
       {tool: "legion", input: {op: "report_defect", issue: $request[0].issue, defect: $defect, head: $ready[0].head}},
       {tool: "legion", input: {op: "handoff_complete", summary: "path check", plan_rating: 3, plan_reason: "path check"}}]}' \
-    >"$R/standin-script.json"
+    >"$evidence/standin-script.json"
 }
 
 # forward_sessions prints the pane's transcript directory, or fails if it is not known.
