@@ -854,7 +854,6 @@ func reviewOf(argv, words []string, head string) (pullRequest, bool, string) {
 	}
 	if head == "" {
 		return pullRequest{}, true, "your record names no head your round read (your role's phases row records no commit it completed against), " +
-			"and a review decides a round only when its footer names the head it read and that head is the pull request's current one, " +
 			"so a review from here would decide nothing and is not submitted. The round waits for the reviewer itself; answer with that."
 	}
 	if key == "pr review" {

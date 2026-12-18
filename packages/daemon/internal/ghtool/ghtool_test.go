@@ -932,8 +932,8 @@ func TestAllowedFormsRunWithTheRoutedOwnerAndTheScrubbedEnvironment(t *testing.T
 // --body with the footer alone, a closing or reopening --comment, a gh api write's literal body
 // field, and `-f body=<footer>` on a POST creating or submitting a review with none. A review's
 // footer names the head the agent's recorded round read, once the pull request's head is read to
-// be that one, and a comment's names none. The review intake still reads the agent's session
-// from it, and a review's head.
+// be that one, and a comment's names none. A restart finds the write by the footer's answer key
+// (Lookup).
 func TestTheFooterIsAddedToEveryWriteForm(t *testing.T) {
 	f := newFixture(t, implementer, behaviour{Stdout: "posted\n", Responses: headAt(roundHead)})
 	foot := func(seq int, review bool) string {
@@ -1255,13 +1255,11 @@ func TestABodyBeginningWithAHyphenIsTextAndTheCallRuns(t *testing.T) {
 }
 
 // A review at the head the agent's recorded round read runs once the tool has read that its pull
-// request still stands there, and the body gh is given carries a footer naming that head beside the
-// agent's session. A footer naming no head names none. (The daemon reads a review's decision from
-// its own submission record, record.SubmittedReview, not from this footer.) The head is read first,
-// as a lookup reads, with the routed
-// owner's gh directory and the scrubbed environment, of the pull request each form names: by
-// number and -R, by URL, and by a gh api endpoint.
-func TestAReviewAtTheRecordedHeadRunsWithThatHeadInItsFooter(t *testing.T) {
+// request still stands there, with the footer a restart looks the review up by (Lookup). The head
+// is read first, as a lookup reads, with the routed owner's gh directory and the scrubbed
+// environment, of the pull request each form names: by number and -R, by URL, and by a gh api
+// endpoint.
+func TestAReviewAtTheRecordedHeadRunsAfterItsHeadRead(t *testing.T) {
 	f := newFixture(t, reviewer, behaviour{Stdout: "reviewed\n", Responses: headAt(roundHead)})
 	for i, argv := range [][]string{
 		{"pr", "review", "5", "-R", "acme/widgets", "--approve", "--body", "Approved."},
@@ -1284,16 +1282,6 @@ func TestAReviewAtTheRecordedHeadRunsWithThatHeadInItsFooter(t *testing.T) {
 		if at < 0 {
 			t.Errorf("gh %q ran the review with %q, which carries no footer", argv, ran[1].Argv)
 			continue
-		}
-		posted := strings.TrimPrefix(ran[1].Argv[at], "body=")
-		if session, head := footerNames(posted); head != roundHead || session != reviewer.Session {
-			t.Errorf("the footer of the body gh was given, %q, names the head %q and the session %q; want %s and %s",
-				posted, head, session, roundHead, reviewer.Session)
-		}
-		before := "Approved.\n\n" + footer(reviewer, question, seq, "")
-		if session, head := footerNames(before); head != "" || session != reviewer.Session {
-			t.Errorf("a footer naming no head, %q, names the head %q and the session %q; want none and %s",
-				before, head, session, reviewer.Session)
 		}
 	}
 }
@@ -1431,12 +1419,10 @@ func TestAReviewNamingNoPullRequestIsRefusedBeforeAnythingRuns(t *testing.T) {
 	}
 }
 
-// A gh api PUT replacing a submitted review's body is a review too: the body the review holds now
-// carries its last Legion footer, so a new body whose footer names no head would strip the head the
-// review's earlier footer named. So the PUT is refused while the pull
-// request stands past the recorded head, gh run for the head read alone, and at the recorded head
-// it runs with a footer naming that head. A review's dismissal is no review: it runs as given,
-// with no head read, at whichever head the pull request stands.
+// A gh api PUT replacing a submitted review's body is a review too: it is refused while the pull
+// request stands past the recorded head, gh run for the head read alone, and at the recorded head it
+// runs with the footer. A review's dismissal is no review: it runs as given, with no head read, at
+// whichever head the pull request stands.
 func TestAnAPIPutReplacingAReviewsBodyIsAReview(t *testing.T) {
 	f := newFixture(t, reviewer, behaviour{Stdout: "edited\n", Responses: headAt(pushedHead)})
 	argv := []string{"api", "-X", "PUT", "repos/acme/widgets/pulls/5/reviews/9", "-f", "body=Approved, with the nit fixed."}
@@ -1459,11 +1445,6 @@ func TestAnAPIPutReplacingAReviewsBodyIsAReview(t *testing.T) {
 	if want := append(slices.Clone(argv[:len(argv)-1]), argv[len(argv)-1]+"\n\n"+footer(reviewer, question, 2, roundHead)); !slices.Equal(ran[1].Argv, want) {
 		t.Errorf("gh %q ran as %q, want %q", argv, ran[1].Argv, want)
 	}
-	posted := strings.TrimPrefix(ran[1].Argv[len(ran[1].Argv)-1], "body=")
-	if session, head := footerNames(posted); head != roundHead || session != reviewer.Session {
-		t.Errorf("the footer of the replaced body %q names the head %q and the session %q; want %s and %s",
-			posted, head, session, roundHead, reviewer.Session)
-	}
 
 	setBehaviour(t, f.stand, behaviour{Stdout: "dismissed\n", Responses: headAt(pushedHead)})
 	f.clearInvocations()
@@ -1477,8 +1458,8 @@ func TestAnAPIPutReplacingAReviewsBodyIsAReview(t *testing.T) {
 }
 
 // A comment that is no review is held to no head: gh is run for it alone, with no read of the pull
-// request's head, at whichever head the pull request stands, and its footer names no head,
-// whether or not the agent's record names one.
+// request's head, at whichever head the pull request stands, whether or not the agent's record
+// names one.
 func TestACommentRunsWithNoHeadRead(t *testing.T) {
 	unread := reviewer
 	unread.Head = ""
@@ -1491,9 +1472,6 @@ func TestACommentRunsWithNoHeadRead(t *testing.T) {
 		if !got.Ran || got.Output != "posted\n" || len(reads) != 0 || len(ran) != 1 || !slices.Equal(ran[0].Argv, want) {
 			t.Errorf("gh %q as an agent with the head %q = %+v, read the head %d times and ran %+v; want it run once as %q, no head read",
 				argv, agent.Head, got, len(reads), ran, want)
-		}
-		if _, head := footerNames(want[len(want)-1]); head != "" {
-			t.Errorf("a comment's footer names the head %q, want none", head)
 		}
 	}
 }
@@ -2465,20 +2443,4 @@ func TestCallWritesIsWritesReadingOfTheModelsArguments(t *testing.T) {
 			t.Errorf("CallWrites(%s) = %t, want %t", args, got, writes)
 		}
 	}
-}
-
-// footerNames is the session and the head the last Legion footer in body names, as the tool writes
-// it (footer): what a person reading the thread sees. The daemon reads neither from a footer; it
-// records whose review it is, and at which head, where the review is submitted (INFRA-3570).
-func footerNames(body string) (session, head string) {
-	at := strings.LastIndex(body, footerMarker)
-	if at < 0 {
-		return "", ""
-	}
-	rest, _, closed := strings.Cut(body[at+len(footerMarker):], "-->")
-	var named struct{ Session, Head string }
-	if !closed || json.Unmarshal([]byte(strings.TrimSpace(rest)), &named) != nil {
-		return "", ""
-	}
-	return named.Session, named.Head
 }
