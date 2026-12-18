@@ -118,3 +118,5 @@ func (s *server) postWording(w http.ResponseWriter, r *http.Request) {
 	_ = itemblocks.Check("body", r.FormValue("body"))
 	_ = blockBoundError(errors.New("refused"))
 }
+
+func (s *server) postPin(w http.ResponseWriter, r *http.Request) {} // allowed: a keyed route that takes no body at all carries no body string

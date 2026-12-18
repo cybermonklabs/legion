@@ -107,3 +107,5 @@ var _ = declareRoute(routeDecl{Method: http.MethodPost, Pattern: "/api/v1/nested
 var _ = declareRoute(routeDecl{Method: http.MethodPost, Pattern: "/api/v1/replies", Handler: (*server).postReply, Shape: routeShape{Request: commentInput{}}})
 
 var _ = declareRoute(routeDecl{Method: http.MethodPost, Pattern: "/api/v1/drafts", Handler: (*server).postDraft, Shape: routeShape{Request: commentInput{}}})
+
+var _ = declareRoute(routeDecl{Method: http.MethodPost, Pattern: "/api/v1/pins", Handler: (*server).postPin})
