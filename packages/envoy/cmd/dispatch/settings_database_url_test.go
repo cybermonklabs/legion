@@ -1,18 +1,36 @@
 package main
 
 import (
-	"bytes"
-	"context"
 	"slices"
 	"strings"
 	"testing"
 )
 
-// The DATABASE_URL setting names each subcommand that refuses to run without it, so the settings
-// table tells an operator every command that needs the database. Each subcommand runs with no
-// argument and no setting, which a command that reads DATABASE_URL first answers with
-// "<name>: DATABASE_URL is required".
-func TestTheDatabaseURLSettingNamesEachSubcommandThatRefusesItsAbsence(t *testing.T) {
+// databaseURLReaders are the subcommands that read DATABASE_URL.
+var databaseURLReaders = []string{
+	"backfill-block-ids",
+	"backfill-anchor-blocks",
+	"backfill-graph-store",
+	"restore-answered-asks", // kept for one release: decisions-step
+	"convert-decisions",     // kept for one release: decisions-step
+	"rebuild-refs",
+	"redeliver-webhooks",
+	"census",
+	"versions",
+	"backfill-files",
+	"lens-kind-add",
+	"premortem-convert",
+	"keyword-versions-restore",
+	"stored-order",
+	"delivery-audit",
+	"project-owner",
+	"issue-records",
+	"merge-window-tail",
+}
+
+// The DATABASE_URL setting names each subcommand that reads it, so the settings table tells an
+// operator every command that needs the database; each name listed is a subcommand.
+func TestTheDatabaseURLSettingNamesEachSubcommandThatReadsIt(t *testing.T) {
 	var description string
 	for _, each := range settings() {
 		if each.Name == "DATABASE_URL" {
@@ -22,20 +40,12 @@ func TestTheDatabaseURLSettingNamesEachSubcommandThatRefusesItsAbsence(t *testin
 	if description == "" {
 		t.Fatal("no setting is DATABASE_URL")
 	}
-	env := envGetter(map[string]string{})
-	var refusing []string
-	for _, command := range subcommands {
-		var stdout, stderr bytes.Buffer
-		runSubcommand(context.Background(), []string{command.name}, env, &stdout, &stderr)
-		if !strings.Contains(stdout.String()+stderr.String(), command.name+": DATABASE_URL is required") {
-			continue
+	for _, name := range databaseURLReaders {
+		if !slices.ContainsFunc(subcommands, func(command subcommand) bool { return command.name == name }) {
+			t.Errorf("%s is listed as a reader of DATABASE_URL, and is no subcommand", name)
 		}
-		refusing = append(refusing, command.name)
-		if !strings.Contains(description, "`"+command.name+"`") {
-			t.Errorf("%s refuses to run without DATABASE_URL, and the setting's description does not name it", command.name)
+		if !strings.Contains(description, "`"+name+"`") {
+			t.Errorf("%s reads DATABASE_URL, and the setting's description does not name it", name)
 		}
-	}
-	if !slices.Contains(refusing, "issue-records") {
-		t.Errorf("the subcommands that refused to run without DATABASE_URL are %v, and issue-records, which does, is not among them", refusing)
 	}
 }

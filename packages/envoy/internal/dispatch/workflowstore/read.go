@@ -112,18 +112,19 @@ func IssuesSteps(ctx context.Context, q store.Queryer, keys []string) (map[strin
 	return readSteps(ctx, q, keys, true)
 }
 
-// StepRanSince is a predicate of a statement over issueKey, the SQL of an issue's key: that the
-// issue has a run of a step that started or ended at or after since, the SQL of a timestamptz. It
-// reads the `part_of` tuples into the issue as IssuesSteps does. A run's write appends no event,
-// so it moves no issues.updated_at, and a read of the issues changed since a time asks this beside
-// that column.
-func StepRanSince(issueKey, since string) string {
+// StepWrittenSince is a predicate of a statement over issueKey, the SQL of an issue's key: that the
+// issue has a run of a step written at or after since, the SQL of a timestamptz. Each write of a
+// run appends its facts as `value` tuples of the run's node stamped with the write's moment
+// (appendTuples), so a start, an end, a rating, an experiment or a commit counts from when it was
+// written, whatever time it states. It reads the `part_of` tuples into the issue as IssuesSteps
+// does. A run's write appends no event, so it moves no issues.updated_at, and a read of the issues
+// changed since a time asks this beside that column.
+func StepWrittenSince(issueKey, since string) string {
 	return `exists (select 1 from workflow_tuples t
-			join workflow_nodes n on n.kind = t.from_kind and n.id = t.from_id
+			join workflow_tuples v on v.from_kind = t.from_kind and v.from_id = t.from_id
+				and v.to_kind = '` + KindValue + `' and v.asserted and v.at >= ` + since + `
 			where t.to_kind = '` + KindIssue + `' and t.to_id = ` + issueKey + ` and t.kind = '` + RelationPartOf + `'
-				and t.from_kind = '` + KindStep + `' and t.asserted
-				and ((n.attributes->>'` + AttributeStartedAt + `')::timestamptz >= ` + since + `
-					or (n.attributes->>'` + AttributeEndedAt + `')::timestamptz >= ` + since + `))`
+				and t.from_kind = '` + KindStep + `' and t.asserted)`
 }
 
 // readSteps reads the runs of each issue of keys as IssuesSteps answers them and, where counted,

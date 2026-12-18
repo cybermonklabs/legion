@@ -51,3 +51,16 @@ func TestIssueRecordsCommandPrintsTheNamedProjectsRecords(t *testing.T) {
 		}
 	}
 }
+
+// Without DATABASE_URL, issue-records refuses to run: exit 1, nothing on stdout, and the setting
+// named on stderr. An empty value is no value.
+func TestIssueRecordsRefusesToRunWithoutDATABASE_URL(t *testing.T) {
+	for _, env := range []map[string]string{{}, {"DATABASE_URL": "  "}} {
+		var stdout, stderr bytes.Buffer
+		code := runSubcommand(context.Background(), []string{"issue-records", "--project", "REC"}, envGetter(env), &stdout, &stderr)
+		if code != 1 || stdout.Len() != 0 || stderr.String() != "issue-records: DATABASE_URL is required\n" {
+			t.Errorf("issue-records with the settings %v: exit %d, stdout %q, stderr %q; want exit 1, nothing on stdout and %q on stderr",
+				env, code, stdout.String(), stderr.String(), "issue-records: DATABASE_URL is required\n")
+		}
+	}
+}

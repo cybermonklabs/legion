@@ -81,6 +81,8 @@ const (
 	deletedComment  = "0f1e2d3c-4b5a-4968-8776-655443322110"
 	standingComment = "1a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d"
 	deletedMessage  = "7e6d5c4b-3a29-4180-9f8e-7d6c5b4a3928"
+	editedComment   = "2b3c4d5e-6f70-4a81-9b2c-3d4e5f607182"
+	editedMessage   = "3c4d5e6f-7081-4b92-8c3d-4e5f60718293"
 )
 
 // seed runs each statement on database, to add rows to the fixture.
@@ -93,8 +95,9 @@ func seed(t *testing.T, database *store.Store, statements ...string) {
 	}
 }
 
-// putStep writes a run of a planner step of issue, of session, started at started.
-func putStep(t *testing.T, database *store.Store, issue, session string, started time.Time) {
+// putStep writes a run of a planner step of issue, of session, started at started, the write made
+// at written.
+func putStep(t *testing.T, database *store.Store, issue, session string, started, written time.Time) {
 	t.Helper()
 	ctx := context.Background()
 	tx, err := database.Pool.Begin(ctx)
@@ -106,7 +109,7 @@ func putStep(t *testing.T, database *store.Store, issue, session string, started
 		ID: uuid.NewString(), Issue: issue, Task: new("default"), Place: new(1), Kind: new(workflowstore.StepKindStep),
 		Role: new("planner"), Type: new("planning"), Agent: new("legion-open-planner"), Generation: new(int64(1)),
 		Session: new(session), StartedAt: new(started),
-	}, model.Actor{Kind: "session", ID: "legion-daemon:OPEN"}, started); err != nil {
+	}, model.Actor{Kind: "session", ID: "legion-daemon:OPEN"}, written); err != nil {
 		t.Fatalf("write %s's step: %v", issue, err)
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -271,32 +274,45 @@ func TestSinceKeepsTheEventsOfAKeptIssueFromBeforeIt(t *testing.T) {
 	}
 }
 
-// Since also keeps an issue no event updated since it that has a run of a step, or a hand-off, at
-// or after it: a run's write appends no event and so updates no issue. OPEN-3, last updated in
-// November, is kept with all its records.
+// Since also keeps an issue no event updated since it that has a write of a run of a step, or a
+// hand-off, at or after it: a run's write appends no event and so updates no issue. A run's write
+// counts from when it was made, whatever start it states. OPEN-3, last updated in November, is kept
+// with all its records; a run written before the cut keeps it out.
 func TestSinceKeepsAnIssueWithARunOrAHandOffSinceIt(t *testing.T) {
+	november, december := time.Date(2026, 11, 2, 9, 0, 0, 0, time.UTC), time.Date(2026, 12, 17, 9, 0, 0, 0, time.UTC)
 	for _, test := range []struct {
 		name string
 		add  func(t *testing.T, database *store.Store)
+		kept bool
 		want string
 	}{
 		{"a run of a step that started after it", func(t *testing.T, database *store.Store) {
-			putStep(t, database, "OPEN-3", "s-late", time.Date(2026, 12, 17, 9, 0, 0, 0, time.UTC))
-		}, `"issue":"OPEN-3"`},
+			putStep(t, database, "OPEN-3", "s-late", december, december)
+		}, true, `"issue":"OPEN-3"`},
+		{"a run written after it that states an earlier start", func(t *testing.T, database *store.Store) {
+			putStep(t, database, "OPEN-3", "s-late", november, december)
+		}, true, `"issue":"OPEN-3"`},
+		{"a run written before it", func(t *testing.T, database *store.Store) {
+			putStep(t, database, "OPEN-3", "s-late", november, november)
+		}, false, `"issue":"OPEN-3"`},
 		{"a hand-off written after it", func(t *testing.T, database *store.Store) {
 			seed(t, database, `insert into handoffs (id, issue_key, phase, version, body, author, created_at)
 				values ('`+lateHandoff+`', 'OPEN-3', 'implementer', 1, 'Late.', '{"kind":"session","id":"s-late"}', '2026-12-17T09:30:00Z')`)
-		}, `"id":"` + lateHandoff + `","issue_key":"OPEN-3"`},
+		}, true, `"id":"` + lateHandoff + `","issue_key":"OPEN-3"`},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			database := newFixture(t)
 			test.add(t, database)
 			out, lines, _ := write(t, database, Options{Projects: []string{"OPEN"}, Since: time.Date(2026, 12, 10, 0, 0, 0, 0, time.UTC)})
-			if got := issuesOf(lines); !slices.Equal(got, []string{"OPEN-1", "OPEN-2", "OPEN-3"}) {
-				t.Errorf("issues with event lines %v, want OPEN-1, OPEN-2 and OPEN-3", got)
+			want := []string{"OPEN-1", "OPEN-2"}
+			if test.kept {
+				want = append(want, "OPEN-3")
 			}
-			if !strings.Contains(out, test.want) {
-				t.Errorf("the read printed\n%s\nwant a line holding %s", out, test.want)
+			if got := issuesOf(lines); !slices.Equal(got, want) {
+				t.Errorf("issues with event lines %v, want %v", got, want)
+			}
+			if held := strings.Contains(out, test.want); held != test.kept {
+				t.Errorf("the read printed\n%s\nwant a line holding %s: %v", out, test.want, test.kept)
 			}
 		})
 	}
@@ -324,6 +340,48 @@ func TestAPrivateProjectIsReadOnlyWhenNamed(t *testing.T) {
 	}
 	if !slices.ContainsFunc(named, func(l line) bool { return l.Record == "handoff" && l.IssueKey == "SHUT-1" }) {
 		t.Errorf("the read of SHUT wrote %+v, want SHUT-1's hand-off", named)
+	}
+}
+
+// An edited comment's and an edited issue message's own events carry the time their author last
+// replaced the body, as every read of the event log gives them (refs.MarkEventPayload), beside the
+// body the event was written with.
+func TestAnEditedPostsEventsCarryItsLastEdit(t *testing.T) {
+	database := newFixture(t)
+	lastEdit := time.Date(2026, 12, 17, 11, 0, 0, 0, time.UTC)
+	seed(t, database,
+		`insert into comments (id, issue_key, author, body, edited_at) values
+			('`+editedComment+`', 'OPEN-2', '{"kind":"user","id":"alice"}', 'Second words.', '2026-12-17T11:00:00Z')`,
+		`insert into messages (id, issue_key, author, body, edited_at) values
+			('`+editedMessage+`', 'OPEN-2', '{"kind":"user","id":"alice"}', 'Second note.', '2026-12-17T11:00:00Z')`,
+		`insert into events (issue_key, seq, type, actor, payload, notify, created_at) values
+			('OPEN-2', 3, 'comment.created', '{"kind":"user","id":"alice"}', '{"id":"`+editedComment+`","body":"First words.","edited_at":null}', false, '2026-12-17T10:00:00Z'),
+			('OPEN-2', 4, 'message.created', '{"kind":"user","id":"alice"}', '{"id":"`+editedMessage+`","body":"First note.","edited_at":null}', false, '2026-12-17T10:10:00Z')`)
+	out, _, _ := write(t, database, Options{Projects: []string{"OPEN"}})
+	bodies := map[int]string{3: "First words.", 4: "First note."}
+	for _, text := range strings.Split(strings.TrimSuffix(out, "\n"), "\n") {
+		var event struct {
+			IssueKey string `json:"issue_key"`
+			Seq      int    `json:"seq"`
+			Payload  struct {
+				Body     string     `json:"body"`
+				EditedAt *time.Time `json:"edited_at"`
+			} `json:"payload"`
+		}
+		if err := json.Unmarshal([]byte(text), &event); err != nil {
+			t.Fatalf("line %q is not JSON: %v", text, err)
+		}
+		body, edited := bodies[event.Seq]
+		if event.IssueKey != "OPEN-2" || !edited {
+			continue
+		}
+		delete(bodies, event.Seq)
+		if event.Payload.EditedAt == nil || !event.Payload.EditedAt.Equal(lastEdit) || event.Payload.Body != body {
+			t.Errorf("OPEN-2's event %d is %s, want the body %q as written and edited_at %s, the post's last edit", event.Seq, text, body, lastEdit.Format(time.RFC3339))
+		}
+	}
+	if len(bodies) > 0 {
+		t.Errorf("no line is OPEN-2's event of %v:\n%s", bodies, out)
 	}
 }
 

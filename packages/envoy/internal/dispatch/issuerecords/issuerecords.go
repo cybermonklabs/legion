@@ -31,8 +31,8 @@ type Options struct {
 	// public project: a private project's issues are read only for a caller that names its key.
 	Projects []string
 	// Since, where it is not zero, keeps the issues updated at or after it, and those with a
-	// hand-off written, or a run of a Legion step started or ended, at or after it: a run's write
-	// appends no event, so it moves no issue's updated_at.
+	// hand-off, or a write of a run of a Legion step, at or after it: a run's write appends no
+	// event, so it moves no issue's updated_at.
 	Since time.Time
 }
 
@@ -51,7 +51,11 @@ type Project struct {
 // Event is the line of one event of an issue, with the members GET /api/v1/issues/{key}/events
 // answers it with: its actor as the event log stores it, and its payload as stored but for the
 // marks every read of the log puts on an event of an edited or a deleted comment or issue message
-// (refs.MarkEventPayload), so a deleted post's own events carry none of its words.
+// (refs.MarkEventPayload), so a deleted post's own events carry none of its words and an edited
+// post's carry its last edit. An ask's events are printed as stored, without the fields the events
+// route derives at read time (the API's attachAskEventFields): opened_event_id,
+// referenced_by_count, revision, the part id of each option and of the answer, anchor_artifact and
+// approval_artifact, and the [] it answers for an ask.answered's null selected.
 type Event struct {
 	Record     string          `json:"record"`
 	ID         int64           `json:"id"`
@@ -246,7 +250,7 @@ func readIssues(ctx context.Context, q store.Queryer, projects []string, since *
 		select i.key from issues i
 		where i.project_key = any($1) and ($2::timestamptz is null or i.updated_at >= $2
 			or exists (select 1 from handoffs h where h.issue_key = i.key and h.created_at >= $2)
-			or `+workflowstore.StepRanSince("i.key", "$2")+`)
+			or `+workflowstore.StepWrittenSince("i.key", "$2")+`)
 		order by i.key`, projects, since)
 	if err != nil {
 		return nil, fmt.Errorf("read the issues: %w", err)
