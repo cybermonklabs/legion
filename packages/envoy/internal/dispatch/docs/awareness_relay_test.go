@@ -442,9 +442,13 @@ func TestAnAwarenessFrameOverTheClientBoundRelaysNoMoreThanTheBound(t *testing.T
 			t.Fatalf("read a relayed awareness update: %v", err)
 		}
 		for _, entry := range entries {
-			if !entry.removed {
-				relayed[entry.client] = struct{}{}
+			if entry.removed {
+				continue
 			}
+			if _, twice := relayed[entry.client]; twice {
+				t.Fatalf("task B heard awareness client %d of the frame twice, in %d notifications", entry.client, sends)
+			}
+			relayed[entry.client] = struct{}{}
 		}
 	}
 	if len(relayed) > maxAwarenessClientsPerRoom || sends > maxAwarenessClientsPerRoom {

@@ -78,7 +78,7 @@ const (
 	// 0.33 s of index work (the insert less the vectors alone) on an idle server, as the largest
 	// batch of production's text did, and 0.45 to 0.51 s in all, where that batch took 0.63 to
 	// 0.66 s. A batch of 2 MB of them, 68 versions, counts 405,355: its insert took 1.5 to 1.7 s
-	// on an idle server, and ran past its 12 s statement_timeout on a loaded one (INFRA-7443).
+	// on an idle server, and can run past its 12 s statement_timeout on a loaded one.
 	batchEntries = 130_000
 	// batchStatementBase and batchStatementPerMB bound each statement of a batch: 10 s, and 1 s
 	// more for each MB of text the batch holds.
