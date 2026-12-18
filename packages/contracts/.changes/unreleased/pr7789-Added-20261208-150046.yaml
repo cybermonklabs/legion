@@ -1,0 +1,5 @@
+kind: Added
+body: Describe the test-only statement replay API, including events-only socket subscriptions, exact route matching, and conservative relation discovery.
+time: 2026-12-08T15:00:46.645764186Z
+custom:
+    Issue: pr7789

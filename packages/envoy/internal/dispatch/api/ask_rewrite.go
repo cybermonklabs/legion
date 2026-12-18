@@ -220,7 +220,8 @@ func (s *server) startAskRewrite(ctx context.Context, person model.Actor, id str
 	// The run sends the asking session its side question and appends the rewrite's events after
 	// this answer (runAskRewrite), so the answer cannot name who the write reaches.
 	partialWriteRecipients(ctx)
-	s.detached.Go(func() { s.runAskRewrite(s.postContext(), run) })
+	rewriting := s.postContext()
+	s.goDetached(rewriting, func() { s.runAskRewrite(rewriting, run) })
 	return askRewriteAnswer{AskID: ask.ID, Started: true, Rewrite: rewrite}, project, true, nil
 }
 
@@ -536,7 +537,7 @@ type sideAnswer struct {
 // the goroutine sends its one sideAnswer on, the zero sideAnswer where no question goes out.
 func (s *server) askRewriteSideQuestion(ctx, waiting context.Context, run askRewriteRun, subject reviewer.Subject, deadline time.Time) <-chan sideAnswer {
 	answers := make(chan sideAnswer, 1)
-	s.detached.Go(func() {
+	s.goDetached(ctx, func() {
 		switch {
 		case run.waiting != nil:
 			answers <- s.awaitRewriteSideQuestion(ctx, waiting, run, subject.Writer, run.waiting.message, run.waiting.question, run.waiting.deadline)

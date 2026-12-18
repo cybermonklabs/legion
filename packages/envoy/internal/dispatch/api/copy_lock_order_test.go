@@ -107,10 +107,11 @@ var afterFuncPackages = []string{
 // docs.Service's), and, for a call through a variable or a struct field (transition.Apply,
 // options.WriteBlock), every function this module stores in that variable or field. A function
 // passed as an argument runs at the call, except to the AfterFunc of a package afterFuncPackages
-// lists (time.AfterFunc, clock.Clock's and clocktest.Fake's) or a Go method, which run it on a
-// goroutine of its own and so in a transaction of its own; go statements are skipped for the
-// same reason, and deferred calls count toward what a function takes but not toward its order. A
-// branch that ends in a return or a panic carries nothing past its if.
+// lists (time.AfterFunc, clock.Clock's and clocktest.Fake's), a Go method, or the server's
+// goDetached, which run it on a goroutine of its own and so in a transaction of its own;
+// go statements are skipped for the same reason, and deferred calls count toward what a function
+// takes but not toward its order. A branch that ends in a return or a panic carries nothing past
+// its if.
 //
 // It orders calls, not statements. What a statement takes is read from its SQL into the function
 // whose body holds it, and ordered only where that function is called: in that body itself, the
@@ -691,7 +692,7 @@ func (g *lockGraph) callees(call *ast.CallExpr) []*lockFunction {
 	direct, object := g.resolve(call.Fun)
 	callees := slices.Clone(direct)
 	named, _ := object.(*types.Func)
-	async := named != nil && (named.Name() == "Go" ||
+	async := named != nil && (named.Name() == "Go" || serverDetached(named) ||
 		(named.Name() == "AfterFunc" && named.Pkg() != nil && slices.Contains(afterFuncPackages, named.Pkg().Path())))
 	if !async {
 		for _, argument := range call.Args {
@@ -701,6 +702,20 @@ func (g *lockGraph) callees(call *ast.CallExpr) []*lockFunction {
 	return callees
 }
 
+// serverDetached recognises the server's background-work helper by its package and pointer
+// receiver, not a similarly named function or another type's method.
+func serverDetached(fn *types.Func) bool {
+	if fn == nil || fn.Name() != "goDetached" || fn.Pkg() == nil ||
+		fn.Pkg().Path() != "github.com/sjawhar/envoy/internal/dispatch/api" || fn.Signature().Recv() == nil {
+		return false
+	}
+	pointer, ok := fn.Signature().Recv().Type().(*types.Pointer)
+	if !ok {
+		return false
+	}
+	named, ok := pointer.Elem().(*types.Named)
+	return ok && named.Obj().Pkg() == fn.Pkg() && named.Obj().Name() == "server"
+}
 // taken is what a path through a function has taken so far, and where it first took it.
 type taken struct {
 	effect lockEffect

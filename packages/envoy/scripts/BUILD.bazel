@@ -847,6 +847,7 @@ exports_files(
     visibility = [
         "//docs/site:__pkg__",
         "//packages/dispatch:__pkg__",
+        "//packages/envoy/cmd/dispatch-migration-locks:__pkg__",
     ],
 )
 

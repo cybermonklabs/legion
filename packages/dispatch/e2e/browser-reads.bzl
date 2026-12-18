@@ -17,6 +17,7 @@ E2E_READS = {
     ],
     "e2e/disk-stall.ts": ["e2e/fsync-stall.c"],
     "e2e/dispatch-cli.ts": ["//packages/envoy-client:dispatch_cli"],
+    "e2e/every-page-tables.e2e.ts": ["//packages/envoy/cmd/dispatch-migration-locks:every_page_tables.json"],
     "e2e/fake-github-oauth.ts": ["e2e/testdata/github-provider/**"],
     "e2e/github-events.ts": ["e2e/testdata/github-provider/events/**"],
     "e2e/issue-page-dashboard.e2e.ts": [

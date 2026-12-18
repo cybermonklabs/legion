@@ -485,7 +485,7 @@ func treesStorable(ctx context.Context) bool {
 }
 
 // storeTreesDetached hands write, one store of display trees, to the server's background work
-// (detached.Go), which runs beside the rest of the request and which shutdown waits for as it
+// (goDetached), which runs beside the rest of the request and which shutdown waits for as it
 // waits for a broadcast's delivery: a read's store of the trees it read for itself (storeOf) and
 // a committed write's store of the texts it stored (storeDisplayTreesIn, storeEventDisplayTrees)
 // are no part of the request's own work, whose answer is the same whether the tree is stored or
@@ -506,7 +506,7 @@ func (s *server) storeTreesDetached(ctx context.Context, write func(context.Cont
 	}
 	storing := poolguard.ForConcurrentWorker(detachedFrom(ctx))
 	table, hold := texttrees.For(s.deps.Store), s.beforeTreeStore
-	s.detached.Go(func() {
+	s.goDetached(storing, func() {
 		if hold != nil {
 			hold()
 		}

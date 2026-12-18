@@ -105,6 +105,7 @@ filegroup(
         "//packages/envoy/cmd/dispatch:all_files",
         "//packages/envoy/cmd/dispatch-freeze-test:all_files",
         "//packages/envoy/cmd/dispatch-grant:all_files",
+        "//packages/envoy/cmd/dispatch-migration-locks:all_files",
         "//packages/envoy/cmd/dispatch-modules:all_files",
         "//packages/envoy/cmd/dispatch-readme-guard:all_files",
         "//packages/envoy/cmd/dispatch-route-adopt:all_files",
@@ -552,6 +553,7 @@ filegroup(
         "//packages/envoy/cmd/dispatch:context_files",
         "//packages/envoy/cmd/dispatch-freeze-test:context_files",
         "//packages/envoy/cmd/dispatch-grant:context_files",
+        "//packages/envoy/cmd/dispatch-migration-locks:context_files",
         "//packages/envoy/cmd/dispatch-modules:context_files",
         "//packages/envoy/cmd/dispatch-readme-guard:context_files",
         "//packages/envoy/cmd/dispatch-route-adopt:context_files",
@@ -1467,6 +1469,36 @@ step_test(
     ],
 )
 
+# Job test-arm64: the lock check of each forward migration the change adds to Dispatch's store,
+# run from the root against the Postgres service: the dispatch-migration-locks command's check,
+# which measures the change from the merge base of HEAD and origin/main (the leg's history fetch)
+# and builds the newest legion-envoy-v* release before it with build-dispatch-build.sh. A change
+# that adds no forward migration passes without opening a database.
+# keep
+step_test(
+    name = "dispatch_migration_locks_check",
+    command = [
+        "env",
+        "$${TEST_SRCDIR}/_main/$(rootpath //packages/envoy/cmd/dispatch-migration-locks)",
+        "check",
+        "--repository",
+        ".",
+        "--database-url",
+        "$${DISPATCH_TEST_DATABASE_URL}",
+    ],
+    data = [
+        ":tree",
+        "//packages/envoy/cmd/dispatch-migration-locks",
+        "//packages/envoy/scripts:build-dispatch-build.sh",
+    ],
+    deadline = 2700,
+    services = ["postgres"],
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],
+)
+
 # Job test-x86_64: "Build envoy services": the services, and the four envoy packages whose listener
 # calls listenerwire's clients test type-checks with go list -deps -export, each built, as a test,
 # so a leg's bazel test checks that they compile. //:bazel_pins is among them because build_test
@@ -1729,6 +1761,7 @@ go_srcs(
         "//packages/envoy/cmd/dispatch:dispatch_test_plain",
         "//packages/envoy/cmd/dispatch-freeze-test",
         "//packages/envoy/cmd/dispatch-grant",
+        "//packages/envoy/cmd/dispatch-migration-locks",
         "//packages/envoy/cmd/dispatch-modules",
         "//packages/envoy/cmd/dispatch-readme-guard",
         "//packages/envoy/cmd/dispatch-route-adopt",
@@ -2155,6 +2188,7 @@ filegroup(
         "//packages/envoy/cmd/dispatch:go_files",
         "//packages/envoy/cmd/dispatch-freeze-test:go_files",
         "//packages/envoy/cmd/dispatch-grant:go_files",
+        "//packages/envoy/cmd/dispatch-migration-locks:go_files",
         "//packages/envoy/cmd/dispatch-modules:go_files",
         "//packages/envoy/cmd/dispatch-readme-guard:go_files",
         "//packages/envoy/cmd/dispatch-route-adopt:go_files",

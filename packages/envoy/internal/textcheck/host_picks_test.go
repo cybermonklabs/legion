@@ -26,6 +26,8 @@ const (
 var hostPickExclusions = map[string]string{
 	"../dispatch/routes/devsignin.go requireHost": "the development sign-in fence answers 421 to every Host but the dashboard origin's host and port and picks no origin, " +
 		"and boot refuses DISPATCH_SERVED_ORIGINS and DISPATCH_FORMER_ORIGINS beside DISPATCH_DEV_SIGNIN, so no request it lets through came to another address",
+	"../dispatch/api/statements_hook.go replayRequest":              "the test-only statements hook copies the hook request's Host onto the replayed request so routes.hostOrigins and the development sign-in fence see the same Host the caller sent; it picks no origin",
+	"../dispatch/api/statements_hook.go (*server).replayLiveSocket": "the test-only statements hook copies the hook request's Host onto the replayed live-socket dial so routes.hostOrigins and the development sign-in fence see the same Host the caller sent; it picks no origin",
 }
 
 // A request is answered by the address it came to through one table, routes.hostOrigins: the

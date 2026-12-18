@@ -1,0 +1,1 @@
+CREATE FUNCTION fixture() RETURNS void LANGUAGE plpgsql AS $$ BEGIN MERGE INTO things USING source ON things.id = source.id WHEN MATCHED THEN UPDATE SET id = source.id WHEN NOT MATCHED THEN INSERT VALUES (source.id); END $$;
