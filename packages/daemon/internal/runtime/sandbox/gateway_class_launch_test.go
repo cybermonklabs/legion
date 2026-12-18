@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	corev1 "k8s.io/api/core/v1"
@@ -722,7 +723,10 @@ func TestALaunchSetsRunningOnlyOnTheTemplateItBuilt(t *testing.T) {
 // and answered with a connection error; one answered 504 and then, to the fresh create, the captured
 // 409 AlreadyExists. A create refused with the captured 403, and one whose answer was lost where the
 // try ends before its read, end the try with the callback called with the target and no uid, and
-// no other line of the launch. No line says whose write the template holds.
+// no other line of the launch. A lost create whose Sandbox the launch found, where a step before
+// the pod template's write then fails, ends the try with the callback called once with the found
+// Sandbox's uid: the fresh write the lost create's line promised. No line says whose write the
+// template holds.
 func TestACreateWhoseAnswerWasLostEndsWithItsLine(t *testing.T) {
 	t.Parallel()
 	lost := errors.New("read tcp 192.0.2.1:443: connection reset by peer")
@@ -735,7 +739,10 @@ func TestACreateWhoseAnswerWasLostEndsWithItsLine(t *testing.T) {
 		for name, tc := range map[string]struct {
 			answer func(t *testing.T, g *rig, nth int, a k8stesting.Action, cancel context.CancelFunc) (bool, error)
 			ends   bool
-			lines  []string
+			// provisionFails fails the launch's first write of its launcher Secrets, a step after
+			// the found Sandbox and before the pod template's write.
+			provisionFails bool
+			lines          []string
 		}{
 			"applied and answered a connection error": {
 				answer: func(t *testing.T, g *rig, nth int, a k8stesting.Action, _ context.CancelFunc) (bool, error) {
@@ -759,6 +766,16 @@ func TestACreateWhoseAnswerWasLostEndsWithItsLine(t *testing.T) {
 					return false, nil
 				},
 				lines: []string{markOverloadedLine, markRefusedLine, fmt.Sprintf(markUnneededLine, 1)},
+			},
+			"applied and answered a connection error, then a step before the template fails": {
+				answer: func(t *testing.T, g *rig, nth int, a k8stesting.Action, _ context.CancelFunc) (bool, error) {
+					if nth != 1 {
+						return false, nil
+					}
+					g.applyCreate(t, a)
+					return true, lost
+				},
+				ends: true, provisionFails: true, lines: []string{markLostLine},
 			},
 			"refused with a 403": {
 				answer: func(t *testing.T, _ *rig, _ int, _ k8stesting.Action, _ context.CancelFunc) (bool, error) {
@@ -794,6 +811,16 @@ func TestACreateWhoseAnswerWasLostEndsWithItsLine(t *testing.T) {
 					return handled, nil, err
 				})
 				l.g.launcher(l.spec.Claim)
+				if tc.provisionFails {
+					var failed atomic.Bool
+					provisioning := secretName(l.name)
+					l.g.kube.PrependReactor("create", "secrets", func(a k8stesting.Action) (bool, k8sruntime.Object, error) {
+						if a.(k8stesting.CreateAction).GetObject().(*corev1.Secret).Name == provisioning && failed.CompareAndSwap(false, true) {
+							return true, nil, capturedAnswer(t, "forbidden").statusError(t)
+						}
+						return false, nil, nil
+					})
+				}
 				err := failedLaunchOn(t, l.g, launching, l.spec)
 				lines := markLines(t, l.logs)
 				var msgs []string
@@ -815,7 +842,15 @@ func TestACreateWhoseAnswerWasLostEndsWithItsLine(t *testing.T) {
 					if err == nil {
 						t.Fatal("the launch succeeded, want its try to end")
 					}
-					if calls, want := l.refused.all(), (runtime.GatewayClassTarget{Issue: testTree}); len(calls) != 1 || calls[0] != want {
+					want := runtime.GatewayClassTarget{Issue: testTree}
+					if tc.provisionFails {
+						found := l.g.sandbox(l.name)
+						if found == nil {
+							t.Fatal("no Sandbox after the lost create")
+						}
+						want.SandboxUID = string(found.UID)
+					}
+					if calls := l.refused.all(); len(calls) != 1 || calls[0] != want {
 						t.Errorf("the refused-mark callback was called with %+v, want once with %+v", calls, want)
 					}
 					return

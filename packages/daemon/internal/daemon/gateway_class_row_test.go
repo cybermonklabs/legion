@@ -959,6 +959,82 @@ func TestALaunchsWordIsTakenAtOnceAndQueuedUntilItLands(t *testing.T) {
 	}
 }
 
+// A burst of launch words larger than any fixed buffer waits in full while the store holds the
+// first queue, each target's row is queued once when the store lets go, a target told twice before
+// its row is queued is queued once, and no word is dropped.
+func TestABurstOfLaunchWordsIsQueuedInFull(t *testing.T) {
+	t.Parallel()
+	logs := &syncBuffer{}
+	held := make(chan struct{})
+	var mu sync.Mutex
+	queued := map[runtime.GatewayClassTarget]int{}
+	first := true
+	queue := func(ctx context.Context, targets ...runtime.GatewayClassTarget) error {
+		mu.Lock()
+		wait := first
+		first = false
+		mu.Unlock()
+		if wait {
+			select {
+			case <-held:
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		for _, target := range targets {
+			queued[target]++
+		}
+		return nil
+	}
+	marks := &launchMarks{}
+	stop := marks.bind(context.Background(), queue, slog.New(slog.NewJSONHandler(logs, nil)))
+	defer stop()
+	const burst = 600
+	for i := range burst {
+		marks.refused(context.Background(), runtime.GatewayClassTarget{Issue: fmt.Sprintf("LEGION-%d", i), SandboxUID: "uid"})
+	}
+	marks.refused(context.Background(), runtime.GatewayClassTarget{Issue: "LEGION-599", SandboxUID: "uid"})
+	close(held)
+	testwait.Eventually(t, "every word of the burst to be queued", func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		return len(queued) == burst
+	})
+	mu.Lock()
+	defer mu.Unlock()
+	for target, n := range queued {
+		if n != 1 {
+			t.Errorf("the holder queued %+v %d times, want once", target, n)
+		}
+	}
+	if dropped := loggedMessages(t, logs.String(), "daemon: the gateway-class write a launch could not make was not queued; the daemon's next start finds the mark among its differences"); len(dropped) != 0 {
+		t.Errorf("the holder dropped %d words of the burst, want none: %v", len(dropped), dropped)
+	}
+}
+
+// A holder whose drainer ended because its context did, before any stop, logs at Error a word given
+// after that, as it logs one given after its stop: no word enters a holder nobody drains.
+func TestALaunchWordAfterTheDrainersContextEndedIsLogged(t *testing.T) {
+	t.Parallel()
+	logs := &syncBuffer{}
+	ctx, cancel := context.WithCancel(context.Background())
+	marks := &launchMarks{}
+	stop := marks.bind(ctx, func(context.Context, ...runtime.GatewayClassTarget) error { return nil }, slog.New(slog.NewJSONHandler(logs, nil)))
+	defer stop()
+	cancel()
+	testwait.Eventually(t, "the drainer to close the holder's intake as its context ended", func() bool {
+		marks.mu.Lock()
+		defer marks.mu.Unlock()
+		return marks.closed
+	})
+	marks.refused(context.Background(), runtime.GatewayClassTarget{Controller: true, SandboxUID: "uid-after"})
+	if dropped := loggedMessages(t, logs.String(), "daemon: the gateway-class write a launch could not make was not queued; the daemon's next start finds the mark among its differences"); len(dropped) != 1 {
+		t.Fatalf("the holder logged %d lines of a word given after its drainer ended, want one: %v", len(dropped), dropped)
+	}
+}
+
 // run's last wait for the gateway-class lane (closeWorkflowConnections) ends within the NATS
 // close's own bound, natsCloseTimeout, even where the lane never returns, and says so in one Warn
 // line; a lane that returns ends the wait at once and logs nothing.

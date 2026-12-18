@@ -304,6 +304,10 @@ type Runtime struct {
 	// its record would read the same before a strand and after its unstrand; a write for another
 	// issue's name costs a read of this one an Uncertain, answered again a tick later.
 	strandedGen uint64
+	// lostCreates names each Sandbox a read by its name found after a create whose answer was lost
+	// (foundCreated), until the launch's try takes it (takeLostCreate). Written and read under mu,
+	// under the pod's launch turn.
+	lostCreates map[string]bool
 	// intendedEnds is, by pod uid, the act of the daemon's own that is about to end that pod
 	// (meanToEndPod), written before the Sandbox patch or delete that carries it out. endReadings
 	// is, by pod uid, what the daemon read about the cause of a pod's end (captureEndReading),

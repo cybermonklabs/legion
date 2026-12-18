@@ -305,18 +305,32 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 	// A try that fails with its pod's gateway-class mark still due (markDue) tells the daemon before
 	// it fails (Options.LaunchMarkRefused), on a bound of its own, since the try's bound or the
 	// caller's end may be what failed it, but where step 3 told it already (markDue.told).
-	fail := func(step string, err error) (runtime.Locator, error) {
+	// lostCreate is the uid of the Sandbox a read by its name found after a create whose answer was
+	// lost (takeLostCreate), until the write of the pod template, the fresh write of the mark that
+	// create's line promised, has landed: a step that fails before it ends the try with the mark due
+	// on that Sandbox, so the daemon's row makes that write instead.
+	var lostCreate types.UID
+	tellDue := func(err error) error {
 		var due *markDue
+		if lostCreate != "" && !errors.As(err, &due) {
+			err = dueMark(l, lostCreate, err)
+		}
 		if errors.As(err, &due) && !due.told && r.launchMarkRefused != nil {
 			telling, cancel := call(context.WithoutCancel(ctx))
 			r.launchMarkRefused(telling, due.target)
 			cancel()
 		}
-		return runtime.Locator{}, fmt.Errorf("launch %s: %s: %w", spec.Claim, step, boundRanOut(ctx, bounded, tryBound, err))
+		return err
+	}
+	fail := func(step string, err error) (runtime.Locator, error) {
+		return runtime.Locator{}, fmt.Errorf("launch %s: %s: %w", spec.Claim, step, boundRanOut(ctx, bounded, tryBound, tellDue(err)))
 	}
 	s, err := r.ensureSandbox(bounded, l)
 	if err != nil {
 		return fail("ensure its sandbox", err)
+	}
+	if r.takeLostCreate(l.name) {
+		lostCreate = s.UID
 	}
 	pod := r.storedPod(s.Name)
 	liveness := r.podLiveness(pod, s.UID, s.mode() == modeSuspended, ownsKeptVolume(s))
@@ -600,6 +614,9 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 			if s, err = r.replaceSupersededSandbox(bounded, l, s, replacement); err != nil {
 				return fail("replace its sandbox ("+string(replacement)+")", err)
 			}
+			if r.takeLostCreate(l.name) {
+				lostCreate = s.UID
+			}
 		}
 		// The daemon is told once the act is made and confirmed: the pod gone, and, where the act
 		// takes the kept volume, the Sandbox that owned it gone, which deleteStoredSandbox waits
@@ -616,7 +633,7 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 			r.forgetTaken(s.Name)
 		}
 		if err := l.kind.provision(bounded, r, &l, s); err != nil {
-			return runtime.Locator{}, fmt.Errorf("launch %s: %w", spec.Claim, boundRanOut(ctx, bounded, tryBound, err))
+			return runtime.Locator{}, fmt.Errorf("launch %s: %w", spec.Claim, boundRanOut(ctx, bounded, tryBound, tellDue(err)))
 		}
 		// The role Secret of each slot the old pod's template names that the new pod's roles lack,
 		// whatever added it (sandboxRoles), goes before the template that names it does: once the new
@@ -640,6 +657,10 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 			r.suspendFailedLaunch(ctx, spec.Claim, s)
 			return fail("write its pod template", err)
 		}
+		// The template carries the mark of a read of the record, so a create whose answer was lost
+		// owes the try no more (lostCreate): from here each step's own answer says whether the mark
+		// is due.
+		lostCreate = ""
 		r.holdLaunch(bounded, r.launchAfterTemplate, l, s)
 		last, want, err := r.settleLaunchMark(bounded, l, s)
 		if err != nil {
@@ -1942,11 +1963,30 @@ func (r *Runtime) followCreate(ctx context.Context, l launch, err error, overloa
 
 // foundCreated drops the pod kept for the Sandbox name as displaced (stranded) once a read by the
 // name finds the Sandbox a create whose answer was lost made, as createSandbox drops it once the
-// API server holds a Sandbox of the name.
+// API server holds a Sandbox of the name, and records that find for the launch's try
+// (takeLostCreate): that create's line promised a fresh write of the mark, which the try's write of
+// the pod template makes, so a step that fails before it ends the try with the mark due.
 func (r *Runtime) foundCreated(name string) {
 	if held, _ := r.strandedPod(name); held != "" {
 		r.unstrand(name)
 	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.lostCreates == nil {
+		r.lostCreates = map[string]bool{}
+	}
+	r.lostCreates[name] = true
+}
+
+// takeLostCreate is whether a read by the Sandbox name found the Sandbox of a create whose answer
+// was lost since the last call (foundCreated), and forgets it: relaunch takes it after each step
+// that creates, and the try carries the mark due on that Sandbox until its pod template lands.
+func (r *Runtime) takeLostCreate(name string) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	found := r.lostCreates[name]
+	delete(r.lostCreates, name)
+	return found
 }
 
 // readGatewayMark reads what l's target wants now (launchWant) and puts that mark on l's template,
