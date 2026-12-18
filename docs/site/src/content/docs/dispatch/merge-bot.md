@@ -59,9 +59,11 @@ The [configuration reference](/legion/dispatch/reference/configuration/) is gene
   takes `GITHUB_MERGE_BOT_STAGE`, the merge-bot check `GITHUB_DISPATCH_CHECKS`, and a queue entry
   or removal `GITHUB_MERGE_BOT_QUEUE`. A staging push, a tree check's push or a queue entry whose
   members change a file under `.github/workflows/` takes the `_WORKFLOWS` profile of the same
-  write, read from the members' changed files; a change list that cannot be read in full holds the
-  write until a later step reads it. A ref delete takes `GITHUB_MERGE_BOT_STAGE`: GitHub needs no
-  workflows permission to delete a ref. Each call and push carries the grant's placeholder through
+  write, read from the members' changed files. So does one whose member's list GitHub cut short or
+  answered for another head, and a merge group's push that no queue read bound to its members: no
+  read decides those. A read of a change list that fails holds the write until a later step reads
+  it. A ref delete takes `GITHUB_MERGE_BOT_STAGE`: GitHub needs no workflows permission to delete a
+  ref. Each call and push carries the grant's placeholder through
   the proxy, which swaps in the token. While a repository is in stage, drain or land mode, startup
   asks for each of the five profiles once and reads the repository through each, logs
   `merge bot profile served` or `merge bot profile refused` for each, and refuses to start when a

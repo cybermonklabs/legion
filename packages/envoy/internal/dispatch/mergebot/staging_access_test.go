@@ -29,8 +29,9 @@ func (m memberChanges) Changes(_ context.Context, _ string, number int, _ string
 
 // A staging's push takes the workflows profile exactly when a member's change leaves, adds or
 // removes a file under .github/workflows/, read from the members' changed files, and its request
-// carries the access's token and proxy. A list GitHub cut short, or one that cannot be read,
-// builds no request and asks for no access: no push carries a token whose scope no read decided.
+// carries the access's token and proxy. A list GitHub cut short, or one not of the member's head,
+// takes the workflows profile, since no read decides it; one that cannot be read builds no request
+// and asks for no access. No push takes the plain profile on a list no read decided.
 func TestMergeBotStagingAccessFollowsTheMembersChangedFiles(t *testing.T) {
 	members := []Member{{Number: 1, Head: "aaaa"}, {Number: 2, Head: "bbbb"}}
 	for _, row := range []struct {
@@ -44,7 +45,7 @@ func TestMergeBotStagingAccessFollowsTheMembersChangedFiles(t *testing.T) {
 		{name: "a member changes a workflow", changes: map[int]MemberChange{1: {Files: []string{"README.md"}}, 2: {Files: []string{".github/workflows/ci.yaml"}}}, workflows: true},
 		{name: "a member removes a workflow", changes: map[int]MemberChange{1: {Removed: []string{".github/workflows/old.yaml"}}, 2: {}}, workflows: true},
 		{name: "a file beside the workflows directory", changes: map[int]MemberChange{1: {Files: []string{".github/workflows.md", ".github/CODEOWNERS"}}, 2: {}}},
-		{name: "a list cut short", changes: map[int]MemberChange{1: {Files: []string{"README.md"}}, 2: {Truncated: true}}, refused: true},
+		{name: "a list cut short or not of its head", changes: map[int]MemberChange{1: {Files: []string{"README.md"}}, 2: {Truncated: true}}, workflows: true},
 		{name: "a list that cannot be read", err: errors.New("GitHub answered 502"), refused: true},
 	} {
 		t.Run(row.name, func(t *testing.T) {

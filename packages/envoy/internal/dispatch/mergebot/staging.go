@@ -60,8 +60,10 @@ const workflowDir = ".github/workflows/"
 
 // membersChangeWorkflows reports whether a member's change leaves, adds or removes a file under
 // workflowDir, read from each member's changed files at its head (StagingGitHub.Changes) once per
-// head. A list that cannot be read, or that GitHub cut short, is an error and is not kept, so no
-// write takes an access its read did not decide.
+// head. A list GitHub cut short, or that is not of the member's head, answers true: no read
+// decides it, and such a list can stay short for good (GitHub lists at most 3,000 files), so the
+// write takes the workflows access, never the plain one. A read that fails is an error and is not
+// kept, so the write waits for a later step's read.
 func (b *Bot) membersChangeWorkflows(ctx context.Context, repo string, members []Member) (bool, error) {
 	if b.StagingGitHub == nil {
 		return false, errors.New("the bot reads no member's changed files")
@@ -75,7 +77,7 @@ func (b *Bot) membersChangeWorkflows(ctx context.Context, repo string, members [
 				return false, fmt.Errorf("read #%d's changed files: %w", m.Number, err)
 			}
 			if change.Truncated {
-				return false, fmt.Errorf("#%d's changed files are cut short or not of its head", m.Number)
+				return true, nil
 			}
 			changes = slices.ContainsFunc(slices.Concat(change.Files, change.Added, change.Removed), func(path string) bool {
 				return strings.HasPrefix(path, workflowDir)

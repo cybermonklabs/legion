@@ -8,7 +8,8 @@ body: |-
   `dispatch-writer`. A staging push takes `GITHUB_MERGE_BOT_STAGE`, the `merge-bot` check
   `GITHUB_DISPATCH_CHECKS` and a queue write `GITHUB_MERGE_BOT_QUEUE`; a push or a queue entry
   whose members change a file under `.github/workflows/` takes the `_WORKFLOWS` profile of the same
-  write, and one whose members' changed files cannot be read waits for a later step. Every call
+  write, as does one whose member's changed files GitHub listed short or for another head, and one
+  whose read failed waits for a later step. Every call
   and push carries the grant's placeholder through the proxy, the conflict worker's included. The
   bot reads the push runs, check runs and queue entries of App 5341240 as its own. While a
   repository is in stage, drain or land mode, startup asks for each of the five profiles and reads
