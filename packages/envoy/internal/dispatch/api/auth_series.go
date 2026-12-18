@@ -163,7 +163,7 @@ func (t *authTime) observe() {
 // a panic's return included. A row of the route table mounts it just outside its access-log line
 // (routeHandler), outside every layer that resolves the caller, so the request is observed as its
 // line is written, once, whatever the layers inside resolved; the mounts beside the table that
-// resolve a caller (the /auth routes but the sign-in flow, and the GitHub proxy) wrap their
+// resolve a caller (the /auth routes that resolve one, and the GitHub proxy) wrap their
 // access-log lines with it through Background.TimeAuth. A
 // socket mounts it just inside whileCallerResolves, so the socket's checks, which run on a copy of
 // the request taken outside it, carry none and add nothing; its upgrade is observed when the
@@ -236,7 +236,7 @@ func presentedAs(presented bool, credential authCredential) authCredential {
 
 // TimeSignIn runs signIn.Login(r) as a span of r's authentication time (authTimeOf), under the
 // browser credential signIn reads (signInCredential), for the mounts beside the route table that
-// resolve a caller (the /auth routes but the sign-in flow, and the GitHub proxy). Unlike
+// resolve a caller (the /auth routes that resolve one, and the GitHub proxy). Unlike
 // DocumentSocketIdentity, it does not observe as it returns:
 // the mount's Background.TimeAuth observes once the request finishes, as every row of the route
 // table does. On a request no TimeAuth wrapped, it runs signIn.Login(r) alone.

@@ -201,7 +201,7 @@ func (s *server) seenDocumentSocket(socket documentSocket) http.HandlerFunc {
 			// The upgrade's one resolution of its caller, added to its authentication time and
 			// observed as it returns, since the upgraded request runs for the socket's whole life
 			// (DocumentSocketIdentity, timeAuth).
-			login, err = DocumentSocketIdentity(s.deps.Identity).Login(r)
+			login, err = documentSocketIdentity{signIn: s.deps.Identity}.Login(r)
 		}
 		if err != nil {
 			socket.RefuseSignIn(w, err)

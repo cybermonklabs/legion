@@ -16,7 +16,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 // agentTokenExpiryVersion is this tree's migration that gives each personal token an expiry.
@@ -157,13 +156,9 @@ func TestATokenTheBaseMintedExpiresNinetyDaysAfterTheHeadsMigration(t *testing.T
 
 // previousBuildDatabase is a database the previous build alone migrated from empty, as
 // production's stands before this tree's release rolls: a clone of a template made once per build
-// in the test binary (migrateInOrder with that build alone). The arrival mark a boot of a build
-// before the owner lock stamps is cleared, where the build's schema has its table, as laneDatabase
-// clears it (clearOwnerLockLegacyMark).
+// in the test binary, with the arrival mark a boot of a build before the owner lock stamps
+// cleared where the build's schema has its table (soloDatabase).
 func previousBuildDatabase(t *testing.T, build previousBuild) *store.Store {
 	t.Helper()
-	return storetest.OpenFrom(t, "the previous build alone "+build.dir, func(url string) error {
-		migrateInOrder(t, url, build.executable())
-		return clearOwnerLockLegacyMark(url)
-	})
+	return soloDatabase(t, "the previous build alone "+build.dir, build.executable())
 }

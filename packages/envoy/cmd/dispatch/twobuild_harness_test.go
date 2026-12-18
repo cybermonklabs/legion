@@ -33,11 +33,8 @@
 // where the leg restored one, and runs this suite against them. This file carries no tag: the
 // task progress rollout rows (twobuild_task_progress_test.go, under the tag taskprogressroll)
 // start their two builds with the same harness, so every build of the package's tests compiles
-// it, the untagged one with no caller,
-// as block_index_lease_test.go is compiled for its two tags. A constraint naming both tags would
-// keep it out of that build, but the CI planner's filter for a tag (TaggedFilter in
-// tools/bazelci/configurations/tagged.go) takes a tag only in its bare form and refuses a file
-// whose constraint names it any other way. It holds no test, so it adds none to any tag's filter.
+// it, the untagged one with no caller, as block_index_lease_test.go is compiled for its two tags.
+// It holds no test, so it adds none to any tag's filter.
 //
 // Rows normally call t.Parallel first. They resolve every shared database template before
 // reserving with dispatchSlots.reserve the maximum number of Dispatch processes they run at
@@ -243,33 +240,24 @@ func laneDatabaseAfter(t *testing.T, build previousBuild) *store.Store {
 // request that edits a shipped migration, its replaces line in place
 // (TestTheReleaseBeforeBootsOverTheLaneDatabaseOfAPullRequestThatEditsAShippedMigration, which runs
 // this function with such a pair). The arrival mark a boot of a build before the owner lock stamps
-// is cleared after the boots (clearOwnerLockLegacyMark), as every test database starts without one.
+// (owner_lock_legacy_mark) is cleared after the boots, as every test database starts without one.
 func laneDatabase(t *testing.T, key string, earlier, later twoBuildExecutable) *store.Store {
 	t.Helper()
 	return storetest.OpenFrom(t, key, func(url string) error {
 		migrateInOrderOverSeededRows(t, url, earlier, later)
-		return clearOwnerLockLegacyMark(url)
+		ctx := context.Background()
+		config, err := store.ConnConfig(url)
+		if err != nil {
+			return err
+		}
+		conn, err := pgx.ConnectConfig(ctx, config)
+		if err != nil {
+			return err
+		}
+		defer func() { _ = conn.Close(ctx) }()
+		_, err = conn.Exec(ctx, "delete from owner_lock_legacy_mark")
+		return err
 	})
-}
-
-// clearOwnerLockLegacyMark deletes the arrival mark (owner_lock_legacy_mark) that a boot of a
-// build before the owner lock stamps, from the database url names, where its schema holds the
-// table: a database only a build before that table's migration booted on has none to clear.
-func clearOwnerLockLegacyMark(url string) error {
-	ctx := context.Background()
-	config, err := store.ConnConfig(url)
-	if err != nil {
-		return err
-	}
-	conn, err := pgx.ConnectConfig(ctx, config)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = conn.Close(ctx) }()
-	_, err = conn.Exec(ctx, `do $$ begin
-		if to_regclass('owner_lock_legacy_mark') is not null then delete from owner_lock_legacy_mark; end if;
-	end $$`)
-	return err
 }
 
 // lanePageEntry is the entry chunk of lanePage, the dashboard every process laneBoots starts

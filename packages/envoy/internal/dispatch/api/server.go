@@ -979,7 +979,7 @@ type Background struct {
 	// postUndeliveredNotes).
 	PostSystemMessage func(ctx context.Context, actor model.Actor, message model.SystemMessage) (string, error)
 	// TimeAuth wraps a handler mounted beside the API route table that resolves a caller (the
-	// /auth routes but the sign-in flow, and the GitHub proxy) so each request carries an
+	// /auth routes that resolve one, and the GitHub proxy) so each request carries an
 	// authentication-time accumulator observed once the handler
 	// returns, on the server's envoy_dispatch_auth_duration_seconds histogram (timeAuth). A
 	// request whose handler resolves no credential (TimeSignIn) records nothing.
@@ -1625,11 +1625,11 @@ func TagGitHubCalls(kind string, handler http.HandlerFunc) http.HandlerFunc {
 // (poolguard.ErrNestedAcquire), and it resolves on a context detached from the access-log line,
 // which names the caller the socket was admitted as (accesslog.Detached).
 //
-// The check is apart from the live socket's ping, StreamHeartbeat, which defaults to fifteen
-// seconds (defaultStreamHeartbeat), so a check each second (defaultCredentialCheck) costs the page
-// no frame. It reads the process's identity cache and a broker token's kept answer, so it costs no
-// statement and no introspection while the entry it reads stands. The document socket's read of
-// its person's project, which is statements, keeps the heartbeat's pace (paceRoomReads).
+// The check is apart from the live socket's ping, which it sends every defaultStreamHeartbeat,
+// fifteen seconds, so a check each second (defaultCredentialCheck) costs the page no frame. It
+// reads the process's identity cache and a broker token's kept answer, so it costs no statement
+// and no introspection while the entry it reads stands. The document socket's read of its
+// person's project, which is statements, runs once each roomReadInterval (paceRoomReads).
 //
 // From the cancel on, whatever its cause - the refusal's, which has none, or the expiry's below - a
 // document socket carries no room update, only the remaining payload of a frame already admitted
@@ -1754,14 +1754,15 @@ func (credentialExpired) CloseCode() (int, string) {
 // and whether the person it names still reads the project of the room's document (roomReadBy), the
 // rule the socket was opened by (seenDocumentSocket). whileCallerResolves asks this at each of that
 // socket's checks, once a second (CredentialCheck). The credential is resolved at each check, from
-// the process's identity cache, and the project is read at most once each defaultStreamHeartbeat
-// (paceRoomReads), at the first check from a heartbeat on: so a revoked sign-in closes the socket
-// within the credential's bound, and a lost read of the project at the heartbeat after it, as it
-// did when each check was a heartbeat, with no statement at the checks between. The document
-// service admits a socket by that credential and nothing else (docs.Service.requestActor,
-// Identity.Login), the API reads it at the upgrade (seenDocumentSocket, DocumentSocketIdentity),
-// and this asks the API's Identity the same question; cmd/dispatch hands the API and the document
-// service one Identity, so they read one credential the same way. It reads no Authorization header.
+// the process's identity cache, and the project is read at most once each roomReadInterval
+// (paceRoomReads), at the first check from that interval on: so a revoked sign-in closes the socket
+// within the credential's bound, and a lost read of the project at the interval after it, as it
+// did when each check was the fifteen-second heartbeat, with no statement at the checks between.
+// The document service admits a socket by that credential and nothing else
+// (docs.Service.requestActor, Identity.Login), the API reads it at the upgrade (seenDocumentSocket,
+// DocumentSocketIdentity), and this asks the API's Identity the same question; cmd/dispatch hands
+// the document service the API's Identity, timed as the upgrade (DocumentSocketIdentity), so they
+// read one credential the same way. It reads no Authorization header.
 // A bearer or a broker-issued token sent beside the cookie admitted nothing, so it keeps nothing
 // open either: resolved here, it would hold the socket open for the token's whole life after the
 // cookie ended, a read-only token's included, which may read a document through the API's reads
@@ -1781,13 +1782,19 @@ func (s *server) signInStillReadsRoom(r *http.Request) error {
 		if now.Before(pace.next) {
 			return nil
 		}
-		pace.next = now.Add(defaultStreamHeartbeat)
+		pace.next = now.Add(roomReadInterval)
 	}
 	if !s.roomReadBy(r, login) {
 		return errorf(apicode.ArtifactNotFound, "%s no longer reads the project of document %s", login, r.PathValue("room"))
 	}
 	return nil
 }
+
+// roomReadInterval is how often an open document socket's checks read whether its person still
+// reads the project of the room's document (signInStillReadsRoom): fifteen seconds, the pace the
+// read ran at when each check of the socket was its heartbeat. The project read is statements, so
+// it keeps that pace while the credential is checked every CredentialCheck from memory.
+const roomReadInterval = 15 * time.Second
 
 // roomReadPaceKey is the request-context key of a document socket's roomReadPace.
 type roomReadPaceKey struct{}
@@ -1798,12 +1805,12 @@ type roomReadPaceKey struct{}
 type roomReadPace struct{ next time.Time }
 
 // paceRoomReads puts a fresh roomReadPace on each document socket's request, outside
-// whileCallerResolves so its checks' copy of the request carries it, due one
-// defaultStreamHeartbeat after the upgrade, which read the project itself (seenDocumentSocket). It
-// is on the server's clock, as the checks are.
+// whileCallerResolves so its checks' copy of the request carries it, due one roomReadInterval
+// after the upgrade, which read the project itself (seenDocumentSocket). It is on the server's
+// clock, as the checks are.
 func (s *server) paceRoomReads(handler http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		pace := &roomReadPace{next: s.clock().Now().Add(defaultStreamHeartbeat)}
+		pace := &roomReadPace{next: s.clock().Now().Add(roomReadInterval)}
 		handler(w, r.WithContext(context.WithValue(r.Context(), roomReadPaceKey{}, pace)))
 	}
 }
