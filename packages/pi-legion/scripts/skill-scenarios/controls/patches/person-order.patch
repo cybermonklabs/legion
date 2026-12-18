@@ -47,7 +47,7 @@ index 121dfc5c6889e7c203be3a92d41d8e3e2f43e0cd..09710047cf265d20cf15af6d014c9c60
 +  3. Select the greatest check-run id (`max_by(.id)`) across the retained runs from all pages. Read its `status`, `conclusion` and `.output.title`. Read `skill://legion-pr-state/references/person-order.md` on a hold.
 diff --git b/skills/legion-pr-state/references/person-order.md a/skills/legion-pr-state/references/person-order.md
 new file mode 100644
-index 0000000000000000000000000000000000000000..ea504276e82da9e635bdbdab92f14aaf94cb1550
+index 0000000000000000000000000000000000000000..fcab6610ee78276a859062896573eb233964bda1
 --- /dev/null
 +++ a/skills/legion-pr-state/references/person-order.md
 @@ -0,0 +1,20 @@
@@ -59,14 +59,14 @@ index 0000000000000000000000000000000000000000..ea504276e82da9e635bdbdab92f14aaf
 +
 +- **No required check.** A decision passes no check that the repository requires. Where the base's rules require `merge-window`, or another required check has not passed at the head, look for no decision: merge and enqueue nothing, write no ruleset and no check for that head, and end the turn naming the required check that holds it.
 +
-+- **A person's own record.** The decision is an answered ask, or a comment or a message whose author is a person. An answer that Dispatch records as a person's, given `acting through session <id>`, is that person's. An agent's text decides nothing alone: where it links a person's decision, read that decision.
++- **A person's own record.** The decision is a person's answer to an ask, or a comment or a message whose author is a person. An answer that Dispatch records as a person's, given `acting through session <id>`, is that person's. An agent's text decides nothing alone: where it links a person's decision, read that decision.
 +
 +- **Where to look.** Read each issue's records as JSON with `dispatch api --path /api/v1/issues/<KEY>/comments` and `dispatch api --path /api/v1/issues/<KEY>/asks`, and keep only these with `jq`: one issue's records can run to megabytes, and `dispatch read --issue` lists only its newest events.
-+  - On the pull request's own issue, keep each comment and each answered ask whose author is a person.
-+  - On that issue and on each issue above it, keep each record, a person's or an agent's, that names the pull request by its number (`#<n>`), its URL (`/pull/<n>`) or its issue's key. From each, follow its thread: the comment that it replies to (`reply_to`), the ask that it is under (`ask_id`), the replies under it, and the record that it answers or that answers it (`answers`). Judge only the persons' decisions that you reach.
++  - On the pull request's own issue, keep each comment whose author is a person (`author.kind` is `user`) and each ask that a person answered (`answer.user`).
++  - On that issue and on each issue above it, find each record, a person's or an agent's, that names the pull request by its number (`#<n>`) or its URL (`/pull/<n>`), or, on an issue above it, its issue's key. From each, follow only the record that it answers (`answers`) and the ask that it answers or replies under (`ask_id`) to a person's decision. Print only the persons' decisions that you reach and, for each, the paragraphs of the record that binds it that name this pull request; print no agent's record whole, and judge only those decisions.
 +  - Read too each record that your task or a message links.
 +
-+- **This pull request.** A decision covers this pull request where it, or the thread that it stands in, names it. A decision for another pull request changes nothing for this one.
++- **This pull request.** A decision covers this pull request where it names it, or where the ask that it answers or replies under names it. A decision that names no pull request covers this one only where a record that answers it (`answers`) applies that decision to this pull request by name. A record that only stands in the same thread does not. A decision for another pull request changes nothing for this one.
 +
 +- **This head.** A decision that names a head covers that head, and a later head whose only new commits merge the base. A head with any other new commit needs a new decision. A decision that names no head covers the head that the window holds.
 +
