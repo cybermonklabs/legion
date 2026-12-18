@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testnatsstream"
@@ -176,4 +177,53 @@ func TestDispatchConnectsAsTheSeedItReadThroughItsTable(t *testing.T) {
 		}
 		connectAllThree(t, env, res.boot)
 	})
+}
+
+// TestTheServerStartHandsEveryConnectionTheSeedItReadOnce: the built server, given
+// NATS_NKEY_SEED_FILE as a FIFO that is written once with user A's seed and closed, connects each
+// of its NATS clients to a server that admits user A alone: the publisher, the agent relay, and,
+// through the intakes' options, the CI record watch and the Legion state intake (with no GitHub
+// App key the two delivery intakes stay idle). A client that opened the file again would block on
+// the FIFO, and one started without the credential the start read would be refused, so a start
+// that left bus.WithCredential out of one connect fails here.
+func TestTheServerStartHandsEveryConnectionTheSeedItReadOnce(t *testing.T) {
+	t.Parallel()
+	seedA, pubA := testnats.User(t)
+	natsURL := testnats.StartNkeyAuthorized(t, pubA)
+	bustest.ProvisionStream(t, []string{natsURL}, testnatsstream.Settings{Environment: bootEnvironment(map[string]string{"NATS_NKEY_SEED": seedA}).lookup})
+	fifoPath := filepath.Join(t.TempDir(), "server-seed.fifo")
+	if err := syscall.Mkfifo(fifoPath, 0o600); err != nil {
+		t.Fatalf("mkfifo: %v", err)
+	}
+	writeErr := make(chan error, 1)
+	go func() {
+		f, err := os.OpenFile(fifoPath, os.O_WRONLY, 0)
+		if err != nil {
+			writeErr <- err
+			return
+		}
+		_, err = f.WriteString(seedA + "\n")
+		closeErr := f.Close()
+		if err == nil {
+			err = closeErr
+		}
+		writeErr <- err
+	}()
+	t.Cleanup(func() {
+		if r, err := os.OpenFile(fifoPath, os.O_RDONLY|syscall.O_NONBLOCK, 0); err == nil {
+			_ = r.Close()
+		}
+	})
+	database := storetest.Open(t)
+	process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{
+		NATSURL:       natsURL,
+		SkipProvision: true,
+		Env:           map[string]string{"NATS_NKEY_SEED_FILE": fifoPath},
+	})
+	if err := testwait.Receive(t, "the FIFO's one writer to finish", writeErr); err != nil {
+		t.Fatalf("write the seed to the FIFO: %v", err)
+	}
+	for _, name := range []string{"dispatch", "dispatch-agent-stream", "dispatch-ci-record-watch", "dispatch-legion-intake"} {
+		process.awaitLog(t, logLine("envoy nats connected", "name", name))
+	}
 }

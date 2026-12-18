@@ -40,7 +40,8 @@ const cloudFormClientID = "Iv1.cloudform"
 // slog.NewTextHandler, slog.NewJSONHandler, slog.New, logging.New*, NewCloudHandler and the log
 // package's print functions), and each place that holds a logger of its own that a line goes
 // through. The decisions step's logger (runDecisionsStep) is a subcommand's own, built on its
-// stderr by the same constructor, and writes no line of the server, so it has no row.
+// stderr by the same constructor, and writes no line of the server, so it has no row; nor has the
+// webhook redelivery sweep's, which TestRedeliverWebhooksLogsToStderrAndReportsToStdout holds.
 //
 // The process runs as TestTheCIReconcilePassRunsInTheDispatchProcess starts it, with NATS and the
 // CI bucket, an App key, a loopback GitHub and the reconcile hooks, and the head's commit statuses
@@ -64,7 +65,6 @@ func TestTheServerProcessWritesEachWritersLineInTheCloudForm(t *testing.T) {
 		"DISPATCH_TEST_CI_RECONCILE_AT_START":      "1",
 		"DISPATCH_TEST_CI_RECONCILE_PASS_DEADLINE": clock.DeadlineAt(testwait.GiveUpAt(t)).String(),
 	})
-	var redelivery redeliverRun
 	server := process.Output.String
 	rows := []cloudFormRow{
 		{
@@ -109,11 +109,6 @@ func TestTheServerProcessWritesEachWritersLineInTheCloudForm(t *testing.T) {
 			message: githubrate.ReceiptMsg, severity: "INFO", output: server,
 			attrs: map[string]string{"program": "dispatch", "kind": "open"},
 		},
-		{
-			writer:  "the webhook redelivery sweep's logger (webhookSweeper), in redeliver-webhooks, run once the server stopped",
-			message: "webhook redelivered", severity: "INFO", output: func() string { return redelivery.stderr }, afterStop: true,
-			attrs: map[string]string{"guid": redeliveredGUID},
-		},
 	}
 
 	process.waitHealthy(t)
@@ -125,7 +120,6 @@ func TestTheServerProcessWritesEachWritersLineInTheCloudForm(t *testing.T) {
 	awaitCIVerifyWatch(t, process, natsURL)
 	awaitWritten(t, process, slices.DeleteFunc(slices.Clone(rows), func(row cloudFormRow) bool { return row.afterStop }))
 	stopDispatchStreamsApart(t, process)
-	redelivery = redeliverOneFailedDelivery(t, database)
 
 	for _, row := range rows {
 		output := row.output()
