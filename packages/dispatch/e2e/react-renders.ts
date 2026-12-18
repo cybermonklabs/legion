@@ -2,7 +2,10 @@
 // which the page's React calls after every commit when the hook is there before it loads. A
 // component React rendered in a commit is the other fiber of its pair after it, carrying
 // PerformedWork (flag 1); a subtree React skipped keeps the very fiber objects it had. So a turn
-// whose fiber is a new object with that flag after a commit was rendered in it.
+// whose fiber is a new object with that flag after a commit was rendered in it, and a turn whose
+// element was not there at the commit before was mounted in it: drawn anew, which counts as a
+// render too. A remount of the whole thread draws every turn into new elements, so it shows as a
+// render of each turn, and as armed elements gone (`turnsKept`).
 import type { Page } from "@playwright/test";
 
 /** What `readTurnRenders` reports for the view it was armed on. */
@@ -14,6 +17,9 @@ export interface TurnRenders {
   /** The turns found in the view when it was armed, and in the last commit read. */
   turnsArmed: number;
   turnsLast: number;
+  /** Of the turn elements found when armed, how many are still turn elements in the last commit
+   *  read: all of them where React kept every turn it had drawn. */
+  turnsKept: number;
 }
 
 declare global {
@@ -40,7 +46,14 @@ export async function watchTurnRenders(page: Page): Promise<void> {
     let root: { current: Fiber } | null = null;
     let watched: string | null = null;
     let last = new Map<unknown, Fiber>();
-    const reading: TurnRenders = { commits: 0, renders: 0, turnsArmed: 0, turnsLast: 0 };
+    let armed = new Set<unknown>();
+    const reading: TurnRenders = {
+      commits: 0,
+      renders: 0,
+      turnsArmed: 0,
+      turnsKept: 0,
+      turnsLast: 0,
+    };
 
     // The component that draws each turn of `sessionId`'s view, by the turn's element.
     const turns = (sessionId: string): Map<unknown, Fiber> => {
@@ -90,9 +103,12 @@ export async function watchTurnRenders(page: Page): Promise<void> {
           if (now.size === 0) return;
           reading.commits += 1;
           reading.turnsLast = now.size;
+          reading.turnsKept = 0;
           for (const [element, fiber] of now) {
+            if (armed.has(element)) reading.turnsKept += 1;
             const before = last.get(element);
-            if (before !== undefined && before !== fiber && (fiber.flags & PERFORMED_WORK) !== 0) {
+            const mounted = before === undefined;
+            if (mounted || (before !== fiber && (fiber.flags & PERFORMED_WORK) !== 0)) {
               reading.renders += 1;
             }
           }
@@ -108,7 +124,14 @@ export async function watchTurnRenders(page: Page): Promise<void> {
       arm(sessionId) {
         watched = sessionId;
         last = turns(sessionId);
-        Object.assign(reading, { commits: 0, renders: 0, turnsArmed: last.size, turnsLast: 0 });
+        armed = new Set(last.keys());
+        Object.assign(reading, {
+          commits: 0,
+          renders: 0,
+          turnsArmed: last.size,
+          turnsKept: last.size,
+          turnsLast: 0,
+        });
         return last.size;
       },
       read: () => ({ ...reading }),
