@@ -2,7 +2,7 @@
 
 The Go module `github.com/sjawhar/envoy`:
 Legion's event transport (webhooks in, NATS JetStream routing, delivery to agent sessions), the Dispatch server and the secrets broker.
-`ARCHITECTURE.md` holds its components, the Dispatch server's and `infra/`'s parts, the dependency rules, the principles that apply to it alone and links to its component notes; `README.md` has the commands.
+`ARCHITECTURE.md` holds the module's design: its parts, among them the Dispatch server and `infra/`, their boundaries, the invariants and decisions with their reasons, how it is built and deployed, and links to its component notes; `README.md` has the commands.
 Read `cmd/dispatch/README.md` and `cmd/dispatch/AGENTS.md` before you change the Dispatch server, and `infra/AGENTS.md` before you change `infra/`.
 
 ## Rules
@@ -21,6 +21,5 @@ Read `cmd/dispatch/README.md` and `cmd/dispatch/AGENTS.md` before you change the
 
 - A Dispatch route whose answer holds a credential goes in `answerHoldsSecret` (`internal/dispatch/api/request_keys.go`), or the keyed-write layer stores that answer for 24 hours.
 
-- A rolling Dispatch update runs `envoy-dispatch migrate` or step-off boot migrations while the previous release still serves the same database.
-  The broker can also migrate at boot beside the previous release.
-  A migration that drops, renames or narrows waits a release (`cmd/dispatch/README.md`, "Database migrations").
+- Above one replica, Dispatch and the broker can migrate at boot while the previous release still serves the same database:
+  a migration that drops, renames or narrows waits a release (`cmd/dispatch/README.md`, "Database migrations").

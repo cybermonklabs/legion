@@ -9,7 +9,7 @@ import (
 
 // The merge bot's modes as the setting that sets them is read (mergebot.ParseModes), like the
 // window's queue caps: each entry names one of the window's repositories, its name lowercased as
-// the window's list names it, once, with the mode off or print; a blank setting names none, and
+// the window's list names it, once, with the mode off, print, stage or land; a blank setting names none, and
 // any other entry is refused, naming it. A repository with no entry is off (Modes.Of).
 func TestMergeBotModesParse(t *testing.T) {
 	t.Parallel()
@@ -24,11 +24,11 @@ func TestMergeBotModesParse(t *testing.T) {
 		{name: "a mode for each repository", raw: "acme/widgets=print,acme/gadgets=off",
 			want: mergebot.Modes{"acme/widgets": mergebot.ModePrint, "acme/gadgets": mergebot.ModeOff}},
 		{name: "a mode the bot does not have", raw: "acme/widgets=act",
-			refusal: `entry "acme/widgets=act": the mode must be off or print`},
+			refusal: `entry "acme/widgets=act": the mode must be off, print, stage or land`},
 		{name: "a repository the window does not serve", raw: "acme/other=print",
 			refusal: `entry "acme/other=print": acme/other is not one of the merge window's repositories`},
 		{name: "invalid mode before repository membership", raw: "acme/other=act",
-			refusal: `entry "acme/other=act": the mode must be off or print`},
+			refusal: `entry "acme/other=act": the mode must be off, print, stage or land`},
 		{name: "repository membership before a later invalid mode", raw: "acme/other=off,acme/widgets=act",
 			refusal: `entry "acme/other=off": acme/other is not one of the merge window's repositories`},
 		{name: "a repository named twice", raw: "acme/widgets=print,Acme/Widgets=off",
@@ -70,7 +70,7 @@ func TestMergeBotModesCheckWithoutRepos(t *testing.T) {
 		{name: "missing mode after a valid entry", raw: "acme/widgets=print,acme/gadgets",
 			refusal: `entry "acme/gadgets": want owner/name=<mode>`},
 		{name: "invalid mode after a valid entry", raw: "acme/widgets=print,acme/gadgets=act",
-			refusal: `entry "acme/gadgets=act": the mode must be off or print`},
+			refusal: `entry "acme/gadgets=act": the mode must be off, print, stage or land`},
 		{name: "duplicate normalized name", raw: "acme/widgets=print,ACME/Widgets=off",
 			refusal: `entry "ACME/Widgets=off": acme/widgets is named twice`},
 		{name: "not owner/name", raw: "widgets=off",
@@ -95,6 +95,22 @@ func TestMergeBotModesCheckWithoutRepos(t *testing.T) {
 			}
 			if err != nil {
 				t.Fatalf("CheckModes(%q) = %v; want no refusal", row.raw, err)
+			}
+		})
+	}
+}
+
+func TestMergeBotModesAcceptStageAndLand(t *testing.T) {
+	t.Parallel()
+	for _, mode := range []string{mergebot.ModeStage, mergebot.ModeLand} {
+		t.Run(mode, func(t *testing.T) {
+			modes, err := mergebot.ParseModes(" ACME/Widgets = "+mode, []string{"acme/widgets"})
+			if err != nil || modes.Of("acme/widgets") != mode {
+				t.Fatalf("ParseModes = %v, %v; want %s", modes, err, mode)
+			}
+			bot := mergebot.Bot{Modes: modes}
+			if !bot.WantsJudgement("acme/widgets") || bot.WantsJudgement("acme/other") {
+				t.Fatal("only the configured active repository must request judgement")
 			}
 		})
 	}

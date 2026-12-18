@@ -16,8 +16,8 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/cmdtest"
-	"github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
+	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -803,7 +803,7 @@ func TestConfigCheckMakesNoNetworkCall(t *testing.T) {
 		"HTTP_PROXY": proxy.URL, "HTTPS_PROXY": proxy.URL,
 		"GCE_METADATA_HOST": proxy.Listener.Addr().String(),
 	}
-	_, cancelPEM := githubapptest.Key(t)
+	_, cancelPEM := githubtest.Key(t)
 	maps.Copy(env, cancelEnvironment(cancelPEM, map[string]string{"DISPATCH_MERGE_GROUP_CANCELS": "acme/widgets/ci.yaml"}))
 	requireConfigCheck(t, env, 0, "OK")
 	env["DISPATCH_ANSWERER"] = "endpoint"
@@ -884,7 +884,7 @@ func TestConfigCheckIgnoresAnEmptyRemovedSetting(t *testing.T) {
 
 func TestConfigCheckReportsCancelAndPrimaryAppConflictsIndependently(t *testing.T) {
 	t.Parallel()
-	_, pem := githubapptest.Key(t)
+	_, pem := githubtest.Key(t)
 	for primary, credentials := range map[string]map[string]string{
 		"without primary": {},
 		"with primary":    {"DISPATCH_APP_CLIENT_ID": "Iv1.primary", "DISPATCH_APP_PEM_B64": pem},

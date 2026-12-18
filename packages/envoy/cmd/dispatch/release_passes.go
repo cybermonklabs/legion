@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/readiness"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 type releasePass struct {
@@ -140,7 +141,7 @@ var releasePasses = [...]releasePass{
 	parentStatusReleasePass: {
 		Name: readiness.PassParentStatusFix,
 		Run: func(ctx context.Context, env releasePassEnv) error {
-			return api.RunParentStatusFix(store.WithTransactionTracking(ctx), env.ParentStatusDeps, env.ParentStatusLeases, env.ParentStatusRule)
+			return api.RunParentStatusFix(poolguard.WithTransactionTracking(ctx), env.ParentStatusDeps, env.ParentStatusLeases, env.ParentStatusRule)
 		},
 	},
 	// Every project has an owner: a project the access migration left with none is given to
@@ -150,7 +151,7 @@ var releasePasses = [...]releasePass{
 	projectOwnersReleasePass: {
 		Name: readiness.PassProjectOwners,
 		Run: func(ctx context.Context, env releasePassEnv) error {
-			return store.EnsureProjectOwners(store.WithTransactionTracking(ctx), env.Database.Pool, env.ProjectOwnerFallback, giveOwnerlessProject)
+			return store.EnsureProjectOwners(poolguard.WithTransactionTracking(ctx), env.Database.Pool, env.ProjectOwnerFallback, giveOwnerlessProject)
 		},
 	},
 	// The build's assets are in the database before any process of this build serves, so a page
@@ -164,7 +165,7 @@ var releasePasses = [...]releasePass{
 }
 
 func runReleaseDashboard(ctx context.Context, env releasePassEnv) error {
-	ctx, cancel := context.WithTimeout(store.WithTransactionTracking(ctx), env.DashboardTimeout)
+	ctx, cancel := context.WithTimeout(poolguard.WithTransactionTracking(ctx), env.DashboardTimeout)
 	defer cancel()
 	pool := env.Database.Pool
 	published, err := dashboard.Publish(ctx, pool, env.WebDistDir)

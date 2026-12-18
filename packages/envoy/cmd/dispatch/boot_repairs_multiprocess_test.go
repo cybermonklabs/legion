@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 func TestEachBootRepairResumesOnTheOtherProcessAfterItsHolderIsKilled(t *testing.T) {
@@ -205,7 +206,7 @@ var bootRepairTakeovers = []struct {
 				select key, '{"kind":"session","id":"old"}', 'Still open?', 'open' from issues;`)
 			// Append through the broker, as the older close would have done. The next event
 			// takes its sequence from the issue's last_seq, which a raw insert does not advance.
-			ctx := store.WithTransactionTracking(testwait.Context(t))
+			ctx := poolguard.WithTransactionTracking(testwait.Context(t))
 			tx, err := db.Pool.Begin(ctx)
 			if err != nil {
 				t.Fatal(err)

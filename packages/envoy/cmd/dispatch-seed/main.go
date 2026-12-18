@@ -19,11 +19,13 @@
 // (api.RunIssueAskRepair) would withdraw or restore, so neither the decisions step's first phase
 // (graphcensus.BackfillAsks) nor that repair acts on a seeded row. No block ask names its issue's
 // spec (planAsks), so the step's ticks find no work for its restore (graphcensus.ReadRestoreWork)
-// and /healthz answers decisions_step_owed 0. The release step (envoy-dispatch migrate, or a
-// step-off boot) still runs, from their start, the release passes the seed does not settle,
-// among them the session_titles fill. A serving process runs the embeddings project_key fill,
-// the text tree fill, the refs forms index and the coverage counts fill. None of them writes a
-// document_search or search table row.
+// and /healthz answers decisions_step_owed 0. Where the schema has meaning vectors, the seed
+// creates each project's partition after creating its projects and before writing vectors, so the
+// server's first partition pass has no seeded vectors to move or owners to repair. The release
+// step (envoy-dispatch migrate, or a step-off boot) still runs, from their start, the release
+// passes the seed does not settle, among them the session_titles fill. A serving process runs the
+// embeddings project_key fill, the text tree fill, the refs forms index and the coverage counts
+// fill. None of them writes a document_search or search table row.
 //
 // Beside that data set it writes the Legion history of the largest project (write_legion.go): the
 // daemon's setting and its observations, the runs and the plans the daemon recorded, a stored

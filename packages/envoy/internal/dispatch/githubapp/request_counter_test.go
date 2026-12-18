@@ -50,7 +50,7 @@ func TestRequestCounterGroupsChangingRateHeaders(t *testing.T) {
 			t.Errorf("write run 5's read: %v", err)
 		}
 	}})
-	_, pemText := testKeyPEM(t)
+	_, pemText := githubtest.Key(t)
 	client, err := New(&auth.AppConfig{ID: cancelTestAppID, ClientID: cancelTestClientID, PEM: pemText}, base)
 	if err != nil {
 		t.Fatal(err)

@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // decidedWordingEdits finds the wording a decided ask's decision was given on, where a task of an
@@ -24,14 +25,14 @@ import (
 // asks something else (decidedWordingDiffers). An answer changed after the edit is a decision on
 // the edited wording, so its ask is left as it is, as is a field an older event did not record. An
 // ask.resolved marked quiet (model.AskEventPayload.Quiet) decides nothing: on a closed issue it is
-// the delete's or the restore's rewrite of the resolution of an ask the close withdrew (api's
-// withdrawDocumentAsks and restoreDocumentAsks). Taken for the latest decision, it would leave an
-// edit written between the withdrawal and it before the decision, and the row would keep that
-// edit's wording. Of the ask.answered and ask.resolved events, only such a rewrite carries the key,
-// which is omitted when false, so every other one is distinct from 'true'. $1 names the asks it may
-// restore, through their primary key; null, it reads every decided ask. Either way it reads events
-// through events_ask_payload_id (migration 0030); the condition on quiet filters the rows that
-// index returns.
+// an earlier build's rewrite, at the delete or the restore of a document, of the resolution of an
+// ask the close withdrew; no route of this build writes one. Taken for the latest decision, it
+// would leave an edit written between the withdrawal and it before the decision, and the row would
+// keep that edit's wording. Of the ask.answered and ask.resolved events, only such a rewrite
+// carries the key, which is omitted when false, so every other one is distinct from 'true'. $1
+// names the asks it may restore, through their primary key; null, it reads every decided ask.
+// Either way it reads events through events_ask_payload_id (migration 0030); the condition on
+// quiet filters the rows that index returns.
 const decidedWordingEdits = `
 	with decided as (
 		select a.id,
@@ -129,7 +130,7 @@ const decidedWordingRollbackTimeout = 5 * time.Second
 // documents owed back to back, then commits. Its update restores exactly the ask it planned or
 // rolls back (errDecidedWordingsMoved).
 func (s *Service) RestoreDecidedWordings(ctx context.Context) (restored, copies int, err error) {
-	ctx = store.WithTransactionTracking(ctx)
+	ctx = poolguard.WithTransactionTracking(ctx)
 	rows, err := s.store.Pool.Query(ctx, decidedWordingEdits+`
 		select a.id::text, a.issue_key, a.artifact_id::text from asks a join first_edit f on a.id = f.id
 		where `+decidedWordingDiffers+` order by a.id`, nil)

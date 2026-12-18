@@ -12,11 +12,15 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/legion"
+	"github.com/sjawhar/envoy/internal/dispatch/legion/statetoken"
+	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/envconf"
 	"github.com/sjawhar/envoy/internal/principal"
 	"github.com/sjawhar/envoy/internal/redact"
 	"github.com/sjawhar/envoy/internal/roles"
+	"github.com/sjawhar/envoy/internal/weborigin"
 	"github.com/sjawhar/envoy/listenfd"
 	"github.com/sjawhar/envoy/natsurl"
 	"github.com/sjawhar/envoy/pgdsn"
@@ -44,6 +48,7 @@ func collectBootCore(env settingValues, problems *settingProblems) bootConfig {
 		EnvoyToken:            env.get("ENVOY_TOKEN"),
 		EnvoyAccountTokenFile: strings.TrimSpace(env.get("ENVOY_ACCOUNT_TOKEN_FILE")),
 		EnvoyGoogleAudience:   strings.TrimSpace(env.get("ENVOY_ACCOUNT_GOOGLE_AUDIENCE")),
+		LegionStateTokenDir:   strings.TrimSpace(env.get(legion.StateTokenDirVariable)),
 	}
 	if boot.DatabaseURL == "" {
 		problems.add("DATABASE_URL", "required", errors.New("DATABASE_URL required"))
@@ -64,10 +69,20 @@ func collectBootCore(env settingValues, problems *settingProblems) bootConfig {
 		problems.group("conflict", err, "ENVOY_ACCOUNT_TOKEN_FILE", "ENVOY_ACCOUNT_GOOGLE_AUDIENCE")
 	}
 	var err error
+	if boot.GitHubLink, err = readGitHubLink(env); err != nil {
+		name := settingErrorPrefix(err, "", "DISPATCH_GITHUB_WEB_ORIGIN", "DISPATCH_GITHUB_LINK_CALLBACK_URL")
+		if name == "" {
+			name = "DISPATCH_GITHUB_LINK_CALLBACK_URL"
+		}
+		problems.invalid(name, err)
+	}
 	if agentTokens := env.get("DISPATCH_AGENT_TOKEN"); strings.TrimSpace(agentTokens) != "" {
 		if boot.AgentTokens, err = auth.ParseSharedAgentTokens(agentTokens); err != nil {
 			problems.invalid("DISPATCH_AGENT_TOKEN", fmt.Errorf("DISPATCH_AGENT_TOKEN %w", err))
 		}
+	}
+	if boot.LegionStateTokenURLs, err = statetoken.Parse(env.get(statetoken.URLsVariable)); err != nil {
+		problems.invalid(statetoken.URLsVariable, err)
 	}
 	if setting := env.get("DISPATCH_SIGNING_KEY"); strings.TrimSpace(setting) != "" {
 		if boot.SigningKey, err = auth.ParseSigningKeys(setting); err != nil {
@@ -92,10 +107,14 @@ func collectBootCore(env settingValues, problems *settingProblems) bootConfig {
 	boot.RoleHolderWindows = roleHolderWindows(env, problems)
 	boot.APIV1End, err = apiV1End(env)
 	problems.invalid("DISPATCH_API_V1_END", err)
-	boot.SearchFillOff, err = searchFillOff(env)
+	boot.SearchFillOff, err = fillOff(env, "DISPATCH_SEARCH_FILL")
 	problems.invalid("DISPATCH_SEARCH_FILL", err)
+	boot.TextTreeFillOff, err = fillOff(env, "DISPATCH_TEXT_TREE_FILL")
+	problems.invalid("DISPATCH_TEXT_TREE_FILL", err)
 	boot.SearchHedgeAfter, err = searchHedgeAfter(env)
 	problems.invalid("DISPATCH_SEARCH_HEDGE_AFTER", err)
+	boot.MeaningVectorsFillPacing, err = meaningVectorsFillPacing(env)
+	problems.invalid("DISPATCH_MEANING_FILL_DUTY", err)
 	return boot
 }
 
@@ -159,6 +178,45 @@ func gitHubAPIBaseRefusal(raw string) error {
 	return nil
 }
 
+// defaultGitHubWebOrigin is GitHub's own web origin, where a link start sends a browser unless
+// DISPATCH_GITHUB_WEB_ORIGIN names another.
+const defaultGitHubWebOrigin = "https://github.com"
+
+// readGitHubLink is how the boot takes the GitHub account link's settings (routes.GitHubLink): the
+// App's client id, DISPATCH_APP_CLIENT_ID trimmed, the one the App's JWT names; its OAuth client
+// secret, DISPATCH_GITHUB_LINK_CLIENT_SECRET trimmed; the GitHub web origin,
+// DISPATCH_GITHUB_WEB_ORIGIN as weborigin.Parse writes it, GitHub's own when unset or blank; and
+// the one callback the App registers, DISPATCH_GITHUB_LINK_CALLBACK_URL trimmed, empty when
+// unset. A web origin that is no origin, and a callback that is no absolute http(s) URL or that
+// holds a user, a query or a fragment, refuse the start, naming the setting and never quoting a
+// credential the value could hold. The client secret is never quoted.
+func readGitHubLink(env settingValues) (routes.GitHubLink, error) {
+	link := routes.GitHubLink{
+		ClientID:     strings.TrimSpace(env.get("DISPATCH_APP_CLIENT_ID")),
+		ClientSecret: strings.TrimSpace(env.get("DISPATCH_GITHUB_LINK_CLIENT_SECRET")),
+		WebOrigin:    defaultGitHubWebOrigin,
+		CallbackURL:  strings.TrimSpace(env.get("DISPATCH_GITHUB_LINK_CALLBACK_URL")),
+	}
+	if raw := strings.TrimSpace(env.get("DISPATCH_GITHUB_WEB_ORIGIN")); raw != "" {
+		origin, err := weborigin.Parse(raw)
+		if err != nil {
+			return routes.GitHubLink{}, fmt.Errorf("DISPATCH_GITHUB_WEB_ORIGIN: %w", err)
+		}
+		link.WebOrigin = origin.String()
+	}
+	if link.CallbackURL != "" {
+		const setting = "DISPATCH_GITHUB_LINK_CALLBACK_URL"
+		if err := credentialURLRefusal(setting, "the GitHub App's callback", link.CallbackURL); err != nil {
+			return routes.GitHubLink{}, err
+		}
+		parsed, err := url.Parse(link.CallbackURL)
+		if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" {
+			return routes.GitHubLink{}, fmt.Errorf("%s=%q (expected an absolute http(s) URL, the callback the GitHub App registers)", setting, redact.URL(link.CallbackURL))
+		}
+	}
+	return link, nil
+}
+
 // parsePort reads the port a setting names: decimal digits alone, 1-65535. The error names the
 // setting, so a refusal says which variable to fix.
 func parsePort(name, raw string) (int, error) {
@@ -201,16 +259,17 @@ func apiV1End(env settingValues) (time.Time, error) {
 	return end, nil
 }
 
-// searchFillOff reads DISPATCH_SEARCH_FILL: on, or unset, starts the keyword fill, and off defers
-// it. Any other value refuses the boot, naming the variable.
-func searchFillOff(env settingValues) (bool, error) {
-	switch value := env.get("DISPATCH_SEARCH_FILL"); value {
+// fillOff reads a background fill's switch, the setting name: DISPATCH_SEARCH_FILL for the keyword
+// fill, DISPATCH_TEXT_TREE_FILL for the display tree fill. on, or unset, starts the fill, and off
+// defers it. Any other value refuses the boot, naming the variable.
+func fillOff(env settingValues, name string) (bool, error) {
+	switch value := env.get(name); value {
 	case "", "on":
 		return false, nil
 	case "off":
 		return true, nil
 	default:
-		return false, fmt.Errorf("DISPATCH_SEARCH_FILL=%q (expected on or off)", value)
+		return false, fmt.Errorf("%s=%q (expected on or off)", name, value)
 	}
 }
 
@@ -320,4 +379,23 @@ func listenAddress(env settingValues) (string, error) {
 		return "", err
 	}
 	return net.JoinHostPort(host, port), nil
+}
+
+func meaningVectorsFillPacing(env settingValues) (api.MeaningVectorsPacing, error) {
+	pacing := api.DefaultMeaningVectorsPacing
+	if raw := strings.TrimSpace(env.get("DISPATCH_MEANING_FILL_DUTY")); raw != "" {
+		duty, err := strconv.ParseFloat(raw, 64)
+		if err != nil || !(duty >= api.MeaningVectorsMinDuty && duty <= 1) {
+			return api.MeaningVectorsPacing{}, fmt.Errorf("DISPATCH_MEANING_FILL_DUTY=%q (expected a number from 0.001 to 1, such as 0.25)", raw)
+		}
+		pacing.Duty = duty
+	}
+	if raw := strings.TrimSpace(env.get("DISPATCH_MEANING_FILL_WAL_BYTES_PER_SECOND")); raw != "" {
+		rate, err := strconv.ParseInt(raw, 10, 64)
+		if err != nil || rate <= 0 {
+			return api.MeaningVectorsPacing{}, fmt.Errorf("DISPATCH_MEANING_FILL_WAL_BYTES_PER_SECOND=%q (expected a positive whole number of bytes, such as 2097152)", raw)
+		}
+		pacing.WALBytesPerSecond = rate
+	}
+	return pacing, nil
 }

@@ -1,5 +1,3 @@
-//go:build twobuild
-
 // Two builds of Dispatch serving one Postgres and one NATS at once, which is what a rolling release
 // runs: the build that serves now (the previous build) and the build that rolls in beside it (this
 // tree). The earlier build boots first, then the candidate runs migrate on the same database
@@ -24,10 +22,24 @@
 // or from cmdtest.Build where the earlier build is this checkout's commit (newTwoBuildsOf), its CLI
 // bundled by build-dispatch-cli.sh, its corpus read from the working tree.
 //
-// Its own build tag and its own CI job, dispatch-two-builds in .github/workflows/ci.yaml, for the
-// reason the multiprocess suite has its own: a row waits for durable hand-overs and settings
-// polls, tens of seconds each. That job builds the previous release and the first-rollout release
-// with build-dispatch-build.sh, caches each build by its commit, and runs this suite against them.
+// The suite has its own build tag, twobuild, and its own CI targets,
+// dispatch_twobuild_previous_test and dispatch_twobuild_same_test (BUILD.bazel), for the reason
+// the multiprocess suite has its own: a row waits for durable hand-overs and settings polls, tens
+// of seconds each. Each target prepares its earlier builds itself
+// (packages/envoy/scripts/dispatch-build-prepare.sh), from a verified cache entry of the commit
+// where the leg restored one, and runs this suite against them. This file carries no tag: the
+// task progress rollout rows (twobuild_task_progress_test.go, under the tag taskprogressroll)
+// start their two builds with the same harness, so every build of the package's tests compiles
+// it, the untagged one with no caller,
+// as block_index_lease_test.go is compiled for its two tags. A constraint naming both tags would
+// keep it out of that build, but the CI planner's filter for a tag (TaggedFilter in
+// tools/bazelci/configurations/tagged.go) takes a tag only in its bare form and refuses a file
+// whose constraint names it any other way. It holds no test, so it adds none to any tag's filter.
+//
+// Rows normally call t.Parallel first. They resolve every shared database template before
+// reserving with dispatchSlots.reserve the maximum number of Dispatch processes they run at
+// once, and reserve before the first such process starts. A row that runs only one process at
+// a time needs no reservation. A row with a documented reason to run alone keeps that ordering.
 
 package main
 
@@ -72,8 +84,10 @@ const firstRolloutBuildVariable = "DISPATCH_FIRST_ROLLOUT_BUILD"
 // to register its schema numbers in (cybermonklabs/legion#2461): a process of it reads as version
 // 0 in the fleet, which is the first rollout of those numbers. The tag is lightweight, and a
 // lightweight tag can be moved, so the pin is the commit. Two other places hold the same commit:
-// FIRST_ROLLOUT_COMMIT in ci.yaml's dispatch-two-builds job, and DISPATCH_E2E_FIRST_ROLLOUT_COMMIT,
-// which that job gives the browser run against the first-rollout build.
+// FIRST_ROLLOUT_COMMIT in packages/envoy/scripts/dispatch-build-pins.txt, which
+// packages/dispatch/e2e/cross-build-run.sh gives the browser run against the first-rollout build
+// as DISPATCH_E2E_FIRST_ROLLOUT_COMMIT, and the pin of
+// packages/dispatch/e2e/__tests__/first-rollout.test.ts.
 const firstRolloutRelease = "edb69e0d7588ec037847182e74a04a343a0664c9"
 
 // previousBuildParts is every part of a previous build's directory a row reads, as
@@ -188,7 +202,7 @@ func newFirstRolloutBuilds(t *testing.T) *twoBuilds {
 
 // newTwoBuildsOf's pair runs on the lane's database for build (laneDatabaseAfter), and fails the
 // test unless build booted on it first (requireEarlierBuildFirst). This tree's server carries the
-// checkout's commit unless build is that commit, as in dispatch-two-builds-same: stamped, both
+// checkout's commit unless build is that commit, as in dispatch_twobuild_same_test: stamped, both
 // servers would register one commit, each would count the other as its own build (docs'
 // tick.AnotherBuild compares those commits), and the pair would run none of the paths only a roll
 // reaches. There it is the unstamped same-source control, whose empty commit keeps the two servers
@@ -535,13 +549,6 @@ func shortCommit(commit string) string {
 	return commit
 }
 
-// stop stops p as a deploy does, SIGTERM and its graceful shutdown, and waits for it to exit.
-func stop(t *testing.T, p *dispatchProcess) {
-	t.Helper()
-	p.Terminate(t)
-	p.WaitExit(t, "SIGTERM")
-}
-
 // getJSON reads path from p as the test's login and decodes it into into.
 func getJSON(t *testing.T, p *dispatchProcess, path string, into any) []byte {
 	t.Helper()
@@ -566,17 +573,16 @@ func jsonBody(t *testing.T, value any) string {
 
 // ───── the previous build's owner lock protocol ─────────────────────────────
 
-// registeredOwnerLockProtocol waits up to within for the one server process database's registry
+// registeredOwnerLockProtocol waits for the one server process database's registry
 // holds (server_processes) and answers the owner lock protocol it registered with
 // (owner_lock_protocol: store.OwnerLockProtocol for this tree, 0, the column's default, for a build
 // before the owner lock, which writes no such column). process is that process, and name what a
 // failure calls it. The read polls, since a build may serve a moment before its registration
 // commits. It fails the test when the registry holds more than one process, when process exits
-// before its row reads, or when within passes first.
-func registeredOwnerLockProtocol(t *testing.T, database *store.Store, process *dispatchProcess, name string, within time.Duration) int {
+// before its row reads, or when the wait gives up.
+func registeredOwnerLockProtocol(t *testing.T, database *store.Store, process *dispatchProcess, name string) int {
 	t.Helper()
-	deadline := time.Now().Add(within)
-	for {
+	registered := testwait.Until(t, "the "+name+" to register its server process", func() (withOutput[[]int], bool) {
 		rows, err := database.Pool.Query(context.Background(), `select owner_lock_protocol from server_processes`)
 		if err != nil {
 			t.Fatalf("read the registered server processes: %v", err)
@@ -585,22 +591,21 @@ func registeredOwnerLockProtocol(t *testing.T, database *store.Store, process *d
 		if err != nil {
 			t.Fatalf("read the registered server processes: %v", err)
 		}
-		switch {
-		case len(protocols) == 1:
-			return protocols[0]
-		case len(protocols) > 1:
+		if len(protocols) > 1 {
 			t.Fatalf("the registry holds %d server processes, at owner lock protocols %v, where the %s's should be its only one",
 				len(protocols), protocols, name)
 		}
-		if time.Now().After(deadline) {
-			t.Fatalf("the %s registered no server process within %s:\n%s", name, within, process.Output.String())
+		one := len(protocols) == 1
+		if !one {
+			select {
+			case <-process.Exited:
+				t.Fatalf("the %s exited before it registered:\n%s", name, process.Output.String())
+			default:
+			}
 		}
-		select {
-		case <-process.Exited:
-			t.Fatalf("the %s exited before it registered:\n%s", name, process.Output.String())
-		case <-time.After(50 * time.Millisecond):
-		}
-	}
+		return readWith(protocols, process.Output), one
+	})
+	return registered.read[0]
 }
 
 // probedOwnerLockProtocols is the owner lock protocol each previous build registered when
@@ -634,7 +639,7 @@ func previousBuildOwnerLockProtocol(t *testing.T, build previousBuild) int {
 	_, nats := multiprocessNATS(t)
 	probe := build.executable().start(t, databaseURLOf(t, database),
 		dispatchOptions{NATSURL: nats, SkipProvision: true, SigningKey: multiprocessSigningKey})
-	protocol := registeredOwnerLockProtocol(t, database, probe, name, 60*time.Second)
+	protocol := registeredOwnerLockProtocol(t, database, probe, name)
 	waitTwoBuildHealthy(t, probe)
 	if err := probe.Cmd.Process.Kill(); err != nil {
 		t.Fatalf("kill the %s: %v", name, err)

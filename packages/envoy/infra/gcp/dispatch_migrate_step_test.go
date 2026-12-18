@@ -40,6 +40,7 @@ func dispatchPodFixtures(t *testing.T) []dispatchPodFixture {
 		{"dispatch-pod.golden", "example-dispatch", dispatchArgs, 0},
 		{"dispatch-pod-with-broker-and-app.golden", "example-dispatch", func() *gcp.DispatchArgs { return dispatchBrokerAndAppArgs(t) }, 0},
 		{"dispatch-pod-with-verdict-app.golden", "example-dispatch", func() *gcp.DispatchArgs { return dispatchVerdictAppArgs(t) }, 0},
+		{dispatchGitHubLinkGolden, "example-dispatch", dispatchArgsWith(setGitHubLink), 0},
 		{"dispatch-pod-with-azure-key.golden", "example-dispatch", dispatchArgsWith(setAzureKey), 0},
 		{"dispatch-pod-with-azure-federation.golden", "example-dispatch", dispatchArgsWith(setAzureFederation), 0},
 		{"dispatch-pod-with-azure-answerer.golden", "example-dispatch", dispatchArgsWith(setAzureChat), 0},

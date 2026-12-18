@@ -111,6 +111,10 @@ type Deps struct {
 	// google_exchange_audience, the audience a machine's `agent-secrets` mints its identity token
 	// for). A key equal to a fixed field's name panics Register.
 	SettingsFields map[string]string
+	// PersonContainers is what PUT /v1/operator/containers/{name} writes a person's container by:
+	// BROKER_PERSON_DOMAIN, BROKER_PERSON_CONTAINERS and the broker's own writer of its store. Its
+	// zero value, no kinds, refuses every write PERSON_CONTAINERS_OFF.
+	PersonContainers PersonContainers
 	// LauncherLimits bounds POST /v1/oauth/device_authorization and POST
 	// /v1/launcher-credentials/token; nil means DefaultLauncherLimits.
 	LauncherLimits *LauncherLimits
@@ -203,9 +207,9 @@ type Deps struct {
 	// not it runs the NATS auth service. Nil lists none, where that route answers no caller.
 	EdgeListeners []EdgeListener
 	// ProjectRepositories reads Dispatch's answer for GET /v1/project-repositories, fresh on
-	// every call (projectrepos.Client, at BROKER_PROJECT_ACCESS_URL with the account token
-	// projectaccess presents). Nil is a broker that reads no Dispatch, where that route answers
-	// every listed edge listener 503 REPOSITORIES_UNKNOWN.
+	// every call (projectrepos.Client, at BROKER_PROJECT_REPOSITORIES_URL with the token of
+	// BROKER_PROJECT_REPOSITORIES_TOKEN_FILE). Nil is a broker that reads no project's
+	// repositories, where that route answers every listed edge listener 503 REPOSITORIES_UNKNOWN.
 	ProjectRepositories ProjectRepositoriesReader
 	// Clock is the clock the server arms its request timers on. The server's clock and the answer
 	// recorder's (answer.MiddlewareOn) are one clock; nil is clock.Real().

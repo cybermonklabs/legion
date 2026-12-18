@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // DecisionStep is the step of this release's boot and of a tick of its own that brings what the
@@ -99,9 +100,6 @@ type DecisionStep struct {
 	// documents is the document service phase 3 writes the documents through (UseDocuments); nil
 	// until a caller gives it one, and phase 3 does not run while it is.
 	documents *Service
-	// interval is the time from the start of one tick of Run to the start of the next, which starts
-	// at once where a tick runs longer (runEvery): BlockIndexReconcileInterval.
-	interval time.Duration
 	// tickStarted is when the tick Run is running started, set by Run just before it calls Tick,
 	// and zero outside Run's ticks: under Boot, and on a call of Tick from anywhere else. Phase 1's
 	// stated-rows line, Run's finished-tick line and each ask batch read and write line carry it.
@@ -233,7 +231,7 @@ func countDecisionStepOwed(ctx context.Context, q store.Queryer) (DecisionStepOw
 // kept for one release: decisions-step
 func NewDecisionStep(database *store.Store, commit string, logger *slog.Logger) *DecisionStep {
 	return &DecisionStep{
-		database: database, commit: commit, logger: logger, interval: BlockIndexReconcileInterval,
+		database: database, commit: commit, logger: logger,
 		catchUpOwed: true, backfillUnknown: true, recount: true, horizon: events.NewHorizon(database.Pool),
 	}
 }
@@ -337,11 +335,11 @@ func (c *stepConn) release(logger *slog.Logger) {
 // project is no failure (backfill). It reads nothing else - not whether another build is live, which
 // phase 1 does not wait on, and not what the restore and the conversion owe, which the process's
 // first tick counts (probe) - so the boot waits on no table phase 1 does not read. Its context is
-// marked for the pool's nested-acquire guard (store.WithTransactionTracking), as every entry point
+// marked for the pool's nested-acquire guard (poolguard.WithTransactionTracking), as every entry point
 // of the pool's transactions marks its own.
 // kept for one release: decisions-step
 func (s *DecisionStep) Boot(ctx context.Context) error {
-	ctx = store.WithTransactionTracking(ctx)
+	ctx = poolguard.WithTransactionTracking(ctx)
 	owed, err := graphcensus.AsksOwed(ctx, s.database)
 	if err != nil || !owed {
 		return err
@@ -372,7 +370,7 @@ func (s *DecisionStep) Boot(ctx context.Context) error {
 // marked for the pool's nested-acquire guard, as Boot's is.
 // kept for one release: decisions-step
 func (s *DecisionStep) Tick(ctx context.Context) error {
-	ctx = store.WithTransactionTracking(ctx)
+	ctx = poolguard.WithTransactionTracking(ctx)
 	work, err := s.probe(ctx)
 	if err != nil {
 		return err
@@ -464,14 +462,19 @@ func (s *DecisionStep) UseDocuments(documents *Service) {
 	s.documents = documents
 }
 
-// Run ticks at once and then every interval (BlockIndexReconcileInterval) until ctx ends. It never
-// stops for want of work: a process of another build can go live after a tick found none, and the
-// next tick catches up what it writes. A tick that fails is logged and tried again at the next one.
-// Each tick notes when it started (tickStarted). Phase 1 streams each ask batch read and each
-// committed ask write with that identity, and Run records the end even where phase 1 did not run.
+// Run ticks at once and then every interval until ctx ends: each tick starts interval after the
+// previous one started, or at once where that one ran longer (runEvery). It panics if interval is
+// not positive. It never stops for want of work: a process of another build can go live after a
+// tick found none, and the next tick catches up what it writes. A failed tick is logged and
+// retried. Each tick notes when it started (tickStarted). Phase 1 streams each ask batch read and
+// each committed ask write with that identity, and Run records the end even where phase 1 did not
+// run.
 // kept for one release: decisions-step
-func (s *DecisionStep) Run(ctx context.Context) {
-	runEvery(ctx, s.interval, func(ctx context.Context) {
+func (s *DecisionStep) Run(ctx context.Context, interval time.Duration) {
+	if interval <= 0 {
+		panic("decisions step interval must be positive")
+	}
+	runEvery(ctx, interval, func(ctx context.Context) {
 		// kept for one release: decisions-step
 		s.tickStarted = time.Now()
 		s.backfillStatus = "not_run"

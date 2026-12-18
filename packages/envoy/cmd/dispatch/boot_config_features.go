@@ -29,6 +29,8 @@ func collectBootFeatures(env settingValues, boot bootConfig, problems *settingPr
 	var err error
 	boot.VerdictAppID, err = verdictAppID(env, problems.logger)
 	problems.invalid("DISPATCH_VERDICT_APP_ID", err)
+	boot.RedeliveryHook, err = redeliveryHook(env)
+	problems.invalid("DISPATCH_REDELIVERY_HOOK", err)
 	boot.MergeWindowRepos, err = mergeWindowRepos(env, boot.NATSDisabled)
 	problems.invalid("DISPATCH_MERGE_WINDOW_REPOS", err)
 	mergeWindowReposValid := err == nil
@@ -49,13 +51,29 @@ func collectBootFeatures(env settingValues, boot bootConfig, problems *settingPr
 	}
 	problems.invalid("DISPATCH_MERGE_BOT_MODES", err)
 	if mergeWindowReposValid {
-		// A refused modes setting yields no print repositories to require a size for; explicit
-		// sizes are still checked against the valid repository list.
+		// A refused modes setting yields no recording repositories to require a size for;
+		// explicit sizes are still checked against the valid repository list.
 		boot.MergeBotGroupSizes, err = mergeBotGroupSizes(env, boot.MergeWindowRepos, boot.MergeBotModes)
 	} else {
 		err = mergeBotGroupSizesWithoutRepos(env)
 	}
 	problems.invalid("DISPATCH_MERGE_BOT_GROUP_SIZES", err)
+	switch value := env.get("DISPATCH_MERGE_BOT_CI"); value {
+	case "", "staging":
+		boot.MergeBotCI = "staging"
+	case "dispatch":
+		boot.MergeBotCI = value
+	default:
+		problems.invalid("DISPATCH_MERGE_BOT_CI", errors.New("DISPATCH_MERGE_BOT_CI must be staging, dispatch or unset"))
+	}
+	switch value := env.get("DISPATCH_MERGE_BOT_RETRY_RECORD"); value {
+	case "", "off":
+		boot.MergeBotRetryRecord = "off"
+	case "on":
+		boot.MergeBotRetryRecord = "on"
+	default:
+		problems.invalid("DISPATCH_MERGE_BOT_RETRY_RECORD", errors.New("DISPATCH_MERGE_BOT_RETRY_RECORD must be off, on or unset"))
+	}
 	boot.MergeGroupCancels, err = mergeGroupCancels(env, boot.NATSDisabled)
 	problems.invalid("DISPATCH_MERGE_GROUP_CANCELS", err)
 	if boot.CancelApp, err = cancelApp(env, boot.MergeGroupCancels); err != nil {
@@ -95,6 +113,7 @@ func collectBootFeatures(env settingValues, boot bootConfig, problems *settingPr
 		{"DISPATCH_TEST_HOLD_DECISIONS_STEP", &boot.HoldDecisionsStep},
 		{"DISPATCH_TEST_ARCHITECTURE_IMPORT_AT_START", &boot.ArchitectureImportAtStart},
 		{"DISPATCH_TEST_CI_RECONCILE_AT_START", &boot.CIReconcileAtStart},
+		{"DISPATCH_TEST_MERGE_BOT_FAST", &boot.MergeBotFast},
 	} {
 		problems.invalid(setting.name, testHookBool(env, setting.name, boot.TestHooksEnabled, setting.target))
 	}
@@ -152,6 +171,9 @@ func collectBootFeatures(env settingValues, boot bootConfig, problems *settingPr
 		default:
 			problems.invalid("DISPATCH_OIDC_ISSUER", err)
 		}
+	}
+	if readers := strings.Fields(env.get("DISPATCH_PROJECT_REPOSITORY_READERS")); len(readers) > 0 {
+		boot.ProjectRepositoryReaders = readers
 	}
 
 	agentSecretsURL := strings.TrimSuffix(strings.TrimSpace(env.get("DISPATCH_AGENT_SECRETS_URL")), "/")
