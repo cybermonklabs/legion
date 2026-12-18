@@ -115,6 +115,8 @@ go_test(
         "run_cause_record_test.go",
         "size_journal_test.go",
         "size_test.go",
+        "stack_build_test.go",
+        "stack_red_group_test.go",
         "staging_acceptance_test.go",
         "staging_audit_regressions_test.go",
         "staging_build_test.go",
