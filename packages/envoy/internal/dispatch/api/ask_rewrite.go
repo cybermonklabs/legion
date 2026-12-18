@@ -425,7 +425,7 @@ func (s *server) runAskRewrite(ctx context.Context, run askRewriteRun) {
 		s.failAskRewrite(ctx, run, reason)
 		return
 	}
-	edit := model.AskRewriteEdit{By: model.RewriteByPerson, AskedBy: run.person, Reason: run.instructions}
+	edit := model.AskRewriteEdit{By: model.RewriteByPerson, AskedBy: run.person, Reason: run.instructions, Kept: keepNames(rewritten.Kept)}
 	applied, reason, err := s.applyAskRewrite(ctx, run, subject.Text, rewritten.Text, edit)
 	switch {
 	case err != nil:
@@ -470,8 +470,8 @@ func (s *server) refineAskRewrite(ctx context.Context, run askRewriteRun, applie
 	)
 	if reason == "" {
 		edit := model.AskRewriteEdit{
-			By: model.RewriteByPerson, AskedBy: run.person, Reason: run.instructions, AgentAnswer: true,
-			QuestionMessage: side.message, Original: &applied.original,
+			By: model.RewriteByPerson, AskedBy: run.person, Reason: run.instructions, Kept: keepNames(refine.Kept),
+			AgentAnswer: true, QuestionMessage: side.message, Original: &applied.original,
 		}
 		written, reason, err = s.applyAskRewriteRefine(ctx, run, applied, refine.Text, edit)
 	}
@@ -509,6 +509,16 @@ func rewriteTrouble(run askRewriteRun, rewritten reviewer.Rewritten, err error) 
 		return "the rewrite breaks a bound of a question: " + err.Error(), "not_applied"
 	}
 	return "", ""
+}
+
+// keepNames is the names of kept, as an ask.edited's rewrite record keeps them
+// (model.AskRewriteEdit.Kept), nil for none.
+func keepNames(kept []reviewer.Keep) []string {
+	var names []string
+	for _, keep := range kept {
+		names = append(names, string(keep))
+	}
+	return names
 }
 
 // recordAskRewriteCalls keeps the model calls of the run in its ask_rewrites row, as a
