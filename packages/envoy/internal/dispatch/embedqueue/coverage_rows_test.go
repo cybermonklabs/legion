@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // fillCounts fills the coverage counts as the counts loop's first run does (FillCoverage),
@@ -315,18 +316,18 @@ func unkeyedScansOfGrowingTables(t *testing.T, plan []byte, tables map[string]st
 // TestTheCoverageReadScansNoTableWithoutAnIndexCondition holds R7b's plan: in every state the
 // route reads in, the report's statement reads every table but the base rows, the delta rows and
 // the two tables of one row through an index condition (explaintest.ScansWithoutIndexCond), in
-// both plans Postgres can run it by under coverageSettings, sent as planCoverage sends them: the
-// plan for its values (explainRead), made for the configured identity and for none, and the
-// generic plan a prepared statement settles on (explaintest.GenericPlan, with the configured
-// identity written in as its literal, benchtime.PreparedArguments). The generic plan is made with
-// no value bound, so one identity reads it. Each state runs on a database of its own, whose
-// statistics alone its plans are made from, beside the others.
+// both plans Postgres can run it by as Coverage runs it: the plan for its values (explainRead),
+// made for the configured identity and for none, and the generic plan a prepared statement settles
+// on (explaintest.GenericPlan, with the configured identity written in as its literal,
+// benchtime.PreparedArguments), read in a transaction that planCoverage set as Coverage's is. The
+// generic plan is made with no value bound, so one identity reads it. Each state runs on a
+// database of its own, whose statistics alone its plans are made from, beside the others.
 func TestTheCoverageReadScansNoTableWithoutAnIndexCondition(t *testing.T) {
 	t.Parallel()
 	for _, state := range coverageRouteStates {
 		t.Run(state.name, func(t *testing.T) {
 			t.Parallel()
-			ctx := context.Background()
+			ctx := testwait.Context(t)
 			database := seedRouteState(t, state, 10)
 			tables := indexTables(t, database)
 			check := func(plan []byte, which string) {
@@ -340,14 +341,18 @@ func TestTheCoverageReadScansNoTableWithoutAnIndexCondition(t *testing.T) {
 				check(explainRead(t, database, coverageReadStatement, []any{identity}, false),
 					fmt.Sprintf("identity %q, the plan for its values", identity))
 			}
-			connection, err := database.Pool.Acquire(ctx)
+			tx, err := database.Pool.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
 			if err != nil {
-				t.Fatalf("acquire the generic plan's connection: %v", err)
+				t.Fatalf("begin the generic plan's transaction: %v", err)
 			}
-			defer connection.Release()
+			defer func() { _ = tx.Rollback(ctx) }()
+			mustExec(t, tx, store.StatementTimeoutSetting(coverageStatementTimeout))
+			if err := planCoverage(ctx, tx); err != nil {
+				t.Fatalf("plan the statement as Coverage does: %v", err)
+			}
 			parameters, literals := benchtime.PreparedArguments(t, "the report's statement", configuredIdentity)
-			check(explaintest.GenericPlan(t, ctx, connection, "coverage_read", coverageReadStatement,
-				parameters, literals, coverageSettings), "the generic plan")
+			check(explaintest.GenericPlan(t, ctx, tx, "coverage_read", coverageReadStatement,
+				parameters, literals), "the generic plan")
 		})
 	}
 }
