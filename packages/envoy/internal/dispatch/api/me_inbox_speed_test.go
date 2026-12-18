@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"math/rand/v2"
 	"net/http"
 	"net/http/httptest"
@@ -102,6 +103,31 @@ func TestMeInboxNoSlowerOnSeededCorpus(t *testing.T) {
 			}
 		})
 	}
+	t.Run("explain", func(t *testing.T) {
+		attrMu.Lock()
+		captured := maps.Clone(attrSQL)
+		attrMu.Unlock()
+		for label, statement := range captured {
+			var plan []string
+			for range 3 {
+				plan = plan[:0]
+				rows, err := database.Pool.Query(t.Context(), "explain (analyze, buffers, summary) "+statement.sql, statement.args...)
+				if err != nil {
+					t.Logf("EXPLAIN %s: %v", label, err)
+					break
+				}
+				for rows.Next() {
+					var line string
+					if err := rows.Scan(&line); err != nil {
+						t.Fatal(err)
+					}
+					plan = append(plan, line)
+				}
+				rows.Close()
+			}
+			t.Logf("EXPLAIN %s\n%s", label, strings.Join(plan, "\n"))
+		}
+	})
 	t.Run("body", func(t *testing.T) { bench.checkBody(t) })
 	t.Run("the /api/v2 pair, reported", func(t *testing.T) {
 		// A list that renders each ask whole reads at most includedPageMax a page, so the asks are
@@ -351,8 +377,19 @@ type meInboxDBStarted struct{}
 func (d *meInboxDBTime) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
 	arm, _ := pprof.Label(ctx, "reads")
 	label := strings.Join(strings.Fields(data.SQL), " ")
+	if strings.HasPrefix(label, "set transaction snapshot") {
+		label = "set transaction snapshot"
+	}
+	counting := strings.Contains(label, "select now(), pg_current_snapshot()::text, 0,")
 	if len(label) > 90 {
 		label = label[:90]
+	}
+	if counting || strings.HasPrefix(label, "select coalesce(a.author->>'kind'") || strings.HasPrefix(label, "with recursive picked") {
+		attrMu.Lock()
+		if _, held := attrSQL[label]; !held {
+			attrSQL[label] = attrStatement{sql: data.SQL, args: slices.Clone(data.Args)}
+		}
+		attrMu.Unlock()
 	}
 	ctx = context.WithValue(ctx, attrKey{}, arm+" | "+label)
 	return context.WithValue(ctx, meInboxDBStarted{}, time.Now())
@@ -373,7 +410,13 @@ type attrKey struct{}
 var (
 	attrMu    sync.Mutex
 	attrTimes = map[string][]time.Duration{}
+	attrSQL   = map[string]attrStatement{}
 )
+
+type attrStatement struct {
+	sql  string
+	args []any
+}
 
 func attrRecord(key string, d time.Duration) {
 	attrMu.Lock()
