@@ -235,33 +235,33 @@ func keepLaunchRead(ctx context.Context, tx pgx.Tx, key LaunchKey, read LaunchRe
 
 // StepAgentClaims is each live claim whose agent a fact of issue can start or end a step of: the
 // issue's own claims and the architect of its tree, a queued claim among them, since a claim whose
-// session ended still holds its role, but no over claim (claimLiveSQL). The two are two keyed
+// session ended still holds its role, but no over claim (the store's mark over). The two are two keyed
 // reads, the issue's claims through claims_issue and the tree's architect through claims_tree, in
 // one union: the architect arm names no project, since an operator's spawn makes an architect of
 // another project's root under this daemon's claim project.
 func (s *Postgres) StepAgentClaims(ctx context.Context, tx pgx.Tx, issue string) ([]claim.Token, error) {
-	rows, err := tx.Query(ctx, `select c.token from claims c where c.issue = $1 and `+claimLiveSQL+`
+	// The over mark is read beside each token, not named in the arms' conditions, so that each arm
+	// keeps its own index (claims_issue, claims_tree) rather than the partial claims_live.
+	rows, err := tx.Query(ctx, `select c.token, c.over from claims c where c.issue = $1
 		union
-		select c.token from claims c where c.role = 'architect' and c.tree = (select tree from issues where key = $1) and `+claimLiveSQL+`
+		select c.token, c.over from claims c where c.role = 'architect' and c.tree = (select tree from issues where key = $1)
 		order by token`, issue)
 	if err != nil {
 		return nil, fmt.Errorf("read the agents of the steps of %s: %w", issue, err)
 	}
-	tokens, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	type agentRow struct {
+		Token string
+		Over  bool
+	}
+	found, err := pgx.CollectRows(rows, pgx.RowToStructByPos[agentRow])
 	if err != nil {
 		return nil, fmt.Errorf("read the agents of the steps of %s: %w", issue, err)
 	}
-	agents := make([]claim.Token, len(tokens))
-	for i, token := range tokens {
-		agents[i] = claim.Token(token)
+	agents := make([]claim.Token, 0, len(found))
+	for _, row := range found {
+		if !row.Over {
+			agents = append(agents, claim.Token(row.Token))
+		}
 	}
 	return agents, nil
 }
-
-// claimLiveSQL is the predicate, over a claims row aliased c, of a live claim: one that runs or
-// failed (not queued), one of no issue, or a queued claim whose issue the store records in the
-// workflow or in backlog. A queued claim of an issue done, in triage or in the icebox, or of an
-// issue the store does not record, is over. It is internal/store's claimLive("c"), the rule its
-// live reads leave over claims out by, written again here because this package reads claims in
-// SQL of its own.
-const claimLiveSQL = `(not c.queued or c.issue = '' or exists (select 1 from issues i where i.key = c.issue and i.status not in ('triage', 'icebox', 'done')))`

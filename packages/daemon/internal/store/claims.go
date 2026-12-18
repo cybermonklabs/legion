@@ -114,10 +114,13 @@ const claimSelect = `select c.token, c.project, c.tree, c.issue, c.role, c.gener
 // It never writes the claim's message mark (claims.message_mark_at) or its sign-off mark
 // (claims.sign_off_mark_row, sign_off_mark_at, sign_off_mark_entry): a machine writes the whole
 // claim it holds in memory, so a mark written here would undo one made since that machine read the
-// claim, and MarkClaimMessageTx and MarkClaimSignOff alone write them. It ends the sign-off mark,
-// nulling its time and keeping its row, where the claim ended the mark of the row the store holds
-// (supervise's endSignOffMark), never a newer one. An over claim takes no message mark
-// (MarkClaimMessageTx: claimLive).
+// claim, and MarkClaimMessageTx and MarkClaimSignOff alone write them. It clears the message mark
+// as the claim's session ends (the move into queued from another state), as the machine's own end
+// of the session drops it (supervise's retire), and as the move into retired did before the claim
+// words: the start that brings the claim back marks afresh. It ends the sign-off mark, nulling its
+// time and keeping its row, where the claim ended the mark of the row the store holds (supervise's
+// endSignOffMark), never a newer one. The move into over clears the message mark too
+// (20261218160511_claims_over's triggers).
 func (s *Store) PutClaim(ctx context.Context, c supervise.Claim) error {
 	var wrote error
 	if err := Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
@@ -702,6 +705,7 @@ func upsertClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) error {
 		delivered_rows = (select coalesce(array_agg(distinct delivered order by delivered), '{}'::bigint[])
 			from unnest(claims.delivered_rows || excluded.delivered_rows) as delivered),
 		last_turn_start = excluded.last_turn_start, last_turn_end = excluded.last_turn_end,
+		message_mark_at = case when excluded.state = 'queued' and claims.state <> 'queued' then null else claims.message_mark_at end,
 		-- The row stays as the tombstone of an ended mark, which no retry of that row marks again
 		-- (markClaimSignOffTx). The time ends where the machine ended the mark of the row the store
 		-- still holds ($88): never a newer mark it has not read.
@@ -899,35 +903,18 @@ func (s *Store) EveryClaimOfProjectTx(ctx context.Context, tx pgx.Tx, project st
 	return readClaims(ctx, tx, " where c.project = $1", project)
 }
 
-// overStatuses are the Dispatch statuses that take an issue out of the workflow for good, as the
-// SQL list a statement names: done, triage and icebox. A claim is over once it is queued and its
-// issue stands at one of them (claimLive): what the desired state can no longer want of it. A
-// backlogged issue is not among them, since a move back to todo resumes its tree's claims.
-const overStatuses = `('triage', 'icebox', 'done')`
-
-// claimLive is the predicate of a live claim of the claims row alias names: one that runs or
-// failed (not queued), one of no issue (the project's controller), or a queued claim whose issue
-// the store records in the workflow or in backlog (none of overStatuses). A queued claim of an
-// issue the store does not record is over: no desired state reads it.
+// claimLive is the predicate of a live claim of the claims row alias names: one that is not over.
+// A claim is over once it is queued and its issue has left the workflow for good: its status is
+// done, triage or icebox. The store's triggers keep that in the column over at every write of the
+// claim and of its issue's status (20261218160511_claims_over): what the desired state can no
+// longer want of it. A claim of no issue, a claim of an issue in the workflow or in backlog, and a
+// claim that runs or failed are live.
 func claimLive(alias string) string {
-	return `(not ` + alias + `.queued or ` + alias + `.issue = '' or exists (select 1 from issues i where i.key = ` +
-		alias + `.issue and i.status not in ` + overStatuses + `))`
-}
-
-// liveSelect reads every live claim (claimLive) that filter, written over the alias c, names, in
-// three arms so that each reads through an index: the claims that are not queued through
-// claims_live, the queued claims of no issue through claims_issue, and the queued claims of an
-// issue in the workflow or in backlog through issues, the few issues that stand there, each to its
-// claims through claims_issue. A queued claim of an over issue, the most of the table, is read by
-// none. The arms name disjoint claims, so the union reads each live claim once.
-func liveSelect(filter string) string {
-	return "(" + claimSelect + " where " + filter + " and not c.queued) union all (" +
-		claimSelect + " where " + filter + " and c.queued and c.issue = '') union all (" +
-		claimSelect + " join issues i on i.key = c.issue where " + filter + " and c.queued and i.status not in " + overStatuses + ")"
+	return `not ` + alias + `.over`
 }
 
 // LiveClaims reads every live claim of project (claimLive), with its pending delivery, in token
-// order (liveSelect): what the minute sweeps and the pod update request act on. It is
+// order, through claims_live: what the minute sweeps and the pod update request act on. It is
 // LiveClaimsTx through a read-only transaction of its own, so it plans with random_page_cost at
 // liveReadPageCost, scoped to the read (liveRead), since under PostgreSQL's default the planner
 // reads the whole table instead once most of the project's claims are over.
@@ -941,16 +928,15 @@ func (s *Store) LiveClaims(ctx context.Context, project string) ([]supervise.Cla
 // of tx that it rolls back and releases. tx keeps its own random_page_cost and savepoint nesting.
 func (s *Store) LiveClaimsTx(ctx context.Context, tx pgx.Tx, project string) ([]supervise.Claim, error) {
 	return liveRead(ctx, tx, func() ([]supervise.Claim, error) {
-		return queryClaims(ctx, tx, liveSelect("c.project = $1")+" order by token", project)
+		return readClaims(ctx, tx, " where c.project = $1 and not c.over", project)
 	})
 }
 
-// TreeLiveClaims reads every live claim of tree in project (claimLive), in token order
-// (liveSelect): the claims an operator's close of the tree stops.
+// TreeLiveClaims reads every live claim of tree in project (claimLive), in token order, through
+// claims_live: the claims an operator's close of the tree stops.
 func (s *Store) TreeLiveClaims(ctx context.Context, project, tree string) ([]supervise.Claim, error) {
-	return ReadOnly(ctx, s.pool, "read the live claims of tree "+tree, func(ctx context.Context, tx pgx.Tx) ([]supervise.Claim, error) {
-		return queryClaims(ctx, tx, liveSelect("c.project = $1 and c.tree = $2")+" order by token", project, tree)
-	})
+	return s.readClaimsOnly(ctx, "read the live claims of tree "+tree,
+		" where c.project = $1 and c.tree = $2 and not c.over", project, tree)
 }
 
 // IssueClaims reads every claim of issue in project, in any state, in token order, through
@@ -990,10 +976,9 @@ func (s *Store) IssuesClaimsTx(ctx context.Context, tx pgx.Tx, project string, i
 }
 
 // RecordClaimsTx reads, through tx's snapshot, the claims one issue's record is built from: every
-// live claim of project (liveSelect) and every claim of the named issues (claims_issue), the
+// live claim of project (claims_live) and every over claim of the named issues (claims_issue), the
 // record's own issue and its tree's members, each claim once, in the order readClaims gives, so
-// the first claim of a role is the one the whole state shows. The live arms hold each live claim
-// of the named issues, so the issues' arm reads their over claims alone (claimLive's complement).
+// the first claim of a role is the one the whole state shows.
 // It plans as LiveClaims does, with random_page_cost at liveReadPageCost in a savepoint of tx
 // that it rolls back and releases (liveRead), so its live arms read their indexes and tx keeps its
 // own value.
@@ -1002,8 +987,8 @@ func (s *Store) RecordClaimsTx(ctx context.Context, tx pgx.Tx, project string, i
 		issues = []string{}
 	}
 	return liveRead(ctx, tx, func() ([]supervise.Claim, error) {
-		return queryClaims(ctx, tx, liveSelect("c.project = $1")+" union all ("+
-			claimSelect+" where c.issue = any($2) and c.project = $1 and not "+claimLive("c")+") order by token", project, issues)
+		return queryClaims(ctx, tx, "("+claimSelect+" where c.project = $1 and not c.over) union all ("+
+			claimSelect+" where c.issue = any($2) and c.project = $1 and c.over) order by token", project, issues)
 	})
 }
 

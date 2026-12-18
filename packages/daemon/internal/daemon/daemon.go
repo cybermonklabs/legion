@@ -4102,7 +4102,7 @@ func (s *supervision) reconcileOrphans(ctx context.Context) {
 		case <-ticker.C:
 		}
 		started := time.Now()
-		claims, err := s.sweepClaims(ctx)
+		claims, unread, err := s.sweptClaims(ctx)
 		if err != nil {
 			if ctx.Err() == nil {
 				s.log.Error("reconcile orphans: read the claims", "error", err)
@@ -4111,7 +4111,9 @@ func (s *supervision) reconcileOrphans(ctx context.Context) {
 		}
 		claimsSeconds := time.Since(started).Seconds()
 		step := time.Now()
-		if err := s.runtime.ReconcileOrphans(ctx, knownClaims(claims), orphanGrace); err != nil && ctx.Err() == nil {
+		if err := s.runtime.ReconcileOrphans(ctx, knownClaims(slices.DeleteFunc(slices.Clone(claims), func(c supervise.Claim) bool {
+			return unread[c.Token]
+		})), orphanGrace); err != nil && ctx.Err() == nil {
 			s.log.Error("reconcile orphans", "error", err)
 		}
 		orphans := time.Since(step).Seconds()
@@ -4139,26 +4141,37 @@ func (s *supervision) reconcileOrphans(ctx context.Context) {
 // claim live at the read, through claims_live (store.LiveClaims), and a queued entry for each
 // machine the supervisor holds when that read returns whose token the read lacks, carrying the
 // identity its machine publishes (project, tree, issue, role, generation) and no step and no
-// activity of its own, all in token byte order.
-//
-// A token the read lacks was made after it, so a claim made during the read can appear a sweep
-// early, as a queued entry with no process. The plugin refresh and the replacement recovery judge
-// each token by its machine as it stands when they run (refreshStalePlugins, finishReplacements),
-// the hold recovery reads each entry's hold and, where it differs, the hold its token's machine
-// publishes when it runs (reconcilePodReplacementHolds), so a machine-only entry, which carries
-// none, is judged by its machine, and the stall backstop and the silence pass judge each claim by
-// its listed state, so they pass a machine-only entry over as they pass over any claim that runs
-// nothing.
+// activity of its own, all in token byte order (sweptClaims).
 func (s *supervision) sweepClaims(ctx context.Context) ([]supervise.Claim, error) {
+	claims, _, err := s.sweptClaims(ctx)
+	return claims, err
+}
+
+// sweptClaims is sweepClaims' list and the tokens of its machine-only entries (unread).
+//
+// A token the read lacks is over at the read (a queued claim of an issue that left the workflow for
+// good, whose machine the supervisor still holds), or was made after it, so a claim made during the
+// read can appear a sweep early, as a queued entry with no process. The orphan reconciliation knows
+// the read's claims alone (reconcileOrphans), as it knew every claim that was not retired before
+// the claim words, so an over claim's resources go and a claim made during the read is known from
+// the next sweep on, inside the reconciliation's grace. The plugin refresh and the replacement
+// recovery judge each token by its machine as it stands when they run (refreshStalePlugins,
+// finishReplacements), the hold recovery reads each entry's hold and, where it differs, the hold
+// its token's machine publishes when it runs (reconcilePodReplacementHolds), so a machine-only
+// entry, which carries none, is judged by its machine, and the stall backstop and the silence pass
+// judge each claim by its listed state, so they pass a machine-only entry over as they pass over any
+// claim that runs nothing.
+func (s *supervision) sweptClaims(ctx context.Context) ([]supervise.Claim, map[claim.Token]bool, error) {
 	live, err := s.supervisor.LiveClaims(ctx)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	machines := s.supervisor.supervised()
 	listed := make(map[claim.Token]struct{}, len(live)+len(machines))
 	for _, c := range live {
 		listed[c.Token] = struct{}{}
 	}
+	unread := map[claim.Token]bool{}
 	// The read lacks at least the machines past its own count, so the list grows by that many
 	// entries at once.
 	claims := slices.Grow(live, max(0, len(machines)-len(live)))
@@ -4168,13 +4181,14 @@ func (s *supervision) sweepClaims(ctx context.Context) ([]supervise.Claim, error
 			continue
 		}
 		listed[published.Token] = struct{}{}
+		unread[published.Token] = true
 		claims = append(claims, supervise.Claim{
 			Token: published.Token, Project: published.Project, Tree: published.Tree, Issue: published.Issue,
 			Role: published.Role, Generation: published.Generation, State: supervise.StateQueued,
 		})
 	}
 	slices.SortFunc(claims, func(a, b supervise.Claim) int { return strings.Compare(string(a.Token), string(b.Token)) })
-	return claims, nil
+	return claims, unread, nil
 }
 
 // halt begins the stop, once. It sets when the stop and the API's drain must end by (stopBy,

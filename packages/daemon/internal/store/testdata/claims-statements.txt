@@ -39,8 +39,8 @@ internal/record Postgres.Plan 1 changed token
 internal/record Postgres.PlansOf 1 changed token
 internal/record Postgres.ProjectClaims 1 changed issues
 internal/record Postgres.QueuedRootsUnder 1 changed token
-internal/record Postgres.RecentClaimIssues 1 same boot-database
-internal/record Postgres.RoleHolders 1 same issue
+internal/record Postgres.RecentClaimIssues 1 changed boot-database
+internal/record Postgres.RoleHolders 1 changed issue
 internal/record Postgres.RunningSteps 1 changed token
 internal/record Postgres.SessionClaim 1 same token
 internal/record Postgres.SessionClaimsTree 1 changed session

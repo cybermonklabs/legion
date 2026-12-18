@@ -390,7 +390,10 @@ func TestEveryRecordStatementThatReadsClaimsUsesItsIndex(t *testing.T) {
 func TestRecentClaimIssuesKeepsMainsAnswerInOneStatement(t *testing.T) {
 	ctx := context.Background()
 	st := migratedStore(t)
-	if _, err := st.Pool().Exec(ctx, `insert into claims (token, project, tree, issue, role, generation, session, session_file, state,
+	if _, err := st.Pool().Exec(ctx, `insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq)
+		select 'LEGION-' || n, 'LEGION-' || n, 'LEGION', 'a finished issue', 'done', 1, 'done', lpad(n::text, 6, '0'), 0
+		from generate_series(1, 2500) as n;
+		insert into claims (token, project, tree, issue, role, generation, session, session_file, state,
 		launch_failures, prompt_failures, prompt_retires, uncertain_streak, updated_at)
 		select format('legion-legion-legion-%s-implementer', n), 'legion', 'LEGION-' || n, 'LEGION-' || n, 'implementer', 0, '', '',
 			'queued', 0, 0, 0, 0, now() - interval '2 days' from generate_series(1, 2500) as n;

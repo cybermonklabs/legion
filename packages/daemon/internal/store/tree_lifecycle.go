@@ -258,11 +258,11 @@ func (s *Store) ReserveOperatorTreeCleanup(ctx context.Context, project, tree st
 // it: the end of a lingering tree ends each session and leaves its claim queued with its session
 // kept, and waiting on those would hold the cleanup, and the tree's next admission, for ever. One
 // that still runs, or whose launch is under way, is waited on, since it runs in this tree's
-// resources. The read names `not c.queued`, which the runs-nothing set implies, so that it reads
+// resources. The read names `not c.over`, which the runs-nothing set implies, so that it reads
 // the tree's claims through claims_live.
 func pendingTreeClaims(ctx context.Context, tx pgx.Tx, project, tree string) ([]string, error) {
 	rows, err := tx.Query(ctx, `select c.token, c.state from claims c where c.project = $1 and c.tree = $2
-		and not c.queued and not c.state = any($3)
+		and not c.over and not c.state = any($3)
 		order by c.token`, project, tree, runsNothingStates())
 	if err != nil {
 		return nil, fmt.Errorf("census claims of tree %s: %w", tree, err)

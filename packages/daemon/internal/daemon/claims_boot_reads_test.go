@@ -63,13 +63,14 @@ func countReads(reads []claimsRead, key string) int {
 }
 
 // The minute sweep's reconciliation reads the live claims alone (store.LiveClaims) and the
-// supervisor's machines: over a booted daemon whose project's history of 10,000 retired claims of
+// supervisor's machines: over a booted daemon whose project's history of 10,000 over claims of
 // other issues and trees, poisoned, is written after the boot, the sweep keeps the resources of a
-// suspended and a failed claim and drops a retired one's, as TestRunKnowsEverySuspendedClaimToTheOrphanSweep
-// holds, so no read of the sweep returned a poisoned row; and a live claim with a recorded locator,
-// written straight to the store with no machine in the supervisor (the window Create leaves
-// between its store write and supervisor.add), reaches ReconcileOrphans with that locator. The
-// suspended claim is one the daemon suspended before this boot, restored from the store.
+// queued and a failed claim and drops an over one's (a claim stopped, whose issue is then done), as
+// TestRunKnowsEverySuspendedClaimToTheOrphanSweep holds, so no read of the sweep returned a
+// poisoned row; and a live claim with a recorded locator, written straight to the store with no
+// machine in the supervisor (the window Create leaves between its store write and supervisor.add),
+// reaches ReconcileOrphans with that locator. The queued claim is one whose session the daemon
+// ended before this boot, restored from the store.
 func TestTheOrphanSweepReadsOnlyLiveClaimsAmongTenThousandRetired(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -114,6 +115,11 @@ func TestTheOrphanSweepReadsOnlyLiveClaimsAmongTenThousandRetired(t *testing.T) 
 			t.Fatalf("%s is %s, want %s", token, c.State, want)
 		}
 	}
+	// The stopped reviewer's issue is done: the claim is over, and no live read names it.
+	if _, err := st.Pool().Exec(ctx, `insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq)
+		values ('LEGION-3', 'LEGION-1', 'LEGION', 'a closed child', 'done', 1, 'done', 'C', 1)`); err != nil {
+		t.Fatalf("close the stopped reviewer's issue: %v", err)
+	}
 	seedProjectHistory(t, cfg, true)
 
 	// A live claim the store holds and no machine does: its row is written straight to the store.
@@ -128,7 +134,7 @@ func TestTheOrphanSweepReadsOnlyLiveClaimsAmongTenThousandRetired(t *testing.T) 
 		t.Fatalf("write the claim no machine holds: %v", err)
 	}
 	sweeps := len(rt.CallsOf("ReconcileOrphans"))
-	testwait.Eventually(t, "a sweep over the poisoned history that knows the suspended, the failed and the unadded claims and not the retired one", func() bool {
+	testwait.Eventually(t, "a sweep over the poisoned history that knows the queued, the failed and the unadded claims and not the over one", func() bool {
 		for _, call := range rt.CallsOf("ReconcileOrphans")[sweeps:] {
 			known := map[claim.Token]*runtime.Locator{}
 			for _, k := range call.Known {

@@ -188,12 +188,12 @@ const indexColumnsSQL = `select i.indexrelid::regclass::text, pg_get_indexdef(i.
 
 // claimIndexColumns are the columns an index of claims may read: none that a turn's, a step's or a
 // suspension's write changes.
-var claimIndexColumns = []string{"token", "project", "issue", "tree", "boot_token_hash", "session", "queued"}
+var claimIndexColumns = []string{"token", "project", "issue", "tree", "boot_token_hash", "session", "over"}
 
 // plannedClaimIndexes are the four indexes the migration adds, by name and definition.
 var plannedClaimIndexes = map[string]string{
 	"claims_issue":   "CREATE INDEX claims_issue ON public.claims USING btree (issue, project)",
-	"claims_live":    "CREATE INDEX claims_live ON public.claims USING btree (project, tree) WHERE (NOT queued)",
+	"claims_live":    "CREATE INDEX claims_live ON public.claims USING btree (project, tree) WHERE (NOT over)",
 	"claims_session": "CREATE INDEX claims_session ON public.claims USING btree (md5(session)) WHERE (session <> ''::text)",
 	"claims_project": `CREATE INDEX claims_project ON public.claims USING btree (project, token COLLATE "C")`,
 }
