@@ -96,6 +96,7 @@ func TestAHeldMentionSendIsCountedAndReportedOnce(t *testing.T) {
 	// server's statements alone.
 	outboxDeps := deps
 	outboxDeps.Store = database
+	outboxDeps.System = outboxDeps.Store
 	runOutboxBeside(t, outboxDeps, view)
 	waitUntil(t, "the issue's first events published", func() bool {
 		return unpublishedEvents(t, database, issue.Key) == 0

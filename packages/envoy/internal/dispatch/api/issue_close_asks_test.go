@@ -690,6 +690,7 @@ func otherProcessHandler(t *testing.T, database *store.Store) http.Handler {
 	testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), documentService) })
 	deps, err := NewDeps(DepsInput{
 		Store:       second,
+		System:      second,
 		Identity:    headerIdentity(second),
 		AgentTokens: sharedAgentTokens(t, "agent-token"),
 		ServerURL:   "https://dispatch.example",

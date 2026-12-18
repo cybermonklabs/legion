@@ -29,7 +29,7 @@ func issueTellingRig(t *testing.T, key string) *stagingRig {
 	broker := events.NewBroker()
 	documents := docs.New(docs.Deps{Store: database, Events: broker})
 	t.Cleanup(func() { _ = documents.Shutdown(context.Background()) })
-	r.b.Teller = api.NewMergeBotTeller(api.Deps{Store: database, Docs: documents, Events: broker})
+	r.b.Teller = api.NewMergeBotTeller(api.Deps{Store: database, System: database, Docs: documents, Events: broker})
 	r.group.Members[1].Head = strings.Repeat("b", 40)
 	r.group.Members[1].Rank.IssueKey = key
 	r.recordGroup(t)

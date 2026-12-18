@@ -52,6 +52,7 @@ func TestACommentInAnAskThreadTakesItsAuthorsNodesInAscendingOrder(t *testing.T)
 	call := storetest.SingleConnection(t, rig.database)
 	callDeps := rig.deps
 	callDeps.Store = call
+	callDeps.System = callDeps.Store
 	routes := http.NewServeMux()
 	testcleanup.Add(t, Register(routes, t.Context(), callDeps).Wait)
 	backend := singleConnectionBackend(t, ctx, call)

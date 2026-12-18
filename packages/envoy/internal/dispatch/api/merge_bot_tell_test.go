@@ -55,7 +55,7 @@ func newTellerCase(t *testing.T, mode string) (*MergeBotTeller, *store.Store, me
 	broker := events.NewBroker()
 	documents := docs.New(docs.Deps{Store: database, Events: broker})
 	testcleanup.Add(t, func() { _ = documents.Shutdown(context.Background()) })
-	return NewMergeBotTeller(Deps{Store: database, Docs: documents, Events: broker}), database, left
+	return NewMergeBotTeller(Deps{Store: database, System: database, Docs: documents, Events: broker}), database, left
 }
 
 func TestMergeBotTellerExplainsEachDepartureWithoutPrivateRankText(t *testing.T) {

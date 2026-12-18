@@ -108,7 +108,15 @@ type WriteDestinationResolver func(ctx context.Context, ids []int64) ([]model.Wr
 
 // Deps are the API's application dependencies.
 type Deps struct {
-	Store       *store.Store
+	Store *store.Store
+	// System is the system store: the one the server's own work runs on (a loop or goroutine the
+	// server starts, the event stream relay, the delivery hub, the test hooks' fan-out, and every
+	// server built for that work alone, systemWork), and the reads a request makes of the
+	// deployment's own state before or beside its work (the caller's credential and viewer, the
+	// fills' done flags). TestTheAPIsSystemCallsAreTheListedOnes lists each use with its reason.
+	// cmd/dispatch names the same store as Store. A Deps with a Store must name it: register
+	// refuses one whose System is nil, since Store is not the store the server's own work runs on.
+	System      *store.Store
 	Identity    identity.Identity
 	AgentTokens *auth.SharedAgentTokens
 	CIStamps    CIStamps
@@ -437,7 +445,10 @@ const defaultStreamHeartbeat = 15 * time.Second
 
 // DepsInput contains raw boot values used to construct API dependencies.
 type DepsInput struct {
-	Store       *store.Store
+	Store *store.Store
+	// System is Deps.System, which NewDeps hands on as it is and builds the GitHub client's limits
+	// and the architecture importer on. NewDeps refuses an input with a Store and no System.
+	System      *store.Store
 	Identity    identity.Identity
 	AgentTokens *auth.SharedAgentTokens
 	CIStamps    CIStamps
@@ -600,7 +611,7 @@ type DepsInput struct {
 }
 
 // NewDeps parses boot configuration once and returns API dependencies. It refuses an input with
-// no document service (DepsInput.Docs).
+// no document service (DepsInput.Docs), and one with a Store and no system store (DepsInput.System).
 func NewDeps(input DepsInput) (Deps, error) {
 	newIssue, problem := newIssueSettingsFrom(input.NewIssueLabel, input.NewIssueSession)
 	switch problem {
@@ -608,6 +619,9 @@ func NewDeps(input DepsInput) (Deps, error) {
 		return Deps{}, fmt.Errorf("invalid DISPATCH_NEW_ISSUE_LABEL %q (at most %d characters)", newIssue.Label, contracts.IssueLabelMax)
 	case "session":
 		return Deps{}, fmt.Errorf("invalid DISPATCH_NEW_ISSUE_SESSION %q (expected a session id)", newIssue.Session)
+	}
+	if input.Store != nil && input.System == nil {
+		return Deps{}, errors.New("api.NewDeps: DepsInput.System is nil beside a Store: name the system store, the store the server's own work runs on")
 	}
 	if input.Docs == nil {
 		return Deps{}, errors.New("api.NewDeps: Docs is required: the caller builds the document service and shuts it down once its server is done with it")
@@ -647,10 +661,12 @@ func NewDeps(input DepsInput) (Deps, error) {
 	}
 	// The GitHub client counts its calls on the process's one Counter for the rate reading, and
 	// obeys and records the rate limits every process shares (github_rate_limits): GitHub budgets
-	// the App and each installation, not this process.
+	// the App and each installation, not this process. The limits are read and written on the
+	// system store, since the delivery intakes and the architecture importer's runs use the same
+	// client as the server's own work.
 	githubOptions := []githubapp.Option{githubapp.WithRateCounter(input.GitHubRate)}
-	if input.Store != nil {
-		githubOptions = append(githubOptions, githubapp.WithLimits(ratelimit.New(input.Store.Pool)))
+	if input.System != nil {
+		githubOptions = append(githubOptions, githubapp.WithLimits(ratelimit.New(input.System.Pool)))
 	}
 	github, err := githubapp.New(input.App, input.GitHubAPIBase, githubOptions...)
 	if err != nil {
@@ -670,6 +686,7 @@ func NewDeps(input DepsInput) (Deps, error) {
 	}
 	deps := Deps{
 		Store:                    input.Store,
+		System:                   input.System,
 		Identity:                 input.Identity,
 		AgentTokens:              input.AgentTokens,
 		CIStamps:                 input.CIStamps,
@@ -689,7 +706,7 @@ func NewDeps(input DepsInput) (Deps, error) {
 		GitHub:                   github,
 		GitHubConnections:        connections,
 		GitHubOAuth:              input.GitHubOAuth,
-		Architecture:             architecture.NewImporter(input.Store, github, input.Events),
+		Architecture:             architecture.NewImporter(input.System, github, input.Events),
 		Attributor:               delivery.NewAttributor().WithMergeWindow(input.MergeWindowRepos),
 		MergeWindowRepos:         input.MergeWindowRepos,
 		MergeWindowQueueCaps:     input.MergeWindowQueueCaps,
@@ -730,6 +747,14 @@ func NewDeps(input DepsInput) (Deps, error) {
 		deps.MergeBot = mergebotstore.New(input.Store.Pool)
 	}
 	return deps, nil
+}
+
+// systemWork is deps for a server built to do the server's own work alone, which serves no
+// request: its Store is the system store, so every statement the server sends, through any of the
+// helpers a request's server shares, goes through deps.System.
+func (deps Deps) systemWork() Deps {
+	deps.Store = deps.System
+	return deps
 }
 
 // server holds the construction fields used by named composite literals and one embedded state
@@ -1151,6 +1176,9 @@ func registerAgentFrameRelayLatency(registry *metrics.Registry) *metrics.Histogr
 func register(mux RouteMux, lifetime context.Context, deps Deps) *server {
 	if lifetime == nil {
 		panic("api.Register: the lifetime parameter is required: it is the context that ends the delivery hub, the event stream relay and every live socket (a test passes t.Context())")
+	}
+	if deps.Store != nil && deps.System == nil {
+		panic("api.Register: Deps.System is nil beside a Store: name the system store, the store the server's own work runs on (cmd/dispatch names the same store for both)")
 	}
 	memory := memorybudget.Limit()
 	s := &server{
@@ -2397,7 +2425,7 @@ func cutText(cut time.Time) string {
 // (Deps.Identity); the shared token and a service-account token name their caller on the
 // access-log line, and the second is verified.
 func (s *server) resolvePersonalToken(r *http.Request) *http.Request {
-	if _, decided := r.Context().Value(resolvedCallerKey{}).(resolvedCaller); decided || s.deps.Store == nil {
+	if _, decided := r.Context().Value(resolvedCallerKey{}).(resolvedCaller); decided || s.deps.System == nil {
 		return r
 	}
 	if presented, _ := s.credentialOf(r); presented != credentialPersonalToken {

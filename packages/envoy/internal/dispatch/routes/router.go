@@ -146,8 +146,11 @@ type AppContextOptions struct {
 	// GitHubLink is how a person's browser links their GitHub account (cmd/dispatch:
 	// DISPATCH_APP_CLIENT_ID, DISPATCH_GITHUB_LINK_CLIENT_SECRET, DISPATCH_GITHUB_WEB_ORIGIN and
 	// DISPATCH_GITHUB_LINK_CALLBACK_URL); the zero value starts no link (authGitHubStart).
-	GitHubLink  GitHubLink
-	Store       *store.Store
+	GitHubLink GitHubLink
+	Store      *store.Store
+	// System is the system store (api.DepsInput.System), which BuildAppContext hands on to the API
+	// as it is; with a Store, it is required (cmd/dispatch names the same store for both).
+	System      *store.Store
 	AgentTokens *auth.SharedAgentTokens
 	CIStamps    api.CIStamps
 	// NewIssueLabel and NewIssueSession configure the issue the search bar files from a person's
@@ -357,6 +360,7 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 	}
 	apiDeps, err := api.NewDeps(api.DepsInput{
 		Store:                    opts.Store,
+		System:                   opts.System,
 		Identity:                 opts.Identity,
 		AgentTokens:              opts.AgentTokens,
 		CIStamps:                 opts.CIStamps,

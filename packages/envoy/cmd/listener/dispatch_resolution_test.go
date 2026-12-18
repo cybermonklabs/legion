@@ -381,6 +381,7 @@ func queueingDispatchMux(
 	})
 	input := dispatchapi.DepsInput{
 		Store:       database,
+		System:      database,
 		Identity:    caller,
 		AgentTokens: tokens,
 		ServerURL:   "https://dispatch.example",

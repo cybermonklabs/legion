@@ -34,6 +34,7 @@ func TestMeaningScanKeepsCachedStatementsValueAware(t *testing.T) {
 		config.ConnConfig.RuntimeParams["plan_cache_mode"] = "force_generic_plan"
 	})
 	deps.Store = database
+	deps.System = deps.Store
 	ctx := context.Background()
 	parameters := searchParameters{text: "cached meaning", project: "CACHE", limit: 5, viewer: everyProjectViewer}
 	arguments := presentMeaningArguments(t, ctx, database, parameters, queryVector(), (&fakeEmbedder{}).Identity())

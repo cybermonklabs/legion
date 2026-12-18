@@ -76,6 +76,7 @@ func TestPrioritiesReadKeepsItsPlans(t *testing.T) {
 
 	baselineDeps, heldDeps := corpus.server.deps, corpus.server.deps
 	baselineDeps.Store, heldDeps.Store = baselineStore, heldStore
+	baselineDeps.System, heldDeps.System = baselineStore, heldStore
 	baselineServer, heldServer := directServer(baselineDeps), directServer(heldDeps)
 	// Each server reads the fill of priority_members once and keeps the answer
 	// (priorityMembersFilled), so each reads it here, before the read that sets the baseline: every

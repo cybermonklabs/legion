@@ -112,7 +112,8 @@ type testHookAck struct {
 }
 
 // testHookFanout is this process's side of the fan-out: its listening connection and lock, the
-// calls it is reassembling, and the acknowledgements its own callers wait for.
+// calls it is reassembling, and the acknowledgements its own callers wait for. It is the server's
+// own machinery, so it listens, notifies and reads its locks on the system store.
 type testHookFanout struct {
 	server   *server
 	lifetime context.Context
@@ -174,7 +175,7 @@ func (f *testHookFanout) dial(ctx context.Context) (*pgx.Conn, error) {
 	f.key = 0
 	clear(f.partial)
 	f.mu.Unlock()
-	conn, err := f.server.deps.Store.Pool.Listener(ctx)
+	conn, err := f.server.deps.System.Pool.Listener(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -275,7 +276,7 @@ func (f *testHookFanout) acknowledge(ack testHookAck) {
 	}
 	ctx, cancel := context.WithTimeout(f.lifetime, testHookTimeout)
 	defer cancel()
-	if _, err := f.server.deps.Store.Pool.Exec(ctx, `select pg_notify($1, $2)`, testHookAcksChannel, string(payload)); err != nil {
+	if _, err := f.server.deps.System.Pool.Exec(ctx, `select pg_notify($1, $2)`, testHookAcksChannel, string(payload)); err != nil {
 		slog.Warn("dispatch: send a test-hook acknowledgement", "call", ack.ID, "error", err)
 	}
 }
@@ -327,7 +328,7 @@ func (f *testHookFanout) call(ctx context.Context, call testHookCall) (int, []by
 	if err != nil {
 		return f.unanswered(ctx, err, "this process's test-hook listener did not take its lock")
 	}
-	if err := pgx.BeginFunc(ctx, f.server.deps.Store.Pool, func(tx pgx.Tx) error {
+	if err := pgx.BeginFunc(ctx, f.server.deps.System.Pool, func(tx pgx.Tx) error {
 		for _, part := range parts {
 			if _, err := tx.Exec(ctx, `select pg_notify($1, $2)`, testHooksChannel, part); err != nil {
 				return err
@@ -418,7 +419,7 @@ func (f *testHookFanout) awaitOwnLock(ctx context.Context) ([]int32, error) {
 // heldKeys is every granted test-hook lock on this database: one per live process with the hooks
 // on. Advisory locks are per database, and other databases on the server are other deployments.
 func (f *testHookFanout) heldKeys(ctx context.Context) ([]int32, error) {
-	rows, err := f.server.deps.Store.Pool.Query(ctx, `
+	rows, err := f.server.deps.System.Pool.Query(ctx, `
 		select objid::bigint
 		from pg_locks
 		where locktype = 'advisory' and objsubid = 2 and granted

@@ -91,6 +91,7 @@ func TestTheEventFeedClosesOnceItsPersonNoLongerResolves(t *testing.T) {
 	opened := fake.Now()
 	deps, err := NewDeps(DepsInput{
 		Store: database, Identity: logins, AgentTokens: sharedAgentTokens(t, "agent-token"), Docs: documents, Events: broker,
+		System:          database,
 		StreamHeartbeat: lookupHeartbeat, Clock: fake,
 		// Its horizon warns as every test server's does (newRegisteredTestServer).
 		HorizonStallAfter: horizontest.StallWarning, HorizonWarnEvery: horizontest.StallWarning,
@@ -131,6 +132,7 @@ func TestAgentStreamClosesOnceItsViewerNoLongerResolves(t *testing.T) {
 	opened := fake.Now()
 	deps, err := NewDeps(DepsInput{
 		Store: database, Identity: logins, AgentTokens: sharedAgentTokens(t, "agent-token"), Docs: documents, Events: broker,
+		System:      database,
 		AgentStream: source, StreamHeartbeat: lookupHeartbeat, Clock: fake,
 	})
 	if err != nil {
@@ -332,6 +334,7 @@ func newDocumentSocketRig(t *testing.T, heartbeat time.Duration, fake *clocktest
 	rig.logins = &countedLogins{Identity: person}
 	deps, err := NewDeps(DepsInput{
 		Store: database, Identity: rig.logins, AgentTokens: sharedAgentTokens(t, "agent-token"), Docs: rig.documents, Events: broker,
+		System:          database,
 		StreamHeartbeat: heartbeat, Clock: fake,
 	})
 	if err != nil {

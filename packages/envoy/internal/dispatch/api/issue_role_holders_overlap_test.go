@@ -57,6 +57,7 @@ func TestARoleHolderWriteThatWaitedForTheOwnerLockRecordsItsPairAfterTheWriteBef
 	firstStore, firstPID := oneConnectionStore(t, deps)
 	firstDeps := deps
 	firstDeps.Store = firstStore
+	firstDeps.System = firstDeps.Store
 	firstHandler := http.NewServeMux()
 	testcleanup.Add(t, Register(firstHandler, t.Context(), firstDeps).Wait)
 	conn, err := firstStore.Pool.Acquire(ctx)

@@ -460,6 +460,7 @@ func TestTheFixRunsBeforeAnyOtherWriteAndOnlyWithItsSetting(t *testing.T) {
 		counter := &storetest.StatementCounter{}
 		deps := rig.deps
 		deps.Store = storetest.TracedStore(t, rig.database, counter)
+		deps.System = deps.Store
 		leases := storetest.Leases(t, deps.Store.Pool)
 		sent := counter.Count()
 		rule, err := RunParentStatusFixAtBoot(t.Context(), deps, leases, false)
@@ -541,6 +542,7 @@ func TestTheFixRunsOnceUnderItsLeaseBesideASecondProcess(t *testing.T) {
 	rig := newFixRig(t)
 	second := rig.deps
 	second.Store = storetest.SecondProcess(t, rig.database)
+	second.System = second.Store
 
 	type boot struct {
 		name     string
@@ -597,6 +599,7 @@ func TestABootWaitingForTheFixPollsOnThePollClockUntilItsRecordExists(t *testing
 	rig := newFixRig(t)
 	second := rig.deps
 	second.Store = storetest.SecondProcess(t, rig.database)
+	second.System = second.Store
 	// The fix writes with the rule on, as RunParentStatusFixAtBoot's own pass does.
 	second.ParentStatusRule = parentStatusRuleOn()
 	pass := &parentStatusFixPass{server: &server{deps: second}}

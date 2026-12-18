@@ -1068,12 +1068,12 @@ func (s *server) prepareSearchOfThePresent(ctx context.Context) (store.SearchInd
 // (contracts.SearchDegradedIndexesBuilding, runSearch). A search
 // at a past time reads none of these indexes and reads no catalog here. Nothing drops an index at
 // run time, so the server reads the catalog only until it reads every index built
-// (server.searchIndexesBuilt).
+// (server.searchIndexesBuilt). The catalog is the deployment's own, read on the system store.
 func (s *server) searchIndexesMissing(ctx context.Context) (store.SearchIndexSet, error) {
 	if s.searchIndexesBuilt.Load() {
 		return 0, nil
 	}
-	missing, err := s.deps.Store.MissingSearchIndexes(ctx)
+	missing, err := s.deps.System.MissingSearchIndexes(ctx)
 	if err != nil {
 		return 0, err
 	}
@@ -1092,12 +1092,12 @@ func (s *server) searchIndexesMissing(ctx context.Context) (store.SearchIndexSet
 // the server reads the flag only until it reads it true (server.searchItemsFilled). A fill whose
 // record is gone (store.ErrSearchItemsFillGone) leaves whether the table holds every item unknown,
 // and its loop stops for good (RunSearchItemsFill), so search refuses the same way and logs that
-// the record must be restored.
+// the record must be restored. The flag is the deployment's own, read on the system store.
 func (s *server) searchItemsReady(ctx context.Context) error {
 	if s.searchItemsFilled.Load() {
 		return nil
 	}
-	done, err := s.deps.Store.SearchItemsFillDone(ctx)
+	done, err := s.deps.System.SearchItemsFillDone(ctx)
 	if errors.Is(err, store.ErrSearchItemsFillGone) {
 		slog.ErrorContext(ctx, searchItemsFillGoneLine, "error", err)
 		return errorf(apicode.SearchItemsNotFilled,
@@ -1122,13 +1122,13 @@ const searchItemsFillGoneLine = "dispatch: search refused: the search items fill
 // drainSearchItemsBeforeSearch drains search_items_queue, a batch at a time until a batch comes
 // back short, where the server's process runs no search items worker
 // (Deps.SearchItemsWorkerRuns false, every server a test builds), so that search reads every
-// write committed before it.
+// write committed before it. It drains on the system store, as the worker does.
 func (s *server) drainSearchItemsBeforeSearch(ctx context.Context) error {
 	if s.deps.SearchItemsWorkerRuns {
 		return nil
 	}
 	for {
-		taken, err := s.deps.Store.DrainSearchItemsQueue(ctx)
+		taken, err := s.deps.System.DrainSearchItemsQueue(ctx)
 		if err != nil {
 			return err
 		}

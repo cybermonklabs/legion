@@ -84,6 +84,7 @@ func newDocumentSocketTokenRig(t *testing.T, heartbeat time.Duration, fake *cloc
 	testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), documents) })
 	deps, err := NewDeps(DepsInput{
 		Store: database, Identity: rig.logins, AgentTokens: sharedAgentTokens(t, "agent-token"),
+		System:    database,
 		ServerURL: testServerURL, Docs: documents, Events: broker,
 		BrokerTokens: rig.verifier, StreamHeartbeat: heartbeat, Clock: fake,
 	})

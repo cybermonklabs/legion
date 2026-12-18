@@ -138,9 +138,10 @@ func (s *server) feedEvents(ctx context.Context, stream liveStreamer, sub string
 		// relay subscription began. A cursor above the newest id, or one whose row is gone or
 		// carries another created_at, is a relay whose reset check has not yet run. The same
 		// statement counts what a resume is behind (eventSubscriptionCheck), so a resume reads
-		// the pool once before its replay rather than twice.
+		// the pool once before its replay rather than twice. These are positions in the whole
+		// log, which the relay reads, so they are read on the system store.
 		var cursorAt *time.Time
-		if head, cursorAt, behind, err = eventSubscriptionCheck(ctx, s.deps.Store.Pool, subscription.head, since); err != nil {
+		if head, cursorAt, behind, err = eventSubscriptionCheck(ctx, s.deps.System.Pool, subscription.head, since); err != nil {
 			s.endEventsAfterFailure(ctx, stream, sub, since, eventsEnd{reason: "could not read the event log's head", err: err})
 			return
 		}
@@ -437,7 +438,7 @@ func (s *server) resumeAfterOverflow(ctx context.Context, after int64) (relaySub
 	if err != nil {
 		return relaySubscription{}, eventReplay{}, eventsEnd{reason: "could not subscribe to the event stream relay", err: err}
 	}
-	head, cursorAt, behind, err := eventSubscriptionCheck(ctx, s.deps.Store.Pool, next.head, &after)
+	head, cursorAt, behind, err := eventSubscriptionCheck(ctx, s.deps.System.Pool, next.head, &after)
 	var end eventsEnd
 	switch {
 	case err != nil:

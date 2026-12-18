@@ -48,7 +48,7 @@ func TestTheMentionSenderWritesToItsLoggerAndWithNoneWhereTheDefaultPointsAtEach
 		t.Fatalf("build the pool that names no server: %v", err)
 	}
 	closed.Close()
-	unreachable := Deps{OutboxPublishes: true, Store: &store.Store{Pool: store.NewPool(closed)}}
+	unreachable := oneStore(Deps{OutboxPublishes: true, Store: &store.Store{Pool: store.NewPool(closed)}})
 	const (
 		heldWarn       = "dispatch: a comment mention's send waits behind an earlier event of its owner"
 		ruleReadFailed = "dispatch: read whether a comment mention's recipient must take an earlier event first; the send waits"

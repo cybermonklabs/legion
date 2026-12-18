@@ -1777,6 +1777,7 @@ go_test(
         "reviews_rolling_test.go",
         "reviews_test.go",
         "rewrite_define_test.go",
+        "rls_system_calls_test.go",
         "role_document_kind_test.go",
         "role_holder_clock_test.go",
         "role_holders_proven_other_daemon_test.go",

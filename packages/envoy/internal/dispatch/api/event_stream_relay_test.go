@@ -53,6 +53,7 @@ func secondProcess(t *testing.T, database *store.Store) (http.Handler, *eventStr
 	shutDownAtEnd(t, documentService)
 	deps, err := NewDeps(DepsInput{
 		Store:       second,
+		System:      second,
 		Identity:    headerIdentity(second),
 		AgentTokens: sharedAgentTokens(t, "agent-token"),
 		ServerURL:   "https://dispatch.example",
@@ -688,6 +689,7 @@ func TestARelayGapRereadTakesNoSharedConnectionWhileTheHorizonStandsStill(t *tes
 	handler, database, deps := newTestServer(t, testServerOptions{})
 	// The relay reads through a pool of its own, so its acquires are its alone.
 	deps.Store = storetest.SecondProcess(t, database)
+	deps.System = deps.Store
 	issue := createPlainIssue(t, handler, "TEST")
 	other := createPlainIssue(t, handler, "OTHER")
 	relay, reads, fake := newCountedRelay(t, deps)
@@ -1175,6 +1177,7 @@ func TestARelayReadThatFailsIsReadAgainAfterItsRetryOnItsClock(t *testing.T) {
 	refused := newRefusedAcquires(t, database)
 	held := clocktest.Held()
 	deps.Store, deps.Clock = refused.store, held
+	deps.System = deps.Store
 	relay, _, polls := newCountedRelay(t, deps)
 	var begun atomic.Int32
 	ended := make(chan struct{}, 16)
@@ -1220,7 +1223,7 @@ func TestTheEventFeedHeadWaitsOnThePollClockAndGivesUpAtItsBound(t *testing.T) {
 	database := storetest.Open(t)
 	holdEventWrite(t, database)
 	polls := clocktest.New(time.Now())
-	served := directServer(Deps{Store: database, PollClock: polls})
+	served := directServer(Deps{Store: database, System: database, PollClock: polls})
 	type answer struct {
 		head int64
 		err  error

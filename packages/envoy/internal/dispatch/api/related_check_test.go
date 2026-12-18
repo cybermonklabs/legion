@@ -591,6 +591,7 @@ func TestRelatedCheckMeaningFindsAProjectsItemBeyondOtherProjectsNearerVectors(t
 	})
 	indexDeps := deps
 	indexDeps.Store = indexStore
+	indexDeps.System = indexDeps.Store
 	indexDeps.Embedder = embedder
 
 	suggestions := awaitRelatedCheck(t, directServer(indexDeps), relatedInput{project: "MINE", text: text, viewer: fixedRelatedViewer(everyProjectViewer)})

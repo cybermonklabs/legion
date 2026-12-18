@@ -436,7 +436,8 @@ func RestrictedMember(ctx context.Context, database *store.Store, login string) 
 // resolve, or whose lookup fails (an identity service that cannot answer), is that refusal (err),
 // and so is a caller whose viewer read fails (viewerReadRefusal): the gate writes the refusal and
 // passes nothing on, so no request reaches a handler with a viewer nobody read. resolved is false,
-// with no error, only for a server with no store, which reads no row at all.
+// with no error, only for a server with no system store to resolve its caller on, which reads no
+// row at all.
 func (s *server) requestViewerOf(r *http.Request) (*http.Request, model.Viewer, bool, error) {
 	if lazy, carried := r.Context().Value(requestViewerKey{}).(*lazyViewer); carried && lazy.read.Load() {
 		if lazy.err != nil {
@@ -444,7 +445,7 @@ func (s *server) requestViewerOf(r *http.Request) (*http.Request, model.Viewer, 
 		}
 		return r, lazy.viewer, true, nil
 	}
-	if s.deps.Store == nil || s.deps.Store.Pool == nil {
+	if s.deps.System == nil || s.deps.System.Pool == nil {
 		return r, model.Viewer{}, false, nil
 	}
 	if _, decided := r.Context().Value(resolvedCallerKey{}).(resolvedCaller); !decided {
@@ -631,9 +632,9 @@ func (s *server) holdUntilPrivate(what string, viewerOf func(*http.Request) (*ht
 // behind it reads the viewer r carries (roomReadBy, viewerAt), so an upgrade resolves its viewer
 // once. A sign-in it cannot read, or that names nobody, is a signInFailure, which the document
 // socket refuses as its service refuses a sign-in that does not resolve (refuseDocumentSocket).
-// resolved is false for a server with no Identity or no store.
+// resolved is false for a server with no Identity or no system store.
 func (s *server) browserViewer(r *http.Request) (*http.Request, model.Viewer, bool, error) {
-	if s.deps.Identity == nil || s.deps.Store == nil {
+	if s.deps.Identity == nil || s.deps.System == nil {
 		return r, model.Viewer{}, false, nil
 	}
 	login, err := s.deps.Identity.Login(r)

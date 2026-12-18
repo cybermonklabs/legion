@@ -269,7 +269,7 @@ func (h *deliveryHub) recompute(g *hubGeneration, view *deliveryView, cause stri
 // read may have passed an issue's row before its event committed. A view that shows no such list
 // reads none: the set decides the marks of those views alone (showsIssue).
 func (h *deliveryHub) read(g *hubGeneration, view *deliveryView, spec deliveryLiveSpec, epoch int64) (deliveryViewRead, error) {
-	ctx, pool := g.readContext(), h.server.deps.Store.Pool
+	ctx, pool := g.readContext(), h.server.deps.System.Pool
 	classes := spec.classes()
 	var read deliveryViewRead
 	started := time.Now()
@@ -324,7 +324,7 @@ func (h *deliveryHub) read(g *hubGeneration, view *deliveryView, spec deliveryLi
 // configured one and not the other still shows the board. A project that does not exist is
 // loadProject's refusal, as GET /api/v1/projects/{key}/legion/board answers it.
 func (h *deliveryHub) readLegionBoardView(ctx context.Context, spec deliveryLiveSpec, now time.Time, read *deliveryViewRead) (any, error) {
-	if _, err := h.server.loadProject(ctx, h.server.deps.Store.Pool, spec.project); err != nil {
+	if _, err := h.server.loadProject(ctx, h.server.deps.System.Pool, spec.project); err != nil {
 		return nil, err
 	}
 	board, err := h.server.readLegionBoard(ctx, spec.project, now)
@@ -362,7 +362,7 @@ func (h *deliveryHub) readLegionIssueView(ctx context.Context, spec deliveryLive
 // readPipelineView is a pipeline view's read: the delivery settings and the runs, jobs and merges
 // of the seven days ending on its at, or on the present for a view that names none.
 func (h *deliveryHub) readPipelineView(ctx context.Context, spec deliveryLiveSpec, now time.Time, read *deliveryViewRead) (any, error) {
-	pool := h.server.deps.Store.Pool
+	pool := h.server.deps.System.Pool
 	var err error
 	if read.settings, err = delivery.GetSettings(ctx, pool); err != nil {
 		return nil, err
@@ -390,7 +390,7 @@ func (h *deliveryHub) readPipelineView(ctx context.Context, spec deliveryLiveSpe
 // of its window and facets, and, where that population is labeled, the ancestors of every issue
 // it names.
 func (h *deliveryHub) readDeliveryView(ctx context.Context, spec deliveryLiveSpec, now time.Time, read *deliveryViewRead) (any, error) {
-	pool := h.server.deps.Store.Pool
+	pool := h.server.deps.System.Pool
 	var err error
 	if read.settings, err = delivery.GetSettings(ctx, pool); err != nil {
 		return nil, err

@@ -301,7 +301,7 @@ func TestAClearWhoseWriteWaitedBehindASideQuestionSendKeepsTheSentQuestion(t *te
 	}
 	callStore, pid := oneConnectionStore(t, rig.served.deps)
 	deps := rig.served.deps
-	deps.Store = callStore
+	deps.Store, deps.System = callStore, callStore
 	callServer := directServer(deps)
 	cleared := make(chan error, 1)
 	go func() {

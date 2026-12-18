@@ -1,0 +1,13 @@
+kind: Changed
+body: |-
+  Dispatch's API names its system store beside its request store (`api.Deps.System`, set from
+  `routes.AppContextOptions.System`). The server's own work runs on it: the event stream relay, the
+  delivery hub, the test hooks' fan-out, the boot's parent status fix and ask repair, the ask
+  repair's loop and the merge bot's reader and comments. So do the reads a request makes of the
+  deployment's own state: the caller's personal token and viewer, the fills' done flags, the search
+  indexes and the lens catalogue. In this release `envoy-dispatch` names the same store for both, so
+  no answer changes. `api.NewDeps` refuses, and `api.Register` panics on, a Store with no system
+  store beside it.
+time: 2026-12-18T19:09:04Z
+custom:
+  Issue: INFRA-6168

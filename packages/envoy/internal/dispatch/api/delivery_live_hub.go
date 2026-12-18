@@ -74,7 +74,7 @@ func (h *deliveryHub) Subscribe(conn deliveryLiveConn, frame deliverySubscriptio
 			return false
 		}
 		// Read before the hub's lock, which no database read is made under.
-		oldest, err := delivery.OldestChangeSeq(poolguard.WithTransactionTracking(h.lifetime), h.server.deps.Store.Pool)
+		oldest, err := delivery.OldestChangeSeq(poolguard.WithTransactionTracking(h.lifetime), h.server.deps.System.Pool)
 		switch {
 		case err != nil:
 			slog.Warn("dispatch: delivery live resume answers a snapshot: read the oldest kept change", "error", err)
@@ -477,12 +477,13 @@ var deliveryLivePresets = []int{7, 14, 28, 84}
 var deliveryReconciledSources = []string{"prs", "runs", "ci"}
 
 // newDeliveryHub is the hub of s's open pages, on s's event stream relay. Nothing runs until the
-// first Subscribe, which starts a generation on lifetime.
+// first Subscribe, which starts a generation on lifetime. The hub is the server's own work: it
+// listens and reads on the system store (Deps.System), for every open page at once.
 func newDeliveryHub(s *server, lifetime context.Context, clock hubClock) *deliveryHub {
 	return &deliveryHub{
 		server: s, clock: clock, lifetime: lifetime,
 		dial: func(ctx context.Context) (*pgx.Conn, error) {
-			return s.deps.Store.Pool.Listener(ctx)
+			return s.deps.System.Pool.Listener(ctx)
 		},
 	}
 }

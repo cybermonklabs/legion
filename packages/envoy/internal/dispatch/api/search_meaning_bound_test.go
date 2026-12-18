@@ -249,6 +249,7 @@ func TestMeaningScanUsesBM25SettingsOnlyForPresentSearch(t *testing.T) {
 		config.ConnConfig.RuntimeParams["enable_seqscan"] = "on"
 	})
 	deps.Store = database
+	deps.System = deps.Store
 	ctx := context.Background()
 	served := directServer(deps)
 	cut := databaseCut(t, database)

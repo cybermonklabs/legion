@@ -231,7 +231,7 @@ func proveOpenAPIDocument(t *testing.T, head string) {
 				recorder := httptest.NewRecorder()
 				request := httptest.NewRequest(http.MethodGet, devSignInOrigin+liveOpenAPIPath, nil)
 				request.RemoteAddr = "127.0.0.1:12345"
-				routerFor(t, boot, routes.AppContextOptions{Store: database, ServerURL: devSignInOrigin}).ServeHTTP(recorder, request)
+				routerFor(t, boot, routes.AppContextOptions{Store: database, System: database, ServerURL: devSignInOrigin}).ServeHTTP(recorder, request)
 				if recorder.Code != http.StatusOK {
 					t.Fatalf("in-process document = %d: %.512s", recorder.Code, recorder.Body.Bytes())
 				}

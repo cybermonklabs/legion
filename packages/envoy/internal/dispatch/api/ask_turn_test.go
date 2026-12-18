@@ -306,6 +306,7 @@ func oneConnectionHandler(t *testing.T, deps Deps) (http.Handler, uint32) {
 	callStore, pid := oneConnectionStore(t, deps)
 	callDeps := deps
 	callDeps.Store = callStore
+	callDeps.System = callDeps.Store
 	mux := http.NewServeMux()
 	testcleanup.Add(t, Register(mux, t.Context(), callDeps).Wait)
 	return mux, pid

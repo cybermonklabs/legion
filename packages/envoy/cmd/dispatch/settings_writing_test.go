@@ -137,7 +137,7 @@ func writingSettingCases() map[string]func(t *testing.T) {
 			t.Fatalf("no group: Rewrite and Define %v (%v), want none", rewriteDefine, err)
 		}
 		database := storetest.Open(t)
-		handler := routerFor(t, boot, routes.AppContextOptions{RewriteDefine: rewriteDefine, Store: database})
+		handler := routerFor(t, boot, routes.AppContextOptions{RewriteDefine: rewriteDefine, Store: database, System: database})
 		ask := openAsk(t, handler, database)
 		for _, c := range []struct {
 			target string

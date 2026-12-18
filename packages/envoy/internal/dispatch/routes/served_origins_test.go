@@ -213,6 +213,7 @@ func whoamiRouter(t *testing.T, configure func(*AppContextOptions)) http.Handler
 	t.Helper()
 	handler, _ := newTestRouterWith(t, func(options *AppContextOptions) {
 		options.Store = storetest.Open(t)
+		options.System = options.Store
 		configure(options)
 	})
 	return handler

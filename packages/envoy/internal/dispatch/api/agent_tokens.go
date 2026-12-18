@@ -413,14 +413,15 @@ func (s *server) revokeAgentTokenOf(ctx context.Context, id, owner string) (bool
 // read-only gate holds to the read class: its scopes are the person scope where the row holds it,
 // and never read, which marks the credential and is no scope a route can require. A token's use is
 // written to its own row at most once a minute, so a busy agent costs its row one write a minute
-// rather than one a request.
+// rather than one a request. Both statements run on the system store: they resolve the caller,
+// before any viewer is read for it.
 func (s *server) personalTokenActor(ctx context.Context, plaintext string) (model.Actor, error) {
 	hash := sha256.Sum256([]byte(plaintext))
 	var id, name, owner string
 	var scopes []string
 	var revokedAt *time.Time
 	var readOnly bool
-	err := s.deps.Store.Pool.QueryRow(ctx, `
+	err := s.deps.System.Pool.QueryRow(ctx, `
 		select id::text, name, owner, scopes, revoked_at, false
 		from agent_tokens
 		where token_hash = $1
@@ -443,7 +444,7 @@ func (s *server) personalTokenActor(ctx context.Context, plaintext string) (mode
 	if readOnly {
 		recordUse = `update agent_read_tokens ` + agentTokenUse
 	}
-	if _, err := s.deps.Store.Pool.Exec(ctx, recordUse, hash[:]); err != nil {
+	if _, err := s.deps.System.Pool.Exec(ctx, recordUse, hash[:]); err != nil {
 		return model.Actor{}, fmt.Errorf("record agent token use: %w", err)
 	}
 	// The token's own row says what it may do, and it names the credential that acted: the

@@ -23,9 +23,10 @@ type MergeBotTeller struct{ s *server }
 
 var _ mergebot.Teller = (*MergeBotTeller)(nil)
 
-// NewMergeBotTeller uses the same dependencies and comment write path as the API.
+// NewMergeBotTeller uses the same dependencies and comment write path as the API. It writes for
+// the merge bot's loop, the server's own work, so through deps' system store (systemWork).
 func NewMergeBotTeller(deps Deps) *MergeBotTeller {
-	return &MergeBotTeller{s: &server{deps: deps}}
+	return &MergeBotTeller{s: &server{deps: deps.systemWork()}}
 }
 
 // Tell records a departure even when it has no issue. A failed comment leaves

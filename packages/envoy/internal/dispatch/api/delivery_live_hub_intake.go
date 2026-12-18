@@ -116,7 +116,7 @@ func (h *deliveryHub) seedEvents(g *hubGeneration) {
 			feed, err := h.server.eventRelay.subscribe(g.readContext(), deliveryHubFeedBuffer)
 			var p0 map[string]struct{}
 			if err == nil {
-				if p0, err = delivery.OpenP0Keys(g.readContext(), h.server.deps.Store.Pool); err != nil {
+				if p0, err = delivery.OpenP0Keys(g.readContext(), h.server.deps.System.Pool); err != nil {
 					feed.cancel()
 				}
 			}
@@ -159,7 +159,7 @@ func (h *deliveryHub) applyFeed(g *hubGeneration, taken hubEventFeed) {
 // its end, whose ReadAt is the hub's clock as it stood before the read.
 func (h *deliveryHub) readChangeCursor(g *hubGeneration) bool {
 	checked := h.clock.Now()
-	head, err := delivery.ChangesHead(g.readContext(), h.server.deps.Store.Pool)
+	head, err := delivery.ChangesHead(g.readContext(), h.server.deps.System.Pool)
 	if err != nil {
 		if g.ctx.Err() == nil {
 			slog.Warn("dispatch: delivery live hub could not read where the change log stands; retrying", "error", err)
@@ -196,7 +196,7 @@ func (h *deliveryHub) catchUp(g *hubGeneration) {
 // reading, and a full page moves the cursor and leaves its ReadAt where it stood
 // (delivery.ChangeCursor and its Through).
 func (h *deliveryHub) catchUpChanges(g *hubGeneration) error {
-	ctx, pool := g.readContext(), h.server.deps.Store.Pool
+	ctx, pool := g.readContext(), h.server.deps.System.Pool
 	if _, err := delivery.DrainPending(ctx, pool); err != nil {
 		return err
 	}

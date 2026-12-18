@@ -603,6 +603,7 @@ func TestShutdownWaitsForDeliveryWorkBeforeClosingThePool(t *testing.T) {
 	defer stop()
 	appCtx, err := appContextFor(t, resolveWith(t, nil), routes.AppContextOptions{
 		Store: database, Docs: documentService, Events: broker, Lifetime: lifetime,
+		System: database,
 	})
 	if err != nil {
 		t.Fatalf("build the router: %v", err)
@@ -716,6 +717,7 @@ func TestShutdownWaitsForTheOutboxToReleaseThePublisherHold(t *testing.T) {
 	defer stop()
 	appCtx, err := appContextFor(t, resolveWith(t, nil), routes.AppContextOptions{
 		Store: database, Docs: documentService, Events: broker, Lifetime: lifetime,
+		System: database,
 	})
 	if err != nil {
 		t.Fatalf("build the router: %v", err)

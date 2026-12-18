@@ -20,7 +20,7 @@ func TestABootWithNoSignInServesAgentsAndRefusesBrowserSignIn(t *testing.T) {
 		t.Fatalf("no sign-in setting: SignInIssuer = %q, err = %v, want a boot with no sign-in", boot.SignInIssuer, err)
 	}
 
-	handler := routerFor(t, boot, routes.AppContextOptions{Store: storetest.Open(t)})
+	handler := routerFor(t, boot, oneStore(routes.AppContextOptions{Store: storetest.Open(t)}))
 	if response := whoamiAs(handler, "agent-token", ""); !answersSharedToken(response) {
 		t.Errorf("GET /api/v1/whoami with the agent token answered %d %s, want 200 naming an agent", response.Code, response.Body.String())
 	}
@@ -50,7 +50,7 @@ func TestABootWithNoSignInRefusesACookieIssuedWhileSignInWasOn(t *testing.T) {
 		t.Fatalf("resolve boot config: %v", err)
 	}
 
-	handler := routerFor(t, boot, routes.AppContextOptions{Store: storetest.Open(t)})
+	handler := routerFor(t, boot, oneStore(routes.AppContextOptions{Store: storetest.Open(t)}))
 	request := signedIn(t, httptest.NewRequest(http.MethodGet, "http://dispatch.test/api/v1/whoami", nil), "someone@example.com")
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, request)
