@@ -5356,6 +5356,16 @@
       "name": "Workflow.Faults.MergedRejection.copy_keeps",
       "module": "Cores.Workflow.Faults.MergedRejection",
       "test": "TestLean_Faults_MergedRejection_copy_keeps"
+    },
+    {
+      "name": "Workflow.Faults.SilentRound.openRoundRule",
+      "module": "Cores.Workflow.Faults.SilentRound",
+      "test": "TestLean_Faults_SilentRound_openRoundRule"
+    },
+    {
+      "name": "Workflow.Faults.SilentRound.facts",
+      "module": "Cores.Workflow.Faults.SilentRound",
+      "test": "TestLean_Faults_SilentRound_facts"
     }
   ],
   "faults": [
@@ -7035,6 +7045,16 @@
       "test": "TestLean_Faults_MergedStands_refutes_pull_request",
       "valid": "Workflow.Faults.MergedStands.controls",
       "valid_test": "TestLean_Faults_MergedStands_controls"
+    },
+    {
+      "id": "review-round-answers-nothing-silent",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.SilentRound",
+      "refutes": "Workflow.Faults.SilentRound.openRoundRule",
+      "witness": "Workflow.Faults.SilentRound.refutes_open",
+      "test": "TestLean_Faults_SilentRound_refutes_open",
+      "valid": "Workflow.Faults.SilentRound.controls",
+      "valid_test": "TestLean_Faults_SilentRound_controls"
     }
   ]
 }

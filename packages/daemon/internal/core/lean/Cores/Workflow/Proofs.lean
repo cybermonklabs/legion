@@ -8508,10 +8508,10 @@ def conflicting : State :=
     pullRequest := { (reviewing default).pullRequest with conflictingHead := "h2" } }
 
 /-- Group 3: the reviewer's completion at the conflicting head defers a technical read; its round is stuck undecided
-on the issue's own pull request, and the step's one effect is read_merge_state. -/
+on the issue's own pull request, so the step opens the round (LEGION 2026-12-17 23:07Z) and reads the merge state. -/
 theorem valid_report_advances_coverage_13 :
     Valid conflicting reviewer ∧ DeferredRound conflicting 200 reviewer ∧
-    ((step conflicting (NewReport 200 reviewer)).2.map fun f => f.kind) = [EffectReadMergeState] := by
+    ((step conflicting (NewReport 200 reviewer)).2.map fun f => f.kind) = [EffectRound, EffectReadMergeState] := by
   decide
 
 /-- Group 4: on the attesting plan `gated`, the tester's valid pass at the last step of a task that merges is held
@@ -8587,12 +8587,12 @@ theorem valid_report_advances_coverage_19 :
   decide +kernel
 
 /-- Clause 21: on an attesting plan, the reviewer's completion at the head GitHub reports conflicting defers a
-technical read, and the step's one effect is read_merge_state. -/
+technical read, so the step opens the round (LEGION 2026-12-17 23:07Z) and reads the merge state. -/
 theorem valid_report_advances_coverage_21 :
     Valid { conflicting with attests := true } reviewer ∧ ¬ LateReviewed { conflicting with attests := true } reviewer ∧
     DeferredRoundAttest { conflicting with attests := true } 200 reviewer ∧
     ((step { conflicting with attests := true } (NewReport 200 reviewer)).2.map fun f => f.kind) =
-      [EffectReadMergeState] := by
+      [EffectRound, EffectReadMergeState] := by
   decide +kernel
 
 /-- An attesting task `d` tests input `a`, which passed after implementation and testing. -/
@@ -8674,7 +8674,8 @@ theorem valid_report_advances_coverage_26 :
     ¬ LateReviewed reviewHeadGap reviewHeadGapReport ∧
     ReviewAttestRefused reviewHeadGap 200 reviewHeadGapReport ∧
     ¬ PassingStep reviewHeadGap 200 reviewHeadGapReport ∧
-    ((step reviewHeadGap (NewReport 200 reviewHeadGapReport)).2.map (·.kind)) = [EffectReadInputs, EffectJoin] := by
+    ((step reviewHeadGap (NewReport 200 reviewHeadGapReport)).2.map (·.kind)) =
+      [EffectRound, EffectReadInputs, EffectJoin] := by
   decide +kernel
 
 /-- The same heads and inputs, but the reviewer requests changes at h2. -/
@@ -8687,7 +8688,8 @@ theorem valid_report_advances_coverage_27 :
     ¬ LateReviewed rejectHeadGap reviewHeadGapReport ∧
     ReviewRejectRefused rejectHeadGap 200 reviewHeadGapReport ∧
     ¬ FailedAttest rejectHeadGap 200 reviewHeadGapReport ∧
-    ((step rejectHeadGap (NewReport 200 reviewHeadGapReport)).2.map (·.kind)) = [EffectReadInputs, EffectJoin] := by
+    ((step rejectHeadGap (NewReport 200 reviewHeadGapReport)).2.map (·.kind)) =
+      [EffectRound, EffectReadInputs, EffectJoin] := by
   decide +kernel
 
 end Coverage
