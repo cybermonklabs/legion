@@ -98,6 +98,51 @@
       "name": "Notice.noticeRun_get_put",
       "module": "Cores.Notice.Wire",
       "test": "TestLean_noticeRun_get_put"
+    },
+    {
+      "name": "Notice.ConflictRows.live_reached",
+      "module": "Cores.Notice.ConflictRows",
+      "test": "TestLean_ConflictRows_live_reached"
+    },
+    {
+      "name": "Notice.ConflictRows.not_delivered_publishes_again",
+      "module": "Cores.Notice.ConflictRows",
+      "test": "TestLean_ConflictRows_not_delivered_publishes_again"
+    },
+    {
+      "name": "Notice.ConflictRows.holder_refusal_to_controller",
+      "module": "Cores.Notice.ConflictRows",
+      "test": "TestLean_ConflictRows_holder_refusal_to_controller"
+    },
+    {
+      "name": "Notice.ConflictRows.denied_to_controller",
+      "module": "Cores.Notice.ConflictRows",
+      "test": "TestLean_ConflictRows_denied_to_controller"
+    },
+    {
+      "name": "Notice.ConflictRows.no_session_to_controller",
+      "module": "Cores.Notice.ConflictRows",
+      "test": "TestLean_ConflictRows_no_session_to_controller"
+    },
+    {
+      "name": "Notice.ConflictRows.released_delivers_and_starts",
+      "module": "Cores.Notice.ConflictRows",
+      "test": "TestLean_ConflictRows_released_delivers_and_starts"
+    },
+    {
+      "name": "Notice.ConflictRows.paused_to_controller",
+      "module": "Cores.Notice.ConflictRows",
+      "test": "TestLean_ConflictRows_paused_to_controller"
+    },
+    {
+      "name": "Notice.ConflictRows.paused_with_controller_to_outage",
+      "module": "Cores.Notice.ConflictRows",
+      "test": "TestLean_ConflictRows_paused_with_controller_to_outage"
+    },
+    {
+      "name": "Notice.ConflictRows.pause_order",
+      "module": "Cores.Notice.ConflictRows",
+      "test": "TestLean_ConflictRows_pause_order"
     }
   ],
   "faults": [
