@@ -37,10 +37,13 @@ import (
 // retroRunningTree is the root of a tree the workflow still runs, and retroClosedChild its child
 // a close took out of the workflow on its second run: the issue a retro after a close runs on
 // when its tree goes on working. The start of that retro runs where a phase start finishes
-// without acting, since the child stands in no phase and out of the workflow.
+// without acting, since the child stands in no phase and out of the workflow. The root carries
+// Legion's label (HandedOver), as every root admission records does: a root in the workflow
+// without it stops every issue below it (record's ancestorStoppedColumn), so the child's start
+// would wait for it to come back.
 func retroRunningTree() record.Issue {
 	return record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION",
-		Tree: "LEGION-208", Title: "root", Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "U"}
+		Tree: "LEGION-208", Title: "root", Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "U", HandedOver: true}
 }
 
 func retroClosedChild() record.Issue {
