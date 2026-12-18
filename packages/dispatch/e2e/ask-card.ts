@@ -223,22 +223,24 @@ export interface Hand {
  *  viewport of the project's device as it is, which nothing resizes. */
 export type SurfaceScreen = "desktop" | "phone";
 
-/** Opens `surface` on `seeded`'s question on `screen`, at 1440 px unless it is the phone's, and
- *  waits for its card. An Inbox row is a row of the Inbox's drawer, the one Inbox that draws each
- *  row as its own card: below 1280 px the Inbox page's row names the ask alone, and the reading
- *  view it opens draws the card as the reading pane does. On a phone the drawer covers the
- *  screen and keeps its cards; the reading pane and the reply thread are the reading view the
- *  address opens in place of the list; and the margin is a sheet over the document, which this
- *  opens. The thread record is the new issue page's, which this turns on for alice in the
- *  page's context before it loads. A surface that draws no card on `screen` fails here, named. */
+/** Opens `surface` on `seeded`'s question on `screen`, at 1440 px, or `width`, unless it is the
+ *  phone's, and waits for its card. An Inbox row is a row of the Inbox's drawer, the one Inbox
+ *  that draws each row as its own card: below 1280 px the Inbox page's row names the ask alone,
+ *  and the reading view it opens draws the card as the reading pane does. On a phone the drawer
+ *  covers the screen and keeps its cards; the reading pane and the reply thread are the reading
+ *  view the address opens in place of the list; and the margin is a sheet over the document,
+ *  which this opens. The thread record is the new issue page's, which this turns on for alice in
+ *  the page's context before it loads. A surface that draws no card on `screen` fails here,
+ *  named. */
 export async function openSurface(
   page: Page,
   surface: Surface,
   seeded: Seeded,
-  screen: SurfaceScreen = "desktop"
+  screen: SurfaceScreen = "desktop",
+  { width = 1440 }: { width?: number } = {}
 ): Promise<Hand> {
   const { askId, issueKey } = seeded;
-  if (screen === "desktop") await page.setViewportSize({ height: 900, width: 1440 });
+  if (screen === "desktop") await page.setViewportSize({ height: 900, width });
   const cardSelector = `[data-ask-card="${askId}"]`;
   const drawn = (card: Locator) =>
     expect(card, `the ${surface} draws the question's card on the ${screen}`).toBeVisible();
@@ -464,6 +466,12 @@ export function rewriteRule(
   return { contains, model: REWRITE_DEFINE_MODEL, reply: { chunkMs, delayMs, text } };
 }
 
+/** The block the model's input holds a Rewrite's instructions in (`reviewer/input.go`), which a
+ *  rule's `contains` names so that it answers the run of those instructions alone. */
+export function instructed(instructions: string): string {
+  return `<reader_instructions>\n${instructions}\n</reader_instructions>`;
+}
+
 /** The stand-in's definition of `words` for any Define, citing `links`. */
 export function defineRule(
   words: string,
@@ -566,7 +574,13 @@ export function editsOf(events: readonly unknown[], askId: string): RewriteEdit[
 
 /** The items of the menu the card's split button opens by its chevron (`AskBody`'s
  *  `menuGroups`), by their `data-ask-menu-item`. */
-export type MenuItemId = "ask-back" | "decline" | "define" | "hand-on" | "rewrite";
+export type MenuItemId =
+  | "ask-back"
+  | "decline"
+  | "define"
+  | "hand-on"
+  | "rewrite"
+  | "rewrite-with-instructions";
 
 /** Presses the item `item` of the menu the split button on `card` opens by its chevron, as a
  *  reader does with the pointer. */

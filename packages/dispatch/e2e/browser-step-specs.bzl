@@ -25,6 +25,7 @@ E2E_CLOCK_SPECS = [
 E2E_OTHER_STEP_SPECS = [
     "e2e/answer-parties.bus.e2e.ts",
     "e2e/ask-card-pictures.e2e.ts",
+    "e2e/rewrite-instructions-pictures.e2e.ts",
     "e2e/github-line-snippets.e2e.ts",
     "e2e/issue-page-view-ack.e2e.ts",
     "e2e/visual.e2e.ts",
