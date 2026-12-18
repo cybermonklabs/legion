@@ -234,8 +234,9 @@ func TestUndrivenDirectOwnerWaitsStayOutsideTheirTransactions(t *testing.T) {
 	t.Run("undeliverable-mention", testHeldUndeliverableMention)
 	t.Run("withdrawals", testHeldWithdrawals)
 	t.Run("ask-rewrite/startAskRewrite", testHeldRewriteStart)
-	t.Run("ask-rewrite/applyAskRewritePrepared", func(t *testing.T) { testHeldRewriteWrite(t, false) })
-	t.Run("ask-rewrite/writeAskRewriteFailure", func(t *testing.T) { testHeldRewriteWrite(t, true) })
+	t.Run("ask-rewrite/writeRunRewritePrepared", func(t *testing.T) { testHeldRewriteWrite(t, rewriteFirstWrite) })
+	t.Run("ask-rewrite/applyAskRewriteRefine", func(t *testing.T) { testHeldRewriteWrite(t, rewriteRefineWrite) })
+	t.Run("ask-rewrite/writeAskRewriteFailure", func(t *testing.T) { testHeldRewriteWrite(t, rewriteFailureWrite) })
 	t.Run("closed-issue-asks", testHeldClosedIssueAskSweep)
 	t.Run("issue-ask-repair", testHeldIssueAskRepair)
 	t.Run("parent-status-fix", testHeldParentStatusFix)
@@ -386,11 +387,36 @@ func testHeldRewriteStart(t *testing.T) {
 	}
 }
 
-func testHeldRewriteWrite(t *testing.T, failed bool) {
+func testHeldRewriteWrite(t *testing.T, write rewriteRunWrite) {
 	fixture := newItemRowFixture(t, testServerOptions{settle: time.Hour}, "Write a rewrite after a hold", "A spec.\n")
 	id := createSessionAsk(t, fixture.handler, fixture.issueKey, "Which region?")
 	call, pid := oneConnectionServer(t, fixture.deps)
-	ctx := context.Background()
+	run, check := readyRewriteRunWrite(t, context.Background(), call, fixture, id, write)
+	got, samples := storetest.HoldPastTries(t, fixture.database, pid, storetest.HeldOwner(store.IssueOwner(fixture.issueKey), store.OwnerHoldStatement), run)
+	samples.RequireOutside(t, store.OwnerHoldStatement)
+	if got != nil {
+		t.Fatal(got)
+	}
+	check()
+}
+
+// rewriteRunWrite is one of the writes a person's Rewrite's run makes into its ask under the ask's
+// owner: its first rewrite (applyAskRewrite), the refine that read the asking session's answer
+// over that first rewrite (applyAskRewriteRefine), or its failure (writeAskRewriteFailure).
+type rewriteRunWrite int
+
+const (
+	rewriteFirstWrite rewriteRunWrite = iota
+	rewriteRefineWrite
+	rewriteFailureWrite
+)
+
+// readyRewriteRunWrite stores a run of alice's Rewrite of the ask id as rewriting, and for the
+// refine writes the run's first rewrite through call too. It answers write, through call on ctx,
+// as one call that fails where it refused or wrote nothing, and a check of what it left: the run's
+// state, the ask's question, and whether the run's row holds a refine.
+func readyRewriteRunWrite(t *testing.T, ctx context.Context, call *server, fixture itemRowFixture, id string, write rewriteRunWrite) (func() error, func()) {
+	t.Helper()
 	ask, err := call.loadAsk(ctx, fixture.database.Pool, id)
 	if err != nil {
 		t.Fatal(err)
@@ -403,33 +429,69 @@ func testHeldRewriteWrite(t *testing.T, failed bool) {
 	if _, err := fixture.database.Pool.Exec(ctx, `insert into ask_rewrites (ask_id, run, state, asked_by, original) values ($1, $2, 'rewriting', '{"kind":"user","id":"alice"}', $3)`, id, run.run, original); err != nil {
 		t.Fatal(err)
 	}
-	got, samples := storetest.HoldPastTries(t, fixture.database, pid, storetest.HeldOwner(store.IssueOwner(fixture.issueKey), store.OwnerHoldStatement), func() error {
-		if failed {
+	read := reviewer.Text{Body: ask.Question, Options: ask.Options, Multiple: ask.Multiple}
+	first := read
+	first.Body = "Which deployment region should we use?"
+	edit := model.AskRewriteEdit{By: model.RewriteByPerson, AskedBy: run.person}
+	question := first.Body
+	var applied askRewriteWrite
+	if write == rewriteRefineWrite {
+		var reason string
+		if applied, reason, err = call.applyAskRewrite(ctx, run, read, first, edit); err != nil || reason != "" || applied.at.IsZero() {
+			t.Fatalf("the run's first rewrite = %+v, %q, %v", applied, reason, err)
+		}
+		question = "Which deployment region should the service run in?"
+	}
+	do := func() error {
+		var (
+			written askRewriteWrite
+			reason  string
+			err     error
+		)
+		switch write {
+		case rewriteFailureWrite:
 			return call.writeAskRewriteFailure(ctx, run, "The model refused the rewrite.")
+		case rewriteRefineWrite:
+			refined := first
+			refined.Body = question
+			refine := model.AskRewriteEdit{By: model.RewriteByPerson, AskedBy: run.person, AgentAnswer: true, Original: &applied.original}
+			written, reason, err = call.applyAskRewriteRefine(ctx, run, applied, refined, refine)
+		default:
+			written, reason, err = call.applyAskRewrite(ctx, run, read, first, edit)
 		}
-		read := reviewer.Text{Body: ask.Question, Options: ask.Options, Multiple: ask.Multiple}
-		rewrite := read
-		rewrite.Body = "Which deployment region should we use?"
-		reason, err := call.applyAskRewrite(ctx, run, read, rewrite, model.AskRewriteEdit{By: model.RewriteByPerson, AskedBy: run.person})
-		if err == nil && reason != "" {
-			err = fmt.Errorf("rewrite refused: %s", reason)
+		switch {
+		case err != nil:
+			return err
+		case reason != "":
+			return fmt.Errorf("rewrite refused: %s", reason)
+		case written.at.IsZero():
+			return errors.New("the rewrite wrote nothing")
 		}
-		return err
-	})
-	samples.RequireOutside(t, store.OwnerHoldStatement)
-	if got != nil {
-		t.Fatal(got)
+		return nil
 	}
-	want := "rewritten"
-	if failed {
-		want = "failed"
-	} else if question := fixture.askQuestion(t, id); question != "Which deployment region should we use?" {
-		t.Fatalf("rewritten question = %q", question)
+	check := func() {
+		t.Helper()
+		var (
+			state     string
+			refinedAt *time.Time
+		)
+		if err := fixture.database.Pool.QueryRow(context.Background(), `select state, refined_at from ask_rewrites where ask_id = $1`, id).Scan(&state, &refinedAt); err != nil {
+			t.Fatal(err)
+		}
+		if write == rewriteFailureWrite {
+			if state != model.RewriteFailed {
+				t.Fatalf("rewrite state = %q, want %q", state, model.RewriteFailed)
+			}
+			return
+		}
+		if got := fixture.askQuestion(t, id); got != question {
+			t.Fatalf("rewritten question = %q, want %q", got, question)
+		}
+		if state != model.RewriteRewritten || (refinedAt != nil) != (write == rewriteRefineWrite) {
+			t.Fatalf("rewrite state = %q, refined at %v", state, refinedAt)
+		}
 	}
-	var state string
-	if err := fixture.database.Pool.QueryRow(ctx, `select state from ask_rewrites where ask_id = $1`, id).Scan(&state); err != nil || state != want {
-		t.Fatalf("rewrite state = %q, %v, want %q", state, err, want)
-	}
+	return do, check
 }
 
 func testHeldClosedIssueAskSweep(t *testing.T) {

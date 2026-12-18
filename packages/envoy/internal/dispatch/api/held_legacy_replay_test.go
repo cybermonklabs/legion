@@ -15,7 +15,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -258,8 +257,9 @@ func TestEverySeamBesideAnEarlierBuildWaitsForTheBusyRowOutsideItsTransaction(t 
 	})
 	t.Run("sweep/settleUndeliverableMention", testEarlierBuildUndeliverableMention)
 	t.Run("ask-repair/repairIssueAsksOf", testEarlierBuildIssueAskRepair)
-	t.Run("ask-rewrite/applyAskRewrite", func(t *testing.T) { testEarlierBuildRewriteWrite(t, false) })
-	t.Run("ask-rewrite/writeAskRewriteFailure", func(t *testing.T) { testEarlierBuildRewriteWrite(t, true) })
+	t.Run("ask-rewrite/applyAskRewrite", func(t *testing.T) { testEarlierBuildRewriteWrite(t, rewriteFirstWrite) })
+	t.Run("ask-rewrite/applyAskRewriteRefine", func(t *testing.T) { testEarlierBuildRewriteWrite(t, rewriteRefineWrite) })
+	t.Run("ask-rewrite/writeAskRewriteFailure", func(t *testing.T) { testEarlierBuildRewriteWrite(t, rewriteFailureWrite) })
 	t.Run("parent-status-fix/fixParentStatuses", testEarlierBuildParentStatusFix)
 }
 
@@ -692,54 +692,22 @@ func oneConnectionServerAndDocs(t *testing.T, deps Deps) (*server, uint32) {
 	return served, pid
 }
 
-// testEarlierBuildRewriteWrite writes a person's Rewrite of an ask (applyAskRewrite), or its
-// failure (writeAskRewriteFailure), behind the issue's row, on the run's tracked context.
-func testEarlierBuildRewriteWrite(t *testing.T, failed bool) {
+// testEarlierBuildRewriteWrite writes a person's Rewrite of an ask (applyAskRewrite), its refine
+// (applyAskRewriteRefine) or its failure (writeAskRewriteFailure), behind the issue's row, on the
+// run's tracked context.
+func testEarlierBuildRewriteWrite(t *testing.T, write rewriteRunWrite) {
 	fixture := newItemRowFixture(t, testServerOptions{settle: time.Hour, store: earlierBuildStore(t)}, "A rewrite behind an earlier build", "A spec.\n")
 	id := createSessionAsk(t, fixture.handler, fixture.issueKey, "Which region?")
-	// applyAskRewrite's attempt runs under docs.Service.WithPrepared, as the repair's does.
+	// writeRunRewrite's attempt runs under docs.Service.WithPrepared, as the repair's does.
 	call, pid := oneConnectionServerAndDocs(t, fixture.deps)
-	ctx := poolguard.WithTransactionTracking(context.Background())
-	ask, err := call.loadAsk(ctx, fixture.database.Pool, id)
-	if err != nil {
-		t.Fatal(err)
-	}
-	original, err := encodeJSON(askWordingRead(ask))
-	if err != nil {
-		t.Fatal(err)
-	}
-	run := askRewriteRun{askID: id, run: uuid.NewString(), person: model.Actor{Kind: "user", ID: "alice"}}
-	if _, err := fixture.database.Pool.Exec(ctx, `insert into ask_rewrites (ask_id, run, state, asked_by, original) values ($1, $2, 'rewriting', '{"kind":"user","id":"alice"}', $3)`, id, run.run, original); err != nil {
-		t.Fatal(err)
-	}
+	run, check := readyRewriteRunWrite(t, poolguard.WithTransactionTracking(context.Background()), call, fixture, id, write)
 	lock := heldEarlierBuildRow(t, fixture.database, store.IssueOwner(fixture.issueKey))
-	got, samples := storetest.HoldPastTries(t, fixture.database, pid, lock, func() error {
-		if failed {
-			return call.writeAskRewriteFailure(ctx, run, "The model refused the rewrite.")
-		}
-		read := reviewer.Text{Body: ask.Question, Options: ask.Options, Multiple: ask.Multiple}
-		rewrite := read
-		rewrite.Body = "Which deployment region should we use?"
-		reason, err := call.applyAskRewrite(ctx, run, read, rewrite, model.AskRewriteEdit{By: model.RewriteByPerson, AskedBy: run.person})
-		if err == nil && reason != "" {
-			err = fmt.Errorf("rewrite refused: %s", reason)
-		}
-		return err
-	})
+	got, samples := storetest.HoldPastTries(t, fixture.database, pid, lock, run)
 	samples.RequireOutside(t, lock.Statement)
 	if got != nil {
 		t.Fatal(got)
 	}
-	want := "rewritten"
-	if failed {
-		want = "failed"
-	} else if question := fixture.askQuestion(t, id); question != "Which deployment region should we use?" {
-		t.Fatalf("rewritten question = %q", question)
-	}
-	var state string
-	if err := fixture.database.Pool.QueryRow(ctx, `select state from ask_rewrites where ask_id = $1`, id).Scan(&state); err != nil || state != want {
-		t.Fatalf("rewrite state = %q, %v, want %q", state, err, want)
-	}
+	check()
 }
 
 // testEarlierBuildParentStatusFix runs R25's fix (fixParentStatuses) over an open child under a
