@@ -6521,12 +6521,12 @@ func TestIdentifierComparisonsRejectUnexplainedValues(t *testing.T) {
 			first := `time=2026-12-15T09:19:37.861Z level=INFO msg="dispatch: registered this server process" instance=91ab2579-8c79-4d61-8d51-846af89cf2c0` + "\n"
 			second := "a line holding a lone CR \r and a byte \xff as written\n"
 			for _, raw := range []string{first, second} {
-				if err := store.retainStderr("W-reply", raw); err != nil {
+				if _, err := store.retainStderr("W-reply", raw); err != nil {
 					t.Fatal(err)
 				}
 			}
-			if err := store.retainStderr("W/r4 seed", first); err != nil {
-				t.Fatal(err)
+			if kept, err := store.retainStderr("W/r4 seed", first); err != nil || kept != filepath.Join(store.dir, "private-stderr-W_r4_seed-1.log") {
+				t.Fatalf("kept %q, %v: the store must answer the file it wrote", kept, err)
 			}
 			for name, want := range map[string]string{"private-stderr-W-reply-1.log": first, "private-stderr-W-reply-2.log": second, "private-stderr-W_r4_seed-1.log": first} {
 				path := filepath.Join(store.dir, name)
@@ -6544,7 +6544,7 @@ func TestIdentifierComparisonsRejectUnexplainedValues(t *testing.T) {
 			if err := os.WriteFile(filepath.Join(taken.dir, "private-stderr-W-1.log"), nil, 0o600); err != nil {
 				t.Fatal(err)
 			}
-			if err := taken.retainStderr("W", first); err == nil {
+			if _, err := taken.retainStderr("W", first); err == nil {
 				t.Fatal("a stderr the store could not keep in a file of its own must be refused")
 			}
 		})
@@ -9264,8 +9264,9 @@ func (s *identifierPrivateAnswerStore) retain(caseID, comparator string, res *id
 
 // retainStderr keeps raw, the whole stderr of one process of the stack label names, every byte as
 // the process wrote it, in a private-stderr-<label>-<n>.log file, mode 0600, where n counts that
-// label's processes and the label keeps only letters, digits, '.', '_' and '-'.
-func (s *identifierPrivateAnswerStore) retainStderr(label, raw string) error {
+// label's processes and the label keeps only letters, digits, '.', '_' and '-'. It answers the
+// file's path.
+func (s *identifierPrivateAnswerStore) retainStderr(label, raw string) (string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	key := "stderr\x00" + label
@@ -9276,15 +9277,19 @@ func (s *identifierPrivateAnswerStore) retainStderr(label, raw string) error {
 		}
 		return '_'
 	}, label)
-	f, err := os.OpenFile(filepath.Join(s.dir, fmt.Sprintf("private-stderr-%s-%d.log", safe, s.counts[key])), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	path := filepath.Join(s.dir, fmt.Sprintf("private-stderr-%s-%d.log", safe, s.counts[key]))
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
-		return err
+		return "", err
 	}
 	if _, err := f.WriteString(raw); err != nil {
 		_ = f.Close()
-		return err
+		return "", err
 	}
-	return f.Close()
+	if err := f.Close(); err != nil {
+		return "", err
+	}
+	return path, nil
 }
 
 func (inv *identifierDifferenceInventory) protect(values ...string) {

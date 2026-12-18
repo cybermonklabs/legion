@@ -408,12 +408,12 @@ func TestIdentifierRosterExactMembersReachTheStopScan(t *testing.T) {
 // machineListener starts the role's native listener with r4PreparedRosterMachineID on the stack's
 // NATS, records whether it comes up or exits, and when it comes up registers a session through it,
 // so the stack's own listener lists that row with the lone-CR machine id.
-func (r *r4PreparedRosterRun) machineListener(s *r4PreparedStack, binary string) {
+func (r *r4PreparedRosterRun) machineListener(s *r4PreparedStack, input identifierRoleInput) {
 	r.t.Helper()
 	bustest.ProvisionURL(r.t, s.NATSURL, 1)
 	held := cmdtest.HoldPort(r.t)
 	home := r.t.TempDir()
-	cmd := exec.Command(binary)
+	cmd := exec.Command(input.ListenerBin)
 	cmd.Dir = home
 	cmd.Env = []string{
 		"HOME=" + home, "PORT=" + strconv.Itoa(held.Port), "ENVOY_LISTEN_HOST=127.0.0.1",
@@ -423,9 +423,10 @@ func (r *r4PreparedRosterRun) machineListener(s *r4PreparedStack, binary string)
 		"ENVOY_UNPLACEABLE_RETRY_WINDOW=0s", "ENVOY_CONSUMER_NAMES=fixed",
 	}
 	held.Pass(cmd, "ENVOY_LISTEN_FD")
-	proc := &nativeListenerProcess{Process: cmdtest.Start(r.t, "envoy-listener-r4-machine-"+r.obs.Role, cmd), port: held.Port}
+	proc := newNativeListenerProcess(r.t, "r4-machine-"+r.obs.Role, input, s.harness.Rig, cmd, held.Port)
 	client := &http.Client{Timeout: 2 * time.Second}
 	state, exit := "", 0
+	deadline := time.Now().Add(r4PreparedWait)
 	r4PreparedPoll(r.t, r.obs.Role+" lone-CR machine-id listener starting or exiting", r4PreparedWait, func() (string, bool) {
 		select {
 		case <-proc.Exited:
@@ -435,6 +436,11 @@ func (r *r4PreparedRosterRun) machineListener(s *r4PreparedStack, binary string)
 		}
 		resp, err := client.Get(proc.url("/healthz"))
 		if err != nil {
+			// A read at the poll's bound is its last: one that timed out ends the poll as every
+			// timed-out call to a listener ends.
+			if !time.Now().Before(deadline) && identifierFailedListenerCall(r.t, http.MethodGet, proc.url("/healthz"), err) {
+				r.t.FailNow()
+			}
 			return err.Error(), false
 		}
 		body, _ := io.ReadAll(resp.Body)
@@ -451,7 +457,11 @@ func (r *r4PreparedRosterRun) machineListener(s *r4PreparedStack, binary string)
 	if state != "healthy" {
 		return
 	}
-	r.t.Cleanup(func() { proc.Terminate(r.t) })
+	r.t.Cleanup(func() {
+		if !proc.dumpSent.Load() {
+			proc.Terminate(r.t)
+		}
+	})
 	const sessionID = "r4p-roster-exact-machine"
 	body := map[string]any{
 		"session_id": sessionID, "dir": "/work/" + sessionID, "host": "r4-host", "title": "R4 " + sessionID,
@@ -902,7 +912,7 @@ func r4PreparedRosterObserve(t *testing.T, h *identifierRefusalsHarness, role, w
 	run.claim(a, "clean", "r4p-roster-plain", "r4-roster-role")
 	run.claim(a, "lone-cr", "r4p-roster-plain", r4PreparedRosterLoneRole)
 	if name == "exact-members" {
-		run.machineListener(a, writer.Input.ListenerBin)
+		run.machineListener(a, writer.Input)
 	}
 	ctx := context.Background()
 

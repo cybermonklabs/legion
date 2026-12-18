@@ -1400,7 +1400,7 @@ func r4NativeStartEphemeralStack(t *testing.T, opts r4NativeEphemeralOpts) *r4Na
 	var listenerProxy *identifierListenerProxy
 	envoyURL := opts.CustomEnvoyURL
 	if !opts.NoListener && envoyURL == "" {
-		listener = startNativeListenerProcess(t, opts.Role, opts.Input.ListenerBin, listenerNATS, opts.Rig.issuerURL)
+		listener = startNativeListenerProcess(t, opts.Role, opts.Input, listenerNATS, opts.Rig)
 		faultProxy = r4NativeNewFaultProxy(t, listener.url(""))
 		listenerProxy = startIdentifierListenerProxy(t, faultProxy.URL())
 		envoyURL = listenerProxy.URL()

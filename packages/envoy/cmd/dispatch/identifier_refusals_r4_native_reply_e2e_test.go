@@ -81,6 +81,9 @@ func r4NativeReadRefreshFailed(text string) bool {
 // r4NativeRoleRig is one build's stack for a role case, with role's claim naming holder, and what
 // its fault proxy does with the listener calls Dispatch makes for that role.
 type r4NativeRoleRig struct {
+	// t is the test the rig was started in, which a forward of a role read to the listener that
+	// times out fails (identifierFailedListenerCall).
+	t      *testing.T
 	eph    *r4NativeEphemeralStack
 	role   string
 	holder string
@@ -126,7 +129,7 @@ func r4NativeStartRoleRig(t *testing.T, h *identifierRefusalsHarness, name strin
 			"DISPATCH_TEST_MAINTENANCE_SWEEP_INTERVAL": "1h",
 		},
 	})
-	rr := &r4NativeRoleRig{eph: eph, role: role, holder: holder}
+	rr := &r4NativeRoleRig{t: t, eph: eph, role: role, holder: holder}
 	rr.putClaim(t)
 	rr.issue = r4NativeCreateIssue(t, eph.Stack, "R4 role case")
 	eph.ListenerProxy.SetIntercept(rr.intercept)
@@ -239,14 +242,18 @@ func (rr *r4NativeRoleRig) intercept(w http.ResponseWriter, r *http.Request) boo
 			return true
 		}
 		req.Header.Set("Authorization", "Bearer "+idRefListenerAPIToken)
+		// This runs on the proxy's goroutine, so the helper's failure stands without FailNow and
+		// the forward still answers Dispatch.
 		resp, err := s.DirectHTTP.Do(req)
 		if err != nil {
+			identifierFailedListenerCall(rr.t, req.Method, req.URL.String(), err)
 			w.WriteHeader(http.StatusBadGateway)
 			return true
 		}
 		defer resp.Body.Close()
 		body, err := io.ReadAll(resp.Body)
 		if err != nil {
+			identifierFailedListenerCall(rr.t, req.Method, req.URL.String(), err)
 			w.WriteHeader(http.StatusBadGateway)
 			return true
 		}
@@ -319,8 +326,10 @@ const r4NativeRoleReadAnswer = "role_read"
 const r4NativeReplyCaptureTries = 33
 
 // idRefCaptureMeasureEnv is the count of measuring reads (r4NativeRoleRig.measure) each side that
-// captures makes for each holder form before its capture. The wrapper sets it from
-// IDENTIFIER_REFUSALS_CAPTURE_MEASURE, which it takes only beside a development selector.
+// captures makes for each holder form before its capture, and of measuring tries each moved-role
+// probe makes for each side and holder form before its budgeted tries (r4NativeMovedRoleMeasure).
+// The wrapper sets it from IDENTIFIER_REFUSALS_CAPTURE_MEASURE, which it takes only beside a
+// development selector.
 const idRefCaptureMeasureEnv = "IDENTIFIER_REFUSALS_E2E_CAPTURE_MEASURE"
 
 // r4NativeCaptureMeasureOf is the count raw, idRefCaptureMeasureEnv's value, asks of a run whose
