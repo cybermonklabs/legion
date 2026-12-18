@@ -147,7 +147,7 @@ func (r *calloutRig) serve(t *testing.T, uri string, answerDelay time.Duration) 
 func (r *calloutRig) connectService(t *testing.T, server, queue string, answerDelay time.Duration, options ...natsgo.Option) {
 	t.Helper()
 	conn := connectWhenUp(t, server, r.serviceSeed, options...)
-	_, err := conn.QueueSubscribe("$SYS.REQ.USER.AUTH", queue, r.answering(t, answerDelay))
+	_, err := conn.QueueSubscribe(calloutSubject, queue, r.answering(t, answerDelay))
 	require.NoError(t, err)
 	require.NoError(t, conn.FlushWithContext(testnats.Context(t)))
 }
@@ -327,7 +327,7 @@ func TestAuthCalloutOnTheHubServer(t *testing.T) {
 		// Every first connect of this rig goes through connectWhenUp, which retries; the second
 		// container's connects below follow the auth service's own, which does the same (serve).
 		conn := connectWhenUp(t, uri, rig.staticSeed)
-		js, err := conn.JetStream()
+		js, err := conn.JetStream(testnats.MaxWait(t))
 		require.NoError(t, err)
 		_, err = js.AddStream(&natsgo.StreamConfig{Name: exampleStream, Subjects: []string{"example.>"}})
 		require.NoError(t, err)
@@ -344,7 +344,7 @@ func TestAuthCalloutOnTheHubServer(t *testing.T) {
 		conn, err = testnats.ConnectSeed(t, uri, rig.staticSeed)
 		require.NoError(t, err)
 		t.Cleanup(conn.Close)
-		js, err = conn.JetStream()
+		js, err = conn.JetStream(testnats.MaxWait(t))
 		require.NoError(t, err)
 		info, err := js.StreamInfo(exampleStream)
 		require.NoError(t, err)

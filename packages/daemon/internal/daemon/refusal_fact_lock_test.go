@@ -12,20 +12,21 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// A refused row's finish takes the lock every fact applies under (intake.SerializeFacts) only
-// when it drops a hand-over's fence, an input of the end of a merge's run that its transaction
-// settles as a fact's does (settling). Every other refused row writes nothing a fact reads, so it
-// finishes while a fact holds the lock: here an ordinary status row Dispatch refused for good
-// finishes within seconds, its notice queued and its row gone. The control is the hand-over's
-// refusal, on the same pool and under the same held lock: it waits on the lock, has not finished
-// while the lock is held, and finishes and drops its fence once the lock is free.
-func TestOnlyARefusedRowThatDropsAFenceWaitsOnTheFactLock(t *testing.T) {
+// A refused hand-over's finish takes the lock every fact applies under (intake.SerializeFacts)
+// because it drops a hand-over's fence, an input of the end of a merge's run that its transaction
+// settles as a fact's does (settling). An ordinary refused status row writes nothing a fact reads,
+// so it finishes while a fact holds the lock: here it finishes within seconds, its notice queued
+// and its row gone. The control is the hand-over's refusal, on the same pool and under the same
+// held lock: it waits on the lock, has not finished while the lock is held, and finishes and drops
+// its fence once the lock is free.
+func TestARefusedHandOverWaitsOnTheFactLockAndAnOrdinaryStatusRowDoesNot(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	pool := isolatedOutboxPool(t)
@@ -191,7 +192,7 @@ func lingeringTree(t *testing.T, pool *store.Pool, records record.Store, root, m
 // long fact holds it, and rolls that transaction back when the test ends.
 func holdFactLock(t *testing.T, pool *store.Pool) pgx.Tx {
 	t.Helper()
-	fact, err := pool.BeginTx(context.Background(), pgx.TxOptions{})
+	fact, err := pool.BeginTx(pg.InClass(context.Background(), pg.ClassFacts), pgx.TxOptions{})
 	if err != nil {
 		t.Fatalf("begin the fact's transaction: %v", err)
 	}

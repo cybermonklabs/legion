@@ -5,10 +5,10 @@ import (
 	"net/http/httptest"
 	"slices"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func init() { addTourSteps("role-holders", roleHoldersTourSteps) }
@@ -125,8 +125,10 @@ func (tour *routeTour) publishRoleHolders(t *testing.T, issue tourIssue, holders
 
 // answersWhileTheIssueLockIsHeld serves republished while another transaction holds issue's owner
 // lock, the lock a role-holder write takes before it reads the set (store.LockOwnerAndRead), and
-// answers the recorder. A no-op publication answers at once; one that would write waits on the
-// lock, which the 10 s timeout catches as a failure. The caller decodes and compares the answer.
+// answers the recorder. The lock is held until after the answer: a no-op publication answers while
+// it is held, and one that would write waits on it and never answers, which the wait's one bound,
+// the test binary's deadline (testwait.Receive), fails by name. The caller decodes and compares the
+// answer.
 func (tour *routeTour) answersWhileTheIssueLockIsHeld(t *testing.T, issueKey string, republished *http.Request) *httptest.ResponseRecorder {
 	t.Helper()
 	holding, err := tour.database.Pool.Begin(t.Context())
@@ -139,15 +141,8 @@ func (tour *routeTour) answersWhileTheIssueLockIsHeld(t *testing.T, issueKey str
 	}
 	answered := make(chan *httptest.ResponseRecorder, 1)
 	go func() { answered <- tour.serve(republished) }()
-	select {
-	case again := <-answered:
-		return again
-	case <-time.After(10 * time.Second):
-		_ = holding.Rollback(t.Context())
-		<-answered
-		t.Fatal("the publication waited on the issue's owner lock: it wrote, where an equal publication writes nothing")
-		return nil
-	}
+	return testwait.Receive(t, "the publication's answer while another transaction holds the issue's owner lock: "+
+		"one that waits on the lock writes, where an equal publication writes nothing", answered)
 }
 
 // TestV2RoleHoldersPublicationOfTheStoredSetWritesNothing: a publication naming the set an issue
@@ -233,10 +228,10 @@ func TestV2RoleHolderSessionSetPublicationOfTheStoredSetWritesNothing(t *testing
 	holders := tourSessionHolders(issue)
 	stored := tour.publishRoleHolderSessionSet(t, issue, holders)
 	// The assertion below guards that the fold names the tester's works-step session, ses-tour-tester-a,
-	// over ses-tour-tester-z, which wins the session tie-break. The write and the no-op check both
-	// compute the fold with foldRoleHolders, so they agree and the republication writes nothing; a
-	// check whose fold differed from the write's, naming a session the stored fold does not, would
-	// read the stored fold as drifted and block on the held lock below.
+	// over ses-tour-tester-z, which wins the session tie-break. The write and the no-op check use
+	// foldRoleHolders, so this republication finds the legacy copy in step with the by-session
+	// set and answers without taking the write's owner lock. A check that computed a different
+	// fold would try to repair the copy and block on the held lock below.
 	if fold := readRoleHolders(t, tour.handler, issue.Key); len(fold.Holders) != 2 ||
 		fold.Holders[1].Role != "tester" || fold.Holders[1].Session != "ses-tour-tester-a" {
 		t.Fatalf("the fold names %+v, want implementer and the tester's works-step session ses-tour-tester-a", fold.Holders)

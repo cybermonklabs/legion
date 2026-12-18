@@ -269,7 +269,7 @@ func TestClusteredNatsHubRoutesKeepTheirPingBesideACallout(t *testing.T) {
 	require.Len(t, routePinEntry.FindAllString(r.natsConf, -1), 2, "the pin's two entries:\n%s", r.natsConf)
 	withoutPin := routePinEntry.ReplaceAllString(r.natsConf, "")
 	require.NotContains(t, withoutPin, "ping_")
-	natsServer := installTools(t, t.TempDir(), liveTool{natsServerTool, "nats-server"})[0]
+	natsServer := installTools(t, t.TempDir(), natsServerTool)[0]
 
 	t.Run("pinned", func(t *testing.T) {
 		t.Parallel()

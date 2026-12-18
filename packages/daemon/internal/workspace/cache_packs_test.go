@@ -38,16 +38,16 @@ const testPacksPrefix = "acme/widgets/objects/pack/"
 // takes the same bearer and answers manifest as JSON, naming acme/widgets, unless packs answers in
 // its place. Each pack and index of the clone is in a Cloud Storage double (fakegcs), served on a
 // loopback address of its own, whose clock runs skew ahead of the test's, and the manifest names
-// each with a V4 address that double signed, as the cache's /packs does. As /tar is asked it records
-// every file the git directories gitDirs names (a glob) hold then under objects/pack or refs, and
-// their packed-refs: git init leaves none of them, so any is one the bucket's attempt left.
+// each with a V4 address that double signed, as the cache's /packs does. At each /tar it records
+// the files under the watched git directory's objects/pack and refs, and its packed-refs:
+// git init leaves none of them, so any is one the bucket's attempt left.
 type packsCache struct {
-	tar     *fakeCache
-	clone   string
-	double  *fakegcs.Server
-	host    string
-	skew    atomic.Int64
-	gitDirs string
+	tar    *fakeCache
+	clone  string
+	double *fakegcs.Server
+	host   string
+	skew   atomic.Int64
+	gitDir string
 
 	mu           sync.Mutex
 	manifest     PackManifest
@@ -232,31 +232,31 @@ func (c *packsCache) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// staged is every file the watched git directories hold under objects/pack or refs, and each
+// staged is every file the watched git directory holds under objects/pack or refs, and its
 // packed-refs, by path.
 func (c *packsCache) staged() []string {
 	var found []string
-	gitDirs, _ := filepath.Glob(c.gitDirs)
-	for _, gitDir := range gitDirs {
-		for _, part := range []string{"objects/pack", "refs", "packed-refs"} {
-			_ = filepath.WalkDir(filepath.Join(gitDir, part), func(path string, entry os.DirEntry, err error) error {
-				if err == nil && entry.Type().IsRegular() {
-					found = append(found, path)
-				}
-				return nil
-			})
-		}
+	if c.gitDir == "" {
+		return found
+	}
+	for _, part := range []string{"objects/pack", "refs", "packed-refs"} {
+		_ = filepath.WalkDir(filepath.Join(c.gitDir, part), func(path string, entry os.DirEntry, err error) error {
+			if err == nil && entry.Type().IsRegular() {
+				found = append(found, path)
+			}
+			return nil
+		})
 	}
 	return found
 }
 
-// serve starts the stand-in, watching the git directories gitDirs names (a glob) at each /tar, and
+// serve starts the stand-in, watching gitDir at each /tar (nothing where empty), and
 // answers its address.
-func (c *packsCache) serve(t *testing.T, gitDirs string) string {
+func (c *packsCache) serve(t *testing.T, gitDir string) string {
 	t.Helper()
 	server := httptest.NewServer(c)
 	t.Cleanup(server.Close)
-	c.gitDirs = gitDirs
+	c.gitDir = gitDir
 	return server.URL
 }
 

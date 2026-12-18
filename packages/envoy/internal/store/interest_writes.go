@@ -9,6 +9,7 @@ import (
 	"slices"
 
 	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/kvchunk"
@@ -44,7 +45,7 @@ func (r *Registry) deleteInterest(ctx context.Context, sessionID string) error {
 		return err
 	}
 	if layout, err := kvchunk.ReadLayout(read.Value); err == nil && layout.Chunked() && layout.Generation == held.layout.Generation {
-		r.deleteChunks(ctx, kv, sessionID, held.layout)
+		r.deleteChunks(ctx, kv, sessionID, held.layout, nil)
 	}
 	r.reconcileDeleted(ctx, kv, epoch, sessionID, max(revision, read.Revision), read.Kind != bus.LeaderAbsent)
 	return nil
@@ -69,23 +70,28 @@ func rowOf(sessionID string) func(value []byte) bool {
 // cache's rows and a bucket read's both decode through decodeRecord, which gives a layout only to a
 // record boundInterest binds to its key), whose chunks a delete the bucket took deletes after
 // it (deleteChunks): the delete landing at revision is what proves that record was the one the
-// bucket held. Each bucket call waits no longer than ctx (bus.BoundedOn). A delete ctx abandoned
-// may still land after this answer, and that is safe: it deletes the one revision it names, so a
-// write that landed since is kept, and the chunks of the record it deleted are left to the
-// reaper's collection.
+// bucket held. Each bucket call waits no longer than ctx (bus.BoundedOn), and the delete is sent
+// under it (bus.KeyValue.DeleteWithin), so no part of it is sent once ctx has ended, while the lag
+// of a deadline's timer stays under 100 ms. A delete ctx abandoned once sent may still land after
+// this answer, and that is safe: it deletes the one revision it names, so a write that landed
+// since is kept, and the chunks of the record it deleted are left to the reaper's collection.
+// sent counts each delete it sends, the row's inside its bus.BoundedOn call once the handle's own
+// preflight takes the key (kvchunk.SentDelete) and each chunk's: the reaper's delete passes its
+// Deleted counter, and every other caller nil.
 //
 // A revision of 0 fences nothing - nats.go sends no expected-last-sequence header for it, so the
 // bucket would take the delete over whatever it holds - and names no row a caller read, since a
 // bucket's revisions start at 1. It is the answer of a cache hit whose fence belongs to another
 // epoch (kvwatch.Copy.FenceFor). No delete is made for it: the row is reported kept, and the
 // caller reads the row's own revision from the bucket and asks again.
-func (r *Registry) deleteInterestAt(ctx context.Context, sessionID string, revision uint64, layout kvchunk.Layout) (bool, error) {
+func (r *Registry) deleteInterestAt(ctx context.Context, sessionID string, revision uint64, layout kvchunk.Layout, sent kvchunk.Sent) (bool, error) {
 	if revision == 0 {
 		return false, nil
 	}
 	kv, epoch := r.watcher.Handle()
 	_, answered, err := bus.BoundedOn(ctx, kv, func() (struct{}, error) {
-		return struct{}{}, kv.Delete(sessionID, nats.LastRevision(revision))
+		kvchunk.SentDelete(sent, kv, sessionID)
+		return struct{}{}, kv.DeleteWithin(ctx, sessionID, jetstream.LastRevision(revision))
 	})
 	if !answered {
 		return false, fmt.Errorf("delete %s's interest record at revision %d: %w", sessionID, revision, err)
@@ -96,43 +102,51 @@ func (r *Registry) deleteInterestAt(ctx context.Context, sessionID string, revis
 	if err != nil {
 		return false, err
 	}
-	r.deleteChunks(ctx, kv, sessionID, layout)
+	r.deleteChunks(ctx, kv, sessionID, layout, sent)
 	r.reconcileDeleted(ctx, kv, epoch, sessionID, revision, true)
 	return true, nil
 }
 
 // reconcileDeleted brings sessionID's cache entry in line with the bucket after a delete through
 // kv, a handle of epoch, that answered past revision, and that deleted the record when deleted:
-// it applies the key's latest history entry, which is the delete marker unless a write has landed
-// since, or, when the history cannot be read within ctx, evicts the entry behind a fence just past
-// revision. A latest entry at a revision the cache's fence already holds is no news - a delete
+// it applies the key's newest entry, which is the delete marker unless a write has landed since,
+// or, when that entry cannot be read within ctx, evicts the entry behind a fence just past
+// revision. A newest entry at a revision the cache's fence already holds is no news - a delete
 // that read nothing and so deleted nothing - and the cache is left as it is, its row and that row's
-// chunks named. A delete that deleted nothing leaves the cache as it is when the history cannot be
+// chunks named. A delete that deleted nothing leaves the cache as it is when the entry cannot be
 // read either: nothing it did changed the bucket, and evicting the row would leave the chunks of a
 // record that still stands to the collection. A manifest another listener stored since is evicted
 // behind that fence rather than applied: the copy joins a manifest only from the chunks its watcher
 // delivered, which may not have reached it yet, and the watcher delivers that manifest after its
 // chunks, past the fence.
+//
+// The newest entry is one stream message get from the bucket stream's leader
+// (bus.KeyValue.NewestFromLeader), which answers a marker as a marker at the sequence it is stored
+// at. It was a read of the key's whole history through a watch, which created a consumer on the
+// bucket's stream for every delete and deleted it again, to use the history's last entry alone:
+// two requests and a consumer where one request answers, and a consumer that closes while
+// another reader lists the stream's consumers is one that list can name twice (internal/bus's
+// consumer list, INFRA-7852).
 func (r *Registry) reconcileDeleted(ctx context.Context, kv bus.KeyValue, epoch uint64, sessionID string, revision uint64, deleted bool) {
-	// A history that does not answer falls back to the fence below: the delete itself answered.
-	// ReadHistory ends with ctx; bus.RequestTimeout on the registry's timer clock bounds it for a
-	// caller that answers no request and so passes a context that never ends.
-	historyCtx, cancel := clock.WithShownTimeout(r.timerClock(), ctx, bus.RequestTimeout)
-	entries, err := kv.ReadHistory(historyCtx, sessionID)
+	// A read that does not answer falls back to the fence below: the delete itself answered.
+	// bus.RequestTimeout on the registry's timer clock bounds the read for a caller that answers
+	// no request and so passes a context that never ends.
+	newestCtx, cancel := clock.WithShownTimeout(r.timerClock(), ctx, bus.RequestTimeout)
+	newest, err := kv.NewestFromLeader(newestCtx, sessionID)
 	cancel()
 	if err != nil && !deleted {
 		return
 	}
 	r.mu.Lock()
 	var latest kvwatch.Entry
-	if err == nil && len(entries) > 0 {
-		latest = kvwatch.JetStreamEntry(entries[len(entries)-1])
+	if err == nil {
+		latest = kvwatch.LegacyEntry(newest)
 		if latest.Op == kvwatch.OpPut && latest.Revision <= r.cache.FenceFor(epoch, sessionID) {
 			r.mu.Unlock()
 			return
 		}
 	}
-	if err != nil || len(entries) == 0 || (latest.Op == kvwatch.OpPut && kvchunk.IsManifest(latest.Value)) {
+	if err != nil || (latest.Op == kvwatch.OpPut && kvchunk.IsManifest(latest.Value)) {
 		// KeyValue.Delete does not return its revision. A successful delete must
 		// still fence off any watcher update from the preceding revision while the
 		// delete marker remains pending.
@@ -359,7 +373,7 @@ func (r *Registry) writeRowAt(ctx context.Context, cur storedRow, revision uint6
 	if unchanged {
 		return cur.Interest, true, nil
 	}
-	written, epoch, err := r.putInterestAt(ctx, item.SessionID, merged, buf, revision, cur.layout)
+	written, epoch, err := r.putInterestAt(ctx, item.SessionID, merged, buf, revision, cur.layout, nil)
 	if err != nil {
 		return Interest{}, false, err
 	}
@@ -563,7 +577,7 @@ func (r *Registry) ReadLaneHolders(ctx context.Context, topics ...[]string) (Lan
 // (bus.KeyValue.GetFromLeader) instead of whichever copy of the bucket a direct get reaches, so it
 // answers the newest claim the bucket took, also one written a moment ago. ctx bounds the whole
 // read, and so does its connection (bus.BoundedOn): a read whose connection is lost before the
-// leader answers fails at the reconnect rather than waiting out ctx, since nats.go fails no
+// leader answers fails at the drop rather than waiting out ctx, since nats.go fails no
 // request its connection drops. It answers as RoleClaim answers: a zero claim for a role no record
 // claims (a marker included), the record's revision on the claim, ErrMalformedRoleClaim for a
 // record that is not a claim, and the refusal of a key NATS refuses (bus.ErrRefused). A role
@@ -616,9 +630,10 @@ func (h LaneHolders) heldBy(sessionID string) []string {
 // Keeps reports whether a row of sessionID keeps topic, one its stored row or its known-session
 // record names: whether topic reaches no private stream subject that is not the session's own
 // (bus.ReachesPrivateStreamSubject), the session holding the controller roles h names it the
-// holder of. It is the store's half of the one judgment of a stored topic (cmd/listener's
-// storedTopicFiltered, which every filter built from a stored row and a publish's recipient count
-// make), whose other half is whether the consumer filter can take the topic at all. A controller
+// holder of. It is one of the two questions cmd/listener asks of a stored topic, both where it
+// builds a consumer filter from a stored row (sessionDelivery.storedRowFilter, before
+// sessionFilter) and where it counts a publish's recipients (recipientJudgment.filtered, beside
+// filterTakes); the other is whether the consumer filter can take the topic at all. A controller
 // notice lane whose role h weighed no claim of is held by nobody here, so a caller reads the
 // holders of every lane its answer turns on: a filter build those of every lane the row names, and
 // the recipient count that of the lane it publishes on, the one lane that can match its subject,
@@ -865,7 +880,7 @@ func (r *Registry) removeInterestTopics(ctx context.Context, sessionID string, t
 		}
 		item.Topics = dropPrivateStreamTopics(sessionID, roles, item.Topics)
 		if len(item.Topics) == 0 {
-			deleted, err := r.deleteInterestAt(ctx, sessionID, revision, read.layout)
+			deleted, err := r.deleteInterestAt(ctx, sessionID, revision, read.layout, nil)
 			if err != nil || deleted {
 				return err
 			}
@@ -879,7 +894,7 @@ func (r *Registry) removeInterestTopics(ctx context.Context, sessionID string, t
 		if err != nil {
 			return err
 		}
-		written, epoch, err := r.putInterestAt(ctx, sessionID, item, buf, revision, read.layout)
+		written, epoch, err := r.putInterestAt(ctx, sessionID, item, buf, revision, read.layout, nil)
 		if err != nil {
 			return err
 		}

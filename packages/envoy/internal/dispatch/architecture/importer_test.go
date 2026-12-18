@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/architecture/notes"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -385,6 +386,8 @@ func newGitHubClient(t *testing.T, handler http.Handler) *githubapp.Client {
 
 // newImporterFixture seeds project CORE with an architecture source pointing
 // at the fake GitHub, and returns the importer plus the database. The importer
+// names the delivery intake's hold as the server's does, so its pass skips a
+// synced source only while a test makes that hold live (holdPushIntake). It
 // is closed when the test ends, so a flight a cancelled caller left behind
 // does not outlive the pool it writes to.
 func newImporterFixture(t *testing.T, fake *fakeSource) (*Importer, *store.Store) {
@@ -409,6 +412,7 @@ func newImporterFixture(t *testing.T, fake *fakeSource) (*Importer, *store.Store
 		t.Fatalf("seed source: %v", err)
 	}
 	importer := NewImporter(database, client, events.NewBroker())
+	importer.PushIntakeHold = delivery.PushIntakeHold()
 	// Cleanups run last registered first, and the pool's is storetest.Open's
 	// above, so this one ends the flights before the pool closes under them.
 	t.Cleanup(importer.Close)
@@ -870,8 +874,9 @@ func TestCloseWaitsForTheSyncItLeftRunning(t *testing.T) {
 func TestSyncAcrossProcessesSerializesOnTheSourceRow(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
+	// Two rows check snapshot atomicity; the held lock forces the overlap.
 	files := map[string]string{}
-	for n := range 60 {
+	for n := range 2 {
 		files[fmt.Sprintf("c%d.md", n)] = fmt.Sprintf("---\ntitle: C%d\n---\nprose", n)
 	}
 	fake := &fakeSource{t: t, files: files, treeShaFollowsCommit: true}
@@ -949,18 +954,23 @@ func TestSyncAcrossProcessesSerializesOnTheSourceRow(t *testing.T) {
 
 	var components, snapshotsInUse int
 	var lastCommit, projectedCommit string
+	var componentIDs []string
 	if err := database.Pool.QueryRow(ctx, `
 		select (select count(*) from components where project_key = 'CORE'),
 		       (select count(distinct snapshot_id) from components where project_key = 'CORE'),
+		       (select array_agg(id order by id) from components where project_key = 'CORE'),
 		       (select last_commit from architecture_sources where project_key = 'CORE'),
 		       (select s.commit from architecture_snapshots s
 		          where s.id = (select max(snapshot_id) from components where project_key = 'CORE'))
-	`).Scan(&components, &snapshotsInUse, &lastCommit, &projectedCommit); err != nil {
+	`).Scan(&components, &snapshotsInUse, &componentIDs, &lastCommit, &projectedCommit); err != nil {
 		t.Fatalf("read projection: %v", err)
 	}
-	if components != 60 || snapshotsInUse != 1 || lastCommit != projectedCommit {
-		t.Fatalf("components=%d snapshots in use=%d last_commit=%s projected=%s; want 60 components from one snapshot at last_commit",
+	if components != 2 || snapshotsInUse != 1 || lastCommit != projectedCommit {
+		t.Fatalf("components=%d snapshots in use=%d last_commit=%s projected=%s; want 2 components from one snapshot at last_commit",
 			components, snapshotsInUse, lastCommit, projectedCommit)
+	}
+	if want := []string{"c0", "c1"}; !reflect.DeepEqual(componentIDs, want) {
+		t.Fatalf("component IDs = %#v, want %#v", componentIDs, want)
 	}
 	if got := dropped.Load(); got != 0 {
 		t.Fatalf("%d failures were dropped as superseded: a projection failed under a sync the other process committed, which the source row's lock is there to prevent; want none", got)
@@ -1252,9 +1262,10 @@ func TestSyncRecordsAReResolvedInstallation(t *testing.T) {
 	}
 }
 
-// ListEnabled names every enabled source as its project and repository, ordered by project and
-// then by the order the project's sources were added (not by repository name).
-func TestListEnabledNamesEveryEnabledSource(t *testing.T) {
+// ListDue names every enabled source no sync has succeeded on as its project and repository,
+// ordered by project and then by the order the project's sources were added (not by repository
+// name).
+func TestListDueNamesEveryEnabledSource(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	importer, database := newImporterFixture(t, &fakeSource{t: t, files: validFiles()})
@@ -1268,9 +1279,9 @@ func TestListEnabledNamesEveryEnabledSource(t *testing.T) {
 	`); err != nil {
 		t.Fatalf("seed sources: %v", err)
 	}
-	sources, err := importer.ListEnabled(ctx)
+	sources, err := importer.ListDue(ctx)
 	if err != nil {
-		t.Fatalf("list enabled: %v", err)
+		t.Fatalf("list the sources due an import: %v", err)
 	}
 	want := []EnabledSource{{"CORE", archRepo}, {"CORE", "acme/infra"}, {"OPS", "legion/ops"}}
 	if !reflect.DeepEqual(sources, want) {
