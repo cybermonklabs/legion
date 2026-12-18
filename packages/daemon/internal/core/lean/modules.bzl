@@ -416,6 +416,7 @@ MODULES = {
     ],
     "Cores.Notice": [
         "Cores.Notice.Cases",
+        "Cores.Notice.ConflictRows",
         "Cores.Notice.Escalate",
         "Cores.Notice.Faults.C1NoControllerWaits",
         "Cores.Notice.Faults.C2ControllerWaits",
@@ -457,6 +458,9 @@ MODULES = {
     ],
     "Cores.Notice.Cases": [
         "Cores.Notice.Spec",
+    ],
+    "Cores.Notice.ConflictRows": [
+        "Cores.Notice.Cases",
     ],
     "Cores.Notice.Escalate": [
         "Cores.Notice.StepTrack",
