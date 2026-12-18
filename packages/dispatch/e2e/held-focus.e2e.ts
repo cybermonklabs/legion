@@ -52,6 +52,7 @@ import {
   expectRetainedFocus,
   holdRequests,
   pressHeld,
+  untilRoutesSeeRequests,
 } from "./held-press";
 import { drawer } from "./inbox-drawer";
 import { askCard, askControls, inboxPane, inboxRow, selectRow } from "./inbox-pane";
@@ -907,6 +908,7 @@ for (const label of ["Keep", "Send change", "Kept Send change"] as const) {
           await route.abort("internetdisconnected");
         };
         await page.route(comments, disconnected);
+        await untilRoutesSeeRequests(page);
         page.on("dialog", (dialog) => void dialog.accept());
         await button(composer, "Send change").press("Enter");
         await expect.poll(() => attempts).toBeGreaterThan(0);
@@ -1003,6 +1005,7 @@ test("Issue-page Kept Send change keeps focus through removal", async ({ page })
   const path = `/api/v1/issues/${issue.key}/comments`;
   const posts = watchWrites(page, "POST", path);
   const network = await outage(page, `**${path}`, "POST");
+  await untilRoutesSeeRequests(page);
   page.on("dialog", (dialog) => void dialog.accept());
   await button(composer, "Send change").press("Enter");
   await expect.poll(() => posts.length).toBeGreaterThan(0);
