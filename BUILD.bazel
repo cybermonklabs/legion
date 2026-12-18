@@ -106,11 +106,12 @@ filegroup(
     visibility = ["//visibility:public"],
 )
 
-# The key of the install a Bun test runs on (bazel/bun/install-key.ts): of the install's inputs,
-# what the install reads. A Bun test holds it in place of the inputs (bazel/bun/defs.bzl), so a
-# manifest edit that installs the same node_modules (a script, a version, a note) leaves every
-# Bun test's key as it was. Its srcs are the inputs, so bazel-diff still selects the tests when one
-# changes, and bazel/test-inventory.sh finds the lock inputs reaching them through it.
+# The key of the install a Bun test runs on (bazel/bun/install-key.ts): the install's inputs, less
+# the manifest fields no install reads. A Bun test holds it in place of the inputs
+# (bazel/bun/defs.bzl), so an edit to such a field (a script, a version, a note) leaves the key as
+# it was, and reruns only the tests that hold that manifest themselves. Its srcs are the inputs,
+# so bazel-diff still selects the tests when one changes, and bazel/test-inventory.sh finds the
+# lock inputs reaching them through it.
 genrule(
     name = "bun_install_key",
     srcs = [":bun_install_inputs"],
@@ -362,6 +363,8 @@ exports_files(
         "//.github/scripts:__pkg__",
         "//packages/daemon/internal/daemon:__pkg__",
         "//packages/envoy/internal/dispatch/pmdoc:__pkg__",
+        "//packages/pi-shared:__pkg__",
+        "//packages/proof-editor:__pkg__",
         "//tools/moves/internal/tsbridge:__pkg__",
         "//tools/quality/internal/tools:__pkg__",
     ],

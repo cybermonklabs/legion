@@ -21,10 +21,11 @@ bun_output: the same build action for a command that writes a directory outside 
 
 The two test macros run bazel/bun/runner.sh, which copies declared files into $TEST_TMPDIR.
 Every target holds the pinned Bun, .bun-version and //:bazel_pins; targets with the install
-also hold //:bun_install_key (bazel/bun/install-key.ts: what the install reads of its inputs),
-the install's workspace list, beside which the runner finds node_modules, and their package's own
-package.json, not every workspace's manifest: a manifest edit that installs the same node_modules
-reruns none of them. A target that reads another package's manifest names it. A deadline bounds
+also hold //:bun_install_key (bazel/bun/install-key.ts: every manifest field but those no
+install reads), the install's workspace list, beside which the runner finds node_modules, and
+their package's own package.json, not every workspace's manifest: an edit to a field no install
+reads (a script, a version, a note) reruns only the targets that hold that manifest themselves,
+those of its package and those that read it by path, which name it. A deadline bounds
 the whole run through //bazel/sh:deadline.sh. bun_build and bun_output use bazel/bun/build.sh and
 bazel/bun/output.sh and the declared @bun_checkout//:install archive to publish the install into
 their build copy.
@@ -133,6 +134,15 @@ _tracked_paths = rule(
     attrs = {"srcs": attr.label_list(allow_files = True)},
 )
 
+def _canonical(label):
+    """A label of the calling package written whole (//<package>:<name>), so two ways of writing
+    one label compare equal; a label of another repository, or not a string, as it is."""
+    if type(label) != "string" or label.startswith("@"):
+        return label
+    if label.startswith("//"):
+        return label if ":" in label else "%s:%s" % (label, label.split("/")[-1])
+    return "//%s:%s" % (native.package_name(), label.removeprefix(":"))
+
 def _rlocationpath(ctx, file):
     """file's path in the runfiles tree, as $(rlocationpath) gives it."""
     if file.short_path.startswith("../"):
@@ -211,9 +221,14 @@ def _runner_test(name, command, data, install, directory, junit, before, tmpdir_
     # The manifest of the directory the command runs in, where it is one of the install's.
     run_directory = (directory if directory != None else native.package_name()) or "."
     manifest = [_MANIFESTS[run_directory]] if install and run_directory in _MANIFESTS else []
-    # A file a target names twice (a package glob and a shared list both holding it) is named
-    # once: Bazel refuses a label given twice in one attribute.
-    data = list({label: None for label in data + _PINS + (_INSTALL + manifest if install else []) + ([check] if check else []) + ([overlay] if overlay else [])}.keys())
+
+    # A file a target names twice (a package glob and a shared list both holding it, or the run
+    # directory's manifest as a file of the package and as the label above) is named once: Bazel
+    # refuses a label given twice in one attribute, however each is written.
+    named = {}
+    for label in data + _PINS + (_INSTALL + manifest if install else []) + ([check] if check else []) + ([overlay] if overlay else []):
+        named.setdefault(_canonical(label), label)
+    data = list(named.values())
     for service in services:
         if service not in SERVICES:
             fail("%s: no service %s: choose from %s" % (name, service, ", ".join(sorted(SERVICES.keys()))))

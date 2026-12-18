@@ -29,7 +29,7 @@ const BASE: Files = {
   "packages/a/sdk.tgz": "tarball bytes",
   "packages/b/package.json": JSON.stringify({
     name: "@w/b",
-    devDependencies: { "left-pad": "1.3.0" },
+    devDependencies: { "left-pad": "1.3.0", "right-pad": "1.0.0" },
   }),
   "patches/left-pad@1.3.0.patch": "--- a\n+++ b\n",
 };
@@ -65,17 +65,50 @@ test("the key of the base workspace is written", () => {
   expect(JSON.parse(base.text).lock).toMatch(/^[0-9a-f]{64}$/);
 });
 
+// The manifest fields install-key.ts leaves out of the key (NOT_INSTALLED), each set on a
+// workspace manifest.
+const NOT_INSTALLED = [
+  "//",
+  "author",
+  "bugs",
+  "contributors",
+  "cpu",
+  "description",
+  "engines",
+  "exports",
+  "files",
+  "funding",
+  "homepage",
+  "imports",
+  "keywords",
+  "legion",
+  "libc",
+  "license",
+  "main",
+  "module",
+  "omp",
+  "os",
+  "private",
+  "publishConfig",
+  "repository",
+  "scripts",
+  "sideEffects",
+  "type",
+  "types",
+  "version",
+];
+
 test.each([
+  ...NOT_INSTALLED.map((field): [string, Files] => [
+    `a workspace manifest's ${field}`,
+    editManifest("packages/a/package.json", (m) => {
+      m[field] = field === "version" ? "9.9.9" : { probe: "1.0.0" };
+    }),
+  ]),
   [
     "a script of a workspace",
     editManifest("packages/a/package.json", (m) => {
       (m.scripts as Record<string, string>).probe = "echo";
-    }),
-  ],
-  [
-    "a workspace's version",
-    editManifest("packages/a/package.json", (m) => {
-      m.version = "9.9.9";
     }),
   ],
   [
@@ -85,36 +118,73 @@ test.each([
     }),
   ],
   [
-    "the order of a manifest's keys",
+    "the order of a manifest's keys, at every depth",
     editManifest("packages/b/package.json", (m) => {
-      const devDependencies = m.devDependencies;
+      const devDependencies = m.devDependencies as Record<string, string>;
+      const name = m.name;
       delete m.devDependencies;
-      m.devDependencies = devDependencies;
+      delete m.name;
+      m.devDependencies = Object.fromEntries(Object.entries(devDependencies).reverse());
+      m.name = name;
     }),
   ],
 ])("%s leaves the key as it was", (_, files) => {
   expect(key(files).text).toBe(base.text);
 });
 
+// Manifest fields an install reads, each set on a workspace manifest: the ones a resolution or a
+// link reads, those Bun's linker reads that npm's do not (nativeDependencies, packageExtensions,
+// directories.bin, installConfig), and a field no install has heard of, which the key holds too.
+const INSTALL_FIELDS = [
+  "bin",
+  "catalog",
+  "catalogs",
+  "dependencies",
+  "devDependencies",
+  "directories",
+  "ignoreScripts",
+  "installConfig",
+  "name",
+  "nativeDependencies",
+  "optionalDependencies",
+  "overrides",
+  "packageExtensions",
+  "patchedDependencies",
+  "peerDependencies",
+  "peerDependenciesMeta",
+  "resolutions",
+  "trustedDependencies",
+  "workspaces",
+  "aFieldNoInstallHasHeardOf",
+];
+
 test.each([
   ["bun.lock", { ...BASE, "bun.lock": '{ "lockfileVersion": 2 }\n' }],
   ["the Bun version", { ...BASE, ".bun-version": "1.4.5\n" }],
   [
-    "a dependency",
+    "a dependency already listed",
     editManifest("packages/b/package.json", (m) => {
-      (m.devDependencies as Record<string, string>)["is-odd"] = "3.0.1";
+      (m.devDependencies as Record<string, string>)["right-pad"] = "1.0.1";
+    }),
+  ],
+  ...INSTALL_FIELDS.map((field): [string, Files] => [
+    `a workspace manifest's ${field}`,
+    editManifest("packages/b/package.json", (m) => {
+      m[field] = field === "name" ? "@w/renamed" : { probe: "1.0.0" };
+    }),
+  ]),
+  // Each changes the .bin links of a real frozen install of this repository with bun.lock as it
+  // was (esbuild's native binary, or its JavaScript wrapper): a key without it served a stale run.
+  [
+    "the root's nativeDependencies",
+    editManifest("package.json", (m) => {
+      m.nativeDependencies = [];
     }),
   ],
   [
-    "a bin",
-    editManifest("packages/b/package.json", (m) => {
-      m.bin = { b: "bin/b" };
-    }),
-  ],
-  [
-    "a workspace's name",
-    editManifest("packages/b/package.json", (m) => {
-      m.name = "@w/renamed";
+    "the root's ignoreScripts",
+    editManifest("package.json", (m) => {
+      m.ignoreScripts = ["esbuild"];
     }),
   ],
   ["a patch's bytes", { ...BASE, "patches/left-pad@1.3.0.patch": "--- a\n+++ c\n" }],

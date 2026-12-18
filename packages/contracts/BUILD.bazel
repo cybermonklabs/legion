@@ -38,6 +38,8 @@ bun_test(
         ["**"],
         exclude = ["**/*.test.ts"] + _GENERATED,
     ) + _GO_READS + [
+        # scripts/openapi-files.test.ts runs the root manifest's postinstall.
+        "//:package.json",
         "//packages/test-fixtures:srcs",
         # src/dispatch-tools.test.ts checks that the skill dispatch_issue's spec names exists.
         "//skills:tree",

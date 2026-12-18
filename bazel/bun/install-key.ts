@@ -1,14 +1,14 @@
 // The key of the install a Bun test runs on: what bazel/bun/repositories.bzl's frozen install
-// reads, less what it does not install from. A Bun test holds this key (//:bun_install_key) in
-// place of the install's inputs, so a manifest edit that installs the same node_modules (a
-// script, a version, a note) leaves every test's key as it was, and any edit an install reads
-// changes it.
+// reads, less the manifest fields no install reads. A Bun test holds this key
+// (//:bun_install_key) in place of the install's inputs, so an edit to such a field (a script, a
+// version, a note) leaves the key as it was, and reruns only the tests that hold that manifest
+// themselves; any other edit to an install input changes the key.
 //
 // bun install-key.ts <out> <file>...
 //
 // The files are the declared inputs (//:bun_install_inputs), paths from the root, which is the
-// working directory. The key, canonical JSON, holds: the Bun version; bun.lock's SHA-256; of the
-// root manifest and each workspace manifest it lists, the fields an install reads; the SHA-256 of
+// working directory. The key, canonical JSON, holds: the Bun version; bun.lock's SHA-256; the root
+// manifest and each workspace manifest it lists, less the fields no install reads; the SHA-256 of
 // each patch the root manifest's patchedDependencies names; and the SHA-256 of each file: tarball
 // a workspace manifest installs. Reading a file no argument names fails, so the key rests on
 // declared inputs alone.
@@ -30,24 +30,44 @@ function sha256(path: string): string {
   return new Bun.CryptoHasher("sha256").update(read(path)).digest("hex");
 }
 
-/** The manifest fields an install reads (resolution, linking and bins); every other field, a
- *  script or a version or a note, leaves node_modules as it was. */
-const INSTALL_FIELDS = [
-  "bin",
-  "catalog",
-  "catalogs",
-  "dependencies",
-  "devDependencies",
-  "name",
-  "optionalDependencies",
-  "overrides",
-  "patchedDependencies",
-  "peerDependencies",
-  "peerDependenciesMeta",
-  "resolutions",
-  "trustedDependencies",
-  "workspaces",
-] as const;
+/** The manifest fields no install reads: notes, scripts, versions, the package's prose, what its
+ *  importers resolve (exports, main...; a test that imports a workspace package holds its
+ *  manifest itself), what packing reads, and the engine and platform fields. The key holds every
+ *  other field, so a field this file has never heard of reruns the tests rather than serving one a
+ *  stale result; Bun's linker reads nativeDependencies, ignoreScripts, directories.bin,
+ *  installConfig and packageExtensions, among others, which stay in. A real frozen, script-free
+ *  install of this repository wrote the same node_modules with each field here set, on a
+ *  workspace manifest and on the root (pull request #10468). */
+const NOT_INSTALLED: Record<string, true> = {
+  "//": true,
+  author: true,
+  bugs: true,
+  contributors: true,
+  cpu: true,
+  description: true,
+  engines: true,
+  exports: true,
+  files: true,
+  funding: true,
+  homepage: true,
+  imports: true,
+  keywords: true,
+  legion: true,
+  libc: true,
+  license: true,
+  main: true,
+  module: true,
+  omp: true,
+  os: true,
+  private: true,
+  publishConfig: true,
+  repository: true,
+  scripts: true,
+  sideEffects: true,
+  type: true,
+  types: true,
+  version: true,
+};
 
 type Manifest = Record<string, unknown>;
 
@@ -56,9 +76,9 @@ function manifest(path: string): Manifest {
 }
 
 function installed(fields: Manifest): Manifest {
-  const kept: Manifest = {};
-  for (const field of INSTALL_FIELDS) if (field in fields) kept[field] = fields[field];
-  return kept;
+  return Object.fromEntries(
+    Object.entries(fields).filter(([field]) => !Object.hasOwn(NOT_INSTALLED, field))
+  );
 }
 
 /** Each value sorted by key, at every depth, so the key's bytes follow its content alone. */
