@@ -650,6 +650,9 @@ MODULES = {
         "Cores.Codec",
         "Cores.Workflow.Types",
     ],
+    "Cores.Workflow.DispositionTransfer": [
+        "Cores.Workflow.PlanIntake",
+    ],
     "Cores.Workflow.DoneOnly": [
         "Cores.Workflow.C5Starts",
         "Cores.Workflow.SettleAttest",
@@ -931,6 +934,12 @@ MODULES = {
     "Cores.Workflow.Faults.StartWhileBusy": [
         "Cores.Workflow.C5Answers",
         "Cores.Workflow.StartHandedOff",
+    ],
+    "Cores.Workflow.Faults.TransferLosesOwn": [
+        "Cores.Workflow.DispositionTransfer",
+    ],
+    "Cores.Workflow.Faults.TransferUnrecorded": [
+        "Cores.Workflow.DispositionTransfer",
     ],
     "Cores.Workflow.Faults.UnreadWaits": [
         "Cores.Workflow.UnreadRules",
@@ -1481,6 +1490,11 @@ ENTRIES = {
 
 # Each model entry's lean.modules.
 MODELS = {
+    "disposition-transfer": [
+        "Cores.Workflow.DispositionTransfer",
+        "Cores.Workflow.Faults.TransferLosesOwn",
+        "Cores.Workflow.Faults.TransferUnrecorded",
+    ],
     "plan-intake": [
         "Cores.Workflow.Faults.PlanIntakeSettleDrops",
         "Cores.Workflow.PlanIntake",

@@ -1,0 +1,10 @@
+{
+  "id": "disposition-transfer",
+  "lean": {
+    "modules": [
+      "Cores.Workflow.DispositionTransfer",
+      "Cores.Workflow.Faults.TransferUnrecorded",
+      "Cores.Workflow.Faults.TransferLosesOwn"
+    ]
+  }
+}

@@ -94,6 +94,13 @@ LEGION agreed this guarantee on 2026-12-17 at 22:45Z (shape A), with M8 at 23:07
 - [ProgressHolds.lean](ProgressHolds.lean): a counterexample for each hold `NoHolds` excludes that progress refutes, and why the others are excluded.
 - Planted faults, each a whole step refuted over a fact with a control on the copy: [Faults/ProgressLackingWaits.lean](Faults/ProgressLackingWaits.lean) (row 3), [Faults/ProgressMergedGateWaits.lean](Faults/ProgressMergedGateWaits.lean) (row 4), [Faults/ProgressUnreadWaits.lean](Faults/ProgressUnreadWaits.lean), [Faults/ProgressGateUnreadWaits.lean](Faults/ProgressGateUnreadWaits.lean), [Faults/ProgressAttesterUnreadWaits.lean](Faults/ProgressAttesterUnreadWaits.lean) (row 5), [Faults/ProgressLinkedRejection.lean](Faults/ProgressLinkedRejection.lean) (row 8's linked half, s2's rule).
 
+### Guarantee 8's disposition part at a re-admitted generation's starts (INFRA-6532)
+
+LEGION added the case on 2026-12-18 at 17:15Z, and confirmed the rule at 17:48Z: a task that left an unmerged head in an earlier run takes that head's branch again, and a start that takes a branch holding another task's earlier head records a transfer disposition keyed by that head's original task (plan task p-disposition, version 122). The model is the entry `entries/models/disposition-transfer.json`; it has no Go copy to compare.
+
+- [DispositionTransfer.lean](DispositionTransfer.lean): `AssignTaskBranch` as cited engine writes (`Names`, `assign`, today's rule `today`, the plan's rule alone `planOnly`, the decided rule `decided`), the start of the ready tasks with each start's name (`startReadyNamed`), and the guarantee: every unmerged head an earlier run left is kept for its own task or bound by a transfer keyed by its original task (`Covered`; `decided_step`, `decided_starts_cover`, `startReadyNamed_covers`). `swap_reachable` reaches the case the plan's rule alone loses.
+- Planted faults, each refuted with a control: [Faults/TransferUnrecorded.lean](Faults/TransferUnrecorded.lean) (today's give records nothing) and [Faults/TransferLosesOwn.lean](Faults/TransferLosesOwn.lean) (the plan's rule alone leaves the first task's own earlier head with no task and no disposition).
+
 ## The input's contracts
 
 The step finds a task by `taskIndex`, which takes the first task with the id, as Go's does. With two tasks of one id, one task's pass of the settle moves the other, so what the settle moves holds only for a `State` whose task ids are distinct: [ProofsSettle.lean](ProofsSettle.lean)'s `settle_moves_frame` takes `(st.s.tasks.map (·.id)).Nodup`, and `settle_moves_false_dup` proves the statement false without it.
