@@ -1,4 +1,4 @@
-import { expect, jest, spyOn, test } from "bun:test";
+import { expect, jest, type Mock, spyOn, test } from "bun:test";
 import type { RumEvent } from "@datadog/browser-rum-slim";
 import type { AgentStreamFrame } from "@legion/contracts";
 import { NO_ROUTE_MESSAGE_PREFIX } from "@legion/contracts/dispatch-api-constants";
@@ -1285,6 +1285,18 @@ async function mutationsDelivered(): Promise<void> {
   await Promise.resolve();
 }
 
+/** Moves the held clock of `now`, the harness's `performance.now()`, which starts at 0: every
+ *  timer due by `at` runs while `performance.now()` reads `reads`. A browser's clock can read a
+ *  timer's firing a fraction of a millisecond short of its delay. */
+function heldClock(now: Mock<() => number>): (at: number, reads?: number) => void {
+  let clock = 0;
+  return (at, reads = at) => {
+    now.mockReturnValue(reads);
+    jest.advanceTimersByTime(at - clock);
+    clock = at;
+  };
+}
+
 async function withNativeInboxOpen(
   body: (page: {
     timings: typeof BrowserTimings;
@@ -1293,7 +1305,7 @@ async function withNativeInboxOpen(
     result: HTMLElement;
     content: HTMLElement;
     pane: HTMLElement;
-    to: (at: number) => void;
+    to: (at: number, reads?: number) => void;
     frame: (at: number) => void;
   }) => void | Promise<void>,
   support: { readonly entries: unknown } = { entries: ["element"] },
@@ -1320,12 +1332,7 @@ async function withNativeInboxOpen(
     element.getBoundingClientRect = () => new DOMRect(0, 0, 200, 40);
   }
   const screen = mockFirstScreen(main);
-  let clock = 0;
-  const to = (at: number) => {
-    screen.now.mockReturnValue(at);
-    jest.advanceTimersByTime(at - clock);
-    clock = at;
-  };
+  const to = heldClock(screen.now);
   const release = timings.holdFirstScreenWithoutContent("inbox");
   try {
     screen.observe("/", timings.observeBrowserTimings);
@@ -2069,6 +2076,76 @@ test("an Inbox open whose bound is armed a fraction of a millisecond after its p
   );
 });
 
+// untilBound rounds up: a timer drops its wait's fraction and would fire short of the bound.
+test("a first screen whose watcher starts a fraction of a millisecond into its load ends over its bound no earlier than the bound", async () => {
+  // A static import would share the page-lifetime observer across rows.
+  const timings: typeof BrowserTimings = await import(
+    "./browser-timings.ts?first-screen-bound-fraction"
+  );
+  const main = document.createElement("main");
+  main.id = "main-content";
+  const screen = mockFirstScreen(main);
+  const to = heldClock(screen.now);
+  try {
+    to(4_000.3);
+    screen.observe("/", timings.observeBrowserTimings);
+    timings.startBrowserVisit("/", "/", "inbox", undefined);
+    to(14_999.5);
+    expect(screen.mark).not.toHaveBeenCalled();
+    to(15_001);
+    expect(screen.mark.mock.calls).toEqual([["dispatch.first-screen", { over_bound_ms: 15_000 }]]);
+  } finally {
+    timings.identifyBrowserUser(undefined);
+    screen.restore();
+  }
+});
+
+// armBound waits again: a browser's clock can read the bound's timer firing short of the bound.
+test("a comment whose bound's timer fires while the clock reads short of the bound ends over its bound only at the bound", async () => {
+  // A static import would share the page-lifetime state across rows.
+  const timings: typeof BrowserTimings = await import(
+    "./browser-timings.ts?comment-bound-short-clock"
+  );
+  const main = document.createElement("main");
+  main.id = "main-content";
+  const screen = mockFirstScreen(main);
+  const to = heldClock(screen.now);
+  const issueKey = "EXAMPLE-1";
+  const path = `/issues/${issueKey}`;
+  try {
+    Object.defineProperty(document, "hidden", { configurable: true, value: false });
+    history.replaceState(null, "", path);
+    timings.startBrowserVisit(path, "/issues/:key/*", "issue", issueKey);
+    to(100);
+    timings.registerNamedWrite(
+      "comment",
+      timings.beginNamedPress(
+        "dispatch.issue.comment",
+        { isTrusted: true, target: main, timeStamp: 100, type: "click" },
+        issueKey
+      )
+    );
+    to(15_100, 15_099.5);
+    expect(screen.mark).not.toHaveBeenCalled();
+    to(15_101);
+    expect(screen.mark.mock.calls).toEqual([
+      [
+        "dispatch.issue.comment",
+        {
+          issue_key: issueKey,
+          over_bound_ms: 15_000,
+          press_to_mark_ms: 15_001,
+          request_pending: true,
+          request_route: "/api/v1/issues/{key}/comments",
+        },
+      ],
+    ]);
+  } finally {
+    timings.identifyBrowserUser(undefined);
+    screen.restore();
+  }
+});
+
 // The press's own bound is cancelled once a watch takes its frame bound, so a watch armed again
 // after that ends a result still incomplete at the bound itself.
 test("an Inbox open armed again after a frame bound ends over its bound when its result is still incomplete there", async () => {
@@ -2107,6 +2184,29 @@ test("an Inbox open armed again after a frame bound ends over its bound when a f
     screen.runFrame(15_150);
     expect(screen.mark).toHaveBeenCalledTimes(1);
     expect(screen.mark.mock.calls[0]?.[1]).toMatchObject({ over_bound_ms: 15_000 });
+  });
+});
+
+// markOverBound holds an early call: the watch's own bound timer can fire short of the bound.
+test("an Inbox open armed again after a frame bound whose timer fires while the clock reads short of the bound ends over its bound only at the bound", async () => {
+  await withNativeInboxOpen(async ({ timings, press, result, screen, frame, to }) => {
+    const first = timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, false, PREFIX);
+    frame(216);
+    frame(232);
+    first?.();
+    timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, false, PREFIX);
+    result.append(pendingReply());
+    await mutationsDelivered();
+    frame(250);
+    to(15_100, 15_099.5);
+    expect(screen.mark).not.toHaveBeenCalled();
+    to(15_101);
+    expect(screen.mark.mock.calls).toEqual([
+      [
+        "dispatch.inbox.open",
+        { element_timing: "supported", over_bound_ms: 15_000, press_to_mark_ms: 15_001 },
+      ],
+    ]);
   });
 });
 
