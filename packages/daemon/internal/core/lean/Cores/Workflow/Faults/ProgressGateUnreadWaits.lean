@@ -1,4 +1,4 @@
-import Cores.Workflow.ProgressFact
+import Cores.Workflow.ProgressStated
 
 /-!
 # ProgressGateUnreadWaits: row 5 (a task at its merge's gate with no run) as a plant of the whole step
@@ -12,7 +12,7 @@ the gate forever.
 
 The plant puts that rule back as a whole step: `stepPass pass` is the copy's `step` with the settle's last pass a
 parameter; over the copy's pass `returnLacking` it is the copy's step (`stepPass_copy`, by `rfl`; `returnLacking` is
-called only in `settle`, `Step.lean:938`), and the plant `stepWith` is `stepPass passedUnreadPass`.
+called only in `settle`, `Step.lean:962`), and the plant `stepWith` is `stepPass passedUnreadPass`.
 
 The fact, on `Witnesses/UnreadReturn.lean`'s `gateNoRun` before its re-admission (copied here with the running steps
 known): `a` done at `head-a`; `m` implements, needs `a`, merges, waits for attestation at its merge's gate at place 1,
@@ -23,7 +23,7 @@ plan and no run (`EngineWrite.readmit`); then its close.
 - `refutes : ¬ FactKeepsProgress stepWith`: the fact leaves `m` open with no next move (`stuck`): waiting at the gate,
   no run, so no read can be asked, and every other task done.
 - `refutes_excluded : ¬ FactKeepsProgressExcluded stepWith`: the registered guarantee, the close's exclusions carried
-  (`ProgressFact.lean`), fails on the same fact: its result holds none of them (`planted_excluded`).
+  (`ProgressStated.lean`), fails on the same fact: its result holds none of them (`planted_excluded`).
 - `control`: the copy's `step` on the same fact returns `m` to its implementation step, its start owed (M1).
 -/
 
@@ -53,13 +53,13 @@ def passedUnreadPass (st : Stepping) : Stepping := Id.run do
       st := returnInput st t.id (lastImplementation u) (lackingWhy t u) default
   return st
 
-/-- `settle` (`Step.lean:936-939`) with its last pass `pass`. -/
+/-- `settle` (`Step.lean:960-963`) with its last pass `pass`. -/
 def settlePass (pass : Stepping → Stepping) (s : State) (at_ : Core.Time) : State × List Effect :=
   let st : Stepping := { s, effects := [], «at» := at_ }
   let st := pass (joinCarried (releaseHeldRetro (endOverRuns (settleAttestations st) none)))
   (st.s, st.effects)
 
-/-- `step` (`Step.lean:947-958`) over `settlePass pass`. -/
+/-- `step` (`Step.lean:971-982`) over `settlePass pass`. -/
 def stepPass (pass : Stepping → Stepping) (s : State) (e : Event) : State × List Effect :=
   if e.kind == EventReport then report s e.«at» e.report
   else if e.kind == EventDelivered then
@@ -121,13 +121,8 @@ instance (s : State) (t : Task) : Decidable (Close.MergeAtClosedPull s t) := by
   unfold Close.MergeAtClosedPull; infer_instance
 instance (s : State) : Decidable (Close.NoMergeAtClosedPull s) := by unfold Close.NoMergeAtClosedPull; infer_instance
 instance (s : State) (t : Task) : Decidable (Close.WorkUnstood s t) := by unfold Close.WorkUnstood; infer_instance
-instance (s : State) (t : Task) : Decidable (Close.GateOpens s t) := by unfold Close.GateOpens; infer_instance
-instance (s : State) : Decidable (Close.FinishOwed s) := by unfold Close.FinishOwed; infer_instance
-instance (s : State) : Decidable (Close.StaleJoinUnrejoined s) := by unfold Close.StaleJoinUnrejoined; infer_instance
 instance (s : State) : Decidable (Close.WorkNotStanding s) := by unfold Close.WorkNotStanding; infer_instance
 instance (s : State) : Decidable (Close.ApprovalNotAtHead s) := by unfold Close.ApprovalNotAtHead; infer_instance
-instance (s : State) : Decidable (Close.AttestationReleasable s) := by
-  unfold Close.AttestationReleasable; infer_instance
 instance (s : State) : Decidable (Close.GateUnreadable s) := by unfold Close.GateUnreadable; infer_instance
 
 /-- The findings that quantify over any task read only a task of the state (`OpenAttesting` names one), so each is
@@ -251,7 +246,7 @@ theorem planted_excluded : Close.Excluded planted := by
   constructor <;> first | decide +kernel | exact not_finishedAttesterUncovered (by decide +kernel)
 
 /-- Row 5's second rule refutes the registered guarantee, the close's exclusions carried (`FactKeepsProgressExcluded`,
-`ProgressFact.lean`): the same fact, whose result is not excluded. -/
+`ProgressStated.lean`): the same fact, whose result is not excluded. -/
 theorem refutes_excluded : ¬ FactKeepsProgressExcluded stepWith := by
   obtain ⟨hout, hm, hf, -, -, hn⟩ := stuck (fun _ => True)
   exact refute_excluded_of before_inv (acts_ok stepWith (by unfold IdsPositive; decide +kernel)

@@ -1,4 +1,4 @@
-import Cores.Workflow.ProgressFact
+import Cores.Workflow.ProgressStated
 
 /-!
 # ProgressMergedGateWaits: row 4 as a plant of the whole step, refuted by one fact
@@ -9,14 +9,14 @@ own head's read lacks an input, waited at the gate forever: the gate needed its 
 input never gives, and the settle's last pass does not return a task whose own pull request merged
 (`Faults/MergedGateWaits.lean`, `todayGate`, `:27-35`).
 
-The plant puts that gate back as a whole step. The gate (`mergeAttested`, `Attest.lean:813-821`) is called only by
-`passAttested` (`Attest.lean:860`), which is called only by `moveOn` (`Step.lean:283`), which `settleRound`, the
+The plant puts that gate back as a whole step. The gate (`mergeAttested`, `Attest.lean:831-839`) is called only by
+`passAttested` (`Attest.lean:878`), which is called only by `moveOn` (`Step.lean:283`), which `settleRound`, the
 settle's pass `settlePass`, `pullRequestEvent` and `report` call; `settleRounds` repeats `settlePass` and
-`settleAttestations` runs it, `settle` calls `settleAttestations`, and `step` calls `report`, `pullRequestEvent` and
-`settle`. So this module copies each of them over a gate `gate` (`passAttestedGate`, `moveOnGate`, `settleRoundGate`,
-`settlePassGate`, `settleRoundsGate`, `settleAttestationsGate`, `pullRequestEventGate`, `reportGate`, `settleGate`,
-`stepGate`); over the copy's gate they are the copy's step (`stepGate_copy`), and the plant `stepWith` is
-`stepGate todayGate`: the copy's step with `mergeAttested` replaced by `todayGate` and nothing else.
+`settleAttestations` runs it, `settle` and `report` call `settleAttestations`, and `step` calls `report`,
+`pullRequestEvent` and `settle`. So this module copies each of them over a gate `gate` (`passAttestedGate`,
+`moveOnGate`, `settleRoundGate`, `settlePassGate`, `settleRoundsGate`, `settleAttestationsGate`, `pullRequestEventGate`,
+`reportGate`, `settleGate`, `stepGate`); over the copy's gate they are the copy's step (`stepGate_copy`), and the plant
+`stepWith` is `stepGate todayGate`: the copy's step with `mergeAttested` replaced by `todayGate` and nothing else.
 
 The fact, on `Witnesses/MergedGate.lean`'s `mergedLacking` before the read's answer (copied here with the running steps
 known): `a` done at `head-a`; `m` implements, needs `a`, merges, waits for attestation at its merge's gate at place 1,
@@ -26,9 +26,11 @@ which lacks `a` (`EngineWrite.readAnswer`); then its close.
 
 - `refutes : ¬ FactKeepsProgress stepWith`: the fact leaves `m` open with no next move (`stuck`): the planted gate stays
   shut, the settle's last pass does not return `m`, its read is answered, and every other task is done.
-- `planted_releasable`, `planted_not_excluded`: the registered guarantee, the close's exclusions carried
-  (`FactKeepsProgressExcluded`, `ProgressFact.lean`), does not catch this plant: the planted result falls into the
-  exclusion `AttestationReleasable`, which reads the copy's gate (`GateOpens`), the rule the plant replaces.
+- `refutes_excluded : ¬ FactKeepsProgressExcluded stepWith`: the registered guarantee, the close's exclusions carried
+  (`ProgressStated.lean`), fails on the same fact: its result holds none of them (`planted_excluded`). Before the
+  settle's fixpoint (LEGION 2026-12-18 01:41Z) the result fell into the exclusion `AttestationReleasable`, which read
+  the copy's gate, the rule the plant replaces; the fixpoint removed that exclusion, so the stall now refutes the
+  guarantee itself.
 - `control`: the copy's `step` on the same fact lets `m` through the gate: `m` is verifying at its merge, finished, and
   every open task of the state it leaves has a next move (there is none).
 -/
@@ -51,7 +53,7 @@ def todayGate (st : Stepping) (ti : Nat) : Bool × Stepping := Id.run do
   return (passedHeadCurrent t && inputsDone st.s.tasks t && joinedCurrent st.s.tasks t && taskAttested st.s t.id &&
     attesterCovered st.s t && containsAttestationHeads st.s t, st)
 
-/-- `passAttested` (`Attest.lean:840-869`) over the gate `gate`. -/
+/-- `passAttested` (`Attest.lean:858-887`) over the gate `gate`. -/
 def passAttestedGate (gate : Stepping → Nat → Bool × Stepping) (st : Stepping) (ti : Nat) : Bool × Stepping :=
     Id.run do
   let mut st := st
@@ -132,7 +134,7 @@ def settleRoundGate (gate : Stepping → Nat → Bool × Stepping) (st : Steppin
     return openRound (stuckRound st t row before r) ti worked
   return openRound st ti worked
 
-/-- `settlePass` (`Step.lean`, at ce14c883: the stale-evidence rejoin) over the gate `gate`. -/
+/-- `settlePass` (`Step.lean:464-505`) over the gate `gate`. -/
 def settlePassGate (gate : Stepping → Nat → Bool × Stepping) (st : Stepping) : Stepping := Id.run do
   if !st.s.attests || st.s.lingers then
     return st
@@ -168,7 +170,7 @@ def settlePassGate (gate : Stepping → Nat → Bool × Stepping) (st : Stepping
         verdict := row.verdict, summary := row.summary, body := row.report } ended worked
   return st
 
-/-- `settleRounds` (`Step.lean`) over the gate `gate`: the pass again until a pass changes nothing. -/
+/-- `settleRounds` (`Step.lean:510-515`) over the gate `gate`: the pass again until a pass changes nothing. -/
 def settleRoundsGate (gate : Stepping → Nat → Bool × Stepping) : Nat → Stepping → Stepping
   | 0, st => st
   | fuel + 1, st =>
@@ -176,11 +178,11 @@ def settleRoundsGate (gate : Stepping → Nat → Bool × Stepping) : Nat → St
     if next.effects.length == st.effects.length && doneTasks next.s.tasks == doneTasks st.s.tasks then next
     else settleRoundsGate gate fuel next
 
-/-- `settleAttestations` (`Step.lean`) over the gate `gate`. -/
+/-- `settleAttestations` (`Step.lean:521-522`) over the gate `gate`. -/
 def settleAttestationsGate (gate : Stepping → Nat → Bool × Stepping) (st : Stepping) : Stepping :=
   settleRoundsGate gate (st.s.tasks.length + 1) st
 
-/-- `pullRequestEvent` (`Step.lean:500-527`) over the gate `gate`. -/
+/-- `pullRequestEvent` (`Step.lean:524-551`) over the gate `gate`. -/
 def pullRequestEventGate (gate : Stepping → Nat → Bool × Stepping) (s : State) («at» : Core.Time)
     (p : PullRequestEvent) : State × List Effect := Id.run do
   if !p.own then
@@ -210,7 +212,7 @@ def pullRequestEventGate (gate : Stepping → Nat → Bool × Stepping) (s : Sta
     st := tellPullRequestAtAnotherHead st t row.commit pr
   return (st.s, st.effects)
 
-/-- `report` (`Step.lean:537-703`) over the gate `gate`. -/
+/-- `report` (`Step.lean:561-727`) over the gate `gate`. -/
 def reportGate (gate : Stepping → Nat → Bool × Stepping) (s : State) («at» : Core.Time) (r : Report) :
     State × List Effect := Id.run do
   let mut st : Stepping := { s, effects := [], «at» }
@@ -380,13 +382,13 @@ where
     let st := settleAttestationsGate gate st
     (st.s, st.effects)
 
-/-- `settle` (`Step.lean:936-939`) over the gate `gate`. -/
+/-- `settle` (`Step.lean:960-963`) over the gate `gate`. -/
 def settleGate (gate : Stepping → Nat → Bool × Stepping) (s : State) (at_ : Core.Time) : State × List Effect :=
   let st : Stepping := { s, effects := [], «at» := at_ }
   let st := returnLacking (joinCarried (releaseHeldRetro (endOverRuns (settleAttestationsGate gate st) none)))
   (st.s, st.effects)
 
-/-- `step` (`Step.lean:947-958`) over the gate `gate`. -/
+/-- `step` (`Step.lean:971-982`) over the gate `gate`. -/
 def stepGate (gate : Stepping → Nat → Bool × Stepping) (s : State) (e : Event) : State × List Effect :=
   if e.kind == EventReport then reportGate gate s e.«at» e.report
   else if e.kind == EventDelivered then
@@ -490,10 +492,50 @@ theorem refute_of {stepFn : State → Event → State × List Effect} {s : State
 
 /-! ## The close's exclusions (`Close.Excluded`, `ProgressClose.lean`), read on a concrete state -/
 
+instance (s : State) (t : Task) : Decidable (Close.MergeAtClosedPull s t) := by
+  unfold Close.MergeAtClosedPull; infer_instance
+instance (s : State) : Decidable (Close.NoMergeAtClosedPull s) := by unfold Close.NoMergeAtClosedPull; infer_instance
 instance (s : State) (t : Task) : Decidable (Close.WorkUnstood s t) := by unfold Close.WorkUnstood; infer_instance
-instance (s : State) (t : Task) : Decidable (Close.GateOpens s t) := by unfold Close.GateOpens; infer_instance
-instance (s : State) : Decidable (Close.AttestationReleasable s) := by
-  unfold Close.AttestationReleasable; infer_instance
+instance (s : State) : Decidable (Close.WorkNotStanding s) := by unfold Close.WorkNotStanding; infer_instance
+instance (s : State) : Decidable (Close.ApprovalNotAtHead s) := by unfold Close.ApprovalNotAtHead; infer_instance
+instance (s : State) : Decidable (Close.GateUnreadable s) := by unfold Close.GateUnreadable; infer_instance
+
+/-- The findings that quantify over any task read only a task of the state (`OpenAttesting` names one), so each is
+decided over the state's tasks. -/
+instance (s : State) : Decidable (Close.PullMovedAfterPass s) :=
+  decidable_of_iff (∃ t ∈ s.tasks, Close.OpenAttesting s t ∧ ownHeadCovered t = true ∧ t.pullState ≠ "" ∧
+      t.pullHead ≠ t.joinedHead)
+    ⟨fun ⟨t, _, h⟩ => ⟨t, h⟩, fun ⟨t, h⟩ => ⟨t, h.1.1, h⟩⟩
+instance (s : State) : Decidable (Close.MissingAttestationHead s) :=
+  decidable_of_iff
+    (∃ t ∈ s.tasks, Close.OpenAttesting s t ∧ implements t = false ∧ containsAttestationHeads s t = false)
+    ⟨fun ⟨t, _, h⟩ => ⟨t, h⟩, fun ⟨t, h⟩ => ⟨t, h.1.1, h⟩⟩
+instance (s : State) : Decidable (Close.HeadsRecorded s) :=
+  decidable_of_iff (∀ t ∈ s.tasks, Close.OpenAttesting s t → ∀ u ∈ s.tasks,
+      (u.id ∈ t.needs ++ implementationInputs s.tasks t ∧ stepsPassed u = true ∨ u.id ∈ attesterInputs s t ∧
+        (stepsPassed u = true ∨ u.id = t.id)) → u.passedHead ≠ "")
+    ⟨fun h t ho => h t ho.1 ho, fun h t _ ho => h t ho⟩
+
+/-- `FinishedAttesterUncovered` reads a reach (`AttestReach`) that is not decided; it fails where no finished attester
+other than an open attesting task leaves its inputs uncovered, whatever it reaches. -/
+theorem not_finishedAttesterUncovered {s : State}
+    (h : ∀ t ∈ s.tasks, ∀ u ∈ s.tasks, Close.OpenAttesting s t → u.id ≠ t.id →
+      u.line.any (fun step => step.attests) = true → attesterCovered s u = false → Finished u = false) :
+    ¬ Close.FinishedAttesterUncovered s := by
+  rintro ⟨t, u, x, ht, hu, hne, ha, -, -, hc, hf⟩
+  have := h t ht.1 u hu ht hne ha hc
+  rw [hf] at this
+  exact absurd this (by decide)
+
+/-- A fact's close leaves a result that holds none of the close's exclusions, in an issue that wants agents, with an
+open task that has no next move: the guarantee with the exclusions carried fails for the step. -/
+theorem refute_excluded_of {stepFn : State → Event → State × List Effect} {s : State} {acts : List Act}
+    {at_ : Core.Time} {mid : List Act} (hI : Inv s) (hA : FactActs stepFn at_ mid s [] acts)
+    (hX : Close.Excluded (factOf stepFn s acts at_ mid)) (hout : (factOf stepFn s acts at_ mid).outOfWorkflow = false)
+    {t : Task} (hm : t ∈ (factOf stepFn s acts at_ mid).tasks) (hf : Finished t = false)
+    (hn : ¬ NextMove (fun _ => True) (factOf stepFn s acts at_ mid) t) : ¬ FactKeepsProgressExcluded stepFn := by
+  intro h
+  exact hn ((h (fun _ => True) s acts at_ mid hI hA).2 hX (fun _ _ _ => trivial) hout t ⟨hm, hf⟩)
 
 /-! ## The fact -/
 
@@ -577,14 +619,17 @@ theorem refutes : ¬ FactKeepsProgress stepWith := by
   exact refute_of before_inv (acts_ok stepWith (by unfold IdsPositive; decide +kernel)
     (by unfold IdsPositive; decide +kernel)) hout hm hf hn
 
-/-- **Row 4's plant is not caught by the registered guarantee** (`FactKeepsProgressExcluded`, `ProgressFact.lean`): the
-planted result falls into the close's exclusion `AttestationReleasable` (`ProgressClose.lean`). `m` waits for its
-attestation with its join ready and its implementer's row completed, and the copy's gate, which that exclusion reads
-(`GateOpens`), opens on it: its own pull request merged to main and `a` is done. The plant is exactly the gate shut
-there, so its stall is a configuration the guarantee leaves out. -/
-theorem planted_releasable : Close.AttestationReleasable planted := by decide +kernel
+/-- The planted result holds none of the close's exclusions (`Close.Excluded`): its stall is none of the configurations
+the guarantee leaves out. -/
+theorem planted_excluded : Close.Excluded planted := by
+  constructor <;> first | decide +kernel | exact not_finishedAttesterUncovered (by decide +kernel)
 
-theorem planted_not_excluded : ¬ Close.Excluded planted := fun h => h.attestationReleasable planted_releasable
+/-- Row 4's gate refutes the registered guarantee, the close's exclusions carried (`FactKeepsProgressExcluded`,
+`ProgressStated.lean`): the same fact, whose result is not excluded. -/
+theorem refutes_excluded : ¬ FactKeepsProgressExcluded stepWith := by
+  obtain ⟨hout, hm, hf, -, -, hn⟩ := stuck (fun _ => True)
+  exact refute_excluded_of before_inv (acts_ok stepWith (by unfold IdsPositive; decide +kernel)
+    (by unfold IdsPositive; decide +kernel)) planted_excluded hout hm hf hn
 
 /-- A state whose every task is finished has no open task, so it is progressing. -/
 theorem progressing_of_finished {reaches : Notice → Prop} {s : State} (h : ∀ t ∈ s.tasks, Finished t = true) :
@@ -603,15 +648,9 @@ theorem control (reaches : Notice → Prop) :
 /-- info: 'Workflow.Faults.ProgressMergedGateWaits.refutes' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms refutes
 /--
-info: 'Workflow.Faults.ProgressMergedGateWaits.planted_releasable' depends on axioms: [propext, Classical.choice, Quot.sound]
+info: 'Workflow.Faults.ProgressMergedGateWaits.refutes_excluded' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/
-#guard_msgs in #print axioms planted_releasable
-/--
-info: 'Workflow.Faults.ProgressMergedGateWaits.planted_not_excluded' depends on axioms: [propext,
- Classical.choice,
- Quot.sound]
--/
-#guard_msgs in #print axioms planted_not_excluded
+#guard_msgs in #print axioms refutes_excluded
 /-- info: 'Workflow.Faults.ProgressMergedGateWaits.control' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms control
 
