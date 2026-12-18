@@ -559,3 +559,72 @@ func TestLean_Faults_ProgressLinkedRejection_planted2_stale(t *testing.T) {
 func TestLean_Faults_ProgressLinkedRejection_control(t *testing.T) {
 	faultsProgressLinkedRejection.Check(t, "Workflow.Faults.ProgressLinkedRejection.control")
 }
+
+var progressCloseCx3 = leanlink.NewTheorems("../../lean", "Cores.Workflow.ProgressCloseCx3",
+	"Workflow.Progress.Close.Cx.cx_failedAtHead_open",
+	"Workflow.Progress.Close.Cx.cx_failedAtHead_finished",
+	"Workflow.Progress.Close.Cx.failOpen_cycle",
+	"Workflow.Progress.Close.Cx.failState_pass_control")
+
+func TestLean_Progress_cx_failedAtHead_open(t *testing.T) {
+	progressCloseCx3.Check(t, "Workflow.Progress.Close.Cx.cx_failedAtHead_open")
+}
+
+func TestLean_Progress_cx_failedAtHead_finished(t *testing.T) {
+	progressCloseCx3.Check(t, "Workflow.Progress.Close.Cx.cx_failedAtHead_finished")
+}
+
+func TestLean_Progress_failOpen_cycle(t *testing.T) {
+	progressCloseCx3.Check(t, "Workflow.Progress.Close.Cx.failOpen_cycle")
+}
+
+func TestLean_Progress_failState_pass_control(t *testing.T) {
+	progressCloseCx3.Check(t, "Workflow.Progress.Close.Cx.failState_pass_control")
+}
+
+var progressCloseRoute = leanlink.NewTheorems("../../lean", "Cores.Workflow.ProgressCloseRoute",
+	"Workflow.Progress.Close.Route.r0_progressing",
+	"Workflow.Progress.Close.Route.r1_progressing",
+	"Workflow.Progress.Close.Route.r2_stuck",
+	"Workflow.Progress.Close.Route.route_refutes",
+	"Workflow.Progress.Close.Route.route_run_refutes",
+	"Workflow.Progress.Close.Route.route_not_excluded",
+	"Workflow.Progress.Close.Route.r4_stuck",
+	"Workflow.Progress.Close.Route.route_finished_refutes",
+	"Workflow.Progress.Close.Route.route_finished_not_excluded")
+
+func TestLean_Progress_route_r0_progressing(t *testing.T) {
+	progressCloseRoute.Check(t, "Workflow.Progress.Close.Route.r0_progressing")
+}
+
+func TestLean_Progress_route_r1_progressing(t *testing.T) {
+	progressCloseRoute.Check(t, "Workflow.Progress.Close.Route.r1_progressing")
+}
+
+func TestLean_Progress_route_r2_stuck(t *testing.T) {
+	progressCloseRoute.Check(t, "Workflow.Progress.Close.Route.r2_stuck")
+}
+
+func TestLean_Progress_route_refutes(t *testing.T) {
+	progressCloseRoute.Check(t, "Workflow.Progress.Close.Route.route_refutes")
+}
+
+func TestLean_Progress_route_run_refutes(t *testing.T) {
+	progressCloseRoute.Check(t, "Workflow.Progress.Close.Route.route_run_refutes")
+}
+
+func TestLean_Progress_route_not_excluded(t *testing.T) {
+	progressCloseRoute.Check(t, "Workflow.Progress.Close.Route.route_not_excluded")
+}
+
+func TestLean_Progress_route_r4_stuck(t *testing.T) {
+	progressCloseRoute.Check(t, "Workflow.Progress.Close.Route.r4_stuck")
+}
+
+func TestLean_Progress_route_finished_refutes(t *testing.T) {
+	progressCloseRoute.Check(t, "Workflow.Progress.Close.Route.route_finished_refutes")
+}
+
+func TestLean_Progress_route_finished_not_excluded(t *testing.T) {
+	progressCloseRoute.Check(t, "Workflow.Progress.Close.Route.route_finished_not_excluded")
+}
