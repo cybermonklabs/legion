@@ -838,6 +838,16 @@ def finishRounds : Nat → Stepping → Stepping
 def finishAttested (st : Stepping) : Stepping :=
   finishRounds (st.s.tasks.length + 1) st
 
+/-- LEGION's decision of 2026-12-18 19:40Z (#10082, ProgressProof's `MergeMissingAttestationHead`): `t` runs and waits
+for its attestation at its merge's gate, its needs are done and its join is ready, a read of its own current head stands
+(`ownHeadCovered`), and that read lacks the head at which an input was attested by an attester that does not read `t`
+(`containsAttestationHeads`). The outbox puts a needed `attestation:` head in the read's answer only where GitHub finds
+it an ancestor of `t`'s head, and the engine keeps an answer that lacks one; the head cannot change, so no read of it
+says otherwise. The settle's last pass rejoins such a task that implements nothing (`rejoinsUnread`, `Step.lean`), as
+it returns one that implements (`readLacksInput`): its new join brings in the head. -/
+def gateReadLacksHead (s : State) (t : Task) : Bool :=
+  t.state == TaskRunning && t.wait == WaitAttestation && merges t && inputsDone s.tasks t &&
+    (joinInputs s.tasks t).2 && ownHeadCovered t && !containsAttestationHeads s t
 def doneState (s : State) (t : Task) : TaskState :=
   if s.attests && !merges t then TaskPassed else TaskDone
 

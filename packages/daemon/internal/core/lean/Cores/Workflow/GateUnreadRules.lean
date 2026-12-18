@@ -20,9 +20,10 @@ that implements nothing is rejoined.
   waiting for the join of its next attempt, its Pass and JoinAttempt raised (`RejoinsIn`).
   `gate_attester_unread_joins`: so it runs and waits for its join, the next move M5 of the progress guarantee.
 - `rejoinsUnread_iff` and `rejoin_cases_disjoint`: the pass's rejoin case is the case of 2026-12-17 08:05Z
-  (`passedRejoins`), the decided one (`gateRejoins`), or a task whose own pull request moved after its pass
-  (`UnreadRules.movedRejoins`, the same decision on `PullMovedAfterPass`, `PullHeadRules.moved_attester_rejoins`); no
-  task is in the first two.
+  (`passedRejoins`), the decided one (`gateRejoins`), a task whose own pull request moved after its pass
+  (`UnreadRules.movedRejoins`, the same decision on `PullMovedAfterPass`, `PullHeadRules.moved_attester_rejoins`), or a
+  merge task at its gate whose standing read lacks an attestation head (`lackRejoins`, LEGION 2026-12-18 19:40Z,
+  `GateLackRules.gate_lacking_rejoins`); no task is in the first two.
 - `returnLacking_gate_frame`: from every stepping no task of which is in a decided case, the pass is the pass before
   the decisions (`passedRejoinPass`, the copy at e35f4e35), state and effects.
 - `merged_stays`: a task whose own pull request merged to main, a task waiting at its merge's gate among them, is
@@ -83,10 +84,17 @@ def gateRejoins (s : State) (t : Task) : Bool :=
   s.attests && !s.lingers && !onMain t && (t.state == TaskRunning && t.wait == WaitAttestation && merges t) &&
     !implements t && unreadable s t
 
+/-- The rejoin case LEGION's decision of 2026-12-18 19:40Z adds (`GateLackRules.lean`), as the copy reads it: a task
+that implements nothing, waiting at its merge's gate, whose standing read lacks an attestation head the gate needs. -/
+def lackRejoins (s : State) (t : Task) : Bool :=
+  s.attests && !s.lingers && !onMain t &&
+    (t.state == TaskPassed || t.state == TaskRunning && t.wait == WaitAttestation && merges t) &&
+    !implements t && gateReadLacksHead s t
+
 /-- The pass's rejoin case is the case of 08:05Z or a decided case. -/
 theorem rejoinsUnread_iff (s : State) (t : Task) :
-    rejoinsUnread s t = (passedRejoins s t || gateRejoins s t || movedRejoins s t) := by
-  unfold rejoinsUnread passedRejoins gateRejoins movedRejoins
+    rejoinsUnread s t = (passedRejoins s t || gateRejoins s t || movedRejoins s t || lackRejoins s t) := by
+  unfold rejoinsUnread passedRejoins gateRejoins movedRejoins lackRejoins
   generalize (t.state == TaskRunning && t.wait == WaitAttestation && merges t) = g
   generalize s.attests = a
   generalize s.lingers = l
@@ -95,7 +103,8 @@ theorem rejoinsUnread_iff (s : State) (t : Task) :
   generalize implements t = i
   generalize unreadable s t = u
   generalize pullMovedAfterPass t = v
-  revert a l m p g i u v
+  generalize gateReadLacksHead s t = k
+  revert a l m p g i u v k
   decide
 
 /-- No task is in both rejoin cases: the first is passed, the second runs. -/
@@ -145,7 +154,7 @@ theorem passedRejoinPass_eq (st : Stepping) :
 /-- From every stepping no task of which is in a decided case, the settle's last pass is the pass before the
 decisions: the same state and the same effects. -/
 theorem returnLacking_gate_frame (st : Stepping)
-    (h : ∀ t ∈ st.s.tasks, gateRejoins st.s t = false ∧ movedRejoins st.s t = false) :
+    (h : ∀ t ∈ st.s.tasks, gateRejoins st.s t = false ∧ movedRejoins st.s t = false ∧ lackRejoins st.s t = false) :
     returnLacking st = passedRejoinPass st := by
   rw [returnLacking_eq, passedRejoinPass_eq]
   by_cases hg : (!st.s.attests || st.s.lingers) = true
@@ -153,7 +162,7 @@ theorem returnLacking_gate_frame (st : Stepping)
   · simp only [hg, ↓reduceIte]
     refine congrArg Id.run (forIn_congr_mem _ _ fun t ht p => ?_)
     unfold lackingStep passedRejoinStep
-    rw [rejoinsUnread_iff, (h t ht).1, (h t ht).2, Bool.or_false, Bool.or_false]
+    rw [rejoinsUnread_iff, (h t ht).1, (h t ht).2.1, (h t ht).2.2, Bool.or_false, Bool.or_false, Bool.or_false]
 
 /-! ## A task whose own pull request merged to main -/
 

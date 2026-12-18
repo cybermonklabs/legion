@@ -32,7 +32,7 @@ set_option linter.unusedSimpArgs false
 /-! ## What `rerunsDone` reads -/
 
 theorem rerunsDone_iff (s : State) (t : Task) :
-    rerunsDone s t = true ↔ t.state = TaskDone ∧ implements t = false ∧ onMain t = false ∧
+    rerunsDone s t = true ↔ t.state = TaskDone ∧ implements t = false ∧
       (joinInputs s.tasks t).2 = true ∧ (stepAt t (firstAttesting t)).2 = true ∧ ownEvidenceStale s t = true ∧
       s.outOfWorkflow = false ∧ s.tasks.any (fun u => u.state == TaskVerifying) = false := by
   unfold rerunsDone
@@ -41,7 +41,7 @@ theorem rerunsDone_iff (s : State) (t : Task) :
 /-- **Guard (a)**: the rerun takes no task where the issue is out of the workflow or a task of it verifies. -/
 theorem rerunsDone_guard {s : State} {t : Task} (h : rerunsDone s t = true) :
     s.outOfWorkflow = false ∧ ∀ u ∈ s.tasks, u.state ≠ TaskVerifying := by
-  obtain ⟨-, -, -, -, -, -, ho, hv⟩ := (rerunsDone_iff s t).mp h
+  obtain ⟨-, -, -, -, -, ho, hv⟩ := (rerunsDone_iff s t).mp h
   refine ⟨ho, fun u hu he => ?_⟩
   have : s.tasks.any (fun u => u.state == TaskVerifying) = true := List.any_eq_true.mpr ⟨u, hu, by simp [he]⟩
   rw [hv] at this
@@ -70,8 +70,8 @@ theorem rerunsDone_rej {sa sb : State} (h : Rej sa sb) (ho : sb.outOfWorkflow = 
     (hv : sa.tasks.any (fun u => u.state == TaskVerifying) = true →
       sb.tasks.any (fun u => u.state == TaskVerifying) = true) (t : Task)
     (hb : rerunsDone sb t = true) : rerunsDone sa t = true := by
-  obtain ⟨h1, h2, h3, h4, h5, h6, h7, h8⟩ := (rerunsDone_iff sb t).mp hb
-  refine (rerunsDone_iff sa t).mpr ⟨h1, h2, h3, joinReady_rej h.tasks t h4, h5,
+  obtain ⟨h1, h2, h4, h5, h6, h7, h8⟩ := (rerunsDone_iff sb t).mp hb
+  refine (rerunsDone_iff sa t).mpr ⟨h1, h2, joinReady_rej h.tasks t h4, h5,
     by rw [← ownEvidenceStale_rej h t]; exact h6, by rw [← ho]; exact h7, ?_⟩
   cases hva : sa.tasks.any (fun u => u.state == TaskVerifying)
   · rfl
@@ -122,7 +122,7 @@ theorem rerun_fold (s0 : State) (e0 : List Effect) (hN : (s0.tasks.map (·.id)).
     · unfold rerunStep
       split
       · rename_i hr
-        obtain ⟨-, hi, -, -, hok, -⟩ := (rerunsDone_iff s0 t).mp hr
+        obtain ⟨-, hi, -, hok, -⟩ := (rerunsDone_iff s0 t).mp hr
         rw [hti]
         dsimp only
         rw [rejoin_full x pre.length (by rw [hxt]; exact hi) (by rw [hxt]; exact hok)]
@@ -135,7 +135,7 @@ theorem rerun_fold (s0 : State) (e0 : List Effect) (hN : (s0.tasks.map (·.id)).
     · unfold rerunStep
       split
       · rename_i hr
-        obtain ⟨-, hi, -, -, hok, -⟩ := (rerunsDone_iff s0 t).mp hr
+        obtain ⟨-, hi, -, hok, -⟩ := (rerunsDone_iff s0 t).mp hr
         rw [hti]
         dsimp only
         rw [rejoin_full x pre.length (by rw [hxt]; exact hi) (by rw [hxt]; exact hok)]
@@ -146,7 +146,7 @@ theorem rerun_fold (s0 : State) (e0 : List Effect) (hN : (s0.tasks.map (·.id)).
     · unfold rerunStep
       split
       · rename_i hr
-        obtain ⟨-, hi, -, -, hok, -⟩ := (rerunsDone_iff s0 t).mp hr
+        obtain ⟨-, hi, -, hok, -⟩ := (rerunsDone_iff s0 t).mp hr
         rw [hti]
         dsimp only
         obtain ⟨-, l, hl', hj⟩ := rejoin_exact x pre.length hlen (by rw [hxt]; exact hi) (by rw [hxt]; exact hok)
@@ -292,7 +292,7 @@ theorem rerunOf_verifying {s0 : State} (hv : s0.tasks.any (fun u => u.state == T
   unfold rerunOf
   cases h : rerunsDone s0 t
   · rfl
-  · have := ((rerunsDone_iff _ _).mp h).2.2.2.2.2.2.2
+  · have := ((rerunsDone_iff _ _).mp h).2.2.2.2.2.2
     rw [hv] at this; exact Bool.noConfusion this
 
 theorem getD_beyond {l : List Task} {j : Nat} (h : l.length ≤ j) : l.getD j default = default := by
@@ -495,14 +495,14 @@ theorem still_clear (x : Stepping) (hN : (x.s.tasks.map (·.id)).Nodup) (ha : x.
     · cases hb : rerunsDone (settlePass x).s ((finishAttested x).s.tasks.getD j default)
       · rfl
       · exfalso
-        obtain ⟨h1, h2, h3, h4, h5, h6, h7, h8⟩ := (rerunsDone_iff _ _).mp hb
+        obtain ⟨h1, h2, h4, h5, h6, h7, h8⟩ := (rerunsDone_iff _ _).mp hb
         have h4' := joinInputs_back hQ _ h4
         have h6' := stale_back hQ ((finishAttested x).s.tasks.getD j default)
         rcases hW j with hF | ⟨hp, hF⟩
         · -- the finish left it as it was: the rerun took it on `x` already
-          rw [hF] at h1 h2 h3 h4 h4' h5 h6 h6'
+          rw [hF] at h1 h2 h4 h4' h5 h6 h6'
           have := hc _ (getD_mem hj)
-          rw [(rerunsDone_iff _ _).mpr ⟨h1, h2, h3, by rw [← h4']; exact h4, h5, by rw [← h6']; exact h6,
+          rw [(rerunsDone_iff _ _).mpr ⟨h1, h2, by rw [← h4']; exact h4, h5, by rw [← h6']; exact h6,
             by rw [← hK]; exact h7, by
               cases hv : x.s.tasks.any (fun u => u.state == TaskVerifying)
               · rfl

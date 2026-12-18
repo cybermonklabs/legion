@@ -2983,3 +2983,231 @@ func TestLean_Faults_MainGateStalls_refutes_gate(t *testing.T) {
 func TestLean_Faults_MainGateStalls_refutes_settle(t *testing.T) {
 	faultsMainGateStalls.Check(t, "Workflow.Faults.MainGateStalls.refutes_settle")
 }
+
+var evidenceSorted = leanlink.NewTheorems("../../lean", "Cores.Workflow.EvidenceSorted",
+	"Workflow.EvidenceSorted.putAttestation_sorted",
+	"Workflow.EvidenceSorted.evidenceOf_putAttestation_self",
+	"Workflow.EvidenceSorted.evidenceOf_putAttestation_other")
+
+func TestLean_EvidenceSorted_putAttestation_sorted(t *testing.T) {
+	evidenceSorted.Check(t, "Workflow.EvidenceSorted.putAttestation_sorted")
+}
+
+func TestLean_EvidenceSorted_evidenceOf_putAttestation_self(t *testing.T) {
+	evidenceSorted.Check(t, "Workflow.EvidenceSorted.evidenceOf_putAttestation_self")
+}
+
+func TestLean_EvidenceSorted_evidenceOf_putAttestation_other(t *testing.T) {
+	evidenceSorted.Check(t, "Workflow.EvidenceSorted.evidenceOf_putAttestation_other")
+}
+
+var evidenceSortedStep = leanlink.NewTheorems("../../lean", "Cores.Workflow.EvidenceSortedStep",
+	"Workflow.EvidenceSortedStep.step_sorted",
+	"Workflow.EvidenceSortedStep.unsorted_shadows")
+
+func TestLean_EvidenceSortedStep_step_sorted(t *testing.T) {
+	evidenceSortedStep.Check(t, "Workflow.EvidenceSortedStep.step_sorted")
+}
+
+func TestLean_EvidenceSortedStep_unsorted_shadows(t *testing.T) {
+	evidenceSortedStep.Check(t, "Workflow.EvidenceSortedStep.unsorted_shadows")
+}
+
+var headsWalk = leanlink.NewTheorems("../../lean", "Cores.Workflow.HeadsWalk",
+	"Workflow.settle_keeps_heads",
+	"Workflow.core_event_keeps",
+	"Workflow.core_events_keep",
+	"Workflow.KeepsHeadsBut.moveOn")
+
+func TestLean_settle_keeps_heads(t *testing.T) {
+	headsWalk.Check(t, "Workflow.settle_keeps_heads")
+}
+
+func TestLean_core_event_keeps(t *testing.T) {
+	headsWalk.Check(t, "Workflow.core_event_keeps")
+}
+
+func TestLean_core_events_keep(t *testing.T) {
+	headsWalk.Check(t, "Workflow.core_events_keep")
+}
+
+func TestLean_KeepsHeadsBut_moveOn(t *testing.T) {
+	headsWalk.Check(t, "Workflow.KeepsHeadsBut.moveOn")
+}
+
+var staleEvidenceOnce = leanlink.NewTheorems("../../lean", "Cores.Workflow.StaleEvidenceOnce",
+	"Workflow.StaleEvidenceOnce.rerun_once",
+	"Workflow.StaleEvidenceOnce.pass_writes_current",
+	"Workflow.StaleEvidenceOnce.approve_writes_current",
+	"Workflow.StaleEvidenceOnce.report_refused_records_nothing",
+	"Workflow.StaleEvidenceOnce.onMain_failure_refused",
+	"Workflow.StaleEvidenceOnce.fail_outcome",
+	"Workflow.StaleEvidenceOnce.afterKeep_frame",
+	"Workflow.StaleEvidenceOnce.report_pass_after")
+
+func TestLean_StaleEvidenceOnce_rerun_once(t *testing.T) {
+	staleEvidenceOnce.Check(t, "Workflow.StaleEvidenceOnce.rerun_once")
+}
+
+func TestLean_StaleEvidenceOnce_pass_writes_current(t *testing.T) {
+	staleEvidenceOnce.Check(t, "Workflow.StaleEvidenceOnce.pass_writes_current")
+}
+
+func TestLean_StaleEvidenceOnce_approve_writes_current(t *testing.T) {
+	staleEvidenceOnce.Check(t, "Workflow.StaleEvidenceOnce.approve_writes_current")
+}
+
+func TestLean_StaleEvidenceOnce_report_refused_records_nothing(t *testing.T) {
+	staleEvidenceOnce.Check(t, "Workflow.StaleEvidenceOnce.report_refused_records_nothing")
+}
+
+func TestLean_StaleEvidenceOnce_onMain_failure_refused(t *testing.T) {
+	staleEvidenceOnce.Check(t, "Workflow.StaleEvidenceOnce.onMain_failure_refused")
+}
+
+func TestLean_StaleEvidenceOnce_fail_outcome(t *testing.T) {
+	staleEvidenceOnce.Check(t, "Workflow.StaleEvidenceOnce.fail_outcome")
+}
+
+func TestLean_StaleEvidenceOnce_afterKeep_frame(t *testing.T) {
+	staleEvidenceOnce.Check(t, "Workflow.StaleEvidenceOnce.afterKeep_frame")
+}
+
+func TestLean_StaleEvidenceOnce_report_pass_after(t *testing.T) {
+	staleEvidenceOnce.Check(t, "Workflow.StaleEvidenceOnce.report_pass_after")
+}
+
+var witnessesRerunOnce = leanlink.NewTheorems("../../lean", "Cores.Workflow.Witnesses.RerunOnce",
+	"Workflow.Witnesses.RerunOnce.bound_instance",
+	"Workflow.Witnesses.RerunOnce.bound_control",
+	"Workflow.Witnesses.RerunOnce.nolater_control")
+
+func TestLean_Witnesses_RerunOnce_bound_instance(t *testing.T) {
+	witnessesRerunOnce.Check(t, "Workflow.Witnesses.RerunOnce.bound_instance")
+}
+
+func TestLean_Witnesses_RerunOnce_bound_control(t *testing.T) {
+	witnessesRerunOnce.Check(t, "Workflow.Witnesses.RerunOnce.bound_control")
+}
+
+func TestLean_Witnesses_RerunOnce_nolater_control(t *testing.T) {
+	witnessesRerunOnce.Check(t, "Workflow.Witnesses.RerunOnce.nolater_control")
+}
+
+var gateLackRules = leanlink.NewTheorems("../../lean", "Cores.Workflow.GateLackRules",
+	"Workflow.GateLackRules.gate_lacking_rejoins",
+	"Workflow.GateLackRules.gate_lacking_joins",
+	"Workflow.GateLackRules.gateReadLacksHead_iff",
+	"Workflow.GateLackRules.lackRejoins_iff",
+	"Workflow.GateLackRules.rejoinsUnread_split",
+	"Workflow.GateLackRules.returnLacking_lack_frame")
+
+func TestLean_GateLackRules_gate_lacking_rejoins(t *testing.T) {
+	gateLackRules.Check(t, "Workflow.GateLackRules.gate_lacking_rejoins")
+}
+
+func TestLean_GateLackRules_gate_lacking_joins(t *testing.T) {
+	gateLackRules.Check(t, "Workflow.GateLackRules.gate_lacking_joins")
+}
+
+func TestLean_GateLackRules_gateReadLacksHead_iff(t *testing.T) {
+	gateLackRules.Check(t, "Workflow.GateLackRules.gateReadLacksHead_iff")
+}
+
+func TestLean_GateLackRules_lackRejoins_iff(t *testing.T) {
+	gateLackRules.Check(t, "Workflow.GateLackRules.lackRejoins_iff")
+}
+
+func TestLean_GateLackRules_rejoinsUnread_split(t *testing.T) {
+	gateLackRules.Check(t, "Workflow.GateLackRules.rejoinsUnread_split")
+}
+
+func TestLean_GateLackRules_returnLacking_lack_frame(t *testing.T) {
+	gateLackRules.Check(t, "Workflow.GateLackRules.returnLacking_lack_frame")
+}
+
+var faultsMergeMissingWaits = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.MergeMissingWaits",
+	"Workflow.Faults.MergeMissingWaits.fact1_route",
+	"Workflow.Faults.MergeMissingWaits.guard_takes",
+	"Workflow.Faults.MergeMissingWaits.route_before",
+	"Workflow.Faults.MergeMissingWaits.route",
+	"Workflow.Faults.MergeMissingWaits.control_full",
+	"Workflow.Faults.MergeMissingWaits.control",
+	"Workflow.Faults.MergeMissingWaits.refutes")
+
+func TestLean_Faults_MergeMissingWaits_fact1_route(t *testing.T) {
+	faultsMergeMissingWaits.Check(t, "Workflow.Faults.MergeMissingWaits.fact1_route")
+}
+
+func TestLean_Faults_MergeMissingWaits_guard_takes(t *testing.T) {
+	faultsMergeMissingWaits.Check(t, "Workflow.Faults.MergeMissingWaits.guard_takes")
+}
+
+func TestLean_Faults_MergeMissingWaits_route_before(t *testing.T) {
+	faultsMergeMissingWaits.Check(t, "Workflow.Faults.MergeMissingWaits.route_before")
+}
+
+func TestLean_Faults_MergeMissingWaits_route(t *testing.T) {
+	faultsMergeMissingWaits.Check(t, "Workflow.Faults.MergeMissingWaits.route")
+}
+
+func TestLean_Faults_MergeMissingWaits_control_full(t *testing.T) {
+	faultsMergeMissingWaits.Check(t, "Workflow.Faults.MergeMissingWaits.control_full")
+}
+
+func TestLean_Faults_MergeMissingWaits_control(t *testing.T) {
+	faultsMergeMissingWaits.Check(t, "Workflow.Faults.MergeMissingWaits.control")
+}
+
+func TestLean_Faults_MergeMissingWaits_refutes(t *testing.T) {
+	faultsMergeMissingWaits.Check(t, "Workflow.Faults.MergeMissingWaits.refutes")
+}
+
+var onMainRerun = leanlink.NewTheorems("../../lean", "Cores.Workflow.OnMainRerun",
+	"Workflow.OnMainRerun.rerun_on_main",
+	"Workflow.OnMainRerun.rerunsDone_not_at_gate")
+
+func TestLean_OnMainRerun_rerun_on_main(t *testing.T) {
+	onMainRerun.Check(t, "Workflow.OnMainRerun.rerun_on_main")
+}
+
+func TestLean_OnMainRerun_rerunsDone_not_at_gate(t *testing.T) {
+	onMainRerun.Check(t, "Workflow.OnMainRerun.rerunsDone_not_at_gate")
+}
+
+var faultsFinishedOnMainRerun = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.FinishedOnMainRerun",
+	"Workflow.Faults.FinishedOnMainRerun.finish_rule",
+	"Workflow.Faults.FinishedOnMainRerun.facts",
+	"Workflow.Faults.FinishedOnMainRerun.stall_b",
+	"Workflow.Faults.FinishedOnMainRerun.controls",
+	"Workflow.Faults.FinishedOnMainRerun.refutes_rerun_skip",
+	"Workflow.Faults.FinishedOnMainRerun.refutes_settle_skip",
+	"Workflow.Faults.FinishedOnMainRerun.refutes_finish_skip")
+
+func TestLean_Faults_FinishedOnMainRerun_finish_rule(t *testing.T) {
+	faultsFinishedOnMainRerun.Check(t, "Workflow.Faults.FinishedOnMainRerun.finish_rule")
+}
+
+func TestLean_Faults_FinishedOnMainRerun_facts(t *testing.T) {
+	faultsFinishedOnMainRerun.Check(t, "Workflow.Faults.FinishedOnMainRerun.facts")
+}
+
+func TestLean_Faults_FinishedOnMainRerun_stall_b(t *testing.T) {
+	faultsFinishedOnMainRerun.Check(t, "Workflow.Faults.FinishedOnMainRerun.stall_b")
+}
+
+func TestLean_Faults_FinishedOnMainRerun_controls(t *testing.T) {
+	faultsFinishedOnMainRerun.Check(t, "Workflow.Faults.FinishedOnMainRerun.controls")
+}
+
+func TestLean_Faults_FinishedOnMainRerun_refutes_rerun_skip(t *testing.T) {
+	faultsFinishedOnMainRerun.Check(t, "Workflow.Faults.FinishedOnMainRerun.refutes_rerun_skip")
+}
+
+func TestLean_Faults_FinishedOnMainRerun_refutes_settle_skip(t *testing.T) {
+	faultsFinishedOnMainRerun.Check(t, "Workflow.Faults.FinishedOnMainRerun.refutes_settle_skip")
+}
+
+func TestLean_Faults_FinishedOnMainRerun_refutes_finish_skip(t *testing.T) {
+	faultsFinishedOnMainRerun.Check(t, "Workflow.Faults.FinishedOnMainRerun.refutes_finish_skip")
+}

@@ -527,13 +527,17 @@ def settlePass (st : Stepping) : Stepping := Id.run do
   return st
 
 /-- A done attester the settle reruns (LEGION 2026-12-18 08:34Z, ProgressProof's `FinishedAttesterUncovered`): it
-implements nothing, its own pull request did not merge to main, its join is ready, its first attesting place is on its
-line, and its own evidence for an input it reads is stale (`ownEvidenceStale`); only while its issue is in the workflow
-and no task of it is verifying (LEGION 15:08Z, (a): once verifying, R22 hands defects to the next change, and a left,
-closed or parked issue has nothing to rerun into; the loader reads a left task as done, and the engine ends unfinished
-tasks done when an issue leaves the workflow or a next change ends). -/
+implements nothing, its join is ready, its first attesting place is on its line, and its own evidence for an input it
+reads is stale (`ownEvidenceStale`); only while its issue is in the workflow and no task of it is verifying (LEGION
+15:08Z, (a): once verifying, R22 hands defects to the next change, and a left, closed or parked issue has nothing to
+rerun into; the loader reads a left task as done, and the engine ends unfinished tasks done when an issue leaves the
+workflow or a next change ends). A done attester whose own work is on main is rerun too (LEGION 2026-12-18 20:55Z, (a),
+on ProgressProof's on-main case of `FinishedAttesterUncovered`): it checks the input's new head, which would otherwise
+stand unchecked or merge unchecked by it; the rerun implements nothing and keeps its merged work (`OnMainRerun.lean`).
+It takes only a done task: never a task waiting at its own merge's gate on main, which moves on there (LEGION 15:49Z,
+`rerunsDone_not_at_gate`). -/
 def rerunsDone (s : State) (t : Task) : Bool :=
-  t.state == TaskDone && !implements t && !onMain t && (joinInputs s.tasks t).2 &&
+  t.state == TaskDone && !implements t && (joinInputs s.tasks t).2 &&
     (stepAt t (firstAttesting t)).2 && ownEvidenceStale s t &&
     !s.outOfWorkflow && !s.tasks.any (fun u => u.state == TaskVerifying)
 
@@ -994,11 +998,13 @@ attestation at the merge's gate, `t` implements nothing, and it cannot be read (
 2026-12-17 08:05Z for a passed task and of 2026-12-18 08:34Z, #10082, for the task that merges at its gate: with no run
 in the generation no read of its head is ever asked, so its gate stays shut, and the rejoin runs its step again, whose
 run lets the read be asked) or its own pull request moved after its pass (`pullMovedAfterPass`; LEGION's decision of
-2026-12-18 08:34Z on #10082). INFRA-3570. -/
+2026-12-18 08:34Z on #10082), or it waits at the merge's gate and the read of its own head stands and lacks an
+attestation head the gate needs (`gateReadLacksHead`; LEGION's decision of 2026-12-18 19:40Z on #10082: the new join
+brings in the head, as the lacking-input return does for a task that implements). INFRA-3570. -/
 def rejoinsUnread (s : State) (t : Task) : Bool :=
   s.attests && !s.lingers && !onMain t &&
     (t.state == TaskPassed || t.state == TaskRunning && t.wait == WaitAttestation && merges t) &&
-    !implements t && (unreadable s t || pullMovedAfterPass t)
+    !implements t && (unreadable s t || pullMovedAfterPass t || gateReadLacksHead s t)
 
 /-- Go's `lackingWhy`: what the return of `t` carries to its implementer, its own head as the one that failed, as the
 task `u` the stepping holds of its id. -/

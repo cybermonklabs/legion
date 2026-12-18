@@ -5967,6 +5967,106 @@
       "test": "TestLean_StaleInputOnMain_rerunDone_doneCovered"
     },
     {
+      "name": "Workflow.EvidenceSorted.putAttestation_sorted",
+      "module": "Cores.Workflow.EvidenceSorted",
+      "test": "TestLean_EvidenceSorted_putAttestation_sorted"
+    },
+    {
+      "name": "Workflow.EvidenceSorted.evidenceOf_putAttestation_self",
+      "module": "Cores.Workflow.EvidenceSorted",
+      "test": "TestLean_EvidenceSorted_evidenceOf_putAttestation_self"
+    },
+    {
+      "name": "Workflow.EvidenceSorted.evidenceOf_putAttestation_other",
+      "module": "Cores.Workflow.EvidenceSorted",
+      "test": "TestLean_EvidenceSorted_evidenceOf_putAttestation_other"
+    },
+    {
+      "name": "Workflow.EvidenceSortedStep.step_sorted",
+      "module": "Cores.Workflow.EvidenceSortedStep",
+      "test": "TestLean_EvidenceSortedStep_step_sorted"
+    },
+    {
+      "name": "Workflow.EvidenceSortedStep.unsorted_shadows",
+      "module": "Cores.Workflow.EvidenceSortedStep",
+      "test": "TestLean_EvidenceSortedStep_unsorted_shadows"
+    },
+    {
+      "name": "Workflow.settle_keeps_heads",
+      "module": "Cores.Workflow.HeadsWalk",
+      "test": "TestLean_settle_keeps_heads"
+    },
+    {
+      "name": "Workflow.core_event_keeps",
+      "module": "Cores.Workflow.HeadsWalk",
+      "test": "TestLean_core_event_keeps"
+    },
+    {
+      "name": "Workflow.core_events_keep",
+      "module": "Cores.Workflow.HeadsWalk",
+      "test": "TestLean_core_events_keep"
+    },
+    {
+      "name": "Workflow.KeepsHeadsBut.moveOn",
+      "module": "Cores.Workflow.HeadsWalk",
+      "test": "TestLean_KeepsHeadsBut_moveOn"
+    },
+    {
+      "name": "Workflow.StaleEvidenceOnce.rerun_once",
+      "module": "Cores.Workflow.StaleEvidenceOnce",
+      "test": "TestLean_StaleEvidenceOnce_rerun_once"
+    },
+    {
+      "name": "Workflow.StaleEvidenceOnce.pass_writes_current",
+      "module": "Cores.Workflow.StaleEvidenceOnce",
+      "test": "TestLean_StaleEvidenceOnce_pass_writes_current"
+    },
+    {
+      "name": "Workflow.StaleEvidenceOnce.approve_writes_current",
+      "module": "Cores.Workflow.StaleEvidenceOnce",
+      "test": "TestLean_StaleEvidenceOnce_approve_writes_current"
+    },
+    {
+      "name": "Workflow.StaleEvidenceOnce.report_refused_records_nothing",
+      "module": "Cores.Workflow.StaleEvidenceOnce",
+      "test": "TestLean_StaleEvidenceOnce_report_refused_records_nothing"
+    },
+    {
+      "name": "Workflow.StaleEvidenceOnce.onMain_failure_refused",
+      "module": "Cores.Workflow.StaleEvidenceOnce",
+      "test": "TestLean_StaleEvidenceOnce_onMain_failure_refused"
+    },
+    {
+      "name": "Workflow.StaleEvidenceOnce.fail_outcome",
+      "module": "Cores.Workflow.StaleEvidenceOnce",
+      "test": "TestLean_StaleEvidenceOnce_fail_outcome"
+    },
+    {
+      "name": "Workflow.StaleEvidenceOnce.afterKeep_frame",
+      "module": "Cores.Workflow.StaleEvidenceOnce",
+      "test": "TestLean_StaleEvidenceOnce_afterKeep_frame"
+    },
+    {
+      "name": "Workflow.StaleEvidenceOnce.report_pass_after",
+      "module": "Cores.Workflow.StaleEvidenceOnce",
+      "test": "TestLean_StaleEvidenceOnce_report_pass_after"
+    },
+    {
+      "name": "Workflow.Witnesses.RerunOnce.bound_instance",
+      "module": "Cores.Workflow.Witnesses.RerunOnce",
+      "test": "TestLean_Witnesses_RerunOnce_bound_instance"
+    },
+    {
+      "name": "Workflow.Witnesses.RerunOnce.bound_control",
+      "module": "Cores.Workflow.Witnesses.RerunOnce",
+      "test": "TestLean_Witnesses_RerunOnce_bound_control"
+    },
+    {
+      "name": "Workflow.Witnesses.RerunOnce.nolater_control",
+      "module": "Cores.Workflow.Witnesses.RerunOnce",
+      "test": "TestLean_Witnesses_RerunOnce_nolater_control"
+    },
+    {
       "name": "Workflow.Faults.RerunGuard.guard_rule",
       "module": "Cores.Workflow.Faults.RerunGuard",
       "test": "TestLean_Faults_RerunGuard_guard_rule"
@@ -6340,6 +6440,86 @@
       "name": "Workflow.Faults.MainGateStalls.stuck_is_main_gate",
       "module": "Cores.Workflow.Faults.MainGateStalls",
       "test": "TestLean_Faults_MainGateStalls_stuck_is_main_gate"
+    },
+    {
+      "name": "Workflow.GateLackRules.gate_lacking_rejoins",
+      "module": "Cores.Workflow.GateLackRules",
+      "test": "TestLean_GateLackRules_gate_lacking_rejoins"
+    },
+    {
+      "name": "Workflow.GateLackRules.gate_lacking_joins",
+      "module": "Cores.Workflow.GateLackRules",
+      "test": "TestLean_GateLackRules_gate_lacking_joins"
+    },
+    {
+      "name": "Workflow.GateLackRules.gateReadLacksHead_iff",
+      "module": "Cores.Workflow.GateLackRules",
+      "test": "TestLean_GateLackRules_gateReadLacksHead_iff"
+    },
+    {
+      "name": "Workflow.GateLackRules.lackRejoins_iff",
+      "module": "Cores.Workflow.GateLackRules",
+      "test": "TestLean_GateLackRules_lackRejoins_iff"
+    },
+    {
+      "name": "Workflow.GateLackRules.rejoinsUnread_split",
+      "module": "Cores.Workflow.GateLackRules",
+      "test": "TestLean_GateLackRules_rejoinsUnread_split"
+    },
+    {
+      "name": "Workflow.GateLackRules.returnLacking_lack_frame",
+      "module": "Cores.Workflow.GateLackRules",
+      "test": "TestLean_GateLackRules_returnLacking_lack_frame"
+    },
+    {
+      "name": "Workflow.Faults.MergeMissingWaits.fact1_route",
+      "module": "Cores.Workflow.Faults.MergeMissingWaits",
+      "test": "TestLean_Faults_MergeMissingWaits_fact1_route"
+    },
+    {
+      "name": "Workflow.Faults.MergeMissingWaits.guard_takes",
+      "module": "Cores.Workflow.Faults.MergeMissingWaits",
+      "test": "TestLean_Faults_MergeMissingWaits_guard_takes"
+    },
+    {
+      "name": "Workflow.Faults.MergeMissingWaits.route_before",
+      "module": "Cores.Workflow.Faults.MergeMissingWaits",
+      "test": "TestLean_Faults_MergeMissingWaits_route_before"
+    },
+    {
+      "name": "Workflow.Faults.MergeMissingWaits.route",
+      "module": "Cores.Workflow.Faults.MergeMissingWaits",
+      "test": "TestLean_Faults_MergeMissingWaits_route"
+    },
+    {
+      "name": "Workflow.Faults.MergeMissingWaits.control_full",
+      "module": "Cores.Workflow.Faults.MergeMissingWaits",
+      "test": "TestLean_Faults_MergeMissingWaits_control_full"
+    },
+    {
+      "name": "Workflow.OnMainRerun.rerun_on_main",
+      "module": "Cores.Workflow.OnMainRerun",
+      "test": "TestLean_OnMainRerun_rerun_on_main"
+    },
+    {
+      "name": "Workflow.OnMainRerun.rerunsDone_not_at_gate",
+      "module": "Cores.Workflow.OnMainRerun",
+      "test": "TestLean_OnMainRerun_rerunsDone_not_at_gate"
+    },
+    {
+      "name": "Workflow.Faults.FinishedOnMainRerun.finish_rule",
+      "module": "Cores.Workflow.Faults.FinishedOnMainRerun",
+      "test": "TestLean_Faults_FinishedOnMainRerun_finish_rule"
+    },
+    {
+      "name": "Workflow.Faults.FinishedOnMainRerun.facts",
+      "module": "Cores.Workflow.Faults.FinishedOnMainRerun",
+      "test": "TestLean_Faults_FinishedOnMainRerun_facts"
+    },
+    {
+      "name": "Workflow.Faults.FinishedOnMainRerun.stall_b",
+      "module": "Cores.Workflow.Faults.FinishedOnMainRerun",
+      "test": "TestLean_Faults_FinishedOnMainRerun_stall_b"
     }
   ],
   "faults": [
@@ -8309,6 +8489,46 @@
       "test": "TestLean_Faults_MainGateStalls_refutes_settle",
       "valid": "Workflow.Faults.MainGateStalls.controls",
       "valid_test": "TestLean_Faults_MainGateStalls_controls"
+    },
+    {
+      "id": "merge-missing-head-waits",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.MergeMissingWaits",
+      "refutes": "Workflow.GateLackRules.gate_lacking_rejoins",
+      "witness": "Workflow.Faults.MergeMissingWaits.refutes",
+      "test": "TestLean_Faults_MergeMissingWaits_refutes",
+      "valid": "Workflow.Faults.MergeMissingWaits.control",
+      "valid_test": "TestLean_Faults_MergeMissingWaits_control"
+    },
+    {
+      "id": "finished-on-main-rerun-skips",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.FinishedOnMainRerun",
+      "refutes": "Workflow.OnMainRerun.rerun_on_main",
+      "witness": "Workflow.Faults.FinishedOnMainRerun.refutes_rerun_skip",
+      "test": "TestLean_Faults_FinishedOnMainRerun_refutes_rerun_skip",
+      "valid": "Workflow.Faults.FinishedOnMainRerun.controls",
+      "valid_test": "TestLean_Faults_FinishedOnMainRerun_controls"
+    },
+    {
+      "id": "finished-on-main-settle-stalls",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.FinishedOnMainRerun",
+      "refutes": "Workflow.Faults.StaleEvidenceStalls.rejoin_rule",
+      "witness": "Workflow.Faults.FinishedOnMainRerun.refutes_settle_skip",
+      "test": "TestLean_Faults_FinishedOnMainRerun_refutes_settle_skip",
+      "valid": "Workflow.Faults.FinishedOnMainRerun.controls",
+      "valid_test": "TestLean_Faults_FinishedOnMainRerun_controls"
+    },
+    {
+      "id": "finished-on-main-merges-unchecked",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.FinishedOnMainRerun",
+      "refutes": "Workflow.Faults.FinishedOnMainRerun.finish_rule",
+      "witness": "Workflow.Faults.FinishedOnMainRerun.refutes_finish_skip",
+      "test": "TestLean_Faults_FinishedOnMainRerun_refutes_finish_skip",
+      "valid": "Workflow.Faults.FinishedOnMainRerun.controls",
+      "valid_test": "TestLean_Faults_FinishedOnMainRerun_controls"
     }
   ]
 }

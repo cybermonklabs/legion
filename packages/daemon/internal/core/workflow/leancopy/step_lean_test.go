@@ -3219,6 +3219,41 @@ func stepCases() []stepCase {
 				}
 			},
 		},
+		{
+			// LEGION 2026-12-18 19:40Z, the copy's GateLackRules and Faults/MergeMissingWaits.lean: t merges, implements
+			// nothing and waits for its attestation at its merge's gate; the read of its head h stands and lacks
+			// attestation:w:v:1 (v's pass of w was read at r). The settle's last pass rejoins t: running at its test,
+			// waiting for its join at attempt 2, Pass 1. A Go without the rule leaves t waiting at its gate.
+			name:   "merge_gate_lacking_head_rejoins",
+			start:  gateLackingAttestationHead(),
+			events: []workflow.Event{workflow.NewSettle(300)},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				m := states[0].Tasks[2]
+				if m.State != workflow.TaskRunning || m.Wait != workflow.WaitJoin || m.At != 1 || m.JoinAttempt != 2 ||
+					m.Pass != 1 {
+					t.Errorf("the settle left t %s at %d waiting %q, attempt %d, Pass %d; want it running at 1, waiting "+
+						"for its join at attempt 2, Pass 1", m.State, m.At, m.Wait, m.JoinAttempt, m.Pass)
+				}
+			},
+		},
+		{
+			// LEGION 2026-12-18 20:55Z (a), the copy's OnMainRerun and Faults/FinishedOnMainRerun.lean: b tests a, is
+			// done, its own pull request merged to main, its pass of a of h0; a passed again at h1. The settle reruns b:
+			// running at its test, waiting for its join, Pass 1, its pull request's merge and passed head kept. A Go
+			// without the rule leaves b done.
+			name:   "done_attester_on_main_reruns",
+			start:  doneAttesterOnMain(),
+			events: []workflow.Event{workflow.NewSettle(300)},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				b := states[0].Tasks[1]
+				if b.State != workflow.TaskRunning || b.Wait != workflow.WaitJoin || b.At != 1 || b.Pass != 1 ||
+					b.PullState != workflow.PullRequestMerged || b.PassedHead != "hb" {
+					t.Errorf("the settle left b %s at %d waiting %q, Pass %d, pull request %q, passed head %q; want it "+
+						"running at 1, waiting for its join, Pass 1, merged, hb", b.State, b.At, b.Wait, b.Pass, b.PullState,
+						b.PassedHead)
+				}
+			},
+		},
 	}
 }
 
@@ -3234,6 +3269,59 @@ func mergedUnreadHead() workflow.State {
 				PullState: workflow.PullRequestMerged, PullHead: "head-c"},
 		},
 		Runs: []workflow.Run{{Task: "c", Place: 1, Role: workflow.Implementer, Claim: "impl-c", Entry: 1, Given: true}},
+	}
+}
+
+// gateLackingAttestationHead is the copy's MergeMissingWaits state at its stall: w implements, done at hw; v tests w,
+// done at hv, its pass of w read at r; t merges ([test, merge]), needs w and v, passed its test at h, waits for its
+// attestation at its merge's gate, and the read of h stands without attestation:w:v:1.
+func gateLackingAttestationHead() workflow.State {
+	impl := workflow.LineStep{Phase: workflow.Implementing, Role: workflow.Implementer, Claim: "i", Implements: true,
+		Type: workflow.TypeImplementation}
+	testV := workflow.LineStep{Phase: workflow.Testing, Role: workflow.Tester, Claim: "q", Attests: true,
+		Type: workflow.TypeTesting}
+	testT := workflow.LineStep{Phase: workflow.Testing, Role: workflow.Tester, Claim: "qt", Attests: true,
+		Type: workflow.TypeTesting}
+	merge := workflow.LineStep{Phase: workflow.Merging, Role: workflow.Merger, Claim: "merger"}
+	return workflow.State{Issue: "L-7", Tree: "L-1", Generation: 3, Owner: "L-1/architect", Attests: true,
+		RunningAgentsKnown: true,
+		Tasks: []workflow.Task{
+			{ID: "w", Line: []workflow.LineStep{impl}, At: 1, State: workflow.TaskDone, PassedHead: "hw",
+				JoinedHead: "hw", JoinedInputs: []workflow.Input{{Key: "head:w", Head: "hw"}}},
+			{ID: "v", Line: []workflow.LineStep{testV}, At: 1, State: workflow.TaskDone, Needs: []string{"w"},
+				PassedHead: "hv", JoinedHead: "hv",
+				JoinedInputs: []workflow.Input{{Key: "head:v", Head: "hv"}, {Key: "w", Head: "hw"}}},
+			{ID: "t", Line: []workflow.LineStep{testT, merge}, At: 1, State: workflow.TaskRunning,
+				Wait: workflow.WaitAttestation, Needs: []string{"w", "v"}, PassedHead: "h", JoinedHead: "h",
+				JoinedInputs: []workflow.Input{{Key: "head:t", Head: "h"}, {Key: "v", Head: "hv"}, {Key: "w", Head: "hw"}},
+				JoinAttempt: 1},
+		},
+		Evidence: []workflow.Attestation{
+			{Task: "w", Attester: "t", Position: 1, Entry: 2, Attempt: 1, SourceHead: "hw", ReadHead: "h",
+				Verdict: workflow.VerdictPass},
+			{Task: "w", Attester: "v", Position: 1, Entry: 1, SourceHead: "hw", ReadHead: "r",
+				Verdict: workflow.VerdictPass}},
+		Runs: []workflow.Run{
+			{Task: "t", Place: 1, Role: workflow.Tester, Claim: "qt", Entry: 2, Given: true},
+			{Task: "v", Place: 1, Role: workflow.Tester, Claim: "q", Entry: 1, Given: true},
+			{Task: "w", Place: 1, Role: workflow.Implementer, Claim: "i", Entry: 1, Given: true}},
+	}
+}
+
+// doneAttesterOnMain is the copy's FinishedOnMainRerun state with b on main by its own pull request: a implements and
+// passed again at h1; b tests a, is done, its pass of a of h0, its own pull request merged at hb.
+func doneAttesterOnMain() workflow.State {
+	impl := workflow.LineStep{Phase: workflow.Implementing, Role: workflow.Implementer, Claim: "i", Implements: true}
+	test := workflow.LineStep{Phase: workflow.Testing, Role: workflow.Tester, Claim: "t", Attests: true}
+	return workflow.State{Attests: true, RunningAgentsKnown: true,
+		Tasks: []workflow.Task{
+			{ID: "a", Line: []workflow.LineStep{impl}, At: 1, State: workflow.TaskPassed, PassedHead: "h1",
+				JoinedHead: "h1", JoinedInputs: []workflow.Input{{Key: "head:a", Head: "h1"}}},
+			{ID: "b", Line: []workflow.LineStep{test}, At: 1, State: workflow.TaskDone, Needs: []string{"a"},
+				PassedHead: "hb", JoinedHead: "hb", JoinedInputs: []workflow.Input{{Key: "a", Head: "h0"}},
+				PullState: workflow.PullRequestMerged, PullHead: "hb"}},
+		Evidence: []workflow.Attestation{{Task: "a", Attester: "b", Position: 1, SourceHead: "h0", ReadHead: "r0",
+			Verdict: workflow.VerdictPass}},
 	}
 }
 

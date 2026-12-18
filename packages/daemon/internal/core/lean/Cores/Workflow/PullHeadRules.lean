@@ -144,8 +144,11 @@ theorem moved_read_cases {s : State} {t : Task} (hc : ownHeadCovered t = true) (
   have hu : unreadable s t = false := by
     unfold unreadable
     simp [hc]
+  have hg : gateReadLacksHead s t = false := by
+    unfold gateReadLacksHead
+    simp [containsAttestationHeads_of_noInputs hi]
   unfold returnsLacking rejoinsUnread movedCase movedRejoins
-  rw [hl, hu]
+  rw [hl, hu, hg, Bool.or_false]
   generalize (t.state == TaskPassed || t.state == TaskRunning && t.wait == WaitAttestation && merges t) = g
   generalize s.attests = a
   generalize s.lingers = l

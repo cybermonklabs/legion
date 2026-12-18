@@ -168,28 +168,28 @@ on its line, where either
 - it passed or waits for its attestation where its work stands, and its join is ready on the state the first pass's
   rerun leaves (the pass's `settlePass` reads that state, LEGION 2026-12-18 15:08Z (b)); or
 - it is done, its join is ready, its issue is in the workflow and no task of it verifies (the rerun of the done
-  attesters, LEGION 08:34Z and 15:08Z (a)).
+  attesters, LEGION 08:34Z and 15:08Z (a)), whether or not its own work is on main (LEGION 20:55Z, (a)).
 Where the join of a passed or waiting attester was ready on the settle's input but is not after the rerun,
 `settle_waits_on_rerun_need` states what the settle does instead. -/
 theorem settle_rejoins_stale (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) (ha : st.s.attests = true)
     (hlin : st.s.lingers = false) :
     ∀ j, j < st.s.tasks.length →
-      implements (st.s.tasks.getD j default) = false → onMain (st.s.tasks.getD j default) = false →
+      implements (st.s.tasks.getD j default) = false →
       HoldsStaleEvidence st.s (st.s.tasks.getD j default) →
       (stepAt (st.s.tasks.getD j default) (firstAttesting (st.s.tasks.getD j default))).2 = true →
-      ((JoinReady (rerunDone st).s (st.s.tasks.getD j default) ∧
+      ((onMain (st.s.tasks.getD j default) = false ∧ JoinReady (rerunDone st).s (st.s.tasks.getD j default) ∧
           ((st.s.tasks.getD j default).state = TaskPassed ∨ WaitsSettled st.s (st.s.tasks.getD j default))) ∨
         ((st.s.tasks.getD j default).state = TaskDone ∧ JoinReady st.s (st.s.tasks.getD j default) ∧
           st.s.outOfWorkflow = false ∧ ∀ u ∈ st.s.tasks, u.state ≠ TaskVerifying)) →
       ∃ m, (settleAttestations st).effects = st.effects ++ m ∧ AsksJoin (st.s.tasks.getD j default) m := by
-  intro j hj hi hmn hst hok hcase
+  intro j hj hi hst hok hcase
   have hst' := (ownEvidenceStale_iff _ _).mpr hst
   have hR := RerunDone.rerunDone_rej st hN
   have hNr : ((rerunDone st).s.tasks.map (·.id)).Nodup := by rw [RerunDone.rerunDone_ids]; exact hN
   have har : (rerunDone st).s.attests = true := (RerunDone.rerunDone_attests st).trans ha
   have hlr : (rerunDone st).s.lingers = false := (RerunDone.rerunDone_lingers st).trans hlin
   have hjr : j < (rerunDone st).s.tasks.length := by rw [length_of_ids (RerunDone.rerunDone_ids st)]; exact hj
-  rcases hcase with ⟨hjr', hs⟩ | ⟨hd, hjrd, ho, hv⟩
+  rcases hcase with ⟨hmn, hjr', hs⟩ | ⟨hd, hjrd, ho, hv⟩
   · -- the rerun keeps it (it is not done); the pass from the rerun's output rejoins it
     have hkeep : (rerunDone st).s.tasks.getD j default = st.s.tasks.getD j default := by
       rcases RerunDone.rerunDone_task st hN j with h | ⟨hr, -, -⟩
@@ -226,7 +226,7 @@ theorem settle_rejoins_stale (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodu
       exact ⟨f, List.mem_append_right _ hf, hf'⟩
   · -- the rerun takes it
     have hr : rerunsDone st.s (st.s.tasks.getD j default) = true :=
-      (RerunDone.rerunsDone_iff _ _).mpr ⟨hd, hi, hmn, hjrd, hok, hst', ho, by
+      (RerunDone.rerunsDone_iff _ _).mpr ⟨hd, hi, hjrd, hok, hst', ho, by
         cases h : st.s.tasks.any (fun u => u.state == TaskVerifying)
         · rfl
         · obtain ⟨u, hu, hvu⟩ := List.any_eq_true.mp h
@@ -441,14 +441,14 @@ theorem settle_leaves_no_stale (st : Stepping) (hN : (st.s.tasks.map (·.id)).No
   rw [(settle_fixpoint_parts st hN).2] at h1
   exact rejoined_not_settled h1 hs
 
-/-- **(i), done attesters**: after the settle no done attester that implements nothing, is not on main, whose join is
-ready and whose first attesting place is on its line holds stale own evidence while its issue is in the workflow and no
-task of it verifies: the settle's result is a fixpoint of the rerun (`settle_fixpoint_parts`), which would take it. -/
+/-- **(i), done attesters**: after the settle no done attester that implements nothing, whose join is ready and whose
+first attesting place is on its line holds stale own evidence while its issue is in the workflow and no task of it
+verifies, whether or not its own work is on main (LEGION 20:55Z, (a)): the settle's result is a fixpoint of the rerun
+(`settle_fixpoint_parts`), which would take it. -/
 theorem settle_leaves_no_stale_done (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) (ha : st.s.attests = true)
     (hlin : st.s.lingers = false) (j : Nat) (hj : j < (settleAttestations st).s.tasks.length)
     (hd : ((settleAttestations st).s.tasks.getD j default).state = TaskDone)
     (hi : implements ((settleAttestations st).s.tasks.getD j default) = false)
-    (hmn : onMain ((settleAttestations st).s.tasks.getD j default) = false)
     (hjr : JoinReady (settleAttestations st).s ((settleAttestations st).s.tasks.getD j default))
     (hok : (stepAt ((settleAttestations st).s.tasks.getD j default)
       (firstAttesting ((settleAttestations st).s.tasks.getD j default))).2 = true)
@@ -461,7 +461,7 @@ theorem settle_leaves_no_stale_done (st : Stepping) (hN : (st.s.tasks.map (·.id
   have hgA := passes_attests k st
   rw [← hS] at hgA
   have hr : rerunsDone (settleAttestations st).s ((settleAttestations st).s.tasks.getD j default) = true :=
-    (RerunDone.rerunsDone_iff _ _).mpr ⟨hd, hi, hmn, hjr, hok, (ownEvidenceStale_iff _ _).mpr hst, ho, by
+    (RerunDone.rerunsDone_iff _ _).mpr ⟨hd, hi, hjr, hok, (ownEvidenceStale_iff _ _).mpr hst, ho, by
       cases h : (settleAttestations st).s.tasks.any (fun u => u.state == TaskVerifying)
       · rfl
       · obtain ⟨u, hu, hvu⟩ := List.any_eq_true.mp h

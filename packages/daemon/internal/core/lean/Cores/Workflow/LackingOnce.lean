@@ -667,6 +667,17 @@ theorem readLacksInput_low {sa sb : State} (ht : LowerLe sa.tasks sb.tasks) (he 
   · rw [← joinInputs_low ht t h3]; exact h3
   · rw [← joinedCurrent_low ht t h3, ← containsAttestationHeads_low ht he t]; exact h5
 
+/-- A merge task at its gate whose read lacks an attestation head on `sb` lacks it on `sa` (LEGION 2026-12-18 19:40Z):
+the needs, the join and the attestation heads read the other tasks only through what a lowered task keeps. -/
+theorem gateReadLacksHead_low {sa sb : State} (ht : LowerLe sa.tasks sb.tasks) (he : sb.evidence = sa.evidence)
+    (t : Task) (h : gateReadLacksHead sb t = true) : gateReadLacksHead sa t = true := by
+  unfold gateReadLacksHead at h ⊢
+  simp only [Bool.and_eq_true] at h ⊢
+  obtain ⟨⟨⟨⟨⟨h1, h2⟩, h3⟩, h4⟩, h5⟩, h6⟩ := h
+  refine ⟨⟨⟨⟨⟨h1, h2⟩, inputsDone_low ht t h3⟩, ?_⟩, h5⟩, ?_⟩
+  · rw [← joinInputs_low ht t h4]; exact h4
+  · rw [← containsAttestationHeads_low ht he t]; exact h6
+
 /-- A run of the task's id at its place stands exactly where some run names that task and place. -/
 theorem latestRunAt_ran (runs : List Run) (task : String) (place : Int64) :
     (latestRunAt runs task place).2 = runs.any (fun r => r.task == task && r.place == place) := by
@@ -743,9 +754,10 @@ theorem rejoinsUnread_low {sa sb : State} (h : Low sa sb) (t : Task) (hl : rejoi
   simp only [Bool.and_eq_true, Bool.or_eq_true] at hl ⊢
   obtain ⟨hA, hu⟩ := hl
   refine ⟨hA, ?_⟩
-  rcases hu with hu | hm
-  · exact Or.inl (unreadable_low h.tasks h.runs t hu)
-  · exact Or.inr hm
+  rcases hu with (hu | hm) | hg
+  · exact Or.inl (Or.inl (unreadable_low h.tasks h.runs t hu))
+  · exact Or.inl (Or.inr hm)
+  · exact Or.inr (gateReadLacksHead_low h.tasks h.evidence t hg)
 
 /-! ## The last pass leaves no return and no rejoin for the next -/
 
