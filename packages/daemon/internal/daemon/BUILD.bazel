@@ -307,6 +307,7 @@ go_test(
     ],  # keep
     tools = [
         "jj",
+        "node",
         "tmux",
     ],  # keep
     deps = [
