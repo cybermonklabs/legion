@@ -14,7 +14,9 @@ import (
 // sectionStarts finds no section start (the text's start, which is always one, aside),
 // fallbackCandidates no sentence and scanMarkdown no plain run, and scanMarkdown writes a line of
 // code into its rendered text, as Dispatch's find reads a code block's text. A line of prose that
-// is no directive line is one scanMarkdown can edit.
+// is no directive line is one scanMarkdown can edit. A line of prose that opens a directive block
+// (`:::ask{#q1}`) is read as no code: sectionStarts opens the block on it, so a heading the block
+// holds after a blank line starts no section.
 func TestTheReplayScannersReadTheFenceCases(t *testing.T) {
 	raw, err := os.ReadFile("../internal/dispatch/text/testdata/cases/fences.json")
 	if err != nil {
@@ -42,7 +44,19 @@ func TestTheReplayScannersReadTheFenceCases(t *testing.T) {
 		end := start + len(line)
 		d := scanMarkdown(c.Text)
 		if c.Reads == "prose" {
-			if !strings.HasPrefix(strings.TrimSpace(line), ":::") && !d.lines[c.Line].editable {
+			opener := strings.TrimSpace(line)
+			switch {
+			case opener == ":::":
+				// A line that closes a directive block is no line scanMarkdown edits.
+			case strings.HasPrefix(opener, ":::"):
+				// A heading after a blank line, put inside the block this line opens, starts a
+				// section only if the line opened no block: if it were read as code.
+				probed := append(slices.Clone(lines[:c.Line+1]), append([]string{"", "# Probe"}, lines[c.Line+1:]...)...)
+				probe := end + len("\n\n")
+				if slices.Contains(sectionStarts(strings.Join(probed, "\n")), probe) {
+					t.Errorf("%s: sectionStarts(%q) opens no directive block on line %d (%q): a heading the block holds starts a section, as if the line were code", c.Name, c.Text, c.Line, line)
+				}
+			case !d.lines[c.Line].editable:
 				t.Errorf("%s: scanMarkdown(%q) reads line %d (%q) as one it cannot edit, want it prose", c.Name, c.Text, c.Line, line)
 			}
 			continue
