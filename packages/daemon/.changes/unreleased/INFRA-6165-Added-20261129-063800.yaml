@@ -6,7 +6,8 @@ body: |-
   `internal/websearch` is the loop's `web_search` tool: one Anthropic web search per call, at most three per answer.
   Each tool cuts what the model reads of a call at `answers.bounds.gh_output_chars`: its output, a failed web search, and a refusal its checks make.
   `internal/intake` decodes the Envoy listener's hand-off of a message for a stopped agent (`OpenHandoffs`), and a replay of a give-up of the loop's hand-off consumer goes to the loop's handler, or fails while the loop is off.
-  A Dispatch reply on an ask whose body carries the loop's marker (`<!-- legion-answer:`) is no fact for the intake.
+  An agent session's Dispatch reply on an ask whose body carries the loop's marker (`<!-- legion-answer:`) is no fact for the intake.
+  A person's reply that carries the marker, such as one that quotes the loop's reply, is still that person's reply.
 time: 2026-11-29T06:38:00Z
 custom:
     Issue: INFRA-6165

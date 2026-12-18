@@ -40,9 +40,10 @@ const (
 
 // answerMark is the marker every reply the loop posts for the question id closes with,
 // `<!-- legion-answer:<id> -->`: a hand-off carrying the loop's marker (intake.AnswerMarker) is
-// its own answer and is never answered (carriesLoopMark), and the loop reads a thread for the
-// reply carrying id's before posting there again (holdsAnswer). The marker is intake's, the one
-// constant, because the Dispatch decoder reads a comment carrying it as no fact of the workflow's.
+// its own answer and is never answered (carriesLoopMark; on a Dispatch event, only where a session
+// wrote it), and the loop reads a thread for the reply carrying id's before posting there again
+// (holdsAnswer). The marker is intake's, the one constant, because the Dispatch decoder reads a
+// session's comment carrying it as no fact of the workflow's.
 func answerMark(id string) string { return intake.AnswerMarker + id + " -->" }
 
 // escapedAnswerMarker is intake.AnswerMarker as JSON escapes it, its `<` written \u003c, as an
@@ -157,7 +158,10 @@ func QuestionID(project, identity, token string) string {
 // already got (*.answered), the daemon's own notices and posts, the broker's (source envoy), and
 // anything carrying the loop's own marker (its dedupe key, the `<!-- legion-answer:` marker, a
 // Legion footer with an `answer` key), which an agent's message carrying it is given back to that
-// agent's session for instead (Delivery). Of the hand-offs never answered, a Dispatch
+// agent's session for instead (Delivery). A Dispatch event carries the loop's marker or footer only
+// where a session wrote it, as holdsAnswer reads a thread: the loop and its tools post in a stopped
+// agent's session alone, so a person's words that hold either, such as a reply quoting the loop's
+// answer, are that person's. Of the hand-offs never answered, a Dispatch
 // event that is not the daemon's own post, not the loop's own answer, not a review of the agent's
 // approval request and not an act of the agent's own session, and a message of a source no agent
 // answers, are the agent's own all the same (wakesAgent, or wakesFollower on an ask it follows and
@@ -166,13 +170,14 @@ func QuestionID(project, identity, token string) string {
 func Classify(ctx context.Context, h intake.Handoff, conv store.AgentConversation, reader Reader) (Verdict, error) {
 	env := h.Envelope
 	switch {
-	case strings.Contains(env.DedupeKey, answerDedupePrefix) || carriesLoopMark(env.PayloadSummary) || carriesLoopMark(env.Payload):
+	case strings.Contains(env.DedupeKey, answerDedupePrefix) || env.Source != "dispatch" && (carriesLoopMark(env.PayloadSummary) || carriesLoopMark(env.Payload)):
 		// The loop's own answer, however it carries the mark, is never answered. One that came
 		// as another agent's message is the answer this daemon sent in a stopped agent's name,
 		// handed back because the asker is stopped too: it is given back to the asker's session
 		// for the listener to keep. The loop's own publishes, which its dedupe key names (a question
 		// forwarded to a role topic), carry no answer and deliver nothing; the loop holds that
-		// question's own record already.
+		// question's own record already. A Dispatch event's mark is read with its writer
+		// (classifyDispatch).
 		if env.Source == "agent" && env.SourceSession != "" && !strings.Contains(env.DedupeKey, answerDedupePrefix) {
 			origin, err := ReadOrigin(h)
 			if err != nil {
@@ -206,16 +211,17 @@ func Classify(ctx context.Context, h intake.Handoff, conv store.AgentConversatio
 // another's. classifyDispatchEvent says whom each event it takes wakes, and this takes the wake
 // off a question, a decision, a read that failed, and an event the agent's own session made
 // (actedByAgent): a woken agent told of its own reply, or of its own hand-back of its approval
-// request, would be told what it did itself. The loop's own answer and the daemon's own post wake
-// nobody, nor does a person's review of the agent's own approval request, which the daemon's
-// workflow gives its architect (reviewForArchitect).
+// request, would be told what it did itself. The loop's own answer, a Dispatch event whose session
+// wrote the loop's marker or footer, and the daemon's own post wake nobody, nor does a person's
+// review of the agent's own approval request, which the daemon's workflow gives its architect
+// (reviewForArchitect).
 func classifyDispatch(ctx context.Context, h intake.Handoff, conv store.AgentConversation, reader Reader) (Verdict, error) {
 	event, err := intake.DispatchOf(h.Envelope)
 	if err != nil {
 		return Verdict{Because: err.Error()}, nil
 	}
 	switch {
-	case carriesLoopMark(event.Payload.Body):
+	case event.Actor.Kind == "session" && (carriesLoopMark(event.Payload.Body) || carriesLoopMark(h.Envelope.PayloadSummary) || carriesLoopMark(h.Envelope.Payload)):
 		return Verdict{Because: "the loop's own answer"}, nil
 	case strings.HasPrefix(event.Actor.ID, dispatch.DaemonSessionPrefix):
 		return Verdict{Because: "the daemon's own post"}, nil

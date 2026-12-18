@@ -916,8 +916,10 @@ func decodeDispatchEvent(event dispatchEvent, unread *[]string) (Fact, error) {
 		// The answer loop's own reply, posted in a stopped agent's name, is nobody's act on the
 		// ask: it is no fact at all (AnswerMarker). The agent did not write it, so it hands no
 		// question of its tree back to the person and moves no root's wait; the person it answers
-		// already had their reply read, as the reply that woke the loop.
-		if strings.Contains(comment.Body, AnswerMarker) {
+		// already had their reply read, as the reply that woke the loop. The loop posts in a
+		// session's name alone, so the marker is its own only in a session's comment: a person's
+		// reply that holds it, such as one quoting the loop's reply, is that person's reply.
+		if event.Actor.Kind == "session" && strings.Contains(comment.Body, AnswerMarker) {
 			return nil, nil
 		}
 		// A turn the daemon cannot read could be either, so the reply moves nothing.

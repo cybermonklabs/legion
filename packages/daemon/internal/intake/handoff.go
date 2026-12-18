@@ -129,12 +129,15 @@ func (e DispatchEvent) HandsTurnBack() bool {
 // agent's name with, `<!-- legion-answer:<id> -->` (answerloop's answerMark), and every body its
 // dispatch tool posts (dispatchtool.Mark). Two readers need it: the loop, which never answers a
 // hand-off carrying it and reads an ask's thread for it before posting there again, and the
-// decoder, which reads no fact from a comment carrying it (decodeDispatchFact), so that an answer
-// the loop posts moves nothing in the workflow. A comment or message event carries at most the
-// first contracts.DispatchEventBodyMax units of a body (dispatchtool.EventBodyMax), and a marker
-// at the end of a longer body is not in it, so every marked body is kept within the bound: the
-// loop cuts a reply it posts on Dispatch to fit with its marker (answerloop's withinEvent), and
-// the dispatch tool refuses a body too long for its marker to fit.
+// decoder, which reads no fact from a session's comment carrying it (decodeDispatchFact), so that
+// an answer the loop posts moves nothing in the workflow. Both read it on a Dispatch event only
+// where a session wrote it, since the loop posts in a session's name alone: a person's comment
+// that holds it, such as one quoting the loop's reply, is that person's. A comment or message
+// event carries at most the first contracts.DispatchEventBodyMax units of a body
+// (dispatchtool.EventBodyMax), and a marker at the end of a longer body is not in it, so every
+// marked body is kept within the bound: the loop cuts a reply it posts on Dispatch to fit with its
+// marker (answerloop's withinEvent), and the dispatch tool refuses a body too long for its marker
+// to fit.
 const AnswerMarker = "<!-- legion-answer:"
 
 // DispatchOf decodes a Dispatch envelope's payload: a targeted send's {event, delivery} frame, or
