@@ -95,7 +95,7 @@ export const PHASE_WORDS = freeze({
   held: "Held",
   /** `step`, a step of a role the issue's plan defines, which marks no step: such a step may
    *  stand at any place of the issue's plan. */
-  step: "At a step of its plan's role",
+  step: "At a plan role's step",
   /** A phase that none of the others names. */
   another: "In another phase",
 } as const);
