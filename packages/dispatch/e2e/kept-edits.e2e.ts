@@ -10,7 +10,10 @@
 import { setTimeout as sleep } from "node:timers/promises";
 
 import { DOCUMENT_ADMISSION_REVOKED_CLOSE_CODE } from "@legion/contracts/dispatch-api-constants";
-import { DOCUMENT_DELETED_CLOSE_CODE } from "@legion/contracts/dispatch-api-limits";
+import {
+  DOCUMENT_DELETED_CLOSE_CODE,
+  DOCUMENT_TOO_LARGE_CLOSE_CODE,
+} from "@legion/contracts/dispatch-api-limits";
 import { Y } from "@legion/proof-editor/sync-wire";
 
 import {
@@ -50,6 +53,7 @@ import {
   type SavedEditDocument,
   type StoredEditRow,
   seedRows,
+  storedDocument,
   storedRows,
   storedTree,
   typedOffline,
@@ -1049,6 +1053,172 @@ test("safe delete: rows: a replay that IndexedDB refuses new rows to keeps each 
     expect(
       (await storedRows(x, document.id)).filter((row) => !clients.has(row.clientId)),
       "no copy of the rows is stored"
+    ).toEqual([]);
+  } finally {
+    await gate?.close();
+    await alice.close();
+  }
+});
+
+/** What the rows of "a replay whose send the server refuses" insert. */
+const REFUSED_SEND = {
+  built: " Typed after the refused list.",
+  listed: "A listed line the document refuses.",
+  taken: " Taken by the store.",
+} as const;
+
+/** The paragraph of `doc` whose text starts with `SHOWS`. */
+function shownParagraph(doc: Y.Doc): Y.XmlElement {
+  for (const node of doc.getXmlFragment("prosemirror").toArray()) {
+    const text = node instanceof Y.XmlElement ? node.get(0) : undefined;
+    if (node instanceof Y.XmlElement && text instanceof Y.XmlText) {
+      if (node.nodeName === "paragraph" && text.toString().startsWith(SHOWS)) return node;
+    }
+  }
+  throw new Error(`the stored document holds no paragraph that reads "${SHOWS}"`);
+}
+
+/**
+ * Three rows earlier tabs saved for alice in this build's form, over `base`, the document `id`
+ * as Postgres holds it. `taken`, one tab's, types into the document's paragraph. `refused`,
+ * another tab's, puts a bullet list in that paragraph, which the Proof schema never admits, so
+ * the server refuses its frame at once with the refused-update close. `built`, that tab's next
+ * row, types into the paragraph after it, so it is of the suffix the refusal names. The clients
+ * put `refused` and `built` before `taken` in the store's key order, the order the restore sends
+ * rows in: the server writes a refusal's close after the SyncStatus it holds for an earlier frame
+ * of the socket, which waits for the store, so a refused frame behind `taken` would be closed
+ * only once the held store is let go.
+ */
+function refusedSendRows(
+  id: string,
+  base: Y.Doc
+): { built: StoredEditRow; refused: StoredEditRow; taken: StoredEditRow } {
+  const state = Y.encodeStateAsUpdate(base);
+  const tab = (clientId: number) => {
+    const doc = new Y.Doc();
+    doc.clientID = clientId;
+    Y.applyUpdate(doc, state);
+    return doc;
+  };
+  const row = (doc: Y.Doc, seq: number, change: (paragraph: Y.XmlElement) => void) => {
+    const before = Y.encodeStateVector(doc);
+    doc.transact(() => change(shownParagraph(doc)));
+    return {
+      artifactId: keptKey(id),
+      at: Date.now(),
+      clientId: doc.clientID,
+      login: "alice",
+      seq,
+      update: [...Y.encodeStateAsUpdate(doc, before)],
+    };
+  };
+  const typeAtEnd = (words: string) => (paragraph: Y.XmlElement) => {
+    const text = paragraph.get(0) as Y.XmlText;
+    text.insert(text.length, words);
+  };
+  const refusing = tab(4_000_000_021);
+  return {
+    taken: row(tab(4_000_000_031), 1, typeAtEnd(REFUSED_SEND.taken)),
+    refused: row(refusing, 1, (paragraph) => {
+      const list = new Y.XmlElement("bullet_list");
+      const item = new Y.XmlElement("list_item");
+      const listed = new Y.XmlElement("paragraph");
+      listed.insert(0, [new Y.XmlText(REFUSED_SEND.listed)]);
+      item.insert(0, [listed]);
+      list.insert(0, [item]);
+      paragraph.insert(paragraph.length, [list]);
+    }),
+    built: row(refusing, 2, typeAtEnd(REFUSED_SEND.built)),
+  };
+}
+
+// A replay sends each row it restores as the bytes it was stored as (#8370's restore). The server
+// refuses a row's frame with its refusal message, SyncStatus 0 and the refused-update close: the
+// page then keeps the refused row and the rows built on it as work it cannot send (spec R3), and
+// every other row still goes only on a receipt for a frame that carried it (R1).
+// SLOW(>=2s): tab X restores the rows of earlier tabs while Postgres's store is held for WATCH_MS,
+// the server refuses one row's frame, and the rows are read until the row it takes has gone.
+test("safe delete: rows: a replay whose send the server refuses keeps the refused row and the row built on it, kept and never sent, and drops the other row only once doc_updates holds its edit", async ({
+  browser,
+}) => {
+  test.setTimeout(180_000);
+  const document = await savedEditDocument("Rows refused send notes");
+  const alice = await asUser(browser, "alice");
+  let gate: StoreGate | undefined;
+  try {
+    const { built, refused, taken } = refusedSendRows(
+      document.id,
+      await storedDocument(document.id)
+    );
+    const x = await alice.newPage();
+    const sockets = await recordDocumentSockets(x);
+    await x.goto("/favicon.svg");
+    await seedRows(x, [refused, built, taken]);
+    gate = await holdDocumentLock(document.id, Date.now() + STORE_GATE_WAIT_MS);
+    await x.goto(document.path);
+    await expect
+      .poll(async () => (await sockets())[0]?.closedWith, {
+        message: "the server refused a frame of tab X's replay with the refused-update close",
+      })
+      .toBe(DOCUMENT_TOO_LARGE_CLOSE_CODE);
+    const hex = (row: StoredEditRow) => Buffer.from(row.update).toString("hex");
+    expect(
+      (await sockets())[0]?.sentUpdates,
+      "tab X sent the refused row as the bytes it was stored as"
+    ).toContain(hex(refused));
+    await expect
+      .poll(() => unparked(x, document.id, [refused, built]), {
+        message: "the refusal kept the refused row and the row built on it, marked parked",
+      })
+      .toEqual({ missing: [], notParked: [] });
+    expect(
+      await clocksNotStored(document.id, [taken]),
+      "Postgres does not hold the other row's edit while the store is held"
+    ).not.toEqual([]);
+    const held = gate;
+    // The store stays held for WATCH_MS while the rows are watched, then is let go: the row the
+    // server takes may go only once doc_updates holds its edit, which the watch below checks.
+    const letGo = sleep(WATCH_MS)
+      .then(() => held.commit())
+      .catch((error: unknown) => error);
+    for (const deadline = Date.now() + 60_000; ; ) {
+      expect(
+        await missingRows(x, document.id, [refused, built]),
+        "the refused row and the row built on it stay"
+      ).toEqual([]);
+      if ((await missingRows(x, document.id, [taken])).length > 0) {
+        expect(
+          await clocksNotStored(document.id, [taken]),
+          "the edit is in doc_updates when the row goes"
+        ).toEqual([]);
+        break;
+      }
+      expect(Date.now(), "the other row went once the store held its edit").toBeLessThan(deadline);
+      // A row goes with nothing on the page to say so, so the store is read again and again; a
+      // twentieth of a second between reads finds the row soon after it went.
+      await sleep(50);
+    }
+    const committed = await letGo;
+    if (committed instanceof Error) throw committed;
+    await rowsStay(
+      x,
+      document.id,
+      [refused, built],
+      "the refused row and the row built on it stay"
+    );
+    await neverStored(document.id, REFUSED_SEND.listed, "the refused row is never stored");
+    await neverStored(
+      document.id,
+      REFUSED_SEND.built.trim(),
+      "the row built on it is never stored"
+    );
+    const kept = new Set([hex(refused), hex(built)]);
+    expect(
+      (await sockets())
+        .slice(1)
+        .flatMap((socket) => socket.sentUpdates)
+        .filter((sent) => kept.has(sent)),
+      "no later socket of tab X sends the refused row or the row built on it"
     ).toEqual([]);
   } finally {
     await gate?.close();

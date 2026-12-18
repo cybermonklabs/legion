@@ -644,12 +644,17 @@ export async function holdTextReads(
   };
 }
 
+/** The document `id` as the updates its `doc_updates` holds build it. */
+export async function storedDocument(id: string): Promise<Y.Doc> {
+  const doc = new Y.Doc();
+  for (const update of await storedUpdates(id)) Y.applyUpdate(doc, update);
+  return doc;
+}
+
 /** The document's tree as the updates its `doc_updates` holds build it, as Yjs writes the tree
  *  out: each block's text with its tags, so a typed run of text reads as one string. */
 export async function storedTree(id: string): Promise<string> {
-  const doc = new Y.Doc();
-  for (const update of await storedUpdates(id)) Y.applyUpdate(doc, update);
-  return doc.getXmlFragment("prosemirror").toString();
+  return (await storedDocument(id)).getXmlFragment("prosemirror").toString();
 }
 
 /** The text `rows` insert, each row's in its order, joined: what a person typed into them. */
