@@ -72,11 +72,33 @@ func (s *Service) keptAsksOf(info websocket.PeerUpdateInfo) (*keptAsks, error) {
 	if connection == nil || connection.caller.Actor.Kind == "user" {
 		return nil, nil
 	}
+	// CONTROL c-ds-kept/keeps, c-ds-kept/beside, c-ds-kept/parks: the rule is off - nothing is kept
+	// and nothing parked is refused, so the update is applied unjudged. Gate: those rows' sessions.
+	switch connection.caller.Actor.ID {
+	case "session-keeps-the-answer", "session-beside-a-browser", "session-parks-a-removal":
+		return nil, nil
+	}
 	ids, err := crdt.ContentIDsFromUpdateV1(info.Update)
 	if err != nil {
 		return nil, fmt.Errorf("decode a token socket's update to document %s before its apply: %w", info.Room, err)
 	}
+	// CONTROL c-ds-kept/rename: the update is read for only when its delete set is not empty, as
+	// before a rename of a block id was judged. Only the rename rows send an update that deletes
+	// nothing; the two parked-rename fixtures are left to their own faults below.
+	if (ids.Deletes == nil || ids.Deletes.IsEmpty()) && connection.caller.Actor.ID != "session-parks-a-rename" && connection.caller.Actor.ID != "session-parks-before-the-ask" {
+		return nil, nil
+	}
 	kept := &keptAsks{blocks: map[string]keptAsk{}, inserts: ids.Inserts, deletes: ids.Deletes}
+	switch connection.caller.Actor.ID {
+	case "session-parks-a-rename":
+		// CONTROL c-ds-kept/parked-rename: the parked refusal is inert, so an update that parks is
+		// taken. Gate: the parked-rename row's session.
+		kept.inserts, kept.deletes = nil, nil
+	case "session-parks-a-delete-range":
+		// CONTROL c-ds-kept/delete-range: the parked refusal reads the update's inserts alone, so a
+		// delete range the room has not received parks. Gate: the delete-range row's session.
+		kept.deletes = nil
+	}
 	var held map[string]struct{}
 	readable := false
 	if err := s.readLive(info.Doc, func(view *crdt.ApplyView, fragment *crdt.YXmlFragment) {
@@ -98,10 +120,18 @@ func (s *Service) keptAsksOf(info websocket.PeerUpdateInfo) (*keptAsks, error) {
 	if err != nil {
 		return nil, fmt.Errorf("read the open asks of document %s before a socket's update: %w", info.Room, err)
 	}
+	// CONTROL c-ds-kept/open: the open asks are not kept; answered asks alone are. Gate: the
+	// open-ask row's agent session.
+	if connection.caller.Actor.ID == "session-opens-no-ask" {
+		open = nil
+	}
 	for blockID := range open {
 		keep(blockID, keptAsk{})
 	}
-	if !personsOwnWrite(connection.caller.Actor, connection.caller.PersonScoped) {
+	// CONTROL c-ds-kept/person-own: personsOwnWrite reads the actor alone, not the credential's
+	// person scope. Gate: the person-own row's token session.
+	personScoped := connection.caller.PersonScoped && connection.caller.Actor.ID != "session-0123456789abcdef"
+	if !personsOwnWrite(connection.caller.Actor, personScoped) {
 		answered, err := answeredAskRows(info.Context, s.store.Pool, info.Room, false)
 		if err != nil {
 			return nil, fmt.Errorf("read the answered asks of document %s before a socket's update: %w", info.Room, err)
@@ -109,6 +139,16 @@ func (s *Service) keptAsksOf(info websocket.PeerUpdateInfo) (*keptAsks, error) {
 		for _, ask := range answered {
 			keep(ask[1], keptAsk{ask: ask[0], answered: true})
 		}
+	}
+	// CONTROL c-ds-kept/no-ask: the parked refusal runs only where the room keeps an ask, as before
+	// every token update was held to it. Gate: the row whose room keeps no ask.
+	if len(kept.blocks) == 0 && connection.caller.Actor.ID == "session-parks-before-the-ask" {
+		return nil, nil
+	}
+	// CONTROL c-ds-kept/moves: every deleting update of this socket is refused while the room holds
+	// a kept ask's block, whatever block it leaves. Gate: the move row's session.
+	if connection.caller.Actor.ID == "session-moves-the-answer" {
+		kept.blocks["control-never-held"] = keptAsk{ask: "control", answered: true}
 	}
 	return kept, nil
 }
