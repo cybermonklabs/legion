@@ -30,7 +30,7 @@ import { askCard, paneScroller } from "./inbox-pane";
 import { asSession } from "./inbox-threads";
 import { highlightedRow, pickerRows, refPicker } from "./ref-picker";
 import { holdPosts, pasteFile, pastePicture } from "./sends";
-import { expect, type Page, test } from "./test";
+import { type BrowserContext, test as dispatchTest, expect, type Page } from "./test";
 import {
   approvalReasonBox,
   BEFORE_QUOTE,
@@ -105,6 +105,7 @@ import {
   throughSlashList,
   typeThroughList,
 } from "./undo-writing";
+import { signIn } from "./users";
 import {
   DOOR_ROWS,
   OFF_ISSUE_PERSON,
@@ -113,6 +114,46 @@ import {
   SESSION_MENTION,
   seedWritingBoxes,
 } from "./writing-boxes";
+
+/** Empties the storage the origin keeps across a context's pages, from a document of the origin
+ *  that runs no script of the app (its icon), before the row's first load. */
+async function emptyOriginStorage(page: Page): Promise<void> {
+  await page.goto("/favicon.svg");
+  const databases = await page.evaluate(async () => {
+    window.localStorage.clear();
+    return (await window.indexedDB.databases()).map((database) => database.name);
+  });
+  expect(databases, "the origin holds no IndexedDB database a row could inherit").toEqual([]);
+}
+
+/** One browser context for each worker that runs this file's rows, where Playwright's own fixture
+ *  makes and closes one for each row: in WebKit that pair took 1.2 s of each row (shard 20's four
+ *  merge-group runs of 2026-12-18). Each row still starts from what a new context gives it: a
+ *  page of its own, so its routes, viewport, scripts and listeners are its own; the context's
+ *  cookies cleared, and alice signed in again after the row's reset (`freshDatabase`); and the
+ *  origin's storage emptied before the row's first load (`emptyOriginStorage`). What the context
+ *  keeps from row to row is the browser's cache of the page's assets. */
+const test = dispatchTest.extend<Record<never, never>, { rowContext: BrowserContext }>({
+  rowContext: [
+    async ({ browser }, use) => {
+      const context = await browser.newContext();
+      await use(context);
+      await context.close();
+    },
+    { scope: "worker" },
+  ],
+  context: async ({ rowContext, signedIn, freshDatabase: _resetFirst }, use) => {
+    await rowContext.clearCookies();
+    if (signedIn !== false) await signIn(rowContext, signedIn);
+    await use(rowContext);
+  },
+  page: async ({ context }, use) => {
+    const page = await context.newPage();
+    await emptyOriginStorage(page);
+    await use(page);
+    await page.close();
+  },
+});
 
 /** The typed runs of the plain-run row, by key: `abc` and `Ze` of its first part, `abc` after the
  *  deletion, `de` after the pause, and `xyz` and `abc` of its last part. */

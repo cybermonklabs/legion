@@ -1,0 +1,13 @@
+diff --git a/packages/dispatch/web/src/features/conversation/textarea-history.ts b/packages/dispatch/web/src/features/conversation/textarea-history.ts
+index b90fa7b1ca3c7..2bb89ba1aa848 100644
+--- a/packages/dispatch/web/src/features/conversation/textarea-history.ts
++++ b/packages/dispatch/web/src/features/conversation/textarea-history.ts
+@@ -98,8 +98,6 @@ const CARET_KEYS: Record<string, true> = {
+   ArrowLeft: true,
+   ArrowRight: true,
+   ArrowUp: true,
+-  End: true,
+-  Home: true,
+   PageDown: true,
+   PageUp: true,
+ };

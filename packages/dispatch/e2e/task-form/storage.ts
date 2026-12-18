@@ -418,13 +418,19 @@ export function isRefusal(answer: unknown): answer is Refusal {
 const POINTER =
   /dispatch:\/\/(([A-Z][A-Z0-9]*)-(\d+))\/artifact\/([a-z0-9-]+)-md#b-([A-Za-z0-9-]+)/g;
 
-/** Makes, in the row's own database, what a block pointer of `markdown` names (`serves`, `needs`):
- *  its issue, and in it the document `<name>.md` holding a requirement block of each id the
- *  pointers name. A published write refuses a pointer whose target no document holds, or whose
- *  target sits outside the writing issue and the issues above it, so each issue the row writes
- *  under is made a child of the one issue returned here. Returns no issue for no pointer. */
+/** The block pointer targets `makePointerTargets` has made in one database: each document's
+ *  address (`<issue key>/<name>`) and the requirement ids it holds. */
+export type PointerTargetsMade = Map<string, ReadonlySet<string>>;
+
+/** Makes, in the database the row reads, what a block pointer of `markdown` names (`serves`,
+ *  `needs`): its issue, and in it the document `<name>.md` holding a requirement block of each id
+ *  the pointers name, unless an earlier row of that database made that document with those ids
+ *  (`made`). A published write refuses a pointer whose target no document holds, or whose target
+ *  sits outside the writing issue and the issues above it, so each issue the row writes under is
+ *  made a child of the one issue returned here. Returns no issue for no pointer. */
 export async function makePointerTargets(
-  markdown: string
+  markdown: string,
+  made: PointerTargetsMade
 ): Promise<{ issue?: string; pointers: string[] }> {
   const ids = new Map<string, Set<string>>();
   for (const [, key, , , name, id] of markdown.matchAll(POINTER)) {
@@ -436,12 +442,26 @@ export async function makePointerTargets(
   const [key] = keys;
   if (key === undefined) return { pointers: [] };
   const [project, number] = key.split("-");
-  await createProject({ key: project, name: project });
-  for (let made = 0; made < Number(number); made++) {
-    const issue = await createIssue({ force: true, project, title: `Pointer target ${key}` });
-    if (issue.key === key) break;
+  const madeKeys = new Set([...made.keys()].map((address) => address.split("/")[0]));
+  if (!madeKeys.has(key)) {
+    if ([...madeKeys].some((madeKey) => madeKey.startsWith(`${project}-`))) {
+      throw new Error(`pointers name ${key}, and this database made another issue of ${project}`);
+    }
+    await createProject({ key: project, name: project });
+    for (let created = 0; created < Number(number); created++) {
+      const issue = await createIssue({ force: true, project, title: `Pointer target ${key}` });
+      if (issue.key === key) break;
+    }
   }
   for (const [address, blocks] of ids) {
+    const had = made.get(address);
+    if (had !== undefined) {
+      const missing = [...blocks].filter((id) => !had.has(id));
+      if (missing.length > 0) {
+        throw new Error(`${address} was made without the blocks ${missing.join(", ")}`);
+      }
+      continue;
+    }
     const content = [...blocks].map(
       (id) => `:::requirement{#${id}}\nA block a pointer names.\n:::\n`
     );
@@ -449,6 +469,7 @@ export async function makePointerTargets(
       content: content.join("\n"),
       name: `${address.split("/")[1]}.md`,
     });
+    made.set(address, blocks);
   }
   return { issue: key, pointers: [...markdown.matchAll(POINTER)].map((match) => match[0]) };
 }

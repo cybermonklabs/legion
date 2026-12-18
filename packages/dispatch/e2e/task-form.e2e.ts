@@ -17,13 +17,24 @@ import {
   getMessage,
 } from "./api";
 import { installedSchema } from "./block-schema";
-import { connectedDot, documentEditor, paste, pickVersion } from "./editor";
+import { paste, pickVersion } from "./editor";
 import { sql } from "./psql";
+import { resetDatabase } from "./reset";
 import { storeVersion } from "./task-drawing/seed";
-import { domTree, editorTree, expectDrawn, loadWithSetMarkdown } from "./task-form/browser";
+import {
+  descriptionEditor,
+  domTree,
+  editorTree,
+  expectDrawn,
+  openIssueSpec,
+  openTaskFormPages,
+  readWithSetMarkdown,
+  type TaskFormPages,
+} from "./task-form/browser";
 import {
   askControlName,
   countTasks,
+  type Entry,
   entries,
   expectFormReading,
   liveOracles,
@@ -45,6 +56,7 @@ import {
   durableReading,
   isRefusal,
   makePointerTargets,
+  type PointerTargetsMade,
   publishedWrites,
   storedRows,
   taskBoxReading,
@@ -52,7 +64,19 @@ import {
 import { expect, test } from "./test";
 import { keepDocumentView } from "./unread-caret";
 
-for (const entry of entries) {
+/** The rows run in `GROUPS` groups, one for each worker of the browser target that runs this file.
+ *  A group's rows run in order in one worker (`mode: "default"`), in one database emptied once
+ *  before its first row, and read the browser in one signed-in context whose two pages each load
+ *  once (`openTaskFormPages`). Each row's fixture is an issue of its own, drawn in the Description
+ *  from the text the priority was made with and pasted into an issue of its own, so a row reads
+ *  nothing an earlier row of its group wrote; the block pointer targets two fixtures name are
+ *  made once for the database (`makePointerTargets`). A row that fails ends its worker, and the
+ *  group's later rows run in a new one after the group's setup again. */
+const GROUPS = 4;
+
+/** One fixture row: storage, the API, the published writes and the version drawing of a form, the
+ *  live editor's setMarkdown and read-only drawing, and a live paste. */
+function readingsRow(entry: Entry, pages: () => TaskFormPages, made: PointerTargetsMade): void {
   // An already unreadable child does not refuse an edit of its task's words
   // (docs/edits.go:3459-3465); finishBatch reads back the rendered tree, not a new Markdown parse
   // (docs/mutation.go:2344-2366 and docs/edits.go:1500-1507).
@@ -62,11 +86,11 @@ for (const entry of entries) {
       : entry.name;
   // SLOW(>=2s): each fixture is read through storage, the API, a live paste and setMarkdown;
   // form rows also post three bodies, draw a version and exercise five published write paths.
-  test(`task-form readings:${title}`, async ({ page }, info) => {
+  // biome-ignore lint/correctness/noEmptyPattern: the row's browser is its group's pages.
+  test(`task-form readings:${title}`, async ({}, info) => {
     const record = recordFor(entry);
     try {
-      await createProject({ key: "FORM", name: "Task forms" });
-      const targets = await makePointerTargets(entry.markdown);
+      const targets = await makePointerTargets(entry.markdown, made);
       if (targets.issue !== undefined) record.reads.pointer_targets = targets.pointers;
       const issue = await createIssue({
         force: true,
@@ -293,8 +317,8 @@ for (const entry of entries) {
           publishedWrites(entry, issue.key, record, stagedTypes, targets.issue)
         );
         await checked(record, "DisplayVersion drawing", async () => {
-          await page.goto(`/issues/${issue.key}/spec`);
-          await expect(connectedDot(page)).toHaveText("connected");
+          const page = pages().issue;
+          await openIssueSpec(page, issue.key);
           await pickVersion(page, seeded.version.number);
           const editor = page
             .getByRole("region", {
@@ -312,8 +336,8 @@ for (const entry of entries) {
       }
 
       await checked(record, "setMarkdown and read-only drawing", async () => {
-        const loaded = await loadWithSetMarkdown(
-          page,
+        const loaded = await readWithSetMarkdown(
+          pages().editor,
           entry,
           stagedTypes.length > 0 ? versionTree : form === undefined ? undefined : latestTree
         );
@@ -332,60 +356,60 @@ for (const entry of entries) {
           expect(loaded.readOnly, `the read-only editor drew the ${source} tree`).toBeDefined();
           if (loaded.readOnly === undefined) throw new Error(`no ${source} tree was drawn`);
           expectFormReading(loaded.readOnly.tree, entry);
-          await expectDrawn(
-            page.getByRole("textbox", { exact: true, name: "Description" }),
-            entry.pm_json
-          );
+          await expectDrawn(descriptionEditor(pages().editor), entry.pm_json);
         }
       });
       await checked(record, "plain-text paste", async () => {
+        const page = pages().issue;
         const empty = await createIssue({
           force: true,
           project: "FORM",
           title: `Paste ${entry.name}`,
         });
-        await page.goto(`/issues/${empty.key}/spec`);
-        const editor = documentEditor(page);
-        await expect(editor).toBeEditable();
-        await expect(connectedDot(page)).toHaveText("connected");
+        const editor = await openIssueSpec(page, empty.key);
         await keepDocumentView(page);
         const beforePaste = await editorTree(page);
         expect(text(beforePaste)).toBe("");
         const errors: string[] = [];
-        page.on("pageerror", (error) => errors.push(error.message));
-        await editor.focus();
-        await paste(page, { html: "", text: entry.markdown });
-        record.reads.paste = { errors, tree: await editorTree(page) };
-        if (stagedTypes.length > 0) {
-          const refusal = `this editor cannot create typed block "${stagedTypes[0]}" yet`;
-          const oracle = placedOracles.get(entry.name);
-          const live = liveOracles.get(entry.name);
-          expect(oracle).toEqual({
-            name: entry.name,
-            refused: `Error: ${refusal}`,
-            unchanged: true,
-          });
-          expect(live?.live_err).toBe(`Error: ${refusal}`);
-          await expect.poll(() => errors).toContain(refusal);
-          expect(await editorTree(page)).toEqual(beforePaste);
-        } else {
-          const oracle = recordedPaste(entry, schema);
-          const expected = pasteComparable(oracle.tree, oracle.sourceIds, schema);
-          record.reads.paste = {
-            errors,
-            tree: await editorTree(page),
-            oracle: { tree: oracle.tree, differences: oracle.differences },
-          };
-          await expect
-            .poll(async () => pasteComparable(await editorTree(page), oracle.sourceIds, schema))
-            .toEqual(expected);
-          const tree = await editorTree(page);
-          record.reads.paste = {
-            errors,
-            tree,
-            oracle: { tree: oracle.tree, differences: oracle.differences },
-          };
-          expectFormReading(tree, entry, "paste");
+        const onError = (error: Error) => errors.push(error.message);
+        page.on("pageerror", onError);
+        try {
+          await editor.focus();
+          await paste(page, { html: "", text: entry.markdown });
+          record.reads.paste = { errors, tree: await editorTree(page) };
+          if (stagedTypes.length > 0) {
+            const refusal = `this editor cannot create typed block "${stagedTypes[0]}" yet`;
+            const oracle = placedOracles.get(entry.name);
+            const live = liveOracles.get(entry.name);
+            expect(oracle).toEqual({
+              name: entry.name,
+              refused: `Error: ${refusal}`,
+              unchanged: true,
+            });
+            expect(live?.live_err).toBe(`Error: ${refusal}`);
+            await expect.poll(() => errors).toContain(refusal);
+            expect(await editorTree(page)).toEqual(beforePaste);
+          } else {
+            const oracle = recordedPaste(entry, schema);
+            const expected = pasteComparable(oracle.tree, oracle.sourceIds, schema);
+            record.reads.paste = {
+              errors,
+              tree: await editorTree(page),
+              oracle: { tree: oracle.tree, differences: oracle.differences },
+            };
+            await expect
+              .poll(async () => pasteComparable(await editorTree(page), oracle.sourceIds, schema))
+              .toEqual(expected);
+            const tree = await editorTree(page);
+            record.reads.paste = {
+              errors,
+              tree,
+              oracle: { tree: oracle.tree, differences: oracle.differences },
+            };
+            expectFormReading(tree, entry, "paste");
+          }
+        } finally {
+          page.off("pageerror", onError);
         }
       });
       expect(
@@ -419,10 +443,9 @@ const controls = [
       form: fixture(entry.name.replace("noblank", "blank")),
     })),
 ];
-// Four controls to a row: one control's step takes 593 to 695 ms on the fastest runner measured and
-// 1,981 to 3,980 ms on the slowest, so a row of one straddles the slow-row band across runners, and
-// four is the fewest k for which k times the fastest step reaches 1,800 ms. A short last row joins
-// the row before it.
+// Four controls to a row: one control's step took 593 to 695 ms on the fastest runner measured and
+// 1,981 to 3,980 ms on the slowest when each control loaded an editor of its own, so a row of one
+// straddled the slow-row band across runners. A short last row joins the row before it.
 const CONTROLS_PER_ROW = 4;
 const controlRows: (typeof controls)[] = [];
 for (const control of controls) {
@@ -433,18 +456,17 @@ for (const control of controls) {
 if ((controlRows.at(-1)?.length ?? 0) < CONTROLS_PER_ROW && controlRows.length > 1) {
   controlRows.at(-2)?.push(...(controlRows.pop() ?? []));
 }
-for (const row of controlRows) {
-  // SLOW(>=2s): each control of the row loads the actual writable editor on a page and document
-  // of its own before rejecting a non-form reading.
-  test(`task-form control:near:${row.map(({ entry }) => entry.name).join("+")}`, async ({
-    context,
-  }, info) => {
+
+/** One row of controls: each loads a near fixture that is not a form with setMarkdown, from the
+ *  text the priority was made with, and the form assertion must reject its reading. */
+function controlRow(row: readonly (typeof controls)[number][], pages: () => TaskFormPages): void {
+  // biome-ignore lint/correctness/noEmptyPattern: the row's browser is its group's pages.
+  test(`task-form control:near:${row.map(({ entry }) => entry.name).join("+")}`, async ({}, info) => {
     for (const { entry, form } of row) {
       await test.step(entry.name, async () => {
         const record = recordFor(entry);
-        const page = await context.newPage();
         try {
-          const loaded = await loadWithSetMarkdown(page, entry);
+          const loaded = await readWithSetMarkdown(pages().editor, entry);
           const control = {
             ...loaded,
             asserted_form: form.name,
@@ -462,9 +484,47 @@ for (const row of controlRows) {
           }, "the form assertion must reject the non-form tree").toThrow();
         } finally {
           await attach(info, record);
-          await page.close();
         }
       });
     }
+  });
+}
+
+/** Every row of the file in its order, each declared into the group it falls in, the rows dealt
+ *  to the groups in turn. */
+const rows: ((pages: () => TaskFormPages, made: PointerTargetsMade) => void)[] = [
+  ...entries.map(
+    (entry) => (pages: () => TaskFormPages, made: PointerTargetsMade) =>
+      readingsRow(entry, pages, made)
+  ),
+  ...controlRows.map((row) => (pages: () => TaskFormPages) => controlRow(row, pages)),
+];
+for (let group = 0; group < GROUPS; group++) {
+  test.describe(() => {
+    test.describe.configure({ mode: "default" });
+    test.use({
+      // No reset before each row: the group's `beforeAll` empties the database once.
+      // biome-ignore lint/correctness/noEmptyPattern: the override takes no fixture.
+      freshDatabase: async ({}, use) => {
+        await use(undefined);
+      },
+    });
+    const made: PointerTargetsMade = new Map();
+    let opened: TaskFormPages | undefined;
+    const pages = (): TaskFormPages => {
+      if (opened === undefined) throw new Error("the group's pages are not open");
+      return opened;
+    };
+    test.beforeAll(async ({ browser }) => {
+      made.clear();
+      await resetDatabase();
+      await createProject({ key: "FORM", name: "Task forms" });
+      const start = await createIssue({ force: true, project: "FORM", title: "Task form pages" });
+      opened = await openTaskFormPages(browser, start.key);
+    });
+    test.afterAll(async () => {
+      await opened?.context.close();
+    });
+    for (const [index, row] of rows.entries()) if (index % GROUPS === group) row(pages, made);
   });
 }
