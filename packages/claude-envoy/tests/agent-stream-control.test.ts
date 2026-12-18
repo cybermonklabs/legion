@@ -4346,16 +4346,24 @@ test("a held row goes out where it arrived once the session's events end", async
 })
 
 // A stop closes the publisher before it stops the follower, so a row held for its place when the
-// stream stops goes out nowhere, and a later process's replay draws each row Claude Code wrote at
-// its place. Every frame a stopped stream publishes is dropped, so what this row can show is that
-// the row was held up to the stop, and where the restart draws it.
+// stream stops goes out nowhere, not when the follower stops and not when its bound passes later,
+// and a later process's replay draws each row Claude Code wrote at its place.
 test("no held row goes out after a stop, and a restart's replay draws each written row at its place", async () => {
   const { options, path } = await followedSession()
-  const live = running(undefined, SESSION, options)
+  const live = running(undefined, SESSION, { ...options, heldRowMs: AGENT_STREAM_HELD_ROW_MS })
   try {
     await watchThenWrite(live, path, contextLine("ready", null, 1_000), "e:ready")
-    live.mod.push(reportedPrompt("held", 1_002))
-    await settle()
+    jest.useFakeTimers()
+    try {
+      live.mod.push(reportedPrompt("held", 1_002))
+      await settle()
+      expect(placesById(live.frames(SESSION)).has("u:held")).toBe(false)
+      live.runner.stop()
+      jest.advanceTimersByTime(AGENT_STREAM_HELD_ROW_MS)
+      await settle()
+    } finally {
+      jest.useRealTimers()
+    }
     expect(placesById(live.frames(SESSION)).has("u:held")).toBe(false)
   } finally {
     live.runner.stop()
