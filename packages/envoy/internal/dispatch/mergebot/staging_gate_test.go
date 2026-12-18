@@ -186,15 +186,15 @@ func TestMergeBotReadyRereadsTheDesignGateBeforeQueueEntry(t *testing.T) {
 		{gateCase{"closed", true, true, new(false)}, true, true},
 	} {
 		t.Run(fmt.Sprintf("%s/required=%t", row.gc.name, row.required), func(t *testing.T) {
-			r, read, writes := newLandingRig(t)
+			r, g := newLandingRig(t)
 			linkGate(t, r, row.gc, 2)
 			if row.required {
 				requireLegionVerification(r)
 			}
 			r.step(t)
-			entered := len(read.queue) == len(r.group.Members)
-			if entered != row.enters || !row.enters && (len(writes.sends) != 0 || r.first(t).Verdict != mergebot.StagingNotReady) {
-				t.Fatalf("queue=%+v sends=%v staging=%+v; want the group entered %t", read.queue, writes.sends, r.first(t), row.enters)
+			entered := len(g.merges()) == len(r.group.Members)
+			if entered != row.enters || !row.enters && (g.check("head-2") == "success" || r.first(t).Verdict != mergebot.StagingNotReady) {
+				t.Fatalf("merges=%v staging=%+v; want the group merged %t", g.merges(), r.first(t), row.enters)
 			}
 		})
 	}

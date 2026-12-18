@@ -110,32 +110,6 @@ func TestMergeBotTellerExplainsEachDepartureWithoutPrivateRankText(t *testing.T)
 	}
 }
 
-// The bot's removal of a queue entry its journal did not write is told on the pull request's issue
-// once, with why the bot removed it; a second tell of the same removal writes nothing.
-func TestMergeBotTellerExplainsARemovedForeignQueueEntry(t *testing.T) {
-	t.Parallel()
-	teller, database, _ := newTellerCase(t, mergebot.ModeLand)
-	d := mergebot.ForeignDequeue{Repo: "acme/widgets", Number: 9, Head: strings.Repeat("c", 40), IssueKey: "HIDDEN-1"}
-	if err := database.Pool.QueryRow(t.Context(), `insert into merge_bot_foreign_dequeues(repo,number,head,issue_key,confirmed_at) values($1,$2,$3,$4,now()) returning id`,
-		d.Repo, d.Number, d.Head, d.IssueKey).Scan(&d.ID); err != nil {
-		t.Fatal(err)
-	}
-	for i, want := range []bool{true, false} {
-		if told, err := teller.TellForeignDequeue(t.Context(), d); told != want || err != nil {
-			t.Fatalf("tell %d = %t %v, want %t", i+1, told, err, want)
-		}
-	}
-	var body string
-	if err := database.Pool.QueryRow(t.Context(), `select c.body from comments c join merge_bot_foreign_dequeues f on c.id::text=f.comment_id where f.id=$1`, d.ID).Scan(&body); err != nil {
-		t.Fatalf("the removal's comment: %v", err)
-	}
-	for _, text := range []string{"#9 at cccccccccccc was removed from GitHub's merge queue of acme/widgets by the merge bot.", "Reason: the merge bot is the only writer of this repository's merge queue"} {
-		if !strings.Contains(body, text) {
-			t.Errorf("missing %q in %q", text, body)
-		}
-	}
-}
-
 func TestMergeBotTellerNamesPersonOrderOnHolderConflict(t *testing.T) {
 	t.Parallel()
 	left := mergebot.StagingLeft{

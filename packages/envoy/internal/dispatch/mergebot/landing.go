@@ -110,7 +110,7 @@ func (l *landing) step(ctx context.Context) error {
 		if mode == ModeDrain {
 			return l.end(ctx, drainReason)
 		}
-		landedNow, commit, err := l.mergeUnit(ctx, seen, unit, mainAt)
+		landedNow, commit, err := l.mergeUnit(ctx, seen, unit, l.s.Members[slices.IndexFunc(l.s.Members, func(m Member) bool { return m.Number == unit[0].Number }):], mainAt)
 		if err != nil || !landedNow {
 			return err
 		}
@@ -226,10 +226,11 @@ func (l *landing) journalled(ctx context.Context, merges []MergeAction, m Member
 	return l.store.IntendMerge(ctx, l.s.Repo, l.s.ID, m.Number, m.Head)
 }
 
-// mergeUnit merges unit, none of whose pull requests merged, on main at mainAt. It answers
-// whether the unit landed in this step, and main's commit after it. A stack merge GitHub has not
-// run yet lands at a later step.
-func (l *landing) mergeUnit(ctx context.Context, seen evaluated, unit []Member, mainAt string) (bool, string, error) {
+// mergeUnit merges unit, none of whose pull requests merged, on main at mainAt. rest is every
+// member not merged yet, unit first: each must still be ready, so no merge lands a part of the
+// tested group whose rest cannot follow. It answers whether the unit landed in this step, and
+// main's commit after it. A stack merge GitHub has not run yet lands at a later step.
+func (l *landing) mergeUnit(ctx context.Context, seen evaluated, unit, rest []Member, mainAt string) (bool, string, error) {
 	prs := make(map[int]mergewindow.PullRequest, len(seen.snapshot.PullRequests))
 	for _, pr := range seen.snapshot.PullRequests {
 		prs[pr.Number] = pr
@@ -252,7 +253,7 @@ func (l *landing) mergeUnit(ctx context.Context, seen evaluated, unit []Member, 
 	if err != nil || input != seen.evaluation.InputFingerprint {
 		return false, "", err
 	}
-	for _, m := range unit {
+	for _, m := range rest {
 		if err := l.b.landingMemberReady(ctx, l.s, seen, m); err != nil {
 			if errors.Is(err, errLandingWaits) {
 				return false, "", nil

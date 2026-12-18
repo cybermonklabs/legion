@@ -246,15 +246,41 @@ func (g *landingGitHub) check(head string) string {
 	return g.checks[head]
 }
 
+// wireLandingGitHub wires a stand-in GitHub, main at the staging rig's base, as the landing's
+// reads and writes, holding a pull request for each member of the rig's group, and the window
+// lease. stacks names each GitHub stack among the members by its top layer.
+func wireLandingGitHub(r *stagingRig, stacks ...[]int) *landingGitHub {
+	g := &landingGitHub{stagingReads: r.g, main: "base", commits: map[string]mergebot.Commit{"base": {Tree: "base-tree"}},
+		pulls: map[int]*landingPull{}, stacks: map[int][]int{}, checks: map[string]string{}, requests: map[string]*stackRequest{},
+		refuse: map[int]string{}, fail: map[int]bool{}, lose: map[int]bool{}, failPostFor: map[string]bool{}}
+	for _, layers := range stacks {
+		g.stacks[layers[len(layers)-1]] = layers
+	}
+	for _, m := range r.group.Members {
+		base := botBranch
+		if m.Lower != 0 {
+			base = fmt.Sprintf("branch-%d", m.Lower)
+		}
+		g.pulls[m.Number] = &landingPull{head: m.Head, base: base}
+		r.g.pull[m.Number] = mergebot.PullRequestState{Head: m.Head}
+	}
+	g.members = len(r.group.Members)
+	r.b.StagingGitHub, r.b.Writes = g, g
+	r.b.WindowLease = func(ctx context.Context, fn func(context.Context) error) (bool, error) {
+		var callErr error
+		ran := duty.Exclusive(ctx, slog.Default(), r.p, "merge-window", time.Time{}, 0, func(ctx context.Context) { callErr = fn(ctx) })
+		return ran, callErr
+	}
+	return g
+}
+
 // newLandingRig is a staging rig in land mode whose group of four has passed its staging, with the
 // stand-in GitHub wired as the landing's reads and writes. layers, if any, make a GitHub stack of
 // the group's members of those numbers, bottom first.
 func newLandingRig(t *testing.T, layers ...int) (*stagingRig, *landingGitHub) {
 	t.Helper()
 	r := newStagingRig(t)
-	g := &landingGitHub{stagingReads: r.g, main: "base", commits: map[string]mergebot.Commit{"base": {Tree: "base-tree"}},
-		pulls: map[int]*landingPull{}, stacks: map[int][]int{}, checks: map[string]string{}, requests: map[string]*stackRequest{},
-		refuse: map[int]string{}, fail: map[int]bool{}, lose: map[int]bool{}, failPostFor: map[string]bool{}}
+	var stacks [][]int
 	if len(layers) > 1 {
 		for i := range r.group.Members {
 			if i > 0 && slices.Contains(layers, r.group.Members[i].Number) {
@@ -268,25 +294,11 @@ func newLandingRig(t *testing.T, layers ...int) (*stagingRig, *landingGitHub) {
 				pr.BaseRef = fmt.Sprintf("branch-%d", layers[i-1])
 			}
 		}
-		g.stacks[layers[len(layers)-1]] = layers
+		stacks = append(stacks, layers)
 		r.recordGroup(t)
 	}
-	for _, m := range r.group.Members {
-		base := botBranch
-		if m.Lower != 0 {
-			base = fmt.Sprintf("branch-%d", m.Lower)
-		}
-		g.pulls[m.Number] = &landingPull{head: m.Head, base: base}
-		r.g.pull[m.Number] = mergebot.PullRequestState{Head: m.Head}
-	}
-	g.members = len(r.group.Members)
+	g := wireLandingGitHub(r, stacks...)
 	r.b.Modes[stagingRepo] = mergebot.ModeLand
-	r.b.StagingGitHub, r.b.Writes = g, g
-	r.b.WindowLease = func(ctx context.Context, fn func(context.Context) error) (bool, error) {
-		var callErr error
-		ran := duty.Exclusive(ctx, slog.Default(), r.p, "merge-window", time.Time{}, 0, func(ctx context.Context) { callErr = fn(ctx) })
-		return ran, callErr
-	}
 	r.step(t)
 	if got := r.first(t).Verdict; got != mergebot.StagingPassed {
 		t.Fatalf("staging verdict = %s", got)
@@ -354,15 +366,8 @@ func TestMergeBotLandPostsMergeBotOnlyOnTheHeadAboutToMerge(t *testing.T) {
 // No pull request merges, and no head gets merge-bot, before the staging's check passed.
 func TestMergeBotLandMergesNothingBeforeTheStagingPasses(t *testing.T) {
 	r := newStagingRig(t)
-	g := &landingGitHub{stagingReads: r.g, main: "base", commits: map[string]mergebot.Commit{"base": {Tree: "base-tree"}}, pulls: map[int]*landingPull{},
-		stacks: map[int][]int{}, checks: map[string]string{}, requests: map[string]*stackRequest{}, refuse: map[int]string{}, fail: map[int]bool{}, lose: map[int]bool{}, failPostFor: map[string]bool{}}
-	for _, m := range r.group.Members {
-		g.pulls[m.Number] = &landingPull{head: m.Head, base: botBranch}
-		r.g.pull[m.Number] = mergebot.PullRequestState{Head: m.Head}
-	}
+	g := wireLandingGitHub(r)
 	r.b.Modes[stagingRepo] = mergebot.ModeLand
-	r.b.StagingGitHub, r.b.Writes = g, g
-	r.b.WindowLease = func(ctx context.Context, fn func(context.Context) error) (bool, error) { return true, fn(ctx) }
 	r.g.mu.Lock()
 	for run := int64(100); run <= 3000; run += 100 {
 		r.g.jobs[run] = []mergebot.RunJob{{Name: mergebot.CIOKCheck, HeadSHA: "sha", Status: "in_progress"}}

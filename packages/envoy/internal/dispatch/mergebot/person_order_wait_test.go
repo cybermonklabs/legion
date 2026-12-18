@@ -71,7 +71,7 @@ func TestAnUnreadPersonOrderLeavesTheStagingAndTheLandingWaiting(t *testing.T) {
 			if ready, judged := b.stagingReadyAtConclusion(t.Context(), s); ready || judged {
 				t.Fatalf("staging conclusion = ready %t judged %t, want a wait for the next step", ready, judged)
 			}
-			if err := b.landingMemberReady(t.Context(), s, b.latest[s.Repo], s.Members[0], false); !errors.Is(err, errLandingWaits) {
+			if err := b.landingMemberReady(t.Context(), s, b.latest[s.Repo], s.Members[0]); !errors.Is(err, errLandingWaits) {
 				t.Fatalf("landing recheck = %v, want a wait for the next step", err)
 			}
 			if orders.reads != 2 {
@@ -88,7 +88,7 @@ func TestAnUnreadOrderHeadProofLeavesTheStagingAndTheLandingWaiting(t *testing.T
 	if ready, judged := b.stagingReadyAtConclusion(t.Context(), s); ready || judged {
 		t.Fatalf("staging conclusion = ready %t judged %t, want a wait for the next step", ready, judged)
 	}
-	if err := b.landingMemberReady(t.Context(), s, b.latest[s.Repo], s.Members[0], false); !errors.Is(err, errLandingWaits) {
+	if err := b.landingMemberReady(t.Context(), s, b.latest[s.Repo], s.Members[0]); !errors.Is(err, errLandingWaits) {
 		t.Fatalf("landing recheck = %v, want a wait for the next step", err)
 	}
 }
@@ -99,7 +99,7 @@ func TestAMemberTheWindowFreesReadsNoPersonOrder(t *testing.T) {
 	if _, judged := b.stagingReadyAtConclusion(t.Context(), s); !judged {
 		t.Fatal("the staging conclusion of a member the window frees waited on its person orders")
 	}
-	if err := b.landingMemberReady(t.Context(), s, b.latest[s.Repo], s.Members[0], false); errors.Is(err, errLandingWaits) {
+	if err := b.landingMemberReady(t.Context(), s, b.latest[s.Repo], s.Members[0]); errors.Is(err, errLandingWaits) {
 		t.Fatalf("the landing recheck of a member the window frees waited on its person orders: %v", err)
 	}
 	if orders.reads != 0 {
