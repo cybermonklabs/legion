@@ -966,7 +966,7 @@ func TestGithubStackStandIn(t *testing.T) {
 		if !slices.ContainsFunc(s.checks[s.prs[12].head], func(c standCheck) bool { return c.conclusion == "success" }) {
 			t.Errorf("moved-head posted no success on its moved head %s", s.prs[12].head)
 		}
-		// Every head each pull request held has the reviewer App's approval, sent before the App's
+		// Every head each pull request held has the approver's approval, sent before the App's
 		// first merge-bot success at that head.
 		for n := 1; n <= 12; n++ {
 			for _, head := range s.prs[n].heads {

@@ -145,7 +145,7 @@ type writeRequest struct {
 	HTTPStatus int       `json:"http_status"`
 }
 
-// stackReview is one approval the run sent with the reviewer App's token, as GitHub answered it:
+// stackReview is one approval the run sent with the approver's token, as GitHub answered it:
 // its id, the login GitHub names as its author, its state, the commit it approves and when GitHub
 // took it.
 type stackReview struct {
@@ -170,7 +170,7 @@ type stackGroup struct {
 	Posts      []mergeBotPost  `json:"posts"`
 	PlainMerge *pullMerge      `json:"plain_merge"`
 	MergeAsync *mergeAsyncCall `json:"merge_async"`
-	// Reviews are the reviewer App's approvals, one per pull request at its tested head. Nil means
+	// Reviews are the approver's approvals, one per pull request at its tested head. Nil means
 	// unread.
 	Reviews      []stackReview  `json:"reviews"`
 	FailurePosts []mergeBotPost `json:"failure_posts"`
@@ -193,7 +193,7 @@ type negativeCase struct {
 	MainReads     []mainRead      `json:"main_reads"`
 	Posts         []mergeBotPost  `json:"posts"`
 	MergeAsync    *mergeAsyncCall `json:"merge_async"`
-	// Reviews are the reviewer App's approvals of each layer at its tested head, and of the moved
+	// Reviews are the approver's approvals of each layer at its tested head, and of the moved
 	// head. Nil means unread.
 	Reviews      []stackReview  `json:"reviews"`
 	FailurePosts []mergeBotPost `json:"failure_posts"`

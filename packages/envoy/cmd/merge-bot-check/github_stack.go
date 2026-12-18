@@ -522,7 +522,7 @@ func (c *apiClient) mergePull(ctx context.Context, repo string, number int, sha 
 	return m, nil
 }
 
-// approve approves pull request number at head with the reviewer App's token, and records GitHub's
+// approve approves pull request number at head with the approver's token, and records GitHub's
 // answer. GitHub's refusal of an approval stops the run: a merge without one says nothing about
 // the route.
 func (c *apiClient) approve(ctx context.Context, repo, token string, number int, head string, reviews *[]stackReview) error {
