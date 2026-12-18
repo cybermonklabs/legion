@@ -412,7 +412,7 @@ func TestTheSwapsRollbackMakesTextTreesAgainOnceRetentionDroppedTheLegacyPartiti
 func TestARollbackByHandThenTheNextBootPartitionsTextTreesAgain(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	if down := textTreesDown(t); !strings.Contains(down, `psql -1 -v ON_ERROR_STOP=1 -f 20261217203931_text_trees_partitioned.down.sql -c "`+TextTreesRollbackVersionsDelete+`"`) {
+	if down := textTreesDown(t); !strings.Contains(down, `psql -1 -v ON_ERROR_STOP=1 -d "$DATABASE_URL" -f 20261217203931_text_trees_partitioned.down.sql -c "`+TextTreesRollbackVersionsDelete+`"`) {
 		t.Errorf("down.sql's header does not give the by-hand command with %q", TextTreesRollbackVersionsDelete)
 	}
 	store := openTestStore(t)

@@ -23,12 +23,16 @@
 -- behind the revert's back: such a boot runs no migration and refuses to start instead
 -- (store.CheckTextTreesPartitioned), naming the delete below.
 --
--- By hand, run it and the delete of the three versions in one transaction, from this directory with
--- the database's URL in PGDATABASE or after -d, so the next boot of a build that holds them
--- partitions text_trees again (psql 18 wraps every -f and -c in one transaction under -1, and with
--- ON_ERROR_STOP=1 rolls back all of it on an error):
---   psql -1 -v ON_ERROR_STOP=1 -f 20261217203931_text_trees_partitioned.down.sql -c "delete from public.schema_migrations where version in (20261217203929, 20261217203930, 20261217203931);"
--- After a revert ran this file, the delete alone serves a rollback of the revert.
+-- By hand, run it and the delete of the three versions in one transaction, from this directory,
+-- naming the database's URL after -d (libpq does not read a URL from PGDATABASE), so the next boot
+-- of a build that holds them partitions text_trees again (psql 18 wraps every -f and -c in one
+-- transaction under -1, and with ON_ERROR_STOP=1 rolls back all of it on an error):
+--   psql -1 -v ON_ERROR_STOP=1 -d "$DATABASE_URL" -f 20261217203931_text_trees_partitioned.down.sql -c "delete from public.schema_migrations where version in (20261217203929, 20261217203930, 20261217203931);"
+-- After a revert ran this file, the delete alone serves a rollback of the revert. Once a build that
+-- holds the three migrations has partitioned the table again, a later redeploy of the revert must
+-- run this file again, by hand or as a migration of the revert under a new version, since the
+-- revert's own migration of it is recorded and does not run twice; on a plain table it does nothing,
+-- so running it again is safe.
 --
 -- The DETACH and the DROP take ACCESS EXCLUSIVE on text_trees until the transaction ends.
 do $$
