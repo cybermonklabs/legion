@@ -127,10 +127,21 @@ def RejectedAttestationPlaceCandidate (s : State) (r : Report) (task : String) (
     decisionHeld (Case.row s r).decision = true ∧
     ∃ input ∈ s.tasks, input.id = task ∧ revocable input = true ∧ place = lastImplementation input
 
+/-- A pull request event can enter the task it names at the place after its own (a held completion's move), or, where
+the pull request is merged or closed, at its own place again (LEGION 2026-12-18 16:29Z and 17:48Z: a pull request
+closed without merging, or merged at another head than the held completion's commit, ends the hold as a refusal and
+enters the place again). It reads no row, so it is exact only together with the pull request statement
+`PullRequestEventRule` (`PullRequestRules.lean`), which fixes the whole answer, and the added entry is pinned by
+`HeldCompletion.hold_ends_rule`, which gives `PullRequestRules.refused` as the answer exactly where the pull request
+is closed, or merged at another head than the held completion's commit (`PullRequestRules.SettledAt`), and
+`HeldCompletion.refused_entry`, which states that answer whole as the entry of the task at its own place
+(`endHold`). Without the added disjunct this is the candidate before those rulings. -/
 def PullRequestPlaceCandidate (s : State) (p : PullRequestEvent) (task : String) (place : Int64) : Prop :=
   let selected := taskIndex s.tasks p.task
   let source := s.tasks.getD selected.1 default
-  p.own = true ∧ selected.2 = true ∧ task = source.id ∧ place = source.«at» + 1
+  p.own = true ∧ selected.2 = true ∧ task = source.id ∧
+    (place = source.«at» + 1 ∨
+      (p.pullRequest.state = PullRequestMerged ∨ p.pullRequest.state = PullRequestClosed) ∧ place = source.«at»)
 
 def WaitingAttestationPlaceCandidate (s : State) (task : String) (place : Int64) : Prop :=
   s.attests = true ∧ s.lingers = false ∧
@@ -179,7 +190,8 @@ def ReleaseEntry (s : State) (task : String) (place : Int64) : Prop :=
 
 /-- The places the event `e` can enter a task at, by the rules, from the input state `s`: a taken
 report's own moves and returns, its returned inputs and the tasks its settle moves on; a pull request
-event's move of the task it reaches; a held start started; the start an `AwaitAgent` hands over; and a
+event's move of the task it reaches, or a merge's entry of it again at its place; a held start started; the start an
+`AwaitAgent` hands over; and a
 `Settle`'s moves of the tasks waiting for attestation, its releases of held tasks, and its returns of passed tasks
 whose own head's read lacks an input. -/
 def EnteredByEvent (s : State) (e : Event) (task : String) (place : Int64) : Prop :=

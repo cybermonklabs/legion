@@ -502,6 +502,45 @@ def settleAttestations (st : Stepping) : Stepping := Id.run do
                          verdict := row.verdict, summary := row.summary, body := row.report } ended worked
   return st
 
+/-- LEGION's rulings of 2026-12-18 16:29Z and 17:48Z (INFRA-3570): a held completion's pull request that can change no
+more and does not hold its commit (closed without merging, or merged, into any branch, at another head) ends the hold
+of the task at `ti` as the refusal the completion would have had then (`reason`, the words of that refusal). The
+task, its wait cleared and its pass count raised, enters its place again moved back, carrying no report, since the
+refusal is of the one it held, so the implementer's start is owed again with `reason`, and the held run `worked` ends
+failed, returned to that place. -/
+def endHold (st : Stepping) (ti : Nat) (reason : String) (worked : StepRecord) : Stepping := Id.run do
+  let t := st.s.tasks.getD ti default
+  let t := { t with wait := "", pass := t.pass + 1 }
+  let mut st := { st with s.tasks := putTask st.s.tasks ti t }
+  st := enter st t true default reason default
+  return (emit st { (default : Effect) with
+    kind := EffectEndStep, step := { worked with result := ResultFailed, returnedTo := t.«at» } }).2
+
+/-- The pull request `pr` merged to main: merged, and not into another issue's branch. -/
+def mergedToMain (pr : PullRequest) : Bool :=
+  pr.state == PullRequestMerged && !pr.mergedIntoIssueBase
+
+/-- The head that holds the work of `t`, a task whose work is on main, at its own pull request's event `pr`: the merged
+head where `pr` merged to main, else the head of its own pull request where that merged to main, else its passed head,
+which a person merged outside the pull request (`onMain`). -/
+def mainHead (t : Task) (pr : PullRequest) : String :=
+  if mergedToMain pr then pr.head else if onMainByOwnPullRequest t then t.pullHead else t.passedHead
+
+/-- LEGION's ruling of 2026-12-18 20:12Z (INFRA-3570): the hold of a task whose work is on main ends by applying the
+task's step as work on main (R7: no more work is asked of a merged task, LEGION 15:49Z). The task at `ti` moves on as
+a report's move does (`carried`, the held completion as the record holds it, so the runner finds its row; `ended`,
+`worked`), and its passed head is the head on main (`head`). Where that head moves, the loader's ancestry fact of the
+head before it falls, as `passAttested` drops it where it writes a passed head (WF-OM1: the loader computes the fact
+from the passed head, and gives it again at the next load). The held commit, on no merged head, stays in the
+implementer's row (`Row.commit`), the carried report (`Handoff.head`) and the run's end (`worked.commit`), where the
+loader reads it for the close's unmerged heads. -/
+def applyOnMain (st : Stepping) («at» : Core.Time) (ti : Nat) (carried : Handoff) (ended : Notice) (worked : StepRecord)
+    (head : String) : Stepping :=
+  let st := moveOn { st with s.movedAt := «at» } ti carried ended worked
+  let t := st.s.tasks.getD ti default
+  let t := { t with passedHead := head, passedHeadOnMain := t.passedHeadOnMain && head == t.passedHead }
+  { st with s.tasks := putTask st.s.tasks ti t }
+
 def pullRequestEvent (s : State) («at» : Core.Time) (p : PullRequestEvent) : State × List Effect := Id.run do
   if !p.own then
     return (s, [])
@@ -519,7 +558,21 @@ def pullRequestEvent (s : State) («at» : Core.Time) (p : PullRequestEvent) : S
   if row.commit == "" && row.record == "" then
     return (st.s, [])
   let pr := p.pullRequest
-  if row.commit == pr.head then
+  -- LEGION 2026-12-18 16:29Z and 17:48Z: a pull request that can change no more holds no completion; one closed without
+  -- merging, or merged at another head, ends the hold as the refusal the completion would have had then. LEGION
+  -- 20:12Z: where the task's work is on main, it ends by applying the task's step as work on main.
+  if pr.state == PullRequestClosed || pr.state == PullRequestMerged && row.commit != pr.head then
+    if !s.lingers then
+      if onMain t || mergedToMain pr then
+        let (word, _) := handoffOf Implementing
+        let (ended, worked) := endingOf s t Implementing row (entryRun s.runs t.id row.place Implementer).1
+        st := applyOnMain st «at» ti { word, version := row.version, role := row.role, session := row.session,
+                                       head := row.commit, verdict := row.verdict, summary := row.summary,
+                                       body := row.report } ended worked (mainHead t pr)
+      else
+        st := endHold st ti (settledPullRequestWords t.id row.commit pr)
+          (endingOf s t Implementing row (entryRun s.runs t.id row.place Implementer).1).2
+  else if row.commit == pr.head then
     if !s.lingers && appliesImplementation pr then
       let (word, _) := handoffOf Implementing
       st := { st with s.movedAt := «at» }
