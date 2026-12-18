@@ -417,7 +417,7 @@ theorem AddsOwes.takeMerge {a x : Stepping} {t : Task} {step : LineStep} {claim 
 
 theorem AddsOwes.enterReady {a x : Stepping} {t : Task} {step : LineStep} {claim reason : String}
     {movedBack fromAgent : Bool} {carried : Handoff} {ended : Notice} {failed : FailedInput} (h : AddsOwes a x) :
-    AddsOwes a (enterReady x t step claim movedBack carried reason ended fromAgent failed) := by
+    AddsOwes a (enterReady x t step claim movedBack carried reason ended fromAgent failed fresh) := by
   ok_unfold [Workflow.enterReady]
   dsimp only
   gen_pre

@@ -128,10 +128,67 @@ func PutState(w *leancodec.Writer, s workflow.State) {
 	leancodec.List(w, s.OpenRuns, PutOpenRun)
 	w.Bool(s.TreeWaits)
 	w.Bool(s.MergeCannotLand)
+	putNoStepEntry(w) // the copy's OpenStep (S6): the Go core does not carry it yet
+}
+
+// putNoStepEntry writes the copy's StepEntry of no run, the zero value, for a field the Go core does
+// not carry yet (INFRA-6532 S6, local/s6-for-go.md); skipStepEntry reads one back.
+func putNoStepEntry(w *leancodec.Writer) {
+	w.String("")
+	w.String("")
+	w.Int64(0)
+	w.Int64(0)
+}
+
+func skipStepEntry(r *leancodec.Reader) {
+	r.String()
+	r.String()
+	r.Int64()
+	r.Int64()
+}
+
+// putNoS6Events writes the copy's Backward, Retry and WorkerLost payloads of an Event as their zero
+// values, which the Go core does not carry yet (INFRA-6532 S6); skipS6Events reads them back.
+func putNoS6Events(w *leancodec.Writer) {
+	w.String("") // Backward.task
+	w.String("") // Backward.role
+	w.String("") // Backward.to
+	w.Int64(0)   // Backward.returnTo
+	w.String("") // Backward.reason
+	w.String("") // Backward.by_
+	w.Int64(0)   // Backward.entry
+	w.Int64(0)   // Backward.generation
+	putNoStepEntry(w)
+	w.String("") // Retry.task
+	w.String("") // Retry.role
+	w.String("") // Retry.claim
+	w.Bool(false)
+	w.String("") // Retry.reason
+	w.String("") // WorkerLost.claim
+	w.String("") // WorkerLost.role
+}
+
+func skipS6Events(r *leancodec.Reader) {
+	r.String()
+	r.String()
+	r.String()
+	r.Int64()
+	r.String()
+	r.String()
+	r.Int64()
+	r.Int64()
+	skipStepEntry(r)
+	r.String()
+	r.String()
+	r.String()
+	r.Bool()
+	r.String()
+	r.String()
+	r.String()
 }
 
 func GetState(r *leancodec.Reader) workflow.State {
-	return workflow.State{Issue: r.String(), Tree: r.String(), Generation: r.Int64(), Owner: r.String(),
+	s := workflow.State{Issue: r.String(), Tree: r.String(), Generation: r.Int64(), Owner: r.String(),
 		Lingers: r.Bool(), MergerOwed: r.Bool(), Receipts: leancodec.ReadList(r, GetMergerReceipt),
 		Attests: r.Bool(), Evidence: leancodec.ReadList(r, GetAttestation), Told: leancodec.ReadList(r, GetTold),
 		PullRequest: GetPullRequest(r), Implementer: r.String(), MovedAt: core.Time(r.Int64()),
@@ -146,6 +203,8 @@ func GetState(r *leancodec.Reader) workflow.State {
 		AgentWaiters: leancodec.ReadList(r, GetAgentWaiter), RunningAgentsKnown: r.Bool(),
 		RunningAgents: leancodec.ReadList(r, GetAgentOccupant), OpenRuns: leancodec.ReadList(r, GetOpenRun),
 		TreeWaits: r.Bool(), MergeCannotLand: r.Bool()}
+	skipStepEntry(r)
+	return s
 }
 
 func MarkState(at int64, s workflow.State) workflow.State {
@@ -701,13 +760,16 @@ func PutEvent(w *leancodec.Writer, e workflow.Event) {
 	w.Int64(e.Starting.Place)
 	w.Int64(e.Starting.Entry)
 	w.String(e.Starting.Role)
+	putNoS6Events(w)
 }
 
 func GetEvent(r *leancodec.Reader) workflow.Event {
-	return workflow.Event{Kind: workflow.EventKind(r.String()), At: core.Time(r.Int64()), Report: GetReport(r),
+	e := workflow.Event{Kind: workflow.EventKind(r.String()), At: core.Time(r.Int64()), Report: GetReport(r),
 		Effect: core.EffectID(r.Int64()), Point: GetWorkPoint(r), PullRequest: GetPullRequestEvent(r),
 		AgentGeneration: r.Int64(), AgentStart: GetOwe(r),
 		Starting: workflow.StartPlace{Task: r.String(), Place: r.Int64(), Entry: r.Int64(), Role: r.String()}}
+	skipS6Events(r)
+	return e
 }
 
 func MarkEvent(at int64, e workflow.Event) workflow.Event {
@@ -1014,12 +1076,15 @@ func PutOwe(w *leancodec.Writer, o workflow.Owe) {
 	PutFailedInput(w, o.Failed)
 	w.Bool(o.Resent)
 	w.Bool(o.FromAgentWait)
+	w.Bool(false) // the copy's Fresh (S6): the Go core does not carry it yet
 }
 
 func GetOwe(r *leancodec.Reader) workflow.Owe {
-	return workflow.Owe{Claim: r.String(), Role: r.String(), Task: r.String(), Place: r.Int64(),
+	o := workflow.Owe{Claim: r.String(), Role: r.String(), Task: r.String(), Place: r.Int64(),
 		Phase: workflow.Phase(r.String()), Entry: r.Int64(), MovedBack: r.Bool(), Report: GetHandoff(r),
 		Reason: r.String(), Failed: GetFailedInput(r), Resent: r.Bool(), FromAgentWait: r.Bool()}
+	r.Bool() // Fresh
+	return o
 }
 
 func MarkOwe(at int64, o workflow.Owe) workflow.Owe {
