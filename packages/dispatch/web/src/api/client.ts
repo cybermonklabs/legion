@@ -82,6 +82,7 @@ import type {
   DispatchEvent,
   DispatchUser,
   DuplicateCandidate,
+  EditPrecondition,
   IDCandidate,
   IssueAskRow,
   IssueAskThreadRow,
@@ -2262,8 +2263,16 @@ export class DispatchApiClient {
     return this.post("/api/v1/comments/{id}/accept", { id }, {}, bounds);
   }
 
-  rejectComment(id: string, bounds: WriteBounds) {
-    return this.post("/api/v1/comments/{id}/reject", { id }, {}, bounds);
+  /** `POST /api/v1/comments/{id}/reject`. With `precondition`, the tokens of the blocks the
+   *  suggestion spans as the reader's view read them, Dispatch refuses the reject `409
+   *  PRECONDITION_FAILED` and writes nothing where one of those blocks changed since. */
+  rejectComment(id: string, bounds: WriteBounds, precondition?: EditPrecondition) {
+    return this.post(
+      "/api/v1/comments/{id}/reject",
+      { id },
+      precondition === undefined ? {} : { precondition },
+      bounds
+    );
   }
 
   createCommentDelivery(

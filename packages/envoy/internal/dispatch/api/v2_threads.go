@@ -146,13 +146,21 @@ type commentReadV2 struct {
 	Blocks *model.ItemBlocks `json:"blocks,omitempty"`
 }
 
-// commentStateInput is the open, the accepted and the rejected arm of PUT
-// /api/v2/comments/{id}/state: the state the comment moves to, and, for a bearer that names its
-// own session, who moves it (correctionActor). A person's own credential names them and carries
-// no actor at all.
+// commentStateInput is the open and the accepted arm of PUT /api/v2/comments/{id}/state: the
+// state the comment moves to, and, for a bearer that names its own session, who moves it
+// (correctionActor). A person's own credential names them and carries no actor at all.
 type commentStateInput struct {
 	State string       `json:"state"`
 	Actor *model.Actor `json:"actor,omitempty"`
+}
+
+// rejectCommentStateInput is the rejected arm of PUT /api/v2/comments/{id}/state: the members of
+// commentStateInput, and the precondition that holds the reject to the tokens of the document its
+// caller read, as POST /api/v1/comments/{id}/reject's body holds it (rejectCommentInput).
+type rejectCommentStateInput struct {
+	State        string                  `json:"state"`
+	Actor        *model.Actor            `json:"actor,omitempty"`
+	Precondition *model.EditPrecondition `json:"precondition,omitempty"`
 }
 
 // resolveCommentStateInput is the resolved arm of PUT /api/v2/comments/{id}/state, which any
@@ -565,6 +573,7 @@ func (s *server) putCommentStateV2(w http.ResponseWriter, r *http.Request) {
 	var ok bool
 	var unchanged func(current string, setter putSetter) bool
 	var state string
+	var precondition *model.EditPrecondition
 	switch body := v2BodyArm(r).(type) {
 	case resolveCommentStateInput:
 		state = body.State
@@ -576,6 +585,15 @@ func (s *server) putCommentStateV2(w http.ResponseWriter, r *http.Request) {
 		}
 	case commentStateInput:
 		state = body.State
+		actor, ok = s.correctionActor(w, r, body.Actor)
+		unchanged = func(current string, setter putSetter) bool {
+			present := body
+			present.State = current
+			return putChangesNothing(body, present, setter, actorIdentity(actor))
+		}
+	case rejectCommentStateInput:
+		state = body.State
+		precondition = body.Precondition
 		actor, ok = s.correctionActor(w, r, body.Actor)
 		unchanged = func(current string, setter putSetter) bool {
 			present := body
@@ -616,11 +634,11 @@ func (s *server) putCommentStateV2(w http.ResponseWriter, r *http.Request) {
 	case "open":
 		s.reopenCommentAs(w, r, actor)
 	case "resolved":
-		s.commentActionAs(w, r, actor, "resolve")
+		s.commentActionAs(w, r, actor, "resolve", nil)
 	case "accepted":
-		s.commentActionAs(w, r, actor, "accept")
+		s.commentActionAs(w, r, actor, "accept", nil)
 	case "rejected":
-		s.commentActionAs(w, r, actor, "reject")
+		s.commentActionAs(w, r, actor, "reject", precondition)
 	default:
 		s.writeHandlerError(w, r, fmt.Errorf("PUT %s: the decoder took the state %q, which no arm of a comment's state is", r.URL.Path, state))
 	}

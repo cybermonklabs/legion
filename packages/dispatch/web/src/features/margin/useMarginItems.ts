@@ -2,19 +2,21 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useMemo, useState } from "react";
 import { useLocation } from "react-router-dom";
 
-import { api } from "../../api/client";
+import { api, isPreconditionFailed } from "../../api/client";
 import { readAfterOwnEdit } from "../../api/corrected-post";
-import { userStateQuery } from "../../api/queries";
+import { artifactBlocksQuery, userStateQuery } from "../../api/queries";
 import type {
   Actor,
   Anchor,
   Artifact,
+  ArtifactBlock,
   Ask,
   Comment,
   CommentWithTrees,
   DecisionEntry,
   DispatchEvent,
   DisplayTree,
+  EditPrecondition,
 } from "../../api/types";
 import { commentWritten } from "../../api/write-events";
 import { compareTimestamps } from "../../lib/timestamps";
@@ -38,7 +40,11 @@ import { type PostDeletion, postDeletion } from "../refs/post-marks";
 import { usePageReadsPending } from "../refs/reference-reads-together";
 import { useNewIssuePageFreshness } from "../refs/reference-target";
 import { useAnsweredAsks } from "./useAnsweredAsks";
-import { type CommentAction, useCommentActionQueue } from "./useCommentActionQueue";
+import {
+  type CommentAction,
+  type CommentActionInput,
+  useCommentActionQueue,
+} from "./useCommentActionQueue";
 
 export type MarginTab = "comments" | "pinned";
 
@@ -361,6 +367,21 @@ function inInboxOrder(asks: readonly OwnerAsk[], comments: readonly Comment[]): 
   });
 }
 
+/** What a reject of `comment` holds its suggestion to: the block its anchor names, at the token
+ *  the document's blocks read (`artifactBlocksQuery`, the read the document's own view keeps)
+ *  gives it, the nearest this view comes to the text the reader was shown. Undefined, and the
+ *  reject held to nothing as before, where the anchor names no block - a suggestion across
+ *  top-level blocks - or that read holds no token for it. */
+function rejectPrecondition(
+  comment: Comment | undefined,
+  blocks: readonly ArtifactBlock[] | undefined
+): EditPrecondition | undefined {
+  const blockId = comment?.anchor?.block_id;
+  if (blockId === null || blockId === undefined) return undefined;
+  const token = blocks?.find((block) => block.id === blockId)?.token;
+  return token === undefined || token === "" ? undefined : { blocks: [{ id: blockId, token }] };
+}
+
 const NO_THREADS: ReadonlySet<string> = new Set();
 const NO_PLACEMENTS: ReadonlyMap<string, boolean> = new Map();
 
@@ -644,7 +665,12 @@ export function useMarginItems(
     () => [...needsYou.map((ask) => ({ ask, kind: "ask" as const })), ...items],
     [items, needsYou]
   );
-  const { actionFailure, mutateItem, pendingActionIds, retryItem } = useCommentActionQueue<{
+  const {
+    actionFailure,
+    mutateItem: pressAction,
+    pendingActionIds,
+    retryItem,
+  } = useCommentActionQueue<{
     previous: Comment[] | undefined;
   }>({
     // A read of the comments asked while an action is out waits until Dispatch has taken it - its
@@ -654,9 +680,17 @@ export function useMarginItems(
     // hold ends on the event rather than wait out an answer that is late.
     holds: ({ id, kind }) => ({ endsOn: commentWritten(id, kind), keys: [commentsQueryKey] }),
     issue: issueKey,
-    onError: (_error, _input, context) => {
+    onError: (error, input, context) => {
       queryClient.setQueryData(commentsQueryKey, context?.previous);
       void queryClient.invalidateQueries({ queryKey: commentsQueryKey });
+      // A reject refused for a block that changed after the view read it: the reader's next
+      // press reads the blocks again, not the tokens Dispatch has just refused.
+      if (!isPreconditionFailed(error) || input.precondition === undefined) return;
+      const anchor = context?.previous?.find((comment) => comment.id === input.id)?.anchor;
+      if (anchor === null || anchor === undefined) return;
+      void queryClient.invalidateQueries({
+        queryKey: artifactBlocksQuery(anchor.artifact_id).queryKey,
+      });
     },
     onMutate: async ({ id, kind }) => {
       await queryClient.cancelQueries({ queryKey: commentsQueryKey });
@@ -692,6 +726,22 @@ export function useMarginItems(
       }
     },
   });
+  /** A press of `input`. A reject is held to the token the document's blocks read gives the block
+   *  its suggestion stands in (`rejectPrecondition`), read at the press. */
+  const mutateItem = (input: CommentActionInput) => {
+    if (input.kind !== "reject") {
+      pressAction(input);
+      return;
+    }
+    const comment = comments.data?.find((candidate) => candidate.id === input.id);
+    const document = comment?.anchor?.artifact_id;
+    const blocks =
+      document === undefined
+        ? undefined
+        : queryClient.getQueryData(artifactBlocksQuery(document).queryKey);
+    const precondition = rejectPrecondition(comment, blocks);
+    pressAction(precondition === undefined ? input : { ...input, precondition });
+  };
 
   const answeredAskError = answeredAsks.error;
   const retryAnsweredAsk =

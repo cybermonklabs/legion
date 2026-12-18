@@ -8,6 +8,7 @@ import {
   type WriteMethod,
 } from "../../api/client";
 import type { ReadHold } from "../../api/query-client";
+import type { EditPrecondition } from "../../api/types";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
 import { stoppedNote, useKeyedWrite } from "../writes/useKeyedWrite";
 
@@ -16,6 +17,10 @@ export type CommentAction = "accept" | "reject" | "resolve" | "reopen";
 export interface CommentActionInput {
   id: string;
   kind: CommentAction;
+  /** A reject's hold on the blocks its suggestion spans, at the tokens the reader's view read
+   *  them at (`rejectComment`): read when the press is made, so a queued reject and a Retry send
+   *  what the reader saw then. Absent for every other action. */
+  precondition?: EditPrecondition;
 }
 
 /** The comment action that last failed, as the card that offered it shows it. */
@@ -26,12 +31,15 @@ export interface CommentActionFailure {
   retryable: boolean;
 }
 
-/** Refusals of the document an accept would write: the suggestion itself has to change. */
+/** Refusals the same request never gets past: of the document an accept would write, where the
+ *  suggestion itself has to change, and of a reject held to blocks that changed after the view
+ *  read them, where a new press reads their tokens again and a Retry would send the old ones. */
 const permanentRefusals = new Set([
   "CAP_EXCEEDED",
   "INVALID_ASK_BLOCK",
   "INVALID_MARKDOWN",
   "INVALID_OP",
+  "PRECONDITION_FAILED",
 ]);
 
 /** What the card says of `action`'s failed press, of the comment `id`. One the reader stopped may
@@ -69,9 +77,9 @@ const ACTION_LABELS: Record<CommentAction, string> = {
   resolve: "Comment resolved",
 };
 
-function submitCommentAction({ id, kind }: CommentActionInput, bounds: WriteBounds) {
+function submitCommentAction({ id, kind, precondition }: CommentActionInput, bounds: WriteBounds) {
   if (kind === "accept") return api.acceptComment(id, bounds);
-  if (kind === "reject") return api.rejectComment(id, bounds);
+  if (kind === "reject") return api.rejectComment(id, bounds, precondition);
   if (kind === "reopen") return api.reopenComment(id, bounds);
   return api.resolveComment(id, bounds);
 }
@@ -90,7 +98,7 @@ export function useCommentActionQueue<TContext = undefined>({
 }: CommentActionQueueOptions<TContext>) {
   const actionGuard = useSubmitGuard();
   const inFlight = useRef<CommentActionInput | undefined>(undefined);
-  const queued = useRef(new Map<string, CommentAction>());
+  const queued = useRef(new Map<string, CommentActionInput>());
   const [queuedIds, setQueuedIds] = useState<ReadonlySet<string>>(() => new Set());
   const syncQueuedIds = () => setQueuedIds(new Set(queued.current.keys()));
   const action = useKeyedWrite<unknown, CommentActionInput, TContext>({
@@ -115,10 +123,10 @@ export function useCommentActionQueue<TContext = undefined>({
       onSuccess?.(input);
       const next = queued.current.entries().next();
       if (next.done) return;
-      const [id, kind] = next.value;
+      const [id, queuedInput] = next.value;
       queued.current.delete(id);
       syncQueuedIds();
-      start({ id, kind });
+      start(queuedInput);
     },
   });
   /** Makes `press` under the guard, with `input` the action in flight: a new press of `input`, or
@@ -144,7 +152,7 @@ export function useCommentActionQueue<TContext = undefined>({
       if (start(input)) return;
       const current = inFlight.current;
       if (current !== undefined && current.id === input.id && current.kind === input.kind) return;
-      queued.current.set(input.id, input.kind);
+      queued.current.set(input.id, input);
       syncQueuedIds();
     },
     pendingActionIds,

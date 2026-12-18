@@ -177,8 +177,30 @@ func (s *server) acceptComment(w http.ResponseWriter, r *http.Request) {
 	s.commentAction(w, r, "accept")
 }
 
+// rejectCommentInput is the body of POST /api/v1/comments/{id}/reject: who rejects, as actorInput
+// names them, and the precondition that holds the reject to the tokens of the document its caller
+// read, as an edit's precondition holds its batch (docs.RejectSuggestion). The caller names the
+// blocks the suggestion spans; a precondition naming the whole document is taken too.
+type rejectCommentInput struct {
+	Actor        *model.Actor            `json:"actor"`
+	Precondition *model.EditPrecondition `json:"precondition"`
+}
+
+// rejectComment answers POST /api/v1/comments/{id}/reject: the reject commentActionAs makes, by
+// the writer correctionActor resolves from the body's actor, held to the body's precondition.
 func (s *server) rejectComment(w http.ResponseWriter, r *http.Request) {
-	s.commentAction(w, r, "reject")
+	if !requireUUIDPath(w, r, "comment", apicode.CommentIDInput) {
+		return
+	}
+	var input rejectCommentInput
+	if !s.decodeOptionalJSON(w, r, &input) {
+		return
+	}
+	actor, ok := s.correctionActor(w, r, input.Actor)
+	if !ok {
+		return
+	}
+	s.commentActionAs(w, r, actor, "reject", input.Precondition)
 }
 
 func (s *server) reopenComment(w http.ResponseWriter, r *http.Request) {
@@ -548,12 +570,12 @@ func (s *server) queueOrphanedAnchorEvent(ctx context.Context, tx pgx.Tx, ledger
 	return s.queueEvent(ledger, event)
 }
 
-// commentAction answers POST /api/v1/comments/{id}/resolve, /accept, /reject and /reopen: the
-// work commentActionAs does, or reopenCommentAs for a reopen, by the writer resolved from the
-// optional body's actor. A resolve resolves it through requireActor; an accept, a reject and a
-// reopen through correctionActor, which also takes a person's own credential that names no writer
-// as that person. A path id that is no id is refused 400 COMMENT_ID_INPUT before the body is read
-// (requireUUIDPath).
+// commentAction answers POST /api/v1/comments/{id}/resolve, /accept and /reopen: the work
+// commentActionAs does, or reopenCommentAs for a reopen, by the writer resolved from the optional
+// body's actor. A resolve resolves it through requireActor; an accept and a reopen through
+// correctionActor, which also takes a person's own credential that names no writer as that
+// person. A path id that is no id is refused 400 COMMENT_ID_INPUT before the body is read
+// (requireUUIDPath). The reject reads a body of its own (rejectComment).
 func (s *server) commentAction(w http.ResponseWriter, r *http.Request, action string) {
 	if !requireUUIDPath(w, r, "comment", apicode.CommentIDInput) {
 		return
@@ -576,7 +598,7 @@ func (s *server) commentAction(w http.ResponseWriter, r *http.Request, action st
 		s.reopenCommentAs(w, r, actor)
 		return
 	}
-	s.commentActionAs(w, r, actor, action)
+	s.commentActionAs(w, r, actor, action, nil)
 }
 
 // commentActionAs resolves the comment the path's {id} names, or accepts or rejects its
@@ -584,7 +606,13 @@ func (s *server) commentAction(w http.ResponseWriter, r *http.Request, action st
 // /api/v1/comments/{id}/resolve, /accept and /reject and of PUT /api/v2/comments/{id}/state
 // {state: resolved, accepted or rejected}. It answers the comment itself, an accept with
 // whether its text was lost (acceptedComment), or the refusal.
-func (s *server) commentActionAs(w http.ResponseWriter, r *http.Request, actor model.Actor, action string) {
+//
+// precondition is a reject's, nil for every other action: it holds the reject to the tokens of
+// the document its caller read (docs.RejectSuggestion), refused 409 PRECONDITION_FAILED with
+// nothing written where the live document no longer meets it, and has the reject write the
+// document's next version in its own transaction (docs.SettleVersion, below). An unanchored
+// suggestion's reject writes no document, so nothing holds it to one.
+func (s *server) commentActionAs(w http.ResponseWriter, r *http.Request, actor model.Actor, action string, precondition *model.EditPrecondition) {
 	tx, err := s.begin(r.Context())
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -686,7 +714,7 @@ func (s *server) commentActionAs(w http.ResponseWriter, r *http.Request, actor m
 			if action == "accept" {
 				markErr = s.deps.Docs.AcceptSuggestion(documentCtx, comment.Anchor.ArtifactID, comment.Anchor.MarkID, comment.Suggestion.ReplaceWith, actor)
 			} else {
-				markErr = s.deps.Docs.RejectSuggestion(documentCtx, comment.Anchor.ArtifactID, comment.Anchor.MarkID, actor)
+				markErr = s.deps.Docs.RejectSuggestion(documentCtx, comment.Anchor.ArtifactID, comment.Anchor.MarkID, actor, precondition)
 			}
 			if markErr != nil {
 				if !errors.Is(markErr, docs.ErrAnchorOrphaned) {
@@ -774,6 +802,24 @@ func (s *server) commentActionAs(w http.ResponseWriter, r *http.Request, actor m
 			return
 		}
 	}
+	// A reject held to the tokens its caller read writes the document's next version here, as the
+	// document's settlement would (docs.SettleVersion), after every document write it makes. That
+	// capture checks the kept text the reject's update wrote again against every browser change
+	// the room took since the reject read it: a change that removed that text refuses the reject
+	// 409 EDIT_LOST_TO_CONCURRENT_CHANGE with nothing written. It is the version the settlement
+	// would write, which then finds nothing to version. A reject with no precondition leaves the
+	// version to that settlement, as it always has.
+	var settled *docs.VersionResult
+	if action == "reject" && precondition != nil && comment.Anchor != nil {
+		written, err := s.deps.Docs.SettleVersion(documentCtx, comment.Anchor.ArtifactID, actor)
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		if written.Wrote {
+			settled = &written
+		}
+	}
 	events := make([]*model.Event, 0, 2)
 	if action == "accept" {
 		// Accepting a suggestion is a decision, so it names the version it produced; the
@@ -821,6 +867,16 @@ func (s *server) commentActionAs(w http.ResponseWriter, r *http.Request, actor m
 		return
 	}
 	events = append(events, event)
+	// The settled version's artifact.version follows the reject's own event, as the settlement's
+	// would have, and carries no diff, as the settlement's carries none.
+	if settled != nil {
+		versionEvent, err := s.commitArtifactVersionEvent(ledger, ownerOf(comment.IssueKey, comment.ArtifactID), actor, comment.Anchor.ArtifactID, artifactName, *settled, nil)
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		events = append(events, versionEvent)
+	}
 	comment, err = s.hydrateWrittenComment(r.Context(), tx, actor, comment)
 	if err != nil {
 		s.writeHandlerError(w, r, err)

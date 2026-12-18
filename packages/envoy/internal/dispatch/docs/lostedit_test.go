@@ -458,7 +458,7 @@ func TestARejectThatJoinsBlocksAnswersForTheTextItWroteAgain(t *testing.T) {
 			}
 			joined, ledger := service.Join(ctx, tx)
 			testcleanup.Add(t, ledger.Discard)
-			if err := service.RejectSuggestion(joined, artifactID, "ins", lostEditAgent); err != nil {
+			if err := service.RejectSuggestion(joined, artifactID, "ins", lostEditAgent, nil); err != nil {
 				t.Fatalf("reject the suggestion: %v", err)
 			}
 			if text, err := service.Text(joined, artifactID); err != nil || text != "Intro paragraph.\n\nHello world.\n" {
@@ -484,6 +484,95 @@ func TestARejectThatJoinsBlocksAnswersForTheTextItWroteAgain(t *testing.T) {
 			}
 			if message := lost.Error(); !strings.Contains(message, "rejecting the suggestion") || strings.Contains(message, "accepted") {
 				t.Fatalf("refusal says %q, want it to name the reject and no accept", message)
+			}
+		})
+	}
+}
+
+// A reject held to the token of the block its suggestion stands in is judged on the tree the
+// reject is computed from, inside its write. A browser that changed the block after the caller
+// read it refuses the reject, naming the block at the token it carries now, and the reject leaves
+// the suggestion's words and its mark where they were. A reject the tree still meets writes, and
+// the version its route then settles (SettleVersion) answers for the kept text the reject wrote
+// again, as the snapshot does above: a browser that deletes the block holding that text before
+// the version is rendered refuses the version, and the refusal names the reject.
+//
+// Controls: applySuggestion with its checkEditPrecondition call dropped writes the stale row's
+// reject, which fails at its "want the reject refused naming block" assertion; captureWrite with
+// its refuseLostWrite call dropped takes the settled version, and the current row fails at its
+// "want the reject's settled version refused as lost" assertion.
+func TestARejectHeldToItsBlocksTokenIsJudgedOnTheTreeItWritesAndSettlesAnswerable(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		name  string
+		stale bool
+	}{
+		{name: "a block a browser changed after the read", stale: true},
+		{name: "a block as the caller read it"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			service, artifactID := lostEditServiceWith(t, "Intro paragraph.\n\nHelloQQ\n\nZZ world.\n")
+			for _, run := range []string{"QQ", "ZZ"} {
+				browserMarkWithAttrs(t, service, artifactID, "proofSuggestion", run, testInsertMarkAttrs("ins", "user:bob"))
+			}
+			browser := model.Actor{Kind: "user", ID: "alice"}
+			service.addConnection(artifactID, service.nextConnection.Add(1), browser)
+			var read *pmdoc.Node
+			for _, block := range liveTree(t, service, artifactID).Children {
+				if blockOwnText(block) == "HelloQQ" {
+					read = block
+				}
+			}
+			if read == nil || read.ID() == "" {
+				t.Fatal("the live document holds no block HelloQQ with an id to hold the reject to")
+			}
+			token, err := nodeToken(read)
+			if err != nil {
+				t.Fatalf("the token of the block HelloQQ: %v", err)
+			}
+			if test.stale {
+				if err := browserStyleWrite(service, artifactID, replaceRun("Hello", "Howdy"), make(chan struct{})); err != nil {
+					t.Fatalf("browser write: %v", err)
+				}
+			}
+			precondition := &model.EditPrecondition{Blocks: []model.EditBlockPrecondition{{ID: read.ID(), Token: token}}}
+
+			ctx := context.Background()
+			tx, err := service.store.Pool.Begin(ctx)
+			if err != nil {
+				t.Fatalf("begin the reject's transaction: %v", err)
+			}
+			testcleanup.Add(t, func() { _ = tx.Rollback(context.Background()) })
+			if _, _, err := lockArtifactOwner(ctx, tx, artifactID); err != nil {
+				t.Fatalf("lock document owner: %v", err)
+			}
+			joined, ledger := service.Join(ctx, tx)
+			testcleanup.Add(t, ledger.Discard)
+			err = service.RejectSuggestion(joined, artifactID, "ins", lostEditAgent, precondition)
+			if test.stale {
+				var failed *ErrPreconditionFailed
+				if !errors.As(err, &failed) || len(failed.Mismatches) != 1 || failed.Mismatches[0].BlockID != read.ID() ||
+					failed.Mismatches[0].Current == nil || *failed.Mismatches[0].Current == token {
+					t.Fatalf("the reject held to the block's token before the browser changed it = %v (%#v), want the reject refused naming block %q at the token it carries now", err, failed, read.ID())
+				}
+				if text, err := service.Text(joined, artifactID); err != nil || text != "Intro paragraph.\n\nHowdyQQ\n\nZZ world.\n" {
+					t.Fatalf("the document after the refused reject = %q, %v; want the suggestion's words kept in the browser's text", text, err)
+				}
+				if kind, err := service.SuggestionKind(joined, artifactID, "ins"); err != nil || kind != "insert" {
+					t.Fatalf("the suggestion's mark after the refused reject = %q, %v; want the insert's mark kept", kind, err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("the reject held to the token the block carries = %v, want it written", err)
+			}
+			if err := browserStyleWrite(service, artifactID, withoutTopLevelBlock("HelloQQ"), make(chan struct{})); err != nil {
+				t.Fatalf("browser write: %v", err)
+			}
+			_, err = service.SettleVersion(joined, artifactID, lostEditAgent)
+			var lost *ErrEditLost
+			if !errors.As(err, &lost) || !lost.Rejected || lost.Suggestion != "ins" {
+				t.Fatalf("the settled version after the browser deleted the block holding the reject's text = %v, want the reject's settled version refused as lost, naming the reject of %q", err, "ins")
 			}
 		})
 	}

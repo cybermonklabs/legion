@@ -2416,7 +2416,9 @@ export const dispatchToolSpecs = [
       "addressed thread with dispatch resolve-comment. A comment of a closed issue is deleted " +
       "too, and a second delete is refused 409 POST_DELETED. A mention delivery its sender moves " +
       "while the delete is being written is 409 DELETE_CONTENDED, with nothing written: run the " +
-      "same command again.",
+      "same command again. A delete whose reject of a pending insert suggestion rewrote kept " +
+      "text that a concurrent change removed before version capture answers 409 " +
+      "EDIT_LOST_TO_CONCURRENT_CHANGE and writes nothing.",
     arguments: (z) => ({
       comment: z.string().describe(COMMENT_ARGUMENT),
     }),

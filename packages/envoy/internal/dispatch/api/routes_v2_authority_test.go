@@ -42,8 +42,9 @@ func TestV2DeclaredAuthority(t *testing.T) {
 		route := tour.requireMounted(t, http.MethodPut, "/comments/{id}/state")
 		issue := tour.issue(t)
 		// A bearer names its session in actor, as the resolve's own rule for a bearer writes it
-		// (resolveCommentStateInput) and the other states' (commentStateInput), beside the route
-		// map's {state}. Each state is the session's to set, and is recorded as the session's.
+		// (resolveCommentStateInput) and the other states' (commentStateInput,
+		// rejectCommentStateInput), beside the route map's {state}. Each state is the session's to
+		// set, and is recorded as the session's.
 		for _, state := range []struct {
 			state   string
 			comment func() string

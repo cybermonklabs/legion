@@ -161,6 +161,7 @@ export type {
   DuplicateCandidate,
   EditCommentInput,
   EditOp,
+  EditPrecondition,
   Event,
   EventsLiveResume,
   EventsLiveView,

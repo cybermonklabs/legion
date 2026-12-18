@@ -12,9 +12,11 @@ import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError } from "../../api/client";
+import { artifactBlocksQuery } from "../../api/queries";
 import { DispatchQueryClient, hearLiveEvent } from "../../api/query-client";
 import type {
   Artifact,
+  ArtifactBlock,
   AskWithTrees,
   Comment,
   CommentWithTrees,
@@ -923,6 +925,149 @@ test("a failed action carries the API's reason, and a refusal of what it writes 
   } finally {
     unmount();
     acceptComment.mockRestore();
+    listComments.mockRestore();
+  }
+});
+
+/** The issue's margin with a Reject on each of two pending suggestions of the spec: S, whose
+ *  anchor names the block `block-1`, and F, whose anchor names no block (a suggestion across
+ *  top-level blocks). */
+function RejectButtons() {
+  const { actionFailure, mutateItem } = useMarginItems(
+    { key: "CORE-1", kind: "issue" },
+    "comments",
+    artifact,
+    new Map(),
+    new Map(),
+    undefined
+  );
+  return createElement(
+    "div",
+    null,
+    createElement(
+      "output",
+      { "aria-label": "Action failure" },
+      JSON.stringify(
+        actionFailure === undefined
+          ? null
+          : { message: actionFailure.message, retryable: actionFailure.retryable }
+      )
+    ),
+    ...["S", "F"].map((id) =>
+      createElement(
+        "button",
+        { key: id, onClick: () => mutateItem({ id, kind: "reject" }), type: "button" },
+        `Reject ${id}`
+      )
+    )
+  );
+}
+
+/** A pending suggestion of the spec whose anchor names `blockId`. */
+function pendingSuggestion(id: string, blockId: string | null): Comment {
+  const row = comment(id, `mark-${id}`, "2026-09-09T00:00:00Z");
+  return {
+    ...row,
+    anchor: row.anchor === null ? null : { ...row.anchor, block_id: blockId },
+    suggestion: { accepted: null, replace_with: "red" },
+  };
+}
+
+/** The spec's blocks as the document's own view read them: `block-1` at the token it showed. */
+const shownBlocks: ArtifactBlock[] = [
+  {
+    from: 0,
+    id: "block-1",
+    references: { asks: 1, comments: 2 },
+    to: 20,
+    token: "sha256:shown",
+    type: "paragraph",
+  },
+];
+
+function renderRejectButtons() {
+  const queryClient = new QueryClient({
+    defaultOptions: {
+      mutations: { retry: false },
+      queries: { retry: false, staleTime: Number.POSITIVE_INFINITY },
+    },
+  });
+  const comments = [pendingSuggestion("S", "block-1"), pendingSuggestion("F", null)];
+  queryClient.setQueryData(["issue", "CORE-1"], {
+    artifacts: [artifact],
+    primary_artifact_id: artifact.id,
+  });
+  queryClient.setQueryData(["asks", "CORE-1"], []);
+  queryClient.setQueryData(["comments", "CORE-1"], comments);
+  queryClient.setQueryData(["user-state"], {});
+  queryClient.setQueryData(artifactBlocksQuery(artifact.id).queryKey, shownBlocks);
+  const listComments = spyOn(api, "listComments").mockResolvedValue(comments);
+  const view = render(
+    createElement(
+      MemoryRouter,
+      { initialEntries: ["/issues/CORE-1/spec"] },
+      createElement(QueryClientProvider, { client: queryClient }, createElement(RejectButtons))
+    )
+  );
+  return { listComments, queryClient, unmount: view.unmount };
+}
+
+// A reject from the margin is held to the block its suggestion stands in, at the token the
+// document's blocks read gave it, which is the read the document's own view keeps; a suggestion
+// whose anchor names no block is rejected held to nothing, as before. Control: useMarginItems
+// handing the queue each press as it came (its `mutateItem` returning the queue's own, with no
+// `rejectPrecondition`) fails at the first call's precondition expectation, which reads undefined.
+test("a reject from the margin carries the token its view read of the block its suggestion stands in, and none where the anchor names no block", async () => {
+  const user = userEvent.setup();
+  const rejectComment = spyOn(api, "rejectComment").mockResolvedValue({} as never);
+  const { listComments, unmount } = renderRejectButtons();
+  try {
+    await user.click(screen.getByRole("button", { name: "Reject S" }));
+    await waitFor(() => expect(rejectComment).toHaveBeenCalledTimes(1));
+    const [id, bounds, precondition] = rejectComment.mock.calls[0] ?? [];
+    expect([id, bounds]).toEqual(["S", keyedAttempt]);
+    expect(precondition).toEqual({ blocks: [{ id: "block-1", token: "sha256:shown" }] });
+
+    await user.click(screen.getByRole("button", { name: "Reject F" }));
+    await waitFor(() => expect(rejectComment).toHaveBeenCalledTimes(2));
+    expect(rejectComment.mock.calls[1]?.[0]).toBe("F");
+    expect(rejectComment.mock.calls[1]?.[2]).toBeUndefined();
+  } finally {
+    unmount();
+    rejectComment.mockRestore();
+    listComments.mockRestore();
+  }
+});
+
+// A reject Dispatch refused because the block it was held to changed after the view read it shows
+// Dispatch's reason as every refused action does, with no Retry, since a Retry sends the tokens
+// just refused, and it reads the document's blocks again for the reader's next press. Controls:
+// PRECONDITION_FAILED left out of the queue's `permanentRefusals` fails at the `retryable: false`
+// expectation; the margin's onError without its blocks invalidation fails at the blocks-read
+// expectation, which counts none.
+test("a reject refused for a block that changed since shows its reason with no Retry, and reads the document's blocks again", async () => {
+  const user = userEvent.setup();
+  const refusal = 'document edit precondition failed: block "block-1" changed';
+  const rejectComment = spyOn(api, "rejectComment").mockRejectedValue(
+    new ApiError(409, { code: "PRECONDITION_FAILED", error: refusal })
+  );
+  const { listComments, queryClient, unmount } = renderRejectButtons();
+  const invalidate = spyOn(queryClient, "invalidateQueries");
+  const blocksKey = JSON.stringify(artifactBlocksQuery(artifact.id).queryKey);
+  const blocksReads = () =>
+    invalidate.mock.calls.filter(
+      ([filters]) => JSON.stringify(filters?.queryKey) === blocksKey
+    ).length;
+  try {
+    await user.click(screen.getByRole("button", { name: "Reject S" }));
+    await waitFor(() =>
+      expect(actionFailureShown()).toEqual({ message: refusal, retryable: false })
+    );
+    expect(blocksReads()).toBe(1);
+  } finally {
+    unmount();
+    invalidate.mockRestore();
+    rejectComment.mockRestore();
     listComments.mockRestore();
   }
 });

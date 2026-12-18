@@ -6490,7 +6490,7 @@ func joinedAcceptSuggestion(service *Service, artifactID, id, replaceWith string
 
 func joinedRejectSuggestion(service *Service, artifactID, id string, actor model.Actor) error {
 	return joinedWrite(service, func(ctx context.Context) error {
-		return service.RejectSuggestion(ctx, artifactID, id, actor)
+		return service.RejectSuggestion(ctx, artifactID, id, actor, nil)
 	})
 }
 

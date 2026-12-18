@@ -1831,6 +1831,23 @@ test("API client reaches every remaining documented endpoint", async () => {
   ]);
 });
 
+// A reject sends the block tokens the reader's view read as its precondition, and a reject with
+// none sends the empty body it always sent. Control: rejectComment sending `{}` whatever it is
+// given fails the first expectation, which reads no precondition in the body.
+test("a reject carries the precondition it is given in its body, and none where it is given none", async () => {
+  const stub = stubFetch();
+  const api = createApiClient(stub.fetch);
+  const precondition = { blocks: [{ id: "block-1", token: "sha256:shown" }] };
+
+  await api.rejectComment("comment-1", keyed("reject-1"), precondition);
+  await api.rejectComment("comment-2", keyed("reject-2"));
+
+  expect(stub.requests.map(({ body, path }) => [path, JSON.parse(String(body))])).toEqual([
+    ["/api/v1/comments/comment-1/reject", { precondition }],
+    ["/api/v1/comments/comment-2/reject", {}],
+  ]);
+});
+
 test("listAgentStates names each session and role in a parameter of its own and answers the page's rows", async () => {
   const row = {
     capabilities: ["steer"],

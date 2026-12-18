@@ -15,7 +15,12 @@ var _ = declareRow(func(s *server) routeRow {
 			"is 400 INVALID_COMMENT). {state: accepted} accepts a suggestion: its replacement is applied to the live " +
 			"document and a version is named after the comment, and the answer carries lost, whether the document " +
 			"already lacks the accepted text (null when the check reached no verdict); an anchor the document no longer " +
-			"holds is recorded orphaned and refused. {state: rejected} rejects a suggestion and removes its mark. Each " +
+			"holds is recorded orphaned and refused. {state: rejected} rejects a suggestion and removes its mark. " +
+			"{state: rejected} takes an optional precondition, as an edit's ({blocks: [{id, token}]} naming the blocks the " +
+			"suggestion spans, or {document}), which holds the reject to the tokens the caller read: one the live document " +
+			"no longer meets is 409 PRECONDITION_FAILED and writes nothing, and a reject that sends one writes the " +
+			"document's next version in its own request, so kept text it wrote again that a concurrent change removed " +
+			"first is 409 EDIT_LOST_TO_CONCURRENT_CHANGE and writes nothing. Each " +
 			"of open, accepted and rejected records its writer: a session names itself in actor where its credential " +
 			"proves none; a person's own credential - a browser cookie, or a personal token holding the person scope - " +
 			"is that person and names nothing. Accepting an unanchored suggestion, and accepting or rejecting a comment " +
@@ -33,22 +38,29 @@ var _ = declareRow(func(s *server) routeRow {
 			"open":     commentStateInput{},
 			"resolved": resolveCommentStateInput{},
 			"accepted": commentStateInput{},
-			"rejected": commentStateInput{},
+			"rejected": rejectCommentStateInput{},
 		}},
 		Shape: routeShape{
 			Status: http.StatusOK, Response: shapedComment{},
 			Also: []routeAnswer{{Status: http.StatusOK, Body: acceptedComment{}}},
-			// An accept whose replacement a concurrent change removed first (docs.ErrEditLost).
-			Refusals: []routeAnswer{{Status: http.StatusConflict, Body: editLostError{}}},
+			// A reject held to tokens the live document no longer meets (docs.ErrPreconditionFailed),
+			// and an accept, or a reject held to tokens, whose text a concurrent change removed
+			// first (docs.ErrEditLost).
+			Refusals: []routeAnswer{
+				{Status: http.StatusConflict, Body: editPreconditionError{}},
+				{Status: http.StatusConflict, Body: editLostError{}},
+			},
 		},
 		Scope: scopeProject, ProjectOf: projectPathComment,
 		IDs:    v2CommentIDs(),
 		Reread: (*server).rereadComment,
 		// A state projects the margin record again, and an accept writes the suggestion's
-		// replacement into the document (docs.AcceptSuggestion), a reject takes its mark out.
+		// replacement into the document (docs.AcceptSuggestion), a reject takes its mark out, held
+		// to the precondition it sends (docs.RejectSuggestion).
 		Refusals: documentContentRefusals(
 			undeclaredKeyRefusal, commentMissingRefusal, commentInvalidRefusal, issueClosedRefusal, postDeletedRefusal, documentDeletedRefusal,
-			editLostRefusal,
+			editLostRefusal, documentPreconditionRefusal,
+			apicode.Refusal{Condition: apicode.EditPreconditionMalformed, Code: apicode.InvalidPrecondition},
 			apicode.Refusal{Condition: apicode.SuggestionActionInvalid, Code: apicode.InvalidSuggestion},
 			apicode.Refusal{Condition: apicode.SuggestionDecided, Code: apicode.AlreadyActioned},
 			apicode.Refusal{Condition: apicode.SuggestionMarkGone, Code: apicode.AnchorOrphaned},

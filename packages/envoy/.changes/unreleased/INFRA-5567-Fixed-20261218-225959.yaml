@@ -1,0 +1,14 @@
+kind: Fixed
+body: |-
+  A reject of a suggestion, `POST /api/v1/comments/{id}/reject` and
+  `PUT /api/v2/comments/{id}/state` with `{state: rejected}`, takes an optional `precondition`, as a
+  document edit does: the blocks the suggestion spans, each at the token the caller read. A reject
+  whose blocks changed since that read is refused `409 PRECONDITION_FAILED`, with the current
+  tokens, and writes nothing, so it no longer undoes a change the person rejecting never saw. A
+  reject that sends a precondition also writes the document's next version in its own request, so
+  kept text the reject wrote again that a concurrent change removed first is refused
+  `409 EDIT_LOST_TO_CONCURRENT_CHANGE` and nothing is written. A reject with no precondition works
+  as before.
+time: 2026-12-18T22:59:59Z
+custom:
+  Issue: INFRA-5567
