@@ -477,7 +477,10 @@ func TestPutTasksTakesARunningTaskBackToNoAct(t *testing.T) {
 // both passed with their heads. recordtest.PutPlan keeps c's join wait where the test asks for it;
 // recordtest.PutTasks then takes c past it at its first step, ending the join, as the daemon never
 // runs a step that still waits for its join, so c holds the head its join left and a's and b's
-// passed heads. A test that names other inputs for the join is refused, naming them.
+// passed heads. A test that names other inputs for the join is refused, naming them. A join whose
+// merge GitHub refused as a conflict keeps only the inputs its head contains (the outbox's join,
+// which drops each input the head does not hold), so there c names a's passed head alone; a join
+// that merged everything may not leave one out.
 func TestPutTasksEndsAJoinWithTheInputsItRead(t *testing.T) {
 	ctx := context.Background()
 	records := NewStore()
@@ -507,6 +510,23 @@ func TestPutTasksEndsAJoinWithTheInputsItRead(t *testing.T) {
 		tasks[2].JoinedInputs = map[string]string{"a": "another-head"}
 		if err := recordtest.PutPlan(ctx, tx, records, v, tasks, steps); err == nil || !strings.Contains(err.Error(), "(JoinedInputs)") {
 			t.Fatalf("PutPlan of c's join with inputs its needs did not pass = %v, want it refused naming JoinedInputs", err)
+		}
+	})
+	inTx(t, migratedStore(t), func(tx pgx.Tx) {
+		tasks, steps, v := seed(tx)
+		tasks[2].State, tasks[2].Place, tasks[2].JoinedHead = TaskRunning, TaskPlace{Kind: PlaceStep, Position: 1}, "joined-c"
+		tasks[2].JoinConflicts, tasks[2].JoinedInputs = []string{"b"}, map[string]string{"a": "head-a"}
+		must(t, recordtest.PutPlan(ctx, tx, records, v, tasks, steps))
+		if got := taskOf(t, tx, planIssue, 1, "c"); !reflect.DeepEqual(got.JoinedInputs, tasks[2].JoinedInputs) {
+			t.Fatalf("task c's conflicted join holds %v, want %v", got.JoinedInputs, tasks[2].JoinedInputs)
+		}
+	})
+	inTx(t, migratedStore(t), func(tx pgx.Tx) {
+		tasks, steps, v := seed(tx)
+		tasks[2].State, tasks[2].Place, tasks[2].JoinedHead = TaskRunning, TaskPlace{Kind: PlaceStep, Position: 1}, "joined-c"
+		tasks[2].JoinedInputs = map[string]string{"a": "head-a"}
+		if err := recordtest.PutPlan(ctx, tx, records, v, tasks, steps); err == nil || !strings.Contains(err.Error(), "(JoinedInputs)") {
+			t.Fatalf("PutPlan of c's join that merged everything with b left out = %v, want it refused naming JoinedInputs", err)
 		}
 	})
 }
