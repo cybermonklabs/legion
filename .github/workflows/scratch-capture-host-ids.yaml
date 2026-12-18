@@ -1,0 +1,53 @@
+# Never merged: INFRA-8857 t-spikes step 2. Started by a push to its branch alone.
+name: Scratch capture host ids
+on:
+  push:
+    branches: [scratch/capture-host-ids]
+permissions:
+  contents: read
+jobs:
+  runner:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up Bazel
+        uses: ./.github/actions/setup-bazel
+        with:
+          test-docker: 'true'
+      - name: Capture the host's identity reads
+        run: bash scratch/capture/capture-host-ids.sh "$RUNNER_TEMP/host-ids/${{ matrix.arch }}"
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: host-ids-${{ matrix.arch }}
+          path: ${{ runner.temp }}/host-ids/
+          retention-days: 7
+  browser:
+    runs-on: ubuntu-24.04
+    container:
+      image: ghcr.io:443/cybermonklabs/legion/ci@sha256:00afad01cb4d021602e558d1bc83bdfd3565a2289014e4adbb01333df01a67e4
+      options: --user 1001 --ipc=host --init --security-opt seccomp=unconfined --security-opt apparmor=linux-sandbox --security-opt systempaths=unconfined
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up Bazel
+        uses: ./.github/actions/setup-bazel
+      - name: Capture the container's identity reads
+        run: bash scratch/capture/capture-host-ids.sh "$RUNNER_TEMP/host-ids/browser"
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: host-ids-browser
+          path: ${{ runner.temp }}/host-ids/
+          retention-days: 7
