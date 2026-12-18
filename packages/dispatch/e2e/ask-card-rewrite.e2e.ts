@@ -41,6 +41,7 @@ import {
   seedSurface,
   TESTER,
   tester,
+  withKept,
 } from "./ask-card";
 import type { FakeModelRule } from "./fake-model";
 import { modelRequests, setModelRules } from "./fake-model-helpers";
@@ -906,7 +907,7 @@ async function instructedRule(
   from: string,
   to: string
 ): Promise<FakeModelRule> {
-  return rewriteRule(await keptRewrite(askId, (question) => question.replace(from, to)), {
+  return rewriteRule(withKept(await keptRewrite(askId, (question) => question.replace(from, to))), {
     contains: instructed(instructions),
     delayMs: 1_000,
   });
@@ -993,7 +994,7 @@ async function relabelRule(askId: string, from: string): Promise<FakeModelRule> 
   ) as { options: { label: string }[] };
   const [first, ...rest] = reply.options;
   return rewriteRule(
-    JSON.stringify({ ...reply, options: [{ ...first, label: "Go first" }, ...rest] }),
+    withKept(JSON.stringify({ ...reply, options: [{ ...first, label: "Go first" }, ...rest] })),
     { contains: instructed(RELABEL), delayMs: 500 }
   );
 }
@@ -1197,9 +1198,8 @@ test("a run whose reply kept a label its instructions asked to change reads Rewr
 }) => {
   await seedProject();
   const seeded = await seedSurface("reading pane");
-  const reply = JSON.parse(await keptRewrite(seeded.askId)) as object;
   await setModelRules([
-    rewriteRule(JSON.stringify({ ...reply, kept: ["option_labels"] }), {
+    rewriteRule(withKept(await keptRewrite(seeded.askId), ["option_labels"]), {
       contains: instructed(KEEP_LABELS),
       delayMs: 1_000,
     }),

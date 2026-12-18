@@ -9,7 +9,7 @@ import { type BrowserContext, type BrowserContextOptions, devices } from "@playw
 
 import { setLiveSessions } from "./agents";
 import { createAsk, createIssue, createProject } from "./api";
-import { instructed, rewriteRule, rewriteText } from "./ask-card";
+import { instructed, rewriteRule, rewriteText, withKept } from "./ask-card";
 import { comparePictures, type PictureComparison } from "./ask-card-pictures-diff";
 import { askCardPicturesVariable } from "./configurations";
 import { setModelRules } from "./fake-model-helpers";
@@ -225,9 +225,9 @@ async function seedPreviewAsk(): Promise<{ askId: string; askedAt: number }> {
   ]);
   const [first, ...rest] = KEPT.options;
   await setModelRules([
-    rewriteRule(rewriteText(KEPT.question, KEPT.options), { contains: instructed(KEEP) }),
+    rewriteRule(withKept(rewriteText(KEPT.question, KEPT.options)), { contains: instructed(KEEP) }),
     rewriteRule(
-      rewriteText(KEPT.question, [{ ...first, label: "Switch to backoff now" }, ...rest]),
+      withKept(rewriteText(KEPT.question, [{ ...first, label: "Switch to backoff now" }, ...rest])),
       { contains: instructed(RELABEL) }
     ),
   ]);
