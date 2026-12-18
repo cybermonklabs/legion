@@ -169,8 +169,8 @@ func heldAt(t *testing.T, d *daemon, rt *fake.Runtime, logs *syncBuffer, w heldW
 	}
 }
 
-// tookBackOnce requires that token's machine took back delivery, a confirmation in doubt, exactly
-// once (supervise.ResentInDoubtLine), sending the task again under that same id.
+// tookBackOnce requires exactly one supervise.ResentInDoubtLine of token's machine for delivery: the
+// confirmation in doubt was taken back once. The caller's check of the stored task proves its id.
 func tookBackOnce(t *testing.T, logs *syncBuffer, token claim.Token, delivery string) {
 	t.Helper()
 	taken := 0
