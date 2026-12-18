@@ -519,14 +519,15 @@ var errLoadPanic = errors.New("panic")
 
 // logLoadFailure logs *err, the unsuccessful return of room's load at stage - LoadDoc's
 // "load_doc" or onLoadDocument's "on_load_document" - before ygo receives it, by its class alone
-// (roomFailureClass), and logs nothing for a load that succeeded. ygo answers every caller of a
+// (roomFailureClass) and, for a database answer, its SQLSTATE code (roomFailureSQLState), and logs
+// nothing for a load that succeeded. ygo answers every caller of a
 // load that failed, a document socket's 500 "room unavailable" among them, and logs nothing of
 // why, and a hook's own refusal fails no room, so no room failure's warning names it
 // (failRoomLocked). It changes nothing of the error ygo receives. Each hook defers it on its named
 // result, so no return of either is missed.
 func (s *Service) logLoadFailure(room, stage string, err *error) {
 	if *err != nil {
-		s.log().Warn("dispatch: a document room's load failed", "room", room, "stage", stage, "error", roomFailureClass(*err))
+		s.log().Warn("dispatch: a document room's load failed", "room", room, "stage", stage, "error", roomFailureClass(*err), roomFailureSQLState(*err))
 	}
 }
 
