@@ -30,6 +30,9 @@ const (
 	contractsLabel  = "//packages/contracts:bun_test"
 	contractsXML    = "testlogs/packages/contracts/bun_test/test.xml"
 	contractsConfig = "k8-fastbuild-cfg"
+	// The third leg of the x86_64 test job, as a current leg uploads it.
+	currentLeg = "bazel-bep-test-x86_64-3"
+	currentJob = "test-x86_64 (3)"
 	// The pi-shared wrapper job and its report, with the reader's upload step.
 	sharedJob    = "pi-shared / pi-shared"
 	sharedReport = "packages/pi-shared/test.xml"
@@ -159,9 +162,14 @@ func (f *bunFixture) artifact(key, name, commit string, run, job int64, jobName 
 
 // report binds the result of the source's bep.json and its test.xml at the member.
 func (f *bunFixture) report(name, side string, s sourceInput, id bep.ResultID, member string) {
+	f.reportIn(name, side, s, bunStream, id, member)
+}
+
+// reportIn binds the result of the source's build events at events and its test.xml at the member.
+func (f *bunFixture) reportIn(name, side string, s sourceInput, events string, id bep.ResultID, member string) {
 	pkg := bunLabel.FindStringSubmatch(id.Label)[1]
 	f.m.Reports = append(f.m.Reports, reportInput{Name: name, Side: side, Package: pkg, Format: "bun-junit", Configuration: "bun", Data: inputRef{s.Key, member},
-		BEP: &bepBinding{Stream: inputRef{s.Key, bunStream}, Result: id}})
+		BEP: &bepBinding{Stream: inputRef{s.Key, events}, Result: id}})
 }
 
 // contracts adds the contracts leg of the commit as .github/actions/bazel-test uploads it, and
@@ -177,6 +185,29 @@ func (f *bunFixture) contracts(key, side, commit string, run int64, xml string, 
 	return s
 }
 
+// current adds the x86_64 test job's third leg of the commit as a current leg uploads it
+// (.github/scripts/ci-leg.sh), with a directory for each of the runs, and binds the first result in
+// each run. Each run holds its bep.json with the results, the target's test.xml holding xml and its
+// Go ledger's targets.txt, bound; and the ledger's copy of its bep.json, the target's test.log and
+// its test-results.jsonl, which the reader does not read, unbound.
+func (f *bunFixture) current(key, side, commit string, run int64, xml string, runs []string, results ...bepResult) sourceInput {
+	f.t.Helper()
+	stream := bepStream(results...)
+	members := make(map[string]string)
+	var extra []string
+	for _, r := range runs {
+		events, targets := bunRunMembers(currentLeg, r)
+		members[events], members[r+"/"+contractsXML], members[targets] = stream, xml, contractsLabel+"\n"
+		extra = append(extra, strings.TrimSuffix(targets, bunTargets)+bunStream, r+"/testlogs/packages/contracts/bun_test/test.log", r+"/test-results.jsonl")
+	}
+	s := f.artifact(key, currentLeg, commit, run, 701, currentJob, nil, members, extra...)
+	for _, r := range runs {
+		events, _ := bunRunMembers(currentLeg, r)
+		f.reportIn(key+"-"+r, side, s, events, results[0].id, r+"/"+contractsXML)
+	}
+	return s
+}
+
 func (f *bunFixture) store(side string) bunStoreRead {
 	f.t.Helper()
 	p, err := bunStore(f.m, f.files, side, filepath.Join(f.dir, side, "store"))
@@ -184,6 +215,55 @@ func (f *bunFixture) store(side string) bunStoreRead {
 		f.t.Fatal(err)
 	}
 	return p
+}
+
+// holds lists the files of the side's store, each from the store's root.
+func (f *bunFixture) holds(side string) []string {
+	f.t.Helper()
+	store := filepath.Join(f.dir, side, "store")
+	var held []string
+	if err := filepath.WalkDir(store, func(name string, d fs.DirEntry, err error) error {
+		if err == nil && !d.IsDir() {
+			relative, _ := filepath.Rel(store, name)
+			held = append(held, filepath.ToSlash(relative))
+		}
+		return err
+	}); err != nil {
+		f.t.Fatal(err)
+	}
+	slices.Sort(held)
+	return held
+}
+
+// root writes the side's root as bunRoot does for the contracts package: its BUILD file, with its
+// bun_test call.
+func (f *bunFixture) root(side string) {
+	f.t.Helper()
+	root := filepath.Join(f.dir, side, "root", "packages", "contracts")
+	if err := os.MkdirAll(root, 0o700); err != nil {
+		f.t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "BUILD.bazel"), []byte("load(\"//bazel/bun:defs.bzl\", \"bun_test\")\n\nbun_test(\n    name = \"bun_test\",\n    srcs = [\"src/a.test.ts\"],\n)\n"), 0o600); err != nil {
+		f.t.Fatal(err)
+	}
+}
+
+// read runs the pinned reader at script on the side's store and root with the required files, and
+// parses what it prints.
+func (f *bunFixture) read(script, side string, require []string) (int, []bunRow, []bunRefusal, error) {
+	f.t.Helper()
+	stdout, stderr := filepath.Join(f.dir, "out.jsonl"), filepath.Join(f.dir, "out.stderr")
+	status, err := runBunReader(context.Background(), script, filepath.Join(f.dir, side), require, stdout, stderr)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	out, _ := os.ReadFile(stdout)
+	diagnostics, _ := os.ReadFile(stderr)
+	rows, unsupported, err := parseBunRead(status, out, diagnostics)
+	if err != nil {
+		f.t.Logf("stdout:\n%s\nstderr:\n%s", out, diagnostics)
+	}
+	return status, rows, unsupported, err
 }
 
 // rewrite replaces what the source's archive holds at the member.
@@ -227,6 +307,40 @@ func TestBunManifestValidates(t *testing.T) {
 		f := newBunFixture(t)
 		f.contracts("head-leg", "head", bunHeadSHA, 2, contractsJUnit, executed(contractsLabel, contractsConfig, contractsXML))
 		f.shared("head-shared", bunHeadSHA, 2)
+		c.change(f.m)
+		err := f.m.validate()
+		if c.want == "" && err != nil || c.want != "" && (err == nil || !strings.Contains(err.Error(), c.want)) {
+			t.Errorf("%s: err = %v, want %q", c.name, err, c.want)
+		}
+	}
+}
+
+// A current leg's report binds its result in a run's bep.json, never in the Go ledger's copy of it,
+// and a bazel-bep source declares the build events of at least one run.
+func TestBunManifestValidatesACurrentLeg(t *testing.T) {
+	t.Parallel()
+	_, targets := bunRunMembers(currentLeg, "ordinary")
+	ledger := strings.TrimSuffix(targets, bunTargets) + bunStream
+	for _, c := range []struct {
+		name   string
+		runs   []string
+		change func(*proofManifest)
+		want   string
+	}{
+		{"an ordinary run", []string{"ordinary"}, func(*proofManifest) {}, ""},
+		{"an ordinary and a fresh run", []string{"ordinary", "fresh"}, func(*proofManifest) {}, ""},
+		{"a report of the ledger's copy of the build events", []string{"ordinary"}, func(m *proofManifest) {
+			a := m.Sources[0].Artifact
+			a.Members = append(a.Members, memberInput{Path: ledger, SHA256: strings.Repeat("b", 64), Bytes: 1})
+			m.Reports[0].BEP.Stream.Member = ledger
+		}, "binds its result in a run's build events"},
+		{"a bazel-bep artifact with no run's build events", []string{"ordinary"}, func(m *proofManifest) {
+			a := m.Sources[0].Artifact
+			a.Members = slices.DeleteFunc(a.Members, func(f memberInput) bool { return f.Path == "ordinary/"+bunStream })
+		}, "declares no member bep.json, ordinary/bep.json or fresh/bep.json"},
+	} {
+		f := newBunFixture(t)
+		f.current("head-leg", "head", bunHeadSHA, 2, contractsJUnit, c.runs, executed(contractsLabel, contractsConfig, contractsXML))
 		c.change(f.m)
 		err := f.m.validate()
 		if c.want == "" && err != nil || c.want != "" && (err == nil || !strings.Contains(err.Error(), c.want)) {
@@ -359,6 +473,90 @@ func TestBunStoreAcceptsALegOfExecutedResults(t *testing.T) {
 	}
 }
 
+// A current leg is read run by run: the store holds each run's bep.json, its Go ledger's
+// targets.txt and its report's test.xml, at their paths in the artifact, and nothing else of it;
+// each run's result is an input of its own, whose REPORT line names the run's build events.
+func TestBunStoreAcceptsACurrentLeg(t *testing.T) {
+	t.Parallel()
+	for _, runs := range [][]string{{"ordinary"}, {"ordinary", "fresh"}} {
+		f := newBunFixture(t)
+		r := executed(contractsLabel, contractsConfig, contractsXML)
+		f.current("head-leg", "head", bunHeadSHA, 2, contractsJUnit, runs, r)
+		p := f.store("head")
+		want := []string{"artifacts.json", "jobs.json"}
+		var events []string
+		for _, run := range runs {
+			stream, targets := bunRunMembers(currentLeg, run)
+			want = append(want, currentLeg+"/"+stream, currentLeg+"/"+targets, currentLeg+"/"+run+"/"+contractsXML)
+			events = append(events, stream)
+		}
+		var got []string
+		lines := make(map[string]bool)
+		for _, in := range p.inputs {
+			if *in.Result == r.id {
+				got = append(got, in.Events)
+			}
+			lines[in.line()] = true
+		}
+		if len(p.refused) != 0 || !slices.Equal(got, events) || len(lines) != len(runs) {
+			t.Errorf("%v: refused %+v, inputs %+v; want an input of the result in each of %q, each with its own REPORT line", runs, p.refused, p.inputs, events)
+		}
+		slices.Sort(want)
+		if held := f.holds("head"); !slices.Equal(held, want) {
+			t.Errorf("%v: store holds\n%q\nwant\n%q", runs, held, want)
+		}
+	}
+}
+
+// A current leg is refused whole for a run the reader reads that the manifest cannot bind: a run
+// directory with no bep.json, or whose bep.json the source does not declare, a Go ledger's
+// targets.txt the manifest does not bind, and a result of one run that no report of that run binds
+// at that run's path.
+func TestBunStoreRefusesACurrentLegItCannotBind(t *testing.T) {
+	t.Parallel()
+	_, targets := bunRunMembers(currentLeg, "ordinary")
+	for _, c := range []struct {
+		name string
+		runs []string
+		bind func(f *bunFixture, s sourceInput)
+		want string
+	}{
+		{"a ledger targets.txt the manifest does not bind", []string{"ordinary"}, func(f *bunFixture, s sourceInput) {
+			s.Artifact.Members = slices.DeleteFunc(s.Artifact.Members, func(m memberInput) bool { return m.Path == targets })
+		}, "holds " + targets + ", which the reader reads and the manifest does not bind"},
+		{"a fresh run whose bep.json the source does not declare", []string{"ordinary"}, func(f *bunFixture, s sourceInput) {
+			f.files.archived[s.Key] = append(f.files.archived[s.Key], "fresh/"+bunStream, "fresh/"+contractsXML)
+		}, "the reader reads the run fresh/, and the manifest does not bind fresh/bep.json"},
+		{"an ordinary directory with no bep.json", []string{"fresh"}, func(f *bunFixture, s sourceInput) {
+			f.files.archived[s.Key] = append(f.files.archived[s.Key], "ordinary/test-results.jsonl")
+		}, "the reader reads the run ordinary/, and the artifact holds no ordinary/bep.json"},
+		{"a fresh result that no report of the fresh run binds", []string{"ordinary", "fresh"}, func(f *bunFixture, s sourceInput) {
+			f.m.Reports = slices.DeleteFunc(f.m.Reports, func(r reportInput) bool { return r.BEP.Stream.Member == "fresh/"+bunStream })
+		}, "of fresh/bep.json, and no report binds it"},
+		{"a fresh report of the ordinary run's test.xml", []string{"ordinary", "fresh"}, func(f *bunFixture, s sourceInput) {
+			f.m.Reports[1].Data.Member = "ordinary/" + contractsXML
+		}, "does not match producer path"},
+	} {
+		f := newBunFixture(t)
+		s := f.current("head-leg", "head", bunHeadSHA, 2, contractsJUnit, c.runs, executed(contractsLabel, contractsConfig, contractsXML))
+		c.bind(f, s)
+		p := f.store("head")
+		var reasons []string
+		for _, u := range p.refused {
+			reasons = append(reasons, u.line())
+		}
+		if !slices.ContainsFunc(reasons, func(r string) bool { return strings.HasPrefix(r, "UNSUPPORTED head ") && strings.Contains(r, c.want) }) {
+			t.Errorf("%s: refusals %q, want one with %q", c.name, reasons, c.want)
+		}
+		if len(p.inputs) != 0 {
+			t.Errorf("%s: inputs %+v, want none", c.name, p.inputs)
+		}
+		if _, err := os.Stat(filepath.Join(f.dir, "head", "store", currentLeg)); !os.IsNotExist(err) {
+			t.Errorf("%s: the store holds the refused artifact (%v)", c.name, err)
+		}
+	}
+}
+
 // A wrapper artifact is read whole, so one entry the manifest does not bind refuses it.
 func TestBunStoreRefusesAWrapperArtifactBoundInPart(t *testing.T) {
 	t.Parallel()
@@ -403,20 +601,9 @@ func TestBunStoreHoldsOnlyBoundArtifactsAndThePinnedReaderReadsIt(t *testing.T) 
 		t.Fatalf("refused %+v, inputs %+v, packages %v; want two inputs and the contracts package", p.refused, p.inputs, p.packages)
 	}
 	store := filepath.Join(f.dir, "base", "store")
-	var held []string
-	if err := filepath.WalkDir(store, func(name string, d fs.DirEntry, err error) error {
-		if err == nil && !d.IsDir() {
-			relative, _ := filepath.Rel(store, name)
-			held = append(held, filepath.ToSlash(relative))
-		}
-		return err
-	}); err != nil {
-		t.Fatal(err)
-	}
-	slices.Sort(held)
 	want := []string{"artifacts.json", contractsLeg + "/" + bunStream, contractsLeg + "/" + contractsXML, contractsLeg + "/" + bunTargets, bunWrapperPrefix + "501/" + sharedReport, bunWrapperPrefix + "501/" + sharedReport + ".exit", bunWrapperPrefix + "501/" + sharedReport + ".run", "jobs.json"}
 	slices.Sort(want)
-	if !slices.Equal(held, want) {
+	if held := f.holds("base"); !slices.Equal(held, want) {
 		t.Errorf("store holds\n%q\nwant\n%q", held, want)
 	}
 
@@ -430,31 +617,8 @@ func TestBunStoreHoldsOnlyBoundArtifactsAndThePinnedReaderReadsIt(t *testing.T) 
 		t.Fatalf("load_jobs: %v: %s, want 2 jobs", err, out)
 	}
 	// Each side's root holds the BUILD file of the contracts package, with its bun_test call.
-	build := func(side string) {
-		root := filepath.Join(f.dir, side, "root", "packages", "contracts")
-		if err := os.MkdirAll(root, 0o700); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(filepath.Join(root, "BUILD.bazel"), []byte("load(\"//bazel/bun:defs.bzl\", \"bun_test\")\n\nbun_test(\n    name = \"bun_test\",\n    srcs = [\"src/a.test.ts\"],\n)\n"), 0o600); err != nil {
-			t.Fatal(err)
-		}
-	}
-	read := func(side string, require []string) (int, []bunRow, []bunRefusal, error) {
-		stdout, stderr := filepath.Join(f.dir, "out.jsonl"), filepath.Join(f.dir, "out.stderr")
-		status, err := runBunReader(context.Background(), script, filepath.Join(f.dir, side), require, stdout, stderr)
-		if err != nil {
-			t.Fatal(err)
-		}
-		out, _ := os.ReadFile(stdout)
-		diagnostics, _ := os.ReadFile(stderr)
-		rows, unsupported, err := parseBunRead(status, out, diagnostics)
-		if err != nil {
-			t.Logf("stdout:\n%s\nstderr:\n%s", out, diagnostics)
-		}
-		return status, rows, unsupported, err
-	}
-	build("base")
-	status, rows, unsupported, err := read("base", f.m.RequireFiles)
+	f.root("base")
+	status, rows, unsupported, err := f.read(script, "base", f.m.RequireFiles)
 	var keys []string
 	for _, r := range rows {
 		keys = append(keys, bunKey(r)+" "+r.Status)
@@ -465,7 +629,7 @@ func TestBunStoreHoldsOnlyBoundArtifactsAndThePinnedReaderReadsIt(t *testing.T) 
 		t.Errorf("read: status %d, err %v, unsupported %+v, rows %q; want 0 and %q", status, err, unsupported, keys, wantKeys)
 	}
 	// A required file with no entry is the reader's unknown line, an UNSUPPORTED row.
-	status, _, unsupported, err = read("base", append(slices.Clone(f.m.RequireFiles), "packages/contracts/src/gone.test.ts"))
+	status, _, unsupported, err = f.read(script, "base", append(slices.Clone(f.m.RequireFiles), "packages/contracts/src/gone.test.ts"))
 	if err != nil || status != 1 || len(unsupported) != 1 || !strings.Contains(unsupported[0].Reason, "required file packages/contracts/src/gone.test.ts") {
 		t.Errorf("read with a missing file: status %d, err %v, unsupported %+v; want exit 1 and its unknown line", status, err, unsupported)
 	}
@@ -475,8 +639,8 @@ func TestBunStoreHoldsOnlyBoundArtifactsAndThePinnedReaderReadsIt(t *testing.T) 
 	if p := f.store("head"); len(p.refused) != 0 || len(p.inputs) != 1 {
 		t.Fatalf("head store: refused %+v, inputs %+v; want the leg's one input", p.refused, p.inputs)
 	}
-	build("head")
-	status, _, unsupported, err = read("head", f.m.RequireFiles[:1])
+	f.root("head")
+	status, _, unsupported, err = f.read(script, "head", f.m.RequireFiles[:1])
 	if err != nil || status != 1 || !slices.ContainsFunc(unsupported, func(u bunRefusal) bool {
 		var line struct {
 			Report string `json:"report"`
@@ -484,6 +648,46 @@ func TestBunStoreHoldsOnlyBoundArtifactsAndThePinnedReaderReadsIt(t *testing.T) 
 		return u.Subject == "reader" && json.Unmarshal([]byte(u.Reason), &line) == nil && line.Report == contractsLeg+" "+contractsLabel
 	}) {
 		t.Errorf("read of a test.xml that does not parse: status %d, err %v, unsupported %+v; want exit 1 and an unknown line of its report", status, err, unsupported)
+	}
+}
+
+// The pinned reader reads a store of a current leg's runs, and names each row by the artifact, the
+// run's directory and the target.
+func TestBunStoreOfACurrentLegIsReadByThePinnedReader(t *testing.T) {
+	t.Parallel()
+	python(t)
+	f := newBunFixture(t)
+	result := executed(contractsLabel, contractsConfig, contractsXML)
+	sides := []struct {
+		side string
+		runs []string
+	}{{"base", []string{"ordinary"}}, {"head", []string{"ordinary", "fresh"}}}
+	f.current("base-leg", "base", bunBaseSHA, 1, contractsJUnit, sides[0].runs, result)
+	f.current("head-leg", "head", bunHeadSHA, 2, contractsJUnit, sides[1].runs, result)
+	script, err := writeBunReader(filepath.Join(f.dir, "reader", ".github", "scripts"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range sides {
+		if p := f.store(c.side); len(p.refused) != 0 || len(p.inputs) != len(c.runs) {
+			t.Fatalf("%s store: refused %+v, inputs %+v; want one input for each run", c.side, p.refused, p.inputs)
+		}
+		f.root(c.side)
+		status, rows, unsupported, err := f.read(script, c.side, f.m.RequireFiles)
+		var got, want []string
+		for _, r := range rows {
+			got = append(got, r.Report+" "+bunKey(r)+" "+r.Status)
+		}
+		for _, run := range c.runs {
+			for _, name := range []string{"group > works", "top"} {
+				want = append(want, currentLeg+"/"+run+" "+contractsLabel+" packages/contracts/src/a.test.ts: "+name+" pass")
+			}
+		}
+		slices.Sort(got)
+		slices.Sort(want)
+		if err != nil || status != 0 || len(unsupported) != 0 || !slices.Equal(got, want) {
+			t.Errorf("%s read: status %d, err %v, unsupported %+v, rows\n%q\nwant 0 and\n%q", c.side, status, err, unsupported, got, want)
+		}
 	}
 }
 

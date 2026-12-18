@@ -30,7 +30,8 @@ const (
 	// and a Bazel leg's, as the reader reads them.
 	bunWrapperPrefix = "bun-test-reports-"
 	bunLegPrefix     = "bazel-bep-"
-	// A leg's build events and its list of targets, at the root of its artifact.
+	// A Bazel run's build events and its list of targets, at the root of an older leg's artifact; a
+	// current leg's run directory holds its own (bunRunMembers).
 	bunStream  = "bep.json"
 	bunTargets = "targets.txt"
 	// bunPattern is the suffix of a report's -t pattern file beside it.
@@ -50,6 +51,28 @@ var (
 	bunTargetName = regexp.MustCompile(`^bun_test(_.+)?$`)
 )
 
+// bunRuns are the directories of a current leg's Bazel runs (.github/scripts/ci-leg.sh): ordinary/
+// for its ordinary run, and fresh/ for its run from nothing on a run that owes the daily pair. The
+// older layout holds its one run at the artifact's root, which "" names here.
+var bunRuns = []string{"ordinary", "fresh"}
+
+// bunRunMembers gives the members of the artifact that hold a Bazel run's build events and its
+// targets file, as run_members in bun_test_reports.py does: bep.json and targets.txt for the run at
+// the root; for a run directory, its bep.json and the targets.txt of its Go ledger, which
+// .github/scripts/leg-evidence.sh names for the artifact's name after bazel-bep-.
+func bunRunMembers(artifact, run string) (events, targets string) {
+	if run == "" {
+		return bunStream, bunTargets
+	}
+	return run + "/" + bunStream, run + "/go-test-events/bazel/" + strings.TrimPrefix(artifact, bunLegPrefix) + "/" + bunTargets
+}
+
+// bunEvents says the member holds the build events of a run the reader reads: bep.json at the
+// artifact's root or in a run directory. The copy of a run's build events in its Go ledger is none.
+func bunEvents(member string) bool {
+	return member == bunStream || slices.ContainsFunc(bunRuns, func(run string) bool { return member == run+"/"+bunStream })
+}
+
 // bunTarget gives the package of a label named as a bun_test target is, whose results the reader
 // reads, and whether the label is so named, as bun_target in bun_test_reports.py does.
 func bunTarget(label string) (pkg string, ok bool) {
@@ -65,16 +88,16 @@ func bunWrapper(s sourceInput) bool {
 	return s.Artifact != nil && s.Artifact.Name == bunWrapperPrefix+strconv.FormatInt(s.JobID, 10)
 }
 
-// bunLeg says the source is a Bazel leg's artifact that binds its build events.
+// bunLeg says the source is a Bazel leg's artifact that binds the build events of a run.
 func bunLeg(s sourceInput) bool {
 	return s.Artifact != nil && strings.HasPrefix(s.Artifact.Name, bunLegPrefix) &&
-		slices.ContainsFunc(s.Artifact.Members, func(f memberInput) bool { return f.Path == bunStream })
+		slices.ContainsFunc(s.Artifact.Members, func(f memberInput) bool { return bunEvents(f.Path) })
 }
 
 // bunUnread says why the pinned reader does not read the source's artifact, or nil where it does:
-// the wrapper artifact of its own job, or a Bazel leg's artifact that binds its build events. The
-// reader reads artifacts of no other name (BAZEL_PREFIX, stored_artifacts and run_artifacts in
-// bun_test_reports.py).
+// the wrapper artifact of its own job, or a Bazel leg's artifact that binds the build events of a
+// run. The reader reads artifacts of no other name (BAZEL_PREFIX, stored_artifacts and
+// run_artifacts in bun_test_reports.py).
 func bunUnread(s sourceInput) error {
 	name := s.Artifact.Name
 	switch {
@@ -85,7 +108,7 @@ func bunUnread(s sourceInput) error {
 	case strings.HasPrefix(name, bunWrapperPrefix):
 		return fmt.Errorf("source %s: the reader reads %s as the wrapper artifact of job %s, and the source's job_id is %d", s.Key, name, strings.TrimPrefix(name, bunWrapperPrefix), s.JobID)
 	case strings.HasPrefix(name, bunLegPrefix):
-		return fmt.Errorf("source %s: the Bazel leg artifact %s declares no member %s, the leg's build events the reader reads", s.Key, name, bunStream)
+		return fmt.Errorf("source %s: the Bazel leg artifact %s declares no member bep.json, ordinary/bep.json or fresh/bep.json, the build events of a run the reader reads", s.Key, name)
 	}
 	return fmt.Errorf("source %s: the pinned reader reads only %s<job id> and %s* artifacts, not %s", s.Key, bunWrapperPrefix, bunLegPrefix, name)
 }
@@ -144,7 +167,9 @@ type bunArtifact struct {
 	Refusal *string `json:"refusal"`
 }
 
-// bunInput is an input a read takes: a wrapper artifact whole, or one bound executed Bazel result.
+// bunInput is an input a read takes: a wrapper artifact whole, or one bound executed Bazel result
+// with the member of the run's build events that holds it, since one leg's artifact can hold two
+// runs.
 type bunInput struct {
 	Side     string        `json:"side"`
 	Source   string        `json:"source"`
@@ -153,6 +178,7 @@ type bunInput struct {
 	JobID    int64         `json:"job_id"`
 	Commit   string        `json:"commit"`
 	Artifact string        `json:"artifact"`
+	Events   string        `json:"events,omitempty"`
 	Report   string        `json:"report,omitempty"`
 	Result   *bep.ResultID `json:"result,omitempty"`
 }
@@ -167,7 +193,7 @@ func (in bunInput) line() string {
 	if r == nil {
 		return line + " wrapper"
 	}
-	return line + fmt.Sprintf(" report=%s result=%s configuration=%s bazel_run=%d shard=%d bazel_attempt=%d executed", in.Report, r.Label, r.Configuration, r.Run, r.Shard, r.Attempt)
+	return line + fmt.Sprintf(" events=%s report=%s result=%s configuration=%s bazel_run=%d shard=%d bazel_attempt=%d executed", in.Events, in.Report, r.Label, r.Configuration, r.Run, r.Shard, r.Attempt)
 }
 
 // bunRefusal is an UNSUPPORTED row: a refused source or report, an unknown line of the reader, or
@@ -233,57 +259,18 @@ func bunResult(stream *bep.Stream, id bep.ResultID) (*bep.TestResult, error) {
 	return r, nil
 }
 
-// legInput checks a Bazel leg's artifact: its bep.json is a complete invocation; each result the
-// reader reads of it, the result of each label named as a bun_test target's, has one report of its
-// own and no other result of its name; each report's result is an executed result of an sh_test
-// rule so named; and each report's test.xml is that result's own output.
+// legInput checks a Bazel leg's artifact run by run, for each run the reader reads of it, as
+// leg_lines in bun_test_reports.py finds them: the run at the artifact's root where the archive
+// holds a bep.json or a targets.txt there or no entry in a run directory, and each run directory
+// the archive holds an entry in. Each such run's bep.json is bound and a complete invocation; each
+// result the reader reads of the run, the result of each label named as a bun_test target's, has
+// one report of its own and no other result of its name in that run; each report's result is an
+// executed result of an sh_test rule so named; and each report's test.xml is that result's own
+// output under the run's directory. A refusal of one run refuses the whole artifact.
 func legInput(m *proofManifest, files *sourceFiles, s sourceInput) (bunArtifactRead, error) {
-	events := inputRef{s.Key, bunStream}
-	r := bunArtifactRead{members: []inputRef{events}}
+	var r bunArtifactRead
 	refuse := func(subject, format string, args ...any) {
 		r.refused = append(r.refused, bunRefusal{Subject: subject, Reason: fmt.Sprintf(format, args...)})
-	}
-	name, err := files.get(events)
-	if err != nil {
-		return r, err
-	}
-	stream, err := bep.ReadFile(name)
-	if err != nil {
-		refuse(s.Key, "%s does not parse: %v", bunStream, err)
-		return r, nil
-	}
-	// The reader reads a bun_test target the leg took whether or not a report binds it, so the leg
-	// itself, and not only each bound result, must be a complete invocation.
-	if incompleteInvocation(stream) {
-		refuse(s.Key, "BEP invocation is incomplete")
-		return r, nil
-	}
-	var reports []reportInput
-	bound := make(map[bep.ResultID]string)
-	for _, report := range m.Reports {
-		if report.BEP.Stream != events {
-			continue
-		}
-		if first, ok := bound[report.BEP.Result]; ok {
-			refuse(report.Name, "it binds the result that report %s binds", first)
-			continue
-		}
-		bound[report.BEP.Result] = report.Name
-		reports = append(reports, report)
-	}
-	named := make(map[bep.ResultID]bep.ResultID)
-	for _, t := range stream.TestResults {
-		if _, ok := bunTarget(t.ID.Label); !ok {
-			continue
-		}
-		key := readerKey(t.ID)
-		if other, ok := named[key]; ok {
-			refuse(s.Key, "BEP results %+v and %+v differ only in their configuration, which the reader's name of a result leaves out", other, t.ID)
-		}
-		named[key] = t.ID
-		if _, ok := bound[t.ID]; !ok {
-			refuse(s.Key, "the reader reads the BEP result %+v, and no report binds it", t.ID)
-		}
 	}
 	archived := make(map[string]bool, len(files.archived[s.Key]))
 	for _, member := range files.archived[s.Key] {
@@ -293,7 +280,8 @@ func legInput(m *proofManifest, files *sourceFiles, s sourceInput) (bunArtifactR
 	for _, f := range s.Artifact.Members {
 		declared[f.Path] = true
 	}
-	// A file the reader reads beside bep.json and each test.xml, where the artifact holds one.
+	// A file the reader reads of a run, its targets file, or beside a test.xml, its pattern, where
+	// the artifact holds one.
 	beside := func(member string) bool {
 		if !archived[member] {
 			return false
@@ -305,46 +293,122 @@ func legInput(m *proofManifest, files *sourceFiles, s sourceInput) (bunArtifactR
 		r.members = append(r.members, inputRef{s.Key, member})
 		return true
 	}
-	if beside(bunTargets) {
-		content, err := files.get(inputRef{s.Key, bunTargets})
+	checkRun := func(run string) error {
+		events, targets := bunRunMembers(s.Artifact.Name, run)
+		which := "the run at the artifact's root"
+		if run != "" {
+			which = "the run " + run + "/"
+		}
+		// The reader reads each run it finds, and without the run's build events it knows the
+		// bun_test targets the run took from its targets file alone.
+		if !archived[events] {
+			refuse(s.Key, "the reader reads %s, and the artifact holds no %s, the run's build events", which, events)
+			return nil
+		}
+		if !declared[events] {
+			refuse(s.Key, "the reader reads %s, and the manifest does not bind %s, the run's build events", which, events)
+			return nil
+		}
+		ref := inputRef{s.Key, events}
+		r.members = append(r.members, ref)
+		name, err := files.get(ref)
 		if err != nil {
+			return err
+		}
+		stream, err := bep.ReadFile(name)
+		if err != nil {
+			refuse(s.Key, "%s does not parse: %v", events, err)
+			return nil
+		}
+		// The reader reads a bun_test target the run took whether or not a report binds it, so the
+		// run itself, and not only each bound result, must be a complete invocation.
+		if incompleteInvocation(stream) {
+			refuse(s.Key, "BEP invocation is incomplete in %s", events)
+			return nil
+		}
+		var reports []reportInput
+		bound := make(map[bep.ResultID]string)
+		for _, report := range m.Reports {
+			if report.BEP.Stream != ref {
+				continue
+			}
+			if first, ok := bound[report.BEP.Result]; ok {
+				refuse(report.Name, "it binds the result that report %s binds", first)
+				continue
+			}
+			bound[report.BEP.Result] = report.Name
+			reports = append(reports, report)
+		}
+		named := make(map[bep.ResultID]bep.ResultID)
+		for _, t := range stream.TestResults {
+			if _, ok := bunTarget(t.ID.Label); !ok {
+				continue
+			}
+			key := readerKey(t.ID)
+			if other, ok := named[key]; ok {
+				refuse(s.Key, "BEP results %+v and %+v of %s differ only in their configuration, which the reader's name of a result leaves out", other, t.ID, events)
+			}
+			named[key] = t.ID
+			if _, ok := bound[t.ID]; !ok {
+				refuse(s.Key, "the reader reads the BEP result %+v of %s, and no report binds it", t.ID, events)
+			}
+		}
+		if beside(targets) {
+			content, err := files.get(inputRef{s.Key, targets})
+			if err != nil {
+				return err
+			}
+			listed, err := os.ReadFile(content)
+			if err != nil {
+				return err
+			}
+			r.labels = append(r.labels, strings.Fields(string(listed))...)
+		}
+		for _, report := range reports {
+			result, err := bunResult(stream, report.BEP.Result)
+			if _, ok := bunTarget(report.BEP.Result.Label); err == nil && !ok {
+				err = fmt.Errorf("%s is no bun_test target: an %s named bun_test or bun_test_<lane>", report.BEP.Result.Label, bunKind)
+			}
+			if err == nil {
+				err = verifyOutputBinding(files, ref, report.Data, result, "test.xml")
+			}
+			if err != nil {
+				refuse(report.Name, "%v", err)
+				continue
+			}
+			r.members = append(r.members, report.Data)
+			beside(report.Data.Member + bunPattern)
+			in := bunInputOf(s)
+			in.Events, in.Report, in.Result = events, report.Name, &report.BEP.Result
+			r.inputs = append(r.inputs, in)
+		}
+		for _, c := range stream.Configured {
+			r.labels = append(r.labels, c.Label)
+		}
+		for _, t := range stream.TestResults {
+			r.labels = append(r.labels, t.ID.Label)
+		}
+		for _, t := range stream.AnnouncedTargets {
+			r.labels = append(r.labels, t.Label)
+		}
+		for _, t := range stream.AnnouncedTests {
+			r.labels = append(r.labels, t.Label)
+		}
+		return nil
+	}
+	var runs []string
+	for _, run := range bunRuns {
+		if slices.ContainsFunc(files.archived[s.Key], func(member string) bool { return strings.HasPrefix(member, run+"/") }) {
+			runs = append(runs, run)
+		}
+	}
+	if archived[bunStream] || archived[bunTargets] || len(runs) == 0 {
+		runs = slices.Insert(runs, 0, "")
+	}
+	for _, run := range runs {
+		if err := checkRun(run); err != nil {
 			return r, err
 		}
-		listed, err := os.ReadFile(content)
-		if err != nil {
-			return r, err
-		}
-		r.labels = append(r.labels, strings.Fields(string(listed))...)
-	}
-	for _, report := range reports {
-		result, err := bunResult(stream, report.BEP.Result)
-		if _, ok := bunTarget(report.BEP.Result.Label); err == nil && !ok {
-			err = fmt.Errorf("%s is no bun_test target: an %s named bun_test or bun_test_<lane>", report.BEP.Result.Label, bunKind)
-		}
-		if err == nil {
-			err = verifyOutputBinding(files, events, report.Data, result, "test.xml")
-		}
-		if err != nil {
-			refuse(report.Name, "%v", err)
-			continue
-		}
-		r.members = append(r.members, report.Data)
-		beside(report.Data.Member + bunPattern)
-		in := bunInputOf(s)
-		in.Report, in.Result = report.Name, &report.BEP.Result
-		r.inputs = append(r.inputs, in)
-	}
-	for _, c := range stream.Configured {
-		r.labels = append(r.labels, c.Label)
-	}
-	for _, t := range stream.TestResults {
-		r.labels = append(r.labels, t.ID.Label)
-	}
-	for _, t := range stream.AnnouncedTargets {
-		r.labels = append(r.labels, t.Label)
-	}
-	for _, t := range stream.AnnouncedTests {
-		r.labels = append(r.labels, t.Label)
 	}
 	return r, nil
 }

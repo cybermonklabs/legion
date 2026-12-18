@@ -417,8 +417,8 @@ func (m *proofManifest) validate() error {
 			}
 			if r.Format == "bun-junit" {
 				s := sources[b.Stream.Source]
-				if b.Stream.Member != bunStream || r.Data.Source != b.Stream.Source || !bunLeg(s) || b.Log != (inputRef{}) || b.Executed != nil {
-					return fmt.Errorf("report %s: a bun-junit report binds its result in the bep.json of a bazel-bep artifact and its test.xml in that artifact, with no log or executed binding", r.Name)
+				if !bunEvents(b.Stream.Member) || r.Data.Source != b.Stream.Source || !bunLeg(s) || b.Log != (inputRef{}) || b.Executed != nil {
+					return fmt.Errorf("report %s: a bun-junit report binds its result in a run's build events of a bazel-bep artifact (bep.json, ordinary/bep.json or fresh/bep.json) and its test.xml in that artifact, with no log or executed binding", r.Name)
 				}
 				if side := m.bunSide(s.HeadSHA); side != r.Side {
 					return fmt.Errorf("report %s: its artifact is of the %s side", r.Name, side)

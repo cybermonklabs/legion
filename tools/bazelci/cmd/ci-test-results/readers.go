@@ -55,8 +55,8 @@ var bunRecord []byte
 // bunPins are the Bun reader and the record module it imports, in the order writeBunReader writes
 // bunReports and bunRecord.
 var bunPins = []readerPin{
-	{Profile: "kept-bun-v1", Version: "a66beffe7484d00289ab9fbb7be1167e4e02f2b4", Filename: "bun_test_reports.py", SHA256: "9cd968d2fcb4d0fc4ed53915ab5cb015c34129b6071d4ab2ef274b664b4296e7", Source: "https://github.com/cybermonklabs/legion/blob/a66beffe7484d00289ab9fbb7be1167e4e02f2b4/.github/scripts/bun_test_reports.py"},
-	{Profile: "kept-bun-v1", Version: "a66beffe7484d00289ab9fbb7be1167e4e02f2b4", Filename: "bun_test_record.py", SHA256: "a1f5beb13748d0ceb82d00742e6cfb30d92a34e14de87ef4b2f20f0b56695a34", Source: "https://github.com/cybermonklabs/legion/blob/a66beffe7484d00289ab9fbb7be1167e4e02f2b4/.github/scripts/bun_test_record.py"},
+	{Profile: "kept-bun-v1", Version: "80e0860991125f0e742c50a86cbb48fc5de88804", Filename: "bun_test_reports.py", SHA256: "d47ecf6bf5cb0645d74376b49a131b1a157ec1ad84e6e76cf14ceb16d1567d43", Source: "https://github.com/cybermonklabs/legion/blob/80e0860991125f0e742c50a86cbb48fc5de88804/.github/scripts/bun_test_reports.py"},
+	{Profile: "kept-bun-v1", Version: "80e0860991125f0e742c50a86cbb48fc5de88804", Filename: "bun_test_record.py", SHA256: "2e00ade4cf4c525e081d4e1baa9b29b5f21849c7c5c334420c6686c17f6b11bf", Source: "https://github.com/cybermonklabs/legion/blob/80e0860991125f0e742c50a86cbb48fc5de88804/.github/scripts/bun_test_record.py"},
 }
 
 // readerOptions are the fixed typed options of the kept comparator. Base and Head are the
