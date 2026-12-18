@@ -15,7 +15,12 @@ import {
 import { SQL } from "bun";
 
 export const REPO = resolve(import.meta.dir, "../../..");
-const WEB_DIST = join(REPO, "packages/dispatch/web/dist/index.html");
+// The web app the harness serves: the one Bazel built where the target names it
+// (DISPATCH_E2E_WEB_DIST, .github/scripts/dispatch-browser-built-inputs.sh), else this checkout's.
+const WEB_DIST = join(
+  process.env.DISPATCH_E2E_WEB_DIST ?? join(REPO, "packages/dispatch/web/dist"),
+  "index.html"
+);
 /** Scratch output (server logs, raw recordings, narration cache); gitignored. */
 export const WORK = join(import.meta.dir, ".work");
 
