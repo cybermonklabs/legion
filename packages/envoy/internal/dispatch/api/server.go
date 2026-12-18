@@ -1556,9 +1556,11 @@ func TagGitHubCalls(kind string, handler http.HandlerFunc) http.HandlerFunc {
 // project, and never of a bearer sent beside the cookie. A check that resolved anything the
 // request carries would let a credential that admitted nothing keep the socket open once the one
 // that did had ended. The check runs beside the handler, which holds pooled connections of its
-// own while it admits the socket, so it marks a context of its own for the pool
-// (poolguard.ErrNestedAcquire), and it resolves on a context detached from the access-log line,
-// which names the caller the socket was admitted as (accesslog.Detached).
+// own while it admits and serves the socket, so it takes a mark of its own for the pool
+// (poolguard.ForConcurrentWorker), never the request's, which the handler may hold: on the
+// document socket it runs inside trackTransactions (poolguard.ErrNestedAcquire). It resolves on a
+// context detached from the access-log line, which names the caller the socket was admitted as
+// (accesslog.Detached).
 // StreamHeartbeat defaults to fifteen seconds (defaultStreamHeartbeat).
 //
 // From the cancel on, whatever its cause - the refusal's, which has none, or the expiry's below - a
@@ -1589,7 +1591,7 @@ func (s *server) whileCallerResolves(stillResolves func(*http.Request) error, ha
 	return func(w http.ResponseWriter, r *http.Request) {
 		ctx, closeConnection := context.WithCancelCause(r.Context())
 		defer closeConnection(nil)
-		check := r.WithContext(poolguard.WithTransactionTracking(accesslog.Detached(ctx)))
+		check := r.WithContext(poolguard.ForConcurrentWorker(accesslog.Detached(ctx)))
 		go func() {
 			// The heartbeat runs on the server's clock, so a test that drives a fake decides
 			// when the caller is resolved again rather than shortening the interval.
