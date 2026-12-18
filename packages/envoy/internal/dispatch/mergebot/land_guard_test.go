@@ -86,6 +86,48 @@ func TestMergeBotLandMergesNothingBeforeTheRulesetRequiresMergeBot(t *testing.T)
 			lands(t, r, g)
 		})
 	}
+	// The rules can go back after the start sweep ran: here they are cut over while the staging's run
+	// is still going, so the sweep runs and is done, and the window read that comes as the run passes
+	// shows a merge_queue rule again, or no merge-bot. The passed staging stays in flight with no post
+	// and no merge, at that step and the next, and lands once the rules are cut over again.
+	for _, row := range []struct {
+		name  string
+		rules mergewindow.BranchRules
+	}{
+		{"a merge_queue rule back after the sweep", cutOverBut(func(r *mergewindow.BranchRules) { r.MergeQueue = true })},
+		{"merge-bot gone after the sweep", cutOverBut(func(r *mergewindow.BranchRules) { delete(r.CheckApps, mergewindow.BotCheckRunName) })},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			r := newStagingRig(t)
+			g := wireLandingGitHub(r)
+			r.b.Modes[stagingRepo] = mergebot.ModeLand
+			r.g.mu.Lock()
+			r.g.jobs[100] = []mergebot.RunJob{{Name: mergebot.CIOKCheck, Status: "in_progress"}}
+			r.g.mu.Unlock()
+			g.checks["head-3"] = "success"
+			r.readiness.Snapshot.Rules = cutOverRules()
+			r.step(t)
+			swept := len(g.posts())
+			if !slices.Equal(g.posts(), []string{"post #3 head-3 failure"}) || len(g.merges()) != 0 || r.first(t).Verdict != "" {
+				t.Fatalf("setup: the start sweep did not run while the staging's run went on: staging=%+v calls=%v", r.first(t), g.calls)
+			}
+			r.readiness.Snapshot.Rules = row.rules
+			r.g.mu.Lock()
+			delete(r.g.jobs, 100)
+			r.g.mu.Unlock()
+			r.step(t)
+			r.step(t)
+			if posts, merges := g.posts()[swept:], g.merges(); len(posts) != 0 || len(merges) != 0 {
+				t.Fatalf("with the rules back before the cutover the bot posted %v and merged %v", posts, merges)
+			}
+			if s := r.first(t); s.Verdict != mergebot.StagingPassed || !s.EndedAt.IsZero() || landingFailure(t, r) != "" {
+				t.Fatalf("the passed staging left flight: staging=%+v failure=%q logs=%s", s, landingFailure(t, r), r.logs.String())
+			}
+			r.readiness.Snapshot.Rules = cutOverRules()
+			r.step(t)
+			lands(t, r, g)
+		})
+	}
 	t.Run("control: the rules are cut over", func(t *testing.T) {
 		r, g := newLandingRig(t)
 		g.checks["head-3"] = "success"
