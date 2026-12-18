@@ -159,9 +159,10 @@ func (g *keyedWriteGuard) isEmbed(call *ast.CallExpr) bool {
 // checkRegistryTakeControls is TestTheKeyedWriteGuardSeesWhatItGuards's part for a registry take,
 // run on that test's guard. An approval's judgment hands the spec terms lock (api.lockSpecTerms)
 // its queryer, which may be the pool (specFormJudge.approvedUnder), and lockSpecTerms sends the
-// take through it (advisorystore.Take.Scan). With a write planted among the rows' statements, the
-// guard's pass refuses the take's own send; with a write planted as the statement lockSpecTerms's
-// take sends, as Embed would give it, the pass refuses lockSpecTerms's send.
+// take through it (advisorystore.Take.Scan). With a write, or a statement the guard cannot read,
+// planted among the rows' statements, the guard's pass refuses the take's own send; with a write
+// planted as the statement lockSpecTerms's take sends, as Embed would give it, the pass refuses
+// lockSpecTerms's send.
 func checkRegistryTakeControls(t *testing.T, guard *keyedWriteGuard) {
 	t.Helper()
 	if len(guard.registryStatements()) == 0 {
@@ -177,10 +178,18 @@ func checkRegistryTakeControls(t *testing.T, guard *keyedWriteGuard) {
 		})
 	}
 
-	rows := newKeyedWriteGuard(t)
-	rows.registry = append(slices.Clone(rows.registryStatements()), registryStatement{"a planted row", write, true})
-	if !refuses(rows.offences(), "advisorystore.Take.Scan", "a planted row writes") {
-		t.Error("the guard's pass refuses no take sent through queryer on the pool when a row's statement writes")
+	for _, planted := range []struct {
+		row registryStatement
+		why string
+	}{
+		{registryStatement{"a planted row", write, true}, "a planted row writes"},
+		{registryStatement{"an unreadable planted row", "", false}, "an unreadable planted row the guard cannot read"},
+	} {
+		rows := newKeyedWriteGuard(t)
+		rows.registry = append(slices.Clone(rows.registryStatements()), planted.row)
+		if !refuses(rows.offences(), "advisorystore.Take.Scan", planted.why) {
+			t.Errorf("the guard's pass does not refuse a take sent through queryer on the pool for %q", planted.why)
+		}
 	}
 
 	embedded := newKeyedWriteGuard(t)
