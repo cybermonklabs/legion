@@ -217,11 +217,11 @@ func (g goalReadiness) candidates(from, end time.Time) []int {
 	return slices.Sorted(maps.Keys(set))
 }
 
-// inWindow reports whether pr is ready and not merged at some time from from through end, and,
-// where it is not, the first time at which it is not merged and its readiness is unknown, with the
-// reason the latest group gave then (zero for none).
-func (g goalReadiness) inWindow(pr pullRequest, from, end time.Time) (ready bool, unknownAt time.Time, reason string) {
-	for _, at := range g.times(from, end) {
+// inWindow reports whether pr is ready and not merged at some time of times (goalReadiness.times
+// over the window), and, where it is not, the first time at which it is not merged and its
+// readiness is unknown, with the reason the latest group gave then (zero for none).
+func (g goalReadiness) inWindow(pr pullRequest, times []time.Time) (ready bool, unknownAt time.Time, reason string) {
+	for _, at := range times {
 		if !goalUnmerged(pr, at) {
 			break
 		}
@@ -301,13 +301,14 @@ func goalPopulation(r *goalRecord, readiness goalReadiness, onMain map[string]in
 		facts[pr.Number] = pr
 	}
 	var elsewhere []string
+	times := readiness.times(from, end)
 	for _, number := range readiness.candidates(from, end) {
 		pr, ok := facts[number]
 		if !ok {
 			out.unread("#%d is ready in the window and has no GitHub facts", number)
 			continue
 		}
-		in, unknownAt, reason := readiness.inWindow(pr, from, end)
+		in, unknownAt, reason := readiness.inWindow(pr, times)
 		if !in && unknownAt.IsZero() {
 			continue
 		}

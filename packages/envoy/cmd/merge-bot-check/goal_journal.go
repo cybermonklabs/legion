@@ -34,12 +34,20 @@ func goalAddJournal(r *goalRecord, rows []goalJournalRow) {
 		}
 		return fmt.Sprintf("%s|%s|%s|%s", row.Staging, row.Action, row.IntendedAt.UTC().Format(time.RFC3339Nano), strings.Join(layers, ","))
 	}
+	index := make(map[string]int, len(r.Journal)+len(rows))
+	for i, have := range r.Journal {
+		k := key(have)
+		if _, ok := index[k]; !ok {
+			index[k] = i
+		}
+	}
 	for _, row := range rows {
-		i := slices.IndexFunc(r.Journal, func(have goalJournalRow) bool { return key(have) == key(row) })
-		if i >= 0 {
+		k := key(row)
+		if i, ok := index[k]; ok {
 			r.Journal[i] = row
 			continue
 		}
+		index[k] = len(r.Journal)
 		r.Journal = append(r.Journal, row)
 	}
 	slices.SortStableFunc(r.Journal, func(a, b goalJournalRow) int {
@@ -159,15 +167,6 @@ func goalLandings(r *goalRecord) (landings []goalLanding, others, problems []str
 	return landings, others, problems
 }
 
-// goalNumbers is numbers as "#1, #2, #3".
-func goalNumbers(numbers []int) string {
-	names := make([]string, len(numbers))
-	for i, n := range numbers {
-		names[i] = fmt.Sprintf("#%d", n)
-	}
-	return strings.Join(names, ", ")
-}
-
 // goalStagingRun is the staging's exact-tree evidence run: the run of its last push.
 func goalStagingRun(s stagingRead) (int64, error) {
 	n, run := 0, int64(0)
@@ -213,7 +212,7 @@ func goalCheckLandings(r *goalRecord, out *result) {
 	}
 	linked := map[string]bool{}
 	for _, landing := range landings {
-		s, names := landing.staging, goalNumbers(landing.numbers)
+		s, names := landing.staging, listed(landing.numbers)
 		linked[s.ID] = true
 		land, ok := recorded[s.ID]
 		run, runErr := goalStagingRun(s)
