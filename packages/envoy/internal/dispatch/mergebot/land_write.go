@@ -48,11 +48,15 @@ const (
 )
 
 // LandReads are the landing's reads of GitHub: a pull request as GitHub holds it now, the commit
-// a branch points at, and a commit's tree and parents.
+// a branch points at, a commit's tree and parents, and the merge-bot check of the bot's own App at
+// a head.
 type LandReads interface {
 	PullRequest(ctx context.Context, repo string, number int) (PullRequestState, error)
 	BranchHead(ctx context.Context, repo, branch string) (string, error)
 	Commit(ctx context.Context, repo, sha string) (Commit, error)
+	// MergeBotCheck is the conclusion of the latest merge-bot check run that the bot's App posted
+	// at head, "" where it posted none.
+	MergeBotCheck(ctx context.Context, repo, head string) (string, error)
 }
 
 // Commit is a commit's root tree and parents.
@@ -87,6 +91,8 @@ type LandStore interface {
 	// UnsettledMerges is every row of repo's journal, of any staging, that is neither confirmed
 	// nor revoked.
 	UnsettledMerges(ctx context.Context, repo string) ([]MergeAction, error)
+	// MergesOf is every row of repo's journal, of any staging, for the pull requests numbers.
+	MergesOf(ctx context.Context, repo string, numbers []int) ([]MergeAction, error)
 	// IntendMerge journals the merge of a member of a passed staging in flight, on main at main,
 	// before merge-bot is posted on its head.
 	IntendMerge(ctx context.Context, repo string, staging uuid.UUID, number int, head, main string) (int64, error)

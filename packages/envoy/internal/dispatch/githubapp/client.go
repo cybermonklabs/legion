@@ -1439,6 +1439,14 @@ func (c *Client) CheckSource(ctx context.Context, owner, repo string) (Source, e
 	return Source{InstallationID: installation.ID, AppSlug: installation.AppSlug}, nil
 }
 
+// AppID is the numeric id of the App this client signs as, 0 where its configuration names none.
+func (c *Client) AppID() int64 {
+	if c == nil {
+		return 0
+	}
+	return c.app.ID
+}
+
 // TokenScope is the shared rate-limit scope of a call made with token: its installation's when
 // this client minted the token, until the next mint after its expiry forgets it, and empty
 // otherwise, since nothing then says whose it is.

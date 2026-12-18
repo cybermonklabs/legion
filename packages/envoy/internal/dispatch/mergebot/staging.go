@@ -77,7 +77,9 @@ func (b *Bot) stageStep(ctx context.Context, repo string) {
 	if err := b.finishStagings(ctx, repo); err != nil {
 		b.log().Warn("dispatch: merge bot: finish staging", "repo", repo, "error", err)
 	}
-	b.resetUnmergedChecks(ctx, repo)
+	if finishesLanding(b.Modes.Of(repo)) {
+		b.sweepUnmergedChecks(ctx, repo)
+	}
 	cache := causeCache{}
 	budget := outcomeState{budget: outcomeReadBudget{left: OutcomeReadsPerStep}}
 	for range StagingTransitionsPerStep {

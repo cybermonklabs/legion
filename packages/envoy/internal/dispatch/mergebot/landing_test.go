@@ -506,6 +506,7 @@ func TestMergeBotReadyStopsOnATitleEdit(t *testing.T) {
 	r, g := newLandingRig(t)
 	g.editTitle(2)
 	r.step(t)
+	holdNewStagings(r)
 	r.step(t)
 	if got := g.merges(); !slices.Equal(got, []string{"merge #1 head-1", "merge #2 head-2"}) {
 		t.Fatalf("merges = %v, want #1 merged and #2's merge refused, nothing after", got)

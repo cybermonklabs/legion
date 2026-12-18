@@ -112,6 +112,10 @@ func (s *Store) UnsettledMerges(ctx context.Context, repo string) ([]mergebot.Me
 	return scanMerges(s.pool.Query(ctx, `select `+mergeColumns+` from merge_bot_merges where repo=$1 and confirmed_at is null and revoked_at is null order by id`, repo))
 }
 
+func (s *Store) MergesOf(ctx context.Context, repo string, numbers []int) ([]mergebot.MergeAction, error) {
+	return scanMerges(s.pool.Query(ctx, `select `+mergeColumns+` from merge_bot_merges where repo=$1 and number = any($2) order by id`, repo, numbers))
+}
+
 // DayMergeJournal is every merge of repo's journal intended, confirmed or revoked on the UTC day
 // of day, oldest intent first.
 func (s *Store) DayMergeJournal(ctx context.Context, repo string, day time.Time) ([]mergebot.MergeAction, error) {

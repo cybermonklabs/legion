@@ -14,6 +14,16 @@ import (
 // and no success stands after: the bot journals each success before it posts it, posts failure on
 // each head it posted success on and did not merge, and sweeps at each start.
 
+// holdNewStagings keeps every staging the rig starts after its first one from passing, so that a
+// test can step past a stop without the group's next staging landing it again.
+func holdNewStagings(r *stagingRig) {
+	r.g.mu.Lock()
+	defer r.g.mu.Unlock()
+	for run := int64(200); run <= 3000; run += 100 {
+		r.g.jobs[run] = []mergebot.RunJob{{Name: mergebot.CIOKCheck, HeadSHA: "sha", Status: "in_progress"}}
+	}
+}
+
 // The bot posts merge-bot success on a head only right before it merges that head, after it read
 // main where the merge before left it, never when the group is built: GitHub accepts a success
 // posted before main moved (merge-queue-spike, arm d).
@@ -68,6 +78,7 @@ func TestMergeBotJustInTimeCheckResetsEachHeadItPostedAndDidNotMerge(t *testing.
 		if c := g.check("head-2"); c != "failure" {
 			t.Fatalf("refused head-2 merge-bot = %q, want failure", c)
 		}
+		holdNewStagings(r)
 		r.step(t)
 		if got := g.merges(); len(got) != 2 {
 			t.Fatalf("the bot merged another member after it stopped the group: %v", got)
@@ -157,14 +168,16 @@ func TestMergeBotJustInTimeCheckLeavesEachMergedHeadItsSuccess(t *testing.T) {
 	t.Run("a stop of its group", func(t *testing.T) {
 		r, g := newLandingRig(t)
 		g.refuse[3] = "Pull Request is not mergeable"
-		for range 3 {
-			r.step(t)
-		}
+		r.step(t)
+		holdNewStagings(r)
+		r.step(t)
+		r.step(t)
 		if got := failedOn(g, "head-1", "head-2"); len(got) != 0 || g.check("head-3") != "failure" || g.check("head-4") != "" {
 			t.Fatalf("failures on merged heads %v; head-3 %q head-4 %q", got, g.check("head-3"), g.check("head-4"))
 		}
 		var merged int
-		if err := r.p.QueryRow(t.Context(), `select count(*) from merge_bot_merges where repo=$1 and number in (1,2) and confirmed_at is not null`, stagingRepo).Scan(&merged); err != nil || merged != 2 {
+		if err := r.p.QueryRow(t.Context(), `select count(*) from merge_bot_merges where repo=$1 and staging=$2 and number in (1,2) and confirmed_at is not null`,
+			stagingRepo, r.first(t).ID).Scan(&merged); err != nil || merged != 2 {
 			t.Fatalf("the journal holds %d confirmed merges of #1 and #2 after the stop (%v)", merged, err)
 		}
 	})
@@ -179,6 +192,7 @@ func TestMergeBotJustInTimeCheckLeavesEachMergedHeadItsSuccess(t *testing.T) {
 		}
 		g.mu.Unlock()
 		r.step(t)
+		holdNewStagings(r)
 		r.step(t)
 		if got := failedOn(g, "head-1", "head-2"); len(got) != 0 || g.check("head-3") != "failure" || landed(t, r) {
 			t.Fatalf("failures on merged heads %v; head-3 %q; staging=%+v", got, g.check("head-3"), r.first(t))
@@ -270,6 +284,9 @@ func TestMergeBotJustInTimeCheckSweepsAtEachStart(t *testing.T) {
 				t.Fatal(err)
 			}
 			g.checks[row.head] = "success"
+		}
+		if _, err := r.s.DiscardStaging(t.Context(), stagingRepo, r.first(t).ID, "stopped before the restart"); err != nil {
+			t.Fatal(err)
 		}
 		r.step(t)
 		before(t, g, "post #0 old-head-3 failure", "merge #1 head-1")

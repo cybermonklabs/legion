@@ -4,6 +4,7 @@ package mergebotgithub
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"slices"
@@ -17,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
@@ -440,6 +442,35 @@ func (r Reads) BranchHead(ctx context.Context, repo, branch string) (string, err
 		return "", err
 	}
 	return r.client.Branch(ctx, token, owner, name, branch)
+}
+
+// MergeBotCheck reads the merge-bot check runs at head and answers the conclusion of the latest one
+// the reads' App posted, "" where it posted none: GitHub takes the check from that App alone. A
+// client that knows no App id cannot tell the App's runs from another's, so it answers an error.
+func (r Reads) MergeBotCheck(ctx context.Context, repo, head string) (string, error) {
+	app := r.client.AppID()
+	if app <= 0 {
+		return "", errors.New("the merge bot's App id is unknown, so its merge-bot check runs cannot be told from another App's")
+	}
+	ctx, owner, name, err := botRepo(ctx, repo)
+	if err != nil {
+		return "", err
+	}
+	token, err := r.client.RepositoryToken(ctx, owner, name)
+	if err != nil {
+		return "", err
+	}
+	runs, err := r.client.CheckRunsAt(ctx, token, owner, name, head, mergewindow.BotCheckRunName)
+	if err != nil {
+		return "", err
+	}
+	var latest githubapp.CheckRun
+	for _, run := range runs {
+		if run.AppID == app && run.HeadSHA == head && run.ID > latest.ID {
+			latest = run
+		}
+	}
+	return latest.Conclusion, nil
 }
 
 // EventRuns lists ci.yaml's runs of event at the exact commit that the App pushing the bot's
