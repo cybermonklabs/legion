@@ -1747,11 +1747,11 @@ STATUS_FUNCTION = re.compile(r"\b(?:success|always|failure|cancelled)\s*\(", re.
 class ImageEvaluator(expressions.Evaluator):
     """Reuse the tokenizer and operators with fixture cancellation and JSON decoding."""
 
+    def __init__(self, context):
+        fixture = context.get("fixture") or {}
+        super().__init__(context, cancelled=fixture.get("cancelled") == "true")
+
     def call(self, function):
-        if function.lower() == "cancelled":
-            self.take("(")
-            self.take(")")
-            return self.context["fixture"]["cancelled"] == "true"
         if function.lower() == "fromjson":
             self.take("(")
             value = self.either()
@@ -1843,9 +1843,11 @@ def step(steps: str, name: str, case: str) -> None:
 
 
 def outputs(file: str, prefix: str) -> None:
-    """Each name=value line and each name<<delimiter block of a GITHUB_OUTPUT file, as the runner
-    reads them: it passes over an empty line, and fails the step on any other line."""
-    lines = [line.removesuffix("\r") for line in Path(file).read_text().split("\n")]
+    """Each name=value line and each name<<delimiter block of a GITHUB_OUTPUT file, as the Linux
+    runner reads them: it splits the file on "\\n" alone, keeping a "\\r" inside the line, passes
+    over an empty line, and fails the step on any other line. A value the context file cannot
+    hold, one with a tab or any line separator, also fails the step here."""
+    lines = Path(file).read_bytes().decode().split("\n")
     found = []
     index = 0
     while index < len(lines):
@@ -1867,8 +1869,8 @@ def outputs(file: str, prefix: str) -> None:
             value = "\n".join(block)
         else:
             sys.exit(f"Unable to process file command 'output' successfully. Invalid format '{line}'")
-        if "\t" in value or "\n" in value:
-            sys.exit(f"the output {key} holds a tab or a line break, which no line of the context holds")
+        if "\t" in value or value.splitlines() not in ([], [value]):
+            sys.exit(f"the output {key} holds a tab or a line separator, which no line of the context holds")
         found.append(f"{prefix}{key}\t{value}\n")
     sys.stdout.write("".join(found))
 
@@ -2239,10 +2241,11 @@ derive() {
 }
 
 # answer_with <root> <record> [platforms]: makes the reader in both places of the tree a stand-in
-# that prints <record> and exits 0, as the captured reader exits 0, so the row step meets an
-# answer whose content alone is wrong. Imported, the stand-in gives the real reader's
-# BUILT_IMAGES, the run revision's registrations the row step checks that answer against; with
-# [platforms], a Python tuple, the browser image's registration names those platforms instead.
+# that prints <record>, byte for byte, and exits 0, as the captured reader exits 0, so the row
+# step meets an answer whose content alone is wrong. Imported, the stand-in gives the real
+# reader's BUILT_IMAGES, split_reference and DIGEST, the run revision's registrations and grammar
+# the row step checks that answer against; with [platforms], a Python tuple, the browser image's
+# registration names those platforms instead.
 answer_with() {
   local stand_in="$image_row/readers/${2##*/}.py"
   cat > "$stand_in" <<PY
@@ -2253,6 +2256,7 @@ from pathlib import Path
 _spec = importlib.util.spec_from_file_location("real_reader", "$real_reader")
 _real = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(_real)
+split_reference, DIGEST = _real.split_reference, _real.DIGEST
 BUILT_IMAGES = dict(_real.BUILT_IMAGES)
 _platforms = ${3:-None}
 if _platforms is not None:
@@ -2260,7 +2264,7 @@ if _platforms is not None:
     BUILT_IMAGES[_browser] = BUILT_IMAGES[_browser]._replace(platforms=_platforms)
 
 if __name__ == "__main__":
-    sys.stdout.write(Path("$2").read_text())
+    sys.stdout.buffer.write(Path("$2").read_bytes())
 PY
   place_reader "$1/.github/scripts/ci_images.py" "$stand_in"
   place_reader "$1/$RUN_READER/.github/scripts/ci_images.py" "$stand_in"
@@ -2401,6 +2405,50 @@ derive answer-registered-s390x platforms '["linux/s390x"]'
 answer_with "$root" "$records/answer-registered-s390x" '("linux/s390x",)'
 run_prepare answer-registered-s390x "$root" .github/docker/browser.Dockerfile .github/docker
 row_refused "platforms no build runner runs" platforms
+
+echo "case: the row step meets an answer with a carriage return inside a value"
+# The label line holds `\r` and then the source line, and the source line is gone. Split on any
+# line separator it would read as six valid keys; the runner splits on "\n" alone and would expose
+# a label that is no label and no source.
+awk -v cr=$'\r' 'index($0, "label=") == 1 { label = $0; next } index($0, "source=") == 1 { source = $0; next }
+  { print } END { print label cr source }' "$records/complete" > "$records/answer-carriage-return"
+answer_with "$root" "$records/answer-carriage-return"
+run_prepare answer-carriage-return "$root" .github/docker/browser.Dockerfile .github/docker
+row_refused "a carriage return inside a value" label source
+
+echo "case: the row step meets a reader that exits while it is imported"
+# Run as a program it prints nothing and exits 0, as the captured reader does; imported, it exits,
+# which raises SystemExit rather than an Exception. The row step must still refuse the empty answer.
+printf '%s\n' 'import sys' 'sys.exit(0)' > "$image_row/readers/exits-on-import.py"
+place_reader "$root/.github/scripts/ci_images.py" "$image_row/readers/exits-on-import.py"
+place_reader "$root/$RUN_READER/.github/scripts/ci_images.py" "$image_row/readers/exits-on-import.py"
+run_prepare exits-on-import "$root" .github/docker/browser.Dockerfile .github/docker
+row_refused "the empty answer of a reader that exits on import" registry digest label platforms \
+  image-key source
+check "naming the exit as the reason there is no registration" \
+  "$(contains "$(cat "$prepare_dir/prepare.row.log")" 'no registration or grammar.*SystemExit')"
+
+echo "case: the row step meets a reader that ends the process while it is imported"
+# os._exit raises nothing, so no except clause sees it, and the check's process ends with status
+# 0. The check passes only by printing its verdict line last, which this one never prints.
+printf '%s\n' 'import os' 'os._exit(0)' > "$image_row/readers/ends-on-import.py"
+place_reader "$root/.github/scripts/ci_images.py" "$image_row/readers/ends-on-import.py"
+place_reader "$root/$RUN_READER/.github/scripts/ci_images.py" "$image_row/readers/ends-on-import.py"
+run_prepare ends-on-import "$root" .github/docker/browser.Dockerfile .github/docker
+row_refused "a check that ended without its verdict"
+check "naming the missing verdict" \
+  "$(contains "$(cat "$prepare_dir/prepare.row.log")" 'ended without its verdict')"
+
+echo "case: a publish decision whose platforms the build matrix cannot expand"
+# The admission model, given prepare outputs that decide to publish with platforms that are no JSON
+# list: the build job is admitted, its matrix fails to expand, and so nothing is published.
+mkdir -p "$image_row/prepare/matrix-error"
+printf '%s\t%s\n' fixture.cancelled false needs.prepare.outputs.publish true \
+  needs.prepare.outputs.platforms 'linux/amd64' > "$image_row/prepare/matrix-error/context"
+admitted=$(workflow_step admission "$steps_dir" "$image_row/prepare/matrix-error" success)
+check "the build job is admitted" "$(contains "$admitted" $'^admission.build\ttrue$')"
+check "its matrix does not expand" "$(contains "$admitted" $'^admission.matrix-error\t.')"
+check "and publication admits nothing" "$(contains "$admitted" $'^admission.publish\tfalse$')"
 
 echo "case: the first push of each registered image, from a tree with no built row"
 # The row step answers digest=, and decide publishes, which the build matrix and the publish job

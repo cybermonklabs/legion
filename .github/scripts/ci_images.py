@@ -10,13 +10,14 @@ work on, from that repository's root (with
 revision's copy, staged under .ci-image-run-reader, by absolute path. Its working directory
 stays at the built checkout, so the manifest, Dockerfile, context and workflow recipe inputs
 come from BUILT_SHA. It hashes that recipe with recipe_sha256, the hash the gate's rule 10
-reads back from the published image's label. The step then imports the same staged copy and checks
-the answer against its BUILT_IMAGES entry for the Dockerfile, so a run revision's module defines
-what its answer must hold. The `record` step takes the tag from row_tag. One
-module, because the gate and the copy must read a row the same way: a row the gate counts as the
-library/golang row and the copy did not would escape the copy's Go check, and a row one reader
-counts as built and another as copied would be `crane copy`'d from a Dockerfile or held to an
-upstream tag it has not got. The build and the gate read BUILT_IMAGES here for the same reason.
+reads back from the published image's label. The step then imports the same staged copy and
+checks the answer against its BUILT_IMAGES entry for the Dockerfile and its reference grammar
+(split_reference, DIGEST), so a run revision's module defines what its answer must hold. The
+`record` step takes the tag from row_tag. One module, because the gate and the copy must read a
+row the same way: a row the gate counts as the library/golang row and the copy did not would
+escape the copy's Go check, and a row one reader counts as built and another as copied would be
+`crane copy`'d from a Dockerfile or held to an upstream tag it has not got. The build and the
+gate read BUILT_IMAGES here for the same reason.
 """
 
 import hashlib
@@ -285,7 +286,8 @@ def build_outputs(dockerfile: str, context: str) -> None:
         raise SystemExit(f"::error file={images}::{images} must map registry and images fields.")
     registry = document.get("registry")
     reference = split_reference(registry) if isinstance(registry, str) else None
-    if reference is None or reference[2] or reference[3]:
+    _, _, tag, pinned = reference or ("", "", "", "")
+    if reference is None or tag or pinned:
         raise SystemExit(
             f"::error file={images}::registry must name a nonempty repository without a tag or digest."
         )
@@ -310,14 +312,14 @@ def build_outputs(dockerfile: str, context: str) -> None:
             raise SystemExit(
                 f"::error file={images}::digest for {dockerfile} must be sha256: and 64 lowercase hex characters."
             )
+    if not Path(BUILT_WORKFLOW).is_file():
+        raise SystemExit(
+            f"::error::Missing required build workflow {BUILT_WORKFLOW}. "
+            "If the built head predates it, merge main before building."
+        )
     try:
         source = recipe_sha256(dockerfile, BUILT_WORKFLOW)
     except OSError as error:
-        if isinstance(error, FileNotFoundError) and error.filename == BUILT_WORKFLOW:
-            raise SystemExit(
-                f"::error::Missing required build workflow {BUILT_WORKFLOW}. "
-                "If the built head predates it, merge main before building."
-            )
         raise SystemExit(f"::error::Cannot read the build recipe: {error}")
     # The first push publishes without a row. A later push records the digest it printed.
     # Validate every input and hash the recipe before writing any output.
