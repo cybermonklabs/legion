@@ -78,6 +78,7 @@ import {
   pinnedTo,
 } from "./harness-processes";
 import { harnessSignIn } from "./harness-signin";
+import { seedRunBlockStates } from "./run-block-states";
 import { stubSelection } from "./stub/selection";
 
 /** What this module's own lines are prefixed with, as the pool's are with its name. */
@@ -293,6 +294,9 @@ export default async function globalSetup(config: FullConfig): Promise<(() => vo
   }
   const which = count === 1 ? "the stack" : `each of the ${count} stacks`;
   console.error(`${named}: the preflight passed: ${which} answers from this run's fake Envoy`);
+  // The block states the run's specs list, each seeded once in one stack and copied to the others
+  // before any row (e2e/run-block-states.ts).
+  await seedRunBlockStates(stacks, process.argv, config.rootDir);
   // Last, once every check has passed: a hook that throws returns no function to remove it, so a
   // directory made before a check that failed would be left behind.
   return openCliTranspilerCache();

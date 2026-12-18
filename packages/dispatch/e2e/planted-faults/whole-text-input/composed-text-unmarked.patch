@@ -1,0 +1,14 @@
+diff --git a/packages/proof-editor/src/authored-tracker.ts b/packages/proof-editor/src/authored-tracker.ts
+index bba815703f215..c351d0e927716 100644
+--- a/packages/proof-editor/src/authored-tracker.ts
++++ b/packages/proof-editor/src/authored-tracker.ts
+@@ -310,7 +310,8 @@ export const authoredTrackerPlugin = $prose(() => {
+       if (marked === null && input !== undefined && oldState.doc === input.doc) {
+         marked = typedRange(input, transactions, newState);
+       }
+-      if (marked === null) return null;
++      if (marked === null || transactions.some((tr) => tr.getMeta("composition") !== undefined))
++        return null;
+       const tr = newState.tr.addMark(marked.from, marked.to, authored.create({ by: marked.by }));
+       if (!tr.docChanged) return null;
+       // A mark moves no position: the composition goes on from the document the mark leaves.

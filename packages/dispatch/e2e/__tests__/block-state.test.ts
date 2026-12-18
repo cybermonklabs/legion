@@ -12,7 +12,7 @@ import { hostTool } from "@legion/test-fixtures/host-tools";
 
 import * as api from "../api";
 import { dropDatabase, resetSession, spawnPsql, sql, sqlAt } from "../psql";
-import { type BlockSeed, type BlockStateHarness, blockStates } from "../reset";
+import { type BlockSeed, type BlockStateHarness, blockKey, blockStates } from "../reset";
 
 /** The PostgreSQL server this run may make a database on (psql-session.test.ts says where each
  *  run gets one); the cases skip without it. */
@@ -230,6 +230,41 @@ test.skipIf(!live)(
       expect(await templatesOf(seeds)).toBe(0);
     } finally {
       await states.dispose();
+    }
+  },
+  copyBound
+);
+
+test.skipIf(!live)(
+  "a state the run seeded before the worker's first row is read from a copy of the run's template, seeded no more, and left at the worker's end",
+  async () => {
+    calls = [];
+    const run = blockStates(harness());
+    const seed = corpus({ titles: ["hotel"] });
+    try {
+      const seeded = await run.state(seed);
+      await run.settled();
+      const { template, title } = blockKey(seed);
+      await sql(`update issues set title = 'changed' where id = ${seeded.issues[0]}`);
+      calls = [];
+      const worker = blockStates({ ...harness(), adopted: new Map([[template, seeded]]) });
+      try {
+        expect(await worker.state(seed)).toEqual(seeded);
+        expect(await titles()).toBe("hotel");
+        // No reset and no seed: the worker's first row is a restore, as every later row is.
+        expect(calls).toEqual([
+          `blockState restore ${title}`,
+          "quiesce",
+          "hold",
+          "release",
+          "afterCopy",
+        ]);
+      } finally {
+        await worker.dispose();
+      }
+      expect(await templatesOf([`blockState seed ${title}`], [""])).toBe(1);
+    } finally {
+      await run.dispose();
     }
   },
   copyBound

@@ -1,0 +1,13 @@
+diff --git a/patches/@milkdown%2Fprose@7.22.1.patch b/patches/@milkdown%2Fprose@7.22.1.patch
+index 506b74903e91c..21a4f0230e108 100644
+--- a/patches/@milkdown%2Fprose@7.22.1.patch
++++ b/patches/@milkdown%2Fprose@7.22.1.patch
+@@ -158,7 +158,7 @@ index 79eb4a2f281c12558370bb72bf996fc9223fc5bb..7dfacead6b77d2415708a8061fdba367
+ +        },
+ +        compositionend: (view, event) => {
+ +          const composed = event.data || "";
+-+          const covers = limited && view.composing && !/[\r\n]/.test(composed) ? composed.length : 0;
+++          const covers = 0;
+ +          limited = false;
+ +          const { $from, $to, to } = view.state.selection;
+ +          selected = covers && $from.sameParent($to) && $from.parent.isTextblock

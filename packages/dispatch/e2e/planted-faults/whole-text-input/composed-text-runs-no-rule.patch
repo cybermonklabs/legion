@@ -1,0 +1,22 @@
+diff --git a/patches/@milkdown%2Fprose@7.22.1.patch b/patches/@milkdown%2Fprose@7.22.1.patch
+index 506b74903e91c..070cc3d3ee672 100644
+--- a/patches/@milkdown%2Fprose@7.22.1.patch
++++ b/patches/@milkdown%2Fprose@7.22.1.patch
+@@ -124,7 +124,7 @@ index 79eb4a2f281c12558370bb72bf996fc9223fc5bb..7dfacead6b77d2415708a8061fdba367
+ +      handleTextInput(view, from, to, text, insert) {
+ +        const input = selected;
+ +        selected = void 0;
+-+        if (/[\r\n]/.test(text)) return false;
+++        if (/[\r\n]/.test(text) || input) return false;
+ +        if (!input || input.state !== view.state || to > input.to)
+ +          return run(view, from, to, text, rules, plugin, insert);
+ +        const { doc } = view.state;
+@@ -166,7 +166,7 @@ index 79eb4a2f281c12558370bb72bf996fc9223fc5bb..7dfacead6b77d2415708a8061fdba367
+            setTimeout(() => {
+              const { $cursor } = view.state.selection;
+ -            if ($cursor) run(view, $cursor.pos, $cursor.pos, "", rules, plugin);
+-+            if ($cursor) run(view, $cursor.pos, $cursor.pos, "", rules, plugin, void 0, covers);
+++            if (!$cursor) run(view, $cursor.pos, $cursor.pos, "", rules, plugin, void 0, covers);
+            });
+            return false;
+          },

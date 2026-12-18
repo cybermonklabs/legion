@@ -61,64 +61,23 @@ import {
   type SeededIds,
   test,
 } from "./test";
-
-/** An issue a row reads, as its seed made it: its key, its spec's id and the Markdown the server
- *  saved for the spec. */
-interface SeededIssue {
-  readonly title: string;
-  readonly key: string;
-  readonly primary_artifact_id: string;
-  readonly markdown: string;
-}
-
-/** An issue a row reads: the Markdown of its spec, and its title. */
-interface WantedIssue {
-  readonly spec: string;
-  readonly title: string;
-}
-
-/** How many of the seed's issues go in at once (`issuesSeed`). */
-const SEED_LANES = 8;
-
-/** The issues of every row of this file, each of its spec and title, in the project CORE: one
- *  seeded state, which each row reads a fresh copy of (`blockState`, e2e/test.ts). */
-function issuesSeed(
-  issues: readonly WantedIssue[]
-): BlockSeed<{ readonly issues: readonly SeededIssue[] }> {
-  return {
-    name: "whole-text-input issues",
-    params: { issues },
-    run: async (api) => {
-      await api.createProject({ key: "CORE", name: "Core" });
-      // The issues go in side by side, `SEED_LANES` at a time: one after another they took 3.5 s of
-      // the seed in each worker. A row finds its issue by its spec and title, never by its key.
-      const made: SeededIssue[] = [];
-      let taken = 0;
-      const lane = async (): Promise<void> => {
-        for (let index = taken++; index < issues.length; index = taken++) {
-          const { spec, title } = issues[index];
-          // Several issues share a title, which an unforced create refuses as a possible duplicate.
-          const issue = await api.createIssue({ force: true, project: "CORE", spec, title });
-          const { markdown } = await api.getArtifactText(issue.primary_artifact_id);
-          made[index] = {
-            key: issue.key,
-            markdown,
-            primary_artifact_id: issue.primary_artifact_id,
-            title,
-          };
-        }
-      };
-      await Promise.all(Array.from({ length: SEED_LANES }, lane));
-      return { issues: made };
-    },
-  };
-}
+import {
+  BLOCK_ENDS,
+  fileSeed,
+  PLACES,
+  type Place,
+  SELECTION_SEEDS,
+  type SeededIssue,
+  SHAPES,
+  savedSpec,
+  selectionIssue,
+  type WantedIssue,
+} from "./whole-text-input.seeds";
 
 // Every row reads issues of the file's one seed, each from a copy of it, since each row writes its
-// issues' specs; the rows run in order in one worker of each project, so the state is seeded once
-// in each project rather than once in each worker.
+// issues' specs. The run seeds it once, before the first row, and each stack holds a copy of it
+// (e2e/run-block-states.ts), so the rows run in any worker, as the projects run them.
 test.use({ seededByBlock: true });
-test.describe.configure({ mode: "default" });
 
 /** The running row's `blockState`, from which `seededIssues` takes the row's issues. */
 let rowState: <Ids extends SeededIds>(seed: BlockSeed<Ids>) => Promise<Ids>;
@@ -126,13 +85,9 @@ test.beforeEach(({ blockState }) => {
   rowState = blockState;
 });
 
-/** The file's one seed, made once the module has defined every issue a row reads (`fileIssues`). */
-let fileSeed: BlockSeed<{ readonly issues: readonly SeededIssue[] }> | undefined;
-
 /** The running row's issues, from a copy of the file's seeded state: a row calls this once, with
  *  every issue it reads, each of which `fileIssues` must list. */
 async function seededIssues(...wanted: readonly WantedIssue[]): Promise<readonly SeededIssue[]> {
-  fileSeed ??= issuesSeed(fileIssues());
   const seeded = (await rowState(fileSeed)).issues;
   const all = fileSeed.params.issues as readonly WantedIssue[];
   return wanted.map((issue) => {
@@ -141,62 +96,12 @@ async function seededIssues(...wanted: readonly WantedIssue[]): Promise<readonly
     if (made === undefined) {
       throw new Error(
         `The file's seed holds no issue titled ${JSON.stringify(issue.title)} with the spec ` +
-          `${JSON.stringify(issue.spec)}: add it to fileIssues.`
+          `${JSON.stringify(issue.spec)}: add it to fileIssues (e2e/whole-text-input.seeds.ts).`
       );
     }
     return made;
   });
 }
-
-/** The spec `expectSaved` reads: one copy of `place`'s block for each of `count` shapes. */
-function savedSpec(place: Place, count: number): string {
-  const { block } = PLACES[place];
-  return Array.from({ length: count }, (_, index) => `Case ${index + 1}.\n\n${block}\n`).join("\n");
-}
-
-/** The word shapes, in the order of the document's copies. */
-const SHAPES = [
-  "Zed",
-  " Zed",
-  "Zed ",
-  "Zed\nMore",
-  "\nZed",
-  "- Zed",
-  "1. Zed",
-  "**Zed**",
-  "*Zed",
-] as const;
-
-/** Where the words go: the block each copy holds, and where its caret goes. In the outer item of
- *  `- - Bravo` the caret goes in the outer item's empty paragraph, before the inner item. */
-const PLACES = {
-  cell: {
-    block: "| Head |\n| --- |\n| Alpha |",
-    caret: "after Alpha",
-    name: "at the end of a table cell's words",
-  },
-  code: {
-    block: "```\nAlpha\n```",
-    caret: "after Alpha",
-    name: "at the end of a code block's text",
-  },
-  heading: { block: "# Alpha", caret: "after Alpha", name: "at the end of a heading" },
-  middle: { block: "# AlphaBravo", caret: "before Bravo", name: "in the middle of a heading" },
-  item: { block: "- Bravo", caret: "before Bravo", name: "at the start of a list item" },
-  opened: {
-    block: "Alpha x \\*\\*ZeBravo",
-    caret: "before Bravo",
-    name: "after an opened x **Ze in a paragraph",
-  },
-  outer: { block: "- - Bravo", caret: "outer item", name: "in the outer item of - - Bravo" },
-  paragraph: {
-    block: "Alpha Bravo",
-    caret: "before Bravo",
-    name: "inside a paragraph, after Alpha",
-  },
-} as const;
-
-type Place = keyof typeof PLACES;
 
 /** The places every shape goes into, whose seed the server saves as it is written. */
 const SHAPE_PLACES = ["item", "outer", "paragraph"] as const;
@@ -1294,12 +1199,6 @@ async function expectWhatTheKeysGive(
   ).toEqual([typed(keys.filter((key) => key !== "Enter").join(""))]);
 }
 
-/** Blocks whose empty last line Enter ends: the list of a list item, or a quote. */
-const BLOCK_ENDS = [
-  { name: "at the end of a list item", spec: "- Alpha\n\nOther\n" },
-  { name: "at the end of a quote", spec: "> Alpha\n\nOther\n" },
-] as const;
-
 // Each line break with nothing of its paragraph after it does what Enter does there, the second one
 // too: on the empty line the first one leaves in a list item or a quote, Enter ends the list or the
 // quote. A build that splits the block for every such line break leaves an empty item or an empty
@@ -1510,14 +1409,14 @@ interface SelectedInputPlace {
 
 const INSERTED_PLACES: SelectedInputPlace[] = COMPOSED_SELECTIONS.map((selection) => {
   const [left, right] = selection.paragraph.split("Zed");
-  return { ...selection, left, right, seed: "Alpha\n\nBravo\n" };
+  return { ...selection, left, right, seed: SELECTION_SEEDS.across };
 });
 
 const INSIDE_ALPHA: SelectedInputPlace = {
   left: "Al",
   name: "over pha inside Alpha",
   right: "",
-  seed: "Alpha\n",
+  seed: SELECTION_SEEDS.insideAlpha,
   select: (page) => selectTextIn(page, documentEditor(page), "pha"),
   selected: { anchor: 2, head: 5 },
 };
@@ -1535,17 +1434,6 @@ interface SelectionInputRead {
   /** In a composition row, who each character the second editor draws is by. */
   peerAuthored?: Authorship;
   strong: string[];
-}
-
-/** The issue `expectSelectionInput` reads `how` over `place` in. */
-function selectionIssue(
-  place: SelectedInputPlace,
-  how: "insert" | "keys" | readonly string[]
-): { readonly spec: string; readonly title: string } {
-  return {
-    spec: place.seed,
-    title: how === "keys" ? "Typed reference" : "Text put in over a selection",
-  };
 }
 
 /**
@@ -1793,45 +1681,3 @@ test("pa typed key by key over pha inside Alpha leaves both characters the typis
   const [issue] = await seededIssues(selectionIssue(INSIDE_ALPHA, "keys"));
   await expectSelectionInput(page, issue, INSIDE_ALPHA, "pa", "keys");
 });
-
-/** Every issue a row of this file reads (`seededIssues`), which the file's one seed makes: the
- *  issue each helper names, for every place and selection its rows put words in. A row whose issue
- *  is missing here fails, naming it. */
-function fileIssues(): readonly WantedIssue[] {
-  const shapeCounts = [1, SHAPES.filter((shape) => !shape.includes("\n")).length, SHAPES.length];
-  const both = (spec: string, title: string): WantedIssue[] => [
-    { spec, title },
-    { spec, title: "Words put in whole" },
-  ];
-  const issues: WantedIssue[] = [
-    // expectSaved, at each place and each count of shapes its rows put in.
-    ...(Object.keys(PLACES) as Place[]).flatMap((place) =>
-      shapeCounts.map((count) => ({ spec: savedSpec(place, count), title: "Words put in whole" }))
-    ),
-    // expectSavedOver, and the whole inputs over a shared selected prefix and suffix.
-    { spec: "Alpha\n\nBravo\n", title: "Words put in over a selection" },
-    { spec: "Alpha x OldBravo\n", title: "Whole input over a shared prefix" },
-    { spec: "Alpha x OldyBravo\n", title: "Whole input over a shared prefix and suffix" },
-    // expectComposedOver, expectWhatEnterGives, expectDelimitersBeforeEnter.
-    { spec: "Alpha\n\nBravo\n", title: "Zed composed over a selection" },
-    ...both("Alpha\n\nOther\n", "Zed and Enter"),
-    { spec: "Alpha\n\nOther\n", title: "Delimiters before a line break" },
-    // expectWhatTheKeysGive, at each block end and in the outer item.
-    ...[...BLOCK_ENDS.map(({ spec }) => spec), "- - Bravo\n\nOther\n"].flatMap((spec) =>
-      both(spec, "The keys")
-    ),
-    // expectKeysThenDeletionAndUndo.
-    { spec: "Alpha Bravo\n", title: "Keys typed, then another editor's deletion" },
-    // expectSelectionInput, inserted and typed, at each place of a selection.
-    ...[...INSERTED_PLACES, INSIDE_ALPHA].flatMap((place) =>
-      (["insert", "keys"] as const).map((how) => selectionIssue(place, how))
-    ),
-  ];
-  const keys = new Set<string>();
-  return issues.filter((issue) => {
-    const key = JSON.stringify([issue.spec, issue.title]);
-    if (keys.has(key)) return false;
-    keys.add(key);
-    return true;
-  });
-}

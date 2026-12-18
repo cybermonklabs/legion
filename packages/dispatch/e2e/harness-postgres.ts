@@ -718,8 +718,15 @@ export interface DatabaseCopies {
    *  the last event id they passed - and the reset this replaces never turns a sequence back, so
    *  neither does this. */
   restore(template: string): Promise<void>;
-  /** Waits for the copy being made, then drops every template, waiting copy and database a
-   *  restore took out. */
+  /** Takes `template`, which a process before this one made in this database's server
+   *  (`importBlockTemplate`, or this process's own predecessor on the stack), as one of this
+   *  worker's: the next `restore` puts a copy of it in place, and `dispose` leaves it, since it is
+   *  the run's and not the worker's. The copy the next `restore` takes is started where none waits. */
+  adopt(template: string): Promise<void>;
+  /** Waits for the copy being made beside the row. */
+  settled(): Promise<void>;
+  /** Waits for the copy being made, then drops every template this worker made itself, its waiting
+   *  copy and the database a restore took out. */
   dispose(): Promise<void>;
 }
 
@@ -728,6 +735,7 @@ export function databaseCopies(url: string): DatabaseCopies {
   const next = (template: string): string => harnessDatabase(`${template}_next`);
   const old = (template: string): string => harnessDatabase(`${template}_old`);
   const templates = new Set<string>();
+  const adopted = new Set<string>();
   // The copy being made beside the row. Its failure is raised by the next step that waits for it,
   // never as an unhandled rejection of its own.
   let making: Promise<unknown> = Promise.resolve();
@@ -791,16 +799,26 @@ export function databaseCopies(url: string): DatabaseCopies {
       await inSession(sequencesBackTo(sequences));
       makeBeside([`drop database ${old(template)}`, ...copyOf(template)]);
     },
+    async adopt(template) {
+      adopted.add(harnessDatabase(template));
+      await making;
+      const waiting = await inSession(
+        `select count(*) from pg_database where datname = '${next(template)}'`
+      );
+      if (waiting !== "1") makeBeside(copyOf(template));
+    },
+    async settled() {
+      await making;
+    },
     async dispose() {
       try {
         await making;
       } finally {
-        const made = [...templates].flatMap((template) => [
-          next(template),
-          old(template),
-          template,
-        ]);
+        const made = [...templates]
+          .filter((template) => !adopted.has(template))
+          .flatMap((template) => [next(template), old(template), template]);
         templates.clear();
+        adopted.clear();
         if (made.length > 0) {
           await sqlAt(
             admin,
@@ -810,4 +828,92 @@ export function databaseCopies(url: string): DatabaseCopies {
       }
     },
   };
+}
+
+// A block's seeded state once in a run (e2e/run-block-states.ts): the stack that seeded it dumps
+// its template, and each other stack's Postgres restores the dump as a template of its own. Each
+// stack keeps its own server, and a dump is the cheaper of the two ways to move one between
+// servers on the runner (INFRA-8839 B0's measure, run bj-20261218t170836-ce3530e7-14a7: a dump
+// of the 40 MB stack database 0.66 s uncompressed and a parallel restore 1.5 s, against a clean
+// stop, a copy of the 494 MB data directory, which ext4 cannot reflink, 1.05 s, and a start, which
+// must come before any stack's Dispatch server starts on it).
+//
+// The dump is taken with the stack's own server held off it, as the freeze took it, so it holds
+// the stack's server-process rows too: its registration, its leases and the builds it published
+// at boot (`processTables`, e2e/reset.ts). Another stack's server reads its own rows, and a copy
+// that held only the seeding server's would leave it unregistered at its next heartbeat, its leases
+// gone, from its first restore on. So each import puts the importing stack's own rows of those
+// tables in place of the dump's, as they stand on its live database, before any row runs.
+
+/** The `pg_dump`, `pg_restore` and `psql` of the stacks' Postgres: `DISPATCH_E2E_PG_BIN`'s, of the
+ *  same version as the servers, or undefined where the run names none, which has no binaries of
+ *  the servers' version on this side and seeds each block in each worker instead. */
+export function pgClientDirectory(env: NodeJS.ProcessEnv = process.env): string | undefined {
+  const bin = env[pgBinVariable] ?? "";
+  return bin !== "" && existsSync(join(bin, "pg_restore")) ? bin : undefined;
+}
+
+/** The URL of `database` on the server `url` names. */
+function databaseOn(url: string, database: string): string {
+  return databaseAt(url).admin.replace(/\/postgres(?=[?#]|$)/u, `/${harnessDatabase(database)}`);
+}
+
+/** Writes the template `template` of the server `url` names to `file`, uncompressed: compressed,
+ *  the dump took 2.6 s rather than 0.66 s. */
+export async function dumpBlockTemplate(
+  bin: string,
+  url: string,
+  template: string,
+  file: string
+): Promise<void> {
+  await execFileAsync(join(bin, "pg_dump"), [
+    "--format=custom",
+    "--compress=0",
+    `--file=${file}`,
+    databaseOn(url, template),
+  ]);
+}
+
+/** Restores `file` (`dumpBlockTemplate`) as the template `template` of the server `url` names, puts
+ *  that stack's own rows of `processTables` in place of the dump's, and starts the copy of it the
+ *  stack's first restore takes (`DatabaseCopies.adopt`). `rows` is a file of this run's that holds
+ *  those rows on their way, one for each import: every stack's database has the same name, and
+ *  imports into three stacks that shared one file put one stack's rows in another's template,
+ *  whose server then found a live process of another signing key set at its first restore and
+ *  exited (INFRA-8839 B0's run bj-20261218t184954-2aecf4ae-7777). */
+export async function importBlockTemplate(options: {
+  readonly bin: string;
+  readonly url: string;
+  readonly template: string;
+  readonly file: string;
+  readonly processTables: readonly string[];
+  readonly rows: string;
+}): Promise<void> {
+  const { bin, url, template, processTables, rows } = options;
+  const { admin } = databaseAt(url);
+  const target = databaseOn(url, template);
+  await sqlAt(admin, [`create database ${harnessDatabase(template)} template template0`]);
+  await execFileAsync(join(bin, "pg_restore"), ["--jobs=4", `--dbname=${target}`, options.file]);
+  await execFileAsync(join(bin, "pg_dump"), [
+    "--data-only",
+    ...processTables.map((table) => `--table=public.${table}`),
+    `--file=${rows}`,
+    url,
+  ]);
+  // The rows go in as they stand, with no trigger run on them: a boot trigger of these tables
+  // writes owner_lock_legacy_mark, which is one of them.
+  await execFileAsync(join(bin, "psql"), [
+    "-X",
+    "-q",
+    "-v",
+    "ON_ERROR_STOP=1",
+    "-c",
+    `set session_replication_role = replica; ${processTables.map((table) => `delete from public.${table};`).join(" ")}`,
+    "-f",
+    rows,
+    target,
+  ]);
+  await sqlAt(admin, [
+    `create database ${harnessDatabase(`${template}_next`)} template ${harnessDatabase(template)} strategy file_copy`,
+  ]);
 }

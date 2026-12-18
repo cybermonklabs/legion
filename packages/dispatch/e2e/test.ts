@@ -40,6 +40,11 @@
  *  that never calls it fails, since it would read what the row before it left, and so does a row
  *  that calls it outside such a block, which would pay for the reset and the copy both.
  *
+ *  A state that rows of more than one worker read goes in a module beside the spec,
+ *  `<name>.seeds.ts`, in its list `runSeeds`. The run seeds each such state once, in one stack,
+ *  before the first row, and every stack holds a copy of it (e2e/run-block-states.ts); `blockState`
+ *  then gives each row of every worker a fresh copy and seeds nothing.
+ *
  *  **The sign-in is the default context's, not the row's.** Most rows of this suite open contexts
  *  of their own - `asUser(browser, "alice")`, `withAlice(browser, ...)` (e2e/users.ts) - and those
  *  are untouched: they take `{ browser }`, never instantiate the `context` fixture, and so never

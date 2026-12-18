@@ -1,0 +1,24 @@
+diff --git a/patches/@milkdown%2Fprose@7.22.1.patch b/patches/@milkdown%2Fprose@7.22.1.patch
+index 506b74903e91c..bb767089ad273 100644
+--- a/patches/@milkdown%2Fprose@7.22.1.patch
++++ b/patches/@milkdown%2Fprose@7.22.1.patch
+@@ -108,7 +108,7 @@ index 79eb4a2f281c12558370bb72bf996fc9223fc5bb..7dfacead6b77d2415708a8061fdba367
+    const plugin = new Plugin({
+      key: customInputRulesKey,
+      isInputRules: true,
+-@@ -71,20 +86,57 @@ function customInputRules({ rules }) {
++@@ -71,20 +86,59 @@ function customInputRules({ rules }) {
+          return null;
+        },
+        apply(tr, prev) {
+@@ -166,7 +166,9 @@ index 79eb4a2f281c12558370bb72bf996fc9223fc5bb..7dfacead6b77d2415708a8061fdba367
+            setTimeout(() => {
+              const { $cursor } = view.state.selection;
+ -            if ($cursor) run(view, $cursor.pos, $cursor.pos, "", rules, plugin);
+-+            if ($cursor) run(view, $cursor.pos, $cursor.pos, "", rules, plugin, void 0, covers);
+++            if ($cursor)
+++              for (let pos = $cursor.pos - composed.length + 1; pos <= $cursor.pos; pos += 1)
+++                if (pos <= view.state.doc.content.size) run(view, pos, pos, "", rules, plugin, void 0, 0);
+            });
+            return false;
+          },

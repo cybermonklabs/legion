@@ -497,6 +497,30 @@ const kept: Readonly<Record<string, string>> = {
   word_records_cursor:
     "the reader's words job's cursor (migration 20261119050003_word_questions): its one row is the migration's own, and no server of this harness runs the job",
 };
+
+/** The tables of `kept` whose rows are the live server processes' own, not a scenario's: each
+ *  process's registration and what it registers with it, its leases, the builds it published at
+ *  boot and the cursor over its own stack's NATS stream. A block's seeded state that one stack
+ *  seeded and another stack's Postgres restores takes the restoring stack's rows of these in place
+ *  of the seeding stack's (`importBlockTemplate`, e2e/harness-postgres.ts). */
+export const processTables = [
+  "dashboard_builds",
+  "dashboard_assets",
+  "dashboard_build_assets",
+  "server_processes",
+  "server_process_excerpts_owed_by_document",
+  "server_process_keyword_spec_vectors",
+  "server_process_mergeable_barriers",
+  "server_build_announcements",
+  "owner_lock_legacy_mark",
+  "duty_holds",
+  "duty_passes",
+  "ci_reconcile_passes",
+  "embedder_active",
+  "text_tree_builds",
+  "outbox_kept_expiry_cursor",
+] as const;
+
 // The reset's delete locks its tables one at a time, in its own order, waiting for each while it
 // holds the ones before it. A transaction that reads two of those tables in another order can
 // close a cycle with it (the Inbox reads asks before comments, the sidebar issues before
@@ -885,7 +909,7 @@ export interface BlockSeed<Ids extends SeededIds = SeededIds> {
   readonly name: string;
   readonly params: Readonly<Record<string, unknown>>;
   readonly run: (api: Api, params: Readonly<Record<string, unknown>>) => Promise<Ids>;
-  readonly fakes?: (ids: Ids) => Promise<void>;
+  fakes?(ids: Ids): Promise<void>;
 }
 
 /** What a block's seeded state needs of the harness: the steps `blockStates` takes, named so a
@@ -894,6 +918,9 @@ export interface BlockStateHarness {
   /** The stack's `DATABASE_URL`, which the copies replace, and which this process's psql session
    *  (`sql`, e2e/psql.ts) is on: the copies run in that session (`databaseCopies`). */
   readonly databaseUrl: () => string;
+  /** The states the run seeded before its first row, each a template of the stack's Postgres by
+   *  the ids its seed returned (e2e/run-block-states.ts). */
+  readonly adopted?: ReadonlyMap<string, SeededIds>;
   readonly api: Api;
   /** Empties the database and the fake services before a seed: `resetDatabase`. */
   readonly reset: () => Promise<void>;
@@ -916,12 +943,17 @@ export interface BlockStateHarness {
  *  the worker's first row of the block; `dispose()` drops every template the worker made. */
 export interface BlockStates {
   state<Ids extends SeededIds>(seed: BlockSeed<Ids>): Promise<Ids>;
+  /** Waits for the copy being made beside the row, as a dump of a template must. */
+  settled(): Promise<void>;
   dispose(): Promise<void>;
 }
 
 /** A seed's key: the template's database name, from a hash of the name and the parameters with
  *  their keys in order, and the words a step's title names it by. */
-function blockKey(seed: Pick<BlockSeed, "name" | "params">): { template: string; title: string } {
+export function blockKey(seed: Pick<BlockSeed, "name" | "params">): {
+  template: string;
+  title: string;
+} {
   const ordered = (value: unknown): unknown =>
     Array.isArray(value)
       ? value.map(ordered)
@@ -992,6 +1024,12 @@ export function blockStates(harness: BlockStateHarness): BlockStates {
         );
       }
       const { template, title } = blockKey(seed);
+      const adopted = harness.adopted?.get(template);
+      if (!seeded.has(template) && adopted !== undefined) {
+        copies ??= databaseCopies(harness.databaseUrl());
+        await copies.adopt(template);
+        seeded.set(template, adopted);
+      }
       if (!seeded.has(template)) {
         await harness.step(`blockState seed ${title}`, async () => {
           await harness.reset();
@@ -1013,6 +1051,9 @@ export function blockStates(harness: BlockStateHarness): BlockStates {
       });
       return plainCopy(seed, ids);
     },
+    async settled(): Promise<void> {
+      await copies?.settled();
+    },
     async dispose(): Promise<void> {
       seeded.clear();
       const made = copies;
@@ -1026,6 +1067,7 @@ export function blockStates(harness: BlockStateHarness): BlockStates {
  *  the row's `test.step`. */
 export function stackBlockStates(api: Api, step: BlockStateHarness["step"]): BlockStates {
   return blockStates({
+    adopted: runBlockStates(),
     afterCopy: async () => {
       await measured("reset-fakes", resetFakes);
       forgetSessions();
@@ -1038,6 +1080,22 @@ export function stackBlockStates(api: Api, step: BlockStateHarness["step"]): Blo
     reset: resetDatabase,
     step,
   });
+}
+
+/** What `e2e/run-block-states.ts` writes for the workers: each state the run seeded before its
+ *  first row, by its template's name, with the ids its seed returned. */
+export const blockStatesVariable = "DISPATCH_E2E_BLOCK_STATES";
+
+/** The states the run seeded before its first row (`blockStatesVariable`): none where the
+ *  variable is unset, as in a run whose stacks' Postgres binaries this side lacks. */
+function runBlockStates(): ReadonlyMap<string, SeededIds> {
+  const value = process.env[blockStatesVariable];
+  if (value === undefined || value === "") return new Map();
+  const parsed: unknown = JSON.parse(value);
+  if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
+    throw new Error(`${blockStatesVariable} must hold an object of template names, not ${value}`);
+  }
+  return new Map(Object.entries(parsed as Record<string, SeededIds>));
 }
 
 /**

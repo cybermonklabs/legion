@@ -1,0 +1,24 @@
+diff --git a/packages/proof-editor/src/authored-tracker.ts b/packages/proof-editor/src/authored-tracker.ts
+index bba815703f215..2d16637192a62 100644
+--- a/packages/proof-editor/src/authored-tracker.ts
++++ b/packages/proof-editor/src/authored-tracker.ts
+@@ -320,7 +320,9 @@ export const authoredTrackerPlugin = $prose(() => {
+     props: {
+       handleTextInput(view, from, to, text) {
+         typed =
+-          text === "" ? undefined : { by: getCurrentActor(), doc: view.state.doc, from, text, to };
++          text === "" || from !== to
++            ? undefined
++            : { by: getCurrentActor(), doc: view.state.doc, from, text, to };
+         return false;
+       },
+       handleDOMEvents: {
+@@ -333,7 +335,7 @@ export const authoredTrackerPlugin = $prose(() => {
+             !view.composing &&
+             !event.isComposing &&
+             event.inputType === "insertText" &&
+-            data &&
++            data && data.length > 1 &&
+             !LINE_BREAK.test(data) &&
+             selection instanceof TextSelection &&
+             !selection.empty &&
