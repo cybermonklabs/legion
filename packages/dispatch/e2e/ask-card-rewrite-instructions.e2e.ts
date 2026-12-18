@@ -420,6 +420,8 @@ test("a ready choice pressed the Safari way, a move, a press and a release, stil
     const choice = instructionsBox(hand).box.locator(
       '[data-rewrite-instructions-choice="shorter"]'
     );
+    // The box stands open above the question with the focus in its field (checked above), and
+    // nothing moves it until the press: one instant's box is where the pointer goes.
     const drawn = await choice.boundingBox();
     if (drawn === null) throw new Error("Shorter is not drawn");
     await page.mouse.move(drawn.x + drawn.width / 2, drawn.y + drawn.height / 2);

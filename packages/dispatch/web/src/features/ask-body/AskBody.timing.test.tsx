@@ -351,8 +351,14 @@ test("the press after a refused rewrite times its first word from its own run's 
     card.rerender(<Body ask={read(4, "rewritten", "Plainer?")} rewrite={rewrite} />);
     await within(card.view.container).findByText("Plainer?");
     expect(card.marks()).toEqual([
-      { aid: "rewrite", outcome: "failed" },
-      { aid: "rewrite", first_word_ms: 700, outcome: "shown", whole_ms: 1_200 },
+      { aid: "rewrite", instructions: false, outcome: "failed" },
+      {
+        aid: "rewrite",
+        first_word_ms: 700,
+        instructions: false,
+        outcome: "shown",
+        whole_ms: 1_200,
+      },
     ]);
   } finally {
     card.view.unmount();

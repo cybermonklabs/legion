@@ -484,6 +484,7 @@ export function AskBody({
         className={`min-w-0 basis-full text-xs xl:hidden ${tooltips ? textSecondaryOnSurface : pageMutedText}`}
         data-ask-rewrite-rule=""
       >
+        {/* As the characters it is: the reading list's `ask-rewrite-reason`. */}
         {shownRewrite.reason}
       </p>
     );
