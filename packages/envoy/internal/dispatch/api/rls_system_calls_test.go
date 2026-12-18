@@ -26,8 +26,8 @@ const (
 
 // apiSystemSites is the reviewed list of every use of the system store (Deps.System) in the api
 // package's non-test files, keyed "<file> <function> <kind>#<ordinal>": the kind is System (a
-// reference to Deps.System or DepsInput.System through s.deps, h.server.deps, a Deps named deps or
-// NewDeps' input) or systemWork (a call of it); the ordinal counts that kind's sites in that
+// `.System` selector, which in this package's non-test files is only Deps.System or
+// DepsInput.System) or systemWork (a call of it); the ordinal counts that kind's sites in that
 // function in source order. The walk, not this list, is the authority: a site it finds that the
 // list does not hold fails, and so does an entry it does not find.
 var apiSystemSites = map[string]string{
@@ -36,7 +36,8 @@ var apiSystemSites = map[string]string{
 	"server.go NewDeps System#3":                     "the GitHub client's limits (ratelimit.New), which the delivery intakes and the architecture importer's runs share as the server's own work",
 	"server.go NewDeps System#4":                     "NewDeps hands the input's system store on to Deps.System as it is",
 	"server.go NewDeps System#5":                     "the architecture importer, which architecture.Run and the delivery intakes run as the server's own work",
-	"server.go Deps.systemWork System#1":             whySystemBuilt,
+	"server.go Deps.systemWork System#1":             "systemWork's refusal of a Deps with a Store and no system store, as register refuses one; it reads no row",
+	"server.go Deps.systemWork System#2":             whySystemBuilt,
 	"server.go register System#1":                    "register's refusal of a Deps with a Store and no system store; it reads no row",
 	"server.go server.resolvePersonalToken System#1": "whether the server has a system store to read a personal token on (personalTokenActor); it reads no row",
 
@@ -111,11 +112,10 @@ func (site apiSystemSite) key() string {
 }
 
 // TestTheAPIsSystemCallsAreTheListedOnes: a go/ast walk of the api package's non-test files finds
-// every use of the system store, each reference to Deps.System or DepsInput.System through a deps
-// value or NewDeps' input and each call of systemWork, and each must be in apiSystemSites with its
-// reason. An unlisted site fails, and so does a listed one the walk does not find, so a statement
-// of the server's own work moved onto the request store (Deps.Store) fails by the entry that
-// names it.
+// every use of the system store, each `.System` selector and each call of systemWork, and each must
+// be in apiSystemSites with its reason. An unlisted site fails, and so does a listed one the walk
+// does not find, so a statement of the server's own work moved onto the request store (Deps.Store)
+// fails by the entry that names it.
 func TestTheAPIsSystemCallsAreTheListedOnes(t *testing.T) {
 	t.Parallel()
 	sites := apiSystemSitesIn(t, ".")
@@ -169,7 +169,7 @@ func apiSystemSitesIn(t *testing.T, dir string) []apiSystemSite {
 			ast.Inspect(decl, func(node ast.Node) bool {
 				switch node := node.(type) {
 				case *ast.SelectorExpr:
-					if node.Sel.Name == "System" && systemStoreOwner(node.X) {
+					if node.Sel.Name == "System" {
 						add("System", node)
 					}
 				case *ast.CallExpr:
@@ -206,16 +206,4 @@ func declaredFunctionName(fn *ast.FuncDecl) string {
 		return ident.Name + "." + fn.Name.Name
 	}
 	return fn.Name.Name
-}
-
-// systemStoreOwner reports whether x, the operand of a .System selector, holds the system store: a
-// deps field (s.deps, h.server.deps), a Deps named deps, or NewDeps' input.
-func systemStoreOwner(x ast.Expr) bool {
-	switch x := x.(type) {
-	case *ast.SelectorExpr:
-		return x.Sel.Name == "deps"
-	case *ast.Ident:
-		return x.Name == "deps" || x.Name == "input"
-	}
-	return false
 }

@@ -6,8 +6,9 @@ body: |-
   repair's loop and the merge bot's reader and comments. So do the reads a request makes of the
   deployment's own state: the caller's personal token and viewer, the fills' done flags, the search
   indexes and the lens catalogue. In this release `envoy-dispatch` names the same store for both, so
-  no answer changes. `api.NewDeps` refuses, and `api.Register` panics on, a Store with no system
-  store beside it.
+  no answer changes. `api.NewDeps` refuses a Store with no system store beside it, and
+  `api.Register`, the ask repair, the parent status fix and the merge bot's reader and teller panic
+  on one.
 time: 2026-12-18T19:09:04Z
 custom:
   Issue: INFRA-6168
