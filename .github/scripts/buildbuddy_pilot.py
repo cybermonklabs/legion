@@ -224,37 +224,60 @@ def seconds(message):
     return whole + nanos / 1e9
 
 
-# ExecLogEntry.spawn = 7; its Spawn: target_label 7, mnemonic 8, runner 11, cache_hit 12, metrics 18;
-# SpawnMetrics: total_time 1, fetch_time 4, execution_wall_time 8, process_outputs_time 9,
-# start_time 20 (src/main/protobuf/spawn.proto at Bazel 8.9.0).
+# ExecLogEntry: id 1, file 3, directory 4, spawn 7; File: digest 2, whose size_bytes is 2; Directory:
+# files 2; Spawn: target_label 7, mnemonic 8, outputs 6 (Output.output_id 5), runner 11,
+# cache_hit 12, metrics 18; SpawnMetrics: total_time 1, fetch_time 4, execution_wall_time 8,
+# process_outputs_time 9, input_bytes 11, start_time 20 (src/main/protobuf/spawn.proto at
+# Bazel 8.9.0; Bazel's RemoteSpawnRunner sets input_bytes to the action's whole input tree).
 METRICS = {1: "total", 4: "fetch", 8: "execution", 9: "outputs", 20: "start"}
 
 
+def file_size(message):
+    for number, value in fields(message):
+        if number == 2:
+            return next((size for field, size in fields(value) if field == 2), 0)
+    return 0
+
+
 def spawns(path):
+    """Each spawn of the compact execution log, with its output bytes resolved from the log's
+    file and directory entries."""
     data = subprocess.run(["zstd", "-dc", str(path)], capture_output=True, check=True).stdout
+    sizes, found = {}, []
     index = 0
     while index < len(data):
         length, index = varint(data, index)
-        entry = data[index:index + length]
+        entry = dict(fields(data[index:index + length]))
         index += length
-        for number, value in fields(entry):
-            if number != 7:
-                continue
-            spawn = {"runner": "", "cache_hit": False, "mnemonic": "", "label": ""}
-            for field, item in fields(value):
-                if field == 11:
-                    spawn["runner"] = item.decode()
-                elif field == 12:
-                    spawn["cache_hit"] = bool(item)
-                elif field == 8:
-                    spawn["mnemonic"] = item.decode()
-                elif field == 7:
-                    spawn["label"] = item.decode()
-                elif field == 18:
-                    for metric, message in fields(item):
-                        if metric in METRICS:
-                            spawn[METRICS[metric]] = seconds(message)
-            yield spawn
+        ident = entry.get(1, 0)
+        if 3 in entry:
+            sizes[ident] = file_size(entry[3])
+        elif 4 in entry:
+            sizes[ident] = sum(file_size(item) for field, item in fields(entry[4]) if field == 2)
+        if 7 not in entry:
+            continue
+        spawn = {"runner": "", "cache_hit": False, "mnemonic": "", "label": "", "input_bytes": 0, "output_ids": []}
+        for field, item in fields(entry[7]):
+            if field == 11:
+                spawn["runner"] = item.decode()
+            elif field == 12:
+                spawn["cache_hit"] = bool(item)
+            elif field == 8:
+                spawn["mnemonic"] = item.decode()
+            elif field == 7:
+                spawn["label"] = item.decode()
+            elif field == 6:
+                spawn["output_ids"] += [value for number, value in fields(item) if number == 5]
+            elif field == 18:
+                for metric, message in fields(item):
+                    if metric in METRICS:
+                        spawn[METRICS[metric]] = seconds(message)
+                    elif metric == 11:
+                        spawn["input_bytes"] = message
+        found.append(spawn)
+    for spawn in found:
+        spawn["output_bytes"] = sum(sizes.get(ident, 0) for ident in spawn.pop("output_ids"))
+    return found
 
 
 def execution_stats(path):
@@ -280,11 +303,17 @@ def execution_stats(path):
     busy = sum(spawn.get("execution", 0) for spawn in executed)
     span = max(end for _, end in intervals) - min(begin for begin, _ in intervals) if intervals else 0
     by_mnemonic = collections.Counter()
+    input_by_mnemonic = collections.Counter()
+    input_by_label = collections.Counter()
     for spawn in executed:
         by_mnemonic[spawn["mnemonic"]] += spawn.get("execution", 0)
+        input_by_mnemonic[spawn["mnemonic"]] += spawn["input_bytes"]
+        input_by_label[spawn["label"]] += spawn["input_bytes"]
     return {"runners": runners, "executed": len(executed), "untimed": len(executed) - len(intervals),
             "busy_minutes": busy / 60, "peak": peak, "mean": busy / span if span else 0,
-            "by_mnemonic": by_mnemonic}
+            "by_mnemonic": by_mnemonic, "input_bytes": sum(spawn["input_bytes"] for spawn in executed),
+            "output_bytes": sum(spawn["output_bytes"] for spawn in executed),
+            "input_by_mnemonic": input_by_mnemonic, "input_by_label": input_by_label}
 
 
 def events(path):
@@ -334,13 +363,18 @@ def report(names):
     times = json.loads(Path(".github/ci/test-times.json").read_text())["targets"]
     measured = [times[label]["uncached_seconds"] for label in labels
                 if times.get(label, {}).get("uncached_seconds") is not None]
-    lines = [(f"BuildBuddy pilot over {len(labels)} Go tests. Today's legs: .github/ci/test-times.json holds "
-              f"the uncached time of {len(measured)} of them, {sum(measured) / 60:.1f} runner-minutes in all, "
-              f"the longest {max(measured, default=0) / 60:.1f} min."),
+    transfer = ["Transfer per run.",
+                "",
+                ("| run | client network received / sent | inputs of remotely executed actions "
+                 "| outputs of remotely executed actions | largest inputs, by target |"),
+                "|---|---|---|---|---|"]
+    speed = [(f"Speed over {len(labels)} Go tests. Today's legs: .github/ci/test-times.json holds the uncached "
+              f"time of {len(measured)} of them, {sum(measured) / 60:.1f} runner-minutes in all, the longest "
+              f"{max(measured, default=0) / 60:.1f} min."),
              "",
              ("| run | wall | Bazel exit | tests | results from cache | executed remotely | remote execution min "
-              "| peak at once | mean at once | client spawns | client network sent / received |"),
-             "|---|---|---|---|---|---|---|---|---|---|---|"]
+              "| peak at once | mean at once | client spawns |"),
+             "|---|---|---|---|---|---|---|---|---|---|"]
     notes = []
     ok = True
     total_bytes = 0
@@ -352,7 +386,8 @@ def report(names):
         if code != "0":
             ok = False
         if not bep.is_file():
-            lines.append(f"| {name} | | {code} | UNKNOWN: no build events at {bep} | | | | | | | |")
+            transfer.append(f"| {name} | UNKNOWN: no build events at {bep} | | | |")
+            speed.append(f"| {name} | | {code} | UNKNOWN: no build events | | | | | | |")
             unknown_bytes = True
             ok = False
             continue
@@ -365,29 +400,38 @@ def report(names):
                          if runner not in ("remote", "remote cache hit"))
             remote = (f"{stats['executed']} | {stats['busy_minutes']:.1f} | {stats['peak']} | {stats['mean']:.1f} "
                       f"| {client}")
+            largest = ", ".join(f"{label} {size / 1e9:.1f} GB" for label, size in stats["input_by_label"].most_common(3))
+            moved = f"{gb(stats['input_bytes'])} | {gb(stats['output_bytes'])} | {largest}"
             notes.append(f"- {name}: spawns by runner: "
                          + ", ".join(f"{runner} {count}" for runner, count in stats["runners"].most_common())
                          + "; remote execution minutes by mnemonic: "
                          + ", ".join(f"{mnemonic} {total / 60:.1f}" for mnemonic, total in stats["by_mnemonic"].most_common(5))
+                         + "; input GB by mnemonic: "
+                         + ", ".join(f"{mnemonic} {size / 1e9:.1f}" for mnemonic, size in stats["input_by_mnemonic"].most_common(5))
                          + (f"; {stats['untimed']} executed actions had no start time" if stats["untimed"] else ""))
         else:
             remote = "UNKNOWN: no execution log | | | |"
+            moved = "UNKNOWN: no execution log | |"
         if found["sent"] is None:
             unknown_bytes = True
         else:
             total_bytes += found["sent"] + found["received"]
-        lines.append(f"| {name} | {wall_text} | {code} {found['exit']} | {tests} | {found['cached']} | {remote} "
-                     f"| {gb(found['sent'])} / {gb(found['received'])} |")
+        transfer.append(f"| {name} | {gb(found['received'])} / {gb(found['sent'])} | {moved} |")
+        speed.append(f"| {name} | {wall_text} | {code} {found['exit']} | {tests} | {found['cached']} | {remote} |")
         notes.append(f"- {name}: " + (f"https://app.buildbuddy.io/invocation/{found['uuid']}" if found["uuid"]
                                       else "UNKNOWN: the build events name no invocation"))
-    lines += ["", *notes, "",
-              (f"The client's network moved {'at least ' if unknown_bytes else ''}{total_bytes / 1e9:.2f} GB over "
-               f"these runs, {100 * total_bytes / BYTES_FREE:.1f}% of the free plan's 100 GB of cache transfer a month. "
-               "It is an upper bound of this client's cache traffic, since it counts every byte of the runner's "
-               "network; BuildBuddy's usage page holds the billed figure."),
-              ("Remote execution minutes add each executed action's wall time on its executor. Peak and mean at once "
-               "count actions, not cores: BuildBuddy sizes a test at one core and another action at 0.6 until it has "
-               "measured one like it.")]
+    lines = [*transfer, "",
+             (f"The client's network moved {'at least ' if unknown_bytes else ''}{total_bytes / 1e9:.2f} GB over "
+              f"these runs, {100 * total_bytes / BYTES_FREE:.1f}% of the free plan's 100 GB of cache transfer a month: "
+              "an upper bound of the client's own cache traffic (--remote_download_minimal is on), since it counts "
+              "every byte of the runner's network. The inputs of remotely executed actions are the bytes executors "
+              "read from BuildBuddy's cache, each action's whole input tree counted once per action, less what an "
+              "executor already holds; BuildBuddy's usage page splits external and internal transfer and holds the "
+              "billed figure."),
+             "", *speed, "", *notes, "",
+             ("Remote execution minutes add each executed action's wall time on its executor. Peak and mean at once "
+              "count actions, not cores: BuildBuddy sizes a test at one core and another action at 0.6 until it has "
+              "measured one like it.")]
     text = "\n".join(lines) + "\n"
     print(text)
     summary = os.environ.get("GITHUB_STEP_SUMMARY")

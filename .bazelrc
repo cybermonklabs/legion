@@ -161,6 +161,7 @@ build:buildbuddy --bes_backend=grpcs://remote.buildbuddy.io
 build:buildbuddy --bes_results_url=https://app.buildbuddy.io/invocation/
 build:buildbuddy --credential_helper=remote.buildbuddy.io=%workspace%/bazel/buildbuddy-credentials.sh
 build:buildbuddy --remote_default_exec_properties=OSFamily=Linux
+build:buildbuddy --remote_default_exec_properties=Arch=amd64
 build:buildbuddy --remote_default_exec_properties=container-image=docker://ghcr.io/cybermonklabs/legion/ci@sha256:00afad01cb4d021602e558d1bc83bdfd3565a2289014e4adbb01333df01a67e4
 build:buildbuddy --remote_default_exec_properties=dockerUser=pwuser
 build:buildbuddy --spawn_strategy=remote,linux-sandbox,local
