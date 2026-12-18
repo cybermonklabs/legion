@@ -89,6 +89,9 @@ func TestPodUpdateActiveReplacementKeepsItsRecordAndAsksLateClaim(t *testing.T) 
 	if len(rig.notDue()) != 1 || len(rig.replacements()) != 0 {
 		t.Fatal("the runtime's last word must refuse the replacement for the late tester, which has not answered")
 	}
+	if active := rig.s.activePodReplacements(); len(active) != 0 {
+		t.Fatalf("the replacement that ended kept its active registration: %v", active)
+	}
 }
 
 // The decision line follows the replacement's fresh holds and comes before the read of the
@@ -249,8 +252,9 @@ func TestPodUpdateSchedulerDoesNotWaitForOrphansOrAnotherReplacement(t *testing.
 	rig.s.runtime = blocked
 	rig.s.plan.orphanSweep = time.Second
 	ctx, cancel := context.WithCancel(context.Background())
-	rig.s.wg.Add(1)
+	rig.s.wg.Add(2)
 	go func() { defer rig.s.wg.Done(); rig.s.reconcileOrphans(store.ForConcurrentWorker(ctx)) }()
+	go func() { defer rig.s.wg.Done(); rig.s.schedulePodUpdates(store.ForConcurrentWorker(ctx)) }()
 	t.Cleanup(func() { cancel(); close(blocked.release); rig.s.wg.Wait() })
 	testwait.Receive(t, "the orphan reconcile to hold", blocked.orphanEntered)
 	testwait.Receive(t, "issue A's replacement to reach its call beside the held orphan reconcile", blocked.callEntered)
@@ -267,7 +271,7 @@ func TestPodUpdateSchedulerDoesNotWaitForOrphansOrAnotherReplacement(t *testing.
 	for _, r := range standing {
 		found = found || r.Issue == fleetIssueA
 	}
-	if !found {
+	if !found || !rig.s.activePodReplacements()[fleetIssueA] {
 		t.Fatalf("the held replacement of issue A lost its record: %+v", standing)
 	}
 }

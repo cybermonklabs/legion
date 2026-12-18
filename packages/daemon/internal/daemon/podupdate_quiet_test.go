@@ -5,9 +5,10 @@ package daemon
 // every claim with a process in the pod reports nothing of its own running since its last turn
 // began, and no machine is deciding. The replacement reads the workspace and saves nothing: a read
 // that finds work origin does not hold keeps the pod. It goes through the round's own call
-// (replaceForRound): its record, its last word under the pod's launch turn, and its finish. No
-// test here runs the minute walk (reconcilePodUpdates). Every other kind of drift that drains waits
-// for the pod to be next made.
+// (replaceForRound), on a goroutine of its own: its record, its last word under the pod's launch
+// turn, and its finish. Only the test of two issues' quiet replacements runs the walk of the update
+// rounds (reconcilePodUpdates), beside a replacement that waits. Every other kind of drift that
+// drains waits for the pod to be next made.
 
 import (
 	"context"
@@ -51,20 +52,22 @@ func (r *podUpdateRig) wiresQuietEvents() {
 }
 
 // startsWithANewImage is the daemon's start writing a row for each issue with a live claim
-// (startQuietReplacements) and its first pass over the rows due (wakeDueQuiet).
+// (startQuietReplacements) and its first pass over the rows due (passes).
 func (r *podUpdateRig) startsWithANewImage() {
 	r.t.Helper()
 	if !r.s.startQuietReplacements(r.ctx) {
 		r.t.Fatal("the start did not write its quiet replacement rows")
 	}
-	r.s.wakeDueQuiet(r.ctx)
+	r.passes()
 }
 
 // passes is one pass of the quiet replacements over the rows due now (wakeDueQuiet), as the
-// daemon's loop makes it once a claim event or a row's time wakes it.
+// daemon's loop makes it once a claim event or a row's time wakes it, and the end of each
+// replacement the pass started on a goroutine of its own (judgeQuietRow), its finish included.
 func (r *podUpdateRig) passes() {
 	r.t.Helper()
 	r.s.wakeDueQuiet(r.ctx)
+	r.s.wg.Wait()
 }
 
 // quietRows is how many quiet replacement rows the rig's issue holds, and the due moment of the
@@ -333,7 +336,7 @@ func TestTheQuietLoopReplacesAPodAtTheEventThatMakesItQuiet(t *testing.T) {
 		defer close(done)
 		rig.s.runQuietReplacements(ctx)
 	}()
-	t.Cleanup(func() { cancel(); <-done })
+	t.Cleanup(func() { cancel(); <-done; rig.s.wg.Wait() })
 	rig.reportsNothingRunning(claim.RoleImplementer)
 	rig.reportsNothingRunning(claim.RoleTester)
 	deadline := time.Now().Add(30 * time.Second)
@@ -535,6 +538,7 @@ func TestQuietReplacementsAreChargedToTheRoundsPerMinute(t *testing.T) {
 				t.Fatal("the start did not write its quiet replacement rows")
 			}
 			next, ok := rig.s.wakeDueQuiet(rig.ctx)
+			rig.s.wg.Wait()
 			want := 1
 			if walkFirst {
 				want = 0

@@ -961,16 +961,40 @@ func (r *pauseDaemonRig) awaitPasses() {
 	time.Sleep(2 * pauseRigTick)
 }
 
-// awaitFullSweep waits until one whole pass of the daemon's sweep has run since the call
-// (supervision.reconcileOrphans, which decides the update rounds): two more passes have begun,
-// each with its runtime's ReconcileOrphans, and passes run one after another, so the first of them
-// read the clock after the call and has ended. A check that the sweep replaced
-// nothing reads what that pass did not do.
+// awaitFullSweep waits until one whole pass of the daemon's orphan sweep has run since the call
+// (supervision.reconcileOrphans, which makes no update round's decision): two more passes have
+// begun, each with its runtime's ReconcileOrphans, and passes run one after another, so the first
+// of them read the clock after the call and has ended. A check that the sweep launched nothing
+// reads what that pass did not do. A check of what the update rounds did not do waits for
+// awaitFullPodUpdateWalk instead.
 func (r *pauseDaemonRig) awaitFullSweep() {
 	r.t.Helper()
 	before := len(r.rt.CallsOf("ReconcileOrphans"))
 	r.eventually("a whole pass of the daemon's sweep after this moment", func() bool {
 		return len(r.rt.CallsOf("ReconcileOrphans")) >= before+2
+	})
+}
+
+// awaitFullPodUpdateWalk waits until one whole walk of the daemon's pod-update scheduler has run
+// since the call, with every replacement it started ended (schedulePodUpdates): of two walks the
+// scheduler logged complete after the call, the second began after the call, and each logs how
+// many replacements are active once it has started them, so zero on the last one means every
+// replacement those walks started has finished its record and posted its ends. A check that the
+// walk replaced nothing reads what that walk did not do.
+func (r *pauseDaemonRig) awaitFullPodUpdateWalk() {
+	r.t.Helper()
+	since := r.mark()
+	r.eventually("a whole pod-update walk after this moment with no replacement running", func() bool {
+		walks, settled := 0, false
+		for _, line := range r.linesAfter(since, "supervise: pod update scheduling pass completed") {
+			if line["mode"] != "walk" {
+				continue
+			}
+			walks++
+			active, ok := line["activeReplacements"].(float64)
+			settled = ok && active == 0
+		}
+		return walks >= 2 && settled
 	})
 }
 

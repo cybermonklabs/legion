@@ -51,8 +51,8 @@ type sweepWalk struct {
 	anew      []string
 }
 
-// walkSweep parses the non-test Go files of dir, finds the loop of the minute sweep (the function
-// sweep, whose statement `<list>, err := s.sweepClaims(ctx)` names the list) and follows the list
+// walkSweep parses the non-test Go files of dir, finds the loop of a sweep (the function sweep,
+// whose statement `<list>, err := s.sweepClaims(ctx)` names the list) and follows the list
 // into each function of dir it is handed to, through every function that hands it on.
 func walkSweep(t *testing.T, dir, sweep string) sweepWalk {
 	t.Helper()
