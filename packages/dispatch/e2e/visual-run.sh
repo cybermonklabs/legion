@@ -197,6 +197,26 @@ fi
 # would otherwise be the container's 64 MB /dev/shm. `--user` keeps every file the run writes -
 # a new baseline, a diff, a trace - owned by the person who ran it, and `HOME=/tmp` gives that
 # uid, which the image has no home for, a writable one.
+# The control seam of INFRA-8090's rows-md 216, on its two control commits alone: under
+# VISUAL_RUN_PROBE, the review's own `docker run` below runs that node script in Playwright's
+# place, every argument before Playwright's CLI unchanged, and this script ends with its status.
+if [ -n "${VISUAL_RUN_PROBE:-}" ]; then
+  docker() {
+    probe_kept=""
+    for probe_arg in "$@"; do
+      shift
+      [ -z "$probe_kept" ] || continue
+      if [ "$probe_arg" = node_modules/@playwright/test/cli.js ]; then
+        probe_kept=1
+        set -- "$@" "$VISUAL_RUN_PROBE"
+      else
+        set -- "$@" "$probe_arg"
+      fi
+    done
+    command docker "$@"
+    exit "$?"
+  }
+fi
 status=0
 # shellcheck disable=SC2086
 docker run --rm --network host --ipc=host --user "$(id -u):$(id -g)" \
