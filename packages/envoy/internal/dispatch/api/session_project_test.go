@@ -399,9 +399,12 @@ func TestTheSessionsListIgnoresTheTokensExpiry(t *testing.T) {
 // approve grant names no project (cipher/oauth's grantApprove drops the sign-in's projects), and
 // the broker mints a new one through the grant's life, each newer by `iat` than the tokens that
 // carry the session's real list. recordSessionProject therefore skips it as it skips a read-only
-// credential, and the session keeps the project and the list its ordinary token wrote.
+// credential, and the session keeps the list its ordinary token wrote.
 //
-// The recorder runs where a broker token is resolved (brokerTokenActor), before the route's own
+// The ordinary token is the person-scoped token of the same session, the box's own, which the
+// approve-only token stands beside in production; it is not a named token, so the control that
+// stops recordSessionProject for named tokens leaves this test's first write in place. The
+// recorder runs where a broker token is resolved (brokerTokenActor), before the route's own
 // approve-only refusal, so the route the token is presented on decides nothing here.
 //
 // Control: `credential.ApproveOnly` taken out of recordSessionProject's skip empties the
@@ -412,14 +415,15 @@ func TestAnApproveOnlyTokenLeavesTheSessionsListAlone(t *testing.T) {
 	seedSessionProjects(t, rig.database, brokerTestProject)
 	minted := time.Now().Truncate(time.Second)
 
-	named := liveNamedToken(rig.caller.jkt)
-	named.IssuedAt = brokerIssuedAt(minted)
-	rig.broker.Says("named-token", named)
-	presentWhoami(t, rig.brokerTokenRig, rig.caller, "named-token")
+	ordinary := personScopedTokenAnswer(rig.caller.jkt)
+	ordinary.Projects = []string{brokerTestProject}
+	ordinary.IssuedAt = brokerIssuedAt(minted)
+	rig.broker.Says(rig.person, ordinary)
+	presentWhoami(t, rig.brokerTokenRig, rig.caller, rig.person)
 	row, ok := readSessionRow(t, rig.database, brokerTestSession)
-	if !ok || row.project == nil || *row.project != brokerTestProject || !slices.Equal(row.listed, []string{brokerTestProject}) {
-		t.Fatalf("after the ordinary token's request %s holds project %v and listed %v (a row: %t), want %s and [%s]",
-			brokerTestSession, row.project, row.listed, ok, brokerTestProject, brokerTestProject)
+	if !ok || !slices.Equal(row.listed, []string{brokerTestProject}) || row.at == nil {
+		t.Fatalf("after the person-scoped token's request %s lists %v at %v (a row: %t), want [%s]",
+			brokerTestSession, row.listed, row.at, ok, brokerTestProject)
 	}
 
 	approve := approveOnlyAnswer(rig.caller.jkt)
@@ -431,13 +435,13 @@ func TestAnApproveOnlyTokenLeavesTheSessionsListAlone(t *testing.T) {
 	case !ok:
 		t.Fatalf("the approve-only token's request (answered %d) left %s no row at all", response.Code, brokerTestSession)
 	case !slices.Equal(after.listed, []string{brokerTestProject}):
-		t.Errorf("after the approve-only token's request (answered %d) %s lists %v, want the ordinary token's list [%s]: a token of no project writes no list",
+		t.Errorf("after the approve-only token's request (answered %d) %s lists %v, want the person-scoped token's list [%s]: a token of no project writes no list",
 			response.Code, brokerTestSession, after.listed, brokerTestProject)
-	case after.project == nil || *after.project != brokerTestProject:
-		t.Errorf("after the approve-only token's request (answered %d) %s holds project %v, want %s",
-			response.Code, brokerTestSession, after.project, brokerTestProject)
-	case after.at == nil || row.at == nil || !after.at.Equal(*row.at):
-		t.Errorf("the approve-only token's request moved %s's listed_at from %v to %v, want it where the ordinary token left it",
+	case (after.project == nil) != (row.project == nil) || (after.project != nil && *after.project != *row.project):
+		t.Errorf("the approve-only token's request (answered %d) changed %s's project from %v to %v",
+			response.Code, brokerTestSession, row.project, after.project)
+	case after.at == nil || !after.at.Equal(*row.at):
+		t.Errorf("the approve-only token's request moved %s's listed_at from %v to %v, want it where the person-scoped token left it",
 			brokerTestSession, row.at, after.at)
 	}
 }
