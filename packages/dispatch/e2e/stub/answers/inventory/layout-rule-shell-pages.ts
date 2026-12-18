@@ -6,8 +6,8 @@
 import { DELIVERY_SETTINGS, PIPELINE_JOB_NAMES, SEED_ACTOR } from "../../../delivery-fixture";
 import { ANSWERS_TITLE, STRESS_TITLE } from "../../../layout-seed-texts";
 import { WORKSPACE_TITLES } from "../../../workspace-texts";
-import { askThread, myAgreements, myAnswers } from "../builders/asks";
 import { artifactText } from "../builders/artifacts";
+import { askThread, myAgreements, myAnswers } from "../builders/asks";
 import {
   agentTokens,
   credentialCapabilities,
