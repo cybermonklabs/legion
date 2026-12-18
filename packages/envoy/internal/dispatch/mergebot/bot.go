@@ -176,6 +176,9 @@ type Bot struct {
 	// bot's App at each head its sweeps reached (sweepHeads), so a sweep that one step's lease
 	// cannot finish goes on at the next.
 	sweep map[string]map[string]headSweep
+	// otherApp holds, for each repository, the App other than MergeBotApp that landingAllowed last
+	// warned the bot's writes post as, so it warns once for each such App, not at each step.
+	otherApp map[string]int64
 }
 
 // StagingBuilder builds a staging chain and pushes or deletes its refs through the worker.
