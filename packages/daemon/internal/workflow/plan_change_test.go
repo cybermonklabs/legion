@@ -895,7 +895,7 @@ func TestAHeldTasksGrammarSurvivesBootAndLegacyComparisonUsesItsBoundSnapshot(t 
 	} {
 		stale := ownersPlan(t, root.Key, root.Generation, 5, task)
 		stale.Held, stale.HeldTexts = intake.HeldPlanOf(fact.Plan), []intake.HeldTaskText{acquired}
-		_, err := intake.ApplyFact(t.Context(), pool, "api", id, stale, engine, admissionStub{})
+		_, err := intake.ApplyFact(t.Context(), countedFixturePool(pool), "api", id, stale, engine, admissionStub{})
 		if err == nil || !strings.Contains(err.Error(), "was not read for its stored text") || processed(t, pool, id) {
 			t.Fatalf("stale acquisition %+v = %v, processed=%t; want no comparison fact accepted", acquired, err, processed(t, pool, id))
 		}
