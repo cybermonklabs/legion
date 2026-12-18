@@ -41,10 +41,10 @@ Every view of the store runs as its definer, the login the migrations ran as (`D
 - `legion_reader`, which every tailnet member reads as, reads `events.legion_schema_versions`, the typed tables of the daemons', GitHub's, the CI and the listener's lanes, and Dispatch's rows only through `events.dispatch_events_public`, `events.dispatch_records_public` and `events.bus_freshness`. It reads neither `events.bus`, `events.bus_in`, `events.dispatch_events`, `events.dispatch_records` nor `events.project_visibility`.
 - `legion_dispatch_reader` reads every table and view below with Dispatch's read limits: 5 s, 2 threads, 2 GB of memory, 200 MB read and 100,000 result rows a query, and a query past one of them fails. A query of that role may lower a limit; it can neither raise one nor take it away by setting it to 0, which ClickHouse reads as no limit. Dispatch filters each of its reads by the viewer's projects.
 
-The private rule: a Dispatch-sourced row reaches `legion_reader` only when its `project_key` is not empty and `events.project_visibility` does not mark the project private, by the visibility of the project's newest event that states one.
-A row of no project is left out, since nothing in it says who may read it.
-A project the store has seen no visibility of reads as public. Dispatch's one-time history fill writes every existing project's current visibility into `events.project_visibility`, so a project made private before the store read the bus reads as private from the fill on.
-`events.bus_freshness` leaves out a Dispatch-sourced row by the same rule, a row of no project included, and any other row whose project is marked private. It counts the rows of the GitHub, CI and listener lanes, which name no project, because it carries no subject and no body, only counts and times for each stream, lane and minute: such a row's count says nothing of a private project.
+The private rule: a Dispatch-sourced row reaches `legion_reader` only when `events.project_visibility` marks its project public, by the project's row with the greatest (`event_id`, `is_snapshot`).
+A project the store holds no visibility of is left out until a row marks it public, so the window before Dispatch's first boot snapshot shows nothing of a private project; a row of no project is left out too, since nothing in it says who may read it.
+At each boot, once the migrations apply, Dispatch reads every project's visibility and stores it as a snapshot row (`is_snapshot` 1, `telemetry.Run`). It reads them in one REPEATABLE READ, READ ONLY transaction, each project with Hp, the id of the newest of its `project.created` and `project.access_changed` events that transaction sees, 0 for none, as the row's `event_id`. Hp is the project's own, not the log's newest id: Dispatch's event ids are not in commit order, but each write of a project's visibility takes the project's lock before it takes its event's id, so the project's visibility events are in commit order, and a change the read did not see carries an id above Hp and outranks the snapshot when it lands.
+`events.bus_freshness` leaves out a Dispatch-sourced row of no project and any row whose project is marked private, and counts the rest. It counts the rows of the GitHub, CI and listener lanes, which name no project, because it carries no subject and no body, only counts and times for each stream, lane and minute: such a row's count says nothing of a private project.
 
 ## What a deployment must provide
 
@@ -287,22 +287,24 @@ Its rows come on `notifications.envoy.refused_message_end.<session>`, which the 
 
 ### events.project_visibility
 
-Each project's visibility as Dispatch's events state it: `project.created`'s row and every `project.access_changed` carry the visibility after the write.
-It is a ReplacingMergeTree on the project keeping the row of the newest event id; read the newest with `argMax(visibility, event_id)` or `FINAL`.
+Each project's visibility: a stream row (`is_snapshot` 0) for each of Dispatch's events that state it, `project.created`'s row and every `project.access_changed`, which carry the visibility after the write; and a snapshot row (`is_snapshot` 1) for each project at each Dispatch boot, at the project's Hp (see "Who reads what").
+A project's visibility is that of its row with the greatest (`event_id`, `is_snapshot`): read it with `argMax(visibility, (event_id, is_snapshot))`.
+It is a ReplacingMergeTree ordered by (`project_key`, `event_id`, `is_snapshot`), so a snapshot row and a stream row of one id are two rows no merge folds, and the same snapshot stored twice is one.
 `legion_reader` does not read it; the views below do.
 
 | Column | Type | Meaning |
 | --- | --- | --- |
 | `project_key` | `String` | The project's key. |
 | `visibility` | `LowCardinality(String)` | `public` or `private`. |
-| `event_id` | `UInt64` | Dispatch's id of the event that stated it; the newest one decides. |
-| `written_at` | `DateTime64(3, 'UTC')` | When the store wrote the event's bus row. |
+| `event_id` | `UInt64` | For a stream row, Dispatch's id of the event that stated it; for a snapshot row, the project's Hp. |
+| `is_snapshot` | `UInt8` | 1 for a row of a boot snapshot, 0 for a row of an event; at one `event_id` the snapshot row decides. |
+| `written_at` | `DateTime64(3, 'UTC')` | When the store wrote the event's bus row, or the snapshot row. |
 
 ## Views
 
 ### events.dispatch_events_public
 
-`events.dispatch_events`' rows under the private rule: a row whose `project_key` is not empty and not marked private. `legion_reader` reads Dispatch's events here.
+`events.dispatch_events`' rows under the private rule: a row of a project marked public. `legion_reader` reads Dispatch's events here.
 Until ClickHouse merges the table under it, the view can hold an event twice: count an event once with `uniqExact(event_id)`, or keep one row of each with `LIMIT 1 BY event_id`.
 
 | Column | Type | Meaning |
@@ -344,7 +346,7 @@ Until ClickHouse merges the table under it, the view can hold an event twice: co
 
 ### events.bus_freshness
 
-How fresh the store is, with no subject and no body: one row for each stream, lane and minute that typed rows were written in, with their count and newest `written_at`. It reads the typed tables, each of which keeps its bus row's `written_at`. It leaves out a Dispatch-sourced row under the private rule, a row of no project included, and any other row whose project is marked private; a row of the GitHub, CI or listener lanes, which name no project, is counted, since a count of a stream, lane and minute says nothing of a private project. A copy the bus delivered twice counts twice until ClickHouse merges it.
+How fresh the store is, with no subject and no body: one row for each stream, lane and minute that typed rows were written in, with their count and newest `written_at`. It reads the typed tables, each of which keeps its bus row's `written_at`. It leaves out a Dispatch-sourced row of no project and any row whose project is marked private, and counts the rest; a row of the GitHub, CI or listener lanes, which name no project, is counted, since a count of a stream, lane and minute says nothing of a private project. A copy the bus delivered twice counts twice until ClickHouse merges it.
 
 | Column | Type | Meaning |
 | --- | --- | --- |

@@ -2,7 +2,10 @@ package telemetry
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
 	"log/slog"
+	"strings"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/clock"
@@ -26,25 +29,47 @@ type Config struct {
 // Enabled reports whether the deployment configures ClickHouse.
 func (c Config) Enabled() bool { return c.URL != "" }
 
-// The log lines of a run: the store at the embedded set's newest version, and a run that did not
-// get there, which says Dispatch serves on. DISPATCH_CLICKHOUSE_URL's description quotes
-// FailedLine, which cmd/dispatch's settings test holds it to.
+// The log lines of a run: the store at the embedded set's newest version; the boot snapshot of
+// each project's visibility stored; and a run that did not get there, which says Dispatch serves
+// on. DISPATCH_CLICKHOUSE_URL's description quotes FailedLine, which cmd/dispatch's settings test
+// holds it to, and Dispatch's boot test reads SnapshotLine.
 const (
-	currentLine = "dispatch: the ClickHouse event store is at its newest migration"
-	FailedLine  = "dispatch: the ClickHouse migrations did not all apply; Dispatch serves without the event store and tries again"
+	currentLine  = "dispatch: the ClickHouse event store is at its newest migration"
+	SnapshotLine = "dispatch: the ClickHouse event store holds each project's visibility as of this boot"
+	FailedLine   = "dispatch: the ClickHouse migrations did not all apply; Dispatch serves without the event store and tries again"
 )
 
-// Run applies the migrations through lock until a run applies every one (Migrate), pausing retry
-// on clk between two runs that fail, and returns then or when ctx ends. Dispatch's boot starts it
-// in the background once its Postgres migrations have run, so a ClickHouse that is down, slow or
-// refusing never stops the boot: each failed run is one ERROR line, and everything else serves.
-func Run(ctx context.Context, cfg Config, lock Lock, clk clock.Clock, retry time.Duration) {
+// Visibility is one project's visibility as Dispatch's boot reads it: the project's key, public or
+// private, and EventID, the id of the newest of the project's events that state its visibility
+// (project.created, project.access_changed) the read saw, 0 for none. A project's events of
+// visibility are in commit order, since each write of it takes the project's lock before it takes
+// its event's id, so a change the read did not see carries an id above EventID and outranks the
+// snapshot in events.project_visibility.
+type Visibility struct {
+	Project, Visibility string
+	EventID             uint64
+}
+
+// Run applies the migrations through lock until a run applies every one (Migrate), then stores
+// what snapshot reads, each project's visibility as of this boot, as a snapshot row of
+// events.project_visibility (StoreSnapshot); a run whose migrations, snapshot read or insert fails
+// pauses retry on clk and runs again, and Run returns once a run does both or when ctx ends.
+// Dispatch's boot starts it in the background once its Postgres migrations have run, so a
+// ClickHouse that is down, slow or refusing never stops the boot: each failed run is one ERROR
+// line, and everything else serves.
+func Run(ctx context.Context, cfg Config, lock Lock, snapshot func(context.Context) ([]Visibility, error), clk clock.Clock, retry time.Duration) {
 	client := NewClient(cfg.URL, cfg.Schema)
 	for {
 		applied, err := Migrate(ctx, client, lock)
 		if err == nil {
 			slog.Info(currentLine, "applied", applied)
-			return
+			var projects []Visibility
+			if projects, err = snapshot(ctx); err != nil {
+				err = fmt.Errorf("read each project's visibility: %w", err)
+			} else if err = StoreSnapshot(ctx, client, projects); err == nil {
+				slog.Info(SnapshotLine, "projects", len(projects))
+				return
+			}
 		}
 		if ctx.Err() != nil {
 			return
@@ -54,4 +79,33 @@ func Run(ctx context.Context, cfg Config, lock Lock, clk clock.Clock, retry time
 			return
 		}
 	}
+}
+
+// snapshotRow is one row of events.project_visibility as StoreSnapshot inserts it.
+type snapshotRow struct {
+	ProjectKey string `json:"project_key"`
+	Visibility string `json:"visibility"`
+	EventID    uint64 `json:"event_id"`
+	IsSnapshot uint8  `json:"is_snapshot"`
+}
+
+// StoreSnapshot inserts projects into events.project_visibility as snapshot rows (is_snapshot 1),
+// in one insert; none is no insert.
+func StoreSnapshot(ctx context.Context, client *Client, projects []Visibility) error {
+	if len(projects) == 0 {
+		return nil
+	}
+	var rows strings.Builder
+	for _, project := range projects {
+		row, err := json.Marshal(snapshotRow{ProjectKey: project.Project, Visibility: project.Visibility, EventID: project.EventID, IsSnapshot: 1})
+		if err != nil {
+			return err
+		}
+		rows.Write(row)
+		rows.WriteByte('\n')
+	}
+	if err := client.Exec(ctx, "INSERT INTO events.project_visibility (project_key, visibility, event_id, is_snapshot) FORMAT JSONEachRow\n"+rows.String()); err != nil {
+		return fmt.Errorf("store each project's visibility: %w", err)
+	}
+	return nil
 }

@@ -451,18 +451,22 @@ func privateRowsSeen(t *testing.T, store *telemetrytest.Store) int {
 	return seen
 }
 
-// The private rule (REFERENCE.md). Project PV is made private (project.access_changed carrying
-// visibility private), then PV has an issue event and a record, project PB has an issue event and
-// a record, and an issue event of no project is published, each through the outbox's route. Each
-// reaches events.bus and its typed table; legion_reader reads PB's event and record in the public
-// views and reads nothing of PV and nothing of the row of no project there; and events.bus_freshness
-// counts, for the dispatch lane, PB's rows alone, with PB's newest written_at, though PV's rows were
-// written later. Control: dispatch_events_public rewritten without its private filter shows
-// legion_reader PV's rows, so the private check can fail.
+// The private rule (REFERENCE.md). Project PB is marked public (project.access_changed carrying
+// visibility public) and has an issue event and a record; then project PV is made private and has
+// an issue event and a record, and an issue event of no project is published, each through the
+// outbox's route. Each reaches events.bus and its typed table; legion_reader reads PB's event and
+// record in the public views and reads nothing of PV and nothing of the row of no project there;
+// and events.bus_freshness counts, for the dispatch lane, PB's rows alone, with PB's newest
+// written_at, though PV's rows were written later. Control: dispatch_events_public rewritten
+// without its visibility filter shows legion_reader PV's rows, so the private check can fail.
 func TestAPrivateProjectsRowsReachNoViewLegionReaderReads(t *testing.T) {
 	store := migratedStore(t)
 	issue := map[string]any{"changed": []string{"status"}, "status": "in_progress"}
-	for _, publish := range []telemetrytest.Publish{dispatchEvent(t, 9101, "PB", "PB-1", "issue.updated", issue), dispatchRecord(t, 9102, "PB", "PB-1")} {
+	for _, publish := range []telemetrytest.Publish{
+		dispatchEvent(t, 9100, "PB", "", "project.access_changed", model.ProjectAccessEventPayload{Project: "PB", Change: model.AccessVisibilityChanged, Visibility: model.ProjectPublic}),
+		dispatchEvent(t, 9101, "PB", "PB-1", "issue.updated", issue),
+		dispatchRecord(t, 9102, "PB", "PB-1"),
+	} {
 		telemetrytest.Direct(t, store, publish)
 	}
 	store.Settle(t)
@@ -476,14 +480,14 @@ func TestAPrivateProjectsRowsReachNoViewLegionReaderReads(t *testing.T) {
 	}
 	store.Settle(t)
 
-	if stored := count(t, store, "SELECT uniqExact(JSONExtractString(body, 'source_event_id')) FROM events.bus WHERE JSONExtractString(body, 'source_event_id') IN ('9101', '9102', '9201', '9202', '9203', '9301')"); stored != 6 {
-		t.Fatalf("events.bus holds %d of the 6 events published, want each", stored)
+	if stored := count(t, store, "SELECT uniqExact(JSONExtractString(body, 'source_event_id')) FROM events.bus WHERE JSONExtractString(body, 'source_event_id') IN ('9100', '9101', '9102', '9201', '9202', '9203', '9301')"); stored != 7 {
+		t.Fatalf("events.bus holds %d of the 7 events published, want each", stored)
 	}
-	if typed := count(t, store, "SELECT uniqExact(event_id) FROM events.dispatch_events WHERE event_id IN (9101, 9201, 9202, 9301)") +
-		count(t, store, "SELECT uniqExact(event_id) FROM events.dispatch_records WHERE event_id IN (9102, 9203)"); typed != 6 {
-		t.Fatalf("the typed tables hold %d of the 6 events, want each, so a view's want of a row is its filter's doing", typed)
+	if typed := count(t, store, "SELECT uniqExact(event_id) FROM events.dispatch_events WHERE event_id IN (9100, 9101, 9201, 9202, 9301)") +
+		count(t, store, "SELECT uniqExact(event_id) FROM events.dispatch_records WHERE event_id IN (9102, 9203)"); typed != 7 {
+		t.Fatalf("the typed tables hold %d of the 7 events, want each, so a view's want of a row is its filter's doing", typed)
 	}
-	if visibility := store.Query(t, telemetrytest.Admin, "SELECT argMax(visibility, event_id) FROM events.project_visibility WHERE project_key = 'PV'"); visibility != model.ProjectPrivate {
+	if visibility := store.Query(t, telemetrytest.Admin, "SELECT argMax(visibility, (event_id, is_snapshot)) FROM events.project_visibility WHERE project_key = 'PV'"); visibility != model.ProjectPrivate {
 		t.Fatalf("events.project_visibility gives PV %q, want private", visibility)
 	}
 	if seen := privateRowsSeen(t, store); seen != 0 {
@@ -514,6 +518,60 @@ func TestAPrivateProjectsRowsReachNoViewLegionReaderReads(t *testing.T) {
 	}
 	if seen := privateRowsSeen(t, store); seen == 0 {
 		t.Errorf("control: with dispatch_events_public's private filter removed, legion_reader reads no row of PV, so the private check cannot fail")
+	}
+}
+
+// knownRowsSeen counts what legion_reader reads of project NV's events in dispatch_events_public.
+func knownRowsSeen(t *testing.T, store *telemetrytest.Store) int {
+	t.Helper()
+	answer := store.Query(t, telemetrytest.Reader, "SELECT count() FROM events.dispatch_events_public WHERE project_key = 'NV'")
+	seen, err := strconv.Atoi(answer)
+	if err != nil {
+		t.Fatalf("legion_reader's count of NV's rows answered %q", answer)
+	}
+	return seen
+}
+
+// The views keep a project out until its visibility is known, and a project's newest visibility
+// row decides it, by (event_id, is_snapshot). Project NV has an issue event and no visibility row:
+// legion_reader reads none of it, though the event is in events.dispatch_events. A boot snapshot
+// row marking NV public at event 9400 (telemetry.StoreSnapshot) lets legion_reader read it; NV's
+// stream row of an earlier change, private at 9300, does not outrank the snapshot; and NV made
+// private by a change at 9500, above the snapshot's id, keeps it out again. The first check is the
+// fail-closed rule's control: with no row the view shows nothing, so the reads after the snapshot
+// show rows the snapshot let in.
+func TestTheViewsKeepAProjectOutUntilItsVisibilityIsKnown(t *testing.T) {
+	store := migratedStore(t)
+	issue := map[string]any{"changed": []string{"status"}, "status": "in_progress"}
+	telemetrytest.Direct(t, store, dispatchEvent(t, 9401, "NV", "NV-1", "issue.updated", issue))
+	store.Settle(t)
+	if typed := count(t, store, "SELECT count() FROM events.dispatch_events WHERE event_id = 9401"); typed == 0 {
+		t.Fatalf("events.dispatch_events holds no row of NV's event, so the view's want of it is not its filter's doing")
+	}
+	if seen := knownRowsSeen(t, store); seen != 0 {
+		t.Errorf("legion_reader reads %d rows of NV, whose visibility the store does not hold, want none", seen)
+	}
+
+	if err := telemetry.StoreSnapshot(t.Context(), store.Client(telemetrytest.Schema), []telemetry.Visibility{{Project: "NV", Visibility: model.ProjectPublic, EventID: 9400}}); err != nil {
+		t.Fatalf("store NV's snapshot row: %v", err)
+	}
+	if snapshot := store.Query(t, telemetrytest.Admin, "SELECT visibility, event_id, is_snapshot FROM events.project_visibility WHERE project_key = 'NV'"); snapshot != "public\t9400\t1" {
+		t.Fatalf("events.project_visibility holds %q for NV, want the snapshot row public at 9400", snapshot)
+	}
+	if seen := knownRowsSeen(t, store); seen == 0 {
+		t.Errorf("legion_reader reads no row of NV after the snapshot marked it public")
+	}
+
+	telemetrytest.Direct(t, store, dispatchEvent(t, 9300, "NV", "", "project.access_changed", model.ProjectAccessEventPayload{Project: "NV", Change: model.AccessVisibilityChanged, Visibility: model.ProjectPrivate}))
+	store.Settle(t)
+	if seen := knownRowsSeen(t, store); seen == 0 {
+		t.Errorf("legion_reader reads no row of NV after a change older than the snapshot (9300 < 9400) made it private: the older change outranks the snapshot")
+	}
+
+	telemetrytest.Direct(t, store, dispatchEvent(t, 9500, "NV", "", "project.access_changed", model.ProjectAccessEventPayload{Project: "NV", Change: model.AccessVisibilityChanged, Visibility: model.ProjectPrivate}))
+	store.Settle(t)
+	if seen := knownRowsSeen(t, store); seen != 0 {
+		t.Errorf("legion_reader reads %d rows of NV after a change newer than the snapshot (9500 > 9400) made it private, want none", seen)
 	}
 }
 

@@ -66,8 +66,11 @@ func (state *startupState) startLateBackgroundLoops() {
 	// background and on a key of their own (store.WithClickHouseMigrationKey), so a ClickHouse
 	// that is down or refuses a statement holds neither the boot nor the Postgres migrations, and
 	// a failed run is tried again every telemetry.RetryInterval while everything else serves.
+	// Once they apply, each project's visibility as of this boot (projectVisibilities) is stored
+	// beside them, so the store's views read every project, not only those a change has named
+	// since the store began reading the bus.
 	if boot.ClickHouse.Enabled() {
-		go telemetry.Run(ctx, boot.ClickHouse, database.WithClickHouseMigrationKey, clock.Real(), telemetry.RetryInterval)
+		go telemetry.Run(ctx, boot.ClickHouse, database.WithClickHouseMigrationKey, projectVisibilities(database.Pool), clock.Real(), telemetry.RetryInterval)
 	}
 	// Shutdown joins the warm-up before closing the pool it reads.
 	background.WarmCommentLists()

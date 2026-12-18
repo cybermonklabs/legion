@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -13,12 +14,14 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"gopkg.in/yaml.v3"
 
 	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -237,7 +240,7 @@ func TestRunTriesAgainUntilARunAppliesEveryMigration(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		Run(context.Background(), Config{URL: server.URL, Schema: Login{User: "legion_schema"}}, fake.lock, clock.Real(), time.Millisecond)
+		Run(context.Background(), Config{URL: server.URL, Schema: Login{User: "legion_schema"}}, fake.lock, noProjects, clock.Real(), time.Millisecond)
 	}()
 	testwait.Receive(t, "Run to return once a run applies every migration", done)
 	fake.mu.Lock()
@@ -260,7 +263,7 @@ func TestRunReturnsWhenItsContextEnds(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		Run(ctx, Config{URL: server.URL, Schema: Login{User: "legion_schema"}}, fake.lock, clock.Real(), time.Hour)
+		Run(ctx, Config{URL: server.URL, Schema: Login{User: "legion_schema"}}, fake.lock, noProjects, clock.Real(), time.Hour)
 	}()
 	testwait.Until(t, "Run's first run to fail", func() (int, bool) {
 		fake.mu.Lock()
@@ -269,6 +272,65 @@ func TestRunReturnsWhenItsContextEnds(t *testing.T) {
 	})
 	cancel()
 	testwait.Receive(t, "Run to return once its context ended", done)
+}
+
+// noProjects is a boot snapshot of a Dispatch that holds no project.
+func noProjects(context.Context) ([]Visibility, error) { return nil, nil }
+
+// Once a run applies every migration, Run reads the boot snapshot and inserts each project's
+// visibility into events.project_visibility as a snapshot row (is_snapshot 1), in one insert after
+// the migrations, and logs SnapshotLine with the count. A snapshot read that fails, and an insert
+// ClickHouse refuses, are each a failed run: FailedLine, and the run again after retry, the
+// migrations and the read with it. Controls: the first read fails and the first insert is refused,
+// so a Run that stopped at either would log no SnapshotLine and insert no row.
+func TestRunStoresTheBootSnapshotAfterTheMigrations(t *testing.T) {
+	// Not parallel: it reads Run's lines through the process's default logger.
+	var logged logtest.Recorder
+	logtest.SetDefault(t, &logged)
+	fake := &fakeClickHouse{failAt: "INSERT INTO events.project_visibility", failures: 1}
+	server := httptest.NewServer(fake)
+	t.Cleanup(server.Close)
+	var reads atomic.Int32
+	snapshot := func(context.Context) ([]Visibility, error) {
+		if reads.Add(1) == 1 {
+			return nil, errors.New("the test's first read fails")
+		}
+		return []Visibility{{Project: "PB", Visibility: "public", EventID: 7}, {Project: "PV", Visibility: "private", EventID: 0}}, nil
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		Run(context.Background(), Config{URL: server.URL, Schema: Login{User: "legion_schema"}}, fake.lock, snapshot, clock.Real(), time.Millisecond)
+	}()
+	testwait.Receive(t, "Run to return once a run stores the snapshot", done)
+	if got := reads.Load(); got != 3 {
+		t.Errorf("Run read the snapshot %d times, want 3: after a failed read and after a refused insert, each once", got)
+	}
+	fake.mu.Lock()
+	statements := slices.Clone(fake.statements)
+	fake.mu.Unlock()
+	want := "INSERT INTO events.project_visibility (project_key, visibility, event_id, is_snapshot) FORMAT JSONEachRow\n" +
+		`{"project_key":"PB","visibility":"public","event_id":7,"is_snapshot":1}` + "\n" +
+		`{"project_key":"PV","visibility":"private","event_id":0,"is_snapshot":1}` + "\n"
+	if last := statements[len(statements)-1]; last != want {
+		t.Errorf("Run's last statement is %q, want the snapshot's insert %q", last, want)
+	}
+	recorded := map[string]int{}
+	var projects int64
+	for _, record := range logged.Records() {
+		recorded[record.Message]++
+		if record.Message == SnapshotLine {
+			record.Attrs(func(attr slog.Attr) bool {
+				if attr.Key == "projects" {
+					projects = attr.Value.Int64()
+				}
+				return true
+			})
+		}
+	}
+	if recorded[FailedLine] != 2 || recorded[SnapshotLine] != 1 || projects != 2 {
+		t.Errorf("Run logged %d FailedLine, %d SnapshotLine with projects=%d; want 2, 1 and 2", recorded[FailedLine], recorded[SnapshotLine], projects)
+	}
 }
 
 // A refused statement's error carries ClickHouse's exception code.

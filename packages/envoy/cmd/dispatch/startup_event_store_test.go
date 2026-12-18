@@ -1,0 +1,105 @@
+package main
+
+import (
+	"context"
+	"testing"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
+)
+
+// The boot snapshot reads each project at its own newest visibility event, so a change in flight
+// as it reads outranks it once it lands. P and Q are public. A first transaction takes P's lock as
+// the API does and makes P private, which takes event id x and does not commit; a second makes Q
+// private and commits, at y > x. The snapshot then reads P public at an id below x, and Q private
+// at y; P's change, once it commits, carries x, above P's snapshot row. Control: the log's newest
+// id a read in the snapshot's moment sees is y or above, so a snapshot stamped with it would carry
+// an id above x for P and outrank P's change: the hazard is reached.
+func TestTheBootSnapshotReadsEachProjectAtItsOwnVisibilityEvent(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database := storetest.Open(t)
+	if _, err := database.Pool.Exec(ctx, `
+		insert into people (email, member_kind) values ('olga@example.com', 'full');
+		insert into projects (key, name, default_assignee, owner) values
+			('P', 'P', 'olga@example.com', 'olga@example.com'),
+			('Q', 'Q', 'olga@example.com', 'olga@example.com');
+	`); err != nil {
+		t.Fatalf("seed two public projects: %v", err)
+	}
+	by := model.Actor{Kind: "user", ID: "olga@example.com"}
+
+	inFlight, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer inFlight.Rollback(ctx)
+	if _, err := access.LockForAccessWrite(ctx, inFlight, "P", "", ""); err != nil {
+		t.Fatalf("take P's lock: %v", err)
+	}
+	_, x, err := access.SetVisibility(ctx, inFlight, events.NewBroker(), "P", model.ProjectPrivate, by)
+	if err != nil {
+		t.Fatalf("make P private in the open transaction: %v", err)
+	}
+
+	committed, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer committed.Rollback(ctx)
+	_, y, err := access.SetVisibility(ctx, committed, events.NewBroker(), "Q", model.ProjectPrivate, by)
+	if err != nil {
+		t.Fatalf("make Q private: %v", err)
+	}
+	if err := committed.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if y.ID <= x.ID {
+		t.Fatalf("Q's change took id %d, not above P's in-flight %d, so the in-flight case is not reached", y.ID, x.ID)
+	}
+
+	snapshot, err := projectVisibilities(database.Pool)(ctx)
+	if err != nil {
+		t.Fatalf("read the boot snapshot: %v", err)
+	}
+	newest := newestEventID(t, database.Pool.BeginTx)
+	if err := inFlight.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	read := map[string]telemetry.Visibility{}
+	for _, project := range snapshot {
+		read[project.Project] = project
+	}
+	if p := read["P"]; p.Visibility != model.ProjectPublic || p.EventID >= uint64(x.ID) {
+		t.Errorf("the snapshot reads P %q at event %d, want public at an id below its in-flight change's %d", p.Visibility, p.EventID, x.ID)
+	}
+	if q := read["Q"]; q.Visibility != model.ProjectPrivate || q.EventID != uint64(y.ID) {
+		t.Errorf("the snapshot reads Q %q at event %d, want private at its change's %d", q.Visibility, q.EventID, y.ID)
+	}
+	if newest < y.ID || newest <= x.ID {
+		t.Errorf("control: the log's newest id the snapshot's moment sees is %d, not at least Q's %d above P's in-flight %d, so a snapshot stamped with it would not outrank P's change", newest, y.ID, x.ID)
+	}
+	t.Logf("P's in-flight change took %d, Q's %d; the snapshot read P public at %d and Q private at %d; the log's newest visible id was %d", x.ID, y.ID, read["P"].EventID, read["Q"].EventID, newest)
+}
+
+// newestEventID is the newest event id a REPEATABLE READ transaction begun now sees.
+func newestEventID(t *testing.T, begin func(context.Context, pgx.TxOptions) (pgx.Tx, error)) int64 {
+	t.Helper()
+	ctx := context.Background()
+	tx, err := begin(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	var newest int64
+	if err := tx.QueryRow(ctx, `select coalesce(max(id), 0) from events`).Scan(&newest); err != nil {
+		t.Fatal(err)
+	}
+	return newest
+}

@@ -488,16 +488,21 @@ WHERE stream = 'ENVOY_NOTIFICATIONS'
     AND session_id != ''
     AND stream_seq > 0;
 
--- Each project's visibility, from the Dispatch events that state it: project.created's row and
--- every project.access_changed carry the project's visibility after the write. The row of the
--- newest event id stays, so a project made private and then public again reads public.
+-- Each project's visibility: a stream row (is_snapshot 0) from each Dispatch event that states it,
+-- project.created's row and every project.access_changed, which carry the visibility after the
+-- write; and a snapshot row (is_snapshot 1) for each project at each Dispatch boot, its visibility
+-- read with the id of the newest of those events the read saw (telemetry.Run). A project's
+-- visibility is that of its row with the greatest (event_id, is_snapshot). The sort key holds
+-- both, so a snapshot row and a stream row of one id are two rows no merge folds, and the same
+-- snapshot taken twice is one.
 CREATE TABLE IF NOT EXISTS events.project_visibility (
     project_key String,
     visibility LowCardinality(String),
     event_id UInt64,
-    written_at DateTime64(3, 'UTC')
-) ENGINE = ReplicatedReplacingMergeTree(event_id)
-ORDER BY project_key
+    is_snapshot UInt8 DEFAULT 0,
+    written_at DateTime64(3, 'UTC') DEFAULT now64(3, 'UTC')
+) ENGINE = ReplicatedReplacingMergeTree
+ORDER BY (project_key, event_id, is_snapshot)
 SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, replicated_deduplication_window = 0;
 
 CREATE MATERIALIZED VIEW IF NOT EXISTS events.project_visibility_mv TO events.project_visibility
@@ -512,42 +517,41 @@ WHERE type IN ('project.created', 'project.access_changed')
     AND project_key != ''
     AND visibility IN ('public', 'private');
 
--- The Dispatch-sourced rows legion_reader reads: a row of a project no event has marked private.
--- A row of no project is left out too, since nothing in it says who may read it (its owner and
--- parties are empty until the bus carries them). A project whose visibility the store never saw
--- reads as public.
+-- The Dispatch-sourced rows legion_reader reads: a row of a project marked public. A project the
+-- store holds no visibility of is left out until a row marks it public, so the window before the
+-- first boot snapshot shows nothing of a private project; a row of no project is left out too,
+-- since nothing in it says who may read it (its owner and parties are empty until the bus carries
+-- them).
 CREATE VIEW IF NOT EXISTS events.dispatch_events_public
 DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
 SELECT event_id, type, project, issue_key, artifact_id, actor_kind, actor_id, issued_at, payload, subject, project_key, owner, parties, written_at
 FROM events.dispatch_events
-WHERE project_key != ''
-    AND project_key NOT IN (
-        SELECT project_key FROM events.project_visibility
-        GROUP BY project_key
-        HAVING argMax(visibility, event_id) = 'private');
+WHERE project_key IN (
+    SELECT project_key FROM events.project_visibility
+    GROUP BY project_key
+    HAVING argMax(visibility, (event_id, is_snapshot)) = 'public');
 
 CREATE VIEW IF NOT EXISTS events.dispatch_records_public
 DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
 SELECT event_id, type, project, issue_key, actor_kind, actor_id, issued_at, payload, subject, project_key, owner, parties, written_at
 FROM events.dispatch_records
-WHERE project_key != ''
-    AND project_key NOT IN (
-        SELECT project_key FROM events.project_visibility
-        GROUP BY project_key
-        HAVING argMax(visibility, event_id) = 'private');
+WHERE project_key IN (
+    SELECT project_key FROM events.project_visibility
+    GROUP BY project_key
+    HAVING argMax(visibility, (event_id, is_snapshot)) = 'public');
 
 -- The store's freshness: for each stream, lane (the subject's second part, the one lane each typed
 -- table's view reads) and minute, how many typed rows were written and the newest written_at. It
 -- carries no subject and no body, only those counts and times, so it leaves out a Dispatch-sourced
--- row as the views above do, a row of no project included, and any other row whose project is
--- marked private, and counts the rows of the GitHub, CI and listener lanes, which name no project:
--- a count of a stream, lane and minute says nothing of a private project.
+-- row of no project and any row whose project is marked private, and counts the rest, the rows of
+-- the GitHub, CI and listener lanes, which name no project, among them: a count of a stream, lane
+-- and minute says nothing of a private project.
 CREATE VIEW IF NOT EXISTS events.bus_freshness
 DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
 WITH private_projects AS (
     SELECT project_key FROM events.project_visibility
     GROUP BY project_key
-    HAVING argMax(visibility, event_id) = 'private'
+    HAVING argMax(visibility, (event_id, is_snapshot)) = 'private'
 )
 SELECT
     stream,
