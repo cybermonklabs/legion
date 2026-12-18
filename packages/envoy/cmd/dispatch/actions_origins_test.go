@@ -66,6 +66,7 @@ func TestDispatchActionsTokensUseOnlyCurrentOrigins(t *testing.T) {
 		claims["job_workflow_ref"] = claims["workflow_ref"]
 		claims["sha"], claims["workflow_sha"], claims["job_workflow_sha"] = commit, commit, commit
 		claims["run_id"], claims["run_attempt"], claims["check_run_id"] = "73", "1", "97"
+		claims["repository_id"], claims["repository_owner_id"] = "8801", "8802"
 		claims["runner_environment"], claims["base_ref"], claims["head_ref"] = "github-hosted", "", ""
 		return issuer.Mint(t, signing, claims)
 	}
@@ -103,8 +104,10 @@ failing_example:
 		w.WriteHeader(http.StatusCreated)
 		fmt.Fprint(w, `{"token":"ghs_fake_77","expires_at":"2099-01-01T00:00:00Z"}`)
 	})
+	// The repository's ids, which the results route reads once through the App and holds each
+	// token's repository_id and repository_owner_id to.
 	mux.HandleFunc("GET /repos/"+repository, func(w http.ResponseWriter, _ *http.Request) {
-		fmt.Fprintf(w, `{"full_name":%q,"default_branch":"main"}`, repository)
+		fmt.Fprintf(w, `{"full_name":%q,"default_branch":"main","id":8801,"owner":{"id":8802}}`, repository)
 	})
 	mux.HandleFunc("GET /repos/"+repository+"/check-runs/97", func(w http.ResponseWriter, _ *http.Request) {
 		fmt.Fprintf(w, `{"id":97,"name":"go-checks","head_sha":%q,"status":"in_progress"}`, commit)

@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -29,12 +30,13 @@ import (
 //
 // A set of the default repository also records GitHub's ids of it and of its owner, read through
 // the App before the write (defaultRepositoryIDs), as the project's row of project_default_repo_ids.
-// The results route holds a CI job's GitHub Actions token to them, so a repository another account
-// registers under the same `owner/name` writes no result (recordActionsTokenResult). Where GitHub
-// does not answer, the default is set all the same: a new repository gets no row, which the results
-// route fills through the App at its first write (fillDefaultRepositoryIDs), and a set of the
-// repository the project holds already keeps the row it holds. A set of the same repository while
-// GitHub answers records ids by hand, for a project whose fill failed:
+// The results route holds a CI job's GitHub Actions token to them (recordActionsTokenResult), so
+// once they are recorded a repository another account registers under the same `owner/name` writes
+// no result. Where GitHub does not answer, the default is set all the same: a new repository gets
+// no row, which the results route fills from the App's first read at its first write
+// (fillDefaultRepositoryIDs), so a takeover of the name before that read would be recorded as the
+// repository; a set of the repository the project holds already keeps the row it holds. A set of
+// the same repository while GitHub answers records ids by hand, for a project whose fill failed:
 //
 //	dispatch api --method PUT --path /api/v1/projects/<KEY>/default-repository --body '{"repo":"<owner>/<name>"}'
 
@@ -133,21 +135,35 @@ func (s *server) readRepositoryIDs(ctx context.Context, repo string) (githubapp.
 
 // fillDefaultRepositoryIDs records, once, the ids of project's default repository, repo, and of
 // its owner, read through the App (readRepositoryIDs), for a project that holds none, and answers
-// the ids the project holds after the write (specresults.FillDefaultRepositoryIDs). A read that
-// fails, a Dispatch with no App, or a project that no longer defaults to repo is 409
-// DEFAULT_REPOSITORY_IDS_NOT_RECORDED, naming the set that records them by hand.
+// the ids the project holds after the write (specresults.FillDefaultRepositoryIDs, under the
+// project's owner lock a set takes too). The read comes before that lock is taken, so no lock is
+// held across a call to GitHub.
+//
+// Its refusals: a Dispatch with no GitHub App, which can read no ids, so it writes no result of a
+// GitHub Actions token, is 409 DEFAULT_REPOSITORY_IDS_NOT_RECORDED saying so; GitHub refusing the
+// App the read for good (its 403 or 404, a repository the App is not installed on, or a suspended
+// installation) is the same 409, naming the set that records the ids by hand once GitHub answers;
+// any other failure of the read is GitHub not answering, 503 REPOSITORY_IDS_UNREADABLE, which asks
+// for the write again, as every other unanswered read of the route does (githubUnanswered), and the
+// next write reads again; and a project that no longer defaults to repo is the 409 naming the set.
 func (s *server) fillDefaultRepositoryIDs(ctx context.Context, project, repo string) (*githubapp.RepositoryIDs, error) {
 	byHand := fmt.Sprintf(`record them by hand with a set of the same default repository while GitHub answers: dispatch api --method PUT --path /api/v1/projects/%s/default-repository --body '{"repo":"%s"}'`, project, repo)
+	noApp := errorf(apicode.DefaultRepositoryIDsNotRecorded,
+		"Dispatch holds no GitHub ids of %s, the default repository of project %s, and has no GitHub App to read them with, so it cannot tell this token's repository from another of the same name: a Dispatch with no GitHub App writes no result of a GitHub Actions token",
+		repo, project)
 	if s.deps.GitHub == nil {
-		return nil, errorf(apicode.DefaultRepositoryIDsNotRecorded,
-			"Dispatch holds no GitHub ids of %s, the default repository of project %s, and has no GitHub App to read them with, so it cannot tell this token's repository from another of the same name: %s",
-			repo, project, byHand)
+		return nil, noApp
 	}
 	read, err := s.readRepositoryIDs(ctx, repo)
-	if err != nil {
+	switch {
+	case errors.Is(err, githubapp.ErrNoAppKey):
+		return nil, noApp
+	case errors.Is(err, githubapp.ErrRepositoryUnreadable), errors.Is(err, githubapp.ErrNoInstallation), errors.Is(err, githubapp.ErrInstallationSuspended):
 		return nil, errorf(apicode.DefaultRepositoryIDsNotRecorded,
-			"Dispatch holds no GitHub ids of %s, the default repository of project %s, and its GitHub App's read of them failed (%v), so it cannot tell this token's repository from another of the same name: %s",
+			"Dispatch holds no GitHub ids of %s, the default repository of project %s, and GitHub refuses its GitHub App the read of them (%v), so it cannot tell this token's repository from another of the same name: %s",
 			repo, project, err, byHand)
+	case err != nil:
+		return nil, githubUnanswered("the GitHub ids of "+repo+", the default repository of project "+project, apicode.RepositoryIDsUnreadable, err)
 	}
 	recorded, err := specresults.FillDefaultRepositoryIDs(ctx, s.deps.Store.Pool, project, repo, read)
 	if err != nil {

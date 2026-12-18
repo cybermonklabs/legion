@@ -1654,6 +1654,7 @@ go_test(
         "project_controller_recheck_test.go",
         "project_controller_test.go",
         "project_default_assignee_test.go",
+        "project_default_repo_ids_test.go",
         "project_default_repository_test.go",
         "project_gated_steps_test.go",
         "project_proven_sessions_test.go",

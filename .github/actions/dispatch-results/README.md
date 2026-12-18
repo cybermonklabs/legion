@@ -16,9 +16,11 @@ Add a new item next to the item it belongs with, never at the end of a list unle
 The action asks GitHub for a token of the job with GitHub's default audience, since it reads only the token's claims, and reads the job's check run.
 It reads the workflow file at the token's `job_workflow_sha`, and where the check run's `head_sha` holds `.dispatch/spec`, the spec files there, then lists the checks of the job with `packages/envoy/cmd/spec-check`.
 Dispatch accepts a result only for that mapped job and that check run's `head_sha`.
-It also holds the token to the project's default repository by the GitHub ids of the repository and its owner, the token's `repository_id` and `repository_owner_id`, so a repository another account registers under the same name writes nothing.
+It also holds the token to the project's default repository by the GitHub ids of the repository and its owner, the token's `repository_id` and `repository_owner_id`.
 Dispatch records those ids when the default repository is set, and for a project that holds none, as every project does after the release that adds them, reads them once through its own GitHub App at the job's first write.
-Where that read fails, each write is refused with `DEFAULT_REPOSITORY_IDS_NOT_RECORDED`, and a set of the same default repository while GitHub answers records the ids by hand:
+Once they are recorded, a repository another account registers under the same name writes nothing; a takeover of the name before that first read is recorded as the repository.
+Where GitHub refuses the App that read, or Dispatch has no App, each write is refused with `DEFAULT_REPOSITORY_IDS_NOT_RECORDED`; where GitHub does not answer, with `REPOSITORY_IDS_UNREADABLE`, and the job's next write reads again.
+With an App, a set of the same default repository while GitHub answers records the ids by hand:
 
 ```sh
 dispatch api --method PUT --path /api/v1/projects/<KEY>/default-repository --body '{"repo":"<owner>/<name>"}'

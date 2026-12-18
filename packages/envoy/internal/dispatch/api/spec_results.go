@@ -185,10 +185,12 @@ const actionsResultWorkflow = ".github/workflows/ci.yaml"
 //     repository and its owner (403 REPOSITORY_ID_NOT_THE_PROJECTS naming both ids): recorded when
 //     a person set the default, or, for a project with none, read once through Dispatch's own
 //     GitHub App, the identity it reads pull requests with, at this first write and stored
-//     (fillDefaultRepositoryIDs; 409 DEFAULT_REPOSITORY_IDS_NOT_RECORDED where that read fails,
-//     naming the command that records them by hand). A token's own claims never supply them, and
-//     once recorded they are never read of GitHub again, so a repository another account later
-//     registers under the same name writes no result (project_default_repository.go);
+//     (fillDefaultRepositoryIDs; 409 DEFAULT_REPOSITORY_IDS_NOT_RECORDED with no App or where
+//     GitHub refuses the App that read, naming the command that records them by hand; 503
+//     REPOSITORY_IDS_UNREADABLE where GitHub does not answer it). A token's own claims never
+//     supply them, and once recorded they are never read of GitHub again, so from then on a
+//     repository another account registers under the same name writes no result; a takeover of
+//     the name before the first read is recorded as the repository (project_default_repository.go);
 //   - on pull_request, the token's base_ref is the repository's default branch, which Dispatch
 //     reads of GitHub (403 PULL_REQUEST_BASE_NOT_DEFAULT, an empty base_ref among them; 403
 //     DEFAULT_BRANCH_NOT_SHOWN or 503 DEFAULT_BRANCH_UNREADABLE where GitHub refuses that read or

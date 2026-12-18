@@ -5610,7 +5610,7 @@ The release before this one runs its pass each second beside this one, and reads
 Migration `20261218051747_project_default_repo_ids` creates `project_default_repo_ids`, one row a project: the default repository the ids were read for, and GitHub's ids of that repository and of the account that owns it.
 A read takes the row only where its repository is still the project's default repository.
 A set of the default repository reads both ids through Dispatch's GitHub App and writes the row in its transaction; a project with no row, every project after the migration among them, gets one at the results route's first write of a CI job's GitHub Actions token, read once through the same App (`specresults.FillDefaultRepositoryIDs`).
-The results route holds each such token's `repository_id` and `repository_owner_id` to the row, so a repository another account registers under the same name writes no result.
+The results route holds each such token's `repository_id` and `repository_owner_id` to the row, so once the row is recorded a repository another account registers under the same name writes no result; a takeover of the name before the App's first read is recorded as the repository.
 A table of its own, not columns of `projects`, whose `ALTER` would take `ACCESS EXCLUSIVE` on a relation long reads hold; it has no foreign key to `projects`, whose creation would take `SHARE ROW EXCLUSIVE` there, and a project is never deleted.
 The migration reads no GitHub, writes no row and takes no lock on an existing relation, and the release before this one neither reads nor writes the table.
 

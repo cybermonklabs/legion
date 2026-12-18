@@ -26,6 +26,7 @@ go_library(
 go_test(
     name = "specresults_test",
     srcs = [
+        "default_repo_ids_test.go",
         "main_test.go",
         "specresults_test.go",
     ],
@@ -35,6 +36,8 @@ go_test(
     deps = [
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/architecture/notes",
+        "//packages/envoy/internal/dispatch/githubapp",
+        "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/storetest",
     ],
 )

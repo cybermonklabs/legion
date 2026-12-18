@@ -7,9 +7,10 @@
 --
 -- A set of the default repository reads both ids through Dispatch's GitHub App and writes the row
 -- in its transaction. A project with no row, every project after this migration among them, gets
--- one at the results route's first write of a CI job's GitHub Actions token, read once through the
--- same App; the route holds each such token's repository_id and repository_owner_id to the row, so
--- a repository another account later registers under the same name writes no result.
+-- one at the results route's first write of a CI job's GitHub Actions token, from the same App's
+-- first read; the route holds each such token's repository_id and repository_owner_id to the row.
+-- Once a row is recorded, a repository another account registers under the same name writes no
+-- result; a takeover of the name before the first read is recorded as the repository.
 --
 -- A table of its own, not columns of projects: adding a column takes ACCESS EXCLUSIVE on projects,
 -- which waits behind every read of the release that still serves while this one rolls, and holds

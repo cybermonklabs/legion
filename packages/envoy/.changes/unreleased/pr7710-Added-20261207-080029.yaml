@@ -9,7 +9,9 @@ body: |-
   name and by the GitHub ids of the repository and its owner (the token's `repository_id` and
   `repository_owner_id`), which Dispatch records when the default repository is set and, for a
   project with none, as every project has after this release's migration, reads once through its
-  own GitHub App at the first write and stores: a
+  own GitHub App at the first write and stores, so once they are recorded a repository another
+  account registers under the same name writes no result, and a takeover of the name before that
+  first read is recorded as the repository: a
   `pull_request`, `merge_group` or `schedule` run of `.github/workflows/ci.yaml`; a pull
   request's run only where the token's `base_ref` is the repository's default branch; its commit
   the `head_sha` of the job's check run (for a pull request, the pull request's head), and its
@@ -20,9 +22,11 @@ body: |-
   `ACTIONS_TOKEN_AUDIENCE`, `ACTIONS_TOKEN_EXPIRED`, `ACTIONS_TOKEN_INVALID`,
   `ACTIONS_ISSUER_UNAVAILABLE`, `RUN_EVENT_REFUSED` (a run of any other event, a
   `pull_request_review` run among them), `WORKFLOW_NOT_CI`, `REPOSITORY_ID_NOT_THE_PROJECTS`
-  (which names both ids), `DEFAULT_REPOSITORY_IDS_NOT_RECORDED` (the App could not read the ids;
-  its message names the set of the same default repository that records them by hand,
+  (which names both ids), `DEFAULT_REPOSITORY_IDS_NOT_RECORDED` (Dispatch has no GitHub App,
+  which writes no such result, or GitHub refuses the App the read of the ids; its message names
+  the set of the same default repository that records them by hand,
   `dispatch api --method PUT --path /api/v1/projects/<KEY>/default-repository --body '{"repo":"<owner>/<name>"}'`),
+  `REPOSITORY_IDS_UNREADABLE` (GitHub did not answer that read; the job writes again),
   `PULL_REQUEST_BASE_NOT_DEFAULT` (which names the base and the default branch, an empty
   `base_ref` of a `pull_request` token among them, with `DEFAULT_BRANCH_NOT_SHOWN` and
   `DEFAULT_BRANCH_UNREADABLE` where GitHub refuses or does not answer the read of the default
