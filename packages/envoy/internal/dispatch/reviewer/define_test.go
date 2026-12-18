@@ -67,7 +67,7 @@ func TestDefineAsksForTheWordsBeforeTheirMeaning(t *testing.T) {
 			stand := modeltest.New(t, modeltest.Rule{Reply: modeltest.Reply{
 				Text: `{"definitions":[{"words":"store","meaning":"The database that keeps the rows.","links":[]}]}`,
 			}})
-			if _, err := Define(t.Context(), newModel(stand.URL, "definer"), DefaultRules, askRecord(), []string{"store"}, Answer{}); err != nil {
+			if _, err := Define(t.Context(), newModel(stand.URL, "definer"), DefaultRules, askRecord(), []string{"store"}, Answer{}, nil); err != nil {
 				t.Fatal(err)
 			}
 			schema := sentSchema(t, stand.Requests()[0])
