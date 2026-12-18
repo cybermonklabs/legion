@@ -224,6 +224,27 @@ MODULES = {
         "Cores.Workflow.C5Starts",
         "Cores.Workflow.SettlePasses",
     ],
+    "Cores.Close.Faults.DropsUnknown": [
+        "Cores.Close.Guarantee",
+    ],
+    "Cores.Close.Faults.PersonsClose": [
+        "Cores.Close.Guarantee",
+    ],
+    "Cores.Close.Faults.ReadBeforeEntry": [
+        "Cores.Close.Guarantee",
+    ],
+    "Cores.Close.Guarantee": [
+        "Cores.Close.Wait",
+    ],
+    "Cores.Close.Strings": [
+        "Cores.Close.Types",
+        "Cores.Close.UnicodeTables",
+    ],
+    "Cores.Close.Types": [],
+    "Cores.Close.UnicodeTables": [],
+    "Cores.Close.Wait": [
+        "Cores.Close.Strings",
+    ],
     "Cores.Codec": [
         "Cores.Core",
     ],
