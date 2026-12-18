@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"testing"
 	"time"
 
@@ -58,6 +59,33 @@ func raceRoles(t *testing.T, cluster *testnats.Cluster, reg *Registry) *testnats
 	return race
 }
 
+// putFixture puts value under key in kv's bucket, a record a test lays down before the call it
+// tests, and returns its revision. It is sent as a fixture's request (testnats.AwaitReply): each
+// send waits readWait for its answer, through the bucket's jetstream handle under a context of
+// that span, and a send that drew none is sent again. On a bucket of three copies a write can draw
+// no answer at all: nats-server v2.15.4 answers nothing for a publish that reaches a copy that does
+// not lead the stream (processClusteredInboundMsg's refusal, which the stream's internalLoop
+// drops, stream.go:8767), nor for one whose proposal a change of leader drops before a quorum
+// holds it, and a move of the leader (testnats.Cluster.MoveStreamLeader) or an election on a
+// loaded machine is such a change. The legacy handle's one send waits for its answer until the
+// test's give-up (testnats.MaxWait), so a put lost that way held a row there: 44 minutes, then
+// "nats: timeout". A send again puts the same value, so one that landed unanswered changes nothing
+// a row reads but the revision, and the revision returned is that of the send answered.
+func putFixture(t *testing.T, what string, kv bus.KeyValue, key string, value []byte) uint64 {
+	t.Helper()
+	var revision uint64
+	if err := testnats.AwaitReply(t, "the put of "+what, func(wait time.Duration) error {
+		ctx, cancel := context.WithTimeout(context.Background(), wait)
+		defer cancel()
+		var err error
+		revision, err = kv.WatchHandle().Put(ctx, key, value)
+		return err
+	}); err != nil {
+		t.Fatalf("put %s: %v", what, err)
+	}
+	return revision
+}
+
 // Each conditional write of an interest record or a role claim that loses to a write of its key
 // still being replicated, on buckets of three copies, is read as the lost compare-and-swap it is,
 // as one that loses to a write already stored is: the bucket answers it 10164, which
@@ -74,11 +102,7 @@ func TestAWriteThatLosesToAReplicatingWriteIsALostRace(t *testing.T) {
 		if err != nil {
 			t.Fatalf("encode %s's record: %v", sessionID, err)
 		}
-		revision, err := reg.watcher.KV().Put(sessionID, value)
-		if err != nil {
-			t.Fatalf("put %s's record: %v", sessionID, err)
-		}
-		return row, value, revision
+		return row, value, putFixture(t, sessionID+"'s record", reg.watcher.KV(), sessionID, value)
 	}
 	// claim claims role for sessionID and returns once every copy of the role claims holds the
 	// claim, so the reads after it, which any copy may answer, read it.
@@ -246,9 +270,7 @@ func TestTheRoleReaperKeepsAClaimItCannotReadWhoseDeleteLosesToAReplicatingWrite
 	if err != nil {
 		t.Fatalf("encode the claim an earlier listener stored: %v", err)
 	}
-	if _, err := reg.roleKV.Legacy().Put(role, claim); err != nil {
-		t.Fatalf("store the %d-byte role: %v", len(role), err)
-	}
+	putFixture(t, fmt.Sprintf("the claim of the %d-byte role", len(role)), reg.roleKV, role, claim)
 	// The pass scans the bucket, which any copy may answer, so every copy holds the claim first.
 	cluster.AwaitReplicated(t, "KV_"+bus.RoleClaimBucket)
 	race := raceRoles(t, cluster, reg)
