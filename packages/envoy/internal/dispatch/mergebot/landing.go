@@ -50,29 +50,29 @@ func chainHead(chain []Staging) (Staging, bool) {
 	return Staging{}, false
 }
 
-// aheadMergedAsTested is whether follower s may enter GitHub's queue: its group ahead ended landed,
-// and main, as the window read it after that end, has the group ahead's tested tree. A group ahead
-// that merged another tree discards s, which the next selection rebuilds on the actual main; a
-// group ahead that ended any other way leaves s to the next DiscardFollowers.
-func (b *Bot) aheadMergedAsTested(ctx context.Context, s Staging) (bool, error) {
+// aheadMergedAsTested is whether follower s may go on once its group ahead ended: that group ended
+// landed, and main, as the window read it after that end, has the group ahead's tested tree. A group
+// ahead that merged another tree discards s (discarded), which the next selection rebuilds on the
+// actual main; a group ahead that ended any other way leaves s to the next DiscardFollowers.
+func (b *Bot) aheadMergedAsTested(ctx context.Context, s Staging) (merged, discarded bool, err error) {
 	ahead, found, err := b.Stagings.Staging(ctx, s.Repo, s.Ahead)
 	if err != nil || !found || ahead.EndedAt.IsZero() || !ahead.DiscardedAt.IsZero() ||
 		(ahead.Verdict != StagingPassed && ahead.Verdict != StagingLands) {
-		return false, err
+		return false, false, err
 	}
 	seen, found := b.latest[s.Repo]
 	if !found || seen.snapshot.BaseSHA == "" || seen.snapshot.BaseSHA == ahead.BaseSHA || !seen.evaluation.PassAt.After(ahead.EndedAt) {
-		return false, nil
+		return false, false, nil
 	}
 	if b.TreeGitHub == nil {
-		return false, errors.New("the merge bot has no tree read to compare main with the group ahead")
+		return false, false, errors.New("the merge bot has no tree read to compare main with the group ahead")
 	}
 	tree, err := b.TreeGitHub.CommitTree(ctx, s.Repo, seen.snapshot.BaseSHA)
 	if err != nil || tree == ahead.Tree {
-		return err == nil, err
+		return err == nil, false, err
 	}
-	_, err = b.Stagings.DiscardFollower(ctx, s.Repo, s.ID, fmt.Sprintf("the group ahead, staging %s, merged tree %s at %s, not its tested tree %s", ahead.ID, tree, seen.snapshot.BaseSHA, ahead.Tree))
-	return false, err
+	discarded, err = b.Stagings.DiscardFollower(ctx, s.Repo, s.ID, fmt.Sprintf("the group ahead, staging %s, merged tree %s at %s, not its tested tree %s", ahead.ID, tree, seen.snapshot.BaseSHA, ahead.Tree))
+	return false, discarded, err
 }
 
 func (b *Bot) landUnderLease(ctx context.Context, store QueueStore, reads QueueReads, writes QueueWrites, s Staging) error {
@@ -105,7 +105,7 @@ func (b *Bot) landUnderLease(ctx context.Context, store QueueStore, reads QueueR
 		return b.drainLanding(ctx, store, reads, writes, s, actions, queue)
 	}
 	if s.Ahead != uuid.Nil && len(actions) == 0 {
-		if merged, err := b.aheadMergedAsTested(ctx, s); err != nil || !merged {
+		if merged, _, err := b.aheadMergedAsTested(ctx, s); err != nil || !merged {
 			return err
 		}
 	}
