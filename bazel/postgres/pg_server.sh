@@ -122,10 +122,12 @@ timing() {
 # A cluster of an earlier start on this port (svcinit restarts a service under ibazel) is replaced:
 # initdb refuses a directory that is not empty. Its pg-<port>.started and pg_ready.sh's marker
 # pg-<port>.timed go with it, so the new server's first passing check writes its own lines.
-rm -rf -- "$data" "$data.started" "$data.timed"
+# Trial T2 only, never merged: the cluster lives on the test container's memory-backed /dev/shm.
+cluster=/dev/shm/pg-$PORT
+rm -rf -- "$cluster" "$data" "$data.started" "$data.timed"
 printf 'ci\n' >"$data.pwfile"
 began=$(now_us)
-if ! "$bin/initdb" -D "$data" -U postgres --pwfile="$data.pwfile" --auth-local=trust \
+if ! "$bin/initdb" -D "$cluster" -U postgres --pwfile="$data.pwfile" --auth-local=trust \
   --auth-host=scram-sha-256 -c scram_iterations="$scram_iterations" -c dynamic_shared_memory_type=mmap \
   -E UTF8 --locale=en_US.utf8 --no-sync --no-instructions >>"$log" 2>&1; then
   echo "pg_server.sh: initdb failed; its output is above, or in $log" >&2
@@ -139,7 +141,7 @@ timing initdb "$began"
 started=$(now_us)
 printf '%s %s\n' "$server" "$started" >"$data.started"
 
-exec "$bin/postgres" -D "$data" -p "$PORT" \
+exec "$bin/postgres" -D "$cluster" -p "$PORT" \
   -c listen_addresses=127.0.0.1 -c unix_socket_directories= \
   -c fsync=off -c full_page_writes=off -c synchronous_commit=off \
   -c max_connections=1055 -c max_prepared_transactions=10 -c shared_preload_libraries=pg_textsearch \
