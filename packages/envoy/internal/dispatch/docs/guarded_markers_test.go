@@ -232,6 +232,9 @@ func TestALoadDivertsAGuardedPartAndLandsItOnlyThroughTheJudgedLanding(t *testin
 
 // A page's collected deleted paragraph parks with its missing parent, then inserts nothing when
 // the predecessor lets it land. A stored-history load must make the same decision as the live room.
+// INFRA-9179 R1, R2 (LINUX-3245's parking kept): the guarded frame is answered 0 while it waits
+// unjudged, where #8370 answered 1; the predecessor's frame is answered 1, and the landing has the
+// room ask the page for its state again, which is answered 1.
 func TestAGuardedLandingCarryingACollectedDeletedBlockApplies(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -261,10 +264,12 @@ func TestAGuardedLandingCarryingACollectedDeletedBlockApplies(t *testing.T) {
 				t.Fatal("the guarded fixture carries no collected deleted paragraph")
 			}
 			page.sendSync(ygsync.EncodeUpdate(f.update))
-			page.readTheAnswers("the room's answer to the guarded page update")
+			// A 0 with no refusal ends nothing: read to the answer, with the socket open.
+			page.readUntil("the room's answer to the guarded page update", func() bool { return len(page.statuses) == page.answered })
+			guardedFrame := len(page.statuses) - 1
 			live := s.srv.GetDoc(room)
-			if page.ended != nil || page.statuses[len(page.statuses)-1] != 1 || live.PendingStats().Guarded == 0 {
-				t.Fatalf("the update did not park: statuses %v, close %v, pending %+v",
+			if page.ended != nil || page.statuses[guardedFrame] != 0 || live.PendingStats().Guarded == 0 {
+				t.Fatalf("the update was not answered 0 and parked: statuses %v, close %v, pending %+v",
 					page.statuses, page.ended, live.PendingStats())
 			}
 			waitForLandedAppends(t, s, room)
@@ -288,11 +293,12 @@ func TestAGuardedLandingCarryingACollectedDeletedBlockApplies(t *testing.T) {
 				}
 			}
 			page.sendSync(ygsync.EncodeUpdate(predecessor))
-			page.readTheAnswers("the room's answer to the predecessor")
-			if page.ended != nil || page.statuses[len(page.statuses)-1] != 1 || parksOrGuards(live) || !pageHolds(t, live, f.update) {
+			page.readUntil("the room's answer to the predecessor", func() bool { return len(page.statuses) > guardedFrame+1 })
+			if page.ended != nil || page.statuses[guardedFrame+1] != 1 || parksOrGuards(live) || !pageHolds(t, live, f.update) {
 				t.Fatalf("the room does not hold the landing: statuses %v, close %v, pending %+v, log %s",
 					page.statuses, page.ended, live.PendingStats(), logs.Lines("dispatch: refuse"))
 			}
+			page.requireResyncedTo1(guardedFrame+1, "the predecessor's landing of the guarded update")
 			waitForLandedAppends(t, s, room)
 			if guardedMarkerCount(t, s.store, room) != 0 {
 				t.Fatal("the accepted landing left guarded markers")
@@ -770,6 +776,50 @@ func TestTwoProcessesRefusingOnePartLogOnce(t *testing.T) {
 	if strings.Count(lines, "dispatch: refuse a parked part") != 1 || !strings.Contains(lines, room) || !strings.Contains(lines, "client=72") {
 		t.Fatalf("refusal logs: %s", lines)
 	}
+}
+
+// INFRA-9179 R1, R3 (LINUX-3245): two processes judge one guarded part, and the one whose insert of
+// the refusal loses still learns the refusal the winner committed (RefuseGuarded's refused, which
+// refuseGuardedLater adds to the room's instance won or not). Its room then refuses a later frame
+// of the refused client at once, with the refusal message, rather than take it as guarded, cut it
+// at its append and close the page with no message.
+func TestTheProcessThatLosesARefusalRefusesALaterFrameOfTheClientAtOnce(t *testing.T) {
+	t.Parallel()
+	db, _, room, f := storeGuardedHistory(t, true, false)
+	_, logger := testLogger(slog.LevelWarn)
+	winner := newTestServiceOnTo(t, db, logger)
+	loser := newTestServiceOnTo(t, storetest.SecondProcess(t, db), logger)
+	loser.settle = time.Hour
+	page := dialWritableStatusFramePage(t, newTestServer(t, loser).URL, room)
+	page.handshake()
+	items := []crdt.ID{{Client: f.client, Clock: f.clock}}
+	cause := &crdt.RefusedItemsError{Items: items, Cause: &pageUpdateRefusal{failures: []pageItemRefusal{{id: items[0], typ: "requirement", inserted: "bullet_list", rule: errors.New("membership")}}}}
+	type refusal struct {
+		won []crdt.ID
+		err error
+	}
+	for _, judge := range []struct {
+		name    string
+		service *Service
+		won     int
+	}{
+		{"the winning process's refusal", winner, 1},
+		{"the losing process's refusal", loser, 0},
+	} {
+		done := make(chan refusal, 1)
+		judge.service.afterGuardedRefusal = func(_ string, won []crdt.ID, err error) { done <- refusal{won, err} }
+		judge.service.refuseGuardedLater(room, items, cause)
+		if got := testwait.Receive(t, judge.name, done); got.err != nil || len(got.won) != judge.won {
+			t.Fatalf("%s won %v (%v), want %d refusals won", judge.name, got.won, got.err, judge.won)
+		}
+	}
+	answered := len(page.statuses)
+	page.sendSync(ygsync.EncodeUpdate(f.later))
+	if !page.readUntilEndWithin(resyncWait) {
+		t.Fatalf("the losing process's page was still open %s after a frame of the refused client (statuses %v)", resyncWait, page.statuses)
+	}
+	requireRefusedUpdateClose(t, page, answered)
+	requireRefusalMessage(t, page, f.client, f.clock)
 }
 
 func TestACompactionOfEitherBuildKeepsTheMarkersTrue(t *testing.T) {

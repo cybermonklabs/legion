@@ -28,7 +28,7 @@ func TestALaterFrameOfASuffixAnotherProcessRefusedIsRefused(t *testing.T) {
 		t.Run(fmt.Sprintf("refusal committed before the room loads=%t", before), func(t *testing.T) {
 			t.Parallel()
 			f := makeGuardedHistory(t, true)
-			database, room, service, url := openRoomRefusedElsewhere(t, f, before)
+			database, room, service, url := openRoomRefusedElsewhere(t, f, before, nil)
 			for attempt := 1; attempt <= 2; attempt++ {
 				page := dialWritableStatusFramePage(t, url, room)
 				page.handshake()
