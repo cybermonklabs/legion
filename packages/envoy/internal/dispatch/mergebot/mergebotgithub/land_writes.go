@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/brokertokens"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
@@ -109,8 +110,15 @@ func landProfile(workflows bool) string {
 	return brokertokens.GITHUB_MERGE_BOT_LAND
 }
 
+// placeholderLife bounds a placeholder's registration where its grant names no end: each write
+// registers its placeholder again, so the registration need only outlast one call, and an hour is
+// the life GitHub gives the installation token the proxy swaps in.
+const placeholderLife = time.Hour
+
 // write is a write's context to repo, carrying profile's grant (brokertokens.WithGrant), with
-// repo's owner and name and the grant's placeholder, which the call carries as its token.
+// repo's owner and name and the grant's placeholder, which the call carries as its token. The
+// placeholder is registered as a token of App 5341240's installation, so its calls are held,
+// recorded and counted under that installation, whose budget every profile spends.
 func (w LandWrites) write(ctx context.Context, repo, profile string) (context.Context, string, string, string, error) {
 	ctx, owner, name, err := botRepo(ctx, repo)
 	if err != nil {
@@ -120,6 +128,11 @@ func (w LandWrites) write(ctx context.Context, repo, profile string) (context.Co
 	if err != nil {
 		return ctx, "", "", "", err
 	}
+	expires := grant.ExpiresAt
+	if expires.IsZero() {
+		expires = time.Now().Add(placeholderLife)
+	}
+	w.client.RegisterInstallationToken(grant.Placeholder, brokertokens.WriterInstallationID, expires)
 	return brokertokens.WithGrant(ctx, grant), owner, name, grant.Placeholder, nil
 }
 
