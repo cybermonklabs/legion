@@ -263,7 +263,7 @@ const unit: Record<string, string> = {
     import { fresh } from './timings.ts?one'; import './reads';`,
   "p/web/types.ts": "export type T = 1;",
   "p/web/timings.ts": "export const fresh = 1;",
-  "p/web/reads.ts": `import { readFileSync } from "node:fs"; readFileSync("fixture.json");`,
+  "p/web/reads.ts": `import { readFileSync } from "node:fs"; readFileSync("web/fixture.json");`,
   "p/web/preload.ts": "export {};",
   "lib/package.json": JSON.stringify({
     name: "@w/lib",
@@ -349,7 +349,7 @@ test("a unit group walks the script a module runs by import.meta.dir and literal
 test("a declared reader that reads a file its declared reads do not name by a fixed path fails, naming both", () => {
   const more = (source: string) => (path: string) =>
     relative("/", path) === "p/web/reads.ts" ? source : readUnit(path);
-  const extra = `import { readFileSync } from "node:fs"; readFileSync("fixture.json");
+  const extra = `import { readFileSync } from "node:fs"; readFileSync("web/fixture.json");
     readFileSync(new URL("./b.json", import.meta.url));`;
   expect(() => groupInputs(unitRequest, "/", more(extra))).toThrow(
     "web/reads.ts reads p/web/b.json"
@@ -367,8 +367,65 @@ test("a declared reader that reads a file its declared reads do not name by a fi
   expect(groupInputs(declared, "/", more(extra))).toContain("p/web/b.json");
 });
 
+test("a directory a module lists is held only with every file of it declared; one that roots a fixed path needs that file", () => {
+  const more = (source: string) => (path: string) =>
+    relative("/", path) === "p/web/reads.ts" ? source : readUnit(path);
+  // The action holds two files in the directory the module lists.
+  const files = { "p/web/data/a.json": "x", "p/web/data/b.json": "x" };
+  const lists = `import { readdirSync } from "node:fs";
+    const DATA = new URL("./data/", import.meta.url); readdirSync(DATA);`;
+  const oneDeclared = {
+    ...unitRequest,
+    files,
+    reads: { "web/reads.ts": ["p/web/fixture.json", "p/web/data/a.json"] },
+  };
+  expect(() => groupInputs(oneDeclared, "/", more(lists))).toThrow(
+    "web/reads.ts lists p/web/data, and its entry names not p/web/data/b.json"
+  );
+  const allDeclared = {
+    ...oneDeclared,
+    reads: { "web/reads.ts": ["p/web/fixture.json", "p/web/data/a.json", "p/web/data/b.json"] },
+  };
+  expect(groupInputs(allDeclared, "/", more(lists))).toContain("p/web/data/b.json");
+  // A Glob's scan of the directory is a listing too.
+  const scans = `import { Glob } from "bun";
+    new Glob("*.json").scanSync({ cwd: join(import.meta.dir, "data") });`;
+  expect(() => groupInputs(oneDeclared, "/", more(scans))).toThrow("web/reads.ts lists p/web/data");
+  // The same directory only rooting one fixed path passes with that one file declared.
+  const roots = `import { readFileSync } from "node:fs";
+    const DATA = join(import.meta.dir, "data"); readFileSync(join(DATA, "a.json"));`;
+  expect(groupInputs(oneDeclared, "/", more(roots))).toContain("p/web/data/a.json");
+  // A one-level listing is held to the files directly in the directory, not those below it.
+  const nested = { ...oneDeclared, files: { ...files, "p/web/data/deeper/c.json": "x" } };
+  const allTop = {
+    ...nested,
+    reads: { "web/reads.ts": ["p/web/fixture.json", "p/web/data/a.json", "p/web/data/b.json"] },
+  };
+  expect(groupInputs(allTop, "/", more(lists))).toContain("p/web/data/b.json");
+  const recursive = `import { readdirSync } from "node:fs";
+    readdirSync(new URL("./data/", import.meta.url), { recursive: true });`;
+  expect(() => groupInputs(allTop, "/", more(recursive))).toThrow(
+    "its entry names not p/web/data/deeper/c.json"
+  );
+});
+
+test("a string literal a module gives a file call names a path from the tests' working directory", () => {
+  const more = (source: string) => (path: string) =>
+    relative("/", path) === "p/web/reads.ts" ? source : readUnit(path);
+  // The tests run in the package's directory, p: './hidden.json' is p/hidden.json.
+  const hidden = `import { existsSync, readFileSync } from "node:fs"; readFileSync("web/fixture.json");
+    if (existsSync("./hidden.json")) readFileSync("./hidden.json");`;
+  expect(() => groupInputs(unitRequest, "/", more(hidden))).toThrow(
+    "web/reads.ts reads p/hidden.json"
+  );
+  // A path outside the tree is no file of the copy.
+  const outside = `import { readFileSync } from "node:fs"; readFileSync("/proc/self/status");`;
+  expect(groupInputs(unitRequest, "/", more(outside))).toContain("p/web/reads.ts");
+});
+
 test("a unit group refuses a module that imports the file-system module under another name, undeclared", () => {
-  const aliased = `import { readFileSync as rf } from "node:fs"; rf("fixture.json");`;
+  // A computed path, so that only the reader check, not the fixed-path one, can refuse it.
+  const aliased = `import { readFileSync as rf } from "node:fs"; rf(process.env.FIXTURE ?? "");`;
   const read = (path: string) =>
     relative("/", path) === "p/web/reads.ts" ? aliased : readUnit(path);
   expect(() => groupInputs({ ...unitRequest, readers: [], reads: {} }, "/", read)).toThrow(

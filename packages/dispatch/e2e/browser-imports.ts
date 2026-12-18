@@ -474,11 +474,47 @@ export function harnessModules(e2e: string): string[] {
 export const READS_FILES =
   /\b(?:readFileSync|readdirSync|readFile|readdir|statSync|lstatSync|existsSync|cpSync|copyFileSync|createReadStream|spawnSync|execSync|execFileSync|spawn|execFile)\s*\(|\bBun\.(?:file|spawn|spawnSync|\$)\b|\bnew\s+Glob\s*\(|\bfrom\s+["'](?:node:)?(?:fs|fs\/promises|child_process)["']|\brequire\(\s*["'](?:node:)?(?:fs|fs\/promises|child_process)["']\s*\)/;
 
-/** The files a module names by a path its text fixes, absolute: `new URL("<path>",
- *  import.meta.url)` that names no module (a module URL is walked, as an import), and
- *  `join`/`resolve` of `import.meta.dir` (or `dirname`) with string literals alone. A unit
- *  closure holds such a file only where the module's declared reads or the closure name it. */
-export function literalReads(source: string, path: string): string[] {
+/** A path a module's text fixes, absolute, and whether the module lists it as a directory. */
+export interface LiteralRead {
+  readonly path: string;
+  /** A directory a listing call is given (readdir, opendir, a Glob's scan): its whole content is
+   *  read, so a closure holds it only with every file of it declared. */
+  readonly listed: boolean;
+  /** For a listed directory: whether the listing descends (`recursive: true`, a Glob's scan), so
+   *  that every file below it counts, and not only those directly in it. */
+  readonly recursive?: boolean;
+}
+
+/** The calls that list a directory they are given as their first argument. */
+const LISTS_DIRECTORY = ["readdirSync", "readdir", "opendirSync", "opendir"];
+
+/** The calls that read, test or open the file they are given as their first argument (and
+ *  `Bun.file`). */
+const READS_A_FILE = [
+  "readFileSync",
+  "readFile",
+  "existsSync",
+  "statSync",
+  "lstatSync",
+  "stat",
+  "lstat",
+  "accessSync",
+  "access",
+  "openSync",
+  "open",
+  "createReadStream",
+  "copyFileSync",
+  "copyFile",
+  "cpSync",
+];
+
+/** The paths a module's text fixes: `new URL("<path>", import.meta.url)` that names no module (a
+ *  module URL is walked, as an import is), `join`/`resolve` of `import.meta.dir` (or `dirname`, or
+ *  a `const` holding such a path) with string literals alone, and each such path a listing call or
+ *  a Glob's scan is given, which is `listed`. A unit closure holds a named file only where the
+ *  module's declared reads or the closure name it, and a listed directory only where they name
+ *  every file of it. */
+export function literalReads(source: string, path: string, cwd?: string): LiteralRead[] {
   const file = ts.createSourceFile(
     path,
     source,
@@ -487,45 +523,139 @@ export function literalReads(source: string, path: string): string[] {
     path.endsWith("x") ? ts.ScriptKind.TSX : ts.ScriptKind.TS
   );
   const here = dirname(path);
-  const found: string[] = [];
-  const isMetaDir = (node: TypeScript.Node): boolean =>
+  const found: LiteralRead[] = [];
+  const isMeta = (node: TypeScript.Node, names: readonly string[]): boolean =>
     ts.isPropertyAccessExpression(node) &&
-    ["dir", "dirname"].includes(node.name.text) &&
-    ts.isMetaProperty(node.expression) &&
-    node.expression.name.text === "meta";
-  const isMetaUrl = (node: TypeScript.Node | undefined): boolean =>
-    node !== undefined &&
-    ts.isPropertyAccessExpression(node) &&
-    node.name.text === "url" &&
+    names.includes(node.name.text) &&
     ts.isMetaProperty(node.expression) &&
     node.expression.name.text === "meta";
   const literal = (node: TypeScript.Node): string | undefined =>
     ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node) ? node.text : undefined;
-  function visit(node: TypeScript.Node): void {
+  const isModule = (named: string) => /\.(?:[cm]?[jt]sx?)$/.test(named);
+  const bindings = new Map<string, string>();
+  /** The absolute path an expression fixes, or undefined. */
+  const fixed = (node: TypeScript.Node | undefined): string | undefined => {
+    if (node === undefined) return undefined;
+    if (ts.isParenthesizedExpression(node)) return fixed(node.expression);
+    if (isMeta(node, ["dir", "dirname"])) return here;
+    if (ts.isIdentifier(node)) return bindings.get(node.text);
     if (
       ts.isNewExpression(node) &&
       ts.isIdentifier(node.expression) &&
       node.expression.text === "URL" &&
       node.arguments?.length === 2 &&
-      isMetaUrl(node.arguments[1])
+      isMeta(node.arguments[1]!, ["url"])
     ) {
       const named = literal(node.arguments[0]!);
-      if (named !== undefined && !/\.(?:[cm]?[jt]sx?)$/.test(named)) found.push(join(here, named));
+      return named === undefined ? undefined : join(here, named);
     }
     if (
       ts.isCallExpression(node) &&
       node.arguments.length > 1 &&
-      isMetaDir(node.arguments[0]!) &&
       ((ts.isIdentifier(node.expression) && ["join", "resolve"].includes(node.expression.text)) ||
         (ts.isPropertyAccessExpression(node.expression) &&
           ["join", "resolve"].includes(node.expression.name.text)))
     ) {
+      const base = fixed(node.arguments[0]);
       const parts = node.arguments.slice(1).map(literal);
-      if (parts.every((part) => part !== undefined)) {
-        const named = join(here, ...(parts as string[]));
-        // A module so named is walked, as an import is (dependencies).
-        if (!/\.(?:[cm]?[jt]sx?)$/.test(named)) found.push(named);
+      if (base === undefined || !parts.every((part) => part !== undefined)) return undefined;
+      return join(base, ...(parts as string[]));
+    }
+    return undefined;
+  };
+  // The names this module gives node:fs's calls (`import { readFileSync as rf }`) and its
+  // namespaces (`import * as fs`): a call is a file call only through one of them, so a
+  // `request.open("POST")` or a `menu.open("slash")` is none.
+  const fsCalls = new Map<string, string>();
+  const fsNamespaces = new Set<string>();
+  function bind(node: TypeScript.Node): void {
+    if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name)) {
+      const named = fixed(node.initializer);
+      if (named !== undefined) bindings.set(node.name.text, named);
+    }
+    if (
+      ts.isImportDeclaration(node) &&
+      ts.isStringLiteral(node.moduleSpecifier) &&
+      /^(?:node:)?fs(?:\/promises)?$/.test(node.moduleSpecifier.text) &&
+      node.importClause
+    ) {
+      const clause = node.importClause;
+      if (clause.name) fsNamespaces.add(clause.name.text);
+      const bound = clause.namedBindings;
+      if (bound && ts.isNamespaceImport(bound)) fsNamespaces.add(bound.name.text);
+      if (bound && ts.isNamedImports(bound)) {
+        for (const element of bound.elements) {
+          fsCalls.set(element.name.text, (element.propertyName ?? element.name).text);
+        }
       }
+    }
+    ts.forEachChild(node, bind);
+  }
+  bind(file);
+  function visit(node: TypeScript.Node): void {
+    // A path an expression fixes, where the expression is not itself a part of a longer one.
+    const named =
+      (ts.isNewExpression(node) || ts.isCallExpression(node)) && !ts.isIdentifier(node)
+        ? fixed(node)
+        : undefined;
+    if (named !== undefined && !isModule(named)) found.push({ path: named, listed: false });
+    if (ts.isCallExpression(node)) {
+      // The node:fs call this is, by the module's own name for it, if any.
+      const callee = ts.isIdentifier(node.expression)
+        ? (fsCalls.get(node.expression.text) ?? "")
+        : ts.isPropertyAccessExpression(node.expression) &&
+            ts.isIdentifier(node.expression.expression) &&
+            fsNamespaces.has(node.expression.expression.text)
+          ? node.expression.name.text
+          : "";
+      const method = ts.isPropertyAccessExpression(node.expression)
+        ? node.expression.name.text
+        : "";
+      // A string literal given straight to a file call names a path from the working directory
+      // the tests run in (`cwd`): a fixed path too. An absolute one (/proc, /dev/null) names no
+      // file of the tree, which a test reaches only from its working directory.
+      const direct = node.arguments[0] !== undefined ? literal(node.arguments[0]) : undefined;
+      const fromCwd =
+        direct !== undefined &&
+        cwd !== undefined &&
+        !direct.includes("://") &&
+        !direct.startsWith("/")
+          ? resolve(cwd, direct)
+          : undefined;
+      const isFile =
+        READS_A_FILE.includes(callee) ||
+        (method === "file" &&
+          ts.isPropertyAccessExpression(node.expression) &&
+          ts.isIdentifier(node.expression.expression) &&
+          node.expression.expression.text === "Bun");
+      if (isFile && fromCwd !== undefined) found.push({ path: fromCwd, listed: false });
+      let listedPath: string | undefined;
+      let recursive = false;
+      if (LISTS_DIRECTORY.includes(callee)) {
+        listedPath = fixed(node.arguments[0]) ?? fromCwd;
+        const options = node.arguments[1];
+        recursive =
+          options !== undefined &&
+          ts.isObjectLiteralExpression(options) &&
+          options.properties.some(
+            (property) =>
+              ts.isPropertyAssignment(property) &&
+              property.name.getText(file) === "recursive" &&
+              property.initializer.kind !== ts.SyntaxKind.FalseKeyword
+          );
+      }
+      if (["scan", "scanSync"].includes(method) && node.arguments[0] !== undefined) {
+        const argument = node.arguments[0];
+        listedPath = ts.isObjectLiteralExpression(argument)
+          ? fixed(
+              argument.properties
+                .filter(ts.isPropertyAssignment)
+                .find((property) => property.name.getText(file) === "cwd")?.initializer
+            )
+          : fixed(argument);
+        recursive = true;
+      }
+      if (listedPath !== undefined) found.push({ path: listedPath, listed: true, recursive });
     }
     ts.forEachChild(node, visit);
   }
@@ -605,26 +735,51 @@ export function groupInputs(request: ClosureRequest, root: string, read: Read): 
     }
     // Each file a module names by a fixed path is one its declared reads (or the closure) hold:
     // a declared reader that gains a read of another file fails here, rather than running on a
-    // key that does not hold the file.
+    // key that does not hold the file. A directory it lists is held only with every file of it the
+    // action holds declared; a directory that only roots fixed paths needs a declared file under it.
     const inClosure = new Set(closure);
+    const held = Object.keys(request.files);
     const unread: string[] = [];
     for (const path of closure) {
       if (!/\.(?:[cm]?[jt]sx?)$/.test(path)) continue;
-      const declared = request.reads[relative(packageDir, path)] ?? [];
-      for (const named of literalReads(read(path) ?? "", path)) {
+      const module = relative(packageDir, path);
+      const declared = new Set(request.reads[module] ?? []);
+      // The tests run in the package's directory (`bun run test:web` there).
+      for (const { path: named, listed, recursive } of literalReads(
+        read(path) ?? "",
+        path,
+        packageDir
+      )) {
         const file = relative(root, named);
-        // A directory (the root among them) is the module's own read only where its own entry
-        // names files under it: a module that lists or walks the directory names all of them
-        // (WEB_LANE), one that roots fixed paths there names those files (web/test-reads.bzl).
+        // A path outside the tree (/proc, /dev/null) is no file of any target's copy.
+        if (file.startsWith("..")) continue;
         const under = file === "" ? "" : `${file}/`;
+        if (listed) {
+          // A one-level listing reads the files directly in the directory; a recursive one, all.
+          const content = held.filter(
+            (name) =>
+              name.startsWith(under) && (recursive || !name.slice(under.length).includes("/"))
+          );
+          if (content.length === 0) {
+            unread.push(`${module} lists ${file}, of which the action holds no file`);
+            continue;
+          }
+          const missing = content.filter(
+            (name) => !declared.has(name) && !inClosure.has(join(root, name))
+          );
+          if (missing.length > 0) {
+            unread.push(`${module} lists ${file}, and its entry names not ${missing.join(", ")}`);
+          }
+          continue;
+        }
         if (
           inClosure.has(named) ||
-          declared.some(
+          [...declared].some(
             (entry) => entry === file || file.startsWith(`${entry}/`) || entry.startsWith(under)
           )
         )
           continue;
-        unread.push(`${relative(packageDir, path)} reads ${file}`);
+        unread.push(`${module} reads ${file}`);
       }
     }
     if (unread.length > 0) {

@@ -53,7 +53,8 @@ WEB_READS = {
     # Fixtures of this package.
     "web/src/api/issue-pages.test.ts": ["e2e/acceptance/**"],
     "web/src/features/dashboard/tiles.test.ts": ["e2e/dashboard-seed.ts", "web/src/features/dashboard/fixtures/**"],
-    "web/src/features/issue-page/page-words.test.ts": ["web/src/features/issue-page/page-words-*.ts"],
+    # It lists its own directory, one level (readdirSync of import.meta.dir), for its part files.
+    "web/src/features/issue-page/page-words.test.ts": ["web/src/features/issue-page/*"],
     "web/src/theme/built-css-tokens.test.ts": ["web/src/theme/fixtures/**"],
     # Its rows load the module each route entry names, by a path joined at run time: each is a
     # page route-table.tsx imports, which the closure holds already.
