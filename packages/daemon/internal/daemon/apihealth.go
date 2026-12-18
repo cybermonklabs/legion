@@ -83,9 +83,16 @@ func (p *apiHealthProbe) run(ctx context.Context) {
 	}
 }
 
+// probeAPIHealth keeps a connection pool of its own, cloned from http.DefaultTransport and closed
+// when supervision ends. A process that installed another RoundTripper there, as a test binary's
+// testtransport.Install does, probes over that RoundTripper as it is.
 func (s *supervision) probeAPIHealth() {
-	transport := http.DefaultTransport.(*http.Transport).Clone()
-	defer transport.CloseIdleConnections()
+	var transport http.RoundTripper = http.DefaultTransport
+	if base, ok := http.DefaultTransport.(*http.Transport); ok {
+		own := base.Clone()
+		defer own.CloseIdleConnections()
+		transport = own
+	}
 	probe := apiHealthProbe{health: s.supervisor.deps.ContactHealth, clock: s.plan.clock,
 		client: &http.Client{Transport: transport, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
 		url:    strings.TrimRight(s.cfg.DaemonURL, "/") + "/healthz", project: s.plan.project,

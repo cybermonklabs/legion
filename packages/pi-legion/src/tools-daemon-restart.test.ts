@@ -649,7 +649,15 @@ test.each(["ordinary", "check", "retro"] as const)(
             planReason: "Fit the work.",
           }
         : branch === "retro"
-          ? { summary: "Report.", verdict: "", planRating: 4, planReason: "Fit the work." }
+          ? {
+              summary: "Report.",
+              verdict: "",
+              planRating: 4,
+              planReason: "Fit the work.",
+              commit: COMMIT,
+              handoffId: HANDOFF_ID,
+              handoffVersion: 1,
+            }
           : {
               summary: "Report.",
               verdict: "fail",
