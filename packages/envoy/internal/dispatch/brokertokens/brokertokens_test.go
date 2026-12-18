@@ -401,11 +401,12 @@ func newHTTPOrigin(t *testing.T, rig *accountsessiontest.Rig) *httpOrigin {
 	return o
 }
 
-// gitCommand is git in dir with no configuration but its own.
+// gitCommand is git in dir with no configuration but its own: dir, a directory of the test's, is
+// its HOME too.
 func gitCommand(dir string, args ...string) *exec.Cmd {
 	cmd := exec.Command("git", args...)
 	cmd.Dir = dir
-	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + os.TempDir(), "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null",
+	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + dir, "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null",
 		"GIT_AUTHOR_NAME=test", "GIT_AUTHOR_EMAIL=test@example.com", "GIT_COMMITTER_NAME=test", "GIT_COMMITTER_EMAIL=test@example.com"}
 	return cmd
 }
