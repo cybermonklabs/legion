@@ -524,16 +524,15 @@ func (e *Engine) attestationJoined(ctx context.Context, tx pgx.Tx, issue record.
 	if err != nil {
 		return intake.Result{}, err
 	}
-	expected, ready := stored.JoinInputs(task.Task)
+	expected, ready := stored.ReadInputs(task.Task, evidence)
 	if !ready {
 		return intake.Result{Refusal: refused("ATTESTATION_STALE_READ", "an input is running").Refusal, Unspent: true}, nil
 	}
-	maps.Copy(expected, stored.NeededAttestationHeads(task.Task, evidence))
 	if !maps.Equal(expected, fact.SourceHeads) {
 		return intake.Result{Refusal: refused("ATTESTATION_STALE_READ", "the inputs changed during the ancestry read").Refusal, Unspent: true}, nil
 	}
 	for id, head := range fact.Inputs {
-		if id == "head:"+task.Task && head == task.JoinedHead {
+		if id == record.HeadReadKey(task.Task) && head == task.JoinedHead {
 			continue
 		}
 		if expected[id] != head {
@@ -548,11 +547,14 @@ func (e *Engine) attestationJoined(ctx context.Context, tx pgx.Tx, issue record.
 	if pr != nil && pr.HeadSHA != fact.Head {
 		return intake.Result{Refusal: refused("ATTESTATION_STALE_READ", "the pull request moved during the ancestry read").Refusal, Unspent: true}, nil
 	}
-	covered := maps.Clone(task.JoinedInputs)
+	// The read compared every input with this head, so its answer replaces what a pass carried, and
+	// it names the inputs it compared, the ones it answers for (record.StoredPlan.ReadStands, the
+	// core's ReadCompared): main's #9982 at 22fa0ba1, workflow/attestation.go:1083-1106.
+	covered := maps.Clone(fact.Inputs)
 	if covered == nil {
 		covered = map[string]string{}
 	}
-	maps.Copy(covered, fact.Inputs)
+	covered[record.ReadInputsKey(task.Task)] = record.ReadInputsDigest(expected)
 	if err := e.store.SetJoinedHeads(ctx, tx, issue.Key, issue.Generation, task.Task, task.JoinedHead, covered); err != nil {
 		return intake.Result{}, err
 	}
