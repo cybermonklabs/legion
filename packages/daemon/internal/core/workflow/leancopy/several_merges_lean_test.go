@@ -34,6 +34,26 @@ var returnedWait = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.Ret
 	"Workflow.Faults.ReturnedWait.returned", "Workflow.Faults.ReturnedWait.control",
 	"Workflow.Faults.ReturnedWait.refutes")
 
+var mergerAgentFree = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.MergerAgentFree",
+	"Workflow.Faults.MergerAgentFree.waits", "Workflow.Faults.MergerAgentFree.refutes",
+	"Workflow.Faults.MergerAgentFree.control", "Workflow.Faults.MergerAgentFree.no_plan_rows_starts")
+
+func TestLean_Faults_MergerAgentFree_waits(t *testing.T) {
+	mergerAgentFree.Check(t, "Workflow.Faults.MergerAgentFree.waits")
+}
+
+func TestLean_Faults_MergerAgentFree_refutes(t *testing.T) {
+	mergerAgentFree.Check(t, "Workflow.Faults.MergerAgentFree.refutes")
+}
+
+func TestLean_Faults_MergerAgentFree_control(t *testing.T) {
+	mergerAgentFree.Check(t, "Workflow.Faults.MergerAgentFree.control")
+}
+
+func TestLean_Faults_MergerAgentFree_no_plan_rows_starts(t *testing.T) {
+	mergerAgentFree.Check(t, "Workflow.Faults.MergerAgentFree.no_plan_rows_starts")
+}
+
 func TestLean_Witnesses_SeveralMerges_first_merge_ends_its_task(t *testing.T) {
 	severalMergesWitnesses.Check(t, "Workflow.Witnesses.SeveralMerges.first_merge_ends_its_task")
 }

@@ -168,15 +168,21 @@ theorem othersMerged_congr (ts : List Task) {v w : Task} (hid : v.id = w.id) (hl
 /-- The case of the task at `j` of `x` that waits for attestation at its merge's gate, whose work is on main (`onMain`,
 the gate) and whose own pull request merged to main (`onMainByOwnPullRequest`, the merge already made, LEGION's rule of
 2026-12-17 23:11Z), each other task done or standing as on main: distinct task ids on a plan that attests; the place
-after its last step is its merge; no link holds the issue's close (`closeHeld`); and no hold of the owner's retro applies
-at the merge (`retroHoldOf`, which an entry reads before it takes a merge). -/
+after its last step is its merge; no link holds the issue's close (`closeHeld`); no hold of the owner's retro applies
+at the merge (`retroHoldOf`, which an entry reads before it takes a merge); and the merger's agent is free, which the
+state says by knowing its running agents, holding none and recording no wait (`agentBusy_of_none`). Since LEGION's
+merger-agent rule of 2026-12-18 (agreed 03:02Z) a merge waits for its merger's agent as any step waits for its own, so
+a busy agent holds the entry in a wait and the take comes with the hand-off that follows
+(`AwaitAgentRepeat.owes_merging`). -/
 def MergedAtGate (x : Stepping) (j : Nat) : Prop :=
   let T := x.s.tasks.getD j default
   j < x.s.tasks.length ∧ (x.s.tasks.map (·.id)).Nodup ∧ x.s.attests = true ∧ GateRead T ∧
     T.wait = WaitAttestation ∧ T.state ≠ TaskPassed ∧ onMain T = true ∧ onMainByOwnPullRequest T = true ∧
     (∀ u ∈ x.s.tasks, u.id ≠ T.id → inputDone u = true) ∧ x.s.closeHeld = false ∧
     (stepAt T (T.«at» + 1)).1.phase = Merging ∧
-    (retroHoldOf x.s { { T with wait := "" } with «at» := T.«at» + 1 }).2 = false
+    (retroHoldOf x.s { { T with wait := "" } with «at» := T.«at» + 1 }).2 = false ∧
+    (passAttested x j).2.s.runningAgentsKnown = true ∧ (passAttested x j).2.s.runningAgents = [] ∧
+    (passAttested x j).2.s.agentWaiters = []
 
 instance (x : Stepping) (j : Nat) : Decidable (MergedAtGate x j) := by unfold MergedAtGate; infer_instance
 
@@ -201,10 +207,16 @@ among them, `settleAt`), the move on (`moveOn`) ends the task as `TakesMerge` sa
 request, and owes no start: the merger is not started for a merge already made (LEGION's decision of 2026-12-17
 05:01Z). The merge reads the task's own pull request, which the loader reads with every task, so the statement needs no
 contract on the state's pull request (the event task's). `Faults/MergedGateUnloaded.lean` shows a task whose own pull
-request the load leaves out owes the merger. -/
+request the load leaves out owes the merger.
+
+The gate's input says the merger's agent is free: the state knows its running agents, holds none and records no wait,
+so `agentBusy_of_none` discharges the entry's reading. Since LEGION's merger-agent rule of 2026-12-18 (agreed 03:02Z)
+a merge waits for its merger's agent as any step waits for its own, so a busy agent holds the entry in a wait
+instead, and the take comes with the hand-off that follows (`AwaitAgentRepeat.owes_merging`). -/
 theorem merged_gate_takes_merge (x : Stepping) (j : Nat) (c : Handoff) (n : Notice) (w : StepRecord)
     (h : MergedAtGate x j) : TakesMerge x j c n w := by
-  obtain ⟨hj, hN, ha, hr, hw, hs, hom, hm, ho, hc, hmerge, hhold⟩ := h
+  obtain ⟨hj, hN, ha, hr, hw, hs, hom, hm, ho, hc, hmerge, hhold, hk, hra, hwt⟩ := h
+  have hfree := agentBusy_of_none hk hra hwt
   show _ ∧ _ ∧ _
   generalize hT : x.s.tasks.getD j default = T at hr hw hs hom hm ho hmerge hhold ⊢
   have hm' : T.pullState = PullRequestMerged ∧ T.pullMergedIntoIssueBase = false := by
@@ -257,7 +269,7 @@ theorem merged_gate_takes_merge (x : Stepping) (j : Nat) (c : Handoff) (n : Noti
       unfold childrenHold
       simp [hm'.1, hm'.2])
     (by rw [hph]; decide)
-    (fun hb => hb.2.2.1 hph)
+    (by exact agentBusy_of_none (by exact hk) (by exact hra) (by exact hwt) _ _ _)
     (by
       rw [hph]
       unfold takesMergeAtMove onMainByOwnPullRequest

@@ -25,9 +25,9 @@ per-agent property holds only where that snapshot is whole, so the statement nam
   at its place is stored under, else the line's).
 
 `handoff_keeps_one_live_start` proves that a hand-off keeps the contract and keeps the occupants apart
-(`OccupantsApart`), so `OneLiveStartPerAgent` holds of every state a hand-off leaves when it AwaitAgentRepeat.held of the input. The
-merger's start is left out: a merge reserves no agent (`agentBusyUnder`), and a hand-off of it may take a merge
-already made, which is row 5's rule.
+(`OccupantsApart`), so `OneLiveStartPerAgent` holds of every state a hand-off leaves when it AwaitAgentRepeat.held of the input. A
+merge reserves its merger's agent as any step reserves its own (LEGION's rule of 2026-12-18, agreed 03:02Z), so a
+hand-off of it is covered too; such a hand-off may take a merge already made, which is row 5's rule.
 
 `snapshot_without_y_breaks` is the case the contract excludes, kernel-checked: y is owed its start, the snapshot
 leaves y out, and the copy owes w a start under the same agent too.
@@ -53,12 +53,20 @@ def LiveTask (s : State) (t : Task) : Prop :=
 instance (s : State) (t : Task) : Decidable (LiveTask s t) := by unfold LiveTask; infer_instance
 
 /-- The step a task stands at reserves an agent (`agentBusyUnder`'s guard): the task has an id and a claim, the step
-stands, and it is neither the owner's nor a merge, nor an acceptance. An acceptance makes no start: the entry of an
-accepting step puts its run and tells the owner, and emits no `owe_task` and reads no agent (`enter`'s accepting
-branch, `Step.lean`; the architect accepts by `sign_off`, which `report` refuses as `ACCEPTANCE_IS_SIGN_OFF`). -/
+stands, and it is not the owner's, nor an acceptance, nor a merge whose own pull request went into another issue's
+branch. A merge reserves its merger's agent as any step reserves its own (LEGION's rule of 2026-12-18, agreed
+03:02Z), but the entry of a merge whose own pull request merged into another issue's branch tells the phase
+finished (R24, `Entry`'s `mergedBase` case, `Proofs.lean`): it owes no start and reads no agent. The entry of a
+merge already made takes it (`Entry`'s `take` case) and leaves the task verifying or done, so no live start of it
+remains and that case needs no exception here.
+An acceptance makes no start either: the entry of an accepting step puts its run and tells the owner, and emits no
+`owe_task` and reads no agent (`enter`'s accepting branch, `Step.lean`; the architect accepts by `sign_off`, which
+`report` refuses as `ACCEPTANCE_IS_SIGN_OFF`). -/
 def Reserves (s : State) (t : Task) : Prop :=
   t.id ≠ "" ∧ (stepAt t t.«at»).2 = true ∧ claimOf s t t.«at» ≠ "" ∧ (stepAt t t.«at»).1.owner = false ∧
-    (stepAt t t.«at»).1.phase ≠ Merging ∧ (stepAt t t.«at»).1.phase ≠ Accepting
+    (stepAt t t.«at»).1.phase ≠ Accepting ∧
+    ¬ ((stepAt t t.«at»).1.phase = Merging ∧ t.pullState = PullRequestMerged ∧
+      t.pullMergedIntoIssueBase = true)
 
 instance (s : State) (t : Task) : Decidable (Reserves s t) := by unfold Reserves; infer_instance
 
@@ -386,16 +394,8 @@ theorem owes_fields (s : State) (at_ : Core.Time) (start : Owe) (ti : Nat) (step
   unfold rememberRunningAgent
   dsimp only
   split
-  · rename_i hg
-    have hg' : (!s.runningAgentsKnown || t.id == "" || start.claim == "" || step.owner) = true := by
-      simpa [hm'] using hg
-    rw [if_pos hg']
-    exact ⟨rfl, rfl, rfl, ⟨_, rfl, rfl, rfl, rfl⟩, rfl⟩
-  · rename_i hg
-    have hg' : ¬ (!s.runningAgentsKnown || t.id == "" || start.claim == "" || step.owner) = true := by
-      simpa [hm'] using hg
-    rw [if_neg hg']
-    exact ⟨rfl, rfl, rfl, ⟨_, rfl, rfl, rfl, rfl⟩, rfl⟩
+  · exact ⟨rfl, rfl, rfl, ⟨_, rfl, rfl, rfl, rfl⟩, rfl⟩
+  · exact ⟨rfl, rfl, rfl, ⟨_, rfl, rfl, rfl, rfl⟩, rfl⟩
 
 /-! ## A free hand-off reads every occupant -/
 
@@ -414,7 +414,7 @@ theorem free_apart {s : State} {t : Task} {step : LineStep} {claim : String} {i 
       unfold RunsUnder
       rw [if_pos hk]
       exact ⟨b, hb, hbt, hbc, (sameAgent_iff _ _).2 hm'⟩
-    have hB : AgentBusyUnder s t step claim i := ⟨hid, hc, hm, ho, Or.inl hR⟩
+    have hB : AgentBusyUnder s t step claim i := ⟨hid, hc, ho, Or.inl hR⟩
     rw [(agentBusyUnder_iff s t step claim i).1 hB] at hf
     exact Bool.noConfusion hf
 
@@ -624,7 +624,7 @@ theorem owes_keeps (s : State) (at_ : Core.Time) (start : Owe) (ti : Nat) (step 
   · -- the step reserves no agent: no occupant is recorded
     simp only [Bool.not_true, Bool.false_or, hg, ↓reduceIte] at hra
     have hnores : ¬ Reserves S t := by
-      rintro ⟨h1, -, h3, h4, h5, -⟩
+      rintro ⟨h1, -, h3, h4, h5⟩
       rw [hstep] at h4 h5
       simp only at h4 h5
       rw [claimOf_frame harch, hclaim] at h3

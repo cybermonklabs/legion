@@ -24,7 +24,10 @@ own pull request, is false, so that reading is a hypothesis the theorem needs, n
 On the #10082 line, where that reading is already the take's rule (`takesMergeAtMove` of the moving task's own pull
 request), this fault fires no longer: its case takes the task's own merge. That line carries the same case as a
 witness, `Witnesses.MergedGateUnloaded.unloaded_takes_merge` with its control; on the rebase onto it, that witness
-replaces this file.
+replaces this file. That line's `Task` also carries the fields this branch adds, in its own order after
+`agentHeldByChildren`: `passedHeadOnMain` (p+21), `readCompared` (p+22), `readComparedKnown` (p+23),
+`pullRepo` (p+24), `pullNumber` (p+25), `retroHeldMovedBack` (p+26); the rebase takes those and drops this branch's
+copies of `passedHeadOnMain`, `pullRepo` and `pullNumber`.
 -/
 
 namespace Workflow.Faults.MergedGateUnloaded
@@ -32,14 +35,18 @@ namespace Workflow.Faults.MergedGateUnloaded
 open Workflow Workflow.SettleAttest Workflow.MergedGate Workflow.Witnesses.MergedGate
   Workflow.Witnesses.OwnHeadRead
 
-/-- `MergedAtGate` with the task's work on main alone: the task's own pull request is not read. -/
+/-- `MergedAtGate` with the task's work on main alone: the task's own pull request is not read. Every other input is
+`MergedAtGate`'s, the merger's free agent among them (LEGION's merger-agent rule of 2026-12-18, agreed 03:02Z), so
+the only reading dropped is the task's own pull request. -/
 def OnMainAtGate (x : Stepping) (j : Nat) : Prop :=
   let T := x.s.tasks.getD j default
   j < x.s.tasks.length ∧ (x.s.tasks.map (·.id)).Nodup ∧ x.s.attests = true ∧ GateRead T ∧
     T.wait = WaitAttestation ∧ T.state ≠ TaskPassed ∧ onMain T = true ∧
     (∀ u ∈ x.s.tasks, u.id ≠ T.id → inputDone u = true) ∧ x.s.closeHeld = false ∧
     (stepAt T (T.«at» + 1)).1.phase = Merging ∧
-    (retroHoldOf x.s { { T with wait := "" } with «at» := T.«at» + 1 }).2 = false
+    (retroHoldOf x.s { { T with wait := "" } with «at» := T.«at» + 1 }).2 = false ∧
+    (passAttested x j).2.s.runningAgentsKnown = true ∧ (passAttested x j).2.s.runningAgents = [] ∧
+    (passAttested x j).2.s.agentWaiters = []
 
 instance (x : Stepping) (j : Nat) : Decidable (OnMainAtGate x j) := by unfold OnMainAtGate; infer_instance
 
@@ -50,6 +57,7 @@ def TakesMergeOnMain : Prop :=
 /-- The settle's stepping at `m`'s move with `m`'s own pull request loaded. -/
 def loadedCase : Stepping :=
   { s := { mergedLacking with
+      runningAgentsKnown := true, runningAgents := [], agentWaiters := []
       tasks := [aTask, { mTask lackingRead PullRequestMerged false with passedHeadOnMain := true }] }
     effects := [], «at» := 100 }
 
@@ -57,6 +65,7 @@ def loadedCase : Stepping :=
 merged. -/
 def unloadedCase : Stepping :=
   { s := { mergedLacking with
+      runningAgentsKnown := true, runningAgents := [], agentWaiters := []
       tasks := [aTask, { mTask lackingRead "" false with
         pullHead := "", pullRepo := "", pullNumber := 0, passedHeadOnMain := true }] }
     effects := [], «at» := 100 }

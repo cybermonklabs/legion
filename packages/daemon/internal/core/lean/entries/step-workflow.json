@@ -73,7 +73,8 @@
       "Cores.Workflow.SeveralMergesRules",
       "Cores.Workflow.Witnesses.SeveralMerges",
       "Cores.Workflow.Faults.GatedInputJoin",
-      "Cores.Workflow.Faults.ReturnedWait"
+      "Cores.Workflow.Faults.ReturnedWait",
+      "Cores.Workflow.Faults.MergerAgentFree"
     ],
     "archive": "Cores.Workflow.Link"
   },
@@ -5426,6 +5427,21 @@
       "name": "Workflow.Faults.ReturnedWait.control",
       "module": "Cores.Workflow.Faults.ReturnedWait",
       "test": "TestLean_Faults_ReturnedWait_control"
+    },
+    {
+      "name": "Workflow.Faults.MergerAgentFree.waits",
+      "module": "Cores.Workflow.Faults.MergerAgentFree",
+      "test": "TestLean_Faults_MergerAgentFree_waits"
+    },
+    {
+      "name": "Workflow.Faults.MergerAgentFree.control",
+      "module": "Cores.Workflow.Faults.MergerAgentFree",
+      "test": "TestLean_Faults_MergerAgentFree_control"
+    },
+    {
+      "name": "Workflow.Faults.MergerAgentFree.no_plan_rows_starts",
+      "module": "Cores.Workflow.Faults.MergerAgentFree",
+      "test": "TestLean_Faults_MergerAgentFree_no_plan_rows_starts"
     }
   ],
   "faults": [
@@ -6989,6 +7005,14 @@
       "refutes": "Workflow.Faults.ReturnedWait.returned",
       "witness": "Workflow.Faults.ReturnedWait.refutes",
       "test": "TestLean_Faults_ReturnedWait_refutes"
+    },
+    {
+      "id": "merger-agent-free",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.MergerAgentFree",
+      "refutes": "Workflow.Faults.MergerAgentFree.waits",
+      "witness": "Workflow.Faults.MergerAgentFree.refutes",
+      "test": "TestLean_Faults_MergerAgentFree_refutes"
     }
   ]
 }

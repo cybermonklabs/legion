@@ -46,12 +46,14 @@ theorem calm_set {X Y : State} {i : Nat} {T : Task} (ht : Y.tasks = X.tasks.set 
     (ha : Y.ownArchitect = X.ownArchitect) (hr : Y.runningAgents = X.runningAgents)
     (ho : ∀ o ∈ Y.owed, o ∈ X.owed)
     (hT : i < X.tasks.length → LiveTask Y T → Reserves Y T → ∃ u0 ∈ X.tasks, u0.id = T.id ∧ u0.line = T.line ∧
-      u0.«at» = T.«at» ∧ u0.ownersRetro = T.ownersRetro ∧ LiveTask X u0) : Calm X Y := by
+      u0.«at» = T.«at» ∧ u0.ownersRetro = T.ownersRetro ∧ u0.pullState = T.pullState ∧
+      u0.pullMergedIntoIssueBase = T.pullMergedIntoIssueBase ∧ LiveTask X u0) : Calm X Y := by
   refine ⟨hk, ha, hr, by rw [ht]; exact SettleFrame.map_id_set hid, ?_⟩
   intro u hu hl hres
   have keep : u ∈ X.tasks → ∃ u0 ∈ X.tasks, u0.id = u.id ∧ u0.line = u.line ∧ u0.«at» = u.«at» ∧
-      u0.ownersRetro = u.ownersRetro ∧ LiveTask X u0 :=
-    fun hx => ⟨u, hx, rfl, rfl, rfl, rfl, live_of rfl rfl rfl rfl rfl rfl ho hl⟩
+      u0.ownersRetro = u.ownersRetro ∧ u0.pullState = u.pullState ∧
+      u0.pullMergedIntoIssueBase = u.pullMergedIntoIssueBase ∧ LiveTask X u0 :=
+    fun hx => ⟨u, hx, rfl, rfl, rfl, rfl, rfl, rfl, live_of rfl rfl rfl rfl rfl rfl ho hl⟩
   by_cases hi : i < X.tasks.length
   · rw [ht] at hu
     rcases List.mem_or_eq_of_mem_set hu with hx | rfl
@@ -82,7 +84,7 @@ theorem calm_done {X Y : State} (hd : DoneEvery X.tasks Y.tasks) (hk : Y.running
   rcases hd.2.2 j with h | h
   · rw [hg] at h
     rw [h] at hl ⊢
-    exact ⟨_, getD_mem hjX, rfl, rfl, rfl, rfl, live_of rfl rfl rfl rfl rfl rfl ho hl⟩
+    exact ⟨_, getD_mem hjX, rfl, rfl, rfl, rfl, rfl, rfl, live_of rfl rfl rfl rfl rfl rfl ho hl⟩
   · rw [hg] at h
     rw [h] at hl
     exact absurd hl.1 done_ne_running
@@ -244,7 +246,7 @@ theorem joinCarried_keeps (st : Stepping) (h : AgentInv st.s) : AgentInv (joinCa
         (SettleFrame.map_id_set (l := x.s.tasks) (i := ti)
           (x := { x.s.tasks.getD ti default with joinUnqueued := false }) rfl).trans hx.2⟩
       intro hi hl _
-      exact ⟨_, getD_mem hi, rfl, rfl, rfl, rfl, live_of rfl rfl rfl rfl rfl rfl (fun _ h => h) hl⟩
+      exact ⟨_, getD_mem hi, rfl, rfl, rfl, rfl, rfl, rfl, live_of rfl rfl rfl rfl rfl rfl (fun _ h => h) hl⟩
 
 /-! ## The settle of the attestations -/
 
