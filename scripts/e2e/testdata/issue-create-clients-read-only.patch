@@ -1,6 +1,6 @@
 --- a/packages/envoy/internal/dispatch/api/server.go
 +++ b/packages/envoy/internal/dispatch/api/server.go
-@@ -2228,7 +2228,7 @@
+@@ -2331,7 +2331,7 @@ func (s *server) refuseLimitedToken(route apiRoute, next http.HandlerFunc) http.
  	refusesACut := name == liveSocketRoute || (read && route.Read.AsOf == asOfNoHistory)
  	noPastAnswer := "; " + name + " holds no past answer"
  	introspection, resultsScope, approveOnly := route.CallerIntrospection, route.ResultsScope, route.ApproveOnly
@@ -9,11 +9,11 @@
  	return func(w http.ResponseWriter, r *http.Request) {
  		r = s.resolvePersonalToken(r)
  		if introspection {
-@@ -2256,10 +2256,6 @@
+@@ -2359,10 +2359,6 @@ func (s *server) refuseLimitedToken(route apiRoute, next http.HandlerFunc) http.
  			writeError(w, r, apicode.AsOfTokenNotServed, "this token reads Dispatch as of "+cutText(credential.Cut)+noPastAnswer)
  			return
  		}
--		if !read || refuseReadOnly {
+-		if !auditRead && (!read || refuseReadOnly) {
 -			writeError(w, r, apicode.ReadOnlyToken, readOnlyRefusal)
 -			return
 -		}
