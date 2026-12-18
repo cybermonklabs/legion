@@ -2,9 +2,9 @@
  *  Exercises the Details helper's click diagnosis in a browser. Each row writes its own control
  *  with `page.setContent`, so it needs no recording, server response or seed; it tests normal
  *  opening, an unresponsive renderer, and delayed or completed clicks that leave Details shut.
- *  Every row runs the helpers on `fast`, a tenth of the suite's bounds, and each renderer hold
- *  and delay a row writes is reckoned from `fast`, so a row meets the failure a bound ends in a
- *  second or two rather than waiting out the suite's own bound. */
+ *  Every row runs the helpers on `fast`, about a tenth of the suite's bounds, and each renderer
+ *  hold and delay a row writes is reckoned from `fast`, so a row meets the failure a bound ends in
+ *  a second or two rather than waiting out the suite's own bound. */
 import { setTimeout as sleep } from "node:timers/promises";
 
 import { errors, expect, type Page, type TestInfo } from "@playwright/test";
@@ -21,19 +21,21 @@ import { stubbed } from "./stub/stub-test";
 // No row takes a `scene`, so no seed ever runs and no recording is read or written.
 const test = stubbed(async () => ({}));
 
-/** The click helpers' bounds for these rows, a tenth of the suite's (`clickBounds`) and in the
- *  same order. A tenth keeps the suite's relations: the deadline leaves more than one probe window
- *  after two click bounds and a state read, so a probe still starts after a retry, and it ends
- *  before two click bounds and a whole probe would, so that probe is cut to the deadline, as the
- *  suite's 40 s cuts its 15 s probe after two 15 s clicks. The probe window alone is half the
- *  suite's 1 s rather than a tenth: it is the least time a probe measures silence in, and it
- *  outlasts the 250 ms Playwright takes to report a click the deadline cuts, so no probe starts
- *  after such a click. */
+/** The click helpers' bounds for these rows, about a tenth of the suite's (`clickBounds`): a
+ *  tenth of its judgment bound, state read and probe, a fifteenth of its click bound, and a 3.3 s
+ *  deadline. They keep the suite's relations: the deadline leaves more than one probe window after
+ *  two click bounds and a state read (2.6 s), so a probe still starts after a retry, and it ends
+ *  before two click bounds and a whole probe would (3.5 s), so that probe is cut to the deadline,
+ *  as the suite's 40 s cuts its 15 s probe after two 15 s clicks. The deadline stands near the top
+ *  of that span, since a loaded leg only reports the clicks later, which shortens what is left
+ *  after them. The probe window is half the suite's 1 s: it is the least time a probe measures
+ *  silence in, and it outlasts the 250 ms Playwright takes to report a click the deadline cuts, so
+ *  no probe starts after such a click. */
 const fast: ClickBounds = {
-  clickActionTimeoutMs: 1_500,
+  clickActionTimeoutMs: 1_000,
   judgmentTimeoutMs: 1_500,
   landingTimeoutMs: 100,
-  postTrialTimeoutMs: 4_000,
+  postTrialTimeoutMs: 3_300,
   preflightWindowMs: 500,
   rendererProbeTimeoutMs: 1_500,
 };
