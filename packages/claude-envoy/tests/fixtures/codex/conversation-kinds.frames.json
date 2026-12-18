@@ -2782,7 +2782,7 @@
     "kind": "message",
     "message": {
       "at": 1794614366158,
-      "id": "e:person-goal",
+      "id": "e:msg_01a2895a-97e1-71f1-a7a1-9da9781523ce",
       "parts": [
         {
           "text": "A person's Codex goal:",
@@ -2826,14 +2826,14 @@
     "kind": "message",
     "message": {
       "at": 1794614366161,
-      "id": "e:model-only",
+      "id": "e:msg_01a2895a-9b79-7303-b57a-cd71fce346f5",
       "parts": [
         {
           "text": "Codex model:",
           "type": "text"
         },
         {
-          "text": "The current model is gpt-5.5.",
+          "text": "The current model is gpt-5.6-terra.",
           "type": "text"
         }
       ],
@@ -2848,14 +2848,14 @@
     "kind": "message",
     "message": {
       "at": 1794614366162,
-      "id": "e:model-instructions",
+      "id": "e:msg_01a2895a-9e36-7be3-893f-66c487b0a36f",
       "parts": [
         {
           "text": "Codex instructions changed:",
           "type": "text"
         },
         {
-          "text": "The current model is gpt-5.5.",
+          "text": "The current model is gpt-5.6-luna.",
           "type": "text"
         }
       ],
@@ -2863,6 +2863,50 @@
       "streaming": false
     },
     "seq": 1794614360000134,
+    "v": 1,
+    "publishedAt": 1794614360000
+  },
+  {
+    "kind": "message",
+    "message": {
+      "at": 1794614366164,
+      "id": "e:msg_01a2895a-9988-7e03-bf0e-d586466b2586",
+      "parts": [
+        {
+          "text": "A person's Codex goal:",
+          "type": "text"
+        },
+        {
+          "text": "User set the goal: [objective omitted; exceeds the evidence limit].",
+          "type": "text"
+        }
+      ],
+      "role": "user",
+      "streaming": false
+    },
+    "seq": 1794614360000135,
+    "v": 1,
+    "publishedAt": 1794614360000
+  },
+  {
+    "kind": "message",
+    "message": {
+      "at": 1794614366165,
+      "id": "e:msg_01a2895a-9abd-7800-a8ec-fc9769d5a506",
+      "parts": [
+        {
+          "text": "A person's Codex goal:",
+          "type": "text"
+        },
+        {
+          "text": "User cleared the goal.",
+          "type": "text"
+        }
+      ],
+      "role": "user",
+      "streaming": false
+    },
+    "seq": 1794614360000136,
     "v": 1,
     "publishedAt": 1794614360000
   }

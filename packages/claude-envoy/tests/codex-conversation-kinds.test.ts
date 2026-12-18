@@ -613,9 +613,11 @@ const expected: Record<string, readonly ExpectedRow[]> = {
     },
   ],
   msg_pinned_done: [{ role: "assistant", text: "DONE" }],
-  // Codex 0.171.0's record of a goal its user set, which no UserMessage repeats
-  // (core/src/context/user_goal.rs at rust-v0.171.0).
-  "person-goal": [
+  // Codex 0.171.0's records of a goal its user set through the app server's `thread/goal/set`
+  // with origin user, which no UserMessage repeats, recorded against a stand-in model; the three
+  // goal lines and the two model lines below keep their recorded payloads and take the
+  // committed rollout's times and ordinals.
+  "msg_01a2895a-97e1-71f1-a7a1-9da9781523ce": [
     {
       origin: "A person's Codex goal",
       text: 'User set the goal: "Count the letters of a.txt"\nUser set goal status: "active".',
@@ -628,11 +630,23 @@ const expected: Record<string, readonly ExpectedRow[]> = {
       text: "Added tools: exec, wait, request_user_input, request_user_input_async, send_message_to_user_async, sleep, followup_task, interrupt_agent, list_agents, send_message, spawn_agent, wait_agent.",
     },
   ],
-  // A change of model alone, and one that replaces the base instructions, whose prompt stays out
-  // (core/src/context/model_instructions.rs at rust-v0.171.0).
-  "model-only": [{ origin: "Codex model", text: "The current model is gpt-5.5." }],
-  "model-instructions": [
-    { origin: "Codex instructions changed", text: "The current model is gpt-5.5." },
+  // A change of model alone, from a turn started with another model, and a resume that changes
+  // the model and the base instructions, whose replacement stays out.
+  "msg_01a2895a-9b79-7303-b57a-cd71fce346f5": [
+    { origin: "Codex model", text: "The current model is gpt-5.6-terra." },
+  ],
+  "msg_01a2895a-9e36-7be3-893f-66c487b0a36f": [
+    { origin: "Codex instructions changed", text: "The current model is gpt-5.6-luna." },
+  ],
+  // An objective over Codex's 700-byte bound, which Codex leaves out whole, and a clear.
+  "msg_01a2895a-9988-7e03-bf0e-d586466b2586": [
+    {
+      origin: "A person's Codex goal",
+      text: "User set the goal: [objective omitted; exceeds the evidence limit].",
+    },
+  ],
+  "msg_01a2895a-9abd-7800-a8ec-fc9769d5a506": [
+    { origin: "A person's Codex goal", text: "User cleared the goal." },
   ],
 }
 
