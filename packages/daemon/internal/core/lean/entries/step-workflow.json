@@ -5495,6 +5495,26 @@
       "test": "TestLean_HeldCompletion_onMainApplied_passedHead"
     },
     {
+      "name": "Workflow.UnmergedHeads.unmergedHeads_lists_held",
+      "module": "Cores.Workflow.UnmergedHeads",
+      "test": "TestLean_UnmergedHeads_unmergedHeads_lists_held"
+    },
+    {
+      "name": "Workflow.UnmergedHeads.passed_only_agrees",
+      "module": "Cores.Workflow.UnmergedHeads",
+      "test": "TestLean_UnmergedHeads_passed_only_agrees"
+    },
+    {
+      "name": "Workflow.UnmergedHeads.Witness.held_merged_carried",
+      "module": "Cores.Workflow.UnmergedHeads",
+      "test": "TestLean_UnmergedHeads_Witness_held_merged_carried"
+    },
+    {
+      "name": "Workflow.UnmergedHeads.Witness.controls",
+      "module": "Cores.Workflow.UnmergedHeads",
+      "test": "TestLean_UnmergedHeads_Witness_controls"
+    },
+    {
       "name": "Workflow.Faults.NoPullRefused.facts",
       "module": "Cores.Workflow.Faults.NoPullRefused",
       "test": "TestLean_Faults_NoPullRefused_facts"
@@ -7424,6 +7444,16 @@
       "test": "TestLean_Faults_EndHoldOnMain_refutes",
       "valid": "Workflow.Faults.EndHoldOnMain.controls",
       "valid_test": "TestLean_Faults_EndHoldOnMain_controls"
+    },
+    {
+      "id": "unmerged-heads-passed-only",
+      "kind": "lean",
+      "module": "Cores.Workflow.UnmergedHeads",
+      "refutes": "Workflow.UnmergedHeads.unmergedHeads_lists_held",
+      "witness": "Workflow.UnmergedHeads.refutes_passed_only",
+      "test": "TestLean_UnmergedHeads_refutes_passed_only",
+      "valid": "Workflow.UnmergedHeads.Witness.controls",
+      "valid_test": "TestLean_UnmergedHeads_Witness_controls"
     },
     {
       "id": "merged-input-rejection-returns",

@@ -2150,3 +2150,30 @@ func TestLean_Faults_EndHoldOnMain_excepting_admits(t *testing.T) {
 func TestLean_Faults_EndHoldOnMain_refutes(t *testing.T) {
 	faultsEndHoldOnMain.Check(t, "Workflow.Faults.EndHoldOnMain.refutes")
 }
+
+var unmergedHeads = leanlink.NewTheorems("../../lean", "Cores.Workflow.UnmergedHeads",
+	"Workflow.UnmergedHeads.unmergedHeads_lists_held",
+	"Workflow.UnmergedHeads.passed_only_agrees",
+	"Workflow.UnmergedHeads.refutes_passed_only",
+	"Workflow.UnmergedHeads.Witness.held_merged_carried",
+	"Workflow.UnmergedHeads.Witness.controls")
+
+func TestLean_UnmergedHeads_unmergedHeads_lists_held(t *testing.T) {
+	unmergedHeads.Check(t, "Workflow.UnmergedHeads.unmergedHeads_lists_held")
+}
+
+func TestLean_UnmergedHeads_passed_only_agrees(t *testing.T) {
+	unmergedHeads.Check(t, "Workflow.UnmergedHeads.passed_only_agrees")
+}
+
+func TestLean_UnmergedHeads_refutes_passed_only(t *testing.T) {
+	unmergedHeads.Check(t, "Workflow.UnmergedHeads.refutes_passed_only")
+}
+
+func TestLean_UnmergedHeads_Witness_held_merged_carried(t *testing.T) {
+	unmergedHeads.Check(t, "Workflow.UnmergedHeads.Witness.held_merged_carried")
+}
+
+func TestLean_UnmergedHeads_Witness_controls(t *testing.T) {
+	unmergedHeads.Check(t, "Workflow.UnmergedHeads.Witness.controls")
+}

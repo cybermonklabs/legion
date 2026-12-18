@@ -594,6 +594,7 @@ MODULES = {
         "Cores.Workflow.StartRunOnce",
         "Cores.Workflow.Step",
         "Cores.Workflow.Types",
+        "Cores.Workflow.UnmergedHeads",
         "Cores.Workflow.UnreadRules",
         "Cores.Workflow.Witnesses.DoneInputs",
         "Cores.Workflow.Witnesses.DraftLinked",
@@ -1181,6 +1182,9 @@ MODULES = {
     ],
     "Cores.Workflow.Types": [
         "Cores.Core",
+    ],
+    "Cores.Workflow.UnmergedHeads": [
+        "Cores.Workflow.HeldCompletion",
     ],
     "Cores.Workflow.UnreadRules": [
         "Cores.Workflow.LackingRules",
