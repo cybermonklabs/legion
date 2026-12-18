@@ -1436,6 +1436,7 @@ go_test(
         "keyed_detached_test.go",
         "keyed_write_guard_interface_controls_test.go",
         "keyed_write_guard_interface_test.go",
+        "keyed_write_guard_registry_test.go",
         "keyed_write_guard_test.go",
         "large_write_arguments_test.go",
         "late_index_publication_test.go",

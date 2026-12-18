@@ -130,6 +130,9 @@ type keyedWriteGuard struct {
 	// writingCall matches a call of any SQL function the migrations define to write a row
 	// (writingFunctions): a statement that selects one writes as an insert does.
 	writingCall *regexp.Regexp
+	// registry is every statement of the registry's rows (registryStatements), read once; the
+	// self-test plants a write among them.
+	registry []registryStatement
 }
 
 // writingFunctions is every SQL function the module's migrations create whose body, as the latest
@@ -197,7 +200,9 @@ func writingCallOf(functions []string) *regexp.Regexp {
 // read-only. A statement sent through an interface that may hold a pool, such as queryer, is judged
 // the same way on each keyed path where a pool, or a value the guard cannot place, reaches that
 // interface (throughInterface); a transaction handed down to it runs it inside itself. A statement
-// whose SQL it cannot read at all is refused too, since it cannot be told from a write.
+// whose SQL it cannot read at all is refused too, since it cannot be told from a write. A registry
+// take's own send (advisorystore.Take) is judged as a statement of any of the registry's rows, and a
+// statement Embed gives a take is judged where Embed names it (embeddedTakeStatements).
 // keyedWriteGuardStops and keyedWriteGuardAllowed name, with their reasons, what it leaves.
 //
 // A batch sent through such an interface (SendBatch) is outside the check: what a batch queues is
@@ -228,8 +233,8 @@ func TestEveryKeyedWriteCommitsInsideATransactionTheMarkHooks(t *testing.T) {
 // seeing nothing: every keyed write route of the table, the writes behind the comment and send
 // routes, the bare reads those handlers do make, the statement a caller names for a function that
 // takes its SQL as a parameter, a statement sent through queryer on the pool and none sent on a
-// transaction, the work a handler hands a Go method or starts with a go statement, and a select of
-// a SQL function that writes.
+// transaction, a registry take's statement, the work a handler hands a Go method or starts with a
+// go statement, and a select of a SQL function that writes.
 func TestTheKeyedWriteGuardSeesWhatItGuards(t *testing.T) {
 	t.Parallel()
 	guard := newKeyedWriteGuard(t)
@@ -268,6 +273,7 @@ func TestTheKeyedWriteGuardSeesWhatItGuards(t *testing.T) {
 		}
 	}
 	checkInterfaceStatementControls(t, guard)
+	checkRegistryTakeControls(t, guard)
 	// The broadcast's resolution reads each session in an errgroup's Go callback, and a document
 	// room's failure is handled in a go statement: both are followed.
 	for _, function := range []string{"api.server.resolveBroadcastSessions", "docs.Service.failRoomLocked"} {
@@ -586,10 +592,13 @@ func (g *keyedWriteGuard) offences() []keyedWriteOffence {
 	}
 	sites := g.callSites()
 	for fn := range g.reached {
+		for _, statement := range g.embeddedTakeStatements(sites, fn) {
+			judge(statement.fn, statement.at, statement.sql, statement.what)
+		}
 		for _, call := range ownCalls(fn) {
 			if receiver, what := g.interfaceStatement(call); receiver != nil {
 				g.interfaceStatements[fn.name]++
-				for _, statement := range g.throughInterface(sites, fn, call, receiver, what) {
+				for _, statement := range g.throughInterface(sites, fn, call, receiver, call.Args[1], what) {
 					judge(statement.fn, statement.at, statement.sql, statement.what)
 				}
 				continue
@@ -640,6 +649,9 @@ func (g *keyedWriteGuard) refused(fn *lockFunction, call ast.Node, why string) (
 }
 
 func (g *keyedWriteGuard) judged(fn *lockFunction, call ast.Node, sql ast.Expr, what string) (keyedWriteOffence, bool) {
+	if g.field(sql) == registryStatementField {
+		return g.judgedTake(fn, call)
+	}
 	text, known := literalText(sql, fn.pkg, g.graph.constants)
 	statement := sqlWhitespace.ReplaceAllString(strings.ToLower(text), " ")
 	switch {

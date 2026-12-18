@@ -163,7 +163,7 @@ func checkInterfaceStatementControls(t *testing.T, guard *keyedWriteGuard) {
 				continue
 			}
 			statements++
-			judged := guard.throughInterface(only, load, call, receiver, what)
+			judged := guard.throughInterface(only, load, call, receiver, call.Args[1], what)
 			judgedAll = judgedAll && slices.ContainsFunc(judged, func(j judgment) bool { return j.at == call })
 			receiverIndex, held := guard.parameter(load, receiver)
 			carried := false
@@ -177,7 +177,7 @@ func checkInterfaceStatementControls(t *testing.T, guard *keyedWriteGuard) {
 			}
 			forwarded.assigned[load][receiverIndex] = true
 			forwarded.planted[call] = call.Args[2]
-			judged = forwarded.throughInterface(only, load, call, receiver, what)
+			judged = forwarded.throughInterface(only, load, call, receiver, call.Args[1], what)
 			forwardedAll = forwardedAll && slices.ContainsFunc(judged, func(j judgment) bool { return j.at == call && j.sql == call.Args[2] })
 		}
 		if statements == 0 || !judgedAll || !forwardedAll {

@@ -185,7 +185,8 @@ type judgment struct {
 }
 
 // throughInterface is each bare statement the statement call sends in fn on receiver - a value of
-// an interface that may hold a bare pool (interfaceStatement), what its kind - is on a keyed path.
+// an interface that may hold a bare pool (interfaceStatement), what its kind and sql its SQL - is on
+// a keyed path.
 // A receiver that is one of fn's own parameters, and one fn never assigns (reassigned), is followed
 // up each reached call of fn (callSites). There a value whose type runs the statement inside a
 // transaction (runsInside) leaves that path nothing to judge; an interface value the caller holds as
@@ -195,7 +196,7 @@ type judgment struct {
 // fn never assigns, is read, as a carrier's is (keyedWriteGuard.carriers), from the argument the
 // caller on that path names, and from that caller's callers where it is such a parameter in turn;
 // SQL in a parameter its function assigns is judged where it is sent, so it reads as unreadable.
-func (g *keyedWriteGuard) throughInterface(sites map[*lockFunction][]callSite, fn *lockFunction, call *ast.CallExpr, receiver ast.Expr, what string) []judgment {
+func (g *keyedWriteGuard) throughInterface(sites map[*lockFunction][]callSite, fn *lockFunction, call *ast.CallExpr, receiver, sql ast.Expr, what string) []judgment {
 	// sent is the statement as one path names it so far, and carried the parameter of its
 	// function that holds its SQL, -1 where the SQL is read where it is written.
 	type sent struct {
@@ -237,7 +238,6 @@ func (g *keyedWriteGuard) throughInterface(sites map[*lockFunction][]callSite, f
 			}
 		}
 	}
-	sql := call.Args[1]
 	if planted, ok := g.planted[call]; ok {
 		sql = planted
 	}
