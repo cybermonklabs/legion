@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -14,7 +16,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/goroutinetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // A load of a log within foldBufferBytes reads its rows, ends its transaction and folds them
@@ -156,48 +160,52 @@ func TestABufferedFoldWaitsForASlotWithinItsContext(t *testing.T) {
 		_, err := versioned.Load(ctx, holding)
 		first <- err
 	}()
-	select {
-	case <-held:
-	case <-time.After(30 * time.Second):
-		t.Fatal("the first load never reached its fold")
-	}
+	testwait.Receive(t, "the first load never reached its fold", held)
 	type coldRead struct {
 		loaded LoadedDocument
 		err    error
 	}
 	second := make(chan coldRead, 1)
+	waiters := make(chan uint64, 1)
 	go func() {
+		waiters <- goroutinetest.ID()
 		loaded, err := versioned.LoadDocument(ctx, waiting)
 		second <- coldRead{loaded, err}
 	}()
+	secondID := testwait.Receive(t, "the second load's goroutine to start", waiters)
 	cancelled, cancel := context.WithCancel(ctx)
 	defer cancel()
 	third := make(chan error, 1)
 	go func() {
+		waiters <- goroutinetest.ID()
 		_, err := versioned.Load(cancelled, waiting)
 		third <- err
 	}()
+	thirdID := testwait.Receive(t, "the third load's goroutine to start", waiters)
 	// The holder committed its read before its fold, so the two transactions left open are the
 	// waiters', each past its read of the stored log and waiting for the slot.
 	waitFor(t, 30*time.Second, "both later loads to wait for the slot inside their read transactions", func() bool {
 		return idleInTransaction(t, database) == 2
 	})
-	select {
-	case read := <-second:
-		t.Fatalf("the second load returned (%v) while the only slot was held", read.err)
-	case err := <-third:
-		t.Fatalf("the third load returned (%v) while the only slot was held and its context was live", err)
-	case <-time.After(200 * time.Millisecond):
+	for _, waiter := range []struct {
+		name string
+		id   uint64
+	}{{"second", secondID}, {"third", thirdID}} {
+		testwait.Until(t, "the "+waiter.name+" load to wait for the held fold slot", func() (string, bool) {
+			select {
+			case read := <-second:
+				t.Fatalf("the second load returned (%v) while the only slot was held", read.err)
+			case err := <-third:
+				t.Fatalf("the third load returned (%v) while the only slot was held and its context was live", err)
+			default:
+			}
+			return waitingForAFoldSlot(waiter.id)
+		})
 	}
 
 	cancel()
-	select {
-	case err := <-third:
-		if !errors.Is(err, context.Canceled) {
-			t.Fatalf("the waiter whose context ended returned %v, want %v", err, context.Canceled)
-		}
-	case <-time.After(30 * time.Second):
-		t.Fatal("the waiter whose context ended is still waiting for the slot")
+	if err := testwait.Receive(t, "the waiter whose context ended is still waiting for the slot", third); !errors.Is(err, context.Canceled) {
+		t.Fatalf("the waiter whose context ended returned %v, want %v", err, context.Canceled)
 	}
 	select {
 	case read := <-second:
@@ -209,28 +217,53 @@ func TestABufferedFoldWaitsForASlotWithinItsContext(t *testing.T) {
 	}
 
 	release()
-	select {
-	case err := <-first:
-		if err != nil {
-			t.Fatalf("the first load: %v", err)
-		}
-	case <-time.After(30 * time.Second):
-		t.Fatal("the first load did not return once released")
+	if err := testwait.Receive(t, "the first load did not return once released", first); err != nil {
+		t.Fatalf("the first load: %v", err)
 	}
-	select {
-	case read := <-second:
-		if read.err != nil {
-			t.Fatalf("the second load: %v", read.err)
-		}
-		if got := docMarkdown(read.loaded.Doc); got != "First.\n\nSecond.\n" {
-			t.Fatalf("the second load reads %q, want the stored document", got)
-		}
-	case <-time.After(30 * time.Second):
-		t.Fatal("the second load did not proceed once the slot was given back")
+	read := testwait.Receive(t, "the second load did not proceed once the slot was given back", second)
+	if read.err != nil {
+		t.Fatalf("the second load: %v", read.err)
+	}
+	if got := docMarkdown(read.loaded.Doc); got != "First.\n\nSecond.\n" {
+		t.Fatalf("the second load reads %q, want the stored document", got)
 	}
 	if folds := waitedFolds.Load(); folds != 1 {
 		t.Fatalf("the waiting document folded %d times, want the second load's one fold", folds)
 	}
+}
+
+// waitingForAFoldSlot reports whether the goroutine with this id waits at a select whose innermost
+// frame outside the runtime is foldRead: the wait for one of the process's fold slots, the one
+// select foldRead makes. It answers that goroutine's trace, for the wait's failure to print.
+func waitingForAFoldSlot(id uint64) (string, bool) {
+	trace, live := goroutineTrace(id)
+	if !live {
+		return trace, false
+	}
+	state, frames, _ := strings.Cut(trace, "\n")
+	if !strings.Contains(state, " [select") {
+		return trace, false
+	}
+	for _, frame := range strings.Split(frames, "\n") {
+		if strings.HasPrefix(frame, "\t") || strings.HasPrefix(frame, "runtime.") {
+			continue
+		}
+		return trace, strings.Contains(frame, ".(*PgVersioned).foldRead(")
+	}
+	return trace, false
+}
+
+// goroutineTrace answers the trace of the goroutine with this id (goroutinetest.ID), and whether
+// it is still running; once it has returned, it answers a line that says so. A goroutine read by
+// its id is the call a test started, never another test's call waiting at the same place.
+func goroutineTrace(id uint64) (string, bool) {
+	header := fmt.Sprintf("goroutine %d ", id)
+	for _, trace := range goroutinetest.Traces() {
+		if strings.HasPrefix(trace, header) {
+			return trace, true
+		}
+	}
+	return header + "has returned", false
 }
 
 // idleInTransaction counts the sessions of the test's database that hold a transaction open
@@ -471,13 +504,8 @@ func TestARoomWhoseHistoryDoesNotDecodeFailsFromTheRoomsOwnDecode(t *testing.T) 
 				if !wrapsDecodeError(err, want) {
 					t.Fatalf("access %d: the room's load = %v, want the decode's error %q", access, err, want)
 				}
-				select {
-				case room := <-evicting:
-					if room != artifactID {
-						t.Fatalf("access %d: failed room %s, want %s", access, room, artifactID)
-					}
-				case <-time.After(recoveryBound):
-					t.Fatalf("access %d: the room that cannot load never failed", access)
+				if room := testwait.Receive(t, fmt.Sprintf("access %d: the room that cannot load never failed", access), evicting); room != artifactID {
+					t.Fatalf("access %d: failed room %s, want %s", access, room, artifactID)
 				}
 				// The eviction waits here, so the failure is the one this access recorded.
 				state := service.lockExistingState(artifactID)

@@ -582,11 +582,7 @@ func runPeerRounds(t *testing.T, service *Service, serverURL, artifactID string,
 			t.Errorf("wait for the peer's updates to become durable: %v", err)
 		}
 	})
-	select {
-	case <-first:
-	case <-time.After(10 * time.Second):
-		t.Fatalf("the peer sent no %s", label)
-	}
+	testwait.Receive(t, "the peer sent no "+label, first)
 	waitFor(t, 10*time.Second, "the room to load", func() bool {
 		return service.srv.GetDoc(artifactID) != nil
 	})
