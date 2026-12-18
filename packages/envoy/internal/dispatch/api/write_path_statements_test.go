@@ -48,7 +48,7 @@ func TestWritePathStatementCounts(t *testing.T) {
 		"comment":        {11, 37},
 		"ask-reply":      {11, 36},
 		"answer":         {11, 35},
-		"decline":        {0, 0},
+		"decline":        {12, 30},
 		"patch-priority": {20, 23},
 		"patch-status":   {17, 20},
 		"status-change":  {31, 34},
@@ -59,7 +59,7 @@ func TestWritePathStatementCounts(t *testing.T) {
 		"close-asks-0":   {59, 67},
 		"close-asks-5":   {73, 107},
 		"close-asks-20":  {88, 197},
-		"close-docs-50":  {0, 0},
+		"close-docs-50":  {327, 382},
 	}
 	got := writePathWrites(t)
 	maps.Copy(got, writePathCloses(t))
