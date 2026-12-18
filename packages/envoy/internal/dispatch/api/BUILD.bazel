@@ -1859,6 +1859,7 @@ go_test(
         "search_broadening_test.go",
         "search_busy_test.go",
         "search_count_label_guard_test.go",
+        "search_count_statement_test.go",
         "search_coverage_kinds_test.go",
         "search_coverage_test.go",
         "search_deleted_post_test.go",
@@ -2751,4 +2752,15 @@ go_control_test(
     driver = "//scripts:e2e/issue-create-receiver.sh",
     library = ":api",
     patch = "//scripts:e2e/testdata/issue-create-receiver-v1-only.patch",
+)
+
+# The fence's files in this package that the dispatch-fence model names as its code, in the data
+# of its target, so a change to one reaches the model's run; its replay imports none of them.
+exports_files(
+    [
+        "handler_errors.go",
+        "legion_fence.go",
+        "server.go",
+    ],
+    visibility = ["//packages/envoy/internal/dispatch/legion/fencemodel:__pkg__"],
 )

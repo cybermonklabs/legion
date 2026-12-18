@@ -1,0 +1,62 @@
+load("//bazel/go:defs.bzl", "go_test")
+load("//bazel/sh:defs.bzl", "step_test")  # keep
+
+# The model-based test of the dispatch-fence model: it generates traces of fence.qnt with the
+# declared Quint (bazel/tools/defs.bzl's quint tool, which with-tools.sh puts first on PATH with
+# QUINT_HOME at its pinned evaluator) and replays each against the fence's code on the Postgres
+# server its services start (DISPATCH_TEST_DATABASE_URL). Its services run it in the sandbox under
+# block-network, so a Quint that would fetch an evaluator fails here rather than passes.
+go_test(
+    name = "fencemodel_test",
+    srcs = ["replay_test.go"],
+    data = ["fence.qnt"],  # keep
+    services = ["postgres"],  # keep
+    tools = ["quint"],  # keep
+    deps = [
+        "//packages/envoy/internal/dispatch/legion",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/modelreplay",
+        "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgconn",
+    ],
+)
+
+# Job test-arm64: the dispatch-fence model's run as tests/models/matrix-leg.sh runs it: `models run
+# dispatch-fence --depth ci --enforce-limit` with the settings `models select` gives, from the
+# root, with Java (the leg's MODELS_JAVA): Quint's tests, the simulation, TLC over every reachable
+# state, the replay against the fence's code on the job's Postgres (LEGION_TEST_PG_DSN, which a
+# postgres leg keeps), and each fault patch, which must break its property, in a copy of the tree.
+# It carries no tag that a route leaves out, so the daily scheduled run is the model's daily full
+# check. Its data are what the models command reads for the model beyond its tool: the model and
+# its faults (this package), the replay and through it the fence's Go code and migrations
+# (fencemodel_test's deps), the fence's API files, which the replay does not import, the manifest
+# and the other models it validates (//tests/models:tree), and the model tools' installer.
+# keep
+step_test(
+    name = "formal_model_dispatch_fence",
+    command = [
+        "bash",
+        "tests/models/matrix-leg.sh",
+        "run",
+        "$${TEST_SRCDIR}/_main/$(rootpath //tools/models/cmd/models)",
+        "dispatch-fence",
+    ],
+    data = [
+        ":all_files",
+        ":fencemodel_test",
+        "//.github/actions/install-model-tools:all_files",
+        "//:go_work",
+        "//packages/envoy/internal/dispatch/api:handler_errors.go",
+        "//packages/envoy/internal/dispatch/api:legion_fence.go",
+        "//packages/envoy/internal/dispatch/api:server.go",
+        "//tests/models:matrix-leg.sh",
+        "//tests/models:tree",
+        "//tools/models/cmd/models",
+    ],
+    deadline = 900,
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],
+)

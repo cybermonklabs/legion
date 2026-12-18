@@ -10,6 +10,7 @@ _MANIFEST_READS = [
     "//packages/envoy/internal/cipher/proxyrules:tree",
     "//packages/envoy/internal/dispatch/api:all_files",
     "//packages/envoy/internal/dispatch/legion:all_files",
+    "//packages/envoy/internal/dispatch/legion/fencemodel:all_files",
     "//packages/envoy/internal/dispatch/processes:all_files",
     "//packages/envoy/internal/dispatch/store:all_files",
     "//packages/envoy/internal/fold:all_files",
@@ -43,35 +44,13 @@ step_test(
         "$${TEST_SRCDIR}/_main/$(rootpath //tools/models/cmd/models)",
         # //packages/envoy/internal/cipher/proxyrules:formal_model_airlock
         "airlock",
-        # //tests/models:formal_model_dispatch_fence
+        # //packages/envoy/internal/dispatch/legion/fencemodel:formal_model_dispatch_fence
         "dispatch-fence",
         # //packages/envoy/modelreplay/fixturelock:formal_model_fixture
         "fixture",
     ],
     data = _MANIFEST_READS + ["matrix-leg.sh"],
     tags = ["no-sandbox"],
-)
-
-# Job test-arm64: the dispatch-fence model's run as tests/models/matrix-leg.sh runs it: `models run
-# dispatch-fence --depth ci --enforce-limit` with the settings `models select` gives, from the
-# root: Quint's tests, the simulation and each fault patch, which must break its property, in a
-# copy of the tree. Its data are the manifest and models under tests/models, the code the model
-# names and the models command.
-step_test(
-    name = "formal_model_dispatch_fence",
-    command = [
-        "bash",
-        "tests/models/matrix-leg.sh",
-        "run",
-        "$${TEST_SRCDIR}/_main/$(rootpath //tools/models/cmd/models)",
-        "dispatch-fence",
-    ],
-    data = _MANIFEST_READS + ["matrix-leg.sh"],
-    deadline = 900,
-    tags = [
-        "no-sandbox",
-        "requires-network",
-    ],
 )
 
 # Files the tests of other packages read, each named in the data of that test.
@@ -90,6 +69,7 @@ exports_files(
     ["matrix-leg.sh"],
     visibility = [
         "//packages/envoy/internal/cipher/proxyrules:__pkg__",
+        "//packages/envoy/internal/dispatch/legion/fencemodel:__pkg__",
         "//packages/envoy/modelreplay/fixturelock:__pkg__",
     ],
 )
