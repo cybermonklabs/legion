@@ -59,9 +59,10 @@ func treePropertyStart(t *testing.T, database *store.Store, listed []string) htt
 //   - no link names a missing issue and no issue is above itself, after an operator's delete too;
 //   - a create takes a key no issue has held, so no link names a new issue beforehand.
 //
-// A failure names the seed, the step and every event before it. Once every seed has passed, each
-// case of treeCaseNames must have been met by some step, so a generator that stops reaching one
-// fails rather than passes on less.
+// A failure names the seed, the step and every event before it. Each seed builds the shape a
+// reopen's walk passes once (treePassingShape) and must meet each case of treeCasesEverySeed; once
+// every seed has passed, each case of treeCaseNames must have been met by some step, so a
+// generator that stops reaching one fails rather than passes on less.
 func TestTheIssueTreeKeepsItsRulesOverRandomWrites(t *testing.T) {
 	t.Parallel()
 	met := &treeCases{counts: map[string]int{}}
@@ -86,28 +87,36 @@ func TestTheIssueTreeKeepsItsRulesOverRandomWrites(t *testing.T) {
 
 // The cases a run's steps can meet, each a write the model and Dispatch agreed on.
 const (
-	treeCaseStartReopened  = "a start that reopened a closed issue over an open one"
-	treeCaseReopenWalk     = "a reopen that moved a closed issue of a listed project above it"
-	treeCaseWalkPassed     = "a reopen whose walk passed a closed issue of a project not listed"
-	treeCaseCloseRefused   = "a close refused by rule 1"
-	treeCaseUnlistedClose  = "a close of an issue of a project not listed over an open one"
-	treeCaseCreateRefused  = "a create refused by rule 1"
-	treeCaseMoveRefused    = "a move refused by rule 1"
-	treeCaseHoldOverOpen   = "a hold of an issue with an open issue below it"
-	treeCaseCrossProject   = "a link taken from an issue of one project to an issue of the other"
-	treeCaseDeletedParent  = "a create or a move under a deleted issue refused"
-	treeCaseCycle          = "a move under the issue itself or an issue below it refused"
-	treeCaseDeleteRefused  = "a delete refused by a child's link"
-	treeCaseDeleteTaken    = "a delete taken"
-	treeCaseClosedMove     = "a move of a closed issue refused"
-	treeCaseProjectRefused = "a write of another project kept the issue's project"
+	treeCaseStartReopened    = "a start that reopened a closed issue over an open one"
+	treeCaseReopenWalk       = "a reopen that moved a closed issue of a listed project above it"
+	treeCaseWalkPassed       = "a reopen whose walk passed a closed issue of a project not listed"
+	treeCaseCloseRefused     = "a close refused by rule 1"
+	treeCaseUnlistedClose    = "a close of an issue of a project not listed over an open one"
+	treeCaseCreateRefused    = "a create refused by rule 1"
+	treeCaseMoveRefused      = "a move refused by rule 1"
+	treeCaseCreateUnderAbove = "a create refused under a closed issue of a project not listed, below a closed issue of a listed one"
+	treeCaseMoveUnderAbove   = "a move refused under a closed issue of a project not listed, below a closed issue of a listed one"
+	treeCaseHoldOverOpen     = "a hold of an issue with an open issue below it"
+	treeCaseCrossProject     = "a link taken from an issue of one project to an issue of the other"
+	treeCaseDeletedParent    = "a create or a move under a deleted issue refused"
+	treeCaseCycle            = "a move under the issue itself or an issue below it refused"
+	treeCaseDeleteRefused    = "a delete refused by a child's link"
+	treeCaseDeleteTaken      = "a delete taken"
+	treeCaseClosedMove       = "a move of a closed issue refused"
+	treeCaseProjectRefused   = "a write of another project kept the issue's project"
 )
 
 var treeCaseNames = []string{
 	treeCaseStartReopened, treeCaseReopenWalk, treeCaseWalkPassed, treeCaseCloseRefused, treeCaseUnlistedClose,
-	treeCaseCreateRefused, treeCaseMoveRefused, treeCaseHoldOverOpen, treeCaseCrossProject, treeCaseDeletedParent,
-	treeCaseCycle, treeCaseDeleteRefused, treeCaseDeleteTaken, treeCaseClosedMove, treeCaseProjectRefused,
+	treeCaseCreateRefused, treeCaseMoveRefused, treeCaseCreateUnderAbove, treeCaseMoveUnderAbove, treeCaseHoldOverOpen,
+	treeCaseCrossProject, treeCaseDeletedParent, treeCaseCycle, treeCaseDeleteRefused, treeCaseDeleteTaken,
+	treeCaseClosedMove, treeCaseProjectRefused,
 }
+
+// treeCasesEverySeed are the cases each seed must meet: the walk and the checks above a closed
+// issue of a project not listed, which a random run reaches too rarely to catch a rule that reads
+// only the nearest issue.
+var treeCasesEverySeed = []string{treeCaseWalkPassed, treeCaseCreateUnderAbove, treeCaseMoveUnderAbove}
 
 // treeCases counts the cases the runs of the test met, which run beside each other.
 type treeCases struct {
@@ -134,12 +143,13 @@ type treeModelIssue struct {
 	project, status, parent string
 }
 
-// treeModel is the model's state: its issues by key, the projects the last start listed, and the
-// keys an operator deleted.
+// treeModel is the model's state: its issues by key, the projects the last start listed, the keys
+// an operator deleted, and the key of the issue created last.
 type treeModel struct {
-	issues map[string]treeModelIssue
-	listed []string
-	gone   []string
+	issues  map[string]treeModelIssue
+	listed  []string
+	gone    []string
+	created string
 }
 
 func (m *treeModel) keys() []string { return slices.Sorted(maps.Keys(m.issues)) }
@@ -332,7 +342,12 @@ func (m *treeModel) cases(e treeEvent, want treeOutcome) []string {
 	}
 	switch e.kind {
 	case treeCreate, treeMove:
+		aboveUnlisted := refusedBy("PARENT_STATUS_CONFLICT") && !m.ruleClosed(e.parent)
 		switch {
+		case aboveUnlisted && e.kind == treeCreate:
+			met = append(met, treeCaseCreateRefused, treeCaseCreateUnderAbove)
+		case aboveUnlisted:
+			met = append(met, treeCaseMoveRefused, treeCaseMoveUnderAbove)
 		case refusedBy("PARENT_STATUS_CONFLICT") && e.kind == treeCreate:
 			met = append(met, treeCaseCreateRefused)
 		case refusedBy("PARENT_STATUS_CONFLICT"):
@@ -379,6 +394,7 @@ func (m *treeModel) apply(e treeEvent, created string) {
 	switch e.kind {
 	case treeCreate:
 		m.issues[created] = treeModelIssue{project: e.project, status: model.IssueStatusTriage, parent: e.parent}
+		m.created = created
 	case treeStatus:
 		issue := m.issues[e.key]
 		if issue.status == "done" && e.status != "done" {
@@ -530,13 +546,80 @@ func runTreeProperty(t *testing.T, seed uint64, steps int, met *treeCases) {
 	createTestProject(t, run.handler, ruleProject)
 	createTestProject(t, run.handler, ruleUnlistedProject)
 	rng := rand.New(rand.NewPCG(seed, 0x7ee))
-	for range steps {
-		e := run.model.next(rng)
+	shapeAt := 20 + rng.IntN(steps-40)
+	var shape *treePassingShape
+	seedMet := &treeCases{counts: map[string]int{}}
+	for step := range steps {
+		if step == shapeAt {
+			shape = &treePassingShape{}
+		}
+		e, shaped := shape.next(run.model, rng)
+		if !shaped {
+			e = run.model.next(rng)
+		}
 		run.events = append(run.events, e)
 		cases := run.step(e)
 		run.requireState()
 		met.add(cases)
+		seedMet.add(cases)
 	}
+	for _, name := range treeCasesEverySeed {
+		if seedMet.counts[name] == 0 {
+			t.Errorf("seed %d met no %q", seed, name)
+		}
+	}
+}
+
+// treePassingShape builds, from its first step, the shape a reopen's walk passes: a start that
+// lists one project alone, then A of that project, U of the other under A and X under U, each
+// closed from the bottom up. Over it, a create and a move of an open issue under U are refused,
+// since A above U is closed and listed, and X's reopen passes U and moves A to in_progress.
+type treePassingShape struct {
+	step                        int
+	listed, other, a, u, x, own string
+}
+
+// next is the shape's next event, and false once it has sent its last, or for no shape.
+func (s *treePassingShape) next(m *treeModel, rng *rand.Rand) (treeEvent, bool) {
+	if s == nil {
+		return treeEvent{}, false
+	}
+	anyProject := []string{ruleProject, ruleUnlistedProject}[rng.IntN(2)]
+	writer := rng.IntN(len(ruleStatusWriters))
+	s.step++
+	switch s.step {
+	case 1:
+		s.listed, s.other = ruleProject, ruleUnlistedProject
+		if rng.IntN(2) == 0 {
+			s.listed, s.other = s.other, s.listed
+		}
+		return treeEvent{kind: treeStart, listed: []string{s.listed}}, true
+	case 2:
+		return treeEvent{kind: treeCreate, project: s.listed}, true
+	case 3:
+		s.a = m.created
+		return treeEvent{kind: treeCreate, project: s.other, parent: s.a}, true
+	case 4:
+		s.u = m.created
+		return treeEvent{kind: treeCreate, project: anyProject, parent: s.u}, true
+	case 5:
+		s.x = m.created
+		return treeEvent{kind: treeStatus, key: s.x, status: "done", writer: writer}, true
+	case 6:
+		return treeEvent{kind: treeStatus, key: s.u, status: "done", writer: writer}, true
+	case 7:
+		return treeEvent{kind: treeStatus, key: s.a, status: "done", writer: writer}, true
+	case 8:
+		return treeEvent{kind: treeCreate, project: anyProject, parent: s.u}, true
+	case 9:
+		return treeEvent{kind: treeCreate, project: anyProject}, true
+	case 10:
+		s.own = m.created
+		return treeEvent{kind: treeMove, key: s.own, parent: s.u}, true
+	case 11:
+		return treeEvent{kind: treeStatus, key: s.x, status: "todo", writer: writer}, true
+	}
+	return treeEvent{}, false
 }
 
 // step sends e to Dispatch and to the model, fails the run where their answers differ, and
