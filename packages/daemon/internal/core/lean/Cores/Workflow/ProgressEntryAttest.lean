@@ -10,7 +10,8 @@ INFRA-6532. The `Attest.lean` functions a move runs (`queueAttestationRead`, `te
 - The read and the tells only emit effects and write the tells told: they keep every field the invariant reads (`Fr`).
 - `finishAttested` makes passed tasks done with no wait: a done task carries all it must, and a passed task has no
   occupant (`Occupants` names only a task that runs).
-- `mergeAttested` is `finishAttested`, then the read.
+- `mergeAttested`'s stepping is `finishAttested`, then the read, whatever the gate answers (a task on main passes it
+  first, LEGION 2026-12-18 15:49Z; `SettleAttest.mergeAttested_reads`).
 - `waitAttestation` withdraws the starts owed at the task's place and role, forgets its occupant and makes it wait for
   its attestation: where it runs at a step, the plan attests and it merges if it implements, it is carried.
 - `passAttested` leaves its task waiting for its attestation (held: carried), or waiting for nothing at its place (not
@@ -166,27 +167,12 @@ theorem finishAttested_keeps {P : List (String × Int64)} {st : Stepping} (h : K
 
 /-! ## `mergeAttested` -/
 
-/-- `mergeAttested`'s stepping is `finishAttested`'s, then the read of the task's head. -/
+/-- `mergeAttested`'s stepping is `finishAttested`'s, then the read of the task's head, whatever the gate answers (a
+task on main passes it first, LEGION 2026-12-18 15:49Z): `SettleAttest.mergeAttested_reads`. -/
 theorem mergeAttested_snd (st : Stepping) (ti : Nat) :
     (mergeAttested st ti).2 = queueAttestationRead (finishAttested st) (finishAttested st).s
-      ((finishAttested st).s.tasks.getD ti default) := by
-  unfold mergeAttested
-  simp only [Id.run_bind]
-  split
-  · rename_i r heq
-    revert heq
-    refine SettleFrame.forIn_inv' (fun x : Option (Bool × Stepping) × Unit => x.1 = some r →
-      r.2 = queueAttestationRead (finishAttested st) (finishAttested st).s
-        ((finishAttested st).s.tasks.getD ti default)) _ ?_ _ _ ?_
-    · intro _ x _
-      split
-      · refine ⟨_, Or.inr rfl, fun h => ?_⟩
-        cases h
-        rfl
-      · exact ⟨_, Or.inl rfl, fun h => by cases h⟩
-    · intro h
-      cases h
-  · rfl
+      ((finishAttested st).s.tasks.getD ti default) :=
+  SettleAttest.mergeAttested_reads st ti
 
 theorem attestKR_mergeAttested (st : Stepping) (ti : Nat) : AttestKR st (mergeAttested st ti).2 := by
   rw [mergeAttested_snd]

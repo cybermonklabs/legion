@@ -3,8 +3,8 @@ import Cores.Workflow.ProgressEntryAttest
 /-!
 # What the moves keep of the invariant within a fact
 
-INFRA-6532. The `Step.lean` functions that move a task (`enter`, `moveOn`, `returnInput`, `returnInputs`,
-`returnAttested`, `returnWork`), each with what it keeps of `InvAt` (`ProgressEntry.Keeps`) and `Grows`.
+INFRA-6532. The `Step.lean` functions that move a task (`enter`, `moveOn`, `reenterReview`, `rerunDone`, `returnInput`,
+`returnInputs`, `returnAttested`, `returnWork`), each with what it keeps of `InvAt` (`ProgressEntry.Keeps`) and `Grows`.
 
 - `enter`: under `NoHolds` no hold is taken (`holdsStart_free`); the task, re-read with the view it was written with,
   accepts at an acceptance (an idle task at an acceptance carries it), waits for its busy agent (`waitAgent`), or enters
@@ -14,6 +14,10 @@ INFRA-6532. The `Step.lean` functions that move a task (`enter`, `moveOn`, `retu
   (`passAttested_held_keeps`, through `waitAttestation_keepsQ`); else at its line's end it is passed or done, waiting
   for nothing (carried), or it is put at its next place, a step since that place is not past its line's end
   (`stepAt_next`), and entered (`enter_keeps`). Its exemptions leave the list.
+- `reenterReview` (R13's stale-pass rerun of a review): the task, running at its review step, is put waiting for
+  nothing, its start exempt, and entered at its place (`enter_keeps`). Its exemptions leave the list.
+- `rerunDone` (the rerun of the done attesters, first in each pass of the settle): each of its steps is a rejoin
+  (`rejoinAttester_keeps`).
 - `returnInput`: the input is put running at the place, a step of its line, waiting for nothing, and entered moved
   back; marking its owed start failed (`oweFailedFrom`) keeps the effects' ids, and marking its held start failed
   (`setAgentWaitFailure`) keeps every held start, since `invalidAgentWait` reads no `start.failed`. Where no task has
@@ -494,6 +498,57 @@ theorem moveOn_keeps {P Q : List (String × Int64)} {st : Stepping} (h : Keeps P
     split
     · exact hk
     · exact emit_keeps hk _
+
+/-! ## The review entered again and the rerun of the done attesters -/
+
+/-- `reenterReview` only adds effects. -/
+theorem grows_reenterReview (st : Stepping) (ti : Nat) : Grows st (reenterReview st ti) := by
+  unfold reenterReview
+  dsimp only
+  split
+  · exact (grows_putTask _ _ _).trans (grows_enter _ _ _ _ _ _)
+  · exact Grows.refl _
+
+/-- `reenterReview` keeps the invariant: the task at `ti`, running at a review step, is put waiting for nothing (its
+start exempt) and entered at its place (`enter_keeps`). Its exemptions leave the list. -/
+theorem reenterReview_keeps {P Q : List (String × Int64)} {st : Stepping} (h : Keeps P st) {ti : Nat}
+    (hi : ti < st.s.tasks.length) (hrun : (st.s.tasks.getD ti default).state = TaskRunning)
+    (hstep : (stepAt (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at»).2 = true)
+    (hph : (stepAt (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at»).1.phase = Reviewing)
+    (hPQ : ∀ x ∈ P, x.1 ≠ (st.s.tasks.getD ti default).id → x ∈ Q) :
+    Keeps Q (reenterReview st ti) := by
+  rcases h with hb | hI
+  · exact Or.inl (hb.grows (grows_reenterReview st ti))
+  have hc := (invAt_iff.mp hI).1
+  have hti : taskIndex st.s.tasks (st.s.tasks.getD ti default).id = (ti, true) :=
+    C5Frames.taskIndex_nodup hc.contract.nodup hi
+  rw [SettleFrame.reenterReview_of_index st ti hti hph]
+  generalize hT : st.s.tasks.getD ti default = T at hrun hstep hph hPQ ⊢
+  have hTm : T ∈ st.s.tasks := hT ▸ getD_mem hi
+  have hK1 : Keeps ((T.id, T.«at») :: P) { st with s.tasks := putTask st.s.tasks ti { T with wait := "" } } := by
+    refine putTask_keeps (Or.inr hI) hi _ (by rw [hT]) (by rw [hT]) (by rw [hT]) ?_ ?_ ?_ ?_
+      (Or.inl List.mem_cons_self)
+    · intro _
+      refine ⟨?_, ?_, ?_, (hc.noHolds.2.2.2.2.1 T hTm).2.2.2⟩ <;> (dsimp only; rw [hrun]; decide)
+    · exact always_of_ne (by dsimp only; rw [hrun]; decide)
+    · intro _ _ _ _
+      exact Or.inl ⟨⟨hrun, rfl⟩, by rw [Rows.stepAt_congr rfl]; exact hstep⟩
+    · intro x hx _
+      exact List.mem_cons_of_mem _ hx
+  refine enter_keeps hK1 (by simpa [putTask] using hi) (getD_putTask_self hi _) hrun rfl
+    (by rw [Rows.stepAt_congr rfl]; exact hstep) List.mem_cons_self ?_ false default "" default
+  intro x hx hne
+  rcases List.mem_cons.mp hx with rfl | hx
+  · exact absurd rfl hne
+  · exact hPQ x hx hne
+
+/-- The rerun of the done attesters only adds effects: each of its steps is a rejoin. -/
+theorem grows_rerunDone (st : Stepping) : Grows st (rerunDone st) :=
+  SettleRepeat.rerunDone_inv (Grows st) (fun _ ti hx => hx.trans (grows_rejoinAttester _ ti)) st (Grows.refl st)
+
+/-- The rerun of the done attesters keeps the invariant: each of its steps is a rejoin (`rejoinAttester_keeps`). -/
+theorem rerunDone_keeps {P : List (String × Int64)} {st : Stepping} (h : Keeps P st) : Keeps P (rerunDone st) :=
+  SettleRepeat.rerunDone_inv (Keeps P) (fun _ ti hx => rejoinAttester_keeps hx ti) st h
 
 /-! ## Exemptions of an id no task has -/
 
@@ -991,6 +1046,14 @@ info: 'Workflow.ProgressEntry.passAttested_held_keeps' depends on axioms: [prope
 #guard_msgs in #print axioms grows_moveOn
 /-- info: 'Workflow.ProgressEntry.moveOn_keeps' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms moveOn_keeps
+/-- info: 'Workflow.ProgressEntry.grows_reenterReview' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms grows_reenterReview
+/-- info: 'Workflow.ProgressEntry.reenterReview_keeps' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms reenterReview_keeps
+/-- info: 'Workflow.ProgressEntry.grows_rerunDone' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms grows_rerunDone
+/-- info: 'Workflow.ProgressEntry.rerunDone_keeps' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms rerunDone_keeps
 /-- info: 'Workflow.ProgressEntry.Keeps.drop' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Keeps.drop
 /-- info: 'Workflow.ProgressEntry.oweFailedFrom_ids' depends on axioms: [propext, Quot.sound] -/
