@@ -35,8 +35,7 @@ func ClassifyLimit(status int, header http.Header, body []byte, now time.Time) (
 	}
 	var kind LimitKind
 	switch {
-	case ContainsFold(body, secondaryRateLimitPhrase) || ContainsFold(body, secondaryRateLimitHyphen) ||
-		ContainsFold(body, abuseDetectionPhrase):
+	case NamesSecondaryLimit(body):
 		kind = SecondaryLimit
 	case header.Get("X-RateLimit-Remaining") == "0":
 		kind = PrimaryLimit
@@ -47,6 +46,14 @@ func ClassifyLimit(status int, header http.Header, body []byte, now time.Time) (
 		return NoLimit, 0
 	}
 	return kind, LimitWait(header, now)
+}
+
+// NamesSecondaryLimit is whether body holds GitHub's wording of a secondary limit, in any case:
+// "secondary rate limit", "secondary rate-limit" or "abuse detection mechanism". Every reader
+// of a limit's kind takes it from here, so no two readers call one answer two different limits.
+func NamesSecondaryLimit(body []byte) bool {
+	return ContainsFold(body, secondaryRateLimitPhrase) || ContainsFold(body, secondaryRateLimitHyphen) ||
+		ContainsFold(body, abuseDetectionPhrase)
 }
 
 // LimitWait reads GitHub's Retry-After, then X-RateLimit-Reset if no requests remain.

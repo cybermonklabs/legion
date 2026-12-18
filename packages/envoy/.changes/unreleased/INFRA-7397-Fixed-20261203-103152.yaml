@@ -9,6 +9,7 @@ body: |-
   installation is suspended.
   The proxy can serve a cached answer validated within ten minutes after a GitHub `5xx`, a read
   with no answer, or a rate limit. The warning names the status, read error, or rate limit.
+  Without a cached answer, a GitHub `5xx` is answered `502 GITHUB_UPSTREAM` with GitHub's status.
   A read with no answer, such as a timeout or dropped connection, leaves the cached answer in
   place. Without one, the proxy returns `502 GITHUB_UPSTREAM` with `GitHub read failed`.
   The proxy serves no cached workflow-runs answer that a change of the commit's check runs made

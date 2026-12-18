@@ -281,11 +281,13 @@ func answeredLimit(status int, header http.Header, body []byte, wait time.Durati
 //
 // secondary tells the two limits apart, which the caller records under different scopes
 // (Client.GraphQL): GitHub budgets each installation's GraphQL points apart from its REST calls,
-// while the secondary limits are shared between the two. GitHub's own wording decides it wherever
-// the answer carries it, since GitHub writes that sentence for nothing else; then the two
-// statements that the primary budget is spent, the RATE_LIMITED entry and no requests remaining;
-// and a `retry-after`, or the 429 GitHub answers too many requests with, where neither of those
-// says the budget is spent.
+// while the secondary limits are shared between the two. For an answer githubrate.ClassifyLimit
+// reads as a limit, its kind decides, as it does for the REST client and the rate counter, unless
+// a RATE_LIMITED entry says the GraphQL budget is spent, which the classifier cannot read. For an
+// answer it does not read, GitHub's own wording decides it wherever the answer carries it, since
+// GitHub writes that sentence for nothing else; then the two statements that the primary budget is
+// spent, the RATE_LIMITED entry and no requests remaining; and a `retry-after` where neither of
+// those says the budget is spent.
 func GraphQLRateLimit(status int, header http.Header, body []byte) (limited *RateLimitError, secondary bool) {
 	return graphQLRateLimitAt(status, header, body, time.Now())
 }
@@ -293,34 +295,34 @@ func GraphQLRateLimit(status int, header http.Header, body []byte) (limited *Rat
 // graphQLRateLimitAt is GraphQLRateLimit with the wait read against now.
 func graphQLRateLimitAt(status int, header http.Header, body []byte, now time.Time) (limited *RateLimitError, secondary bool) {
 	spent, worded := graphQLLimitErrors(body)
+	if kind, wait := githubrate.ClassifyLimit(status, header, body, now); kind != githubrate.NoLimit {
+		return answeredLimit(status, header, body, wait), kind == githubrate.SecondaryLimit && !spent
+	}
 	exhausted := header.Get("X-Ratelimit-Remaining") == "0"
 	retryAfter := header.Get("Retry-After") != ""
-	limited = rateLimitAt(status, header, body, now)
-	if limited == nil {
-		if !spent && !worded && (status != http.StatusOK || (!exhausted && !retryAfter)) {
-			return nil, false
-		}
-		limited = answeredLimit(status, header, body, githubrate.LimitWait(header, now))
+	if !spent && !worded && (status != http.StatusOK || (!exhausted && !retryAfter)) {
+		return nil, false
 	}
+	limited = answeredLimit(status, header, body, githubrate.LimitWait(header, now))
 	switch {
 	case worded:
 		return limited, true
 	case spent || exhausted:
 		return limited, false
 	default:
-		return limited, retryAfter || status == http.StatusTooManyRequests
+		return limited, retryAfter
 	}
 }
 
 // graphQLLimitErrors reads a GraphQL answer for the two things GitHub says a rate limit with in
 // its own envelope: an entry of `errors` whose type is RATE_LIMITED, which is the installation's
-// GraphQL budget spent, and GitHub's secondary-limit wording, "You have exceeded a secondary rate
-// limit", which is all a secondary limit gives when it comes with no header and no error type.
+// GraphQL budget spent, and GitHub's secondary-limit wording (githubrate.NamesSecondaryLimit),
+// which is all a secondary limit gives when it comes with no header and no error type.
 // The wording is read from an entry's message and from the body's own top-level `message`,
 // because GitHub answers a secondary limit at 403 with the REST-shaped body that carries it
 // there and no `errors` at all, and a reader of the entries alone takes such an answer for the
 // installation's spent GraphQL budget and records it under the wrong scope. It is matched on the
-// phrase alone, since GitHub has worded the rest of the sentence more than one way.
+// phrases alone, since GitHub has worded the rest of the sentence more than one way.
 //
 // `data` is a repository's own, and is read for neither: a body that is not the envelope at all
 // -- which cannot be a 200 from GitHub's GraphQL endpoint -- holds no such entry and no such
@@ -367,16 +369,16 @@ type limitEntry struct {
 func (e limitEntry) spent() bool { return e.Type == graphQLRateLimitedType }
 
 // secondaryWording is whether message, an entry's or the envelope's own, holds GitHub's wording of
-// a secondary limit.
+// a secondary limit (githubrate.NamesSecondaryLimit).
 func secondaryWording(message string) bool {
-	return githubrate.ContainsFold([]byte(message), secondaryRateLimitPhrase)
+	return githubrate.NamesSecondaryLimit([]byte(message))
 }
 
 // readLimitEnvelope parses body's envelope when GitHub's RATE_LIMITED type or its secondary-limit
-// phrase is anywhere in it (graphQLLimitErrors), and answers false for a body that holds neither
+// wording is anywhere in it (graphQLLimitErrors), and answers false for a body that holds neither
 // or is no JSON.
 func readLimitEnvelope(body []byte) (limitEnvelope, bool) {
-	if !bytes.Contains(body, []byte(graphQLRateLimitedType)) && !githubrate.ContainsFold(body, secondaryRateLimitPhrase) {
+	if !bytes.Contains(body, []byte(graphQLRateLimitedType)) && !githubrate.NamesSecondaryLimit(body) {
 		return limitEnvelope{}, false
 	}
 	var answer limitEnvelope
@@ -433,10 +435,7 @@ func graphQLLimitWording(header http.Header, body []byte) string {
 // them.
 var limitHeaders = []string{"X-RateLimit-Remaining", "X-RateLimit-Reset", "Retry-After"}
 
-const (
-	secondaryRateLimitPhrase = "secondary rate limit"
-	graphQLRateLimitedType   = "RATE_LIMITED"
-)
+const graphQLRateLimitedType = "RATE_LIMITED"
 
 // limitNow is the moment the client reads a rate-limited answer's wait against: limitClock's
 // reading.

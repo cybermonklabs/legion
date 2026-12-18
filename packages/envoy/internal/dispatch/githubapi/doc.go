@@ -39,10 +39,10 @@
 // App key" at WARN. A failed mint that is not a rate limit returns 502 GITHUB_UPSTREAM and logs
 // "dispatch: GitHub proxy could not mint an installation token" at WARN.
 //
-// A GitHub rate limit returns 503 GITHUB_RATE_LIMITED. Retry-After gives the wait rounded up to
-// whole seconds, with a minimum of one. The proxy does not pass through GitHub’s 403 or change the
-// rate limit to 502. It logs "dispatch: GitHub proxy answered a rate limit" at WARN with the path
-// and the limit.
+// Without a kept answer, a GitHub rate limit returns 503 GITHUB_RATE_LIMITED. Retry-After gives the
+// wait rounded up to whole seconds, with a minimum of one. The proxy does not pass through GitHub’s
+// 403 or change the rate limit to 502. It logs "dispatch: GitHub proxy answered a rate limit" at
+// WARN with the path and the limit.
 //
 // The response can come from a limit during the token mint or read. If a process already recorded
 // the App or installation limit, the next request returns it without asking GitHub.

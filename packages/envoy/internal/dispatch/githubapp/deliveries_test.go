@@ -263,6 +263,32 @@ func TestGraphQLRateLimitReadsTheEnvelopeAndNeverTheData(t *testing.T) {
 		limited:   true,
 		secondary: true,
 		wait:      time.Minute,
+	}, {
+		// The answers below are limits by githubrate.ClassifyLimit, which the counter reads as
+		// secondary too, so a reading of its own here would record them under another scope.
+		name:      "a 403 naming an abuse detection mechanism, with requests left",
+		status:    http.StatusForbidden,
+		header:    http.Header{"X-Ratelimit-Remaining": {"4999"}},
+		body:      `{"message":"You have triggered an abuse detection mechanism. Please wait a few minutes before you try again."}`,
+		limited:   true,
+		secondary: true,
+		wait:      time.Minute,
+	}, {
+		name:      "a 403 with the hyphenated secondary wording, with requests left",
+		status:    http.StatusForbidden,
+		header:    http.Header{"X-Ratelimit-Remaining": {"4999"}},
+		body:      `{"message":"You have exceeded a secondary rate-limit."}`,
+		limited:   true,
+		secondary: true,
+		wait:      time.Minute,
+	}, {
+		name:      "a 403 naming a rate limit, with requests left",
+		status:    http.StatusForbidden,
+		header:    http.Header{"X-Ratelimit-Remaining": {"4999"}},
+		body:      `{"message":"API rate limit exceeded for installation ID 1."}`,
+		limited:   true,
+		secondary: true,
+		wait:      time.Minute,
 	}}
 	for _, want := range cases {
 		t.Run(want.name, func(t *testing.T) {
@@ -325,7 +351,7 @@ func TestTheTextOfA2xxAnswerLeavesItsBodyOut(t *testing.T) {
 
 // GitHub's stated waits keep their full duration. Counts beyond time.Duration saturate,
 // and a negative Retry-After or an already-passed reset needs no further wait.
-func TestRateLimitBoundsTheWaitGitHubNames(t *testing.T) {
+func TestRateLimitKeepsEveryWaitGitHubNames(t *testing.T) {
 	const rowsToDrive = 7
 	// GitHub sends the reset in whole seconds. The wait subtracts the client's time,
 	// fixed here a quarter of a second past a whole second, to the nanosecond.
