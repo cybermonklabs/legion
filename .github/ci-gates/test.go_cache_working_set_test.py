@@ -11,4 +11,7 @@ GATE = harness("go_cache_working_set_test", "Test the build cache prune of the c
                         "Go (the first restores nothing of it), a Go that marks none of the entries it reads "
                         "leaves no restored entry marked, and end prints its ::warning:: (the harness's "
                         "\"warns that the build marked none of the restored entries\" case)"),
+    ("tools/go.mod", "the go-formal-models fill installs its Go, so a bump of it changes the Go whose marking "
+                     "that fill's prune rests on; as for the envoy module's go.mod, the check for a bump of "
+                     "this file alone is the fill's own `go-cache-working-set.sh end`"),
 ])
