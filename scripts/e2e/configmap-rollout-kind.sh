@@ -224,6 +224,7 @@ project=CMROLL
 project_key=cmroll
 mutant_project=CMMUT
 dsn=''
+session_dsn=''
 stage=before
 case_name=baseline
 addr=''
@@ -303,11 +304,13 @@ await() {
 # shares the services' network namespace, with the run's work and evidence directories at their own
 # paths, the caller's user, the project, stage and case the run is at, the producer's bundle's
 # directory read-only and its manifest named where the run has one, and each NAME=VALUE in its
-# environment. Its output reaches the transcript and act-NAME.log in the work directory. It answers
-# 0 for an act that exited 0 and printed its test's own `--- PASS` line, 1 for a driver that failed,
-# and 2 for one that exited 0 with no such line.
+# environment. The project's store URL and the session database's URL, which hold Postgres's
+# password, reach it as LEGION_E2E_STORE_DSN and LEGION_E2E_SESSION_DSN through an env file the
+# caller's user alone reads, never through its arguments. Its output reaches the transcript and
+# act-NAME.log in the work directory. It answers 0 for an act that exited 0 and printed its test's
+# own `--- PASS` line, 1 for a driver that failed, and 2 for one that exited 0 with no such line.
 run_act() {
-  local name=$1 phase=$2 timeout=$3 log=$work/act-$1.log pair status=0
+  local name=$1 phase=$2 timeout=$3 log=$work/act-$1.log pair status=0 env_file=$work/secrets/act.env
   shift 3
   local options=()
   for pair in "$@"; do
@@ -316,10 +319,12 @@ run_act() {
   if [ -n "$bundle" ]; then
     options+=(-v "$(dirname "$bundle"):$(dirname "$bundle"):ro" -e "LEGION_E2E_BUNDLE=$bundle")
   fi
+  [ -d "$work/secrets" ] || mkdir -m 700 "$work/secrets"
+  (umask 077 && printf 'LEGION_E2E_STORE_DSN=%s\nLEGION_E2E_SESSION_DSN=%s\n' "$dsn" "$session_dsn" >"$env_file")
   docker run --rm --name "$act_container" --network "container:$net" --cpus 1 --memory 1g --user "$(id -u):$(id -g)" \
     -v "$work:$work" -v "$evidence:$evidence" -e HOME=/tmp -e LEGION_E2E_PHASE="$phase" -e LEGION_E2E_WORK="$work" \
     -e LEGION_E2E_EVIDENCE="$evidence" -e LEGION_E2E_SERVICES_HOST="$addr" -e LEGION_E2E_PROJECT="$project" \
-    -e LEGION_E2E_STAGE="$stage" -e LEGION_E2E_CASE="$case_name" "${options[@]}" \
+    -e LEGION_E2E_STAGE="$stage" -e LEGION_E2E_CASE="$case_name" --env-file "$env_file" "${options[@]}" \
     "$kind_busybox" "$driver" -test.count=1 -test.timeout="$timeout" -test.v -test.run "^$test_name\$" 2>&1 |
     tee "$log" || status=$?
   [ "$status" -eq 0 ] || return 1
@@ -341,12 +346,12 @@ act() {
   esac
 }
 
-# observe NAME CHECK TIMEOUT [NAME=VALUE…] runs the observe act of CHECK for the project, with its
-# store's URL and the log of the daemon that runs.
+# observe NAME CHECK TIMEOUT [NAME=VALUE…] runs the observe act of CHECK for the project, with the
+# log of the daemon that runs (run_act hands it the project's store URL).
 observe() {
   local name=$1 check_name=$2 timeout=$3
   shift 3
-  act "$name" observe "$timeout" LEGION_E2E_CHECK="$check_name" LEGION_E2E_STORE_DSN="$dsn" \
+  act "$name" observe "$timeout" LEGION_E2E_CHECK="$check_name" \
     LEGION_E2E_DAEMON_LOG="${daemon_log:+$evidence/$daemon_log}" "$@"
 }
 
@@ -355,8 +360,7 @@ observe() {
 # case the stage names, and keeps every stage file in the evidence, but a producer's bundle's.
 stage_act() {
   act "$1" "${2:-stage}" 10m LEGION_E2E_IMAGE="$worker_image" LEGION_E2E_KUBECONFIG="$work/kubeconfig-internal" \
-    LEGION_E2E_KUBE_CONTEXT="$kind_context" LEGION_E2E_KIND_NODE="$kind_node" LEGION_E2E_COMMIT="$head" \
-    LEGION_E2E_STORE_DSN="$dsn"
+    LEGION_E2E_KUBE_CONTEXT="$kind_context" LEGION_E2E_KIND_NODE="$kind_node" LEGION_E2E_COMMIT="$head"
   [ -z "$bundle" ] || return 0
   mkdir -p "$evidence/stages"
   cp -R "$work/stages/." "$evidence/stages/"
@@ -588,7 +592,7 @@ fresh_before() {
   [ "$daemon_n" -eq 0 ] || reset_deployment
   stage=before
   apply_stage
-  act "$case_name-seed" seed 10m LEGION_E2E_STORE_DSN="$dsn" LEGION_E2E_SESSION_DSN="$session_dsn"
+  act "$case_name-seed" seed 10m
   start_daemon before
   observe "$case_name-pods-ready" pods-ready 30m
   running "$daemon_container" || fail "the daemon exited: $(docker logs --tail 30 "$daemon_container" 2>&1)"
@@ -633,7 +637,7 @@ published_control() {
   result=$evidence/results/$case_name/after.json
   files=$evidence/results/$case_name/control-files.json
   rm -f "$result"
-  if run_act "$case_name-after" observe 90m LEGION_E2E_CHECK=after LEGION_E2E_STORE_DSN="$dsn" \
+  if run_act "$case_name-after" observe 90m LEGION_E2E_CHECK=after \
     LEGION_E2E_DAEMON_LOG="$evidence/$daemon_log" LEGION_E2E_FROM="$case_name/pods-ready" LEGION_E2E_FROM_STAGE=before; then
     fail "the stale-digest control passed the after check's assertions: the daemon replaced the pods although the deployment kept the before config_digest $(jq -r .observed.beforeDigest "$files")"
   fi
@@ -932,7 +936,7 @@ fi
 pass
 
 begin services
-mkdir -m 700 "$work/secrets"
+[ -d "$work/secrets" ] || mkdir -m 700 "$work/secrets"
 for token in envoy-token operator-token dispatch-token; do
   od -An -tx1 -N24 /dev/urandom | tr -d ' \n' >"$work/secrets/$token"
 done
@@ -1035,7 +1039,7 @@ if [ "$mode" = published ]; then
 fi
 
 begin seed
-act seed seed 10m LEGION_E2E_STORE_DSN="$dsn" LEGION_E2E_SESSION_DSN="$session_dsn"
+act seed seed 10m
 pass
 
 begin daemon-boot
@@ -1145,7 +1149,7 @@ note "deleted the first project's Sandboxes for the runner's capacity, its check
 project=$mutant_project project_key=cmmut dsn=$mutant_dsn case_name=mutant stage=before
 stage_act mutant-stage
 apply_stage
-act mutant-seed seed 10m LEGION_E2E_STORE_DSN="$dsn" LEGION_E2E_SESSION_DSN="$session_dsn"
+act mutant-seed seed 10m
 start_daemon before mutant
 observe mutant-pods-ready pods-ready 30m
 observe mutant-receipts startup-receipts 20m
@@ -1155,7 +1159,7 @@ apply_stage
 start_daemon after mutant
 result=$evidence/results/$case_name/after.json
 rm -f "$result"
-if run_act mutant-after observe 20m LEGION_E2E_CHECK=after LEGION_E2E_STORE_DSN="$dsn" \
+if run_act mutant-after observe 20m LEGION_E2E_CHECK=after \
   LEGION_E2E_DAEMON_LOG="$evidence/$daemon_log" LEGION_E2E_FROM="$case_name/pods-ready" LEGION_E2E_FROM_STAGE=before; then
   fail "the mutant daemon passed case 2's assertions: its rollout replaced the pods although configDigestMoved returns false"
 fi

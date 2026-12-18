@@ -1292,13 +1292,19 @@ func (r *configMapRolloutLive) claims(cfg config.Config) (configMapRolloutClaims
 	return listed, r.getJSON(request, &listed)
 }
 
-// state reads the daemon's state route, which authenticates nobody.
+// state reads the daemon's state route with the operator's token, one of the bearers the route
+// takes.
 func (r *configMapRolloutLive) state(cfg config.Config) (configMapRolloutState, error) {
 	var state configMapRolloutState
+	token, err := os.ReadFile(cfg.OperatorTokenFile)
+	if err != nil {
+		return state, err
+	}
 	request, err := http.NewRequestWithContext(r.ctx, http.MethodGet, cfg.DaemonURL+"/legion/v1/state", nil)
 	if err != nil {
 		return state, err
 	}
+	request.Header.Set("Authorization", "Bearer "+strings.TrimSpace(string(token)))
 	return state, r.getJSON(request, &state)
 }
 
