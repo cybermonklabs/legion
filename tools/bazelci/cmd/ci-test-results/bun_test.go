@@ -750,49 +750,57 @@ func bunCommits(t *testing.T) (gitDir, base, head string) {
 // the side's commit. With the leg's job listed as `<job> (<leg>)` and running when the leg's Bazel
 // command started, each test that passed at the base and passes at the head is kept, with no
 // UNSUPPORTED row and exit 0. A head leg with ordinary/ and fresh/ is read run by run, so a test
-// that fails in fresh/ alone is lost; and a job whose times do not hold the Bazel start leaves each
-// leg the reader's unknown line, which fails the result. Executed results of the harnesses that
-// .github/scripts' family files declare need no report and are left out; one of a bun_test-named
-// target that no file declares with another rule refuses its leg.
+// that fails in fresh/ alone is lost, and a manifest that binds only its ordinary/ run refuses the
+// leg by name, so that failure never reads as kept. A job whose times do not hold the Bazel start
+// leaves each leg the reader's unknown line, which fails the result. Executed results of the
+// harnesses that .github/scripts' family files declare need no report and are left out; one of a
+// bun_test-named target that no file declares with another rule refuses its leg.
 func TestKeptBunReadsACurrentLegThroughTheEmbeddedReader(t *testing.T) {
 	t.Parallel()
 	python(t)
 	repo, base, head := bunCommits(t)
 	failed := junit("src/a.test.ts", bunCase{"group > works", "pass"}, bunCase{"top", "fail"})
 	for _, c := range []struct {
-		name    string
-		runs    []string
-		fresh   string
-		late    bool
-		unbound []string
-		status  int
-		want    []string
+		name         string
+		runs         []string
+		fresh        string
+		late         bool
+		unbound      []string
+		status       int
+		want         []string
+		ordinaryOnly bool
+		refusal      string
 	}{
 		{"a pass at both sides", []string{"ordinary"}, "", false, nil, 0, []string{
 			`KEPT "packages/contracts/src/a.test.ts: group > works"`,
 			`KEPT "packages/contracts/src/a.test.ts: top"`,
 			"KEPT-BUN base_pass=2 kept=2 lost=0 unsupported=0",
-		}},
+		}, false, ""},
 		{"a head failure in fresh/ alone", []string{"ordinary", "fresh"}, failed, false, nil, 1, []string{
 			`KEPT "packages/contracts/src/a.test.ts: group > works"`,
 			`LOST "packages/contracts/src/a.test.ts: top" head=fail,pass`,
 			"KEPT-BUN base_pass=2 kept=1 lost=1 unsupported=0",
-		}},
+		}, false, ""},
+		{"a head failure in fresh/ alone, with only ordinary/ bound", []string{"ordinary", "fresh"}, failed, false, nil, 1, []string{
+			`LOST "packages/contracts/src/a.test.ts: group > works" head=absent`,
+			`LOST "packages/contracts/src/a.test.ts: top" head=absent`,
+			"KEPT-BUN base_pass=2 kept=0 lost=2 unsupported=2",
+		}, true, "UNSUPPORTED head head-leg: the reader reads the run fresh/, and the manifest does not bind fresh/bep.json"},
 		{"a job that started after the Bazel command", []string{"ordinary"}, "", true, nil, 1, []string{
 			`KEPT "packages/contracts/src/a.test.ts: group > works"`,
 			`KEPT "packages/contracts/src/a.test.ts: top"`,
 			"KEPT-BUN base_pass=2 kept=2 lost=0 unsupported=2",
-		}},
+		}, false, ""},
 		{"the harnesses .github/scripts' family files declare, with no report", []string{"ordinary"}, "", false,
 			[]string{"//.github/scripts:bun_test_reports_test", "//.github/scripts:bun_test_steps_test"}, 0, []string{
 				`KEPT "packages/contracts/src/a.test.ts: group > works"`,
 				`KEPT "packages/contracts/src/a.test.ts: top"`,
 				"KEPT-BUN base_pass=2 kept=2 lost=0 unsupported=0",
-			}},
+			}, false, ""},
 		{"a bun_test-named target no file declares with another rule, with no report", []string{"ordinary"}, "", false,
 			[]string{"//.github/scripts:bun_test_other_test"}, 1, []string{
 				"KEPT-BUN base_pass=0 kept=0 lost=0 unsupported=4",
-			}},
+			}, false, ""},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			f := newBunFixture(t)
@@ -806,6 +814,10 @@ func TestKeptBunReadsACurrentLegThroughTheEmbeddedReader(t *testing.T) {
 			s := f.current("head-leg", "head", head, 2, contractsJUnit, c.runs, results...)
 			if c.fresh != "" {
 				f.rewrite(s, "fresh/"+contractsXML, c.fresh)
+			}
+			if c.ordinaryOnly {
+				s.Artifact.Members = slices.DeleteFunc(s.Artifact.Members, func(m memberInput) bool { return strings.HasPrefix(m.Path, "fresh/") })
+				f.m.Reports = slices.DeleteFunc(f.m.Reports, func(r reportInput) bool { return r.BEP.Stream == inputRef{s.Key, "fresh/" + bunStream} })
 			}
 			if c.late {
 				for attempt, jobs := range f.files.jobs {
@@ -833,6 +845,9 @@ func TestKeptBunReadsACurrentLegThroughTheEmbeddedReader(t *testing.T) {
 			}
 			if err != nil || status != c.status || !slices.Equal(got, c.want) {
 				t.Errorf("status %d, err %v, report.txt:\n%s\nwant exit %d and the rows\n%s", status, err, report, c.status, strings.Join(c.want, "\n"))
+			}
+			if c.refusal != "" && !strings.Contains(string(report), c.refusal) {
+				t.Errorf("report.txt:\n%s\nwant the row %q", report, c.refusal)
 			}
 		})
 	}

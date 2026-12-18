@@ -530,6 +530,7 @@ A run directory holds the run's build events `<run>/bep.json`, each target's `te
 The ledger also holds a copy of the run's build events, which the reader never reads.
 An older leg uploaded `bazel-bep-<job>-<unit>-<leg>`, with one run's `bep.json`, `targets.txt` and `testlogs/` at its root.
 The reader reads the artifact's root as a run where the archive holds a `bep.json` or a `targets.txt` there, or no entry under `ordinary/` or `fresh/`, and reads each of `ordinary/` and `fresh/` that holds an entry as a run of its own.
+A leg of a validated empty part runs no test and uploads only `empty-part` (`.github/scripts/ci-leg.sh`): the reader reads no run of it and prints nothing for it, and the profile refuses it as a source by name, since it declares no build events.
 No current job uploads a wrapper artifact, but the profile still reads one of an older run, whole.
 
 A `bun-junit` report binds one result of one run of its leg.
@@ -552,7 +553,7 @@ The provider checks each side's sources before the reader runs.
 A refusal is an `UNSUPPORTED <side> <source or report>: <reason>` row, not an invocation error, and leaves its artifact out of the side's store.
 It checks a leg run by run, for each run the reader reads of it, as above.
 A run whose build events the archive does not hold, such as a run directory with no `<run>/bep.json`, is refused with a reason that names the run, since the reader reads it all the same.
-So is a run whose build events the source does not declare, such as a `fresh/` run of a source that binds only `ordinary/bep.json`.
+So is a run whose build events the source does not declare, such as a `fresh/` run of a source that binds only `ordinary/bep.json`, so a failure in a run the manifest leaves out never reads as `KEPT`.
 Each run's `bep.json` must be a complete invocation.
 The reader reads every result of a label named as a `bun_test` target is, `bun_test` or `bun_test_<lane>`, but one whose package declares that name with another rule and with no `bun_test` call, in its BUILD file or in a `.bzl` file of the main repository that BUILD file loads, such as the harness `//.github/scripts:bun_test_reports_test`, which `.github/scripts/families/ci_run.bzl` declares.
 So each result it reads of a run needs a report of its own, and no two such results of one run may share a label, run, shard and attempt under two configurations, since the reader names a result without its configuration.
