@@ -1,0 +1,11 @@
+--- a/packages/dispatch/web/src/features/inbox/PaneDocument.tsx
++++ b/packages/dispatch/web/src/features/inbox/PaneDocument.tsx
+@@ -998,7 +998,7 @@
+ ): EarlyDecision {
+   if (readiness === undefined) {
+     if (!failed || retiredOnFailure === undefined) return { kind: "waiting" };
+-    return { kind: retiredOnFailure ? "unreadable" : "ended" };
++    return { kind: "unreadable" };
+   }
+   // A retired document's room is refused, and the projection gives the disposition apart from
+   // retirement. Any other refusal takes the column's path, as the base does; a retired one whose
