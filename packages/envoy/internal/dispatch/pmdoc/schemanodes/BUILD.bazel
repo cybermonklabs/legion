@@ -23,7 +23,7 @@ go_library(
 go_test(
     name = "schemanodes_test",
     srcs = [
-        "atomic_schema_hooks_test.go",
+        "atomic_schema_testhooks_test.go",
         "atomic_schema_test.go",
         "main_test.go",
         "read_snapshot_test.go",

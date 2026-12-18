@@ -9,3 +9,14 @@ import "context"
 func StampLateReferencesWithVersionEventForTest(ctx context.Context) context.Context {
 	return context.WithValue(ctx, versionPublicationForTest{}, true)
 }
+
+// versionPublicationForTest is the context key StampLateReferencesWithVersionEventForTest sets.
+type versionPublicationForTest struct{}
+
+// stampsVersionEvent says whether ctx carries the test control
+// StampLateReferencesWithVersionEventForTest (latePublicationSequence). The production build's
+// twin answers false.
+func stampsVersionEvent(ctx context.Context) bool {
+	control, _ := ctx.Value(versionPublicationForTest{}).(bool)
+	return control
+}

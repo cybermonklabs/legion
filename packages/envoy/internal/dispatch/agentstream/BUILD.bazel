@@ -19,7 +19,7 @@ go_library(
 go_test(
     name = "agentstream_test",
     srcs = [
-        "agentstream_hooks_test.go",
+        "agentstream_testhooks_test.go",
         "agentstream_test.go",
     ],
     data = [
