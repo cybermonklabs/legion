@@ -7,7 +7,6 @@ import { join } from "node:path";
 
 import { type BrowserContext, type BrowserContextOptions, devices } from "@playwright/test";
 
-import { setLiveSessions } from "./agents";
 import { createAsk, createIssue, createProject } from "./api";
 import { instructed, rewriteRule, rewriteText, withKept } from "./ask-card";
 import { comparePictures, type PictureComparison } from "./ask-card-pictures-diff";
@@ -93,16 +92,20 @@ const RELABEL = "Rename the options.";
 /** The preview's line under the box's field that the build leaves out. */
 const KEYS_HINT = "Enter sends · Esc closes";
 
-/** The two screens, each a fresh context of its own for the preview and for the build. */
+/** The two screens, each a fresh context of its own for the preview and for the build: 1280 px
+ *  and the iPhone 13's 390 px, each tall enough that the whole card is in view. A card taller
+ *  than the window is drawn only down to the reading pane's end, which stands lower in the build
+ *  than in the preview, so a picture of it would compare where each page cuts it off rather than
+ *  the card. */
 const SCREENS: readonly { name: string; context: BrowserContextOptions }[] = [
-  { context: { viewport: { height: 800, width: 1280 } }, name: "1280" },
+  { context: { viewport: { height: 1200, width: 1280 } }, name: "1280" },
   {
     context: {
       deviceScaleFactor: devices["iPhone 13"].deviceScaleFactor,
       hasTouch: true,
       isMobile: true,
       userAgent: devices["iPhone 13"].userAgent,
-      viewport: devices["iPhone 13"].viewport,
+      viewport: { height: 1300, width: devices["iPhone 13"].viewport.width },
     },
     name: "390",
   },
@@ -207,7 +210,9 @@ async function previewWalk(
 }
 
 /** Seeds the preview's ask into the stack - its project, issues, asker and words - with the
- *  stand-in's answer to each walk's instructions, and answers its id and when it was asked. */
+ *  stand-in's answer to each walk's instructions, and answers its id and when it was asked. The
+ *  asker is no live session, as the preview draws it (its dot is hollow), so a Rewrite asks it no
+ *  side question and the card's thread stays as the preview's does. */
 async function seedPreviewAsk(): Promise<{ askId: string; askedAt: number }> {
   await createProject({ default_assignee: "alice", key: "PANE", name: "Pane rollout" });
   let issueKey = "";
@@ -220,9 +225,6 @@ async function seedPreviewAsk(): Promise<{ askId: string; askedAt: number }> {
     { multiple: false, options: OPTIONS, question: QUESTION, urgency: "high" },
     { actor: ASKER, as: "agent" as const }
   );
-  await setLiveSessions([
-    { capabilities: ["btw"], roles: [], session_id: ASKER.id, title: ASKER.origin.session_title },
-  ]);
   const [first, ...rest] = KEPT.options;
   await setModelRules([
     rewriteRule(withKept(rewriteText(KEPT.question, KEPT.options)), { contains: instructed(KEEP) }),
