@@ -43,15 +43,19 @@ bazel-bep->/targets.txt in a run directory. Each testResult event of a bun_test 
 target's test.xml among its testActionOutput, and the run keeps that file at testlogs/<its path
 after the first `/testlogs/`> beside its bep.json; bun_test_record.read_report reads it. A
 bun_test target is one named bun_test or bun_test_<lane>, the names defs.bzl gives that macro's
-targets, but for one its package's BUILD.bazel under --root gives that name, as a literal string,
-to a call of another function and to no bun_test call, a target the reader leaves out as it leaves
-out any other (.github/scripts/BUILD.bazel gives bun_test_reports_test to a harness_test): the
-BEP's kind of every target of the Bun macros, and of a job's steps target, is `sh_test rule`, and
-the runner's --junit, which marks a bun_test, is an argument no build event holds. The directory
-bun ran in is the `directory` of the target's bun_test call in its package's BUILD.bazel under
---root (this checkout by default), else the package, as defs.bzl passes it to the runner: read a
-run from a checkout whose BUILD files hold the run's bun_test calls. `report` names the artifact
-and the target (`bazel-bep-contracts-contracts-1 //packages/contracts:bun_test`), with the run's
+targets, but for one whose name its package's BUILD.bazel under --root, or a .bzl file of the
+main repository that BUILD file loads (not the files that one loads), gives as a literal string
+to a call of another function, where none of them gives it to a bun_test call: a target the
+reader leaves out as it leaves out any other (.github/scripts/BUILD.bazel calls ci_run_targets()
+of families/ci_run.bzl, which gives bun_test_reports_test to a harness_test). A loaded file the
+reader cannot look up, read or parse gives no name, so a target only it declares stays unknown.
+The names decide because the BEP's kind of every target of the Bun macros, and of a job's steps
+target, is `sh_test rule`, and the runner's --junit, which marks a bun_test, is an argument no
+build event holds. The directory bun ran in is the `directory` of the target's bun_test call in
+its package's BUILD.bazel under --root (this checkout by default), else the package, as defs.bzl
+passes it to the runner: read a run from a checkout whose BUILD files hold the run's bun_test
+calls. `report` names the artifact and the target
+(`bazel-bep-contracts-contracts-1 //packages/contracts:bun_test`), with the run's
 directory for a run directory (`bazel-bep-test-x86_64-3/ordinary //packages/pi-legion:bun_test`),
 then its run, shard and attempt where Bazel ran the target more than once. The artifact names no
 check run. A run directory's job is the one job its artifact's name names: bazel-bep-<job>-<leg> is
@@ -621,32 +625,10 @@ def literal(node):
         else UNREAD
 
 
-@functools.cache
-def bun_calls(root: Path, package: str):
-    """(name, directory) of each bun_test call of the package's BUILD file under `root`, each a
-    literal string, None for a directory the call does not give, or UNREAD, and the literal names
-    the file gives its calls of other functions (a harness_test's); or the reason the package is
-    invalid (neither the root nor a canonical relative POSIX package, which it checks before it
-    looks for a BUILD file) or its BUILD file cannot be read."""
-    if package and ("\\" in package or "\0" in package
-                    or any(part in ("", ".", "..") for part in package.split("/"))):
-        return None, None, f"the package {package!r} is not a canonical relative POSIX package"
-    build = None
-    for file in ("BUILD.bazel", "BUILD"):
-        found, error = held(root / package / file)
-        if error is not None:
-            return None, None, f"the BUILD file of the package {package or '(the root)'} cannot be looked up: {error}"
-        if found:
-            build = root / package / file
-            break
-    if build is None:
-        return None, None, f"{root} holds no BUILD file of the package {package or '(the root)'}"
-    try:
-        tree = ast.parse(build.read_text(), str(build))
-    except OSError as error:
-        return None, None, f"{build} cannot be read: {error}"
-    except (UnicodeDecodeError, SyntaxError, ValueError, RecursionError) as error:
-        return None, None, f"{build} does not parse: {error}"
+def file_calls(tree):
+    """(name, directory) of each bun_test call of a parsed BUILD or .bzl file, each a literal
+    string, None for a directory the call does not give, or UNREAD, and the literal names the file
+    gives its calls of other functions (a harness_test's)."""
     calls, others = [], set()
     for node in ast.walk(tree):
         if not isinstance(node, ast.Call):
@@ -657,26 +639,103 @@ def bun_calls(root: Path, package: str):
             calls.append((name, literal(keywords["directory"]) if "directory" in keywords else None))
         elif isinstance(name, str):
             others.add(name)
-    return calls, others, None
+    return calls, others
+
+
+def loaded(root: Path, package: str, tree):
+    """The path under `root` of each file the parsed BUILD file of `package` loads from the main
+    repository: the first argument of a load call, a literal label `:<file>` of the package or
+    `//<directory>:<file>` (also after `@` or `@@`). A label of another repository or of another
+    form, or one whose path leaves the root, gives none."""
+    for node in ast.walk(tree):
+        if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "load"
+                and node.args):
+            continue
+        label = literal(node.args[0])
+        if not isinstance(label, str):
+            continue
+        if label.startswith(":"):
+            file = posixpath.join(package, label[1:])
+        elif found := LABEL.fullmatch(label):
+            file = posixpath.join(found[1], found[2])
+        else:
+            continue
+        file = posixpath.normpath(file)
+        if not (file.startswith("/") or file.split("/")[0] == ".."):
+            yield root / file
+
+
+def loaded_names(path: Path):
+    """The literal names the .bzl file at `path` gives its calls of other functions than bun_test,
+    and those it gives its bun_test calls. Two empty sets where the file cannot be looked up, read
+    or parsed: the package's BUILD file still says which directory each of its bun_test targets
+    ran in, and a harness only that file declares stays unknown."""
+    found, error = held(path)
+    if error is not None or not found:
+        return set(), set()
+    try:
+        calls, others = file_calls(ast.parse(path.read_text(), str(path)))
+    except (OSError, UnicodeDecodeError, SyntaxError, ValueError, RecursionError):
+        return set(), set()
+    return others, {name for name, _ in calls if isinstance(name, str)}
+
+
+@functools.cache
+def bun_calls(root: Path, package: str):
+    """(name, directory) of each bun_test call of the package's BUILD file under `root` (file_calls);
+    the literal names that file, and each .bzl file it loads from the main repository (loaded, but
+    not the files those load), give their calls of other functions (a harness_test's), and those
+    they give their bun_test calls; or the reason the package is invalid (neither the root nor a
+    canonical relative POSIX package, which it checks before it looks for a BUILD file) or its
+    BUILD file cannot be read. A loaded file that cannot be read gives no name (loaded_names)."""
+    if package and ("\\" in package or "\0" in package
+                    or any(part in ("", ".", "..") for part in package.split("/"))):
+        return None, None, None, f"the package {package!r} is not a canonical relative POSIX package"
+    build = None
+    for file in ("BUILD.bazel", "BUILD"):
+        found, error = held(root / package / file)
+        if error is not None:
+            return None, None, None, (f"the BUILD file of the package {package or '(the root)'} cannot be looked "
+                                      f"up: {error}")
+        if found:
+            build = root / package / file
+            break
+    if build is None:
+        return None, None, None, f"{root} holds no BUILD file of the package {package or '(the root)'}"
+    try:
+        tree = ast.parse(build.read_text(), str(build))
+    except OSError as error:
+        return None, None, None, f"{build} cannot be read: {error}"
+    except (UnicodeDecodeError, SyntaxError, ValueError, RecursionError) as error:
+        return None, None, None, f"{build} does not parse: {error}"
+    calls, others = file_calls(tree)
+    named = {called for called, _ in calls if isinstance(called, str)}
+    for path in loaded(root, package, tree):
+        other, bun = loaded_names(path)
+        others |= other
+        named |= bun
+    return calls, others, named, None
 
 
 def other_target(root: Path, package: str, name: str) -> bool:
-    """Whether the package's BUILD file under `root` gives `name`, a literal string, to a call of a
-    function other than bun_test and to no bun_test call: such a target is named as defs.bzl names
-    a bun_test's and is none (//.github/scripts:bun_test_reports_test is a harness_test). An
-    invalid package, a file that cannot be read, or one that gives the name to no call says no, so
-    bun_directory names the target unknown rather than leave a bun_test out."""
-    calls, others, why = bun_calls(root, package)
-    return why is None and name in others and all(called != name for called, _ in calls)
+    """Whether the package's BUILD file under `root`, or a .bzl file it loads (bun_calls), gives
+    `name`, a literal string, to a call of a function other than bun_test, and none of them gives
+    it to a bun_test call: such a target is named as defs.bzl names a bun_test's and is none
+    (//.github/scripts:bun_test_reports_test is a harness_test, which families/ci_run.bzl declares
+    for that BUILD file). An invalid package, a BUILD file that cannot be read, or files that give
+    the name to no call say no, so bun_directory names the target unknown rather than leave a
+    bun_test out."""
+    _, others, named, why = bun_calls(root, package)
+    return why is None and name in others and name not in named
 
 
 def bun_directory(root: Path, package: str, name: str):
     """The directory, from the repository's root ("" for the root), bun ran the bun_test target
-    //package:name in: the `directory` its call gives, else the package, as bazel/bun/defs.bzl
-    passes it to bazel/bun/runner.sh. A call whose name is no literal (a list comprehension's) is
-    the target's only when no such call of the file gives a directory. The reason it cannot be read
-    instead."""
-    calls, _, why = bun_calls(root, package)
+    //package:name in: the `directory` its call in the package's BUILD file gives (a .bzl file that
+    file loads gives none), else the package, as bazel/bun/defs.bzl passes it to
+    bazel/bun/runner.sh. A call whose name is no literal (a list comprehension's) is the target's
+    only when no such call of the file gives a directory. The reason it cannot be read instead."""
+    calls, _, _, why = bun_calls(root, package)
     if why:
         return None, f"the directory bun ran it in is unknown: {why}"
     given = [directory for called, directory in calls if called == name]

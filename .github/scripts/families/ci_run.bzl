@@ -185,6 +185,7 @@ def ci_run_targets():
         name = "bun_test_reports_test",
         src = "bun_test_reports.test.sh",
         data = [
+            ":build_files",
             "bun_test_record.py",
             "bun_test_reports.py",
             "bun_test_run.py",

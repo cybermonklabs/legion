@@ -1857,6 +1857,31 @@ read_bazel "$work/s-bazel-harness-alone"
 check "alone, configured and listed in targets.txt with no result: exits 0, printing nothing" \
   "$(is "$status:$(grep -c '^{' <<<"$out" || true)" 0:0)"
 
+echo "case: a harness the real .github/scripts/BUILD.bazel declares through a family file it loads is no bun_test, and is left out"
+# That BUILD file calls ci_run_targets() and workflow_checks_targets(), whose files under families/
+# give bun_test_reports_test and bun_test_steps_test to harness_test calls, so a leg that ran either
+# harness holds its executed result. The root holds copies of this checkout's BUILD file and family
+# files, and the BUILD file of packages/bz, whose loads name files the root does not hold.
+family_root="$work/root-families"
+mkdir -p "$family_root/.github/scripts/families" "$family_root/packages/bz"
+cp "$script_dir/BUILD.bazel" "$family_root/.github/scripts/"
+cp "$script_dir"/families/*.bzl "$family_root/.github/scripts/families/"
+cp "$ws/packages/bz/BUILD.bazel" "$family_root/packages/bz/"
+# Each harness's test.xml is the one Bazel writes for a target whose test wrote none.
+for harness in bun_test_reports_test bun_test_steps_test; do
+  mkdir -p "$testlogs/.github/scripts/$harness"
+  printf '%s\n' "${bazel_xml//packages\/bz\/typecheck/.github/scripts/$harness}" > "$testlogs/.github/scripts/$harness/test.xml"
+done
+run_store "$work/s-bazel-families" ordinary //packages/bz:bun_test=FAILED \
+  //.github/scripts:bun_test_reports_test=PASSED //.github/scripts:bun_test_steps_test=PASSED
+read_bazel "$work/s-bazel-families" --root "$family_root"
+check "both harnesses beside a bun_test: exits 0 with no unknown line, printing no line of either and the bun_test's five rows (a reader of the BUILD file alone names each harness unknown)" \
+  "$(is "$status:$(unknowns):$(contains "$out" bun_test_reports_test):$(contains "$out" bun_test_steps_test):$(grep -c '"report": "bazel-bep-bz-1/ordinary //packages/bz:bun_test", "file"' <<<"$out" || true)" 0:0:false:false:5)"
+rm "$family_root/.github/scripts/families/ci_run.bzl"
+read_bazel "$work/s-bazel-families" --root "$family_root"
+check "the same root without families/ci_run.bzl: exits 1, naming bun_test_reports_test unknown (a reader that leaves out a name no file it read gives to another call hides a bun_test)" \
+  "$(is "$status:$(contains "$out" '"report": "bazel-bep-bz-1/ordinary //.github/scripts:bun_test_reports_test", "unknown": ')" 1:true)"
+
 echo "case: malformed package labels stay UNKNOWN before any BUILD lookup"
 # Each malformed path resolves to a real BUILD that assigns bun_test to another macro. Without
 # package validation that lookup silently hides the target, rather than finding a missing file.

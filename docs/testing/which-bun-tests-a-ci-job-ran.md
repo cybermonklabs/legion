@@ -98,13 +98,17 @@ Its wrapper bullets do not describe evidence produced by current `ci.yaml` jobs;
   A run's targets file is `targets.txt` at the root, or `<run>/go-test-events/bazel/<job>-<leg>/targets.txt`, where `<job>-<leg>` is the artifact's name after `bazel-bep-`.
   For each run, the reader takes each `testResult` event of a `bun_test` target from its `bep.json`, and the `test.xml` that result names, which the leg keeps under `testlogs/` beside that `bep.json`.
   A `bun_test` target is one named `bun_test` or `bun_test_<lane>`, the names `defs.bzl` gives that macro's targets: the build events give every target of the Bun macros the kind `sh_test rule`, and hold none of the runner's arguments.
-  A target of such a name is no `bun_test` target, and the reader leaves it out, when its package's `BUILD.bazel` gives that name, as a literal string, to a call of another function and to no `bun_test` call, as `.github/scripts/BUILD.bazel` gives `bun_test_reports_test` to a `harness_test`.
+  A target of such a name is no `bun_test` target, and the reader leaves it out, when its package's `BUILD.bazel`, or a `.bzl` file of the main repository that `BUILD.bazel` loads, gives that name, as a literal string, to a call of another function, and none of them gives it to a `bun_test` call.
+  `.github/scripts/BUILD.bazel` calls `ci_run_targets()` from `families/ci_run.bzl`, which gives `bun_test_reports_test` to a `harness_test`, so the reader leaves that target out.
+  The reader reads each file a `load` names by a label of the main repository (`:<file>` in the package, or `//<directory>:<file>` with or without a leading `@` or `@@`), but no file of another repository and no file that a loaded file loads in turn.
+  A loaded file that the reader cannot look up, read or parse gives no name, and the package's other files still count, so a target that only that file declares stays `unknown`.
   Before looking for a BUILD file, the reader accepts only the empty root package or a canonical relative POSIX package: no leading slash, empty component, `.` or `..` component, backslash or NUL.
   A target with an invalid package label stays `unknown`, both during selective extraction and when reading an offline store; a BUILD file cannot hide it as a non-Bun target.
   The reader reads that report with `.github/scripts/bun_test_record.py`'s `read_report`, as it reads a wrapper's, so a nested test keeps its describe blocks in its name.
   A test's file is from the directory bun ran in: the `directory` of the target's `bun_test` call in its package's `BUILD.bazel`, else the package.
   The reader reads that call from the checkout it runs in, or from the one `--root DIR` names, so read a run from a checkout whose `BUILD.bazel` files hold the run's `bun_test` calls.
-  The line's `report` names the artifact and the target, such as `bazel-bep-contracts-contracts-1 //packages/contracts:bun_test`.
+
+- The `report` of a Bazel test's line names the artifact and the target, such as `bazel-bep-contracts-contracts-1 //packages/contracts:bun_test`.
   For a run directory it names the run's directory too, such as `bazel-bep-test-x86_64-3/ordinary //packages/pi-legion:bun_test`.
   For a run directory, the line's job is the one job the artifact's name names: `bazel-bep-<job>-<leg>` is the artifact of the matrix job named `<job> (<leg>)`, so `bazel-bep-test-x86_64-3` names `test-x86_64 (3)`, and that job's start and end must hold the start of the run's Bazel command.
   For a run at the root, whose artifact's name ends with a unit and a leg, the line's job is the job of the run whose name begins with the job the artifact names and whose start and end hold the start of the run's Bazel command.
