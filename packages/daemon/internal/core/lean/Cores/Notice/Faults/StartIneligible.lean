@@ -33,7 +33,7 @@ def publishAny (l : Limits) (s : State) (x : Notice) : Option Notice × List Eff
 def rules : Rules :=
   { Rules.model with
     raise := publishAny
-    settle := fun l s x => if canSendAny s x && !decide (x.sent + l.keep ≤ s.now) then (some x, [])
+    settle := fun l s x => if canSendAny s x && !decide (x.sent + l.bound x.target ≤ s.now) then (some x, [])
       else moveOn l s x }
 
 def step : StepFn := rules.step

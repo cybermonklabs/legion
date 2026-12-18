@@ -40,9 +40,12 @@ theorem step_effOk (l : Limits) (s : State) (e : Event) :
   rw [step_snd, List.mem_append] at hg
   rcases hg with hg | hg
   · rcases mid_cases l s e with ⟨n, t, k, tm, rfl, -, hm⟩ | ⟨n, a, o, tm, x, rfl, -, -, hm⟩ |
-        ⟨t, h, tm, rfl, hm⟩ | ⟨-, hm⟩ <;> rw [hm] at hg ⊢
+        ⟨n, t', tm, x, rfl, -, hm⟩ | ⟨n, t', tm, x, rfl, -, hm⟩ | ⟨t, h, tm, rfl, hm⟩ | ⟨-, hm⟩ <;>
+        rw [hm] at hg ⊢
     · exact (effOk_congr rfl rfl g).mpr (effOk_publish l _ _ g hg)
     · exact (effOk_congr rfl rfl g).mpr (effOk_onResult l _ x o g hg)
+    · exact (effOk_congr rfl rfl g).mpr (effOk_expire l _ x t' g hg)
+    · simp at hg
     · obtain ⟨hs, x, -, -, rfl⟩ := mem_holderStarts hg
       show (holderOf (setHolder (clocked s _) t h) t).startable = true
       rw [holderOf_setHolder_self]; exact hs
@@ -50,14 +53,16 @@ theorem step_effOk (l : Limits) (s : State) (e : Event) :
   · obtain ⟨z, -, hz⟩ := mem_sweepEffects.mp hg
     exact effOk_settle l _ z g hz
 
-/-- After every step, each held notice may wait at its target. -/
+/-- After every step, each held notice may wait at its target, or awaits the answer to its current
+publish. -/
 theorem step_mayWait (l : Limits) (s : State) (e : Event) :
-    ∀ y ∈ (step l s e).1.notices, MayWait (step l s e).1 y.target y.kind := by
+    ∀ y ∈ (step l s e).1.notices, MayWait (step l s e).1 y.target y.kind ∨ y.awaiting = true := by
   intro y hy
   have hy' : y ∈ sweepNotices (settle l (mid l s e).1) (mid l s e).1.notices := hy
-  refine (mayWait_congr (σ' := (mid l s e).1) rfl rfl _ _).mpr ?_
   obtain ⟨z, -, hz⟩ := mem_sweepNotices.mp hy'
-  exact (canSend_iff _ _).mp (settle_some_canSend hz)
+  rcases settle_some_canSend hz with hc | ha
+  · exact Or.inl ((mayWait_congr (σ' := (mid l s e).1) rfl rfl _ _).mpr ((canSend_iff _ _).mp hc))
+  · exact Or.inr ha
 
 /-! ## One notice of each id -/
 

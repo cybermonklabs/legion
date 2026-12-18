@@ -24,18 +24,18 @@ structure Dec (σ : State) (x : Notice) (p : Option Notice × List Effect) : Pro
 
 theorem dec_moveOn (l : Limits) (σ : State) (x : Notice) : Dec σ x (moveOn l σ x) := by
   refine ⟨keeps_moveOn l σ x, ?_, ?_, ?_, ?_, moveOn_none⟩
-  · rcases moveOn_cases l σ x with ⟨hk, he⟩ | ⟨hk, -, he⟩ | ⟨hk, -, -, he⟩ | ⟨hk, -, -, -, he⟩ |
-        ⟨hk, -, -, -, he⟩ <;> rw [he] <;> intro h
+  · rcases moveOn_cases l σ x with ⟨hk, he⟩ | ⟨hk, -, he⟩ | ⟨hk, -, -, he⟩ |
+        ⟨hk, -, -, he⟩ <;> rw [he] <;> intro h
     · exact ⟨hk, rfl⟩
     all_goals first | (simp at h; done) | (split at h <;> simp at h)
   · intro a ha
-    rcases moveOn_cases l σ x with ⟨hk, he⟩ | ⟨hk, -, he⟩ | ⟨hk, -, -, he⟩ | ⟨hk, -, -, -, he⟩ |
-        ⟨hk, -, -, -, he⟩ <;> rw [he] at ha <;> first | exact hk | simp at ha
+    rcases moveOn_cases l σ x with ⟨hk, he⟩ | ⟨hk, -, he⟩ | ⟨hk, -, -, he⟩ |
+        ⟨hk, -, -, he⟩ <;> rw [he] at ha <;> first | exact hk | simp at ha
   · intro ha
-    rcases moveOn_cases l σ x with ⟨hk, he⟩ | ⟨hk, -, he⟩ | ⟨hk, -, -, he⟩ | ⟨hk, -, -, -, he⟩ |
-        ⟨hk, -, -, -, he⟩ <;> rw [he] at ha <;> first | exact hk | simp at ha
+    rcases moveOn_cases l σ x with ⟨hk, he⟩ | ⟨hk, -, he⟩ | ⟨hk, -, -, he⟩ |
+        ⟨hk, -, -, he⟩ <;> rw [he] at ha <;> first | exact hk | simp at ha
   · intro y hy
-    obtain ⟨rfl, -, -, -, -, he⟩ := moveOn_some hy
+    obtain ⟨rfl, -, -, -, he⟩ := moveOn_some hy
     refine Or.inr ?_
     rw [he]
     unfold Sends; rw [toController_target]; simp [toController]
@@ -106,29 +106,55 @@ theorem dec_onResult (l : Limits) (σ : State) (x : Notice) (o : Outcome) (ho : 
   | reached => exact absurd rfl ho
   | held =>
     refine ⟨keeps_onResult l σ x .held, ?_, ?_, ?_, ?_, ?_⟩ <;> simp [onResult]
+    exact Or.inl ⟨rfl, rfl, rfl⟩
   | refused _ => exact dec_moveOn l σ x
-  | failed => exact dec_publish l σ x
+  | failed =>
+    rcases failed_cases l σ x with ⟨-, he⟩ | ⟨hc, -, he⟩ <;> rw [he]
+    · exact dec_moveOn l σ x
+    · rw [← publish_of_canSend hc]; exact dec_publish l σ x
 
 theorem evolve_cases (l : Limits) (s : State) (e : Event) (x : Notice) :
     evolve l s e x = (some x, []) ∨
-    ∃ o tm, e = .result x.id x.attempts o tm ∧ evolve l s e x = onResult l (clocked s e) x o := by
+    (∃ o tm, e = .result x.id x.attempts o tm ∧ evolve l s e x = onResult l (clocked s e) x o) ∨
+    (∃ tm, e = .expired x.id x.target tm ∧ x.awaiting = false ∧
+      evolve l s e x = moveOn l (clocked s e) x) ∨
+    (∃ t tm, e = .taken x.id t tm ∧ evolve l s e x = (none, [])) := by
   unfold evolve
   split
   · rename_i n a o tm
     split
     · rename_i h
       obtain ⟨rfl, rfl⟩ := h
-      exact Or.inr ⟨o, tm, rfl, rfl⟩
+      exact Or.inr (Or.inl ⟨o, tm, rfl, rfl⟩)
+    · exact Or.inl rfl
+  · rename_i n t tm
+    split
+    · rename_i h
+      subst h
+      rcases expire_cases l (clocked s (.expired x.id t tm)) x t with ⟨ht, ha, he⟩ | he
+      · subst ht
+        exact Or.inr (Or.inr (Or.inl ⟨tm, rfl, ha, he⟩))
+      · exact Or.inl he
+    · exact Or.inl rfl
+  · rename_i n t tm
+    split
+    · rename_i h
+      subst h
+      exact Or.inr (Or.inr (Or.inr ⟨t, tm, rfl, rfl⟩))
     · exact Or.inl rfl
   · exact Or.inl rfl
 
 theorem dec_evolve (l : Limits) (s : State) (e : Event) (x : Notice) (hr : ¬ ReachedBy e x) :
     Dec (clocked s e) x (evolve l s e x) := by
-  rcases evolve_cases l s e x with he | ⟨o, tm, rfl, he⟩ <;> rw [he]
-  · refine ⟨⟨fun y hy => by simp at hy; subst hy; simp, by simp⟩, ?_, ?_, ?_, ?_, ?_⟩ <;> simp
-  · refine dec_onResult l _ x o ?_
+  rcases evolve_cases l s e x with he | ⟨o, tm, rfl, he⟩ | ⟨tm, rfl, -, he⟩ | ⟨t, tm, rfl, -⟩
+  · rw [he]
+    refine ⟨⟨fun y hy => by simp at hy; subst hy; simp, by simp⟩, ?_, ?_, ?_, ?_, ?_⟩ <;> simp
+  · rw [he]
+    refine dec_onResult l _ x o ?_
     rintro rfl
     exact hr ⟨rfl, rfl⟩
+  · rw [he]; exact dec_moveOn l _ x
+  · exact absurd rfl hr
 
 theorem evolve_reached {l : Limits} {s : State} {e : Event} {x : Notice} (hr : ReachedBy e x) :
     evolve l s e x = (none, []) := by
@@ -137,6 +163,9 @@ theorem evolve_reached {l : Limits} {s : State} {e : Event} {x : Notice} (hr : R
   · rename_i n a tm
     obtain ⟨rfl, rfl⟩ := hr
     simp [evolve, onResult]
+  · rename_i n t tm
+    subst hr
+    simp [evolve, takeCopy]
   · exact hr.elim
 
 theorem EndEffects.transfer {x z : Notice} {effs effs' : List Effect} (hid : z.id = x.id)

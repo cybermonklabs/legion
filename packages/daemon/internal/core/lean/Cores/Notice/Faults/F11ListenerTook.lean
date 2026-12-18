@@ -27,8 +27,8 @@ def step : StepFn := rules.step
 def before : State := after [ctlUp, role1 up, .raise 1 r1 .plain 0]
 def took : Event := .result 1 1 .held 1
 
-/-- The notice `before` holds: published once to role 1, at 0. -/
-def waiting : Notice := ⟨1, r1, .plain, 0, 1, false, 0⟩
+/-- The notice `before` holds: published once to role 1, at 0, awaiting the answer. -/
+def waiting : Notice := ⟨1, r1, .plain, 0, 1, false, 0, true⟩
 
 /-- Clause 1 fails for the plant at the `held` answer: it removes the held notice with no session
 having taken it and with no outage write. -/
@@ -41,12 +41,12 @@ info: 'Notice.Faults.F11ListenerTook.refutes' depends on axioms: [propext]
 -/
 #guard_msgs in #print axioms refutes
 
-/-- The model meets the same instance of clause 1: it keeps the notice at its recipient. The plant
-removes it and writes nothing. -/
+/-- The model meets the same instance of clause 1: it keeps the notice at its recipient, its publish
+answered. The plant removes it and writes nothing. -/
 theorem control : find 1 before.notices = some waiting ∧
     (find 1 (Notice.step l before took).1.notices = none →
       Ends waiting took (Notice.step l before took).2) ∧
-    find 1 (Notice.step l before took).1.notices = some waiting ∧
+    find 1 (Notice.step l before took).1.notices = some { waiting with awaiting := false } ∧
     (Notice.step l before took).2 = [] ∧
     find 1 (step l before took).1.notices = none ∧ (step l before took).2 = [] := by
   decide

@@ -11,8 +11,8 @@ undelivered with a message on the issue or a log line (`kept_role_message.go:16-
 The plant: a notice at its recipient whose keep ended is written on its issue and removed, whatever
 its kind. It breaks `NoNoticeDropped` clause 1: a plain notice leaves the core with no outage write
 and no session having taken it, where the model sends it to the controller. `refutes` proves that
-the plant breaks clause 1 at the tick that ends the keep, and `control` that the model meets the
-same instance of it.
+the plant breaks clause 1 at the tick that ends the recipient's bound (the keep plus Envoy's expiry
+lag, past the keep the plant reads), and `control` that the model meets the same instance of it.
 -/
 
 namespace Notice.Faults.R2KeptOnIssue
@@ -26,13 +26,13 @@ def rules : Rules :=
 
 def step : StepFn := rules.step
 
-def before : State := after [ctlUp, role1 up, .raise 1 r1 .plain 0]
-def hour : Event := .tick 10
+def before : State := after [ctlUp, role1 up, .raise 1 r1 .plain 0, .result 1 1 .held 1]
+def hour : Event := .tick 15
 
-/-- The notice `before` holds: published once to role 1, at 0. -/
-def waiting : Notice := ⟨1, r1, .plain, 0, 1, false, 0⟩
+/-- The notice `before` holds: published once to role 1, at 0, and that publish answered. -/
+def waiting : Notice := ⟨1, r1, .plain, 0, 1, false, 0, false⟩
 
-/-- Clause 1 fails for the plant at the tick that ends the recipient's keep: it removes the plain
+/-- Clause 1 fails for the plant at the tick that ends the recipient's bound: it removes the plain
 notice with an issue write only, with no session having taken it and with no outage write. -/
 theorem refutes : ¬ NoNoticeDropped step := by
   intro h

@@ -12,7 +12,9 @@ const project = "../../lean"
 
 var proofs = leanlink.NewTheorems(project, "Cores.Notice.Proofs",
 	"Notice.notice_reaches_someone", "Notice.controller_only_when_due", "Notice.no_notice_dropped",
-	"Notice.upgrade_notice_never_to_controller", "Notice.no_start_for_ineligible", "Notice.ids_unique")
+	"Notice.upgrade_notice_never_to_controller", "Notice.no_start_for_ineligible", "Notice.ids_unique",
+	"Notice.escalated_at_most_once", "Notice.exactly_one_on_expiry", "Notice.exactly_one_at_controller",
+	"Notice.no_escalation_after_take", "Notice.no_move_while_awaiting")
 
 func TestLean_notice_reaches_someone(t *testing.T) { proofs.Check(t, "Notice.notice_reaches_someone") }
 
@@ -31,6 +33,24 @@ func TestLean_no_start_for_ineligible(t *testing.T) {
 }
 
 func TestLean_ids_unique(t *testing.T) { proofs.Check(t, "Notice.ids_unique") }
+
+func TestLean_escalated_at_most_once(t *testing.T) {
+	proofs.Check(t, "Notice.escalated_at_most_once")
+}
+
+func TestLean_exactly_one_on_expiry(t *testing.T) { proofs.Check(t, "Notice.exactly_one_on_expiry") }
+
+func TestLean_exactly_one_at_controller(t *testing.T) {
+	proofs.Check(t, "Notice.exactly_one_at_controller")
+}
+
+func TestLean_no_escalation_after_take(t *testing.T) {
+	proofs.Check(t, "Notice.no_escalation_after_take")
+}
+
+func TestLean_no_move_while_awaiting(t *testing.T) {
+	proofs.Check(t, "Notice.no_move_while_awaiting")
+}
 
 var wire = leanlink.NewTheorems(project, "Cores.Notice.Wire",
 	"Notice.nat_get_put", "Notice.target_get_put", "Notice.holder_get_put", "Notice.notice_get_put",
@@ -98,6 +118,60 @@ func TestLean_ConflictRows_paused_owner_first_publishes(t *testing.T) {
 	conflictRows.Check(t, "Notice.ConflictRows.paused_owner_first_publishes")
 }
 
+var expiryRows = leanlink.NewTheorems(project, "Cores.Notice.ExpiryRows",
+	"Notice.ExpiryRows.dead_letter_in_time", "Notice.ExpiryRows.dead_letter_by_existing_rules",
+	"Notice.ExpiryRows.envoy_down_bound", "Notice.ExpiryRows.late_dead_letter_no_change",
+	"Notice.ExpiryRows.taken_before_expiry", "Notice.ExpiryRows.controller_dead_letter",
+	"Notice.ExpiryRows.taken_at_controller", "Notice.ExpiryRows.dead_letter_while_awaiting")
+
+func TestLean_ExpiryRows_dead_letter_in_time(t *testing.T) {
+	expiryRows.Check(t, "Notice.ExpiryRows.dead_letter_in_time")
+}
+
+func TestLean_ExpiryRows_dead_letter_by_existing_rules(t *testing.T) {
+	expiryRows.Check(t, "Notice.ExpiryRows.dead_letter_by_existing_rules")
+}
+
+func TestLean_ExpiryRows_envoy_down_bound(t *testing.T) {
+	expiryRows.Check(t, "Notice.ExpiryRows.envoy_down_bound")
+}
+
+func TestLean_ExpiryRows_late_dead_letter_no_change(t *testing.T) {
+	expiryRows.Check(t, "Notice.ExpiryRows.late_dead_letter_no_change")
+}
+
+func TestLean_ExpiryRows_taken_before_expiry(t *testing.T) {
+	expiryRows.Check(t, "Notice.ExpiryRows.taken_before_expiry")
+}
+
+func TestLean_ExpiryRows_controller_dead_letter(t *testing.T) {
+	expiryRows.Check(t, "Notice.ExpiryRows.controller_dead_letter")
+}
+
+func TestLean_ExpiryRows_taken_at_controller(t *testing.T) {
+	expiryRows.Check(t, "Notice.ExpiryRows.taken_at_controller")
+}
+
+func TestLean_ExpiryRows_dead_letter_while_awaiting(t *testing.T) {
+	expiryRows.Check(t, "Notice.ExpiryRows.dead_letter_while_awaiting")
+}
+
+var exactlyOne = leanlink.NewTheorems(project, "Cores.Notice.ExactlyOne",
+	"Notice.ExactlyOne.two_clock_case", "Notice.ExactlyOne.at_once_two_clock",
+	"Notice.ExactlyOne.controller_two_clock_case")
+
+func TestLean_ExactlyOne_two_clock_case(t *testing.T) {
+	exactlyOne.Check(t, "Notice.ExactlyOne.two_clock_case")
+}
+
+func TestLean_ExactlyOne_at_once_two_clock(t *testing.T) {
+	exactlyOne.Check(t, "Notice.ExactlyOne.at_once_two_clock")
+}
+
+func TestLean_ExactlyOne_controller_two_clock_case(t *testing.T) {
+	exactlyOne.Check(t, "Notice.ExactlyOne.controller_two_clock_case")
+}
+
 // fault is a planted fault's module: refutes proves the plant breaks a statement, and control that
 // the model meets the same instance.
 func fault(name string, theorems ...string) *leanlink.Theorems {
@@ -131,6 +205,12 @@ var (
 	obligationControllerPoint = fault("ObligationControllerPoint")
 	startIneligible           = fault("StartIneligible")
 	raiseTwice                = fault("RaiseTwice")
+	e1KeepClock               = fault("E1KeepClock", "refutes_taken", "control_taken")
+	e2ShortBound              = fault("E2ShortBound", "refutes_taken", "control_taken")
+	e3ExpiredTwice            = fault("E3ExpiredTwice", "refutes_late", "control_late")
+	e4ControllerKeepClock     = fault("E4ControllerKeepClock")
+	t1TakeIgnored             = fault("T1TakeIgnored")
+	a1MoveWhileAwaiting       = fault("A1MoveWhileAwaiting")
 )
 
 func TestLean_Faults_F1UnheldWaits_refutes(t *testing.T) {
@@ -310,4 +390,76 @@ func TestLean_Faults_RaiseTwice_refutes(t *testing.T) {
 
 func TestLean_Faults_RaiseTwice_control(t *testing.T) {
 	raiseTwice.Check(t, "Notice.Faults.RaiseTwice.control")
+}
+
+func TestLean_Faults_E1KeepClock_refutes(t *testing.T) {
+	e1KeepClock.Check(t, "Notice.Faults.E1KeepClock.refutes")
+}
+
+func TestLean_Faults_E1KeepClock_control(t *testing.T) {
+	e1KeepClock.Check(t, "Notice.Faults.E1KeepClock.control")
+}
+
+func TestLean_Faults_E1KeepClock_refutes_taken(t *testing.T) {
+	e1KeepClock.Check(t, "Notice.Faults.E1KeepClock.refutes_taken")
+}
+
+func TestLean_Faults_E1KeepClock_control_taken(t *testing.T) {
+	e1KeepClock.Check(t, "Notice.Faults.E1KeepClock.control_taken")
+}
+
+func TestLean_Faults_E2ShortBound_refutes(t *testing.T) {
+	e2ShortBound.Check(t, "Notice.Faults.E2ShortBound.refutes")
+}
+
+func TestLean_Faults_E2ShortBound_control(t *testing.T) {
+	e2ShortBound.Check(t, "Notice.Faults.E2ShortBound.control")
+}
+
+func TestLean_Faults_E2ShortBound_refutes_taken(t *testing.T) {
+	e2ShortBound.Check(t, "Notice.Faults.E2ShortBound.refutes_taken")
+}
+
+func TestLean_Faults_E2ShortBound_control_taken(t *testing.T) {
+	e2ShortBound.Check(t, "Notice.Faults.E2ShortBound.control_taken")
+}
+
+func TestLean_Faults_E3ExpiredTwice_refutes(t *testing.T) {
+	e3ExpiredTwice.Check(t, "Notice.Faults.E3ExpiredTwice.refutes")
+}
+
+func TestLean_Faults_E3ExpiredTwice_control(t *testing.T) {
+	e3ExpiredTwice.Check(t, "Notice.Faults.E3ExpiredTwice.control")
+}
+
+func TestLean_Faults_E3ExpiredTwice_refutes_late(t *testing.T) {
+	e3ExpiredTwice.Check(t, "Notice.Faults.E3ExpiredTwice.refutes_late")
+}
+
+func TestLean_Faults_E3ExpiredTwice_control_late(t *testing.T) {
+	e3ExpiredTwice.Check(t, "Notice.Faults.E3ExpiredTwice.control_late")
+}
+
+func TestLean_Faults_E4ControllerKeepClock_refutes(t *testing.T) {
+	e4ControllerKeepClock.Check(t, "Notice.Faults.E4ControllerKeepClock.refutes")
+}
+
+func TestLean_Faults_E4ControllerKeepClock_control(t *testing.T) {
+	e4ControllerKeepClock.Check(t, "Notice.Faults.E4ControllerKeepClock.control")
+}
+
+func TestLean_Faults_T1TakeIgnored_refutes(t *testing.T) {
+	t1TakeIgnored.Check(t, "Notice.Faults.T1TakeIgnored.refutes")
+}
+
+func TestLean_Faults_T1TakeIgnored_control(t *testing.T) {
+	t1TakeIgnored.Check(t, "Notice.Faults.T1TakeIgnored.control")
+}
+
+func TestLean_Faults_A1MoveWhileAwaiting_refutes(t *testing.T) {
+	a1MoveWhileAwaiting.Check(t, "Notice.Faults.A1MoveWhileAwaiting.refutes")
+}
+
+func TestLean_Faults_A1MoveWhileAwaiting_control(t *testing.T) {
+	a1MoveWhileAwaiting.Check(t, "Notice.Faults.A1MoveWhileAwaiting.control")
 }

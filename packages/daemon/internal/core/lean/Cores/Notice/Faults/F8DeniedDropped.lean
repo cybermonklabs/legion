@@ -24,8 +24,8 @@ def step : StepFn := rules.step
 def before : State := after [ctlUp, role1 up, .raise 1 r1 .plain 0]
 def refused : Event := .result 1 1 (.refused .denied) 1
 
-/-- The notice `before` holds: published once to role 1, at 0. -/
-def waiting : Notice := ⟨1, r1, .plain, 0, 1, false, 0⟩
+/-- The notice `before` holds: published once to role 1, at 0, awaiting the answer. -/
+def waiting : Notice := ⟨1, r1, .plain, 0, 1, false, 0, true⟩
 
 /-- Clause 1 fails for the plant at the `refused denied` answer: it removes the held notice with no
 session having taken it and with no outage write. -/
