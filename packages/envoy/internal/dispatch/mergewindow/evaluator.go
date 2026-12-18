@@ -133,7 +133,12 @@ type Evaluator struct {
 	// Bot is the merge bot's view (BotView), read for a repository whose bot mode is not off: its
 	// facts with each snapshot, and whether it would take each pull request that could hold others
 	// by rank. Nil reads no bot, as for a repository whose bot is off.
-	Bot     BotView
+	Bot BotView
+	// CIGate is the repositories of the CI gate (DISPATCH_MERGE_WINDOW_CI_GATE), whose pull
+	// requests' HeldLabel each judging pass sets to match their verdicts through Labels; a
+	// repository that left it has the labels of the window's own adds removed.
+	CIGate  []string
+	Labels  LabelWrites
 	leaseMu sync.Mutex
 
 	mu               sync.Mutex
