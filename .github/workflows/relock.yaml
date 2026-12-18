@@ -8,6 +8,9 @@ name: Relock
 # relock pull request from the upload of a successful run on main, with
 # .github/scripts/release-push.sh relock-tree, under its own GitHub App.
 on:
+  # Scratch only, never merged: the relock job on a push of this branch, with no entry.
+  push:
+    branches: [scratch/relock-empty]
   schedule:
     # Mondays at 07:29 UTC, hours from the other scheduled runs that start many machines.
     - cron: "29 7 * * 1"
@@ -24,7 +27,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: relock
+  group: relock-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
