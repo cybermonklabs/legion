@@ -330,7 +330,8 @@ func TestGithubStackRefusesTheProductionRepository(t *testing.T) {
 }
 
 // stackStandIn stands in for a scratch repository whose main GitHub guards as the route needs:
-// merge-bot required from App 5341240, squash the one merge method, linear history and no queue.
+// merge-bot required from App 5341240, squash the one merge method, linear history and no
+// merge_queue rule.
 // merge-async on a stack layer answers 202 pending and decides at the second result read, all or
 // nothing, with the probe's answers: it fails the merge_queue action ("Enqueuer is not authorized
 // to merge"), a merge with no squash method, and a stack whose layer at or below the requested one

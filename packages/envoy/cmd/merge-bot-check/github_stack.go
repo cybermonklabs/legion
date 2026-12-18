@@ -847,7 +847,7 @@ func checkGithubStack(r *githubStackRecord, o options) result {
 }
 
 // checkStackRules needs the rules GitHub applies to main to be the route's: linear history, squash
-// as the one merge method, no merge queue, and merge-bot required from App 5341240 alone. A
+// as the one merge method, no merge_queue rule, and merge-bot required from App 5341240 alone. A
 // measurement under other rules proves nothing about the route, so a record of them is UNKNOWN.
 // Other required checks may stand; the run waits for them as github-groups does.
 func checkStackRules(out *result, rules *[]stackRule) {
@@ -859,7 +859,7 @@ func checkStackRules(out *result, rules *[]stackRule) {
 	for _, rule := range *rules {
 		switch rule.Type {
 		case "merge_queue":
-			out.unread("main's rules hold a merge_queue rule (ruleset %d), and the route has no queue", rule.RulesetID)
+			out.unread("main's rules hold a merge_queue rule (ruleset %d)", rule.RulesetID)
 		case "required_linear_history":
 			linear = true
 		case "pull_request":
