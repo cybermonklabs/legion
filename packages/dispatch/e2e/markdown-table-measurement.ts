@@ -1,6 +1,6 @@
 import { nextFrames } from "./frames";
 import { CAP_EM, expectPixels } from "./markdown-table-seed";
-import { settledValue } from "./settled";
+import { settledValue, standingValue } from "./settled";
 import { expect, type Locator, type TestInfo } from "./test";
 
 /** The tolerance of a width's read: 1 px, and the float error of a difference of two subpixel
@@ -78,15 +78,22 @@ export async function readTable(where: string, table: Locator): Promise<TableRea
   await table.evaluate(() => document.fonts.ready.then(() => undefined));
   // A face lands in the frame after it loads, and the page may answer it in the frame after.
   await nextFrames(table.page());
-  return settledValue(`${where}: the table's widths`, () => readTableOnce(table));
+  // A host can draw its Markdown again after these waits, each time with a new table, as the
+  // look's read in `readPlaceTable` meets too: a read of a table that has left the page answers
+  // nothing, and the table is found again.
+  return settledValue(`${where}: the table's widths`, () =>
+    standingValue(`${where}: the table`, () => readTableOnce(table))
+  );
 }
 
 /** One read of `table`'s boxes and the probe's widths (`readTable`), which waits for nothing:
- *  `readTable` has waited for the fonts and two frames before its poll. */
-function readTableOnce(table: Locator): Promise<TableReading> {
+ *  `readTable` has waited for the fonts and two frames before its poll. It answers `null` for a
+ *  table that has left the page. */
+function readTableOnce(table: Locator): Promise<TableReading | null> {
   return table.evaluate(
     (element, { attribute, em, sheet }) => {
       if (!(element instanceof HTMLTableElement)) throw new Error("expected a table");
+      if (!element.isConnected) return null;
       const px = (value: string): number => Number.parseFloat(value) || 0;
       const scrollBox = element.closest("[data-markdown-table-scroll]");
       if (!(scrollBox instanceof HTMLElement)) {

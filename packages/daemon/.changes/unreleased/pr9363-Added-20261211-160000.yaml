@@ -1,0 +1,14 @@
+kind: Added
+body: |-
+    `controller_only_exchange: true` gives only the daemon-launched controller the
+    exchange identity of `runtime.kubernetes.agent_secrets.exchange_audience` and a
+    broker-traded Dispatch credential for its actual session, including after resume
+    and fresh-session replacement. Issue pods and the daemon keep their existing
+    credentials, and every pod keeps broker enrollment. The setting defaults to off
+    and requires the controller's own ServiceAccount, other than the issue pods', and
+    the existing exchange audience. Without the global broker it keeps
+    `envoy_token_file` required; beside `dispatch_token_broker: true` it changes
+    nothing. Remove the key before rolling back to a release that predates it.
+time: 2026-12-11T16:00:00Z
+custom:
+    Issue: pr9363

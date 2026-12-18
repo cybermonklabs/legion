@@ -1,4 +1,5 @@
 @import "tailwindcss";
+@import "@legion/design/theme.css";
 @plugin "@tailwindcss/typography";
 
 /* A screen too narrow or too short for a wide sticky panel: a phone in either orientation, or a
@@ -1267,6 +1268,14 @@ html:has([data-issue-page])
    description cannot lower it; this rule (0,4,0) outranks the one above (0,3,0). */
 .dispatch-doc.dispatch-description .milkdown .editor {
   min-height: 6rem;
+}
+
+/* A link preview (`@legion/proof-editor`'s link-previews.ts, a GitHub line link's snippet) is a
+   widget the editor places just after its paragraph, outside it, so a paragraph hidden through the
+   standard `hidden` attribute, an outline fold's `hidden="until-found"` among them, hides its
+   preview too, and the preview shows again once the paragraph does. */
+.milkdown [hidden] + [data-link-preview] {
+  display: none;
 }
 
 /* A document's own headings are content, not the page's identity. `@legion/proof-editor` sizes

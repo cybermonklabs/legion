@@ -48,7 +48,7 @@ import { withIssuePage } from "./issue-page-option";
 import { modKey } from "./keyboard-palette";
 import { frontLiveView } from "./live-views";
 import { expectLayout, keepReading, readTable } from "./markdown-table-measurement";
-import { POST_TABLE, visitTablePlaces } from "./markdown-table-places";
+import { POST_TABLE, tableIn, visitBlockPlaces } from "./markdown-table-places";
 import {
   CONTROL_PLACE_HEADERS,
   columnFloor,
@@ -286,7 +286,7 @@ async function snapshotDocument(artifactId: string, issueKey: string, withCli: b
 }
 
 /** The editor place and the post place whose tables must take their frame's width, as
- *  `visitTablePlaces` names them. */
+ *  `visitBlockPlaces` names them. */
 const NEW_ISSUE_EDITOR = "new issue page's editor box";
 const LIVE_AGENT_TURN = "agent-turn-text";
 
@@ -363,15 +363,15 @@ async function expectFramedPlace(
 test("each place draws the frame: editor", async ({ browser, page }, testInfo) => {
   await page.setViewportSize({ ...DESKTOP, width: READING_PANE_WIDTH });
   const places: string[] = [];
-  await visitTablePlaces(
+  await visitBlockPlaces(
     browser,
     page,
     testInfo.project.name,
     "editors",
     controlPlaceTable,
-    (place, table) => {
+    (place, scope, mount) => {
       places.push(place);
-      return expectFramedPlace(place, table, testInfo, place === NEW_ISSUE_EDITOR);
+      return expectFramedPlace(place, tableIn(scope, mount), testInfo, place === NEW_ISSUE_EDITOR);
     }
   );
   expect(places, "the editor places hold the new issue page's editor box").toContain(
@@ -383,15 +383,15 @@ test("each place draws the frame: editor", async ({ browser, page }, testInfo) =
 test("each place draws the frame: posts", async ({ browser, page }, testInfo) => {
   await page.setViewportSize({ ...DESKTOP, width: READING_PANE_WIDTH });
   const places: string[] = [];
-  await visitTablePlaces(
+  await visitBlockPlaces(
     browser,
     page,
     testInfo.project.name,
     "control-posts",
     controlPlaceTable,
-    (place, table) => {
+    (place, scope, mount) => {
       places.push(place);
-      return expectFramedPlace(place, table, testInfo, place === LIVE_AGENT_TURN);
+      return expectFramedPlace(place, tableIn(scope, mount), testInfo, place === LIVE_AGENT_TURN);
     }
   );
   expect(places, "the post places hold the live agent turn").toContain(LIVE_AGENT_TURN);

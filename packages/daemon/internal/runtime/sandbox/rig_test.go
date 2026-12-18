@@ -46,6 +46,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
@@ -313,6 +314,12 @@ func servesOneOf(repos func() []ghrepo.Repository) func(ghrepo.Repository) bool 
 	}
 }
 
+// claimsOfListed records repos for every claim, as the daemon's reader of a claim's repositories
+// does for a claim whose tree works every repository the rig serves (appauth.ClaimRepositories).
+func claimsOfListed(repos func() []ghrepo.Repository) appauth.ClaimRepositories {
+	return func(context.Context, string, claim.Role) ([]ghrepo.Repository, error) { return repos(), nil }
+}
+
 // servingRenamed is a daemon serving repos with the smoke pair configured, whose live records
 // name repos, built as the daemon builds its own answers (daemon's sandboxRuntime): the
 // directories it serves, the gh bundles it renders and the provisioning tokens it mints read one
@@ -330,10 +337,10 @@ func servingRenamed(repos ...ghrepo.Repository) func(*Options) {
 		apps := sourceOf(&namedLeases{}, installedOnServed{repos: listed})
 		o.CacheRepositories = listed
 		o.Tokens = servingTokens{served: served, renames: renames}
-		o.GitHubBundles = appauth.GitHubBundles(apps, served, renames, installed, left, appauth.RoleApps{}, nil)
-		o.ControllerCredential = appauth.ControllerCredential(apps, served, renames, installed, left, nil)
+		o.GitHubBundles = appauth.GitHubBundles(apps, served, renames, installed, left, appauth.RoleApps{}, claimsOfListed(listed), nil)
+		o.ControllerCredential = appauth.ControllerCredential(apps, served, renames, installed, left, listed, nil)
 		o.GitHubDirs = func(repo ghrepo.Repository, roles []appauth.AppRole) []string {
-			return appauth.GitHubDirs(served, renames, installed, left, roles, repo)
+			return appauth.GitHubDirs(served, renames, installed, left, listed, roles, repo)
 		}
 	}
 }
@@ -532,7 +539,9 @@ func (s *fakeStore) close(tree string) {
 	s.closed[tree] = true
 }
 
-// testSpec is a launch of the claim on the tree, with its prompt files under dir.
+// testSpec is a launch of the claim on the tree, with its prompt files under dir. It carries the
+// answer of whether role commits in its phase that a claim's machine gives a role no plan defines
+// (builtinCommits).
 func testSpec(t *testing.T, token claim.Token, role claim.Role, issue string) runtime.SpawnSpec {
 	t.Helper()
 	dir := t.TempDir()
@@ -555,7 +564,17 @@ func testSpec(t *testing.T, token claim.Token, role claim.Role, issue string) ru
 		},
 		Repository:    ghrepo.MustParse("sjawhar/legion-smoke"),
 		DefaultBranch: "main",
+		PhaseCommits:  builtinCommits(role),
 	}
+}
+
+// builtinCommits is the answer of whether role commits in its phase that supervise's
+// Machine.spawnSpec writes into the spec of a launch of role on a deployment that defines no role
+// of its own and an issue whose plan defines none: that of Legion's built-in roles
+// (plan.Deployment.CommitsInPhase). A test of a role the deployment or the plan defines sets the
+// answer of that definition instead.
+func builtinCommits(role claim.Role) runtime.PhaseCommits {
+	return runtime.PhaseCommits{Known: true, Commits: plan.Deployment{Roles: plan.BuiltinRoles()}.CommitsInPhase(role, nil)}
 }
 
 func rootSpec(t *testing.T) runtime.SpawnSpec {

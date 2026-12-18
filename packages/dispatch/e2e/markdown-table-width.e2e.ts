@@ -24,10 +24,11 @@ import {
   WIDTH_TOLERANCE,
 } from "./markdown-table-measurement";
 import {
+  type BlockPlaceGroup,
   POST_TABLE,
-  SPEC_TABLE_PLACE,
-  type TablePlaceGroup,
-  visitTablePlaces,
+  SPEC_PLACE,
+  tableIn,
+  visitBlockPlaces,
 } from "./markdown-table-places";
 import {
   CAP_EM,
@@ -49,7 +50,7 @@ import { expectNoneOf } from "./none-of";
 import { engineTables } from "./read-back";
 import { isPhone, READING_PANE_WIDTH } from "./reading-pane";
 import { conversationTurn, expandedComment, referenceSession } from "./reference-surfaces";
-import { settledValue } from "./settled";
+import { settledValue, standingValue } from "./settled";
 import { expect, type Locator, type TestInfo, test } from "./test";
 import { assertPageFits } from "./unclipped";
 
@@ -895,9 +896,14 @@ async function readPlaceTable(
     `${place}: column headers`
   ).toHaveText([...PLACE_HEADERS]);
   const reading = await readTable(place, table);
-  const measured = await table.evaluate(
-    async (element, { capEm, place }) => {
-      await document.fonts.ready;
+  // A host can draw its Markdown again just after its first draw, each time with a new table. A
+  // table read after such a draw has left the page, so the read answers nothing and the table is
+  // found again.
+  const measured = await standingValue(`${place}: the table`, () =>
+    table.evaluate(
+      async (element, { capEm, place }) => {
+        if (!element.isConnected) return null;
+        await document.fonts.ready;
       const scrollBox = element.closest("[data-markdown-table-scroll]");
       if (!(scrollBox instanceof HTMLElement)) {
         throw new Error(`${place}: table has no [data-markdown-table-scroll]`);
@@ -968,6 +974,7 @@ async function readPlaceTable(
       };
     },
     { capEm: CAP_EM, place }
+    )
   );
   const { alignment, columns, look, width, words } = measured;
   expect(columns, `${place}: four columns in every row`).toEqual([4, 4, 4, 4, 4, 4]);
@@ -989,12 +996,17 @@ async function readPlaceTable(
   return look;
 }
 
-const placeGroups: Record<Exclude<TablePlaceGroup, "control-posts">, string> = {
+/** Each group is one row, which visits its places one after another. A group holds few enough
+ *  places that desktop WebKit, about four times as slow over them as Chromium, ends the row well
+ *  inside the test timeout. */
+const placeGroups: Record<BlockPlaceGroup, string> = {
   agents: "Agents rows, live turns, and broadcasts",
-  conversation: "Activity, Conversation, and the new issue page's turns and handoffs",
+  asks: "Inbox ask cards and a document footer's ask thread",
+  conversation: "Activity, Conversation, and Pinned turns and handoffs",
   documents: "decision, review, margin, backlink, and component prose",
   editors: "the five editor mounts",
-  inbox: "Inbox and Answers posts",
+  inbox: "the Inbox reading pane and Answers posts",
+  "issue-page": "the new issue page's rows, turns and handoffs",
 };
 
 test.describe("a Markdown table takes its frame's width before it scrolls, in each place that draws it", () => {
@@ -1006,15 +1018,15 @@ test.describe("a Markdown table takes its frame's width before it scrolls, in ea
       // At this desktop width the Inbox draws its split pane and wider hosts still overflow.
       if (!isPhone(page)) await page.setViewportSize({ ...DESKTOP, width: READING_PANE_WIDTH });
       let specLook: Record<string, string> | undefined;
-      await visitTablePlaces(
+      await visitBlockPlaces(
         browser,
         page,
         testInfo.project.name,
-        group as TablePlaceGroup,
+        group as BlockPlaceGroup,
         placeTable,
-        async (place, table) => {
-          const look = await readPlaceTable(place, table, testInfo);
-          if (place === SPEC_TABLE_PLACE) {
+        async (place, scope, mount) => {
+          const look = await readPlaceTable(place, tableIn(scope, mount), testInfo);
+          if (place === SPEC_PLACE) {
             specLook = look;
             return;
           }

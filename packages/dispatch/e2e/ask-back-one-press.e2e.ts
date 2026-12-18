@@ -1,6 +1,7 @@
 /** @stack real Ask back in one press: each row's question back is a comment the server records on
  *  the ask, which stays open. */
 
+import { SEND_DEADLINE_MS } from "../web/src/features/writes/keyed-write";
 import { getAsk, requestApproval, withOpenedAsk } from "./api";
 import { asTester, type Seeded, type Surface, seedProject, seedSurface } from "./ask-card";
 import { drawer, peekTrigger } from "./inbox-drawer";
@@ -283,21 +284,34 @@ for (const width of WIDTHS) {
   test(`in the Inbox's reading column at ${width} px a stopped question back stays held across reload`, async ({
     browser,
   }) => {
-    test.setTimeout(120_000);
     await seedProject();
     const seeded = await seedSurface("reading pane");
     const alice = await asUser(browser, "alice");
     try {
       const page = await alice.newPage();
+      // The question back goes late on the page's own clock, which jumps past its deadline below
+      // rather than spending it: installed before the page's first load, so every timer the page
+      // sets is the clock's, the reload's as well.
+      await page.clock.install();
       let card = await openCard(page, "reading pane", seeded, seeded.askId, width);
       const route = `**/api/v1/issues/${seeded.issueKey}/comments`;
-      await page.route(route, (request) => request.abort("failed"));
+      let tried = 0;
+      await page.route(route, (request) => {
+        tried += 1;
+        return request.abort("failed");
+      });
       await card.getByRole("radio", { name: /^Run it first/ }).check();
       await card.locator("[data-ask-answer]").fill("Which region?");
       await card.getByRole("radio", { name: /^Run it first/ }).focus();
       await page.keyboard.press("b");
+      // The store has tried the question back, so its deadline (`SEND_DEADLINE_MS`) runs: the
+      // page's clock jumps past it.
+      await expect
+        .poll(() => tried, { message: "the store tried the question back" })
+        .toBeGreaterThan(0);
+      await page.clock.fastForward(SEND_DEADLINE_MS + 1);
       const stop = page.getByRole("button", { name: "Stop trying" }).first();
-      await expect(stop).toBeVisible({ timeout: 55_000 });
+      await expect(stop).toBeVisible();
       await stop.click();
       await expect(card.getByRole("alert")).toContainText(
         "Dispatch has not confirmed your clarification"

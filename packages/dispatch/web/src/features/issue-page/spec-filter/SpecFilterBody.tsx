@@ -162,10 +162,11 @@ const NOTHING = (): void => {};
  * before its run, `f` steps through a statement's links - its count of checks among them, which
  * opens the Verification view on that statement. Enter, or a press on a statement's words, puts
  * the caret at the start of its words through the outline's editor, and Escape returns to the row.
- * `r` replies to a statement once a statement can be a target of the outline's writer, which
- * the body already passes to the keymap. The focus on a statement puts its facts in Details,
- * as a row of the outline does, and the focus on a decision puts that decision's. An address
- * naming a statement (`/spec#b-<block>`) puts the focus on it (R10, R19).
+ * `r` on a statement aims the outline's writer, which the body passes to the keymap, at that
+ * statement, and the box at the page's foot writes a comment on its text. The focus on a
+ * statement puts its facts in Details, as a row of the outline does, and the focus on a decision
+ * puts that decision's. An address naming a statement (`/spec#b-<block>`) puts the focus on it
+ * (R10, R19).
  */
 export function SpecFilterBody({
   addressActs,
