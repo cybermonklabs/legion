@@ -6,12 +6,13 @@ load(":test_groups.bzl", "GROUPS")  # keep
 # gazelle:exclude edge_link_guard_test.go
 # gazelle:exclude inbox_prefix_test.go
 
-# The one test of this package that reads files outside the listener's imports: the third case of
-# TestTheListenerStartEndsAtTheCredentialBound walks every Go file of packages/envoy that is not a
+# The one test of this package that walks a whole tree: the third case of
+# TestTheListenerStartEndsAtTheCredentialBound reads every Go file of packages/envoy that is not a
 # test for the callers of bus.WithCredentialWait and bus.WithStartClock. listener_test skips it, and
 # listener_credential_bound_test runs it with //packages/envoy:tree, so an edit under
-# packages/envoy that the listener does not import runs this test again, not listener_test and the
-# targets that take its data.
+# packages/envoy that the listener's tests neither import nor read runs this test again, not
+# listener_test and the targets that take its data. The files listener_test's other tests read
+# outside this package are each named in its data.
 _CREDENTIAL_BOUND = ["TestTheListenerStartEndsAtTheCredentialBound"]
 
 go_library(
@@ -698,6 +699,7 @@ go_test(
         "//packages/contracts:fixtures/dispatch-targeted-delivery.json",  # keep
         "//packages/contracts:fixtures/envoy-session-no-interests.json",  # keep
         "//packages/contracts:fixtures/legion-wake-envelopes.json",  # keep
+        "//packages/envoy:deploy/compose/single-node.compose.yml",  # keep
         "//packages/envoy/infra/gcp:clusteredhub_listener.go",  # keep
         "//packages/envoy/infra/gcp:testdata/clustered-hub-listener-pod.golden",  # keep
         "//packages/envoy/infra/gcp:testdata/dispatch-listener-pod.golden",  # keep
