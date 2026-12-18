@@ -2986,6 +2986,16 @@ func stepCases() []stepCase {
 	treeMerge := merged
 	treeMerge.Beneath = []string{"LEG-8"}
 
+	// INFRA-6532, the copy's FlagOutlivesHead: a at its implementer, its passed head on main by another
+	// route (PassedHeadOnMain), passes at h2; at h1 the pass records a new passed head.
+	passedAgain := func(head string) workflow.State {
+		s := caseAt(2, false)
+		s.Attests = true
+		s.Tasks[0].PassedHead, s.Tasks[0].PassedHeadOnMain = head, true
+		return s
+	}
+	implPass := caseReport("implementer", workflow.Implementer, 1, "", "implemented", caseImplBody)
+
 	return []stepCase{
 		{
 			name: "merge_and_retro_held_by_child", start: treeMerge, events: []workflow.Event{workflow.NewReport(200, testerPass)},
@@ -3629,6 +3639,31 @@ func stepCases() []stepCase {
 					workflow.EffectEndStep)
 				if effects[0][0].Owe.Task != "c" {
 					t.Fatalf("the failure owes %s; want c", effects[0][0].Owe.Task)
+				}
+			},
+		},
+		{
+			// INFRA-6532, the copy's FlagOutlivesHead (ProgressProof's control_flag_outlives_head): the loader computes
+			// PassedHeadOnMain at the passed head it read (WF-OM1), so a pass that records a new passed head drops it.
+			name:   "pass_at_new_head_drops_on_main_fact",
+			start:  passedAgain("h1"),
+			events: []workflow.Event{workflow.NewReport(200, implPass)},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				if a := states[0].Tasks[0]; a.PassedHead != "h2" || a.PassedHeadOnMain {
+					t.Fatalf("the pass left a at passed head %s, PassedHeadOnMain %v; want h2 and false", a.PassedHead,
+						a.PassedHeadOnMain)
+				}
+			},
+		},
+		{
+			// The control: the pass at the passed head the fact was read at keeps it.
+			name:   "pass_at_same_head_keeps_on_main_fact",
+			start:  passedAgain("h2"),
+			events: []workflow.Event{workflow.NewReport(200, implPass)},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				if a := states[0].Tasks[0]; a.PassedHead != "h2" || !a.PassedHeadOnMain {
+					t.Fatalf("the pass left a at passed head %s, PassedHeadOnMain %v; want h2 and true", a.PassedHead,
+						a.PassedHeadOnMain)
 				}
 			},
 		},

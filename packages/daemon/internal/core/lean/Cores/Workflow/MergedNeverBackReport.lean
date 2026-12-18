@@ -371,7 +371,9 @@ theorem mreach_keeps {s : State} {t : Core.Time} {r : Report} {st : Stepping} (h
   | returnWork c reason n w hm hnm hp =>
     obtain ⟨hti, -, -, -⟩ := move_facts hc hO hm hp
     have hk := pre_keeps hc.1 hp
-    exact KeepsMerged.returnWork hk hti (by rw [onMain_kept (hk.task _).1]; exact hnm)
+    refine KeepsMerged.returnWork hk hti (Bool.eq_false_iff.2 fun e => ?_)
+    have := onMain_follows (hk.task _).1 e
+    exact absurd (this.symm.trans hnm) (by decide)
   | settleRound row before at' c n w hm hp =>
     obtain ⟨hti, hl, hok, hN⟩ := move_facts hc hO hm hp
     exact KeepsMerged.settleRound (pre_keeps hc.1 hp) hti hl hok hN

@@ -7,7 +7,10 @@ import Cores.Workflow.MergedNeverBackReport
 sends back no task whose work is on main (`onMain`: its own pull request merged to main, or a person merged its passed
 head outside it) (`NoneSentBack`, through the walk `MergedNeverBackWalk.lean` from each event's input,
 `MergedNeverBackReport.lean`), and refuses a current failure that names only such tasks (`MergedFailureRefused`).
-`run_merged_never_back`: no task on main at the start of a run of events is sent back at its end.
+`run_merged_never_back`: no task on main at the start of a run of events, and on main at its end, is sent back.
+`step_flag_at_loaded_head` and `run_flag_at_loaded_head`: the loader's ancestry fact holds after a step, or at the end
+of a run, only of a task that held it at the start, at the same passed head (`FlagAtLoadedHead`), the head the loader
+computed it at (WF-OM1).
 -/
 
 namespace Workflow
@@ -18,13 +21,17 @@ open MergedNeverBack
 
 namespace MergedNeverBack
 
-theorem noneSentBack_of {s : State} {out : State × List Effect} (h : MOut s out) : NoneSentBack s out := by
+/-- Every task of the input, on main or not, is not sent back as `NotSentBack` reads it; its last condition is empty
+for a task whose work is off main in the output. -/
+theorem notSentBack_all {s : State} {out : State × List Effect} (h : MOut s out) (j : Nat) :
+    NotSentBack (s.tasks.getD j default) (out.1.tasks.getD j default) := by
   obtain ⟨x, hx, hk⟩ := h
-  intro j _ hm
   rw [hx]
-  obtain ⟨⟨hsh, hps, hpm⟩, hb⟩ := hk.task j
-  obtain ⟨b1, b2, b3, b4, b5⟩ := hb hm
-  exact ⟨(shape_eq hsh).1, hps, hpm, shape_onMainFact hsh, b1, b2, b3, b4, b5⟩
+  obtain ⟨⟨hc, hps, hpm, hf, hfall⟩, hb⟩ := hk.task j
+  exact ⟨(core_eq hc).1, hps, hpm, hf, hfall, hb⟩
+
+theorem noneSentBack_of {s : State} {out : State × List Effect} (h : MOut s out) : NoneSentBack s out :=
+  fun j _ _ => notSentBack_all h j
 
 /-- What a hand-off reads of the task it starts: it stands in the list and runs. -/
 theorem await_facts {s : State} {t : Core.Time} {ti : Nat} (hN : (s.tasks.map (·.id)).Nodup)
@@ -126,13 +133,13 @@ theorem step_keeps_contract {s : State} {e : Event} (hc : Rows.Contract s) :
     (step s e).1.tasks.length = s.tasks.length ∧ Rows.Contract (step s e).1 := by
   obtain ⟨x, hx, hk⟩ := mout_step s e hc
   rw [hx]
-  have hsh : x.s.tasks.map shape = s.tasks.map shape := hk.shapes
+  have hcore : x.s.tasks.map core = s.tasks.map core := hk.cores
   have hline : ∀ u ∈ x.s.tasks, ∃ v ∈ s.tasks, v.line = u.line := by
     intro u hu
-    have hm : shape u ∈ s.tasks.map shape := by rw [← hsh]; exact List.mem_map_of_mem hu
+    have hm : core u ∈ s.tasks.map core := by rw [← hcore]; exact List.mem_map_of_mem hu
     obtain ⟨v, hv, he⟩ := List.mem_map.1 hm
-    exact ⟨v, hv, (shape_eq he).2.2⟩
-  refine ⟨hk.2.1, by rw [ids_of_shape hsh]; exact hc.1, fun u hu => ?_, fun u hu => ?_⟩
+    exact ⟨v, hv, (core_eq he).2.2⟩
+  refine ⟨hk.2.1, by rw [ids_of_core hcore]; exact hc.1, fun u hu => ?_, fun u hu => ?_⟩
   · obtain ⟨v, hv, hl⟩ := hline u hu
     show ∀ step ∈ u.line, _
     rw [← hl]
@@ -141,14 +148,69 @@ theorem step_keeps_contract {s : State} {e : Event} (hc : Rows.Contract s) :
     rw [← hl]
     exact hc.2.2 v hv
 
-theorem notSentBack_trans {A B C : Task} (h1 : NotSentBack A B) (h2 : NotSentBack B C) : NotSentBack A C := by
-  obtain ⟨a1, a2, a3, a4, a5, a6, a7, a8, a9⟩ := h1
-  obtain ⟨b1, b2, b3, b4, b5, b6, b7, b8, b9⟩ := h2
-  exact ⟨b1.trans a1, b2.trans a2, b3.trans a3, b4.trans a4, b5.trans a5, Int64.le_trans a6 b6, fun h => b7 (a7 h),
-    fun h => b8 (a8 h), fun h => b9 (a9 h)⟩
+/-- A task on main in the output of a step that does not send it back was on main in its input: its own pull request's
+merge is kept, and the ancestry fact holds only where it held before. -/
+theorem onMain_of_notSentBack {A B : Task} (h : NotSentBack A B) (hm : onMain B = true) : onMain A = true := by
+  obtain ⟨-, hps, hpm, hf, -, -⟩ := h
+  unfold onMain onMainByOwnPullRequest at hm ⊢
+  rw [hps, hpm] at hm
+  simp only [Bool.or_eq_true] at hm ⊢
+  rcases hm with hm | hm
+  · exact Or.inl hm
+  · exact Or.inr (hf hm).1
 
-theorem onMain_of_notSentBack {A B : Task} (h : NotSentBack A B) : onMain B = onMain A := by
-  unfold onMain onMainByOwnPullRequest; rw [h.2.1, h.2.2.1, h.2.2.2.1]
+theorem notSentBack_trans {A B C : Task} (h1 : NotSentBack A B) (h2 : NotSentBack B C) : NotSentBack A C := by
+  obtain ⟨a1, a2, a3, a4, a5, a6⟩ := h1
+  obtain ⟨b1, b2, b3, b4, b5, b6⟩ := h2
+  refine ⟨b1.trans a1, b2.trans a2, b3.trans a3, fun h => ?_, fun hA hC => ?_, fun hm => ?_⟩
+  · obtain ⟨hB, e2⟩ := b4 h
+    obtain ⟨hA, e1⟩ := a4 hB
+    exact ⟨hA, e2.trans e1⟩
+  · cases hB : B.passedHeadOnMain
+    · exact a5 hA hB
+    · have hmB : onMain B = true := by unfold onMain; rw [hB]; simp
+      cases hp : stepsPassed A
+      · rfl
+      · have := (a6 hmB).2.2.1 hp
+        rw [b5 hB hC] at this
+        exact absurd this (by decide)
+  · have hmB := onMain_of_notSentBack ⟨b1, b2, b3, b4, b5, b6⟩ hm
+    obtain ⟨c1, c2, c3, c4, c5⟩ := a6 hmB
+    obtain ⟨d1, d2, d3, d4, d5⟩ := b6 hm
+    exact ⟨d1.trans c1, Int64.le_trans c2 d2, fun h => d3 (c3 h), fun h => d4 (c4 h), fun h => d5 (c5 h)⟩
+
+theorem notSentBack_refl (A : Task) : NotSentBack A A :=
+  ⟨rfl, rfl, rfl, fun h => ⟨h, rfl⟩, fun h1 h2 => absurd h1 (by rw [h2]; decide),
+    fun _ => ⟨rfl, Int64.le_refl _, id, id, id⟩⟩
+
+/-- Every task of a run's first state is not sent back at its end, as `NotSentBack` reads it. -/
+theorem run_notSentBack_all (s : State) (es : List Event) (hc : Rows.Contract s) (j : Nat) :
+    NotSentBack (s.tasks.getD j default) ((runOf step s es).tasks.getD j default) := by
+  induction es generalizing s with
+  | nil => exact notSentBack_refl _
+  | cons e es ih =>
+    obtain ⟨-, hc'⟩ := step_keeps_contract (e := e) hc
+    have hr : runOf step s (e :: es) = runOf step (step s e).1 es := rfl
+    rw [hr]
+    exact notSentBack_trans (notSentBack_all (mout_step s e hc) j) (ih (step s e).1 hc')
+
+/-- A task on main whose own pull request merged, or that is passed, is on main after any step that does not send it
+back: only a task on main by its ancestry fact alone that is not passed can leave main, so for every other task on
+main `NotSentBack`'s last condition always binds. -/
+theorem notSentBack_stays {T T' : Task} (h : NotSentBack T T') (hm : onMain T = true)
+    (ho : onMainByOwnPullRequest T = true ∨ stepsPassed T = true) : onMain T' = true := by
+  obtain ⟨-, hps, hpm, -, hfall, -⟩ := h
+  have hown : onMainByOwnPullRequest T' = onMainByOwnPullRequest T := by
+    unfold onMainByOwnPullRequest; rw [hps, hpm]
+  cases hT' : T'.passedHeadOnMain
+  · rcases ho with ho | ho
+    · unfold onMain; rw [hown, ho]; rfl
+    · cases hO : onMainByOwnPullRequest T
+      · have hf : T.passedHeadOnMain = true := by
+          unfold onMain at hm; rw [hO] at hm; simpa using hm
+        rw [hfall hf hT'] at ho; exact absurd ho (by decide)
+      · unfold onMain; rw [hown, hO]; rfl
+  · unfold onMain; rw [hT']; simp
 
 end MergedNeverBack
 
@@ -157,25 +219,44 @@ theorem step_merged_never_back : StepMergedNeverBack step := fun s e hc =>
   ⟨noneSentBack_of (mout_step s e hc), refused_of_step s e⟩
 
 /-- Work on main is never sent back, over every run of events of the copy's `step`. -/
-theorem run_merged_never_back : RunMergedNeverBack step := by
-  intro s es hc
-  induction es generalizing s with
-  | nil => intro j _ _; exact ⟨rfl, rfl, rfl, rfl, rfl, Int64.le_refl _, id, id, id⟩
-  | cons e es ih =>
-    obtain ⟨hlen, hc'⟩ := step_keeps_contract (e := e) hc
-    have h1 := (step_merged_never_back s e hc).1
-    have h2 := ih (step s e).1 hc'
-    intro j hj hm
-    have n1 := h1 j hj hm
-    have n2 := h2 j (by rw [hlen]; exact hj) (by rw [onMain_of_notSentBack n1]; exact hm)
-    show NotSentBack _ ((runOf step s (e :: es)).tasks.getD j default)
-    have hr : runOf step s (e :: es) = runOf step (step s e).1 es := rfl
-    rw [hr]
-    exact notSentBack_trans n1 n2
+theorem run_merged_never_back : RunMergedNeverBack step :=
+  fun s es hc j _ _ => run_notSentBack_all s es hc j
+
+/-- The ancestry fact follows the passed head it was read at, over every event of the copy's `step`. -/
+theorem step_flag_at_loaded_head : ∀ s e, Rows.Contract s → FlagAtLoadedHead s (step s e).1 :=
+  fun s e hc j h => (notSentBack_all (mout_step s e hc) j).2.2.2.1 h
+
+/-- The ancestry fact follows the passed head it was read at, over every run of events of the copy's `step`: at the
+end of a run it holds only of a task that held it at the start, at the same passed head. -/
+theorem run_flag_at_loaded_head : ∀ s es, Rows.Contract s → FlagAtLoadedHead s (runOf step s es) :=
+  fun s es hc j h => (run_notSentBack_all s es hc j).2.2.2.1 h
+
+/-- Over every run of events of the copy's `step`: a task on main at the start whose own pull request merged, or that
+is passed, is on main at the end, with no return counted, no earlier place, and its pass and done state kept. This is
+`run_merged_never_back` as it read before the ancestry fact followed the head, for every task but one on main by that
+fact alone and not passed, whose fact falls where it passes again at a new head. -/
+theorem run_merged_stays : ∀ s es, Rows.Contract s → ∀ j, onMain (s.tasks.getD j default) = true →
+    (onMainByOwnPullRequest (s.tasks.getD j default) = true ∨ stepsPassed (s.tasks.getD j default) = true) →
+    onMain ((runOf step s es).tasks.getD j default) = true ∧
+      ((runOf step s es).tasks.getD j default).pass = (s.tasks.getD j default).pass ∧
+      (s.tasks.getD j default).«at» ≤ ((runOf step s es).tasks.getD j default).«at» ∧
+      (stepsPassed (s.tasks.getD j default) = true → stepsPassed ((runOf step s es).tasks.getD j default) = true) ∧
+      (isDone (s.tasks.getD j default) = true → isDone ((runOf step s es).tasks.getD j default) = true) ∧
+      ((s.tasks.getD j default).state = TaskDone → ((runOf step s es).tasks.getD j default).state = TaskDone) := by
+  intro s es hc j hm ho
+  have h := run_notSentBack_all s es hc j
+  have hs := notSentBack_stays h hm ho
+  exact ⟨hs, h.2.2.2.2.2 hs⟩
 
 /-- info: 'Workflow.step_merged_never_back' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms step_merged_never_back
 /-- info: 'Workflow.run_merged_never_back' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms run_merged_never_back
+/-- info: 'Workflow.step_flag_at_loaded_head' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms step_flag_at_loaded_head
+/-- info: 'Workflow.run_flag_at_loaded_head' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms run_flag_at_loaded_head
+/-- info: 'Workflow.run_merged_stays' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms run_merged_stays
 
 end Workflow

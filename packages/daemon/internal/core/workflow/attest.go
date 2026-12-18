@@ -729,7 +729,8 @@ func (st *stepping) tellLateReview(ti int, entry int64, carried Handoff, row Row
 // passAttested records, on an attesting plan, the head of the pass of the task at index ti at its
 // last implementation step or its last step, and holds a task of a line that merges at its last
 // step, waiting for attestation, until mergeAttested lets it on; true where it holds the task. A
-// task that moves leaves its step's wait behind.
+// task that moves leaves its step's wait behind. The on-main fact is of the passed head the loader
+// read it at, so a pass at another head drops it (the copy's passAttested, Attest.lean:858-859).
 func (st *stepping) passAttested(ti int) bool {
 	t := st.s.Tasks[ti]
 	lastStep := isStepPlace(t, t.At) && !isStepPlace(t, t.At+1)
@@ -746,6 +747,7 @@ func (st *stepping) passAttested(ti int) bool {
 			head = t.PullHead
 		}
 		if implemented || !implements(t) {
+			t.PassedHeadOnMain = t.PassedHeadOnMain && head == t.PassedHead
 			t.PassedHead = head
 		}
 		t.JoinedHead, changed = head, true
