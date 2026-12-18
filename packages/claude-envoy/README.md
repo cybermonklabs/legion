@@ -1038,9 +1038,10 @@ the socket is: a Legion pane under tmux, whose `CLAUDE_CONFIG_DIR` is
 `<state_dir>/claude/<claim token>`, passes the bound once the state directory and the claim token
 together are longer than 54 bytes, and its socket goes under its home's `.claude`. A session
 whose every base passes the bound gets no link, with the reason on stderr, never a base other
-users share. One link serves one mod: the first mod instance to name itself holds it, and a
-second Claude Code process booted on the same session id is refused and stops, so one
-conversation is in the live view and a person's Send has one place to go.
+users share.
+One link serves one mod: the first mod instance to name itself holds it, and a second Claude Code process booted on the same session id is refused and stops, so one conversation is in the live view and a person's Send has one place to go.
+Under the Legion bridge each post also names the inbox of the bridge run its Claude Code belongs to (`LEGION_CLAUDE_INBOX`), and the link refuses a mod naming another inbox than its own even where that mod posts first:
+after the bridge alone is killed, the old Claude Code ends a few seconds after the next run's starts on the same session id, and its mod could otherwise take the new server's link and leave the new Claude Code with no live view.
 
 The mod starts separate event and request workers from `session.start`.
 Hooks queue events and wake the event worker, so HTTP calls do not inherit a cancelled turn's context.

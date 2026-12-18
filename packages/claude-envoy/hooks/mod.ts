@@ -66,6 +66,7 @@ import {
   isRecoveryMarker,
   MOD_APPEND_DOORS,
   MOD_HEALTH_MARKER,
+  MOD_INBOX_HEADER,
   MOD_INSTANCE_HEADER,
   MOD_MIN_CLAUDE_VERSION,
   MOD_PLUGIN_NAME,
@@ -143,6 +144,9 @@ interface ModHost extends WriterHost {
   readonly configDirectory: () => Promise<string | undefined>
   /** `HOME`, whose `.claude` is the third base. */
   readonly homeDirectory: () => Promise<string | undefined>
+  /** `LEGION_CLAUDE_INBOX` (`MOD_INBOX_VARIABLE`), the inbox of the bridge run this Claude Code
+   *  belongs to, which each post names to the server. */
+  readonly inboxPath: () => Promise<string | undefined>
   readonly readPrompt: () => Promise<PromptBox>
   readonly fillPrompt: (box: PromptBox) => Promise<PromptFilled>
   readonly runCommand: (args: CommandRunArgs) => Promise<CommandRunResult>
@@ -250,6 +254,8 @@ function createLink(): SessionLink {
   const instance = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`
   let host: ModHost | undefined
   let socketPath: string | undefined
+  /** The inbox of the bridge run this Claude Code belongs to, where its environment names one. */
+  let inbox: string | undefined
   /** True while the last probe or post succeeded. */
   let connected = false
   let finished = false
@@ -295,7 +301,11 @@ function createLink(): SessionLink {
           ? { socketPath }
           : {
               method: "POST",
-              headers: { "content-type": "application/json", [MOD_INSTANCE_HEADER]: instance },
+              headers: {
+                "content-type": "application/json",
+                [MOD_INSTANCE_HEADER]: instance,
+                ...(inbox === undefined ? {} : { [MOD_INBOX_HEADER]: inbox }),
+              },
               body,
               socketPath,
             },
@@ -775,6 +785,7 @@ function createLink(): SessionLink {
         return
       }
       socketPath = resolved.path
+      inbox = (await engine.inboxPath()) || undefined
       send({ kind: "hello", sessionId, claudeVersion: version.version, interactive })
       void sendModel(engine).catch(() => undefined)
       void flush().catch(() => undefined)
@@ -978,6 +989,7 @@ export function register(on: On): void {
         runtimeDirectory: () => $.env.get("XDG_RUNTIME_DIR"),
         configDirectory: () => $.env.get("CLAUDE_CONFIG_DIR"),
         homeDirectory: () => $.env.get("HOME"),
+        inboxPath: () => $.env.get("LEGION_CLAUDE_INBOX"),
         append: (args) => $.session.append(args),
         submit: (args) => $.prompt.submit(args),
         readPrompt: () => $.prompt.read(),

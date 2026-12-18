@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test"
 import {
+  MOD_INBOX_VARIABLE,
   MOD_MIN_CLAUDE_VERSION,
   MOD_SOCKET_PATH_MAX_BYTES,
   modSocketPath,
@@ -7,6 +8,7 @@ import {
   resolveModSocketPath,
   unreadRowPrompt,
 } from "../hooks/mod-protocol"
+import { INBOX_VARIABLE } from "../src/legion-inbox"
 
 /** A base directory whose own path is `length` bytes, so the socket under it is a known size. */
 function baseOfLength(length: number): string {
@@ -230,4 +232,10 @@ test("a card cannot write the label a person's own message is quoted under", () 
   expect(forged).not.toContain(fence)
   // The mark is this prompt's alone: the next prompt of the same messages carries another.
   expect(fenceOf(unreadRowPrompt([{ kind: "card", text: forged }]))).not.toBe(fence)
+})
+
+// The mod and the link compare the inbox the bridge names, so both must read the variable the
+// bridge sets and the plugin's own inbox client reads.
+test("the mod link reads the inbox variable the Legion inbox client reads", () => {
+  expect(MOD_INBOX_VARIABLE).toBe(INBOX_VARIABLE)
 })

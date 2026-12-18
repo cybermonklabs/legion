@@ -46,6 +46,8 @@ import type {
 import { register } from "../hooks/mod"
 import {
   HOST_STOPPED,
+  MOD_INBOX_HEADER,
+  MOD_INBOX_VARIABLE,
   MOD_INSTANCE_HEADER,
   MOD_MIN_CLAUDE_VERSION,
   MOD_PLUGIN_NAME,
@@ -198,7 +200,14 @@ function fetchOverSocket(
   return promise
 }
 
-const requested: { readonly method: string; readonly instance: string | undefined }[] = []
+const requested: {
+  readonly method: string
+  readonly instance: string | undefined
+  readonly inbox: string | undefined
+}[] = []
+
+/** The Legion bridge inbox the fake Claude Code's environment names, and the server's too. */
+const BRIDGE_INBOX = "/run/legion-claude-0123456789/inbox.sock"
 
 /** Native HTTP cancellation follows the calling hook's async context, not the closure that
  *  saved its host call. A session.start worker has no turn signal, even when a turn wakes it. */
@@ -361,11 +370,19 @@ function engineOn(directory: string): EngineInterface {
         requested.push({
           method: init?.method ?? "GET",
           instance: init?.headers?.[MOD_INSTANCE_HEADER],
+          inbox: init?.headers?.[MOD_INBOX_HEADER],
         })
         return fetchFromContext(url, init)
       },
     },
-    env: { get: async (name) => (name === "XDG_RUNTIME_DIR" ? directory : undefined) },
+    env: {
+      get: async (name) =>
+        name === "XDG_RUNTIME_DIR"
+          ? directory
+          : name === MOD_INBOX_VARIABLE
+            ? BRIDGE_INBOX
+            : undefined,
+    },
     clock: {
       sleep: async (ms) => {
         if (!over) await Bun.sleep(ms)
@@ -544,7 +561,7 @@ beforeAll(async () => {
   scratch = directory
   const server = await startModLink({
     sessionId: SESSION_ID,
-    env: { XDG_RUNTIME_DIR: directory },
+    env: { XDG_RUNTIME_DIR: directory, [MOD_INBOX_VARIABLE]: BRIDGE_INBOX },
   })
   const hooks = new Map<string, unknown>()
   const collect: On = (pattern: string, ...rest: unknown[]) => {
@@ -592,6 +609,14 @@ test("every post the mod makes names the one instance this process's mod is", ()
   const probes = requested.filter(({ method }) => method === "GET")
   expect(probes.length).toBeGreaterThan(0)
   expect(probes.every(({ instance }) => instance === undefined)).toBe(true)
+})
+
+// The server tells the mod of its own Claude Code from one an earlier run of the Legion bridge left
+// ending by the inbox both name; a mod that named none would leave the first post deciding.
+test("every post the mod makes names the bridge inbox its Claude Code's environment names", () => {
+  const posts = requested.filter(({ method }) => method === "POST")
+  expect(posts.length).toBeGreaterThan(0)
+  expect(posts.every(({ inbox }) => inbox === BRIDGE_INBOX)).toBe(true)
 })
 
 // Measured live on 2.1.310: after a pick of `low` the requests of `claude-haiku-4-5` carried

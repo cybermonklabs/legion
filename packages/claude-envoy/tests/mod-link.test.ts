@@ -11,6 +11,8 @@ import { turn, turnsUntil } from "@legion/test-fixtures/fake-clock"
 import { settled } from "@legion/test-fixtures/wait"
 import {
   MOD_HEALTH_MARKER,
+  MOD_INBOX_HEADER,
+  MOD_INBOX_VARIABLE,
   MOD_INSTANCE_HEADER,
   MOD_POLL_HOLD_MS,
   MOD_ROUTE_EVENTS,
@@ -75,13 +77,15 @@ interface Answer {
 
 /** One request over the socket, as the mod's `$.http.fetch({ socketPath })` makes it: a fresh
  *  connection each time, as the host's own client does while another request is in flight.
- *  `instance` is the mod instance it is sent as; a call that names none claims nothing. */
+ *  `instance` is the mod instance it is sent as; a call that names none claims nothing. `inbox` is
+ *  the Legion bridge inbox the mod's Claude Code names, sent where given. */
 function call(
   socketPath: string,
   method: string,
   path: string,
   body?: unknown,
   instance?: string,
+  inbox?: string,
 ): Promise<Answer> {
   const { promise, resolve, reject } = Promise.withResolvers<Answer>()
   const text = body === undefined ? undefined : JSON.stringify(body)
@@ -94,6 +98,7 @@ function call(
         host: "claude-envoy",
         ...(text === undefined ? {} : { "content-type": "application/json" }),
         ...(instance === undefined ? {} : { [MOD_INSTANCE_HEADER]: instance }),
+        ...(inbox === undefined ? {} : { [MOD_INBOX_HEADER]: inbox }),
       },
     },
     (response) => {
@@ -594,6 +599,109 @@ test("one link serves one mod: a second instance is refused and said so, and the
     "mod-one",
   )
   expect(await answered).toBe("claude-opus-5")
+})
+
+/** A link on `sessionId` whose environment names the Legion bridge inbox `inbox`, or none. */
+async function startUnder(
+  dir: string,
+  sessionId: string,
+  inbox: string | undefined,
+  warn?: (text: string) => void,
+): Promise<ModLink> {
+  const link = await startModLink({
+    sessionId,
+    env: { XDG_RUNTIME_DIR: dir, ...(inbox === undefined ? {} : { [MOD_INBOX_VARIABLE]: inbox }) },
+    ...(warn === undefined ? {} : { warn }),
+  })
+  links.push(link)
+  return link
+}
+
+function hello(sessionId: string): { readonly events: readonly ModEvent[] } {
+  return { events: [{ kind: "hello", sessionId, claudeVersion: "2.1.311", interactive: false }] }
+}
+
+// Each run of the Legion bridge makes an inbox of its own and names it in Claude Code's
+// environment, which this server inherits. A bridge killed alone leaves its Claude Code ending for
+// a few seconds while the next run's Claude Code starts on the same session id, and the ending
+// one's mod can reach the new server's socket before the new mod does.
+test("under the Legion bridge, a mod naming another run's inbox is refused even when it posts first, and this run's mod holds the link", async () => {
+  const dir = await directory()
+  const refusals: string[] = []
+  const ours = "/run/legion-claude-2222222222/inbox.sock"
+  const ended = "/run/legion-claude-1111111111/inbox.sock"
+  const link = await startUnder(dir, "s16", ours, (text) => refusals.push(text))
+
+  const older = await call(
+    link.socketPath,
+    "POST",
+    MOD_ROUTE_EVENTS,
+    hello("s16-ending"),
+    "mod-ending",
+    ended,
+  )
+  expect(older.status).toBe(MOD_STATUS_TAKEN)
+  const mine = await call(link.socketPath, "POST", MOD_ROUTE_EVENTS, hello("s16"), "mod-ours", ours)
+  expect(mine.status).toBe(200)
+  expect(link.sessionId()).toBe("s16")
+  expect(refusals.join("\n")).toContain("mod-ending")
+  const olderPoll = await call(link.socketPath, "POST", MOD_ROUTE_REQUESTS, {}, "mod-ending", ended)
+  expect(olderPoll.status).toBe(MOD_STATUS_TAKEN)
+
+  const answered = link.request("session.model", undefined)
+  const [request] = polled(
+    await call(link.socketPath, "POST", MOD_ROUTE_REQUESTS, {}, "mod-ours", ours),
+  )
+  await call(
+    link.socketPath,
+    "POST",
+    MOD_ROUTE_RESULTS,
+    { results: [{ id: request?.id ?? "", ok: true, value: "claude-opus-5" }] },
+    "mod-ours",
+    ours,
+  )
+  expect(await answered).toBe("claude-opus-5")
+})
+
+// A mod of a release before the inbox header names none, and a server outside the bridge has no
+// inbox to compare with: there the inbox tells nothing, and the first mod to post holds the link.
+test("where the mod or the server names no inbox, the first mod to post holds the link", async () => {
+  const dir = await directory()
+  const ours = "/run/legion-claude-3333333333/inbox.sock"
+  const bridged = await startUnder(dir, "s17", ours)
+  const unnamed = await call(bridged.socketPath, "POST", MOD_ROUTE_EVENTS, hello("s17"), "mod-old")
+  expect(unnamed.status).toBe(200)
+  const named = await call(
+    bridged.socketPath,
+    "POST",
+    MOD_ROUTE_EVENTS,
+    hello("s17-second"),
+    "mod-new",
+    ours,
+  )
+  expect(named.status).toBe(MOD_STATUS_TAKEN)
+  expect(bridged.sessionId()).toBe("s17")
+
+  const plain = await startUnder(dir, "s18", undefined)
+  const first = await call(
+    plain.socketPath,
+    "POST",
+    MOD_ROUTE_EVENTS,
+    hello("s18"),
+    "mod-first",
+    "/run/legion-claude-4444444444/inbox.sock",
+  )
+  expect(first.status).toBe(200)
+  const second = await call(
+    plain.socketPath,
+    "POST",
+    MOD_ROUTE_EVENTS,
+    hello("s18-second"),
+    "mod-second",
+    "/run/legion-claude-5555555555/inbox.sock",
+  )
+  expect(second.status).toBe(MOD_STATUS_TAKEN)
+  expect(plain.sessionId()).toBe("s18")
 })
 
 // A request waits in the queue while no mod polls, which is exactly where one that timed out was

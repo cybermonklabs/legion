@@ -57,10 +57,24 @@ export const MOD_STATUS_TAKEN = 409
 
 /** The header every post of the mod's carries: the mod instance that sent it, minted once per
  *  loaded module. The first instance to name itself holds the link and every other is refused
- *  with `MOD_STATUS_TAKEN`. A post naming no instance claims nothing and is served, since the
- *  socket's directory is the user's own and this header decides between two mods, not between
- *  a mod and a stranger. */
+ *  with `MOD_STATUS_TAKEN`, but where `MOD_INBOX_HEADER` tells the two apart. A post naming no
+ *  instance claims nothing and is served, since the socket's directory is the user's own and this
+ *  header decides between two mods, not between a mod and a stranger. */
 export const MOD_INSTANCE_HEADER = "x-claude-envoy-mod"
+
+/** The variable `legion claude-bridge` sets in Claude Code's environment, which its MCP servers
+ *  inherit, naming the inbox socket each run of the bridge makes afresh (`INBOX_VARIABLE` in
+ *  `../src/legion-inbox.ts`). The mod reads it with `$.env.get`, under this literal name. */
+export const MOD_INBOX_VARIABLE = "LEGION_CLAUDE_INBOX"
+
+/** The header every post of the mod's carries where its Claude Code's environment names an inbox
+ *  (`MOD_INBOX_VARIABLE`): that inbox. The server runs in the environment of the Claude Code that
+ *  started it, so a mod naming another inbox is another process's, such as the Claude Code a
+ *  bridge killed alone leaves ending while the next run's Claude Code starts on the same session
+ *  id. The server refuses such a mod with `MOD_STATUS_TAKEN` whichever of the two posts first.
+ *  Where either side names no inbox, it tells nothing, and the first instance to post holds the
+ *  link. */
+export const MOD_INBOX_HEADER = "x-claude-envoy-inbox"
 
 /** The variables the socket's base is taken from, each spelled as a literal of its own since the
  *  mod reads them with `$.env.get`, which takes no computed name. The base is the user's run

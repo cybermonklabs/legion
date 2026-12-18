@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  After the Legion bridge alone is killed and started again, the live view shows the new Claude Code's turns. The Claude Code the killed bridge left ending could reach the new MCP server's mod link first and hold it, so the new Claude Code's mod was refused and its turns never reached the live view. Under the bridge each mod now names its bridge run's inbox, and the link refuses a mod of another run whichever posts first.
+time: 2026-12-18T10:00:00Z
+custom:
+  Issue: pr7226

@@ -10,6 +10,8 @@ import {
 import { dirname } from "node:path"
 import {
   MOD_HEALTH_MARKER,
+  MOD_INBOX_HEADER,
+  MOD_INBOX_VARIABLE,
   MOD_INSTANCE_HEADER,
   MOD_POLL_HOLD_MS,
   MOD_ROUTE_EVENTS,
@@ -322,7 +324,10 @@ async function bind(server: Server, socketPath: string): Promise<void> {
  *
  * One link serves one mod: the first mod instance to name itself in a post holds it, and every
  * other is refused (`MOD_STATUS_TAKEN`), so two Claude Code processes that booted on one session
- * id do not share a live view or a person's Send (INFRA-1026 review).
+ * id do not share a live view or a person's Send. Under the Legion bridge the mod names its
+ * Claude Code's inbox (`MOD_INBOX_HEADER`), and a mod naming another inbox than this server's
+ * environment is refused even where it posts first: it is a Claude Code that an earlier run of
+ * the bridge left ending, whose mod reached the socket before this server's own.
  *
  * Rejects when the session names no socket path or no private directory for it, when another
  * server owns it, and when the bind itself fails. Nothing here stops the MCP server: the caller
@@ -349,6 +354,7 @@ export async function startModLink(options: ModLinkOptions): Promise<ModLink> {
   const connectedListeners: (() => void)[] = []
   const holdMs = shorterInterval(options.env, MOD_POLL_HOLD_VARIABLE, MOD_POLL_HOLD_MS, warn)
   let instance: string | undefined
+  const inbox = options.env[MOD_INBOX_VARIABLE] || undefined
   let reportedSessionId: string | undefined
   let lastPollAt = 0
   let closed = false
@@ -417,6 +423,22 @@ export async function startModLink(options: ModLinkOptions): Promise<ModLink> {
     }
     const named = incoming.headers[MOD_INSTANCE_HEADER]
     const mod = typeof named === "string" ? named : undefined
+    const theirs = incoming.headers[MOD_INBOX_HEADER]
+    const theirInbox = typeof theirs === "string" && theirs !== "" ? theirs : undefined
+    if (
+      mod !== undefined &&
+      inbox !== undefined &&
+      theirInbox !== undefined &&
+      theirInbox !== inbox
+    ) {
+      warn(
+        `a Claude Code mod (${mod}) of another run of the Legion bridge (inbox ${theirInbox}, this server's ${inbox}) posted to this session's link; it is refused and stops (${socketPath})`,
+      )
+      answerJson(response, MOD_STATUS_TAKEN, {
+        error: `this session's link belongs to the Claude Code of inbox ${inbox}`,
+      })
+      return
+    }
     if (mod !== undefined) {
       instance ??= mod
       if (instance !== mod) {
