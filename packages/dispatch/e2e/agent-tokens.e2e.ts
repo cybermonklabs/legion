@@ -1192,7 +1192,7 @@ test("c-c-token-layout (2): in a 1,072 px Settings column each token is one line
 // The same seven tokens in a 1440 px window with the Settings width main gives and none set by
 // the test: the page draws the table of (2), each token one line of it, the 40-character name
 // whole, and Edit and Revoke in view at each row's end.
-test("c-c-token-layout (2): at 1440 px with the width main gives each token is one line of the table, the 40-character name whole, with Edit and Revoke in view at each row's end", async ({
+test("c-c-token-layout (2): at 1440 px with no width set by the test each token is one line of the table, the 40-character name whole, with Edit and Revoke in view at each row's end", async ({
   page,
 }, testInfo) => {
   const minted = await mintSevenNames();
@@ -1402,7 +1402,7 @@ test("c-c-token-layout (4): at 1440 px with the 896 px column of (1), once Creat
 
 // The same at 1440 px with the Settings width main gives and none set by the test, where the seven
 // tokens are the table: the panel stands in the viewport above the table and holds the focus.
-test("c-c-token-layout (4): at 1440 px with the width main gives, once Create token closes the dialog, the one-time value stands in the viewport above the token list and its panel holds the focus", async ({
+test("c-c-token-layout (4): at 1440 px with no width set by the test, once Create token closes the dialog, the one-time value stands in the viewport above the token list and its panel holds the focus", async ({
   page,
 }, testInfo) => {
   await mintSevenNames();
