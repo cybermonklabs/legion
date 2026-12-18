@@ -184,28 +184,42 @@ go run ./cmd/merge-bot-check github-stack --repo owner/scratch --layers 3 --no-w
 go run ./cmd/merge-bot-check github-stack --from-file no-wait.json --no-wait
 ```
 
-The command refuses `cybermonklabs/legion`. It opens a GitHub stack of `--layers` one-file pull
-requests on `main` (3 through 49) and one plain pull request, and reads each layer's stack object
-back before any entry: a layer without one gives UNKNOWN. It posts `merge-bot` success at each
-head with the token that enters the queue, and waits for the other required checks as
-`github-groups` does. It enters the stack with one call,
-`PUT /repos/<repo>/pulls/<top layer>/merge-async` with `merge_action` `merge_queue` and `sha` at
-the top layer's head. It enters the plain pull request with `enqueuePullRequest` only after a
-queue read shows every layer queued in stack order, within 5 minutes of the call's answer. It
-posts `merge-bot` on each merge group by its tree, as `github-groups` does, and records the call's
-answer and result, every queue read, each merge group, the queue timeline, the merge times and the
-squash commits' parents. It passes when all of them merge after the last merge group passed, the
-layers as squash commits on `main` in stack order and then the plain pull request, within 5
-minutes of the last entry. A recording with no merge-async call gives UNKNOWN.
+The command refuses `cybermonklabs/legion`. Before it reads anything else, it reads the repository
+and refuses it unless GitHub answers it under the `--repo` name: GitHub answers a renamed
+repository's old name with the repository it names now, and sends writes there too. It opens a
+GitHub stack of `--layers` one-file pull requests on `main` (3 through 49) and one plain pull
+request, and reads each layer's stack object back before any entry: a layer without one gives
+UNKNOWN. It posts `merge-bot` success at each head with the token that enters the queue, and waits
+for the other required checks as `github-groups` does. It reads the queue, then enters the stack
+with one call, `PUT /repos/<repo>/pulls/<top layer>/merge-async` with `merge_action` `merge_queue`
+and `sha` at the top layer's head. It enters the plain pull request with `enqueuePullRequest` only
+after a queue read shows every layer queued in stack order, within 5 minutes of the call's answer.
+It posts `merge-bot` failure on every merge group but the group of all entries, which gets success
+only at the tested tree. It records the call's answer and result, every queue read, each merge
+group, the queue timeline, the merge times, and `main`'s commit after each merge with its parents
+and tree. It passes when all of them merge after the last merge group passed, the layers as squash
+commits on `main` in stack order and then the plain pull request, with `main`'s tree after the
+last one the tested tree, within 5 minutes of the last entry. It fails a queue read that holds a
+layer before the call, a layer without every layer below it queued ahead of it, or the plain pull
+request before the run entered it. A recording with no merge-async call, no queue read before the
+call, a missing call, queue or merge time, or an answer that does not judge the stack (none, 401,
+403, 404, 429 or 5xx) gives UNKNOWN.
 
 A second stack then gets a commit on its layer 2 after its required checks passed, and is entered
-at its top layer's tested head: no layer of it may merge. A request still pending at the end, or a
-layer still queued, gives UNKNOWN.
+at its top layer's tested head: no layer of it may merge, and a request that reads `merged` fails.
+The recording keeps layer 2's checks at its tested head, and the queue reads once GitHub enqueued
+the stack. It gives UNKNOWN when the request is still pending at the end, a layer is still queued,
+GitHub did not judge the request, the commit does not come after layer 2's checks, an enqueued
+stack never showed in the queue, or the final state is not of the stack's layers with layer 2 at
+the pushed commit.
 
 `--last-group-differs` passes only when nothing merged, as for `github-groups`. `--no-wait` enters
 the plain pull request right after the call's answer; it fails for that entry, and where GitHub
-queued the plain pull request ahead of a layer. On every exit the command dequeues its own entries
-still queued, top layer first, and keeps the pull requests and refs as evidence.
+queued the plain pull request ahead of a layer. A request that reads failed ends the run at once.
+A replay needs the record's `--layers`, `--last-group-differs` and `--no-wait`; a record of
+`cybermonklabs/legion`, or of a ruleset whose enforcement is not `active`, fails. On every exit the
+command dequeues its own entries still queued, top layer first, and keeps the pull requests and
+refs as evidence.
 
 ## Local tests
 
