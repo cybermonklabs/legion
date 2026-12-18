@@ -1,12 +1,32 @@
 package api
 
 import (
+	"context"
 	"net/url"
 	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/embed"
 )
+
+// snippetWordEmbedder embeds every text that holds word near the query word's own vector, and
+// every other text far from it, so the meaning arm finds exactly the texts that hold word.
+type snippetWordEmbedder struct {
+	fakeEmbedder
+	word string
+}
+
+func (e *snippetWordEmbedder) Embed(_ context.Context, texts []string, _ embed.InputType) ([][]float32, error) {
+	out := make([][]float32, len(texts))
+	for index, text := range texts {
+		out[index] = defaultVector()
+		if strings.Contains(text, e.word) {
+			out[index] = queryVector()
+		}
+	}
+	return out, nil
+}
 
 // snippetOf answers the snippet of the hit of kind and id in a search's answer, keywords and
 // meaning both, and fails the test where the search holds no such hit.
@@ -91,7 +111,7 @@ func TestASnippetMarksAWordInsideAJoinedName(t *testing.T) {
 // nothing, and taking it out changes no answer these rows read.
 func TestASnippetThatMarksAWordIsNotCutAgain(t *testing.T) {
 	t.Parallel()
-	embedder := &wordEmbedder{word: "keeper"}
+	embedder := &snippetWordEmbedder{word: "keeper"}
 	handler, database, _ := newTestServer(t, testServerOptions{embedder: embedder})
 	issue := createInteractionIssue(t, handler, "SNAP", "Snippet control", "")
 	plain := searchComment(t, handler, issue.Key, "alice", "The lighthouse keeper logs the tide at dawn.")
