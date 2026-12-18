@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+  A live or document socket now arms its next heartbeat only once the heartbeat's check of its
+  caller has answered and found the caller still resolving, so the next check comes a heartbeat
+  after the last one answered rather than after it started. A heartbeat armed on the server's clock
+  now says no check of the socket is under way, which a test that moves that clock reads before it
+  changes a person's access.
+time: 2026-12-18T18:20:00Z
+custom:
+    Issue: INFRA-7443
