@@ -47,26 +47,26 @@ var newSeries = map[string]bool{
 var newSeriesLabels = []string{"type", "destination", "module", "statement", "kind", "channel", "pool", "state", "event", "projection", "outcome"}
 
 // labelScale is how many of each kind of identity one run of the labels scenario writes with.
-type labelScale struct{ issues, sessions, roles, people int }
+type labelScale struct{ projects, issues, sessions, roles, people int }
 
-// identityValue matches a label value that names an identity the scenario wrote with: an issue key,
-// a session id, an email or a role's route or topic.
-var identityValue = regexp.MustCompile(`(?i)\bLBL-[0-9]+\b|\blabels-session-[0-9]+\b|@example\.com|\blabels-role-[0-9]+\b|role:|notifications\.role\.`)
+// identityValue matches a label value that names an identity the scenario wrote with: a project
+// key, an issue key, a session id, an email or a role's route or topic.
+var identityValue = regexp.MustCompile(`(?i)\bLBL[A-Z]?(-[0-9]+)?\b|\blabels-session-[0-9]+\b|@example\.com|\blabels-role-[0-9]+\b|role:|notifications\.role\.`)
 
-// The series of newSeries carry the same label sets whether a server's data holds 3 issues,
-// 2 sessions, 1 role and 1 person or 30, 20, 10 and 5, each label key is one of newSeriesLabels
-// (and `le` only on a histogram's buckets, each a bound the registry writes), and no label value
-// names an issue, a session, a person or a role. A label that took a value from the data would
-// give the larger run more label sets, or a value that names one of them. The statement timer's
-// label sets are left out of the count: they grow with the code paths a run reaches, its
-// background loops' included, and the longer run reaches more; TestStatementNamesDoNotGrowWithTheData
-// proves that one statement keeps one name whatever the data.
+// The series of newSeries carry the same label sets whether a server's data holds 1 project,
+// 3 issues, 2 sessions, 1 role and 1 person or 3, 9, 5, 3 and 3, each label key is one of
+// newSeriesLabels (and `le` only on a histogram's buckets, each a bound the registry writes), and no
+// label value names a project, an issue, a session, a person or a role. A label that took a value
+// from the data would give the larger run more label sets, or a value that names one of them.
+// The statement timer's label sets are left out of the count: they grow with the code paths a run
+// reaches, its background loops' included, and the longer run reaches more;
+// TestStatementNamesDoNotGrowWithTheData proves that one statement keeps one name whatever the data.
 func TestNewSeriesLabelsAreBounded(t *testing.T) {
 	t.Parallel()
 	// The smaller run's process still runs when the larger run starts its own.
 	dispatchSlots.reserve(t, 2)
-	small := newSeriesLabelSets(t, labelScale{issues: 3, sessions: 2, roles: 1, people: 1})
-	large := newSeriesLabelSets(t, labelScale{issues: 30, sessions: 20, roles: 10, people: 5})
+	small := newSeriesLabelSets(t, labelScale{projects: 1, issues: 3, sessions: 2, roles: 1, people: 1})
+	large := newSeriesLabelSets(t, labelScale{projects: 3, issues: 9, sessions: 5, roles: 3, people: 3})
 	for name := range newSeries {
 		if _, ok := large[name]; !ok {
 			if why, ok := undrivenSeries[name]; ok {
@@ -111,15 +111,20 @@ func newSeriesLabelSets(t *testing.T, scale labelScale) map[string]map[string]bo
 	_, natsURL := testnats.Start(t)
 	process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{NATSURL: natsURL})
 	process.waitHealthy(t)
-	process.call(t, http.MethodPost, "/api/v1/projects", `{"key":"LBL","name":"Labels"}`, http.StatusCreated)
+	for p := range scale.projects {
+		project := labelsProject(p)
+		process.call(t, http.MethodPost, "/api/v1/projects", fmt.Sprintf(`{"key":%q,"name":"Labels %d"}`, project, p), http.StatusCreated)
+	}
+	var keys []string
 	for i := range scale.issues {
 		person := labelsPerson(i % scale.people)
 		created := process.send(t, http.MethodPost, "/api/v1/issues",
-			censusBody(t, map[string]any{"project": "LBL", "title": fmt.Sprintf("Labels %d", i), "spec": "before"}), asUser(person))
+			censusBody(t, map[string]any{"project": labelsProject(i % scale.projects), "title": fmt.Sprintf("Labels %d", i), "spec": "before"}), asUser(person))
 		if created.status != http.StatusCreated {
 			t.Fatalf("create issue %d: %s", i, created)
 		}
 		key := createdKey(t, created.body)
+		keys = append(keys, key)
 		role := fmt.Sprintf("role:labels-role-%d", i%scale.roles)
 		if routed := process.send(t, http.MethodPatch, "/api/v1/issues/"+key, censusBody(t, map[string]any{"route": role}), asUser(person)); routed.status != http.StatusOK {
 			t.Fatalf("route %s to %s: %s", key, role, routed)
@@ -131,7 +136,7 @@ func newSeriesLabelSets(t *testing.T, scale labelScale) map[string]map[string]bo
 		}
 	}
 	for i := range scale.sessions {
-		key := fmt.Sprintf("LBL-%d", 1+i%scale.issues)
+		key := keys[i%len(keys)]
 		body := map[string]any{"body": "Done.", "actor": map[string]string{"kind": "session", "id": fmt.Sprintf("labels-session-%d", i)}}
 		if commented := process.send(t, http.MethodPost, "/api/v1/issues/"+key+"/comments", censusBody(t, body), agentBearer()); commented.status != http.StatusCreated {
 			t.Fatalf("session %d's comment on %s: %s", i, key, commented)
@@ -143,10 +148,13 @@ func newSeriesLabelSets(t *testing.T, scale labelScale) map[string]map[string]bo
 // labelsPerson is the email of the scenario's i-th person.
 func labelsPerson(i int) string { return fmt.Sprintf("labels-person-%d@example.com", i) }
 
+// labelsProject is the key of the scenario's p-th project.
+func labelsProject(p int) string { return "LBL" + string(rune('A'+p)) }
+
 // createdKey is the key of the issue a create answered.
 func createdKey(t *testing.T, body []byte) string {
 	t.Helper()
-	key := regexp.MustCompile(`"key":"(LBL-[0-9]+)"`).FindSubmatch(body)
+	key := regexp.MustCompile(`"key":"(LBL[A-Z]-[0-9]+)"`).FindSubmatch(body)
 	if key == nil {
 		t.Fatalf("the create answered no key: %s", body)
 	}
