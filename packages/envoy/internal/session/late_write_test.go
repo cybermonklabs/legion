@@ -68,9 +68,9 @@ func (kv *lateSessionWrite) wrote(key string, write func() (uint64, error)) (uin
 func TestALateSessionWriteIsRefusedOverADeleteMadeAfterItsRead(t *testing.T) {
 	t.Parallel()
 	// The registrations wait until the test's give-up (untilGiveUp) rather than the 10 s defaults a
-	// loaded runner can pass: each request on the registry's handle (WithSessionRequestWait), and
-	// the delete-marker read a registration makes through the client where the key holds no value
-	// (bus.WithRequestWait).
+	// loaded runner can pass: each read on the registry's handle (WithSessionRequestWait), and,
+	// through the client (bus.WithRequestWait), the delete-marker read a registration makes where
+	// the key holds no value and each write's acknowledgement.
 	client := setupNATS(t, bus.WithRequestWait(untilGiveUp(t)))
 	// No expiry: a write that landed over the delete must still be in the bucket when this test
 	// reads it, however late.

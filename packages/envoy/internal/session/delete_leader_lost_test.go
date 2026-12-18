@@ -26,11 +26,11 @@ const leaderReadLostBound = 8 * time.Second
 // row's read reads before the cut and again after it. It returns the relay, the client's
 // connection and the registry. The client's reads from the bucket stream's leader
 // (bus.WithBucketReadTimeout) and its JetStream requests (bus.WithRequestWait, which the
-// registration's delete-marker read waits), and the registry's requests (WithSessionRequestWait),
-// wait until the test's give-up (untilGiveUp) rather than their 10 s defaults, which a loaded
-// runner can pass: a call made with no deadline of its own, as each row's call made again after
-// the reconnect is under -timeout 0, would otherwise end there. The cut call keeps its own bound
-// (requireDeleteLostBeforeHalfItsBound). The registry is opened with no expiry
+// delete-marker read and each write's and delete's acknowledgement wait), and the registry's reads
+// (WithSessionRequestWait), wait until the test's give-up (untilGiveUp) rather than their 10 s
+// defaults, which a loaded runner can pass: a call made with no deadline of its own, as each row's
+// call made again after the reconnect is under -timeout 0, would otherwise end there. The cut call
+// keeps its own bound (requireDeleteLostBeforeHalfItsBound). The registry is opened with no expiry
 // (WithSessionTTL(0)): no row tests expiry, and a record that expired during a slow run would
 // change what each row reads.
 func relayedDeletes(t *testing.T, subject, sessionID string, entry SessionEntry) (*testnats.UnansweredRelay, *natsgo.Conn, *SessionRegistry) {
