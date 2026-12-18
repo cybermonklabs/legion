@@ -123,12 +123,19 @@ type ReviewRules struct {
 
 // CodeOwnerSet is one set of owners that the base's CODEOWNERS file gives a changed file of a pull
 // request (CodeOwners.Sets): Path is the first such file in path order, Owners the owners its line
-// names as written (@login, @org/team or an email), and Members the logins whose approval counts
-// for the set, each named user and each member of each named team, lower-cased and sorted.
+// names as written (@login, @org/team or an email), Members the logins of the users it names,
+// lower-cased and sorted, whose approval counts for the set, and Team whether it names a team.
+// The window reads no team's members, which needs an organization permission: GitHub's review
+// decision (PullRequest.ReviewDecision) answers for a set that names a team.
 type CodeOwnerSet struct {
 	Path            string
 	Owners, Members []string
+	Team            bool
 }
+
+// ReviewDecisionApproved is GitHub's review decision of a pull request whose base's required
+// reviews, a code owner's review among them, are met at its head (PullRequest.ReviewDecision).
+const ReviewDecisionApproved = "APPROVED"
 
 // StackPlace is a pull request's GitHub stack and that stack's trunk branch.
 type StackPlace struct {
@@ -170,7 +177,11 @@ type StackPlace struct {
 //
 // ReviewRules is what the base's pull_request rules require of its reviews, and CodeOwners, where
 // they require a code owner's review, each set of owners of its change, which Ready requires an
-// approval of; UnreadCodeOwners in Unread marks those owners not read.
+// approval of; UnreadCodeOwners in Unread marks those owners not read. ChangesRequested is each
+// writer, lower-cased, whose latest opinion asks for changes, which GitHub's rules hold until that
+// writer approves. ReviewDecision is GitHub's review decision of the pull request as a read at
+// Head answered it (APPROVED, CHANGES_REQUESTED, REVIEW_REQUIRED, or NONE where GitHub answered
+// none), "" where no read at Head answered it.
 type PullRequest struct {
 	Number                            int
 	Head, FactsHead, HeadRef, BaseRef string
@@ -191,6 +202,8 @@ type PullRequest struct {
 	Mergeable                         string
 	ReviewRules                       ReviewRules
 	CodeOwners                        []CodeOwnerSet
+	ChangesRequested                  []string
+	ReviewDecision                    string
 }
 
 // Readiness is Ready's answer: whether the pull request is ready, on what Basis ("queued"; in
