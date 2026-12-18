@@ -53,7 +53,7 @@ func MainCommit(t testing.TB) string {
 // what advice says to name, and when git cannot read the commit, as in a shallow clone that does
 // not hold it. It runs git in the checkout's directory of the running test's package
 // (testcheckout.Dir): under go test that is the test's working directory, and under Bazel the
-// checkout the runfiles' .bazelrc links to, since the runfiles tree the test runs in is in no
+// checkout the runfiles' .bazelversion links to, since the runfiles tree the test runs in is in no
 // repository.
 func commitOf(t testing.TB, variable, advice string) string {
 	t.Helper()

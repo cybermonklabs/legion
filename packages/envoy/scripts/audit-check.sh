@@ -12,10 +12,12 @@ usage: audit-check.sh build --source-root DIR --head SHA --out DIR [--broker-onl
 
 All paths must be absolute. build emits AUDIT_BINARIES, AUDIT_DRIVER,
 AUDIT_PREVIOUS_BROKER and AUDIT_CONTROLS. BASELINE_SHA independently names the
-merge-base lock/schema baseline; it never replaces the pinned previous image.
+merge-base lock/schema baseline; it never replaces the pinned previous image. Where
+BASELINE_SHA is unset, a scenario takes LEGION_BASE_SHA, the change base a CI leg exports.
 DEV_BROKER_POSTGRES_URL overrides BROKER_TEST_DATABASE_URL. --previous-broker is the binary
-build extracted from the pinned production image (AUDIT_PREVIOUS_BROKER); without it, a
-property that needs the previous serving broker is UNKNOWN.
+build extracted from the pinned production image with crane, or else docker
+(AUDIT_PREVIOUS_BROKER); without it, a property that needs the previous serving broker is
+UNKNOWN.
 Exit 0: head properties and causal controls passed; 1: failure; 2: usage; 3: unjudged.
 Full builds, two-runner scenarios, controls and >300-second proof run in CI, not an issue pod.
 EOF
@@ -148,8 +150,15 @@ build_mode() (
 		done
 		image="$(<"$module/scripts/testdata/audit-previous-broker-image")"
 		platform="$(go env GOOS)/$(go env GOARCH)"
-		local unavailable='no container runtime'
-		if command -v docker >/dev/null 2>&1; then
+		local unavailable='neither crane nor docker on PATH'
+		if command -v crane >/dev/null 2>&1; then
+			# crane reads the image from its registry, so a run with no Docker daemon extracts it too.
+			unavailable='crane could not export the image'
+			mkdir -p "$work/previous-root" || return 1
+			if crane export --platform "$platform" "$image" - 2>"$out/previous/extract.log" |
+				tar -xf - -C "$work/previous-root" usr/local/bin/envoy-broker >>"$out/previous/extract.log" 2>&1 &&
+				mv "$work/previous-root/usr/local/bin/envoy-broker" "$out/previous/broker"; then previous="$out/previous/broker"; fi
+		elif command -v docker >/dev/null 2>&1; then
 			unavailable='container runtime or image extraction failed'
 			if docker pull --platform "$platform" "$image" >"$out/previous/extract.log" 2>&1 && container="$(docker create --platform "$platform" "$image")"; then
 				if docker cp "$container:/usr/local/bin/envoy-broker" "$out/previous/broker" >>"$out/previous/extract.log" 2>&1; then previous="$out/previous/broker"; fi
@@ -267,6 +276,8 @@ scenario_mode() {
 	mkdir -p "$out" || return 1
 	out="$(cd "$out" && pwd -P)"
 	if [[ -n "${DEV_BROKER_POSTGRES_URL:-}" ]]; then export BROKER_TEST_DATABASE_URL="$DEV_BROKER_POSTGRES_URL"; fi
+	# The children's merge-base builds (internal/testbaseline) read BASELINE_SHA alone.
+	if [[ -z "${BASELINE_SHA:-}" && -n "${LEGION_BASE_SHA:-}" ]]; then export BASELINE_SHA="$LEGION_BASE_SHA"; fi
 	local property head broker client source verdict status failure=0 unknown=0 head_ok=true
 	if [[ ! -s "$binaries/manifest.json" || ! -x "$driver" || -z "${BROKER_TEST_DATABASE_URL:-}" || -z "${BASELINE_SHA:-}" ]]; then echo 'UNKNOWN: manifest, driver, database or BASELINE_SHA missing'; return 3; fi
 	head="$(jq -er .head "$binaries/manifest.json")" && broker="$(jq -er .broker.path "$binaries/manifest.json")" && client="$(jq -er .agent_secrets.path "$binaries/manifest.json")" && source="$(jq -er .broker.source_root "$binaries/manifest.json")" || return 3

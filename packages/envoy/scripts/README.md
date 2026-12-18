@@ -16,14 +16,19 @@ bash packages/envoy/scripts/audit-check.sh maintenance \
 ```
 
 Run from a checkout that holds `BASELINE_SHA` and set `BROKER_TEST_DATABASE_URL` to PostgreSQL 18.
+A scenario mode takes `LEGION_BASE_SHA`, the change base a CI leg exports, where `BASELINE_SHA`
+is unset.
 `DEV_BROKER_POSTGRES_URL`, when set, supplies that test URL instead.
 All path arguments are absolute.
-The full build, cross-release rows, two-command proof, long build and control runs belong on the
-builds route (an outside Job with the host go, network access and a checkout that holds
-`BASELINE_SHA`), not an issue pod and not a CI leg.
-`//packages/envoy/cmd/cipherd:cipherd_multiprocess_test` compiles the three scenario tests below
-but skips them (its `-test.skip`): a CI leg runs it in the Bazel sandbox, which has no git history
-and no host go module cache, and `build` needs both.
+The full build, cross-release rows, two-command proof, long build and control runs do not run in
+an issue pod.
+CI runs the three scenario tests below in
+`//packages/envoy/cmd/cipherd:cipherd_audit_scenarios_test`, outside the Bazel sandbox, with the
+host go, the checkout's git history and network access, against the Postgres the target starts.
+It runs on merge groups and the daily run, never on a pull request (`merge-group-placement`).
+`//packages/envoy/cmd/cipherd:cipherd_multiprocess_test` runs the package's other multiprocess
+tests in the sandbox and skips these three.
+Both targets take the three names from one list in `packages/envoy/cmd/cipherd/BUILD.bazel`.
 `build --broker-only` builds the broker and agent-secrets without a driver or controls.
 
 `maintenance` proves preserved migration history and bigint/timestamp order, a serving boot
@@ -99,7 +104,8 @@ PostgreSQL acknowledged its unlock, so the proof reads A's builder backend still
 the runner class before the connection closes.
 Every mutant gets its own compiled target from its retained source, never the head driver's Store.
 The previous serving broker is the one production runs during the roll: `build` extracts it from
-the image `testdata/audit-previous-broker-image` pins, records the image and digest in
+the image `testdata/audit-previous-broker-image` pins, with `crane export` where `crane` is on
+`PATH` (the CI target declares it) and else with `docker`, records the image and digest in
 `previous/manifest.json`, and the scenario takes it as `--previous-broker`.
 Without it, `old-boot-during-index` and `old-boot-lock-observations` are UNKNOWN, never a pass.
 
@@ -118,7 +124,8 @@ The storetest-template row runs that release's real bootstrap on `postgres` unde
 The onepassword-budget row runs each release's own `onepassword.NewBudget` spend over that release's real store, in a test executable.
 `schema` runs the merge-base broker's health, enrollment, request and renewal on the head schema.
 Both use the one `internal/testbaseline.Commit`/`releases_multiprocess_test.go` builder.
-CI selects `BASELINE_SHA` through `.github/scripts/edited-migrations-base.sh`.
+CI's change base is `.github/scripts/edited-migrations-base.sh`'s answer, which each test leg
+exports as `LEGION_BASE_SHA`; the scenario modes take it as `BASELINE_SHA`.
 A dispatch on main must supply `migration-base`; without it, selection fails rather than comparing HEAD with itself.
 This lock/schema identity is separate from the shared audit harness's pinned previous-serving
 image, whose exact digest remains in `testdata/audit-previous-broker-image`.
@@ -135,11 +142,13 @@ A control runs the same driver for its literal `must_fail` and `must_pass` prope
 unrelated control does not repeat the 305-second observation.
 Each required named test must emit its own terminal event and every required property must
 have evidence; missing input, a skip or a package-only pass is unjudged.
-The builds route requires `TestAuditRuntimeMaintenancePrerequisite`,
+`cipherd_audit_scenarios_test` requires `TestAuditRuntimeMaintenancePrerequisite`,
 `TestAMergeBaseAndAHeadBrokerExcludeEachOtherOnEveryLockClass` and
 `TestTheMergeBaseBrokerServesOnTheHeadSchema` each to pass in
-`github.com/sjawhar/envoy/cmd/cipherd`, from their own executed test2json events, never a cached
-result.
+`github.com/sjawhar/envoy/cmd/cipherd`; the target reads the network and the checkout, so Bazel
+never answers it from a cached result.
+Under Bazel the evidence goes to the test's undeclared outputs, which the CI leg keeps with its
+`test.log`, unless `AUDIT_EVIDENCE` names a directory.
 An unrelated failure or an unfinished scenario cannot count as a caught control.
 The uploaded evidence contains identities, counts, statuses and non-Output test2json events,
 not raw process logs, requests or credentials.
