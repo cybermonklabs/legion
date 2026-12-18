@@ -406,6 +406,7 @@ func (c Case) redeliver(t testing.TB, s *Store, views map[string]string, publish
 		}
 	}
 	release()
+	deliveredAfter := s.awaitEveryDelivery(t, name, held, subjects, deliveredBefore)
 	s.Settle(t)
 
 	storedAfter := s.storedOn(t, subjects)
@@ -416,7 +417,6 @@ func (c Case) redeliver(t testing.TB, s *Store, views map[string]string, publish
 		}
 	}
 	t.Logf("%s: first way: the stream stored %d messages on %v, the %d the publish stored", name, len(held), subjects, sent.Stored)
-	deliveredAfter := s.deliveredBy(t, subjects)
 	for _, d := range slices.SortedFunc(maps.Keys(deliveredAfter), func(a, b durable) int { return strings.Compare(a.name, b.name) }) {
 		heldOn := uint64(0)
 		for _, message := range held {
@@ -735,6 +735,38 @@ func (s *Store) deliveredBy(t testing.TB, subjects []string) map[durable]uint64 
 		delivered[d] = info.Delivered.Consumer
 	}
 	return delivered
+}
+
+// awaitEveryDelivery waits until events.bus holds a copy of held for each delivery each durable of
+// subjects made since before, and answers the durables' consumer sequences then. The reader
+// acknowledges a message once its first copy is in, so a delivery made again before that
+// acknowledgement can still be in the reader when the durable holds nothing unacknowledged
+// (Settle), and its rows would land under a check that has begun.
+func (s *Store) awaitEveryDelivery(t testing.TB, name string, held []Message, subjects []string, before map[durable]uint64) map[durable]uint64 {
+	t.Helper()
+	deadline := time.Now().Add(redeliveryDeadline)
+	for {
+		delivered := s.deliveredBy(t, subjects)
+		short := ""
+		for d, after := range delivered {
+			copies := uint64(0)
+			for _, message := range held {
+				if durableOf(s, message.Subject) == d {
+					copies += uint64(s.count(t, "SELECT count() FROM events.bus WHERE "+copiesOf(message)))
+				}
+			}
+			if copies < after-before[d] {
+				short = fmt.Sprintf("durable %s made %d deliveries and events.bus holds %d copies of them", d.name, after-before[d], copies)
+			}
+		}
+		if short == "" {
+			return delivered
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("%s: first way: %s %s after the hold ended: a delivery the reader took did not reach events.bus\n%s", name, short, redeliveryDeadline, s.readerState(t, subjects))
+		}
+		time.Sleep(250 * time.Millisecond)
+	}
 }
 
 // readerLogTail is how many of the reader's last log lines readerState shows.
