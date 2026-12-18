@@ -106,8 +106,8 @@ Add `DISPATCH_SERVED_ORIGINS`, `DISPATCH_FORMER_ORIGINS` and `DISPATCH_TRUSTED_P
   page ("Running Envoy on one machine") walks through it.
 - `compose/dispatch.compose.yml` — the production Dispatch server against an external database
   (`DATABASE_URL`).
-- `compose/dispatch.acceptance.compose.yml` — isolated Postgres and Dispatch services for a
-  deployed-image acceptance run, building the image itself from the `dispatchd-test` stage of
+- `compose/dispatch.acceptance.compose.yml` — isolated Postgres and Dispatch services for an
+  acceptance run of the server with its test hooks, building the image itself from the `dispatchd-test` stage of
   `docker/Dockerfile` (the server with `-tags testhooks`, under the local name
   `legion-dispatchd-test`); it is separate so production Compose commands need no
   acceptance-only harness variables, and the acceptance recipe none of production's.
