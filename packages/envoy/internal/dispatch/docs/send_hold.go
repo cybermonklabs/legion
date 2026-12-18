@@ -110,6 +110,14 @@ type roomDelivery struct {
 	// whether that close gives an earlier page 4410: a socket that joins later is closed as it
 	// joins, with that code.
 	deleted, deletedEarlier4410 bool
+	// peers is each socket of the instance that has sent the room an update, by the origin ygo
+	// applies the socket's updates with (notePeer): a guarded entry names its sender by it
+	// (queueGuarded).
+	peers map[any]*schemaAdmission
+	// refusedSenders is each socket a refusal cut an update of while the update waited for its
+	// store (refuseSender): the hold keeps every SyncStatus offered to it for good, and the
+	// refused-update close drops them.
+	refusedSenders map[*schemaAdmission]struct{}
 	// waiting is the instance's held document messages, one wait per commit position in the order
 	// they were offered, and releasing whether a releaser runs for them (releaseHeld).
 	waiting   []*heldPosition
@@ -133,16 +141,17 @@ type heldPosition struct {
 	release  chan struct{}
 }
 
-// heldAnswer is one SyncStatus the instance holds: it may go once the store holds every edit of
-// the instance through position and the instance's parked entries through parked, both as they
-// stood when it was offered, which its delivery limit counts from. verdict is the test hooks'
-// record of it, nil without them.
+// heldAnswer is one SyncStatus the instance holds for admission's socket: it may go once the
+// store holds every edit of the instance through position and the instance's parked entries
+// through parked, both as they stood when it was offered, which its delivery limit counts from.
+// verdict is the test hooks' record of it, nil without them.
 type heldAnswer struct {
-	position uint64
-	parked   uint64
-	offered  time.Time
-	release  chan struct{}
-	verdict  *answerVerdict
+	admission *schemaAdmission
+	position  uint64
+	parked    uint64
+	offered   time.Time
+	release   chan struct{}
+	verdict   *answerVerdict
 }
 
 // openRepair is a repair the room took at commit position seq, whose writer holds slot until its
@@ -234,11 +243,56 @@ func (instance *roomInstance) bindSocketLocked(admission *schemaAdmission) {
 	}
 }
 
-// unbindSocket forgets admission's socket, which has ended, among the instance's sockets.
+// unbindSocket forgets admission's socket, which has ended, among the instance's sockets, its
+// senders (notePeer) and its refused senders (refuseSender).
 func (instance *roomInstance) unbindSocket(admission *schemaAdmission) {
 	instance.unstoredMu.Lock()
 	defer instance.unstoredMu.Unlock()
 	delete(instance.delivery.sockets, admission)
+	delete(instance.delivery.refusedSenders, admission)
+	for origin, peer := range instance.delivery.peers {
+		if peer == admission {
+			delete(instance.delivery.peers, origin)
+		}
+	}
+}
+
+// notePeer records admission's socket as the sender of the updates ygo applies with origin, the
+// first time the socket sends the room one, before its apply: a guarded entry that apply queues
+// names the socket by it (queueGuarded), whichever drain classifies the commit, so a refusal that
+// cuts the entry can refuse the socket (refuseSender). A nil instance or admission records nothing.
+func (instance *roomInstance) notePeer(origin any, admission *schemaAdmission) {
+	if instance == nil || admission == nil {
+		return
+	}
+	instance.unstoredMu.Lock()
+	defer instance.unstoredMu.Unlock()
+	if instance.delivery.peers == nil {
+		instance.delivery.peers = make(map[any]*schemaAdmission)
+	}
+	if _, known := instance.delivery.peers[origin]; !known {
+		instance.delivery.peers[origin] = admission
+	}
+}
+
+// refuseSender marks admission's socket as one a refusal cut an update of while the update
+// waited for its store (storeParkedEntry). The hold keeps every SyncStatus offered to the socket
+// from then on for good (holdAnswerLocked), and every one it already holds (releaseAnswersLocked),
+// and the refused-update close the caller sends next drops them all. Under
+// Server.AnswerOnceStored that close goes out only after every answer the socket is owed, and the
+// cut frame's own answer can still wait in ygo for the store of the socket's earlier frames: it is
+// offered after the cut entry counts stored, and without the mark it would go out as a 1 before
+// the close. A nil admission, a sender the instance does not know, marks nothing.
+func (instance *roomInstance) refuseSender(admission *schemaAdmission) {
+	if admission == nil {
+		return
+	}
+	instance.unstoredMu.Lock()
+	defer instance.unstoredMu.Unlock()
+	if instance.delivery.refusedSenders == nil {
+		instance.delivery.refusedSenders = make(map[*schemaAdmission]struct{})
+	}
+	instance.delivery.refusedSenders[admission] = struct{}{}
 }
 
 // failDelivery records cause as the instance's failure, unless it failed already: every document
@@ -370,13 +424,13 @@ func (s *Service) onPeerSend(info websocket.PeerSendInfo) <-chan struct{} {
 // holdAnswerLocked is the wait of a SyncStatus room's instance offers now to admission's socket:
 // nil where the store holds every edit of the instance through its commit position and every
 // entry of parked bytes it has queued, else a wait of its own that a releaser of the instance's
-// answers closes (releaseAnswers), started here where none runs; for a failed instance it never
-// closes. Positions are taken under the instance's lock, so the waits stand in the order offered.
-// The instance's unstoredMu is held.
+// answers closes (releaseAnswers), started here where none runs; for a failed instance, and for
+// a socket a refusal cut an update of (refuseSender), it never closes. Positions are taken under
+// the instance's lock, so the waits stand in the order offered. The instance's unstoredMu is held.
 func (s *Service) holdAnswerLocked(room string, instance *roomInstance, admission *schemaAdmission) <-chan struct{} {
 	delivery := &instance.delivery
 	verdict := s.hooks.offerAnswer(room, admission)
-	if delivery.failure != nil {
+	if _, refused := delivery.refusedSenders[admission]; refused || delivery.failure != nil {
 		return heldForGood
 	}
 	position, parked := delivery.committed.Load(), delivery.parkedQueued
@@ -384,7 +438,7 @@ func (s *Service) holdAnswerLocked(room string, instance *roomInstance, admissio
 		verdict.release()
 		return nil
 	}
-	held := &heldAnswer{position: position, parked: parked, offered: s.clock.Now(), release: make(chan struct{}), verdict: verdict}
+	held := &heldAnswer{admission: admission, position: position, parked: parked, offered: s.clock.Now(), release: make(chan struct{}), verdict: verdict}
 	delivery.answers = append(delivery.answers, held)
 	if !delivery.answering {
 		delivery.answering = true
@@ -560,8 +614,9 @@ func (s *Service) releaseAnswers(room string, instance *roomInstance) {
 // releaseAnswersLocked lets go the oldest held SyncStatus, whose wait the store has met, and with
 // it each later one that may go now and whose own limit has not passed by now. A later one waits
 // for every parked entry queued by now as well as those it was offered after: the entries of its
-// own commits may have been queued after its offer (releaseAnswers). The instance's unstoredMu is
-// held.
+// own commits may have been queued after its offer (releaseAnswers). One held for a socket a
+// refusal cut an update of (refuseSender) leaves the list unreleased: the refused-update close
+// drops it. The instance's unstoredMu is held.
 func (instance *roomInstance) releaseAnswersLocked(oldest *heldAnswer, now time.Time, limit time.Duration) {
 	delivery := &instance.delivery
 	released := 0
@@ -569,9 +624,12 @@ func (instance *roomInstance) releaseAnswersLocked(oldest *heldAnswer, now time.
 		if held != oldest && (now.After(held.offered.Add(limit)) || !instance.answerableLocked(held.position, max(held.parked, delivery.parkedQueued))) {
 			break
 		}
+		released++
+		if _, refused := delivery.refusedSenders[held.admission]; refused {
+			continue
+		}
 		close(held.release)
 		held.verdict.release()
-		released++
 	}
 	clear(delivery.answers[:released])
 	delivery.answers = delivery.answers[released:]

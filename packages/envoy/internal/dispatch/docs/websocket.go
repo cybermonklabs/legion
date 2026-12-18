@@ -1032,6 +1032,14 @@ func (s *Service) onPeerUpdate(info websocket.PeerUpdateInfo, apply func() error
 	// the process.
 	s.pageApplies.Store(info.Origin, struct{}{})
 	defer s.pageApplies.Delete(info.Origin)
+	// The socket is named by the origin its updates apply with before the apply, so a guarded
+	// entry the apply queues names it whichever drain classifies the commit (classifyDrained).
+	// Only a direct call from outside ygo passes no context.
+	if info.Context != nil {
+		if connection, ok := info.Context.Value(connectionContextKey{}).(*connectionState); ok && connection != nil {
+			s.instanceOf(info.Doc).notePeer(info.Origin, connection.admission)
+		}
+	}
 	err := apply()
 	s.handOffParked(info.Room)
 	return s.refusePageUpdate(info, err)
@@ -1152,10 +1160,11 @@ func (s *Service) classifyDrained(room string, instance *roomInstance, logged cr
 			entries = append(entries, parkedBytes{update: logged.Parked, instance: instance, seq: instance.queueParked()})
 		}
 		if len(logged.Guarded) > 0 {
-			// The sender's origin goes with the guarded bytes: where a refusal that committed
-			// meanwhile cuts them to nothing, the appender refuses that sender's frame
-			// (storeParkedEntry), which must get no 1.
-			entries = append(entries, parkedBytes{update: logged.Guarded, instance: instance, guarded: true, origin: logged.Origin, seq: instance.queueParked()})
+			// The sender goes with the guarded bytes, by its origin and its socket: where a refusal
+			// that committed meanwhile cuts them, all or part, the appender refuses that sender
+			// (storeParkedEntry), whose frame must get no 1.
+			seq, admission := instance.queueGuarded(logged.Origin)
+			entries = append(entries, parkedBytes{update: logged.Guarded, instance: instance, guarded: true, origin: logged.Origin, admission: admission, seq: seq})
 		}
 		state := s.lockState(room)
 		state.parked = append(state.parked, entries...)

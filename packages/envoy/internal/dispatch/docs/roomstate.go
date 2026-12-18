@@ -431,14 +431,16 @@ func (s *Service) unusedLocked(state *roomState) bool {
 }
 
 // parkedBytes is one commit's parked bytes, or the bytes a page's judged apply guarded (guarded,
-// stored with their markers, with origin, the transaction origin of the peer that sent them), the
-// room instance that took them and the number that instance gave them (queueParked).
+// stored with their markers, with origin, the transaction origin of the peer that sent them, and
+// admission, that peer's socket where the instance knows it: notePeer), the room instance that
+// took them and the number that instance gave them (queueParked).
 type parkedBytes struct {
-	update   []byte
-	instance *roomInstance
-	seq      uint64
-	guarded  bool
-	origin   any
+	update    []byte
+	instance  *roomInstance
+	seq       uint64
+	guarded   bool
+	origin    any
+	admission *schemaAdmission
 }
 
 // queueUpdateClass records what the room's update observer read off one update, for the

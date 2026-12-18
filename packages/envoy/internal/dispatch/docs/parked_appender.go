@@ -52,6 +52,19 @@ func (instance *roomInstance) queueParked() uint64 {
 	return instance.delivery.parkedQueued
 }
 
+// queueGuarded numbers the next entry of parked bytes as queueParked does, for bytes a page's
+// judged apply guarded, and answers the socket that sent them, the one whose updates apply with
+// origin (notePeer), nil where the instance knows none. A nil instance numbers none.
+func (instance *roomInstance) queueGuarded(origin any) (uint64, *schemaAdmission) {
+	if instance == nil {
+		return 0, nil
+	}
+	instance.unstoredMu.Lock()
+	defer instance.unstoredMu.Unlock()
+	instance.delivery.parkedQueued++
+	return instance.delivery.parkedQueued, instance.delivery.peers[origin]
+}
+
 // storedParked records that a committed transaction holds the instance's parked entry seq, and
 // wakes every wait on its stores. Only the entry just after the last stored one moves the count:
 // an entry left unstored before it, which only a failure of the instance leaves (storeParkedEntry),
@@ -159,10 +172,10 @@ func (s *Service) storeParkedEntry(room string, entry parkedBytes) {
 		// A refusal that committed while the append waited can cut a part of a guarded entry and
 		// leave the rest to store (cutRefusedGuards). The frame that carried the entry must still
 		// get no 1 (spec R1, R3): the page deletes a row on a 1 to a frame that carried it, and
-		// that row holds the cut part, which Postgres never holds. So the sender is closed as for
+		// that row holds the cut part, which Postgres never holds. So the sender is refused as for
 		// an entry cut to nothing (below) before the entry counts as stored.
 		if entry.guarded && s.guardedPartRefused(room, entry.update) {
-			s.srv.ClosePeer(entry.origin, contracts.DocumentTooLargeCloseCode, contracts.DocumentUpdateRefusedCloseReason)
+			s.refuseCutSender(entry)
 		}
 		entry.instance.storedParked(entry.seq)
 		return
@@ -175,13 +188,25 @@ func (s *Service) storeParkedEntry(room string, entry parkedBytes) {
 	// Every struct of this guarded entry belongs to a suffix a refusal committed while the append
 	// waited, so the append cut it to nothing and stored nothing (cutRefusedGuards, under the
 	// document's lock): those bytes are refused and never stored. Their frame must get no 1 (spec
-	// R1, R3): the sender is closed with the refused-update close first, which drops the
-	// SyncStatus the hold still holds for it (ygo's ClosePeer decides the close, and a peer's held
-	// frames are not sent once its close is decided), and only then is the entry counted settled,
-	// so no other socket's SyncStatus waits on it and the room does not fail. ClosePeer sends no
-	// refusal message, so the page keeps the row as unsent; its next connection's resend of it is
-	// refused at once with the message (refuseRefusedSuffixes, from the suffix the refusal added),
-	// and the page parks it then: one reconnect later, with no typing lost.
-	s.srv.ClosePeer(entry.origin, contracts.DocumentTooLargeCloseCode, contracts.DocumentUpdateRefusedCloseReason)
+	// R1, R3): the sender is refused first, and only then is the entry counted settled, so no
+	// other socket's SyncStatus waits on it and the room does not fail.
+	s.refuseCutSender(entry)
 	entry.instance.storedParked(entry.seq)
+}
+
+// refuseCutSender refuses the sender of entry, a guarded entry a refusal cut all or part of while
+// its append waited, before the entry counts as stored (storedParked), so the frame that carried it
+// gets no 1 (spec R1, R3). Under Server.AnswerOnceStored, ygo's ClosePeer does not close at once:
+// it queues the close behind every SyncStatus the peer is owed for frames it sent before the call.
+// The cut frame's own SyncStatus can still be in ygo's own wait for the store of the sender's
+// earlier frames, which the room's batch lingers over, so the hold has not been offered it yet,
+// and once storedParked counts the entry the hold would let it go as a 1 before the close. So the
+// sender is marked refused first (refuseSender): the hold keeps every SyncStatus the sender is
+// offered from then on, and every one it holds already, and the refused-update close drops them.
+// ClosePeer sends no refusal message, so the page keeps the row as unsent; its next connection's
+// resend of it is refused at once with the message (refuseRefusedSuffixes, from the suffix the
+// refusal added), and the page parks it then: one reconnect later, with no typing lost.
+func (s *Service) refuseCutSender(entry parkedBytes) {
+	entry.instance.refuseSender(entry.admission)
+	s.srv.ClosePeer(entry.origin, contracts.DocumentTooLargeCloseCode, contracts.DocumentUpdateRefusedCloseReason)
 }

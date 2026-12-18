@@ -512,23 +512,32 @@ func (s *statusFramePage) answerHeldStep1() {
 	s.sendSync(reply)
 }
 
-// readOne reads the room's next message, until rowDeadline, and records it. A read that fails on
-// anything but that deadline is the socket's end: a close frame, or the connection closed under
-// it. A read that reaches the deadline fails the test, naming what it waited for. A sync message
-// is applied to the page's copy of the document, and the room's SyncStep1 answered with the page's
-// SyncStep2 or held (holdStep1); a stateless message's payload is recorded after its read line;
-// the flag of a SyncStatus and each SyncStep2, Update and awareness message are counted.
+// readOne reads the room's next message, until rowDeadline, and records it (readOneBefore). A
+// read that reaches the deadline fails the test, naming what it waited for.
 func (s *statusFramePage) readOne(what string) {
 	s.t.Helper()
-	_ = s.connection.SetReadDeadline(rowDeadline(s.t))
+	if !s.readOneBefore(rowDeadline(s.t)) {
+		s.t.Fatalf("the socket was still open at the read deadline, waiting for %s", what)
+	}
+}
+
+// readOneBefore reads the room's next message, until deadline, records it, and reports whether
+// the read ended before the deadline. A read that fails on anything but the deadline is the
+// socket's end: a close frame, or the connection closed under it. A sync message is applied to
+// the page's copy of the document, and the room's SyncStep1 answered with the page's SyncStep2 or
+// held (holdStep1); a stateless message's payload is recorded after its read line; the flag of a
+// SyncStatus and each SyncStep2, Update and awareness message are counted.
+func (s *statusFramePage) readOneBefore(deadline time.Time) bool {
+	s.t.Helper()
+	_ = s.connection.SetReadDeadline(deadline)
 	_, message, err := s.connection.ReadMessage()
 	if err != nil {
 		var timeout net.Error
 		if errors.As(err, &timeout) && timeout.Timeout() {
-			s.t.Fatalf("the socket was still open at the read deadline, waiting for %s: %v", what, err)
+			return false
 		}
 		s.ended = err
-		return
+		return true
 	}
 	s.lines = append(s.lines, "read "+hex.EncodeToString(message))
 	_, kind, read, named := documentMessageKind(message)
@@ -586,6 +595,7 @@ func (s *statusFramePage) readOne(what string) {
 		}
 		s.statuses = append(s.statuses, flag)
 	}
+	return true
 }
 
 // requireArranged fails the test unless the run bore out expect: the page sent one frame the room
