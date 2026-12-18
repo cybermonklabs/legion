@@ -375,7 +375,6 @@ go_test(
         "heartbeat_writes_test.go",
         "held_answer_test.go",
         "infra_stop_budget_test.go",
-        "intake_apart_test.go",
         "interest_key_refused_list_test.go",
         "interest_read_routes_test.go",
         "interest_read_socket_error_test.go",

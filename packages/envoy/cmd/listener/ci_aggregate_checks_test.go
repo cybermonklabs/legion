@@ -10,6 +10,9 @@ import (
 	"github.com/sjawhar/envoy/internal/testport"
 )
 
+// listenerListening is the record the listener writes once it serves its port.
+const listenerListening = `"msg":"envoy-listener listening"`
+
 // ENVOY_CI_AGGREGATE_CHECKS names each repository's aggregate check as `<owner>/<name>=<check
 // name>` entries parted by commas. A listener with the GitHub webhook route, started with a
 // malformed entry, refuses its start before it serves, exiting 1 with a line that names the
