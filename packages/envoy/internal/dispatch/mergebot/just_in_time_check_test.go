@@ -40,6 +40,26 @@ func TestMergeBotJustInTimeCheckPostsOnlyOnTheHeadAboutToMerge(t *testing.T) {
 	}
 }
 
+// The bot posts merge-bot only on a head its group tested. Here GitHub shows a new head on #2 after
+// the group passed, which the window's read does not show yet: the bot posts no check on the new
+// head, posts no success on #2's tested head, does not merge #2, and stops the group.
+func TestMergeBotJustInTimeCheckPostsOnNoHeadTheGroupDidNotTest(t *testing.T) {
+	r, g := newLandingRig(t)
+	g.mu.Lock()
+	g.pulls[2].head = "pushed-after-the-test"
+	g.mu.Unlock()
+	r.step(t)
+	if c := g.check("pushed-after-the-test"); c != "" {
+		t.Fatalf("the bot posted merge-bot %s on a head its group did not test; calls=%v", c, g.calls)
+	}
+	if c := g.check("head-2"); c == "success" {
+		t.Fatalf("head-2 holds merge-bot success though its pull request moved; calls=%v", g.calls)
+	}
+	if got := g.merges(); !slices.Equal(got, []string{"merge #1 head-1"}) || landed(t, r) || landingFailure(t, r) == "" {
+		t.Fatalf("merges=%v staging=%+v failure=%q", got, r.first(t), landingFailure(t, r))
+	}
+}
+
 // Each success the bot posts is in its journal, for that pull request and head, before GitHub
 // takes the post, for a pull request alone and for each layer of a stack, on a row that names the
 // commit main stands at as the bot posts.
