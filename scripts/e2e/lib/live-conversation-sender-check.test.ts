@@ -65,6 +65,7 @@ import {
   type HoldAttempt,
   heldCommand,
   holdForOneHook,
+  inboxItems,
   removeTaken,
 } from "./live-conversation-hook-hold";
 import { nativeTurnEnd } from "./live-conversation-native-codex";
@@ -3231,6 +3232,14 @@ test("Holding a card and a person's message for one hook fails as the defect whe
   await codex;
   expect(found).toMatchObject({ verdict: "split", carried: 1, context: { line: 3 } });
   expect(found.attempts.map(({ reached }) => reached)).toEqual([true]);
+});
+
+test("An inbox directory the plugin has not made yet holds no delivery", async () => {
+  const missing = join(temporary(), "codex-inbox", "a-thread");
+  expect(await inboxItems(missing, "waiting")).toEqual([]);
+  mkdirSync(join(missing, "waiting"), { recursive: true });
+  writeFileSync(join(missing, "waiting", "card.json"), JSON.stringify({ eventId: "event-card" }));
+  expect(await inboxItems(missing, "waiting")).toEqual([{ eventId: "event-card" }]);
 });
 
 test("An attempt whose call returned before both deliveries waited is not reached, and the next starts the slower delivery first with a new gate", async () => {

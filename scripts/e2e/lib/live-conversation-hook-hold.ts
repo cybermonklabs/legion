@@ -1,4 +1,4 @@
-import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rename, stat, writeFile } from "node:fs/promises";
 import { basename, join } from "node:path";
 import {
   blocks,
@@ -22,6 +22,14 @@ async function inboxFiles(
   state: InboxState
 ): Promise<{ name: string; item: Fields }[]> {
   const files: { name: string; item: Fields }[] = [];
+  const made = await stat(directory).then(
+    () => true,
+    (error: NodeJS.ErrnoException) => {
+      if (error.code === "ENOENT") return false;
+      throw error;
+    }
+  );
+  if (!made) return files;
   for await (const path of new Bun.Glob(`${state}/*.json`).scan(directory)) {
     const raw = await readFile(join(directory, path), "utf8").catch(
       (error: NodeJS.ErrnoException) => {
