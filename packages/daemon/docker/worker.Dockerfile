@@ -788,7 +788,6 @@ ENV GOMODCACHE=/gomodcache
 COPY go.work go.work.sum ./
 COPY packages/daemon/go.mod packages/daemon/go.sum packages/daemon/
 COPY packages/envoy/go.mod packages/envoy/go.sum packages/envoy/
-# why: .github/ci-notes/ci-job-worker-image.md#why-the-worker-image-reads-the-tools-module
 COPY tools/go.mod tools/go.sum tools/
 # go.work also uses packages/envoy/infra, which no stage of this image copies or compiles
 # (.dockerignore leaves it out of the context): the stage drops it from its go.work, since a go
@@ -864,7 +863,6 @@ RUN mkdir -p /out \
 # stage, which copies the list, is served from the layer cache for a commit that changes the
 # workspace's own code alone. The list goes to a file first: a failed `go list` fails the step,
 # where a pipe into sort would hide its status.
-# why: .github/ci-notes/ci-job-worker-image.md#why-the-go-build-is-three-cached-stages
 FROM go-source AS go-deps-list
 RUN fmt='{{if not (and .Module .Module.Main)}}{{.ImportPath}}{{end}}' \
     && CGO_ENABLED=0 go list -deps -f "$fmt" ./cmd/legion > /tmp/deps \
@@ -878,7 +876,6 @@ RUN fmt='{{if not (and .Module .Module.Main)}}{{.ImportPath}}{{end}}' \
 # (/root/.cache/go-build), on go-modules: no source of this checkout is in the stage, so a commit
 # reruns it only when the list above changes. A cache entry is named by the hash of every input of
 # its action, so a build that reads an entry produces the bytes it would compile.
-# why: .github/ci-notes/ci-job-worker-image.md#why-the-go-build-is-three-cached-stages
 FROM go-modules AS go-deps
 COPY --from=go-deps-list /deps /deps
 RUN CGO_ENABLED=0 xargs go build < /deps
@@ -891,7 +888,6 @@ RUN CGO_ENABLED=0 xargs go build < /deps
 # would copy that entry into the layer. Each list goes to a file, so a failed step fails the RUN
 # where a pipe would hide its status. The stage takes no stamp, so a commit whose Go inputs are a
 # cached build's links its binaries and compiles nothing.
-# why: .github/ci-notes/ci-job-worker-image.md#why-the-go-build-is-three-cached-stages
 FROM go-source AS go-build
 RUN --mount=type=bind,from=go-deps,source=/root/.cache/go-build,target=/root/.cache/go-build,rw \
     set -eu; \
@@ -927,7 +923,6 @@ RUN --mount=type=bind,from=go-deps,source=/root/.cache/go-build,target=/root/.ca
 # static, under the same go.work. The builds run on a writable mount of go-deps' cache with
 # go-build's entries copied in, so every package is a cache hit and the stage links; what the
 # builds write to the cache goes with the mount.
-# why: .github/ci-notes/ci-job-worker-image.md#why-the-go-build-is-three-cached-stages
 FROM go-source AS go
 # Declared here, after the dependency and compile layers, so a new commit re-runs only the link.
 ARG LEGION_REVISION

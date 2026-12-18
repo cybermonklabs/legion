@@ -1007,7 +1007,6 @@ test_suite(
 [
     step_test(
         name = "e2e_" + project.replace("-", "_"),
-        # why: .github/ci-notes/dispatch-browser.md#alone-budget
         timeout = "long" if project == "chromium-alone" else "moderate",
         command = [_RUN_IDENTITY] + _BUILT + [
             "../../.github/scripts/dispatch-browser-alone-suite.sh",

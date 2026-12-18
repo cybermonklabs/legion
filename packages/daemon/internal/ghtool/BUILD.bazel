@@ -40,8 +40,7 @@ go_test(
     ],
     deadline = 900,  # keep
     embed = [":ghtool"],
-    # .github/ci-notes/ci-job-daemon-go.md, "Why the question pipeline's packages run under the
-    # race detector".
+    # Its question-pipeline tests run under the race detector, as answer's and answerloop's do.
     race = "on",  # keep
     # Its tests use a Postgres server of the target's own (services) and reach no server a job runs.
     services = ["postgres"],

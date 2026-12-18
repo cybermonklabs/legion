@@ -48,8 +48,7 @@ s3() {
   return "$status"
 }
 # The S3 port's wait ends when the store answers; its 2 minutes decide only a store that never
-# does. They are the shard job's budget rule over the slowest store start read in CI, 66.2 s
-# (.github/ci-notes/dispatch-browser.md#why-the-stores-readiness-wait-writes-reads-and-deletes-an-object),
+# does. They are the shard job's budget rule over the slowest store start read in CI, 66.2 s,
 # and match packages/envoy/internal/tests3/seaweedfs.go's portDeadline, the Go tests' bound for the
 # same start.
 deadline=$(( $(date +%s) + 120 ))

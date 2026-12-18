@@ -187,7 +187,7 @@ done
 # nats-server's tree, read where the module cache extracted it: `go list -m -json` names that
 # directory and fetches nothing. `go mod download` fetches the module's zip whenever the cache holds
 # none (cmd/go/internal/modcmd/download.go calls DownloadZip), and the CI caches are saved without
-# their zips (.github/ci-notes/ci-caches.md#why-the-fills-delete-the-module-zips), so it would fetch
+# their zips, so it would fetch
 # the zip on every run. It is the fallback, for a version no cache holds (-server 2.10.29, which
 # no build links). Under Bazel (the go tool of bazel/tools/defs.bzl) the module cache is the
 # test's own and starts empty, so every run takes the fallback, which reads the declared module

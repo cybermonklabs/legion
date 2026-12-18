@@ -5,10 +5,8 @@
 # installed.
 #
 # Who runs it: the step "Print what every tool answers now" of
-# .github/workflows/tool-fallback.yaml's tool-fallback job;
-# .github/ci-notes/ci-job-tool-fallback.md#what-this-runner-holds-after-the-twenty-refusals says
-# what each install left behind and why. It takes no argument. That job checks this repository
-# out in its
+# .github/workflows/tool-fallback.yaml's tool-fallback job. It takes no argument. That job checks
+# this repository out in its
 # first step, above every step below it, so this script, the helper it sources and the rig it runs
 # are all in the checkout when the step runs.
 #

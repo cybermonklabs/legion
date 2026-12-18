@@ -76,4 +76,3 @@ Version `6.8` alone never identifies the corrected binary.
 ## Hosted CI
 
 No CI step installs the recorder: the legs build `//bazel/tools:prepush_strace` as any other Bazel action, or take it from the remote cache.
-See [the daemon CI notes](../../.github/ci-notes/ci-job-daemon-go.md#where-the-push-recorder-comes-from) and [the cache notes](../../.github/ci-notes/ci-caches.md#the-prepush-strace-recorder).

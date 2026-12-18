@@ -2616,7 +2616,6 @@ sh_binary(
 # Job test-x86_64: `gofmt -l` of packages/envoy, which fails naming each file gofmt would change,
 # with the SDK's gofmt (the gofmt tool, built from the source of the SDK go.work selects), in the
 # tree of :gofmt_command's declared files (source_tree), in the sandbox.
-# .github/ci-notes/ci-job-envoy-go-build.md names this label.
 # keep
 with_tools_test(
     name = "gofmt",
@@ -2635,7 +2634,6 @@ with_tools_test(
 # and module proxy (the go tool), its THIRD_PARTY_NOTICES with the declared go-licenses (the
 # go_licenses tool), and the release's archive, which go to the test's outputs. x86_64: only there
 # does the build give the release's own pair (.github/workflows/release-envoy-listener.yaml).
-# .github/ci-notes/ci-job-envoy-go-build.md names this label.
 # keep
 with_tools_test(
     name = "pack_envoy_binaries",

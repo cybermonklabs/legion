@@ -30,7 +30,6 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   The checks that ask Bazel about the whole graph are one command that each run invokes once: in the first leg of `test-arm64` wherever that job runs, and in the `targets` job on a release or other named dispatch.
   On a pull request, including a draft, the `quality` job runs the quality report, which fails no job and which no job waits for; after the run, `.github/workflows/quality-report-post.yaml` posts the report as the `quality-report` check on the pull request's head.
   No ruleset requires that check, and a pull request from a fork gets none.
-  [The lint notes](.github/ci-notes/ci-job-lint.md) describe the checks and the quality report.
 
 - A pull request labelled `priority` is enqueued once it is approved and its head's required `ci-ok` check has passed, without GitHub's jump option (`jump: true` on `enqueuePullRequest`), and the merger then sends a message with its URL and head on the Envoy topic `notifications.role._.owner-proxy`, which asks the owner's proxy, the agent that acts for the repository's owner, to jump it to the front of the queue.
   GitHub refuses to enqueue a head whose required check has not passed, and under the pull-request test gate an approval is what starts the head's tests.

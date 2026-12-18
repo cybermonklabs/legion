@@ -9,10 +9,9 @@
 # and bazel-diff's `info`, `query` and `mod` in .github/scripts/ci-targets/impacted.sh's worktree
 # of the base commit. Its first line holds a repository cache at /tmp/legion-bazel/repository-cache:
 # one fixed path outside the runner's work directory, which a `container:` job's steps see as the
-# same string as a bare job's, so a container job restores what a fill on a bare runner saved
-# (.github/ci-notes/ci-caches.md#why-the-caches-are-at-tmplegion-bazel says why). It also names a
-# downloader config, which fetches the rules_jvm_external 6.3 archive from mirror.bazel.build first
-# and from its GitHub release URL second.
+# same string as a bare job's, so a container job restores what a fill on a bare runner saved. It
+# also names a downloader config, which fetches the rules_jvm_external 6.3 archive from
+# mirror.bazel.build first and from its GitHub release URL second.
 #
 # Usage: HOME=<home> RUNNER_TEMP=<absolute directory> [REPO_CONTENTS=true|name] bash .github/actions/setup-bazel/home-rc.sh
 set -euo pipefail
@@ -32,7 +31,6 @@ esac
 # second; the module's integrity holds the bytes of either. A replacement names no scheme, so Bazel
 # gives it the URL's own (UrlRewriter.prefixWithProtocol, Bazel 8.9.0): https for the registry's
 # URL, and plain http for the stand-in proxy of downloader-config.test.sh.
-# why: .github/ci-notes/ci-caches.md#the-downloader-config
 cat > "$config" << 'CFG'
 rewrite (github\.com/bazelbuild/rules_jvm_external/releases/download/6\.3/rules_jvm_external-6\.3\.tar\.gz) mirror.bazel.build/$1
 rewrite (github\.com/bazelbuild/rules_jvm_external/releases/download/6\.3/rules_jvm_external-6\.3\.tar\.gz) $1
@@ -42,7 +40,7 @@ CFG
 # build does, with or without --config=ci. The repository cache is under /tmp, not $RUNNER_TEMP:
 # the runner gives a container job's steps $RUNNER_TEMP as /__w/_temp, and the action's restore
 # hashes the cache's path into the entry's version, so a path under it would miss in a container
-# every entry a bare fill saved (.github/ci-notes/ci-caches.md#why-the-caches-are-at-tmplegion-bazel).
+# every entry a bare fill saved.
 # With REPO_CONTENTS=true or name (setup-bazel's repo-contents input), a repo contents cache beside
 # it holds each fetched repository whose rule calls itself reproducible (gazelle's go_repository and
 # its tools among them), so the job links what the fill fetched instead of running gazelle again on
@@ -55,7 +53,6 @@ CFG
 # the fill sets none. The two --repo_env lines give the repository rules of every job and of the
 # fill one value of each, so a job finds the fill's entry; they reach no action or test.
 # Cache lookups can wait in parallel; keep the default local CPU and RAM scheduling budgets.
-# why: .github/ci-notes/ci-caches.md#how-many-actions-bazel-runs-at-once
 {
   echo "common --repository_cache=/tmp/legion-bazel/repository-cache"
   case ${REPO_CONTENTS:-false} in

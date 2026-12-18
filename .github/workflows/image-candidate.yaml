@@ -3,7 +3,6 @@ name: Image Candidate
 # A branch's image, built by a run that held no write scope, pushed here as data once that run has
 # ended green. This is the default branch's copy of the workflow: it checks out nothing and runs no
 # code of the run it reads.
-# why: .github/ci-notes/image-candidate.md#what-this-workflow-pushes-and-why-on-workflow_run
 on:
   workflow_run:
     workflows: [Release Envoy Listener]
@@ -13,11 +12,12 @@ permissions: {}
 
 jobs:
   # One leg per image a Release Envoy Listener run hands over, each image named by its artifact.
-  # why: .github/ci-notes/image-candidate.md#which-runs-it-admits
   listener:
     name: listener candidate (${{ matrix.image }})
     # The run's name is its run-name where the workflow sets one, so the file's path names the
     # workflow instead: a keyed dispatch of Release Envoy Listener is titled with its request id.
+    # Rule 9 of .github/scripts/check-release-credentials.sh holds these three terms and the
+    # absence of a checkout: without them a branch's own code could run with packages: write.
     if: >-
       github.event.workflow_run.path == '.github/workflows/release-envoy-listener.yaml' &&
       github.event.workflow_run.conclusion == 'success' &&
@@ -55,7 +55,6 @@ jobs:
       HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
     steps:
       # The optional row's leg pushes nothing for a run that holds no archive of its artifact.
-      # why: .github/ci-notes/image-candidate.md#which-leg-may-find-no-archive
       - name: Look for the run's archives
         id: archives
         if: matrix.optional
@@ -83,9 +82,9 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-      # Each leg's archive is pushed by the digest of its one manifest, read back and hashed, and
-      # the index of the legs takes the run's head commit as its tag.
-      # why: .github/ci-notes/image-candidate.md#what-the-push-checks
+      # The count is of the archives this leg downloaded, so a run that lost one of an image's
+      # platforms fails here with the true number. Only the loadtest row skips on no archive: a
+      # listener leg that skipped would hide a lost image.
       - name: Push the candidate
         if: steps.archives.outputs.absent != 'true'
         run: |

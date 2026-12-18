@@ -7,7 +7,7 @@
 # over any tree accepts, and `info`, `query` and `mod` run no sandboxed action.
 #
 # sandbox.bazelrc runs every sandboxed action under linux-sandbox and makes Bazel refuse to start
-# where linux-sandbox is not registered (.github/ci-notes/ci-caches.md#the-sandbox). Bazel
+# where linux-sandbox is not registered. Bazel
 # registers it only where the job gets unprivileged user namespaces, which Ubuntu 24.04's
 # AppArmor refuses until the sysctl below (a container job reaches the host's sysctl only when its
 # container is privileged), so the step fails first, and says why, where it cannot get one, and

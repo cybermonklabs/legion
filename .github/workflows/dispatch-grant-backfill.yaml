@@ -6,7 +6,6 @@ run-name: ${{ inputs.request_id && format('{0} · {1}', github.workflow, inputs.
 # Someone runs it on main, naming the oldest release to fill: each published legion-envoy-v*
 # release from that one to the newest that lacks dispatch-grant.json gets it, rendered at its own
 # commit.
-# why: .github/ci-notes/dispatch-grant-backfill.md#what-this-workflow-fills-and-why-a-person-runs-it
 on:
   workflow_dispatch:
     inputs:
@@ -20,22 +19,23 @@ on:
         required: false
         default: ""
 
-# why: .github/ci-notes/dispatch-grant-backfill.md#why-one-run-at-a-time
+# One run at a time, never cancelled: two runs would list the same releases and each would put its
+# document on them.
 concurrency:
   group: dispatch-grant-backfill
   cancel-in-progress: false
 
 # Every job declares its own permissions: render holds no write scope and ends in the tripwire, and
 # upload, which holds contents: write, runs no dependency code.
-# why: .github/ci-notes/dispatch-grant-backfill.md#why-the-workflow-level-permissions-are-empty-and-the-two-kinds-of-job
 permissions: {}
 
 env:
-  # why: .github/ci-notes/release.md#why-goproxy-falls-through-to-direct
+  # `|` falls through to direct after any proxy error, where `,` does so only after a 404 or 410;
+  # go.sum still checks the bytes the second source sends.
   GOPROXY: https://proxy.golang.org|direct
 
 jobs:
-  # why: .github/ci-notes/release.md#why-the-ref-job-and-not-githubref-decides-main
+  # An `if:` compares strings ignoring case, so main is this exact shell test, not github.ref.
   ref:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -50,7 +50,6 @@ jobs:
 
   # Renders the document of each release that lacks it, at the release's own commit, and hands the
   # documents over.
-  # why: .github/ci-notes/dispatch-grant-backfill.md#what-render-renders-and-why-each-release-at-its-own-commit
   render:
     needs: ref
     if: needs.ref.outputs.main == 'true'
@@ -66,7 +65,6 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       # First, before setup-go: no dependency code has run when the releases are read.
-      # why: .github/ci-notes/dispatch-grant-backfill.md#which-releases-render-lists-and-its-bound
       - name: List the releases that lack the document
         id: list
         env:
@@ -149,7 +147,6 @@ jobs:
 
   # Checks what render handed over, then puts each document on its release, never over another; it
   # leaves each release's SHA256SUMS as it is.
-  # why: .github/ci-notes/dispatch-grant-backfill.md#what-upload-checks-and-writes
   upload:
     needs: [ref, render]
     if: >-

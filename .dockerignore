@@ -32,12 +32,9 @@ skills/AGENTS.md
 # does not read .gitignore, would otherwise copy them into the worker image with packages/envoy.
 **/out
 
-# why: .github/ci-notes/ci-job-worker-image.md#why-the-image-target-leaves-out-daemon-test-files-and-testdata
 **/testdata/**
 
-# why: .github/ci-notes/ci-job-worker-image.md#why-the-image-target-leaves-out-daemon-test-files-and-testdata
 packages/daemon/**/*_test.go
-# why: .github/ci-notes/ci-job-worker-image.md#why-the-worker-image-reads-the-tools-module
 tools/**/*_test.go
 tools/moves/internal/testrepo/
 tools/moves/internal/splittest/

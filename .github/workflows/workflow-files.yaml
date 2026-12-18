@@ -1,12 +1,10 @@
 name: Workflow files
 
-# why: .github/ci-notes/workflow-files.md#why-the-check-has-a-workflow-of-its-own-and-when-it-runs
 on:
   pull_request:
     paths:
       - '.github/workflows/**'
 
-# why: .github/ci-notes/workflow-files.md#what-a-newer-push-cancels
 concurrency:
   group: workflow-files-${{ github.event.pull_request.number }}
   cancel-in-progress: true
@@ -18,7 +16,6 @@ jobs:
     runs-on: ubuntu-24.04
     # Bounds the checkout and workflow checks on a hung runner.
     timeout-minutes: 10
-    # why: .github/ci-notes/workflow-files.md#why-the-job-holds-no-scope
     permissions: {}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -28,7 +25,6 @@ jobs:
             bazel
           persist-credentials: false
 
-      # why: .github/ci-notes/workflow-files.md#what-the-check-step-measures-and-with-which-copy-of-the-check
       - name: Check every workflow file GitHub can read and its size
         run: .github/scripts/check-workflow-files.sh
 

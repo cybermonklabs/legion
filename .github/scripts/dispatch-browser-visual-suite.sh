@@ -37,8 +37,8 @@ set -euo pipefail
 
 # The run's directory holds everything this step writes, the run directory of the stack
 # e2e/visual-run.sh starts among it. TMPDIR and that stack's Postgres image are
-# exported on the command line, not in this step's `env:`, for the reason
-# .github/ci-notes/dispatch-browser.md#the-visual-review-its-docker-run-and-its-budgets gives.
+# exported on the command line, not in this step's `env:`, which the job's shell rule keeps for
+# its token alone.
 if [ -n "${RUNNER_TEMP:-}" ]; then
   work=$RUNNER_TEMP
 else

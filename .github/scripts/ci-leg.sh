@@ -206,7 +206,6 @@
 #             exits with leg-evidence.sh's status.
 #   daily     The daily pair, on a run that owes it (CI_DAILY_PAIR true): the leg's daily set again
 #             from nothing, then `bazel-cache daily` over the two BEPs.
-#             why: .github/ci-notes/ci-caches.md#the-daily-run-with-no-cache
 #   verdict   The leg's verdict. A validated empty part passes when leg/empty-part holds this
 #             manifest's SHA-256. Otherwise it runs `bazel-cache verdict --command test --requested
 #             <part>` over leg/ordinary/bep.json and reads its JSON, never its exit status alone

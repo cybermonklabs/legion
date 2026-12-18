@@ -17,7 +17,6 @@
 # lock again: the compile command, run in packages/daemon/docker/azure-cli with the uv the worker
 # image pins (ARG UV_VERSION). It reads those two files and nothing else, so it resolves nothing
 # and starts no other program.
-# why: .github/ci-notes/ci-job-lint.md#why-the-azure-cli-lock-check-reads-two-files-on-every-change
 #
 # Run from anywhere: .github/scripts/check-azure-cli-lock.sh
 # CI runs it as //.github/scripts:check_azure_cli_lock, and its tests as

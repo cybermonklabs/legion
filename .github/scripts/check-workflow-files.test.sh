@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Tests for check-workflow-files.sh; .github/ci-notes/README.md describes the harness scope.
+# Tests for check-workflow-files.sh: its size, call, YAML, key, timeout, Postgres, permission,
+# check-name and action-metadata rules, at their boundaries.
 # Run from anywhere: .github/scripts/check-workflow-files.test.sh
 set -euo pipefail
 shopt -s inherit_errexit

@@ -13,8 +13,8 @@ import (
 	"github.com/sjawhar/envoy/testcheckout"
 )
 
-// The paths release.yaml's LEGION_VERSION_ARGS lists are what the legion binary is built from
-// (.github/ci-notes/release.md), for each target the release builds
+// The paths release.yaml's LEGION_VERSION_ARGS lists are what the legion binary is built from,
+// for each target the release builds
 // (.github/go-release-targets.json's legion list, with CGO_ENABLED=0 as release-build-legion.sh
 // builds): every envoy package it links, as `go list -deps ./cmd/legion` names them, and the
 // module files that decide what those packages compile with, which are the workspace's go.work

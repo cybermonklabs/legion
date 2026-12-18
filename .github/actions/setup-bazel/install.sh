@@ -72,6 +72,5 @@ fi
 echo "$bin" >> "$GITHUB_PATH"
 # ~/.bazelrc: the repository cache and the downloader config every Bazel command of this
 # job reads, bazel-diff's in the detached base worktree among them.
-# why: .github/ci-notes/ci-caches.md#the-downloader-config
 downloader_config=$(bash "$script_dir/home-rc.sh")
 echo "setup-bazel: bazelisk $(ci_tools_field "$bazelisk_row" version) as bazel, Bazel $version from its row, repository cache under /tmp/legion-bazel, downloader config $downloader_config"
