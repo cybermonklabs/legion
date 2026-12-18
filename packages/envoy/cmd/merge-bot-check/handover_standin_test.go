@@ -91,6 +91,11 @@ type handoverStandIn struct {
 	// foreignAtEnd has another token's pull request enter the queue once the rollback's queue
 	// first reads empty, so it stands at the cleanup.
 	foreignAtEnd bool
+	// agentHold, when set, is the hold of a merge group whose last entry the agent token entered, in
+	// place of hold; byAgent holds those entries, and holds each such group's hold.
+	agentHold int
+	byAgent   map[int]bool
+	holds     map[string]int
 }
 
 type standInPull struct {
@@ -109,7 +114,7 @@ type standInAsync struct {
 }
 
 func newHandoverStandIn(t *testing.T) *handoverStandIn {
-	s := &handoverStandIn{t: t, hold: 5, trees: map[string]map[string]string{}, changes: map[string]map[string]*string{}, commits: map[string]string{}, refs: map[string]string{}, pulls: map[int]*standInPull{}, group: map[int]string{}, pending: map[int]bool{}, reads: map[string]int{}, bot: map[string][]checkRun{}, asyncs: map[string]*standInAsync{}}
+	s := &handoverStandIn{t: t, hold: 5, trees: map[string]map[string]string{}, changes: map[string]map[string]*string{}, commits: map[string]string{}, refs: map[string]string{}, pulls: map[int]*standInPull{}, group: map[int]string{}, pending: map[int]bool{}, reads: map[string]int{}, bot: map[string][]checkRun{}, asyncs: map[string]*standInAsync{}, byAgent: map[int]bool{}, holds: map[string]int{}}
 	// main as an earlier measurement left it: a workflow named gate beside the code.
 	s.trees["tree-0"] = map[string]string{".github/workflows/gate.yaml": "name: gate\n", "README.md": "scratch\n"}
 	s.commits["main-0"] = "tree-0"
@@ -183,8 +188,9 @@ func (s *handoverStandIn) runs(sha string) []checkRun {
 	case s.reads[sha] >= 2 && strings.Contains(ci, "merge_group:"):
 		// The workflows start at the second read that shows the group, so a group removed at once
 		// never gets them.
-		workflow("ci-ok", s.reads[sha] >= s.hold)
-		workflow("pr-title", s.reads[sha] >= s.hold)
+		hold := cmp.Or(s.holds[sha], s.hold)
+		workflow("ci-ok", s.reads[sha] >= hold)
+		workflow("pr-title", s.reads[sha] >= hold)
 	}
 	return out
 }
@@ -256,6 +262,9 @@ func (s *handoverStandIn) build() {
 		tree, sha := s.next("tree"), s.next("group")
 		s.trees[tree], s.commits[sha] = s.apply(s.trees[s.commits[s.main]], s.queue[:i+1]...), tree
 		s.group[n] = sha
+		if s.agentHold > 0 && s.byAgent[n] {
+			s.holds[sha] = s.agentHold
+		}
 		delete(s.pending, n)
 	}
 }
@@ -556,6 +565,9 @@ func (s *handoverStandIn) graphql(w http.ResponseWriter, by string, body map[str
 		default:
 			s.queue = append(s.queue, n)
 			s.invalidate(len(s.queue) - 1)
+			if by == "agent" {
+				s.byAgent[n] = true
+			}
 			_, _ = fmt.Fprint(w, `{"data":{"enqueuePullRequest":{"mergeQueueEntry":{"id":"queued"}}}}`)
 		}
 	case strings.Contains(query, "dequeuePullRequest"):

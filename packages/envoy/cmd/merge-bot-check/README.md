@@ -317,8 +317,11 @@ control:
 - `--early-revoke` posts the failures and the rollback's write while the call still reads
   pending.
 - `--role-in-flight` exercises `t-cutover`'s pause: `GH_AGENT_TOKEN`, as a role, enters a pull
-  request as the pause starts. The run waits for its own entries alone and writes with that entry
-  standing. The check fails as it does for `--entry-left`.
+  request once a read after the pause shows the run's own merge groups built, so GitHub builds the
+  role's group after theirs and it outlasts them. The run waits for its own entries alone and
+  writes with that entry standing. The check fails as it does for `--entry-left`. If the role's
+  entry left the queue before the write anyway, as it can when the queue builds up to 5 groups
+  under one hold, the run is UNKNOWN (exit 3), says the plant did not land, and writes no cutover.
 
 An unreadable ruleset or workflow-run listing is UNKNOWN, and so is a record that does not show
 the measured run, or whose main's `ci.yaml` at the start is not the mirror. On every exit the run

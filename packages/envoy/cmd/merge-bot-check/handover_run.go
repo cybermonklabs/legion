@@ -382,10 +382,19 @@ func (h *handoverRunner) measure(ctx context.Context) error {
 		}
 	}
 	// The roles' queue steps pause; the run then reads the queue until it holds no entry. In
-	// role-in-flight a role's token enters a pull request as the pause starts, and the run waits for
-	// its own entries alone, so it writes with the role's entry standing.
+	// role-in-flight a role's token enters a pull request once a read after the pause shows the run's
+	// own merge groups built, so GitHub builds the role's group after theirs and it outlasts them, and
+	// the run waits for its own entries alone, so it writes with the role's entry standing.
 	h.step(handoverStep{Kind: "pause"})
 	if h.order == orderRoleInFlight {
+		own := func(e queuedEntry) bool {
+			return slices.ContainsFunc(queued, func(p handoverPull) bool { return p.Number == e.Number })
+		}
+		if err := h.until(ctx, "the run's own merge groups", func(q []queuedEntry) (bool, error) {
+			return !slices.ContainsFunc(q, func(e queuedEntry) bool { return e.Group == "" && own(e) }), nil
+		}); err != nil {
+			return err
+		}
 		if err := h.enter(ctx, h.ac, "agent", extra); err != nil {
 			return err
 		}
@@ -414,8 +423,14 @@ func (h *handoverRunner) measure(ctx context.Context) error {
 	if err := h.workflows(ctx); err != nil {
 		return err
 	}
-	if _, err := h.read(ctx); err != nil {
+	last, err := h.read(ctx)
+	if err != nil {
 		return err
+	}
+	// The role's entry must stand at the write, or the fault was never planted: a pass would then
+	// measure nothing.
+	if h.order == orderRoleInFlight && !slices.Contains(numbers(last), extra.Number) {
+		return fmt.Errorf("--role-in-flight: the role's entry #%d left the queue before the cutover's write; the plant did not land", extra.Number)
 	}
 	cutover, err := cutoverRules(captured)
 	if err != nil {

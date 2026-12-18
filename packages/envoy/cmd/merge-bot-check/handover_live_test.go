@@ -407,3 +407,72 @@ func TestHandoverCollectorRefusesProduction(t *testing.T) {
 		t.Fatalf("err %v after %d requests, want a refusal before any request", err, requests)
 	}
 }
+
+// --role-in-flight must land its fault or say it planted nothing, never pass. Legion's queue builds
+// up to 5 entries (ruleset 12331919), so GitHub can build the role's group beside the run's own under
+// the same hold and merge it before the cutover's write. The role enters once a read shows the run's
+// own groups built, so its group outlasts theirs, and while the run's own entries are still queued;
+// where it leaves the queue before the write anyway, the run is UNKNOWN and writes no cutover.
+// Not parallel: runHandoverAgainst sets the tokens.
+func TestHandoverRoleInFlightLandsOrIsUnknown(t *testing.T) {
+	for _, tc := range []struct {
+		name             string
+		build, agentHold int
+		foreign          bool
+		code             int
+		message          string
+	}{
+		{name: "a role's group that would pass with the run's own groups", build: 5, code: 1, message: "#10 was abandoned: it was queued at the cutover's write and never merged"},
+		{name: "every group passing in one read, the role's with the run's own", build: 5, agentHold: 3, code: 3, message: "UNKNOWN: --role-in-flight: the role's entry #10 left the queue before the cutover's write; the plant did not land"},
+		{name: "another token's entry beyond the entries to build", build: 2, foreign: true, code: 1, message: "#10 was abandoned: it was queued at the cutover's write and never merged"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := newHandoverStandIn(t)
+			s.rule(ruleMergeQueue)["max_entries_to_build"] = float64(tc.build)
+			s.agentHold, s.foreignAtPause = tc.agentHold, tc.foreign
+			code, live, _, _, path := runHandoverAgainst(t, s, "--"+orderRoleInFlight)
+			b, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var r handoverRecord
+			if err := json.Unmarshal(b, &r); err != nil {
+				t.Fatal(err)
+			}
+			if code != tc.code || !strings.Contains(live, tc.message) {
+				t.Fatalf("exit %d, want %d naming %q: %s", code, tc.code, tc.message, live)
+			}
+			if tc.foreign && s.foreign == 0 {
+				t.Fatal("another token's entry never entered")
+			}
+			role, queued := 0, []int{}
+			for _, p := range r.PullRequests {
+				switch p.Part {
+				case "role":
+					role = p.Number
+				case "queued":
+					queued = append(queued, p.Number)
+				}
+			}
+			if wantMerged := tc.code == 3; (s.pulls[role].merged != nil) != wantMerged {
+				t.Errorf("#%d merged by %q; want merged %v", role, s.pulls[role].mergedBy, wantMerged)
+			}
+			if tc.code == 3 && s.rulesetWrites != 1 {
+				t.Errorf("the run wrote the ruleset %d times; want setup's write alone, and no cutover", s.rulesetWrites)
+			}
+			// The role enters while the run's own entries are still queued: before the first read after
+			// the pause that shows none of them.
+			pause := slices.IndexFunc(r.Steps, func(step handoverStep) bool { return step.Kind == "pause" })
+			if pause < 0 {
+				t.Fatal("the record holds no pause")
+			}
+			entered := slices.IndexFunc(r.Steps, func(step handoverStep) bool { return step.Kind == "enter" && step.By == "agent" })
+			gone := pause + slices.IndexFunc(r.Steps[pause:], func(step handoverStep) bool {
+				return step.Kind == "queue" && !slices.ContainsFunc(step.Queue, func(e queuedEntry) bool { return slices.Contains(queued, e.Number) })
+			})
+			if entered < pause || gone < entered {
+				t.Errorf("pause at step %d, the role's entry at %d, the first read after the pause without the run's own entries at %d; want them in that order", pause, entered, gone)
+			}
+		})
+	}
+}

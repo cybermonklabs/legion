@@ -41,7 +41,7 @@ var handoverOrders = []struct{ name, help string }{
 	{orderNoQueueReturn, "leave the merge_queue rule out of the rollback's write (c-handover's negative control)"},
 	{orderWrongParameters, "return merge_queue with max_entries_to_build one above the captured one (c-handover's negative control)"},
 	{orderEarlyRevoke, "post the failures and the rollback's write while the stack's merge-async call reads pending (c-handover's negative control)"},
-	{orderRoleInFlight, "have GH_AGENT_TOKEN enter a pull request as the pause starts, and write with it standing, the run waiting for its own entries alone (t-cutover's pause)"},
+	{orderRoleInFlight, "have GH_AGENT_TOKEN enter a pull request once a read after the pause shows the run's own merge groups built, and write with it standing, the run waiting for its own entries alone; UNKNOWN if it left the queue before the write (t-cutover's pause)"},
 }
 
 // The ruleset's rule types and the required check the cutover adds.
