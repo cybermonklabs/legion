@@ -40,7 +40,7 @@ go_library(
 
 go_test(
     name = "embedqueue_test",
-    timeout = "long",  # longest executed passing run in CI 2026-12-13 to 17: 343.9 s
+    timeout = "long",  # longest passing run in CI 2026-12-13 to 18: 343.9 s
     srcs = [
         "active_test.go",
         "call_bound_test.go",

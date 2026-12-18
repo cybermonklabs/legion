@@ -312,7 +312,7 @@ _CIPHER_BINARIES = [
 
 go_test(
     name = "cipher_test",
-    timeout = "long",  # longest executed passing run in CI 2026-12-13 to 17: 222.5 s
+    timeout = "long",  # longest passing run in CI 2026-12-13 to 18: 222.5 s
     srcs = [
         "airlock_git_test.go",
         "airlock_redact_linux_test.go",
@@ -653,7 +653,7 @@ go_test_part(
 # keep
 go_test_part(
     name = "cipher_backend_count_test",
-    timeout = "moderate",  # longest executed passing run in CI 2026-12-13 to 17: 45.7 s
+    timeout = "moderate",  # longest passing run in CI 2026-12-13 to 18: 45.7 s
     of = "cipher_test",
     args = [
         "-test.run",
@@ -674,7 +674,7 @@ go_test_part(
 # keep
 go_test_part(
     name = "cipher_modules_test",
-    timeout = "long",  # longest executed passing run in CI 2026-12-13 to 17: 244.9 s
+    timeout = "long",  # longest passing run in CI 2026-12-13 to 18: 244.9 s
     of = "cipher_test",
     args = [
         "-test.run",

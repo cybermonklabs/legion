@@ -305,7 +305,7 @@ _ROW_PROGRAMS_ENV = dict(
 # Envoy's Go and the rig's programs, so a change to those alone serves it from the cache.
 bun_test(
     name = "bun_test_plugin",
-    timeout = "long",  # longest executed passing run in CI 2026-12-13 to 17: 393.8 s
+    timeout = "long",  # longest passing run in CI 2026-12-13 to 18: 393.8 s
     srcs = _PLUGIN_TESTS,
     before = _LANES_BEFORE + "\n",
     bun_args = ["--update-timings"],
@@ -339,7 +339,7 @@ bun_test(
 # so data names the file once.
 bun_test(
     name = "bun_test",
-    timeout = "eternal",  # longest executed passing run in CI 2026-12-13 to 17: 1094.9 s
+    timeout = "eternal",  # longest passing run in CI 2026-12-13 to 18: 1094.9 s
     srcs = _GO_TESTS,
     before = _LANES_BEFORE + "\n" + GEN_API + "\n",
     bun_args = ["--update-timings"],
@@ -372,7 +372,7 @@ bun_test(
 # (SKILL_SCENARIOS_PREBUILT_KEY, in the copy's git index).
 bun_test(
     name = "bun_test_controller_p0",
-    timeout = "long",  # longest executed passing run in CI 2026-12-13 to 17: 188.3 s
+    timeout = "long",  # longest passing run in CI 2026-12-13 to 18: 188.3 s
     srcs = _CONTROLLER_P0_TESTS,
     before = _LANES_BEFORE + "\n" + GEN_API + "\n",
     bun_args = _CONTROLLER_P0_TESTS,
@@ -396,7 +396,7 @@ bun_test(
 # the docs package's sources alone, whose ask glue a captured-ask row selects.
 bun_test(
     name = "bun_test_replay",
-    timeout = "moderate",  # longest executed passing run in CI 2026-12-13 to 17: 146.8 s
+    timeout = "eternal",  # longest passing run in CI 2026-12-13 to 18: 158.1 s
     srcs = _REPLAY_TESTS,
     before = _LANES_BEFORE + "\n" + GEN_API + "\n",
     bun_args = ["--parallel=4"] + _REPLAY_TESTS,
@@ -425,7 +425,7 @@ bun_test(
 # sandbox reaches. Its file is in no other lane's copy.
 bun_test(
     name = "bun_test_external",
-    timeout = "moderate",  # longest executed passing run in CI 2026-12-13 to 17: 60.5 s
+    timeout = "moderate",  # longest passing run in CI 2026-12-13 to 18: 60.5 s
     srcs = _EXTERNAL_TESTS,
     before = _LANES_BEFORE + "\n" + GEN_API + "\n",
     bun_args = _EXTERNAL_TESTS,
@@ -447,7 +447,7 @@ bun_test(
 # the two ends it.
 bun_test(
     name = "bun_test_score",
-    timeout = "long",  # longest executed passing run in CI 2026-12-13 to 17: 227.3 s
+    timeout = "long",  # longest passing run in CI 2026-12-13 to 18: 227.3 s
     srcs = ["scripts/skill-scenarios/score.test.ts"],
     before = _LANES_BEFORE,
     data = _RIG_DATA,
@@ -477,7 +477,7 @@ harness_test(
 # Job test-arm64: the typecheck (`bun run typecheck`: contracts' gen-api.ts, then tsc).
 bun_script_test(
     name = "typecheck",
-    timeout = "moderate",  # longest executed passing run in CI 2026-12-13 to 17: 133.7 s
+    timeout = "moderate",  # longest passing run in CI 2026-12-13 to 18: 133.7 s
     data = _PACK_DATA + _COMPILED + glob(["**/*.test.ts"]) + [
         "//packages/contracts:api_documents",
         # replay-writes.test.ts imports this schema during the typecheck.

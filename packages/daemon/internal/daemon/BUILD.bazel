@@ -154,7 +154,7 @@ _DAEMON_TEST_DATA = glob(["testdata/**"]) + [
 
 go_test(
     name = "daemon_test",
-    timeout = "eternal",  # longest executed passing run in CI 2026-12-13 to 17: 1786.0 s
+    timeout = "eternal",  # longest passing run in CI 2026-12-13 to 18: 1786.0 s
     # Every _test.go file of the directory: a test file added later is in daemon_test with no edit
     # here. Gazelle keeps the glob (keep) and still writes deps.
     srcs = glob(["*_test.go"]),  # keep
@@ -482,7 +482,7 @@ go_test_part(
 # keep
 go_test_part(
     name = "daemon_group1_test",
-    timeout = "eternal",  # longest executed passing run in CI 2026-12-13 to 17: 860.3 s
+    timeout = "eternal",  # longest passing run in CI 2026-12-13 to 18: 860.3 s
     of = "daemon_test",
     args = [
         "-test.run",
@@ -500,7 +500,7 @@ go_test_part(
 # keep
 go_test_part(
     name = "daemon_group2_test",
-    timeout = "eternal",  # longest executed passing run in CI 2026-12-13 to 17: 562.4 s
+    timeout = "eternal",  # longest passing run in CI 2026-12-13 to 18: 562.4 s
     of = "daemon_test",
     args = [
         "-test.run",
@@ -523,7 +523,7 @@ go_test_part(
 # keep
 go_test_part(
     name = "daemon_group3_test",
-    timeout = "long",  # longest executed passing run in CI 2026-12-13 to 17: 415.8 s
+    timeout = "long",  # longest passing run in CI 2026-12-13 to 18: 415.8 s
     of = "daemon_test",
     args = [
         "-test.run",
@@ -541,7 +541,7 @@ go_test_part(
 # keep
 go_test_part(
     name = "daemon_group4_test",
-    timeout = "long",  # longest executed passing run in CI 2026-12-13 to 17: 347.0 s
+    timeout = "long",  # longest passing run in CI 2026-12-13 to 18: 347.0 s
     of = "daemon_test",
     args = [
         "-test.run",
@@ -559,7 +559,7 @@ go_test_part(
 # keep
 go_test_part(
     name = "daemon_group5_test",
-    timeout = "long",  # longest executed passing run in CI 2026-12-13 to 17: 446.4 s
+    timeout = "long",  # longest passing run in CI 2026-12-13 to 18: 446.4 s
     of = "daemon_test",
     args = [
         "-test.run",
@@ -582,7 +582,7 @@ go_test_part(
 # keep
 go_test_part(
     name = "daemon_kept_property_test",
-    timeout = "moderate",  # longest executed passing run in CI 2026-12-13 to 17: 84.6 s
+    timeout = "moderate",  # longest passing run in CI 2026-12-13 to 18: 84.6 s
     of = "daemon_test",
     args = [
         "-test.run",
@@ -605,7 +605,7 @@ go_test_part(
 # keep
 go_test_part(
     name = "daemon_nats_grant_servers_test",
-    timeout = "moderate",  # longest executed passing run in CI 2026-12-13 to 17: 46.8 s
+    timeout = "moderate",  # longest passing run in CI 2026-12-13 to 18: 46.8 s
     of = "daemon_test",
     args = [
         "-test.run",
@@ -653,7 +653,7 @@ _PLUGIN_PACK_DATA = glob(["testdata/**"]) + [
 # keep
 go_test_part(
     name = "daemon_plugin_pack_test",
-    timeout = "long",  # longest executed passing run in CI 2026-12-13 to 17: 221.8 s
+    timeout = "long",  # longest passing run in CI 2026-12-13 to 18: 221.8 s
     of = "daemon_test",
     args = [
         "-test.run",
@@ -710,7 +710,7 @@ _STEP_MODELS_CHAIN_DEADLINE = 2400
 # keep
 with_tools_test(
     name = "daemon_step_models_chain_test",
-    timeout = "long",  # longest executed passing run in CI 2026-12-13 to 17: 325.3 s
+    timeout = "long",  # longest passing run in CI 2026-12-13 to 18: 325.3 s
     args = [
         "$(rootpath :daemon_step_models_chain_test_inner)",
         "-test.run",

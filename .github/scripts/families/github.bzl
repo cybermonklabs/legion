@@ -14,7 +14,7 @@ def github_targets():
     # this target.
     harness_test(
         name = "gh_read_test",
-        timeout = "long",  # longest executed passing run in CI 2026-12-13 to 17: 164.5 s
+        timeout = "long",  # longest passing run in CI 2026-12-13 to 18: 164.5 s
         src = "gh-read.test.sh",
         data = native.glob(["testdata/gh-read/**"]) + [
             "check-pr-text.sh",

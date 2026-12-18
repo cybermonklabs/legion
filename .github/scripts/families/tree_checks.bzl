@@ -68,7 +68,7 @@ def tree_checks_targets():
     # (fetch-main-history.sh) made whole.
     harness_test(
         name = "check_private_names_test",
-        timeout = "long",  # longest executed passing run in CI 2026-12-13 to 17: 158.9 s
+        timeout = "long",  # longest passing run in CI 2026-12-13 to 18: 169.7 s
         src = "check-private-names.test.sh",
         data = [
             "check-pr-text.sh",
@@ -164,7 +164,7 @@ def tree_checks_targets():
     # install's inputs, and runs its Biome.
     bun_script_test(
         name = "check_biome_tree_test",
-        timeout = "moderate",  # longest executed passing run in CI 2026-12-13 to 17: 41.1 s
+        timeout = "moderate",  # longest passing run in CI 2026-12-13 to 18: 41.1 s
         command = [
             "bash",
             ".github/scripts/check-biome-tree.test.sh",
@@ -180,7 +180,7 @@ def tree_checks_targets():
     # Job test-arm64: the daemon API contract number check.
     harness_test(
         name = "check_daemon_api_contract_test",
-        timeout = "long",  # longest executed passing run in CI 2026-12-13 to 17: 215.7 s
+        timeout = "long",  # longest passing run in CI 2026-12-13 to 18: 215.7 s
         src = "check-daemon-api-contract.test.sh",
         data = [
             "check-daemon-api-contract.sh",
@@ -239,7 +239,7 @@ def tree_checks_targets():
     # the names census and the editor import check are targets of //packages/dispatch.
 
     # One timeout for every check of the loop: moderate, as the slowest of them
-    # (check_release_credentials) ran 77.3 s at most in CI's executed passing runs of 2026-12-13 to 17.
+    # (check_release_credentials) ran 77.3 s at most in CI's passing runs of 2026-12-13 to 18.
     for name, command in _TREE_CHECKS.items():
         tool_harness_test(
             name = name,
@@ -250,7 +250,7 @@ def tree_checks_targets():
             tools = ["pyyaml"],
         )
 
-    # check_ci_images_tree's longest executed passing run in CI, 2026-12-13 to 17, was 45.5 s, so it
+    # check_ci_images_tree's longest passing run in CI, 2026-12-13 to 18, was 45.5 s, so it
     # takes moderate; the others' were at most 22.0 s (check_kept_for_one_release), so short.
     for name, command in _CHECKOUT_CHECKS.items():
         harness_test(
@@ -370,7 +370,7 @@ def tree_checks_targets():
     # whole tree peaked at 2.8 GB on an arm runner (run 49608249571, job 152772040538).
     harness_test(
         name = "shellcheck_changed",
-        timeout = "eternal",  # longest executed passing run in CI 2026-12-13 to 17: 730.7 s
+        timeout = "eternal",  # longest passing run in CI 2026-12-13 to 18: 730.7 s
         src = "with-legion-base.sh",
         args = [
             "BASE",

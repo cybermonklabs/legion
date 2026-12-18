@@ -32,7 +32,7 @@ go_library(
 
 go_test(
     name = "appauth_test",
-    timeout = "moderate",  # longest executed passing run in CI 2026-12-13 to 17: 46.4 s
+    timeout = "moderate",  # longest passing run in CI 2026-12-13 to 18: 46.4 s
     srcs = [
         "appauth_test.go",
         "bundle_directory_test.go",

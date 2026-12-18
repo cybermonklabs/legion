@@ -132,7 +132,7 @@ _CIPHERD_BINARIES = [
 
 go_test(
     name = "cipherd_test",
-    timeout = "long",  # longest executed passing run in CI 2026-12-13 to 17: 173.0 s
+    timeout = "long",  # longest passing run in CI 2026-12-13 to 18: 173.0 s
     srcs = [
         "account_powers_test.go",
         "airlock_cluster_ranges_test.go",
@@ -387,7 +387,7 @@ go_test(
 # keep
 go_tagged_test(
     name = "cipherd_multiprocess_test",
-    timeout = "long",  # longest executed passing run in CI 2026-12-13 to 17: 190.6 s
+    timeout = "long",  # longest passing run in CI 2026-12-13 to 18: 190.6 s
     of = "cipherd_test",
     check = "//packages/envoy/scripts:database_skips_check",
     deadline = 1200,

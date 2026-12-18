@@ -105,7 +105,7 @@ go_library(
 
 go_test(
     name = "storetest_test",
-    timeout = "long",  # longest executed passing run in CI 2026-12-13 to 17: 204.1 s
+    timeout = "long",  # longest passing run in CI 2026-12-13 to 18: 204.1 s
     srcs = [
         "admin_late_test.go",
         "built_test.go",
@@ -208,7 +208,7 @@ go_test_part(
 # keep
 go_test_part(
     name = "storetest_alone_test",
-    timeout = "moderate",  # longest executed passing run in CI 2026-12-13 to 17: 100.6 s
+    timeout = "moderate",  # longest passing run in CI 2026-12-13 to 18: 100.6 s
     of = "storetest_test",
     args = [
         "-test.skip",

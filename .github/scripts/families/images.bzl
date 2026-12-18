@@ -135,7 +135,7 @@ def images_targets():
     # its context trees from, bazel/tree-aggregates.sh and bazel/go/defs.bzl.
     tool_harness_test(
         name = "check_image_trigger_paths_test",
-        timeout = "long",  # longest executed passing run in CI 2026-12-13 to 17: 269.9 s
+        timeout = "long",  # longest passing run in CI 2026-12-13 to 18: 270.1 s
         src = "check-image-trigger-paths.test.sh",
         data = [
             "check-image-trigger-paths.sh",
@@ -225,6 +225,7 @@ def images_targets():
     # Job test-arm64: the tool copy filler. A stand-in registry on 127.0.0.1 takes the copies.
     harness_test(
         name = "mirror_ci_tools_test",
+        timeout = "moderate",  # longest passing run in CI 2026-12-13 to 18: 38.2 s
         src = "mirror-ci-tools.test.sh",
         data = [
             "ci-tools.sh",
@@ -264,7 +265,7 @@ def images_targets():
     # teardown.
     tool_harness_test(
         name = "check_action_pins_test",
-        timeout = "moderate",  # longest executed passing run in CI 2026-12-13 to 17: 35.2 s
+        timeout = "moderate",  # longest passing run in CI 2026-12-13 to 18: 35.2 s
         src = "check-action-pins.test.sh",
         data = [
             "check-action-pins.sh",
@@ -313,7 +314,7 @@ def images_targets():
     # includes workflow-run-pages.jq.
     harness_test(
         name = "dispatch_worker_image_test",
-        timeout = "moderate",  # longest executed passing run in CI 2026-12-13 to 17: 65.3 s
+        timeout = "moderate",  # longest passing run in CI 2026-12-13 to 18: 65.3 s
         src = "dispatch-worker-image.test.sh",
         data = native.glob(["testdata/dispatch-worker-image/**"]) + [
             "dispatch-worker-image.sh",

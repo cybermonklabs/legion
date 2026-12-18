@@ -108,7 +108,7 @@ go_library(
 
 go_test(
     name = "delivery_test",
-    timeout = "eternal",  # longest executed passing run in CI 2026-12-13 to 17: 476.6 s
+    timeout = "eternal",  # longest passing run in CI 2026-12-13 to 18: 476.6 s
     srcs = [
         "agents_test.go",
         "apply_rows_since_test.go",

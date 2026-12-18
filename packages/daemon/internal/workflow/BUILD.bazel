@@ -140,7 +140,7 @@ go_library(
 
 go_test(
     name = "workflow_test",
-    timeout = "eternal",  # longest executed passing run in CI 2026-12-13 to 17: 650.3 s
+    timeout = "eternal",  # longest passing run in CI 2026-12-13 to 18: 728.0 s
     srcs = [
         "accepted_child_handover_test.go",
         "accepted_parent_test.go",

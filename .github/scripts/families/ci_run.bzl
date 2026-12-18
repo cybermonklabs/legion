@@ -64,6 +64,7 @@ def ci_run_targets():
     # embeds, checked against its sha256.
     harness_test(
         name = "ci_run_reading_test",
+        timeout = "moderate",  # longest passing run in CI 2026-12-13 to 18: 49.4 s
         src = "//bazel/sh:python-unittest.sh",
         args = [
             ".github/scripts",
@@ -146,6 +147,7 @@ def ci_run_targets():
     # a shallow one.
     harness_test(
         name = "edited_migrations_base_test",
+        timeout = "moderate",  # longest passing run in CI 2026-12-13 to 18: 42.8 s
         src = "edited-migrations-base.test.sh",
         data = [
             "edited-migrations-base.sh",
@@ -233,7 +235,7 @@ def ci_run_targets():
     # remote).
     harness_test(
         name = "workflow_expressions_test",
-        timeout = "moderate",  # longest executed passing run in CI 2026-12-13 to 17: 44.7 s
+        timeout = "moderate",  # longest passing run in CI 2026-12-13 to 18: 44.7 s
         src = "workflow-expressions.test.sh",
         data = [
             "edited-migrations-base.sh",
@@ -269,7 +271,7 @@ def ci_run_targets():
     # and a fake bazel-diff over a scratch git repository.
     harness_test(
         name = "ci_targets_test",
-        timeout = "long",  # longest executed passing run in CI 2026-12-13 to 17: 190.8 s
+        timeout = "long",  # longest passing run in CI 2026-12-13 to 18: 190.8 s
         src = "ci-targets/targets.test.sh",
         data = [
             "ci-targets/impacted.sh",

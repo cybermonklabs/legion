@@ -77,7 +77,7 @@ _DELIVERY_OMP = [
 # it, as every target that uses Docker does.
 bun_test(
     name = "bun_test",
-    timeout = "eternal",  # longest executed passing run in CI 2026-12-13 to 17: 602.6 s
+    timeout = "eternal",  # longest passing run in CI 2026-12-13 to 18: 602.6 s
     srcs = glob(
         ["**/*.test.ts"],
         exclude = _ANSWERS_OMP + _DELIVERY_OMP,
@@ -98,7 +98,7 @@ bun_test(
 # a model request: people's answers, stale asks, the ask self-check and the dispatch-first skill.
 bun_test(
     name = "bun_test_answers_omp",
-    timeout = "eternal",  # longest executed passing run in CI 2026-12-13 to 17: 664.5 s
+    timeout = "eternal",  # longest passing run in CI 2026-12-13 to 18: 664.5 s
     srcs = _ANSWERS_OMP,
     before = _SAME_TEST_SCRIPT + GEN_API,
     data = _SUITE_DATA,
@@ -115,7 +115,7 @@ bun_test(
 # `nats` package before it, as envoy.test.ts does; this lane holds no such file.
 bun_test(
     name = "bun_test_delivery_omp",
-    timeout = "eternal",  # longest executed passing run in CI 2026-12-13 to 17: 679.3 s
+    timeout = "eternal",  # longest passing run in CI 2026-12-13 to 18: 679.3 s
     srcs = _DELIVERY_OMP,
     before = _SAME_TEST_SCRIPT + GEN_API,
     data = _SUITE_DATA,
@@ -131,7 +131,7 @@ bun_test(
 # Job test-x86_64: the typecheck (`bun run typecheck`: contracts' gen-api.ts, then tsc).
 bun_script_test(
     name = "typecheck",
-    timeout = "moderate",  # longest executed passing run in CI 2026-12-13 to 17: 89.0 s
+    timeout = "moderate",  # longest passing run in CI 2026-12-13 to 18: 89.0 s
     data = _TEST_DATA + glob(["**/*.test.ts"]) + [
         "//packages/contracts:api_documents",
     ],
@@ -175,7 +175,7 @@ _STALL_ENV = {
 # route-answers, so the copy assembles the API document first, as for bun_test (GEN_API).
 bun_test(
     name = "bun_test_stall",
-    timeout = "moderate",  # longest executed passing run in CI 2026-12-13 to 17: 56.5 s
+    timeout = "moderate",  # longest passing run in CI 2026-12-13 to 18: 56.5 s
     srcs = ["extensions/envoy.test.ts"],
     before = GEN_API,
     bun_args = [
@@ -200,7 +200,7 @@ bun_test(
 # extensions/role-topics.test.ts, as bun_test_stall runs envoy.test.ts).
 bun_test(
     name = "bun_test_role_topics",
-    timeout = "moderate",  # longest executed passing run in CI 2026-12-13 to 17: 47.5 s
+    timeout = "moderate",  # longest passing run in CI 2026-12-13 to 18: 47.5 s
     srcs = ["extensions/role-topics.test.ts"],
     bun_args = ["extensions/role-topics.test.ts"],
     data = _STALL_DATA,
@@ -224,7 +224,7 @@ bun_test(
 # LEGION_E2E_ENVOY_STACK nor LEGION_E2E_DISPATCH_STACK, only LEGION_ENVOY_STACK_BIN.
 bun_script_test(
     name = "smoke_role_takeover",
-    timeout = "long",  # longest executed passing run in CI 2026-12-13 to 17: 163.9 s
+    timeout = "long",  # longest passing run in CI 2026-12-13 to 18: 163.9 s
     command = [
         "bash",
         "packages/pi-envoy/scripts/smoke-role-takeover.sh",

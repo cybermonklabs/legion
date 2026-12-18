@@ -183,7 +183,7 @@ def release_targets():
     # that read-only, so no-sandbox, as check_legion_release_paths_test above.
     harness_test(
         name = "release_build_legion_test",
-        timeout = "moderate",  # longest executed passing run in CI 2026-12-13 to 17: 33.7 s
+        timeout = "moderate",  # longest passing run in CI 2026-12-13 to 18: 33.7 s
         src = "release-build-legion.test.sh",
         data = [
             "release-build-legion.sh",
@@ -310,7 +310,7 @@ def release_targets():
     # no-sandbox, requires-network. Its data are the files the step reads, legion's Go among them.
     harness_test(
         name = "check_legion_release_paths",
-        timeout = "moderate",  # longest executed passing run in CI 2026-12-13 to 17: 35.3 s
+        timeout = "moderate",  # longest passing run in CI 2026-12-13 to 18: 35.3 s
         src = "check-legion-release-paths.sh",
         checkout = True,
         data = _RELEASE_PUSH + [
