@@ -360,7 +360,9 @@ func serveInbox(conn net.Conn, events chan<- event, stop <-chan struct{}, clock 
 				Turn   string   `json:"turn"`
 				WaitMS *int64   `json:"wait_ms"`
 				Reads  []string `json:"reads"`
-				Reason string   `json:"reason"`
+				// WaitingCode is a waiting line's reason: its client's code for why the frame waits,
+				// such as undecided_input (waitingUndecided).
+				WaitingCode string `json:"reason"`
 			}
 			answer := make(chan InboxAnswer, 1)
 			var request event
@@ -415,7 +417,7 @@ func serveInbox(conn net.Conn, events chan<- event, stop <-chan struct{}, clock 
 			case d.Kind == "waiting" && (d.ID == "" || d.UUID == ""):
 				refusal = "an inbox waiting line needs an id and a uuid"
 			case d.Kind == "waiting":
-				waiting = &announcedFrame{d: delivery{id: d.ID, uuid: d.UUID, legacy: d.LegacyUUID, message: d.Message, queuedAt: waitStartOf(d.WaitStart)}, undecided: d.Reason == waitingUndecided}
+				waiting = &announcedFrame{d: delivery{id: d.ID, uuid: d.UUID, legacy: d.LegacyUUID, message: d.Message, queuedAt: waitStartOf(d.WaitStart)}, undecided: d.WaitingCode == waitingUndecided}
 			default:
 				refusal = "the bridge reads no inbox line of kind " + d.Kind
 			}
