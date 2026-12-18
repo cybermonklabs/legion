@@ -8,9 +8,10 @@ Today: `controllerHolds` answers a routine wait while no controller session is r
 and no person is told.
 
 The plant: a notice to the controller while the controller has no holder waits, unpublished, with
-no keep. It breaks `NoticeReachesSomeone` clause 3: the raise moves it nowhere, where the model
+no keep. It breaks `NoticeReachesSomeone` clause 4: the raise moves it nowhere, where the model
 writes it into the outage item at once (R42: "A notice the controller itself cannot take goes to the
-project's outage item").
+project's outage item"). `refutes` proves that the plant breaks clause 4 at this raise, and
+`control` that the model meets the same instance of it.
 -/
 
 namespace Notice.Faults.C1NoControllerWaits
@@ -28,9 +29,30 @@ def step : StepFn := rules.step
 
 def raise : Event := .raise 1 .controller .plain 1
 
-example : ¬ MovesOn 1 .controller .plain (step l State.init raise).2 ∧
+/-- Clause 4 fails for the plant at the raise of a notice to the controller with none registered:
+the controller cannot take the notice after the step, and the step moves it nowhere. -/
+theorem refutes : ¬ NoticeReachesSomeone step := by
+  intro h
+  exact absurd (h.2.2.2.1 l State.init 1 .controller .plain 1 (by decide) (by decide)) (by decide)
+
+/--
+info: 'Notice.Faults.C1NoControllerWaits.refutes' depends on axioms: [propext]
+-/
+#guard_msgs in #print axioms refutes
+
+/-- The model meets the same instance of clause 4: the controller cannot take the notice, and the
+step writes it into the outage item. The plant keeps it and writes nothing. -/
+theorem control : ¬ MayWait (Notice.step l State.init raise).1 .controller .plain ∧
+    MovesOn 1 .controller .plain (Notice.step l State.init raise).2 ∧
+    (Notice.step l State.init raise).2 = [.outage 1] ∧
     ¬ MayWait (step l State.init raise).1 .controller .plain ∧
-    find 1 (step l State.init raise).1.notices ≠ none ∧
-    (Notice.step l State.init raise).2 = [.outage 1] := by decide
+    ¬ MovesOn 1 .controller .plain (step l State.init raise).2 ∧
+    find 1 (step l State.init raise).1.notices ≠ none := by
+  decide
+
+/--
+info: 'Notice.Faults.C1NoControllerWaits.control' depends on axioms: [propext]
+-/
+#guard_msgs in #print axioms control
 
 end Notice.Faults.C1NoControllerWaits

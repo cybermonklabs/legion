@@ -1,0 +1,6 @@
+{
+  "id": "notice",
+  "lean": {
+    "modules": ["Cores.Notice"]
+  }
+}

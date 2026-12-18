@@ -2,6 +2,17 @@ import Cores.Notice.State
 import Cores.Notice.Step
 import Cores.Notice.Spec
 import Cores.Notice.Cases
+import Cores.Notice.Lemmas
+import Cores.Notice.Frame
+import Cores.Notice.Track
+import Cores.Notice.PerNotice
+import Cores.Notice.StepFacts
+import Cores.Notice.StepProofs
+import Cores.Notice.UpgradeProofs
+import Cores.Notice.StepTrack
+import Cores.Notice.Escalate
+import Cores.Notice.RunProofs
+import Cores.Notice.Proofs
 import Cores.Notice.Faults.F1UnheldWaits
 import Cores.Notice.Faults.F2Fence
 import Cores.Notice.Faults.F3ComingWaits
@@ -22,15 +33,22 @@ import Cores.Notice.Faults.R2KeptOnIssue
 import Cores.Notice.Faults.R3ConflictDropped
 import Cores.Notice.Faults.U1UpgradeToController
 import Cores.Notice.Faults.ObligationControllerPoint
+import Cores.Notice.Faults.StartIneligible
+import Cores.Notice.Faults.RaiseTwice
 
 /-!
-# The notice core's model, its statements and its planted faults
+# The notice core's model, its proofs and its planted faults
 
 `lake build Cores.Notice` builds every module of the notice core (INFRA-6532 R14, as LEGION aligned
 it on 2026-12-17 22:36Z; INFRA-3570 R42, spec v107): its state, events and effects
 (`Cores.Notice.State`), its step (`Cores.Notice.Step`), the statements of its guarantees
-(`Cores.Notice.Spec`), its cases for the Go core's table test (`Cores.Notice.Cases`), and its planted
-faults: nineteen of today's behaviours on daemon-cutover `8ddf85a2` (F1 to F12, C1 to C3, R1 to R3,
-U1 of `notices-read.md`), and one design LEGION decided against, the obligation table's notice row
-(`ObligationControllerPoint`). It imports nothing of the other cores' copies.
+(`Cores.Notice.Spec`), their proofs over every step and every run (`Cores.Notice.Proofs`, resting on
+`Lemmas`, `Frame`, `Track`, `PerNotice`, `StepFacts`, `StepProofs`, `UpgradeProofs`, `StepTrack`,
+`Escalate` and `RunProofs`), its cases for the Go core's table test (`Cores.Notice.Cases`), and its
+planted faults, each refuted by a statement with a control that the model meets the same instance:
+nineteen of today's behaviours on daemon-cutover `8ddf85a2` (F1 to F12, C1 to C3, R1 to R3, U1 of
+`notices-read.md`), one design LEGION decided against, the obligation table's notice row
+(`ObligationControllerPoint`), and two readings the spec forbids, so that every statement is seen to
+fail on some step (`StartIneligible` for `no_start_for_ineligible`, `RaiseTwice` for `ids_unique`).
+It imports nothing of the other cores' copies.
 -/

@@ -10,7 +10,8 @@ read is logged and dropped, and that lane has no redelivery (`notice_exceptions.
 
 The plant: Envoy's `held` answer (it took the message and no session took it yet) removes the notice
 with no effect, leaving only a report that may never come. It breaks `NoNoticeDropped` clause 1,
-where the model keeps the notice until a session takes it or its keep ends.
+where the model keeps the notice until a session takes it or its keep ends. `refutes` proves that the
+plant breaks clause 1 at this answer, and `control` that the model meets the same instance of it.
 -/
 
 namespace Notice.Faults.F11ListenerTook
@@ -26,7 +27,33 @@ def step : StepFn := rules.step
 def before : State := after [ctlUp, role1 up, .raise 1 r1 .plain 0]
 def took : Event := .result 1 1 .held 1
 
-example : find 1 (step l before took).1.notices = none ∧ (step l before took).2 = [] ∧
-    find 1 (Notice.step l before took).1.notices ≠ none := by decide
+/-- The notice `before` holds: published once to role 1, at 0. -/
+def waiting : Notice := ⟨1, r1, .plain, 0, 1, false, 0⟩
+
+/-- Clause 1 fails for the plant at the `held` answer: it removes the held notice with no session
+having taken it and with no outage write. -/
+theorem refutes : ¬ NoNoticeDropped step := by
+  intro h
+  exact absurd (h.1 l before took 1 waiting (by decide) (by decide)) (by decide)
+
+/--
+info: 'Notice.Faults.F11ListenerTook.refutes' depends on axioms: [propext]
+-/
+#guard_msgs in #print axioms refutes
+
+/-- The model meets the same instance of clause 1: it keeps the notice at its recipient. The plant
+removes it and writes nothing. -/
+theorem control : find 1 before.notices = some waiting ∧
+    (find 1 (Notice.step l before took).1.notices = none →
+      Ends waiting took (Notice.step l before took).2) ∧
+    find 1 (Notice.step l before took).1.notices = some waiting ∧
+    (Notice.step l before took).2 = [] ∧
+    find 1 (step l before took).1.notices = none ∧ (step l before took).2 = [] := by
+  decide
+
+/--
+info: 'Notice.Faults.F11ListenerTook.control' depends on axioms: [propext]
+-/
+#guard_msgs in #print axioms control
 
 end Notice.Faults.F11ListenerTook
