@@ -1005,10 +1005,12 @@ describe("the session's ledger", () => {
 });
 
 describe("each write method", () => {
-  /** A write route of each method, each one a named `dispatch` command also sends. */
+  /** A write route of each method, and the default repository's PUT, each one a named `dispatch`
+   *  command also sends. */
   const WRITES = [
     ["POST", "/api/v1/issues/ACME-1/comments"],
     ["PUT", `/api/v1/asks/01234567-0000-4000-8000-000000000001/followers/${SESSION}`],
+    ["PUT", "/api/v1/projects/ACME/default-repository"],
     ["PATCH", "/api/v1/issues/ACME-1"],
     ["DELETE", "/api/v1/issues/ACME-1/claim"],
   ] as const;
