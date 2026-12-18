@@ -467,11 +467,13 @@ func (l *listenerSender) requireGitHubRedelivery(t *testing.T) {
 
 // requireIdempotencyControl is the control of the daemon's route: the daemon's state message,
 // sent with an idempotency_key in place of its dedupe key, is stored once, and its second send is
-// answered duplicate, with the first send's envelope, and stores nothing; the case's rows do not
-// change, since both are the case's events again. The key has the shape the shared transport mints
-// (32 hex digits, id.New), the one under which the route's publish.<key> names the message
-// (contracts.MintedDedupeKeyPattern); a key of another shape gets the envelope's event_id as its
-// message id, and is stored at each send.
+// answered duplicate and stores nothing, so the stream holds one message under the key the route
+// minted, publish.<key>; the case's rows do not change, since both are the case's events again.
+// The key has the shape the shared transport mints (32 hex digits, id.New), the one under which
+// publish.<key> names the message (contracts.MintedDedupeKeyPattern); a key of another shape gets
+// the envelope's event_id as its message id, and is stored at each send. The duplicate's answer
+// carries the envelope the route built, not the held copy: a publish that names no source session
+// may not read another request's copy (requestSender.mayRead).
 func (l *listenerSender) requireIdempotencyControl(t *testing.T, store *telemetrytest.Store) {
 	t.Helper()
 	loaded, err := telemetrytest.LoadCase(filepath.Join(eventStoreCases, "daemon-state"))
@@ -479,7 +481,8 @@ func (l *listenerSender) requireIdempotencyControl(t *testing.T, store *telemetr
 		t.Fatal(err)
 	}
 	publish := loaded.Publishes[0]
-	body := publishRequest(t, publish, id.New())
+	key := id.New()
+	body := publishRequest(t, publish, key)
 	subjects := []string{publish.Topic}
 	var answered []listenerwire.PublishResponse
 	var stored []uint64
@@ -498,9 +501,17 @@ func (l *listenerSender) requireIdempotencyControl(t *testing.T, store *telemetr
 	}
 	t.Logf("control: the state message under one idempotency_key: the first send answered duplicate %t and stored %d (event id %s), the second duplicate %t and stored %d (event id %s)",
 		answered[0].Duplicate, stored[0], answered[0].EventID, answered[1].Duplicate, stored[1], answered[1].EventID)
-	if answered[0].Duplicate || stored[0] != 1 || !answered[1].Duplicate || stored[1] != 0 || answered[1].EventID != answered[0].EventID {
-		t.Errorf("control: under one idempotency_key the sends answered duplicate %t then %t and stored %d then %d, with event ids %s and %s; want false then true, 1 then 0, and the first send's envelope twice: the route mints publish.<key>, which the stream holds for its duplicate window",
-			answered[0].Duplicate, answered[1].Duplicate, stored[0], stored[1], answered[0].EventID, answered[1].EventID)
+	var minted []string
+	for _, message := range streamMessages(t, store.JS, bus.Stream) {
+		var envelope contracts.Envelope
+		if json.Unmarshal(message.Data, &envelope) == nil && message.Subject == publish.Topic && envelope.DedupeKey == bus.PublishDedupePrefix+key {
+			minted = append(minted, envelope.EventID)
+		}
+	}
+	t.Logf("control: the stream holds %d messages under %s%s: %v", len(minted), bus.PublishDedupePrefix, key, minted)
+	if answered[0].Duplicate || stored[0] != 1 || !answered[1].Duplicate || stored[1] != 0 || len(minted) != 1 {
+		t.Errorf("control: under one idempotency_key the sends answered duplicate %t then %t and stored %d then %d, and the stream holds %d messages under %s%s; want false then true, 1 then 0, and one: the route mints publish.<key>, which the stream holds for its duplicate window",
+			answered[0].Duplicate, answered[1].Duplicate, stored[0], stored[1], len(minted), bus.PublishDedupePrefix, key)
 	}
 	store.Settle(t)
 	loaded.Check(t, store)
