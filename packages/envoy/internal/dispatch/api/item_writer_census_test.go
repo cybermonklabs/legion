@@ -203,7 +203,7 @@ var itemRowWriters = map[string]map[string]string{
 		"makeTable": upkeepProofException,
 	},
 	"internal/dispatch/indexupkeep/upkeeptest/cases_guards.go":  {"caseE": upkeepProofException},
-	"internal/dispatch/indexupkeep/upkeeptest/cases_release.go": {"caseG": upkeepProofException},
+	"internal/dispatch/indexupkeep/upkeeptest/cases_release.go": {"caseG": upkeepProofException, "deadlockRun": upkeepProofException},
 	"internal/dispatch/indexupkeep/upkeeptest/cases_tools.go":   {"consumeXIDs": upkeepProofException},
 	"internal/dispatch/refs/comment_nodes.go": {
 		"Queue": "the owner lock of every comment it names, which each of its callers takes before it " +
@@ -711,7 +711,7 @@ var itemRowLockNoRow = map[string]map[string]string{
 		"makeTable": itemRowNoOwnerLock,
 	},
 	"internal/dispatch/indexupkeep/upkeeptest/cases_guards.go":  {"caseE": itemRowNoOwnerLock},
-	"internal/dispatch/indexupkeep/upkeeptest/cases_release.go": {"caseG": itemRowNoOwnerLock},
+	"internal/dispatch/indexupkeep/upkeeptest/cases_release.go": {"caseG": itemRowNoOwnerLock, "deadlockRun": itemRowNoOwnerLock},
 	"internal/dispatch/indexupkeep/upkeeptest/cases_tools.go":   {"consumeXIDs": itemRowNoOwnerLock},
 	"internal/dispatch/refs/rebuild.go": {
 		"RebuildAll": itemRowNoOwnerLock,

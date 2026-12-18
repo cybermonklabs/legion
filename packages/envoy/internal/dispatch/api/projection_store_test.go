@@ -638,6 +638,7 @@ var runtimeTableSites = map[string]runtimeTableSite{
 	"packages/envoy/internal/dispatch/indexupkeep/upkeeptest/cases.go#upkeeptest.Harness.caseB: insert into qualified(name)":                 {},
 	"packages/envoy/internal/dispatch/indexupkeep/upkeeptest/cases_guards.go#upkeeptest.Harness.caseE: update qualified(t.name)":             {},
 	"packages/envoy/internal/dispatch/indexupkeep/upkeeptest/cases_release.go#upkeeptest.Harness.caseG: insert into name":                    {},
+	"packages/envoy/internal/dispatch/indexupkeep/upkeeptest/cases_release.go#upkeeptest.Harness.deadlockRun: insert into name":              {},
 	"packages/envoy/internal/dispatch/indexupkeep/upkeeptest/cases_tools.go#upkeeptest.Harness.consumeXIDs: insert into qualified(\"xids\")": {},
 	// Case c of the same proof writes rows of the partitions of public.meaning_vectors it makes under
 	// project keys no project holds (upkeeptest's partition), each named at run time:
