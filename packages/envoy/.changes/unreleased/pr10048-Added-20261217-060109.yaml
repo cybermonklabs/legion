@@ -5,4 +5,4 @@ body: |-
   caller who sees the issue's project, and otherwise only known and has_issue.
 time: 2026-12-17T06:01:09Z
 custom:
-  Issue: merge-bot-left-out-rank
+  Issue: pr10048

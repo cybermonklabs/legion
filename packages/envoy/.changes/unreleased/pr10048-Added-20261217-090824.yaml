@@ -6,4 +6,4 @@ body: |-
   pass_at is a pod's clock.
 time: 2026-12-17T09:08:24Z
 custom:
-  Issue: merge-bot-group-judgement
+  Issue: pr10048
