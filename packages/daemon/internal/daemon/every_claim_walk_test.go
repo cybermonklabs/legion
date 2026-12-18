@@ -83,7 +83,7 @@ func TestEveryWalkOfAnIssuesClaimsReachesASecondClaimOfARole(t *testing.T) {
 		{"pause.StopRow names the second claim of a role in its pause_stop row", pauseStopRowReachesSecondClaim},
 		{"retireLook names the claim that works the check's step in its retire_look row", retireLookReachesSecondClaim},
 		{"retireUnstartedOfLeftIssue retires the second unstarted claim of a role of a left issue", retireUnstartedReachesSecondClaim},
-		{"removeWorkspace waits while the second claim of a role is not retired", removeWorkspaceWaitsForSecondClaim},
+		{"removeWorkspace waits while the second claim of a role runs", removeWorkspaceWaitsForSecondClaim},
 		{"removeTaskCopy waits while the second claim of a role holds a delivery on the task's branch", removeTaskCopyWaitsForSecondClaim},
 		{"projectPause.Paused asks the stop of the second claim of a role the pause's transaction missed", pauseCatchUpReachesSecondClaim},
 	} {
@@ -320,10 +320,12 @@ func retireLookReachesSecondClaim(t *testing.T) {
 }
 
 // removeWorkspaceWaitsForSecondClaim seeds a lingering tree whose child holds two implementer
-// claims — the role's own, retired, and a numbered agent's, still running — and checks that the
-// workspace removal's guard (removeWorkspace, claimsOfIssue) waits while the second claim is not
-// retired and removes nothing. A guard narrowed to the role's own claim would see only the retired
-// own claim and remove the workspace while the second runs.
+// claims — the role's own, its session ended by the close, and a numbered agent's, still running —
+// and checks that the workspace removal's guard (removeWorkspace, claimsOfIssue) waits while the
+// second claim runs and removes nothing. Under the claim words the guard waits for each claim that
+// runs a process (supervise.Claim.RunsNothing), so a queued claim, which runs none, does not hold
+// the workspace. A guard narrowed to the role's own claim would see only the own claim, which runs
+// nothing, and remove the workspace while the second runs.
 func removeWorkspaceWaitsForSecondClaim(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -347,10 +349,10 @@ func removeWorkspaceWaitsForSecondClaim(t *testing.T) {
 		t.Fatalf("create own claim: %v", err)
 	}
 	if err := ownM.Handle(ctx, supervise.RequestTreeClose{Claim: own}); err != nil {
-		t.Fatalf("retire own claim: %v", err)
+		t.Fatalf("end own claim's session: %v", err)
 	}
 	second := secondAgentToken(t, child, claim.RoleImplementer)
-	if _, _, err := sup.Create(ctx, supervise.Claim{Token: second, Project: "legion", Tree: root, Issue: child, Role: claim.RoleImplementer, State: supervise.StateQueued}, ""); err != nil {
+	if _, _, err := sup.Create(ctx, supervise.Claim{Token: second, Project: "legion", Tree: root, Issue: child, Role: claim.RoleImplementer, State: supervise.StateIdle}, ""); err != nil {
 		t.Fatalf("create second claim: %v", err)
 	}
 	removals := 0
@@ -360,7 +362,7 @@ func removeWorkspaceWaitsForSecondClaim(t *testing.T) {
 	payload := record.WorkspaceRemove{Linger: 4, Tree: root}
 	err = runner.removeWorkspace(ctx, mustOutboxRow(t, child, payload, now), payload)
 	if !errors.Is(err, wait.ErrWaiting) {
-		t.Fatalf("removeWorkspace = %v, want it to wait for the second claim %s to be retired", err, second)
+		t.Fatalf("removeWorkspace = %v, want it to wait while the second claim %s runs", err, second)
 	}
 	if removals != 0 {
 		t.Fatalf("the workspace was removed %d times while the second claim runs, want none", removals)
