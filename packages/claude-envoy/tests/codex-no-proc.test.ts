@@ -1,8 +1,9 @@
 // The Codex plugin's reads of a process on a host with no /proc (macOS), run on any host by
 // pointing `processReads` at a directory that is no /proc and at a stand-in `ps`: the start and the
-// arguments `ps` gives, a `ps` that does not answer in the time a hook has, one that cannot run,
-// a spawn that fails (`ENOENT`, `EAGAIN`, `EMFILE`) where the server reads without a deadline, the
-// owner probe, and the `SessionStart` hook's budget against Codex's timeout.
+// arguments `ps` gives, the line a real `ps` printed of arguments one of which holds blanks, a `ps`
+// that does not answer in the time a hook has, one that cannot run, a spawn that fails (`ENOENT`,
+// `EAGAIN`, `EMFILE`) where the server reads without a deadline, the owner probe, and the
+// `SessionStart` hook's budget against Codex's timeout.
 
 import { afterEach, beforeAll, describe, expect, test } from "bun:test"
 import { chmodSync, existsSync, readFileSync, writeFileSync } from "node:fs"
@@ -22,6 +23,21 @@ import { processReads, processStarted, processStartedLater } from "../src/sessio
 import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
 
 const packageRoot = resolve(import.meta.dir, "..")
+
+/**
+ * What `ps -o args=` printed for the two processes of codex-session.test.ts's row "Codex's shared
+ * app server is told apart from a codex process of its own", in a gVisor pod whose `/usr/bin/ps` is
+ * procps-ng 4.0.4. Each process was started with the row's arguments, read from that file, and its
+ * line read with `LC_ALL=C TZ=UTC /usr/bin/ps -o args= -p <pid>` (the environment `ps` runs in
+ * here) once `/proc/<pid>/cmdline` listed those arguments.
+ */
+const PS_ARGS: {
+  readonly captures: Readonly<
+    Record<"sharedAppServer" | "ownProcess", { readonly argv: string[]; readonly stdout: string }>
+  >
+} = JSON.parse(
+  readFileSync(join(import.meta.dir, "fixtures", "ps", "procps-ng-4.0.4-args.json"), "utf8"),
+)
 const root = temporaryDirectory("codex-no-proc")
 /** Where the hook's preload goes: Bun loads it as a module. */
 const moduleRoot = temporaryDirectory("codex-no-proc-preload", { root: bunModuleRoot() })
@@ -143,6 +159,27 @@ describe("with no /proc, the server's read of a process", () => {
       await holder.exited
       // ESRCH clears this owned pid's cached start without affecting another file's process.
       serverAlive({ pid: holder.pid, started: null })
+    }
+  })
+})
+
+describe("with no /proc, the line ps printed of a process's arguments", () => {
+  test("tells the shared app server from a process of its own where an argument before app-server holds blanks", async () => {
+    const { sharedAppServer: shared, ownProcess: own } = PS_ARGS.captures
+    // The line joins the arguments with blanks, so the shell's script reads as three words.
+    expect(shared.stdout).toBe(`${shared.argv.join(" ")}\n`)
+    expect(own.stdout).toBe(`${own.argv.join(" ")}\n`)
+    for (const [capture, isShared] of [
+      [shared, true],
+      [own, false],
+    ] as const) {
+      const printed = join(root, `ps-args-${isShared}`)
+      writeFileSync(printed, capture.stdout)
+      noProc(
+        standInPs(`ps-prints-${isShared}`, `case "$2" in args=) cat ${shellWord(printed)} ;; esac`),
+      )
+      expect(sharedAppServer(process.pid, 60_000)).toBe(isShared)
+      expect(await sharedAppServerLater(process.pid)).toBe(isShared)
     }
   })
 })
