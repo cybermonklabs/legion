@@ -69,15 +69,13 @@ their step lists rather than sharing one - they are kept textually identical whe
 same, so a reader can diff them.
 
 That reason is a composite action's, and not a script's: a step that calls a script keeps its
-own timeout-minutes. So a body the shard and alone jobs really share is a script, written
+own timeout-minutes. So a body the shard and alone legs really share is a script, written
 once and called from both, and that script's head is where what it does and why is written
-down. There are two: .github/scripts/dispatch-browser-samples.sh for the memory and CPU
-sampler and its two readings, and .github/scripts/dispatch-browser-postgres.sh for the
-reading of the stacks' PostgreSQL, which stood as a copy in each job's own step list until a
-review read the two together. Two more stood beside them, the Playwright install and the key
-its apt archive cache was restored under: those two jobs run in the image this repository
-builds now, which carries the three browsers and every host package they need, so both of
-those scripts are gone with the steps that called them (dispatch://INFRA-1443).
+down: .github/scripts/dispatch-browser-samples.sh, the memory and CPU sampler and its two
+readings, which each leg's suite script starts and reads back. The Playwright install and the
+key its apt archive cache was restored under stood beside it: those two jobs run in the image
+this repository builds now, which carries the three browsers and every host package they need,
+so both of those scripts are gone with the steps that called them (dispatch://INFRA-1443).
 
 The budget rule every job and step of dispatch-browser.yaml follows, this file being where it is written down now
 that ci.yaml's dispatch job is gone: a step's budget is its measured maximum plus 15 per cent,
@@ -496,23 +494,6 @@ It runs `build:dispatch`, the contracts entries Dispatch imports and no other.
 subpath the dashboard and the proof editor import, so it compiles no contracts module Dispatch does not import.
 packages/dispatch's `build:contracts` runs the same `build:dispatch`.
 
-## Shard Postgres
-
-What the stacks' databases are, and who runs them, read from the same binaries they use
-and before they use them: packages/dispatch/e2e/harness-postgres.ts runs `initdb` once
-per run and copies the data directory per stack, and the script starts one of those
-clusters and asks it. The suite's own stacks leave nothing behind to read afterwards,
-since the run stops them and loses their data directories when it ends
-(e2e/global-teardown.ts), so the server version and the extension this job's image
-carries are recorded here or nowhere. It also prints the `id` this job's steps run as,
-which is what initdb stands or falls on, and times what the provider costs, which is the
-figure harness-postgres.ts records for itself.
-
-One script, .github/scripts/dispatch-browser-postgres.sh, called from the alone job's step of
-this name. The shard job no longer runs it: each real group target starts its own stacks.
-Its head says what each line it prints is for. The argument is the job's stack count, so the
-copy time it prints is that job's own.
-
 ## File store
 
 The file store the browser suite uploads through: the server runs with
@@ -897,13 +878,20 @@ job's machine cannot hold one still enough to measure. A fourth leg, `chromium-b
 of this job for a reason of its own, which
 .github/ci-notes/dispatch-browser.md#bus-leg gives.
 
-Its steps are the shard job's, with three differences - one worker rather than four, the
-Playwright command of .github/scripts/dispatch-browser-alone-suite.sh, and no file store on the machine - and their commands are kept
-the same everywhere else, so the two can be diffed; the two bodies that are really shared
-are scripts both jobs call, the sampler and the PostgreSQL reading, which is part of what
-keeps them so. They are not one composite action for the reason this file's head gives.
-The container, the `sh -e {0}` rule and the `env:` rule of the shard job's head hold here
-too, and so do their reasons.
+Its target, `//packages/dispatch:e2e_<project>`, runs .github/scripts/dispatch-browser-alone-suite.sh
+in the sandbox through bazel/bun/runner.sh, in a copy of its declared files with the declared
+install, and builds the API documents and contracts' dist there first, as the host browser targets
+do ([alone contracts](#alone-contracts)). Its browsers are the image's, under the
+PLAYWRIGHT_BROWSERS_PATH the container sets, and the image's digest and options are in every
+test-browser leg's key (.github/ci-notes/ci-job-test-browser.md#the-browser-runtime-inputs); its
+stack's Postgres is the declared PostgreSQL 18 tree ([alone Postgres](#alone-postgres)); its
+Playwright run goes through e2e/own-network.sh with the declared unshare and ip; and it writes
+everything it keeps under its undeclared outputs. So it carries no `no-sandbox`, is no `external`
+test, and a run whose inputs did not change takes its result from the cache, as a shard target's
+may. The suite's run differs from a shard's in one worker rather than four and no file store on
+the machine; the body both really share is the sampler, a script both suite scripts call. They are
+not one composite action for the reason this file's head gives. The container and the
+`sh -e {0}` rule of the shard job's head hold here too, and so do their reasons.
 
 ## Alone budget
 
@@ -980,6 +968,10 @@ still that 141 s.
 The browser step was the one step of this job that carried a budget, so the job's budget was
 that budget, then 180 s, plus the maxima above of every step without one, which summed to
 137 s: 180 + 137 = 317 s, 5 min 17 s, rounded up to 6 minutes.
+The job no longer runs `./.github/actions/setup-bun`, `bun install --frozen-lockfile`, the
+PostgreSQL reading or "What the run left behind", and runs "Restore the leg's test outputs"
+instead, which copies what its target left under test.outputs; their figures stay in the sums
+below, an upper bound, until the job's own runs are read again.
 
 The shard job's note "THE IMAGE PULL, AT A BUSY HOUR" holds here too, and its leg is this
 job's: in run 44213916667 alone (chromium-alone) spent 355 s pulling the image, and the
@@ -1042,9 +1034,12 @@ bound 113 s, so a row that spends more than that on missed deadlines ends the le
 step, which fails by name.
 
 The job's sum counts the longest leg's browser step, chromium-alone's 480 s, the 433 s above for
-the steps without a budget and the three steps before the browser step at their maxima, 32, 32
-and 296 s ([the Bazel steps' section](#bazel-budgets)): 1,273 s, 21 min 13 s, 47 s under the job's
-ceiling of 22 minutes. Each leg's browser step fires first.
+the steps without a budget and the two steps before the browser step at their maxima, 32 and 296 s
+([the Bazel steps' section](#bazel-budgets)): 1,241 s, 20 min 41 s, 79 s under the job's ceiling
+of 22 minutes. Each leg's browser step fires first. That browser step now also builds the
+contracts in the target's copy and starts its stack from the declared PostgreSQL tree, which
+Bazel fetches where the repository cache does not hold it; the first runs of the alone targets in
+the sandbox read the step again, as this file's head requires.
 
 ## Bus leg
 
@@ -1104,29 +1099,33 @@ budget gives every leg. That is well under one shard leg, whose browser step too
 
 ## Alone contracts
 
-The shard job's step of this name, for the reason it gives: Playwright's Node runner
-reads `@legion/contracts` out of a build this checkout has to make before the config
-loads, and the entries Dispatch imports are all it needs.
+For the reason [the shard job's step of this name](#why-every-job-that-runs-the-suite-builds-contracts-first)
+gives, Playwright's Node runner reads `@legion/contracts` out of a build no file of the tree holds,
+before the config loads, and the entries Dispatch imports are all it needs. Each alone target builds
+them itself, in the copy of its declared files it runs in, before its command
+(`packages/dispatch/BUILD.bazel#_HOST_BROWSER_BEFORE`), so the job builds none.
 
 ## Alone Postgres
 
-The shard job's step of this name, on this job's one stack: what the image's PostgreSQL
-is, who runs it and what the provider costs, read from the same binaries the stack uses.
-That step says why it is read here or nowhere, and the script it calls says what each
-line it prints is for. The argument is this job's stack count: one copy rather than
-four, since this job runs one worker.
+The leg's one stack starts its Postgres from the PostgreSQL 18 tree its target declares
+(`//bazel/postgres`, with pgvector and pg_textsearch, the `postgresql_server` tool), which
+.github/scripts/dispatch-browser-alone-suite.sh hands the harness as DISPATCH_E2E_PG_BIN, and not
+from the image's /usr/lib/postgresql/18/bin. The tree is an input of the target's key, so the
+server its rows ran against is the one the key names, and no step of the job reads it apart.
+The harness preloads pg_textsearch itself (e2e/harness-postgres.ts), since the tree's sample
+configuration does not.
 
 ## Alone browser budget
 
-The alone job calls Playwright directly so it serves the dashboard Bazel built
+The alone target calls Playwright directly so it serves the dashboard Bazel built
 ([what the legs take from Bazel](#what-the-legs-take-from-bazel)) without building another.
 `bun run e2e` would run Vite again. The run starts
 its own servers: `globalSetup` starts this run's stacks on ports the OS chooses and
 writes them into the environment every worker inherits, and `globalTeardown` stops them
-(e2e/global-setup.ts, e2e/harness-pool.ts). The contracts step, "Build contracts for dispatch e2e", is what
-Playwright's own Node runner needs, for the reason that step gives.
+(e2e/global-setup.ts, e2e/harness-pool.ts). The contracts build is what
+Playwright's own Node runner needs ([alone contracts](#alone-contracts)).
 
-The browser step's body, its command, flags and sampler included, is .github/scripts/dispatch-browser-alone-suite.sh.
+The target's command, its flags and sampler included, is .github/scripts/dispatch-browser-alone-suite.sh.
 
 One stack here, not four: it is one per Playwright worker, and this leg runs one
 worker, which the command of .github/scripts/dispatch-browser-alone-suite.sh says in
@@ -1135,9 +1134,8 @@ configuration's own default of the same number (`workers: 1`,
 e2e/playwright.config.ts). These projects' rows are read from the wall clock, and
 three other stacks on the machine would be in the reading. That stack is a harness and
 a Postgres of its own, that last one an initdb and a pg_ctl out of
-DISPATCH_E2E_PG_BIN (e2e/harness-postgres.ts), this image's PostgreSQL 18 with pgvector and
-pg_textsearch, preloaded as in the shard job; the binaries directory is set on the command line,
-not in this step's `env:`, for the reason the job's head gives.
+DISPATCH_E2E_PG_BIN (e2e/harness-postgres.ts), the declared PostgreSQL 18 tree
+([alone Postgres](#alone-postgres)).
 
 No file store on this machine, and no DISPATCH_E2E_FILE_STORE_* names: the specs the three clock
 legs run are clock specs, and neither they nor the bus leg's spec upload or download anything.
@@ -1155,14 +1153,15 @@ fails here by name rather than quietly.
 
 The memory and CPU sampler both this job and the shard job run is
 .github/scripts/dispatch-browser-samples.sh: MemAvailable and where the CPU goes,
-every 5 s for the length of this step, started by .github/scripts/dispatch-browser-alone-suite.sh and read back at the end of it.
+every 5 s for the length of the run, started by .github/scripts/dispatch-browser-alone-suite.sh and read back at the end of it.
 Its head says what each reading holds and what it does not; on this job `everything
 else` is also the reading that says the machine was quiet, which is the claim these
-rows rest on. Both sample files are written into the record directory that the step
-"What the run left behind" collects and the upload after it uploads, under $RUNNER_TEMP
-beside the stack's own run directory: a file
-this step wrote into the checkout would leave it dirty afterwards. The blob report
-goes beside the list reporter's output, so a green run reports what it ran too.
+rows rest on. Both sample files are written into the record directory, which the suite keeps
+under the target's undeclared outputs beside the stack's server logs
+([what the alone job collects](#what-the-alone-job-collects-after-a-run)). The blob report
+goes beside the list reporter's output, so a green run reports what it ran too, and the JSON
+report beside the blob, which a cached and an uncached result of the target are compared case by
+case from.
 
 The step's budget is 8 minutes for chromium-alone and 3 for the other legs, which
 [the alone job's budget](#alone-budget) derives: chromium-alone's 367 s gives its 8, and the other
@@ -1178,10 +1177,17 @@ the shard job's upload of this name is and for the reason it gives.
 
 ## What the alone job collects after a run
 
-What the run left behind: the stack's own server logs, in the job's own log and collected
-into the one directory the `${{ inputs.job }}-record-alone-${{ matrix.project }}-${{ github.run_attempt }}` artifact takes, beside the sampler's two files, which
-the browser step already wrote there. No file store runs on this machine, so there is no
-store log to collect.
+What the run left behind: the stack's own server logs, in the target's own log and collected
+into the record directory beside the sampler's two files, which the suite keeps under the
+target's undeclared outputs with its blob report, row count, JSON report and traces
+(.github/scripts/dispatch-browser-alone-suite.sh's head lists them). Bazel keeps them with the
+result, and a test-browser leg of ci.yaml keeps them in its bazel-bep artifact, where ci-ok's
+browser row reader reads the blob and the row count, also of a result the cache served. In the
+nightly, the browser step leaves them unzipped (--nozip_undeclared_test_outputs), and the step
+"Restore the leg's test outputs" (.github/scripts/dispatch-browser-alone-outputs.sh) copies them
+to the three directories the `${{ inputs.job }}-blob-alone-…`, `-record-alone-…` and
+`-test-results-alone-…` artifacts take, failing by name where the blob or the row count is
+missing. No file store runs on this machine, so there is no store log to collect.
 
 Always, not `if: failure()`: a green leg's logs are worth as much as a red one's here,
 since they say what the stack's servers did while the clock was read, and the memory and
@@ -1191,8 +1197,9 @@ of this job is retried and none is reported flaky.
 
 ## Alone traces
 
-The traces of the rows that failed, which the "What the run left behind" step does not collect: they are
-under the checkout, so this path needs no translation and stays as it was. A row that
+The traces of the rows that failed, which the suite writes under the target's undeclared outputs
+(`--output`) and the restore step copies to their own directory, a single upload path for the
+reason [the alone blobs](#alone-blobs) give. A row that
 fails fails the leg, and the trace it carries is of its one attempt, which the config's
 `trace: 'retain-on-first-failure'` keeps. A green run's upload is small.
 
@@ -2082,6 +2089,10 @@ own log. It reads the selected directory the "Take the newest attempt of each le
 per leg. The three output paths are exported here rather than in an `env:` block, for
 the reason the shard job's head gives.
 The step's body, those exports included, is .github/scripts/dispatch-browser-merge-reports.sh.
+It merges under `packages/dispatch/e2e/merge.config.ts`: each blob records the directory its leg
+ran the specs from, the checkout for a shard leg and a copy in Bazel's sandbox for an alone
+target, and `merge-reports` refuses blobs of different directories unless a config names the one
+the report takes ("Blob reports being merged were recorded with different test directories").
 
 ## Reading output
 

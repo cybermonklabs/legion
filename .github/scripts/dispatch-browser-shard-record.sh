@@ -18,8 +18,8 @@
 # instead, and runs this script itself at its end with that directory as its one argument
 # (dispatch-browser-shard-suite.sh), so the record holds the same files.
 #
-# The alone job's step of this name is .github/scripts/dispatch-browser-alone-record.sh, a
-# script of its own: no file store runs on that job's machine, so it collects no store log.
+# An alone target's run collects its record with .github/scripts/dispatch-browser-alone-record.sh,
+# a script of its own: no file store runs beside an alone target, so it collects no store log.
 #
 # Run from anywhere, with $RUNNER_TEMP set: .github/scripts/dispatch-browser-shard-record.sh
 # Or pass the directory the run wrote under as the first argument. The wrapper calls this

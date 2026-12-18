@@ -886,10 +886,14 @@ deadline options are Bazel inputs. A caller comment or unrelated job edit change
 unless the target declares that file as data. Browser run identity is not a test action input.
 Linked NATS server code and its version are Go dependencies, not job containers.
 The finite runner-tool set does not establish host Docker/kernel state, arbitrary installed packages
-or every generated payload. Native browser/Postgres/SeaweedFS payloads, test-owned judge and other
-containers, bind-mounted configuration and retained direct browser callers still have coverage gaps;
-their affected targets stay `external`. No identity change removes that protection or makes an
+or every generated payload. A browser, Postgres or SeaweedFS that a test takes from the host or the
+job rather than from a declared tool, test-owned judge and other containers, bind-mounted
+configuration and direct browser callers outside the sandbox still have coverage gaps; their affected
+targets stay `external`. No identity change removes that protection or makes an
 uncovered runtime dependency eligible for caching.
+The Dispatch browser targets that run in the sandbox close those gaps by declaring what they read.
+A host target names `playwright_chromium` (`bazel/chromium.bzl`), whose `host-runtime.json` holds the digests of the host libraries, the libraries its Chromium opens with `dlopen`, the fonts, locales and zone files it reads, and the loader's cache, `os-release` and Vulkan layer directories that choose what it loads; a `test-browser` target reads the browsers of the container image, whose digest and options every key of that job holds (`ci-job-test-browser.md`).
+Each starts its stack's Postgres from the declared `postgresql_server` tree, and runs its browser through `packages/dispatch/e2e/own-network.sh`: a host target's `unshare` and `ip` are runner tools its key holds (`tools/bazelci/runtimeinputs/runner_tools.txt`), and a container target uses the image's `unshare` with the declared `ip` (`bazel/tools/defs.bzl`).
 Use an executed test spawn's compact log or its observed environment to prove the values the real
 test consumed; an analysis query does not expose that environment and does not apply `test:ci` entries.
 For a test of a server the job starts, a matching key does not make a result eligible for reuse: the key holds nothing of that server's state (its roles, its rows, whether it answers), so a pass taken on one run says nothing of the same server on a later run.
