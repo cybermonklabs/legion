@@ -264,10 +264,7 @@ type iapDocumentRig struct {
 }
 
 // servedDocuments records the first document socket's request context as the document service
-// receives it: the context the API's heartbeat ends (whileCallerResolves). The API hands the
-// service a socket by either of its two entries - ServeSignedIn once its own check has read the
-// sign-in and judged the room (seenDocumentSocket), ServeHTTP for a room it leaves to the service -
-// so both record it.
+// receives it: the context the API's heartbeat ends (whileCallerResolves).
 type servedDocuments struct {
 	*docs.Service
 	mu    sync.Mutex
@@ -276,23 +273,13 @@ type servedDocuments struct {
 }
 
 func (d *servedDocuments) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	d.record(r)
-	d.Service.ServeHTTP(w, r)
-}
-
-func (d *servedDocuments) ServeSignedIn(w http.ResponseWriter, r *http.Request, login string) {
-	d.record(r)
-	d.Service.ServeSignedIn(w, r, login)
-}
-
-// record notes r as a socket the service was handed.
-func (d *servedDocuments) record(r *http.Request) {
 	d.mu.Lock()
-	defer d.mu.Unlock()
 	if d.first == nil {
 		d.first = r.Context()
 	}
 	d.count++
+	d.mu.Unlock()
+	d.Service.ServeHTTP(w, r)
 }
 
 // served is the first document socket's request context.

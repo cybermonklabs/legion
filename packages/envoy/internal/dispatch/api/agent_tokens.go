@@ -408,13 +408,17 @@ func (s *server) revokeAgentTokenOf(ctx context.Context, id, owner string) (bool
 }
 
 // personalTokenActor resolves a personal token: it looks the token's hash up in agent_tokens and
-// agent_read_tokens in one query, and answers the zero actor for a token neither table holds. A
+// agent_read_tokens in one query, and answers the zero actor for a token neither table holds, as it
+// answers every token on a server with no store, which holds none (resolvePersonalToken). A
 // row of agent_read_tokens is a read-only credential (model.Credential.ReadOnly), which the
 // read-only gate holds to the read class: its scopes are the person scope where the row holds it,
 // and never read, which marks the credential and is no scope a route can require. A token's use is
 // written to its own row at most once a minute, so a busy agent costs its row one write a minute
 // rather than one a request.
 func (s *server) personalTokenActor(ctx context.Context, plaintext string) (model.Actor, error) {
+	if s.deps.Store == nil {
+		return model.Actor{}, nil
+	}
 	hash := sha256.Sum256([]byte(plaintext))
 	var id, name, owner string
 	var scopes []string

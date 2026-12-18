@@ -77,10 +77,11 @@ function legionServer(initial: readonly LegionSetting[]): LegionServer {
 
 /** Renders the section against `server`, over a deployment of two projects, ACME and CORE, in
  *  `queryClient`, which a case that stops a late write reaches as the shell's indicator does.
- *  `human` is what `/auth/whoami` says: a person is offered the field and the Remove, a bearer is
- *  not. A bearer's answer names a kind the browser's own contract does not — the SPA types the
- *  route by the one answer it is meant to get — so this writes the answer a bearer really
- *  receives. */
+ *  `human` is what `/auth/whoami` says: a person is offered the field and the Remove, any other
+ *  principal is not. `/auth/whoami` answers a person alone, as kind `user` (the person the cookie
+ *  names, or the owner of a bearer that holds `person`), and any other caller 401, so the kind
+ *  `agent` below is no answer the server sends: it holds the section to `isHuman`'s refusal of every
+ *  kind but `user`, which the SPA's contract cannot type, hence the cast. */
 async function renderSection(
   server: LegionServer,
   human = true,

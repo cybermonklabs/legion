@@ -5,8 +5,9 @@
 # issues, which this script sends itself through the API, as priority-list-production.sh sends its
 # forms, read back from the deployment's container logs.
 #
-# No browser runs here. Production's page signs in a person alone: /auth/whoami answers an agent
-# bearer 401 NO_IDENTITY. This script measures the page's request without changing sign-in or
+# No browser runs here. The page signs in a person, through their session or a bearer that holds
+# the person scope, and /auth/whoami answers 401 to any other bearer. This script measures the
+# page's request through the API with the agent bearer it is given, without changing sign-in or
 # using a person's session. The browser's first rows, paging, filters and sort over the whole
 # result are checked in the lab by priority-page-lab.sh.
 #

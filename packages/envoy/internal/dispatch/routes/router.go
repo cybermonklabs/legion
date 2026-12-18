@@ -532,6 +532,9 @@ type router struct {
 	// eventHead is what GET /auth/whoami answers as event_head: the context's own (AppContext's
 	// eventHead) when it names one, else the registered API server's (api.Background's EventHead).
 	eventHead func(context.Context) (int64, error)
+	// pageLogin is the registered API server's admission of a page's credential (api.Background's
+	// PageLogin), which GET /auth/whoami answers.
+	pageLogin func(http.ResponseWriter, *http.Request) (login string, signIn, ok bool)
 	// pagePolicies keeps the report-only policy of each page servePage served, by the page's
 	// pageTag.
 	pagePolicies pagePolicies
@@ -616,6 +619,7 @@ func mount(ctx *AppContext, mux api.RouteMux) (*router, api.Background) {
 	if r.eventHead == nil {
 		r.eventHead = background.EventHead
 	}
+	r.pageLogin = background.PageLogin
 	dashboardPath.HandleFunc(mux, r.staticHandler)
 	if ctx.devSignInHost != "" {
 		devSignInPath.HandleFunc(mux, accesslog.HandlerFunc(devSignInPath.Pattern(), r.authDevSignIn))
@@ -842,9 +846,12 @@ type whoamiAnswer struct {
 	PrincipalKey string `json:"principal_key,omitempty"`
 }
 
-// authWhoami answers the signed-in person and event_head, the decimal id at or below which every
-// event is final (api.Background's EventHead), read after the sign-in check and before the answer
-// is written. The page starts every read
+// authWhoami answers the person the page's credential signs in (api.Background's PageLogin) and
+// event_head, the decimal id at or below which every event is final (api.Background's EventHead),
+// read after the sign-in check and before the answer is written. A bearer is answered by the person
+// it acts for, a cookie beside it deciding nothing, and no answer sets a cookie, so a bearer stays
+// an agent's page's only credential. Only the browser's sign-in names a principal, whose key
+// partitions what the browser keeps (principalOf). The page starts every read
 // the event feed keeps current only once whoami has answered, and resumes its first events
 // subscription from event_head, so a change committed while it loads is replayed rather than
 // missed. A head it cannot answer is a 503, never a whoami without it: a page that took a missing
@@ -855,12 +862,22 @@ type whoamiAnswer struct {
 // Every other failure (the database or the horizon's pool not answering) is
 // EVENT_HEAD_READ_FAILED, which the page retries a few times and then shows as an error.
 func (r *router) authWhoami(w http.ResponseWriter, req *http.Request) {
-	email, principal, verified, err := r.browserPrincipal(req)
-	if err != nil {
-		identity.WriteError(w, err)
+	email, signIn, ok := r.pageLogin(w, req)
+	if !ok {
 		return
 	}
-	accesslog.Note(req.Context(), accesslog.KindUser, email)
+	answer := whoamiAnswer{Kind: "user", Login: email, Origins: r.ctx.hosts.origins}
+	if signIn {
+		principal, verified, err := r.principalOf(req, email)
+		if err != nil {
+			identity.WriteError(w, err)
+			return
+		}
+		if verified {
+			payload := strconv.Itoa(len(principal.Issuer)) + ":" + principal.Issuer + strconv.Itoa(len(principal.Subject)) + ":" + principal.Subject
+			answer.PrincipalKey = r.ctx.SigningKey.SignFor("dispatch browser answer partition v1", payload)
+		}
+	}
 	head, err := r.eventHead(req.Context())
 	if err != nil {
 		// A read the page's own leaving cut short says nothing of the database.
@@ -874,11 +891,7 @@ func (r *router) authWhoami(w http.ResponseWriter, req *http.Request) {
 		writeCodeError(w, http.StatusServiceUnavailable, "the event log's head could not be read", "EVENT_HEAD_READ_FAILED")
 		return
 	}
-	answer := whoamiAnswer{EventHead: strconv.FormatInt(head, 10), Kind: "user", Login: email, Origins: r.ctx.hosts.origins}
-	if verified {
-		payload := strconv.Itoa(len(principal.Issuer)) + ":" + principal.Issuer + strconv.Itoa(len(principal.Subject)) + ":" + principal.Subject
-		answer.PrincipalKey = r.ctx.SigningKey.SignFor("dispatch browser answer partition v1", payload)
-	}
+	answer.EventHead = strconv.FormatInt(head, 10)
 	api.WriteJSON(w, http.StatusOK, answer)
 }
 
@@ -1444,12 +1457,12 @@ func (r *router) googleSignInHere(next http.HandlerFunc) http.HandlerFunc {
 // adds a valid assertion. An Authorization header usually means an agent called the route. At a
 // former address's host, at any port, every such request is refused, whatever its Origin and
 // Sec-Fetch-Site say (hostOrigins.atFormer): the server no longer serves that address, and a page
-// there writes as no one. A document socket (opensDocumentSocket) is such a write there too, though
-// its upgrade is a GET: it carries the person's edits on the cookie alone, and it reads no
-// Authorization header, so one beside the cookie makes it no agent's. Everywhere else it is left
-// to the socket's own upgrade, which holds it to the page's origin. The RUM forward, the GitHub
-// link start (authGitHubStart) and the link's completion (authGitHubComplete) likewise read only
-// person identity, so an Authorization header there never skips this guard, and a link start or
+// there writes as no one. A document socket (opensDocumentSocket) that carries such a credential is
+// such a write there too, though its upgrade is a GET, whatever Authorization header rides beside
+// it: no page is served there, an agent's page included. Everywhere else it is left to the socket's
+// own upgrade, which holds it to the page's origin. The RUM forward, the GitHub link start
+// (authGitHubStart) and the link's completion (authGitHubComplete) likewise read only person
+// identity, so an Authorization header there never skips this guard, and a link start or
 // completion another site's page, or a page at another of the server's addresses, posts is
 // refused here. A POST /api/csp-reports passes whatever cookie, Origin or Sec-Fetch-Site it
 // carries, at a former address's host too: a browser sends a page's CSP report with or without
@@ -1502,7 +1515,8 @@ func unsafeMethod(method string) bool {
 }
 
 // opensDocumentSocket reports whether req opens a document room's socket (api's GET /ws/doc/{room}),
-// which writes a document as the person whose session cookie opened it.
+// which writes a document as the person whose credential opened it: a session cookie, or the
+// bearer of an agent's page.
 func opensDocumentSocket(req *http.Request) bool {
 	return req.Method == http.MethodGet && strings.HasPrefix(req.URL.Path, "/ws/doc/")
 }
