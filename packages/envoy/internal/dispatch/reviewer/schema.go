@@ -75,14 +75,15 @@ func textProperties(kind Kind) []property {
 }
 
 // rewriteSchema is a rewrite's reply: the text, and, for a call with the reader's instructions,
-// after it, "kept": the rules of what a rewrite keeps of the text's kind (KeepsOf) that an
-// instruction asked the rewrite to change and it kept, each by its name. A call with no
-// instructions has the text's schema alone.
+// after it, "kept": the rules of a text of its kind (keptRules) that an instruction asked the
+// rewrite to break and it kept, each by its name. A call with no instructions has the text's
+// schema alone.
 func rewriteSchema(kind Kind, instructions bool) json.RawMessage {
 	props := textProperties(kind)
 	if instructions {
-		names := make([]string, 0, len(KeepsOf(kind)))
-		for _, keep := range KeepsOf(kind) {
+		rules := keptRules(kind)
+		names := make([]string, 0, len(rules))
+		for _, keep := range rules {
 			names = append(names, string(keep))
 		}
 		props = append(props, property{"kept", arrayOf(map[string]any{"type": "string", "enum": names})})
