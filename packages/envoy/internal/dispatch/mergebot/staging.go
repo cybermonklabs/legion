@@ -368,13 +368,40 @@ func (b *Bot) advanceStaging(ctx context.Context, s Staging, dbNow time.Time, ca
 	if moved {
 		return moved, err
 	}
-	if reason := stagingStallReason(s, dbNow); reason != "" {
+	stall := s
+	if s.Ahead != uuid.Nil && len(s.Pushes) > 0 && !s.Pushes[len(s.Pushes)-1].CompletedAt.IsZero() {
+		// A follower's completed run waits for its group ahead to pass: its 30 minutes start at the
+		// later of its completion and that pass, and none run before it.
+		passed, readErr := b.groupAheadPassedAt(ctx, s)
+		if readErr != nil {
+			return false, errors.Join(err, readErr)
+		}
+		stall.Pushes = slices.Clone(s.Pushes)
+		last := &stall.Pushes[len(stall.Pushes)-1]
+		switch {
+		case passed.IsZero():
+			last.CompletedAt = time.Time{}
+		case passed.After(last.CompletedAt):
+			last.CompletedAt = passed
+		}
+	}
+	if reason := stagingStallReason(stall, dbNow); reason != "" {
 		if err != nil {
 			b.log().Warn("dispatch: merge bot: transition could not move before ending stalled staging", "repo", s.Repo, "error", err)
 		}
 		return stagingCAS(b.Stagings.EndStalledStaging(ctx, s.Repo, s.ID, s.Progress(), reason, b.endMode(s)))
 	}
 	return false, err
+}
+
+// groupAheadPassedAt is when follower s's group ahead passed, zero while it has no passing verdict
+// or once it was discarded.
+func (b *Bot) groupAheadPassedAt(ctx context.Context, s Staging) (time.Time, error) {
+	ahead, found, err := b.Stagings.Staging(ctx, s.Repo, s.Ahead)
+	if err != nil || !found || !ahead.DiscardedAt.IsZero() {
+		return time.Time{}, err
+	}
+	return ahead.TestedAt, nil
 }
 
 // A deadline never discards an available build, push, observation or verdict.
@@ -545,6 +572,13 @@ func (b *Bot) tryStagingTransition(ctx context.Context, s Staging, dbNow time.Ti
 	}
 	if push.CompletedAt.IsZero() || state == RunIncomplete {
 		return false, nil
+	}
+	if s.Ahead != uuid.Nil {
+		// A run on a speculative base is judged only once the group ahead passed: a group ahead
+		// that ends red discards this follower with no blame on its members (spec "Red groups").
+		if passed, err := b.groupAheadPassedAt(ctx, s); err != nil || passed.IsZero() {
+			return false, err
+		}
 	}
 	cause := Cause{Complete: true}
 	if state == RunRed {
