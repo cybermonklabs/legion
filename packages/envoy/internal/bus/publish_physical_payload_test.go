@@ -389,3 +389,79 @@ func TestARetainedPublishRefusalNamesTheHeaderItsOptionWrote(t *testing.T) {
 			len(data), headerBytes, ack, err, want)
 	}
 }
+
+// A forward (StartRequestStoredWithin) of an envelope past the max payload its connection
+// advertises is refused ErrTooLarge, naming the data with its Nats-Msg-Id header against the
+// server's limit, whatever is left of its window, and the stream holds no copy of it: in a live
+// window bounded by the shared give-up, and in one already spent, which the forward's confirmation
+// would otherwise answer first (publishConfirmed). An envelope at the limit in the live window is
+// forwarded and stored, so the read of the stream that finds no copy of a refused one is a read
+// that finds a copy where there is one. Under the spent window the read of the limit answers only
+// within readWithin's floor, which the row raises to 3 s (readFloor), so it reads the case it is
+// for and not the machine's speed.
+func TestAForwardPastThePhysicalLimitIsRefusedWhateverItsWindow(t *testing.T) {
+	// Not parallel: it changes readFloor, which every readWithin in the process reads.
+	const raisedFloor = 3 * time.Second
+	floor := readFloor.Swap(int64(raisedFloor))
+	t.Cleanup(func() { readFloor.Store(floor) })
+	client, err := ConnectOwningStream([]string{testnats.URL(t)}, answered(t, WithReplicas(1))...)
+	if err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+	t.Cleanup(func() { closeClient(t, client) })
+	limit := client.Connection().MaxPayload()
+	if limit <= 0 {
+		t.Fatalf("advertised payload limit = %d, want a positive limit", limit)
+	}
+	// sized is an envelope on sessionID's agent subject whose forward, its data and its Nats-Msg-Id
+	// header, is over bytes past the limit (0 for exactly the limit), and that forward's size.
+	sized := func(sessionID string, over int) (string, contracts.Envelope, int) {
+		subject := contracts.LegacyAgentSubject(sessionID)
+		item := contracts.Envelope{
+			EventID: sessionID, Source: "github", SourceEventID: sessionID,
+			Topic: contracts.RoleTopicPrefix + "forward-physical-payload", DedupeKey: "github." + sessionID,
+			IssuedAt: 1, PayloadSummary: "forward physical payload", TraceID: sessionID,
+		}
+		headerBytes := (&nats.Msg{Header: nats.Header{nats.MsgIdHdr: []string{ForwardMsgID(item.DedupeKey, subject)}}}).Size()
+		data := sizeEnvelopeJSON(t, &item, int(limit)-headerBytes+over)
+		return subject, item, len(data) + headerBytes
+	}
+	forward := func(ctx context.Context, subject string, item contracts.Envelope) (StoredAck, error) {
+		pending, err := client.StartRequestStoredWithin(ctx, subject, item, ForwardMsgID(item.DedupeKey, subject), Keep{})
+		if err != nil {
+			return StoredAck{}, err
+		}
+		return pending.Wait()
+	}
+	stored := func(subject string) (*nats.RawStreamMsg, error) {
+		return client.JS().GetLastMsg(Stream, subject, nats.Context(testnats.Context(t)))
+	}
+
+	subject, item, size := sized("ses_forward_at_limit", 0)
+	if _, err := forward(testnats.Context(t), subject, item); err != nil {
+		t.Fatalf("a forward of exactly the max payload, %d bytes, in a live window: %v, want it stored", size, err)
+	}
+	if copied, err := stored(subject); err != nil || copied.Header.Get(nats.MsgIdHdr) != ForwardMsgID(item.DedupeKey, subject) {
+		t.Fatalf("the stream's copy of the forward of exactly the max payload on %s: %v, want it stored under its Nats-Msg-Id", subject, err)
+	}
+
+	spent, stop := context.WithDeadline(context.Background(), time.Unix(0, 0))
+	defer stop()
+	for _, window := range []struct {
+		name, sessionID string
+		ctx             context.Context
+	}{
+		{"a live window", "ses_forward_past_limit_live", testnats.Context(t)},
+		{"a window already spent", "ses_forward_past_limit_spent", spent},
+	} {
+		subject, item, size := sized(window.sessionID, 1)
+		ack, err := forward(window.ctx, subject, item)
+		want := fmt.Sprintf("an envelope of %d bytes against the server's max payload of %d bytes", size, limit)
+		if !errors.Is(err, ErrTooLarge) || !strings.Contains(err.Error(), want) || ack != (StoredAck{}) {
+			t.Fatalf("a forward one byte past the max payload in %s = %+v, %v; want ErrTooLarge naming %q", window.name, ack, err, want)
+		}
+		if copied, err := stored(subject); !errors.Is(err, nats.ErrMsgNotFound) {
+			t.Fatalf("the stream after the refused forward in %s on %s: %v (copy %v), want no copy", window.name, subject, err, copied != nil)
+		}
+	}
+}

@@ -17,6 +17,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/logging"
@@ -362,6 +363,50 @@ func TestAPublishWithKeepFalseToAnUnheldRoleIsRefusedAndKeepsNothing(t *testing.
 	}
 	if body := recorder.Body.String(); body != "{\"error\":\"no holder for role "+role+"\",\"reason\":\"unclaimed\",\"claim_revision\":0}\n" {
 		t.Fatalf("body = %q", body)
+	}
+	assertNothingKept(t, client, role)
+}
+
+// A message past the max payload to a role no session holds is refused for its size before its
+// role is resolved, whether the publish asks to be kept or not: 413 naming the server's max
+// payload, with no Retry-After, recorded too_large, with no wake report raised, nothing reaching
+// the role's subjects or the wake subject, and nothing kept. The role's resolution would otherwise
+// answer it: with keep: false the 404 unclaimed, and with no keep flag the 404 of a role send that
+// names no source session, each with a wake report. The control is a short publish with keep: false
+// to the same role, the 404 and its wake report, which the same watch sees, so a watch that could
+// not see the route's sends cannot pass the refusals.
+func TestAPublishPastTheMaxPayloadToAnUnheldRoleIs413WhateverItsKeep(t *testing.T) {
+	t.Parallel()
+	d, client := keptRoleDeps(t)
+	wakesLifetime, stopWakes := context.WithCancel(context.Background())
+	t.Cleanup(stopWakes)
+	d.wakes = newWakeReporter(wakesLifetime, client)
+	const role = "kept-too-large"
+	topic := contracts.RoleTopicPrefix + role
+	watch := watchSubjects(t, testnats.URL(t), topic, bus.KeptRoleSubject(role), bus.ExceptionTopicPrefix+topic, bus.LegionWakeTopic)
+	watch.through(t, client.Conn)
+	// publish serves one publish of message to the role's topic, with fields added to its body,
+	// and answers it with what the route logged while it answered.
+	publish := func(message, fields string) (*httptest.ResponseRecorder, string) {
+		logs := &cmdtest.LockedBuffer{}
+		recorder := httptest.NewRecorder()
+		publishHandler(d, logging.NewWithWriter("test", logs)).ServeHTTP(recorder,
+			postJSON("/v1/messages/publish", `{"topic":"`+topic+`","source":"agent","message":"`+message+`"`+fields+`}`))
+		return recorder, logs.String()
+	}
+	message := strings.Repeat("a", 2<<20)
+	for _, keep := range []struct{ name, field string }{{"with keep: false", `,"keep":false`}, {"with no keep flag", ""}} {
+		name := "a publish past the max payload to an unheld role " + keep.name
+		recorder, logs := publish(message, keep.field)
+		refusedTooLarge(t, name, recorder, logs, "listener publish")
+		noWakeAndNothingWatched(t, name, d.wakes, watch, client.Conn)
+	}
+	if recorder, _ := publish("a short message", `,"keep":false`); recorder.Code != http.StatusNotFound {
+		t.Errorf("control: a short publish with keep: false to the unheld role: status = %d, want 404; body = %.300s", recorder.Code, recorder.Body.String())
+	}
+	awaitNoWakeInFlight(t, d.wakes)
+	if seen := watch.through(t, client.Conn); !slices.Contains(seen, bus.LegionWakeTopic) {
+		t.Errorf("control: the short publish's wake report was published and the watch saw %v, so it sees nothing", seen)
 	}
 	assertNothingKept(t, client, role)
 }

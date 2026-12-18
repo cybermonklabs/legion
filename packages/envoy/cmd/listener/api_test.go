@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
+	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/legionagents"
 	"github.com/sjawhar/envoy/internal/legionclaim"
@@ -3416,6 +3417,151 @@ func TestMessageHandlersAnswerAMessageNATSCannotTakeWholeWith413(t *testing.T) {
 	}
 }
 
+// subjectWatch counts what reaches a set of subjects, over a connection of its own: a route's
+// publish of a message, a probe of its target, a read of its target's session record and a wake
+// report for it each land on a subject a row names, and nothing the listener's connection sends
+// for its own sake (its caches' reads of their buckets) does. through marks the end of what a
+// route sent with a control message the listener's connection publishes after the route answered.
+//
+// The watch takes every subject of the test's account through one subscription and picks out the
+// watched ones and the control itself here. nats.go runs each subscription's handler on a
+// goroutine of its own (nats.go v1.55.0 waitForMsgs), so a subscription per subject ordered
+// nothing: the control's handler could record it before an earlier session read or wake was
+// recorded, and a row then missed what its route sent, which the next row was charged with. One
+// subscription has one queue and one goroutine, in the order the server delivered, and the server
+// hands one connection's messages on in the order it took them, so the control comes after
+// everything that connection published before it. The subscription keeps every message it is
+// handed (no pending limit), and through fails, naming the count, if nats.go dropped any: a watch
+// that lost a message cannot say nothing reached its subjects.
+type subjectWatch struct {
+	control  string
+	patterns []string
+	sub      *nats.Subscription
+	mu       sync.Mutex
+	seen     []string
+}
+
+// watchSubjects starts a subjectWatch of subjects, NATS subject patterns the package's own matcher
+// reads (subjectMatches), over a connection of its own to url, ready: its subscription is flushed,
+// so everything published from now on is the watch's to see.
+func watchSubjects(t *testing.T, url string, subjects ...string) *subjectWatch {
+	t.Helper()
+	w := &subjectWatch{control: "test.too-large.control." + id.New(), patterns: subjects}
+	watcher := testnats.Connect(t, url)
+	t.Cleanup(watcher.Close)
+	sub, err := watcher.Subscribe(">", func(msg *nats.Msg) {
+		if msg.Subject != w.control && !slices.ContainsFunc(w.patterns, func(pattern string) bool { return subjectMatches(pattern, msg.Subject) }) {
+			return
+		}
+		w.mu.Lock()
+		w.seen = append(w.seen, msg.Subject)
+		w.mu.Unlock()
+	})
+	if err != nil {
+		t.Fatalf("watch the test's account: %v", err)
+	}
+	if err := sub.SetPendingLimits(-1, -1); err != nil {
+		t.Fatalf("lift the watch's pending limits: %v", err)
+	}
+	w.sub = sub
+	if err := watcher.Flush(); err != nil {
+		t.Fatalf("flush the subject watch: %v", err)
+	}
+	return w
+}
+
+// through publishes a control message on conn and waits for the watch to see it, and returns every
+// watched subject the watch saw before it since the last call, which it forgets.
+func (w *subjectWatch) through(t *testing.T, conn *nats.Conn) []string {
+	t.Helper()
+	if err := conn.Publish(w.control, nil); err != nil {
+		t.Fatalf("publish the watch's control message: %v", err)
+	}
+	if err := conn.Flush(); err != nil {
+		t.Fatalf("flush the watch's control message: %v", err)
+	}
+	var before []string
+	testwait.Eventually(t, "the watch to see its control message, without which it watches nothing", func() bool {
+		w.mu.Lock()
+		defer w.mu.Unlock()
+		index := slices.Index(w.seen, w.control)
+		if index < 0 {
+			return false
+		}
+		before = slices.Clone(w.seen[:index])
+		w.seen = slices.Clone(w.seen[index+1:])
+		return true
+	})
+	if dropped, err := w.sub.Dropped(); err != nil || dropped != 0 {
+		t.Fatalf("UNKNOWN: the watch's subscription dropped %d messages (%v), so it cannot say what reached its subjects", dropped, err)
+	}
+	return before
+}
+
+// refusedTooLarge fails t unless answer, the answer to the request name names, is the 413 naming
+// the server's max payload with no Retry-After, and logs, what the route logged while it answered,
+// hold its one record line, msg, as the WARN of outcome too_large with status 413.
+func refusedTooLarge(t *testing.T, name string, answer *httptest.ResponseRecorder, logs, msg string) {
+	t.Helper()
+	if answer.Code != http.StatusRequestEntityTooLarge || !strings.Contains(answer.Body.String(), "max payload of 1048576 bytes") {
+		t.Errorf("%s: status = %d, want 413 naming the server's max payload; body = %.300s", name, answer.Code, answer.Body.String())
+	}
+	if retry := answer.Header().Get("Retry-After"); retry != "" {
+		t.Errorf("%s carries Retry-After %q: the same message is refused however often it is sent", name, retry)
+	}
+	records := linesIn(logs, msg, nil)
+	if len(records) != 1 {
+		t.Errorf("%s wrote %d %q record lines, want one:\n%s", name, len(records), msg, logs)
+		return
+	}
+	for field, want := range map[string]any{"level": "WARN", "outcome": "too_large", "status": float64(http.StatusRequestEntityTooLarge)} {
+		if records[0][field] != want {
+			t.Errorf("%s: the record's %s = %#v, want %#v: %v", name, field, records[0][field], want, records[0])
+		}
+	}
+}
+
+// noWakeAndNothingWatched fails t unless the request name names raised no wake report on wakes and
+// the watch saw nothing reach its subjects while the route ran. A wake report takes its slot before
+// the route goes on and gives it back once the bus has it (wakeReporter.report), so a report the
+// route raised is in flight here or published, and the watch sees a published one, since wakes
+// publishes over conn, the connection the watch's control message goes out on.
+func noWakeAndNothingWatched(t *testing.T, name string, wakes *wakeReporter, watch *subjectWatch, conn *nats.Conn) {
+	t.Helper()
+	if inFlight := len(wakes.slots); inFlight != 0 {
+		t.Errorf("%s left %d wake reports in flight, want none", name, inFlight)
+	}
+	if sent := watch.through(t, conn); len(sent) != 0 {
+		t.Errorf("%s sent %v while the route ran, want nothing", name, sent)
+	}
+}
+
+// storedSize is what the route's stored publish of item holds against the server's max payload:
+// its encoding and the Nats-Msg-Id header it is stored under, the dedupe key and the topic
+// (bus.ForwardMsgID), which a minted key earns.
+func storedSize(t *testing.T, item contracts.Envelope) int {
+	t.Helper()
+	encoded, err := json.Marshal(item)
+	if err != nil {
+		t.Fatalf("encode the envelope: %v", err)
+	}
+	return len(encoded) + (&nats.Msg{Header: nats.Header{nats.MsgIdHdr: []string{bus.ForwardMsgID(item.DedupeKey, item.Topic)}}}).Size()
+}
+
+// bandText is a text of 'm's whose message, as size measures it, takes exactly want bytes. Past the
+// summary's 160 runes a text is the envelope's payload whole, and the envelope's ids and issue time
+// have a fixed width, so each further 'm' adds one byte; size is a row's own measure of the
+// message it sends, under the idempotency key it sends.
+func bandText(t *testing.T, size func(text string) int, want int) string {
+	t.Helper()
+	const base = 1000
+	text := strings.Repeat("m", base+want-size(strings.Repeat("m", base)))
+	if got := size(text); got != want {
+		t.Fatalf("UNKNOWN: the solved text's message takes %d bytes, want %d", got, want)
+	}
+	return text
+}
+
 // A message NATS cannot take whole is refused before either message route asks the bus anything,
 // so its 413 does not depend on what is left of the route's deadline, and costs no bus request.
 // Each oversized message is sent twice. Once its request arrives with its context's deadline
@@ -3428,32 +3574,103 @@ func TestMessageHandlersAnswerAMessageNATSCannotTakeWholeWith413(t *testing.T) {
 // publish came only after the route's reads: a send to a live session in consumer delivery probes
 // its connection, and a send to a stopped session that only its known-session record names reads
 // the session bucket. The rows are those two sends and a topic publish. Every request must be 413
-// naming the server's max payload, with no Retry-After, and the connection every bus call of the
-// routes runs on, which sends nothing of its own here (newQuietKnownSessionRig), must send nothing
-// for any of them. The control is the same three with a message within the max payload and a live
-// deadline: each is published, and the same count sees each go out, so a count that could not see
-// a request cannot pass the refusals.
+// naming the server's max payload, with no Retry-After, recorded too_large at WARN, and the
+// connection every bus call of the routes runs on, which sends nothing of its own here
+// (newQuietKnownSessionRig), must send nothing for any of them: no wake report may be raised, and
+// nothing may reach the subjects a watch of the rows' sends, probes, session reads and wake reports
+// names. Beside each row's spent half, a short message under the same spent deadline is the
+// bus-unavailable 503 with Retry-After: 1 and is not recorded too_large: it fits whether or not the
+// read of the limit answers, and its spent bus work is the 503, so the early check answers only the
+// size.
+//
+// Four rows run with a live deadline only: their subject is the order of the 413 before the answer
+// the route would give the message otherwise, and under a spent deadline their pass would rest on
+// the floor of the read of the connection's limit (bus.ConnLockWait), which nothing here can raise.
+// They are a send to a session neither store knows, which the route would answer 404 after a read
+// of the session bucket and a wake report; a publish to a role lane no session holds, from a sender,
+// which the route would resolve and try to keep for the role's next holder before its answer; a
+// publish from a sender whose count under the sender limit is empty, which the route would answer
+// 429; and the header band, a publish from that sender whose envelope is within the bound by itself
+// and past it with the Nats-Msg-Id header its stored publish carries. Only the early check, counting
+// the header, answers the header band 413: a check that left the header out would let it through to
+// the sender limit, whose 429 comes before the publish could refuse it, so the row tells the early
+// refusal from the publish's own by its status. The limited sender's small publish after them is
+// the 429, so its count was empty when their 413s came.
+//
+// The band the early check leaves is a message within the bound until the route adds its sender
+// stamp (senderStamp), which the check before each send (bus checkEnvelopePayload) refuses. A
+// publish of one is 413 with no wake report and nothing on the watched subjects: the topic publish
+// reports no wake, and the stamp reads the session bucket only for a sender its cache misses. A send
+// of one to a stopped session is 413 only after the route's own work for it: the watch must see the
+// session read and the wake report, which show the message passed the early check, and nothing on
+// the target's subjects, which shows the publish sent nothing. Each band message is sized, under the
+// idempotency key its request sends, to be within the bound without the stamp and one byte past it
+// with, so a message outside the band fails the row: a smaller one is published, a larger one is
+// refused before the route's reads.
+//
+// The control is the first three rows with a message within the max payload and a live deadline:
+// each is published, and the same count and the same watch see each go out, so a count or a watch
+// that could not see a request cannot pass the refusals.
 func TestAMessageNATSCannotTakeWholeIs413BeforeTheBusIsAskedWhateverIsLeftOfTheDeadline(t *testing.T) {
 	t.Parallel()
 	rig := newQuietKnownSessionRig(t)
-	const live, stopped = "ses_413_live", "ses_413_stopped"
+	wakesLifetime, stopWakes := context.WithCancel(context.Background())
+	t.Cleanup(stopWakes)
+	rig.deps.wakes = newWakeReporter(wakesLifetime, rig.harness.client)
+	rig.deps.senderLimit = newSenderLimit(1, 1, func() time.Time { return senderLimitStart })
+	const (
+		live, stopped, unknown    = "ses_413_live", "ses_413_stopped", "ses_413_unknown"
+		limited, roleSender       = "ses_413_limited", "ses_413_role_sender"
+		topic, role               = "notifications.team.too-large", "too-large-reviewer"
+		sendRecord, publishRecord = "listener send", "listener publish"
+		withinBound               = "a message within the max payload"
+	)
 	rig.register(t, live, deliveryModes(nil))
 	rig.register(t, stopped, deliveryModes(nil))
 	rig.stop(t, stopped)
 	rig.awaitNoConsumer(t, stopped)
-	rows := []struct {
-		name string
-		path string
-		body map[string]string
-	}{
-		{"a topic publish", "/v1/messages/publish", map[string]string{"topic": "notifications.team.too-large"}},
-		{"a send to a live session", "/v1/messages/send", map[string]string{"target_session": live}},
-		{"a send to a stopped session", "/v1/messages/send", map[string]string{"target_session": stopped}},
+	type row struct {
+		name   string
+		path   string
+		record string
+		body   map[string]string
+	}
+	rows := []row{
+		{"a topic publish", "/v1/messages/publish", publishRecord, map[string]string{"topic": topic}},
+		{"a send to a live session", "/v1/messages/send", sendRecord, map[string]string{"target_session": live}},
+		{"a send to a stopped session", "/v1/messages/send", sendRecord, map[string]string{"target_session": stopped}},
 	}
 	conn := rig.harness.client.Conn
+	maxPayload := int(conn.MaxPayload())
+	watch := watchSubjects(t, rig.url,
+		topic, contracts.RoleTopicPrefix+role, bus.KeptRoleSubject(role), bus.LegionWakeTopic,
+		contracts.LegacyAgentSubject(live), bus.DeliverSubject(live),
+		contracts.LegacyAgentSubject(stopped), bus.DeliverSubject(stopped),
+		contracts.LegacyAgentSubject(unknown), bus.DeliverSubject(unknown),
+		"$JS.API.DIRECT.GET.KV_"+bus.SessionBucket, "$JS.API.DIRECT.GET.KV_"+bus.SessionBucket+".>",
+		"$JS.API.STREAM.MSG.GET.KV_"+bus.SessionBucket)
+	// Anything published on the watched subjects before the rows, a registration's own work among
+	// it, is taken now and counted against no row.
+	watch.through(t, conn)
+	// The live session's plugin holds its relay subject and answers the send's connection probe
+	// done, as both plugins do. The watch holds that subject too and answers nothing, so without the
+	// plugin a probe would wait out its bound, which this rig's routes hold (holdRouteBounds).
+	plugin := testnats.Connect(t, rig.url)
+	t.Cleanup(plugin.Close)
+	if _, err := plugin.Subscribe(bus.DeliverSubject(live), func(msg *nats.Msg) {
+		if msg.Header.Get(bus.ConnectionProbeHeader) == "1" {
+			_ = msg.Respond([]byte(relayReplyDone))
+		}
+	}); err != nil {
+		t.Fatalf("subscribe %s's plugin to its relay subject: %v", live, err)
+	}
+	if err := plugin.Flush(); err != nil {
+		t.Fatalf("flush %s's plugin: %v", live, err)
+	}
 	// request serves one request through the rig's routes and answers it with how many messages
-	// the listener's connection sent while the route ran.
-	request := func(ctx context.Context, path string, fields map[string]string, message string) (*httptest.ResponseRecorder, uint64) {
+	// the listener's connection sent while the route ran, and with what the routes logged
+	// meanwhile, the request's own record line among it.
+	request := func(ctx context.Context, path string, fields map[string]string, message string) (*httptest.ResponseRecorder, uint64, string) {
 		body := map[string]string{"source": "agent", "message": message}
 		maps.Copy(body, fields)
 		encoded, err := json.Marshal(body)
@@ -3461,40 +3678,144 @@ func TestAMessageNATSCannotTakeWholeIs413BeforeTheBusIsAskedWhateverIsLeftOfTheD
 			t.Fatalf("marshal request: %v", err)
 		}
 		recorder := httptest.NewRecorder()
+		logged := len(rig.harness.logs.String())
 		sentBefore := conn.Stats().OutMsgs
 		rig.mux.ServeHTTP(recorder, httptest.NewRequestWithContext(ctx, http.MethodPost, path, bytes.NewReader(encoded)))
-		return recorder, conn.Stats().OutMsgs - sentBefore
+		sent := conn.Stats().OutMsgs - sentBefore
+		return recorder, sent, rig.harness.logs.String()[logged:]
+	}
+	// refusedEarly asks that a request the early check refuses was the 413 recorded too_large and
+	// did no bus work: nothing sent on the listener's connection, no wake report, nothing watched.
+	refusedEarly := func(ctx context.Context, name string, r row, message string) {
+		t.Helper()
+		recorder, sent, logs := request(ctx, r.path, r.body, message)
+		refusedTooLarge(t, name, recorder, logs, r.record)
+		if sent != 0 {
+			t.Errorf("%s, sent %d messages on the listener's connection, want none", name, sent)
+		}
+		noWakeAndNothingWatched(t, name, rig.deps.wakes, watch, conn)
 	}
 
 	spent, cancel := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
 	defer cancel()
 	oversized := strings.Repeat("m", 2<<20)
-	for _, row := range rows {
+	for _, r := range rows {
 		for _, deadline := range []struct {
 			name string
 			ctx  context.Context
 		}{{"its deadline spent", spent}, {"its deadline live", context.Background()}} {
-			recorder, sent := request(deadline.ctx, row.path, row.body, oversized)
-			if recorder.Code != http.StatusRequestEntityTooLarge || !strings.Contains(recorder.Body.String(), "max payload of 1048576 bytes") {
-				t.Errorf("%s of a message past the max payload, %s: status = %d, want 413 naming the server's max payload; body = %.300s",
-					row.name, deadline.name, recorder.Code, recorder.Body.String())
-			}
-			if retry := recorder.Header().Get("Retry-After"); retry != "" {
-				t.Errorf("%s, %s, carries Retry-After %q: the same message is refused however often it is sent", row.name, deadline.name, retry)
-			}
-			if sent != 0 {
-				t.Errorf("%s of a message past the max payload, %s, sent %d messages on the listener's connection, want none", row.name, deadline.name, sent)
-			}
+			refusedEarly(deadline.ctx, r.name+" of a message past the max payload, "+deadline.name, r, oversized)
+		}
+		short, _, logs := request(spent, r.path, r.body, "a short message")
+		if short.Code != http.StatusServiceUnavailable || short.Header().Get("Retry-After") != "1" {
+			t.Errorf("control: %s of a short message, its deadline spent: status = %d, Retry-After %q, want the bus-unavailable 503 with Retry-After: 1; body = %.300s",
+				r.name, short.Code, short.Header().Get("Retry-After"), short.Body.String())
+		}
+		if records := linesIn(logs, r.record, nil); len(records) != 1 || records[0]["outcome"] == "too_large" {
+			t.Errorf("control: %s of a short message, its deadline spent, wrote the record lines %v, want one, not too_large", r.name, records)
+		}
+		// The short send to the stopped session still reports its wake off its answer where its
+		// read of the session bucket answered despite the spent deadline, so that report is waited
+		// out here and counted against no row.
+		awaitNoWakeInFlight(t, rig.deps.wakes)
+		watch.through(t, conn)
+	}
+
+	// headerEnvelope is the header band's envelope of text from the limited sender, under the key
+	// its request sends; band is the text whose envelope is within the bound by itself and one byte
+	// past it with the Nats-Msg-Id header its publish carries.
+	headerKey := id.New()
+	headerEnvelope := func(text string) contracts.Envelope {
+		return contracts.MessageEnvelope(listenerMessage(listenerwire.MessageBody{Source: "agent", SourceSession: limited, Message: text}, contracts.ExpectsReplyUnset), topic, bus.PublishDedupePrefix+headerKey)
+	}
+	band := bandText(t, func(text string) int { return storedSize(t, headerEnvelope(text)) }, maxPayload+1)
+	if encoded, err := json.Marshal(headerEnvelope(band)); err != nil || len(encoded) > maxPayload {
+		t.Fatalf("UNKNOWN: the header band's envelope takes %d bytes by itself (%v), want it within the max payload of %d", len(encoded), err, maxPayload)
+	}
+	// The limited sender spends its one message, so its count is empty for the rows below.
+	if first, _, _ := request(context.Background(), "/v1/messages/publish", map[string]string{"topic": topic, "source_session": limited}, "the one message"); first.Code != http.StatusOK {
+		t.Fatalf("the limited sender's first publish: status = %d, want 200; body = %.300s", first.Code, first.Body.String())
+	}
+	watch.through(t, conn)
+	for _, added := range []struct {
+		row
+		message string
+	}{
+		{row{"a send to a session neither store knows of a message past the max payload", "/v1/messages/send", sendRecord, map[string]string{"target_session": unknown}}, oversized},
+		{row{"a publish to a role lane of a message past the max payload", "/v1/messages/publish", publishRecord, map[string]string{"topic": contracts.RoleTopicPrefix + role, "source_session": roleSender}}, oversized},
+		{row{"a publish from a sender at its limit of a message past the max payload", "/v1/messages/publish", publishRecord, map[string]string{"topic": topic, "source_session": limited}}, oversized},
+		{row{"a publish within the bound but for its header, from a sender at its limit", "/v1/messages/publish", publishRecord, map[string]string{"topic": topic, "source_session": limited, "idempotency_key": headerKey}}, band},
+	} {
+		refusedEarly(context.Background(), added.name+", its deadline live", added.row, added.message)
+	}
+	if after, _, _ := request(context.Background(), "/v1/messages/publish", map[string]string{"topic": topic, "source_session": limited}, withinBound); after.Code != http.StatusTooManyRequests {
+		t.Errorf("control: the limited sender's small publish after the refusals: status = %d, want 429, so its count was empty; body = %.300s", after.Code, after.Body.String())
+	}
+	watch.through(t, conn)
+
+	stamp := senderStamp(testwait.Context(t), rig.deps.clk(), rig.deps.registry, rig.deps.sessions, live)
+	if stamp == nil {
+		t.Fatalf("UNKNOWN: %s has no sender stamp, so the stamp band is empty", live)
+	}
+	// stampBand is a text whose envelope, as build makes it under its request's key, is within the
+	// bound without the stamp and one byte past it with.
+	stampBand := func(name string, build func(text string) contracts.Envelope) string {
+		t.Helper()
+		stamped := func(text string) contracts.Envelope {
+			item := build(text)
+			item.Sender = stamp
+			return item
+		}
+		text := bandText(t, func(text string) int { return storedSize(t, stamped(text)) }, maxPayload+1)
+		if bare := storedSize(t, build(text)); bare > maxPayload {
+			t.Fatalf("UNKNOWN: %s takes %d bytes without the stamp, want it within the max payload of %d", name, bare, maxPayload)
+		}
+		return text
+	}
+	publishKey := id.New()
+	publishBand := stampBand("the publish's band message", func(text string) contracts.Envelope {
+		return contracts.MessageEnvelope(listenerMessage(listenerwire.MessageBody{Source: "agent", SourceSession: live, Message: text}, contracts.ExpectsReplyUnset), topic, bus.PublishDedupePrefix+publishKey)
+	})
+	const publishBandName = "a publish over the bound only with the sender stamp, its deadline live"
+	recorder, _, logs := request(context.Background(), "/v1/messages/publish", map[string]string{
+		"topic": topic, "source_session": live, "idempotency_key": publishKey,
+	}, publishBand)
+	refusedTooLarge(t, publishBandName, recorder, logs, publishRecord)
+	noWakeAndNothingWatched(t, publishBandName, rig.deps.wakes, watch, conn)
+
+	sendKey := id.New()
+	sendBand := stampBand("the send's band message", func(text string) contracts.Envelope {
+		return contracts.AgentSendEnvelope(stopped, sendKey, listenerMessage(listenerwire.MessageBody{Source: "agent", SourceSession: live, Message: text}, contracts.ExpectsReplyUnset))
+	})
+	const sendBandName = "a send to a stopped session over the bound only with the sender stamp, its deadline live"
+	recorder, _, logs = request(context.Background(), "/v1/messages/send", map[string]string{
+		"target_session": stopped, "source_session": live, "idempotency_key": sendKey,
+	}, sendBand)
+	refusedTooLarge(t, sendBandName, recorder, logs, sendRecord)
+	// The wake report this send raised is published once its slot is given back
+	// (wakeReporter.report), so the watch below sees it.
+	awaitNoWakeInFlight(t, rig.deps.wakes)
+	sent := watch.through(t, conn)
+	readSession := slices.ContainsFunc(sent, func(subject string) bool { return strings.Contains(subject, "KV_"+bus.SessionBucket) })
+	if !readSession || !slices.Contains(sent, bus.LegionWakeTopic) {
+		t.Errorf("%s sent %v while the route ran, want the session read and the wake report: without them the 413 is the route's early check, and the message is not in the band", sendBandName, sent)
+	}
+	for _, subject := range []string{contracts.LegacyAgentSubject(stopped), bus.DeliverSubject(stopped)} {
+		if slices.Contains(sent, subject) {
+			t.Errorf("%s sent %v while the route ran, including %s: the message was published", sendBandName, sent, subject)
 		}
 	}
 
-	for _, row := range rows {
-		recorder, sent := request(context.Background(), row.path, row.body, "a message within the max payload")
+	for _, r := range rows {
+		recorder, sent, _ := request(context.Background(), r.path, r.body, withinBound)
 		if recorder.Code != http.StatusOK {
-			t.Errorf("control: %s of a message within the max payload: status = %d, want 200; body = %.300s", row.name, recorder.Code, recorder.Body.String())
+			t.Errorf("control: %s of a message within the max payload: status = %d, want 200; body = %.300s", r.name, recorder.Code, recorder.Body.String())
 		}
 		if sent == 0 {
-			t.Errorf("control: %s was answered %d and the listener's connection counted no message sent, so the count sees nothing", row.name, recorder.Code)
+			t.Errorf("control: %s was answered %d and the listener's connection counted no message sent, so the count sees nothing", r.name, recorder.Code)
+		}
+		if seen := watch.through(t, conn); len(seen) == 0 {
+			t.Errorf("control: %s was answered %d and the watch saw nothing reach its subjects, so it sees nothing", r.name, recorder.Code)
 		}
 	}
 }
