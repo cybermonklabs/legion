@@ -235,8 +235,12 @@ MODULES = {
         "Cores.Close.Faults.OutsideSessionPerson",
         "Cores.Close.Faults.PersonsClose",
         "Cores.Close.Faults.ReadBeforeEntry",
+        "Cores.Close.Faults.RuleFaults",
         "Cores.Close.Guarantee",
         "Cores.Close.Link",
+        "Cores.Close.RuleCases",
+        "Cores.Close.Rules",
+        "Cores.Close.RulesGuarantee",
         "Cores.Close.Strings",
         "Cores.Close.Types",
         "Cores.Close.UnicodeTables",
@@ -273,6 +277,9 @@ MODULES = {
     "Cores.Close.Faults.ReadBeforeEntry": [
         "Cores.Close.Guarantee",
     ],
+    "Cores.Close.Faults.RuleFaults": [
+        "Cores.Close.RulesGuarantee",
+    ],
     "Cores.Close.Guarantee": [
         "Cores.Close.Wait",
     ],
@@ -280,6 +287,15 @@ MODULES = {
         "Cores.Close.Codec",
         "Cores.Close.Faults.BrokenTable",
         "Cores.Close.Wait",
+    ],
+    "Cores.Close.RuleCases": [
+        "Cores.Close.Faults.RuleFaults",
+    ],
+    "Cores.Close.Rules": [
+        "Cores.Close.Guarantee",
+    ],
+    "Cores.Close.RulesGuarantee": [
+        "Cores.Close.Rules",
     ],
     "Cores.Close.Strings": [
         "Cores.Close.Types",
@@ -1083,7 +1099,11 @@ ENTRIES = {
             "Cores.Close.Faults.OutsideSessionPerson",
             "Cores.Close.Faults.PersonsClose",
             "Cores.Close.Faults.ReadBeforeEntry",
+            "Cores.Close.Faults.RuleFaults",
             "Cores.Close.Guarantee",
+            "Cores.Close.RuleCases",
+            "Cores.Close.Rules",
+            "Cores.Close.RulesGuarantee",
         ],
     },
     "step-daemon": {

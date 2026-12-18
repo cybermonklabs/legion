@@ -1,6 +1,6 @@
 {
   "id": "close-wait",
-  "protocol": "the close's one judge of a merged issue: what its close waits for, from the facts the workflow read, and whether it waits for nothing (record.CloseWaitOf and CloseWait.Done); an issue closes by itself only when every agreed check passed (guarantee 7b); and every door that writes done for a merged issue goes through the close's judge or is a person's close (Close.Doors)",
+  "protocol": "the close's one judge of a merged issue: what its close waits for, from the facts the workflow read, and whether it waits for nothing (record.CloseWaitOf and CloseWait.Done); an issue closes by itself only when every agreed check passed (guarantee 7b); and every door that writes done for a merged issue goes through the close's judge or is a person's close (Close.Doors); and the judge with five more rules, ahead of the Go (Close.Rules)",
   "owner": "INFRA-6532",
   "limit": "5m",
   "code": [
@@ -33,7 +33,11 @@
       "Cores.Close.Faults.ArchitectsPark",
       "Cores.Close.Faults.OutsideSessionPerson",
       "Cores.Close.Faults.ControllerPark",
-      "Cores.Close.Faults.MergeCloses"
+      "Cores.Close.Faults.MergeCloses",
+      "Cores.Close.Rules",
+      "Cores.Close.RulesGuarantee",
+      "Cores.Close.Faults.RuleFaults",
+      "Cores.Close.RuleCases"
     ],
     "archive": "Cores.Close.Link"
   },
@@ -86,6 +90,91 @@
       "name": "Close.Doors.doors_done_means",
       "module": "Cores.Close.Doors",
       "test": "TestLean_doors_done_means"
+    },
+    {
+      "name": "Close.Rules.ruled_sound",
+      "module": "Cores.Close.RulesGuarantee",
+      "test": "TestLean_ruled_sound"
+    },
+    {
+      "name": "Close.Rules.ruled_every_agreed_check_passed",
+      "module": "Cores.Close.RulesGuarantee",
+      "test": "TestLean_ruled_every_agreed_check_passed"
+    },
+    {
+      "name": "Close.Rules.ruled_reads_facts_only",
+      "module": "Cores.Close.RulesGuarantee",
+      "test": "TestLean_ruled_reads_facts_only"
+    },
+    {
+      "name": "Close.Rules.ruled_tells_once",
+      "module": "Cores.Close.RulesGuarantee",
+      "test": "TestLean_ruled_tells_once"
+    },
+    {
+      "name": "Close.Rules.boot_once",
+      "module": "Cores.Close.RulesGuarantee",
+      "test": "TestLean_boot_once"
+    },
+    {
+      "name": "Close.Rules.boot_keeps",
+      "module": "Cores.Close.RulesGuarantee",
+      "test": "TestLean_boot_keeps"
+    },
+    {
+      "name": "Close.Rules.boot_stamps",
+      "module": "Cores.Close.RulesGuarantee",
+      "test": "TestLean_boot_stamps"
+    },
+    {
+      "name": "Close.RuleCases.case_clean",
+      "module": "Cores.Close.RuleCases",
+      "test": "TestLean_rule_case_clean"
+    },
+    {
+      "name": "Close.RuleCases.case_unlisted",
+      "module": "Cores.Close.RuleCases",
+      "test": "TestLean_rule_case_unlisted"
+    },
+    {
+      "name": "Close.RuleCases.case_unlisted_told",
+      "module": "Cores.Close.RuleCases",
+      "test": "TestLean_rule_case_unlisted_told"
+    },
+    {
+      "name": "Close.RuleCases.case_null",
+      "module": "Cores.Close.RuleCases",
+      "test": "TestLean_rule_case_null"
+    },
+    {
+      "name": "Close.RuleCases.case_time_only",
+      "module": "Cores.Close.RuleCases",
+      "test": "TestLean_rule_case_time_only"
+    },
+    {
+      "name": "Close.RuleCases.case_boot",
+      "module": "Cores.Close.RuleCases",
+      "test": "TestLean_rule_case_boot"
+    },
+    {
+      "name": "Close.RuleCases.case_assessment_open",
+      "module": "Cores.Close.RuleCases",
+      "test": "TestLean_rule_case_assessment_open"
+    },
+    {
+      "name": "Close.RuleCases.case_assessment_replaced",
+      "module": "Cores.Close.RuleCases",
+      "test": "TestLean_rule_case_assessment_replaced"
+    },
+    {
+      "name": "Close.RuleCases.case_check_reason",
+      "module": "Cores.Close.RuleCases",
+      "test": "TestLean_rule_case_check_reason"
+    },
+    {
+      "name": "Close.RuleCases.case_production_row_off",
+      "module": "Cores.Close.RuleCases",
+      "test": "TestLean_rule_case_production_row_off"
     }
   ],
   "faults": [
@@ -178,6 +267,76 @@
       "test": "TestLean_merge_closes_refutes_lingering",
       "valid": "Close.Faults.MergeCloses.control",
       "valid_test": "TestLean_merge_closes_control"
+    },
+    {
+      "id": "rule-unlisted",
+      "kind": "lean",
+      "module": "Cores.Close.Faults.RuleFaults",
+      "refutes": "Close.Rules.ruled_sound",
+      "witness": "Close.Faults.RuleFaults.Unlisted.refutes",
+      "test": "TestLean_rule_unlisted_refutes",
+      "valid": "Close.Faults.RuleFaults.Unlisted.control",
+      "valid_test": "TestLean_rule_unlisted_control"
+    },
+    {
+      "id": "rule-null",
+      "kind": "lean",
+      "module": "Cores.Close.Faults.RuleFaults",
+      "refutes": "Close.Rules.ruled_sound",
+      "witness": "Close.Faults.RuleFaults.Null.refutes",
+      "test": "TestLean_rule_null_refutes",
+      "valid": "Close.Faults.RuleFaults.Null.control",
+      "valid_test": "TestLean_rule_null_control"
+    },
+    {
+      "id": "rule-time-only",
+      "kind": "lean",
+      "module": "Cores.Close.Faults.RuleFaults",
+      "refutes": "Close.Rules.ruled_sound",
+      "witness": "Close.Faults.RuleFaults.TimeOnly.refutes",
+      "test": "TestLean_rule_time_only_refutes",
+      "valid": "Close.Faults.RuleFaults.TimeOnly.control",
+      "valid_test": "TestLean_rule_time_only_control"
+    },
+    {
+      "id": "rule-prefiltered",
+      "kind": "lean",
+      "module": "Cores.Close.Faults.RuleFaults",
+      "refutes": "Close.Rules.ruled_sound",
+      "witness": "Close.Faults.RuleFaults.Prefiltered.refutes",
+      "test": "TestLean_rule_prefiltered_refutes",
+      "valid": "Close.Faults.RuleFaults.Prefiltered.control",
+      "valid_test": "TestLean_rule_prefiltered_control"
+    },
+    {
+      "id": "rule-check-reason",
+      "kind": "lean",
+      "module": "Cores.Close.Faults.RuleFaults",
+      "refutes": "Close.Rules.ruled_sound",
+      "witness": "Close.Faults.RuleFaults.CheckReason.refutes",
+      "test": "TestLean_rule_check_reason_refutes",
+      "valid": "Close.Faults.RuleFaults.CheckReason.control",
+      "valid_test": "TestLean_rule_check_reason_control"
+    },
+    {
+      "id": "rule-tell-every",
+      "kind": "lean",
+      "module": "Cores.Close.Faults.RuleFaults",
+      "refutes": "Close.Rules.ruled_tells_once",
+      "witness": "Close.Faults.RuleFaults.TellEvery.refutes",
+      "test": "TestLean_rule_tell_every_refutes",
+      "valid": "Close.Faults.RuleFaults.TellEvery.control",
+      "valid_test": "TestLean_rule_tell_every_control"
+    },
+    {
+      "id": "rule-boot-restamp",
+      "kind": "lean",
+      "module": "Cores.Close.Faults.RuleFaults",
+      "refutes": "Close.Rules.boot_keeps",
+      "witness": "Close.Faults.RuleFaults.BootRestamp.refutes",
+      "test": "TestLean_rule_boot_restamp_refutes",
+      "valid": "Close.Faults.RuleFaults.BootRestamp.control",
+      "valid_test": "TestLean_rule_boot_restamp_control"
     },
     {
       "id": "go-close-drops-unknown",

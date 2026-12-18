@@ -28,6 +28,9 @@ var (
 		"Close.Faults.ControllerPark.refutes", "Close.Faults.ControllerPark.control")
 	mergeClosesFault = leanlink.NewTheorems(leanProject, "Cores.Close.Faults.MergeCloses",
 		"Close.Faults.MergeCloses.refutes", "Close.Faults.MergeCloses.refutes_lingering", "Close.Faults.MergeCloses.control")
+	rulesGuarantee = leanlink.NewTheorems(leanProject, "Cores.Close.RulesGuarantee", "Close.Rules.ruled_sound", "Close.Rules.ruled_every_agreed_check_passed", "Close.Rules.ruled_reads_facts_only", "Close.Rules.ruled_tells_once", "Close.Rules.boot_once", "Close.Rules.boot_keeps", "Close.Rules.boot_stamps")
+	ruleCases      = leanlink.NewTheorems(leanProject, "Cores.Close.RuleCases", "Close.RuleCases.case_clean", "Close.RuleCases.case_unlisted", "Close.RuleCases.case_unlisted_told", "Close.RuleCases.case_null", "Close.RuleCases.case_time_only", "Close.RuleCases.case_boot", "Close.RuleCases.case_assessment_open", "Close.RuleCases.case_assessment_replaced", "Close.RuleCases.case_check_reason", "Close.RuleCases.case_production_row_off")
+	ruleFaults     = leanlink.NewTheorems(leanProject, "Cores.Close.Faults.RuleFaults", "Close.Faults.RuleFaults.Unlisted.refutes", "Close.Faults.RuleFaults.Unlisted.control", "Close.Faults.RuleFaults.Null.refutes", "Close.Faults.RuleFaults.Null.control", "Close.Faults.RuleFaults.TimeOnly.refutes", "Close.Faults.RuleFaults.TimeOnly.control", "Close.Faults.RuleFaults.Prefiltered.refutes", "Close.Faults.RuleFaults.Prefiltered.control", "Close.Faults.RuleFaults.CheckReason.refutes", "Close.Faults.RuleFaults.CheckReason.control", "Close.Faults.RuleFaults.TellEvery.refutes", "Close.Faults.RuleFaults.TellEvery.control", "Close.Faults.RuleFaults.BootRestamp.refutes", "Close.Faults.RuleFaults.BootRestamp.control")
 )
 
 func TestLean_closeFacts_get_put(t *testing.T) { codecLaws.Check(t, "Close.closeFacts_get_put") }
@@ -95,4 +98,78 @@ func TestLean_merge_closes_refutes_lingering(t *testing.T) {
 }
 func TestLean_merge_closes_control(t *testing.T) {
 	mergeClosesFault.Check(t, "Close.Faults.MergeCloses.control")
+}
+
+func TestLean_ruled_sound(t *testing.T) { rulesGuarantee.Check(t, "Close.Rules.ruled_sound") }
+func TestLean_ruled_every_agreed_check_passed(t *testing.T) {
+	rulesGuarantee.Check(t, "Close.Rules.ruled_every_agreed_check_passed")
+}
+func TestLean_ruled_reads_facts_only(t *testing.T) {
+	rulesGuarantee.Check(t, "Close.Rules.ruled_reads_facts_only")
+}
+func TestLean_ruled_tells_once(t *testing.T)   { rulesGuarantee.Check(t, "Close.Rules.ruled_tells_once") }
+func TestLean_boot_once(t *testing.T)          { rulesGuarantee.Check(t, "Close.Rules.boot_once") }
+func TestLean_boot_keeps(t *testing.T)         { rulesGuarantee.Check(t, "Close.Rules.boot_keeps") }
+func TestLean_boot_stamps(t *testing.T)        { rulesGuarantee.Check(t, "Close.Rules.boot_stamps") }
+func TestLean_rule_case_clean(t *testing.T)    { ruleCases.Check(t, "Close.RuleCases.case_clean") }
+func TestLean_rule_case_unlisted(t *testing.T) { ruleCases.Check(t, "Close.RuleCases.case_unlisted") }
+func TestLean_rule_case_unlisted_told(t *testing.T) {
+	ruleCases.Check(t, "Close.RuleCases.case_unlisted_told")
+}
+func TestLean_rule_case_null(t *testing.T)      { ruleCases.Check(t, "Close.RuleCases.case_null") }
+func TestLean_rule_case_time_only(t *testing.T) { ruleCases.Check(t, "Close.RuleCases.case_time_only") }
+func TestLean_rule_case_boot(t *testing.T)      { ruleCases.Check(t, "Close.RuleCases.case_boot") }
+func TestLean_rule_case_assessment_open(t *testing.T) {
+	ruleCases.Check(t, "Close.RuleCases.case_assessment_open")
+}
+func TestLean_rule_case_assessment_replaced(t *testing.T) {
+	ruleCases.Check(t, "Close.RuleCases.case_assessment_replaced")
+}
+func TestLean_rule_case_check_reason(t *testing.T) {
+	ruleCases.Check(t, "Close.RuleCases.case_check_reason")
+}
+func TestLean_rule_case_production_row_off(t *testing.T) {
+	ruleCases.Check(t, "Close.RuleCases.case_production_row_off")
+}
+func TestLean_rule_unlisted_refutes(t *testing.T) {
+	ruleFaults.Check(t, "Close.Faults.RuleFaults.Unlisted.refutes")
+}
+func TestLean_rule_unlisted_control(t *testing.T) {
+	ruleFaults.Check(t, "Close.Faults.RuleFaults.Unlisted.control")
+}
+func TestLean_rule_null_refutes(t *testing.T) {
+	ruleFaults.Check(t, "Close.Faults.RuleFaults.Null.refutes")
+}
+func TestLean_rule_null_control(t *testing.T) {
+	ruleFaults.Check(t, "Close.Faults.RuleFaults.Null.control")
+}
+func TestLean_rule_time_only_refutes(t *testing.T) {
+	ruleFaults.Check(t, "Close.Faults.RuleFaults.TimeOnly.refutes")
+}
+func TestLean_rule_time_only_control(t *testing.T) {
+	ruleFaults.Check(t, "Close.Faults.RuleFaults.TimeOnly.control")
+}
+func TestLean_rule_prefiltered_refutes(t *testing.T) {
+	ruleFaults.Check(t, "Close.Faults.RuleFaults.Prefiltered.refutes")
+}
+func TestLean_rule_prefiltered_control(t *testing.T) {
+	ruleFaults.Check(t, "Close.Faults.RuleFaults.Prefiltered.control")
+}
+func TestLean_rule_check_reason_refutes(t *testing.T) {
+	ruleFaults.Check(t, "Close.Faults.RuleFaults.CheckReason.refutes")
+}
+func TestLean_rule_check_reason_control(t *testing.T) {
+	ruleFaults.Check(t, "Close.Faults.RuleFaults.CheckReason.control")
+}
+func TestLean_rule_tell_every_refutes(t *testing.T) {
+	ruleFaults.Check(t, "Close.Faults.RuleFaults.TellEvery.refutes")
+}
+func TestLean_rule_tell_every_control(t *testing.T) {
+	ruleFaults.Check(t, "Close.Faults.RuleFaults.TellEvery.control")
+}
+func TestLean_rule_boot_restamp_refutes(t *testing.T) {
+	ruleFaults.Check(t, "Close.Faults.RuleFaults.BootRestamp.refutes")
+}
+func TestLean_rule_boot_restamp_control(t *testing.T) {
+	ruleFaults.Check(t, "Close.Faults.RuleFaults.BootRestamp.control")
 }

@@ -14,7 +14,7 @@ Lean proves the core's theorems over the copy.
 - `Cores/Codec.lean`: the byte encoding Go's `internal/core/leancodec` shares, the proof that its reader undoes its writer (`Codec.Wire`), and the marks of the round trip (`Codec.Mark`).
 - `Cores/Core/Link.lean`: the round trip of the leaf's types. The `step-daemon` entry runs the `leancodec` round trips and `leancopy` theorem checks.
 - `Cores/<Core>/`: one core's copy: its types, their `Wire` and `Mark` instances, its step, its `Link` module, its theorems and its planted faults.
-- `Cores/Close/`: the copy of the close's judge, `record.CloseWaitOf` and `CloseWait.Done` (`Close.Wait`), with the string rules of Go's standard library and of `ghrepo` it reads (`Close.Strings`) over Go's Unicode tables (`Close.UnicodeTables`), guarantee 7b's statements (`Close.Guarantee`), and the decision of each door to the close of a merged issue, with the statement that only the close on its checks of a done wait or a person's close writes done (`Close.Doors`): see the close core, below.
+- `Cores/Close/`: the copy of the close's judge, `record.CloseWaitOf` and `CloseWait.Done` (`Close.Wait`), with the string rules of Go's standard library and of `ghrepo` it reads (`Close.Strings`) over Go's Unicode tables (`Close.UnicodeTables`), guarantee 7b's statements (`Close.Guarantee`), and the decision of each door to the close of a merged issue, with the statement that only the close on its checks of a done wait or a person's close writes done (`Close.Doors`), and the judge with five rules ahead of the Go (`Close.Rules`), with guarantee 7b restated over it (`Close.RulesGuarantee`) and the table its Go port is held to (`Close.RuleCases`): see the close core, below.
 - `entries/<id>.json`: one file per step entry, which `cores.bzl` makes the targets `<id>_archive`, `<id>_link`, `<id>_test`, `<id>_seeded_test` and `<id>_fuzz_test` of (`step-workflow` gives `step_workflow_test`); `BUILD.bazel`'s `go_tests` names the Go test targets of each entry's `go.packages`.
 - `entries/models/<id>.json`: one file per Lean model that has no Go copy to compare, such as the issue tree's (`Cores/Tree`): its `id` and its `lean.modules`. `models_test` holds every model's modules built, so a broken proof or `#guard_msgs` line fails it; no model entry at all fails it as UNKNOWN.
 - `entries/harness/harness.json`: the harness every copy links: its `lean.modules`, its `lean.archive` and its `go.packages`, which `harness_test` runs.
@@ -45,7 +45,7 @@ The proofs rest on two things nothing here proves:
 - Go's decode of the stored read.
   The copy reads a read's answer as Go's `json.Unmarshal` of `record.CheckRead.Answer` into a `record.CheckReadAnswer` (`leancopy.AnswerOf`), and none where it is empty or does not decode.
 - Dispatch's reader contract, `Close.ListsEveryCheck`: a read's answer lists a check of each check block of the current version of the Verification document.
-  The statement that every agreed check passed (`Close.every_agreed_check_passed`) takes it as a hypothesis.
+  The statement that every agreed check passed (`Close.every_agreed_check_passed`) takes it as a hypothesis; over the ruled judge, `Close.Rules.ruled_every_agreed_check_passed` checks it instead, as an approved check the answer does not list holds the close.
 
 ## Build and run it
 
