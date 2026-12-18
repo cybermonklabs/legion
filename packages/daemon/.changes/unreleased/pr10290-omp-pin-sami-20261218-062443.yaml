@@ -35,20 +35,20 @@ body: |-
   - The roster rescan is faster (`3cde59e4`). In a session tree of many subagent transcripts, an
     `agent://` read, a `history://` read or search, a message to a parked or unknown agent and a
     subagent start still wait when the roster is stale, as after each subagent that ends. The
-    rescan still walks the whole tree, but skips the awaited tombstone probe for each registered
-    transcript that has not changed, defers the listing of its sidecars until needed, and checks
-    after each 16 ms of work whether to yield to the event loop; an `agent://` lookup or completion
-    lists the agents' output directories in place instead of awaiting each in turn, a lookup
-    stopping at the first directory that has the output. In a busy process with 2,341 transcripts
-    those calls had waited 15 minutes to 2 hours; with 2,400 transcripts and the event loop blocked
-    20 ms a turn, the fork's measurement put a rescan at about 1.2 s instead of 113 s.
-  - Oh My Pi's check of whether a live session holds a transcript (the roster scan, the revive
-    check before a message to a parked agent, the roster latch; `session-storage.ts`'s
-    `sessionJournalLiveness`) queries the transcript's session lease where it can. There the check
-    neither creates a lock file in the session-owners directory nor takes the lease, so it cannot
-    itself make another process's claim of that session fail; a first scan of 2,400 transcripts
-    took about 2.7 s instead of 90 s. On Windows, or where the query is unavailable, the check
-    tries to take the lease and releases it if it took it, as before.
+    rescan still walks the whole tree, but skips the awaited tombstone probe for each transcript
+    whose ref is already registered, defers the listing of its sidecars until needed, and yields to
+    the event loop after each 16 ms of running without an awaited read; an `agent://` lookup or
+    completion lists the agents' output directories in place instead of awaiting each in turn, a
+    lookup stopping at the first directory that has the output. In a busy process with 2,341
+    transcripts those calls had waited 15 minutes to 2 hours; with 2,400 transcripts and the event
+    loop blocked 20 ms a turn, the fork's measurement put a rescan at about 1.2 s instead of 113 s.
+  - Oh My Pi's check of whether a live session holds a transcript (the roster scan, the check before
+    a parked agent is revived, the roster latch; `session-storage.ts`'s `sessionJournalLiveness`)
+    queries the transcript's session lease where it can. There the check neither creates a lock
+    file in the session-owners directory nor takes the lease, so it cannot itself make another
+    process's claim of that session fail; a first scan of 2,400 transcripts took about 2.7 s instead
+    of 90 s. On Windows, or where the query is unavailable, the check tries to take the lease and
+    releases it if it took it, as before.
 
   The SQL session store is unchanged from the previous pin (`sql-session-storage.ts` and
   `docs/session.md` are the same at `…034156` and `…062443`; the one changed file under
