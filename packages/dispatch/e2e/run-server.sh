@@ -555,8 +555,9 @@ fi
 # explicit GOMAXPROCS turns that sizing off, and nproc reads CPU affinity rather than the limit.
 # So in a container with a CPU limit, passing nproc would give every one-stack caller - `bun run
 # dispatch:local`, the docs media harness, the broker and skill-scenario rigs, a one-stack suite -
-# a scheduler and a collector sized to the node instead of to its limit. Two-process mode runs
-# one stack, so its two servers are among them.
+# a scheduler and a collector sized to the node instead of to its limit. Two-process mode's two
+# servers of one stack are among them; in a run of more stacks each of them takes the stack's
+# share, so a stack's two servers together have twice it.
 stacks="${DISPATCH_E2E_STACK_COUNT:-1}"
 gomaxprocs_env=()
 if [ "$stacks" -gt 1 ]; then

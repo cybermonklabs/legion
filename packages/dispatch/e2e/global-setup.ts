@@ -212,8 +212,8 @@ async function checkStack(stack: Stack, count: number): Promise<void> {
 }
 
 /** Signs a person in on A and asks B who they are. The person row it writes is emptied by the
- *  first row's `resetDatabase`, as every row's are. Two-process mode runs one stack, so the URL
- *  is that stack's proxy. */
+ *  first row's `resetDatabase`, as every row's are. The URL is one stack's proxy, and each stack
+ *  is asked, since each runs its own A and B. */
 async function requireOneCookieKey(url: string): Promise<void> {
   const refusal = "The Dispatch e2e harness cannot start: Dispatch B";
   const signIn = await fetch(new URL(devSignInPath("alice"), url), {
@@ -289,7 +289,7 @@ export default async function globalSetup(config: FullConfig): Promise<(() => vo
 
   for (const stack of stacks) await checkStack(stack, count);
   if (harnessProcessCount === 2 && harnessSignIn === "dev") {
-    await requireOneCookieKey(baseUrlOf(environmentOf(stacks[0])));
+    for (const stack of stacks) await requireOneCookieKey(baseUrlOf(environmentOf(stack)));
   }
   const which = count === 1 ? "the stack" : `each of the ${count} stacks`;
   console.error(`${named}: the preflight passed: ${which} answers from this run's fake Envoy`);

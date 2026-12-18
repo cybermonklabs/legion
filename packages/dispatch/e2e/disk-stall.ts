@@ -57,8 +57,10 @@ export function diskStallDir(env: NodeJS.ProcessEnv = process.env): string | und
 }
 
 /** What a server started with the stall needs in its environment. Every stack of a run shares
- *  the one stall file, so a stall reaches each stack's server: the row that stalls runs in
- *  two-process mode, which is one stack, and CI's multiprocess job runs one worker. */
+ *  the one stall file, so a stall reaches each stack's server, and holds only the call the row
+ *  makes on its own stack's: every server the harness starts runs with fsync off
+ *  (e2e/harness-postgres.ts), so none of them makes an fsync or an fdatasync of its own, and the
+ *  row's probe (`serverFlushProbe`) is the one call that waits. */
 export function stallEnvironment(dir: string) {
   return { LD_PRELOAD: join(dir, library), PG_STALL_FILE: join(dir, "stalled") };
 }
