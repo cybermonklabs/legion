@@ -3881,6 +3881,15 @@ Vim writes its swap file beside the file it edits by default.
 What no directive embeds, such as a symlink, a `.git` or a hidden name Go's module paths refuse, never reaches the runner, so only the store's tests catch it (`pgmigrate/pgmigratetest.CheckEmbedsEveryFile` names each cause).
 Versions are applied by their number, not by file name, and the store's tests require every file on disk to be embedded (`TestEveryMigrationFileIsEmbedded`) and the identifiers to be the numbered migrations 1 to the number the series closed at (recorded once in `migrationid`), each taken once with none above it, and a real UTC instant above them (`TestMigrationSetTakesNumbersThenTimestamps`, `migrationid.Check`), both reading file names alone.
 
+**A rollback run by hand is one transaction.**
+Run each `.down.sql` file with `psql -v ON_ERROR_STOP=1 --single-transaction -f <file>`.
+A rollback that a migration's comment prints runs the same way, copied into a file of its own without its `-- ` marks.
+Without `--single-transaction`, `psql` commits each statement on its own, so a statement that fails leaves the ones before it done and the version row still recorded: a recorded version whose schema is partly gone, which no boot puts back.
+With it, a failure rolls the whole file back.
+The exception is a file that drops an index `concurrently`, which PostgreSQL refuses inside a transaction: run it with `psql -v ON_ERROR_STOP=1 -f <file>`.
+Each such file is that one `drop index concurrently if exists` statement, and, run in `packages/envoy`, `grep -li 'drop index concurrently' internal/dispatch/store/migrations/*.down.sql` lists them.
+Such a file keeps its version row, so no boot builds the index again; its `.up.sql` statement, run by hand with `psql -v ON_ERROR_STOP=1 -f <file>` outside a transaction, does.
+
 **A recorded version under another file.**
 `schema_migrations` records three facts of each applied migration beside its version.
 `name` and `checksum` hold an identity: a file's name, without its directory, and the sha256 of its whole text, in lower-case hex.
@@ -3928,17 +3937,29 @@ What the operator does:
   A branch whose edited file already declares main's identity, as the pre-merge check requires, fills the row with main's identity, and main boots on it.
   A production database meets this refusal only on a rollback by hand to a release it never ran, one older than the release that first applied a migration it holds; roll back only to a release the database ran, as the auto-deployer does, which rolls back to the image that was running, and only when the deploy applied no version.
 
-- A file renamed, or edited on purpose in a way that changes no schema (a comment, say), whose schema the database already holds, takes the line the refusal names, alone on a line of its own and outside every literal; in a `-- pgmigrate:non-transactional` file it goes after the marker, which stays the first line, and the loader refuses a file whose marker stands on any other line, naming it, since such a file would run in a transaction.
+- A file renamed, or edited on purpose in a way that changes no statement (a comment, or the space between tokens), whose schema the database already holds, takes the line the refusal names, alone on a line of its own and outside every literal; in a `-- pgmigrate:non-transactional` file it goes after the marker, which stays the first line, and the loader refuses a file whose marker stands on any other line, naming it, since such a file would run in a transaction.
   A replaces line accepts the database as it is and repairs no schema.
   A schema-changing edit therefore takes no such line by itself.
+  In Dispatch's store, the pre-merge check refuses an edit of a landed migration that changes a statement, whatever its replaces lines (below): a change of behaviour there is a new migration.
   The first replaces line names the identity the version first shipped with, and a later line goes after the ones there, in their order; the next boot accepts the row as it is.
   The line names a `<version>_<name>.up.sql` of the file's own version and 64 lower-case hex digits, and the loader refuses the whole set, naming the file and line, for a line that begins `-- replaces:` and is written any other way, and for one that Postgres reads as part of a string literal, a dollar-quoted body or a continued string, where it would declare nothing.
   A line ending in a carriage return, as a file with CRLF line endings has, is read without it.
   Before the merge, the Bazel test `//packages/envoy:edited_migrations` compares every migration the base already holds with the head's file of the same version, running the Bazel-built `./internal/pgmigrate/cmd/edited-migrations` with `--base <commit>` (it exits 2 when the check could not be taken; `go run` reports every failure as exit 1).
+  Dispatch's store is held to the statement rule there (`pgmigrate.StatementRule`): a head file that changes a statement of the base's file, token for token as Postgres reads it (a string, a quoted identifier and a dollar-quoted body each one token), or one of its `-- pgmigrate:` directive lines, the whole line byte for byte with each carriage return in it, or the line it stands on, is refused whatever replaces lines it holds, naming the file, the line, and the token or directive line that differs, with the base's where it has one, and the refusal asks for a new migration and offers no replaces line.
+  So a marker line that changes from a line feed to CRLF is refused, although the runner reads both as marked: it reads line 1 up to its line feed less one carriage return (`nonTransactionalHeader`), so a second carriage return, or another byte after one on that line, makes it read the file as unmarked.
+  The broker's store keeps the replaces rule alone (`pgmigrate.ReplacesRule`), so an edit there passes with its replaces lines as below.
   The base is the first parent of the commit the run tests, on a pull request and in the merge queue; on the bypass check's run at main's tip (`main-bypass-check.yaml`, whose push can carry several commits) it is the commit main pointed at before that push, passed as ci.yaml's `migration-base` input, and a dispatch on main that names none fails the check.
   On a dispatch of another branch that names none, the base is the branch's merge base with main (`.github/scripts/edited-migrations-base.sh` picks the base for each run).
-  It fails a head file whose first replaces line is not the base's first identity, a head file whose replaces lines do not begin with the base's, in the base's order, then one naming the base's file itself, name and checksum, since each of those is an identity or a text a database the base accepts may record, and a base file whose version the head no longer has a file of, each naming the lines to begin with, so the pull request that edits an applied migration, a comment included, meets the refusal before any database does.
+  The check fails a head file whose first replaces line is not the base's first identity, a head file whose replaces lines do not begin with the base's, in the base's order, then one naming the base's file itself, name and checksum, since each of those is an identity or a text a database the base accepts may record, and a base file whose version the head no longer has a file of, each naming the lines to begin with, so the pull request that edits an applied migration, a comment included, meets the refusal before any database does.
   A revert of an edit is refused there too, since a database the edited release created applied the edit's text: the revert keeps the replaces lines.
+
+- The pre-merge comparison uses the base that `.github/scripts/edited-migrations-base.sh` selects.
+  On a pull request, the base is the first parent of the commit the run tests.
+  In the merge queue, the base is the merge base of the group's head with `main`, not the head of the entry ahead.
+  The comparison therefore covers every entry included between that base and the group's head.
+  On the bypass check's run at `main`'s tip (`main-bypass-check.yaml`, whose push can carry several commits), it is the commit `main` pointed at before that push, passed as `ci.yaml`'s `migration-base` input.
+  A dispatch on `main` that names no base fails the check.
+  On a dispatch of another branch that names none, the base is the branch's merge base with `main`.
 
 - An edit that changes the schema can take a replaces line only if every later release supports both schema histories.
   In one history the database ran the earlier text, and in the other it ran the edit.
@@ -3960,6 +3981,9 @@ What the operator does:
   Its first text created two triggers on `messages` instead.
   A database that ran the first text keeps those two triggers, and they move the same revisions.
   The first text also created the triggers of nine other tables, in its one transaction; the new text creates none, and nine migrations after it, `20261203165019` to `20261203165027`, create those triggers, one table each, and on a database that ran the first text replace each with the same definition.
+  These edits, including `20261204090404_message_send_request_key`, landed before Dispatch's store took the statement rule.
+  Dispatch's store takes no such edit now: a change of behaviour is a new migration.
+  The broker's store alone keeps the replaces route for later edits.
 
 **The limit.**
 A release cannot accept a text it has never seen, so it refuses a database whose migration a later release applied from an edited text: a database that a later release created from empty when that release had edited a migration, and a production database that skipped the release which first shipped a migration, rolled back by hand to that release.
@@ -3967,8 +3991,8 @@ A release boots on a database a later release filled, since a fill records the v
 That is the same row a development database leaves when it ran another branch's edit, and refusing it is what this check is for.
 A production database is created once and booted by every later release, so a rollback onto it to a release it ran, and a rolling update over it, still boot: a later release applies no version the earlier one holds, and leaves each row's applied text as it was.
 A fill records the file of the build that boots, not the text the database ran, so an edited text a database ran before the runners recorded identities is not detected: the first boot of this runner records its own file's identity for that version, and refuses nothing.
-The two-build tests build their database the same way, in production's order: the previous release migrates it from empty, then this tree migrates it forward, and the previous release boots on that (`laneDatabase`, `cmd/dispatch/twobuild_harness_test.go`); the browser step starts the previous release first for the same reason (`packages/dispatch/e2e/harness-listeners.ts`).
-So a pull request that edits a migration the previous release holds, with its replaces line, keeps that lane green, as it keeps production booting (`TestTheReleaseBeforeBootsOverTheLaneDatabaseOfAPullRequestThatEditsAShippedMigration`, whose control is a database the pull request's tree migrated from empty, which the previous release refuses).
+The two-build tests build their database the same way, in production's order: the previous release migrates it from empty, writes rows through its own API (a project, two issues, the second's spec citing the first issue and that issue's spec, comments by a person and a session, an ask with a follower, a project document with a comment and a status change: `seedThroughTheEarlierBuild`, `cmd/dispatch/twobuild_seed_test.go`, which logs each table's added rows as `seeded rows: <table> <count>` and fails when a table those writes fill gained none), then this tree migrates it forward over those rows, and the previous release boots on that (`laneDatabase`, `cmd/dispatch/twobuild_harness_test.go`); the browser step starts the previous release first for the same reason (`packages/dispatch/e2e/harness-listeners.ts`).
+So a pull request that edits a migration the previous release holds, with its replaces line, keeps that lane green, as it keeps production booting (`TestTheReleaseBeforeBootsOverTheLaneDatabaseOfAPullRequestThatEditsAShippedMigration`, whose control is a database the pull request's tree migrated from empty, which the previous release refuses), and a migration that cannot run over the rows production holds, such as a `not null` column with no default on a table the seed fills, fails the lane.
 
 Every row a runner before this one wrote has a null name, so a database's first boot of this runner fills each one with the identity this runner records of its file, and refuses none.
 A migration edited in place after this runner's first release needs its replaces line, which the pre-merge check requires.
@@ -3981,7 +4005,14 @@ A passing check does not establish the runner's public-schema requirement: check
 A file whose first line is exactly `-- pgmigrate:non-transactional` runs outside a transaction (`pgmigrate.ExecNonTransactional`).
 The store's test `TestTheEmbeddedMigrationsPassEveryCheckLoadMakes` holds the embedded set to `pgmigrate.Load`, which accepts that marker only on one statement, parsed as PostgreSQL parses it: one non-unique `CREATE INDEX CONCURRENTLY IF NOT EXISTS`, or one `DROP INDEX CONCURRENTLY IF EXISTS` of one index with `RESTRICT`, the default.
 UNIQUE indexes, a drop without `CONCURRENTLY` or without `IF EXISTS`, a drop with `CASCADE`, a drop of two or more objects or of anything but an index, multiple statements and other commands refuse the whole set there.
-A start does not repeat that parse, which compiles libpg_query's WebAssembly, for a set that cannot change after the build: a marked migration the database has not applied is parsed when its turn comes, and refused before its statement runs (`pgmigrate.ExecNonTransactional`), after the pending migrations before it have been applied.
+A start does not repeat that parse, which compiles libpg_query's WebAssembly (about 1.7 s of CPU and 220 MiB of heap, ten times that time under `-race`), for a set that cannot change after the build: a marked migration the database has not applied is read when its turn comes by the repository's own scanner of Postgres's SQL (`pgmigrate.scanConcurrentIndex`).
+For a build it reads the statement's head and takes the index's name and table from it; a drop runs as written and needs no name fields.
+`pgmigrate.ExecNonTransactional` refuses an empty file or a file with multiple statements before it runs SQL.
+The scanner requires either the build head `CREATE INDEX CONCURRENTLY IF NOT EXISTS <name> ON [ONLY] <table>` or one `DROP INDEX CONCURRENTLY IF EXISTS <one index> [RESTRICT]`.
+Postgres refuses the rest of what `Load` refuses when it runs the statement, after a build's leftover check below.
+Either refusal comes at the migration's turn, after the pending migrations before it have been applied.
+`TestTheScannerReadsEachMarkedMigrationAsConcurrentIndexDoes` holds that reading to libpg_query's on every marked migration of the set, and `TestTheScannerRefusesEachShapeConcurrentIndexRefuses` holds the scanner to refusing, as libpg_query's reading does, each shape it lists: a unique index, in lower case and in capitals, a build without `CONCURRENTLY`, without `IF NOT EXISTS` or without a name, an empty quoted name, an unterminated quoted table name, two statements, a statement that is neither a concurrent index build nor a concurrent drop, `begin`, a file with no statement, `ONLY (` with no closing parenthesis, a head that ends after `ON`, and a head whose `create` is a quoted identifier.
+Its DROP rows also check that missing flags, `CASCADE` and multiple indexes are refused.
 The loader, at a start as in that test, refuses, naming the line, a file that holds the marker as a comment of its own on any other line, as one does with a replaces line written above it: that file would run in a transaction, and its concurrent build or drop would fail on a fresh database.
 The runner owns and closes that connection and holds the session-level advisory lock on the same migration key through the statement and its separate version insert, excluding transactional runners and schema-version readers too.
 Every runner takes that key by polling `pg_try_advisory_lock` as statements of its own, with nothing open between two tries, and never by a blocking call: a backend blocked on a lock keeps the snapshot its statement took, and a concurrent index build waits for every older snapshot, so a blocking wait and the build that holds the key deadlock (SQLSTATE 40P01, measured on PostgreSQL 18.6).
@@ -5565,6 +5596,10 @@ An image rollback leaves these tables and columns intact.
 `20261125125702_after_merge_states.down.sql` removes them by hand, with no process of this release serving.
 It loses stored holds, deploys, merge commits, merge times and marks.
 It deletes the migration's version row, so the next boot of this release applies it again.
+It is one statement, so its drops and its delete are one transaction however it is run, and it holds `ACCESS EXCLUSIVE` on `check_results`, `deploys`, `commit_holds`, `pull_request_heads` and `delivery_runs` until it ends, so a process of the earlier release that reads them waits for it.
+It sets `lock_timeout` to 5 s for its transaction, so a wait for one of those tables longer than that fails it with `canceling statement due to lock timeout` and changes nothing, rather than holding the tables it has locked while every read of them waits behind it; run it again once the session that holds the table ends.
+It runs only after the rollbacks of the three later migrations that build on `deploys`, each printed in its `.up.sql`, newest first: `20261203080541_pull_request_deploys`, `20261203074732_deploy_generation` and `20261203074731_deploy_fan_out`.
+While `schema_migrations` records any of them, it refuses with an error that names them and changes nothing: under `20261203080541` its `drop table deploys` would fail on `pull_request_deploys.deploy_id`'s foreign key, and under the other two it would drop the columns and indexes they add to `deploys` and leave their versions recorded.
 
 Migration `20261128154633_delivery_pull_requests_trailer_keys` adds `delivery_pull_requests.attribution_body_trailer_keys` and `attribution_commit_trailer_keys`, nullable `text[]`: the keys a pull request's `Dispatch:` trailer lines name in its body and in its commit messages, which the attribution ranks above every key the same text only mentions (`dispatchTrailer` in `delivery/attribution.go`).
 They are read from GitHub with the other four attribution inputs, so `AttributePullRequests` judges a stored row by the same rule as its head row.
