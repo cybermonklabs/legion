@@ -83,7 +83,11 @@ Each `<version>_<name>.down.sql` is a script an operator runs by hand, and no ru
 `TestEveryDownFileRestoresTheSchemaBeforeItsUp` (`down_files_test.go`) applies each one right after its up file on a fresh database and requires the schema that stood before the up file; it holds the scripts it ran to the `*.down.sql` files of `migrations/`, so a new down file is tested with no change to the test.
 
 **A cold migration of the whole set stays under 20 s.**
-Leg 1 of `envoy-go-race`'s store unit, on `ubuntu-24.04-arm`, builds `cmd/coldmigration` with `-race`, times `Store.Migrate` of an empty database through the whole set on the leg's own Postgres before its tests, prints the time and the binary's `go version -m`, and fails above 20 s; the delivery target is at most 12 s, and the store's tests build their templates from such a migration in that same unit.
+The store's tests build their templates from one cold migration, so each run of them pays its time before the tests that need the schema start: a change keeps it under 20 s, and the delivery target is at most 12 s.
+No CI job times it.
+To measure it, build `cmd/coldmigration` with `go build -race` and run it on a native arm64 machine, as CI's `ubuntu-24.04-arm` runners are, with `--bound 20s` and `--database-url` naming a Postgres server started with CI's service command line (`.github/scripts/postgres-service-settings.sh --command`).
+It makes an empty database on that server, times `Store.Migrate` through the whole set, prints the time against the bound, drops the database, and exits 1 above the bound.
+Under gVisor the same run takes about three times as long, so a time read there does not judge the bound.
 Past the bound, a baseline schema replaces a prefix of the set only when each deployed database records each version of the prefix with the identity the set's file is or names, read from that database's `schema_migrations`, and a test on a real dump of a database the pre-baseline set migrated shows that it upgrades onto the baseline with no migration applied twice and with a fresh database's schema.
 
 **An index on a large table can be built concurrently.**
