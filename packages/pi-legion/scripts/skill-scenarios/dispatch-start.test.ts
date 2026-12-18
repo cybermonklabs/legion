@@ -16,7 +16,7 @@ const works = temporaryDirectories("dispatch-start");
 const forms = [
   { form: "text", port: "17431" },
   { form: "json", port: "17432" },
-] as const;
+];
 
 test.each(forms)(
   "start_dispatch builds the label's server before the readiness wait starts and reads the port of its $form listening line",
