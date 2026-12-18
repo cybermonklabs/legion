@@ -1464,9 +1464,8 @@ interface Owed {
 /**
  * A person's Send F handed over to a stopped Claude Code (SIGSTOP), then a crash and a restart
  * whose every read of the main and subagent transcript files fails: the restart keeps F owed, and
- * answers F's line, which the restarted plugin offers again, transcript_unread, so the plugin posts
- * the cannot-be-told reply and keeps a receipts-only watch on F. The bridge's read that lets
- * frames go on succeeds, so a later Send is handed over past F at the restart's bound.
+ * the restarted plugin, whose own read succeeds and finds no row of F, posts F's cannot-be-told
+ * reply (reason transcript_unread). The bridge's read that lets frames go on succeeds.
  */
 async function owedSend(
   ctx: RowContext,
@@ -1504,25 +1503,80 @@ async function owedSend(
   Object.assign(facts, { f, restartedAt, owedLine: owedLine?.line, unreadAt });
   check(
     owedLine !== undefined && unreadAt !== undefined,
-    `${part}: a restart whose read fails leaves F owed and answers F's line transcript_unread, and the plugin posts the cannot-be-told reply`,
+    `${part}: a restart whose read fails leaves F owed, and the plugin posts F's cannot-be-told reply`,
     { owedLine: owedLine?.line, unreadAt, attempt: await ctx.dispatch.latest(f.id) }
   );
   await view.reload();
   return { session, view, f, restartedAt, unblock };
 }
 
-/** Waits for the bound at which later deliveries go past the owed F (passRestart). */
-async function pastOwed(owed: Owed): Promise<void> {
-  await waitFor(
-    "later deliveries to go past the owed F",
+/**
+ * Sends G, a later Send that Dispatch dates after the restart, so the journal proves it new, and
+ * checks that it goes past the owed F within F's bound: a Send the journal proves new goes past F
+ * at the latest 30 s (unreadBound) after the restart's failed read, while F stays owed (decisions
+ * 165 and 170). The bridge arms that bound only while a later delivery waits in its queue
+ * (queueBound), so G is sent before anything waits for it. Gives G's id and its handoff's line.
+ */
+async function sendPastOwed(
+  owed: Owed,
+  part: string,
+  facts: Rec,
+  words: string,
+  t: string
+): Promise<string> {
+  const { session, view, f } = owed;
+  const sent = await view.send(`${words}: reply with ${t}.`);
+  const handoff = await waitFor(
+    "G's handoff past the owed F",
     () =>
-      owed.session.lines(
-        new RegExp(`the restart keeps attempt ${uuidOf(owed.f)} owed \\S+ after its failed read`),
+      session.lines(
+        new RegExp(`the handoff of Envoy delivery ${sent.id} is recorded in Dispatch`),
         owed.restartedAt
       )[0],
-    90_000,
-    200
+    45_000,
+    100
+  ).catch(() => undefined);
+  const decidedF = session
+    .journalFile()
+    .find(
+      (record) =>
+        record.uuid === f.handover.uuid &&
+        ["take", "decided", "withdrawn"].includes(String(record.kind)) &&
+        Date.parse(String(record.at)) >= owed.restartedAt
+    );
+  const passLine = session.lines(
+    new RegExp(`the restart keeps attempt ${uuidOf(f)} owed \\S+ after its failed read`),
+    owed.restartedAt
+  )[0]?.line;
+  const afterRestartMs = handoff ? handoff.at - owed.restartedAt : undefined;
+  facts.pastOwed = { id: sent.id, handoff: handoff?.line, afterRestartMs, passLine, decidedF };
+  check(
+    handoff !== undefined && (afterRestartMs ?? Infinity) <= 35_000 && decidedF === undefined,
+    `${part}: G, which the journal proves new, goes past the owed F within F's 30 s bound, and F stays owed`,
+    facts.pastOwed
   );
+  return sent.id;
+}
+
+/** sendPastOwed, then the journal's handover record of G. */
+async function framePastOwed(
+  ctx: RowContext,
+  owed: Owed,
+  part: string,
+  facts: Rec,
+  words: string,
+  plan?: Plan
+): Promise<Frame> {
+  const t = token("G");
+  if (plan) ctx.provider.plan(t, plan);
+  const id = await sendPastOwed(owed, part, facts, words, t);
+  const handover = await waitFor(
+    "G's handover record",
+    () => handoversOf(owed.session, id)[0],
+    30_000,
+    50
+  );
+  return { name: "G", token: t, id, message: id, handover };
 }
 
 /**
@@ -1539,8 +1593,7 @@ async function stopDuringG(
   during?: () => Promise<void>
 ): Promise<void> {
   const { session, view, f } = owed;
-  await pastOwed(owed);
-  const g = await personSend(ctx, session, view, "G", `${part} row G, past the owed F`, plan);
+  const g = await framePastOwed(ctx, owed, part, facts, `${part} row G, past the owed F`, plan);
   if (plan.kind === "hold")
     await waitFor("the stand-in to hold G's answer", () => ctx.provider.holding(g.token), 90_000);
   await during?.();
@@ -1744,9 +1797,10 @@ function subagentFiles(session: Session): { file: string; bytes: number }[] {
 }
 
 /**
- * Stop-owed's stopRecording repeat: the store stalls as G is handed over, so G's handover record
- * waits for its sync, and the Stop comes then: it withdraws G, whose record is not durable, and
- * records an intent for F, held from the press. Gives G's token.
+ * Stop-owed's stopRecording repeat: G0, past the owed F, is written first, so the stalled store
+ * cannot hold back the pass itself; then the store stalls as G is handed over, so G's handover
+ * record waits for its sync, and the Stop comes then: it withdraws G, whose record is not durable,
+ * and records an intent for F, held from the press. Gives G's token.
  */
 async function stopWhileRecording(
   ctx: RowContext,
@@ -1755,7 +1809,8 @@ async function stopWhileRecording(
   facts: Rec
 ): Promise<string> {
   const { session, view, f } = owed;
-  await pastOwed(owed);
+  const g0 = await framePastOwed(ctx, owed, part, facts, `${part} row G0, past the owed F`);
+  facts.g0Written = await written(ctx, g0.id);
   const g = token("G");
   ctx.store.set("stall");
   try {
@@ -1804,7 +1859,6 @@ async function stopWhileRecording(
  */
 async function deferredStop(ctx: RowContext, owed: Owed, part: string, facts: Rec): Promise<void> {
   const { session, view, f } = owed;
-  await pastOwed(owed);
   const g = token("G");
   const steps = 60;
   let plan: Plan = { kind: "text" };
@@ -1819,7 +1873,7 @@ async function deferredStop(ctx: RowContext, owed: Owed, part: string, facts: Re
   session.pauseShim();
   let pressed: Promise<StopPress>;
   try {
-    await view.send(`${part} row G, a long turn of tool calls: reply with ${g}.`);
+    await sendPastOwed(owed, part, facts, `${part} row G, a long turn of tool calls`, g);
     const behind = await waitFor(
       "the shim to fall behind the bridge's frames",
       () => session.lines(/the shim has \d+ frames unread/)[0],
@@ -1930,10 +1984,16 @@ export async function stopPending(ctx: RowContext): Promise<void> {
   const owed = await owedSend(ctx, "Stop-pending", facts);
   const { session, view, f } = owed;
   try {
-    await pastOwed(owed);
-    const g = await personSend(ctx, session, view, "G", "Stop-pending row G, past the owed F", {
-      kind: "hold",
-    });
+    const g = await framePastOwed(
+      ctx,
+      owed,
+      "Stop-pending",
+      facts,
+      "Stop-pending row G, past the owed F",
+      {
+        kind: "hold",
+      }
+    );
     await waitFor("the stand-in to hold G's answer", () => ctx.provider.holding(g.token), 90_000);
     await view.until("the view to offer Stop", () => view.stopOffered(), 30_000);
     ctx.store.set("stall");
@@ -2622,11 +2682,13 @@ async function legacyUnknownPart(ctx: RowContext, facts: Rec): Promise<void> {
 }
 
 /**
- * Legacy-unknown's repeat: a Send queued before the bridge's first read of the transcript that
- * succeeds (a restart with every read failing), which no read has decided 30 s after it came: the
- * bridge answers it transcript_unread and never writes it, and holds no line of it; the card and
- * row show the waiting line and the cannot-tell text, with no hold and no count change, no
- * "Failed:" headline and no Retry.
+ * Legacy-unknown's repeat: a Send queued before the bridge's first snapshot of the transcript,
+ * which no read has decided 30 s after it came: the bridge answers it transcript_unread and never
+ * writes it, and holds no line of it; the card and row show the waiting line and the cannot-tell
+ * text, with no hold and no count change, no "Failed:" headline and no Retry. The restart's own
+ * read succeeds and leaves nothing owed, and every read fails from then on: after a read that
+ * leaves a Send owed, a Send the journal proves new goes past it at its bound and is written
+ * (decisions 165 and 170).
  */
 async function queuedBeforeSnapshot(ctx: RowContext, facts: Rec): Promise<void> {
   const part = "a Send queued before the first snapshot";
@@ -2634,22 +2696,28 @@ async function queuedBeforeSnapshot(ctx: RowContext, facts: Rec): Promise<void> 
   let unblock: () => void = () => {};
   try {
     const countBefore = await ctx.dispatch.held(session.id);
-    await crashAndStart(session, () => {
-      unblock = blockReads(ctx, session);
-    });
-    await view.reload();
-    // The restart's bound lets S past the attempts its failed read left owed only where Dispatch
-    // dates S more than restoredSkew (2 s) after the journal's newest transcript_read record
-    // (goesPastOwed); otherwise S waits with them, held as undecided input.
-    const readAt = Math.max(
-      0,
-      ...session
-        .journalFile()
-        .filter((record) => record.kind === "transcript_read")
-        .map((record) => Date.parse(String(record.at)))
+    const restartedAt = await crashAndStart(session);
+    const decided = await waitFor(
+      "the restart's decision of the anchor",
+      () => session.lines(/the restart [a-z ]*attempt \S+/, restartedAt)[0],
+      10_000,
+      50
+    ).catch(() => undefined);
+    unblock = blockReads(ctx, session);
+    const premise = {
+      decided: decided?.line,
+      owed: session.lines(/the restart keeps attempt \S+ owed/, restartedAt).map((l) => l.line),
+      snapshots: session
+        .lines(/read \d+ bytes of the native transcript/, restartedAt)
+        .map((l) => l.line),
+    };
+    facts.premise = premise;
+    check(
+      premise.owed.length === 0 && premise.snapshots.length === 0,
+      `${part}: the restart's read leaves nothing owed, and no read of the native transcript loads a snapshot before the reads fail`,
+      premise
     );
-    await sleep(Math.max(0, readAt + 3_000 - Date.now()));
-    facts.readAt = readAt;
+    await view.reload();
     const s = token("S");
     const sent = await view.send(
       `Legacy-unknown row S, before the first snapshot: reply with ${s}.`
@@ -2866,8 +2934,7 @@ export async function heldDrainKeeps(ctx: RowContext): Promise<void> {
   const owed = await owedSend(ctx, "H", facts);
   const { session, view, f } = owed;
   try {
-    await pastOwed(owed);
-    const g = await personSend(ctx, session, view, "G", "Held row H, G past the owed F", {
+    const g = await framePastOwed(ctx, owed, "H", facts, "Held row H, G past the owed F", {
       kind: "hold",
     });
     await waitFor("the stand-in to hold G's answer", () => ctx.provider.holding(g.token), 90_000);
