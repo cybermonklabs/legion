@@ -60,7 +60,7 @@ A draft pull request skips `targets` and its dependent test jobs; `ci-ok` runs a
 An edit of a pull request's title or body is checked by pr-title.yaml without rerunning CI.
 There is no push trigger because the merge queue tests the tree it merges.
 The bypass checker dispatches main with `migration-base` when a push has no passing merge-group verdict.
-The daily schedule tests main's tip, including tests no recent change reached, with the same ordinary run and verdict as every other route.
+The daily schedule tests main's tip, including tests no recent change reached, and runs the daily cache comparison.
 A schedule uses `ci-schedule-<run id>` as its concurrency group so it cannot replace a pending bypass dispatch at the same commit.
 
 An off-main dispatch must name a work job or `two-builds-previous`, unless it is an authorized train or the merge bot's dispatch.
@@ -104,10 +104,15 @@ Each test leg logs its predicted serial test work, its actual uncached test-atte
 The selector writes `parts/<job>-<leg>.txt`, `selection.json`, `browser-expected.json` and `base.txt` into `ci-targets`.
 The manifest records the run, attempt, head, route, the test jobs the route starts (`started`), completeness and each leg's exact labels. Every test job keeps a partition entry, an empty leg where the route selected none of its tests, so `started` is what says which legs run and owe their evidence: a named dispatch starts the job it names, the release route `test-x86_64` alone, every other route all three.
 The browser file records each selected browser target's lane and shard or project identity.
-Per-leg preparation facts describe the required Bun checkout, Playwright data, the host browser preparations a target declares by tag (`leg-prepare:dispatch-host`, `leg-prepare:docs-chromium`), user namespaces and earlier Dispatch builds; the leg reads these facts, never its labels ([Playwright preparation](ci-job-test-x86_64.md)).
+Per-leg preparation facts describe the required Bun checkout, Playwright data, the host browser preparations a target declares by tag (`leg-prepare:dispatch-host`, `leg-prepare:docs-chromium`), user namespaces, earlier Dispatch builds and the daily set, the labels not tagged `external` and not withheld, with the withheld ones and why ([The daily run with no cache](ci-caches.md#the-daily-run-with-no-cache)); the leg reads these facts, never its labels ([Playwright preparation](ci-job-test-x86_64.md)).
 Only a `test-x86_64` or `test-browser` leg makes a `leg-prepare` preparation, so the selector refuses, by name, an arm64 test that carries such a tag.
-`targets` has two job outputs, `legs` and `timeouts`; each test job's `strategy.matrix` reads `legs` and each leg's `timeout-minutes` reads `timeouts`, and no condition reads either.
-A measured family limit includes setup, and a longer target deadline plus setup raises that leg's limit within GitHub's cap.
+`targets` has four job outputs, `legs`, `timeouts`, `ordinary-timeouts` and `daily-timeouts`; each test job's `strategy.matrix` reads `legs`, each leg's `timeout-minutes` reads `timeouts`, its step "Run this leg's ordinary bazel test" reads `ordinary-timeouts` and its step "Run the daily pair from nothing and compare it" reads `daily-timeouts` for their own `timeout-minutes`, and no condition reads any of them.
+A measured family limit includes setup, and a longer target deadline raises that leg's limit within GitHub's cap to the deadline plus setup, 15 minutes of builds (`LEG_BUILD_MINUTES`) and the 5 after the test step (`LEG_TAIL_MINUTES`).
+The test step's own limit is the limit of a run that owes no daily pair, less its setup and `LEG_TAIL_MINUTES`, and `targets` writes it into the leg's `selection.json` entry as `step_minutes` too, refusing one under 2 minutes; ci-leg.sh interrupts the Bazel client 60 s before that limit, on a host leg and in test-browser's job container alike, where the runner's signal at the limit reaches no process of the step, so the server cancels the run, the step ends `failure`, and the evidence, upload and verdict steps after it still run ([the leg notes](ci-job-test-arm64.md#execution-evidence-and-verdict)); a job cut at its own limit is `cancelled` and runs no step under `!cancelled()`.
+On a run that owes the daily pair, the daily step runs between the evidence step and the upload, so it has a limit of its own (`daily-timeouts`): the table's `pair_minutes` less the ordinary limit, and at least that run's own estimate, its work twice and `LEG_BUILD_MINUTES`. The leg's limit is the ordinary limit plus the daily step's, within GitHub's cap, and `targets` refuses a daily step under 2 minutes. So a cut test step and a cut daily step still leave the upload and verdict their `LEG_TAIL_MINUTES`; on a run that owes no pair, `daily-timeouts` is empty and the daily step does not run.
+A family's setup is the table's `setup_minutes`, which `tools/bazelci/cmd/test-times` measures as all of a leg's time outside its test step in its timing runs (the job's time less the test step's: the steps before it and the steps after it), so a measured family's test step limit leaves the steps after it twice; before the table measures a family, the setup is `DEFAULT_SETUP_MINUTES`, 15, for the steps before the test step.
+`LEG_TAIL_MINUTES` comes from 860 legs of 50 runs read on 2026-12-16 (pull-request runs, two scheduled runs): what a leg ran after its test step (the evidence, upload and verdict, leg 1's graph checks, the post steps and the containers' stop) took at most 3.25 minutes, on a leg 1 whose graph checks took 181 s, and 0.75 on the other legs; the remote-cache drain, which may wait 60 s, took a second or less in the slowest legs, so its bound adds about a minute.
+Setup before the test step took at most 9.92 minutes against the 15 the limits assume.
 
 ## Legs from the selection
 
@@ -134,6 +139,18 @@ The pull-request and references browser shards are selected by graph reach on re
 `graph-audit` marks a graph audit that `.github/scripts/graph-checks.sh` runs itself; no route puts it in a test population, so no leg's part holds one.
 The repository-cache fill still fetches it, and no target carries it yet.
 
+## The check-state targets
+
+A Verification check whose proof is `ci-ok` can require that a check-state target ran: a reader finds the target in the run's selection (artifact `ci-targets`) and its result in its leg (artifact `bazel-bep-<job>-<leg>`).
+Dispatch reads the check run, not those artifacts.
+Each check-state target holds `//packages/contracts:check_state_contract` in its data, the `check.state_changed` contract: its payload's schema and CI-case lists (`packages/contracts/src/dispatch-api-issues.ts`) and the golden payload (`packages/contracts/fixtures/dispatch-events/check-state-changed.json`).
+So a change to the contract reaches each of them through the graph, with no rule of the selector's own.
+The targets are `//packages/daemon/internal/record:record_check_states_test`, `//packages/daemon/internal/intake:intake_check_states_test`, `//packages/envoy/cicase:cicase_check_states_test`, `//packages/envoy/internal/dispatch/model:model_check_states_test` and `//packages/envoy/internal/dispatch/mergewindow:mergewindow_check_states_test`.
+The daemon parts carry `x86_64`; the intake part runs under `race = "on"`, the record part under a 300 s deadline, and the merge-window part with `DISPATCH_XID_REQUIRE_GAP_JUDGMENT=1`, which its storetest reads; the envoy parts run in the arm64 class.
+
+Each check-state test runs once in a run.
+`record_test`, `intake_test`, `model_test`, `mergewindow_test` and `cicase_test` skip the tests their part runs (`-test.skip` of the package's `CHECK_STATES_TESTS`).
+
 ## The graph checks
 
 Every admitted route runs `.github/scripts/graph-checks.sh` exactly once, using the same command and arguments.
@@ -153,7 +170,7 @@ The command runs three checks, each to its end and each under its own ceiling, a
 - the graph-input audit, 600 seconds for `.github/scripts/graph_inputs.py` and then `.github/scripts/go_name_lists.py`.
 
 `graph_inputs.py` reads what CI executes from `bazel run //tools/bazelci/cmd/ci-executed`, the same list the selection widens on, never from a catalog.
-Its cases: every executed or read file is read by a test target; each test that reads a directory whole holds every file there; no ignored directory holds a tracked file; Bazel's version pin and rc file are inputs of every test and Bun's version pin of every Bun test, each pin an executed file names is an input of some test, and bazel-diff's go.work answer names its tests; and the tree aggregates are whole.
+Its cases: every executed or read file is read by a test target; each test that reads a directory whole holds every file there; no ignored directory holds a tracked file; Bazel's version pin and rc file are inputs of every test and Bun's version pin of every Bun test, each pin an executed file names is an input of some test, and bazel-diff's go.work answer names its tests; some CI unit runs each test target; and the tree aggregates are whole.
 No CI step names a `.bazelrc` configuration other than `ci`, so no case holds the tag configurations to a reader.
 A ceiling is a bound, not a measured time: a check past it is stopped and fails as incomplete, never given more time, and the command prints each check's seconds.
 
@@ -184,10 +201,20 @@ It needs no selection artifact or job output; the report does not delay selectio
 A main dispatch must supply `migration-base`.
 The clone gate reads `inputs.migration-base` from the event payload as well, so a bypass run compares the pushed change's baseline with the commit before the push.
 Each leg exports the result as `LEGION_BASE_SHA` and points origin/main there for tests that read that ref.
-A leg chooses no base of its own: `edited-migrations-base.sh --hold` fetches `base.txt`'s commit and fails unless it is an ancestor of the leg's checkout.
+A leg chooses no base of its own: `ci-leg.sh validate` checks that `base.txt`'s commit is in the leg's checkout and is an ancestor of the leg's HEAD, and fails the leg by name otherwise.
 Main can move between `targets` and a leg, and on a merge group whose group ahead merged in between, main's merge base with the group's head is that group's head: a leg that recomputed the base would compare with a newer commit than the one `targets` selected with, and run 49732616412 failed every leg that way.
 A group must check all entries from main through its head because the queue can merge preceding entries on that group's passing verdict.
 pr-title's payload reader uses that same range through .github/scripts/merge-group-entries.sh.
+
+Every job that reads history fetches it once, after its checkout and before any step that reads it: `targets`, `pr-title` and each leg of the three test jobs run `.github/scripts/fetch-main-history.sh` as the step "Fetch HEAD's and main's history, without their files".
+`actions/checkout` leaves the tree one commit deep with its files; the step adds HEAD's and main's whole history and the `legion-envoy-v*` tags without file contents (`--filter=blob:none`), so the checkout is a partial clone of origin and git fetches a file of an older commit when a reader reads it.
+No script fetches the checkout's history after that: `edited-migrations-base.sh` and `ci-leg.sh validate` read git and refuse a shallow checkout by name, so a job that lost the step fails rather than fetching history of its own.
+Their reads of commits run with `GIT_NO_LAZY_FETCH=1`, as do the base readers' checks that the checkout holds the base (`with-legion-base.sh`, the daemon API contract check, `postgres-service-settings.sh` and the quality report): in a partial clone git otherwise fetches from origin any commit a read names that the checkout lacks, so a base off HEAD's and main's history would be fetched and used rather than refused.
+Git honours that variable from the 2024-04 security releases on (2.39.4, 2.43.4, 2.45.0, and Ubuntu's 2.43.0-1ubuntu7.x among them).
+A test that reads a file of the base or of another older commit gets it from origin through git's lazy fetch, so it runs outside Bazel's sandbox, which denies the network: every such reader is tagged `no-sandbox`, and the macros that run a test in the checkout (`step_test`, `harness_test` with `checkout = True`, `bun_test` and `bun_script_test` with `checkout = True`, `dispatch_build_test`) refuse a target without that tag.
+A sandboxed test reads no older commit's file: those that touch the checkout's git read its index alone (`bazel/bun/runner.sh`, `git_index = True`).
+The x86_64 legs ran this way before the one fetch: their history step made the checkout a blobless partial clone, so validate's fetch of the base brought no file either.
+`actions/checkout`'s own `fetch-depth: 0` is not used for this: it fetches every branch and every tag of the repository, 9,736 branches and 6,473 tags on 2026-12-16, and release.yaml's `legion_build`, which checks out that way with `filter: blob:none`, spent 68 to 86 s in its checkout step in runs 49700963666, 49706653580 and 49732607768, where the one fetch of HEAD, main and the release tags took 4.4 s and 33 MB from a development machine against 52.8 s and 403 MB for every ref.
 
 A test that compares files at the base can read them from a change-base repository (`bazel/change_base.bzl`) instead of the checkout's history.
 The repository reads `LEGION_BASE_SHA`, or the no-base fact, from Bazel's environment, where the leg exports it, and holds the bytes the base holds at the paths it names, read from the checkout's objects.
@@ -204,6 +231,10 @@ They refuse any other value, or that fact together with an explicit base.
 ## Concurrency and check names
 
 A newer pull-request push cancels the older run by pull-request number; tests-closed.yaml uses that same key when the pull request closes.
+GitHub creates no job of the newer run until the older run has ended, so a cancelled run must end in about a minute: no job of it starts after the cancel, and a cancelled job skips its steps under `!cancelled()` (`ci-ok` and its judge step, off a merge group, and each test leg's evidence, upload and verdict).
+Some work still runs after a cancel: the envoy-go legs' five `always()` steps (`.github/workflows/ci-job-envoy-go.yaml`: the round-trip report, with a 2-minute timeout; the peak-connection report, 1 minute; the CPU report, 2 minutes; the go-test-events check and its upload, with none of their own), the race-docs legs' go-test-events upload (`.github/workflows/ci-job-envoy-go-race-docs.yaml`), and each leg's post step that drains setup-bazel's remote cache for up to 60 s (`drain` in `.github/actions/setup-bazel/remote-cache.sh`).
+Over 2026-12-14T20Z to 2026-12-15T20Z, when `ci-ok` ran under `always()`, the wait held 235 of 1,319 pull-request runs, 688 minutes in all, 9.0 at the 90th percentile and 17.6 at most; 75 of those waited for the older run's `ci-ok`.
+The envoy-go legs were the last job to end in 34 of those runs, which waited 18 minutes in all (0.8 at the 90th percentile, 2.3 at most).
 An off-main dispatch keys on its ref, named job and previous-build input and replaces an older dispatch of the same key.
 A merge group or main dispatch keys on its commit and is not cancelled; scheduled runs have their own run-id key, and so does the merge bot's dispatch (`ci-merge-bot-<run id>`), which is never cancelled, so a later copy of the bot's dispatch cannot cancel the run the bot bound.
 GitHub can still replace a pending run in the same concurrency group even when `cancel-in-progress` is false.
@@ -240,8 +271,14 @@ It uses arm64 because querying the graph does not need x86_64 and the runner poo
 
 ## The selection and the verdict
 
-The `ci-ok` job needs every other ci.yaml job except `private-names`, whose own check is separate.
+The `ci-ok` job needs every other ci.yaml job except `private-names`, whose own check is separate; it needs `daily-report` too, which runs only on a run that owes the daily pair, so the scheduled run's verdict holds the daily comparison's.
 It fails when `targets` fails or is skipped, or any needed job fails or is cancelled, but for a failed test job on a merge group whose failures the group did not cause (below).
+The job itself runs under `!cancelled()`, after a failed or skipped job but on no cancelled run, except on a merge group, where it runs under `always()`.
+Main's queue builds one entry at a time and waits up to 180 minutes for `ci-ok`, so a merge group cancelled by hand must still post `ci-ok`'s failure, within minutes; nothing waits behind a merge-group run in its group, so this costs one short job.
+The queue's own replacements and removals are force-cancelled by `.github/scripts/cancel-started-act.sh`, which ends `always()` jobs too, and the queue reads no check of those runs.
+Under `always()` on every route, as #9174 left it, a cancelled pull-request run started its `ci-ok` on a runner after the cancel, and the run ended only when that verdict did, holding the next run of its group.
+Over the day above, 89 cancelled runs ran such a `ci-ok`, 101 billed minutes (each job rounded up to a whole minute), each waiting for a runner 5.4 minutes at the median and 16.6 at most.
+The count is every first-attempt `ci-ok` of a cancelled ci.yaml run that started and ended neither `skipped` nor `cancelled`: `ci-ok` needs every other job, so in a run that ended `cancelled` such a `ci-ok` can only have started after the cancel, since one that started before it is cancelled with the run.
 A skipped work job is accepted only with successful `targets`, so the skip came from its event condition rather than a failed selection.
 Its first step fails it on any attempt but the first of a merge group, the queue's or the merge bot's: a failed-only re-run keeps the jobs attempt 1 passed, and the queue and the bot read attempt 1.
 Before it judges, a run whose group the queue no longer holds gets no verdict: ci-ok force-cancels the run, so its check run concludes cancelled ([the withheld verdict](group-held.md#the-withheld-verdict)).
@@ -249,7 +286,7 @@ Before it judges, a run whose group the queue no longer holds gets no verdict: c
 Except on drafts, before judging job results, ci-ok downloads `ci-targets` and the `bazel-bep-test-browser-<leg>` artifacts.
 Its browser row accounting matches `browser-expected.json` to the selected browser labels and requires exactly one record per expected target, with every owed blob and row list.
 Missing, duplicate or unexpected records fail by name.
-The final verdict, `.github/scripts/ci-ok-judge.sh`, runs under `always()` so a row-accounting failure is reported alongside job failures.
+The final verdict, `.github/scripts/ci-ok-judge.sh`, runs under `!cancelled()` (under `always()` on a merge group, as its job), so a row-accounting failure is reported alongside job failures.
 `ci-ok` is the job's own check in the correct workflow suite; no job of ci.yaml needs `checks: write`.
 `contents: read` permits checkout, and `actions: write` permits artifact downloads and the force-cancel of the withheld verdict; the held check's reads of the queue branch and of the base's history are git's, of the public repository, with no token.
 

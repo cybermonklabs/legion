@@ -34,6 +34,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/paneuser"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -2279,6 +2280,10 @@ func TestEveryOutboxKindIsClassifiedForTheRoleWait(t *testing.T) {
 		// A message to one claim's role, and an update round's ask to a role in the issue's pod.
 		record.OutboxKindRoleMessage: true,
 		record.OutboxKindUpdateAsk:   true,
+		// A message for an agent whose claim the daemon released: no executor in this change
+		// publishes it. The change that adds its executor answers true, with the kind's row in the
+		// refusal test and the follow-up of a decision the row carries.
+		record.OutboxKindAgentMessage: false,
 		// GitHub reads apply facts; any role message those facts queue is another row.
 		record.OutboxKindMergeQueueRead:        false,
 		record.OutboxKindConflictConfirm:       false,
@@ -4400,7 +4405,7 @@ func holdSlot(t *testing.T, pool *store.Pool, issues ...string) {
 // the claim token of it, as every claim and runtime key is.
 func openTree(t *testing.T, pool *store.Pool, project, tree string) {
 	t.Helper()
-	if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
+	if err := store.Transact(pg.InClass(context.Background(), pg.ClassFacts), pool, func(ctx context.Context, tx pgx.Tx) error {
 		return openTreeTx(context.Background(), tx, project, tree)
 	}); err != nil {
 		t.Fatalf("open the tree lifecycle of %s: %v", tree, err)

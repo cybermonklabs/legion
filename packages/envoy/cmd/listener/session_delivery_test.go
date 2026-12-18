@@ -49,7 +49,16 @@ func newSessionConsumerRig(t *testing.T, sessionOptions ...session.SessionRegist
 
 func newSessionConsumerRigOn(t *testing.T, client *bus.Client, url string, sessionOptions ...session.SessionRegistryOption) *sessionConsumerRig {
 	t.Helper()
-	return newSessionConsumerRigWithConnections(t, client, url, url, nil, nil, sessionOptions...)
+	return newSessionConsumerRigAt(t, client, url, nil, sessionOptions...)
+}
+
+// newSessionConsumerRigAt is newSessionConsumerRigOn with both of its harness's registries on now,
+// a clock the row moves itself (newListenerDeliveryHarnessAt), and on the harness's own clock where
+// now is nil. A row that drives the registration time opens the rig here rather than through
+// session.WithSessionClock, which would leave the claim registry on another clock.
+func newSessionConsumerRigAt(t *testing.T, client *bus.Client, url string, now func() time.Time, sessionOptions ...session.SessionRegistryOption) *sessionConsumerRig {
+	t.Helper()
+	return newSessionConsumerRigWithConnectionsAt(t, client, url, url, nil, nil, now, sessionOptions...)
 }
 
 // newSessionConsumerRigWithConnections is newSessionConsumerRigOn with the session-consumer
@@ -58,7 +67,14 @@ func newSessionConsumerRigOn(t *testing.T, client *bus.Client, url string, sessi
 // are held (heldClient), unless their options set their own.
 func newSessionConsumerRigWithConnections(t *testing.T, client *bus.Client, observerURL, deliveryURL string, observerOptions, deliveryOptions []bus.ConnectOption, sessionOptions ...session.SessionRegistryOption) *sessionConsumerRig {
 	t.Helper()
-	return newSessionConsumerRigOnHarness(t, newListenerDeliveryHarnessOn(t, client, sessionOptions...), observerURL, deliveryURL, observerOptions, deliveryOptions)
+	return newSessionConsumerRigWithConnectionsAt(t, client, observerURL, deliveryURL, observerOptions, deliveryOptions, nil, sessionOptions...)
+}
+
+// newSessionConsumerRigWithConnectionsAt is newSessionConsumerRigWithConnections with both of its
+// harness's registries on now (newSessionConsumerRigAt says why).
+func newSessionConsumerRigWithConnectionsAt(t *testing.T, client *bus.Client, observerURL, deliveryURL string, observerOptions, deliveryOptions []bus.ConnectOption, now func() time.Time, sessionOptions ...session.SessionRegistryOption) *sessionConsumerRig {
+	t.Helper()
+	return newSessionConsumerRigOnHarness(t, newListenerDeliveryHarnessAt(t, client, now, nil, sessionOptions...), observerURL, deliveryURL, observerOptions, deliveryOptions)
 }
 
 // newSessionConsumerRigOnHarness is newSessionConsumerRigWithConnections over harness, a delivery
@@ -1388,7 +1404,7 @@ func TestSessionConsumerWithoutTheGrantIsRefusedAndWritesNothing(t *testing.T) {
 // Nothing reconciles that stream afterwards: a start that owns it (bus.ConnectOwningStream) raises
 // MaxConsumers to the cap the binary compiles, 24000, on every server at or above the floor the
 // bus names (streamMaxConsumersFloor, nats-server v2.12.5, and this module's in-process server is
-// v2.15.1), so the cap holds only while no owning client runs against it. A case that needs a
+// v2.15.4), so the cap holds only while no owning client runs against it. A case that needs a
 // capped stream therefore connects with bus.Connect, which owns and reconciles nothing, and the
 // create below carries every setting such a start would have written that the case reads: the
 // subjects, and the identity a consumer registration answers with and is refused without

@@ -111,9 +111,10 @@ func searchBM25ReadParams(window searchWindow) searchBM25Params {
 }
 
 // searchBM25Filters narrows each search_items row before a scan's limit or the count.
-// Access and project scope use the current owner rather than the indexed project label:
-// the worker can be behind a change or deletion of the item or its owner. The date
-// window reads the issue itself, whose updated_at differs from the indexed created_at.
+// Access and project scope are decided by the current owner (searchBM25OwnerFilter), whose
+// access and deletion the worker can lag behind. The read's scans and the count test the row's own
+// project label before these (searchBM25Label).
+// The date window reads the issue itself, whose updated_at differs from the indexed created_at.
 func searchBM25Filters(projects searchProjectScope, kinds searchKinds, p searchBM25Params) string {
 	written := `case when s.kind = 'issue' then (select i.updated_at from issues i where i.key = s.id) else s.written_at end`
 	filter := `
@@ -278,7 +279,8 @@ func searchBM25ReadSQL(projects searchProjectScope, window searchWindow, kinds s
 	titles := searchBM25ReadsTitles(missing)
 	p := searchBM25ReadParams(window)
 	filters := searchBM25Filters(projects, kinds, p)
-	anyWord := `numnode(plainto_tsquery('english', $1)) > 0 and s.search @@ ` + searchBM25AnyWord("$1")
+	label := searchBM25Label(projects)
+	anyWord := label + ` and numnode(plainto_tsquery('english', $1)) > 0 and s.search @@ ` + searchBM25AnyWord("$1")
 	nameQuery := searchBM25NameQuery(p)
 	few, ranked := searchBM25TitleTests(nameQuery)
 	allKindMissing := missing.Has(searchBM25Index)
@@ -337,7 +339,7 @@ func searchBM25ReadSQL(projects searchProjectScope, window searchWindow, kinds s
 			strings.Join(scans, "\nunion all\n"), score, store.QuoteLiteral(searchListKeyword), title, groupScore))
 	}
 	if !missing.Has(searchBM25NewestIndex) {
-		lists = append(lists, searchBM25NewestSQL(kinds, filters))
+		lists = append(lists, searchBM25NewestSQL(kinds, label, filters))
 	}
 	if len(lists) == 0 {
 		return "", false
@@ -345,6 +347,22 @@ func searchBM25ReadSQL(projects searchProjectScope, window searchWindow, kinds s
 	return `select list, kind, id, written_at
   from (` + strings.Join(lists, "\n        union all\n        ") + `) lists
  order by list, first, second, written_at desc, kind, id`, titles && len(scans) > 0
+}
+
+// searchBM25Label is the test of a row's own project label each scan of the read, and the capped
+// count (searchBM25Totals), makes before its owner probes (searchBM25OwnerFilter): the projects the
+// scope names, or every row where the one-project form names none. A row of another project costs
+// that scan no probe, and, for one project, only one comparison: it is written `(...) is true`
+// because Postgres takes a bare `project_key = 'X'` as an equivalence class and adds it back after
+// a scan's other tests, behind the test of the row's vector, which reads the vector, where written
+// so it stays first. The label is the owner's project when the item was written and nothing moves
+// an item or its owner afterwards (TestNothingMovesASearchItemToAnotherProject), so it drops no row
+// the owner tests keep (TestTheBM25ReadAnswersTheSameWithTheProjectLabelAsWithout,
+// TestTheCappedCountAnswersTheSameWithTheProjectLabelAsWithout); the README's keyword search
+// section holds why pg_textsearch 1.5.1 makes this matter for the read, and the production
+// measurements of the read and of the count.
+func searchBM25Label(projects searchProjectScope) string {
+	return "(" + projects.of("s.project_key") + ") is true"
 }
 
 // searchBM25ReadsTitles requires all three name indexes for the title list: the scans read each
@@ -504,8 +522,9 @@ func searchBM25EveryWordNames(nameQuery, column string) string {
 // has marked (searchBM25OwnerFilter). Each reads search_items_kind_written_at (store's
 // searchIndexes), whose order within a kind is that order, and stops at its limit, so the
 // conditions and the reader's visibility are tested on the items the index answers until the
-// kind's depth is met, not on every item that meets the conditions.
-func searchBM25NewestSQL(kinds searchKinds, filters string) string {
+// kind's depth is met, not on every item that meets the conditions. Each tests the row's project
+// label (label, searchBM25Label) first, as every scan of the read does.
+func searchBM25NewestSQL(kinds searchKinds, label, filters string) string {
 	var reads []string
 	for index, kind := range searchIndexedKinds {
 		if kinds&(1<<index) != 0 {
@@ -513,9 +532,9 @@ func searchBM25NewestSQL(kinds searchKinds, filters string) string {
 		}
 		reads = append(reads, fmt.Sprintf(`(select %[1]s as list, s.kind, s.id, s.written_at, null::float8 as first, null::float8 as second
    from search_items s
-  where s.kind = %[2]s and numnode(plainto_tsquery('english', $1)) = 0 and $3 <> ''%[3]s
+  where s.kind = %[2]s and %[5]s and numnode(plainto_tsquery('english', $1)) = 0 and $3 <> ''%[3]s
   order by s.written_at desc, s.id
-  limit %[4]d)`, store.QuoteLiteral(searchListKeyword), store.QuoteLiteral(kind), filters, contracts.SearchKindDepth))
+  limit %[4]d)`, store.QuoteLiteral(searchListKeyword), store.QuoteLiteral(kind), filters, contracts.SearchKindDepth, label))
 	}
 	return strings.Join(reads, "\nunion all\n")
 }
@@ -667,9 +686,14 @@ const searchIssueAboveItsDocument = 1e-9
 // searchBM25Totals is the totals CTE of a search of the present (displaymodel.SearchResponse.Total):
 // the items whose search_items row matches the words and passes searchBM25Filters, counted to
 // searchTotalCap and capped past it, plus each fused hit with no row that matches the words and
-// meets the query's conditions (meets). While the GIN index the count reads is missing (missing
-// holds searchBM25CountIndex, as while it builds after a deploy), the count tests the same
-// predicate on the fused hits alone, by key, rather than scan search_items for every match.
+// meets the query's conditions (meets). The count's predicate tests the row's own project label
+// first (searchBM25Label), before the words and the filters. The GIN index answers the words, in
+// every project, so a row of another project that holds a word still reaches the count, and costs
+// it one comparison rather than the owner probes and the visibility test (searchCountWorkMem keeps
+// the bitmap it reads exact). While the
+// GIN index the count reads is missing (missing holds searchBM25CountIndex, as while it builds
+// after a deploy), the count tests the same predicate, the label first, on the fused hits alone,
+// by key, rather than scan search_items for every match.
 // A keyword hit passed those filters in the read, and a named-key hit passed the same tests in its
 // arm's narrowing (searchRowFilters), access test and visibility test. A meaning hit of any kind but
 // an issue can meet `meets` and fail the filters: for such a kind the filters' date window tests
@@ -686,7 +710,7 @@ func searchBM25Totals(projects searchProjectScope, kinds searchKinds, p searchBM
 	matches := `(numnode(plainto_tsquery('english', ` + words + `)) > 0 and s.search @@ ` + searchBM25AnyWord(words) + `
           or numnode(plainto_tsquery('english', ` + words + `)) = 0 and ` + must + ` <> '' and s.search @@ ` + must + `::tsquery)`
 	meets := matches + ` and (` + must + ` = '' or s.search @@ ` + must + `::tsquery)`
-	filtered := matches + searchBM25Filters(projects, kinds, p)
+	filtered := searchBM25Label(projects) + ` and ` + matches + searchBM25Filters(projects, kinds, p)
 	count := `(select count(*) from (select 1 from search_items s
    where ` + filtered + `
    limit ` + strconv.Itoa(searchTotalCap+1) + `) matched)`

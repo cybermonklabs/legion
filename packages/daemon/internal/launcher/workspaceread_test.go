@@ -111,6 +111,7 @@ func newReadFixture(t *testing.T, root, home string) readFixture {
 // The contained pause read finds an unpublished archive head that the ordinary read omits.
 // An ordinary child reply cannot satisfy a read that requires every head.
 func TestTheContainedWorkspaceReadKeepsAnUnpublishedHead(t *testing.T) {
+	// Not parallel: it writes the package variable workspaceReadLaunch.
 	requireAllHeadsGit(t)
 	requireRoleNamespaces(t)
 	useContainedWorkspaceRead(t)
@@ -572,6 +573,7 @@ func TestAMicroVMLaunchersWorkspaceReadEndsEveryProcessItStarted(t *testing.T) {
 // remote has (its control: the launcher's read without the recording of each task's working copy,
 // which reads the edit as no work).
 func TestTheLauncherReadCountsAnUnrecordedEditInATasksWorkingCopy(t *testing.T) {
+	t.Parallel()
 	for _, tool := range []string{"git", "jj"} {
 		if _, err := exec.LookPath(tool); err != nil {
 			t.Fatalf("this row drives the real %s, which the worker image and CI both install: %v", tool, err)
