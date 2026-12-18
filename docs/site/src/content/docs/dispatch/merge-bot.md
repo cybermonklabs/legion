@@ -14,8 +14,9 @@ Its GitHub reads run outside the merge-window evaluator's passes. Each repositor
   starts no CI run and merges no pull request.
 - **Stage** also builds and pushes staging refs, where `ci.yaml`'s push trigger runs each staged
   tree, observes that run and records results. It posts no `merge-bot` success and merges nothing.
-  When switched from land, it ends the landing in flight: `merge-bot` goes back to failure on each
-  head where that landing posted success and has no confirmed merge, and the staging is discarded.
+  When switched from land, it discards the landing in flight and posts no check: a `merge-bot`
+  success that landing posted on a head it did not merge stands until a later land or drain start
+  sweep posts failure on it. Leave land through drain, never straight to stage, off or print.
 - **Land** also lands each passed group: right before each merge it posts the `merge-bot` check as
   success on the heads it merges next, then squash-merges them pinned to their tested heads
   ([Landing a passed group](#landing-a-passed-group)).
