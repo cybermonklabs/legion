@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/modelreplay"
 )
 
@@ -39,14 +40,10 @@ const (
 	traceSteps    = 24
 )
 
-// grantWait bounds the wait for a lock the model grants: PostgreSQL grants it at once, so a step
-// still waiting after it is one the code holds back where the model lets it through. probeWait is
-// how long a probe of a step the model refuses waits for the code to take it; a code that takes a
-// free advisory lock does so in milliseconds.
-const (
-	grantWait = 10 * time.Second
-	probeWait = 300 * time.Millisecond
-)
+// probeLockTimeout bounds a probe write's wait for the gate that a raise holds (lock_timeout): a
+// step that waits for the gate gives up past it with 55P03, where one that passed it ends sooner
+// with its verdict.
+const probeLockTimeout = 300 * time.Millisecond
 
 // TestTheFenceCodeAgreesWithItsModel generates traces of fence.qnt with the pinned Quint and
 // replays each against the fence's code on PostgreSQL: a write's transaction that takes
@@ -74,7 +71,7 @@ func TestTheFenceCodeAgreesWithItsModel(t *testing.T) {
 			project := fmt.Sprintf("FM%04d", n)
 			if !t.Run(seed+"/"+trace.Name, func(t *testing.T) {
 				r := newReplay(t, database, project)
-				defer r.close(t)
+				defer r.close()
 				modelreplay.Replay(t, trace, r.step)
 				seen.add(r.covered)
 			}) {
@@ -177,6 +174,7 @@ type raised struct {
 }
 
 type replay struct {
+	t        testing.TB
 	ctx      context.Context
 	database *store.Store
 	project  string
@@ -197,7 +195,7 @@ func newReplay(t *testing.T, database *store.Store, project string) *replay {
 		t.Fatalf("seed the project %s: %v", project, err)
 	}
 	r := &replay{
-		ctx: t.Context(), database: database, project: project,
+		t: t, ctx: t.Context(), database: database, project: project,
 		writes: map[int64]*write{}, raises: map[int64]*raise{}, probed: map[string]bool{},
 	}
 	for _, epoch := range epochs {
@@ -208,18 +206,17 @@ func newReplay(t *testing.T, database *store.Store, project string) *replay {
 }
 
 // close ends what the trace left open: each passed write held at its hook, each write whose
-// commit never started, and each raise held at its hook. A commit that started and neither passed
-// nor refused within grantWait has failed the trace, and its transaction stays the commit's.
-func (r *replay) close(t *testing.T) {
-	t.Helper()
+// commit never started, and each raise held at its hook.
+func (r *replay) close() {
+	r.t.Helper()
 	ctx := context.WithoutCancel(r.ctx)
 	for epoch, w := range r.writes {
 		switch {
 		case w.phase != "open":
 		case w.passed:
 			close(w.release)
-			if err := <-w.done; err != nil {
-				t.Errorf("the write at epoch %d, passed and held at its hook when the trace ended, did not commit: %v", epoch, err)
+			if err := testwait.Receive(r.t, fmt.Sprintf("the commit of the write at epoch %d after the trace", epoch), w.done); err != nil {
+				r.t.Errorf("the write at epoch %d, passed and held at its hook when the trace ended, did not commit: %v", epoch, err)
 			}
 		case !w.committing:
 			_ = w.tx.Rollback(ctx)
@@ -228,8 +225,8 @@ func (r *replay) close(t *testing.T) {
 	for epoch, rs := range r.raises {
 		if rs.state == "holding" {
 			close(rs.release)
-			if out := <-rs.done; out.err != nil {
-				t.Errorf("the raise to %d, held at its hook when the trace ended, did not commit: %v", epoch, out.err)
+			if out := testwait.Receive(r.t, fmt.Sprintf("the commit of the raise to %d after the trace", epoch), rs.done); out.err != nil {
+				r.t.Errorf("the raise to %d, held at its hook when the trace ended, did not commit: %v", epoch, out.err)
 			}
 		}
 	}
@@ -323,22 +320,42 @@ func (r *replay) open(epoch int64, w *write) error {
 func (r *replay) takeGate(epoch int64, w *write) error {
 	w.committing = true
 	go func() { w.done <- w.tx.Commit(r.ctx) }()
-	select {
-	case <-w.reached:
+	passed, err := reachedOrDone(r.t, fmt.Sprintf("the step of the write at epoch %d to pass or refuse it", epoch), w.reached, w.done)
+	if passed {
 		fence, err := r.fence()
 		if err != nil {
 			return err
 		}
 		w.gated, w.passed, w.fence = true, true, fence
-	case err := <-w.done:
-		if !errors.As(err, &w.stale) {
-			return fmt.Errorf("the model grants the write at epoch %d the gate, and its commit answered %v before its step passed: want its step's StaleEpochError or its hook", epoch, err)
-		}
-		w.gated, w.fence = true, w.stale.Fence
-	case <-time.After(grantWait):
-		return fmt.Errorf("the model grants the write at epoch %d the gate, and the code's step did not pass or refuse it within %v", epoch, grantWait)
+		return nil
 	}
+	if !errors.As(err, &w.stale) {
+		return fmt.Errorf("the model grants the write at epoch %d the gate, and its commit answered %v before its step passed: want its step's StaleEpochError or its hook", epoch, err)
+	}
+	w.gated, w.fence = true, w.stale.Fence
 	return nil
+}
+
+// reachedOrDone waits until a hook closes reached or the call it holds delivers on done, and
+// reports which, with done's value: a step the model grants ends one way or the other once
+// PostgreSQL grants its lock, and one the code holds back fails the wait.
+func reachedOrDone[T any](t testing.TB, what string, reached <-chan struct{}, done <-chan T) (bool, T) {
+	t.Helper()
+	type outcome struct {
+		reached bool
+		value   T
+	}
+	o := testwait.Until(t, what, func() (outcome, bool) {
+		select {
+		case <-reached:
+			return outcome{reached: true}, true
+		case value := <-done:
+			return outcome{value: value}, true
+		default:
+			return outcome{}, false
+		}
+	})
+	return o.reached, o.value
 }
 
 func (r *replay) finish(epoch int64, w *write, model modelWriteState) error {
@@ -348,7 +365,7 @@ func (r *replay) finish(epoch int64, w *write, model modelWriteState) error {
 			return fmt.Errorf("the model commits the write at epoch %d, which read the fence %d, and the code's step refused it: %v", epoch, model.seen, w.stale)
 		}
 		close(w.release)
-		if err := <-w.done; err != nil {
+		if err := testwait.Receive(r.t, fmt.Sprintf("the commit of the write at epoch %d", epoch), w.done); err != nil {
 			return fmt.Errorf("the model commits the write at epoch %d, and its commit answered %w", epoch, err)
 		}
 		if model.raisedBefore != r.returned {
@@ -401,14 +418,11 @@ func (r *replay) raiseStep(state modelreplay.State, epoch int64) error {
 			})
 			rs.done <- raised{result, err}
 		}()
-		select {
-		case <-rs.reached:
-			rs.state = "holding"
-		case out := <-rs.done:
+		held, out := reachedOrDone(r.t, fmt.Sprintf("the raise to %d to hold the gate", epoch), rs.reached, rs.done)
+		if !held {
 			return fmt.Errorf("the model grants the raise to %d the gate, and RaiseFence answered %+v, %v before it held it", epoch, out.result, out.err)
-		case <-time.After(grantWait):
-			return fmt.Errorf("the model grants the raise to %d the gate, and RaiseFence did not hold it within %v", epoch, grantWait)
 		}
+		rs.state = "holding"
 	case "commitRaise":
 		if rs.state != "holding" {
 			return fmt.Errorf("the model commits the raise to %d, which the code does not hold at its gate", epoch)
@@ -420,7 +434,7 @@ func (r *replay) raiseStep(state modelreplay.State, epoch int64) error {
 			return err
 		}
 		close(rs.release)
-		out := <-rs.done
+		out := testwait.Receive(r.t, fmt.Sprintf("the commit of the raise to %d", epoch), rs.done)
 		if out.err != nil {
 			return fmt.Errorf("the model commits the raise to %d, and RaiseFence answered %w", epoch, out.err)
 		}
@@ -539,9 +553,10 @@ func (r *replay) probe() error {
 	return nil
 }
 
-// probeRaise starts RaiseFence to epoch and requires it, after probeWait, to queue for the gate
-// exclusively and not to have reached its hook, which runs once it holds the gate. It then
-// cancels the queued statement, so the probe's raise ends with nothing written.
+// probeRaise starts RaiseFence to epoch and waits until its request for the gate shows in
+// pg_locks, exclusive and not granted, behind holder's: the code holding the raise back where the
+// model does. Its hook, which runs once the raise holds the gate, or its answer coming first fails
+// the probe. It then cancels the queued statement, so the probe's raise ends with nothing written.
 func (r *replay) probeRaise(epoch int64, holder string) error {
 	ctx, cancel := context.WithCancel(r.ctx)
 	defer cancel()
@@ -553,46 +568,56 @@ func (r *replay) probeRaise(epoch int64, holder string) error {
 		})
 		done <- err
 	}()
-	select {
-	case <-reached:
+	type probed struct {
+		reached, answered bool
+		answer, readErr   error
+		waiters           []gateWaiter
+	}
+	p := testwait.Until(r.t, fmt.Sprintf("the probe's RaiseFence to %d to queue for the gate %s holds", epoch, holder), func() (probed, bool) {
+		select {
+		case <-reached:
+			return probed{reached: true}, true
+		case err := <-done:
+			return probed{answered: true, answer: err}, true
+		default:
+		}
+		waiters, err := r.gateWaiters()
+		if err != nil {
+			return probed{readErr: err}, true
+		}
+		return probed{waiters: waiters}, len(waiters) > 0
+	})
+	switch {
+	case p.reached:
 		cancel()
-		err := <-done
+		err := testwait.Receive(r.t, fmt.Sprintf("the probe's RaiseFence to %d to end", epoch), done)
 		return fmt.Errorf("the model holds the raise to %d back from the gate %s holds, and RaiseFence took it (and then answered %v)", epoch, holder, err)
-	case err := <-done:
-		return fmt.Errorf("the model holds the raise to %d back from the gate %s holds, and RaiseFence answered %v without waiting for it", epoch, holder, err)
-	case <-time.After(probeWait):
+	case p.answered:
+		return fmt.Errorf("the model holds the raise to %d back from the gate %s holds, and RaiseFence answered %v without waiting for it", epoch, holder, p.answer)
+	case p.readErr != nil:
+		return p.readErr
+	case len(p.waiters) != 1 || p.waiters[0].mode != "ExclusiveLock":
+		return fmt.Errorf("the probe's RaiseFence to %d behind %s left %+v waiting for the gate, want its one exclusive request", epoch, holder, p.waiters)
 	}
-	waiters, err := r.gateWaiters()
-	if err != nil {
-		return err
-	}
-	if len(waiters) != 1 || waiters[0].mode != "ExclusiveLock" {
-		return fmt.Errorf("the probe's RaiseFence to %d behind %s left %+v waiting for the gate, want its one exclusive request", epoch, holder, waiters)
-	}
-	if _, err := r.database.Pool.Exec(r.ctx, `select pg_cancel_backend($1)`, waiters[0].pid); err != nil {
+	if _, err := r.database.Pool.Exec(r.ctx, `select pg_cancel_backend($1)`, p.waiters[0].pid); err != nil {
 		return fmt.Errorf("cancel the probe's RaiseFence to %d: %w", epoch, err)
 	}
-	select {
-	case err := <-done:
-		if err == nil {
-			return fmt.Errorf("the probe's RaiseFence to %d behind %s answered no error once cancelled", epoch, holder)
-		}
-	case <-time.After(grantWait):
-		return fmt.Errorf("the probe's RaiseFence to %d did not end within %v of its cancel", epoch, grantWait)
+	if err := testwait.Receive(r.t, fmt.Sprintf("the probe's RaiseFence to %d to end once cancelled", epoch), done); err == nil {
+		return fmt.Errorf("the probe's RaiseFence to %d behind %s answered no error once cancelled", epoch, holder)
 	}
 	return r.awaitNoGateWaiter()
 }
 
 // probeWrite commits a transaction of its own at epoch under the fence's step, with every lock
-// wait bounded at probeWait: the step must give up on the gate (55P03 lock_not_available) rather
-// than pass or refuse the transaction.
+// wait bounded at probeLockTimeout: the step must give up on the gate (55P03 lock_not_available)
+// rather than pass or refuse the transaction.
 func (r *replay) probeWrite(epoch int64, holder string) error {
 	tx, err := r.database.Pool.BeginTx(store.WithFenceStep(r.ctx, legion.TransactionStep(r.project, epoch, nil, nil)),
 		pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {
 		return fmt.Errorf("begin the probe's write at epoch %d: %w", epoch, err)
 	}
-	if _, err := tx.Exec(r.ctx, `select set_config('lock_timeout', $1, true)`, fmt.Sprintf("%dms", probeWait.Milliseconds())); err != nil {
+	if _, err := tx.Exec(r.ctx, `select set_config('lock_timeout', $1, true)`, fmt.Sprintf("%dms", probeLockTimeout.Milliseconds())); err != nil {
 		_ = tx.Rollback(r.ctx)
 		return fmt.Errorf("bound the probe's lock waits: %w", err)
 	}
@@ -637,20 +662,16 @@ func (r *replay) gateWaiters() ([]gateWaiter, error) {
 // the lock queue once its cancel or its lock timeout reaches it, and until then it queues the next
 // step's request for the gate behind its own.
 func (r *replay) awaitNoGateWaiter() error {
-	deadline := time.Now().Add(grantWait)
-	for {
+	var readErr error
+	testwait.Until(r.t, fmt.Sprintf("no backend to wait for the gate of %s after the probe", r.project), func() ([]gateWaiter, bool) {
 		waiters, err := r.gateWaiters()
 		if err != nil {
-			return err
+			readErr = err
+			return nil, true
 		}
-		if len(waiters) == 0 {
-			return nil
-		}
-		if time.Now().After(deadline) {
-			return fmt.Errorf("%+v still wait for the gate of %s %v after the probe", waiters, r.project, grantWait)
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
+		return waiters, len(waiters) == 0
+	})
+	return readErr
 }
 
 // gate is how many backends hold the project's gate shared, and whether one holds it exclusively.
