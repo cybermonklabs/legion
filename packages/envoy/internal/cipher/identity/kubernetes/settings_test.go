@@ -327,9 +327,11 @@ func TestMentionsSaysWhatEachEntryGivesTheAccount(t *testing.T) {
 }
 
 // TestLoadMarksIssueCreatePods: BROKER_EXCHANGE_ISSUE_CREATE_PODS names, for each listed account,
-// the one pod of it whose tokens hold issue-create. Unset or blank, no entry names a pod; each
-// pair names its account's pod on that account's entry and no other; and a pair the entry cannot
-// serve refuses the start, naming the setting and what it refused.
+// the one pod of it whose tokens hold issue-create. Unset or blank, no entry names a pod, also while
+// the setting it replaced, BROKER_EXCHANGE_ISSUE_CREATE_ACCOUNTS, names an account (config's
+// ignoredVars logs that one and ignores it); each pair names its account's pod on that account's
+// entry and no other; and a pair the entry cannot serve refuses the start, naming the setting and
+// what it refused.
 func TestLoadMarksIssueCreatePods(t *testing.T) {
 	const (
 		accountA   = "system:serviceaccount:example-ns:example-worker-a"
@@ -361,15 +363,19 @@ func TestLoadMarksIssueCreatePods(t *testing.T) {
 	}
 
 	for _, raw := range []string{"", " \n\t "} {
-		e := base()
-		e["BROKER_EXCHANGE_ISSUE_CREATE_PODS"] = raw
-		c, err := kubernetes.LoadConfig(getenv(e))
-		if err != nil {
-			t.Fatalf("LoadConfig(BROKER_EXCHANGE_ISSUE_CREATE_PODS=%q): %v", raw, err)
-		}
-		for _, entry := range c.Accounts {
-			if entry.IssueCreatePod != "" {
-				t.Errorf("account %s names the issue-create pod %q when BROKER_EXCHANGE_ISSUE_CREATE_PODS=%q", entry.Account, entry.IssueCreatePod, raw)
+		for _, old := range []string{"", accountA} {
+			e := base()
+			e["BROKER_EXCHANGE_ISSUE_CREATE_PODS"] = raw
+			e["BROKER_EXCHANGE_ISSUE_CREATE_ACCOUNTS"] = old
+			c, err := kubernetes.LoadConfig(getenv(e))
+			if err != nil {
+				t.Fatalf("LoadConfig(BROKER_EXCHANGE_ISSUE_CREATE_PODS=%q, BROKER_EXCHANGE_ISSUE_CREATE_ACCOUNTS=%q): %v", raw, old, err)
+			}
+			for _, entry := range c.Accounts {
+				if entry.IssueCreatePod != "" {
+					t.Errorf("account %s names the issue-create pod %q when BROKER_EXCHANGE_ISSUE_CREATE_PODS=%q and BROKER_EXCHANGE_ISSUE_CREATE_ACCOUNTS=%q",
+						entry.Account, entry.IssueCreatePod, raw, old)
+				}
 			}
 		}
 	}

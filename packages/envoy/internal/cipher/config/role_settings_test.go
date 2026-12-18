@@ -47,7 +47,7 @@ var settingRoles = map[string]settingRole{
 	"BROKER_AIRLOCK_RULES_FILE":             givesNone("a removed setting, refused when set"),
 	"BROKER_FAKE_SECRETS_FILE":              givesNone("a removed setting, refused when set"),
 	"BROKER_LEASE_TEST_SECONDS":             givesNone("a removed setting, refused when set"),
-	"BROKER_EXCHANGE_ISSUE_CREATE_ACCOUNTS": givesNone("a removed setting, refused when set"),
+	"BROKER_EXCHANGE_ISSUE_CREATE_ACCOUNTS": givesNone("a removed setting, ignored with a warning when set"),
 
 	"BROKER_DATABASE_URL": givesNone("the database's URL"),
 	"BROKER_SIGNIN":       givesNone("the person sign-in's switch"),
