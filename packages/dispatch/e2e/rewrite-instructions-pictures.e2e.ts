@@ -31,10 +31,13 @@ import { asUser } from "./users";
  * text (packages/dispatch/AGENTS.md). So each screen is compared twice: as the preview draws it,
  * where only the screens that show that line may differ; and with that line taken out of the
  * preview's layout, where none may. The preview's corner note that its back end is stubbed is
- * hidden in both, since it is the preview's own and stands over the card at 390 px.
+ * hidden in both, since it is the preview's own and stands over the card at 390 px; so is the
+ * ask's edit record on the two screens after the first rewrite (`hideEditRecord` says why).
  *
- * DISPATCH_E2E_REWRITE_INSTRUCTIONS_PREVIEW names the preview's single file, as
- * `e2e/rewrite-instructions-demo/single-file.ts` of the prototype branch builds it; the row runs
+ * DISPATCH_E2E_REWRITE_INSTRUCTIONS_PREVIEW names the agreed preview's single file: the file
+ * `rewrite-instructions-demo.html` of dispatch://INFRA-8756, sha256 f04c41e3c183…, which
+ * `e2e/rewrite-instructions-demo/single-file.ts` of the prototype branch built. A file built again
+ * from that branch holds other bytes, so it is not the preview the owner agreed. The row runs
  * only where the command names the pictures' project and that file.
  */
 
@@ -98,14 +101,14 @@ const KEYS_HINT = "Enter sends · Esc closes";
  *  than in the preview, so a picture of it would compare where each page cuts it off rather than
  *  the card. */
 const SCREENS: readonly { name: string; context: BrowserContextOptions }[] = [
-  { context: { viewport: { height: 1200, width: 1280 } }, name: "1280" },
+  { context: { viewport: { height: 1600, width: 1280 } }, name: "1280" },
   {
     context: {
       deviceScaleFactor: devices["iPhone 13"].deviceScaleFactor,
       hasTouch: true,
       isMobile: true,
       userAgent: devices["iPhone 13"].userAgent,
-      viewport: { height: 1300, width: devices["iPhone 13"].viewport.width },
+      viewport: { height: 1600, width: devices["iPhone 13"].viewport.width },
     },
     name: "390",
   },
@@ -122,6 +125,22 @@ const SAME_SHARE = 0.001;
 /** Takes one picture of `target` into `file`. */
 async function shot(target: Locator, file: string): Promise<void> {
   await target.screenshot({ animations: "disabled", caret: "hide", path: file });
+}
+
+/**
+ * Takes the ask's edit record out of the card's layout (`AskEditHistory`): "Edited" with the time
+ * of the rewrite the walk applied, and the agent's wording behind "Show 1 previous version". The
+ * record differs for the two pages' set-up, not for the screen: the preview's stub keeps no
+ * earlier wording, so it draws no "Show 1 previous version", and the build's page reads the edit's
+ * time from the server's clock, which is 42 minutes behind the page's own (`buildWalk`), so it
+ * reads "Edited 42 minutes ago" where the preview reads "Edited just now".
+ */
+async function hideEditRecord(card: Locator): Promise<void> {
+  const edited = card.locator("p", { hasText: /^Edited / });
+  await expect(edited).toHaveCount(1);
+  await edited.evaluateAll((all) => {
+    for (const one of all) (one.parentElement as HTMLElement).style.display = "none";
+  });
 }
 
 /**
@@ -173,10 +192,12 @@ async function walk(
   await page.keyboard.press("Enter");
   await expect(badge).toHaveText("Rewrite failed", { timeout: 30_000 });
   await expect(card.locator("[data-ask-question]")).toContainText("The train chose B on Tuesday");
+  await hideEditRecord(card);
   await take("failed", card);
   await badge.click();
   await expect(field).toBeFocused();
   await expect(field).toHaveValue(RELABEL);
+  await hideEditRecord(card);
   await take("reopened", card);
 }
 

@@ -8,8 +8,8 @@ import { dangerText, surfaceBg, textMutedOnSurfaceMuted } from "../../theme/shel
 import { AskCompletionCard } from "../ask-body/AskCompletionCard";
 import { AskHeader, RECORD_DOT } from "../ask-body/AskHeader";
 import { AskOptionList } from "../ask-body/AskOptionList";
-import { BlockInstructionsSlot } from "../ask-body/RewriteInstructionsBox";
 import type { AskAnswered } from "../ask-body/ask-writes";
+import { BlockInstructionsSlot } from "../ask-body/RewriteInstructionsBox";
 import { AskCard } from "../inbox/AskCard";
 import { blockFragment } from "../refs/block-reference";
 import { type DocumentOwner, parseNodeReference, referenceHref, shortForm } from "../refs/routes";
