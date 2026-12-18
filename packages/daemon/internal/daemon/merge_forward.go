@@ -100,7 +100,7 @@ func (r *outbox) mergeForwardMessage(ctx context.Context, row record.OutboxRow, 
 	return r.deliverHeld(ctx, row, heldMessage{issue: *issue, phase: payload.Phase, token: token, role: payload.Role,
 		what: fmt.Sprintf("the merge-forward %s of %s", payload.Step, row.Issue), message: payload.Message(row.Issue, *pr),
 		attributes: attributes,
-		claimEnded: "outbox merge-forward message finished undelivered: the role's claim has failed or retired",
+		claimEnded: "outbox merge-forward message finished undelivered: the role's claim has failed",
 		delivered:  "outbox merge-forward message delivered", end: end, sentLaunch: payload.SentLaunch,
 		creditUnnamedHolder: ask,
 		toldAlready:         "outbox merge-forward ask finished undelivered: the launch that holds the role was told it already"})
