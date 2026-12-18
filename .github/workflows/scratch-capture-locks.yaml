@@ -51,6 +51,7 @@ jobs:
           fi
           docker run --rm --platform "linux/$ARCH" --user 0 \
             -v "$PWD:/src:ro" -v "$out:/out" "${key_mount[@]}" \
+            -v /etc/ssl/certs/ca-certificates.crt:/etc/ssl/certs/ca-certificates.crt:ro \
             "$image@$platform_digest" \
             sh /src/.github/scripts/apt-lock.sh "/src/$REQUEST" "$ARCH" "$index_digest" "$platform_digest" /out
           sudo chown -R "$(id -u):$(id -g)" "$out"
