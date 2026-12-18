@@ -110,10 +110,13 @@ func (r refusalReads) AddStream(cfg *nats.StreamConfig, opts ...nats.JSOpt) (*na
 	})
 }
 
-// createStream reads the grant refusal of a copied bucket's STREAM.CREATE.
+// createStream reads the grant refusal of a copied bucket's STREAM.CREATE, the whole call watched
+// as every other request of r is (refusalCall).
 func (r refusalReads) createStream(cfg *nats.StreamConfig) (streamCreateOutcome, error) {
-	return refusedVia(r, []string{jsAPI("STREAM.CREATE", cfg.Name)}, func() (streamCreateOutcome, error) {
-		return createStream(r.JetStreamContext, cfg)
+	return refusalCall(r, context.Background(), func(r refusalReads) (streamCreateOutcome, error) {
+		return refusedVia(r, []string{jsAPI("STREAM.CREATE", cfg.Name)}, func() (streamCreateOutcome, error) {
+			return createStream(r.JetStreamContext, cfg)
+		})
 	})
 }
 

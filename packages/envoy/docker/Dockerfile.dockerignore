@@ -43,6 +43,7 @@ packages/envoy/deploy/
 # check-image-trigger-paths.sh refuses a new context input that release-envoy-listener.yaml's
 # push paths do not cover.
 packages/envoy/infra/*.md
+packages/envoy/infra/check-plugin-schema.sh
 packages/envoy/infra/docs/
 packages/envoy/infra/scripts/
 packages/envoy/infra/host/heldportwrapper/Dockerfile
