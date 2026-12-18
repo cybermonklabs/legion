@@ -571,10 +571,10 @@ async function framesPassed(page: Page): Promise<void> {
   });
 }
 
-/** Sets the Settings column to `width` px, narrower or wider than the window gives it: Settings
- *  fills the main column, which is 1,072 px in a 1440 px window, the width the approved desktop
- *  picture draws. Answers once the token section is that wide and the token list has drawn what it
- *  chose at that width. */
+/** Caps the Settings column at `width` px, which must be no wider than the window gives it:
+ *  Settings fills the main column, which is 1,072 px in a 1440 px window, the width the approved
+ *  desktop picture draws, and a cap past that width cannot widen it. Answers once the token section
+ *  is that wide and the token list has drawn what it chose at that width. */
 async function setSettingsColumn(page: Page, width: number): Promise<void> {
   const section = page.getByRole("region", { name: "Agent tokens" });
   await section.locator("xpath=../..").evaluate((column, px) => {
@@ -655,9 +655,10 @@ async function expiryPassed(minted: AgentToken): Promise<void> {
     .toBe(true);
 }
 
-// At 1440 px with the Settings column set to 896 px, each token is a card. A separate wider window
-// gives the full writable-scope fixture a 1,300 px column for its table: one line per token,
-// the expiry within 7 days a warning with the days left, and ended tokens below the live ones.
+// At 1440 px with the Settings column set to 896 px, each token is a card. Then a 1728 px window
+// with the column set to 1,300 px gives the full writable-scope fixture its table: one line per
+// token, the expiry within 7 days a warning with the days left, and ended tokens below the live
+// ones.
 // The Edit dialog changes a token's scopes, New token with 30 days gives a token that expires
 // 30 days after its making, and the Inbox shows nothing of any token.
 // SLOW(>=2s): the 30-second token must expire before the ended rows are read.
@@ -734,8 +735,8 @@ test("c-c-expiry-notice: at 1440 px each token is a card in an 896 px column and
   await page.setViewportSize({ height: 900, width: 1440 });
   await page.goto("/settings");
   await setSettingsColumn(page, 896);
-  // The 896 px column draws cards; the separate wide context below exercises the complete
-  // writable-scope set as a table without changing the fixed-width layout cases.
+  // The 896 px column draws cards; the 1,300 px column below, on the same page in a wider window,
+  // reads the complete writable-scope set as a table.
   await expect(tokenCard(page, "Six days left")).toHaveCount(1);
   await expect(page.getByRole("table", { name: "Agent tokens" })).toHaveCount(0);
   await page
@@ -870,7 +871,7 @@ test("c-c-expiry-notice: at 1440 px each token is a card in an 896 px column and
   await expect(tokenRow(page, "Thirty days")).toBeVisible();
   await expectOneLineEach(live);
   // Each column's drawn width and the table's, kept beside the run's other output with a picture
-  // of the section: what the table takes in the Settings column the window gives it.
+  // of the section: what the table takes in the 1,300 px Settings column.
   const widths = await table.evaluate((drawn) => ({
     columns: [...drawn.querySelectorAll("thead th")].map((head) => ({
       head: head.textContent,
