@@ -72,22 +72,29 @@ func WebhookListenerHost(machineID string) Permissions {
 
 // webhookListener is grant, a listener's, as the listener that receives GitHub's webhook holds it
 // for the stores of table: GitHub's lane and the CI lane (githubLane, ciLane) taken off its
-// publish deny, then, last in its publish, the CI events stream's info and create
-// ($JS.API.STREAM.INFO.ENVOY_CI_EVENTS, $JS.API.STREAM.CREATE.ENVOY_CI_EVENTS) and the calls of
-// each durable table's row of that stream declares (declaredConsumerCalls): for the table
-// topology.Declared() gives, ClickHouse's durable topology.ClickHouseCIDurable's info, its create
-// and its create with a filter subject. The listener's start reads the stream's info and creates
-// the stream when it is absent, and reads and creates each declared durable, so the CI lane has a
-// stream before the provisioning Job applies the table. It holds no update of the stream, so it
-// changes nothing of a stream the provisioning Job made, and no stored-message get. A durable's
-// update goes on its create subject, so the grant cannot refuse it; the listener sends none
-// (internal/topology.CreateOnly). A create carries a configuration of the caller's choosing, so
-// these calls reach what Topology's comment, "What its names do not hold back", says the same
-// calls reach. A CI publish that draws "no responders" reads ENVOY_CI_EVENTS's info, which this
-// grant adds, and the stream names ($JS.API.STREAM.NAMES), which listenerGrant holds.
+// publish deny, then, last in its publish, the CI events stream's info, create and update
+// ($JS.API.STREAM.INFO.ENVOY_CI_EVENTS, $JS.API.STREAM.CREATE.ENVOY_CI_EVENTS,
+// $JS.API.STREAM.UPDATE.ENVOY_CI_EVENTS) and the calls of each durable table's row of that stream
+// declares (declaredConsumerCalls): for the table topology.Declared() gives, ClickHouse's durable
+// topology.ClickHouseCIDurable's and Dispatch's durable topology.DispatchCIDurable's info, create
+// and create with a filter subject. The listener's start reads the stream's info and creates the
+// stream when it is absent, reads and creates each declared durable, so the CI lane has a stream
+// before the provisioning Job applies the table, and raises a held stream's byte limit to its
+// row's. The update is that raise alone: the listener sends no other
+// (internal/topology.RaiseByteLimit sends the hub's own configuration with max_bytes alone set,
+// and never a lower limit). A grant cannot hold an update to one key, since an update carries a
+// whole configuration, so the update is the listener's code's to narrow, as the update of each
+// listener bucket is. The grant holds no stored-message get, delete or purge of the stream. A
+// durable's update goes on its create subject, so the grant cannot refuse it; the listener sends
+// none (internal/topology.CreateOnly). A create or an update carries a configuration of the
+// caller's choosing, so these calls reach what Topology's comment, "What its names do not hold
+// back", says the same calls reach. A CI publish that draws "no responders" reads
+// ENVOY_CI_EVENTS's info, which this grant adds, and the stream names ($JS.API.STREAM.NAMES), which
+// listenerGrant holds.
 func webhookListener(grant Permissions, table []topology.Store) Permissions {
 	grant = publishing(grant, githubLane, ciLane)
-	grant.Publish = append(grant.Publish, jsAPI+"STREAM.INFO."+topology.CIEventsStream, jsAPI+"STREAM.CREATE."+topology.CIEventsStream)
+	grant.Publish = append(grant.Publish, jsAPI+"STREAM.INFO."+topology.CIEventsStream, jsAPI+"STREAM.CREATE."+topology.CIEventsStream,
+		jsAPI+"STREAM.UPDATE."+topology.CIEventsStream)
 	for _, store := range table {
 		if store.Name() == topology.CIEventsStream {
 			grant.Publish = append(grant.Publish, declaredConsumerCalls(store)...)

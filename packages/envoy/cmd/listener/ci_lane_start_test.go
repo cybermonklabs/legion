@@ -126,12 +126,14 @@ func TestTheCILaneStartEndsAtItsHangGuard(t *testing.T) {
 }
 
 // A lagging member answers "not found" for a stream the hub holds, both before the create the hub
-// refuses as existing and after it.
+// refuses as existing and after it. The stream the start then reads it uses as the hub holds it:
+// here at a duplicate window of 3 minutes, which is no byte limit below the row's, so nothing is
+// raised.
 func TestTheCILaneStartReadsAgainWhenTheReadAfterACreateStillFindsNothing(t *testing.T) {
 	t.Parallel()
 	hub := startCILaneHub(t)
 	differing := ciEventsRow(t).Config()
-	differing.MaxBytes = 1 << 30
+	differing.Duplicates = 3 * time.Minute
 	testnats.CreateStreamOn(t, hub.conn, differing)
 	testnats.AwaitStreamCopies(t, hub.js, ciLaneStreamName, 3)
 	reads := &failingReads{Requester: hub.conn, failures: 2, answer: errorAnswer(404, 10059, "stream not found")}
@@ -142,7 +144,7 @@ func TestTheCILaneStartReadsAgainWhenTheReadAfterACreateStillFindsNothing(t *tes
 		t.Fatalf("the start read the stream %d times, want a read after the %d that found nothing", got, reads.failures)
 	}
 	info, err := hub.js.StreamInfo(ciLaneStreamName, testnats.MaxWait(t))
-	if err != nil || info.Config.MaxBytes != 1<<30 {
-		t.Fatalf("the stream after the start is %+v (%v), want the held byte limit %d", info, err, 1<<30)
+	if err != nil || info.Config.Duplicates != 3*time.Minute {
+		t.Fatalf("the stream after the start is %+v (%v), want the held duplicate window of 3m0s", info, err)
 	}
 }

@@ -48,12 +48,13 @@ func rowNamed(t *testing.T, name string) topology.Store {
 	return topology.Store{}
 }
 
-// The table holds exactly five stores and two durables in declaration order, with the declared
+// The table holds exactly five stores and three durables in declaration order, with the declared
 // settings, each row naming its owner and the source of its settings; the revisions subjects
 // lie outside the notification stream's, and the CI events stream's subjects are the CI lane's,
-// which the notification stream does not capture. Dispatch's durable is named by the hub's
-// consumer-name mode, and ClickHouse's under its declared name in every mode.
-func TestTheTableDeclaresExactlyTheFiveStoresAndTwoDurables(t *testing.T) {
+// which the notification stream does not capture. Dispatch's revisions durable is named by the
+// hub's consumer-name mode, and the CI events stream's two durables, ClickHouse's and Dispatch's,
+// under their declared names in every mode; Dispatch's reads exactly its six CI kinds.
+func TestTheTableDeclaresExactlyTheFiveStoresAndThreeDurables(t *testing.T) {
 	t.Parallel()
 	stores := topology.Declared()
 	var names, consumers []string
@@ -75,16 +76,16 @@ func TestTheTableDeclaresExactlyTheFiveStoresAndTwoDurables(t *testing.T) {
 	if want := []string{"ENVOY_CI_REVISIONS", "KV_envoy_listener", "ENVOY_MEASURE", "KV_legion_tasks", "ENVOY_CI_EVENTS"}; !slices.Equal(names, want) {
 		t.Fatalf("Declared() names %v, want exactly %v", names, want)
 	}
-	if want := []string{"ENVOY_CI_REVISIONS/dispatch-ci-revisions", "ENVOY_CI_EVENTS/clickhouse-ci"}; !slices.Equal(consumers, want) {
+	if want := []string{"ENVOY_CI_REVISIONS/dispatch-ci-revisions", "ENVOY_CI_EVENTS/clickhouse-ci", "ENVOY_CI_EVENTS/dispatch-ci"}; !slices.Equal(consumers, want) {
 		t.Fatalf("Declared() declares the consumers %v, want exactly %v", consumers, want)
 	}
 
 	revisions, listener, measure, tasks, ciEvents := stores[0].Stream, stores[1].Bucket, stores[2].Stream, stores[3].Bucket, stores[4].Stream
 	durable := stores[0].Consumers[0].Config
-	if len(stores[4].Consumers) != 1 {
-		t.Fatalf("ENVOY_CI_EVENTS declares %d consumers, want one, %s", len(stores[4].Consumers), topology.ClickHouseCIDurable)
+	if len(stores[4].Consumers) != 2 {
+		t.Fatalf("ENVOY_CI_EVENTS declares %d consumers, want two, %s and dispatch-ci", len(stores[4].Consumers), topology.ClickHouseCIDurable)
 	}
-	clickhouse := stores[4].Consumers[0].Config
+	clickhouse, dispatch := stores[4].Consumers[0].Config, stores[4].Consumers[1].Config
 	for _, row := range []struct {
 		field     string
 		got, want any
@@ -144,6 +145,22 @@ func TestTheTableDeclaresExactlyTheFiveStoresAndTwoDurables(t *testing.T) {
 		{"clickhouse-ci replicas (none of its own, so its stream's)", clickhouse.Replicas, 0},
 		{"clickhouse-ci memory storage", clickhouse.MemoryStorage, false},
 		{"clickhouse-ci named by the consumer-name mode", stores[4].Consumers[0].FreshlyNamed, false},
+		{"dispatch-ci durable", dispatch.Durable, "dispatch-ci"},
+		{"dispatch-ci deliver subject (a pull consumer)", dispatch.DeliverSubject, ""},
+		{"dispatch-ci ack policy", dispatch.AckPolicy, nats.AckExplicitPolicy},
+		{"dispatch-ci deliver policy", dispatch.DeliverPolicy, nats.DeliverAllPolicy},
+		{"dispatch-ci replay policy", dispatch.ReplayPolicy, nats.ReplayInstantPolicy},
+		{"dispatch-ci redelivery limit (none)", dispatch.MaxDeliver, -1},
+		{"dispatch-ci deliveries unacknowledged at most", dispatch.MaxAckPending, 1_000},
+		{"dispatch-ci ack wait", dispatch.AckWait, 2 * time.Minute},
+		{"dispatch-ci filter subject (none: it has six)", dispatch.FilterSubject, ""},
+		{"dispatch-ci filter subjects", dispatch.FilterSubjects, []string{
+			"notifications.ci.*.*.check_run", "notifications.ci.*.*.check_suite", "notifications.ci.*.*.status",
+			"notifications.ci.*.*.workflow_run", "notifications.ci.*.*.workflow_job", "notifications.ci.*.*.repair",
+		}},
+		{"dispatch-ci replicas (none of its own, so its stream's)", dispatch.Replicas, 0},
+		{"dispatch-ci memory storage", dispatch.MemoryStorage, false},
+		{"dispatch-ci named by the consumer-name mode", stores[4].Consumers[1].FreshlyNamed, false},
 	} {
 		if !reflect.DeepEqual(row.got, row.want) {
 			t.Errorf("%s = %v, want %v", row.field, row.got, row.want)
@@ -320,38 +337,71 @@ func TestTheRevisionsRowNamesEachInputWithItsSource(t *testing.T) {
 }
 
 // ciEventsMaxBytes is ENVOY_CI_EVENTS's byte limit at the fixture's readings: ⌈259,200 × 1 ×
-// (r₁ × s₁ + r₂ × s₂) ÷ 0.7⌉ of workflow_job and workflow_run, rounded up to 128,590 MiB.
-const ciEventsMaxBytes = 134_836_387_840
+// Σ(rateₖ × sizeₖ) ÷ 0.7⌉ of the twelve kinds the lane will carry, rounded up to 366,586 MiB.
+const ciEventsMaxBytes = 384_393_281_536
 
-// ciEventsReadings are the readings of topology/testdata/ci-events-readings.json by name.
-func ciEventsReadings(t *testing.T) map[string]measuredReading {
-	t.Helper()
-	return readingsOf(t, "testdata/ci-events-readings.json",
-		"workflow_job.size", "workflow_job.rate", "workflow_run.size", "workflow_run.rate", "workflow_run.exampleSize",
-		"workflow_run.pushRunSize", "workflow_run.attempts", "workflow_run.logDeliveries", "workflow_run.logAttempts")
+// ciKinds are the kinds ENVOY_CI_EVENTS is sized for, in the order its limit states them: the five
+// GitHub delivery kinds, then the seven kinds Dispatch and the listener's ci-route route write.
+var ciKinds = []string{
+	"workflow_job", "workflow_run", "check_run", "check_suite", "status",
+	"repair", "hook_deliveries", "cancel_cause", "repository_rules", "workflow_timeouts", "pull_request_files", "ci_route",
 }
 
-// The CI events stream's byte limit holds 72 hours, its age, of each kind's deliveries at that
-// kind's busiest hour's rate and size, summed, at 70%, computed from the fixture's readings with
-// every digit. Two other sizings give other values, so the comparison tells them apart: the jobs
-// alone, 101,265 MiB, and the runs at half their rate, 114,927 MiB.
+// ciEventsReadings are the readings of topology/testdata/ci-events-readings.json by name: each
+// kind's busiest hour's deliveries, its rate and its size, and the two run sizes measured beside
+// workflow_run.size.
+func ciEventsReadings(t *testing.T) map[string]measuredReading {
+	t.Helper()
+	names := []string{"workflow_run.exampleSize", "workflow_run.pushRunSize"}
+	for _, kind := range ciKinds {
+		names = append(names, kind+".busiestHourDeliveries", kind+".rate", kind+".size")
+	}
+	return readingsOf(t, "testdata/ci-events-readings.json", names...)
+}
+
+// The CI events stream's byte limit holds 72 hours, its age, of each kind's messages at that
+// kind's busiest hour's rate and size, summed over the twelve kinds the lane will carry, at 70%,
+// computed from the fixture's readings with every digit, and the row's limit states exactly those
+// twelve loads in order. Two other sizings give other values, so the comparison tells them apart:
+// #10262's two loads, workflow_job at 27.014722222222222 a second and workflow_run at
+// 3.099715531705423, of 10,615 and 24,963 bytes, give that release's 134,836,387,840 bytes; and
+// the twelve less check_run give 206,768,701,440.
 func TestTheCIEventsLimitHoldsItsAgeOfEachKindAtTheBusiestHour(t *testing.T) {
 	t.Parallel()
 	readings := ciEventsReadings(t)
-	jobs, runs := loadOf(t, readings, "workflow_job"), loadOf(t, readings, "workflow_run")
 	row := rowNamed(t, "ENVOY_CI_EVENTS")
-	declared, age := row.Stream.MaxBytes, int64(row.Stream.MaxAge/time.Second)
-	if want := limitOf(age, 1, jobs, runs); declared != want || declared != ciEventsMaxBytes {
-		t.Fatalf("ENVOY_CI_EVENTS declares a byte limit of %d bytes, want ⌈%d × (%s × %s + %s × %s) ÷ 0.7⌉ rounded up to a MiB, %d bytes (%d MiB)", declared, age,
-			readings["workflow_job.rate"].Value, readings["workflow_job.size"].Value, readings["workflow_run.rate"].Value, readings["workflow_run.size"].Value, want, want>>20)
+	var loads, withoutCheckRuns []load
+	for _, kind := range ciKinds {
+		l := loadOf(t, readings, kind)
+		loads = append(loads, l)
+		if kind != "check_run" {
+			withoutCheckRuns = append(withoutCheckRuns, l)
+		}
 	}
-	halfRuns := load{rate: new(big.Rat).Quo(runs.rate, big.NewRat(2, 1)), size: runs.size}
+	declared, age := row.Stream.MaxBytes, int64(row.Stream.MaxAge/time.Second)
+	if want := limitOf(age, 1, loads...); declared != want || declared != ciEventsMaxBytes {
+		t.Fatalf("ENVOY_CI_EVENTS declares a byte limit of %d bytes, want ⌈%d × Σ(rate × size) ÷ 0.7⌉ of the fixture's twelve loads rounded up to a MiB, %d bytes (%d MiB), the test's %d", declared, age, want, want>>20, int64(ciEventsMaxBytes))
+	}
+	if row.Limit == nil {
+		t.Fatal("ENVOY_CI_EVENTS states no input of its byte limit")
+	}
+	var stated []string
+	for _, l := range row.Limit.Loads {
+		stated = append(stated, l.Kind)
+	}
+	if !slices.Equal(stated, ciKinds) {
+		t.Fatalf("ENVOY_CI_EVENTS's limit takes the loads %v, want exactly %v", stated, ciKinds)
+	}
+	released := []load{
+		{rate: exact(t, "27.014722222222222"), size: big.NewRat(10_615, 1)},
+		{rate: exact(t, "3.099715531705423"), size: big.NewRat(24_963, 1)},
+	}
 	for _, control := range []struct {
 		name        string
 		limit, want int64
 	}{
-		{"the jobs alone", limitOf(259_200, 1, jobs), 106_184_048_640},
-		{"the runs at half their rate", limitOf(259_200, 1, jobs, halfRuns), 114_927 << 20},
+		{"#10262's two loads", limitOf(259_200, 1, released...), 134_836_387_840},
+		{"the twelve kinds less check_run", limitOf(259_200, 1, withoutCheckRuns...), 206_768_701_440},
 	} {
 		if control.limit != control.want {
 			t.Errorf("a limit sized for %s is %d bytes, want %d", control.name, control.limit, control.want)
@@ -362,11 +412,15 @@ func TestTheCIEventsLimitHoldsItsAgeOfEachKindAtTheBusiestHour(t *testing.T) {
 	}
 }
 
-// The CI events row states its two loads, workflow_job then workflow_run, one times and the
-// 72-hour budget: each load's size and rate are the fixture's, each with its source, query and
-// evaluation time, and the budget is the stream's age. The run rate is the fixture's busiest-hour
-// attempts times the deliveries per attempt the listener logged, and the readings that compute it
-// or stand beside the size are marked as readings the limit does not take.
+// The CI events row states its twelve loads, one times and the 72-hour budget: each load's size
+// and rate are the fixture's, each with its source, query and evaluation time, and the budget is
+// the stream's age. Each kind's rate is its busiest hour's deliveries ÷ 3,600, written as Go writes
+// the float with every digit it needs; the busiest hours are read from GitHub's job records for
+// workflow_job, from the webhook listener's log for the four kinds GitHub delivers to it, and
+// modelled for the seven kinds no deliverer writes yet; the three sizes no delivery has measured
+// yet, check_run's, check_suite's and status's, are models. The readings of #10262 that computed
+// the run rate are gone, and the run sizes measured beside the size stay, marked as readings the
+// limit does not take.
 func TestTheCIEventsRowNamesEachInputWithItsSource(t *testing.T) {
 	t.Parallel()
 	readings := ciEventsReadings(t)
@@ -374,27 +428,51 @@ func TestTheCIEventsRowNamesEachInputWithItsSource(t *testing.T) {
 	if row.Limit == nil {
 		t.Fatal("ENVOY_CI_EVENTS states no input of its byte limit")
 	}
-	statesTheFixture(t, readings, row.Limit, "workflow_job", "workflow_run")
-	for _, name := range []string{"workflow_run.exampleSize", "workflow_run.pushRunSize", "workflow_run.attempts", "workflow_run.logDeliveries", "workflow_run.logAttempts"} {
+	statesTheFixture(t, readings, row.Limit, ciKinds...)
+	sources := map[string]string{
+		"workflow_job": topology.FromBigQuery, "workflow_run": topology.FromLogs, "check_run": topology.FromLogs,
+		"check_suite": topology.FromLogs, "status": topology.FromLogs,
+	}
+	for _, kind := range ciKinds {
+		busiest := readings[kind+".busiestHourDeliveries"]
+		if busiest.TakenByLimit {
+			t.Errorf("the fixture marks its %s reading as one the limit takes; the limit takes each load's size and rate alone", busiest.Name)
+		}
+		evaluatedAt(t, busiest)
+		source, read := sources[kind]
+		if !read {
+			source = topology.FromModel
+		}
+		if busiest.Source != source || readings[kind+".rate"].Source != source || busiest.Query == "" {
+			t.Errorf("the fixture's %s and %s.rate readings name the sources %q and %q and the query %q, want %q and a query", busiest.Name, kind, busiest.Source, readings[kind+".rate"].Source, busiest.Query, source)
+		}
+		deliveries, err := strconv.ParseFloat(busiest.Value, 64)
+		if err != nil {
+			t.Fatalf("the fixture's %s reading %q is no number: %v", busiest.Name, busiest.Value, err)
+		}
+		if got, want := readings[kind+".rate"].Value, strconv.FormatFloat(deliveries/3600, 'f', -1, 64); got != want {
+			t.Errorf("the fixture's %s.rate is %s, want %s.busiestHourDeliveries ÷ 3,600 = %s", kind, got, kind, want)
+		}
+	}
+	for _, kind := range []string{"check_run", "check_suite", "status"} {
+		if source := readings[kind+".size"].Source; source != topology.FromModel {
+			t.Errorf("the fixture's %s.size names the source %q, want %q: no delivery of the kind is on the lane yet", kind, source, topology.FromModel)
+		}
+	}
+	for _, name := range []string{"workflow_run.exampleSize", "workflow_run.pushRunSize"} {
 		reading := readings[name]
 		if reading.TakenByLimit {
 			t.Errorf("the fixture marks its %s reading as one the limit takes; the limit takes each load's size and rate alone", name)
 		}
 		evaluatedAt(t, reading)
-		if !slices.Contains([]string{topology.FromPrometheus, topology.FromBigQuery, topology.FromLogs, topology.FromModel}, reading.Source) || reading.Query == "" {
-			t.Errorf("the fixture's %s reading names the source %q and the query %q, want one of the sources a reading is read from and its query", name, reading.Source, reading.Query)
+		if reading.Source != topology.FromModel || reading.Query == "" {
+			t.Errorf("the fixture's %s reading names the source %q and the query %q, want %q and its query", name, reading.Source, reading.Query, topology.FromModel)
 		}
 	}
-	value := func(name string) float64 {
-		v, err := strconv.ParseFloat(readings[name].Value, 64)
-		if err != nil {
-			t.Fatalf("the fixture's %s reading %q is no number: %v", name, readings[name].Value, err)
+	for _, name := range []string{"workflow_run.attempts", "workflow_run.logDeliveries", "workflow_run.logAttempts"} {
+		if _, held := readings[name]; held {
+			t.Errorf("the fixture holds the reading %s, which no longer computes a rate", name)
 		}
-		return v
-	}
-	rate := strconv.FormatFloat(value("workflow_run.attempts")*value("workflow_run.logDeliveries")/value("workflow_run.logAttempts")/3600, 'f', -1, 64)
-	if got := readings["workflow_run.rate"].Value; got != rate {
-		t.Errorf("the fixture's workflow_run.rate is %s, want attempts × logDeliveries ÷ logAttempts ÷ 3,600 = %s", got, rate)
 	}
 	if row.Limit.Multiplier != 1 || row.Limit.Budget != row.Stream.MaxAge || row.Limit.Fill != 0.7 {
 		t.Errorf("the row states %d times the rate for %s filling %v of the limit, want 1 time for the stream's age, %s, filling 0.7", row.Limit.Multiplier, row.Limit.Budget, row.Limit.Fill, row.Stream.MaxAge)

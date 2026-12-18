@@ -175,10 +175,13 @@ func ciEventsConfig(t *testing.T) natsgo.StreamConfig {
 // On a real nats-server with no CI events stream, the webhook listener's user reads that the
 // stream is absent and creates it from its topology row, and the webhook listener host's user
 // reads it and sends the same create, which the server answers with the stream it holds, as the
-// listener's start does. Each is refused the stream's update by name. A listener's user, the
-// control, is refused the stream's info and create by name. Each request waits for its answer or
-// its refusal, whichever the server sends, so a grant that lacks a call fails at the refusal.
-func TestTheWebhookListenersUsersCreateTheCIEventsStreamAndAreRefusedItsUpdate(t *testing.T) {
+// listener's start does. Each then raises the stream's byte limit with an update, which the server
+// applies, as the listener's start raises a held stream to its row, and each is refused the update
+// of the CI revisions stream, another stream of the table, by name. A listener's user, the
+// control, is refused the CI events stream's info and create by name. Each request waits for its
+// answer or its refusal, whichever the server sends, so a grant that lacks a call fails at the
+// refusal.
+func TestTheWebhookListenersUsersCreateAndRaiseTheCIEventsStreamAlone(t *testing.T) {
 	t.Parallel()
 	const stream = topology.CIEventsStream
 	type user struct {
@@ -197,11 +200,7 @@ func TestTheWebhookListenersUsersCreateTheCIEventsStreamAndAreRefusedItsUpdate(t
 		granted = append(granted, testnats.GrantedUser{Public: u.public, Grant: streamNamesServerGrant(u.grant)})
 	}
 	server := testnats.StartGranted(t, granted...)
-	config := ciEventsConfig(t)
-	create, err := json.Marshal(config)
-	if err != nil {
-		t.Fatal(err)
-	}
+	held := ciEventsConfig(t)
 	refused := func(role string, refusals <-chan error, subject string) {
 		t.Helper()
 		for {
@@ -221,17 +220,31 @@ func TestTheWebhookListenersUsersCreateTheCIEventsStreamAndAreRefusedItsUpdate(t
 		if i == 1 && info.Error != nil {
 			t.Fatalf("%s: the info of %s answered %+v", u.role, stream, info.Error)
 		}
+		create, err := json.Marshal(held)
+		if err != nil {
+			t.Fatal(err)
+		}
 		if made := ciEventsAPI(t, u.role, conn, refusals, "$JS.API.STREAM.CREATE."+stream, create); made.Error != nil {
 			t.Fatalf("%s: the create of %s answered %+v", u.role, stream, made.Error)
 		}
-		update := "$JS.API.STREAM.UPDATE." + stream
-		if err := conn.Publish(update, create); err != nil {
-			t.Fatalf("%s: publish %s: %v", u.role, update, err)
+		raise := held
+		raise.MaxBytes += 1 << 20
+		body, err := json.Marshal(raise)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if raised := ciEventsAPI(t, u.role, conn, refusals, "$JS.API.STREAM.UPDATE."+stream, body); raised.Error != nil {
+			t.Fatalf("%s: the raise of %s answered %+v", u.role, stream, raised.Error)
+		}
+		held = raise
+		other := "$JS.API.STREAM.UPDATE." + topology.CIRevisionsStream
+		if err := conn.Publish(other, body); err != nil {
+			t.Fatalf("%s: publish %s: %v", u.role, other, err)
 		}
 		if err := conn.FlushWithContext(testnats.Context(t)); err != nil {
 			t.Fatalf("%s: flush: %v", u.role, err)
 		}
-		refused(u.role, refusals, update)
+		refused(u.role, refusals, other)
 	}
 	listener := users[2]
 	conn, refusals := streamNamesConnection(t, server.URL(), listener.seed, listener.role)

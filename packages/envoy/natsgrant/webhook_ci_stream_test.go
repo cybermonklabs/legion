@@ -17,20 +17,22 @@ func ciEventsAdmits(publish []string, subject string) bool {
 	return slices.ContainsFunc(publish, func(entry string) bool { return natsserver.SubjectMatchesFilter(subject, entry) })
 }
 
-// The webhook listener's two grants end their publish list with the CI events stream's info and
-// create, after Listener's and ListenerHost's lists, since the webhook listener creates that
-// stream when it is absent. No entry admits the stream's update, which would let the listener
-// change a stream the topology table owns, nor its stored-message get, delete or purge. The
-// control is a grant of every stream call, which admits each of them.
-func TestTheWebhookListenersGrantsCreateTheCIEventsStreamAndChangeNothingOfIt(t *testing.T) {
+// The webhook listener's two grants end their publish list with the CI events stream's info,
+// create and update, after Listener's and ListenerHost's lists: the webhook listener creates that
+// stream when it is absent and raises a held one's byte limit to its row's. No entry admits the
+// stream's stored-message get, delete or purge, nor the update of another stream the topology
+// table owns, the CI revisions stream and the measurement stream. The control is a grant of every
+// stream call, which admits each of them.
+func TestTheWebhookListenersGrantsCreateTheCIEventsStreamAndRaiseOnlyIt(t *testing.T) {
 	t.Parallel()
 	const stream = topology.CIEventsStream
-	created := []string{"$JS.API.STREAM.INFO." + stream, "$JS.API.STREAM.CREATE." + stream}
+	created := []string{"$JS.API.STREAM.INFO." + stream, "$JS.API.STREAM.CREATE." + stream, "$JS.API.STREAM.UPDATE." + stream}
 	forbidden := []string{
-		"$JS.API.STREAM.UPDATE." + stream,
 		"$JS.API.STREAM.MSG.GET." + stream,
 		"$JS.API.STREAM.DELETE." + stream,
 		"$JS.API.STREAM.PURGE." + stream,
+		"$JS.API.STREAM.UPDATE." + topology.CIRevisionsStream,
+		"$JS.API.STREAM.UPDATE." + topology.MeasureStream,
 	}
 	for name, pair := range map[string][2]Permissions{
 		"WebhookListener":     {Listener("example-hub"), WebhookListener("example-hub")},

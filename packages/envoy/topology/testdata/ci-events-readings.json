@@ -2,6 +2,26 @@
   "stream": "ENVOY_CI_EVENTS",
   "readings": [
     {
+      "name": "workflow_job.busiestHourDeliveries",
+      "takenByLimit": false,
+      "source": "BigQuery",
+      "meaning": "the busiest hour's workflow_job messages on the CI lane: a lower bound: GitHub's App is not subscribed to workflow_job, so the busiest hour is modelled from GitHub's job records, whose last load was read before the evaluation",
+      "query": "SELECT hr, COUNT(*) deliveries FROM (SELECT TIMESTAMP_TRUNC(created_at, HOUR) hr FROM j WHERE created_at IS NOT NULL UNION ALL SELECT TIMESTAMP_TRUNC(started, HOUR) FROM j WHERE started IS NOT NULL UNION ALL SELECT TIMESTAMP_TRUNC(completed_at, HOUR) FROM j) WHERE hr >= TIMESTAMP '2026-12-17' AND hr < TIMESTAMP_TRUNC(CURRENT_TIMESTAMP(), HOUR) GROUP BY hr ORDER BY deliveries DESC LIMIT 1, with j AS (SELECT created_at, IF(ran, started_at, NULL) started, completed_at FROM `<project>.<dataset>.ci_job_times` WHERE NOT IFNULL(copy, FALSE) AND owner IN (<the deployment's two GitHub owners>) AND completed_at >= TIMESTAMP '2026-12-16 18:00:00'): W1-A's model, each job delivered queued at created_at, in_progress at started_at when it ran and completed at completed_at; created_at exists for runs created since 2026-12-17; the busiest hour is 2026-12-18T20Z",
+      "evaluatedAtUnix": 1797642929,
+      "evaluatedAt": "2026-12-19T01:15:29Z",
+      "value": "134395"
+    },
+    {
+      "name": "workflow_job.rate",
+      "takenByLimit": true,
+      "source": "BigQuery",
+      "meaning": "workflow_job.busiestHourDeliveries a second",
+      "query": "workflow_job.busiestHourDeliveries ÷ 3,600 s = 134395 ÷ 3,600",
+      "evaluatedAtUnix": 1797642929,
+      "evaluatedAt": "2026-12-19T01:15:29Z",
+      "value": "37.331944444444446"
+    },
+    {
       "name": "workflow_job.size",
       "takenByLimit": true,
       "source": "model",
@@ -12,14 +32,24 @@
       "value": "10615"
     },
     {
-      "name": "workflow_job.rate",
+      "name": "workflow_run.busiestHourDeliveries",
+      "takenByLimit": false,
+      "source": "logs",
+      "meaning": "the busiest hour's workflow_run messages on the CI lane: exact",
+      "query": "the webhook listener's `github delivery identity` lines with event=\"workflow_run\" (Cloud Logging, resource.type=\"k8s_container\", namespace envoy, container envoy-listener), every line of each UTC hour read in six 10-minute windows, distinct delivery per hour, all repositories, every hour from 2026-12-16T11Z to 2026-12-19T01Z; the busiest hour is 2026-12-18T20Z",
+      "evaluatedAtUnix": 1797647090,
+      "evaluatedAt": "2026-12-19T02:24:50Z",
+      "value": "14877"
+    },
+    {
+      "name": "workflow_run.rate",
       "takenByLimit": true,
-      "source": "model",
-      "meaning": "the busiest hour's workflow_job deliveries of the deployment's two GitHub owners, a second, in the 168 hours to 2026-12-16T18:00Z: 97,253 deliveries in the hour of 2026-12-11T07:00Z, modelled from GitHub's job records as 3 deliveries (queued, in_progress, completed) for each job that ran and 2 (queued, completed) for each job skipped before it ran; that hour held 40,901 completed jobs, 40,415 queued, 15,451 in progress and 486 waiting, so 15,451 ran and 25,450 did not",
-      "query": "(3 × 15,451 jobs that ran + 2 × 25,450 jobs skipped before they ran) ÷ 3,600 s = 97,253 deliveries an hour; the counts are the busiest hour of completed jobs in `<project>.<dataset>.ci_job_times` over the 168 hours to 2026-12-16T18:00Z (2026-12-11T07:00Z: 40,901 completed, 40,415 queued, 15,451 in progress, 486 waiting), as the INFRA-3663 plan's W1-A section records them",
-      "evaluatedAtUnix": 1797489007,
-      "evaluatedAt": "2026-12-17T06:30:07Z",
-      "value": "27.014722222222222"
+      "source": "logs",
+      "meaning": "workflow_run.busiestHourDeliveries a second",
+      "query": "workflow_run.busiestHourDeliveries ÷ 3,600 s = 14877 ÷ 3,600",
+      "evaluatedAtUnix": 1797647090,
+      "evaluatedAt": "2026-12-19T02:24:50Z",
+      "value": "4.1325"
     },
     {
       "name": "workflow_run.size",
@@ -32,14 +62,304 @@
       "value": "24963"
     },
     {
-      "name": "workflow_run.rate",
+      "name": "check_run.busiestHourDeliveries",
+      "takenByLimit": false,
+      "source": "logs",
+      "meaning": "the busiest hour's check_run messages on the CI lane: exact",
+      "query": "the webhook listener's `github delivery identity` lines with event=\"check_run\" (Cloud Logging, resource.type=\"k8s_container\", namespace envoy, container envoy-listener), every line of each UTC hour read in six 10-minute windows, distinct delivery per hour, all repositories, every hour from 2026-12-16T11Z to 2026-12-19T01Z; the busiest hour is 2026-12-18T20Z",
+      "evaluatedAtUnix": 1797647090,
+      "evaluatedAt": "2026-12-19T02:24:50Z",
+      "value": "121212"
+    },
+    {
+      "name": "check_run.rate",
+      "takenByLimit": true,
+      "source": "logs",
+      "meaning": "check_run.busiestHourDeliveries a second",
+      "query": "check_run.busiestHourDeliveries ÷ 3,600 s = 121212 ÷ 3,600",
+      "evaluatedAtUnix": 1797647090,
+      "evaluatedAt": "2026-12-19T02:24:50Z",
+      "value": "33.67"
+    },
+    {
+      "name": "check_run.size",
       "takenByLimit": true,
       "source": "model",
-      "meaning": "the busiest hour's workflow_run deliveries of the deployment's two GitHub owners, a second: the busiest hour's run attempts in GitHub's job records (workflow_run.attempts) times the workflow_run deliveries per attempt the webhook listener logged over 19 hours (workflow_run.logDeliveries ÷ workflow_run.logAttempts, 4.52), since GitHub sends repeated in_progress deliveries and a requested delivery for runs that record no job",
-      "query": "workflow_run.attempts × workflow_run.logDeliveries ÷ workflow_run.logAttempts ÷ 3,600 s: 2,468 × 144,922 ÷ 32,052 ÷ 3,600 = 11,158.98 deliveries an hour",
-      "evaluatedAtUnix": 1797494792,
-      "evaluatedAt": "2026-12-17T08:06:32Z",
-      "value": "3.099715531705423"
+      "meaning": "the bytes ENVOY_CI_EVENTS stores for one check_run message, its envelope, subject and headers included",
+      "query": "GitHub's documented check_run-created.json (scripts/fixtures/github/recorded/, octokit/webhooks), compact as GitHub sends a body, 12574 B, written as the envelope's payload string, 13592 B, plus the 655 B of envelope, subject and headers the documented completed run takes on the stream (workflow_run.exampleSize 22841 B less that body as a string, 22186 B): 14247 B; no delivery of the kind is on the lane yet",
+      "evaluatedAtUnix": 1797643030,
+      "evaluatedAt": "2026-12-19T01:17:10Z",
+      "value": "14247"
+    },
+    {
+      "name": "check_suite.busiestHourDeliveries",
+      "takenByLimit": false,
+      "source": "logs",
+      "meaning": "the busiest hour's check_suite messages on the CI lane: exact",
+      "query": "the webhook listener's `github delivery identity` lines with event=\"check_suite\" (Cloud Logging, resource.type=\"k8s_container\", namespace envoy, container envoy-listener), every line of each UTC hour read in six 10-minute windows, distinct delivery per hour, all repositories, every hour from 2026-12-16T11Z to 2026-12-19T01Z; the busiest hour is 2026-12-18T20Z",
+      "evaluatedAtUnix": 1797647090,
+      "evaluatedAt": "2026-12-19T02:24:50Z",
+      "value": "6042"
+    },
+    {
+      "name": "check_suite.rate",
+      "takenByLimit": true,
+      "source": "logs",
+      "meaning": "check_suite.busiestHourDeliveries a second",
+      "query": "check_suite.busiestHourDeliveries ÷ 3,600 s = 6042 ÷ 3,600",
+      "evaluatedAtUnix": 1797647090,
+      "evaluatedAt": "2026-12-19T02:24:50Z",
+      "value": "1.6783333333333332"
+    },
+    {
+      "name": "check_suite.size",
+      "takenByLimit": true,
+      "source": "model",
+      "meaning": "the bytes ENVOY_CI_EVENTS stores for one check_suite message, its envelope, subject and headers included",
+      "query": "GitHub's documented check_suite-completed.json (scripts/fixtures/github/recorded/, octokit/webhooks), compact as GitHub sends a body, 9673 B, written as the envelope's payload string, 10401 B, plus the 655 B of envelope, subject and headers the documented completed run takes on the stream (workflow_run.exampleSize 22841 B less that body as a string, 22186 B): 11056 B; no delivery of the kind is on the lane yet",
+      "evaluatedAtUnix": 1797643030,
+      "evaluatedAt": "2026-12-19T01:17:10Z",
+      "value": "11056"
+    },
+    {
+      "name": "status.busiestHourDeliveries",
+      "takenByLimit": false,
+      "source": "logs",
+      "meaning": "the busiest hour's status messages on the CI lane: an upper bound: the coverage report's sampled busiest hour, 103, above every hour read here, which holds at most 68",
+      "query": "the busiest hour of the webhook listener's `github delivery identity` lines with event=\"status\" in the INFRA-3663 coverage report's 57-hour sample, 2026-12-16T11Z to 2026-12-18T20Z (dispatch://INFRA-3663/artifact/plan-ci-lane-ext-md, W1-C decision C1): 103; every hour from 2026-12-16T11Z to 2026-12-19T01Z read as the other kinds' busiest hours were holds at most 68 (2026-12-17T03Z)",
+      "evaluatedAtUnix": 1797647090,
+      "evaluatedAt": "2026-12-19T02:24:50Z",
+      "value": "103"
+    },
+    {
+      "name": "status.rate",
+      "takenByLimit": true,
+      "source": "logs",
+      "meaning": "status.busiestHourDeliveries a second",
+      "query": "status.busiestHourDeliveries ÷ 3,600 s = 103 ÷ 3,600",
+      "evaluatedAtUnix": 1797647090,
+      "evaluatedAt": "2026-12-19T02:24:50Z",
+      "value": "0.02861111111111111"
+    },
+    {
+      "name": "status.size",
+      "takenByLimit": true,
+      "source": "model",
+      "meaning": "the bytes ENVOY_CI_EVENTS stores for one status message, its envelope, subject and headers included",
+      "query": "taken as check_run.size, an upper bound: a status body holds a repository, a sender and a commit, and no App object",
+      "evaluatedAtUnix": 1797643030,
+      "evaluatedAt": "2026-12-19T01:17:10Z",
+      "value": "14247"
+    },
+    {
+      "name": "repair.busiestHourDeliveries",
+      "takenByLimit": false,
+      "source": "model",
+      "meaning": "the busiest hour's repair messages on the CI lane: repairs Dispatch publishes: overdue repairs negligible, the backfill's one burst of about 1 GB inside 72 hours, taken as 4,000 B a second",
+      "query": "dispatch://INFRA-3663/artifact/plan-ci-lane-ext-md, W1-C decision C2b: repairs Dispatch publishes: overdue repairs negligible, the backfill's one burst of about 1 GB inside 72 hours, taken as 4,000 B a second",
+      "evaluatedAtUnix": 1797635824,
+      "evaluatedAt": "2026-12-18T23:17:04Z",
+      "value": "3600"
+    },
+    {
+      "name": "repair.rate",
+      "takenByLimit": true,
+      "source": "model",
+      "meaning": "repair.busiestHourDeliveries a second",
+      "query": "repair.busiestHourDeliveries ÷ 3,600 s = 3600 ÷ 3,600",
+      "evaluatedAtUnix": 1797635824,
+      "evaluatedAt": "2026-12-18T23:17:04Z",
+      "value": "1"
+    },
+    {
+      "name": "repair.size",
+      "takenByLimit": true,
+      "source": "model",
+      "meaning": "the bytes ENVOY_CI_EVENTS stores for one repair message, its envelope, subject and headers included",
+      "query": "dispatch://INFRA-3663/artifact/plan-ci-lane-ext-md, W1-C decision C2b: repairs Dispatch publishes: overdue repairs negligible, the backfill's one burst of about 1 GB inside 72 hours, taken as 4,000 B a second",
+      "evaluatedAtUnix": 1797635824,
+      "evaluatedAt": "2026-12-18T23:17:04Z",
+      "value": "4000"
+    },
+    {
+      "name": "hook_deliveries.busiestHourDeliveries",
+      "takenByLimit": false,
+      "source": "model",
+      "meaning": "the busiest hour's hook_deliveries messages on the CI lane: W1-D's delivery-log pages: 4,588 an hour (the plan's 1.2745 a second in whole deliveries) of 100 attempts of about 250 B and the 655 B envelope",
+      "query": "dispatch://INFRA-3663/artifact/plan-ci-lane-ext-md, W1-C decision C2b: W1-D's delivery-log pages: 4,588 an hour (the plan's 1.2745 a second in whole deliveries) of 100 attempts of about 250 B and the 655 B envelope",
+      "evaluatedAtUnix": 1797635824,
+      "evaluatedAt": "2026-12-18T23:17:04Z",
+      "value": "4588"
+    },
+    {
+      "name": "hook_deliveries.rate",
+      "takenByLimit": true,
+      "source": "model",
+      "meaning": "hook_deliveries.busiestHourDeliveries a second",
+      "query": "hook_deliveries.busiestHourDeliveries ÷ 3,600 s = 4588 ÷ 3,600",
+      "evaluatedAtUnix": 1797635824,
+      "evaluatedAt": "2026-12-18T23:17:04Z",
+      "value": "1.2744444444444445"
+    },
+    {
+      "name": "hook_deliveries.size",
+      "takenByLimit": true,
+      "source": "model",
+      "meaning": "the bytes ENVOY_CI_EVENTS stores for one hook_deliveries message, its envelope, subject and headers included",
+      "query": "dispatch://INFRA-3663/artifact/plan-ci-lane-ext-md, W1-C decision C2b: W1-D's delivery-log pages: 4,588 an hour (the plan's 1.2745 a second in whole deliveries) of 100 attempts of about 250 B and the 655 B envelope",
+      "evaluatedAtUnix": 1797635824,
+      "evaluatedAt": "2026-12-18T23:17:04Z",
+      "value": "26000"
+    },
+    {
+      "name": "cancel_cause.busiestHourDeliveries",
+      "takenByLimit": false,
+      "source": "model",
+      "meaning": "the busiest hour's cancel_cause messages on the CI lane: W1-E's cancel causes: the busiest hour's cancelled attempts of both owners, 283, of 3,000 B",
+      "query": "dispatch://INFRA-3663/artifact/plan-ci-lane-ext-md, W1-C decision C2b: W1-E's cancel causes: the busiest hour's cancelled attempts of both owners, 283, of 3,000 B",
+      "evaluatedAtUnix": 1797635824,
+      "evaluatedAt": "2026-12-18T23:17:04Z",
+      "value": "283"
+    },
+    {
+      "name": "cancel_cause.rate",
+      "takenByLimit": true,
+      "source": "model",
+      "meaning": "cancel_cause.busiestHourDeliveries a second",
+      "query": "cancel_cause.busiestHourDeliveries ÷ 3,600 s = 283 ÷ 3,600",
+      "evaluatedAtUnix": 1797635824,
+      "evaluatedAt": "2026-12-18T23:17:04Z",
+      "value": "0.07861111111111112"
+    },
+    {
+      "name": "cancel_cause.size",
+      "takenByLimit": true,
+      "source": "model",
+      "meaning": "the bytes ENVOY_CI_EVENTS stores for one cancel_cause message, its envelope, subject and headers included",
+      "query": "dispatch://INFRA-3663/artifact/plan-ci-lane-ext-md, W1-C decision C2b: W1-E's cancel causes: the busiest hour's cancelled attempts of both owners, 283, of 3,000 B",
+      "evaluatedAtUnix": 1797635824,
+      "evaluatedAt": "2026-12-18T23:17:04Z",
+      "value": "3000"
+    },
+    {
+      "name": "repository_rules.busiestHourDeliveries",
+      "takenByLimit": false,
+      "source": "model",
+      "meaning": "the busiest hour's repository_rules messages on the CI lane: W1-F's daily rules reads: 19 an hour (the plan's 0.0052 a second in whole deliveries) of 12,000 B",
+      "query": "dispatch://INFRA-3663/artifact/plan-ci-lane-ext-md, W1-C decision C2b: W1-F's daily rules reads: 19 an hour (the plan's 0.0052 a second in whole deliveries) of 12,000 B",
+      "evaluatedAtUnix": 1797635824,
+      "evaluatedAt": "2026-12-18T23:17:04Z",
+      "value": "19"
+    },
+    {
+      "name": "repository_rules.rate",
+      "takenByLimit": true,
+      "source": "model",
+      "meaning": "repository_rules.busiestHourDeliveries a second",
+      "query": "repository_rules.busiestHourDeliveries ÷ 3,600 s = 19 ÷ 3,600",
+      "evaluatedAtUnix": 1797635824,
+      "evaluatedAt": "2026-12-18T23:17:04Z",
+      "value": "0.005277777777777778"
+    },
+    {
+      "name": "repository_rules.size",
+      "takenByLimit": true,
+      "source": "model",
+      "meaning": "the bytes ENVOY_CI_EVENTS stores for one repository_rules message, its envelope, subject and headers included",
+      "query": "dispatch://INFRA-3663/artifact/plan-ci-lane-ext-md, W1-C decision C2b: W1-F's daily rules reads: 19 an hour (the plan's 0.0052 a second in whole deliveries) of 12,000 B",
+      "evaluatedAtUnix": 1797635824,
+      "evaluatedAt": "2026-12-18T23:17:04Z",
+      "value": "12000"
+    },
+    {
+      "name": "workflow_timeouts.busiestHourDeliveries",
+      "takenByLimit": false,
+      "source": "model",
+      "meaning": "the busiest hour's workflow_timeouts messages on the CI lane: W1-F's workflow timeouts at the busiest default-branch push hour and the daily pass: 192 an hour (the plan's 0.0533 a second in whole deliveries) of 6,000 B",
+      "query": "dispatch://INFRA-3663/artifact/plan-ci-lane-ext-md, W1-C decision C2b: W1-F's workflow timeouts at the busiest default-branch push hour and the daily pass: 192 an hour (the plan's 0.0533 a second in whole deliveries) of 6,000 B",
+      "evaluatedAtUnix": 1797635824,
+      "evaluatedAt": "2026-12-18T23:17:04Z",
+      "value": "192"
+    },
+    {
+      "name": "workflow_timeouts.rate",
+      "takenByLimit": true,
+      "source": "model",
+      "meaning": "workflow_timeouts.busiestHourDeliveries a second",
+      "query": "workflow_timeouts.busiestHourDeliveries ÷ 3,600 s = 192 ÷ 3,600",
+      "evaluatedAtUnix": 1797635824,
+      "evaluatedAt": "2026-12-18T23:17:04Z",
+      "value": "0.05333333333333334"
+    },
+    {
+      "name": "workflow_timeouts.size",
+      "takenByLimit": true,
+      "source": "model",
+      "meaning": "the bytes ENVOY_CI_EVENTS stores for one workflow_timeouts message, its envelope, subject and headers included",
+      "query": "dispatch://INFRA-3663/artifact/plan-ci-lane-ext-md, W1-C decision C2b: W1-F's workflow timeouts at the busiest default-branch push hour and the daily pass: 192 an hour (the plan's 0.0533 a second in whole deliveries) of 6,000 B",
+      "evaluatedAtUnix": 1797635824,
+      "evaluatedAt": "2026-12-18T23:17:04Z",
+      "value": "6000"
+    },
+    {
+      "name": "pull_request_files.busiestHourDeliveries",
+      "takenByLimit": false,
+      "source": "model",
+      "meaning": "the busiest hour's pull_request_files messages on the CI lane: W1-F's proof repositories' changed files: 104 an hour (the plan's 0.0289 a second in whole deliveries) of 20,000 B",
+      "query": "dispatch://INFRA-3663/artifact/plan-ci-lane-ext-md, W1-C decision C2b: W1-F's proof repositories' changed files: 104 an hour (the plan's 0.0289 a second in whole deliveries) of 20,000 B",
+      "evaluatedAtUnix": 1797635824,
+      "evaluatedAt": "2026-12-18T23:17:04Z",
+      "value": "104"
+    },
+    {
+      "name": "pull_request_files.rate",
+      "takenByLimit": true,
+      "source": "model",
+      "meaning": "pull_request_files.busiestHourDeliveries a second",
+      "query": "pull_request_files.busiestHourDeliveries ÷ 3,600 s = 104 ÷ 3,600",
+      "evaluatedAtUnix": 1797635824,
+      "evaluatedAt": "2026-12-18T23:17:04Z",
+      "value": "0.028888888888888888"
+    },
+    {
+      "name": "pull_request_files.size",
+      "takenByLimit": true,
+      "source": "model",
+      "meaning": "the bytes ENVOY_CI_EVENTS stores for one pull_request_files message, its envelope, subject and headers included",
+      "query": "dispatch://INFRA-3663/artifact/plan-ci-lane-ext-md, W1-C decision C2b: W1-F's proof repositories' changed files: 104 an hour (the plan's 0.0289 a second in whole deliveries) of 20,000 B",
+      "evaluatedAtUnix": 1797635824,
+      "evaluatedAt": "2026-12-18T23:17:04Z",
+      "value": "20000"
+    },
+    {
+      "name": "ci_route.busiestHourDeliveries",
+      "takenByLimit": false,
+      "source": "model",
+      "meaning": "the busiest hour's ci_route messages on the CI lane: W1-G's ci-route records: 2,000 an hour (the plan's 0.5556 a second in whole deliveries) of 3,000 B",
+      "query": "dispatch://INFRA-3663/artifact/plan-ci-lane-ext-md, W1-C decision C2b: W1-G's ci-route records: 2,000 an hour (the plan's 0.5556 a second in whole deliveries) of 3,000 B",
+      "evaluatedAtUnix": 1797635824,
+      "evaluatedAt": "2026-12-18T23:17:04Z",
+      "value": "2000"
+    },
+    {
+      "name": "ci_route.rate",
+      "takenByLimit": true,
+      "source": "model",
+      "meaning": "ci_route.busiestHourDeliveries a second",
+      "query": "ci_route.busiestHourDeliveries ÷ 3,600 s = 2000 ÷ 3,600",
+      "evaluatedAtUnix": 1797635824,
+      "evaluatedAt": "2026-12-18T23:17:04Z",
+      "value": "0.5555555555555556"
+    },
+    {
+      "name": "ci_route.size",
+      "takenByLimit": true,
+      "source": "model",
+      "meaning": "the bytes ENVOY_CI_EVENTS stores for one ci_route message, its envelope, subject and headers included",
+      "query": "dispatch://INFRA-3663/artifact/plan-ci-lane-ext-md, W1-C decision C2b: W1-G's ci-route records: 2,000 an hour (the plan's 0.5556 a second in whole deliveries) of 3,000 B",
+      "evaluatedAtUnix": 1797635824,
+      "evaluatedAt": "2026-12-18T23:17:04Z",
+      "value": "3000"
     },
     {
       "name": "workflow_run.exampleSize",
@@ -60,36 +380,6 @@
       "evaluatedAtUnix": 1797490951,
       "evaluatedAt": "2026-12-17T07:02:31Z",
       "value": "23029"
-    },
-    {
-      "name": "workflow_run.attempts",
-      "takenByLimit": false,
-      "source": "BigQuery",
-      "meaning": "the run attempts of the busiest hour in GitHub's job records of the deployment's two GitHub owners over the 168 hours to 2026-12-16T18:00Z, each attempt in the hour its last job completed: 2,468 in the hour of 2026-12-10T23:00Z; the query below, run again at 2026-12-18T00:13:01Z, returns the same hour and count",
-      "query": "SELECT TIMESTAMP_TRUNC(last_done, HOUR) AS hour, COUNT(*) AS attempts FROM (SELECT owner, repo, run_id, run_attempt, MAX(completed_at) AS last_done FROM `<project>.<dataset>.ci_job_times` WHERE owner IN (<the deployment's two GitHub owners>) GROUP BY owner, repo, run_id, run_attempt) WHERE last_done >= TIMESTAMP '2026-12-09 18:00:00+00' AND last_done < TIMESTAMP '2026-12-16 18:00:00+00' GROUP BY hour ORDER BY attempts DESC LIMIT 1",
-      "evaluatedAtUnix": 1797494414,
-      "evaluatedAt": "2026-12-17T08:00:14Z",
-      "value": "2468"
-    },
-    {
-      "name": "workflow_run.logDeliveries",
-      "takenByLimit": false,
-      "source": "logs",
-      "meaning": "the distinct workflow_run deliveries the webhook listener logged for the deployment's two GitHub owners' repositories in the 19 hours from 2026-12-16T11:00Z to 2026-12-17T06:00Z",
-      "query": "the webhook listener's `github delivery identity` lines with event=\"workflow_run\" from 2026-12-16T11:00Z to 2026-12-17T06:00Z, distinct delivery, of the repositories of <the deployment's two GitHub owners>",
-      "evaluatedAtUnix": 1797490988,
-      "evaluatedAt": "2026-12-17T07:03:08Z",
-      "value": "144922"
-    },
-    {
-      "name": "workflow_run.logAttempts",
-      "takenByLimit": false,
-      "source": "BigQuery",
-      "meaning": "the run attempts in GitHub's job records of the deployment's two GitHub owners whose last job completed in the 19 hours of workflow_run.logDeliveries, as the INFRA-3663 plan's W1-B section records them; the query below, run again at 2026-12-18T00:13:20Z, returns 32,049",
-      "query": "SELECT COUNT(*) AS attempts FROM (SELECT owner, repo, run_id, run_attempt, MAX(completed_at) AS last_done FROM `<project>.<dataset>.ci_job_times` WHERE owner IN (<the deployment's two GitHub owners>) GROUP BY owner, repo, run_id, run_attempt) WHERE last_done >= TIMESTAMP '2026-12-16 11:00:00+00' AND last_done < TIMESTAMP '2026-12-17 06:00:00+00'",
-      "evaluatedAtUnix": 1797494792,
-      "evaluatedAt": "2026-12-17T08:06:32Z",
-      "value": "32052"
     }
   ]
 }
