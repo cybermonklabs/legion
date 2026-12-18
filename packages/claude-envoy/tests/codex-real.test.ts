@@ -1738,6 +1738,10 @@ describe.skipIf(skipped)("the Codex plugin on the real Codex binary", () => {
     }
     const inbox = codexInboxDirectory(pluginData, record.session_id)
     const name = await putInbox(inbox, { content: "INBOX LINE AFTER AN INSTALL" })
+    // The held version is byte for byte what Codex installed, so what the session's approval of it
+    // names: the hold took write bits only, which Codex's hash leaves out. Read while the session
+    // runs: the sweep its MCP server leaves behind removes it once its codex process exits.
+    expect(contents(release.old)).toEqual(installed)
     publication.resolve()
     expect(await exec.exited).toBe(0)
     expect(await takenBy(inbox, name)).toBe("hook")
@@ -1745,12 +1749,14 @@ describe.skipIf(skipped)("the Codex plugin on the real Codex binary", () => {
       .slice(before)
       .findIndex((request) => JSON.stringify(request.input).includes("INBOX LINE AFTER AN INSTALL"))
     expect(carried).toBeGreaterThan(0)
-    // The held version is byte for byte what Codex installed, so what the session's approval of it
-    // names: the hold took write bits only, which Codex's hash leaves out.
-    expect(contents(release.old)).toEqual(installed)
-    // Once no session runs the older version, the next session lets it go, as Codex's install
-    // meant it to go: its MCP server sweeps at its start and every 15 s after. The sweep of a
-    // session that ended stops where it was, so that session's turn waits until it is gone.
+    // Once no session runs the older version, it goes, as Codex's install meant it to go: the
+    // sweep the ended session's MCP server left behind removes it once its codex process exits,
+    // before any other session starts.
+    await until(
+      "the sweep the ended session's server left behind to let the older version go",
+      () => !existsSync(release.old),
+    )
+    // The next session starts on the newer version and leaves nothing behind.
     const swept = Promise.withResolvers<void>()
     published = swept.promise
     const after = Bun.spawn(
@@ -1763,16 +1769,9 @@ describe.skipIf(skipped)("the Codex plugin on the real Codex binary", () => {
       ],
       { cwd: work, env: environment(), stderr: "pipe", stdout: "pipe" },
     )
-    const afterStderr = new Response(after.stderr).text()
     onTestFinished(() => {
       swept.resolve()
       after.kill()
-    })
-    await until("the next session's sweep to let the older version go", async () => {
-      const ended = after.exitCode ?? after.signalCode
-      if (ended !== null)
-        throw new Error(`the next codex exec ended (${ended}) first: ${await afterStderr}`)
-      return !existsSync(release.old)
     })
     swept.resolve()
     expect(await after.exited).toBe(0)

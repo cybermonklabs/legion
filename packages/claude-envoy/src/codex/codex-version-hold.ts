@@ -23,6 +23,7 @@
 // File modes do not stop root: a codex process that runs as root removes a held version all the
 // same.
 
+import { randomUUID } from "node:crypto"
 import type { BigIntStats } from "node:fs"
 import { chmod, lstat, readdir, readFile, realpath, rename, rm, rmdir } from "node:fs/promises"
 import { basename, dirname, isAbsolute, join, resolve } from "node:path"
@@ -62,6 +63,9 @@ const VersionHold = z.object({
    *  the one at the version's path, it stays only for the sessions that hold it, and goes once they
    *  end even where Codex would run it. A fresh install of the version at the path is not it. */
   restored: DirectoryIdentity.optional(),
+  /** The write bits the version's directory had before the first hold took them, which its
+   *  release gives back (Codex installs with the person's umask, 0755 or 0775). */
+  writeBits: z.number().int().min(0).max(0o222).optional(),
 })
 export type VersionHold = z.infer<typeof VersionHold>
 
@@ -137,6 +141,12 @@ export async function holdCodexPluginVersion(
           other.restored !== undefined &&
           sameIdentity(other.restored, directoryIdentity(identity)),
       )?.hold.restored
+      // The write bits to give back at release: the directory's own while it still has them, else
+      // what the first hold on it recorded.
+      const writeBits =
+        Number(identity.mode) & WRITE_BITS ||
+        holds.find(({ hold: other }) => other.root === root && other.writeBits !== undefined)?.hold
+          .writeBits
       const hold: VersionHold = {
         root,
         pid: holder.pid,
@@ -150,6 +160,7 @@ export async function holdCodexPluginVersion(
               ),
             }),
         ...(restored === undefined ? {} : { restored }),
+        ...(writeBits === undefined || writeBits === 0 ? {} : { writeBits }),
       }
       await writeAtomicStateFile(file, `${JSON.stringify(hold)}\n`)
       await seal(root)
@@ -161,58 +172,108 @@ export async function holdCodexPluginVersion(
 
 /**
  * Keeps each version a live codex process holds whole at its install path, and lets the rest go.
- * `alive` answers whether a hold's codex process still runs (a seam for the tests).
+ * `alive` answers whether a hold's codex process still runs (a seam for the tests). `ending` is a
+ * codex process whose last sweep this is: a copy an uninstall left of a version only it holds goes
+ * now, as no session of it can get that copy back.
  */
 export async function sweepCodexPluginVersions(
   pluginData: string,
   alive: (hold: VersionHold) => boolean = holderAlive,
   signal?: AbortSignal,
-  { atExit = false }: { readonly atExit?: boolean } = {},
+  { ending }: { readonly ending?: CodexProcess } = {},
 ): Promise<void> {
   await withSharedCodexMutation(
     join(pluginData, "version-hold-mutations"),
-    () => sweep(pluginData, alive, atExit),
+    () => sweep(pluginData, alive, ending),
     signal,
   )
 }
 
-/** How long the sweep a stopping MCP server leaves behind waits for its codex process to end. */
-const AFTER_EXIT_WAIT_MS = 60_000
+/** How long the sweep a stopping MCP server of a codex process of its own leaves behind waits for
+ *  that process to end. */
+export const AFTER_EXIT_WAIT_MS = 60_000
+
+const Waiter = z.object({
+  pid: z.number().int().positive(),
+  started: z.string(),
+  holder: z.object({ pid: z.number().int().positive(), started: z.string().min(1) }),
+})
 
 /**
  * Waits for codex process `holder` to end, then sweeps once, so the version its session ran does
  * not stay sealed, blocking an uninstall, a rollback or a removal by hand, until another session
- * starts. A stopping MCP server starts this in a detached process of its own
- * (`--codex-version-sweep`): Codex waits for that server to exit before it exits itself. Gives up
- * after `waitMs` while the process still runs.
+ * starts. A stopping MCP server, or the standby of a shared app server, starts this in a detached
+ * process of its own (`--codex-version-sweep`): Codex waits for that server to exit before it
+ * exits itself. Gives up after `waitMs` while the process still runs; an app server's waiter has
+ * no limit. One waiter waits for each codex process: a later one finds the marker of a live one
+ * under the hold lock and leaves.
  */
 export async function sweepAfterCodexExits(
   pluginData: string,
   holder: CodexProcess,
   waitMs = AFTER_EXIT_WAIT_MS,
 ): Promise<void> {
-  const deadline = performance.now() + waitMs
-  while (holderAlive(holder)) {
-    if (performance.now() >= deadline) return
-    await Bun.sleep(100)
+  const lock = join(pluginData, "version-hold-mutations")
+  const marker = join(versionHoldsDirectory(pluginData), `${holder.pid}.waiter`)
+  const self = `${JSON.stringify({ pid: process.pid, started: processStarted(process.pid) ?? "", holder })}\n`
+  const claimed = await withSharedCodexMutation(
+    lock,
+    async () => {
+      const current = Waiter.safeParse(
+        await readFile(marker, "utf8").then(
+          (text) => JSON.parse(text) as unknown,
+          () => undefined,
+        ),
+      )
+      if (
+        current.success &&
+        current.data.holder.pid === holder.pid &&
+        current.data.holder.started === holder.started &&
+        holderAlive(current.data)
+      )
+        return false
+      await writeAtomicStateFile(marker, self)
+      return true
+    },
+    AbortSignal.timeout(10_000),
+  )
+  if (!claimed) return
+  try {
+    const deadline = performance.now() + waitMs
+    const poll = Number.isFinite(waitMs) ? 100 : 1_000
+    while (holderAlive(holder)) {
+      if (performance.now() >= deadline) return
+      await Bun.sleep(poll)
+    }
+    await sweepCodexPluginVersions(pluginData, holderAlive, AbortSignal.timeout(10_000))
+  } finally {
+    await withSharedCodexMutation(
+      lock,
+      async () => {
+        if ((await readFile(marker, "utf8").catch(() => undefined)) === self)
+          await rm(marker, { force: true })
+      },
+      AbortSignal.timeout(10_000),
+    ).catch(() => undefined)
   }
-  await sweepCodexPluginVersions(pluginData, holderAlive, AbortSignal.timeout(10_000))
 }
 
 /** Hold publication, sealing and release share a cross-process lock, including hook/server calls.
- *  `atExit` is the last sweep of a codex process that is ending: no session of it can get back a
- *  copy an uninstall moved aside. */
+ *  `ending`: see `sweepCodexPluginVersions`. */
 async function sweep(
   pluginData: string,
   alive: (hold: VersionHold) => boolean,
-  atExit = false,
+  ending?: CodexProcess,
 ): Promise<void> {
   const directory = versionHoldsDirectory(pluginData)
   const byRoot = Map.groupBy(await readHolds(directory), ({ hold }) => hold.root)
   for (const [root, group] of byRoot) {
     const living = group.filter(({ hold }) => alive(hold))
     if (living.length > 0) {
-      await keepHeld(root, group, living, atExit)
+      const lastHolderEnding =
+        ending !== undefined &&
+        living.every(({ hold }) => hold.pid === ending.pid && hold.started === ending.started)
+      await keepHeld(root, group, living, lastHolderEnding)
       const current = (await readHolds(directory)).filter(({ hold }) => hold.root === root)
       const ended = current.filter(({ hold }) => !alive(hold))
       if (ended.length > 0) {
@@ -235,7 +296,7 @@ async function sweep(
         }
         for (const entry of ended) await removeHold(entry)
       }
-    } else await letGo(root, group, directory, alive)
+    } else await letGo(root, group)
   }
   const [anyRoot] = byRoot.keys()
   if (anyRoot !== undefined) await removeAbandonedBackups(anyRoot)
@@ -323,13 +384,13 @@ async function readHolds(directory: string): Promise<HoldFile[]> {
 
 /** Keeps a version a live codex process holds sealed at `root`, and moves it back there when
  *  Codex moved the plugin's directory aside and the plugin is still installed; a version moved
- *  back is marked `restored` in the holds of `living`. With `atExit`, a copy an uninstall left
- *  goes, as the codex process that held it is ending. */
+ *  back is marked `restored` in the holds of `living`. With `lastHolderEnding` (the only live
+ *  holder is ending), a copy an uninstall left goes, as no session can get it back. */
 async function keepHeld(
   root: string,
   group: readonly HoldFile[],
   living: readonly HoldFile[],
-  atExit = false,
+  lastHolderEnding = false,
 ): Promise<void> {
   if (!(await safeInstallPath(root))) return
   const here = await lstatOrNone(root)
@@ -347,20 +408,21 @@ async function keepHeld(
     }
     // With the version in place, the sessions run it, and no copy Codex moved aside is needed.
     for (const moved of await findMoved(root, group)) {
-      if (await removeTree(moved)) await removeSpentBackup(moved)
+      if (await removeTree(moved)) await removeSpentBackup(moved, root)
     }
     return
   }
   if (here !== undefined) return
   if ((await lstatOrNone(dirname(root)))?.isDirectory() !== true) {
-    // The plugin is uninstalled. While its session runs, a reinstall may still move the copy back,
-    // so it stays; at that session's end, a copy in Codex's removal directory (`.plugin-remove-*`,
-    // 0.178.0) goes, since no later session of the uninstalled plugin would sweep it. Any other
-    // layout may be a reinstall caught half way, whose copy a session may still get back.
-    if (!atExit) return
+    // The plugin is uninstalled. While a session holds the version, a reinstall may still move the
+    // copy back, so it stays; at the end of its last session, a copy in Codex's removal directory
+    // (`.plugin-remove-*`, 0.178.0) goes, since no later session of the uninstalled plugin would
+    // sweep it. Any other layout may be a reinstall caught half way, whose copy a session may
+    // still get back.
+    if (!lastHolderEnding) return
     for (const moved of await findMoved(root, group)) {
       if (!basename(dirname(dirname(moved))).startsWith(".plugin-remove-")) continue
-      if (await removeTree(moved)) await removeSpentBackup(moved)
+      if (await removeTree(moved)) await removeSpentBackup(moved, root)
     }
     return
   }
@@ -382,7 +444,7 @@ async function keepHeld(
     throw error
   }
   await resealMoved(root)
-  await removeSpentBackup(moved)
+  await removeSpentBackup(moved, root)
 }
 
 /** Takes back the write bit a move gave the held copy at `path`: the whole tree when it lies on
@@ -403,50 +465,45 @@ async function movedBackHere(root: string, group: readonly HoldFile[]): Promise<
 /**
  * Lets a version no live codex process holds go: removes each copy of it Codex moved aside, gives
  * the owner back the write bits at `root`, and removes it there too where Codex runs a newer
- * version. The holds are read again before any removal, and publication is serialized with it.
+ * version. Publication and removal run under the same cross-process lock.
  */
-async function letGo(
-  root: string,
-  group: readonly HoldFile[],
-  directory: string,
-  alive: (hold: VersionHold) => boolean,
-): Promise<void> {
-  const current = (await readHolds(directory)).filter(({ hold }) => hold.root === root)
-  if (current.some(({ hold }) => alive(hold))) {
-    await keepHeld(
-      root,
-      [...group, ...current],
-      current.filter(({ hold }) => alive(hold)),
-    )
-    for (const entry of group) {
-      if (!current.some(({ hold }) => hold.pid === entry.hold.pid && alive(hold)))
-        await removeHold(entry)
-    }
-    return
-  }
+async function letGo(root: string, group: readonly HoldFile[]): Promise<void> {
   for (const moved of await findMoved(root, group)) {
     if (!(await matchesHeldDirectory(moved, group, true))) {
       if (await treeOnDevice(moved, (await lstat(moved, { bigint: true })).dev)) await unseal(moved)
       continue
     }
     if (!(await removeTree(moved))) continue
-    await removeSpentBackup(moved)
+    await removeSpentBackup(moved, root)
   }
   if (
     (await safeInstallPath(root)) &&
     (await matchesHeldDirectory(root, group)) &&
     (await treeOnDevice(root, (await lstat(root, { bigint: true })).dev))
   ) {
-    await unseal(root)
-    const raced = (await readHolds(directory)).some(({ hold }) => hold.root === root && alive(hold))
-    if (raced) await seal(root)
-    else if (
+    await unseal(root, group.find(({ hold }) => hold.writeBits !== undefined)?.hold.writeBits)
+    if (
       (await matchesHeldDirectory(root, group, true)) &&
       ((await movedBackHere(root, group)) || !(await isActiveVersion(root)))
     )
-      await removeTree(root)
+      await removeHeldVersion(root, group)
   }
   for (const entry of group) await removeHold(entry)
+}
+
+/** Removes the version at `root` only while it is still the directory `group` holds: it is moved
+ *  to a private entry first and checked there, so a copy Codex renames into place meanwhile (a
+ *  rollback install does not take the hold lock) is never the one removed. */
+async function removeHeldVersion(root: string, group: readonly HoldFile[]): Promise<void> {
+  const aside = join(dirname(dirname(root)), `.codex-envoy-release-${randomUUID()}`)
+  try {
+    await rename(root, aside)
+  } catch (error) {
+    if (hasErrnoCode(error, "ENOENT")) return
+    throw error
+  }
+  if (await matchesHeldDirectory(aside, group, true)) await removeTree(aside)
+  else await rename(aside, root)
 }
 
 /**
@@ -486,11 +543,19 @@ async function findMoved(root: string, group: readonly HoldFile[]): Promise<stri
   return found
 }
 
-/** Removes only this plugin's detached entry; removes its backup container only if empty. */
-async function removeSpentBackup(moved: string): Promise<void> {
+/** Removes only this plugin's detached entry; removes its backup container only if empty. The
+ *  rest of a reinstall's backup (one beside the plugin, in the marketplace's directory) stays while
+ *  the plugin's directory is missing: Codex is still in that install, and its rollback moves the
+ *  backup back. An uninstall's backup, in the cache's directory, has no rollback. */
+async function removeSpentBackup(moved: string, root: string): Promise<void> {
   const detached = dirname(moved)
   const backup = dirname(detached)
   if (!CODEX_BACKUP.test(basename(backup)) || (await holdsSealed(detached))) return
+  if (
+    dirname(backup) === dirname(dirname(root)) &&
+    (await lstatOrNone(dirname(root)))?.isDirectory() !== true
+  )
+    return
   if ((await lstatOrNone(detached))?.isDirectory()) await removeTree(detached)
   await rmdir(backup).catch((error: unknown) => {
     if (!["ENOENT", "ENOTEMPTY", "EEXIST"].some((code) => hasErrnoCode(error, code))) throw error
@@ -540,13 +605,14 @@ async function seal(directory: string): Promise<void> {
   await chmod(directory, stats.mode & 0o7777 & ~WRITE_BITS)
 }
 
-/** Gives the owner back the write bit on `directory` and each directory under it. */
-async function unseal(directory: string): Promise<void> {
+/** Gives back the write bits `bits` (the owner's by default) on `directory` and each directory
+ *  under it. */
+async function unseal(directory: string, bits = 0o200): Promise<void> {
   const stats = await lstat(directory)
   if (!stats.isDirectory()) return
-  if ((stats.mode & 0o200) === 0) await chmod(directory, (stats.mode & 0o7777) | 0o200)
+  if ((stats.mode & bits) !== bits) await chmod(directory, (stats.mode & 0o7777) | bits)
   for (const entry of await readdir(directory, { withFileTypes: true })) {
-    if (entry.isDirectory()) await unseal(join(directory, entry.name))
+    if (entry.isDirectory()) await unseal(join(directory, entry.name), bits)
   }
 }
 

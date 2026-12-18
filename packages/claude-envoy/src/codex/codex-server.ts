@@ -110,7 +110,11 @@ import { threadIdShape } from "./codex-thread-id"
 import { callSharedCodexTool, serveSharedCodexTools } from "./codex-tool-link"
 import { findTranscript, latestTurnCwd, type TranscriptFollower } from "./codex-transcript"
 import { createCodexUserTurnRouter } from "./codex-user-turns"
-import { holdCodexPluginVersion, sweepCodexPluginVersions } from "./codex-version-hold"
+import {
+  AFTER_EXIT_WAIT_MS,
+  holdCodexPluginVersion,
+  sweepCodexPluginVersions,
+} from "./codex-version-hold"
 
 /**
  * The Envoy plugin's MCP server under the Codex CLI: `codex/.codex-plugin/plugin.json`
@@ -1060,23 +1064,39 @@ function maintainPluginVersions(
       await work
       if (holder === undefined || codexPluginDataDirectory(pluginRoot) === undefined) return
       const runs = processExists(holder.pid) && processStarted(holder.pid) === holder.started
-      // One sweep now: it releases what no live process holds, and, where the codex process is
-      // ending (it has ended, or it is a process of its own that is closing this server), removes
-      // a held copy an uninstall left, which no session of it can get back.
+      // One sweep now: it releases what no live process holds, and, where this is the last sweep
+      // of a codex process of its own that is closing this server, removes a copy an uninstall
+      // left of a version only that process holds, which no session of it can get back.
       await sweepCodexPluginVersions(stateDirectory, undefined, AbortSignal.timeout(3_000), {
-        atExit: !runs || sweepAfterExit,
+        ...(runs && sweepAfterExit ? { ending: holder } : {}),
       }).catch((error: unknown) =>
         warn(`could not sweep the plugin version holds: ${messageFor(error)}`),
       )
       const bundle = join(pluginRoot, "dist", "envoy-channel.js")
-      if (!sweepAfterExit || !runs || !existsSync(bundle)) return
+      if (!runs || !existsSync(bundle)) return
+      // A codex process of its own exits right after it closes this server; a shared app server
+      // may run on for days after its last thread unloads, so its waiter has no time limit (one per
+      // app server, `sweepAfterCodexExits`).
+      const limit = sweepAfterExit ? String(AFTER_EXIT_WAIT_MS) : "none"
       try {
         const child = spawn(
           process.execPath,
-          [bundle, "--codex-version-sweep", String(holder.pid), holder.started, stateDirectory],
-          // Not the plugin's directory: an uninstall may have moved it, and a working directory
-          // that is gone fails the start.
-          { cwd: stateDirectory, detached: true, stdio: "ignore" },
+          [
+            bundle,
+            "--codex-version-sweep",
+            String(holder.pid),
+            holder.started,
+            stateDirectory,
+            limit,
+          ],
+          {
+            // Not the plugin's directory: an uninstall may have moved it, and a working directory
+            // that is gone fails the start. The sweep needs none of the server's credentials.
+            cwd: stateDirectory,
+            detached: true,
+            env: { PATH: process.env["PATH"] ?? "", HOME: process.env["HOME"] ?? "" },
+            stdio: "ignore",
+          },
         )
         child.once("error", (error) => {
           warn(`could not leave a sweep of the plugin version holds behind: ${error.message}`)

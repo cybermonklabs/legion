@@ -66,6 +66,47 @@ function liveHolder(): CodexProcess & { readonly end: () => Promise<void> } {
   }
 }
 
+/** The cross-process lock the holds and sweeps of `pluginData` share. */
+const holdLock = (pluginData: string): string => join(pluginData, "version-hold-mutations")
+
+/** The waiters' tickets in `lock`, the holder's included. */
+const tickets = (lock: string): number =>
+  existsSync(lock) ? readdirSync(lock).filter((name) => /^\d+\.json$/.test(name)).length : 0
+
+/** Another process that holds the lock of `pluginData` until `release`. */
+async function lockHolder(pluginData: string): Promise<{ readonly release: () => Promise<void> }> {
+  const ownerModule = resolve(import.meta.dir, "..", "src", "codex", "codex-owner.ts")
+  const worker = Bun.spawn(
+    [
+      process.execPath,
+      "-e",
+      `
+      import { withSharedCodexMutation } from ${JSON.stringify(ownerModule)};
+      await withSharedCodexMutation(${JSON.stringify(holdLock(pluginData))}, async () => {
+        process.stdout.write("locked\\n");
+        await Bun.stdin.text();
+      });
+    `,
+    ],
+    {
+      env: { ...process.env, ...NO_TRANSPILER_CACHE },
+      stdin: "pipe",
+      stdout: "pipe",
+      stderr: "pipe",
+    },
+  )
+  holders.push(worker)
+  const reader = worker.stdout.getReader()
+  expect(new TextDecoder().decode((await reader.read()).value)).toBe("locked\n")
+  reader.releaseLock()
+  return {
+    release: async () => {
+      worker.stdin.end()
+      expect(await worker.exited).toBe(0)
+    },
+  }
+}
+
 const plugin = (home: string): string =>
   join(home, "plugins", "cache", "legion-plugins", "codex-envoy")
 
@@ -202,7 +243,10 @@ describe("a plugin version a Codex session holds", () => {
     expect(existsSync(join(older, "dist", "codex-tool-hook.js"))).toBe(true)
   })
 
-  test("stays held when a session holds it while a sweep is letting it go", async () => {
+  // Publication and release share one cross-process lock, so a session whose hold is queued
+  // behind another process writes nothing until it has the lock, and a sweep queued after it sees
+  // its hold.
+  test("a hold queued behind the lock publishes nothing until it has it, and a sweep queued after it keeps the version", async () => {
     const home = scratch("home")
     const pluginData = scratch("data")
     const root = install(home, "1.0.0")
@@ -211,69 +255,48 @@ describe("a plugin version a Codex session holds", () => {
     await holdCodexPluginVersion(root, pluginData, ended, ignore)
     await ended.end()
     const late = liveHolder()
-    const endedFile = join(versionHoldsDirectory(pluginData), `${ended.pid}-1.0.0.json`)
-    const lateFile = join(versionHoldsDirectory(pluginData), `${late.pid}-1.0.0.json`)
-    // The late session's hold lands once the sweep has read the ended one's, as a session that
-    // starts during the sweep writes it.
-    await sweepCodexPluginVersions(pluginData, (hold) => {
-      if (hold.pid === ended.pid && !existsSync(lateFile)) {
-        const recorded = JSON.parse(readFileSync(endedFile, "utf8"))
-        writeFileSync(
-          lateFile,
-          JSON.stringify({ ...recorded, pid: late.pid, started: late.started }),
-        )
-      }
-      return hold.pid === late.pid
-    })
+    const lock = await lockHolder(pluginData)
+    const holding = holdCodexPluginVersion(root, pluginData, late, ignore)
+    await until(
+      "the hold's ticket behind the other process",
+      () => tickets(holdLock(pluginData)) === 2,
+    )
+    // Same-process callers queue in call order before they take a ticket (`withSharedCodexMutation`),
+    // so the sweep runs after the hold.
+    const sweeping = sweepCodexPluginVersions(pluginData)
+    expect(holdFiles(pluginData)).toEqual([`${ended.pid}-1.0.0.json`])
+    await lock.release()
+    await holding
+    await sweeping
     expect(existsSync(join(root, "dist", "codex-tool-hook.js"))).toBe(true)
     expect(writableDirectories(root)).toEqual([])
     expect(holdFiles(pluginData)).toEqual([`${late.pid}-1.0.0.json`])
   })
 
-  test("does not unlink a replacement hold after reading an ended incarnation of the same pid", async () => {
+  test("a sweep queued before a hold of the same process id releases the ended record, and the hold then publishes its own", async () => {
     const home = scratch("home")
     const pluginData = scratch("data")
     const root = install(home, "1.0.0")
-    install(home, "1.0.1")
     const holder = liveHolder()
     await holdCodexPluginVersion(root, pluginData, holder, ignore)
+    // The record an earlier process with the same id left, which has ended.
     const file = join(versionHoldsDirectory(pluginData), `${holder.pid}-1.0.0.json`)
-    const current = readFileSync(file, "utf8")
-    writeFileSync(file, JSON.stringify({ ...JSON.parse(current), started: "previous-incarnation" }))
-    await sweepCodexPluginVersions(pluginData, (hold) => {
-      if (hold.started === "previous-incarnation") writeFileSync(file, current)
-      return hold.started === holder.started
-    })
-    expect(readFileSync(file, "utf8")).toBe(current)
+    const stale = JSON.stringify({ ...JSON.parse(readFileSync(file, "utf8")), started: "previous" })
+    writeFileSync(file, `${stale}\n`)
+    const lock = await lockHolder(pluginData)
+    const sweeping = sweepCodexPluginVersions(pluginData)
+    await until(
+      "the sweep's ticket behind the other process",
+      () => tickets(holdLock(pluginData)) === 2,
+    )
+    // Queued in call order behind the sweep, which waits on the other process.
+    const holding = holdCodexPluginVersion(root, pluginData, holder, ignore)
+    expect(readFileSync(file, "utf8")).toBe(`${stale}\n`)
+    await lock.release()
+    await sweeping
+    await holding
+    expect(JSON.parse(readFileSync(file, "utf8")).started).toBe(holder.started)
     expect(writableDirectories(root)).toEqual([])
-  })
-
-  test("rechecks new holds before removing a moved version", async () => {
-    const home = scratch("home")
-    const pluginData = scratch("data")
-    const root = install(home, "1.0.0")
-    const ended = liveHolder()
-    await holdCodexPluginVersion(root, pluginData, ended, ignore)
-    const backup = join(dirname(plugin(home)), "plugin-backup-Race", "codex-envoy")
-    mkdirSync(dirname(backup), { recursive: true })
-    renameSync(plugin(home), backup)
-    install(home, "1.0.1")
-    await ended.end()
-    const living = liveHolder()
-    const oldFile = join(versionHoldsDirectory(pluginData), `${ended.pid}-1.0.0.json`)
-    const newFile = join(versionHoldsDirectory(pluginData), `${living.pid}-1.0.0.json`)
-    await sweepCodexPluginVersions(pluginData, (hold) => {
-      if (hold.pid === ended.pid && !existsSync(newFile)) {
-        writeFileSync(
-          newFile,
-          JSON.stringify({ ...JSON.parse(readFileSync(oldFile, "utf8")), ...living }),
-        )
-      }
-      return hold.pid === living.pid
-    })
-    expect(existsSync(join(root, "dist", "codex-tool-hook.js"))).toBe(true)
-    expect(writableDirectories(root)).toEqual([])
-    expect(holdFiles(pluginData)).toEqual([`${living.pid}-1.0.0.json`])
   })
 
   test("never treats an arbitrary path in a hold record as an installed version", async () => {
@@ -719,55 +742,24 @@ describe("a plugin version a Codex session holds", () => {
     const holder = liveHolder()
     await holdCodexPluginVersion(root, pluginData, holder, ignore)
     await holder.end()
-    const lock = join(pluginData, "version-hold-mutations")
-    const ownerModule = resolve(import.meta.dir, "..", "src", "codex", "codex-owner.ts")
-    const worker = Bun.spawn(
-      [
-        process.execPath,
-        "-e",
-        `
-      import { withSharedCodexMutation } from ${JSON.stringify(ownerModule)};
-      await withSharedCodexMutation(${JSON.stringify(lock)}, async () => {
-        process.stdout.write("locked\\n");
-        await Bun.stdin.text();
-      });
-    `,
-      ],
-      {
-        env: { ...process.env, ...NO_TRANSPILER_CACHE },
-        stdin: "pipe",
-        stdout: "pipe",
-        stderr: "pipe",
-      },
-    )
-    holders.push(worker)
-    const reader = worker.stdout.getReader()
-    expect(new TextDecoder().decode((await reader.read()).value)).toBe("locked\n")
-    reader.releaseLock()
+    const lock = await lockHolder(pluginData)
     let finished = false
     const pending = sweepCodexPluginVersions(pluginData).then(() => {
       finished = true
     })
-    try {
-      // The other process holds one ticket; the second is the sweep's, read before anything else
-      // queues, so an unlocked sweep cannot borrow another waiter's ticket.
-      await until(
-        "the sweep's ticket behind the other process",
-        () => readdirSync(lock).filter((name) => /^\d+\.json$/.test(name)).length === 2 || finished,
-      )
-      const queued = withSharedCodexMutation(lock, async () => "after sweep")
-      expect(finished).toBe(false)
-      expect(writableDirectories(root)).toEqual([])
-      worker.stdin.end()
-      expect(await worker.exited).toBe(0)
-      await pending
-      expect(await queued).toBe("after sweep")
-      expect(existsSync(root)).toBe(false)
-    } finally {
-      worker.stdin.end()
-      await worker.exited
-      await pending
-    }
+    // The other process holds one ticket; the second is the sweep's, read before anything else
+    // queues, so an unlocked sweep cannot borrow another waiter's ticket.
+    await until(
+      "the sweep's ticket behind the other process",
+      () => tickets(holdLock(pluginData)) === 2 || finished,
+    )
+    const queued = withSharedCodexMutation(holdLock(pluginData), async () => "after sweep")
+    expect(finished).toBe(false)
+    expect(writableDirectories(root)).toEqual([])
+    await lock.release()
+    await pending
+    expect(await queued).toBe("after sweep")
+    expect(existsSync(root)).toBe(false)
   })
 
   // Where Codex moves the plugin's directory to replace it on a second install of the version
@@ -888,7 +880,6 @@ describe("a plugin version a Codex session holds", () => {
   // Where Codex moves the plugin's directory to uninstall it: `.plugin-backup-*/entry` on later
   // Codex, `.plugin-remove-*/entry` on 0.178.0 (`detach_plugin`), both under the cache. While its
   // session lives, a reinstall may still move the copy back, so it stays; once none does, it goes.
-  // The server's last sweep at its codex process's exit removes a `.plugin-remove-*` copy at once.
   test.each([
     [".plugin-backup-XyZ789", true],
     [".plugin-remove-XyZ789", true],
@@ -912,6 +903,42 @@ describe("a plugin version a Codex session holds", () => {
       expect(holdFiles(pluginData)).toEqual([])
     },
   )
+
+  // The last sweep of a codex process that is ending (`ending`) removes an uninstall's copy at
+  // once only when no other live session holds that version: another session may still get it
+  // back from a reinstall.
+  test("an ending session's last sweep keeps an uninstall's copy another live session holds, which a reinstall then moves back", async () => {
+    const home = scratch("home")
+    const pluginData = scratch("data")
+    const root = install(home, "1.0.0")
+    const before = contents(root)
+    const first = liveHolder()
+    const second = liveHolder()
+    await holdCodexPluginVersion(root, pluginData, first, ignore)
+    await holdCodexPluginVersion(root, pluginData, second, ignore)
+    const removal = join(home, "plugins", "cache", ".plugin-remove-Two789", "entry")
+    mkdirSync(dirname(removal), { recursive: true })
+    renameSync(plugin(home), removal)
+    await sweepCodexPluginVersions(pluginData, undefined, undefined, { ending: first })
+    expect(existsSync(join(removal, "1.0.0", "dist", "codex-tool-hook.js"))).toBe(true)
+    install(home, "2.0.0")
+    await sweepCodexPluginVersions(pluginData)
+    expect(contents(root)).toEqual(before)
+    expect(writableDirectories(root)).toEqual([])
+  })
+
+  test("the last sweep of the only session that holds an uninstall's copy removes it", async () => {
+    const home = scratch("home")
+    const pluginData = scratch("data")
+    const root = install(home, "1.0.0")
+    const holder = liveHolder()
+    await holdCodexPluginVersion(root, pluginData, holder, ignore)
+    const removal = join(home, "plugins", "cache", ".plugin-remove-One789", "entry")
+    mkdirSync(dirname(removal), { recursive: true })
+    renameSync(plugin(home), removal)
+    await sweepCodexPluginVersions(pluginData, undefined, undefined, { ending: holder })
+    expect(existsSync(dirname(removal))).toBe(false)
+  })
 
   test("moves a held version back without sealing into a mount inside it", async () => {
     const home = scratch("home")
@@ -1004,6 +1031,76 @@ describe("a plugin version a Codex session holds", () => {
     expect(existsSync(old)).toBe(false)
     expect(holdFiles(pluginData)).toEqual([])
   })
+
+  // A shared app server's MCP children and its standby each leave a waiter behind as they stop:
+  // one waits, without a time limit, and the rest leave at once.
+  test("one waiter waits for a codex process, with no time limit, and a second one leaves at once", async () => {
+    const home = scratch("home")
+    const pluginData = scratch("data")
+    const old = install(home, "1.0.0")
+    const holder = liveHolder()
+    await holdCodexPluginVersion(old, pluginData, holder, ignore)
+    install(home, "2.0.0")
+    let firstDone = false
+    const first = sweepAfterCodexExits(pluginData, holder, Number.POSITIVE_INFINITY).then(() => {
+      firstDone = true
+    })
+    await until("the first waiter's marker", () =>
+      existsSync(join(versionHoldsDirectory(pluginData), `${holder.pid}.waiter`)),
+    )
+    await sweepAfterCodexExits(pluginData, holder, Number.POSITIVE_INFINITY)
+    expect(firstDone).toBe(false)
+    expect(existsSync(join(old, "dist", "codex-tool-hook.js"))).toBe(true)
+    await holder.end()
+    await first
+    expect(existsSync(old)).toBe(false)
+    expect(holdFiles(pluginData)).toEqual([])
+  })
+
+  // Codex moves the plugin's directory into a backup, installs, and moves the backup back if the
+  // install fails: while the plugin's directory is missing, the rest of the backup is Codex's.
+  test("removes a released copy from a reinstall's backup, but leaves the rest while the install has not put the plugin back", async () => {
+    const home = scratch("home")
+    const pluginData = scratch("data")
+    const old = install(home, "1.0.0")
+    install(home, "1.0.1")
+    const holder = liveHolder()
+    await holdCodexPluginVersion(old, pluginData, holder, ignore)
+    await holder.end()
+    const backup = join(dirname(plugin(home)), "plugin-backup-Mid123", "codex-envoy")
+    mkdirSync(dirname(backup), { recursive: true })
+    renameSync(plugin(home), backup)
+    await sweepCodexPluginVersions(pluginData)
+    expect(existsSync(join(backup, "1.0.0"))).toBe(false)
+    expect(existsSync(join(backup, "1.0.1", "dist", "codex-tool-hook.js"))).toBe(true)
+    // Codex's rollback.
+    renameSync(backup, plugin(home))
+    expect(readdirSync(plugin(home))).toEqual(["1.0.1"])
+  })
+
+  test.skipIf(asRoot)(
+    "gives back the write bits the version had, not only the owner's",
+    async () => {
+      const home = scratch("home")
+      const pluginData = scratch("data")
+      const root = install(home, "1.0.0")
+      const walk = (directory: string): string[] => [
+        directory,
+        ...readdirSync(directory, { withFileTypes: true })
+          .filter((entry) => entry.isDirectory())
+          .flatMap((entry) => walk(join(directory, entry.name))),
+      ]
+      for (const directory of walk(root)) chmodSync(directory, 0o775)
+      const holder = liveHolder()
+      await holdCodexPluginVersion(root, pluginData, holder, ignore)
+      expect(writableDirectories(root)).toEqual([])
+      await holder.end()
+      await sweepCodexPluginVersions(pluginData)
+      expect(walk(root).map((directory) => lstatSync(directory).mode & 0o777)).toEqual(
+        walk(root).map(() => 0o775),
+      )
+    },
+  )
 
   test("removes what is left of the plugin in an old Codex backup with nothing held in it, and keeps a young one", async () => {
     const home = scratch("home")

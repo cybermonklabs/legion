@@ -10,7 +10,8 @@ import { exitProcess } from "../src/process-exit"
 const args = process.argv.slice(2)
 const standby = args[0] === "--codex-standby"
 // A stopping Codex MCP server leaves this behind, detached, to sweep the plugin version holds
-// once its codex process has exited (`sweepAfterCodexExits`).
+// once its codex process has exited (`sweepAfterCodexExits`): `--codex-version-sweep <pid>
+// <start> <plugin data> <limit in ms, or none>`.
 const versionSweep = args[0] === "--codex-version-sweep"
 const codex = standby || versionSweep || args.join(" ") === "--host codex"
 
@@ -23,7 +24,11 @@ scrubProcessStreams()
 try {
   if (standby) await runCodexEnvoyStandby(Number(args[1]), args[2] ?? "", args[3] === "--from-hook")
   else if (versionSweep)
-    await sweepAfterCodexExits(args[3] ?? "", { pid: Number(args[1]), started: args[2] ?? "" })
+    await sweepAfterCodexExits(
+      args[3] ?? "",
+      { pid: Number(args[1]), started: args[2] ?? "" },
+      args[4] === "none" ? Number.POSITIVE_INFINITY : Number(args[4] ?? 60_000),
+    )
   else await (codex ? runCodexEnvoyServer() : runEnvoyChannelServer())
   // The server's teardown has run. A handle nothing will use can outlive it (a NATS dial that a
   // stop ended waits out nats.js's own dial timeout), so the process ends here, once what it
