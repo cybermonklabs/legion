@@ -64,18 +64,29 @@ func rollWindowRig(t *testing.T, url, dial string, options ...bus.ConnectOption)
 	return rig, js
 }
 
-// addStreamSubject plays the newer build's start: it adds subject to the stream.
+// addStreamSubject plays the newer build's start: it adds subject to the stream. Its read and its
+// update wait as long as the test may (streamUpdateWithin), not nats.go's 5 s.
 func addStreamSubject(t *testing.T, js natsgo.JetStreamContext, subject string) {
 	t.Helper()
-	info, err := js.StreamInfo(bus.Stream)
+	info, err := js.StreamInfo(bus.Stream, streamUpdateWithin(t))
 	if err != nil {
 		t.Fatalf("read %s: %v", bus.Stream, err)
 	}
 	config := info.Config
 	config.Subjects = append(slices.Clone(config.Subjects), subject)
-	if _, err := js.UpdateStream(&config); err != nil {
+	if _, err := js.UpdateStream(&config, streamUpdateWithin(t)); err != nil {
 		t.Fatalf("the newer build adds %s: %v", subject, err)
 	}
+}
+
+// streamUpdateWithin bounds a row's own read or update of the stream's configuration
+// (addStreamSubject, retireStreamSubject) by the test's give-up (testnats.Context, which nats.go
+// accepts under -timeout 0 too), whatever MaxWait the row opened its JetStream context with:
+// nats.go's default is 5 s, and on a loaded runner the server took longer to rewrite the stream's
+// subjects, so a row failed with "retire notifications.x.>: context deadline exceeded" at a step
+// that only sets its premise up.
+func streamUpdateWithin(t *testing.T) natsgo.JSOpt {
+	return natsgo.Context(testnats.Context(t))
 }
 
 // publishOn posts a publish of topic to handler and returns its answer.
