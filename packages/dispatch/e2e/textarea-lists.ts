@@ -40,6 +40,25 @@ export function sendsOnEnter(box: Box): boolean {
   return box === "agent live composer" || box === "issue page composer";
 }
 
+/** The box's newline key: Shift+Enter where Enter sends, else Enter. */
+export function newlineKey(box: Box): "Enter" | "Shift+Enter" {
+  return sendsOnEnter(box) ? "Shift+Enter" : "Enter";
+}
+
+/** Writes `text` into `field` as a restored draft does, in one write of the box's value: `fill`
+ *  types it as input, which on a text of the box's size outlasts Playwright's 45 s action
+ *  timeout. */
+export async function load(field: Locator, text: string): Promise<void> {
+  await field.evaluate((textarea, value) => {
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")?.set?.call(
+      textarea,
+      value
+    );
+    textarea.dispatchEvent(new Event("input", { bubbles: true }));
+  }, text);
+  await expect(field).toHaveValue(text);
+}
+
 export async function openBox(page: Page, world: BoxWorld, box: Box) {
   let field: Locator;
   let scope: Locator;
