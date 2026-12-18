@@ -308,24 +308,18 @@ inductive EngineWrite : State → State → List (String × Int64) → List (Str
   | wanted (s : State) (out : Bool) : EngineWrite s { s with outOfWorkflow := out } (handOffs s) []
   /-- The engine's review handler on a deciding GitHub review of a task's own pull request (`Engine.review`,
   `workflow/engine.go:429-430`, `workflow/review.go:1049-1196` at daemon-cutover 1f57adef; `ReviewHandler.lean` at
-  `origin/infra-6532/review-handler` 4f841ea2, which reads the engine's standing, `enginePhaseAt` = `record.PhaseAt`, so
-  a passed task stands in done and no round of it is judged): the decision written on the reviewer's row, then the
-  round settled. LEGION 2026-12-18 08:34Z, item (9).
-  - The reviewed task's state is a state the loader gives (`LoadedState`): running, passed, verifying or done.
-  - The effects' ids are above 0: the copy mints the write's effects from the core's counter, which the store keeps at
-    or above 0 and refuses to wrap (`store/migrations/20261217084903_core_runner.up.sql:40`, `minted bigint not null
-    check (minted >= 0)`; bigint arithmetic raises on overflow), and whose effects it refuses at an id not above 0
-    (`:57`, `id bigint not null check (id > 0)`), as for a core event (`IdsPositive`). -/
+  `origin/infra-6532/review-handler` 7cdf8a76, which reads the engine's standing, `enginePhaseAt` = `record.PhaseAt`, so
+  a passed task stands in done and no round of it is judged, and moves as Go's `transition` does, its start handed
+  off): the decision written on the reviewer's row, then the round settled. LEGION 2026-12-18 08:34Z, item (9). The
+  reviewed task's state is a state the loader gives (`LoadedState`); the starts the write hands off are left owed to
+  the fact (`handedOff`). -/
   | reviewHandler (s : State) («at» : Core.Time) (v : ReviewFact) :
       LoadedState (s.tasks.getD (taskIndex s.tasks v.task).1 default) →
-      IdsPositive (Workflow.reviewHandler s «at» v).2 →
       EngineWrite s (Workflow.reviewHandler s «at» v).1 (handedOff s (Workflow.reviewHandler s «at» v).1) []
   /-- The engine's settle of a task's review round on the row the record holds (`roundSettle`): the task's state is
-  one the loader gives (`LoadedState`), and its effects' ids are above 0, as for `reviewHandler`
-  (`core_runner.up.sql:40, 57`). -/
+  one the loader gives (`LoadedState`), and the starts it hands off are left owed to the fact (`handedOff`). -/
   | roundSettle (s : State) («at» : Core.Time) (task : String) (before : Round) (said : String) (answered : Bool) :
       LoadedState (s.tasks.getD (taskIndex s.tasks task).1 default) →
-      IdsPositive (roundSettle s «at» task before said answered).2 →
       EngineWrite s (roundSettle s «at» task before said answered).1
         (handedOff s (roundSettle s «at» task before said answered).1) []
 
