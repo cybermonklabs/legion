@@ -76,6 +76,7 @@ pattern	reads	checked	leak
 /api/v1/machine-logins	D	yes	
 /api/v1/me/agent-tokens	D	no	
 /api/v1/me/agents/state	S	no	
+/api/v1/me/agreements	P	no	
 /api/v1/me/answers	P	no	
 /api/v1/me/documents/{id}/read	P	yes	
 /api/v1/me/replies	P	no	
@@ -254,6 +255,8 @@ pattern	reads	checked	leak
 /api/v1/search-records	P	yes	a record's total and its results' count and ranks, and each opened hit's rank and opened_at, are the searcher's answer and count hits of projects the reader does not read (api/search_records_read.go, api/search_record.go)
 /api/v2/search-records	P	yes	a record's total and its results' count and ranks, and each opened hit's rank and opened_at, are the searcher's answer and count hits of projects the reader does not read (api/search_records_read.go, api/search_record.go)
 /api/v2/search-results	P	yes	
+/api/v1/server-processes	D	yes	
+/api/v2/server-processes	D	yes	
 /api/v2/settings/credential-broker	D	yes	
 /api/v1/settings/delivery	D	no	
 /api/v2/settings/delivery	D	no	
