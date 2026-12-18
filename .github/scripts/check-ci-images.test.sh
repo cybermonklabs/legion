@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Tests that check-ci-images.sh keeps its bearer token inside a TLS tunnel on every retry.
-# The proxy serves ghcr.io locally and forwards nothing.
+# Tests that check-ci-images.sh holds a job's services: and container: images to the spelling the
+# GitHub-hosted runner pulls with no login, and keeps its bearer token inside a TLS tunnel on every
+# retry. The proxy serves ghcr.io locally and forwards nothing.
 # CI runs it as the Bazel test //.github/scripts:check_ci_images_test.
 set -euo pipefail
 # Every fixture is built inside `root=$(fixture …)`, and bash does not carry errexit into a
@@ -281,6 +282,56 @@ YAML
 # stage <root>: adds every file of that tree to its index, which is what the tree mode's sweep
 # lists. --force, so that no ignore file of the machine can leave a fixture's file out.
 stage() { git -C "$1" add --all --force; }
+
+# run_check <mode> <root>: runs the check in that mode against that tree, staged first, so every
+# run reads the tree a checkout holds. Sets `out` and `status`.
+run_check() {
+  local mode=$1 root=$2
+  stage "$root"
+  set +e
+  out=$("$root/.github/scripts/check-ci-images.sh" "$mode" 2>&1)
+  status=$?
+  set -e
+}
+
+# browser_job <root> <digest>: appends a job that runs in a container at that digest, the shape
+# every job that can launch WebKit or Firefox takes.
+browser_job() {
+  cat >> "$1/.github/workflows/ci.yaml" <<YAML
+  browser:
+    runs-on: ubuntu-24.04
+    container:
+      image: $RUNNER_REGISTRY@$2
+    steps:
+      - run: bun test
+YAML
+}
+
+echo "case: rule 4 — a service or container image on the registry host ghcr.io"
+# Before it pulls an image whose registry host is exactly ghcr.io, a GitHub-hosted runner logs in
+# there with the job's token, a login the public package does not need. A job's services: and
+# container: images name the package as ghcr.io:443, which the runner pulls with no login.
+root=$(fixture runner-login-service)
+sed -i "s|image: $RUNNER_REGISTRY@$NATS|image: $REGISTRY@$NATS|" "$root/.github/workflows/ci.yaml"
+run_check tree "$root"
+check "a service image on ghcr.io fails" "$(is "$status" 1)"
+check "names the service, its line and the login" \
+  "$(contains "$out" "ci.yaml:8: the nats service's image names $REGISTRY, and before the runner pulls .* logs in")"
+check "and what to write" "$(contains "$out" "Write $RUNNER_REGISTRY@<digest>")"
+
+root=$(fixture runner-login-container)
+browser_job "$root" "$BUN"
+sed -i "s|image: $RUNNER_REGISTRY@$BUN|image: $REGISTRY@$BUN|" "$root/.github/workflows/ci.yaml"
+run_check tree "$root"
+check "a container image on ghcr.io fails" "$(is "$status" 1)"
+check "names the container" "$(contains "$out" "this job's container image names $REGISTRY, and before the runner pulls")"
+check "and nothing of the service, which names ghcr.io:443" "$(is "$(contains "$out" "the nats service's image")" false)"
+
+# A step's own docker pull logs in nowhere, so the package may be named either way there.
+root=$(fixture runner-spelling-in-a-step)
+sed -i "s|run: docker pull $REGISTRY@$NATS|run: docker pull $RUNNER_REGISTRY@$NATS|" "$root/.github/workflows/ci.yaml"
+run_check tree "$root"
+check "a step's docker pull naming ghcr.io:443 passes: the runner logs in for no step" "$(is "$status" 0)"
 
 echo "case: rule 9 — every try of a read behind an HTTPS proxy goes through a TLS tunnel"
 # urllib's proxy handler rewrites the request object it is handed, so a try that reused the
