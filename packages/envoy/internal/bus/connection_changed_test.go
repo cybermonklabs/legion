@@ -7,23 +7,26 @@ import (
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A publish that waits for NATS to reconnect is woken by the reconnect itself: it returns within
-// 100 ms of the connection becoming connected again, and its wait loop passes a bounded number of
-// times over a 2 s outage instead of polling the connection's status every few milliseconds. The
-// wait also reads the status again every reconnectRecheck without an event, so the bound is one
-// pass for the first wait, one for each reconnectRecheck the publish spent waiting, and one for a
-// connection event that woke it before the connection was connected: about 5 over the outage and
-// nats.go's reconnect wait of up to 1.1 s, where a 10 ms poll would pass some 300 times.
+// A publish that waits for NATS to reconnect is woken by the reconnect itself. The client's own
+// clock, which the wait's re-read of the connection runs on (reconnectRecheck), stands still here,
+// so nothing but a connection event can wake the wait: the publish returning once the connection
+// is back says the reconnect's event woke it, however long the event took to reach it on a loaded
+// machine. Its wait loop passes at most twice: once for the first wait, and once for a connection
+// event that woke it before the connection was connected, the disconnect's own when it lands after
+// the publish took its channel. A poll would pass some 200 times over the 2 s outage.
 func TestAPublishWaitingForAReconnectWakesOnTheReconnect(t *testing.T) {
 	t.Parallel()
 	const outage = 2 * time.Second
 	server, url := testnats.Start(t)
-	client, err := Connect([]string{url})
+	// Never moved: the wait's recheck, which this clock runs, never ends within the row.
+	still := clocktest.New(time.Now())
+	client, err := Connect([]string{url}, WithClock(still))
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
@@ -40,34 +43,23 @@ func TestAPublishWaitingForAReconnectWakesOnTheReconnect(t *testing.T) {
 	reconnected := conn.StatusChanged(nats.CONNECTED)
 	waitsBefore := client.reconnectWaits.Load()
 
-	type outcome struct {
-		err error
-		at  time.Time
-	}
-	published := make(chan outcome, 1)
-	started := time.Now()
+	published := make(chan error, 1)
 	go func() {
 		item := contracts.Envelope{EventID: "evt-reconnect-wake", Topic: "notifications.role.reconnect-wake"}
-		err := client.PublishCoreContext(context.Background(), item.Topic, item)
-		published <- outcome{err: err, at: time.Now()}
+		published <- client.PublishCoreContext(context.Background(), item.Topic, item)
 	}()
+	still.AwaitArmedAt(t, "the publish's recheck of the reconnecting connection, on the client's clock", still.Now().Add(reconnectRecheck))
 	time.Sleep(outage)
 	server.Start(t)
 
 	testwait.Receive(t, "the client to reconnect once its server started again", reconnected)
-	reconnectedAt := time.Now()
-	result := testwait.Receive(t, "the publish waiting through the reconnect to return", published)
-	if result.err != nil {
-		t.Fatalf("the publish waiting through the reconnect answered %v, want nil", result.err)
+	if err := testwait.Receive(t, "the publish waiting through the reconnect to return with its recheck held still", published); err != nil {
+		t.Fatalf("the publish waiting through the reconnect answered %v, want nil", err)
 	}
-	lag := result.at.Sub(reconnectedAt)
 	waits := client.reconnectWaits.Load() - waitsBefore
-	t.Logf("the publish returned %s after the reconnect; its wait loop passed %d times", lag, waits)
-	if lag > 100*time.Millisecond {
-		t.Fatalf("the publish returned %s after the reconnect, want within 100ms", lag)
-	}
-	if allowed := 2 + uint64(result.at.Sub(started)/reconnectRecheck); waits > allowed {
-		t.Fatalf("the publish's wait loop passed %d times over %s of waiting, want at most %d", waits, result.at.Sub(started), allowed)
+	t.Logf("the publish's wait loop passed %d times", waits)
+	if waits > 2 {
+		t.Fatalf("the publish's wait loop passed %d times with its recheck held still, want at most 2", waits)
 	}
 }
 
