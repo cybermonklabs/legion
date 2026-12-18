@@ -874,10 +874,40 @@ export async function dumpBlockTemplate(
   ]);
 }
 
+/** Writes the rows of `processTables` that the server `url` names holds now to `file`, for each
+ *  import into that stack (`importBlockTemplate`). The rows are the stack's own server's, and
+ *  they stand as each reset keeps them (`kept`, e2e/reset.ts), so one dump of them serves every
+ *  template the stack imports. */
+export async function dumpProcessRows(
+  bin: string,
+  url: string,
+  processTables: readonly string[],
+  file: string
+): Promise<void> {
+  await execFileAsync(join(bin, "pg_dump"), [
+    "--data-only",
+    ...processTables.map((table) => `--table=public.${table}`),
+    `--file=${file}`,
+    url,
+  ]);
+}
+
+/** The milliseconds each step of one `importBlockTemplate` took. */
+export interface ImportSteps {
+  /** The empty database made for the template. */
+  readonly create: number;
+  /** `pg_restore` of the dump into it. */
+  readonly restore: number;
+  /** The stack's own rows of `processTables` put in place of the dump's. */
+  readonly rows: number;
+  /** The copy of the template that the stack's first restore takes. */
+  readonly copy: number;
+}
+
 /** Restores `file` (`dumpBlockTemplate`) as the template `template` of the server `url` names, puts
  *  that stack's own rows of `processTables` in place of the dump's, and starts the copy of it the
- *  stack's first restore takes (`DatabaseCopies.adopt`). `rows` is a file of this run's that holds
- *  those rows on their way, one for each import: every stack's database has the same name, and
+ *  stack's first restore takes (`DatabaseCopies.adopt`). `rows` is that stack's file of those rows
+ *  (`dumpProcessRows`), never another stack's: every stack's database has the same name, and
  *  imports into three stacks that shared one file put one stack's rows in another's template,
  *  whose server then found a live process of another signing key set at its first restore and
  *  exited (INFRA-8839 B0's run bj-20261218t184954-2aecf4ae-7777). */
@@ -888,18 +918,20 @@ export async function importBlockTemplate(options: {
   readonly file: string;
   readonly processTables: readonly string[];
   readonly rows: string;
-}): Promise<void> {
+}): Promise<ImportSteps> {
   const { bin, url, template, processTables, rows } = options;
   const { admin } = databaseAt(url);
   const target = databaseOn(url, template);
+  let at = Date.now();
+  const lap = (): number => {
+    const before = at;
+    at = Date.now();
+    return at - before;
+  };
   await sqlAt(admin, [`create database ${harnessDatabase(template)} template template0`]);
+  const create = lap();
   await execFileAsync(join(bin, "pg_restore"), ["--jobs=4", `--dbname=${target}`, options.file]);
-  await execFileAsync(join(bin, "pg_dump"), [
-    "--data-only",
-    ...processTables.map((table) => `--table=public.${table}`),
-    `--file=${rows}`,
-    url,
-  ]);
+  const restore = lap();
   // The rows go in as they stand, with no trigger run on them: a boot trigger of these tables
   // writes owner_lock_legacy_mark, which is one of them.
   await execFileAsync(join(bin, "psql"), [
@@ -913,7 +945,9 @@ export async function importBlockTemplate(options: {
     rows,
     target,
   ]);
+  const rowsTook = lap();
   await sqlAt(admin, [
     `create database ${harnessDatabase(`${template}_next`)} template ${harnessDatabase(template)} strategy file_copy`,
   ]);
+  return { copy: lap(), create, restore, rows: rowsTook };
 }
