@@ -130,6 +130,9 @@ const openKey = "this tree's runner (storetest.Open)"
 // template again, once, and clones it (clone).
 func Open(t testing.TB) *store.Store {
 	t.Helper()
+	if pgmemBinary() != "" {
+		return openFork(t)
+	}
 	return openTemplate(t, openKey, makeOpen, resolveOpen)
 }
 
@@ -1278,6 +1281,9 @@ func RunEagerBuilt(run func() int, built ...Built) int { return runPackage(run, 
 // bound, and the listing of the server's templates.
 func runPackage(run func() int, from []From, filled []Filled, built []Built) int {
 	shared.main = true
+	if pgmemBinary() != "" {
+		return runOnPgmem(run)
+	}
 	if raw, ok := eagerServer(); ok {
 		makeEagerly(raw, from, filled, built)
 	}

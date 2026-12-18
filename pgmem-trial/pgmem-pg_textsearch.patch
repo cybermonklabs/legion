@@ -1,0 +1,57 @@
+diff --git a/wasm/build.sh b/wasm/build.sh
+index 2911a46..9a4ef73 100644
+--- a/wasm/build.sh
++++ b/wasm/build.sh
+@@ -217,6 +217,38 @@ mkdir -p "$PREFIX/share/postgresql/extension"
+ cp "$PGV"/vector.control "$PGV"/sql/*.sql "$PREFIX/share/postgresql/extension/"
+ # the Makefile derives the base script for the current version from sql/vector.sql
+ cp "$PGV/sql/vector.sql" "$PREFIX/share/postgresql/extension/vector--$version.sql"
++# pg_textsearch: not in the PostgreSQL tree either, pinned by wasm/pg_textsearch.lock and compiled
++# as pgvector is, against the installed server headers, as module "pg_textsearch": the name its
++# control file's module_pathname and shared_preload_libraries load. Its objects and SQL scripts
++# are its Makefile's OBJS and DATA, what a PGXS build and install take.
++source "$HERE/pg_textsearch.lock"
++PGT=$OUT/src/pg_textsearch-$commit
++if [ ! -f "$PGT/Makefile" ]; then
++  ARCHIVE=$OUT/src/pg_textsearch-$commit.tar.gz
++  if [ ! -f "$ARCHIVE" ]; then
++    echo "== fetching pg_textsearch $version"
++    curl -fsSL -o "$ARCHIVE" "$url"
++  fi
++  echo "$sha256  $ARCHIVE" | shasum -a 256 -c - >/dev/null || { echo "error: checksum mismatch for $ARCHIVE"; exit 2; }
++  tar xzf "$ARCHIVE" -C "$OUT/src"
++fi
++echo "== compile pg_textsearch $version"
++mkdir -p "$OUT/pg_textsearch"
++PGT_OBJS=""
++for o in $(sed -n '/^OBJS = /,/^$/p' "$PGT/Makefile" | grep -o 'src/[A-Za-z0-9_/]*\.o'); do
++  obj=$OUT/pg_textsearch/$(printf '%s' "${o%.o}" | tr / _).o
++  emcc $PG_CFLAGS -I"$PREFIX/include/postgresql/server" -I"$PREFIX/include/postgresql/internal" -I"$PGT/src" \
++    -DPg_magic_func=Pg_magic_func_pg_textsearch -D_PG_init=_PG_init_pg_textsearch \
++    "-DPG_TEXTSEARCH_VERSION=\"$version\"" \
++    -Wno-unused-command-line-argument -c -o "$obj" "$PGT/${o%.o}.c"
++  PGT_OBJS="$PGT_OBJS $obj"
++done
++GEN_ARGS="$GEN_ARGS pg_textsearch=$(echo $PGT_OBJS | tr ' ' ',')"
++MODULE_OBJS="$MODULE_OBJS $PGT_OBJS"
++cp "$PGT/pg_textsearch.control" "$PREFIX/share/postgresql/extension/"
++for f in $(sed -n '/^DATA = /,/^$/p' "$PGT/Makefile" | grep -o 'sql/[^ ]*\.sql'); do
++  cp "$PGT/$f" "$PREFIX/share/postgresql/extension/"
++done
+ python3 "$HERE/gen_modules.py" "$LLVM_NM" "$OUT/pgmem_modules_gen.c" $GEN_ARGS
+ mkdir -p "$PREFIX/share/postgresql/extension"
+ mkdir -p "$PREFIX/share/postgresql/tsearch_data"
+diff --git a/wasm/pg_textsearch.lock b/wasm/pg_textsearch.lock
+new file mode 100644
+index 0000000..d03abbc
+--- /dev/null
++++ b/wasm/pg_textsearch.lock
+@@ -0,0 +1,8 @@
++# pg_textsearch release built into the wasm module as the "pg_textsearch" extension: 1.5.1, the
++# commit its annotated tag points to, as cybermonklabs/legion's pgvector-textsearch image builds
++# it. The archive is fetched from GitHub and verified against the sha256 below before it is
++# unpacked into wasm/out/src.
++version=1.5.1
++commit=fa142d049d08eac45a263f5abc250c8877ae076e
++url=https://github.com/timescale/pg_textsearch/archive/fa142d049d08eac45a263f5abc250c8877ae076e.tar.gz
++sha256=445a546810cbc17e15d05ff8a391f1b693eab382a2ef6efbf72e1c37fa0c48d0
