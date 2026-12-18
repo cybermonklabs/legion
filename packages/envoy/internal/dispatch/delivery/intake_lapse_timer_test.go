@@ -29,6 +29,8 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -49,9 +51,10 @@ const renewsPoll = 40 * time.Minute
 // renewalLead is how long before the lapse the standby's first read found the holder's renewal of
 // TestAHolderThatRenewsBetweenAStandbysReadAndItsLapseTimerKeepsTheHold lands, on the database's
 // clock: less than intakeHoldTTL, so the expiry the renewal writes carries the hold past that lapse.
-// The renewal writes its expiry on Postgres's now(), so the row's own steps from that renewal to the
-// timer's read must take less than intakeHoldTTL less renewalLead of the wall clock; the row checks
-// the database's expiry before it fires the timer, and fails as not arranged where they took longer.
+// Each renewal writes its expiry on Postgres's now(), so the row's own steps from the latest renewal
+// it lets land to the timer's read must take less than intakeHoldTTL less renewalLead of the wall
+// clock; the row checks the database's expiry before it fires the timer, and fails as not arranged
+// where they took longer.
 const renewalLead = 2 * time.Second
 
 // expiryReadSlack is how far a hold's time left as duty.HoldToken reads it, in whole microseconds,
@@ -80,11 +83,14 @@ const expiryReadSlack = time.Millisecond
 // clock to its next renewal, which goes to Postgres: the row requires that it affected the
 // holder's row, that it gave the hold no more than intakeHoldTTL from its landing, and that it
 // moved the holder's loss deadline on, and then moves the holder's clock to the loss deadline it
-// had before. The row then moves both clocks on to the lapse, which fires the timer, and holds the
-// time the timer's read found to the database's expiry read around it. The timer's attempt comes
-// at the lapse, before the standby's next poll. Without the renewal, the timer's read would find
-// the hold lapsed at that moment, and the standby would take it. The row fails rather than prove
-// nothing when its arrangement missed.
+// had before. It moves the holder's clock to a renewal only once the hold's renewal loop has armed
+// that tick, and takes the renewal as handled only once the loop has armed the tick after it, which
+// the loop does after the renewal's answer has moved the loss deadline (renewalTicks). The row then
+// moves both clocks on to the lapse, which fires the timer, and holds the time the timer's read
+// found to the database's expiry read around it. The timer's attempt comes at the lapse, before the
+// standby's next poll. Without the renewal, the timer's read would find the hold lapsed at that
+// moment, and the standby would take it. The row fails rather than prove nothing when its
+// arrangement missed.
 //
 // What keeps the holder is the attempt's own read of the hold, and behind it the take's condition
 // in Postgres (duty.TryHold): a standby whose timer path ignores what its read found still takes
@@ -100,7 +106,7 @@ func TestAHolderThatRenewsBetweenAStandbysReadAndItsLapseTimerKeepsTheHold(t *te
 	holderTries := newHoldTries()
 	holder := newTakeOverProcess(t, pool, natsURL)
 	holderTries.on(holder.intake)
-	renewals := &holdRenewals{DurableLeases: holder.intake.leases}
+	renewals := &holdRenewals{DurableLeases: holder.intake.leases, ticks: watchRenewalTicks(holderTries, holder.intake)}
 	holder.intake.leases = renewals
 	startIntake(t, holder.intake)
 	if !holderTries.first(t, "the holder's try as it started") {
@@ -119,6 +125,12 @@ func TestAHolderThatRenewsBetweenAStandbysReadAndItsLapseTimerKeepsTheHold(t *te
 	taken := delivering.hold.Deadline().Add(-(intakeHoldTTL - intakeHoldMargin))
 	if now := holderTries.clock.Now(); !now.Equal(taken) {
 		t.Fatalf("the row is not arranged: the holder's hold clock moved to %s while it took the durable over, from %s where it took the hold", now, taken)
+	}
+	// The hold's renewal loop arms its first tick on a goroutine of its own (duty.TryHold), which can
+	// come after the try. The row moves the holder's clock only once it has: a move before that arm
+	// would place the tick intakeHoldRenew past the move rather than at it.
+	if tick := renewals.ticks.next(t, "the hold's renewal loop to arm its first renewal (duty.Hold.renew)"); tick.stopped || !tick.at.Equal(taken.Add(intakeHoldRenew)) {
+		t.Fatalf("the hold's renewal loop %s, want its first renewal armed at %s, intakeHoldRenew past the take", tick, taken.Add(intakeHoldRenew))
 	}
 	// The take-over records the holder's subject as the hold's token after it has bound the
 	// durable (heldDurable.recordBound).
@@ -178,7 +190,7 @@ func TestAHolderThatRenewsBetweenAStandbysReadAndItsLapseTimerKeepsTheHold(t *te
 	standbyTries.clock.Set(lapse.Add(-renewalLead))
 	beforeRenewal := delivering.hold.Deadline()
 	expiresBefore := readHold(t, ctx, pool).expires
-	renewal := renewals.next(t, holderTries, taken.Add(intakeHoldRenew), taken.Add(2*intakeHoldRenew), "the holder's renewal after the standby's poll")
+	renewal := renewals.next(t, taken.Add(intakeHoldRenew), taken.Add(2*intakeHoldRenew), "the holder's renewal after the standby's poll")
 	if renewal.err != nil || renewal.rows != 1 {
 		t.Fatalf("the holder's renewal affected %d rows (error %v), want the holder's own row", renewal.rows, renewal.err)
 	}
@@ -192,7 +204,7 @@ func TestAHolderThatRenewsBetweenAStandbysReadAndItsLapseTimerKeepsTheHold(t *te
 	}
 	// Past the loss deadline the hold had before the renewal, which only the renewal moved on. The
 	// move passes the holder's next renewal too, which the row lets land before it reads the hold.
-	if again := renewals.next(t, holderTries, beforeRenewal, taken.Add((beforeRenewal.Sub(taken)/intakeHoldRenew+1)*intakeHoldRenew),
+	if again := renewals.next(t, beforeRenewal, taken.Add((beforeRenewal.Sub(taken)/intakeHoldRenew+1)*intakeHoldRenew),
 		"the holder's renewal on the way to the loss deadline it had before the first"); again.err != nil || again.rows != 1 {
 		t.Fatalf("the holder's second renewal affected %d rows (error %v), want the holder's own row", again.rows, again.err)
 	}
@@ -203,7 +215,7 @@ func TestAHolderThatRenewsBetweenAStandbysReadAndItsLapseTimerKeepsTheHold(t *te
 
 	leftPre := readHold(t, ctx, pool).left
 	if leftPre <= renewalLead {
-		t.Fatalf("the row is not arranged: the renewed hold had %s left on the database's clock before the standby's timer, %s before the lapse; the steps since the renewal took longer than its intakeHoldTTL (%s) allows",
+		t.Fatalf("the row is not arranged: the renewed hold had %s left on the database's clock before the standby's timer, %s before the lapse; the steps since the holder's latest renewal took longer than its intakeHoldTTL (%s) allows",
 			leftPre, renewalLead, intakeHoldTTL)
 	}
 	passHoldRowTime(t, pool, renewalLead)
@@ -323,8 +335,11 @@ func TestAStandbyThatStopsLeavesNoLapseTimerToFire(t *testing.T) {
 // standby armed on it (clocktest.Fake.Armed) rather than when on the wall clock its attempts came:
 // after the take, exactly the timers of a standby that holds the hold and delivers nothing, its
 // next poll and its next check of the durable (heldDurable.run) and its hold's first renewal and
-// loss deadline (duty.Hold), and nothing beside them. The row fails rather than prove nothing when
-// its arrangement missed.
+// loss deadline (duty.Hold), and nothing beside them. The hold's renewal loop arms its ticker on a
+// goroutine of its own, so the row reads those timers only once the loop has armed it, as the stack
+// of the arm shows (renewalTicks): no other timer armed at the moment of that renewal, a lapse timer
+// reset to it among them, stands in for the loop's tick. The row fails rather than prove nothing
+// when its arrangement missed.
 func TestAStandbyWhosePollTakesTheHoldLeavesNoLapseTimerToFire(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -335,6 +350,7 @@ func TestAStandbyWhosePollTakesTheHoldLeavesNoLapseTimerToFire(t *testing.T) {
 	tries := newHoldTries()
 	standby := newTakeOverProcess(t, pool, natsURL)
 	tries.on(standby.intake)
+	ticks := watchRenewalTicks(tries, standby.intake)
 	reads := &holdReads{DurableLeases: standby.intake.leases}
 	standby.intake.leases = reads
 	letGo := holdElsewhere(t, ctx, pool, heldElsewhereFor)
@@ -361,7 +377,9 @@ func TestAStandbyWhosePollTakesTheHoldLeavesNoLapseTimerToFire(t *testing.T) {
 		took.Add(intakeHoldTTL - intakeHoldMargin), // the hold's loss deadline (duty.Hold.Deadline)
 	}
 	slices.SortFunc(want, time.Time.Compare)
-	// The hold's renewal arms its ticker on a goroutine of its own, which may come after the try.
+	if tick := ticks.next(t, "the hold's renewal loop to arm its first renewal (duty.Hold.renew)"); tick.stopped || !tick.at.Equal(took.Add(intakeHoldRenew)) {
+		t.Fatalf("the hold's renewal loop %s, want its first renewal armed at %s, intakeHoldRenew past the take", tick, took.Add(intakeHoldRenew))
+	}
 	armed := tries.clock.AwaitArmedWhere(t, "the timers of a standby that holds the hold and delivers nothing", func(armed []time.Time) bool {
 		return !slices.ContainsFunc(want, func(at time.Time) bool { return !slices.ContainsFunc(armed, at.Equal) })
 	})
@@ -430,9 +448,11 @@ func passHoldRowTime(t *testing.T, pool *store.Pool, d time.Duration) {
 
 // holdRenewals is a holder's lease pool that notes each renewal of the delivery durable's hold the
 // holder sends (duty.Hold.renew's statement, holdRenewal) and what it affected, in the order of
-// their answers. Every other statement goes through as it came.
+// their answers, and the holder's hold clock as renewalTicks, which notes each tick the hold's
+// renewal loop arms. Every other statement goes through as it came.
 type holdRenewals struct {
 	DurableLeases
+	ticks *renewalTicks
 
 	mu      sync.Mutex
 	renewed []leaseExec
@@ -448,38 +468,109 @@ func (r *holdRenewals) Exec(ctx context.Context, sql string, arguments ...any) (
 	return tag, err
 }
 
-// next moves the holder's hold clock (tries) to at, which brings the hold's next renewal, and
-// answers that renewal once the hold's renewal loop has armed the one after it, at following. The
-// hold was taken as the holder's run began, so its renewals tick on the grid of the run's checks of
-// the durable, and the loop is done once two ticks wait at following: a check's bound of its read of
-// the durable, which falls there too, is ended before the check's own tick is armed, so it never
-// counts with that tick. A renewal that failed, or found the row another's, ends the wait at once,
-// since the loop arms nothing more after the latter. what names the renewal for the wait's give-up.
-func (r *holdRenewals) next(t *testing.T, tries *holdTries, at, following time.Time, what string) leaseExec {
+// next moves the holder's hold clock to at, past the tick the hold's renewal loop armed last, and
+// answers the renewal that tick brings once the loop has handled it. The loop's next change to its
+// ticker's timer says so: it arms the next tick, at following, only once the renewal's answer has
+// moved the loss deadline (duty.Hold.confirm), and it stops the ticker once a renewal found the row
+// another's and the loop has returned. what names the renewal for the wait's give-up.
+func (r *holdRenewals) next(t *testing.T, at, following time.Time, what string) leaseExec {
 	t.Helper()
 	r.mu.Lock()
 	landed := len(r.renewed)
 	r.mu.Unlock()
-	tries.clock.Set(at)
-	return testwait.Until(t, what+" to land, and the hold's renewal loop to arm the renewal after it (duty.Hold.renew)", func() (leaseExec, bool) {
-		r.mu.Lock()
-		renewed := slices.Clone(r.renewed)
-		r.mu.Unlock()
-		if len(renewed) <= landed {
-			return leaseExec{}, false
-		}
-		renewal := renewed[landed]
-		if renewal.err != nil || renewal.rows != 1 {
-			return renewal, true
-		}
-		ticks := 0
-		for _, armed := range tries.clock.Armed() {
-			if armed.Equal(following) {
-				ticks++
-			}
-		}
-		return renewal, ticks >= 2
-	})
+	r.ticks.Set(at)
+	tick := r.ticks.next(t, what+" to be handled, and the hold's renewal loop to arm the renewal after it (duty.Hold.renew)")
+	r.mu.Lock()
+	renewed := slices.Clone(r.renewed[landed:])
+	r.mu.Unlock()
+	if len(renewed) != 1 {
+		t.Fatalf("%s: the hold's renewal loop %s after %d renewals, want after one", what, tick, len(renewed))
+	}
+	if !tick.stopped && !tick.at.Equal(following) {
+		t.Fatalf("%s: the hold's renewal loop %s, want its next renewal at %s", what, tick, following)
+	}
+	return renewed[0]
+}
+
+// renewalTicks is a process's hold clock (holdTries) as the process's intake and its hold use it:
+// the fake itself, which also notes each change the hold's renewal loop (duty.Hold.renew) makes to
+// its ticker's timer. It knows that timer as the one clock.NewTicker made for the loop, as the
+// stack of the call that made it shows, so no change to another timer -- a lapse timer reset to the
+// moment of a renewal among them -- is noted.
+type renewalTicks struct {
+	*clocktest.Fake
+	ticks testwait.Stream[renewalTick]
+}
+
+// renewalTick is one change the hold's renewal loop made to its ticker's timer: armed for at, or
+// stopped, as the loop stops it once it returns.
+type renewalTick struct {
+	at      time.Time
+	stopped bool
+}
+
+func (r renewalTick) String() string {
+	if r.stopped {
+		return "stopped its ticker"
+	}
+	return fmt.Sprintf("armed its ticker for %s", r.at)
+}
+
+// watchRenewalTicks gives intake, after holdTries.on has given it tries' fake, that fake as
+// renewalTicks, and returns it.
+func watchRenewalTicks(tries *holdTries, intake *Intake) *renewalTicks {
+	ticks := &renewalTicks{Fake: tries.clock}
+	intake.holdClock = ticks
+	return ticks
+}
+
+func (c *renewalTicks) NewTimer(d time.Duration) clock.Timer {
+	at := c.Now().Add(d)
+	timer := c.Fake.NewTimer(d)
+	if !madeForHoldRenewals() {
+		return timer
+	}
+	c.ticks.Add(renewalTick{at: at})
+	return renewalTimer{Timer: timer, ticks: c}
+}
+
+// madeForHoldRenewals reports whether the NewTimer that calls it was called by clock.NewTicker for
+// a hold's renewal loop.
+func madeForHoldRenewals() bool {
+	callers := make([]uintptr, 8)
+	frames := runtime.CallersFrames(callers[:runtime.Callers(3, callers)])
+	ticker, more := frames.Next()
+	if !more || !strings.HasSuffix(ticker.Function, "/clock.NewTicker") {
+		return false
+	}
+	loop, _ := frames.Next()
+	return strings.HasSuffix(loop.Function, "/duty.(*Hold).renew")
+}
+
+// next waits for the renewal loop's next change to its ticker's timer, naming what at the wait's
+// give-up.
+func (c *renewalTicks) next(t *testing.T, what string) renewalTick {
+	t.Helper()
+	return testwait.Next(t, what, &c.ticks, func(renewalTick) bool { return true })
+}
+
+// renewalTimer is the timer of a hold's renewal loop's ticker, which notes each change clock.Ticker
+// makes to it after its NewTimer: ResetAt, as it arms each next tick, and Stop.
+type renewalTimer struct {
+	clock.Timer
+	ticks *renewalTicks
+}
+
+func (r renewalTimer) ResetAt(at time.Time) bool {
+	armed := r.Timer.ResetAt(at)
+	r.ticks.ticks.Add(renewalTick{at: at})
+	return armed
+}
+
+func (r renewalTimer) Stop() bool {
+	stopped := r.Timer.Stop()
+	r.ticks.ticks.Add(renewalTick{stopped: true})
+	return stopped
 }
 
 // holdOwner is the holder and token the delivery durable's hold's row records.
