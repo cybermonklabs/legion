@@ -429,9 +429,11 @@ retains the collected evidence, including an unsuccessful check.
   the top layer, each post after a read of `main`. It reads the three tokens from `GH_AUTHOR_TOKEN`,
   `GH_REVIEWER_TOKEN` and `GH_TOKEN`, never from a flag. It also needs GitHub to refuse three negative
   cases on their own stacks: no merge method, a lower layer without `merge-bot`, and a top head
-  moved after its test, which the pinned `sha` must refuse. It refuses the production repository,
-  and any `--repo` that GitHub answers under another name. Never use this check as a read-only
-  production query.
+  moved after its test, which the pinned `sha` must refuse. When `main` requires a code owner's
+  review, it refuses before its first write if the CODEOWNERS GitHub applies gives any of its files
+  a code owner, or cannot be read: an App's approval cannot be a code owner's. It refuses the
+  production repository, and any `--repo` that GitHub answers under another name. Never use this
+  check as a read-only production query.
 - `writer` compares queue entry/removal evidence with the journal, and checks the bypass list as
   `required-set` does.
 - `goal` checks group timing, cancellations and new failures on exact landed trees.
