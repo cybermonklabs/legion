@@ -1,17 +1,17 @@
-# keeps-on-two-clocks (NT-16): the core keeps its notice at the recipient to its own sent plus keep
-# on runner time (mustMove, Notice/Step.lean:81-82) while Envoy keeps its copy for the keep from
-# the stream's store time on its own clock (role_keep.go:42-83), so the core sends the notice to
-# the controller on its own timer while a role session can still take the copy; violates
-# exactlyOnePair, which the at-once move alone does not.
+# keeps-on-two-clocks (NT-16): the core keeps its notice at the recipient to its own first publish
+# plus the keep on runner time, with no wait for the answer of its current publish or for Envoy's
+# lag, while Envoy keeps its copy to its own window on the stream's clock, so the core sends the
+# notice to the controller while a role session can still take the copy; violates exactlyOnePair.
 --- a/tests/models/notice-delivery/notice_delivery.qnt
 +++ b/tests/models/notice-delivery/notice_delivery.qnt
-@@ -185,8 +185,4 @@ module notice_delivery {
+@@ -184,9 +184,5 @@
    def mustMove: bool = and {
      notice.phase == WAITING,
 -    not(notice.outstanding),
 -    or {
 -      not(takes(viewOf(notice.target))),
--      if (notice.held) now >= notice.heldAt + FALLBACK else now >= notice.sent + KEEP,
+-      now >= notice.sent + FALLBACK,
 -    },
 +    not(takes(viewOf(notice.target))) or now >= notice.sent + KEEP,
    }
+ 

@@ -318,7 +318,7 @@
     {
       "id": "notice-delivery",
       "kind": "quint",
-      "protocol": "This model covers how one notice reaches someone: the daemon's notice core, the outbox executor that publishes each attempt to Envoy, Envoy's listener that forwards it to a live session or keeps it and drops its copy with a dead letter, and the role's and the controller's holders, under today's keep-false publish and under the keep-time publish of cybermonklabs/legion#10289.",
+      "protocol": "This model covers how one notice reaches someone: the daemon's notice core at origin/infra-3570/notice-core 5e58256c, the outbox executor that publishes each attempt to Envoy under its row's key, Envoy's listener that stores a frame for a live holder, keeps a copy for the next one, copies an unread frame to the kept lane at a takeover, sends a receipt when a session takes it and a dead letter when it drops it, and the role's and the controller's holders, under today's keep-false publish and under the keep-time publish of cybermonklabs/legion#10289.",
       "owner": "INFRA-3570",
       "dir": "tests/models/notice-delivery",
       "code": [
@@ -335,6 +335,8 @@
         { "name": "reachedMeansTaken", "kind": "hold" },
         { "name": "keptCopyTaken", "kind": "witness", "depths": ["ci"] },
         { "name": "receiptEndedIt", "kind": "witness" },
+        { "name": "storedFrameTakenOver", "kind": "witness" },
+        { "name": "shortKeepTaken", "kind": "witness" },
         { "name": "keptCopyAfterAtOnceMove", "kind": "witness" },
         { "name": "outageOnControllerLetter", "kind": "witness" },
         { "name": "fellBackWithoutLetter", "kind": "witness" },
@@ -348,8 +350,8 @@
           "violates": "keptCopyTaken"
         },
         {
-          "name": "dedupe-by-row",
-          "patch": "tests/models/notice-delivery/faults/dedupe-by-row.patch",
+          "name": "core-bound-from-sent",
+          "patch": "tests/models/notice-delivery/faults/core-bound-from-sent.patch",
           "violates": "exactlyOnePair"
         },
         {
@@ -358,18 +360,13 @@
           "violates": "exactlyOnePair"
         },
         {
-          "name": "fallback-at-sent-plus-keep",
-          "patch": "tests/models/notice-delivery/faults/fallback-at-sent-plus-keep.patch",
-          "violates": "exactlyOnePair"
-        },
-        {
           "name": "no-receipt",
           "patch": "tests/models/notice-delivery/faults/no-receipt.patch",
           "violates": "exactlyOnePair"
         },
         {
-          "name": "earlier-listener-reached",
-          "patch": "tests/models/notice-delivery/faults/earlier-listener-reached.patch",
+          "name": "reached-at-stored",
+          "patch": "tests/models/notice-delivery/faults/reached-at-stored.patch",
           "violates": "reachedMeansTaken"
         }
       ],

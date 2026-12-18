@@ -4,8 +4,10 @@
 # This is the window DeepAudit10366's probe 1 found at cybermonklabs/legion#10366's first head.
 --- a/tests/models/dispatch-intake/dispatch_intake.qnt
 +++ b/tests/models/dispatch-intake/dispatch_intake.qnt
-@@ -150,3 +150,3 @@ module dispatch_intake {
-   /// would move, is applied at once (admit's summaryLevel), so the copy takes its sequence.
+@@ -153,5 +153,5 @@
+   /// LinksKnown), so the copy takes its sequence. The boot listing's rows carry no links, and every
+   /// one behind the copy is held (bootHoldsRow).
 -  pure def holdsRow(copy: Row, row: Row): bool = row.seq > copy.seq and row.status != copy.status
 +  pure def holdsRow(copy: Row, row: Row): bool = row.seq > copy.seq
  
+   /// Whether admission holds a row the boot's listing read for the consumer: every row behind the

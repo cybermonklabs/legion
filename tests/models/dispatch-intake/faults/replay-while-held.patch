@@ -4,8 +4,10 @@
 # already superseded moves the copy; violates appliedOnce.
 --- a/tests/models/dispatch-intake/dispatch_intake.qnt
 +++ b/tests/models/dispatch-intake/dispatch_intake.qnt
-@@ -145,3 +145,3 @@ module dispatch_intake {
+@@ -146,5 +146,5 @@
+ 
    /// Whether a replay of the given-up message at index at may apply now: no row of its issue is held.
 -  def replayWaits(at: int): bool = not(owed.held.exists(h => h.issue == issueAt(at)))
 +  def replayWaits(at: int): bool = true
  
+   /// Whether admission holds a row the issue reconcile read for the consumer, rather than applying

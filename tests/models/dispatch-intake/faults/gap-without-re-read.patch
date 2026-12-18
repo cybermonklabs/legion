@@ -3,8 +3,10 @@
 # everyChangeReaches.
 --- a/tests/models/dispatch-intake/dispatch_intake.qnt
 +++ b/tests/models/dispatch-intake/dispatch_intake.qnt
-@@ -280,3 +280,3 @@ module dispatch_intake {
+@@ -287,5 +287,5 @@
+     all {
        consumer' = { exists: true, next: if (intake.position < 0) stream.length() else intake.position },
 -      owed' = if (gap) { ...owed, every: true } else owed,
 +      owed' = owed,
      },
+     dispatch' = dispatch, log' = log, published' = published, stream' = stream,

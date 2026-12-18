@@ -1,8 +1,7 @@
 // -*- mode: Bluespec; -*-
 /// The instances of notice_delivery that the checks run. The ci depth keeps each planted fault's
 /// counterexample in reach: two changes of the role's holder, no change of the controller, and two
-/// losses (the dedupe fault needs a lost answer and a failed forward). The deep depth adds churn,
-/// a controller that comes and goes, and a project pause.
+/// losses. The deep depth adds churn, a controller that comes and goes, and a project pause.
 module notice_delivery_ci {
   import notice_delivery(BUDGET = { churn: 2, ctrl: 0, losses: 2 }) as M from "./notice_delivery"
   action init = M::init
@@ -12,6 +11,8 @@ module notice_delivery_ci {
   val reachedMeansTaken = M::reachedMeansTaken
   observation keptCopyTaken = M::keptCopyTaken
   observation receiptEndedIt = M::receiptEndedIt
+  observation storedFrameTakenOver = M::storedFrameTakenOver
+  observation shortKeepTaken = M::shortKeepTaken
   observation keptCopyAfterAtOnceMove = M::keptCopyAfterAtOnceMove
   observation outageOnControllerLetter = M::outageOnControllerLetter
   observation fellBackWithoutLetter = M::fellBackWithoutLetter
@@ -28,6 +29,8 @@ module notice_delivery_deep {
   val reachedMeansTaken = M::reachedMeansTaken
   observation keptCopyTaken = M::keptCopyTaken
   observation receiptEndedIt = M::receiptEndedIt
+  observation storedFrameTakenOver = M::storedFrameTakenOver
+  observation shortKeepTaken = M::shortKeepTaken
   observation keptCopyAfterAtOnceMove = M::keptCopyAfterAtOnceMove
   observation outageOnControllerLetter = M::outageOnControllerLetter
   observation fellBackWithoutLetter = M::fellBackWithoutLetter

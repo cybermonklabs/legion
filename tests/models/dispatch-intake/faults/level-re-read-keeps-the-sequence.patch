@@ -4,8 +4,10 @@
 # appliedOnce.
 --- a/tests/models/dispatch-intake/dispatch_intake.qnt
 +++ b/tests/models/dispatch-intake/dispatch_intake.qnt
-@@ -164,3 +164,3 @@ module dispatch_intake {
+@@ -171,5 +171,5 @@
+     if (row.seq <= copy.seq) copy
      else if (row.status != copy.status) row
 -    else { ...copy, seq: row.seq }
 +    else copy
  
+   // ---------------------------------------------------------------------------------------------
