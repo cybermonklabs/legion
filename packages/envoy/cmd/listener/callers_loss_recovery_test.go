@@ -143,7 +143,7 @@ func TestEveryDurableAndEdgeStartCallLostWithItsConnectionRecovers(t *testing.T)
 			t.Fatalf("bind the durable before the hold: %v", err)
 		}
 		if err := listenerLossAnswered(t, hold, client, "durableProbe", "$JS.API.CONSUMER.INFO."+bus.Stream+"."+consumer, false, func() error {
-			return durableProbe(testwait.Context(t), client, consumer)
+			return durableProbe(testwait.Context(t), client, consumer, nil)
 		}); err != nil {
 			t.Fatalf("durableProbe whose read the drop lost = %v, want nil (unclassified error counts as success)", err)
 		}
@@ -151,7 +151,7 @@ func TestEveryDurableAndEdgeStartCallLostWithItsConnectionRecovers(t *testing.T)
 		if err := client.JS().DeleteConsumer(bus.Stream, consumer); err != nil {
 			t.Fatalf("delete the durable for the control read: %v", err)
 		}
-		if err := durableProbe(testwait.Context(t), client, consumer); !errors.Is(err, nats.ErrConsumerNotFound) {
+		if err := durableProbe(testwait.Context(t), client, consumer, nil); !errors.Is(err, nats.ErrConsumerNotFound) {
 			t.Fatalf("durableProbe after deleting the durable = %v, want nats.ErrConsumerNotFound", err)
 		}
 	})
@@ -167,7 +167,7 @@ func TestEveryDurableAndEdgeStartCallLostWithItsConnectionRecovers(t *testing.T)
 		var result durableBind
 		go func() {
 			var err error
-			result, err = bindListenerDurable(testwait.Context(t), clock.Real(), client, consumer, noop, logger, 25*time.Millisecond, 10*time.Second)
+			result, err = bindListenerDurable(testwait.Context(t), clock.Real(), client, consumer, noop, logger, 25*time.Millisecond, 10*time.Second, nil)
 			answers <- err
 		}()
 		listenerAwaitWithheld(t, "listenerDurable's ConsumerInfo", held, false, answers)
@@ -194,7 +194,7 @@ func TestEveryDurableAndEdgeStartCallLostWithItsConnectionRecovers(t *testing.T)
 		var result durableBind
 		go func() {
 			var err error
-			result, err = bindListenerDurable(testwait.Context(t), clock.Real(), client, consumer, noop, logger, 25*time.Millisecond, 10*time.Second)
+			result, err = bindListenerDurable(testwait.Context(t), clock.Real(), client, consumer, noop, logger, 25*time.Millisecond, 10*time.Second, nil)
 			answers <- err
 		}()
 		listenerAwaitWithheld(t, "startListenerSubscription's AddConsumer", held, false, answers)
@@ -232,7 +232,7 @@ func TestEveryDurableAndEdgeStartCallLostWithItsConnectionRecovers(t *testing.T)
 		var result durableBind
 		go func() {
 			var err error
-			result, err = bindListenerDurable(testwait.Context(t), clock.Real(), client, consumer, noop, logger, 25*time.Millisecond, 10*time.Second)
+			result, err = bindListenerDurable(testwait.Context(t), clock.Real(), client, consumer, noop, logger, 25*time.Millisecond, 10*time.Second, nil)
 			answers <- err
 		}()
 		listenerAwaitWithheld(t, "startListenerSubscription's UpdateConsumer", held, false, answers)
@@ -316,7 +316,7 @@ func TestEveryProbeAndDPoPCallLostWithItsConnectionAnswersTheLoss(t *testing.T) 
 		fake := clocktest.New(time.Now())
 		var connected bool
 		if err := listenerLossAnswered(t, hold, client, "probeSessionConnection", bus.DeliverSubject(sessionID), true, func() error {
-			connected = probeSessionConnection(testwait.Context(t), fake, client, sessionID, logger)
+			connected = probeSessionConnection(testwait.Context(t), fake, client, nil, sessionID, logger)
 			return nil
 		}); err != nil {
 			t.Fatalf("probeSessionConnection: %v", err)
@@ -329,7 +329,7 @@ func TestEveryProbeAndDPoPCallLostWithItsConnectionAnswersTheLoss(t *testing.T) 
 			t.Fatalf("probeSessionConnection logged %q, want a WARN naming %q", logs.String(), bus.ErrRequestLostWithConnection)
 		}
 		before := logs.Len()
-		if !probeSessionConnection(testwait.Context(t), fake, client, sessionID, logger) {
+		if !probeSessionConnection(testwait.Context(t), fake, client, nil, sessionID, logger) {
 			t.Fatal("probeSessionConnection once reconnected reported disconnected, want true")
 		}
 		if logs.Len() != before {
@@ -649,7 +649,7 @@ func (r *freshLossRig) loseThenBind(t *testing.T, prefix string) {
 	var result durableBind
 	go func() {
 		var err error
-		result, err = bindListenerDurable(testwait.Context(t), clock.Real(), r.client, r.durable, func(msg *nats.Msg) { _ = msg.Ack() }, logging.NewWithWriter("test", r.logs), 25*time.Millisecond, 10*time.Second)
+		result, err = bindListenerDurable(testwait.Context(t), clock.Real(), r.client, r.durable, func(msg *nats.Msg) { _ = msg.Ack() }, logging.NewWithWriter("test", r.logs), 25*time.Millisecond, 10*time.Second, nil)
 		answers <- err
 	}()
 	listenerAwaitWithheld(t, "the bind's request on "+prefix, held, false, answers)

@@ -675,11 +675,15 @@ func (c *Client) requestConfirmedOn(ctx context.Context, watch connWatch, caller
 	defer stopWatching()
 	err = c.publishConfirmedOnWith(ctx, requestCtx, watch, &nats.Msg{Subject: msg.Subject, Reply: inbox, Header: msg.Header, Data: msg.Data}, publish)
 	if err != nil && !errors.Is(err, ErrPublishUnconfirmed) {
-		// A reply already queued answers a request the connection's loss cut off in its flush.
-		// replied stays false: the connection was lost, so the inbox ends off the caller's
-		// goroutine (endReplies).
+		// A reply already queued answers a request the connection's loss cut off in its flush,
+		// checked and counted as the reply the wait below takes is. replied stays false: the
+		// connection was lost, so the inbox ends off the caller's goroutine (endReplies).
 		if errors.Is(err, ErrRequestLostWithConnection) {
 			if reply := readyReply(replies); reply != nil {
+				if len(reply.Data) == 0 && reply.Header.Get("Status") == "503" {
+					return nil, nats.ErrNoResponders
+				}
+				send.answered(reply)
 				return reply, nil
 			}
 		}

@@ -6,6 +6,9 @@ go_library(
         "held.go",
         "index.go",
         "memory.go",
+        # Behind //go:build intake_memory_proof, so rules_go compiles it only for the hand-run memory
+        # proof; listed so the processor image's go_srcs data hold the file its `*.go` COPY reads.
+        "proof_bridge.go",  # keep
         "reference.go",
         "scheduling.go",
         "timer.go",

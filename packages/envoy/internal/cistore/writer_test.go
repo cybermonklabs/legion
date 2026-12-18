@@ -324,7 +324,7 @@ func TestCarriesHeadEndsItsReadsWithinOneRecordWait(t *testing.T) {
 	t.Cleanup(store.StopWatch)
 	const owner, repo, number = "example-org", "example-repo", "51"
 	sha := fmt.Sprintf("%040s", number)
-	if err := store.Record(testnats.Context(t), contracts.CIObservation{Owner: owner, Repo: repo, Number: number, SHA: sha, CheckName: "build",
+	if _, err := store.Record(testnats.Context(t), contracts.CIObservation{Owner: owner, Repo: repo, Number: number, SHA: sha, CheckName: "build",
 		CheckRunID: 11, Status: "completed", Conclusion: "success", ObservedAt: "2026-12-01T09:00:00Z"}); err != nil {
 		t.Fatalf("record the head's check run as a webhook: %v", err)
 	}
