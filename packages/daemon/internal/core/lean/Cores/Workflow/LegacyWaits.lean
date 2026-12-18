@@ -17,14 +17,33 @@ boot event; it states what the loader gives after that migration (`Migrated`), a
 are facts of every loaded state under it.
 
 `Migrated` is the contract on migrated rows, which migration `20261218200127_legacy_agent_waits` writes
-(`store/migrations/20261218200127_legacy_agent_waits.up.sql` at `a56b9307`, LW-MIG). Each running task that waits for
-its agent stands at a step of its line and holds a start of exactly the shape the boot's adoption produced at
-272041d9 (`MigratedHold`): the state's generation, the task's id and place, the role and claim of its step there
-(`claimOf`), the agents of that step (`agentOfStep`), an episode above 0 that the state has minted (at most
-`lastEffect`, the subject's `core_subjects.minted`), and a start naming that task, place, role, claim and phase. A wait
-the release before #10082 wrote at no step of its line (a retro, a merge, or a position past its plan's steps) is
-cleared by the migration (`up.sql:124-129`), so the task waits for nothing; `LegacyWaitsTable.retro_cleared_stuck` is
-what the copy then does with a retro its line holds (nothing, while the task keeps its agent).
+(`store/migrations/20261218200127_legacy_agent_waits.up.sql` at `a56b9307`, LW-MIG, with the changes LEGION agreed at
+2026-12-18 20:37Z and 20:46Z). Each running task that waits for its agent stands at a place its line holds and holds a
+start of exactly the shape the boot's adoption produced at 272041d9 (`MigratedHold`): the state's generation, the
+task's id and place, the role and claim of the line's step there (`claimOf`), the agents of that step
+(`agentOfStep`), an episode above 0 that the state has minted (at most `lastEffect`, the subject's
+`core_subjects.minted`), and a start naming that task, place, role, claim and phase. The role is the loader's,
+`record.PlaceRole` (`corerun/workflowcore/line.go:115-117`, `record/record_running.go:298-311`): the plan step's
+role, `architect` at an owner step, `implementer` at the retro; the migration reads it as the loader does (LEGION
+20:37Z), not `plan_steps.role` (`up.sql:119-123` at a56b9307).
+
+The places a legacy wait stands at, and what the migration does with each:
+
+- A step (`PlaceStep`): its held start, as above.
+- The retro, where the run's line holds a retro place (`after(Retro)`, `line.go:84-85`): its held start at that place,
+  role `implementer`, claim the last implementation step's, or the owner's architect where the owner does the retro
+  (`claimOf`). The old `waitForAgent` wrote such a wait, naming the last implementation step's agent
+  (`record.StepOfPlace`, `record/plan.go:814-819` on main). Before LEGION's 20:37Z agreement the migration cleared it
+  (`up.sql:124-129` at a56b9307), which leaves the task stuck (`Faults/LegacyWaitUnconverted.lean`,
+  `retro_cleared_stuck`, refuted against `MigrationKeeps`).
+- No place its line holds (the retro of a run that walks it beside the merge, which the loader reads as place 0,
+  `line.go:76-90`): the migration refuses the row, naming it, and a count before the deploy confirms none exists
+  (LEGION 20:46Z). Main never writes one: `giveRetroBesideMerge` enqueues the retro's start through `openRetroOn` and
+  never calls `waitForAgent` (`workflow/retro.go:428-452` on main); `waitForAgent`'s only callers are
+  `workflow/effects_starts.go:149` and `:612` on main; a run with no row that stands in its retro writes its row on the
+  line that holds the retro (`workflow/engine_phase_start.go:267-268`, the write `MarkRunStarted(..., false)` at
+  `:279`, at a56b9307); and the loader drops a waiter below place 1 (`corerun/workflowcore/settle_inputs.go:113-116`
+  at a56b9307). `Migrated` excludes the shape by its step clause (`WaitOffLine`, `LegacyWaitsTable.retro_case`).
 
 The theorems, each a fact of the loaded state under the contract, in place of the boot event's:
 
@@ -35,11 +54,14 @@ The theorems, each a fact of the loaded state under the contract, in place of th
   fact, the fact closes it `started`.
 - `migrated_no_loop` (was `adopt_again_changes_nothing`): no reconciling pass withdraws a migrated held start, so the
   hand-on never moots one and holds it again; and no task is left as an unconverted wait (`migrated_backed`).
+- `migrate_keeps` (`MigrationKeeps`): the migration's write as the copy reads it (`migrateWaits`), on a state it does
+  not refuse, keeps every running task that waits for its agent waiting, with its held start.
 
-`adopt_clears` is now the contract's step clause, and `adopt_frame_rules` (the conversion changes nothing else) the
-migration's property, which its Go test checks on the rows it writes. [LegacyWaitsTable.lean](LegacyWaitsTable.lean)
-holds the table cases; [Faults/LegacyWaitUnconverted.lean](Faults/LegacyWaitUnconverted.lean) plants the unconverted
-shape and a hold at no step, each excluded by the contract, with controls.
+`adopt_frame_rules` (the conversion changes nothing else) is the migration's property, which its Go test checks on the
+rows it writes; `migrateWaits` writes the held starts and the effect counter alone.
+[LegacyWaitsTable.lean](LegacyWaitsTable.lean) holds the table cases;
+[Faults/LegacyWaitUnconverted.lean](Faults/LegacyWaitUnconverted.lean) plants the unconverted shape, a hold at no
+step, the cleared retro and the place-0 wait let through, each refuted, with controls.
 -/
 
 namespace Workflow.LegacyWaits
@@ -112,13 +134,14 @@ theorem stale_empty_iff (s : State) (w : AgentWaiter) :
 /-! ## The contract on migrated rows -/
 
 /-- The held start the migration writes for a legacy wait of `t`, field by field: the shape the boot's adoption produced
-(`holdForAgent`'s `waitAgent` at 272041d9). The migration writes the row's mark and the open start obligation the
-loader matches it against (`up.sql:113-123`: the rows read, a `running_kind` 'step' row with a plan step at its
-position; `:174-178`: the episode `e`, the subject's minted + 1, minted raised to `e + 1`; `:199-222`: the entry
-`{start, <issue>/<task>/<position>/<role>/agent-wait, e}` of the project's obligation table; `:224-232`: its three
-points; `:234-235`: its live projection at the issue's generation; `:236-237`: `agent_wait_effect = e`), and the
-loader builds the waiter from them and the row (`corerun/workflowcore/settle_inputs.go:127-147`): every field here
-but the episode is the loader's, the episode the migration's. Its since (the row's `step_wait_since`, which the
+(`holdForAgent`'s `waitAgent` at 272041d9), at a step and at the retro alike. The migration writes the row's mark and
+the open start obligation the loader matches it against (`up.sql` at a56b9307: `:113-123` the rows read; `:174-178`
+the episode `e`, the subject's minted + 1, minted raised to `e + 1`; `:199-222` the entry
+`{start, <issue>/<task>/<place>/<role>/agent-wait, e}` of the project's obligation table; `:224-232` its three
+points; `:234-235` its live projection at the issue's generation; `:236-237` `agent_wait_effect = e`; with LEGION's
+20:37Z agreement the subject's place is the loader's (`after(Retro)` at the retro) and its role `record.PlaceRole`),
+and the loader builds the waiter from them and the row (`corerun/workflowcore/settle_inputs.go:127-147`): every field
+here but the episode is the loader's, the episode the migration's. Its since (the row's `step_wait_since`, which the
 migration keeps), its start's move back, reason, report and failed input, and whether the issue's children hold it,
 are the row's. -/
 def MigratedHold (s : State) (t : Task) (w : AgentWaiter) : Prop :=
@@ -132,8 +155,10 @@ def MigratedHold (s : State) (t : Task) (w : AgentWaiter) : Prop :=
 instance (s : State) (t : Task) (w : AgentWaiter) : Decidable (MigratedHold s t w) := by
   unfold MigratedHold; infer_instance
 
-/-- The loader contract after the migration: each running task that waits for its agent stands at a step of its line
-and holds a start of the migrated shape. -/
+/-- The loader contract after the migration: each running task that waits for its agent stands at a place its line
+holds (a step, or its retro at `after(Retro)`) and holds a start of the migrated shape. Its step clause is the
+migration's refusal: a wait at no place its line holds (`WaitOffLine`, the retro beside the merge at place 0) is
+refused, never migrated. -/
 def Migrated (s : State) : Prop :=
   ∀ t ∈ s.tasks, t.state = TaskRunning → t.wait = WaitAgent →
     (stepAt t t.«at»).2 = true ∧ ∃ w ∈ s.agentWaiters, MigratedHold s t w
@@ -236,6 +261,67 @@ theorem migrated_no_loop (s : State) (at' : Core.Time) (hN : (s.tasks.map (·.id
   obtain ⟨j, hj, hheld, hget⟩ := reconciled_keeps hwm (migrated_heldBy hN ht hw hst hm) at'
   exact ⟨j, hj, hheld, by rw [hget]; exact hm⟩
 
+/-! ## The migration's write, as the copy reads it -/
+
+/-- A running task that waits for its agent at no place its line holds: the shape the migration refuses, naming the
+row (LEGION 2026-12-18 20:46Z), the retro of a run that walks it beside the merge, which the loader reads as place 0
+(`corerun/workflowcore/line.go:76-90`). -/
+def WaitOffLine (s : State) : Prop := ∃ t ∈ s.tasks, AgentWaiting t ∧ (stepAt t t.«at»).2 = false
+
+instance (s : State) : Decidable (WaitOffLine s) := by unfold WaitOffLine AgentWaiting; infer_instance
+
+instance (s : State) (t : Task) (w : AgentWaiter) : Decidable (HeldBy s t w) := by unfold HeldBy; infer_instance
+
+/-- The rows the migration converts: a running task that waits for its agent at a place its line holds, with no held
+start of its own (`agent_wait_effect = 0`, which names none). -/
+def legacyAt (s : State) (t : Task) : Bool :=
+  t.state == TaskRunning && t.wait == WaitAgent && (stepAt t t.«at»).2 &&
+    !s.agentWaiters.any (fun w => decide (HeldBy s t w))
+
+/-- The migration's write on a state it does not refuse, as the loader then gives it: each converted row holds the
+migrated start, of an episode the subject mints, and the subject's minted ids rise past it. The copy gives each the
+same episode `lastEffect + 1`, which no statement here reads; the migration mints one per row (`up.sql:174-178`). -/
+def migrateWaits (s : State) : State :=
+  { s with
+    agentWaiters := s.agentWaiters ++ (s.tasks.filter (legacyAt s)).map fun t => migratedWait s t (s.lastEffect + 1) 0
+    lastEffect := s.lastEffect + 1 }
+
+/-- The statement over migrations: from a state it does not refuse (`WaitOffLine`), with distinct task ids and an
+effect id left to mint, the migration keeps every running task that waits for its agent as it stood, and gives it its
+held start. -/
+def MigrationKeeps (mig : State → State) : Prop :=
+  ∀ s : State, (s.tasks.map (·.id)).Nodup → s.lastEffect + 1 ≠ 0 → ¬ WaitOffLine s →
+    ∀ t ∈ s.tasks, AgentWaiting t → t ∈ (mig s).tasks ∧ ∃ j < (mig s).agentWaiters.length, HeldStartOf (mig s) t j
+
+/-- The same statement with no refusal: what a migration that lets a wait at no place its line holds through would
+have to meet. -/
+def MigrationKeepsUnrefused (mig : State → State) : Prop :=
+  ∀ s : State, (s.tasks.map (·.id)).Nodup → s.lastEffect + 1 ≠ 0 →
+    ∀ t ∈ s.tasks, AgentWaiting t → t ∈ (mig s).tasks ∧ ∃ j < (mig s).agentWaiters.length, HeldStartOf (mig s) t j
+
+/-- The migration's write, as the copy reads it, keeps every wait of a state it does not refuse: a task already held
+keeps its held start, and each converted row gets the migrated one, a held start of it (`migrated_heldBy`). -/
+theorem migrate_keeps : MigrationKeeps migrateWaits := by
+  intro s hN h0 hoff t ht hw
+  have hst : (stepAt t t.«at»).2 = true := by
+    cases h : (stepAt t t.«at»).2
+    · exact absurd ⟨t, ht, hw, h⟩ hoff
+    · rfl
+  refine ⟨ht, (held_iff _ t).2 ?_⟩
+  have hF : Framed s (migrateWaits s) := ⟨s.owed, _, _, rfl⟩
+  by_cases hh : ∃ w ∈ s.agentWaiters, HeldBy s t w
+  · obtain ⟨w, hw', hh⟩ := hh
+    exact ⟨w, List.mem_append_left _ hw', (heldBy_framed hF t w).2 hh⟩
+  · have hl : legacyAt s t = true := by
+      simp only [legacyAt, hw.1, hw.2, hst, beq_self_eq_true, Bool.true_and, Bool.not_eq_true',
+        List.any_eq_false]
+      exact fun w hw' hhw => hh ⟨w, hw', of_decide_eq_true hhw⟩
+    refine ⟨migratedWait s t (s.lastEffect + 1) 0,
+      List.mem_append_right _ (List.mem_map.2 ⟨t, List.mem_filter.2 ⟨ht, hl⟩, rfl⟩), ?_⟩
+    have hm : MigratedHold (migrateWaits s) t (migratedWait (migrateWaits s) t (s.lastEffect + 1) 0) :=
+      migratedWait_hold _ t 0 h0 (Int64.le_refl _)
+    exact migrated_heldBy (s := migrateWaits s) hN ht hw hst hm
+
 /-! ## The hand-on releases the start -/
 
 /-- The `Close` `started` of the held start at index `j` of `B` that a start from `B` emits first. -/
@@ -320,6 +406,8 @@ theorem migrated_released (s : State) (at' : Core.Time) (hN : (s.tasks.map (·.i
 #guard_msgs in #print axioms migratedWait_hold
 /-- info: 'Workflow.LegacyWaits.migrated_backed' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms migrated_backed
+/-- info: 'Workflow.LegacyWaits.migrate_keeps' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms migrate_keeps
 /-- info: 'Workflow.LegacyWaits.migrated_no_loop' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms migrated_no_loop
 /-- info: 'Workflow.LegacyWaits.migrated_released' depends on axioms: [propext, Classical.choice, Quot.sound] -/

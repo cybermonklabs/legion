@@ -14,10 +14,12 @@ contract excludes.
 - `two_case`: two migrated waits on one agent, in task order: the first fact releases the first; a second fact
   releases nothing while the first holds the agent.
 - `kept_case`: no loop: the reconciling pass of an agent-available fact keeps the migrated start as it is.
-- `retro_case`: a retro's wait at no step of its line, which the migration clears: the task stands unstarted, and the
-  state meets the contract; held at place 0 instead, it does not.
-- `retro_cleared_stuck` and `retro_held_released`: a finding on the migration's (B): a retro its line holds, cleared,
-  is never moved and keeps its agent; held as (A) holds a step's wait, the agent-available fact releases it.
+- `retro_case`: a retro's wait the loader reads at place 0 (beside the merge), which the migration refuses
+  (`WaitOffLine`): the contract excludes it, and held at place 0 instead it is neither migrated nor backed.
+- `retro_held_released`: a retro's wait at a place its line holds (`after(Retro)`), migrated as a step's wait is
+  (`migrateWaits`), role `implementer` and the last implementation step's claim, or the owner's architect's where the
+  owner does the retro: the contract holds and the agent-available fact releases it. It is the control of the cleared
+  retro (`Faults/LegacyWaitUnconverted.lean`, `retro_cleared_stuck`).
 -/
 
 namespace Workflow.LegacyWaitsTable
@@ -62,8 +64,7 @@ def retro : State := base [{ x with state := TaskDone }, r] []
 def freeM : State := migrate free [migratedWait free y 41 100] 41
 def busyM : State := migrate busy [migratedWait busy y 41 100] 41
 def twoM : State := migrate two [migratedWait two w 41 100, migratedWait two y 42 100] 42
-def retroM : State := base [{ x with state := TaskDone }, { r with wait := "" }] []
-/-- The retro's wait held at place 0 instead of cleared. -/
+/-- The retro's wait held at place 0 instead of refused. -/
 def retroHeld : State := migrate retro [migratedWait retro r 41 100] 41
 
 def avail : Event := NewAgentAvailable 600 3
@@ -118,58 +119,60 @@ theorem kept_case :
     (reconciled freeM 600).s.agentWaiters = freeM.agentWaiters ∧ (reconciled freeM 600).effects = [] := by
   decide +kernel
 
-/-- A retro's wait at no step of its line: cleared, the task stands unstarted and the state meets the contract; held at
-place 0, the state meets neither the contract nor `backed`. -/
+/-- A retro's wait at place 0, beside the merge: the migration refuses it (`WaitOffLine`), and the contract excludes
+it; held at place 0, the state meets neither the contract nor `backed`. -/
 theorem retro_case :
-    ¬ Migrated retro ∧ Migrated retroM ∧ Backed retroM ∧
-      taskWaits retroM = [("x", "done", ""), ("r", "running", "")] ∧ ¬ Migrated retroHeld ∧ ¬ Backed retroHeld := by
+    WaitOffLine retro ∧ ¬ Migrated retro ∧ ¬ Migrated retroHeld ∧ ¬ Backed retroHeld := by
   decide +kernel
 
-/-! ### A retro at a place its line holds (finding on LW-MIG's (B), `up.sql:124-129` at a56b9307)
+/-! ### A retro at a place its line holds
 
-The migration clears the wait of every row at no step: a retro, a merge, or past its plan's steps. A merge and a
-position past the steps never held a legacy wait (the old `waitForAgent` named no agent there: `record.StepOfPlace`
-names a step for `PlaceStep` and `PlaceRetro` alone, `record/plan.go:814-819` on main). A retro did, and where its
-line walks the retro after its steps, the loader gives it a place its line holds (`line.go:84-85`, `after(Retro)`).
-Cleared, that task runs at its retro waiting for nothing, with no run and no owed start: no agent-available fact, settle
-or start work point moves it, and it keeps its agent from every other task. Held instead as (A) holds a step's wait,
-at that place with the retro's role, the agent-available fact releases it. -/
+The old `waitForAgent` wrote a retro's wait naming the last implementation step's agent (`record.StepOfPlace`,
+`record/plan.go:814-819` on main), and where its line walks the retro after its steps the loader gives it a place its
+line holds (`line.go:84-85`, `after(Retro)`). The migration holds its start there, as it holds a step's (LEGION
+20:37Z), with the loader's role `implementer` (`record.PlaceRole`, `record/record_running.go:302-303`) and the claim
+`claimOf` gives: the last implementation step's, or the owner's architect's where the owner does the retro. -/
 
 def retroStep : LineStep :=
   { (default : LineStep) with phase := Retro, role := Implementer, claim := "LEG-7/i", agent := "i" }
 
-/-- Task `c` at its retro, place 2, which its line holds; its wait cleared as (B) clears it. -/
+/-- Task `c` at its retro, place 2, which its line holds. -/
 def c : Task :=
   { (default : Task) with id := "c", line := [implStep, retroStep], «at» := 2, state := TaskRunning }
 /-- Task `q` at its implementation step, whose agent `i` the retro names too. -/
 def q : Task :=
   { (default : Task) with id := "q", line := [implStep], «at» := 1, state := TaskRunning }
 
-def retroCleared : State :=
+/-- The retro's wait as the release before #10082 left it, and the same where the owner does the retro. -/
+def retroLegacy : State :=
   { (default : State) with
-    issue := "LEG-7", tree := "LEG-7", generation := 3, owner := "LEG-7/architect", tasks := [c], lastEffect := 40 }
-/-- The same retro, its wait held as (A) holds a step's, at its core place with the retro's role. -/
-def retroHeldAtPlace : State :=
-  migrate { retroCleared with tasks := [{ c with wait := WaitAgent }] }
-    [migratedWait retroCleared { c with wait := WaitAgent } 41 100] 41
+    issue := "LEG-7", tree := "LEG-7", generation := 3, owner := "LEG-7/architect", ownArchitect := "LEG-7/architect",
+    tasks := [{ c with wait := WaitAgent }], lastEffect := 40 }
+def ownerRetroLegacy : State := { retroLegacy with tasks := [{ c with wait := WaitAgent, ownersRetro := true }] }
+
+/-- The retro's wait migrated as a step's wait is: held at its place with the retro's role. -/
+def retroHeldAtPlace : State := migrateWaits retroLegacy
+def ownerRetroHeldAtPlace : State := migrateWaits ownerRetroLegacy
 
 def startPoint : Event :=
   { (default : Event) with
     kind := EventWorkPoint, «at» := 600, point := { kind := "start", subject := "LEG-7/c/2/implementer/agent-wait", episode := 41 } }
 
-/-- The finding: the cleared retro meets the contract and is backed, yet no agent-available fact, settle or start work
-point moves it or emits anything, and it keeps its agent from another task's start. -/
-theorem retro_cleared_stuck :
-    Migrated retroCleared ∧ Backed retroCleared ∧ isStepPlace c 2 = false ∧ (stepAt c 2).2 = true ∧
-      step retroCleared avail = (retroCleared, []) ∧ step retroCleared (NewSettle 600) = (retroCleared, []) ∧
-      step retroCleared startPoint = (retroCleared, []) ∧ agentBusy retroCleared q implStep "LEG-7/i" = true := by
-  decide +kernel
+/-- Each held start's role and claim. -/
+def holds (s : State) : List (String × String) := s.agentWaiters.map fun w => (w.role, w.claim)
 
-/-- The route: held at its place as (A) holds a step's wait, the retro meets the contract and the agent-available fact
-releases it, owing its start. -/
+/-- The control: the retro at a place its line holds is not refused; migrated, it meets the contract with the retro's
+role and claim, the owner's architect's where the owner does the retro, and the agent-available fact releases it,
+owing its start. -/
 theorem retro_held_released :
-    Migrated retroHeldAtPlace ∧ Backed retroHeldAtPlace ∧
+    ¬ WaitOffLine retroLegacy ∧ ¬ Migrated retroLegacy ∧ Migrated retroHeldAtPlace ∧ Backed retroHeldAtPlace ∧
+      holds retroHeldAtPlace = [("implementer", "LEG-7/i")] ∧
       kinds (step retroHeldAtPlace avail) =
+        [("close", "LEG-7/c/2/implementer/agent-wait", "started"), ("owe_task", "c", ""),
+          ("open", "LEG-7/c/2/implementer/1", "")] ∧
+      ¬ WaitOffLine ownerRetroLegacy ∧ Migrated ownerRetroHeldAtPlace ∧ Backed ownerRetroHeldAtPlace ∧
+      holds ownerRetroHeldAtPlace = [("implementer", "LEG-7/architect")] ∧
+      kinds (step ownerRetroHeldAtPlace avail) =
         [("close", "LEG-7/c/2/implementer/agent-wait", "started"), ("owe_task", "c", ""),
           ("open", "LEG-7/c/2/implementer/1", "")] := by
   decide +kernel
@@ -184,8 +187,6 @@ theorem retro_held_released :
 #guard_msgs in #print axioms kept_case
 /-- info: 'Workflow.LegacyWaitsTable.retro_case' depends on axioms: [propext, Quot.sound] -/
 #guard_msgs in #print axioms retro_case
-/-- info: 'Workflow.LegacyWaitsTable.retro_cleared_stuck' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms retro_cleared_stuck
 /-- info: 'Workflow.LegacyWaitsTable.retro_held_released' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms retro_held_released
 
