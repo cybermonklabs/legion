@@ -345,7 +345,7 @@ const issuePriorityAskedV2 = `(cardinality($7::smallint[]) > 0 or $8::boolean) a
 //
 // Each arm is gated by subqueries that name no column, so the planner makes them one-time filters
 // and a statement reads one arm: the others, and the walks' terms they alone read, read nothing.
-var issueChainFilterTermsV2Stored = issueAdvancesFilterTermsNamed(advancesLiveNow, issueSeenV2("$19"), "advancing_walk", "advances_originating_walk") + `, ` +
+var issueChainFilterTermsV2Stored = issueAdvancesFilterTermsNamed(advancesLiveNow, false, issueSeenV2("$19"), "advancing_walk", "advances_originating_walk") + `, ` +
 	refs.IssueInheritingDescentSeen("priority_descent", issueSeenV2("$19"), issuePriorityDescentSeedV2+` and c.project_key = any(`+v2ProjectsOfReader(true)+`)`) + `, priority_inherited_walk as (
 		select key, level as priority from priority_descent where depth > 0
 	), advances_tainted as (

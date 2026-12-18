@@ -870,8 +870,10 @@ const advancesLiveNow = `priority_nodes n on n.kind = '` + prioritystore.KindPri
 
 // issueAdvancesFilterTermsAtCut are issueAdvancesFilterTerms for a read at a cut (asof): the
 // priority of a relation is live when it was live at the cut (prioritiesLiveAtCutTerm), which the
-// statement defines before these terms.
-var issueAdvancesFilterTermsAtCut = issueAdvancesFilterTermsJoining(`priorities_live_at_cut n on n.id = newest.to_id`, nil)
+// statement defines before these terms, and the walk steps into children through the issues
+// shadow (issueAdvancesFilterTermsNamed's atCut).
+var issueAdvancesFilterTermsAtCut = issueAdvancesFilterTermsNamed(`priorities_live_at_cut n on n.id = newest.to_id`, true, nil,
+	"advancing", "advances_originating")
 
 // issueAdvancesFilterTermsJoining writes issueAdvancesFilterTerms with live, the join of the
 // priority that a relation names (newest.to_id) to a live priority, aliased n, and seen, the
@@ -884,18 +886,27 @@ var issueAdvancesFilterTermsAtCut = issueAdvancesFilterTermsJoining(`priorities_
 // carries a named priority from above, and the plan made for the request's values sorts and groups
 // the named priorities' relations alone rather than every relation of the corpus.
 func issueAdvancesFilterTermsJoining(live string, seen func(alias string) string) string {
-	return issueAdvancesFilterTermsNamed(live, seen, "advancing", "advances_originating")
+	return issueAdvancesFilterTermsNamed(live, false, seen, "advancing", "advances_originating")
 }
 
 // issueAdvancesFilterTermsNamed is issueAdvancesFilterTermsJoining whose two answers are the terms
 // named advancing and originating: /api/v2's stored texts read the walk as one of three answers
-// of each term the filter tests (issueChainFilterTermsV2Stored).
-func issueAdvancesFilterTermsNamed(live string, seen func(alias string) string, advancing, originating string) string {
+// of each term the filter tests (issueChainFilterTermsV2Stored). atCut writes the walk for a read
+// at a cut, where `issues` is the issues shadow, which Postgres inlines wherever the statement
+// names it (asof.Shadows): a scan of every issue, each read from its events. There the walk joins
+// the shadow to the issues it holds, which Postgres reads once for each level of the walk. The
+// fenced lookup of the present (refs.IssueChildrenLateral), which reads one walked issue's children
+// through issues_parent_key, would read the whole shadow again for each issue the walk holds.
+func issueAdvancesFilterTermsNamed(live string, atCut bool, seen func(alias string) string, advancing, originating string) string {
 	seedJoin, seedSeen, childSeen := "", "", ""
 	narrow := `and (cardinality($11::text[]) > 0 or $12::boolean or $13::boolean)`
 	if seen != nil {
 		seedJoin, seedSeen, childSeen = ` join issues si on si.key = s.key`, ` and `+seen("si"), ` and `+seen("c")
 		narrow = `and (t.to_id = any($11::text[]) or $12::boolean or $13::boolean)`
+	}
+	children := refs.IssueChildrenLateral("c", "a.key")
+	if atCut {
+		children = `join issues c on c.parent_key = a.key`
 	}
 	return `advances_relations as (
 		select newest.from_id as key, newest.to_id as priority
@@ -912,7 +923,7 @@ func issueAdvancesFilterTermsNamed(live string, seen func(alias string) string, 
 		select s.key, s.named, 0 as depth from advances_stated s` + seedJoin + ` where not $15::boolean and (s.named or $12::boolean or $13::boolean)` + seedSeen + `
 		union all
 		select c.key, a.named, a.depth + 1
-		from advances_spread a ` + refs.IssueChildrenLateral("c", "a.key") + `
+		from advances_spread a ` + children + `
 		where a.depth < ` + parentDepthCapSQL + childSeen + `
 	), ` + advancing + ` as (
 		select key, bool_or(named) as named from advances_spread group by key

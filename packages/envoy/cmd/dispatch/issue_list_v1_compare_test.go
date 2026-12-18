@@ -366,6 +366,12 @@ func v1CompareMatrix(f v1Fixture) []v1CompareCase {
 		v1Query("project", c.LargestProject, "status", "todo", "limit", "20", "offset", "20"))
 	add("page: route_status no_holder, cut after the roster's read", v1Query("route_status", "no_holder", "limit", "2", "offset", "1"))
 
+	add("order rank, across projects", v1Query("order", "rank"))
+	add("order rank: the second page of 50 in the largest project",
+		v1Query("project", c.LargestProject, "order", "rank", "limit", strconv.Itoa(page), "offset", strconv.Itoa(page)))
+	add("order status, the default named", v1Query("order", "status"))
+	add("order: a value it does not take", v1Query("order", "nope"))
+
 	quiet := fmt.Sprintf("the children of %s, %d open issues and none routed", f.quietParent, f.quietOpen)
 	for _, status := range []string{"live", "holder_unresponsive", "no_holder"} {
 		down("route_status "+status+", the roster down, over a list with a routed issue", v1Query("route_status", status))
