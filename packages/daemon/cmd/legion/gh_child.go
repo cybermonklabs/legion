@@ -11,7 +11,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghroute"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
-	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
 // ghChildEnviron is the environment `legion gh` runs gh with, and the git this command runs to
@@ -92,7 +91,9 @@ var ghChildTestEnviron []string
 //     and ghroute.TargetOf routes by, so gh must read the one this command was routed for;
 //   - GH_TOKEN and GITHUB_TOKEN, which ghroute.TargetOf refuses for every call but the guard's own
 //     visibility read, which runs with the caller's token (ghVisibilityRead), as the shared check's
-//     fork-parent lookup does (answerParentLookup);
+//     fork-parent lookup does (answerParentLookup); that read drops both first where
+//     leakguard.VisibilityTokenOf answers DirectoryToken (ghGuardReadEnviron), and keeps both
+//     otherwise;
 //   - NO_COLOR, CLICOLOR, CLICOLOR_FORCE, COLORTERM, GLAMOUR_STYLE, GH_MDWIDTH and
 //     GH_SPINNER_DISABLED, how gh prints (go-gh pkg/term/env.go:162-173, cli
 //     pkg/markdown/markdown.go:20, internal/ghcmd/cmd.go:390);
@@ -154,8 +155,7 @@ var ghChildNames = map[string]bool{
 	"GIT_TERMINAL_PROMPT": true,
 	"GIT_AUTHOR_NAME":     true, "GIT_AUTHOR_EMAIL": true, "GIT_COMMITTER_NAME": true, "GIT_COMMITTER_EMAIL": true,
 	"LEGION_GH_PATH": true, "LEGION_GH_OWNERS_DIR": true,
-	ghconfig.SessionRESTBudgetVariable: true,
-	leakguard.CheckVar:                 true, leakguard.CheckerVar: true, leakguard.BytecodeCheckerVar: true, leakguard.RulesFileVar: true, wrappedGitAt: true,
+	leakguard.CheckVar: true, leakguard.CheckerVar: true, leakguard.BytecodeCheckerVar: true, leakguard.RulesFileVar: true, wrappedGitAt: true,
 	"LEGION_ROLE": true, "LEGION_ISSUE": true,
 	"DISPATCH_HOST": true, "DISPATCH_SESSION_ID": true, "ENVOY_SESSION_ID": true,
 	"CLAUDE_CODE_SESSION_ID": true, "CLAUDE_CODE_CHILD_SESSION": true,
@@ -195,15 +195,13 @@ var ghForcedGitConfig = [][2]string{
 // caller's GIT_CONFIG_KEY_<n>/GIT_CONFIG_VALUE_<n> pairs, only those that are one of the pairs the
 // runtime itself sets (sandbox.GitConfigPairs: github.com's credential helper reset and set to
 // `legion git-credential`, useHttpPath, core.fsmonitor, core.hooksPath and the four pack settings
-// of workspace.PackWindowConfig) or one of a reviewer's (workspace.ReviewGitConfig: core.fsmonitor
-// false, core.hooksPath /dev/null, gc.auto 0 and maintenance.auto false), key and value alike, in
-// the caller's order, then ghForcedGitConfig. A reviewer's gh runs git in the reviewer's own clone,
-// a fetch for `gh pr checkout` among them, and that git reads the reviewer's pairs as the
-// reviewer's own git does, so it starts no automatic maintenance there either. Any other pair the
-// caller names (an http.proxy, an http.sslCAInfo, an http.sslVerify, a url.<base>.insteadOf, an
-// include.path, another credential helper, a core.sshCommand or core.gitProxy) is dropped,
-// whatever its case or URL scope. A count that is no count, and a pair with a half missing, are
-// dropped too; withGitHubUseHTTPPath then adds its own entry after these.
+// of workspace.PackWindowConfig), key and value alike, in the caller's order, then
+// ghForcedGitConfig. Automatic maintenance stays disabled by the shared clone's persisted
+// configuration. Any other pair the caller names (an http.proxy, an http.sslCAInfo, an
+// http.sslVerify, a url.<base>.insteadOf, an include.path, another credential helper, a
+// core.sshCommand or core.gitProxy) is dropped, whatever its case or URL scope. A count that is no
+// count, and a pair with a half missing, are dropped too; withGitHubUseHTTPPath then adds its own
+// entry after these.
 func ghChildGitConfig(environ []string) []string {
 	env := map[string]string{}
 	for _, pair := range environ {
@@ -213,7 +211,7 @@ func ghChildGitConfig(environ []string) []string {
 	}
 	var pairs [][2]string
 	if count, err := strconv.Atoi(env["GIT_CONFIG_COUNT"]); err == nil {
-		allowed := slices.Concat(sandbox.GitConfigPairs(), workspace.ReviewGitConfig())
+		allowed := sandbox.GitConfigPairs()
 		// A count past the variables the environment holds names pairs that are not there.
 		for i := range min(count, len(environ)) {
 			key, hasKey := env["GIT_CONFIG_KEY_"+strconv.Itoa(i)]

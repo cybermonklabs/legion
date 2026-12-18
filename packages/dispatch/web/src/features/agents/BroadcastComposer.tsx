@@ -1,6 +1,6 @@
 import { DELIVERY_CAPABILITIES } from "@legion/contracts/dispatch-api-constants";
 import { dispatchWritingBox } from "@legion/contracts/dispatch-writing-boxes";
-import { type ReactNode, useId, useRef, useState } from "react";
+import { type ReactNode, type Ref, useId, useRef, useState } from "react";
 
 import type { Agent, MessageDeliveryMode } from "../../api/types";
 import { CappedGroup, LAYOUT_GROUP_MAX } from "../../components/CappedGroup";
@@ -19,7 +19,7 @@ import {
   textPrimaryOnCanvas,
 } from "../../theme/shell-classes";
 import { capabilityLabel, deliveryMode } from "../conversation/delivery";
-import { MentionField } from "../conversation/MentionField";
+import { MentionField, type MentionFieldHandle } from "../conversation/MentionField";
 import { AgentName, type AgentPart, AgentParts, useAgentText } from "../refs/AgentName";
 import { NARROW_OR_SHORT_VIEWPORT_QUERY, useMediaQuery } from "../shell/useDialog";
 import {
@@ -83,6 +83,7 @@ export function BroadcastComposer({
   body,
   chosenOpen: pageChosenOpen,
   delivery,
+  fieldRef,
   held = false,
   issuePicker,
   mode,
@@ -98,6 +99,8 @@ export function BroadcastComposer({
   /** Whether the reader opened the recipients past their "+N"; the page holds it. */
   chosenOpen?: boolean;
   delivery: MessageDeliveryMode;
+  /** The host's handle on the message box (`BroadcastComposition.field`). */
+  fieldRef?: Ref<MentionFieldHandle | null>;
   /** Holds Send by `aria-disabled` while the host's send is out, rather than disabling it, so the
    *  button the reader pressed keeps the focus (`RefusableButton`'s `busy`); the message box, the
    *  mode and the recipients' chips are held with it, so what is shown is what went out. */
@@ -155,7 +158,8 @@ export function BroadcastComposer({
     ]),
     ` ${asideOnly.length > 1 ? "do" : "does"} not advertise BTW.`,
   ];
-  const text = useAgentText();
+  // Refusal parts name only excluded selections; every selected session is named below.
+  const text = useAgentText(selected);
   // The server counts the `session_ids` it is sent - these recipients - against the shared limit
   // and refuses a send over it; saying so before Send saves the round trip. The notice line is
   // Send's reason when it refuses for the limit or for nobody to reach; otherwise it still bears
@@ -204,6 +208,45 @@ export function BroadcastComposer({
   // The notice is a warning when it refuses Send or names an excluded agent; a notice that is
   // only the Not confirmed line is context, as the mode's own line is.
   const noticeWarns = sendState.refusalOnNotice || hasExclusions;
+  // A notice that is only the Not confirmed line leaves room for why the selection goes as an
+  // Aside; the limit and the Excluded line take the slot themselves.
+  const noticeTakesAside = !sendState.refusalOnNotice && !hasExclusions && asideOnly.length > 0;
+  // On a narrow or short screen the notice slot scrolls, and Firefox makes a box that scrolls a
+  // Tab stop of its own, as every engine does for one that holds no control. A line that names an
+  // agent takes no stop (-1): each agent it names is a link (`AgentName`), the Tab stop that
+  // brings that part of the line into view, and the arrow keys scroll the line from it. A line of
+  // words alone, as the recipient limit's is, keeps the stop, the one way a keyboard reader
+  // scrolls it, as a region named for what it holds. The name is on a box around the words and
+  // never on the words `noticeId` names, which describe Send: named, they would be read as their
+  // name in place of their words.
+  const noticeNamesAgent =
+    noticeTakesAside || sendState.notice?.some((part) => typeof part !== "string") === true;
+  const noticeClass = `${composerLineLayout} ${noticeWarns ? dangerText : textMutedOnSurface}`;
+  const notice =
+    sendState.notice === null ? (
+      asideOnly.length > 0 ? (
+        // The Aside line names each agent it is about, a link each: no stop of its own (above).
+        <p className={`${composerLineLayout} ${textMutedOnSurface}`} tabIndex={-1}>
+          <AgentParts parts={asideLine} />
+        </p>
+      ) : null
+    ) : noticeNamesAgent ? (
+      <p className={noticeClass} id={noticeId} tabIndex={-1}>
+        <AgentParts parts={sendState.notice} />
+        {noticeTakesAside ? (
+          <>
+            {" "}
+            <AgentParts parts={asideLine} />
+          </>
+        ) : null}
+      </p>
+    ) : (
+      <section aria-label="Notice for this send" className={noticeClass}>
+        <p id={noticeId}>
+          <AgentParts parts={sendState.notice} />
+        </p>
+      </section>
+    );
   const chipOnOneLine = compact && !chosenOpen;
   // On a narrow or short screen the heading shares its line and ends in an ellipsis, so its
   // whole words are its title too.
@@ -302,6 +345,7 @@ export function BroadcastComposer({
       <MentionField
         body={body}
         className="text-sm narrow-or-short:mt-0 narrow-or-short:max-h-32 narrow-or-short:min-h-16! narrow-or-short:field-sizing-content short:max-h-16"
+        fieldRef={fieldRef}
         held={held}
         issueKey={isBroadcast ? undefined : mode.issueKey}
         label="Broadcast message"
@@ -317,26 +361,7 @@ export function BroadcastComposer({
         rows={3}
         writing={dispatchWritingBox("broadcast", isBroadcast ? "broadcast" : "comment")}
       />
-      {sendState.notice !== null ? (
-        <p
-          className={`${composerLineLayout} ${noticeWarns ? dangerText : textMutedOnSurface}`}
-          id={noticeId}
-        >
-          <AgentParts parts={sendState.notice} />
-          {/* A notice that is only the Not confirmed line leaves room for why the selection goes
-              as an Aside; the limit and the Excluded line take the slot themselves. */}
-          {!sendState.refusalOnNotice && !hasExclusions && asideOnly.length > 0 ? (
-            <>
-              {" "}
-              <AgentParts parts={asideLine} />
-            </>
-          ) : null}
-        </p>
-      ) : asideOnly.length > 0 ? (
-        <p className={`${composerLineLayout} ${textMutedOnSurface}`}>
-          <AgentParts parts={asideLine} />
-        </p>
-      ) : null}
+      {notice}
       <RefusableButton
         busy={held ? "Sending…" : undefined}
         className="mt-2 narrow-or-short:order-2 narrow-or-short:col-start-3 narrow-or-short:mt-0 narrow-or-short:justify-self-end short:col-start-4"

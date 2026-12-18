@@ -22,16 +22,16 @@
 # TestIdleReleaseAndWake/TheHookPromptsOfAReleasedRoleReachItsWokenSessionOnce
 # (packages/daemon/internal/daemon/idle_release_just_released_test.go). The test builds the
 # listener from the packages/envoy of the checkout that LEGION_E2E_REPO_ROOT names, or else of the
-# checkout it runs in (packages/daemon/internal/testbuild's RootEnv), so each case picks its
-# listener with that variable alone.
+# checkout it runs in (packages/daemon/internal/testbuild's RootEnv). When using this checkout's
+# listener with older tests, the archived rig provisions its own NATS before starting it.
 #
 # LEGION_TEST_PG_DSN is required and must name a loopback host: the test creates and drops
 # databases there, and lib/loopback-dsn.sh's require_loopback_env refuses any other host with exit
 # 2 before the run takes or builds anything. The test is skipped without it, and a skipped test is
 # never read as a pass or a loss: each case reads the subtest's own `--- PASS` or `--- FAIL` line.
-# By default the test starts its nats-server as a container, so Docker must answer. A run with
-# its own JetStream server may instead set LEGION_TEST_NATS_URL and LEGION_TEST_NATS_MONITOR_URL
-# to its loopback sockets. The test empties that server's streams.
+# LEGION_TEST_NATS_URL and LEGION_TEST_NATS_MONITOR_URL are required and name a loopback JetStream
+# nats-server 2.15.3 or later, since outside Bazel no nats_jetstream service gives
+# packages/daemon/internal/testnats a server. The test empties that server's streams.
 # Each case writes its `go test -v` output under TMPDIR; a failed run keeps the work directory.
 #
 # The three cases, in the order the run makes them:
@@ -134,6 +134,32 @@ cleanup() {
 }
 trap cleanup EXIT
 
+# The base-only control runs unmodified. Before a mixed run, give an older archived rig the same
+# provisioning step as the current rig. Its EnvoyBinary builds fixturebuckets from this checkout
+# through LEGION_E2E_REPO_ROOT, and the rig passes the URL of the server it just started or reset.
+provision_in_archived_rig() {
+  local rig=packages/daemon/internal/daemon/idle_rig_listener_test.go
+  if grep -Fxq $'\ttestbuild.ProvisionFixtureBuckets(t, natsURL)' "$work/base/$rig"; then
+    return
+  fi
+  GIT_CEILING_DIRECTORIES=$work git -C "$work/base" apply - <<'PATCH' ||
+diff --git a/packages/daemon/internal/daemon/idle_rig_listener_test.go b/packages/daemon/internal/daemon/idle_rig_listener_test.go
+--- a/packages/daemon/internal/daemon/idle_rig_listener_test.go
++++ b/packages/daemon/internal/daemon/idle_rig_listener_test.go
+@@ -47,5 +47,9 @@
+ 	t.Helper()
+ 	binary := testbuild.EnvoyBinary(t, "./cmd/listener")
++	provision := testbuild.EnvoyBinary(t, "./internal/testnats/cmd/fixturebuckets")
++	if output, err := exec.Command(provision, "-url", natsURL).CombinedOutput(); err != nil {
++		t.Fatalf("fixturebuckets could not provision %s: %v\n%s", natsURL, err, output)
++	}
+ 	// The listener's HOME is also where it runs, and the only path the test writes under it is
+ 	// the log below.
+ 	home := testtmp.Dir(t, "listener.log")
+PATCH
+    fail "could not add NATS provisioning to the archived idle listener rig"
+}
+
 # run_subtest TREE LISTENER LOG runs the subtest from TREE's packages/daemon with the listener
 # built from LISTENER's packages/envoy, writing `go test -v`'s output to LOG, and prints the
 # subtest's result:
@@ -172,6 +198,7 @@ is_loopback_nats_url() {
 
 run_legacy_case() {
   begin "legacy-$legacy_case"
+  provision_in_archived_rig
   local archived_tests="$work/base/packages/daemon/internal/daemon"
   local scenario="$archived_tests/idle_release_just_released_test.go"
   # Keep Git from discovering the current checkout if TMPDIR is inside it.
@@ -218,13 +245,13 @@ unset PGHOSTADDR PGSERVICE PGSERVICEFILE
 db_host=''
 require_loopback_env db_host LEGION_TEST_PG_DSN "this run creates and drops databases there" ||
   refuse "$db_host"
-for tool in go git tar grep; do
+# This checkout's rig makes its fixture repositories with jj (the this-build case), as the doc says.
+for tool in go git tar grep jj; do
   command -v "$tool" >/dev/null || refuse "no $tool on PATH"
 done
 case "${LEGION_TEST_NATS_URL:+set}:${LEGION_TEST_NATS_MONITOR_URL:+set}" in
   :)
-    command -v docker >/dev/null || refuse "no docker on PATH"
-    docker info >/dev/null 2>&1 || refuse "docker does not answer: the test starts its nats-server as a container"
+    refuse "set LEGION_TEST_NATS_URL and LEGION_TEST_NATS_MONITOR_URL to a loopback JetStream nats-server 2.15.3 or later: outside Bazel no nats_jetstream service gives the test one"
     ;;
   set:set)
     is_loopback_nats_url LEGION_TEST_NATS_URL nats ||
@@ -232,7 +259,7 @@ case "${LEGION_TEST_NATS_URL:+set}:${LEGION_TEST_NATS_MONITOR_URL:+set}" in
     is_loopback_nats_url LEGION_TEST_NATS_MONITOR_URL http ||
       refuse "LEGION_TEST_NATS_MONITOR_URL must be http://127.0.0.1:<port> or http://[::1]:<port>"
     ;;
-  *) refuse "set both LEGION_TEST_NATS_URL and LEGION_TEST_NATS_MONITOR_URL, or neither" ;;
+  *) refuse "set both LEGION_TEST_NATS_URL and LEGION_TEST_NATS_MONITOR_URL" ;;
 esac
 base_sha=$(git -C "$root" rev-parse --verify "$base_commit^{commit}" 2>/dev/null) ||
   refuse "--base-commit '$base_commit' names no commit of this repository"
@@ -267,6 +294,7 @@ note "the earlier daemon with the earlier listener: $result ($work/base-alone.lo
 pass
 
 begin earlier-daemon-loses
+provision_in_archived_rig
 result=$(run_subtest "$work/base" "$root" "$work/earlier-daemon-loses.log")
 note "the earlier daemon with this checkout's listener: $result ($work/earlier-daemon-loses.log)"
 [ "$result" = FAIL ] || fail "the earlier daemon's run against this checkout's listener did not fail ($result)"

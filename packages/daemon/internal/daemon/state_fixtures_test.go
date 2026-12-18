@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
@@ -172,11 +173,32 @@ func TestTheStateFixturesAreTheDaemonsCompositionOfTheirSeeds(t *testing.T) {
 		{name: "operator-claim", file: "state-operator-claim.json", seed: seedOperatorClaim},
 		{name: "last-pause", file: "state-last-pause.json", seed: seedLastPause},
 		{name: "controller-claim", file: "state-controller-claim.json", seed: seedDaemonController},
+		{name: "tasks", file: "state-tasks.json", seed: seedTaskState},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			s := newSeeding(t)
-			body, taken := apifixture.WithoutContractMarks(t, withNoSchemaVersion(t, s.served(tc.seed(s))), "daemon", "caller")
+			composed := tc.seed(s)
+			if tc.name == "populated" {
+				project, err := claim.ProjectToken(composed.cfg.Project)
+				s.must("the project token", err)
+				claims, err := s.st.EveryClaimOfProject(s.ctx, project)
+				s.must("the claims", err)
+				prepared := false
+				for _, c := range claims {
+					if c.Locator == nil || c.Locator.Sandbox == nil {
+						continue
+					}
+					hold := supervise.PodReplacementHold{Operation: "internal-preparation", Incarnation: c.Locator.Incarnation, PodUID: c.Locator.Sandbox.PodUID}
+					held, err := s.st.HoldPodReplacement(s.ctx, c.Token, supervise.PodRound(hold.PodUID), time.Time{}, hold)
+					s.must("the internal preparation", err)
+					prepared = prepared || held
+				}
+				if !prepared {
+					t.Fatal("the populated state has no prepared claim, so it cannot prove preparations stay off the wire")
+				}
+			}
+			body, taken := apifixture.WithoutContractMarks(t, withNoSchemaVersion(t, s.served(composed)), "daemon", "caller")
 			if own := api.DaemonAPIVersion(); !maps.Equal(taken, map[string]int{"daemon": own, "caller": own}) {
 				t.Fatalf("the state route marked the body %v, want the daemon and the caller mark both at %d, the marks of a caller at this daemon's own contract", taken, own)
 			}
@@ -242,9 +264,8 @@ func (s *seeding) served(c composition) []byte {
 	s.must("the project token of "+cfg.Project, err)
 	// What the boot reads of the store before it serves (openSupervision): the project's claims,
 	// each restored to a machine of its own, and its sessions' capability reports.
-	claims, err := s.st.Claims(s.ctx)
+	claims, err := s.st.EveryClaimOfProject(s.ctx, projectToken)
 	s.must("the claims", err)
-	claims = ofProject(claims, projectToken)
 	reports, err := s.st.CapabilityReports(s.ctx)
 	s.must("the capability reports", err)
 	clock := &heldClock{at: c.now}
@@ -287,7 +308,7 @@ func (s *seeding) served(c composition) []byte {
 	if cfg.DispatchURL != "" {
 		stateRun = stateTestRun
 	}
-	view := stateSource(cfg, s.st, records, c.startedAt, supervising, p, admission.ArchitectStallArms, nil, stateRun)
+	view := stateSource(cfg, s.st, records, c.startedAt, supervising, p, admission, nil, stateRun)
 	view.wakes = func() []supervise.WaitingWake { return c.wakes }
 	if c.dispatchTokens != nil {
 		if !cfg.DispatchTokenBroker {
@@ -296,12 +317,14 @@ func (s *seeding) served(c composition) []byte {
 		tokens := *c.dispatchTokens
 		view.dispatchTokens = func() sandbox.DispatchTokens { return tokens }
 	}
-	opts := api.Options{State: view, StateTransactions: s.st.Pool(), Steps: cfg.Gates.Steps(), Log: log}
+	opts := api.Options{State: view, StateTransactions: s.st.Pool(), Steps: cfg.Gates.Steps(), OperatorToken: testOperatorToken, Log: log}
 	if c.consumers != nil {
 		opts.ConsumerLag = func(context.Context) []intake.ConsumerLag { return c.consumers }
 	}
 	recorder := httptest.NewRecorder()
-	api.NewServer("127.0.0.1", 0, opts).Handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/legion/v1/state", nil))
+	request := httptest.NewRequest(http.MethodGet, "/legion/v1/state", nil)
+	request.Header.Set("Authorization", "Bearer "+testOperatorToken)
+	api.NewServer("127.0.0.1", 0, opts).Handler.ServeHTTP(recorder, request)
 	if recorder.Code != http.StatusOK {
 		s.t.Fatalf("GET /legion/v1/state = %d %s, want 200", recorder.Code, recorder.Body)
 	}
@@ -395,7 +418,7 @@ func newSeeding(t *testing.T) *seeding {
 // in runs write in one transaction of the store, as the workflow's own writes run (store.Transact).
 func (s *seeding) in(what string, write func(ctx context.Context, tx pgx.Tx) error) {
 	s.t.Helper()
-	if err := store.Transact(s.ctx, s.st.Pool(), write); err != nil {
+	if err := store.Transact(pg.InClass(s.ctx, pg.ClassFacts), s.st.Pool(), write); err != nil {
 		s.t.Fatalf("seed %s: %v", what, err)
 	}
 }
@@ -418,18 +441,15 @@ func (s *seeding) published(project string, at time.Time) {
 }
 
 // ranked seeds the last decision Dispatch returned for the fixture's waiting line and holders,
-// read for the line's keys in waiting, the first of which in the decision's line is first. The
-// fixtures' returned issues stand in one band, so the bands give them in the line's own order.
+// read for the line's keys in waiting, the first of which in the decision's line is first. Each
+// band lists its returned issues in the line's own order, which the decision must keep to stand
+// read for the line (record.RankDecision.CoversReturned).
 func (s *seeding) ranked(project string, readAt time.Time, first string, waiting []string, holders []record.RankHolder, bands ...record.RankBand) {
 	s.t.Helper()
-	var returned []string
-	for _, band := range bands {
-		returned = append(returned, band.Returned...)
-	}
 	s.in("the delivery rank decision", func(ctx context.Context, tx pgx.Tx) error {
 		return s.records.PutRankState(ctx, tx, project, record.RankState{Decision: &record.RankDecision{
 			Project: project, Setting: record.PriorityFirst, ReadAt: readAt, Bands: bands, First: first, Holders: holders,
-			Waiting: waiting, Returned: returned,
+			Waiting: waiting,
 		}})
 	})
 }
@@ -462,7 +482,8 @@ type recorded struct {
 	moved  time.Time
 }
 
-// putRecorded writes each of rs: the mirror row first, then the record and its movement.
+// putRecorded writes each of rs: the mirror row first, then the record standing at its Phase on
+// the rows the daemon computes it from (seedIssueAt), and its movement.
 func (s *seeding) putRecorded(rs ...recorded) {
 	s.t.Helper()
 	for _, r := range rs {
@@ -470,7 +491,7 @@ func (s *seeding) putRecorded(rs ...recorded) {
 			if err := s.records.PutDispatchIssue(ctx, tx, r.mirror); err != nil {
 				return err
 			}
-			if err := s.records.PutIssue(ctx, tx, r.issue); err != nil {
+			if _, err := seedIssueAt(ctx, tx, s.records, r.issue, r.issue.Phase); err != nil {
 				return err
 			}
 			return s.records.MarkIssueMoved(ctx, tx, r.issue.Key, r.moved)
@@ -510,6 +531,32 @@ func (s *seeding) claimAs(c supervise.Claim) supervise.Claim {
 		Role: c.Role, Generation: c.Generation, State: supervise.StateQueued})
 	s.must("the admission of claim "+string(c.Token), err)
 	c.TreeEpoch = admitted.TreeEpoch
+	return s.writeAdmitted(c)
+}
+
+// claimMovedTo writes c over the claim the store holds of its token (store.Store.ReadClaim), and
+// fails the test where the store holds none. It admits that stored claim as it stands, as the
+// daemon's revive admits it (supervise's revive), and then writes c as claimAs does, so the write
+// moves the claim from the state it stood in, as a decision of its machine does, and the claim
+// store dates that move (store's upsertClaim).
+func (s *seeding) claimMovedTo(c supervise.Claim) supervise.Claim {
+	s.t.Helper()
+	stored, held, err := s.st.ReadClaim(s.ctx, c.Token)
+	s.must("the read of claim "+string(c.Token), err)
+	if !held {
+		s.t.Fatalf("seed the move of claim %s: the store holds no such claim", c.Token)
+	}
+	admitted, err := s.st.AdmitClaim(s.ctx, stored)
+	s.must("the admission of claim "+string(c.Token), err)
+	c.TreeEpoch = admitted.TreeEpoch
+	return s.writeAdmitted(c)
+}
+
+// writeAdmitted writes c, a claim the store has admitted, as its machine last persisted it
+// (store.Store.PutClaim, or PutClaimAndDelivery where it holds a pending task), with the step the
+// stream last reported (store.Store.PutClaimStep), and answers c.
+func (s *seeding) writeAdmitted(c supervise.Claim) supervise.Claim {
+	s.t.Helper()
 	if pending := c.Pending; pending != nil {
 		c.Pending = nil
 		s.must("the claim "+string(c.Token)+" and its task", s.st.PutClaimAndDelivery(s.ctx, c, *pending))
@@ -533,8 +580,8 @@ func (s *seeding) claimAs(c supervise.Claim) supervise.Claim {
 // state dates a slot holder's `stopped` by (record.Store.HolderClaims), and for a claim the write
 // left in a start that has not reached its agent's ready, the moment its start began (the claim
 // store's starting_since, stamped the same way), which the state dates such a claim's `working` by
-// where nothing else of its start holds a time. A zero at leaves the row as claimAs wrote it, at
-// the wall clock.
+// alongside any pending task, start row or wake of its role. A zero at leaves the row as claimAs
+// wrote it, at the wall clock.
 func (s *seeding) claimAt(at time.Time, c supervise.Claim) supervise.Claim {
 	s.t.Helper()
 	c = s.claimAs(c)
@@ -550,7 +597,11 @@ func (s *seeding) claimAt(at time.Time, c supervise.Claim) supervise.Claim {
 }
 
 // enqueue queues payload for issue due at nextAt (record.Store.Enqueue), as the writer of that
-// row does, and answers the row's id.
+// row does, dates the row queued at nextAt, and answers the row's id. The outbox stamps a row's
+// created_at with Postgres's now(), and the slots reading dates a working holder by the queued
+// time of each start of its roles (record.Store.HolderClaims), so a seed's start row dated so
+// would put the wall clock into the state; the row's created_at is written at nextAt instead, as
+// claimAt dates a claim.
 func (s *seeding) enqueue(issue string, payload record.OutboxPayload, nextAt time.Time) int64 {
 	s.t.Helper()
 	row, err := record.NewOutboxRow(issue, payload, nextAt)
@@ -561,6 +612,9 @@ func (s *seeding) enqueue(issue string, payload record.OutboxPayload, nextAt tim
 		id, err = s.records.EnqueueID(ctx, tx, row)
 		return err
 	})
+	if _, err := s.st.Pool().Exec(s.ctx, `update outbox set created_at = $2 where id = $1`, id, nextAt); err != nil {
+		s.t.Fatalf("date the outbox row %d of %s queued at %s: %v", id, issue, nextAt, err)
+	}
 	return id
 }
 

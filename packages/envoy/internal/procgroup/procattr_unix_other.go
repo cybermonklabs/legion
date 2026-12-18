@@ -2,11 +2,14 @@
 
 package procgroup
 
-import "syscall"
+import (
+	"os/exec"
+	"syscall"
+)
 
-// procAttr starts a child in a process group of its own (Prepare). These platforms have no
-// parent-death signal, so a child still running when its parent ends by a SIGKILL runs on until it
-// ends by itself.
-func procAttr() *syscall.SysProcAttr {
+// procAttr prepares cmd to start in a process group of its own (Prepare). These platforms have no
+// parent-death signal, so cmd runs unsupervised and a child still running when its parent ends by
+// a SIGKILL runs on until it ends by itself.
+func procAttr(*exec.Cmd) *syscall.SysProcAttr {
 	return &syscall.SysProcAttr{Setpgid: true}
 }

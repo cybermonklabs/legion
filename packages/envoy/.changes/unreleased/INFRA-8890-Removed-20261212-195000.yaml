@@ -1,0 +1,19 @@
+kind: Removed
+body: |-
+  envoy-infra's `aws:Dispatch` runs no pre-deploy census. The census task it ran before the service
+  moved to a new image, `envoy-dispatch census`, exits 2 on every Dispatch image that no longer has
+  the census, so each apply that ran it failed and the service did not move. The input
+  `censusReportOnly` and the output `censusReport` are removed: a program that sets the input or
+  exports the output drops it when it moves to this release. Apart from that, every stack whose
+  `startService` is true, the default, deletes `<N>-census`, `<N>-census-task` and
+  `<N>-census-log-group` at its first apply of this release, the log group with its logs, whatever its
+  program sets or exports; a stack with `startService` false holds none of them. To keep those logs,
+  apply once before the upgrade, on the release the stack runs, with a resource transform that sets
+  `retainOnDelete` only on the child named `<N>-census-log-group` of type
+  `aws:cloudwatch/logGroup:LogGroup` and leaves every other resource unchanged; the upgrade then
+  takes the log group out of the stack's state and leaves it, with its logs, in CloudWatch. Do not
+  set `retainOnDelete` on the component: Pulumi passes it to every child, so the census task, the
+  census Command and each resource a later change replaces would stay in AWS.
+time: 2026-12-12T19:50:00Z
+custom:
+  Issue: INFRA-8890

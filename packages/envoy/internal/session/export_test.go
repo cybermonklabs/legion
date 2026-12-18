@@ -18,11 +18,6 @@ func withSessionFakeClock(c envoyclock.Clock) SessionRegistryOption {
 	}
 }
 
-// withKnownSessionTimers sets the store's retry timers without changing its record timestamps.
-func withKnownSessionTimers(c envoyclock.Clock) KnownSessionsOption {
-	return func(o *knownSessionsOpts) { o.clock = c }
-}
-
 // withKnownSessionRetry shortens the waits between the background repair's attempts, so a test
 // meets the attempt that repairs the store without waiting out the production schedule
 // (knownBucketRetryFirst, knownBucketRetryMax). It is test-only: no deployment changes them.

@@ -8,6 +8,8 @@ import {
   setMachineLogins,
   setSignIns,
 } from "./fake-broker-helpers";
+import { answerTo, keyedWrite } from "./keyed-writes";
+import { expectColumnFills } from "./layout-check";
 import { expect, type Locator, type Page, test } from "./test";
 import { asUser, withAlice } from "./users";
 
@@ -175,6 +177,13 @@ test("the machine-login page finds a pending login by its typed code and Approve
 
     await page.goto("/credentials/machine");
     const code = page.getByLabel("Code shown on the machine");
+    // The lookup's error and the looked-up login draw only after a lookup, which no layout row's
+    // recording makes, so their width is read here.
+    await code.fill("zzzz9999");
+    await page.getByRole("button", { name: "Look up" }).click();
+    await expect(page.getByText("no pending machine login has this code")).toBeVisible();
+    await expectColumnFills(page);
+
     await code.fill(typedCode);
     await expect(code).toHaveValue("WXYZ-4321");
     await page.getByRole("button", { name: "Look up" }).click();
@@ -185,6 +194,7 @@ test("the machine-login page finds a pending login by its typed code and Approve
     await expect(
       page.getByText("Approving lets worker-7.example.com start agent sessions as you.")
     ).toBeVisible();
+    await expectColumnFills(page);
 
     await page.getByRole("button", { name: "Approve" }).click();
     await expect(
@@ -256,4 +266,60 @@ test("the machine-code page is served only while the broker serves the device gr
       })
       .toBe(true);
   });
+});
+
+// This row carries no `@pr` tag: the pull-request lane's real-stack share is at its cap
+// (`realStackBudget`, e2e/__tests__/pull-request-lane.test.ts), so the full lane runs it.
+test("a Dispatch sign-in asking only issue-create offers and approves only Create issues", async ({
+  page,
+}) => {
+  const recordId = "record-issue-create-signin";
+  const host = "issue-filer.example.com";
+  await setMachineLogins([
+    {
+      code: "WXYZ-4321",
+      record: {
+        ...pendingLogin,
+        dispatch_scopes: ["issue-create"],
+        identifiers: [host],
+        record_id: recordId,
+      },
+    },
+  ]);
+
+  await page.goto("/credentials/machine");
+  await page.getByLabel("Code shown on the machine").fill(typedCode);
+  await page.getByRole("button", { name: "Look up" }).click();
+  await expect(page.getByText(host, { exact: true })).toBeVisible();
+  await expect(page.getByText("Dispatch sign-in", { exact: true })).toBeVisible();
+  // A build before the Create issues choice draws the asked word as itself, unticked, so it fails
+  // here.
+  const offered = page
+    .getByRole("group", { name: "What this session or tool may do" })
+    .getByRole("checkbox");
+  await expect(offered, "the sign-in offers one scope").toHaveCount(1);
+  await expect(offered).toHaveAccessibleName("Create issues");
+  await expect(offered).toBeChecked();
+
+  const approving = answerTo(page, "POST", `/api/v1/credential-requests/${recordId}/approve`);
+  await page.getByRole("button", { name: "Approve", exact: true }).click();
+  const approved = await approving;
+  expect(approved.status()).toBe(200);
+  expect(keyedWrite(approved.request()).input).toEqual({
+    code: "WXYZ-4321",
+    scopes: ["issue-create"],
+  });
+  expect(await fakeBrokerDecisions()).toEqual([
+    {
+      action: "approve",
+      browserHeader: "true",
+      recordId,
+      scopes: ["issue-create"],
+    },
+  ]);
+  await expect(
+    page.getByText(`Approved. ${host} is signed in to Dispatch with Create issues.`, {
+      exact: true,
+    })
+  ).toBeVisible();
 });

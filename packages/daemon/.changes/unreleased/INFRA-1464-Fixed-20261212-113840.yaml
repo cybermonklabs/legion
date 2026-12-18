@@ -1,0 +1,13 @@
+kind: Fixed
+body: |-
+    A refused turn that ran no prompt of the daemon's, a phase reminder's among them, no longer
+    counts in the claim's run of provider-error turns when its report reaches the daemon after the
+    clean report of a later turn. pi-legion numbers a turn before it classes a refusal, so the next
+    turn's clean report can arrive first. That clean report put the run back to zero, and the late
+    refusal started it again at one, so the notice at six provider errors in a row came after only
+    five refusals that followed the clean turn. The late refusal is still logged and written, and
+    one whose status cannot clear still fails the claim. A refusal of a turn after the newest clean
+    one counts as before, whatever order its report arrives in.
+time: 2026-12-12T11:38:40Z
+custom:
+    Issue: INFRA-1464

@@ -1,0 +1,34 @@
+-- pgmigrate:non-transactional
+-- 20261210003351_events_issue_person_events.up.sql
+--
+-- Serves the first half of a session write's advice, session_writes_since_human
+-- (sessionWritesSinceHumanQuery in internal/dispatch/api/write_advice.go): the id of the issue's
+-- newest event by a person, after which the count takes the session's writes. The index holds
+-- each person's event of an issue by (issue_key, id), so the read is one walk back from the
+-- issue's newest entry that stops at the first, an Index Only Scan Backward under the Limit 1 of
+-- max(id). Without it, PostgreSQL answers that max(id) by walking events_pkey back from the
+-- newest event of the whole table and testing each row it reads, so on an issue no person has
+-- written on it reads every event in the table.
+--
+-- The predicate is the read's own condition on the actor, actor->>'kind' = 'user', written as the
+-- read writes it: the planner uses a partial index only where it can prove the read's condition
+-- implies the predicate. It also holds issue_key is not null, which the read's strict = on
+-- issue_key proves under the generic plan too, and which keeps a person's events on a project or
+-- on a project's document out of the index, and keeps a read that names no issue from reading
+-- the whole index.
+--
+-- The size of the index was not measured on production. On a corpus of 1,523,420 events, 305,085
+-- of them a person's events on an issue, the concurrent build took 3.6 s and the index holds
+-- 12 MB. Each insert of a person's event on an issue adds one entry, and the outbox's publish
+-- update writes a second entry for the event's new row version until vacuum removes the dead
+-- version.
+--
+-- Built concurrently outside the runner's transaction because events is past
+-- pgmigrate.CensusTableLimit: the census exempts a migration whose whole body is one such build
+-- from its size limit, and the build takes SHARE UPDATE EXCLUSIVE, which holds off no ordinary read
+-- or write of events. A failed build leaves an INVALID index of this name, which the runner drops
+-- with DROP INDEX CONCURRENTLY and builds again on the next attempt. The count stays correct
+-- until then, and slower.
+create index concurrently if not exists events_issue_person_events
+    on events (issue_key, id)
+    where actor->>'kind' = 'user' and issue_key is not null;

@@ -280,6 +280,7 @@ const ask = issueAsk({ id: "ask-details", question: "Which release path?" });
 /** Details' model: the open thread and the question's card, as the drawer draws them. */
 function detailsModel(): MarginSheetModel {
   return {
+    readerNavigated: () => false,
     actions: {
       closeComposer: () => {},
       discardKeptDraft: () => {},
@@ -302,7 +303,6 @@ function detailsModel(): MarginSheetModel {
       actionFailure: undefined,
       answeredAsksPending: false,
       arriving: false,
-      asksPending: false,
       commentsError: false,
       commentsPending: false,
       decisions: [],
@@ -348,6 +348,7 @@ function detailsModel(): MarginSheetModel {
       showResolved: false,
     },
     sheet: {
+      closedByReader: () => false,
       closeThread: () => {},
       expanded: true,
       replySending: false,
