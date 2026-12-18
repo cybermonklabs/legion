@@ -471,15 +471,17 @@ describe("envoy OMP extension", () => {
         await fixture.handlers.get("session_start")?.({}, context);
 
         // Refused before the broker was asked, and the notice names why in words a person can act
-        // on: the person, the settings file and the two settings, where it said only
-        // "Error (message withheld)".
+        // on: the settings file and the two settings, where it said only "Error (message
+        // withheld)". Its words are fixed, so it names neither the person nor this HOME.
         expect(minted.size).toBe(0);
         expect(natsState.subscriptions.has(relay)).toBe(false);
-        const why = `${person} is signed in on this machine, and neither this process's environment nor ${settings} names a sign-in client to renew that sign-in with`;
+        const why =
+          "a person is signed in on this machine, and neither this process's environment nor ~/.config/agent-secrets/config names a sign-in client to renew that sign-in with";
         expect(
           notifications.some((message) => message.includes(why)),
           notifications.join(" | ")
         ).toBe(true);
+        expect(notifications.join(" | ")).not.toContain(home);
 
         mkdirSync(dirname(settings), { recursive: true });
         writeFileSync(

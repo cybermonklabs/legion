@@ -295,7 +295,7 @@ test("with no sign-in, the client is the machine's own: launcher_credential=fals
   expect(issuer.requests).toHaveLength(0);
 });
 
-test("a sign-in with no sign-in client configured is refused naming both variables, the person and where to set them, and nothing trades", async () => {
+test("a sign-in with no sign-in client configured is refused naming both variables and where to set them, in fixed words, and nothing trades", async () => {
   const { broker, issuer } = await stubs();
   const env = await box(broker.url, issuer.url, [await signedIn(PERSON)]);
   const unset = {
@@ -307,12 +307,17 @@ test("a sign-in with no sign-in client configured is refused naming both variabl
   expect(refusal).toBeInstanceOf(NoSignInClientError);
   // The box's environment names no HOME, so no settings file is read.
   expect(refusal?.message).toBe(
-    `${PERSON} is signed in on this machine, and this process's environment names no sign-in client to renew that sign-in with, and names no HOME to read the settings file under: set ${SIGNIN_CLIENT_ID_VAR} and ${SIGNIN_CLIENT_SECRET_FILE_VAR} in one of them`
+    `a person is signed in on this machine, and this process's environment names no sign-in client to renew that sign-in with, and names no HOME to read the settings file under: set ${SIGNIN_CLIENT_ID_VAR} and ${SIGNIN_CLIENT_SECRET_FILE_VAR} in one of them`
   );
+  // Fixed words: neither the person a record names nor the path under HOME, either of which a
+  // secret pasted into it would be, since a log prints the refusal whole.
   const home = makeDirectory();
-  expect((await refusalOf({ ...unset, HOME: home }))?.message).toBe(
-    `${PERSON} is signed in on this machine, and neither this process's environment nor ${join(home, ".config", "agent-secrets", "config")} names a sign-in client to renew that sign-in with: set ${SIGNIN_CLIENT_ID_VAR} and ${SIGNIN_CLIENT_SECRET_FILE_VAR} in one of them`
+  const named = (await refusalOf({ ...unset, HOME: home }))?.message;
+  expect(named).toBe(
+    `a person is signed in on this machine, and neither this process's environment nor ~/.config/agent-secrets/config names a sign-in client to renew that sign-in with: set ${SIGNIN_CLIENT_ID_VAR} and ${SIGNIN_CLIENT_SECRET_FILE_VAR} in one of them`
   );
+  expect(`${refusal?.message} ${named}`).not.toContain(PERSON);
+  expect(named).not.toContain(home);
   // A gap in the deployment, which no sign-in cures.
   expect(refusal?.message).not.toContain(SIGNIN_COMMAND);
   expect(broker.trades).toHaveLength(0);

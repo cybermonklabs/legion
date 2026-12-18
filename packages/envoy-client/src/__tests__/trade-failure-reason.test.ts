@@ -1,10 +1,15 @@
 import { describe, expect, test } from "bun:test";
 import { randomBytes } from "node:crypto";
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { DEVICE_LOGIN_FILE_NAMED } from "@legion/cipher-client/device-login-file";
 import { newDpopKey } from "@legion/cipher-client/dpop";
+import { brokerTokenClient } from "@legion/cipher-client/environment";
 import { KNOWN_BROKER_REFUSALS } from "@legion/cipher-client/refusal-text";
-import { SettingsFileError } from "@legion/cipher-client/settings-file";
+import { readSettingsFile, SettingsFileError } from "@legion/cipher-client/settings-file";
 import { NoSignInClientError } from "@legion/cipher-client/signins";
+import { signedIn, writeSignIn } from "@legion/cipher-client/test/sign-ins";
 import { BrokerTokenClient } from "@legion/cipher-client/token-client";
 import {
   BrokerRefusedError,
@@ -156,16 +161,37 @@ describe("tradeFailureReason", () => {
   });
 
   // A person signed in with no sign-in client to renew the sign-in with, and a settings file its
-  // rules refuse, name the person, the file and the settings to set, which the person at the
-  // session acts on. The NATS line printed the first as "Error (message withheld)" while the
-  // listener's line printed it whole, so a session that received nothing showed no cause there.
-  test("a sign-in with no client to renew it, or a refused settings file, prints whole", () => {
-    const settings = "/home/example/.config/agent-secrets/config";
-    for (const error of [
-      new NoSignInClientError("ada@example.com", settings),
-      new SettingsFileError(`${settings} line 2 is not KEY=value`),
-    ]) {
-      expect(tradeFailureReason(error), error.name).toBe(error.message);
+  // rules refuse, name what to set and where, which the person at the session acts on. The NATS
+  // line printed the first as "Error (message withheld)". Each prints whole because its words are
+  // fixed: neither names the person a sign-in record holds nor the HOME the file is under, either
+  // of which a secret pasted into it would be.
+  test("a sign-in with no client to renew it, or a refused settings file, prints whole and holds no value it read", async () => {
+    const canary = `canary${randomBytes(9).toString("hex")}`;
+    const home = join(mkdtempSync(join(tmpdir(), "trade-reason-")), canary);
+    const signins = join(home, "signins");
+    await writeSignIn(signins, await signedIn(`${canary}@example.com`));
+    const refusal = await brokerTokenClient({
+      HOME: home,
+      AGENT_SECRETS_URL: "http://127.0.0.1:1",
+      AGENT_SECRETS_MACHINE_IDENTITY: "kubernetes",
+      AGENT_SECRETS_MACHINE_TOKEN_FILE: join(home, "token"),
+      AGENT_SECRETS_SIGNIN_DIR: signins,
+    }).then(
+      () => undefined,
+      (error: unknown) => error
+    );
+    expect(refusal).toBeInstanceOf(NoSignInClientError);
+    mkdirSync(join(home, ".config", "agent-secrets"), { recursive: true });
+    writeFileSync(join(home, ".config", "agent-secrets", "config"), `${canary}\n`, { mode: 0o600 });
+    const unread = await readSettingsFile({ HOME: home }).then(
+      () => undefined,
+      (error: unknown) => error
+    );
+    expect(unread).toBeInstanceOf(SettingsFileError);
+    for (const error of [refusal, unread] as Error[]) {
+      const reason = tradeFailureReason(error);
+      expect(reason, error.name).toBe(error.message);
+      expect(reason, error.name).not.toContain(canary);
     }
   });
 });

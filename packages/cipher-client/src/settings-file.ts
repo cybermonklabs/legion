@@ -49,15 +49,35 @@ export const SETTINGS_FILE_KEYS = [
  *  `renewTestSecondVar`): the one key outside {@link SETTINGS_FILE_KEYS} a refusal names. */
 const RENEW_TEST_SECOND_VAR = "AGENT_SECRETS_RENEW_TEST_SECOND";
 
+/** The settings file as a refusal names it, whatever HOME it is under: a HOME is a variable's
+ *  value, which a secret pasted into the variable would be, and a log prints a refusal whole. */
+export const SETTINGS_FILE_SHOWN = "~/.config/agent-secrets/config";
+
 /** The settings file could not be read, or holds what the file does not take. Its message says
- *  what Go's says for the same file, and names the file, its owner's uid, its mode and the line at
- *  fault, never a line's key or value, which a token pasted into the file would be. */
+ *  what Go's says for the same file, naming the file as {@link SETTINGS_FILE_SHOWN}, its owner's
+ *  uid, its mode and the line at fault, never a line's key or value, which a token pasted into the
+ *  file would be, so a log may print it whole. */
 export class SettingsFileError extends Error {
   constructor(message: string) {
     super(message);
     this.name = "SettingsFileError";
   }
 }
+
+/** The white space Go's `strings.TrimSpace` takes off (`unicode.IsSpace`): it takes U+0085 off,
+ *  which JavaScript's `trim` keeps, and keeps U+FEFF, which `trim` takes off. */
+const GO_SPACE =
+  "\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000";
+const GO_SPACE_ENDS = new RegExp(`^[${GO_SPACE}]+|[${GO_SPACE}]+$`, "gu");
+
+/** `text` with Go's white space ({@link GO_SPACE}) taken off both ends, as `strings.TrimSpace`. */
+function trimGoSpace(text: string): string {
+  return text.replace(GO_SPACE_ENDS, "");
+}
+
+/** The longest line Go's `bufio.Scanner` reads, in bytes with the newline that ends it
+ *  (`bufio.MaxScanTokenSize`); a longer one fails the read with `bufio.ErrTooLong`. */
+const MAX_LINE_BYTES = 64 * 1024;
 
 /** `$HOME/.config/agent-secrets/config` of `env`, or "" where `env` names no HOME. */
 export function settingsFilePath(env: Readonly<Record<string, string | undefined>>): string {
@@ -85,46 +105,48 @@ export async function readSettingsFile(
 ): Promise<ReadonlyMap<string, string>> {
   const path = settingsFilePath(env);
   if (path === "") return new Map();
+  const refuse = (message: string) =>
+    new SettingsFileError(message.replaceAll(path, SETTINGS_FILE_SHOWN));
   // Stat before the open, as Go does: an open of a FIFO left at the path waits for a writer.
   let named: Stats;
   try {
     named = await stat(path);
   } catch (error) {
     if (readErrorCode(error) === "ENOENT") return new Map();
-    throw new SettingsFileError(`read the settings file ${path}: ${readErrorCode(error)}`);
+    throw refuse(`read the settings file ${path}: ${readErrorCode(error)}`);
   }
   if (!named.isFile()) {
-    throw new SettingsFileError(
+    throw refuse(
       `the settings file ${path} is not a regular file (${kindOf(named)}); nothing was read from it`
     );
   }
   let text: string;
   const file = await open(path, "r").catch((error: unknown) => {
-    throw new SettingsFileError(`read the settings file ${path}: ${readErrorCode(error)}`);
+    throw refuse(`read the settings file ${path}: ${readErrorCode(error)}`);
   });
   try {
     const info = await file.stat();
     if (info.dev !== named.dev || info.ino !== named.ino || !info.isFile()) {
-      throw new SettingsFileError(
+      throw refuse(
         `the settings file ${path} changed while it was opened; nothing was read from it`
       );
     }
     const uid = process.getuid?.();
     if (uid !== undefined && info.uid !== uid && info.uid !== 0) {
-      throw new SettingsFileError(
+      throw refuse(
         `the settings file ${path} is owned by uid ${info.uid}, not by this user (uid ${uid}), and it names the broker this machine proves its identity to; nothing in it was read: make it yours, or remove it`
       );
     }
     const mode = info.mode & 0o777;
     if ((mode & 0o022) !== 0) {
-      throw new SettingsFileError(
+      throw refuse(
         `the settings file ${path} can be written by its group or by others (mode ${mode.toString(8).padStart(4, "0")}), and it names the broker this machine proves its identity to; nothing in it was read: run chmod go-w ${path}`
       );
     }
     text = await file.readFile("utf8");
   } catch (error) {
     if (error instanceof SettingsFileError) throw error;
-    throw new SettingsFileError(`read the settings file ${path}: ${readErrorCode(error)}`);
+    throw refuse(`read the settings file ${path}: ${readErrorCode(error)}`);
   } finally {
     await file.close();
   }
@@ -134,24 +156,27 @@ export async function readSettingsFile(
   if (lines.at(-1) === "") lines.pop();
   for (const [index, raw] of lines.entries()) {
     const n = index + 1;
-    const line = raw.replace(/\r$/, "").trim();
+    if (Buffer.byteLength(raw, "utf8") + 1 > MAX_LINE_BYTES) {
+      throw refuse(`read the settings file ${path}: bufio.Scanner: token too long`);
+    }
+    const line = trimGoSpace(raw.replace(/\r$/, ""));
     if (line === "" || line.startsWith("#")) continue;
     const cut = line.indexOf("=");
-    if (cut < 0) throw new SettingsFileError(`${path} line ${n} is not KEY=value`);
-    const key = line.slice(0, cut).trim();
+    if (cut < 0) throw refuse(`${path} line ${n} is not KEY=value`);
+    const key = trimGoSpace(line.slice(0, cut));
     if (key === RENEW_TEST_SECOND_VAR) {
-      throw new SettingsFileError(
+      throw refuse(
         `${path} line ${n} sets ${RENEW_TEST_SECOND_VAR}, which is for tests alone and never allowed in the settings file; remove it`
       );
     }
     if (!(SETTINGS_FILE_KEYS as readonly string[]).includes(key)) {
       // The key is not printed: a token pasted into the file as a line of its own reads as a key
       // up to its first "=".
-      throw new SettingsFileError(
+      throw refuse(
         `${path} line ${n} sets a key this file does not take (not printed); it takes ${SETTINGS_FILE_KEYS.join(", ")}`
       );
     }
-    settings.set(key, line.slice(cut + 1).trim());
+    settings.set(key, trimGoSpace(line.slice(cut + 1)));
   }
   return settings;
 }

@@ -324,7 +324,7 @@ test("a sign-in client the environment lacks is read from the machine's settings
   const client = await dispatchOf(env, "ses_01a9");
 
   expect(await refusalOf(client.listAllIssues({}))).toStartWith(
-    `${PERSON} is signed in on this machine, and `
+    "a person is signed in on this machine, and "
   );
   expect(broker.trades).toHaveLength(0);
 

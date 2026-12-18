@@ -294,7 +294,7 @@ test("an environment that names no sign-in client takes the settings file's, who
     })
   ).toEqual({ issuer: DEFAULT_SIGNIN_ISSUER, clientId: "env-client", clientSecret: CLIENT_SECRET });
   expect((await refusalOf(() => signInFlow({ HOME: home })))?.message).toBe(
-    `${settings} line 1 is not KEY=value`
+    "~/.config/agent-secrets/config line 1 is not KEY=value"
   );
   // An environment that names no HOME reads no settings file.
   expect(await signInFlow({})).toBeUndefined();

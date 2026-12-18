@@ -10,7 +10,12 @@ import { expect, test } from "bun:test";
 import { chmod, mkdir, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
-import { readSettingsFile, SETTINGS_FILE_KEYS, SettingsFileError } from "../settings-file";
+import {
+  readSettingsFile,
+  SETTINGS_FILE_KEYS,
+  SETTINGS_FILE_SHOWN,
+  SettingsFileError,
+} from "../settings-file";
 import { refusalOf } from "./stub";
 
 const makeDirectory = temporaryDirectories("settings-file");
@@ -58,15 +63,26 @@ test("KEY=value lines, comments and blank lines, each read as it stands", async 
 test("a line the file does not take is refused naming the file and the line, never what it holds", async () => {
   const { HOME, path } = home();
   const canary = "canary-pasted-token-4f1d";
+  const file = SETTINGS_FILE_SHOWN;
   for (const [text, said] of [
-    [`# ok\n${canary}\n`, `${path} line 2 is not KEY=value`],
+    [`# ok\n${canary}\n`, `${file} line 2 is not KEY=value`],
     [
       `AGENT_SECRETS_URL=https://broker.example\n${canary}=x\n`,
-      `${path} line 2 sets a key this file does not take (not printed); it takes ${SETTINGS_FILE_KEYS.join(", ")}`,
+      `${file} line 2 sets a key this file does not take (not printed); it takes ${SETTINGS_FILE_KEYS.join(", ")}`,
     ],
     [
       `AGENT_SECRETS_RENEW_TEST_SECOND=${canary}\n`,
-      `${path} line 1 sets AGENT_SECRETS_RENEW_TEST_SECOND, which is for tests alone and never allowed in the settings file; remove it`,
+      `${file} line 1 sets AGENT_SECRETS_RENEW_TEST_SECOND, which is for tests alone and never allowed in the settings file; remove it`,
+    ],
+    // Go's strings.TrimSpace keeps U+FEFF, so a key a byte-order mark starts is no key it takes.
+    [
+      "\ufeffAGENT_SECRETS_URL=https://broker.example\n",
+      `${file} line 1 sets a key this file does not take (not printed); it takes ${SETTINGS_FILE_KEYS.join(", ")}`,
+    ],
+    // Go's bufio.Scanner reads no line longer than 64 KiB.
+    [
+      `AGENT_SECRETS_URL=https://broker.example/${canary}${"x".repeat(64 * 1024)}\n`,
+      `read the settings file ${file}: bufio.Scanner: token too long`,
     ],
   ] as const) {
     await settingsAt(path, text);
@@ -74,7 +90,17 @@ test("a line the file does not take is refused naming the file and the line, nev
     expect(refusal).toBeInstanceOf(SettingsFileError);
     expect(refusal?.message).toBe(said);
     expect(Bun.inspect(refusal)).not.toContain(canary);
+    // The file is named whatever HOME it is under: a HOME may be a secret pasted into it.
+    expect(Bun.inspect(refusal)).not.toContain(HOME);
   }
+});
+
+test("Go's white space, U+0085 among it, is taken off a line, its key and its value", async () => {
+  const { HOME, path } = home();
+  await settingsAt(path, "\u0085AGENT_SECRETS_SIGNIN_CLIENT_ID\u00a0=\u2003example-client\u0085\n");
+  expect(Object.fromEntries(await readSettingsFile({ HOME }))).toEqual({
+    AGENT_SECRETS_SIGNIN_CLIENT_ID: "example-client",
+  });
 });
 
 test("a file its group or others can write, or a path that is no regular file, is refused and nothing in it is read", async () => {
@@ -82,7 +108,7 @@ test("a file its group or others can write, or a path that is no regular file, i
   await settingsAt(path, "AGENT_SECRETS_SIGNIN_CLIENT_ID=example-client\n");
   await chmod(path, 0o620);
   expect((await refusalOf(() => readSettingsFile({ HOME })))?.message).toBe(
-    `the settings file ${path} can be written by its group or by others (mode 0620), and it names the broker this machine proves its identity to; nothing in it was read: run chmod go-w ${path}`
+    `the settings file ${SETTINGS_FILE_SHOWN} can be written by its group or by others (mode 0620), and it names the broker this machine proves its identity to; nothing in it was read: run chmod go-w ${SETTINGS_FILE_SHOWN}`
   );
   await chmod(path, 0o602);
   expect((await refusalOf(() => readSettingsFile({ HOME })))?.message).toContain("(mode 0602)");
@@ -95,6 +121,6 @@ test("a file its group or others can write, or a path that is no regular file, i
   const other = home();
   await mkdir(other.path, { recursive: true });
   expect((await refusalOf(() => readSettingsFile({ HOME: other.HOME })))?.message).toBe(
-    `the settings file ${other.path} is not a regular file (a directory); nothing was read from it`
+    `the settings file ${SETTINGS_FILE_SHOWN} is not a regular file (a directory); nothing was read from it`
   );
 });

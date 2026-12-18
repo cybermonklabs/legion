@@ -23,7 +23,7 @@ import { join } from "node:path";
 import { isHttpUrl } from "@legion/contracts/log-text";
 import { withoutTrailingSlashes } from "@legion/contracts/trailing-slash";
 import { messageOf, readErrorCode } from "./error-text";
-import { readSettingsFile } from "./settings-file";
+import { readSettingsFile, SETTINGS_FILE_SHOWN } from "./settings-file";
 
 /** Names the directory a machine keeps its sign-ins in, for a deployment that places it itself
  *  (Go's `SignInDirVar`). Unset, {@link signInDirectory} answers the XDG state directory. */
@@ -288,17 +288,17 @@ export function signInSessionName(record: Pick<SignInRecord, "person" | "thumbpr
  * A person signed in on this machine, and no sign-in client to renew their sign-in with: neither
  * the process's environment nor the machine's settings file names one ({@link signInFlow}). A gap
  * in the deployment, which no sign-in cures, so it names the two settings and where each may be
- * set, and not {@link SIGNIN_COMMAND}. Its message names the person and the settings file's path
- * alone, so a log may print it whole.
+ * set, and not {@link SIGNIN_COMMAND}. Its message is fixed text, naming no person and no path
+ * under the HOME the environment names (`readHome` false where it names none), so a log may print
+ * it whole: a sign-in record and a variable are values a secret pasted into them would be.
  */
 export class NoSignInClientError extends Error {
-  constructor(person: string, settingsFile: string) {
-    const where =
-      settingsFile === ""
-        ? "this process's environment names no sign-in client to renew that sign-in with, and names no HOME to read the settings file under"
-        : `neither this process's environment nor ${settingsFile} names a sign-in client to renew that sign-in with`;
+  constructor(readHome: boolean) {
+    const where = readHome
+      ? `neither this process's environment nor ${SETTINGS_FILE_SHOWN} names a sign-in client to renew that sign-in with`
+      : "this process's environment names no sign-in client to renew that sign-in with, and names no HOME to read the settings file under";
     super(
-      `${person} is signed in on this machine, and ${where}: set ${SIGNIN_CLIENT_ID_VAR} and ${SIGNIN_CLIENT_SECRET_FILE_VAR} in one of them`
+      `a person is signed in on this machine, and ${where}: set ${SIGNIN_CLIENT_ID_VAR} and ${SIGNIN_CLIENT_SECRET_FILE_VAR} in one of them`
     );
     this.name = "NoSignInClientError";
   }

@@ -413,7 +413,7 @@ export async function brokerTokenClient(
     return { client, signIn: undefined };
   }
   const flow = await signInFlow(env);
-  if (flow === undefined) throw new NoSignInClientError(record.person, settingsFilePath(env));
+  if (flow === undefined) throw new NoSignInClientError(settingsFilePath(env) !== "");
   const client = new BrokerTokenClient({
     brokerUrl,
     key: await importDpopKey(record.box_key, `${record.person}'s box key`),

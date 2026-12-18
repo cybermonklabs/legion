@@ -195,9 +195,9 @@ function tradeUnanswered(source: string, deadlineMs: number): string {
  * own words with its cure (`DeviceLoginEndedError`, `DeviceLoginReplacedError`), which name the
  * login and its file as fixed text and a command, and nothing the file holds; a person signed in
  * with no sign-in client to renew the sign-in with, or a settings file that could not be read or
- * that its rules refuse, is cipher-client's own words, which name the person, the settings file
- * and the settings to set, and nothing a line of the file holds (`NoSignInClientError`,
- * `SettingsFileError`); and any other failure goes by `natsFailureReason`'s allowlist, which
+ * that its rules refuse, is cipher-client's own fixed words, which name the settings file as
+ * `~/.config/agent-secrets/config` and the settings to set, and no person, HOME or line of the file
+ * (`NoSignInClientError`, `SettingsFileError`); and any other failure goes by `natsFailureReason`'s allowlist, which
  * prints this package's own reasons (`LoggableError`) whole, since any other text is the
  * runtime's or the transport's, which quotes what it was handed.
  */
