@@ -41,10 +41,12 @@ import (
 // whole, until it holds at most nine tenths of the budget, and a forgotten issue is read cold the
 // next time a computation's scope holds it.
 //
-// It holds no issue longer than KeptAge after it read the issue first: a computation forgets each
-// issue it asks about that it read that long before its own moment (age), and reads it cold. An
-// input of an issue no feed names can move, an event's status rewritten in place in the log among
-// them, and the age bounds how long a computation of the issue answers from the input it held.
+// It holds no part of an issue longer than KeptAge after the computation that read that part: a
+// computation forgets each part, of each issue it asks about, that was read that long before its
+// own moment (age), and reads that part cold. Each part ages from its own read, so the phase work
+// read for an issue above a filing does not age the issue's history, which a later computation
+// read whole. An input of an issue no feed names can move, an event's status rewritten in place in
+// the log among them, and the age bounds how long a computation answers from the input it held.
 //
 // It is not safe for concurrent use: the consumer's passes run one at a time, and a computation
 // plans its reads before they start and keeps their answers after they all end (read).
@@ -58,10 +60,10 @@ type Kept struct {
 	values  map[string]string
 }
 
-// KeptAge is how long after Kept first read an issue a computation still answers from what it
-// holds of it: an hour, so a process reads each issue it keeps whole again at most once an hour
-// (Kept), against the thousands of computations an hour production runs (dispatch://INFRA-4847,
-// R9: about 2,700 an hour on 2026-12-18).
+// KeptAge is how long after Kept read a part of an issue a computation still answers from it: an
+// hour, so a process reads each issue's history it keeps whole again at most once an hour (Kept),
+// against the thousands of computations an hour production runs (dispatch://INFRA-4847, R9: about
+// 2,700 an hour on 2026-12-18).
 const KeptAge = time.Hour
 
 // keptKey is one issue of one project: the observations of an issue are its project's daemon's
@@ -69,17 +71,19 @@ const KeptAge = time.Hour
 type keptKey struct{ project, issue string }
 
 // keptIssue is what Kept holds of one issue: its observations (nil where not held), its keyed
-// inputs (nil where not held), its phase work where phaseKnown, how many rows it holds, the
-// computation that last used it, and the moment of the computation that first read it, from which
-// it ages out (KeptAge).
+// inputs (nil where not held), its phase work where phaseKnown, the moment of the computation that
+// read each of the three, from which that part ages out (KeptAge), how many rows it holds and the
+// computation that last used it.
 type keptIssue struct {
 	observed   map[string][]Mark
 	keyed      *keyedInputs
 	phaseKnown bool
 	phaseWork  bool
+	observedAt time.Time
+	keyedAt    time.Time
+	phaseAt    time.Time
 	rows       int
 	used       uint64
-	readAt     time.Time
 }
 
 // keyedInputs is an issue's inputs that its own reads by key answer, as Issue holds them, and its
@@ -233,9 +237,10 @@ type keptMark struct {
 // before the tree rule keeps any, the observations of each plan.observed leaves out, and the phase
 // work of each issue of placed plan.phase leaves out. through is the newest id of
 // legion_observations the computation's snapshot holds, which the kept marks cover from now on.
-// An issue Kept did not hold before is read at the population's moment (population.To), from
-// which it ages out (KeptAge). Each issue the computation used is the newest used, and the issues
-// used longest ago are forgotten until Kept is within its budget.
+// Each part it takes is read at the population's moment (population.To), from which that part ages
+// out (KeptAge); the rows read by id add to held marks and age nothing. Each issue the computation
+// used is the newest used, and the issues used longest ago are forgotten until Kept is within its
+// budget.
 func (k *Kept) keep(project string, population *Population, plan keptPlan, since []keptMark, through int64, scope, placed []string) {
 	k.used++
 	for _, row := range since {
@@ -265,7 +270,7 @@ func (k *Kept) keep(project string, population *Population, plan keptPlan, since
 		if issue == nil {
 			continue
 		}
-		one := k.issue(project, key, population.To)
+		one := k.issue(project, key)
 		observed := make(map[string][]Mark, len(issue.Observed))
 		rows := 0
 		for field, marks := range issue.Observed {
@@ -276,7 +281,7 @@ func (k *Kept) keep(project string, population *Population, plan keptPlan, since
 			rows += len(marks)
 		}
 		issue.Observed = observed
-		one.observed = observed
+		one.observed, one.observedAt = observed, population.To
 		k.marked++
 		k.account(one, rows)
 	}
@@ -285,21 +290,22 @@ func (k *Kept) keep(project string, population *Population, plan keptPlan, since
 		if issue == nil {
 			continue
 		}
-		one := k.issue(project, key, population.To)
+		one := k.issue(project, key)
 		one.keyed = &keyedInputs{
 			firstRoleEvent: issue.FirstRoleEvent, handoffs: issue.Handoffs, statusMarks: issue.StatusMarks,
 			runs: issue.Runs, runTuples: issue.RunTuples, plans: issue.Plans, planTuples: issue.PlanTuples,
 			askTurns: turns[key], mergedAt: issue.MergedAt,
 		}
+		one.keyedAt = population.To
 		k.account(one, one.keyed.rows())
 	}
 	for _, key := range plan.phase {
 		if population.Issues[key] == nil {
 			continue
 		}
-		one := k.issue(project, key, population.To)
+		one := k.issue(project, key)
 		_, carries := population.phaseWork[key]
-		one.phaseKnown, one.phaseWork = true, carries
+		one.phaseKnown, one.phaseWork, one.phaseAt = true, carries, population.To
 	}
 
 	if population.phaseWork == nil {
@@ -343,27 +349,50 @@ func (k *Kept) keep(project string, population *Population, plan keptPlan, since
 	k.evict()
 }
 
-// issue is the kept issue of key of project, made where Kept holds none, as read at now and
-// charged the row every issue Kept holds costs its budget.
-func (k *Kept) issue(project, key string, now time.Time) *keptIssue {
+// issue is the kept issue of key of project, made where Kept holds none and charged the row every
+// issue Kept holds costs its budget.
+func (k *Kept) issue(project, key string) *keptIssue {
 	one := k.issues[keptKey{project, key}]
 	if one == nil {
-		one = &keptIssue{readAt: now}
+		one = &keptIssue{}
 		k.issues[keptKey{project, key}] = one
 		k.account(one, 1)
 	}
 	return one
 }
 
-// age forgets, whole, each issue of keys of project that Kept first read KeptAge or more before
-// now, so the computation at now reads it cold. A nil Kept holds nothing.
+// age forgets each part of each issue of keys of project that Kept read KeptAge or more before now,
+// so the computation at now reads that part cold, and the issue where it then holds no part. A nil
+// Kept holds nothing.
 func (k *Kept) age(project string, keys []string, now time.Time) {
 	if k == nil {
 		return
 	}
+	old := func(at time.Time) bool { return now.Sub(at) >= KeptAge }
 	for _, key := range keys {
-		if one := k.issues[keptKey{project, key}]; one != nil && now.Sub(one.readAt) >= KeptAge {
-			k.drop(keptKey{project, key}, one)
+		id := keptKey{project, key}
+		one := k.issues[id]
+		if one == nil {
+			continue
+		}
+		if one.observed != nil && old(one.observedAt) {
+			marks := 0
+			for _, field := range one.observed {
+				marks += len(field)
+			}
+			k.account(one, -marks)
+			one.observed = nil
+			k.marked--
+		}
+		if one.keyed != nil && old(one.keyedAt) {
+			k.account(one, -one.keyed.rows())
+			one.keyed = nil
+		}
+		if one.phaseKnown && old(one.phaseAt) {
+			one.phaseKnown, one.phaseWork = false, false
+		}
+		if one.observed == nil && one.keyed == nil && !one.phaseKnown {
+			k.drop(id, one)
 		}
 	}
 }
