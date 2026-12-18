@@ -453,13 +453,14 @@ type NoLiveSessionRefusal struct {
 // and under the same two field names, so a client reads one shape from every role answer: on a
 // 200, the live holder the message was stored for; on a 202 kept for a claim whose holder is not
 // live, that holder and its state, unresponsive or gone, with LastSeen beside them as the 404
-// holder_lapsed names it. Kept, KeptReason and KeptUntil name a role send the listener could not
-// deliver and kept on the role's kept lane instead (the listener's roleSend.kept), and are absent
-// from every other answer, a delivered role send's included. A sender tells the answers apart
-// by status: 200, a live holder took the message or a daemon took its hand-off; 202, the message
-// waits on the role's kept lane until KeptUntil for the next session that holds it live; 404,
-// nothing was kept; 409, a connected-only publish found no live holder and was neither handed
-// off nor kept. Each field is left out when it is empty, so
+// holder_lapsed names it, though with no holder_epoch, which that 404 carries: the 202's envelope
+// is the kept copy, and a kept copy carries none. Kept, KeptReason and KeptUntil name a role send
+// the listener could not deliver and kept on the role's kept lane instead (the listener's
+// roleSend.kept), and are absent from every other answer, a delivered role send's included. A
+// sender tells the answers apart by status: 200, a live holder took the message or a daemon took
+// its hand-off; 202, the message waits on the role's kept lane until KeptUntil for the next
+// session that holds it live; 404, nothing was kept; 409, a connected-only publish found no live
+// holder and was neither handed off nor kept. Each field is left out when it is empty, so
 // a role send carries no recipient count and a publish to a topic the stream captures carries the
 // envelope and its counts alone, and Duplicate where the stream already held the message.
 type PublishResponse struct {

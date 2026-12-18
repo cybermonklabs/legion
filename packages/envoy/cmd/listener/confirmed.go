@@ -645,10 +645,11 @@ func (s *roleSend) missConfirmed() bool {
 // claim whose holder is not live (roleKeepable) - and kept_until names the end of the copy's
 // keep window, until which the walk forwards it to the next session that holds the role live.
 // A lapsed holder's answer names that holder, its state and when it last registered, as the 404
-// holder_lapsed names them, so its sender learns all the 404 told it and that the claim stands.
-// The message reaches the role's next live holder through a handover (drainKeptRole), so this is
-// an answer rather than a refusal, and it settles under its own outcome so the send still writes
-// exactly one delivery line.
+// holder_lapsed names them, and that the claim stands. Unlike that 404 it carries no holder_epoch:
+// its envelope is the kept copy, which carries none, and the walk that forwards the copy writes the
+// epoch of the claim it then reads. The message reaches the role's next live holder through a
+// handover (drainKeptRole), so this is an answer rather than a refusal, and it settles under its
+// own outcome so the send still writes exactly one delivery line.
 //
 // A repeat of a dedupe key whose copy is still on the lane inside its keep window stored
 // nothing new (storeKeptRoleCopy), so the answer comes from that first copy, and the request's
