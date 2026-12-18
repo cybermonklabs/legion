@@ -146,14 +146,16 @@ func decodeWorkflowRunsPage(body []byte) ([]FetchedRun, int, error) {
 	return runs, payload.TotalCount, nil
 }
 
-// PullRequestEnd is what the merge bot reads of a pull request whose head left the merge queue:
-// the head GitHub holds now, whether it merged and when (nil where it did not), and how many files
-// its change touches, as GitHub counts them (changed_files).
+// PullRequestEnd is what the merge bot reads of a pull request: the head and base branch GitHub
+// holds now, whether it merged and when (nil where it did not), the commit its merge made ("" where
+// it did not merge), and how many files its change touches, as GitHub counts them (changed_files).
 type PullRequestEnd struct {
 	Head         string
+	Base         string
 	Merged       bool
 	Closed       bool
 	MergedAt     *time.Time
+	MergeCommit  string
 	ChangedFiles int
 }
 
@@ -169,8 +171,12 @@ func FetchPullRequestEnd(ctx context.Context, waits pageClock, client *githubapp
 	if err != nil {
 		return PullRequestEnd{}, err
 	}
-	return PullRequestEnd{Head: payload.Head.SHA, Merged: payload.Merged || payload.MergedAt != nil, Closed: payload.State == "closed", MergedAt: payload.MergedAt,
-		ChangedFiles: payload.ChangedFiles}, nil
+	end := PullRequestEnd{Head: payload.Head.SHA, Base: payload.Base.Ref, Merged: payload.Merged || payload.MergedAt != nil, Closed: payload.State == "closed", MergedAt: payload.MergedAt,
+		ChangedFiles: payload.ChangedFiles}
+	if end.Merged && payload.MergeCommitSHA != nil {
+		end.MergeCommit = *payload.MergeCommitSHA
+	}
+	return end, nil
 }
 
 // PullRequestFile is one file of a pull request's change, as GitHub lists it: its path, its status
