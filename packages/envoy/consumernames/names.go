@@ -667,7 +667,15 @@ func (n *Names) launch(ctx context.Context, sel Selection, create CreateFunc, op
 			n.observe(operation, OutcomeRefused)
 			return sel, stepError(sel.Logical, operation, op.Candidate, infoErr)
 		}
-		if !errors.Is(infoErr, ErrNotFound) || retried {
+		if !errors.Is(infoErr, ErrNotFound) {
+			// The read of the candidate failed: its error is kept with the create's, so a loss of
+			// the connection it met stays one for the caller's retry.
+			n.observe(operation, OutcomeError)
+			return sel, stepError(sel.Logical, operation, op.Candidate, errors.Join(err, infoErr))
+		}
+		if retried {
+			// The candidate is absent after a second failed create: that absence is the
+			// candidate's, not the selected consumer's, so the create's error alone is returned.
 			n.observe(operation, OutcomeError)
 			return sel, stepError(sel.Logical, operation, op.Candidate, err)
 		}
