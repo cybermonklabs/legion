@@ -227,7 +227,6 @@ func (c *cache) historyChecked(ctx context.Context, recorded *verifiedHistory) (
 	return snapshot, "the whole history", nil
 }
 
-// containsAll is whether packs holds every one of of.
 func containsAll(packs, of []string) bool {
 	for _, pack := range of {
 		if !slices.Contains(packs, pack) {

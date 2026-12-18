@@ -368,6 +368,37 @@ func TestAFailedCheckSinceTheLastOneFallsBackToAWholeCheck(t *testing.T) {
 	}
 }
 
+// A default branch whose name ends in .pack is a ref, not a pack: the record the cache writes of its
+// history names the clone's packs alone, so a cache made again on the volume reads it back and
+// vouches with no new check.
+func TestARecordOfABranchNamedLikeAPackIsReadBack(t *testing.T) {
+	remote := newRemote(t)
+	git(t, remote, "--git-dir="+remote, "branch", "-m", "main", "main.pack")
+	run := newTestRunner(t, remote)
+	opts := testOptions(t, run)
+	log := &syncLog{}
+	opts.Log = log.log
+	c := cacheOn(t, opts)
+	ctx := context.Background()
+	if err := tick(ctx, c); err != nil {
+		t.Fatalf("refresh: %v", err)
+	}
+	recorded := c.verified.Load()
+	if recorded == nil {
+		t.Fatalf("the refresh recorded no checked history; it logged %q", log.all())
+	}
+	for _, pack := range recorded.Packs {
+		if !strings.HasPrefix(pack, "objects/pack/") {
+			t.Errorf("the record names %q as a pack", pack)
+		}
+	}
+	restarted := cacheOn(t, opts)
+	restarted.loadVerified()
+	if got := restarted.verified.Load(); got == nil || got.Digest != recorded.Digest {
+		t.Fatalf("a cache made again read back %+v, want %s; it logged %q", got, recorded.Digest, log.all())
+	}
+}
+
 // /tar vouches for no snapshot the cache has not checked: after a fetch and before its check, it
 // streams the new snapshot with no digest, and after the check with the new one.
 func TestTarVouchesForNoSnapshotItHasNotChecked(t *testing.T) {

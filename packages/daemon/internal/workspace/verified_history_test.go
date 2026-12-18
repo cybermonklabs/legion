@@ -178,24 +178,48 @@ func TestAFillWithARefNoDigestNamesRunsTheCheck(t *testing.T) {
 	}
 }
 
-// A history's digest names its refs and its packs: a ref moved, or a pack another, gives another.
+// A history's digest names each of its refs and each of its packs and indexes, in no order: a ref
+// moved, a pack or an index of other bytes, or a file renamed gives another digest, and the same
+// files listed in another order give the same one.
 func TestAHistoryDigestNamesItsRefsAndItsPacks(t *testing.T) {
 	t.Parallel()
 	remote := seedRemote(t, t.TempDir(), "main")
 	cache := cacheOf(t, remote)
-	before := historyDigestOf(t, cache)
-	if again := historyDigestOf(t, cache); again != before {
-		t.Fatalf("the digest of one history is %s and then %s", before, again)
+	files, err := HistoryOf(cache, 20)
+	if err != nil {
+		t.Fatal(err)
 	}
+	before := HistoryDigest(files)
+	reversedFiles := slices.Clone(files)
+	slices.Reverse(reversedFiles)
+	if reversed := HistoryDigest(reversedFiles); reversed != before {
+		t.Errorf("the same files in another order have the digest %s, not %s", reversed, before)
+	}
+	changed := func(what string, keep func(HistoryFile) bool, edit func(HistoryFile) HistoryFile) {
+		t.Helper()
+		edited, found := slices.Clone(files), false
+		for i, file := range edited {
+			if keep(file) && !found {
+				edited[i], found = edit(file), true
+			}
+		}
+		if !found {
+			t.Fatalf("the cache holds no file for %s: %v", what, files)
+		}
+		if HistoryDigest(edited) == before {
+			t.Errorf("the digest stayed %s with %s", before, what)
+		}
+	}
+	otherSum := func(file HistoryFile) HistoryFile { file.Sum = strings.Repeat("0", len(file.Sum)); return file }
+	changed("a pack of other bytes", func(file HistoryFile) bool { return strings.HasSuffix(file.Name, ".pack") }, otherSum)
+	changed("an index of other bytes", func(file HistoryFile) bool { return strings.HasSuffix(file.Name, ".idx") }, otherSum)
+	changed("a ref renamed", func(file HistoryFile) bool { return file.Name == "refs/heads/main" || file.Name == "packed-refs" },
+		func(file HistoryFile) HistoryFile { file.Name += "-renamed"; return file })
+
 	head := strings.TrimSpace(runSetup(t, cache, "git", "--git-dir="+cache, "rev-parse", "main"))
 	next := strings.TrimSpace(runSetup(t, cache, "git", "--git-dir="+cache, "commit-tree", head+"^{tree}", "-p", head, "-m", "next"))
 	runSetup(t, cache, "git", "--git-dir="+cache, "update-ref", "refs/heads/main", next)
 	if moved := historyDigestOf(t, cache); moved == before {
 		t.Errorf("the digest stayed %s with main moved", before)
-	}
-	// seedRemote copies one template per default branch, so another branch is another history.
-	other := cacheOf(t, seedRemote(t, t.TempDir(), "trunk"))
-	if historyDigestOf(t, other) == before {
-		t.Errorf("another repository's history has the digest %s too", before)
 	}
 }
