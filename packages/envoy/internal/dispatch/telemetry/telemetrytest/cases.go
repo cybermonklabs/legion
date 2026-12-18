@@ -740,10 +740,12 @@ func (s *Store) deliveredBy(t testing.TB, subjects []string) map[durable]uint64 
 }
 
 // awaitEveryDelivery waits until events.bus holds a copy of held for each delivery each durable of
-// subjects made since before, and answers the durables' consumer sequences then. The reader
-// acknowledges a message once its first copy is in, so a delivery made again before that
-// acknowledgement can still be in the reader when the durable holds nothing unacknowledged
-// (Settle), and its rows would land under a check that has begun.
+// subjects made since before, and the reader runs no insert, and answers the durables' consumer
+// sequences then. The reader acknowledges a message once its first copy is in, so a delivery made
+// again before that acknowledgement can still be in the reader when the durable holds nothing
+// unacknowledged (Settle); and an insert writes events.bus before the typed views under it, so a
+// copy in events.bus can still lack its typed rows while its insert runs. Either would land rows
+// under a check that has begun.
 func (s *Store) awaitEveryDelivery(t testing.TB, name string, held []Message, subjects []string, before map[durable]uint64) map[durable]uint64 {
 	t.Helper()
 	deadline := time.Now().Add(redeliveryDeadline)
@@ -762,10 +764,15 @@ func (s *Store) awaitEveryDelivery(t testing.TB, name string, held []Message, su
 			}
 		}
 		if short == "" {
+			if running := s.count(t, "SELECT count() FROM system.processes WHERE user = "+quote(Connect.User)); running > 0 {
+				short = fmt.Sprintf("the reader still runs %d inserts", running)
+			}
+		}
+		if short == "" {
 			return delivered
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("%s: first way: %s %s after the hold ended: a delivery the reader took did not reach events.bus\n%s", name, short, redeliveryDeadline, s.readerState(t, subjects))
+			t.Fatalf("%s: first way: %s %s after the hold ended, so the copies the reader took are not all in the store\n%s", name, short, redeliveryDeadline, s.readerState(t, subjects))
 		}
 		time.Sleep(250 * time.Millisecond)
 	}
