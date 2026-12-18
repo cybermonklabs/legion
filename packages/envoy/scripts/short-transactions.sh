@@ -122,12 +122,12 @@ on their shared volume. Without it, commands run locally and the analysis refuse
 USAGE
 }
 
-# shellcheck source-path=SCRIPTDIR source=../../../scripts/e2e/lib/loopback-dsn.sh
+# shellcheck source-path=SCRIPTDIR source=../../../scripts/e2e/lib/loopback-dsn.sh disable=SC1091 # followed under shellcheck -x
 . "$st_root/scripts/e2e/lib/loopback-dsn.sh"
 # The harness for a server of a given commit or binary, beside this file. It sources the acceptance
 # drivers' lib.sh and keeps this file's usage; every name this file defines starts with st_, so
 # none of lib.sh's names is replaced.
-# shellcheck source-path=SCRIPTDIR source=lib-baseline.sh
+# shellcheck source-path=SCRIPTDIR source=lib-baseline.sh disable=SC1091 # followed under shellcheck -x
 . "$st_root/packages/envoy/scripts/lib-baseline.sh"
 
 # The connection settings that send libpq somewhere other than the DSN it is given
@@ -832,6 +832,7 @@ st_start_stub() {
 # measured server runs with NATS off (BASELINE_NATS_URL empty), so neither its outbox nor its
 # mention sends read the copy rule; a run that inherits BASELINE_NATS_URL is refused, since
 # lib-baseline.sh would boot it with NATS.
+# shellcheck disable=SC2034 # lib-baseline.sh reads them
 st_server_inputs() {
   local commit=$1 binary=$2 port=$3
   [[ -z "${BASELINE_NATS_URL:-}" ]] ||
@@ -860,6 +861,7 @@ DISPATCH_TRANSACTION_SPANS_AFTER=1s"
 # st_reboot NAME: starts the same server again, on the same database with the same bearer and
 # signing key, through the harness's own boot, with NATS off as st_server_inputs left it, and waits
 # for it to listen.
+# shellcheck disable=SC2154 # lib-baseline.sh assigns them
 st_reboot() {
   BASELINE_NATS_URL="" baseline_boot "$1" "$baseline_binary" "$baseline_database_url"
   baseline_pid="$baseline_boot_pid"
@@ -1040,6 +1042,7 @@ st_evidence_boot() {
   [[ "$expect" != baseline && "$expect" != control ]] || arm=base
   [[ -z "$server_repo" ]] || waiver=(--arm "$arm" --server-repo "$server_repo" --server-commit "$commit"
     --url "$baseline_boot_url" --token-env ST_EVIDENCE_TOKEN --waiver-out "$st_out/evidence-waiver.json")
+  # shellcheck disable=SC2154 # lib-baseline.sh assigns them
   ST_EVIDENCE_TOKEN="$baseline_token" bun "$st_ts" transaction-evidence --log "$baseline_log" "${waiver[@]}" \
     >>"$st_out/logs/transaction-evidence.log" 2>&1 ||
     st_refuse "the server of $baseline_log did not take the transaction evidence setting: $(tail -n 1 "$st_out/logs/transaction-evidence.log")"
@@ -2976,6 +2979,7 @@ st_drive_window() {
     st_log "the lock-wait phase: each moved lock held while the request or pass that takes it waits (logs/lock-waits.log), within $lock_wait_limit s"
     local lock_arm=head
     [[ "$expect" != baseline ]] || lock_arm=base
+    # shellcheck disable=SC2154 # lib-baseline.sh assigns it
     ST_AGENT_TOKEN="$baseline_token" ST_LOCK_DATABASE="$admin_conninfo" ST_LOCK_STATS="$stats_conninfo" \
       ST_BOOT_LIB="$st_root/packages/envoy/scripts/lib-baseline.sh" \
       ST_BOOT_WORKSPACE="$baseline_workspace" ST_BOOT_WORK="$baseline_work" \
@@ -3146,6 +3150,7 @@ st_post_window_cases() {
       st_die "could not judge the post-window load's storage (logs/storage-gate.log)"
     verdict="$(bun "$st_ts" get --file "$st_out/storage-gate-post-window.json" --key verdict)" ||
       st_die "could not read storage-gate-post-window.json"
+    # shellcheck disable=SC2015 # the wait goes on only while both hold, so break is right whichever fails
     [[ "$verdict" == unproven ]] && (($(st_now_us) < ready_us + duration_s * 1000000)) || break
     sleep 30
   done
@@ -3412,8 +3417,10 @@ st_cold_window() {
   ST_AGENT_TOKEN="$baseline_token" bun "$st_ts" load --url "$baseline_url" --token-env ST_AGENT_TOKEN \
     --inputs "$st_out/inputs.json" --fixture "$fixture_json" --phase cold --out "$st_out/load/cold" ||
     st_die "the cold phase's load failed"
+  # shellcheck disable=SC2178 # a scalar local to this function; the array of that name is st_drive_window's own local
   local load_until="$st_work/load.until"
   st_log "the measured load runs; PostgreSQL stops after ${st_event_at} s (logs/load-measured.log)"
+  # shellcheck disable=SC2128 # load_until is this function's scalar
   ST_AGENT_TOKEN="$baseline_token" bun "$st_ts" load --url "$baseline_url" --token-env ST_AGENT_TOKEN \
     --inputs "$st_out/inputs.json" --fixture "$fixture_json" --phase measured \
     --revisions "$st_out/load/cold/summary.json" --out "$st_out/load/measured" \
@@ -3596,6 +3603,7 @@ SQL
   local until_us=$((client_release_us + duration_s * 1000000)) now_us
   now_us="$(st_now_us)"
   ((until_us <= now_us)) || sleep "$(((until_us - now_us + 999999) / 1000000))"
+  # shellcheck disable=SC2128 # load_until is this function's scalar
   : >"$load_until" || st_die "could not end the measured load ($load_until)"
   load_until_us="$(st_now_us)"
   local load_status=0
