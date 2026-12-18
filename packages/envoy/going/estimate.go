@@ -31,6 +31,14 @@ func PromptChars(system string, messages []agentloop.Message, tools []agentloop.
 	return chars
 }
 
+// LeastCallChars is the least byte-count prompt estimate the answerer's pacer uses: the actual system
+// prompt and mandatory search tool, including its argument schema. Optional reads, the question,
+// search results and structured-output instructions add to it. Boot rejects a quota no greater
+// than modelpace.Charge of this size because no complete call would fit.
+func LeastCallChars() int {
+	return PromptChars(answerRules, nil, []agentloop.Tool{(&answerRun{}).searchTool()})
+}
+
 // compactLen is the length of the JSON value raw without the whitespace between its tokens, as a
 // request carries it: encoding/json compacts a json.RawMessage it encodes.
 func compactLen(raw []byte) int {

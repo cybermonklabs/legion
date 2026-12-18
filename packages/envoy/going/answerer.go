@@ -948,12 +948,6 @@ func (r *answerRun) citeSources(filter *answerFilter) error {
 	return nil
 }
 
-// saysNoAnswer reports whether text says Dispatch holds no answer: it writes noAnswerWords, in
-// any case.
-func saysNoAnswer(text string) bool {
-	return containsFold([]byte(text), []byte(noAnswerWords))
-}
-
 // send hands one event to the stream's writer and keeps its failure, which is the only error a
 // run reports to its caller.
 func (r *answerRun) send(event Event) error {
@@ -999,12 +993,4 @@ func readFaultCode(ctx context.Context, err error) string {
 // did; readFaultCode ends a run whose read ran out of time with SERVER_BUSY.
 func isDeadline(ctx context.Context, err error) bool {
 	return errors.Is(ctx.Err(), context.DeadlineExceeded) || errors.Is(err, context.DeadlineExceeded)
-}
-
-// LeastCallChars is the least byte-count prompt estimate the answerer's pacer uses: the actual system
-// prompt and mandatory search tool, including its argument schema. Optional reads, the question,
-// search results and structured-output instructions add to it. Boot rejects a quota no greater
-// than modelpace.Charge of this size because no complete call would fit.
-func LeastCallChars() int {
-	return PromptChars(answerRules, nil, []agentloop.Tool{(&answerRun{}).searchTool()})
 }
