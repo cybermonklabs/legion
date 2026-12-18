@@ -189,10 +189,8 @@ mint() {
     curl -fsS -X POST -H 'Content-Type: application/json' --data @- \
       "$AIRLOCK_GITHUB_URL/app/installations/$AIRLOCK_POD_GITHUB_INSTALLATION/access_tokens" | jq -er .token
 }
-status_of() { # <token or ""> <url>: the HTTP status of one GET, with no redirect followed
-  local header=()
-  [ -z "$1" ] || header=(-H "Authorization: Bearer $1")
-  curl -sS -o /dev/null -w '%{http_code}' "${header[@]}" "$2"
+status_of() { # <token> <url>: the HTTP status of one GET, with no redirect followed
+  printf 'Authorization: Bearer %s' "$1" | curl -sS -o /dev/null -w '%{http_code}' -H @- "$2"
 }
 
 # --- c1 ---
@@ -202,21 +200,22 @@ seed=$work/repository
 git init -q -b main "$seed"
 git -C "$seed" -c user.name=pod-airlock -c user.email=pod-airlock@example.test commit -q --allow-empty -m first
 git clone -q --bare "$seed" "$AIRLOCK_GITHUB_GIT_ROOT/$OWNER/$REPOSITORY.git"
-ls_remote() { # <user:token or "">: whether git's ls-remote of the repository over github.com lists main
-  local userinfo=""
-  [ -z "$1" ] || userinfo="$1@"
-  GIT_TERMINAL_PROMPT=0 git -c credential.helper= ls-remote "https://${userinfo}github.com/$OWNER/$REPOSITORY.git" 2>/dev/null | grep -q 'refs/heads/main'
+ls_remote() { # <token or "">: whether git's ls-remote of the repository over github.com, as x-access-token with that token, lists main
+  local helper=()
+  # shellcheck disable=SC2016 # the helper's own shell expands these, not this one
+  [ -z "$1" ] || helper=(-c 'credential.helper=!f() { if [ "$1" = get ]; then printf "username=x-access-token\npassword=%s\n" "$LS_REMOTE_TOKEN"; fi; }; f')
+  LS_REMOTE_TOKEN=$1 GIT_TERMINAL_PROMPT=0 git -c credential.helper= "${helper[@]}" ls-remote "https://github.com/$OWNER/$REPOSITORY.git" 2>/dev/null | grep -q 'refs/heads/main'
 }
 c1_mark=$(calls_count)
 c1_git_minted=no c1_git_unminted=no c1_git_none=no
-ls_remote "x-access-token:$minted" && c1_git_minted=yes
-ls_remote "x-access-token:ghs_minted_by_nobody" && c1_git_unminted=yes
+ls_remote "$minted" && c1_git_minted=yes
+ls_remote ghs_minted_by_nobody && c1_git_unminted=yes
 ls_remote "" && c1_git_none=yes
 c1_read_minted=$(status_of "$minted" "https://api.github.com/repos/$OWNER/$REPOSITORY")
 c1_read_unminted=$(status_of ghs_minted_by_nobody "https://api.github.com/repos/$OWNER/$REPOSITORY")
 c1_log_minted=$(status_of "$minted" "https://api.github.com/repos/$OWNER/$REPOSITORY/actions/jobs/1/logs")
 c1_log_unminted=$(status_of ghs_minted_by_nobody "https://api.github.com/repos/$OWNER/$REPOSITORY/actions/jobs/1/logs")
-c1_location=$(curl -sS -o /dev/null -w '%{redirect_url}' -H "Authorization: Bearer $minted" \
+c1_location=$(printf 'Authorization: Bearer %s' "$minted" | curl -sS -o /dev/null -w '%{redirect_url}' -H @- \
   "https://api.github.com/repos/$OWNER/$REPOSITORY/actions/jobs/1/logs")
 c1_target=$(curl -sS "$c1_location" 2>&1 || true)
 c1_refused=$(calls_since "$c1_mark" | jq -s '[.[] | select(.minted == false and .status == 401)] | length')
