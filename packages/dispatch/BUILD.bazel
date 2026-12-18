@@ -396,6 +396,7 @@ bun_script_test(
 # a change elsewhere reuses its result.
 bun_script_test(
     name = "census_design",
+    timeout = "moderate",  # no passing run in CI 2026-12-13 to 18: main's timeout kept
     data = glob([
         "web/scripts/census/**",
         "web/design-pending/**",
