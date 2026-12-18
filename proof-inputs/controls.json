@@ -1,0 +1,650 @@
+[
+  {
+    "id": "I3-P-D1-absent-marker",
+    "base_class": "ED-F-R",
+    "entry": "forced-run.sh",
+    "working_directory": ".",
+    "args": [
+      "--timeout",
+      "0",
+      "--wall",
+      "10m",
+      "packages/envoy",
+      "internal/session",
+      "TestAGapWriteDoesNotLaunderARepublishedRecordForTheEdge",
+      ": register ses_edge_launder:",
+      "I3-P-D1-absent-marker.forcing.json"
+    ]
+  },
+  {
+    "id": "I3-P-D1-missing-read",
+    "base_class": "ED-F-S",
+    "entry": "forced-run.sh",
+    "working_directory": ".",
+    "args": [
+      "--timeout",
+      "0",
+      "--wall",
+      "10m",
+      "packages/envoy",
+      "internal/session",
+      "TestAGapWriteDoesNotLaunderARepublishedRecordForTheEdge",
+      ": register ses_edge_launder:",
+      "I3-P-D1-missing-read.forcing.json"
+    ]
+  },
+  {
+    "id": "I3-P-D1-puback",
+    "base_class": "ED-F-S",
+    "entry": "forced-run.sh",
+    "working_directory": ".",
+    "args": [
+      "--timeout",
+      "0",
+      "--wall",
+      "10m",
+      "packages/envoy",
+      "internal/session",
+      "TestAGapWriteDoesNotLaunderARepublishedRecordForTheEdge",
+      ": register ses_edge_launder:",
+      "I3-P-D1-puback.forcing.json"
+    ]
+  },
+  {
+    "id": "I3-P-D2-leader",
+    "base_class": "ED-F-B",
+    "entry": "forced-run.sh",
+    "working_directory": ".",
+    "args": [
+      "--timeout",
+      "0",
+      "--wall",
+      "10m",
+      "packages/envoy",
+      "internal/session",
+      "TestAGapWriteDoesNotLaunderARepublishedRecordForTheEdge",
+      ": precondition: StoredByWriter over the RePublished record =",
+      "I3-P-D2-leader.forcing.json"
+    ]
+  },
+  {
+    "id": "I3-P-D3-leader",
+    "base_class": "ED-F-B",
+    "entry": "forced-run.sh",
+    "working_directory": ".",
+    "args": [
+      "--timeout",
+      "0",
+      "--wall",
+      "10m",
+      "packages/envoy",
+      "internal/session",
+      "TestAGapWriteDoesNotLaunderARepublishedRecordForTheEdge",
+      ": clear ses_edge_launder's gap over a RePublished record:",
+      "I3-P-D3-leader.forcing.json"
+    ]
+  },
+  {
+    "id": "I3-P-D4-leader",
+    "base_class": "ED-F-B",
+    "entry": "forced-run.sh",
+    "working_directory": ".",
+    "args": [
+      "--timeout",
+      "0",
+      "--wall",
+      "10m",
+      "packages/envoy",
+      "internal/session",
+      "TestAGapWriteDoesNotLaunderARepublishedRecordForTheEdge",
+      ": StoredByWriter after the clear:",
+      "I3-P-D4-leader.forcing.json"
+    ]
+  },
+  {
+    "id": "I3-P-D5-leader",
+    "base_class": "ED-F-B",
+    "entry": "forced-run.sh",
+    "working_directory": ".",
+    "args": [
+      "--timeout",
+      "0",
+      "--wall",
+      "10m",
+      "packages/envoy",
+      "internal/session",
+      "TestAGapWriteDoesNotLaunderARepublishedRecordForTheEdge",
+      ": SetRepositoryGap over a RePublished record =",
+      "I3-P-D5-leader.forcing.json"
+    ]
+  },
+  {
+    "id": "I3-P-D6-leader",
+    "base_class": "ED-F-B",
+    "entry": "forced-run.sh",
+    "working_directory": ".",
+    "args": [
+      "--timeout",
+      "0",
+      "--wall",
+      "10m",
+      "packages/envoy",
+      "internal/session",
+      "TestAGapWriteDoesNotLaunderARepublishedRecordForTheEdge",
+      ": StoredByWriter after the set = own=",
+      "I3-P-D6-leader.forcing.json"
+    ]
+  },
+  {
+    "id": "I3-P-E1-absent-marker",
+    "base_class": "ED-F-R",
+    "entry": "forced-run.sh",
+    "working_directory": ".",
+    "args": [
+      "--timeout",
+      "0",
+      "--wall",
+      "10m",
+      "packages/envoy",
+      "internal/session",
+      "TestAGapWriteDoesNotLaunderARepublishedRecordForTheEdge",
+      ": register ses_edge_launder:",
+      "I3-P-E1-absent-marker.forcing.json"
+    ]
+  },
+  {
+    "id": "I3-P-E1-missing-read",
+    "base_class": "ED-F-R",
+    "entry": "forced-run.sh",
+    "working_directory": ".",
+    "args": [
+      "--timeout",
+      "0",
+      "--wall",
+      "10m",
+      "packages/envoy",
+      "internal/session",
+      "TestAGapWriteDoesNotLaunderARepublishedRecordForTheEdge",
+      ": register ses_edge_launder:",
+      "I3-P-E1-missing-read.forcing.json"
+    ]
+  },
+  {
+    "id": "I3-P-E1-puback",
+    "base_class": "ED-F-S",
+    "entry": "forced-run.sh",
+    "working_directory": ".",
+    "args": [
+      "--timeout",
+      "0",
+      "--wall",
+      "10m",
+      "packages/envoy",
+      "internal/session",
+      "TestAGapWriteDoesNotLaunderARepublishedRecordForTheEdge",
+      ": register ses_edge_launder:",
+      "I3-P-E1-puback.forcing.json"
+    ]
+  },
+  {
+    "id": "I3-P-E2-leader",
+    "base_class": "ED-F-B",
+    "entry": "forced-run.sh",
+    "working_directory": ".",
+    "args": [
+      "--timeout",
+      "0",
+      "--wall",
+      "10m",
+      "packages/envoy",
+      "internal/session",
+      "TestAGapWriteDoesNotLaunderARepublishedRecordForTheEdge",
+      ": precondition: StoredByWriter over the RePublished record =",
+      "I3-P-E2-leader.forcing.json"
+    ]
+  },
+  {
+    "id": "I3-P-E3-leader",
+    "base_class": "ED-F-B",
+    "entry": "forced-run.sh",
+    "working_directory": ".",
+    "args": [
+      "--timeout",
+      "0",
+      "--wall",
+      "10m",
+      "packages/envoy",
+      "internal/session",
+      "TestAGapWriteDoesNotLaunderARepublishedRecordForTheEdge",
+      ": clear ses_edge_launder's gap over a RePublished record:",
+      "I3-P-E3-leader.forcing.json"
+    ]
+  },
+  {
+    "id": "I3-P-E4-leader",
+    "base_class": "ED-F-B",
+    "entry": "forced-run.sh",
+    "working_directory": ".",
+    "args": [
+      "--timeout",
+      "0",
+      "--wall",
+      "10m",
+      "packages/envoy",
+      "internal/session",
+      "TestAGapWriteDoesNotLaunderARepublishedRecordForTheEdge",
+      ": StoredByWriter after the clear:",
+      "I3-P-E4-leader.forcing.json"
+    ]
+  },
+  {
+    "id": "I3-P-E5-leader",
+    "base_class": "ED-F-B",
+    "entry": "forced-run.sh",
+    "working_directory": ".",
+    "args": [
+      "--timeout",
+      "0",
+      "--wall",
+      "10m",
+      "packages/envoy",
+      "internal/session",
+      "TestAGapWriteDoesNotLaunderARepublishedRecordForTheEdge",
+      ": SetRepositoryGap over a RePublished record =",
+      "I3-P-E5-leader.forcing.json"
+    ]
+  },
+  {
+    "id": "I3-P-E6-leader",
+    "base_class": "ED-F-B",
+    "entry": "forced-run.sh",
+    "working_directory": ".",
+    "args": [
+      "--timeout",
+      "0",
+      "--wall",
+      "10m",
+      "packages/envoy",
+      "internal/session",
+      "TestAGapWriteDoesNotLaunderARepublishedRecordForTheEdge",
+      ": StoredByWriter after the set = own=",
+      "I3-P-E6-leader.forcing.json"
+    ]
+  },
+  {
+    "id": "I3-P-M1-absent-marker",
+    "base_class": "M-F-R",
+    "entry": "forced-run.sh",
+    "working_directory": ".",
+    "args": [
+      "--timeout",
+      "0",
+      "--wall",
+      "10m",
+      "packages/envoy",
+      "internal/session",
+      "TestPutWithinCarriesNoMarkFromARecordDecodeEntryRefuses",
+      ": register ses_q2_own:",
+      "I3-P-M1-absent-marker.forcing.json"
+    ],
+    "forcing_rebound": {
+      "file": "internal/session/registry_test.go",
+      "reason": "main merge changed setupNATS doc-comment context; the changed line is byte-identical",
+      "original_sha256": "4e12acc46f45d82515241a86882d7bb56dc6303a12d157fda44727cdc158cc72",
+      "line": 32
+    }
+  },
+  {
+    "id": "I3-P-M1-missing-read",
+    "base_class": "M-F-S",
+    "entry": "forced-run.sh",
+    "working_directory": ".",
+    "args": [
+      "--timeout",
+      "0",
+      "--wall",
+      "10m",
+      "packages/envoy",
+      "internal/session",
+      "TestPutWithinCarriesNoMarkFromARecordDecodeEntryRefuses",
+      ": register ses_q2_own:",
+      "I3-P-M1-missing-read.forcing.json"
+    ],
+    "forcing_rebound": {
+      "file": "internal/session/registry_test.go",
+      "reason": "main merge changed setupNATS doc-comment context; the changed line is byte-identical",
+      "original_sha256": "7781f3fbc6a6608a7547024a6079b48ef88b0d89bd2e38295a2e4989b15d6e24",
+      "line": 32
+    }
+  },
+  {
+    "id": "I3-P-M1-puback",
+    "base_class": "M-F-S",
+    "entry": "forced-run.sh",
+    "working_directory": ".",
+    "args": [
+      "--timeout",
+      "0",
+      "--wall",
+      "10m",
+      "packages/envoy",
+      "internal/session",
+      "TestPutWithinCarriesNoMarkFromARecordDecodeEntryRefuses",
+      ": register ses_q2_own:",
+      "I3-P-M1-puback.forcing.json"
+    ],
+    "forcing_rebound": {
+      "file": "internal/session/registry_test.go",
+      "reason": "main merge changed setupNATS doc-comment context; the changed line is byte-identical",
+      "original_sha256": "c8594bf2c1464bc43d5c146a0f9c01d8795ba925c90ea21035f1b8aca3c6a6fa",
+      "line": 32
+    }
+  },
+  {
+    "id": "I3-P-M2-reregister-puback",
+    "base_class": "M-F-S",
+    "entry": "forced-run.sh",
+    "working_directory": ".",
+    "args": [
+      "--timeout",
+      "0",
+      "--wall",
+      "10m",
+      "packages/envoy",
+      "internal/session",
+      "TestPutWithinCarriesNoMarkFromARecordDecodeEntryRefuses",
+      ": re-register ses_q2_own:",
+      "I3-P-M2-reregister-puback.forcing.json"
+    ],
+    "forcing_rebound": {
+      "file": "internal/session/registry_test.go",
+      "reason": "main merge changed setupNATS doc-comment context; the changed line is byte-identical",
+      "original_sha256": "d67c9ddd33b0ceba9bd47781b43afd5193afb9c2181d1f81efa8c3a0d689593d",
+      "line": 32
+    }
+  },
+  {
+    "id": "I3-P-M3-leader",
+    "base_class": "M-F-B",
+    "entry": "forced-run.sh",
+    "working_directory": ".",
+    "args": [
+      "--timeout",
+      "0",
+      "--wall",
+      "10m",
+      "packages/envoy",
+      "internal/session",
+      "TestPutWithinCarriesNoMarkFromARecordDecodeEntryRefuses",
+      ": read ses_q2_own: own=",
+      "I3-P-M3-leader.forcing.json"
+    ],
+    "forcing_rebound": {
+      "file": "internal/session/registry_test.go",
+      "reason": "main merge changed setupNATS doc-comment context; the changed line is byte-identical",
+      "original_sha256": "d7d128813e448444846e5e6a59d37e1b8407a57702bf863369c1af7656be8a78",
+      "line": 32
+    }
+  },
+  {
+    "id": "I3-P-M4-absent-marker",
+    "base_class": "M-F-R",
+    "entry": "forced-run.sh",
+    "working_directory": ".",
+    "args": [
+      "--timeout",
+      "0",
+      "--wall",
+      "10m",
+      "packages/envoy",
+      "internal/session",
+      "TestPutWithinCarriesNoMarkFromARecordDecodeEntryRefuses",
+      ": register ses_q2_victim:",
+      "I3-P-M4-absent-marker.forcing.json"
+    ],
+    "forcing_rebound": {
+      "file": "internal/session/registry_test.go",
+      "reason": "main merge changed setupNATS doc-comment context; the changed line is byte-identical",
+      "original_sha256": "ed6cef2f4cd8838c823072ed45cfc2f8af1a4da98fb088b5fa1176d81c615b11",
+      "line": 32
+    }
+  },
+  {
+    "id": "I3-P-M4-missing-read",
+    "base_class": "M-F-S",
+    "entry": "forced-run.sh",
+    "working_directory": ".",
+    "args": [
+      "--timeout",
+      "0",
+      "--wall",
+      "10m",
+      "packages/envoy",
+      "internal/session",
+      "TestPutWithinCarriesNoMarkFromARecordDecodeEntryRefuses",
+      ": register ses_q2_victim:",
+      "I3-P-M4-missing-read.forcing.json"
+    ],
+    "forcing_rebound": {
+      "file": "internal/session/registry_test.go",
+      "reason": "main merge changed setupNATS doc-comment context; the changed line is byte-identical",
+      "original_sha256": "be87de33a40b0b13537264d5695a97f8ea44ce246082f54a190db2f949c2b597",
+      "line": 32
+    }
+  },
+  {
+    "id": "I3-P-M4-puback",
+    "base_class": "M-F-S",
+    "entry": "forced-run.sh",
+    "working_directory": ".",
+    "args": [
+      "--timeout",
+      "0",
+      "--wall",
+      "10m",
+      "packages/envoy",
+      "internal/session",
+      "TestPutWithinCarriesNoMarkFromARecordDecodeEntryRefuses",
+      ": register ses_q2_victim:",
+      "I3-P-M4-puback.forcing.json"
+    ],
+    "forcing_rebound": {
+      "file": "internal/session/registry_test.go",
+      "reason": "main merge changed setupNATS doc-comment context; the changed line is byte-identical",
+      "original_sha256": "87b473660f47e665620b3e15e5b5b20f18c411e386ad3e4cc4cfff699e23d471",
+      "line": 32
+    }
+  },
+  {
+    "id": "I3-P-M5-existing-read",
+    "base_class": "M-F-S",
+    "entry": "forced-run.sh",
+    "working_directory": ".",
+    "args": [
+      "--timeout",
+      "0",
+      "--wall",
+      "10m",
+      "packages/envoy",
+      "internal/session",
+      "TestPutWithinCarriesNoMarkFromARecordDecodeEntryRefuses",
+      ": re-register ses_q2_victim:",
+      "I3-P-M5-existing-read.forcing.json"
+    ],
+    "forcing_rebound": {
+      "file": "internal/session/registry_test.go",
+      "reason": "main merge changed setupNATS doc-comment context; the changed line is byte-identical",
+      "original_sha256": "2cf19eb712ad5ddc5e85959b58cbec1bb4a09cebbe05633864670fbf8fbb8390",
+      "line": 32
+    }
+  },
+  {
+    "id": "I3-P-M5-reregister-puback",
+    "base_class": "M-F-S",
+    "entry": "forced-run.sh",
+    "working_directory": ".",
+    "args": [
+      "--timeout",
+      "0",
+      "--wall",
+      "10m",
+      "packages/envoy",
+      "internal/session",
+      "TestPutWithinCarriesNoMarkFromARecordDecodeEntryRefuses",
+      ": re-register ses_q2_victim:",
+      "I3-P-M5-reregister-puback.forcing.json"
+    ],
+    "forcing_rebound": {
+      "file": "internal/session/registry_test.go",
+      "reason": "main merge changed setupNATS doc-comment context; the changed line is byte-identical",
+      "original_sha256": "bf5500ded54641057d95b598845eae7e45cab714e1b41b7265ce8a82991a4a8c",
+      "line": 32
+    }
+  },
+  {
+    "id": "I3-P-M6-leader",
+    "base_class": "M-F-B",
+    "entry": "forced-run.sh",
+    "working_directory": ".",
+    "args": [
+      "--timeout",
+      "0",
+      "--wall",
+      "10m",
+      "packages/envoy",
+      "internal/session",
+      "TestPutWithinCarriesNoMarkFromARecordDecodeEntryRefuses",
+      ": read ses_q2_victim: own=",
+      "I3-P-M6-leader.forcing.json"
+    ],
+    "forcing_rebound": {
+      "file": "internal/session/registry_test.go",
+      "reason": "main merge changed setupNATS doc-comment context; the changed line is byte-identical",
+      "original_sha256": "a56560562dd639dc05aa76cbfa73709deb1c9d9ce6a48e566f1cfbb8b1a8d0a2",
+      "line": 32
+    }
+  },
+  {
+    "id": "P-input-ttl-P733",
+    "base_class": "TTL733",
+    "entry": "forced-run.sh",
+    "working_directory": ".",
+    "args": [
+      "--timeout",
+      "4m",
+      "--inverted",
+      "packages/envoy",
+      "internal/session",
+      "TestPutWithinCarriesNoMarkFromARecordDecodeEntryRefuses",
+      "republished_record_test.go:832: PutWithin carried the gap mark \"mark-of-ses_q2_someone_else\" of a record every reader reads as absent",
+      "P-input-ttl-P733.forcing.json"
+    ],
+    "original_recorded_text": "republished_record_test.go:772: PutWithin carried the gap mark \"mark-of-ses_q2_someone_else\" of a record every reader reads as absent"
+  },
+  {
+    "id": "P-input-ttl-P206",
+    "base_class": "TTL206",
+    "entry": "forced-run.sh",
+    "working_directory": ".",
+    "args": [
+      "--timeout",
+      "4m",
+      "--inverted",
+      "packages/envoy",
+      "internal/session",
+      "TestAGapWriteDoesNotLaunderARepublishedRecordForTheEdge",
+      "republished_record_test.go:246: the gap clear laundered the RePublished record: StoredByWriter own=true projects=[OUT PRIV], want false",
+      "P-input-ttl-P206.forcing.json"
+    ],
+    "original_recorded_text": "republished_record_test.go:241: the gap clear laundered the RePublished record: StoredByWriter own=true projects=[OUT PRIV], want false"
+  },
+  {
+    "id": "F-marker-P733",
+    "base_class": "M-F-R",
+    "entry": "late-verdict-replay.sh",
+    "working_directory": "packages/envoy",
+    "args": [
+      "--source",
+      "nats.go",
+      "F-marker-P733--nats.go.patch",
+      "--timeout",
+      "2m",
+      ".",
+      "internal/session",
+      "TestPutWithinCarriesNoMarkFromARecordDecodeEntryRefuses",
+      "republished_record_test.go:831: register ses_q2_victim: read session ses_q2_victim from the bucket: read the newest entry of key ses_q2_victim of KV bucket envoy_sessions: context deadline exceeded"
+    ],
+    "original_recorded_text": "republished_record_test.go:771: register ses_q2_victim: read session ses_q2_victim from the bucket: read the newest entry of key ses_q2_victim of KV bucket envoy_sessions: context deadline exceeded"
+  },
+  {
+    "id": "F-inner-P733",
+    "base_class": "M-F-S",
+    "entry": "late-verdict-replay.sh",
+    "working_directory": "packages/envoy",
+    "args": [
+      "--source",
+      "nats.go",
+      "F-inner-P733--nats.go.patch",
+      "--timeout",
+      "2m",
+      ".",
+      "internal/session",
+      "TestPutWithinCarriesNoMarkFromARecordDecodeEntryRefuses",
+      "republished_record_test.go:831: re-register ses_q2_victim: write session ses_q2_victim to the bucket: nats: timeout"
+    ],
+    "original_recorded_text": "republished_record_test.go:771: re-register ses_q2_victim: write session ses_q2_victim to the bucket: nats: timeout"
+  },
+  {
+    "id": "F-P733",
+    "base_class": "CTX733",
+    "entry": "forced-run.sh",
+    "working_directory": ".",
+    "args": [
+      "--timeout",
+      "2m",
+      "packages/envoy",
+      "internal/session",
+      "TestPutWithinCarriesNoMarkFromARecordDecodeEntryRefuses",
+      "republished_record_test.go:832: re-register ses_q2_victim: write session ses_q2_victim to the bucket: context deadline exceeded",
+      "F-P733.forcing.json"
+    ],
+    "forcing_rebound": {
+      "file": "internal/session/registry.go",
+      "reason": "main's merge replaced kv.Update(sessionID, buf, revision) in writeEntryAt with kv.UpdateWithin(ctx, sessionID, buf, revision); the forcing keeps its 16 s hold of the second ses_q2_victim write and its final call follows main's API",
+      "original_sha256": "f6dbbc9f54c643847a622483c2d3b2e8f45ae1aaaefddc9967966c2d62d0df10"
+    },
+    "original_recorded_text": "republished_record_test.go:772: re-register ses_q2_victim: write session ses_q2_victim to the bucket: context deadline exceeded"
+  },
+  {
+    "id": "F-P206-direct",
+    "base_class": "CTX206",
+    "entry": "forced-run.sh",
+    "working_directory": ".",
+    "args": [
+      "--timeout",
+      "2m",
+      "packages/envoy",
+      "internal/session",
+      "TestAGapWriteDoesNotLaunderARepublishedRecordForTheEdge",
+      "republished_record_test.go:240: clear ses_edge_launder's gap over a RePublished record: read session ses_edge_launder to clear its repository gap: context deadline exceeded",
+      "F-P206-direct.forcing.json"
+    ],
+    "original_recorded_text": "republished_record_test.go:235: clear ses_edge_launder's gap over a RePublished record: read session ses_edge_launder to clear its repository gap: context deadline exceeded"
+  },
+  {
+    "id": "F-P206-edge",
+    "base_class": "CTX206",
+    "entry": "forced-run.sh",
+    "working_directory": ".",
+    "args": [
+      "--timeout",
+      "2m",
+      "packages/envoy",
+      "internal/session",
+      "TestAGapWriteDoesNotLaunderARepublishedRecordForTheEdge",
+      "republished_record_test.go:240: clear ses_edge_launder's gap over a RePublished record: read session ses_edge_launder to clear its repository gap: context deadline exceeded",
+      "F-P206-edge.forcing.json"
+    ],
+    "original_recorded_text": "republished_record_test.go:235: clear ses_edge_launder's gap over a RePublished record: read session ses_edge_launder to clear its repository gap: context deadline exceeded"
+  }
+]

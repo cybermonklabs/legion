@@ -1,0 +1,61 @@
+--- a/internal/bus/kv_leader_read.go
++++ b/internal/bus/kv_leader_read.go
+@@ -88,6 +88,8 @@
+ 	"context"
+ 	"errors"
+ 	"fmt"
++	"os"
++	"sync"
+ 	"time"
+ 
+ 	"github.com/nats-io/nats.go"
+@@ -95,6 +97,27 @@
+ 	"github.com/sjawhar/envoy/internal/clock"
+ )
+ 
++// P-input-ttl-P206 counts an edge reader's leader reads of ses_edge_launder per owning client:
++// the first is StoredByWriter's precondition, the second the gap clear's read, the third the
++// StoredByWriter after the clear.
++var (
++	forcingLeaderMu    sync.Mutex
++	forcingLeaderReads = map[*Client]int{}
++	forcingMarkerOnce  sync.Once
++)
++
++// forcingEdgeRead answers which leader read of ses_edge_launder this is for an edge reader, and
++// 0 for any other read.
++func forcingEdgeRead(kv KeyValue, key string) int {
++	if key != "ses_edge_launder" || kv.owner == nil || !kv.owner.streamMessageReads {
++		return 0
++	}
++	forcingLeaderMu.Lock()
++	defer forcingLeaderMu.Unlock()
++	forcingLeaderReads[kv.owner]++
++	return forcingLeaderReads[kv.owner]
++}
++
+ // kvOperationHeader is the header nats.go marks a KV delete or a KV purge marker with, and
+ // kvDeleteMarker and kvPurgeMarker are the two values it writes (nats.go@v1.55.0 kv.go:304-306).
+ // A read that takes a key's newest message from the bucket's stream itself (NewestFromLeader, and
+@@ -310,11 +333,20 @@
+ // fenced on that revision replaces it there and never carries its body forward as a writer's.
+ // Everything else is GetFromLeader's: its refusals, its errors and its bound on ctx.
+ func (kv KeyValue) GetLatestFromLeader(ctx context.Context, key string) (LatestEntry, error) {
++	read := forcingEdgeRead(kv, key)
++	if read == 3 {
++		// The relevant-operation stall: the laundered record is read 75 s after the clear wrote
++		// it, past the one-minute maximum age of the isolated base's bucket.
++		forcingMarkerOnce.Do(func() { fmt.Fprintln(os.Stderr, "FORCING FIRED: P-input-ttl-P206") })
++		time.Sleep(75 * time.Second)
++	}
+ 	entry, err := kv.NewestFromLeader(ctx, key)
++	// The planted defect: the gap clear's read takes a message the server wrote for a writer's own.
++	planted := read == 2
+ 	switch {
+ 	case err != nil:
+ 		return LatestEntry{}, err
+-	case entry.Operation() != nats.KeyValuePut || isServerWritten(entry):
++	case entry.Operation() != nats.KeyValuePut || (isServerWritten(entry) && !planted):
+ 		return LatestEntry{Revision: entry.Revision()}, nats.ErrKeyNotFound
+ 	}
+ 	return LatestEntry{Entry: entry, Revision: entry.Revision()}, nil

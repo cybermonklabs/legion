@@ -1,0 +1,4 @@
+{
+  "internal/session/registry_test.go": "I3-P-M4-puback--response-gate-dial.patch",
+  "internal/testnats/response_gate.go": "I3-P-M4-puback--response-gate-add.patch"
+}
