@@ -234,12 +234,38 @@ func (g *stagingBuilder) DeleteStagingRefs(_ context.Context, req conflicts.Dele
 	return nil
 }
 
+// stagingTokens answers every mint and grant read with err, the Workflows write mint and the
+// Workflows write of a grant read with workflowsErr where that is set, and a grant read that asks
+// for Actions write with actionsErr. It counts the Workflows write tokens it mints.
 type stagingTokens struct {
-	err error
+	err, workflowsErr, actionsErr error
+	workflowsMints                int
 }
 
 func (g *stagingTokens) ContentsWriteToken(context.Context, string) (string, error) {
 	return "test-token", g.err
+}
+func (g *stagingTokens) WorkflowsWriteToken(context.Context, string) (string, error) {
+	if g.workflowsErr != nil {
+		return "", g.workflowsErr
+	}
+	g.workflowsMints++
+	return "test-workflows-token", g.err
+}
+func (g *stagingTokens) FetchToken(context.Context, string) (string, error) {
+	return "test-read-token", g.err
+}
+
+// StagingGranted answers as the mints of writes would refuse: workflowsErr for Workflows write,
+// actionsErr for Actions write, else err.
+func (g *stagingTokens) StagingGranted(_ context.Context, _ string, writes ...string) error {
+	if g.workflowsErr != nil && slices.Contains(writes, "workflows") {
+		return g.workflowsErr
+	}
+	if g.actionsErr != nil && slices.Contains(writes, "actions") {
+		return g.actionsErr
+	}
+	return g.err
 }
 
 type stagingTeller struct{ pool *store.Pool }
@@ -482,6 +508,43 @@ func TestMergeBotStagingARefusedTokenPushesNothing(t *testing.T) {
 	r.step(t)
 	if len(r.all(t)) != 0 || r.builder.calls != 0 || !bytes.Contains(r.logs.Bytes(), []byte("Contents: write")) {
 		t.Fatalf("refusal made writes or no permission log: %s", r.logs.String())
+	}
+}
+
+// The bot's App needs Workflows write in stage mode: a staging whose member's file list cannot show
+// that it changes no workflow pushes only with it. An App without it starts no staging, and says
+// why, rather than start one that stalls.
+func TestMergeBotStagingAnAppWithoutWorkflowsWriteStartsNothing(t *testing.T) {
+	t.Parallel()
+	r := newStagingRig(t)
+	r.tokens.workflowsErr = githubapp.ErrNoWorkflowsWrite
+	r.step(t)
+	if len(r.all(t)) != 0 || r.builder.calls != 0 || !bytes.Contains(r.logs.Bytes(), []byte("staging needs Workflows: write")) {
+		t.Fatalf("an App without Workflows write started a staging or logged no permission: %s", r.logs.String())
+	}
+}
+
+// The bot starts no workflow run: the push's own run is its CI. So an App that holds Contents and
+// Workflows write, and Actions read alone, starts a staging; a start check that asked for Actions
+// write would refuse every such App.
+func TestMergeBotStagingStartsWithoutActionsWrite(t *testing.T) {
+	t.Parallel()
+	r := newStagingRig(t)
+	r.tokens.actionsErr = githubapp.ErrNoActionsWrite
+	r.step(t)
+	if len(r.all(t)) != 1 {
+		t.Fatalf("an App without Actions write made %d stagings, want one: %s", len(r.all(t)), r.logs.String())
+	}
+}
+
+// The start check proves the grant without minting: a step that starts a staging whose members
+// change no workflow mints no Workflows write token, so no unused one-hour credential is made.
+func TestMergeBotStagingStartMintsNoToken(t *testing.T) {
+	t.Parallel()
+	r := newStagingRig(t)
+	r.step(t)
+	if len(r.all(t)) != 1 || r.tokens.workflowsMints != 0 {
+		t.Fatalf("the start step made %d stagings and minted %d Workflows write tokens; want one staging and none", len(r.all(t)), r.tokens.workflowsMints)
 	}
 }
 func TestMergeBotStagingGraceUsesDatabaseTime(t *testing.T) {

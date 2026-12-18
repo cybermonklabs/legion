@@ -3,14 +3,19 @@ package mergebotgithub_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotgithub"
+	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
 type queueReader interface {
@@ -52,23 +57,34 @@ func TestQueueReadsBindHeadAndReadEveryQueuePage(t *testing.T) {
 	}
 }
 
+// The queue timeline counts an event as the bot's only where its actor is the bot user of the App
+// the bot writes through: Dispatch's own App, or the App WrittenBy names.
 func TestQueueHistoryRefusesUnattributedOrIncompleteEvidence(t *testing.T) {
+	const writerAdded = `[{"__typename":"AddedToMergeQueueEvent","createdAt":"2026-01-02T00:00:02Z","actor":{"__typename":"Bot","login":"merge-bot-writer"}}]`
 	for _, tc := range []struct {
 		name, nodes, page, want string
 		wantErr                 bool
+		writer                  bool
 	}{
-		{"none", `[]`, `{"hasNextPage":false,"endCursor":null}`, "none", false},
-		{"added", `[{"__typename":"AddedToMergeQueueEvent","createdAt":"2026-01-02T00:00:02Z","actor":{"__typename":"Bot","login":"merge-bot-tests"}}]`, `{"hasNextPage":false,"endCursor":null}`, "added", false},
-		{"removed", `[{"__typename":"AddedToMergeQueueEvent","createdAt":"2026-01-02T00:00:02Z","actor":{"__typename":"Bot","login":"merge-bot-tests"}},{"__typename":"RemovedFromMergeQueueEvent","createdAt":"2026-01-02T00:00:03Z"}]`, `{"hasNextPage":false,"endCursor":null}`, "removed", false},
-		{"foreign", `[{"__typename":"AddedToMergeQueueEvent","createdAt":"2026-01-02T00:00:02Z","actor":{"__typename":"User","login":"other"}}]`, `{"hasNextPage":false,"endCursor":null}`, "ambiguous", false},
-		{"same-second", `[{"__typename":"AddedToMergeQueueEvent","createdAt":"2026-01-02T00:00:00Z","actor":{"__typename":"Bot","login":"merge-bot-tests"}}]`, `{"hasNextPage":false,"endCursor":null}`, "added", false},
-		{"incomplete", `[]`, `{"hasNextPage":true,"endCursor":null}`, "", true},
+		{"none", `[]`, `{"hasNextPage":false,"endCursor":null}`, "none", false, false},
+		{"added", `[{"__typename":"AddedToMergeQueueEvent","createdAt":"2026-01-02T00:00:02Z","actor":{"__typename":"Bot","login":"merge-bot-tests"}}]`, `{"hasNextPage":false,"endCursor":null}`, "added", false, false},
+		{"removed", `[{"__typename":"AddedToMergeQueueEvent","createdAt":"2026-01-02T00:00:02Z","actor":{"__typename":"Bot","login":"merge-bot-tests"}},{"__typename":"RemovedFromMergeQueueEvent","createdAt":"2026-01-02T00:00:03Z"}]`, `{"hasNextPage":false,"endCursor":null}`, "removed", false, false},
+		{"foreign", `[{"__typename":"AddedToMergeQueueEvent","createdAt":"2026-01-02T00:00:02Z","actor":{"__typename":"User","login":"other"}}]`, `{"hasNextPage":false,"endCursor":null}`, "ambiguous", false, false},
+		{"same-second", `[{"__typename":"AddedToMergeQueueEvent","createdAt":"2026-01-02T00:00:00Z","actor":{"__typename":"Bot","login":"merge-bot-tests"}}]`, `{"hasNextPage":false,"endCursor":null}`, "added", false, false},
+		{"incomplete", `[]`, `{"hasNextPage":true,"endCursor":null}`, "", true, false},
+		{"added by the writer's App", writerAdded, `{"hasNextPage":false,"endCursor":null}`, "added", false, true},
+		{"the writer's App beside a reader that writes nothing", writerAdded, `{"hasNextPage":false,"endCursor":null}`, "ambiguous", false, false},
+		{"the reader's App where another writes", `[{"__typename":"AddedToMergeQueueEvent","createdAt":"2026-01-02T00:00:02Z","actor":{"__typename":"Bot","login":"merge-bot-tests"}}]`, `{"hasNextPage":false,"endCursor":null}`, "ambiguous", false, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			client := landClient(t, func(w http.ResponseWriter, r *http.Request) {
 				_, _ = fmt.Fprintf(w, `{"data":{"repository":{"pullRequest":{"timelineItems":{"pageInfo":%s,"nodes":%s}}}}}`, tc.page, tc.nodes)
 			})
-			r, ok := any(mergebotgithub.New(client)).(queueReader)
+			reads := mergebotgithub.New(client)
+			if tc.writer {
+				reads = reads.WrittenBy(writerClient(t, 99, "merge-bot-writer"))
+			}
+			r, ok := any(reads).(queueReader)
 			if !ok {
 				t.Fatal("queue reads are unavailable")
 			}
@@ -174,5 +190,31 @@ func TestQueueHistoryReadsTheAppFromGitHubsRecordedActorShapes(t *testing.T) {
 				t.Fatalf("history = %q, %v; want %q", state, err, tc.want)
 			}
 		})
+	}
+}
+
+// A queue timeline that cannot tell which App writes the queue says why: the writer's own answer
+// to GET /app stays on the error, so a rate limit or a refused key reads as itself.
+func TestQueueHistoryKeepsWhyItCouldNotIdentifyTheWriter(t *testing.T) {
+	client := landClient(t, func(w http.ResponseWriter, r *http.Request) {
+		githubtest.Unexpected(t, w, r)
+	})
+	base := githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusUnauthorized)
+		_, _ = fmt.Fprint(w, `{"message":"A JSON web token could not be decoded"}`)
+	}})
+	_, pem := githubapptest.Key(t)
+	writer, err := githubapp.NewRepositoryWriter(&auth.AppConfig{ID: 99, ClientID: "Iv1.writer", PEM: pem}, base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reader, ok := any(mergebotgithub.New(client).WrittenBy(writer)).(queueReader)
+	if !ok {
+		t.Fatal("queue reads are unavailable")
+	}
+	_, _, err = reader.QueueHistory(t.Context(), repo, 7, time.Date(2026, 1, 2, 0, 0, 0, 0, time.UTC))
+	var status *githubapp.StatusError
+	if !errors.As(err, &status) || status.Status != http.StatusUnauthorized {
+		t.Fatalf("history error = %v, want it to carry GitHub's 401 to the writer's GET /app", err)
 	}
 }

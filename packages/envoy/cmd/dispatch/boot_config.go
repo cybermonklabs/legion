@@ -81,6 +81,10 @@ type bootConfig struct {
 	MergeBotRetryRecord string
 	// MergeBotGateAbsentAllow permits an absent or legacy gate publication.
 	MergeBotGateAbsentAllow bool
+	// MergeBotApp is the App every GitHub write of the merge bot is made as, the
+	// DISPATCH_MERGE_BOT_APP_* settings (mergeBotApp); nil where none is set, and the bot then
+	// writes as the DISPATCH_APP_* App (mergeBotWriter).
+	MergeBotApp *auth.AppConfig
 	// MergeWindowApprovalCheck is DISPATCH_MERGE_WINDOW_APPROVAL_CHECK and
 	// DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID, the approval check whose run by that App is approval
 	// in a repository whose rules require it, as the window's evaluator judges

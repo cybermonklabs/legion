@@ -1088,7 +1088,8 @@ The decision of which runs to cancel is CI's own (`.github/scripts/merge-group-c
 The cancel calls GitHub as a second GitHub App with Actions write, apart from the `DISPATCH_APP_*` App: `DISPATCH_CANCEL_APP_CLIENT_ID`, `DISPATCH_CANCEL_APP_ID` and `DISPATCH_CANCEL_APP_PEM_B64` (`githubapp.NewCancelClient`).
 A list with none of the three set refuses startup, as does a part of the three without the rest; all three with an empty list build nothing.
 The App needs Actions read and write and Contents read on each listed repository, and its installation there.
-Each token it mints names one repository and holds Actions read with Contents read, for the reads, or Actions write alone, for the force-cancel; no other part of Dispatch calls GitHub as this App.
+Each token it mints names one repository and holds Actions read with Contents read, for the reads, or Actions write alone, for the force-cancel.
+Beside the cancel, only the merge bot calls GitHub as this App, and only where its `DISPATCH_MERGE_BOT_APP_*` settings name the same App: each of the bot's writes then mints a token of its own, naming one repository and holding that write's permission (`docs/site/src/content/docs/dispatch/merge-bot.md`, "Configuration").
 Its calls under its JWT (the installation lookup, a grant read and each mint) are held and recorded under the App's own scope in the rate limits every process shares (`githubapp.AppIDScope`, `app:<ID>`), and its calls with a token under the installation's (`githubapp.InstallationScope`).
 The installation lookup's answer carries the installation's grant, which the client keeps beside it for 10 minutes (`installationsCacheTTL`), so a mint reads no grant of its own.
 An installation without Actions write mints no write token and is sent no force-cancel: its event is handed to CI's own act.

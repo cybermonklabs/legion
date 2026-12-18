@@ -32,9 +32,19 @@ var ErrNoChecksWrite = errors.New("the installation lacks Checks: write")
 // ErrNoContentsWrite means the installation has not granted Contents write.
 var ErrNoContentsWrite = errors.New("the installation lacks Contents: write")
 
+// ErrNoWorkflowsWrite means the installation has not granted Workflows write.
+var ErrNoWorkflowsWrite = errors.New("the installation lacks Workflows: write")
+
 // RepositoryContentsWriteToken is the repository-scoped staging writer's token.
 func (c *Client) RepositoryContentsWriteToken(ctx context.Context, owner, repo string) (string, time.Time, error) {
 	return c.repositoryScopedToken(ctx, owner, repo, "contents", "write", func(int64) error { return ErrNoContentsWrite })
+}
+
+// RepositoryWorkflowsWriteToken is the staging writer's token for a push that adds, changes or
+// removes a file under .github/workflows/, which GitHub refuses an App's token without Workflows
+// write: Contents write and Workflows write on one repository.
+func (c *Client) RepositoryWorkflowsWriteToken(ctx context.Context, owner, repo string) (string, time.Time, error) {
+	return c.repositoryWritesToken(ctx, owner, repo, "contents", "workflows")
 }
 
 // RepositoryContentsToken mints a token restricted to one repository and Contents read.
@@ -50,20 +60,81 @@ func (c *Client) RepositoryChecksToken(ctx context.Context, owner, repo string) 
 
 // RepositoryQueueToken mints the repository-scoped token used for queue writes.
 func (c *Client) RepositoryQueueToken(ctx context.Context, owner, repo string) (string, time.Time, error) {
+	return c.repositoryWritesToken(ctx, owner, repo, "contents", "pull_requests")
+}
+
+// RepositoryQueueWorkflowsToken is the queue writer's token for a pull request that may change a
+// file under .github/workflows/, whose entry GitHub refuses an App's token without Workflows write:
+// Contents, Pull requests and Workflows write on one repository.
+func (c *Client) RepositoryQueueWorkflowsToken(ctx context.Context, owner, repo string) (string, time.Time, error) {
+	return c.repositoryWritesToken(ctx, owner, repo, "contents", "pull_requests", "workflows")
+}
+
+// repositoryWritesToken mints a token with write on each of writes for owner/repo alone, on the
+// installation that covers it. A grant without one of them answers that write's error
+// (missingWriteGrant) and mints nothing; each failure after the installation is known is a
+// *ScopedMintError naming it.
+func (c *Client) repositoryWritesToken(ctx context.Context, owner, repo string, writes ...string) (string, time.Time, error) {
 	id, err := c.RepositoryInstallation(ctx, owner, repo)
 	if err != nil {
 		return "", time.Time{}, err
 	}
-	token, expires, err := c.installationScopedPermissionsToken(ctx, id, owner, repo, map[string]string{"contents": "write", "pull_requests": "write"}, func(permission string) error {
-		if permission == "contents" {
-			return ErrNoContentsWrite
-		}
-		return &PullRequestsGrantError{InstallationID: id}
-	})
+	permissions := make(map[string]string, len(writes))
+	for _, write := range writes {
+		permissions[write] = "write"
+	}
+	token, expires, err := c.installationScopedPermissionsToken(ctx, id, owner, repo, permissions, missingWriteGrant(id))
 	if err != nil {
 		return "", time.Time{}, &ScopedMintError{InstallationID: id, Err: err}
 	}
 	return token, expires, nil
+}
+
+// RepositoryWritesGranted reports whether the installation that covers owner/repo grants write on
+// each of writes, from its grant alone (the cached installationGrant): it mints no token, so it
+// proves a write set without making a credential. It answers as repositoryWritesToken refuses:
+// the first missing write's error (missingWriteGrant), and each failure after the installation is
+// known as a *ScopedMintError naming it.
+func (c *Client) RepositoryWritesGranted(ctx context.Context, owner, repo string, writes ...string) error {
+	id, err := c.RepositoryInstallation(ctx, owner, repo)
+	if err != nil {
+		return err
+	}
+	jwt, err := c.appJWT()
+	if err == nil {
+		var granted map[string]string
+		if granted, err = c.installationGrant(ctx, id, jwt); err == nil {
+			missing := missingWriteGrant(id)
+			for _, write := range writes {
+				if granted[write] != "write" {
+					err = missing(write)
+					break
+				}
+			}
+		}
+	}
+	if err != nil {
+		return &ScopedMintError{InstallationID: id, Err: err}
+	}
+	return nil
+}
+
+// missingWriteGrant is the error of installation id's grant lacking write on a permission:
+// ErrNoContentsWrite, ErrNoWorkflowsWrite, ErrNoActionsWrite, or *PullRequestsGrantError for any
+// other.
+func missingWriteGrant(id int64) func(string) error {
+	return func(permission string) error {
+		switch permission {
+		case "contents":
+			return ErrNoContentsWrite
+		case "workflows":
+			return ErrNoWorkflowsWrite
+		case "actions":
+			return ErrNoActionsWrite
+		default:
+			return &PullRequestsGrantError{InstallationID: id}
+		}
+	}
 }
 
 // ScopedMintError is a repository-scoped token mint that failed once GitHub had named the
@@ -110,6 +181,10 @@ func (c *Client) installationScopedToken(ctx context.Context, id int64, owner, r
 	})
 }
 
+// installationScopedPermissionsToken mints installation id's token of permissions for owner/repo
+// alone, once the installation's grant holds each write it asks for. A repository writer names the
+// repository in the mint (NewRepositoryWriter); any other client names it by the ID it reads with
+// its installation-wide token.
 func (c *Client) installationScopedPermissionsToken(ctx context.Context, id int64, owner, repo string, permissions map[string]string, missingGrant func(string) error) (string, time.Time, error) {
 	jwt, err := c.appJWT()
 	if err != nil {
@@ -127,6 +202,11 @@ func (c *Client) installationScopedPermissionsToken(ctx context.Context, id int6
 			return "", time.Time{}, missingGrant(permission)
 		}
 	}
+	name := owner + "/" + repo
+	if c.repositoryTokensOnly {
+		minted, err := c.mintScoped(ctx, id, jwt, name, map[string]any{"repositories": [1]string{repo}}, permissions, scopedRepository{FullName: name})
+		return minted.token, minted.expires, err
+	}
 	reader, err := c.Token(ctx, id)
 	if err != nil {
 		return "", time.Time{}, err
@@ -139,10 +219,10 @@ func (c *Client) installationScopedPermissionsToken(ctx context.Context, id int6
 		return "", time.Time{}, fmt.Errorf("read repository for scoped mint: %w", err)
 	}
 	var intended scopedRepository
-	if err := json.Unmarshal(body, &intended); err != nil || intended.ID <= 0 || !strings.EqualFold(intended.FullName, owner+"/"+repo) {
+	if err := json.Unmarshal(body, &intended); err != nil || intended.ID <= 0 || !strings.EqualFold(intended.FullName, name) {
 		return "", time.Time{}, errors.New("GitHub did not confirm the configured repository's identity")
 	}
-	minted, err := c.mintScoped(ctx, id, jwt, owner+"/"+repo, map[string]any{"repository_ids": [1]int64{intended.ID}}, permissions, intended)
+	minted, err := c.mintScoped(ctx, id, jwt, name, map[string]any{"repository_ids": [1]int64{intended.ID}}, permissions, intended)
 	if err != nil {
 		return "", time.Time{}, err
 	}
@@ -155,8 +235,10 @@ func (c *Client) installationScopedPermissionsToken(ctx context.Context, id int6
 // GitHub's implicit metadata: read beside it and nothing else, a selection other than all of the
 // installation's repositories, and that one repository, intended. An answer that lists the
 // token's repositories is read for it; one that omits the list has the token read its own,
-// bounded to two rows, under the installation's scope. intended's ID of zero matches by name
-// alone, for a mint that named the repository by its name and so read no ID. repository is the
+// bounded to two rows, under the installation's scope, but on a repository writer, whose every
+// mint names its repository and so is answered with the list, it is refused, sending nothing more
+// (NewRepositoryWriter). intended's ID of zero matches by name alone, for a mint that named the
+// repository by its name and so read no ID. repository is the
 // "owner/repo" the installation was resolved for: a mint GitHub refuses forgets that and the
 // installation's grant, so the next mint reads both again. A token is registered with its
 // installation (rememberTokenLocked) before its first use, the read of its repositories where the
@@ -219,6 +301,9 @@ func (c *Client) mintScoped(ctx context.Context, id int64, jwt, repository strin
 		c.mu.Unlock()
 	}
 	if repositories == nil {
+		if c.repositoryTokensOnly {
+			return scopedToken{}, errors.New("GitHub's answer to a mint that named its repository listed no repository")
+		}
 		// The repository check itself must count under the token's installation.
 		remember()
 		repositories, err = c.scopedTokenRepositories(ctx, id, answer.Token)

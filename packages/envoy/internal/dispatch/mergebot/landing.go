@@ -173,6 +173,7 @@ func (b *Bot) landUnderLease(ctx context.Context, store QueueStore, reads QueueR
 			return b.failLanding(ctx, store, reads, writes, s, err.Error())
 		}
 	}
+	cache := &causeCache{}
 	for i, member := range s.Members {
 		action, exists := queueAction(actions, member, "enqueue")
 		if exists && action.Failure != "" {
@@ -240,7 +241,10 @@ func (b *Bot) landUnderLease(ctx context.Context, store QueueStore, reads QueueR
 		if head != member.Head || base != seen.snapshot.DefaultBranch || closed || merged {
 			return b.failLanding(ctx, store, reads, writes, s, "member changed before queue entry")
 		}
-		position, err := writes.Enqueue(githubrate.WithCaller(ctx, GitHubCaller), s.Repo, node, member.Head, strconv.FormatInt(action.ID, 10))
+		// GitHub refuses an App's entry of a pull request that changes a workflow file unless its
+		// token holds Workflows write, so such a member's entry asks for it.
+		workflows := b.memberChangesWorkflows(ctx, s, member, cache)
+		position, err := writes.Enqueue(githubrate.WithCaller(ctx, GitHubCaller), s.Repo, node, member.Head, strconv.FormatInt(action.ID, 10), workflows)
 		if err != nil {
 			var refusal *QueueRefusal
 			if !errors.As(err, &refusal) {

@@ -179,10 +179,19 @@ type StagingBuilder interface {
 	DeleteStagingRefs(ctx context.Context, req conflicts.DeleteRefsRequest) error
 }
 
-// StagingTokens mints the repository-scoped token a staging needs: Contents: write to push its
-// refs. The push starts the staging's CI, as ci.yaml runs on a push of the bot's branches.
+// StagingTokens mints the tokens a staging needs for one repository: ContentsWriteToken for what
+// the conflict worker pushes, and WorkflowsWriteToken, which holds Workflows write beside it, for
+// a staging push that adds, changes or removes a file under .github/workflows/, both tokens of the
+// App the bot writes as, whose push starts the staging's CI, as ci.yaml runs on a push of the
+// bot's branches; and FetchToken for a fetch that writes nothing, a contents-read token of
+// Dispatch's own App. StagingGranted answers, from the installation's grant alone and minting
+// nothing, whether the App the bot writes as holds write on each of writes, GitHub permission
+// names: nil, or the refusal a mint of them would answer.
 type StagingTokens interface {
 	ContentsWriteToken(ctx context.Context, repo string) (string, error)
+	WorkflowsWriteToken(ctx context.Context, repo string) (string, error)
+	FetchToken(ctx context.Context, repo string) (string, error)
+	StagingGranted(ctx context.Context, repo string, writes ...string) error
 }
 
 // Teller tells the issue why a member left a staging, once per staging and head.

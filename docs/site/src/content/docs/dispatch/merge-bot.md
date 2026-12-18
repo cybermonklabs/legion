@@ -45,6 +45,51 @@ The [configuration reference](/legion/dispatch/reference/configuration/) is gene
   daemon's session), and stores any other publication as absent, a shared token that names the
   daemon's session included. So under `block`, only a daemon on `dispatch_token_broker` can open
   a gate.
+- `DISPATCH_MERGE_BOT_APP_CLIENT_ID`, `DISPATCH_MERGE_BOT_APP_ID` and `DISPATCH_MERGE_BOT_APP_PEM_B64`
+  give the bot a GitHub App of its own; set one and all three are required. Every GitHub write the
+  bot makes is then made as that App: the staging pushes, the `merge-bot` check runs, and the queue
+  entries and removals. Each write mints a token of that App that names one repository and holds
+  only the permission the write needs: Checks write, or Contents write. A queue write holds
+  Contents write with Pull requests write, and a staging push holds Contents write. Each adds
+  Workflows write for a member whose file list does not show that it changes no workflow ("Exact
+  groups and staging refs", below): GitHub refuses an App's push of such a change, and its queue
+  entry, without it. The push's own run is the staging's CI, so the App needs no Actions write.
+  In stage and land mode the App needs every one of those writes granted on each repository the
+  bot lands in, Workflows write included: without it the bot starts no staging and logs
+  `dispatch: merge bot: staging needs Workflows: write`.
+  The bot's reads stay on Dispatch's own App and take the bot's own check runs and queue events to
+  be the bot App's. The staging worker fetches with the push token too. With none of the three set,
+  the bot writes as Dispatch's own App, which then needs the same writes in stage and land mode,
+  Workflows write included: the check before a staging starts reads that App's grant for Contents
+  and Workflows write, and starts no staging without them. The
+  `dispatch: merge window on` line names the App the bot writes as in `merge_bot_app_id`: the bot
+  App's ID, or `DISPATCH_APP_ID` where none of the three is set, which logs 0 when
+  `DISPATCH_APP_ID` is unset too.
+
+  A ruleset that requires `merge-bot` from one App takes that App's check runs, and its commit
+  statuses of that name, as the requirement's result, so the bot's App is the App such a ruleset
+  names. The bot tells its own work by its App alone: any check run of the name with its intent,
+  and any queue entry or removal, made with a token of its App counts as the bot's. So the
+  requirement holds only while the bot is the one holder of its App's tokens that can write check
+  runs or commit statuses. Where the bot's App is also an App Legion's roles act as, such as the
+  implement App, every token those roles get of it must lack Checks write and Statuses write, and a
+  role's queue entry or removal made as that App reads as the bot's.
+
+  Set, change or unset the three settings only while each of the bot's repositories is in `off`
+  or `print` mode and nothing is in flight. Both reads that show what is in flight take
+  `?repo=<owner/name>&day=<YYYY-MM-DD>` and answer for that one UTC day:
+  `GET /api/v2/merge-bot/tree-checks` and `GET /api/v2/merge-bot/journal`. Read them for each
+  repository the bot serves, for every UTC day it ran there in `stage` or `land` mode. Nothing is
+  in flight when no tree check's `state` is other than `done` and no journal entry has a null
+  `confirmed_at`. The bot stores no App beside a tree check or a queue intent, and GitHub refuses
+  an App's update of a check run another App created. So work in flight across a switch fails at
+  every step, and the bot's reads take the old App's runs and queue events for another actor's.
+
+  To move back to Dispatch's own App, first put each repository in `off` or `print` mode with
+  nothing in flight, then change each ruleset that requires `merge-bot` from the bot's App, and
+  only then change the settings: the bot can no longer complete or revoke that App's runs. To give
+  the bot its App again, set the three settings, and move each ruleset's `merge-bot` requirement
+  to that App before the repository returns to `stage` or `land` mode.
 
 The generated rows specify complete accepted syntax, omissions and startup refusals. They come
 from the [registered setting declarations](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/cmd/dispatch/settings_merge_window.go),
@@ -137,7 +182,16 @@ using that lower head as the merge base.
 
 The bot writes each numbered push intent before sending it. A contents-write installation token
 is used for the worker's fetch/build, push and later ref deletion; it is not persisted in staging
-rows. The ref is `automation/merge-bot/<lowercase UUIDv7>/<positive push number>`. On a send, the
+rows. A push whose staging has a member that adds, changes or removes a file under
+`.github/workflows/`, as its pull request's file list says, uses a token that holds Workflows
+write beside Contents write, since GitHub refuses an App's push of such a change without it; a
+file list GitHub cut short, could not tie to the staged head, or did not answer counts as such a
+change, so the bot's App needs Workflows write for those stagings too. The landing's queue entry
+of each such member asks for Workflows write beside Contents and Pull requests write, by the same
+check, since GitHub refuses an App's queue entry of such a pull request without it. So the staged
+run tests a workflow change by running it, and the change lands, as GitHub's own merge groups
+do. The ref is
+`automation/merge-bot/<lowercase UUIDv7>/<positive push number>`. On a send, the
 worker rebuilds the chain and refuses to push if it no longer matches the persisted staging SHA.
 Its create-only push accepts a retry only when the remote ref already points at that exact SHA.
 The worker does not consult the CI workflow-dispatch journal to recover a staging push.
@@ -145,7 +199,8 @@ The worker does not consult the CI workflow-dispatch journal to recover a stagin
 Ended staging refs become eligible for deletion after **6 hours**, measured from `ended_at` with
 database time. Every intended ref of those recorded stagings is checked for deletion, including
 a push whose send acknowledgement was lost. A ref already absent counts as deleted; a failed
-deletion remains pending for another pass.
+deletion remains pending for another pass. Deleting a ref needs no Workflows write, even when its
+commit changes a workflow, so deletions keep the contents-write token.
 
 These rules are implemented by [startStaging, stagingRequest, tryStagingTransition and finishStagings](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/staging.go),
 the worker's [repository.stage and parseStagingRef](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergewindow/conflicts/stage.go),
@@ -391,10 +446,11 @@ or merged; if so, it stops the staging even when a head check was never posted.
 If a member's unposted head check has been retired, the bot also stops the staging, even if the
 pull request has since reopened or returned to its tested head.
 A dequeue whose answer is lost or refused settles from GitHub's state once the entry has left the
-queue: through the App's own removal, a merge, or one removal by anyone else after the intent. The
-bot journals such a removal with the actor the timeline names (`unknown` where it names none) and
-logs a warning naming the repository, staging and pull request. A manual removal leaves the bot's
-dequeue unconfirmed, so the `writer` check still reports a removal the bot did not make.
+queue: through a removal by the App the bot writes as, a merge, or one removal by anyone else after
+the intent. The bot journals such a removal with the actor the timeline names (`unknown` where it
+names none) and logs a warning naming the repository, staging and pull request. A manual removal
+leaves the bot's dequeue unconfirmed, so the `writer` check still reports a removal the bot did not
+make.
 
 After a lost answer, a full pull-request timeline distinguishes an accepted write from one that
 was not sent. Only GitHub's turning a write down unapplied (`UNPROCESSABLE`, `NOT_FOUND` or

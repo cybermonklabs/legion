@@ -39,18 +39,42 @@ func TestQueueWritesUseExpectedHeadAndRejectMismatch(t *testing.T) {
 				}
 				_, _ = fmt.Fprintf(w, `{"data":{"enqueuePullRequest":{"clientMutationId":"intent","mergeQueueEntry":{"position":1,"pullRequest":{"id":"PR_7","number":7,"headRefOid":%q}}}}}`, answerHead)
 			})
-			writer, ok := any(mergebotgithub.NewLandWrites(client, nil)).(interface {
-				Enqueue(context.Context, string, string, string, string) (int, error)
+			writer, ok := any(mergebotgithub.NewLandWrites(client, client, nil)).(interface {
+				Enqueue(context.Context, string, string, string, string, bool) (int, error)
 			})
 			if !ok {
 				t.Fatal("queue writer has no enqueue operation")
 			}
-			position, err := writer.Enqueue(t.Context(), repo, "PR_7", head, "intent")
+			position, err := writer.Enqueue(t.Context(), repo, "PR_7", head, "intent", false)
 			if mismatch && err == nil {
 				t.Fatal("accepted a response at the wrong head")
 			}
 			if !mismatch && (err != nil || position != 1) {
 				t.Fatalf("enqueue = %d, %v", position, err)
+			}
+		})
+	}
+}
+
+// GitHub refuses an App token's enqueuePullRequest of a pull request that changes a file under
+// .github/workflows/ unless the token holds Workflows write, answering UNPROCESSABLE. So an enqueue
+// the caller marks as a possible workflow change carries a token with Workflows write; the stand-in
+// refuses the entry made with any other token, as GitHub does.
+func TestAWorkflowChangeIsEnqueuedWithWorkflowsWrite(t *testing.T) {
+	const refused = `{"data":{"enqueuePullRequest":null},"errors":[{"type":"UNPROCESSABLE","message":"Pull request refusing to allow a GitHub App to create or update workflow ` + "`.github/workflows/ci.yaml`" + ` without ` + "`workflows`" + ` permission"}]}`
+	for _, workflows := range []bool{true, false} {
+		t.Run(fmt.Sprint(workflows), func(t *testing.T) {
+			client := landClient(t, func(w http.ResponseWriter, r *http.Request) {
+				if r.Header.Get("Authorization") != "Bearer queue-workflows-token" {
+					_, _ = fmt.Fprint(w, refused)
+					return
+				}
+				_, _ = fmt.Fprintf(w, `{"data":{"enqueuePullRequest":{"clientMutationId":"intent","mergeQueueEntry":{"position":1,"pullRequest":{"id":"PR_7","number":7,"headRefOid":%q}}}}}`, head)
+			})
+			position, err := mergebotgithub.NewLandWrites(client, client, nil).Enqueue(t.Context(), repo, "PR_7", head, "intent", workflows)
+			var refusal *mergebot.QueueRefusal
+			if workflows && (err != nil || position != 1) || !workflows && !errors.As(err, &refusal) {
+				t.Fatalf("enqueue of a workflow change asked with workflows=%t answered %d, %v", workflows, position, err)
 			}
 		})
 	}
@@ -79,7 +103,7 @@ func TestQueueWritesDequeueAndRejectAnotherAnswer(t *testing.T) {
 				}
 				_, _ = fmt.Fprint(w, tc.answer)
 			})
-			position, err := mergebotgithub.NewLandWrites(client, nil).Dequeue(t.Context(), repo, "PR_7", head, "intent")
+			position, err := mergebotgithub.NewLandWrites(client, client, nil).Dequeue(t.Context(), repo, "PR_7", head, "intent")
 			var refusal *mergebot.QueueRefusal
 			if tc.refused != errors.As(err, &refusal) || !tc.refused && (err != nil || position != 1) {
 				t.Fatalf("dequeue = %d, %v; want a refusal: %t", position, err, tc.refused)
@@ -138,7 +162,8 @@ func TestQueueWritesRefuseOnlyOnGitHubsRefusal(t *testing.T) {
 			if tc.limits {
 				options = append(options, githubapp.WithLimits(noLimits{}))
 			}
-			_, err := mergebotgithub.NewLandWrites(landClient(t, handle, options...), nil).Enqueue(t.Context(), repo, "PR_7", head, "intent")
+			client := landClient(t, handle, options...)
+			_, err := mergebotgithub.NewLandWrites(client, client, nil).Enqueue(t.Context(), repo, "PR_7", head, "intent", false)
 			var refusal *mergebot.QueueRefusal
 			if err == nil || errors.As(err, &refusal) != tc.refused {
 				t.Fatalf("enqueue answered %v; want an error that is a refusal: %t", err, tc.refused)

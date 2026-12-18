@@ -73,6 +73,9 @@ func resolveBootFeatures(env settingValues, boot bootConfig) (bootConfig, error)
 	if boot.CancelApp, err = cancelApp(env, boot.MergeGroupCancels); err != nil {
 		return bootConfig{}, err
 	}
+	if boot.MergeBotApp, err = mergeBotApp(env); err != nil {
+		return bootConfig{}, err
+	}
 	if value, set := env.lookup("DISPATCH_CLOSE_PULL_REQUESTS"); set {
 		if value != "on" {
 			return bootConfig{}, errors.New(`DISPATCH_CLOSE_PULL_REQUESTS must be unset or set to "on"`)
@@ -367,8 +370,9 @@ func devSignInFence(boot bootConfig, env settingValues) error {
 //     what listens there: every App call hands a signed App JWT to whatever owns the port, so the
 //     key must be a throwaway, as the one packages/dispatch/e2e/run-server.sh generates.
 //
-// The merge-group cancel App's key (boot.CancelApp) acts too, and comes from the environment
-// alone (DISPATCH_CANCEL_APP_PEM_B64), so it is held to the second rule.
+// The merge-group cancel App's key (boot.CancelApp) and the merge bot App's key (boot.MergeBotApp)
+// act too, and come from the environment alone (DISPATCH_CANCEL_APP_PEM_B64,
+// DISPATCH_MERGE_BOT_APP_PEM_B64), so each is held to the second rule.
 func devSignInLoadedFence(boot bootConfig, serverURL string, app *auth.AppConfig, source appCredentialSource) error {
 	if !boot.DevSignIn {
 		return nil
@@ -387,6 +391,9 @@ func devSignInLoadedFence(boot bootConfig, serverURL string, app *auth.AppConfig
 	}
 	if boot.CancelApp != nil && !loopback {
 		return fmt.Errorf("DISPATCH_DEV_SIGNIN=1 lets the merge-group cancel App's private key (DISPATCH_CANCEL_APP_PEM_B64) sign calls only to a loopback host: DISPATCH_GITHUB_API_BASE=%q (empty is https://api.github.com) must name 127.0.0.1, [::1] or localhost. Use a throwaway key: every App call hands a signed App JWT to whatever listens there", redact.URL(boot.GitHubAPIBase))
+	}
+	if boot.MergeBotApp != nil && !loopback {
+		return fmt.Errorf("DISPATCH_DEV_SIGNIN=1 lets the merge bot App's private key (DISPATCH_MERGE_BOT_APP_PEM_B64) sign calls only to a loopback host: DISPATCH_GITHUB_API_BASE=%q (empty is https://api.github.com) must name 127.0.0.1, [::1] or localhost. Use a throwaway key: every App call hands a signed App JWT to whatever listens there", redact.URL(boot.GitHubAPIBase))
 	}
 	return nil
 }

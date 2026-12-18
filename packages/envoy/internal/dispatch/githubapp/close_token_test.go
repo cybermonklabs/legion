@@ -196,7 +196,7 @@ func TestDispatchMintsOnlyItsTokenSet(t *testing.T) {
 		"Installation": true, "Installed": true, "ListInstallations": true, "ListIssueCommentsSince": true,
 		"NewestIssueCloseEventSince": true, "OwnCalls": true, "RateBucket": true, "Read": true, "ReadConditionalWithin": true,
 		"ReadInstallations": true, "ReadPastHold": true, "ReadWithin": true, "Redeliver": true,
-		"Ref": true, "RepositoryInstallation": true, "RequestDeadline": true, "SecondaryUntil": true,
+		"Ref": true, "RepositoryInstallation": true, "RepositoryWritesGranted": true, "RequestDeadline": true, "SecondaryUntil": true,
 		"TokenScope": true, "UpdateCheckRunOutput": true,
 		"CommitTree": true, "CompleteCheckRun": true, "CheckRunsAt": true, "CheckRunAnnotationMessages": true,
 	}
@@ -236,6 +236,14 @@ func TestDispatchMintsOnlyItsTokenSet(t *testing.T) {
 		}},
 		{"RepositoryQueueToken", "", "", map[string]string{"contents": "write", "pull_requests": "write"}, func(ctx context.Context, c *Client) error {
 			_, _, err := c.RepositoryQueueToken(ctx, "acme", "web")
+			return err
+		}},
+		{"RepositoryWorkflowsWriteToken", "", "", map[string]string{"contents": "write", "workflows": "write"}, func(ctx context.Context, c *Client) error {
+			_, _, err := c.RepositoryWorkflowsWriteToken(ctx, "acme", "web")
+			return err
+		}},
+		{"RepositoryQueueWorkflowsToken", "", "", map[string]string{"contents": "write", "pull_requests": "write", "workflows": "write"}, func(ctx context.Context, c *Client) error {
+			_, _, err := c.RepositoryQueueWorkflowsToken(ctx, "acme", "web")
 			return err
 		}},
 		{"CheckSource", "", "", nil, func(ctx context.Context, c *Client) error {
@@ -303,7 +311,7 @@ func TestDispatchMintsOnlyItsTokenSet(t *testing.T) {
 
 	// This installation lacks several readPermissions entries and grants writes Dispatch must
 	// either narrow to read or leave out, even to callers that mint by installation ID.
-	grant := map[string]string{"actions": "write", "administration": "write", "checks": "write", "contents": "write", "metadata": "read", "pull_requests": "write", "statuses": "write"}
+	grant := map[string]string{"actions": "write", "administration": "write", "checks": "write", "contents": "write", "metadata": "read", "pull_requests": "write", "statuses": "write", "workflows": "write"}
 	read := closeMintBody{Permissions: make(map[string]string)}
 	for name := range readPermissions {
 		if grant[name] == "read" || grant[name] == "write" {

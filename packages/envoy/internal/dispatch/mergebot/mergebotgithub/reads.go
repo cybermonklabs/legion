@@ -27,8 +27,11 @@ import (
 const FailedTargetsLimit = 32 << 20
 
 // Reads supplies the bot's narrow GitHub read interfaces on the same App client and caches.
+// writer is the client the bot writes through, whose App the tree-check and queue-timeline reads
+// take the bot's own check runs and queue events to be.
 type Reads struct {
 	client   *githubapp.Client
+	writer   *githubapp.Client
 	clock    clock.Clock
 	attempts *completedAttempts
 	staging  bool
@@ -39,9 +42,18 @@ var _ mergebot.GitHubReads = Reads{}
 var _ mergebot.StagingReads = Reads{}
 var _ mergebot.TreeCheckReads = Reads{}
 
-// New is the reads on client, waiting between a page's tries on the real clock.
+// New is the reads on client, waiting between a page's tries on the real clock, of a bot that
+// writes through client too.
 func New(client *githubapp.Client) Reads {
-	return Reads{client: client, clock: clock.Real(), attempts: &completedAttempts{runs: map[attemptKey]completedAttempt{}}}
+	return Reads{client: client, writer: client, clock: clock.Real(), attempts: &completedAttempts{runs: map[attemptKey]completedAttempt{}}}
+}
+
+// WrittenBy names writer as the client the bot writes through (NewLandWrites' writer). Every read
+// is still made through the reads' own client; only the App identity of the bot's own check runs
+// and queue events is writer's.
+func (r Reads) WrittenBy(writer *githubapp.Client) Reads {
+	r.writer = writer
+	return r
 }
 
 // ForStaging adds staging-only failure classification while preserving the
@@ -438,7 +450,7 @@ func (r Reads) TreeCheckRuns(ctx context.Context, repo, head, name, externalID s
 	if err != nil {
 		return nil, err
 	}
-	appID, _, err := r.client.AppIdentity(ctx)
+	appID, _, err := r.writer.AppIdentity(ctx)
 	if err != nil {
 		return nil, err
 	}
