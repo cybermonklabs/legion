@@ -131,9 +131,12 @@ func TestGoalPopulationRulesEachGiveTheirOwnLine(t *testing.T) {
 			return newGoalBuild().pr(1, 1, goalAt(-h), goalNotMerged).
 				group("b", goalAt(h), goalOut(1, "beyond_size")).judged(2).group("a", goalAt(h)).judged(2).record()
 		}, []string{"ready and not merged: 0 at the start, 1 at the end"}, nil},
+		// A group with no judgement leaves which group is the latest at a time unknown: the readiness
+		// records are UNKNOWN, so R10's population rules are not judged, though one pull request is
+		// ready.
 		{"a group with no judgement", func() *goalRecord {
-			return newGoalBuild().group("old", goalAt(h)).judged(0).record()
-		}, []string{"UNKNOWN: group old has no judgement"}, nil},
+			return newGoalBuild().pr(1, 1, goalAt(-h), goalAt(2*h)).group("ready", goalAt(h), goalIn(1)).group("old", goalAt(30*m)).judged(0).record()
+		}, []string{"UNKNOWN: group old has no judgement", "R10's population rules are not judged: the population is UNKNOWN"}, []string{"top-ranked 10%: "}},
 		// A pull request a group leaves out fact_not_read or not_judged has an unknown readiness at
 		// that group's times, unless a staging in flight holds it.
 		{"an unread record before the first ready record makes the first ready record unknown", func() *goalRecord {
