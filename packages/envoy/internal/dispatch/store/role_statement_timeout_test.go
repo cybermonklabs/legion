@@ -69,8 +69,10 @@ func requireStatementTimeout(t *testing.T, name, want string, query sessionQuery
 // connection that sends none of Dispatch's settings answers it, and so does each kind of session a
 // second store opens (eachSessionDispatchOpens, the list TestEverySessionDispatchOpensRunsWithJITOff
 // reads), opened after Migrate because a setting reaches only the sessions that start after it.
-// The migration's text writes the value, which cannot read the constant, and this test holds the
-// two equal. A transaction that sets a bound of its own runs under that bound (StatementTimeoutSetting).
+// The one session that sends a bound of its own, the display tree fill's pool, runs under that
+// bound (TextTreeStatementTimeout) instead. The migration's text writes the value, which cannot
+// read the constant, and this test holds the two equal. A transaction that sets a bound of its own
+// runs under that bound (StatementTimeoutSetting).
 // The database is one the test migrates itself, not a clone, since storetest gives each clone the setting itself.
 //
 // Control: move the migration's up and down files out of migrations/ and this fails: the catalog
@@ -105,8 +107,16 @@ func TestTheServersRoleStartsEverySessionAtAThirtySecondStatementTimeout(t *test
 		t.Fatalf("open a second store after the migration: %v", err)
 	}
 	t.Cleanup(second.Pool.Close)
+	// ownBound holds the sessions that send a statement_timeout of their own over the role's
+	// default: the display tree fill's pool, at TextTreeStatementTimeout
+	// (TestEveryConnectionOfTheDisplayTreeFillsPoolBoundsItsStatements).
+	ownBound := map[string]time.Duration{"the display tree fill pool": TextTreeStatementTimeout}
 	eachSessionDispatchOpens(t, ctx, second, func(name string, query sessionQuery) {
 		t.Helper()
+		if bound, ok := ownBound[name]; ok {
+			requireStatementTimeout(t, "the second store's "+name, shownStatementTimeout(bound), query)
+			return
+		}
 		requireStatementTimeout(t, "the second store's "+name, want, query)
 	})
 
@@ -258,8 +268,7 @@ func migrateBehindAHolder(t *testing.T, s *Store, set fstest.MapFS, held time.Du
 		}
 		return struct{}{}, waiting
 	})
-	// The holder answers late on purpose: the wait behind it outlasts the role's default.
-	testwait.Pause(held)
+	testwait.Span(t, held, "no state shows whether the role's default statement_timeout will cut the migration's wait behind the holder, since it stays queued either way; synctest.Wait does not reach a Postgres backend; and the one later action, the holder's commit, ends the wait, so the holder answers late on purpose, past that default")
 	if err := holder.Commit(ctx); err != nil {
 		t.Fatalf("commit the holder's write: %v", err)
 	}

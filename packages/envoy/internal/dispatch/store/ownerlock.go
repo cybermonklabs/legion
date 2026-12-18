@@ -199,7 +199,7 @@ type ownerLockLevel struct {
 }
 
 // The three levels. Each spells its row locks whole, a kind's head and the level's clause in one
-// constant expression, so api.TestNoForUpdateOnOwnerTables reads each owner table with its lock
+// constant expression, so the code-rule analyzer ownerlocks reads each owner table with its lock
 // clause in one statement. These and QueueOwnerRow are the owner lock's row-lock statements.
 var (
 	ownerLockExclusive = &ownerLockLevel{

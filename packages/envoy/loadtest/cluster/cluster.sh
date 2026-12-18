@@ -5,9 +5,13 @@
 # runner pod inside it, samples every copy container's cgroup, collects, and removes the copy.
 #
 #   cluster.sh up --namespace NS --storage-class SC --dispatch-commit SHA --pg-major 18
-#                 --production-repo OWNER/REPO [--pg-volume 100Gi] [--listener-image REF]
+#                 --production-repo OWNER/REPO --owner LOGIN [--project KEY]
+#                 [--pg-volume 100Gi] [--listener-image REF]
 #                 [--stored-order-source SHA | --stored-order-checker-commit SHA]
 #                 [--browsertype-commit SHA] [--dispatch-memory 32Gi]
+#       Refuses with exit 2, before it reads or writes anything of the cluster, a missing --owner,
+#       a missing project (no --project, and LEGION_PROJECT unset or empty) and an owner or
+#       project that breaks the rule of a label value (The owner and project labels, below).
 #       Refuses, before it creates anything, a commit with no ghcr.io envoy:<commit> image (naming
 #       the newest first-parent ancestor that has one), a --pg-major other than 18 or one that
 #       differs from production's dispatch/main.go databaseVersion, an image tag that does not resolve to a
@@ -145,6 +149,20 @@
 # characters, letters, digits, '-', '_' and '.', beginning and ending with a letter or digit),
 # naming the variable. With none of the three set (a person running cluster.sh by hand), up says
 # so in one note, state.json records session null, and no pod carries the label.
+#
+# The owner and project labels: the bare runner pod (manifests/runner.yaml) and the drive Job's
+# metadata and pod template (manifests/drive.yaml) carry owner=<login>,
+# the login of the person who answers for the run (--owner: required, with no default), and
+# project=<key>, the key of the project the run is for (--project, else LEGION_PROJECT where it is
+# set and not empty; no other default), as label values in double quotes (up_owner_project). Each
+# value follows the rule of a label value as it is given (LABEL_RULE:
+# ^[a-z]([a-z0-9_-]{0,61}[a-z0-9])?$); up rewrites none, and refuses with exit 2, before it reads
+# or writes anything of the cluster, a missing value or one that breaks the rule, naming the input
+# that gives it. up records both in state.json (owner, project), and every render of a manifest
+# takes them from there, as it takes the session. A run whose state.json records no owner or no
+# project (one that a cluster.sh from before these labels started) is refused by every command
+# that drives it, before it changes anything (require_owner_project, in use_run), naming up
+# --owner; status, collect and down still read it, pack it and remove it.
 #
 # The stored-order checker: up builds a static envoy-dispatch from --dispatch-commit's own tree
 # (git archive of this checkout's git store, built in a scratch directory), so the checker's
@@ -409,6 +427,7 @@ RUN_LABEL=dispatch-loadtest/run
 ROLE_LABEL=dispatch-loadtest/role
 # The label that names the session that ran up on every pod of the copy (The session label, above).
 SESSION_LABEL=theorem.dev/omp-session
+LABEL_RULE="a lower-case letter first, a lower-case letter or a digit last, and only lower-case letters, digits, _ and - between, at most 63 characters"
 LEGION_REPO=cybermonklabs/legion
 ENVOY_IMAGE_REPO=ghcr.io/cybermonklabs/legion/envoy
 # PostgreSQL 18 with pgvector and pg_textsearch 1.5.1 preloaded (.github/ci-images.yaml).
@@ -619,7 +638,9 @@ kube_read() {
 # valid KIND VALUE: VALUE has KIND's shape. Every value cluster.sh puts into a manifest, a URL or a
 # command passes one of these first. An issuer is the copy's own alone, the one exact URL of the
 # namespace NS names (manifests/oidc-issuer.yaml): another namespace's would leave the copy's
-# listener verifying against keys outside its namespace.
+# listener verifying against keys outside its namespace. label_value is Kubernetes' own rule, which
+# the session follows; label_rule is the narrower rule of a label value that the owner and the
+# project follow (LABEL_RULE).
 valid() {
   local re
   case $1 in
@@ -646,6 +667,7 @@ valid() {
     pod) re='^[a-z0-9]([-a-z0-9.]{0,251}[a-z0-9])?$' ;;
     uid) re='^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' ;;
     label_value) re='^[A-Za-z0-9]([-A-Za-z0-9_.]{0,61}[A-Za-z0-9])?$' ;;
+    label_rule) re='^[a-z]([a-z0-9_-]{0,61}[a-z0-9])?$' ;;
     rfc3339) re='^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]+)?(Z|[+-][0-9]{2}:[0-9]{2})$' ;;
     dispatch_memory) re='^([1-9]|[1-8][0-9]|9[0-6])Gi$' ;;
     drive_deadline) re='^[1-9][0-9]{0,6}$' ;;
@@ -717,6 +739,8 @@ parse() {
 positional() {
   [ ${#POS[@]} -eq "$1" ] || die "$CMD takes $2 (got ${#POS[@]} arguments: ${POS[*]:-none})"
 }
+
+usage_error() { note "$*"; exit 2; }
 
 # ---- registry -------------------------------------------------------------------------------------
 
@@ -806,19 +830,23 @@ declare -A PLACEHOLDER_KIND=(
   [PG_WORK_MEM]=pg_setting [PG_MAINTENANCE_WORK_MEM]=pg_setting [PG_MAX_WAL_SIZE]=pg_setting
   [PG_PASSWORD]=hex [DISPATCH_TOKEN]=hex [LISTENER_TOKEN]=hex [SIGNING_KEY]=hex [ACCOUNT_JWT]=jwt
   [OIDC_KEY_ID]=b64url256 [OIDC_KEY_X]=b64url256 [OIDC_KEY_Y]=b64url256 [OMP_SESSION]=label_value
+  [OWNER]=label_rule [PROJECT]=label_rule
   [DISPATCH_MEMORY]=dispatch_memory [DRIVE_DEADLINE]=drive_deadline
 )
 
 # The placeholders that are a label's whole value, on that label's own line
-# (`theorem.dev/omp-session: __OMP_SESSION__`): an empty value leaves the line out, as a run with
-# no session labels no pod with one, and any other value is written in double quotes, so YAML
-# reads it as the string a label value must be (123 and true are label values, which YAML would
-# read as a number and a boolean).
-LABEL_PLACEHOLDERS=" OMP_SESSION "
+# (`theorem.dev/omp-session: __OMP_SESSION__`, `owner: __OWNER__`), each written in double quotes,
+# so YAML reads it as the string a label value must be (123 and true are label values, which YAML
+# would read as a number and a boolean). An empty value of an OPTIONAL_LABEL_PLACEHOLDERS key leaves
+# its line out, as a run with no session labels no pod with one; OWNER and PROJECT, which up
+# requires, are never optional: an empty one breaks their kind's rule, so render refuses it rather
+# than leave a pod without the label.
+LABEL_PLACEHOLDERS=" OMP_SESSION OWNER PROJECT "
+OPTIONAL_LABEL_PLACEHOLDERS=" OMP_SESSION "
 
 # render_manifest FILE KEY=VALUE...: FILE with each __KEY__ replaced by its VALUE, which must have
-# the key's shape (a LABEL_PLACEHOLDERS key's empty value leaves its line out); dies when a
-# placeholder is left. The sed script goes through stdin, so no credential is on a command line.
+# the key's shape (an OPTIONAL_LABEL_PLACEHOLDERS key's empty value leaves its line out); dies when
+# a placeholder is left. The sed script goes through stdin, so no credential is on a command line.
 render_manifest() {
   local file=$1 kv key value kind script="" out left
   shift
@@ -826,7 +854,7 @@ render_manifest() {
     key=${kv%%=*} value=${kv#*=}
     kind=${PLACEHOLDER_KIND[$key]:-}
     [ -n "$kind" ] || die "render: no placeholder $key"
-    if [[ $LABEL_PLACEHOLDERS == *" $key "* && -z $value ]]; then
+    if [[ $OPTIONAL_LABEL_PLACEHOLDERS == *" $key "* && -z $value ]]; then
       script+="/__${key}__/d"$'\n'
       continue
     fi
@@ -845,8 +873,10 @@ render_manifest() {
 
 # manifest_values: every placeholder's value from state.json, as KEY=VALUE lines. A state.json
 # that records no session (session null, or a run up started before it recorded one) gives
-# OMP_SESSION an empty value, so no pod carries the session label; one that records no
-# dispatch_memory gives DISPATCH_MEMORY_DEFAULT. The drive's deadline is its caller's
+# OMP_SESSION an empty value, so no pod carries the session label. One that records no owner or no
+# project (a run up started before it took them) gives that key an empty value, which render
+# refuses; use_run refuses such a run before it renders anything (require_owner_project).
+# A missing dispatch_memory gives DISPATCH_MEMORY_DEFAULT. The drive's deadline is its caller's
 # (drive_create).
 manifest_values() {
   # shellcheck disable=SC2016 # $dispatch_memory is jq's variable
@@ -863,6 +893,7 @@ manifest_values() {
     "PG_MAX_WAL_SIZE=\(.postgres.settings.max_wal_size)",
     "ACCOUNT_JWT=\(.secrets.account_token)",
     "OIDC_KEY_ID=\(.oidc_key.kid)", "OIDC_KEY_X=\(.oidc_key.x)", "OIDC_KEY_Y=\(.oidc_key.y)", "OMP_SESSION=\(.session // "")",
+    "OWNER=\(.owner // "")", "PROJECT=\(.project // "")",
     "PG_PASSWORD=\(.secrets.pg_password)", "DISPATCH_TOKEN=\(.secrets.dispatch_token)",
     "LISTENER_TOKEN=\(.secrets.listener_token)", "SIGNING_KEY=\(.secrets.signing_key)"' "$STATE"
 }
@@ -874,6 +905,20 @@ manifest_values() {
 require_own_issuer() {
   [ -n "$(state '.oidc_key.kid // empty')" ] ||
     die "$CMD: run $RUN's state.json holds no oidc_key: a cluster.sh from before the copy served its own token issuer made it, so its manifests no longer render. Nothing was changed. Take it down and start a new run: cluster.sh down --namespace $NS, then cluster.sh up"
+}
+
+# A later drive must not reset the copy before discovering that its stored labels cannot render.
+# Runs from before owner and project were required need a new up; use_run also validates both
+# values before any command can mutate the copy.
+require_owner_project() {
+  [ "$(state '((.owner // "") != "") and ((.project // "") != "")')" = true ] ||
+    die "$CMD: run $RUN's state.json records no owner or no project: a cluster.sh from before up took --owner and --project started it, so its runner pod carries neither label and its manifests no longer render. Nothing was changed. Take it down and start a new run: cluster.sh down --namespace $NS, then cluster.sh up --owner <login> --project <key> (or LEGION_PROJECT set) with up's other flags"
+  local key value
+  for key in owner project; do
+    value=$(state ".$key")
+    valid label_rule "$value" ||
+      die "$CMD: run $RUN's state.json $key '$value' breaks the rule of a label value: $LABEL_RULE. Nothing was changed."
+  done
 }
 
 # apply_manifest NAME [KUBECTL ARGS...]: manifests/NAME rendered from state.json, applied
@@ -933,7 +978,8 @@ pg_tier() {
 # before they write the pidfile that start_daemon waits for, and a lock that names another
 # run ends the heartbeat at its patch's test op and the sampler with it. Then the run's directory
 # and state.json, which must name NS and, when it records one, this PID namespace
-# (pid_ns_check); then this command is registered as one that holds the run alive.
+# (pid_ns_check), and, but for any-run, must record the owner and the project
+# (require_owner_project); then this command is registered as one that holds the run alive.
 use_run() {
   local run=${OPT[run]:-} lock lock_run=""
   if [ -z "$run" ] || [ "${1:-}" != any-run ]; then
@@ -952,6 +998,7 @@ use_run() {
   [ -f "$STATE" ] || die "no $STATE: run $run was not started from this pod (LOADTEST_CLUSTER_ROOT $CLUSTER_ROOT)"
   [ "$(jq -r .namespace "$STATE")" = "$NS" ] || die "run $run is in namespace $(jq -r .namespace "$STATE"), not $NS"
   pid_ns_check
+  [ "${1:-}" = any-run ] || require_owner_project
   register_command
 }
 
@@ -4537,7 +4584,7 @@ down_run() {
 # ---- subcommands ----------------------------------------------------------------------------------
 
 cmd_up() {
-  parse "namespace storage-class dispatch-commit pg-major production-repo pg-volume dispatch-memory listener-image stored-order-source stored-order-checker-commit browsertype-commit" "" "$@"
+  parse "namespace storage-class dispatch-commit pg-major production-repo owner project pg-volume dispatch-memory listener-image stored-order-source stored-order-checker-commit browsertype-commit" "" "$@"
   positional 0 "no positional arguments"
   trap up_exit EXIT
   up_run
@@ -4573,6 +4620,23 @@ up_session() {
   note "none of OMP_SESSION_ID, DISPATCH_SESSION_ID and PI_SESSION_ID is set, so the copy's pods carry no $SESSION_LABEL label and the compute spend accounting charges their cost to no session"
 }
 
+up_owner_project() {
+  local input
+  RUN_OWNER=${OPT[owner]:-}
+  [ -n "$RUN_OWNER" ] ||
+    usage_error "up: --owner <login> is required: the login of the person who answers for the run, which the runner pod carries as its owner label; there is no default"
+  valid label_rule "$RUN_OWNER" || usage_error "up: --owner $RUN_OWNER breaks the rule of a label value: $LABEL_RULE"
+  if [ -n "${OPT[project]+set}" ]; then
+    RUN_PROJECT=${OPT[project]} input="--project "
+  else
+    RUN_PROJECT=${LEGION_PROJECT:-} input=LEGION_PROJECT=
+  fi
+  [ -n "$RUN_PROJECT" ] ||
+    usage_error "up: --project <key> is required, or LEGION_PROJECT set: the key of the project the run is for, which the runner pod carries as its project label"
+  valid label_rule "$RUN_PROJECT" || usage_error "up: $input$RUN_PROJECT breaks the rule of a label value: $LABEL_RULE"
+  note "the runner pod carries owner=$RUN_OWNER (--owner) and project=$RUN_PROJECT (${input%[= ]})"
+}
+
 # up_run: up from OPT (also all's first phase).
 up_run() {
   local sc=${OPT[storage-class]:-} commit=${OPT[dispatch-commit]:-} major=${OPT[pg-major]:-}
@@ -4600,6 +4664,7 @@ up_run() {
   esac
   [ -n "$PRODUCTION_REPO" ] || die "up: --production-repo is required: the owner/repo whose main pins production's Dispatch"
   valid repo "$PRODUCTION_REPO" || die "up: --production-repo '$PRODUCTION_REPO' is not owner/repo"
+  up_owner_project
   HOLDER_POD=$(hostname)
   valid pod "$HOLDER_POD" || die "up: this pod's name '$HOLDER_POD' is not a pod name"
   valid uid "${POD_UID:-}" || die "up: POD_UID ('${POD_UID:-}') is not a pod uid; the lock names its holder's uid (a Legion pod sets POD_UID)"
@@ -4684,13 +4749,13 @@ up_run() {
     --arg issuer "$oidc_issuer" \
     --argjson stored_order "$STORED_ORDER_STATE" \
     --arg repo "$PRODUCTION_REPO" --arg created "$(utc_now)" --arg holder "$HOLDER_POD" --arg pidns "$(pid_ns)" \
-    --arg session "$RUN_SESSION" --arg dispatch_memory "$dispatch_memory" \
+    --arg session "$RUN_SESSION" --arg owner "$RUN_OWNER" --arg project "$RUN_PROJECT" --arg dispatch_memory "$dispatch_memory" \
     --arg dispatch "$dispatch_image" --arg listener "$listener_image" --arg listener_ref "$listener_ref" \
     --arg pg "$PG_IMAGE" --arg socat "$socat_image" --arg runner "$runner_image" --argjson nats "$nats_images" \
     --argjson tier "$tier" --rawfile pgpw <(random_hex 24) --rawfile dt <(random_hex 32) --rawfile lt <(random_hex 32) \
     --rawfile sk <(random_hex 32) '{namespace: $ns, run: $run, storage_class: $sc, dispatch_commit: $commit, oidc_issuer: $issuer,
       pg_major: $major, production_repo: $repo, created: $created, holder_pod: $holder, pid_ns: $pidns,
-      session: (if $session == "" then null else $session end),
+      session: (if $session == "" then null else $session end), owner: $owner, project: $project,
       images: ({dispatch: $dispatch, listener: $listener, postgres: $pg, socat: $socat, runner: $runner} + $nats),
       image_sources: {listener: $listener_ref}, postgres: $tier, dispatch_memory: $dispatch_memory, stored_order: $stored_order, browsertype: null,
       secrets: {pg_password: $pgpw, dispatch_token: $dt, listener_token: $lt, signing_key: $sk}}' >"$STATE")
@@ -5013,7 +5078,7 @@ cmd_hold() {
 }
 
 cmd_all() {
-  parse "namespace storage-class dispatch-commit pg-major production-repo pg-volume dispatch-memory listener-image stored-order-source stored-order-checker-commit browsertype-commit profile manifest upload-issue keep-for" "keep" "$@"
+  parse "namespace storage-class dispatch-commit pg-major production-repo owner project pg-volume dispatch-memory listener-image stored-order-source stored-order-checker-commit browsertype-commit profile manifest upload-issue keep-for" "keep" "$@"
   positional 0 "no positional arguments"
   local step_d hour_d replay_to refine collect_rc issue=${OPT[upload-issue]:-} manifest=${OPT[manifest]:-$REPLAY_MANIFEST} why
   case ${OPT[profile]:-} in

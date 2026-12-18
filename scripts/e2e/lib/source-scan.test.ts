@@ -18,16 +18,16 @@ import {
   temporaryDirectory,
 } from "@legion/test-fixtures/temporary-directories";
 import { libRowBoundMs, rowWaits } from "./row-waits";
-import { buildShfmtIn, controlPlantMark, type ScanAssumptions, scanSources } from "./source-scan";
+import { controlPlantMark, fetchShfmtIn, type ScanAssumptions, scanSources } from "./source-scan";
 
 rowWaits(libRowBoundMs);
 
 const trees = temporaryDirectories("source-scan");
-// The parser is built in this file's own directory, which its afterAll removes: bun test runs no
-// `exit` handler, so a directory of the scan's own would outlive the run.
+// The parser is fetched into this file's own directory, which its afterAll removes: bun test runs
+// no `exit` handler, so a directory of the scan's own would outlive the run.
 const shfmtHome = temporaryDirectory("source-scan-shfmt");
-beforeAll(() => buildShfmtIn(shfmtHome));
-afterAll(() => buildShfmtIn(undefined));
+beforeAll(() => fetchShfmtIn(shfmtHome));
+afterAll(() => fetchShfmtIn(undefined));
 
 interface Plant {
   readonly path: string;
@@ -889,20 +889,112 @@ describe("known limits, each shown as the scan reads it today", () => {
 });
 
 describe("without the parser the scan refuses", () => {
-  // The scan reads shell through shfmt's syntax tree. Where shfmt cannot be built it must fail
-  // naming the build, not pass over every script as one it read.
-  test("a go that cannot build shfmt fails the scan, naming the build", () => {
+  // The scan reads shell through shfmt's syntax tree. Where shfmt cannot be fetched, or the
+  // declared one is not the release its row pins, it must fail naming the fetch or the release,
+  // not pass over every script as one it read.
+  test("a fetch that cannot get shfmt fails the scan, naming the fetch", () => {
+    // A manifest whose shfmt row pins other bytes than its release serves, through the
+    // CI_TOOLS_GITHUB_BASE seam: the fetch refuses them, as it refuses any it cannot verify.
+    const dir = trees();
+    const asset = join(dir, "release", "mvdan", "sh", "releases", "download", "v3.14.1", "shfmt");
+    mkdirSync(dirname(asset), { recursive: true });
+    writeFileSync(asset, "#!/bin/sh\necho 'bytes the row does not pin'\n", { mode: 0o755 });
+    const url = "https://github.com/mvdan/sh/releases/download/v3.14.1/shfmt";
+    const row = process.arch === "arm64" ? "shfmt-aarch64" : "shfmt";
+    const manifest = join(dir, "ci-tools.yaml");
+    writeFileSync(
+      manifest,
+      `registry: ghcr.io/cybermonklabs/legion/ci
+tools:
+  - name: ${row}
+    version: 3.14.1
+    digest: ${"0".repeat(64)}
+    digest_of: the stand-in
+    primary_source: github-release
+    primary: ${url}
+    primary_digest: ""
+    primary_digest_of: ""
+    primary_member: ""
+    second_source: ghcr-mirror
+    max_time: 5
+    mirror_from: ${url}
+    mirror_member: ""
+`
+    );
     const run = spawnSync(
       process.execPath,
       [
         "-e",
         `import { scanSources } from ${JSON.stringify(join(import.meta.dir, "source-scan.ts"))}; scanSources("/", []); console.log("scanned");`,
       ],
-      { env: { ...process.env, SOURCE_SCAN_GO: "/no/such/go" }, encoding: "utf8" }
+      {
+        // SOURCE_SCAN_SHFMT empty: under Bazel the target's declared shfmt would be taken first,
+        // and this row is of the fetch.
+        env: {
+          ...process.env,
+          CI_TOOLS_MANIFEST: manifest,
+          CI_TOOLS_GITHUB_BASE: `file://${join(dir, "release")}`,
+          CI_TOOLS_GHCR_BASE: "http://127.0.0.1:9",
+          SOURCE_SCAN_SHFMT: "",
+        },
+        encoding: "utf8",
+      }
     );
     expect(run.status).not.toBe(0);
     expect(run.stdout).not.toContain("scanned");
-    expect(run.stderr).toContain("go install mvdan.cc/sh/v3/cmd/shfmt@v3.14.1");
+    expect(run.stderr).toContain("fetch-ci-tool.sh shfmt ");
+    expect(run.stderr).toContain(
+      `shfmt 3.14.1, the ${row} row of .github/ci-tools.yaml, could not be fetched`
+    );
+  });
+
+  test("a declared shfmt of another release fails the scan, naming both releases", () => {
+    const standIn = join(trees(), "shfmt");
+    writeFileSync(standIn, "#!/bin/sh\necho v3.13.0\n", { mode: 0o755 });
+    const run = spawnSync(
+      process.execPath,
+      [
+        "-e",
+        `import { scanSources } from ${JSON.stringify(join(import.meta.dir, "source-scan.ts"))}; scanSources("/", []); console.log("scanned");`,
+      ],
+      { env: { ...process.env, SOURCE_SCAN_SHFMT: standIn }, encoding: "utf8" }
+    );
+    expect(run.status).not.toBe(0);
+    expect(run.stdout).not.toContain("scanned");
+    const row = process.arch === "arm64" ? "shfmt-aarch64" : "shfmt";
+    expect(run.stderr).toContain(
+      `SOURCE_SCAN_SHFMT=${standIn} printed "v3.13.0" for --version, not v3.14.1, the release the ${row} row of .github/ci-tools.yaml pins`
+    );
+  });
+
+  test("a declared shfmt is held to the release its row pins, not to one of the scan's own", () => {
+    // A manifest whose shfmt row pins v3.15.0, through the CI_TOOLS_MANIFEST seam, and a stand-in
+    // that prints another release: the scan reads the release it holds the parser to from the row.
+    const dir = trees();
+    const standIn = join(dir, "shfmt");
+    writeFileSync(standIn, "#!/bin/sh\necho v3.14.1\n", { mode: 0o755 });
+    const row = process.arch === "arm64" ? "shfmt-aarch64" : "shfmt";
+    const manifest = join(dir, "ci-tools.yaml");
+    writeFileSync(
+      manifest,
+      `registry: ghcr.io/cybermonklabs/legion/ci\ntools:\n  - name: ${row}\n    version: 3.15.0\n`
+    );
+    const run = spawnSync(
+      process.execPath,
+      [
+        "-e",
+        `import { scanSources } from ${JSON.stringify(join(import.meta.dir, "source-scan.ts"))}; scanSources("/", []); console.log("scanned");`,
+      ],
+      {
+        env: { ...process.env, CI_TOOLS_MANIFEST: manifest, SOURCE_SCAN_SHFMT: standIn },
+        encoding: "utf8",
+      }
+    );
+    expect(run.status).not.toBe(0);
+    expect(run.stdout).not.toContain("scanned");
+    expect(run.stderr).toContain(
+      `SOURCE_SCAN_SHFMT=${standIn} printed "v3.14.1" for --version, not v3.15.0, the release the ${row} row of .github/ci-tools.yaml pins`
+    );
   });
 });
 

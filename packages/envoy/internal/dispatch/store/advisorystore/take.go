@@ -53,7 +53,10 @@ type Take struct {
 	key       string
 	keys      []string
 	owners    bool
-	embedded  bool // Embed gave it a statement of the caller's
+	// firstRefused marks a try of several keys that answers the first key it was not granted, and
+	// no row where it was granted every key (TryIssueRanks).
+	firstRefused bool
+	embedded     bool // Embed gave it a statement of the caller's
 }
 
 func take(row *Row, mode Mode, scope Scope, key string, args ...any) Take {
@@ -202,6 +205,22 @@ func LockIssueRank(project string) Take {
 	return take(&IssueRank, Exclusive, Transaction, project, project)
 }
 
+// TryIssueRanks tries the issue rank key of each of projects once, in ascending key order, and
+// stops at the first key it is not granted, which its one row names: the least project of projects
+// that gives that key, and the key. It answers no row where it was granted every key. Read its
+// answer through Query; it goes out alone, never in a batch. A try that answers a row starts no
+// hold and records no take for any key, those it took below the refused one included: its row
+// names none of them, and a caller refused a key rolls its transaction back
+// (boardrank.TryRankKeys).
+func TryIssueRanks(projects []string) Take {
+	t := take(&IssueRank, Tried, Transaction, "", projects)
+	t.keys, t.firstRefused = projects, true
+	if t.keys == nil {
+		t.keys = []string{}
+	}
+	return t
+}
+
 func LockSpecTerms(root string) Take { return take(&SpecTerms, Exclusive, Transaction, root, root) }
 
 // LockLensKind takes the lock of lens kind id, as the catalogue's add does before it reads
@@ -296,6 +315,12 @@ func LockDutyLease(lease string) Take {
 	return take(&DutyLease, Tried, Session, lease, LeaseNamespace, lease)
 }
 
+// TryDutyLeaseInTransaction tries the lease named lease for the rest of the transaction it is sent
+// in (duty.TryTransactionLease), under the key a pass's lease takes (LockDutyLease).
+func TryDutyLeaseInTransaction(lease string) Take {
+	return take(&DutyLease, Tried, Transaction, lease, LeaseNamespace, lease)
+}
+
 func LockSearchCoverageCounts() Take { return take(&SearchCoverageCounts, Exclusive, Transaction, "") }
 
 func LockFilesBackfill() Take { return take(&FilesBackfill, Tried, Session, "", FilesBackfillKey) }
@@ -374,6 +399,17 @@ func LockGitHubSnippetCache() Take { return take(&GitHubSnippetCache, Exclusive,
 // LockMergeBotStagingStart takes the lock of the start of repo's merge bot staging.
 func LockMergeBotStagingStart(repo string) Take {
 	return take(&MergeBotStagingStart, Exclusive, Transaction, repo, repo)
+}
+
+// LockCIMergedHead takes the lock of the CI runs kept of repo's merged head at sha.
+func LockCIMergedHead(repo, sha string) Take {
+	return take(&CIMergedHead, Exclusive, Transaction, repo+":"+sha, repo, sha)
+}
+
+// LockHNSWFreezeWork takes the HNSW freeze's work guard, tried by a pass or held, waiting, by
+// freezetest's fixture, on a connection of the caller's own.
+func LockHNSWFreezeWork(mode Mode) Take {
+	return take(&HNSWFreezeWork, mode, Session, "", HNSWFreezeWorkNamespace)
 }
 
 // Exec runs the take. One that waits goes out in a batch of its own, between the statements
@@ -531,9 +567,10 @@ type unlockResult struct {
 // a Scan or Values failure lets pgx end the statement and the tracer end the take (attempt.finish):
 // a batched take's clock, which its timed statement answers first in each row (timedStatement), the
 // last row's being its grant, and a traced try's answer, which tells the tracker whether it took its
-// key: an owner try's granted keys, and a scalar try's boolean. The blocking owner statement returns
-// only a fleet flag, so it needs no key read. A batched take's rows hide the clock: their columns, field
-// descriptions, raw and decoded values and Scan are the statement's own. Scan runs a single
+// key: an owner try's granted keys, a scalar try's boolean, and the row of the key a try of several
+// keys was refused (TryIssueRanks). The blocking owner statement returns only a fleet flag, so it
+// needs no key read. A batched take's rows hide the clock: their columns, field descriptions, raw
+// and decoded values and Scan are the statement's own. Scan runs a single
 // pgx.RowScanner through the statement's own Scan on these rows, keeping the clock hidden while
 // letting pgx retain its failure and close the rows. Next decodes the clock and a scalar try's
 // answer through that Scan too, so a decode failure ends the rows before the tracer ends the take.
@@ -561,7 +598,7 @@ func (r *takeRows) Next() bool {
 		column = 1
 	}
 	tried := a.traced && a.take.statement.Mode == Tried
-	scalar := tried && !a.take.owners
+	scalar := tried && !a.take.owners && !a.take.firstRefused
 	if timed || scalar {
 		if cap(r.dest) < len(values) {
 			r.dest = make([]any, len(values))
@@ -589,6 +626,9 @@ func (r *takeRows) Next() bool {
 			}
 			a.ownerGrants[string(values[column])] = struct{}{}
 		}
+	}
+	if tried && a.take.firstRefused {
+		a.refused = true
 	}
 	return true
 }

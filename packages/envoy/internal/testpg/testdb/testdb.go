@@ -268,19 +268,22 @@ func WithRoleStatementTimeout(name string, d time.Duration) string {
 // for a statement the test measures: the role's default (WithRoleStatementTimeout, and Dispatch's
 // store.RoleStatementTimeout) bounds every statement a test database's role sends, and a vacuum or
 // an analyze of a large corpus on a loaded runner can pass it. VACUUM runs in no transaction, so a
-// transaction-local statement_timeout cannot lift it. The session is a connection opened from
-// pool's configuration beside the pool, never one of the pool's own, so the caller's pool keeps
-// every connection it has and none of them keeps the override; ctx still cancels the statement.
-// The pool's AfterConnect does not run on that connection, and no VACUUM or ANALYZE reads what it
-// sets. pool is a *pgxpool.Pool or Dispatch's *store.Pool: this package imports no store, so
-// store's own tests call it too.
+// transaction-local statement_timeout cannot lift it. The session is a connection taken out of
+// pool (pgxpool's Hijack) and closed, so no connection the pool keeps holds the override, and a
+// harness that records the connections a pool hands out sees it closed: storetest waits for the
+// backend of each one a Fill took out and closed, where a connection opened beside the pool would
+// read as a session the Fill left on its template. ctx still cancels the statement. pool is a
+// *pgxpool.Pool or Dispatch's *store.Pool: this package imports no store, so store's own tests call
+// it too. It waits for a free connection as any Acquire does, so a caller holds none of a full pool's
+// connections when it calls.
 func ExecSetupMaintenance(ctx context.Context, pool interface {
-	Config() *pgxpool.Config
+	Acquire(context.Context) (*pgxpool.Conn, error)
 }, statement string) error {
-	connection, err := pgx.ConnectConfig(ctx, pool.Config().ConnConfig)
+	held, err := pool.Acquire(ctx)
 	if err != nil {
-		return fmt.Errorf("open a session for %q: %w", statement, err)
+		return fmt.Errorf("take a session for %q: %w", statement, err)
 	}
+	connection := held.Hijack()
 	defer func() {
 		closeCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()

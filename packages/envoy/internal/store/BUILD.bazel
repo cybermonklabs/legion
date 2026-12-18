@@ -38,11 +38,13 @@ go_library(
 
 go_test(
     name = "store_test",
+    timeout = "long",  # longest passing run in CI 2026-12-13 to 18: 174.9 s
     srcs = [
         "callers_loss_recovery_test.go",
         "conditional_interest_write_test.go",
         "conditional_role_claim_test.go",
         "delete_history_clock_test.go",
+        "delete_newest_read_test.go",
         "heartbeat_reap_test.go",
         "index_walk_work_test.go",
         "interest_chunks_test.go",

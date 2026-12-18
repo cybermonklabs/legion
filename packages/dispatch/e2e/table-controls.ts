@@ -733,7 +733,10 @@ export async function expectPhoneInboxBar(page: Page, scene: PhoneBarScene): Pro
   const options = bar.getByRole("button", { name: "Inbox options" });
   const panel = page.getByRole("dialog", { name: "Inbox options" });
   await options.click();
-  await expect(panel.getByRole("link", { name: "Answered by you" })).toBeVisible();
+  await expect(panel.getByRole("button", { exact: true, name: "Done" })).toHaveAttribute(
+    "aria-pressed",
+    "false"
+  );
   await expect(panel.getByRole("button", { exact: true, name: "All" })).toHaveAttribute(
     "aria-pressed",
     "true"
@@ -1251,6 +1254,12 @@ async function openPriorityPage(page: Page, scene: SurfaceScene): Promise<Surfac
   await expect(head).toBeVisible();
   const firstRow = root.locator("[data-issue-row]").first();
   await expect(firstRow).toBeVisible();
+  // The description's editor mounts on its own, often after the table draws its rows, and its
+  // card above the table grows by the editor's height when it does (with the seed's empty
+  // description, the editor's min-height of 6rem, web/src/styles.css), moving the bar and every
+  // row with it. A row that reads a top before then reads a page still drawing (#9857's merge
+  // group, run 49928934219).
+  await expect(root.getByRole("textbox", { exact: true, name: "Description" })).toBeVisible();
   return {
     name: "priority page",
     root,

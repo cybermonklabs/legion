@@ -835,22 +835,25 @@ func TestRoleHolderLapsedResponseDoesNotInventLastSeen(t *testing.T) {
 // observer of every claim the replacement accepts.
 // Each listener's interest and role claim caches are waited for (waitForRegistry) before the
 // observer stops following the session bucket, so a route either of them serves reports the
-// session's roles rather than the bus-unavailable 503 an incomplete claims view earns. Each
-// listener's interest registry opens with stores beside its replica count, for a test that puts
-// the registries on a clock of its own (store.WithClock). Both session registries run on one fake
-// clock, as two listeners of one machine do, which stands at the moment they opened
-// (trailingListenersOn names it for a row that stamps or ages a registration). Both delivery
-// configurations (listenerDeps.delivery, withRoleClaimDrain's) run on a second fake that stands
-// still too (trailingListenersOn says how a row moves it).
+// session's roles rather than the bus-unavailable 503 an incomplete claims view earns. Both
+// session registries run on one fake clock, as two listeners of one machine do, which stands at
+// the moment they opened (trailingListenersOn names it for a row that stamps or ages a
+// registration), and each listener's interest registry runs on that clock too, so a claim the
+// routes stamp with a registration time is judged on the clock that stamped it. stores go on each
+// interest registry's open after the rig's own, so a test that puts the registries on a clock of
+// its own (store.WithClock) still can. Both delivery configurations (listenerDeps.delivery,
+// withRoleClaimDrain's) run on a second fake that stands still too (trailingListenersOn says how a
+// row moves it).
 func trailingListeners(t *testing.T, stores ...store.OpenOption) (claimant, observer *listenerDeps) {
 	t.Helper()
 	return trailingListenersOn(t, clocktest.New(time.Now()), nil, stores...)
 }
 
-// trailingListenersOn is trailingListeners with both session registries on sessionClock
-// (session.WithSessionClock): each stamps a registration with it and judges a session's state by
-// it, so a row that writes a registration into the session bucket itself stamps it from
-// sessionClock, and a row that ages a session moves it. clientOptions go on the one bus client
+// trailingListenersOn is trailingListeners with both session registries, and by default both
+// interest registries, on sessionClock (session.WithSessionClock, store.WithClock): each session
+// registry stamps a registration with it and judges a session's state by it, so a row that writes
+// a registration into the session bucket itself stamps it from sessionClock, and a row that ages a
+// session moves it. clientOptions go on the one bus client
 // both listeners open their stores over and publish on (setupPublishTestClient), for a rig that
 // opens that client its own way: stillRouteListeners puts its acknowledgement wait on a fake
 // nothing moves.
@@ -871,7 +874,10 @@ func trailingListenersOn(t *testing.T, sessionClock *clocktest.Fake, clientOptio
 	deliveryClock := clocktest.New(time.Now())
 	open := func(name string) *listenerDeps {
 		t.Helper()
-		registry, err := store.Open(t.Context(), client.Conn, append([]store.OpenOption{store.WithReplicas(1)}, stores...)...)
+		// The interest registry runs on the session registry's clock, as a listener runs both on
+		// the wall clock, so a claim the routes stamp with a registration time is judged on the
+		// clock that stamped it; stores may still give it a clock of its own.
+		registry, err := store.Open(t.Context(), client.Conn, append([]store.OpenOption{store.WithReplicas(1), store.WithClock(sessionClock.Now)}, stores...)...)
 		if err != nil {
 			t.Fatalf("open the %s's interest registry: %v", name, err)
 		}
@@ -924,9 +930,12 @@ func roleClaimLiveWindow(d *listenerDeps) time.Duration {
 // renewal that follows it (store.RoleClaim), as a holder that has stopped answering for its claim
 // leaves it. Nothing frees a claim renewed inside the live window, so a test about a holder that
 // is gone has to age the claim the holder left behind. The age is counted back from the earlier of
-// the wall clock and the claim's own last answer: on a rig whose registries stand at its opening
-// (setupSessionsTest) the claim then reads exactly age old however long the row has run, and on a
-// rig whose registry reads the wall clock it reads at least age old.
+// the wall clock and the claim's own last answer, so the claim reads at least age old wherever that
+// last answer is no later than the clock its registry judges by, as for a claim the claim route
+// stamps with a registration time. A claim a row stamps from the wall clock itself can be ahead of
+// a registry on a still clock, and so can its aged copy. The helper checks the result on the
+// registry's own clock (store.Registry.ClaimRenewedWithin) and fails the test where the claim still
+// reads renewed.
 func ageRoleClaim(t *testing.T, d *listenerDeps, role string, age time.Duration) {
 	t.Helper()
 	roles, err := d.client.JS().KeyValue(bus.RoleClaimBucket)
@@ -943,6 +952,9 @@ func ageRoleClaim(t *testing.T, d *listenerDeps, role string, age time.Duration)
 	}
 	aged := min(time.Now().UnixMilli(), claim.LastAnsweredAt()) - age.Milliseconds()
 	claim.ClaimedAt, claim.RenewedAt = aged, aged
+	if d.registry.ClaimRenewedWithin(claim, age) {
+		t.Fatalf("%s's claim, aged to %d, still reads renewed within %s on its registry's clock: it was stamped ahead of that clock", role, aged, age)
+	}
 	record, err := json.Marshal(claim)
 	if err != nil {
 		t.Fatalf("encode %s's aged claim: %v", role, err)
@@ -2928,7 +2940,7 @@ func TestASecondRegistrationWithoutATmuxPlaceClearsTheStoredTmuxPlace(t *testing
 	}`), &placed); err != nil {
 		t.Fatalf("decode the registration that names a pane: %v", err)
 	}
-	if err := sessions.Put("ses_moved", sessionEntryFromSubscribe(placed, "example-listener", sessionDeliveryOutcome{}, nil)); err != nil {
+	if err := sessions.Put("ses_moved", sessionEntryFromSubscribe(placed, "example-listener", sessionDeliveryOutcome{}, nil, session.SessionEntry{})); err != nil {
 		t.Fatalf("store the registration that names a pane: %v", err)
 	}
 
@@ -2936,7 +2948,7 @@ func TestASecondRegistrationWithoutATmuxPlaceClearsTheStoredTmuxPlace(t *testing
 	if err := json.Unmarshal([]byte(`{"session_id":"ses_moved"}`), &left); err != nil {
 		t.Fatalf("decode the registration that names none: %v", err)
 	}
-	if err := sessions.Put("ses_moved", sessionEntryFromSubscribe(left, "example-listener", sessionDeliveryOutcome{}, nil)); err != nil {
+	if err := sessions.Put("ses_moved", sessionEntryFromSubscribe(left, "example-listener", sessionDeliveryOutcome{}, nil, session.SessionEntry{})); err != nil {
 		t.Fatalf("store the registration that names none: %v", err)
 	}
 
@@ -3910,9 +3922,9 @@ func TestRegisterV1Routes_UnknownRouteReturnsJSONError(t *testing.T) {
 // cannot tell whether the message landed. Its retry under the same idempotency key is a
 // JetStream duplicate, which the stream stores no second time; the answer has to say so, or
 // Dispatch records the retry as an ordinary send and the attempt history claims a delivery that
-// never happened. A send under a key its caller chose is stored under its own event_id and topic
-// (bus.envelopeMsgID), and each send gets a new event_id, so its repeat is a new copy and never a
-// duplicate; a key minted once for its message names the MsgId itself, so its repeat can be one.
+// never happened. A send that names its idempotency_key is stored under the message id of its
+// dedupe key whatever the key's form (bus.PublishAckByKeyWithinKeptFor), so its repeat is a
+// duplicate: a key its caller chose, and a key minted once for its message alike.
 // Each send names the key-taken answer as one it reads, as Dispatch's client does: a Dispatch copy
 // names no session, so its repeat is answered with the copy's ids alone (requestSender.answer),
 // whose event_id is the first send's. Dispatch's sends are made from its own verified principal,
@@ -3972,12 +3984,15 @@ func TestSendHandler_ReportsAJetStreamDuplicate(t *testing.T) {
 		t.Fatalf("a different idempotency key must not answer duplicate: %+v", fresh)
 	}
 
-	// An agent-sourced send under a key its caller chose is stored under its own event_id and
-	// topic, and each send gets a new event_id, so the stream cannot recognise a repeat.
+	// An agent-sourced send under a key its caller chose is stored under the message id of its
+	// dedupe key, so the stream recognises a repeat as it does a minted key's.
 	const agentSend = `{"target_session":"ses_target","source":"agent","message":"ship it","idempotency_key":"agent-dup:steer"}`
-	send(t, agentSend)
-	if repeated := send(t, agentSend); repeated.Duplicate {
-		t.Fatalf("an agent-sourced send under its caller's own key cannot be a duplicate: %+v", repeated)
+	agentFirst := send(t, agentSend)
+	if agentFirst.Duplicate {
+		t.Fatalf("the first agent-sourced send under its caller's own key reported a duplicate; the stream held nothing")
+	}
+	if repeated := send(t, agentSend); !repeated.Duplicate || repeated.EventID != agentFirst.EventID {
+		t.Fatalf("a repeat of an agent-sourced send under its caller's own key must answer duplicate with the first send's event %s: %+v", agentFirst.EventID, repeated)
 	}
 
 	// The shared transport mints a UUID idempotency key once per message and re-sends under it only

@@ -3,6 +3,7 @@ package config
 import (
 	"bytes"
 	"cmp"
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -14,6 +15,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"time"
 
 	"gopkg.in/yaml.v3"
 
@@ -123,6 +125,12 @@ type Project struct {
 	// role the file named when it opened keeps that role, and moving the key to off ends no
 	// check that is already open.
 	ProductionCheck claim.Role
+	// CommentReviews is `review_on_github: comment`: the project's reviewer submits a COMMENT on
+	// GitHub, which decides nothing, and its completion's verdict decides its round. False, which
+	// a file that names no key or names `approve` gives, is the reviewer's APPROVE or
+	// REQUEST_CHANGES deciding its round. The daemon composes the reviewer's and the merger's
+	// texts for it, and the workflow lets no review of the review App decide a round under it.
+	CommentReviews bool
 	// DefaultSteps is `default_steps` as the file names it, nil when it names none. Every reader
 	// asks RunsByDefault, which resolves the unset field.
 	DefaultSteps []plan.Step
@@ -168,6 +176,15 @@ func (p Project) ProductionCheckWord() string {
 	}
 	return string(p.ProductionCheck)
 }
+
+// The words of `review_on_github` (Project.CommentReviews).
+const (
+	ReviewOnGitHubApprove = "approve"
+	ReviewOnGitHubComment = "comment"
+)
+
+// reviewCommentWaits is why the loader refuses `review_on_github: comment` (readProject).
+const reviewCommentWaits = "the reviewer cannot yet send its verdict at its completion (INFRA-4192, task t-w-verdict), and at comment no review of the review App decides a round, so every round would stay undecided; write approve or remove the key"
 
 // GitHubApp is one App's configuration. Load resolves a configured private-key source into
 // PrivateKey; LoadForValidation preserves command and secret sources without executing them.
@@ -376,6 +393,21 @@ func readProject(value *yaml.Node, key string) (Project, []string, error) {
 			return Project{}, nil, shapelessWord(lineOf(key+".production_check", check), ProductionCheckOff+" or "+string(claim.RoleTester))
 		default:
 			return Project{}, nil, fmt.Errorf("%s.production_check must be %s or %s (got %q)", key, ProductionCheckOff, claim.RoleTester, word)
+		}
+	}
+	if review := fields["review_on_github"]; review != nil {
+		word, err := stringOf(review, key+".review_on_github")
+		if err != nil {
+			return Project{}, nil, err
+		}
+		switch {
+		case word == ReviewOnGitHubApprove:
+		case word == ReviewOnGitHubComment:
+			return Project{}, nil, fmt.Errorf("%s.review_on_github: comment is refused by this release: %s", key, reviewCommentWaits)
+		case !keyShape(word):
+			return Project{}, nil, shapelessWord(lineOf(key+".review_on_github", review), ReviewOnGitHubApprove+" or "+ReviewOnGitHubComment)
+		default:
+			return Project{}, nil, fmt.Errorf("%s.review_on_github must be %s or %s (got %q)", key, ReviewOnGitHubApprove, ReviewOnGitHubComment, word)
 		}
 	}
 	if steps := fields["default_steps"]; steps != nil {
@@ -729,7 +761,7 @@ func resolveGitHubApp(app GitHubApp, field string) (GitHubApp, error) {
 	case app.PrivateKey != "", app.TokenCommand != "":
 		return app, nil
 	case app.PrivateKeyCommand != "":
-		key, err := executePrivateKeyCommand(app.PrivateKeyCommand, field+".private_key_command")
+		key, err := runKeyCommand(context.Background(), app.PrivateKeyCommand, field+".private_key_command")
 		if err != nil {
 			return GitHubApp{}, err
 		}
@@ -747,20 +779,27 @@ func resolveGitHubApp(app GitHubApp, field string) (GitHubApp, error) {
 	}
 }
 
-// executePrivateKeyCommand runs command and returns its trimmed stdout. Its stderr goes to the
-// daemon's own stderr a line at a time as it is written, so an operator sees what `agent-secrets`
-// prints while it waits for a person's grant (that a request waits, and whose grant it waits for;
-// of the request's id, a UUID, the 8-digit and 12-digit groups print as keyCommandRunShown and the
-// three 4-digit groups as written), and is kept for the failure's message. Both print it by
-// keyCommandShown: a URL's authority that holds an `@` stands as the URL rule's mark and its query
-// is taken out, a word of the command in either going with it; elsewhere a word of the command
-// that can be a secret's name, or the secret pasted in its place, stands as keyCommandWordShown; a
-// line, or the whole stderr in the refusal, that still holds part of one, or a PEM block's first
-// line, is not printed, its length printed instead; and every token's run left in what is printed,
-// wherever it stands and in any case, stands as keyCommandRunShown.
-func executePrivateKeyCommand(command, field string) (string, error) {
-	keyCommand := exec.Command("sh", "-c", command)
+// runKeyCommand runs command, a key command the operator wrote (`private_key_command`,
+// `api_key_command`), under sh with the daemon's environment less its NATS seeds, and answers what
+// it printed, trimmed; field names the key in every refusal, which never carries what it
+// printed. Its stderr also goes to the daemon's own stderr a line at a
+// time as it is written, so an operator sees what `agent-secrets` prints while it waits for a
+// person's grant (that a request waits, and whose grant it waits for; of the request's id, a UUID,
+// the 8-digit and 12-digit groups print as keyCommandRunShown and the three 4-digit groups as
+// written). Both print it by keyCommandShown: a URL's authority that holds an `@` stands as the URL
+// rule's mark and its query is taken out, a word of the command in either going with it; elsewhere
+// a word of the command that can be a secret's name, or the secret pasted in its place, stands as
+// keyCommandWordShown; a line, or the whole stderr in the refusal, that still holds part of one, or
+// a PEM block's first line, is not printed, its length printed instead; and every token's run left
+// in what is printed, wherever it stands and in any case, stands as keyCommandRunShown. ctx's end
+// kills the command, and once it has ended the call waits at most keyCommandWaitDelay for a child
+// the shell started to let go of its output.
+func runKeyCommand(ctx context.Context, command, field string) (string, error) {
+	keyCommand := exec.CommandContext(ctx, "sh", "-c", command)
 	keyCommand.Env = runtime.WithoutNATSSeeds(os.Environ())
+	if ctx.Done() != nil {
+		keyCommand.WaitDelay = keyCommandWaitDelay
+	}
 	words := keyCommandWords(command)
 	var stderr strings.Builder
 	live := &keyCommandLines{out: os.Stderr, field: field, words: words}
@@ -768,6 +807,9 @@ func executePrivateKeyCommand(command, field string) (string, error) {
 	result, err := keyCommand.Output()
 	live.flush()
 	if err != nil {
+		if ctx.Err() != nil {
+			return "", fmt.Errorf("%s did not finish: %w", field, ctx.Err())
+		}
 		var exit *exec.ExitError
 		if errors.As(err, &exit) {
 			exit.Stderr = []byte(keyCommandStderr(stderr.String(), words))
@@ -781,7 +823,12 @@ func executePrivateKeyCommand(command, field string) (string, error) {
 	return key, nil
 }
 
-// keyCommandWordShown stands for a word of private_key_command in what its stderr prints.
+// keyCommandWaitDelay is how long a key command whose context ended may hold its output open: sh
+// killed, a child it started (`sleep`, a token helper) keeps the pipe until it exits.
+const keyCommandWaitDelay = 2 * time.Second
+
+// keyCommandWordShown stands for a word of a key command, `private_key_command` or
+// `api_key_command` (runKeyCommand), in what its stderr prints.
 const keyCommandWordShown = "[a word of the command]"
 
 // keyCommandRunShown stands for a token's run in what private_key_command's stderr prints.
@@ -816,20 +863,21 @@ func keyCommandRunsScrubbed(text string) string {
 	return redact.TokenRunsShown(text, keyCommandRunShown)
 }
 
-// keyCommandShown is text, private_key_command's stderr or a line of it, as the daemon prints it:
-// the URL rule first (redact.URLCredentials), then redact.Withheld's rule over words, the rule
-// stderrShown prints a `secrets` command's stderr by, then every token's run left scrubbed
-// (keyCommandRunsScrubbed); and ok false, nothing of it to be printed, when what Withheld leaves
-// still holds a run of a word or the text holds a PEM block's first line, which is the private key
-// itself. The URL rule reads the text first because the two later rules write words that hold a
-// space (`[a word of the command]`, `[a token's run]`), and a space ends a URL for that rule: a
-// password after such a word in a URL's userinfo would no longer read as one, in this text or in
-// the URL rule the refusal is printed through again. So a word of the command in a URL's authority
-// that holds an `@`, or in its query, goes with the mark or with the query before Withheld reads
-// it; a word that is itself such a URL is then no longer whole, and what is left of it withholds
-// the text where it holds redact.HeldRun characters of the word in a row, and prints where it holds
-// fewer. A word in a URL's path or fragment, and every other word, is replaced whole by Withheld
-// where it stands whole, which Withheld reads before the scrub can cut a run out of a copy of it.
+// keyCommandShown is text, the stderr of a key command (`private_key_command`'s or
+// `api_key_command`'s) or a line of it, as the daemon prints it: the URL rule first
+// (redact.URLCredentials), then redact.Withheld's rule over words, the rule stderrShown prints a
+// `secrets` command's stderr by, then every token's run left scrubbed (keyCommandRunsScrubbed); and
+// ok false, nothing of it to be printed, when what Withheld leaves still holds a run of a word or the
+// text holds a PEM block's first line, which is the private key itself. The URL rule reads the text
+// first because the two later rules write words that hold a space (`[a word of the command]`, `[a
+// token's run]`), and a space ends a URL for that rule: a password after such a word in a URL's
+// userinfo would no longer read as one, in this text or in the URL rule the refusal is printed
+// through again. So a word of the command in a URL's authority that holds an `@`, or in its query,
+// goes with the mark or with the query before Withheld reads it; a word that is itself such a URL is
+// then no longer whole, and what is left of it withholds the text where it holds redact.HeldRun
+// characters of the word in a row, and prints where it holds fewer. A word in a URL's path or
+// fragment, and every other word, is replaced whole by Withheld where it stands whole, which
+// Withheld reads before the scrub can cut a run out of a copy of it.
 func keyCommandShown(text string, words []redact.Word) (shown string, ok bool) {
 	if strings.Contains(text, "-----BEGIN") {
 		return "", false
@@ -840,8 +888,9 @@ func keyCommandShown(text string, words []redact.Word) (shown string, ok bool) {
 	return keyCommandRunsScrubbed(shown), true
 }
 
-// keyCommandStderr is private_key_command's whole stderr as its refusal quotes it
-// (keyCommandShown), or the words that say it is withheld.
+// keyCommandStderr is the whole stderr of a key command (`private_key_command`'s or
+// `api_key_command`'s) as its refusal quotes it (keyCommandShown), or the words that say it is
+// withheld.
 func keyCommandStderr(stderr string, words []redact.Word) string {
 	text := strings.TrimSpace(stderr)
 	if shown, ok := keyCommandShown(text, words); ok {
@@ -850,10 +899,11 @@ func keyCommandStderr(stderr string, words []redact.Word) string {
 	return fmt.Sprintf("its stderr (%d bytes) holds part of the command or a private key, so it is not printed", len(text))
 }
 
-// keyCommandLines writes private_key_command's stderr to out a line at a time, each line as
-// keyCommandShown prints it, or the words that say it is withheld; every line of a PEM block, its
-// first line to its last (`-----END`), is withheld, since only its first line says it is one. flush
-// writes what is left of a line the command did not end.
+// keyCommandLines writes the stderr of a key command (`private_key_command`'s or
+// `api_key_command`'s) to out a line at a time, each line as keyCommandShown prints it, or the
+// words that say it is withheld; every line of a PEM block, its first line to its last
+// (`-----END`), is withheld, since only its first line says it is one. flush writes what is left of
+// a line the command did not end.
 type keyCommandLines struct {
 	out     io.Writer
 	field   string

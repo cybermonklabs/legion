@@ -30,8 +30,11 @@
 # compile (naming the dispatch commit, the source commit and the compiler's first error), and a
 # --browsertype-commit that the git store does not hold or whose tree has no loadtest/browsertype
 # (naming it), and a browsertype whose -help lists no -protect or no -person (naming the flag),
-# each before any kubectl call creates anything and leaving no scratch directory,
-# and refuses with exit 2 while the lock exists,
+# each before any kubectl call creates anything and leaving no scratch directory, refuses with
+# exit 2, before any kubectl call, a missing or empty --owner, a missing project (no --project
+# with LEGION_PROJECT unset or empty, or an empty --project) and an owner or project that breaks
+# the rule of a label value (naming the input and the rule), and refuses with exit 2 while the
+# lock exists,
 # naming the holder and the heartbeat's age, and past 15 min calling it stale and naming the down
 # command; down refuses another run's lock; replay-prepare refuses a manifest whose seed is null and
 # a seed check that failed (check.passed false, version_size_mismatches or
@@ -95,20 +98,25 @@
 # image by digest, and a value of the wrong shape is refused (an issuer outside the namespace or
 # of another namespace among them, a token, redacted, and a session that is no label value); with
 # a session, the seven pods the manifests make carry it as theorem.dev/omp-session in double
-# quotes and no other object does, and with an empty one none does; (f) a container restart
+# quotes and no other object does, and with an empty one none does; the runner pod and both levels
+# of the drive Job carry owner and project in double quotes, as given, and an owner or project not
+# given, empty or breaking the rule of a label value is refused, naming it; (f) a container restart
 # between the before and after reads writes step-failed.json with kind restart; (g) the sampler
 # writes an error line with no number when its exec fails, and a numeric line when it reads; (h)
 # render-nats.sh refuses its vendored chart archive with one byte changed, naming it and both
-# sha256s, before it runs go or writes a render, and, when go is on PATH, re-renders nats.yaml from
-# the unchanged archive on a PATH with no curl and no jq, with no call that bash's search of that
-# PATH could not find, equal to the committed file (else it says it skipped that). That render
-# runs the helm on PATH where it answers the version render-nats.sh's HELM pins, as CI's
-# .github/actions/install-helm installs it, and needs no network; otherwise it runs helm through
-# `go run`, so it needs go's module proxy, or offline
-# GOPROXY=file://$(go env GOMODCACHE)/cache/download with helm in the module cache; it
-# fails rather than skips without one, so that a helm pin go cannot fetch fails CI; (i) the run's
-# residual notes are replay-residual.md's lines, then the seed
-# check's anchors by placement rule (with the share on the nearest surviving block) and its
+# sha256s, before it fetches a helm or writes a render, and re-renders nats.yaml from the unchanged
+# archive on a PATH with no curl and no jq, with no call that bash's search of that PATH could not
+# find, equal to the committed file. That render runs the helm on PATH where it answers the
+# version render-nats.sh's HELM pins, as the declared helm of
+# //packages/envoy/loadtest:cluster_test (bazel/tools/defs.bzl's helm tool) does, and otherwise
+# the helm row of .github/ci-tools.yaml, which this part fetches first with
+# .github/scripts/fetch-ci-tool.sh, so it needs get.helm.sh, or the row's copy in ghcr.io, then;
+# it fails rather than skips where that fetch fails, so that a helm pin no source serves fails CI,
+# and it says it skipped the comparison on a machine the manifest holds no helm row for; and with
+# no helm on PATH, render-nats.sh fetches the helm row with .github/scripts/fetch-ci-tool.sh (a
+# stand-in of a copied tree here, so no network), renders with that helm, and refuses one that
+# answers another version; (i) the run's residual notes are replay-residual.md's lines, then the
+# seed check's anchors by placement rule (with the share on the nearest surviving block) and its
 # sign-flipped versions, a count the check lacks written as "not recorded"; (j) stored-order.json
 # holds the checker's fields and a clean run's and a mismatching run's counts, and nulls (never 0)
 # for a missing summary line, a timeout (exit 124) and a check not run, and renderer_matches false
@@ -205,7 +213,11 @@
 # it in state.json, and the pods db-size and redeploy make later carry that session whatever
 # session runs them; with none set, up says so in one note, records session null and labels no pod;
 # and it refuses a session that is no Kubernetes label value, naming the variable, before it
-# creates or builds anything; (jj) the sampler reads each container's memory.max into memory_max
+# creates or builds anything; (ii2) the runner pod up creates, and no object it applies, carries
+# owner (--owner) and project (--project, which wins over LEGION_PROJECT, else LEGION_PROJECT) in
+# double quotes, named in one note with their inputs and recorded in state.json, and seed, step,
+# db-size and open-docs refuse missing state labels before changing anything; step and open-docs
+# also refuse invalid ones; (jj) the sampler reads each container's memory.max into memory_max
 # (digits, max, or "" on an error line, which an unreadable memory.max gives), parses a block
 # captured from the copy's Dispatch into one good line of its numbers, and the quiet check reads
 # lines with it; up --dispatch-memory renders Dispatch's request and limit, state.json keeps it,
@@ -1486,8 +1498,10 @@ unset FAKE_EXEC_FAIL FAKE_SAMPLE FAKE_PROD_MAJOR FAKE_LOADGEN_FAIL FAKE_APPLY_FA
   FAKE_DRIVE_HOLD FAKE_DRIVE_SAMPLED FAKE_DRIVE_NO_HOLD FAKE_DRIVE_RC FAKE_JUDGE_RC FAKE_METADATA_FAIL \
   FAKE_DRIVE_POD_WAIT_POLLS FAKE_REPLAY_NULL_DEFAULT
 # The session that runs up labels every pod of the copy (ii): none, but where a case sets one, so
-# the session that runs this suite labels nothing.
-unset OMP_SESSION_ID DISPATCH_SESSION_ID PI_SESSION_ID
+# the session that runs this suite labels nothing. The project of the runner pod (ii2) is up's
+# --project, else LEGION_PROJECT: none here, but where a case sets one, so the project of the
+# session that runs this suite labels nothing either.
+unset OMP_SESSION_ID DISPATCH_SESSION_ID PI_SESSION_ID LEGION_PROJECT
 export DISPATCH_URL=http://dispatch.invalid DISPATCH_TOKEN_FILE=$fake/token
 # The manifest names no issue: the operator does, and replay-prepare refuses without it.
 export LOADTEST_REPLAY_ISSUE=INFRA-639
@@ -1661,20 +1675,21 @@ logged_steps() {
   printf '%s\n' "${names[*]}"
 }
 
-up_args=(--namespace "$ns" --storage-class premium-rwo --pg-major 18 --production-repo example/deploy)
+up_base=(--namespace "$ns" --storage-class premium-rwo --pg-major 18 --production-repo example/deploy)
+up_args=("${up_base[@]}" --owner alice --project acme)
+readonly label_rule="a lower-case letter first, a lower-case letter or a digit last, and only lower-case letters, digits, _ and - between, at most 63 characters"
 # Two sessions, of the 36-character shape a session id has: the one that runs up in (e) and (ii),
 # and another one, which no pod of that run may carry.
 readonly session_id=0198c3a2-7d4e-7b61-9f0a-5c2e8d4b1a37 other_session=0198c3a2-0000-7000-8000-000000000000
 
-# pod_sessions [FILE...]: one line for each pod the manifests in FILE (or the standard input) make
-# -- each Deployment's and StatefulSet's pod template (spec.template.metadata.labels) and each bare
-# Pod (metadata.labels) -- "<kind>/<name> <value>": the theorem.dev/omp-session label's value as
-# the YAML holds it, or "-" where the pod carries none. Documents end at `---` and at a file's end;
-# each key's path comes from its indentation, and a block scalar's lines are skipped.
-pod_sessions() {
-  awk '
+# workload_label LEVEL LABEL [FILE...]: each workload's label at its object or pod level.
+# Indentation distinguishes Job metadata from its template and skips block scalars.
+workload_label() {
+  local level=$1 label=$2
+  shift 2
+  awk -v level="$level" -v label="$label" '
     function flush() {
-      if (kind == "Deployment" || kind == "StatefulSet" || kind == "Pod") print kind "/" name, (value == "" ? "-" : value)
+      if (kind == "Deployment" || kind == "StatefulSet" || kind == "Pod" || kind == "Job") print kind "/" name, (value == "" ? "-" : value)
       kind = name = value = ""
       n = 0
       block = -1
@@ -1706,17 +1721,34 @@ pod_sessions() {
       for (i = 2; i <= n; i++) path = path "/" key[i]
       if (path == "kind") kind = v
       else if (path == "metadata/name") name = v
-      else if (path == (kind == "Pod" ? "" : "spec/template/") "metadata/labels/theorem.dev/omp-session") value = v
+      else if (path == (level == "object" || kind == "Pod" ? "" : "spec/template/") "metadata/labels/" label) value = v
       if (v ~ /^[|>][-+0-9]*$/) block = indent
     }
     END { flush() }' "$@"
 }
+pod_label() { workload_label pod "$@"; }
+object_label() { workload_label object "$@"; }
+pod_sessions() { pod_label theorem.dev/omp-session "$@"; }
 
 # pods_with VALUE: pod_sessions' lines, sorted, for the seven pods of the copy, each with VALUE.
 pods_with() {
   local pod
   for pod in Deployment/dispatch Deployment/listener Deployment/nats-box Deployment/oidc-issuer Pod/runner StatefulSet/nats StatefulSet/postgres; do
     printf '%s %s\n' "$pod" "$1"
+  done
+}
+
+# runner_only VALUE: pods_with's lines with "-" for each pod but the runner, whose value is VALUE:
+# the owner and project labels, which the bare runner pod alone carries (ii2).
+runner_only() { pods_with - | sed "s|^Pod/runner -\$|Pod/runner $1|"; }
+
+drive_labels_are() {
+  local owner=$1 project=$2 document=$3 what=$4 kv label value
+  for kv in "owner=$owner" "project=$project"; do
+    label=${kv%%=*} value=${kv#*=}
+    [ "$(object_label "$label" <<<"$document")" = "Job/drive \"$value\"" ] &&
+      [ "$(pod_label "$label" <<<"$document")" = "Job/drive \"$value\"" ] ||
+      fail "$what: the drive Job and its template do not both carry $label=\"$value\": $document"
   done
 }
 
@@ -1937,7 +1969,7 @@ no_create || fail "up created something before refusing a commit with no image"
 pass "up refuses a commit with no image, naming its newest first-parent ancestor with one, before creating anything"
 
 reset_fake
-run_cluster up --namespace "$ns" --storage-class premium-rwo --pg-major 16 --production-repo example/deploy --dispatch-commit "$commit_ok"
+run_cluster up --namespace "$ns" --storage-class premium-rwo --pg-major 16 --production-repo example/deploy --owner alice --project acme --dispatch-commit "$commit_ok"
 ((RC != 0)) || fail "up accepted --pg-major 16"
 grep -qF -- "--pg-major '16' is not 18" "$tmp/out" || fail "up's refusal does not name its only supported major"
 no_create || fail "up created something before refusing the unsupported Postgres major"
@@ -2028,6 +2060,43 @@ grep -qF -- "67ac05a4" "$tmp/out" || fail "up's refusal of a browsertype without
 no_create || fail "up created something before refusing a browsertype without -person"
 [ ! -f "$fake/lock.json" ] || fail "up took the lock before refusing a browsertype without -person"
 pass "up refuses a browsertype with no -person before the lock, naming the flag and the commit that has it"
+
+# up's owner and project, the runner pod's and drive Job's labels (cluster.sh's header, The owner and project
+# labels): a missing --owner, a missing project (no --project with LEGION_PROJECT unset or empty, or
+# an empty --project, which LEGION_PROJECT does not fill), and an owner or a project that breaks the
+# rule of a label value, from --project or from LEGION_PROJECT, are each refused with exit 2, the
+# usage status, naming the input (and the rule), before any kubectl call, build or lock.
+# label_input_refused WANT ARGS...: up with up_base, --dispatch-commit and ARGS exits 2 with WANT on
+# a line of its own, having called no kubectl, built nothing and taken no lock.
+label_input_refused() {
+  local want=$1
+  shift
+  reset_fake
+  run_cluster up "${up_base[@]}" --dispatch-commit "$commit_ok" "$@"
+  ((RC == 2)) || fail "up $* (LEGION_PROJECT ${LEGION_PROJECT-unset}) exited $RC, not 2: $(cat "$tmp/out")"
+  grep -qxF -- "cluster.sh: up: $want" "$tmp/out" ||
+    fail "up $* (LEGION_PROJECT ${LEGION_PROJECT-unset}) does not say '$want' on a line of its own: $(cat "$tmp/out")"
+  [ ! -s "$fake/kubectl.log" ] || fail "up $* called kubectl before refusing its owner or project: $(cat "$fake/kubectl.log")"
+  checker_refused "$* (its owner or project)"
+}
+owner_required="--owner <login> is required: the login of the person who answers for the run, which the runner pod carries as its owner label; there is no default"
+project_required="--project <key> is required, or LEGION_PROJECT set: the key of the project the run is for, which the runner pod carries as its project label"
+label_input_refused "$owner_required" --project acme
+label_input_refused "$owner_required" --owner "" --project acme
+label_input_refused "$project_required" --owner alice
+LEGION_PROJECT="" label_input_refused "$project_required" --owner alice
+LEGION_PROJECT=acme label_input_refused "$project_required" --owner alice --project ""
+for bad in Alice alice@example.com 1alice -alice al.ice "$(printf 'a%.0s' {1..64})"; do
+  label_input_refused "--owner $bad breaks the rule of a label value: $label_rule" --owner "$bad" --project acme
+done
+label_input_refused "--project Acme breaks the rule of a label value: $label_rule" --owner alice --project Acme
+LEGION_PROJECT=acme.corp label_input_refused "LEGION_PROJECT=acme.corp breaks the rule of a label value: $label_rule" --owner alice
+for bad in alice- alice_; do
+  label_input_refused "--owner $bad breaks the rule of a label value: $label_rule" --owner "$bad" --project acme
+done
+label_input_refused "--project acme- breaks the rule of a label value: $label_rule" --owner alice --project acme-
+LEGION_PROJECT=acme_ label_input_refused "LEGION_PROJECT=acme_ breaks the rule of a label value: $label_rule" --owner alice
+pass "up refuses, with exit 2 before any kubectl call, build or lock, a missing or empty --owner, a missing project (no --project with LEGION_PROJECT unset or empty, or an empty --project), and an owner or project that breaks the rule of a label value, naming the input and the rule"
 
 # ---- (b) replay-prepare's refusals ---------------------------------------------------------------------
 
@@ -3045,7 +3114,7 @@ pass "up refuses --dispatch-memory 0Gi, 97Gi and 21G, naming the flag and the va
 
 # up --dispatch-memory 21Gi, under a session (the drive's Job carries it below): Dispatch's
 # request and limit, and state.json's dispatch_memory.
-OMP_SESSION_ID=$session_id run_cluster up "${up_args[@]}" --dispatch-commit "$commit_ok" --dispatch-memory 21Gi
+LEGION_PROJECT=zeta OMP_SESSION_ID=$session_id run_cluster up "${up_args[@]}" --dispatch-commit "$commit_ok" --dispatch-memory 21Gi
 ((RC == 0)) || fail "up --dispatch-memory 21Gi exited $RC"
 run=$(jq -r .data.run "$fake/lock.json")
 run_dir=$LOADTEST_CLUSTER_ROOT/$run
@@ -3095,6 +3164,7 @@ pass "a state.json with no dispatch_memory renders Dispatch's memory request and
     "theorem.dev/omp-session: \"$session_id\""; do
     [ "$(grep -cF -- "$want" <<<"$job")" = 2 ] || fail "drive.yaml does not label both the Job and its pod with '$want': $job"
   done
+  drive_labels_are alice acme "$job" "drive.yaml rendered from state.json"
   { [ "$(grep -cxF '              cpu: "4"' <<<"$job")" = 2 ] && [ "$(grep -cxF '              memory: 8Gi' <<<"$job")" = 2 ] &&
     [ "$(grep -cxF '              ephemeral-storage: 5Gi' <<<"$job")" = 2 ]; } ||
     fail "drive.yaml's container does not request and limit 4 CPU, 8Gi and 5Gi of ephemeral storage: $job"
@@ -3139,10 +3209,11 @@ pass "open-docs refuses a missing or out-of-range --multiple, a --warmup or --du
 # open-docs: the drive's Job, the token, the drive's flags, the copy back before the delete.
 mark=$(wc -l <"$fake/kubectl.log")
 odir=$run_dir/steps/od-pass
-FAKE_DRIVE_SAMPLED=$odir/drive-cgroup.jsonl run_cluster open-docs --namespace "$ns" od-pass --multiple 2 --warmup 1m --duration 2m --updates-per-minute 0.5
+LEGION_PROJECT=zeta FAKE_DRIVE_SAMPLED=$odir/drive-cgroup.jsonl run_cluster open-docs --namespace "$ns" od-pass --multiple 2 --warmup 1m --duration 2m --updates-per-minute 0.5
 ((RC == 0)) || fail "open-docs od-pass exited $RC"
 [ ! -e "$odir/step-failed.json" ] || fail "a drive that ended on its own left a step failure: $(cat "$odir/step-failed.json")"
 job=$(job_doc)
+drive_labels_are alice acme "$job" "open-docs under LEGION_PROJECT=zeta"
 for want in 'kind: Job' '  activeDeadlineSeconds: 1980' '          command: [sleep, "1980"]'; do
   grep -qxF -- "$want" <<<"$job" || fail "open-docs created no Job of the drive's deadline (1m + 2m + 30 min) with '$want': $job"
 done
@@ -3207,8 +3278,9 @@ pass "the drive's container is sampled as the role drive only while its Job runs
 # drive holds; the drive stopped after the load and before the stored-order check.
 mark=$(wc -l <"$fake/kubectl.log")
 sdir=$run_dir/steps/od-step
-FAKE_DRIVE_HOLD=1 run_cluster step --namespace "$ns" od-step 1 --duration 1m --open-docs 1
+LEGION_PROJECT=zeta FAKE_DRIVE_HOLD=1 run_cluster step --namespace "$ns" od-step 1 --duration 1m --open-docs 1
 ((RC == 0)) || fail "step --open-docs exited $RC"
+drive_labels_are alice acme "$(job_doc)" "step --open-docs under LEGION_PROJECT=zeta"
 reset_at=$(od_line "$mark" 'create database dispatch template dispatch_seed')
 create_line=$(job_at create 2) delete_line=$(job_at delete 2) create_at=$(job_at create 3) delete_at=$(job_at delete 3)
 start_at=$(od_line "$mark" '/work/loadgen open-docs ')
@@ -3317,8 +3389,9 @@ od_line "$mark" "to_regclass('loadtest.replay_ids')" >/dev/null
 pass "replay-prepare moves an older seed's loadtest.replay_ids and loadtest.replay_anchors to public.loadtest_replay_ids and public.loadtest_replay_anchors in one transaction that drops the schema loadtest, after the restore's migration check and before Dispatch starts, naming them; a seed with the public names is left as it is"
 mark=$(wc -l <"$fake/kubectl.log")
 rdir=$run_dir/steps/od-replay
-FAKE_DRIVE_HOLD=1 run_cluster replay --namespace "$ns" od-replay --to 5m --open-docs 1
+LEGION_PROJECT=zeta FAKE_DRIVE_HOLD=1 run_cluster replay --namespace "$ns" od-replay --to 5m --open-docs 1
 ((RC == 0)) || fail "replay --open-docs exited $RC"
+drive_labels_are alice acme "$(job_doc)" "replay --open-docs under LEGION_PROJECT=zeta"
 reset_at=$(od_line "$mark" 'create database dispatch template dispatch_replay')
 create_line=$(job_at create 2) delete_line=$(job_at delete 2)
 start_at=$(od_line "$mark" '/work/loadgen open-docs ')
@@ -3534,7 +3607,7 @@ applies() { grep -c "^-n $ns apply " "$fake/kubectl.log" || true; }
 
 reset_fake
 printf '%s\n' "$race" >"$fake/apply-errors"
-FAKE_APPLY_FAIL=nats.yaml run_cluster up "${up_args[@]}" --dispatch-commit "$commit_ok"
+LEGION_PROJECT=zeta FAKE_APPLY_FAIL=nats.yaml run_cluster up "${up_args[@]}" --dispatch-commit "$commit_ok"
 ((RC == 0)) || fail "up with one quota race on nats.yaml exited $RC"
 grep -qF 'kubectl apply of manifests/nats.yaml: the quota was updated under it (try 1 of 5); retrying in 3 s' "$tmp/out" ||
   fail "up's log does not name the retry of nats.yaml"
@@ -3543,6 +3616,13 @@ grep -qF 'kubectl apply of manifests/nats.yaml: the quota was updated under it (
 [ "$(grep -c '^# nats.yaml:' "$fake/applied.yaml")" = 1 ] || fail "nats.yaml was not applied once after the race"
 grep -q '^# dispatch.yaml:' "$fake/applied.yaml" || fail "up did not go on to the manifests after nats.yaml"
 grep -q 'the copy is up' "$tmp/out" || fail "up did not finish after the retry"
+for kv in owner=alice project=acme; do
+  label=${kv%%=*} value=${kv#*=}
+  [ "$(pod_label "$label" "$fake/applied.yaml" "$fake/created.yaml" | LC_ALL=C sort)" = "$(runner_only "\"$value\"")" ] ||
+    fail "up after a quota race did not keep explicit $label=\"$value\" over LEGION_PROJECT=zeta"
+done
+jq -e '.owner == "alice" and .project == "acme"' "$LOADTEST_CLUSTER_ROOT/$(jq -r .data.run "$fake/lock.json")/state.json" >/dev/null ||
+  fail "up after a quota race did not record its explicit owner and project"
 run_cluster down --namespace "$ns"
 ((RC == 0)) || fail "down after the retried up exited $RC"
 pass "up retries an apply refused by the quota race 3 s later, says so, and goes on"
@@ -3786,7 +3866,7 @@ pass "db-size and redeploy refuse a run whose state.json a cluster.sh from befor
     "ACCOUNT_JWT=fake-jose-header.fake-claims.fake-signature" "OIDC_KEY_ID=$(printf 'k%.0s' {1..43})"
     "OIDC_KEY_X=$(printf 'x%.0s' {1..43})" "OIDC_KEY_Y=$(printf 'y%.0s' {1..43})")
   manifests=(secrets.yaml.tmpl postgres.yaml nats.yaml oidc-issuer.yaml listener.yaml dispatch.yaml runner.yaml)
-  values+=("OMP_SESSION=$session_id")
+  values+=("OMP_SESSION=$session_id" OWNER=alice PROJECT=acme DRIVE_DEADLINE=5400)
   for m in "${manifests[@]}"; do
     out=$(render_manifest "$MANIFESTS/$m" "${values[@]}") || fail "$m did not render"
     ! grep -qE '__[A-Z][A-Z0-9_]*__' <<<"$out" || fail "$m keeps a placeholder once rendered"
@@ -3829,6 +3909,45 @@ pass "db-size and redeploy refuse a run whose state.json a cluster.sh from befor
     [[ $refusal == *"OMP_SESSION value '$bad' is not a valid label_value"* ]] ||
       fail "render's refusal of the session '$bad' does not name it: $refusal"
   done
+  # These labels must survive both the bare Pod render and a later Job render from the same run.
+  rendered=$(render_all "${values[@]}") || fail "the manifests did not render with an owner and a project"
+  for kv in OWNER=alice PROJECT=acme; do
+    label=${kv%%=*} label=${label,,}
+    [ "$(pod_label "$label" <<<"$rendered" | LC_ALL=C sort)" = "$(runner_only "\"${kv#*=}\"")" ] ||
+      fail "the runner pod alone does not carry $label=\"${kv#*=}\": $(pod_label "$label" <<<"$rendered")"
+    [ "$(grep -cE "^[[:space:]]+$label: " <<<"$rendered")" = 1 ] ||
+      fail "the $label label is on an object that is no runner pod: $(grep -nE "^[[:space:]]+$label: " <<<"$rendered")"
+  done
+  out=$(render_manifest "$MANIFESTS/drive.yaml" "${values[@]}") || fail "drive.yaml did not render with an owner and a project"
+  drive_labels_are alice acme "$out" "drive.yaml"
+  nolabels=()
+  for kv in "${values[@]}"; do
+    [[ $kv == OWNER=* || $kv == PROJECT=* ]] || nolabels+=("$kv")
+  done
+  long=$(printf 'a%.0s' {1..63})
+  for m in runner.yaml drive.yaml; do
+    out=$(render_manifest "$MANIFESTS/$m" "${nolabels[@]}" "OWNER=$long" PROJECT=a_1-b) ||
+      fail "render refused $m with an owner of 63 characters or a project of digits, _ and - after its letter"
+    if [ "$m" = drive.yaml ]; then
+      drive_labels_are "$long" a_1-b "$out" "$m at the label rule's edges"
+    else
+      [ "$(pod_label owner <<<"$out")" = "Pod/runner \"$long\"" ] &&
+        [ "$(pod_label project <<<"$out")" = 'Pod/runner "a_1-b"' ] ||
+        fail "$m does not write the owner and the project as given, in double quotes"
+    fi
+    refusal=$( (render_manifest "$MANIFESTS/$m" "${nolabels[@]}") 2>&1) &&
+      fail "render accepted $m with no owner and no project"
+    [[ $refusal == *"still holds __OWNER__ __PROJECT__ once filled"* ]] ||
+      fail "render's refusal of $m with no owner and no project does not name both placeholders: $refusal"
+    for key in OWNER PROJECT; do
+      for bad in "" Alice alice@example.com 1alice al.ice alice- alice_ "$(printf 'a%.0s' {1..64})"; do
+        refusal=$( (render_manifest "$MANIFESTS/$m" "${values[@]}" "$key=$bad") 2>&1) &&
+          fail "render accepted $m with $key '$bad', which breaks the rule of a label value"
+        [[ $refusal == *"$key value '$bad' is not a valid label_rule"* ]] ||
+          fail "render's refusal of $m with $key '$bad' does not name it: $refusal"
+      done
+    done
+  done
   if (render_manifest "$MANIFESTS/runner.yaml" "${values[@]}" RUNNER_IMAGE=mirror.gcr.io/library/debian:bookworm-slim) 2>/dev/null; then
     fail "render accepted an image given by tag"
   fi
@@ -3856,7 +3975,7 @@ pass "db-size and redeploy refuse a run whose state.json a cluster.sh from befor
   [[ $refusal == *"ACCOUNT_JWT value '<redacted>' is not a valid jwt"* && $refusal != *'a.b.c|x'* ]] ||
     fail "render's refusal of an account token does not name it redacted: $refusal"
 )
-pass "every manifest renders with no placeholder left and every image by digest; a tag, a missing value, an issuer outside the namespace or of another namespace, a key or token of another shape and a session that is no label value are refused, the token redacted; the seven pods carry the session label in double quotes and no other object does, and with an empty session none does"
+pass "every manifest renders with no placeholder left and every image by digest; a tag, a missing value, an issuer outside the namespace or of another namespace, a key or token of another shape and a session that is no label value are refused, the token redacted; the seven pods installed by up carry the session label in double quotes and no other object does, and with an empty session none does; the runner pod and both levels of the drive Job carry owner and project in double quotes, written as given, and a missing, empty or invalid owner or project is refused"
 
 # ---- (ii) the session label on the copy's pods ------------------------------------------------------
 
@@ -3915,6 +4034,99 @@ for bad in not/a-label -leading-dash "$(printf 'a%.0s' {1..64})"; do
   checker_refused "OMP_SESSION_ID '$bad'"
 done
 pass "up labels each pod it applies and creates with the first session of OMP_SESSION_ID, DISPATCH_SESSION_ID and PI_SESSION_ID set, named in one note and kept in state.json, and db-size's and redeploy's pods carry it under another session or none; under no session one note says so and no pod is labelled; a session that is no label value is refused, naming its variable, before anything is created or built"
+
+# ---- (ii2) the owner and project labels on the runner pod -------------------------------------------
+
+# runner_labels_are OWNER PROJECT WHAT: of the pods up applied and created after WHAT, the runner pod
+# alone carries owner OWNER and project PROJECT, each in double quotes, and no object up applied
+# carries either label.
+runner_labels_are() {
+  local kv label value
+  for kv in "owner=$1" "project=$2"; do
+    label=${kv%%=*} value=${kv#*=}
+    [ "$(pod_label "$label" "$fake/applied.yaml" "$fake/created.yaml" | LC_ALL=C sort)" = "$(runner_only "\"$value\"")" ] ||
+      fail "after $3, the runner pod alone does not carry $label=\"$value\": $(pod_label "$label" "$fake/applied.yaml" "$fake/created.yaml")"
+    ! grep -qE "^[[:space:]]+$label: " "$fake/applied.yaml" ||
+      fail "after $3, an object up applied carries the $label label: $(grep -nE "^[[:space:]]+$label: " "$fake/applied.yaml")"
+  done
+}
+
+# up with --owner and --project, beside a LEGION_PROJECT that --project overrides: the runner pod it
+# creates carries both, one note names them with their inputs, and state.json records them.
+reset_fake
+export LOADTEST_CLUSTER_ROOT=$tmp/root-labels
+LEGION_PROJECT=zeta run_cluster up "${up_args[@]}" --dispatch-commit "$commit_ok"
+((RC == 0)) || fail "up --owner alice --project acme exited $RC: $(tail -5 "$tmp/out")"
+runner_labels_are alice acme "up --owner alice --project acme with LEGION_PROJECT zeta"
+grep -qxF "cluster.sh: the runner pod carries owner=alice (--owner) and project=acme (--project)" "$tmp/out" ||
+  fail "up did not name the runner pod's owner and project, and their inputs, in one note: $(grep 'runner pod carries' "$tmp/out")"
+jq -e '.owner == "alice" and .project == "acme"' "$LOADTEST_CLUSTER_ROOT/$(jq -r .data.run "$fake/lock.json")/state.json" >/dev/null ||
+  fail "state.json does not record the owner and project up was given: $(jq -c '{owner, project}' "$LOADTEST_CLUSTER_ROOT/$(jq -r .data.run "$fake/lock.json")/state.json")"
+run_cluster down --namespace "$ns"
+((RC == 0)) || fail "down of the run with an owner and a project exited $RC"
+
+# up with no --project: LEGION_PROJECT gives the project.
+reset_fake
+export LOADTEST_CLUSTER_ROOT=$tmp/root-legion-project
+LEGION_PROJECT=acme run_cluster up "${up_base[@]}" --owner alice --dispatch-commit "$commit_ok"
+((RC == 0)) || fail "up --owner alice with LEGION_PROJECT acme exited $RC: $(tail -5 "$tmp/out")"
+runner_labels_are alice acme "up --owner alice with LEGION_PROJECT acme"
+grep -qxF "cluster.sh: the runner pod carries owner=alice (--owner) and project=acme (LEGION_PROJECT)" "$tmp/out" ||
+  fail "up did not name LEGION_PROJECT as the input of the runner pod's project: $(grep 'runner pod carries' "$tmp/out")"
+labels_run=$(jq -r .data.run "$fake/lock.json")
+labels_state=$LOADTEST_CLUSTER_ROOT/$labels_run/state.json
+jq -e '.owner == "alice" and .project == "acme"' "$labels_state" >/dev/null ||
+  fail "state.json does not record the project LEGION_PROJECT gave: $(jq -c '{owner, project}' "$labels_state")"
+
+# A run whose state.json records no owner, or no project, as one that a cluster.sh from before these
+# labels started: each command that drives it (seed, step, db-size, open-docs) refuses before it changes
+# anything (no scale, apply, create, delete, exec or cp, state.json as it was), naming up --owner.
+labels_kept=$(cat -- "$labels_state")
+for missing in owner project; do
+  jq "del(.$missing)" <<<"$labels_kept" >"$labels_state"
+  labels_before=$(cat -- "$labels_state")
+  for sub in seed step db-size open-docs; do
+    case $sub in
+    seed) labels_args=(seed --namespace "$ns") ;;
+    step) labels_args=(step --namespace "$ns" nolabels 1 --duration 1m) ;;
+    db-size) labels_args=(db-size --namespace "$ns" 4 15Gi) ;;
+    open-docs) labels_args=(open-docs --namespace "$ns" nolabels --multiple 1) ;;
+    esac
+    mark=$(own_calls_mark)
+    run_cluster "${labels_args[@]}"
+    ((RC == 1)) || fail "$sub of a run whose state.json records no $missing exited $RC, not 1: $(tail -5 "$tmp/out")"
+    grep -qF "$sub: run $labels_run's state.json records no owner or no project" "$tmp/out" &&
+      grep -qF "Nothing was changed. Take it down and start a new run: cluster.sh down --namespace $ns, then cluster.sh up --owner <login> --project <key>" "$tmp/out" ||
+      fail "$sub's refusal of a run whose state.json records no $missing does not name down, then up --owner: $(cat "$tmp/out")"
+    writes=$(own_calls_since "$mark" | grep -E -- "^-n $ns (scale|apply|create|delete|exec|cp) " || true)
+    [ -z "$writes" ] || fail "$sub changed the copy before it refused a run whose state.json records no $missing: $writes"
+    [ "$(cat -- "$labels_state")" = "$labels_before" ] || fail "$sub rewrote state.json before it refused a run whose state.json records no $missing"
+  done
+done
+for key in owner project; do
+  for bad in Alice.B bob-; do
+    jq --arg key "$key" --arg bad "$bad" '.[$key] = $bad' <<<"$labels_kept" >"$labels_state"
+    labels_before=$(cat -- "$labels_state")
+    for sub in step open-docs; do
+      case $sub in
+      step) labels_args=(step --namespace "$ns" badlabels 1 --duration 1m --open-docs 1) ;;
+      open-docs) labels_args=(open-docs --namespace "$ns" badlabels --multiple 1) ;;
+      esac
+      mark=$(own_calls_mark)
+      run_cluster "${labels_args[@]}"
+      ((RC == 1)) || fail "$sub accepted state.json $key '$bad'"
+      grep -qF "$sub: run $labels_run's state.json $key '$bad' breaks the rule of a label value: $label_rule. Nothing was changed." "$tmp/out" ||
+        fail "$sub's refusal does not name state.json's invalid $key and its rule: $(cat "$tmp/out")"
+      writes=$(own_calls_since "$mark" | grep -E -- "^-n $ns (scale|apply|create|delete|exec|cp) " || true)
+      [ -z "$writes" ] || fail "$sub changed the copy before refusing state.json $key '$bad': $writes"
+      [ "$(cat -- "$labels_state")" = "$labels_before" ] || fail "$sub rewrote state.json before refusing its invalid $key"
+    done
+  done
+done
+printf '%s\n' "$labels_kept" >"$labels_state"
+run_cluster down --namespace "$ns"
+((RC == 0)) || fail "down of the run whose state.json recorded no owner or no project exited $RC"
+pass "up labels the runner pod with owner (--owner) and project (--project before LEGION_PROJECT), named with their inputs and kept in state.json; seed, step, db-size and open-docs refuse missing state labels, and step and open-docs refuse invalid state labels before changing the copy"
 
 # ---- (f) a restart between the two reads ------------------------------------------------------------
 
@@ -4061,19 +4273,25 @@ pass "two starts of one runner job name get directories of their own, a start ne
 
 # ---- (h) nats.yaml against a fresh render of the vendored chart ---------------------------------
 
-# A copy of render-nats.sh's tree whose vendored chart has its last byte changed. render-nats.sh
-# refuses that archive before it runs go, so this half needs neither go nor the network: it runs on
-# the fakes' PATH, where the fake go records any call.
+# A copy of render-nats.sh's tree, at the repository paths cluster.sh reads, whose vendored chart
+# has its last byte changed. render-nats.sh refuses that archive before it fetches a helm, so this
+# half needs no network: the copy's .github/scripts/fetch-ci-tool.sh is a stand-in that records
+# any call, and the helm first on its PATH answers another version than HELM pins, so a render
+# that went on would fetch one.
 # shellcheck disable=SC2031 # (e) to (g) source cluster.sh in subshells; its here and tmp stay there
 (
   version=$(sed -n 's/^CHART_VERSION=//p' "$here/render-nats.sh")
   want=$(sed -n 's/^CHART_SHA256=//p' "$here/render-nats.sh")
   tree=$tmp/render-tree
-  mkdir -p "$tree/loadtest/cluster"
+  mkdir -p "$tree/packages/envoy/loadtest/cluster" "$tree/.github/scripts" "$tmp/render-old-helm"
   tree=$(cd -- "$tree" && pwd -P) # Match the directory spelling in render-nats.sh's refusal.
-  chart=$tree/loadtest/cluster/nats-$version.tgz
-  cp -- "$here/../common.sh" "$tree/loadtest/"
-  cp -- "$here/cluster.sh" "$here/render-nats.sh" "$here/nats-values.yaml" "$here/nats-$version.tgz" "$tree/loadtest/cluster/"
+  cluster_dir=$tree/packages/envoy/loadtest/cluster
+  chart=$cluster_dir/nats-$version.tgz
+  cp -- "$here/../common.sh" "$tree/packages/envoy/loadtest/"
+  cp -- "$here/cluster.sh" "$here/render-nats.sh" "$here/nats-values.yaml" "$here/nats-$version.tgz" "$cluster_dir/"
+  printf '#!/bin/sh\nprintf "%%s\\n" "$*" >>"%s"\nexit 1\n' "$tmp/render-fetch.log" >"$tree/.github/scripts/fetch-ci-tool.sh"
+  printf '#!/bin/sh\necho v0.0.0\n' >"$tmp/render-old-helm/helm"
+  chmod +x "$tree/.github/scripts/fetch-ci-tool.sh" "$tmp/render-old-helm/helm"
   vendored=$(sha256sum -- "$chart" | cut -d' ' -f1)
   [ "$vendored" = "$want" ] || fail "nats-$version.tgz has sha256 $vendored, not render-nats.sh's CHART_SHA256 '$want'"
   size=$(wc -c <"$chart")
@@ -4082,30 +4300,43 @@ pass "two starts of one runner job name get directories of their own, a start ne
   printf '%b' "$byte" | dd of="$chart" bs=1 seek=$((size - 1)) conv=notrunc status=none
   got=$(sha256sum -- "$chart" | cut -d' ' -f1)
   [ "$got" != "$want" ] || fail "the chart with its last byte changed still has sha256 $want"
-  [ -f "$fake/go.log" ] || : >"$fake/go.log"
-  go_calls=$(wc -l <"$fake/go.log")
-  ! bash "$tree/loadtest/cluster/render-nats.sh" --pin-from "$here/manifests/nats.yaml" --out "$tmp/refused.yaml" 2>"$tmp/out" ||
+  ! PATH=$tmp/render-old-helm:$PATH bash "$cluster_dir/render-nats.sh" --pin-from "$here/manifests/nats.yaml" --out "$tmp/refused.yaml" 2>"$tmp/out" ||
     fail "render-nats.sh rendered a chart whose sha256 is $got"
   grep -qxF "render-nats.sh: $chart has sha256 $got, not $want; refusing it" "$tmp/out" ||
     fail "render-nats.sh's refusal of the changed chart does not name it and both sums"
   [ ! -e "$tmp/refused.yaml" ] && [ ! -e "$tmp/refused.yaml.tmp" ] || fail "render-nats.sh wrote a render of the refused chart"
-  [ "$(wc -l <"$fake/go.log")" = "$go_calls" ] || fail "render-nats.sh ran go on the refused chart: $(tail -n1 "$fake/go.log")"
+  [ ! -e "$tmp/render-fetch.log" ] || fail "render-nats.sh fetched a helm for the refused chart: $(cat "$tmp/render-fetch.log")"
 )
-pass "render-nats.sh refuses its vendored chart with one byte changed, naming it and both sums, before it runs go or writes a render"
+pass "render-nats.sh refuses its vendored chart with one byte changed, naming it and both sums, before it fetches a helm or writes a render"
 
 # The render runs on the real PATH with curl and jq taken off it: with --pin-from it reads no
-# registry, so it needs neither, and the one thing it may fetch is helm. Where the helm on PATH
-# answers the version render-nats.sh's HELM pins, as CI's .github/actions/install-helm installs
-# it, it fetches nothing; otherwise go fetches the helm module itself, through its module proxy.
+# registry, so it needs neither. It needs a helm that answers the version render-nats.sh's HELM
+# pins: the one on the real PATH where it answers that version, as the declared helm of the Bazel
+# target does, and otherwise the helm row of .github/ci-tools.yaml, which this part fetches first
+# with .github/scripts/fetch-ci-tool.sh (curl, so before curl leaves the PATH) and puts first on
+# the render's PATH, so the render fetches nothing. A fetch that fails fails this part, so a helm
+# pin no source serves fails CI; on a machine the manifest holds no helm row for, any but x86_64
+# and arm64, the part says it skipped the comparison.
 # Each directory of the real PATH that holds curl or jq gives way, in its place,
 # to one that links each of its other entries, and every other directory stays as it is, so a
 # wrapper that runs the next command of its name on PATH still finds it. The render's bash, and
 # each bash it starts, runs a command_not_found_handle that logs each command its PATH search
 # could not find, whatever that call's output was sent to, and the log must stay empty.
+helm_version=$(sed -n 's/^HELM=.*@//p' "$here/render-nats.sh")
+render_helm=$(PATH=$real_path command -v helm || true)
+if [ -n "$render_helm" ] && [ "$("$render_helm" version --template '{{.Version}}' 2>/dev/null)" = "$helm_version" ]; then
+  render_helm_dir=''
+elif [[ $(uname -m) =~ ^(x86_64|aarch64|arm64)$ ]]; then
+  render_helm_dir=$tmp/render-helm
+  PATH=$real_path "$here/../../../../.github/scripts/fetch-ci-tool.sh" helm "$render_helm_dir/helm" 2>"$tmp/out" ||
+    fail "no helm on PATH answers $helm_version, and .github/scripts/fetch-ci-tool.sh could not fetch the helm row: $(cat "$tmp/out")"
+else
+  render_helm_dir=skip
+fi
 # shellcheck disable=SC2031 # (e) to (g) source cluster.sh in subshells; its here and tmp stay there
-if PATH=$real_path command -v go >/dev/null; then
+if [ "$render_helm_dir" != skip ]; then
   (
-    path="" farms=0
+    path=$render_helm_dir farms=0
     IFS=: read -ra dirs <<<"$real_path"
     for dir in "${dirs[@]}"; do
       if [ -e "${dir:-.}/curl" ] || [ -e "${dir:-.}/jq" ]; then
@@ -4144,14 +4375,77 @@ if PATH=$real_path command -v go >/dev/null; then
     [ ! -s "$RENDER_MISSING" ] ||
       fail "render-nats.sh --pin-from ran $(sort -u -- "$RENDER_MISSING" | paste -sd, -), which its PATH does not hold; curl and jq read a registry"
     [ "$status" = 0 ] ||
-      fail "render-nats.sh --pin-from failed on a PATH with no curl and no jq; if go could not fetch helm with no network, run with GOPROXY=file://$(PATH=$real_path go env GOMODCACHE)/cache/download"
+      fail "render-nats.sh --pin-from failed on a PATH with no curl and no jq: $(cat "$tmp/out")"
     diff -u "$here/manifests/nats.yaml" "$tmp/nats.yaml" >"$tmp/out" ||
       fail "manifests/nats.yaml differs from a fresh render; run render-nats.sh and commit its output"
   )
   pass "manifests/nats.yaml equals a fresh render of the vendored chart with nats-values.yaml, on a PATH with no curl and no jq"
 else
-  printf 'SKIP: go is not on PATH, so manifests/nats.yaml was not compared with a fresh render\n'
+  printf 'SKIP: no helm on PATH answers %s, and .github/ci-tools.yaml holds no helm row for a %s machine, so manifests/nats.yaml was not compared with a fresh render\n' "$helm_version" "$(uname -m)"
 fi
+
+# Where no helm on PATH answers HELM's version, render-nats.sh fetches the helm row of
+# .github/ci-tools.yaml with .github/scripts/fetch-ci-tool.sh and renders with that helm, which it
+# refuses where it answers another version. This half runs that path with no network: a copy of
+# render-nats.sh's tree at the repository paths cluster.sh reads, whose
+# .github/scripts/fetch-ci-tool.sh is a stand-in that records its arguments and writes a helm
+# stand-in, which answers `helm version` with the version FALLBACK_HELM_VERSION names, records its
+# other arguments and prints a render of one ConfigMap. The PATH is the real one with each
+# directory that holds helm replaced by links to its other entries, so the render finds no helm.
+# shellcheck disable=SC2031 # (e) to (g) source cluster.sh in subshells; its here and tmp stay there
+(
+  version=$(sed -n 's/^CHART_VERSION=//p' "$here/render-nats.sh")
+  helm_version=$(sed -n 's/^HELM=.*@//p' "$here/render-nats.sh")
+  repo=$tmp/fallback-repo
+  cluster_dir=$repo/packages/envoy/loadtest/cluster
+  mkdir -p "$cluster_dir/manifests" "$repo/.github/scripts"
+  cp -- "$here/../common.sh" "$repo/packages/envoy/loadtest/"
+  cp -- "$here/cluster.sh" "$here/render-nats.sh" "$here/nats-values.yaml" "$here/nats-$version.tgz" "$cluster_dir/"
+  cat >"$repo/.github/scripts/fetch-ci-tool.sh" <<EOF
+#!/bin/sh
+printf '%s\n' "\$*" >"$tmp/fallback-fetch.args"
+cat >"\$2" <<'HELM'
+#!/bin/sh
+if [ "\$1" = version ]; then echo "\$FALLBACK_HELM_VERSION"; exit 0; fi
+printf '%s\n' "\$*" >"$tmp/fallback-helm.args"
+printf 'apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: nats-config\n'
+HELM
+chmod +x "\$2"
+EOF
+  chmod +x "$repo/.github/scripts/fetch-ci-tool.sh"
+  path='' farms=0
+  IFS=: read -ra dirs <<<"$real_path"
+  for dir in "${dirs[@]}"; do
+    if [ -e "${dir:-.}/helm" ]; then
+      farms=$((farms + 1))
+      mkdir -p "$tmp/no-helm/$farms"
+      dir=$(cd -- "${dir:-.}" && pwd)
+      links=()
+      for entry in "$dir"/*; do
+        if [ "${entry##*/}" != helm ] && [ -e "$entry" ]; then links+=("$entry"); fi
+      done
+      [ ${#links[@]} -eq 0 ] || ln -s -- "${links[@]}" "$tmp/no-helm/$farms/"
+      dir=$tmp/no-helm/$farms
+    fi
+    path+=${path:+:}$dir
+  done
+  ! PATH=$path command -v helm >/dev/null || fail "the PATH built for the helm fallback still finds helm"
+  PATH=$path FALLBACK_HELM_VERSION=$helm_version bash "$cluster_dir/render-nats.sh" --pin-from "$here/manifests/nats.yaml" --out "$tmp/fallback.yaml" 2>"$tmp/out" ||
+    fail "render-nats.sh with no helm on PATH failed: $(cat "$tmp/out")"
+  read -r fetch_tool fetch_out <"$tmp/fallback-fetch.args" ||
+    fail "render-nats.sh with no helm on PATH did not run .github/scripts/fetch-ci-tool.sh"
+  [ "$fetch_tool" = helm ] || fail "render-nats.sh fetched '$fetch_tool' with .github/scripts/fetch-ci-tool.sh, want helm"
+  [ "${fetch_out##*/}" = helm ] || fail "render-nats.sh fetched helm into $fetch_out"
+  grep -q '^template nats nats.tgz --skip-tests -f ' "$tmp/fallback-helm.args" ||
+    fail "render-nats.sh did not render with the helm it fetched: $(cat "$tmp/fallback-helm.args" 2>/dev/null)"
+  grep -qx 'kind: ConfigMap' "$tmp/fallback.yaml" || fail "render-nats.sh did not write the fetched helm's render to --out"
+  ! PATH=$path FALLBACK_HELM_VERSION=v0.0.0 bash "$cluster_dir/render-nats.sh" --pin-from "$here/manifests/nats.yaml" --out "$tmp/fallback-other.yaml" 2>"$tmp/out" ||
+    fail "render-nats.sh rendered with a fetched helm that answers v0.0.0, not HELM's $helm_version"
+  grep -qF "gave a helm that answers v0.0.0, and HELM pins $helm_version" "$tmp/out" ||
+    fail "render-nats.sh's refusal of a fetched helm of another version does not name both versions: $(cat "$tmp/out")"
+  [ ! -e "$tmp/fallback-other.yaml" ] || fail "render-nats.sh wrote a render with a fetched helm of another version"
+)
+pass "with no helm on PATH, render-nats.sh fetches the helm row with .github/scripts/fetch-ci-tool.sh, renders with that helm, and refuses one that answers another version than HELM pins"
 
 # ---- (i) the replay residual's seed-check lines -------------------------------------------------
 

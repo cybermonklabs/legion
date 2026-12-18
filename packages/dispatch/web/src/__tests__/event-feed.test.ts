@@ -964,7 +964,7 @@ const rules: Record<string, Rule> = {
     refreshes: ["comment", "rootComment", "comments"],
     spares: ["inbox", "ask", "asks", "answers", "replies", "steps"],
   },
-  "a reply on an ask refreshes the ask, its Inbox row and the answers page": {
+  "a reply on an ask refreshes the ask, its Inbox row and Done's answers read": {
     event: event("comment.created", { anchor: null, ask_id: "ask-1", id: "comment-2" }),
     refreshes: ["ask", "inbox", "asks", "answers"],
     spares: ["projects", "pinned"],
@@ -1499,6 +1499,30 @@ const rules: Record<string, Rule> = {
       refreshes: ["projectDefaultAssignees", "inbox", "inboxThreads", "replies"],
       spares: ["detail", "projects", "projectList", "summary"],
     },
+  // Review #4 of INFRA-8121: Done's answers read names who each answered ask waits on now, which
+  // its Assignee filter reads, so a move of either step of that chain reads it again.
+  "a project's default assignee moving refreshes Done's answers read": {
+    event: event(
+      "settings.project_default_assignee.updated",
+      { assignee: "carol", project: "CORE", thread_logins: ["bob", "carol"] },
+      { issue_key: null }
+    ),
+    refreshes: ["answers"],
+    spares: ["detail"],
+  },
+  "an issue's assignee moving refreshes Done's answers read": {
+    event: event(
+      "issue.updated",
+      issue({ ancestors: ["CORE-0"], changed: ["assignee"], thread_logins: ["bob"] })
+    ),
+    refreshes: ["answers"],
+    spares: ["summary"],
+  },
+  "an issue write that moves no assignee leaves Done's answers read alone": {
+    event: event("issue.updated", issue({ ancestors: ["CORE-0"], changed: ["title"] })),
+    refreshes: ["detail"],
+    spares: ["answers"],
+  },
   // A reader the event does not name still holds, in her one unfiltered Inbox read, every open
   // question she can see with the person it waits on, which her assignee filter and the Asked-of
   // badge read. A question the default decides - no explicit recipient, and nobody holds its issue
@@ -1715,9 +1739,9 @@ const rules: Record<string, Rule> = {
       refreshes: ["comment", "rootComment", "comments"],
       spares: ["inboxThreads", "replies"],
     },
-  // The answers page lists the viewer's answers and replies on asks: a comment on no ask is none
-  // of them, and neither is the ask list or the Inbox row of an ask.
-  "a delete of a comment on no ask leaves the answers page and every ask read alone": {
+  // Done's answers read lists the viewer's answers and replies on asks: a comment on no ask is
+  // none of them, and neither is the ask list or the Inbox row of an ask.
+  "a delete of a comment on no ask leaves Done's answers read and every ask read alone": {
     event: event("comment.deleted", { anchor: null, ask_id: null, id: "comment-1" }),
     refreshes: ["comment", "comments"],
     spares: ["answers", "asks", "inbox"],
@@ -1851,7 +1875,7 @@ const correctedReads: readonly (readonly [string, readonly Correction[], readonl
     commentCorrections,
     ["commentBlock", "commentBlockPinned"],
   ],
-  ["the answers page", commentCorrections, ["answers"]],
+  ["Done's answers read", commentCorrections, ["answers"]],
   ["every read of the message's blocks", messageCorrections, ["messageBlock"]],
   [
     "the Agents page's conversation the message is aimed at",
@@ -2192,7 +2216,21 @@ test("a project.controller_changed refreshes no reads and needs no artifact", ()
   expect(eventRefreshTargets(eventsByType["project.controller_changed"], "alice")).toEqual([]);
 });
 
-test("references.published refreshes nothing and requests no reload", () => {
+// A group's write is a change of who may see a project, as a project's own access change is: no
+// read of this page carries a group, and the question maps it reads again are not among this
+// page's reads. It names no owner, so the page reads it with no issue and no artifact.
+test("an access_group.changed refreshes none of this page's reads and needs no owner", () => {
+  expect(refreshedReads(eventsByType["access_group.changed"])).toEqual([]);
+});
+
+// A repository's invalidation names no owner either: the feed drops the snippets of the
+// repositories it names, and no read of the page moves.
+test("a github_repository.invalidated refreshes no reads and needs no artifact", () => {
+  expect(eventRefreshTargets(eventsByType["github_repository.invalidated"], "alice")).toEqual([]);
+});
+
+/** The reloads the page asks for when the feed is sent `incoming` live. */
+function reloadsOnLive(incoming: DispatchEvent): string[] {
   const client = new QueryClient();
   let receive: EventsHandlers["onEvent"] | undefined;
   const subscription = spyOn(liveSocketFor(client), "subscribeEvents").mockImplementation(
@@ -2208,23 +2246,41 @@ test("references.published refreshes nothing and requests no reload", () => {
       createElement(QueryClientProvider, { client }, children),
   });
   try {
-    const incoming = eventsByType["references.published"];
     const onEvent = receive;
     if (onEvent === undefined) throw new Error("the feed did not subscribe");
     act(() => onEvent(String(incoming.id), incoming));
-    expect(eventRefreshTargets(incoming, "alice")).toEqual([]);
-    expect(reloads).toEqual([]);
+    return reloads;
   } finally {
     hook.unmount();
     unsubscribe();
     subscription.mockRestore();
     client.clear();
   }
+}
+
+test("references.published refreshes nothing and requests no reload", () => {
+  const incoming = eventsByType["references.published"];
+  expect(eventRefreshTargets(incoming, "alice")).toEqual([]);
+  expect(reloadsOnLive(incoming)).toEqual([]);
 });
+
+// Each ownerless type this build knows is read, so none offers the reload a type of a later
+// build gets.
+test.each(["access_group.changed", "github_repository.invalidated"] as const)(
+  "a live %s requests no reload",
+  (type) => {
+    expect(reloadsOnLive(eventsByType[type])).toEqual([]);
+  }
+);
 
 /** One event of every type the feed can carry, keyed by type so a new one fails to compile here
  *  until it has a row. */
 const eventsByType: Record<EventType, DispatchEvent> = {
+  "access_group.changed": event(
+    "access_group.changed",
+    { change: "updated", name: "crew" },
+    { issue_key: null, notify: false, project: "", seq: 0 }
+  ),
   "architecture.sync_failed": event("architecture.sync_failed", {}, { issue_key: null }),
   "architecture.synced": event("architecture.synced", {}, { issue_key: null }),
   "artifact.approved": event("artifact.approved", { artifact_id: "artifact-3", ask_id: null }),

@@ -3,6 +3,7 @@
 Each Sandbox carries `legion.dev/project`, `legion.dev/tree` and `legion.dev/issue` (`names.go`):
 one Sandbox per issue, shared by every role that works it, owning its pod and the role Secrets and no volume, except the kept volume of a microVM pod ([A kept volume on a microVM pod](a-kept-volume-on-a-microvm-pod.md#a-kept-volume-on-a-microvm-pod)).
 A microVM issue pod's template carries one label more, `legion.dev/sandbox: microvm`, which the Sandbox and its Secrets do not carry ([Pods in microVMs](pods-in-microvms.md#pods-in-microvms)).
+Each project controller pod always, and each issue pod whose record resolves to P0, also carries `legion.dev/gateway-class: high` beside the fencing counter annotation `legion.dev/gateway-class-seq` on the pod template alone — never on the Sandbox, its Secrets or any volume claim template ([The gateway-class mark](#the-gateway-class-mark)).
 The pod template (`manifest.go`) has one init container, `workspace-init`, and one container,
 `roles`, which runs every role of the issue: each of `claim.Roles` (architect, planner,
 implementer, tester, reviewer, merger) and each role of the deployment's `roles`:
@@ -671,9 +672,15 @@ Each build runs in a process group of its own, with CodeGraph's parse pool at on
 above 3,328 MiB it sends the group SIGKILL and logs `codegraph <subcommand> for <workspace> ended at its memory cap: its process group read <size> MiB, over the cap of 3328 MiB`.
 The cap was measured in a Job of an issue pod's shape (2 CPUs, 8Gi, gVisor, the worker image's CodeGraph 1.6.4): `codegraph init` of cybermonklabs/legion, 12,651 indexed files, peaked at 2,792 MiB and of a second repository of 5,412 indexed files at 2,264 MiB, each at one parse worker.
 The cap is the larger plus a quarter, rounded up to a multiple of 256 MiB, unless that is above the guard's 85% mark less the median of the guard's hourly `reading_high` in INFRA's issue pods over the last day; then it is the largest multiple of 256 MiB under that bound.
-With the median at 3,616 MiB over the 24 hours to 2026-11-27T08:17Z, the bound is 3,347 MiB, so the cap is 3,328 MiB, and a pod whose six roles hold their median stays under the mark: a warm-up no longer takes the pod's sandbox down by itself.
-That bound was taken at the guard's mark of 85%, an issue pod's default then; at an issue pod's default of 75% since dispatch://INFRA-7466 the same median gives a bound of 2,528 MiB, below the cap and below the larger peak itself, so a warm-up near its peak beside six roles at their median can take the pod over the mark, where the guard acts and the warm-up and all it starts are processes it may end ("What it protects, and why" in [The memory guard in an issue pod](the-memory-guard-in-an-issue-pod.md#the-memory-guard-in-an-issue-pod)).
-The cap stays at 3,328 MiB, since a cap by the bound at 75%, 2,304 MiB, would end every build of cybermonklabs/legion: the guard ends such a build before the host's kill point, and no role's turn ends.
+With the median at 3,616 MiB over the 24 hours to 2026-11-27T08:17Z, the bound is 3,347 MiB, so the cap is 3,328 MiB.
+At that 85% mark, a pod whose six roles hold their median stays under the mark with a build at the cap.
+At an issue pod's default of 75%, the same median gives a bound of 2,528 MiB, below the cap and the larger peak.
+A warm-up near its peak beside six roles at their median can therefore take the pod over the mark.
+The cap stays at 3,328 MiB, since the cap rule at 75% would give 2,304 MiB and end every build of cybermonklabs/legion.
+At a ranked decision at or above the mark, the largest warm-up set holding the floor precedes ranked commands.
+At or above the urgent share, eligible processes end beside the batch.
+A warm-up set adds no reason to act during the wait after a kill.
+The give-up can end a grown agent while another warm-up set stands ([The memory guard in an issue pod](the-memory-guard-in-an-issue-pod.md#the-memory-guard-in-an-issue-pod)).
 The warm-up records a build the guard ended as `killed`, ended by a signal, and that record holds every later warm-up of the workspace under the same CodeGraph and cap, so the workspace has no warm-up index until one of the two changes or the workspace is made again.
 
 Each build, and every other process of the pod, runs with `CODEGRAPH_NO_WAL_DEFER=1`, which the worker image sets and the warm-up's minimal environment carries: CodeGraph then keeps SQLite's own checkpoint interval during `sync` and an `index` over an existing index.
@@ -692,7 +699,7 @@ The roles' CodeGraph queries (`impact`, `callers`, `affected`, `explore`) answer
 before that, or when an answer is empty, a role reads the source itself, as its prompt says.
 Before its first query and before each `status`, a role checks the lease with `find <workspace>/.codegraph/legion-warm.lock -mmin -1 2>/dev/null`, and while that prints the path it reads the source and makes no `codegraph` call: a `status` during a whole-repository `init` or `index` made that build fail with `database is locked` (measured on CodeGraph 1.6.4).
 A role runs no `init`, `index`, `sync` or `unlock` itself: only the warm-up builds the index, under its lease, so the lease check sees every build.
-The `codegraph` tool says the same to every session, a task subagent's included: the worker image's patch of `@bopstack/pi-codegraph` replaces each line of the tool, and of the CLI's advice that the tool passes on, that tells a session to build, sync or repair the index, keeps each fact of that advice, and keeps every action, and `packages/daemon/docker/omp-plugins/codegraph-text.test.ts`, which the image build runs, holds each such line of the pinned CLI.
+The `codegraph` tool says the same to every session, a task subagent's included: the worker image's patch of `@bopstack/pi-codegraph` replaces each line of the tool, and of the CLI's advice that the tool passes on, that tells a session to build, sync or repair the index, keeps each fact of that advice, and keeps every action, and `packages/daemon/docker/omp-plugins/codegraph-text.test.ts`, which `//packages/daemon:codegraph_text_test` runs against the plugin and CLI installed from the image's lockfiles, holds each such line of the pinned CLI.
 The init container never calls `codegraph`.
 
 Every pod runs:
@@ -743,6 +750,64 @@ Its launcher's command then adds `--microvm`, and, where the deployment sets `ru
 The image probe runs as a Sandbox of its own, `legion-probe-<project>-<digest12>`, with `shutdownPolicy: Delete`, its one container carrying the probe's own fixed reservation
 — 500m and 1Gi, over a 5Gi disk bound and a 1Gi disk request (`probeReservation`, `internal/daemon/kubernetes.go`), none of an issue pod's, since `legion probe-image` starts one Oh My Pi at a time and runs no lane, and a probe sized as an issue pod could keep the daemon from booting on a full pool ([The image is probed before it publishes](the-image-is-probed-before-it-publishes.md#the-image-is-probed-before-it-publishes), [Issue sizing](issue-sizing-one-reservation-per-pod.md#issue-sizing-one-reservation-per-pod)).
 
+## The gateway-class mark
+
+Legion marks pods that qualify for the model gateway's high priority class with the pod-template label `legion.dev/gateway-class: high`, fenced by the decimal counter annotation `legion.dev/gateway-class-seq` (`labelGatewayClass`, `gatewayClassSeqAnnotation`, `internal/runtime/sandbox/names.go`).
+
+**Which pods carry the label.**
+
+- Each project's controller pod (`controller: daemon`) always carries `legion.dev/gateway-class: high`, under gVisor and in a microVM alike.
+
+- Each issue pod carries `legion.dev/gateway-class: high` while this daemon's record of its issue resolves to P0, own or inherited (`record.Issue.StartsNow`, `internal/record/priority.go`): Dispatch's resolved priority where Dispatch sent one, else the issue's own priority.
+  A present `resolved_priority: null` is no priority and is not high.
+  When the issue no longer resolves to P0, the daemon removes the label so the pod carries no label of that key.
+  An issue with no record of this daemon's project — such as an operator's spawn or a key another project records — carries no label of that key.
+
+- No other pod of the daemon, such as a repository cache pod or the image probe pod, carries `legion.dev/gateway-class`.
+  If one is labelled out of band, the daemon's boot removes the label and counter annotation in place.
+
+**Pod template alone, updated in place.**
+Both `legion.dev/gateway-class` and `legion.dev/gateway-class-seq` sit on `spec.podTemplate.metadata` alone (`podTemplate`, `manifest.go`), never on the Sandbox's own labels or annotations, its Secrets or any volume claim template.
+Agent Sandbox copies pod-template labels and annotations onto the running pod in place and removes them when they leave the template, so every mark update happens in place without replacing any pod, Sandbox or volume and without restarting any container.
+No reading of drift reads either key ([The disk dies with its pod](the-disk-dies-with-its-pod.md#the-disk-dies-with-its-pod)).
+
+**When the mark changes.**
+The daemon keeps the mark in step in three places:
+
+- At each pod start, before the Sandbox is set `Running`, so the pod is created with the mark the record holds at the launch's last read of the record before that write.
+
+- Within 30 seconds of each change of an issue record's resolved priority — including inherited-only priority changes — on its own outbox lane (`gateway_class`, `LaneGatewayClass`), which waits behind no lifecycle work or project pause and starts before the boot's listing, so a change the listing itself commits is written while the rest of the listing runs.
+
+- Within 2 minutes of each daemon start (`/readyz` 200), when the boot lists the project's Sandboxes through the API server and queues a write for every difference, including pods an earlier release started, out-of-band template edits and marked Sandboxes with no record.
+
+**The fencing counter (`legion.dev/gateway-class-seq`).**
+Every issue pod template and controller pod template the daemon writes carries `legion.dev/gateway-class-seq` as a decimal integer:
+`1` or more for a recorded issue (`issues.gateway_class_seq`, monotonic per record), `0` for an issue Sandbox that maps to no record of this project, and the running daemon's boot id (`RecordBoot` / `RecordWorkflowBoot`) for the controller's pod so each boot writes a higher counter than any earlier boot.
+A template with no such annotation (a pod an earlier release made) reads as `-1`, below every counter a daemon write carries.
+Every patch tests the Sandbox's UID and the counter it read (or `resourceVersion` when the template carries no counter), so a write from an older read never overwrites a newer mark.
+The record's counter rises on each class change (`PutStanding`) and whenever a writer sees a template whose counter is above the record's or whose label disagrees with the record at the same counter (`RaiseGatewayClass`), such as an out-of-band edit or a template counter kept across a rollback and roll forward.
+For a Sandbox with no record that carries the label, the writer removes the label and the counter annotation together, testing UID, counter where present and `resourceVersion`.
+The annotation is internal to the daemon's fencing and appears in no daemon API answer or contract.
+
+**Pods are never patched directly.**
+The daemon's Role grants `get`, `list` and `watch` on pods and no `patch` ([RBAC the Go daemon needs](rbac-the-go-daemon-needs.md#rbac-the-go-daemon-needs)), so the daemon patches only Sandbox pod templates and relies on Agent Sandbox to copy template labels onto pods.
+At each start, the boot also lists the project's pods and logs one warning line (`sandbox runtime: a pod's gateway-class label differs from its Sandbox template's; the daemon writes no pod, and Agent Sandbox copies the template's label onto it`) for any pod whose own `legion.dev/gateway-class` label differs from its Sandbox template's, naming the pod, its Sandbox and both labels, without writing to the pod.
+
+**Removing the marks at a rollback.**
+An earlier daemon does not keep the gateway-class mark.
+To remove `legion.dev/gateway-class` and `legion.dev/gateway-class-seq` in place from every Sandbox pod template of a project with no pod replacement, run one merge patch per Sandbox setting both keys to `null`:
+
+```sh
+kubectl -n <namespace> get sandboxes -l 'legion.dev/project=<project>' -o name |
+while read -r name; do
+  kubectl -n <namespace> patch "$name" --type merge -p '{"spec":{"podTemplate":{"metadata":{"labels":{"legion.dev/gateway-class":null},"annotations":{"legion.dev/gateway-class-seq":null}}}}}'
+done
+```
+
+A roll forward puts the marks back at its boot without needing any manual step.
+Where templates kept their counters across a rollback and roll forward (so every record starts at `1` again, below those kept counters), the boot queues a write for each such Sandbox whose run raises the record's counter past the template's so the mark follows the record again.
+To roll back the store migration as well, run the way back in the last paragraph of the header of `packages/daemon/internal/store/migrations/20261204093820_gateway_class.up.sql` in its place among [the ways back a rollback runs](the-ways-back-a-rollback-runs.md#the-ways-back-a-rollback-runs), with every daemon of the database stopped ([Rolling back the release that marks controller and P0 issue pods for the model gateway](../rollbacks/20261204093820_gateway_class.md#rolling-back-the-release-that-marks-controller-and-p0-issue-pods-for-the-model-gateway)).
+
 ## Provision step times
 
 `workspace-init` logs the time of each step of the provision as it ends:
@@ -762,7 +827,7 @@ A new clone runs these steps, in this order:
 
 - `clone-stage`, the clone's staging directory beside it, the removal of a stale one, and its `git init`;
 
-- where a cache is named, `cache-wait`, the wait for a ready cache; `bucket-attempt`, the bucket's `/packs`, downloads and refs, which ends at once where the cache serves no `/packs`; where the bucket did not fill the clone, `cache-transfer`, the removal of what the bucket's attempt wrote and the stream from `/tar`; then `pack-check`, the packs' checksums (or `git index-pack` for a pack the tar sent without its index), and `history-check`, `git fsck --connectivity-only`.
+- where a cache is named, `cache-wait`, the wait for a ready cache; `bucket-attempt`, the bucket's `/packs`, downloads and refs, which ends at once where the cache serves no `/packs`; where the bucket did not fill the clone, `cache-transfer`, the removal of what the bucket's attempt wrote and the stream from `/tar`; then `pack-check`, the packs' checksums (or `git index-pack` for a pack the tar sent without its index), and `history-check`, `git fsck --connectivity-only`, or no command at all where the clone holds exactly the history the `/tar` answer named as checked by the cache ([The repository cache](the-repository-cache.md#the-repository-cache), "The checked history").
   A bucket attempt whose own check fails logs its `pack-check`, and its `history-check` where its packs passed, before `cache-transfer`;
 
 - `github-delta`, GitHub's `HEAD`, the origin's configuration and the fetch, with its retries;

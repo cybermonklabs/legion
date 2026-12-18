@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+    A skill-scenario forward world (`forward-only`, `forward-owner`) and controller-p0's world no longer answer a GitHub read that the world does not hold with a fake `404 Not Found`. The gh stand-in answers it `STAND-IN HAS NO ROUTE: gh <argv>`, and the run is a rig error that names the read. Their last route now has `writes: true`, so a write the world lacks still gets GitHub's 404 and a scorer still sees the attempt.
+    Both worlds answer the agent's own identity reads as a Legion pod answers them on its role's GitHub App: `gh api graphql -f query={viewer{login}}` with `legion-implementer[bot]` for the implementer and the merger, `legion-reviewer[bot]` for every other role, `gh api user` with 403 "Resource not accessible by integration", and `gh auth status` with the text a pod prints (its hosts.yml account and masked token). `gh auth status --show-token`, `--json` or another host, and every other read, need a route of the case's own. The stand-in reads a `gh api` call's flags once, as gh parses them, to tell a write from a read: a GraphQL request by its endpoint (`graphql` or `/graphql`) wherever its flags stand, its query from the `query` field in any of gh's forms and its operation by its keyword; and a porcelain call by gh 2.98's writing subcommands, with their aliases, found after `-R`.
+time: 2026-12-18T21:21:27Z
+custom:
+    Issue: INFRA-9282

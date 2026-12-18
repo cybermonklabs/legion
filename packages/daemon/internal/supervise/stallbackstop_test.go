@@ -6,7 +6,6 @@ import (
 	"go/importer"
 	gotoken "go/token"
 	"go/types"
-	"io"
 	"slices"
 	"strconv"
 	"strings"
@@ -68,7 +67,7 @@ func (h *harness) workingOnATask(task string) string {
 // A claim in a turn whose recorded last step is older than its role's bound has that turn ended
 // by the daemon: the process is replaced, the session is resumed on the new one, and the task it
 // was serving is still owed to it — taken back unconfirmed and marked interrupted, kept in the
-// store, and sent again under a new id once the replacement is ready. Nothing is charged: no
+// store, and sent again under its id once the replacement is ready. Nothing is charged: no
 // launch failure, and no death with work outstanding, which is what would fail the claim at the
 // launch budget if a stall repeated.
 func TestTheBackstopEndsAStalledTurnAndLeavesTheTaskOwed(t *testing.T) {
@@ -84,8 +83,8 @@ func TestTheBackstopEndsAStalledTurnAndLeavesTheTaskOwed(t *testing.T) {
 
 	h.wantState(StateLaunching)
 	h.wantBudgets(Budgets{})
-	if p := h.pending(); !p.Interrupted || p.ID == sent || !p.ConfirmedAt.IsZero() {
-		t.Fatalf("pending after the backstop = %+v, want the task taken back, unconfirmed and interrupted", p)
+	if p := h.pending(); !p.Interrupted || p.ID != sent || !p.ConfirmedAt.IsZero() {
+		t.Fatalf("pending after the backstop = %+v, want the task %s taken back, unconfirmed and interrupted", p, sent)
 	}
 	stored := h.store.load(h.token)
 	if stored.Pending == nil || stored.ServingGeneration != 0 {
@@ -96,8 +95,8 @@ func TestTheBackstopEndsAStalledTurnAndLeavesTheTaskOwed(t *testing.T) {
 	}
 
 	h.relaunched()
-	if resent := h.wantPrompts(2)[1]; resent.DeliveryID == sent {
-		t.Fatalf("re-sent %+v under the id the stalled turn ran under", resent)
+	if resent := h.wantPrompts(2)[1]; resent.DeliveryID != sent {
+		t.Fatalf("re-sent %+v, want the task under its id %s", resent, sent)
 	}
 	if h.store.load(h.token).Session != session {
 		t.Fatalf("session after the backstop = %q, want the same session brought back", h.store.load(h.token).Session)
@@ -860,37 +859,19 @@ func TestProcessEndsListsEveryEndDeclared(t *testing.T) {
 	}
 }
 
-// compiledDependencies is where the compiler left the types of everything this package imports:
-// the go command reports the file of each from its build cache (testtypes.CompiledDependencies).
-// The walk above reads those rather than type-checking the dependency tree from its source,
-// which this package's dependencies make tens of seconds of the test binary's run (the source
-// read sealed makes, in table_test.go, is the longest test in the package by itself). also names
-// other packages, by directory, whose dependencies are looked up after this package's, for a test
-// that type-checks their source too.
+// compiledDependencies is where the compiler left the types of everything this package imports
+// (testtypes.CompiledDependencies: the target's go_export_data under Bazel, the go command's build
+// cache under go test). The walk above reads those rather than type-checking the dependency tree
+// from its source, which this package's dependencies make tens of seconds of the test binary's
+// run. also names other packages, by directory, whose dependencies are looked up after this
+// package's, for a test that type-checks their source too.
 func compiledDependencies(t *testing.T, also ...string) importer.Lookup {
 	t.Helper()
-	patterns := append([]string{"github.com/sjawhar/legion/daemon/internal/supervise"}, also...)
-	lookups := make([]importer.Lookup, 0, len(patterns))
-	for _, pattern := range patterns {
-		compiled, err := testtypes.CompiledDependencies(pattern)
-		if err != nil {
-			t.Fatal(err)
-		}
-		lookups = append(lookups, compiled)
+	compiled, err := testtypes.CompiledDependenciesOf(append([]string{"github.com/sjawhar/legion/daemon/internal/supervise"}, also...)...)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if len(lookups) == 1 {
-		return lookups[0]
-	}
-	return func(path string) (io.ReadCloser, error) {
-		var err error
-		for _, lookup := range lookups {
-			var file io.ReadCloser
-			if file, err = lookup(path); err == nil {
-				return file, nil
-			}
-		}
-		return nil, err
-	}
+	return compiled
 }
 
 // The one thing the claim cannot show about an end is whether the runtime made the stop that

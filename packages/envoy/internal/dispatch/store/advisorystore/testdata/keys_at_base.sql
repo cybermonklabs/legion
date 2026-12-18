@@ -465,4 +465,53 @@ execute fixture_staging_start(:'repo') \g /dev/null
 \echo '# captured at 5284aea0 (internal/dispatch/mergebot/mergebotstore/staging.go:95)'
 select 'merge-bot-staging-start', 'exclusive', 'transaction', 'repo=' || :'repo', * from fixture_advisory_locks;
 rollback;
+
+-- a3763285 internal/dispatch/delivery/ci_merged_heads.go:101, the lock of a merged head's kept
+-- CI runs
+\set sha 0123456789abcdef0123456789abcdef01234567
+begin;
+select pg_advisory_xact_lock(hashtext('ci-merged-head:' || lower(:'repo') || ':' || :'sha')) \g /dev/null
+\echo '# captured at a3763285 (internal/dispatch/delivery/ci_merged_heads.go:101)'
+select 'ci-merged-head', 'exclusive', 'transaction', 'repo=' || :'repo' || ';sha=' || :'sha', * from fixture_advisory_locks;
+rollback;
+
+-- 23442222 internal/dispatch/hnswfreeze/freeze.go:35,140, the try of a freeze pass's work guard
+select pg_try_advisory_lock(0x46525A45, 0) \g /dev/null
+\echo '# captured at 23442222 (internal/dispatch/hnswfreeze/freeze.go:140)'
+select 'hnsw-freeze-work', 'tried', 'session', '', * from fixture_advisory_locks;
+select pg_advisory_unlock_all() \g /dev/null
+
+-- 23442222 internal/dispatch/hnswfreeze/freezetest/scenarios.go:666, the fixture's hold of the
+-- work guard
+select pg_advisory_lock(0x46525A45, 0) \g /dev/null
+\echo '# captured at 23442222 (internal/dispatch/hnswfreeze/freezetest/scenarios.go:666)'
+select 'hnsw-freeze-work', 'exclusive', 'session', '', * from fixture_advisory_locks;
+select pg_advisory_unlock_all() \g /dev/null
+
+-- 9f63309e internal/dispatch/boardrank/lock.go:27-37,59, the try of the board rank keys of a set
+-- of projects, here of one
+prepare fixture_issue_ranks_try as with recursive keys as (
+		select min(p) as p, hashtext('issue-rank:' || p)::bigint as k,
+			row_number() over (order by hashtext('issue-rank:' || p)::bigint) as n
+		from unnest($1::text[]) as p group by k
+	), tries as (
+		select keys.*, pg_try_advisory_xact_lock(k) as granted from keys where n = 1
+		union all
+		select keys.*, pg_try_advisory_xact_lock(keys.k)
+		from tries join keys on keys.n = tries.n + 1 where tries.granted
+	)
+	select p, k from tries where not granted;
+begin;
+execute fixture_issue_ranks_try(array[:'project']) \g /dev/null
+\echo '# captured at 9f63309e (internal/dispatch/boardrank/lock.go:59)'
+select 'issue-rank', 'tried', 'transaction', 'project=' || :'project', * from fixture_advisory_locks;
+rollback;
+
+-- 2302c0ea internal/dispatch/duty/transaction_lease.go:14,34, the try of a lease for the rest of
+-- one transaction, under the keys of a pass's lease
+begin;
+select pg_try_advisory_xact_lock(0x4C4F4F50, hashtext(:'lease')) \g /dev/null
+\echo '# captured at 2302c0ea (internal/dispatch/duty/transaction_lease.go:34)'
+select 'duty-lease', 'tried', 'transaction', 'lease=' || :'lease', * from fixture_advisory_locks;
+rollback;
 \endif

@@ -27,10 +27,11 @@ import {
   PROJECT_KEY_RULE,
   TEXT_REFUSAL_HEADER,
 } from "@legion/contracts";
-import { turnsUntil } from "@legion/test-fixtures/fake-clock";
+import { turn, turnsUntil } from "@legion/test-fixtures/fake-clock";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { settled } from "@legion/test-fixtures/wait";
+import { TEST_MAIN_GUARD_MS } from "../../test/command-guards";
 import { hang, keyedLayer, keyInFlight } from "../../test/keyed-layer";
 import { leastAnswerFor, routeAnswer } from "../../test/route-answers";
 import { SPEC_COMMIT, storedSpecResult } from "../../test/spec-check-result";
@@ -88,6 +89,10 @@ const human = { kind: "human", id: "h" };
 /** The line the fake Dispatch answers a result's dry run with. */
 const RESULT_DRY_RUN_LINE =
   "- Check k1 (before_merge): pass at 1111111111111111111111111111111111111111, recorded by implementer. … open-items v14 lists every row.";
+/** What a record of a check of DSP-1, and its dry run, print after the line: where the pull request
+ *  body names the results instead. */
+const RESULT_BODY_NOTE =
+  "The pull request body holds no result line: its one `Checks:` line names `dispatch results --issue DSP-1` and the head, and the role that owns the body writes it at its handoff.";
 
 /** How the Dispatch server refuses a body whose block `block`, a paragraph, is `units` UTF-16
  *  units long, past the bound it holds each block to, worded as `itemblocks.CapExceeded` words
@@ -380,7 +385,8 @@ let blocksServer = { tableRows: true };
  *  `after` and `limit` as Dispatch pages them. `queries` records each events request's query. */
 let eventLog = { last: 40, served: 40, queries: [] as string[] };
 /** DSP-1's handoffs as the handoff routes store them, oldest first: each write the next version
- *  of its phase, written by the actor it names, its body kept as the text sent. */
+ *  of its phase, written by the actor it names, its body kept as the text sent; step_session is
+ *  the session of the step a handoff the issue's Legion daemon wrote reports. */
 const handoffs: {
   id: string;
   issue_key: string;
@@ -389,6 +395,7 @@ const handoffs: {
   author: unknown;
   created_at: string;
   body: string;
+  step_session?: string;
 }[] = [];
 /** The store ends every document with a line feed, so a text without one comes back with one. */
 const keptText = (markdown: string): Response =>
@@ -1241,6 +1248,24 @@ describe("the dispatch CLI", () => {
     );
   });
 
+  test("handoff-read names the step's session after the daemon that wrote the handoff for it", async () => {
+    handoffs.push({
+      author: { id: "legion-daemon:DSP", kind: "session", proven: true },
+      body: '{"head":"abc"}',
+      created_at: "2026-10-26T00:00:01Z",
+      id: "00000000-0000-4000-8000-000000000001",
+      issue_key: "DSP-1",
+      phase: "test",
+      step_session: "ses-tester",
+      version: 1,
+    });
+    const read = await run(["handoff-read", "DSP-1", "--phase", "test"], omp);
+    expect(read.code).toBe(0);
+    expect(read.stdout).toBe(
+      'DSP-1 test handoff, version 1 (id 00000000-0000-4000-8000-000000000001), written by session legion-daemon:DSP for session ses-tester at 2026-10-26T00:00:01Z\n{"head":"abc"}\n'
+    );
+  });
+
   test("handoff-write refuses a body that is not one JSON object, dry run included, sending nothing", async () => {
     for (const argv of [
       ["handoff-write", "DSP-1", "--phase", "plan", "--body-file", "-"],
@@ -1361,17 +1386,22 @@ describe("the dispatch CLI", () => {
   });
 
   // The CLI asks a route no build answered three more times, 1, 2 and 4 s apart (jittered), before
-  // it says so: the test waits those seconds.
-  test("answers against a Dispatch without the route says its build is older than the answers route, exit 1", async () => {
-    const { code, stdout } = await run(["answers"], omp);
-    expect(code).toBe(1);
-    expect(stdout).toBe(
-      `This Dispatch (http://127.0.0.1:${server.port}) has no answers route yet: its build is older than the answers route.\n`
-    );
-    expect(requests.map((request) => request.path)).toEqual(
-      Array(4).fill("/api/v1/agents/ses-1/answers")
-    );
-  });
+  // it says so: the test waits those seconds, past Bun's 5000 ms default, so the row takes
+  // test:main's guard of its own and a bare `bun test` of this file holds it too.
+  test(
+    "answers against a Dispatch without the route says its build is older than the answers route, exit 1",
+    async () => {
+      const { code, stdout } = await run(["answers"], omp);
+      expect(code).toBe(1);
+      expect(stdout).toBe(
+        `This Dispatch (http://127.0.0.1:${server.port}) has no answers route yet: its build is older than the answers route.\n`
+      );
+      expect(requests.map((request) => request.path)).toEqual(
+        Array(4).fill("/api/v1/agents/ses-1/answers")
+      );
+    },
+    TEST_MAIN_GUARD_MS
+  );
 
   test("an unknown flag is refused in command syntax, with an example", async () => {
     const { code, stdout } = await run(["message", "--issue", "X", "--isue", "Y"], omp);
@@ -1517,17 +1547,18 @@ describe("the dispatch CLI", () => {
     expect(requests).toEqual([]);
   });
 
-  // A record's dry run asks Dispatch, on a path of its own, for the pull-request body line the
-  // record would print, and prints it after the arguments: the line is Dispatch's to write, so
-  // the CLI prints the one Dispatch answered and builds none. Nothing is recorded, and this
-  // session's ledger keeps no entry, as for every dry run that passed.
-  test("dispatch result --dry-run prints the pull-request body line Dispatch answers and records nothing", async () => {
+  // A record's dry run asks Dispatch, on a path of its own, for the result line the record would
+  // print, and prints it after the arguments: the line is Dispatch's to write, so the CLI prints
+  // the one Dispatch answered and builds none. Then it says where the pull request body names the
+  // results, as the record does. Nothing is recorded, and this session's ledger keeps no entry, as
+  // for every dry run that passed.
+  test("dispatch result --dry-run prints the result line Dispatch answers and records nothing", async () => {
     const observed = "DSP-1's open-items v14 lists every row.";
     const { code, stdout } = await run([...RESULT_ARGV, "--observed", observed, "--dry-run"], omp);
     expect(code, stdout).toBe(0);
     const args = { ...RESULT_ARGS, observed };
     expect(stdout).toBe(
-      `${JSON.stringify(args, null, 2)}\n\nNothing was recorded: this is a dry run.\n\nPull request body line:\n${RESULT_DRY_RUN_LINE}\n`
+      `${JSON.stringify(args, null, 2)}\n\nNothing was recorded: this is a dry run.\n\nResult line:\n${RESULT_DRY_RUN_LINE}\n\n${RESULT_BODY_NOTE}\n`
     );
     expect(requests.map((request) => `${request.method} ${request.path}`)).toEqual([
       "POST /api/v1/issues/DSP-1/results/dry-run",
@@ -1545,8 +1576,10 @@ describe("the dispatch CLI", () => {
     const recorded = [
       "Recorded pass for check k1 of DSP-1 at 1111111111111111111111111111111111111111, as implementer. Result res-1.",
       "",
-      "Pull request body line:",
+      "Result line:",
       RESULT_DRY_RUN_LINE,
+      "",
+      RESULT_BODY_NOTE,
       "",
     ].join("\n");
     const unsent =
@@ -1675,7 +1708,7 @@ describe("the dispatch CLI", () => {
     const withoutCommit = await run(["results", "--project", "ACME", "--reads"], omp);
     expect(withoutCommit.code, withoutCommit.stdout).toBe(2);
     expect(withoutCommit.stdout).toContain(
-      "With project, the read needs commit, the 40-character lowercase hex commit whose results, or with reads whose CI-results run reads, it prints."
+      "With project, the read needs commit, the commit (40 lowercase hex characters, or 64 for a SHA-256 repository) whose results, or with reads whose CI-results run reads, it prints."
     );
     const withCheck = await run(
       ["results", "--project", "ACME", "--commit", SPEC_COMMIT, "--reads", "--check", "p-1"],
@@ -2522,9 +2555,14 @@ describe("the dispatch CLI", () => {
   // holds answers with the live token in hand once its wait ends, and the round trip still has its
   // reserve to be sent and answered. A client stopped by the dry run's deadline alone, with the
   // client's own minute as its budget, gives the credential the whole 600 ms, and the round trip
-  // then goes out on a deadline already spent.
+  // then goes out on a deadline already spent. The row runs on Bun's fake clock, which the dry
+  // run's deadline and the credential's share of it keep time by, while the broker and Dispatch
+  // answer over real sockets: the clock stands at the share until Dispatch has answered, so how
+  // long a loaded machine takes over the round trip spends none of the reserve.
   test("an upload's dry run leaves the round trip its reserve after a credential that answers only when its wait ends", async () => {
     let trades = 0;
+    // The broker has the renewal: from then on only the credential's share of the deadline is left.
+    let renewing = false;
     const broker = Bun.serve({
       port: 0,
       hostname: "127.0.0.1",
@@ -2533,7 +2571,10 @@ describe("the dispatch CLI", () => {
         // The first trade's token is good for 200 s, so the client renews it at its half life
         // (`renewalAt`): the test moves the clock past that before the second dry run, while the
         // token is still live; the broker holds each renewal.
-        if (trades > 1) return await new Promise<Response>(() => {});
+        if (trades > 1) {
+          renewing = true;
+          return await new Promise<Response>(() => {});
+        }
         return Response.json({
           access_token: fixtureSecret("live"),
           issued_token_type: "urn:ietf:params:oauth:token-type:access_token",
@@ -2552,20 +2593,55 @@ describe("the dispatch CLI", () => {
       AGENT_SECRETS_MACHINE_TOKEN_FILE: projected,
     };
     const passed = { code: 0, stdout: NOTES_JSON, stderr: "" };
+    // When each round trip went to Dispatch, on the row's clock.
+    const roundTripsAt: number[] = [];
+    const timed = (async (input: string | URL | Request, init?: RequestInit) => {
+      const request = new Request(input, init);
+      if (request.method === "POST" && new URL(request.url).pathname === ROUND_TRIP) {
+        roundTripsAt.push(performance.now());
+      }
+      return await fetch(request);
+    }) as typeof fetch;
     try {
+      jest.useFakeTimers();
       // The first dry run trades for the token the second one holds; moving the clock 150 s on
       // puts the second dry run past the token's half-life renewal while it is still live.
       expect(await run([...UPLOAD, "--dry-run"], pod, NOTES)).toEqual(passed);
       setSystemTime(new Date(Date.now() + 150_000));
-      expect(await run([...UPLOAD, "--dry-run"], pod, NOTES, { dryRunDeadlineMs: 600 })).toEqual(
-        passed
+      const started = performance.now();
+      const second = run([...UPLOAD, "--dry-run"], pod, NOTES, {
+        dryRunDeadlineMs: 600,
+        fetchImpl: timed,
+      });
+      let answered = false;
+      second.then(
+        () => {
+          answered = true;
+        },
+        () => {
+          answered = true;
+        }
       );
+      await turnsUntil("the renewal the broker holds", () => renewing);
+      // A millisecond short of the credential's share, 300 ms of the dry run's 600, and then the
+      // share: the round trip goes at the share, and the clock stands there until Dispatch answers,
+      // so a credential given the whole 600 ms sends nothing while it stands, which the wait names.
+      jest.advanceTimersByTime(299);
+      await turn();
+      jest.advanceTimersByTime(1);
+      await turnsUntil(
+        "the second dry run's answer, at the credential's share of 600 ms",
+        () => answered
+      );
+      expect(await second).toEqual(passed);
+      expect(roundTripsAt.map((at) => at - started)).toEqual([300]);
       expect(trades).toBe(2);
       expect(requests).toEqual([
         { method: "POST", path: ROUND_TRIP, body: markdownBody(NOTES) },
         { method: "POST", path: ROUND_TRIP, body: markdownBody(NOTES) },
       ]);
     } finally {
+      jest.useRealTimers();
       setSystemTime();
       forgetBrokerClients();
       broker.stop(true);

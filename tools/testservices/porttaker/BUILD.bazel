@@ -63,10 +63,13 @@ sh_test(
     ],
 )
 
-# medium (300 s): the server's 60 s health check and the check's 60 s wait for porttaker's verdict.
+# Its size is medium, for its server; its timeout is short, as it ran in at most 6 s in CI's runs of
+# 2026-12-13 to 2026-12-17, inside the server's 60 s health check and the check's 60 s wait for
+# porttaker's verdict.
 service_test(
     name = "port_hold_test",
     size = "medium",
+    timeout = "short",
     data = ["//:bazel_pins"],
     env = {
         "PGPORT": "$${@@//tools/testservices/porttaker:server_after_porttaker}",

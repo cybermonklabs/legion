@@ -1,5 +1,5 @@
 load("//bazel/go:defs.bzl", "all_files")  # keep
-load("//bazel/sh:defs.bzl", "harness_test")
+load("//bazel/tools:defs.bzl", "tool_harness_test")
 
 # The deploy scripts' harnesses, each a harness_test that holds this directory's scripts (:files)
 # and the compose files its lines name. Their names end _test.sh, not .test.sh, so
@@ -20,15 +20,16 @@ filegroup(
 )
 
 # Job test-x86_64: autodeploy.sh's rollback and credential cases (fakes docker/jj/curl and a libpq
-# client; the runner's Compose plugin resolves the compose file; no Postgres): harness.sh runs each
-# group that --groups prints, over two shards. The real docker CLI and its Compose plugin resolve
-# the compose file, and the cases run Compose 2.12.2 out of its image, which their docker create
-# pulls by digest through the runner's Docker: no-sandbox, requires-network. The job also sets up
-# the en_US.UTF-8 locale the cases read. A case reads what git ignores in
-# packages/envoy/deploy/compose, from the checkout (autodeploy_test_env.sh): the two .gitignore
-# files whose rules reach that directory are in its data.
-harness_test(
+# client; no Postgres): harness.sh runs each group that --groups prints, over two shards. The
+# declared Compose and Compose 2.12.2 (bazel/tools/defs.bzl), each run straight with no daemon,
+# resolve the compose file, so the cases reach no Docker and their result is cached. They read the
+# en_US.UTF-8 locale that job generates before setup-bazel keys the runner's compiled locale
+# archive (LEGION_PLATFORM, .github/scripts/platform-identity.sh), hence x86_64. A case reads what
+# git ignores in packages/envoy/deploy/compose (autodeploy_test_env.sh): the two .gitignore files
+# whose rules reach that directory are in its data.
+tool_harness_test(
     name = "autodeploy_test",
+    timeout = "moderate",  # longest passing run in CI 2026-12-13 to 18: 118.8 s
     src = "autodeploy_test.sh",
     data = [
         ":files",
@@ -39,27 +40,27 @@ harness_test(
     deadline = 900,
     parts = "--groups",
     shard_count = 2,
-    tags = [
-        "no-sandbox",
-        "requires-network",
-        "x86_64",
+    tags = ["x86_64"],
+    tools = [
+        "docker_compose",
+        "docker_compose_2_12_2",
     ],
 )
 
-# Job test-x86_64: up-dispatch.sh's identity check (fakes docker but for the runner's docker
-# compose, which resolves the compose file): no-sandbox, requires-network, as above.
-harness_test(
+# Job test-arm64: up-dispatch.sh's identity check (fakes docker but for the declared Compose and
+# Compose 2.12.2, which resolve the compose file), cached as above.
+tool_harness_test(
     name = "up_dispatch_test",
+    timeout = "moderate",  # longest passing run in CI 2026-12-13 to 18: 111.7 s
     src = "up-dispatch_test.sh",
     data = [
         ":files",
         "//packages/envoy:deploy_compose",
     ],
     deadline = 900,
-    tags = [
-        "no-sandbox",
-        "requires-network",
-        "x86_64",
+    tools = [
+        "docker_compose",
+        "docker_compose_2_12_2",
     ],
 )
 

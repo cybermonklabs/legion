@@ -438,19 +438,31 @@ class Checkout:
         return self._declarations[directory]
 
     def bazelrc(self):
-        """{config: [options]} of the root's .bazelrc, '' for the lines of no config; build,
-        test and common lines alike, since a test command reads all three."""
+        """{config: [options]} of the root's .bazelrc, with each file it imports
+        (`import %workspace%/<path>`) read in the import's place, '' for the lines of no config;
+        build, test and common lines alike, since a test command reads all three. A checkout with
+        no .bazelrc has no configuration; an imported file that is missing fails the list, since
+        its configurations would be lost."""
         if self._rc is None:
             rc = {}
-            path = self.root / ".bazelrc"
-            if path.is_file():
+
+            def read(path):
                 for line in path.read_text().splitlines():
                     words = shlex.split(line, comments=True)
                     if not words:
                         continue
+                    if words[0] == "import" and len(words) == 2 and words[1].startswith("%workspace%/"):
+                        imported = self.root / words[1][len("%workspace%/"):]
+                        if not imported.is_file():
+                            raise Failed(f"{path} imports {imported}, which is not a file of the checkout")
+                        read(imported)
+                        continue
                     command, _, config = words[0].partition(":")
                     if command in ("build", "test", "common"):
                         rc.setdefault(config, []).extend(words[1:])
+
+            if (self.root / ".bazelrc").is_file():
+                read(self.root / ".bazelrc")
             self._rc = rc
         return self._rc
 
@@ -1433,6 +1445,10 @@ def from_bep(directory, run_id, checkout, units_file):
         raise Failed(f"UNKNOWN: {error}") from error
     if older:
         print(f"coverage-list: {older}", file=sys.stderr)
+    # A pull request's run whose gate decided that it tests nothing ran no leg: it covers nothing,
+    # which is what it means, not a partial sample (leg_selection.gate_decision).
+    if not started and leg_selection.gate_decision(directory, run_id) not in (None, "test"):
+        return Listing()
     legs = []
     for where, leg in bep_legs(directory, units, started):
         bep = Path(directory) / leg.artifact / "ordinary" / "bep.json"

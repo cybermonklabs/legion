@@ -103,17 +103,22 @@ var (
 )
 
 // CheckTouchedTablesAreKnown reports an error unless every table pgmigrate.TouchedTables finds in
-// a migration is one the set creates in that migration or an earlier one. It reads file text
-// alone and needs no database, so a store's plain unit tests, run without a test database, still
-// catch a name the extractor misread. It does not catch a statement form the extractor misses;
-// CheckFirstLocksAgainstLocks catches one whose table the runner's first lock needs, where a
-// database is at hand.
-func CheckTouchedTablesAreKnown(fsys fs.FS, dir string) error {
+// a migration is one the set creates in that migration or an earlier one, or one of outside: a
+// table that a deployment's database holds and no migration made, which a migration names on
+// purpose, to drop it. Each outside name is written as TouchedTables answers names, lower-case
+// with no schema, so `public.X` names nothing. It reads file text alone and needs no database, so
+// a store's plain unit tests, run without a test database, still catch a name the extractor
+// misread. It does not catch a statement form the extractor misses; CheckFirstLocksAgainstLocks
+// catches one whose table the runner's first lock needs, where a database is at hand.
+func CheckTouchedTablesAreKnown(fsys fs.FS, dir string, outside ...string) error {
 	migrations, err := pgmigrate.Load(fsys, dir)
 	if err != nil {
 		return err
 	}
 	known := map[string]bool{}
+	for _, table := range outside {
+		known[table] = true
+	}
 	for _, migration := range migrations {
 		for _, match := range createTable.FindAllStringSubmatch(migration.SQL, -1) {
 			known[strings.ToLower(match[1])] = true
@@ -123,7 +128,7 @@ func CheckTouchedTablesAreKnown(fsys fs.FS, dir string) error {
 		}
 		for _, table := range pgmigrate.TouchedTables(migration.SQL) {
 			if !known[table] {
-				return fmt.Errorf("migration %s touches %q, which no migration up to it creates: either the migration names a table that does not exist or pgmigrate.TouchedTables misread a statement; fix the extractor's patterns in touched.go", migration.Name, table)
+				return fmt.Errorf("migration %s touches %q, which no migration up to it creates: either the migration names a table that does not exist, or pgmigrate.TouchedTables misread a statement and then the extractor's patterns in touched.go need fixing, or a deployment's database holds the table and no migration made it, and then the check's caller names it among the outside tables", migration.Name, table)
 			}
 		}
 	}

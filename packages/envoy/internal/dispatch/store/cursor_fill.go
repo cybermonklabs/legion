@@ -230,8 +230,9 @@ func (f *CursorFill) batch(ctx context.Context, s *Store) (int64, bool, error) {
 // lockPriorityMembers takes, exclusive, the one transaction-scoped advisory lock shared by the
 // triggers of priority_members and issue_resolved and by every boot fill's batches
 // (advisorystore.PriorityMembers), so a batch runs after every writer that held the lock before it
-// and beside none (cmd/dispatch/README.md, "Database migrations", says which writer takes it in
-// which mode). Migration 20261203101732's priority_members_lock spells the key, which both
+// and beside none. The lock comment in
+// migrations/20261206010101_priority_members_fields_trigger.up.sql says which writer takes it in
+// which mode. Migration 20261203101732's priority_members_lock spells the key, which both
 // recompute functions take through the same function. The wait lifts only the session's default
 // statement_timeout and keeps any bound the transaction set of its own, as every registry take
 // that waits does (advisorystore's lockwait.go): the triggers' recompute of priority_members and

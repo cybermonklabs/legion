@@ -473,7 +473,7 @@ func (r *forcedRig) sameNameControl(t *testing.T) {
 			t.Fatalf("control: fetch %d of %s delivered %d", n, name, len(msgs))
 		}
 		for _, msg := range msgs {
-			if err := msg.DoubleAck(context.Background()); err != nil {
+			if err := msg.DoubleAck(testwait.Context(t)); err != nil {
 				t.Fatalf("control: ack: %v", err)
 			}
 		}

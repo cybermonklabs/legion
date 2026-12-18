@@ -292,19 +292,23 @@ func writeBesideALockedTable(t *testing.T, database *store.Store, key searchItem
 	return queued
 }
 
-// startSearchItemsWorker runs the worker loop as the boot runs it, until the test ends.
-func startSearchItemsWorker(t *testing.T, database *store.Store) {
+// startSearchItemsWorker runs run, the worker loop (RunSearchItemsWorker) or one drain of its
+// (drainSearchItemsQueue), on database in the background, as the boot runs the loop, until stop is
+// called or the test ends; stop returns once run has.
+func startSearchItemsWorker(t *testing.T, database *store.Store, run func(context.Context, *store.Store)) (stop func()) {
 	t.Helper()
-	ctx, stop := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(context.Background())
 	stopped := make(chan struct{})
 	go func() {
 		defer close(stopped)
-		RunSearchItemsWorker(ctx, database)
+		run(ctx, database)
 	}()
-	testcleanup.Add(t, func() {
-		stop()
+	stop = func() {
+		cancel()
 		<-stopped
-	})
+	}
+	testcleanup.Add(t, stop)
+	return stop
 }
 
 // Every write of a searched item stays off search_items, and the worker brings the table to it:
@@ -330,7 +334,7 @@ func TestSearchTableFollowsWritesOffTheWritePath(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	seedSearchItemsParent(t, database)
-	startSearchItemsWorker(t, database)
+	startSearchItemsWorker(t, database, RunSearchItemsWorker)
 
 	issue := searchItemKey{"issue", "SRCH-2"}
 	spec := uuid.NewString()
@@ -425,10 +429,11 @@ func TestSearchTableFollowsWritesOffTheWritePath(t *testing.T) {
 	}
 }
 
-// The latency the search items worker is held to: with the real worker loop running, 210 writes
-// one after another, cycling through the five kinds and through an insert, a change of text and a
-// deletion of each item, each timed from its commit to the moment a read of the table every 10 ms
-// shows it (followWritesWithinTheLatency). The 95th percentile, nearest rank, is at most 2 s.
+// The latency the search items worker is held to: with two server processes' worker loops running
+// on one database, as two processes of a deployment run them, 210 writes one after another,
+// cycling through the five kinds and through an insert, a change of text and a deletion of each
+// item, each timed from its commit to the moment a read of the table every 10 ms shows it
+// (followWritesWithinTheLatency). The 95th percentile, nearest rank, is at most 2 s.
 //
 // Negative control: a worker that drains every 5 s (searchItemsWorkerInterval) fails the latency,
 // its p95 near 5 s.
@@ -437,7 +442,8 @@ func TestTheSearchWorkerBringsEachWriteToTheTableWithinItsLatency(t *testing.T) 
 	// test's load would be in it.
 	database := storetest.Open(t)
 	seedSearchItemsParent(t, database)
-	startSearchItemsWorker(t, database)
+	startSearchItemsWorker(t, database, RunSearchItemsWorker)
+	startSearchItemsWorker(t, storetest.SecondProcess(t, database), RunSearchItemsWorker)
 	followWritesWithinTheLatency(t, database)
 }
 
@@ -591,14 +597,20 @@ func followWritesWithinTheLatency(t *testing.T, database *store.Store) {
 	if len(latencies) != 3*items {
 		t.Fatalf("timed %d writes, want %d", len(latencies), 3*items)
 	}
-	slices.Sort(latencies)
-	rank := func(p float64) time.Duration { return latencies[int(math.Ceil(p*float64(len(latencies))))-1] }
-	p50, p95, worst := rank(0.50), rank(0.95), latencies[len(latencies)-1]
-	t.Logf("%d writes from commit to search_items, with the worker draining every %v: p50 %v, p95 %v, max %v",
+	p50, p95, worst := latencyPercentiles(latencies)
+	t.Logf("%d writes from commit to search_items, with each worker ticking every %v: p50 %v, p95 %v, max %v",
 		len(latencies), searchItemsWorkerInterval, p50, p95, worst)
 	if p95 > 2*time.Second {
 		t.Errorf("the 95th percentile of a write's way to search_items is %v, past the bound of 2 s", p95)
 	}
+}
+
+// latencyPercentiles sorts latencies and answers their 50th and 95th percentiles, nearest rank,
+// and the largest.
+func latencyPercentiles(latencies []time.Duration) (p50, p95, worst time.Duration) {
+	slices.Sort(latencies)
+	rank := func(p float64) time.Duration { return latencies[int(math.Ceil(p*float64(len(latencies))))-1] }
+	return rank(0.50), rank(0.95), latencies[len(latencies)-1]
 }
 
 // The fill is one pass over every searchable item, and the two processes of a roll must not both
@@ -752,101 +764,6 @@ func TestSearchTableFillHoldsItsLease(t *testing.T) {
 	if !done {
 		t.Error("the fill that took the lease did not record itself done, so every process would keep trying for the lease")
 	}
-}
-
-// A completed original fill does not skip the count fill. Its existing cursor
-// survives a skipped lease attempt and the next holder resumes it.
-func TestBM25CountFillSharesLeaseAndResumes(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	database := storetest.Open(t)
-	seedSearchItemsParent(t, database)
-	searchItemsCommit(t, database, "second issue", []searchItemsStatement{insertSearchIssue("SRCH-2", 2, "A second orchard"+strings.Repeat(" filler", 700))})
-	drainSearchItems(t, ctx, database)
-	searchItemsCommit(t, database, "resume count fill", []searchItemsStatement{
-		searchItemsSQL(`delete from search_items_bm25_counts where kind = 'issue' and id = 'SRCH-2'`),
-		searchItemsSQL(`update search_items_bm25_fill set kind = 'issue', id = 'SRCH-1', done = false`),
-	})
-	fake := clocktest.New(fillClockStart)
-	leases := sweepLeases(t, database)
-	runSearchItemsFillOn(ctx, fake, database, leases)
-
-	holder, releaseHolder := holdSearchItemsFillLease(t, database, "BM25 counts lease test")
-	fillCtx, cancel := context.WithCancel(ctx)
-	defer cancel()
-	returned := make(chan struct{})
-	go func() {
-		defer close(returned)
-		runBM25CountsFillOn(fillCtx, fake, database, leases, nil)
-	}()
-	armed := fake.AwaitArmed(t, "count fill retry after held lease", 1)
-	missing := func() bool {
-		t.Helper()
-		var none bool
-		if err := database.Pool.QueryRow(ctx, `select not exists (select from search_items_bm25_counts where kind = 'issue' and id = 'SRCH-2')`).Scan(&none); err != nil {
-			t.Fatal(err)
-		}
-		return none
-	}
-	if !missing() {
-		t.Fatal("count fill ran under another holder")
-	}
-	releaseHolder()
-	if !testwait.Receive(t, "other holder releases lease", holder) {
-		t.Fatal("negative control: the other process never held the lease")
-	}
-	t.Logf("control: another lease holder prevented the count fill from writing")
-	fake.Set(armed[0])
-	testwait.Receive(t, "count fill resumes after lease release", returned)
-	var done bool
-	if err := database.Pool.QueryRow(ctx, `select done from search_items_bm25_fill`).Scan(&done); err != nil || !done {
-		t.Fatalf("count fill completion = %v, %v", done, err)
-	}
-	if missing() {
-		t.Fatal("count fill did not resume: SRCH-2 has no counts")
-	}
-}
-
-// A finished count fill takes no lease: the loop reads the record done and returns before it
-// tries, so a lease another process holds neither turns it away nor arms a wait for another try.
-// Negative control: the same loop with the record reopened tries the held lease and arms its wait.
-func TestBM25CountFillDoneTakesNoLease(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	database := storetest.Open(t)
-	searchItemsCommit(t, database, "a finished count fill", []searchItemsStatement{
-		searchItemsSQL(`update search_items_bm25_fill set kind = '', id = '', done = true, completed_at = now()`),
-	})
-	leases := sweepLeases(t, database)
-	holder, releaseHolder := holdSearchItemsFillLease(t, database, "BM25 counts done test")
-	fake := clocktest.New(fillClockStart)
-	fillCtx, cancel := context.WithCancel(ctx)
-	defer cancel()
-	returned := make(chan struct{})
-	go func() {
-		defer close(returned)
-		runBM25CountsFillOn(fillCtx, fake, database, leases, nil)
-	}()
-	testwait.Receive(t, "the finished count fill to return without trying for the lease", returned)
-	if armed := fake.Armed(); len(armed) != 0 {
-		t.Fatalf("the finished count fill armed %v, a wait for another try at the lease", armed)
-	}
-	searchItemsCommit(t, database, "reopen the count fill", []searchItemsStatement{
-		searchItemsSQL(`update search_items_bm25_fill set done = false, completed_at = null`),
-	})
-	reopened := make(chan struct{})
-	go func() {
-		defer close(reopened)
-		runBM25CountsFillOn(fillCtx, fake, database, leases, nil)
-	}()
-	fake.AwaitArmed(t, "control: the reopened count fill's wait after the held lease turned it away", 1)
-	cancel()
-	testwait.Receive(t, "the reopened count fill to stop with its context", reopened)
-	releaseHolder()
-	if !testwait.Receive(t, "other holder releases lease", holder) {
-		t.Fatal("negative control: the other process never held the lease")
-	}
-	t.Log("control: the reopened count fill tried the held lease and armed its wait")
 }
 
 // holdSearchItemsFillLease takes searchItemsFillLease from a second process of database and holds

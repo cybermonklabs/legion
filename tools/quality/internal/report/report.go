@@ -1,5 +1,5 @@
 // Package report writes the quality report: report.json, which `quality runs` reads back, and the
-// Markdown summary of ci.yaml's pr-title job and the quality-report check.
+// Markdown summary of ci.yaml's quality job and the quality-report check.
 package report
 
 import (

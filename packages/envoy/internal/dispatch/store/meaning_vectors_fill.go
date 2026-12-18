@@ -5,7 +5,7 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgerrcode"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 )
@@ -41,11 +41,11 @@ func (s *Store) FillMeaningVectorsBatch(ctx context.Context) (MeaningVectorsFill
 	var result MeaningVectorsFillBatchResult
 	var err error
 	if result.Written, result.Done, result.Paused, err = advisorystore.FillMeaningVectorsBatch(ctx, s.Pool, 200); err != nil {
-		var pgErr *pgconn.PgError
-		if isLockNotAvailable(err) {
+		state := ReadSQLState(err)
+		if state.Is(pgerrcode.LockNotAvailable) {
 			return result, fmt.Errorf("%w: %w", ErrMeaningVectorsFillPaused, err)
 		}
-		if errors.As(err, &pgErr) && pgErr.Code == "P0002" {
+		if state.Is(pgerrcode.NoDataFound) {
 			return result, fmt.Errorf("%w: %w", ErrMeaningVectorsFillProgressGone, err)
 		}
 		return result, fmt.Errorf("fill meaning vectors: %w", progressRowGone(ErrMeaningVectorsFillProgressGone, err))

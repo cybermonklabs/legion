@@ -11,6 +11,7 @@ import {
   useLayoutEffect,
   useRef,
   useState,
+  useSyncExternalStore,
 } from "react";
 
 import { ApiError, answerAskRequest, api, isSpecFormRefusal } from "../../api/client";
@@ -61,6 +62,7 @@ import { ownWords } from "../threads/quote-reply";
 import { answerAskInput, keptAnswerPick, keptAnswerText } from "./answer-ask";
 import {
   type AnswerPick,
+  type AnswerWords,
   clearAnswerDraft,
   clearAnswerQuestionBack,
   dropAnswerDraft,
@@ -104,6 +106,10 @@ interface UseAskAnswerFormOptions {
   initiallyChanging?: boolean;
   /** Whether the press that opened this card still gives its focus to the initial change. */
   takeInitialChangeFocus?: () => boolean;
+  /** Told each time a change of the answer is over: the change form closed - saved, cancelled,
+   *  or shut by a refusal - or, under `initiallyChanging`, the form never opened, because the
+   *  answer was no longer the viewer's to change by the time the card knew it. */
+  onChangeEnd?: () => void;
   /** Whether the form reads the ask's thread (`GET /api/v1/asks/{id}`), which the card's thread,
    *  its recipients and its edit history draw, and which tells the form the ask changed or
    *  closed under the reader. Default `true`. `AskCard` turns it on only while the card stands on
@@ -160,7 +166,6 @@ export interface AskAnswerForm {
   readonly answerPlaceholder: string;
   /** Every real answer, oldest first, from the thread read. */
   readonly answers: AskAnswerWithTrees[];
-  readonly answerText: string;
   readonly askChanged: boolean;
   /** Why Answer (Save answer) refuses the draft as it stands, or null while it would take it:
    *  an approval whose choice demands a reason says so, and the rest is a draft nothing can send.
@@ -242,7 +247,6 @@ export interface AskAnswerForm {
   readonly selected: readonly string[];
   readonly sendAnswer: (text: string, event?: Event) => void;
   readonly sendClarification: () => void;
-  readonly setAnswerText: Dispatch<SetStateAction<string>>;
   readonly setQuestionChoice: Dispatch<SetStateAction<boolean>>;
   /** The ask's answer draft, which every other answer box of the ask mounted beside this one
    *  shows too (`useAnswerDraft(ask.id)`); none while the reader changes a recorded answer, whose
@@ -269,12 +273,56 @@ export interface AskAnswerForm {
   /** The files pasted or dropped into the answer box, each uploaded and its text added to the
    *  answer of the ask it was pasted under. */
   readonly upload: DraftUpload<string>;
+  /** The words in the form's box: the ask's draft (`useAnswerDraft`), or a change's own words
+   *  while the reader changes a recorded answer (`changeAnswerWords`). A press reads them, and
+   *  the box alone draws them (`useAnswerWords`), so a keystroke draws the box and its sends and
+   *  not the card around them: the form draws only the facts of them it decides by
+   *  (`useWordsFact`), which a keystroke rarely changes. */
+  readonly words: AnswerWords;
 }
 
 /** The subject an answer to the ask `askId` is of (`WriteSpec.subject`), which the form drawn
  *  for that ask takes a kept one up by. */
 function answerSubject(askId: string): string {
   return `answer:${askId}`;
+}
+
+/** The words a form's box holds (`AskAnswerForm.words`), for the box that draws them: the one part
+ *  of the card a keystroke draws again. */
+export function useAnswerWords(words: AnswerWords): string {
+  return useSyncExternalStore(words.subscribe, words.read);
+}
+
+/** What `select` reads of the words a form's box holds, compared by value: the form draws again
+ *  when it changes, and not at each keystroke. */
+function useWordsFact<T extends boolean | string | null>(
+  words: AnswerWords,
+  select: (text: string) => T
+): T {
+  return useSyncExternalStore(words.subscribe, () => select(words.read()));
+}
+
+/** The words of a change of a recorded answer (`AnswerWords`), held as the ask's draft words are
+ *  but by the form alone: an answer the server has recorded is not unsent text, so no other card
+ *  reads them and the tab keeps none of them. */
+function changeAnswerWords(): AnswerWords {
+  let text = "";
+  const listeners = new Set<() => void>();
+  return {
+    read: () => text,
+    set: (next) => {
+      const value = typeof next === "function" ? next(text) : next;
+      if (value === text) return;
+      text = value;
+      for (const listener of [...listeners]) listener();
+    },
+    subscribe: (listener) => {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+  };
 }
 
 export function useAskAnswerForm({
@@ -284,6 +332,7 @@ export function useAskAnswerForm({
   initialThreadUpdatedAt,
   initiallyChanging = false,
   onAnswered,
+  onChangeEnd,
   readThread = true,
   takeInitialChangeFocus,
 }: UseAskAnswerFormOptions): AskAnswerForm {
@@ -342,17 +391,17 @@ export function useAskAnswerForm({
   // outlives this form: the ask's own Inbox row can leave under it (withdrawn, resolved, or
   // answered by somebody else), and the reading column then keeps the question with this text
   // under it rather than taking both off the screen.
-  const [draftAnswer, setDraftAnswer] = useAnswerDraft(ask.id);
+  const draftWords = useAnswerDraft(ask.id);
   const draftQuestionBack = useAnswerQuestionBack(ask.id);
-  // The text of a recorded answer the reader is changing. It is this form's own and never the
+  // The words of a recorded answer the reader is changing. They are this form's own and never the
   // shared draft: an answer the server has recorded is not unsent text, so a change they cancel
   // or walk away from leaves nothing behind for another card to show them as one
   // (`unsentAnswer`) or for the reading column to hold the question by (`pane-selection.ts`,
   // `paneAsk`).
   // Cancelling is what puts the draft that stood before the change back in the box.
-  const [changeAnswer, setChangeAnswer] = useState("");
-  const answerText = changing ? changeAnswer : draftAnswer;
-  const setAnswerText = changing ? setChangeAnswer : setDraftAnswer;
+  const [changeWords] = useState(changeAnswerWords);
+  const words = changing ? changeWords : draftWords;
+  const setAnswerText = words.set;
   // The reader's pick, beside their words in the same draft (`useAnswerPick`): a card drawn again
   // for the ask draws both, so its action answers and never sends the words as a question back.
   // A change of a recorded answer picks in this form's own state, as its text is.
@@ -463,7 +512,7 @@ export function useAskAnswerForm({
         setAskChanged(true);
         setPick((current) => ({
           ...current,
-          held: current.held || ownWords(answerText).trim() !== "",
+          held: current.held || ownWords(words.read()).trim() !== "",
         }));
       }
       void queryClient.invalidateQueries({ queryKey: ["ask-thread", targetAsk.id] });
@@ -561,7 +610,7 @@ export function useAskAnswerForm({
     refreshesUnanswered: (press) => press.inboxSend,
     onPress: (press) => {
       if (!press.inboxSend) return;
-      if (!changesAnswer(press)) inboxHost?.onAskSendStart(press);
+      if (!changesAnswer(press)) inboxHost?.onAskSendStart(press, true);
     },
     onError: (error, press) => {
       if (press.inboxSend) inboxHost?.onAskSendRefused(press);
@@ -713,7 +762,13 @@ export function useAskAnswerForm({
   // box holds the reader's words, the action holds, as after a refused edit (`held`).
   const offeredOptions = displayedAsk.options;
   const takesSeveral = displayedAsk.multiple;
-  const boxHoldsWords = ownWords(answerText).trim() !== "";
+  // What the reader wrote in the box, which every check of it reads: their own lines, without a
+  // quote's (`> ` lines, Quote reply's), which are the asker's words. A box holding a quote alone
+  // holds no answer, no reason and no question back; what is sent is the whole box, quote and all.
+  // Ask back refuses such a box (`emptyDraftRefusal`), the one rule for every send of what a box
+  // holds. Each check is a fact of the words (`useWordsFact`), never the words themselves.
+  const clarificationRefusal = useWordsFact(words, emptyDraftRefusal);
+  const boxHoldsWords = clarificationRefusal === null;
   useLayoutEffect(() => {
     // A read of the ask that carries no options at all says nothing about what it offers - a
     // thread read drawn while the card's own read is out, say - so the pick stands.
@@ -779,11 +834,11 @@ export function useAskAnswerForm({
       other: realSelected.length === 0 && current.text !== null && current.text !== "",
       selected: realSelected,
     });
-    setChangeAnswer(current.text ?? "");
+    changeWords.set(current.text ?? "");
     setQuestionChoice(false);
     setChanging(true);
   };
-  // Cancelling leaves the recorded answer where it was recorded: `answerText` falls back to the
+  // Cancelling leaves the recorded answer where it was recorded: the box's words fall back to the
   // draft that stood before the change, which is empty on a card the reader only read.
   const cancelChanging = () => {
     replacing.current = undefined;
@@ -793,12 +848,25 @@ export function useAskAnswerForm({
   };
   // No dependency list on purpose: it runs after every render until the viewer and the recorded
   // answer have both resolved, then once (the ref is the guard), so `mode="change"` opens the form
-  // as soon as the card knows the viewer may change the answer.
+  // as soon as the card knows the viewer may change the answer, and tells its host the change is
+  // over where it may not.
   useEffect(() => {
     if (!initiallyChanging || initialChangeConsumed.current) return;
     if (viewer === undefined || recordedAsk === null) return;
     initialChangeConsumed.current = true;
     if (canChangeAnswer) startChanging(takeInitialChangeFocus);
+    else onChangeEnd?.();
+  });
+  // A change is over once the form it opened closes, however it closed. No dependency list on
+  // purpose, as above: the ref holds whether a change was open at the last commit.
+  const changeWasOpen = useRef(false);
+  useEffect(() => {
+    if (changing) {
+      changeWasOpen.current = true;
+    } else if (changeWasOpen.current) {
+      changeWasOpen.current = false;
+      onChangeEnd?.();
+    }
   });
   const hasOptions = (displayedAsk.options ?? []).length > 0;
   const isApproval = displayedAsk.kind === "approval";
@@ -814,10 +882,6 @@ export function useAskAnswerForm({
   // Holds the form while its own press or any kept answer/question back of this ask is out, so a
   // press then never sends the same words a second time under a new key.
   const isSubmitting = answerPending || mutation.keptPending || questionBackOut;
-  // What the reader wrote in the box, which every check of it reads: their own lines, without a
-  // quote's (`> ` lines, Quote reply's), which are the asker's words. A box holding a quote alone
-  // holds no answer, no reason and no question back; what is sent is the whole box, quote and all.
-  const trimmedAnswer = ownWords(answerText).trim();
   // The server rejects Request changes without text; the form says so instead of leaving the
   // submit button silently dead.
   const requiresReason = (label: string): boolean => isApproval && label === "Request changes";
@@ -829,19 +893,19 @@ export function useAskAnswerForm({
   // instead (`useAskCardMenu`'s `asksBack`).
   function canSubmitAnswer(): boolean {
     if (isApproval) {
-      return selected.length > 0 && (!reasonRequired || trimmedAnswer !== "");
+      return selected.length > 0 && (!reasonRequired || boxHoldsWords);
     }
     if (!hasOptions) {
-      return trimmedAnswer !== "";
+      return boxHoldsWords;
     }
     if (otherSelected) {
-      return trimmedAnswer !== "";
+      return boxHoldsWords;
     }
     return selected.length > 0;
   }
   const canAnswer = canSubmitAnswer();
   const submitHint =
-    reasonRequired && trimmedAnswer === ""
+    reasonRequired && !boxHoldsWords
       ? `${ASK_FORM_WORDS.reason_hint} ${reasonRequiredFor}`
       : undefined;
   // The words of a question back that did not go out as far as this card knows: one Dispatch
@@ -856,23 +920,27 @@ export function useAskAnswerForm({
       : clarification.error !== null && clarification.variables?.ask.id === ask.id
         ? clarification.variables.text
         : undefined;
-  const holdsFailedQuestionBack =
-    draftQuestionBack !== "" &&
-    failedQuestionBack !== undefined &&
-    failedQuestionBack.trim() !== "" &&
-    answerText.trim() === failedQuestionBack.trim();
-  const holdsDraftQuestionBack =
-    draftQuestionBack !== undefined &&
-    draftQuestionBack !== "" &&
-    answerText.trim() === draftQuestionBack.trim();
+  const holdsFailedQuestionBack = useWordsFact(
+    words,
+    (text) =>
+      draftQuestionBack !== "" &&
+      failedQuestionBack !== undefined &&
+      failedQuestionBack.trim() !== "" &&
+      text.trim() === failedQuestionBack.trim()
+  );
+  const holdsDraftQuestionBack = useWordsFact(
+    words,
+    (text) =>
+      draftQuestionBack !== undefined &&
+      draftQuestionBack !== "" &&
+      text.trim() === draftQuestionBack.trim()
+  );
   /** Why Answer refuses the draft as it stands, or null while it would take it. */
   const answerRefusal = holdsFailedQuestionBack
     ? ASK_FORM_WORDS.refused.question_back
     : holdsDraftQuestionBack
       ? ASK_FORM_WORDS.refused.question_back_no_retry
       : (submitHint ?? (canAnswer ? null : ASK_FORM_WORDS.refused.answer));
-  /** Why Ask back refuses it: it posts what the box holds, and the box is empty. */
-  const clarificationRefusal = emptyDraftRefusal(answerText);
   const answerPlaceholder = reasonRequired
     ? ASK_FORM_WORDS.placeholder.why
     : isApproval && selected.includes("Approve")
@@ -936,18 +1004,19 @@ export function useAskAnswerForm({
     // An answer to an ask with no options is the box's text, so one that reads as a question
     // asks whether it is one: Ask back instead, or Answer with it anyway. An ask that offers
     // options asks back from its own action while none is picked, and needs no such step.
-    if (!isApproval && !hasOptions && isQuestionShapedAnswer(trimmedAnswer)) {
+    const text = words.read();
+    if (!isApproval && !hasOptions && isQuestionShapedAnswer(ownWords(text).trim())) {
       choiceFocus.grant();
       setQuestionChoice(true);
       return;
     }
-    sendAnswer(answerText, press);
+    sendAnswer(text, press);
   };
   const sendClarification = () => {
     if (clarificationRefusal !== null) return;
-    const text = answerText;
+    const text = words.read();
     submitGuard.guard(() => {
-      markAnswerQuestionBack(ask.id, answerText);
+      markAnswerQuestionBack(ask.id, text);
       clarification.mutate({ ask, questionWords: question.line(), text });
     });
   };
@@ -987,15 +1056,18 @@ export function useAskAnswerForm({
   // resolved, or answered by somebody else - while their answer was still a draft. The card keeps
   // it where they can read and copy it, since the box it was in has gone. Their own answer is not
   // this: it left as a draft the moment the server recorded it.
-  const unsentAnswer = completed !== null && justAnswered === null ? answerText : "";
+  const unsentAnswer = useWordsFact(words, (text) =>
+    completed !== null && justAnswered === null ? text : ""
+  );
   const reasonFieldShownBefore = useRef(false);
   // A file's text joins the answer of the ask it was pasted or dropped under, which its press
   // carries (`useDraftUpload`, `setAnswerTextOf`); only text added to the field on screen puts its
   // question choice away.
   const upload = useDraftUpload((text: string, askId: string) => {
-    // The box takes the text as a native edit only while it shows the upload's draft.
+    // The box takes the text as a native edit only while it shows the upload's draft, read as
+    // it stands at the landing.
     const field = askId === ask.id ? (answerFieldRef.current?.textarea() ?? null) : null;
-    appendUploadText(field, answerText, text, () => {
+    appendUploadText(field, words.read(), text, () => {
       setAnswerTextOf(askId, (current) => appendToDraft(current, text));
       if (askId === ask.id) setQuestionChoice(false);
     });
@@ -1109,7 +1181,6 @@ export function useAskAnswerForm({
     answerPlaceholder,
     answerRefusal: shown.answerRefusal,
     answers,
-    answerText,
     askChanged,
     askedBack,
     canChangeAnswer,
@@ -1142,7 +1213,6 @@ export function useAskAnswerForm({
     selected,
     sendAnswer,
     sendClarification,
-    setAnswerText,
     setQuestionChoice,
     sharedDraft: changing ? undefined : { askId: ask.id, store: "answer" },
     startChanging: () => startChanging(() => true),
@@ -1156,5 +1226,6 @@ export function useAskAnswerForm({
     unsettled: inInbox ? inboxHold?.unsettled : undefined,
     unsentAnswer,
     upload,
+    words,
   };
 }

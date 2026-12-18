@@ -278,6 +278,9 @@
 // (inclusive) to contracts.LiveSocketMaxAge (exclusive).
 // With DISPATCH_IDENTITY=iap it also uses 4001 and reason credential expired when the assertion
 // on the upgrade expires.
+// A broker-issued token's socket also closes with 4001 and reason credential expired when its
+// check has no broker answer one CredentialCheck past the verifier's kept answer
+// (callerStillResolves and ciphertoken.Verifier.LiveKeptUntil).
 //
 // The socket closes with 1012 on restart, 1008 when the caller no longer resolves and 1013 when
 // the hub queue fills.
@@ -366,6 +369,13 @@
 // GET /api/v1/artifacts/_test/rooms reads the current process.
 //
 // It returns {"rooms": [artifact id, ...]} for the rooms this process holds.
+//
+// GET /api/v1/artifacts/_test/schema-rechecks reads the current process.
+//
+// It returns {"passes": n, "closed": n, "live_window_ms": n}: the passes its schema-admission
+// re-check made since it started, the writable document sockets those passes closed, and the live
+// window of the registry that paces them. The re-check reports nowhere else, so a test that needs
+// a pass to have run reads passes and waits for it to rise.
 //
 // POST /api/v1/artifacts/{id}/_test/outside-schema writes the malformed tree used by the
 // end-to-end test.
@@ -588,13 +598,16 @@
 // also refreshes affected issue reads and listings, including work that had the priority or has
 // none.
 //
-// github_repository.invalidated carries repository_ids and every_repository. This release appends
-// none: its rollback target, legion-envoy-v37.0.0, knows no such type, so the delivery intake
-// withholds it (delivery's applyGitHubAuthority) and a page keeps its snippet copies until it
-// reloads. A release that appends it again does so as the system actor github-events, in the
-// transaction that applies a verified GitHub authority event naming repositories by numeric id or
-// naming every repository; a delivery applied before appends nothing, and an authorization
-// revocation appends no such event.
+// Each write of an access group appends access_group.changed (access.PutGroup, access.DeleteGroup).
+// The payload contains only name and change. The change is created, updated or deleted. The event
+// has no issue or project owner. It has null issue_key, empty project and zero seq. It sends no
+// wake or NATS subject. The dashboard reads every question map again, as it does on
+// project.access_changed.
+//
+// github_repository.invalidated carries repository_ids and every_repository. The delivery intake
+// appends it as the system actor github-events, in the transaction that applies a verified GitHub
+// authority event naming repositories by numeric id or naming every repository. A delivery applied
+// before appends nothing, and an authorization revocation appends no such event.
 //
 // repository_ids lists the numeric GitHub repository ids as decimal strings, the ids the snippet
 // route sends in X-Dispatch-Snippet-Repository-ID. With every_repository: true the event names

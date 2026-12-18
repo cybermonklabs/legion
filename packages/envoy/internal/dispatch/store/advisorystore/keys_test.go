@@ -180,6 +180,9 @@ func fixtureTake(t *testing.T, conn *pgx.Conn, row *Row, statement Statement, in
 	case &DeploymentIssueDependencies:
 		return LockDeploymentIssueDependencies()
 	case &IssueRank:
+		if mode == Tried {
+			return TryIssueRanks([]string{in["project"]})
+		}
 		return LockIssueRank(in["project"])
 	case &SpecTerms:
 		return LockSpecTerms(in["root"])
@@ -212,6 +215,9 @@ func fixtureTake(t *testing.T, conn *pgx.Conn, row *Row, statement Statement, in
 	case &DocumentRoom:
 		return LockDocumentRoom(in["room"], mode, scope)
 	case &DutyLease:
+		if scope == Transaction {
+			return TryDutyLeaseInTransaction(in["lease"])
+		}
 		return LockDutyLease(in["lease"])
 	case &SearchCoverageCounts:
 		return LockSearchCoverageCounts().Embed(`set local statement_timeout = '5s'; ` + searchCoverageCountsSQL)
@@ -255,6 +261,10 @@ func fixtureTake(t *testing.T, conn *pgx.Conn, row *Row, statement Statement, in
 		return LockGitHubSnippetCache()
 	case &MergeBotStagingStart:
 		return LockMergeBotStagingStart(in["repo"])
+	case &CIMergedHead:
+		return LockCIMergedHead(in["repo"], in["sha"])
+	case &HNSWFreezeWork:
+		return LockHNSWFreezeWork(mode)
 	}
 	t.Fatalf("no fixture take for %s", row.Name)
 	return Take{}
@@ -273,7 +283,8 @@ func scopeName(s Scope) string {
 // migration's SQL reaches (ReachedBy), the change log's SQL take beside its Go take, and each SQL
 // mode's function (SQLModes) - takes the one advisory key that testdata/keys_at_base.txt records
 // for it, read from pg_locks at the commit the file names for it (KeyCapturedAt, empty for the
-// registry's original base). A key the file records that no take reaches fails too.
+// registry's original base, or the statement's own StatementCaptures entry). A key the file records
+// that no take reaches fails too.
 func TestEveryRowTakesItsKeyAtTheBase(t *testing.T) {
 	t.Parallel()
 	pool := testPool(t, true)
@@ -292,15 +303,22 @@ func TestEveryRowTakesItsKeyAtTheBase(t *testing.T) {
 			// The Go take must match the existing SQL take, not replace its check.
 			statements = append(slices.Clone(statements), Statement{Mode: Exclusive, Scope: Transaction})
 		}
-		// A statement's case is at the row's capture commit; a mode that only SQL takes is taken
-		// through its function, at that mode's own capture commit.
+		// A statement's case is at the row's capture commit, or at its own where it joined the row
+		// later (StatementCaptures); a mode that only SQL takes is taken through its function, at that
+		// mode's own capture commit.
 		type baseCase struct {
 			statement            Statement
 			function, capturedAt string
 		}
 		cases := make([]baseCase, 0, len(statements)+len(row.SQLModes))
 		for _, statement := range statements {
-			cases = append(cases, baseCase{statement, "", row.KeyCapturedAt})
+			capturedAt := row.KeyCapturedAt
+			for _, c := range row.StatementCaptures {
+				if c.Mode == statement.Mode && c.Scope == statement.Scope {
+					capturedAt = c.KeyCapturedAt
+				}
+			}
+			cases = append(cases, baseCase{statement, "", capturedAt})
 		}
 		for _, m := range row.SQLModes {
 			cases = append(cases, baseCase{Statement{Mode: m.Mode, Scope: Transaction}, m.Function, m.KeyCapturedAt})
@@ -408,6 +426,14 @@ func checkBaseTake(t *testing.T, pool *pgxpool.Pool, row *Row, statement Stateme
 			must(t, err)
 			if !rows.Next() {
 				t.Fatalf("owner lock returned no row: %v", rows.Err())
+			}
+			rows.Close()
+			must(t, rows.Err())
+		case take.firstRefused:
+			rows, err := take.Query(ctx, q)
+			must(t, err)
+			if rows.Next() {
+				t.Fatalf("an uncontended try of several keys answered a refused key: %v", rows.RawValues())
 			}
 			rows.Close()
 			must(t, rows.Err())

@@ -26,7 +26,7 @@ go_library(
 
 go_test(
     name = "memoryguard_test",
-    timeout = "long",  # keep
+    timeout = "moderate",  # longest passing run in CI 2026-12-13 to 18: 68.5 s
     srcs = [
         "aftergiveup_test.go",
         "agent_test.go",
@@ -40,6 +40,7 @@ go_test(
         "memoryguard_test.go",
         "processes_test.go",
         "wake_linux_test.go",
+        "warmup_test.go",
     ],
     data = glob(["testdata/**"]),
     deadline = 900,  # keep

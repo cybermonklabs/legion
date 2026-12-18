@@ -30,7 +30,9 @@ So no other transaction can hold that key, and a take of it never waits.
 
 A try never waits either.
 Neither a try nor a take of a created class orders anything before what it took, so neither adds an edge into its class.
+So a move between equal neighbours, which tries the `issue-rank` key of each of its projects after its owner locks (`boardrank.TryRankKeys`), adds no edge from an owner lock into `issue-rank`, and `issue-rank` keeps its place in the order.
 A class that either one took orders the takes after it, as any held class does.
+The search items worker's batch tries the `duty-lease` key for its transaction alone (`duty.TryTransactionLease`, the row's transaction-scoped try), and then takes `search-items` in that transaction, so `duty-lease` stands before `search-items`.
 
 The recorder sees the holds of one connection.
 So a wait between two connections, through a row lock or a pool, is not in the graph.
@@ -93,6 +95,7 @@ The published order is `Order`, which `TestTheREADMEStatesThePublishedOrder` (`o
 - `delivery-session-groups`
 - `delivery-change-log`
 - `legion-observations`
+- `duty-lease`
 - `search-items`
 - `github-snippet-cache`
 - `search-index-build`
@@ -100,9 +103,10 @@ The published order is `Order`, which `TestTheREADMEStatesThePublishedOrder` (`o
 - `meaning-vector-partition`
 - `merge-window-post-budget`
 - `merge-bot-staging-start`
+- `ci-merged-head`
 - `search-coverage-counts`
 - `files-backfill`
-- `duty-lease`
+- `hnsw-freeze-work`
 - `process-registry`
 - `build-announce`
 - `meaning-vectors-owner`

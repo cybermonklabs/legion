@@ -10,8 +10,9 @@ package main
 // that the caller holds a credential this listener trusts, so a request under either names its
 // own session in its body and is believed; a broker token names the session the broker issued it
 // to, so a write that acts as a session is held to that one (sessionNotBound), and the Legion agent
-// registry's writes, which the daemon makes under a bearer, are refused to it
-// (registryWriteBySession). A session that presents the daemon's bearer instead is not refused.
+// registry's writes, which the daemon makes under a bearer or its own broker token, are refused to
+// every other broker token (registryWriteRule). A session that presents the daemon's bearer
+// instead is not refused.
 
 import (
 	"bufio"
@@ -33,6 +34,8 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/legionclaim"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/ratelimit"
 	"github.com/sjawhar/envoy/internal/redact"
@@ -189,6 +192,9 @@ var errBrokerTokensStarting = errors.New("the listener is still opening the stor
 type brokerTokens struct {
 	config   listenerBrokerConfig
 	verifier atomic.Pointer[ciphertoken.Verifier]
+	// logger is where the verifier logs (ciphertoken.Options.Logger): main sets the listener's
+	// own; nil, as newBrokerTokens leaves it, is slog.Default().
+	logger *slog.Logger
 }
 
 // newBrokerTokens is the credential config names, or nil when it names none.
@@ -303,6 +309,7 @@ func (b *brokerTokens) open(ctx context.Context, conn *nats.Conn, replicas int, 
 		// bounds nothing. Everywhere else the connection is what is left, which is right for a
 		// listener reached directly.
 		Address: listenerSourceAddress,
+		Logger:  b.logger,
 	})
 	if err != nil {
 		return fmt.Errorf("%s: %w", EnvBrokerURL, err)
@@ -392,7 +399,7 @@ func listenerSourceAddress(r *http.Request) string {
 // 'iat' plus ciphertoken.ProofLifespan plus that skew, so a proof recorded now can be presented
 // again for at most two skews and a lifespan from this moment, whatever its 'iat'. The extra
 // minute covers the skew between the listener that recorded it and the one that reads it, as the
-// margin on Dispatch's own record of the same thing does (store.jtiRetentionMargin).
+// margin on Dispatch's own record of the same thing does (dpopreplay.jtiRetentionMargin).
 //
 // It is the bucket's TTL rather than a per-key one because every key means the same thing and
 // lives the same span: nothing reads a record back, so a key whose window has passed says
@@ -406,6 +413,28 @@ const spentProofRetention = 2*ciphertoken.ProofClockSkew + ciphertoken.ProofLife
 // memory would make a replica's first sight of a proof its first.
 type spentProofs struct {
 	kv bus.KeyValue
+	// clock times the bound of each create (spentProofCreateBound). It is nil in production, where
+	// the create is timed on the wall clock; a test hands a clocktest.Fake.
+	clock clock.Timeouts
+}
+
+// spentProofCreateBound is how long one presentation waits for its proof's create, from when the
+// check reaches it: the route budget this listener runs with (listenerSendRequestBudget, 3.5 s
+// in production). The check runs before any route budget starts, on a request that would
+// otherwise carry no deadline at all, and the bucket handle bounds a call with none by the client's
+// request wait (10 s), past the 5 s the client gives each attempt (contracts.ListenerCallTimeout).
+// With this bound the create gives the 503 a check that could not run gets (refuseBrokerToken's
+// check_failed, Retry-After: 1), which the client sends again with a fresh proof, inside its
+// attempt wherever the broker's introspection, which the check makes first under a 5 s bound of
+// its own (ciphertoken's HTTP client), answered in the 1.5 s the attempt has left: rather than a
+// request the client gave up on and retries while the listener still waits for the bucket.
+func spentProofCreateBound() time.Duration { return listenerSendRequestBudget }
+
+func (s spentProofs) clk() clock.Timeouts {
+	if s.clock == nil {
+		return clock.Real()
+	}
+	return s.clock
 }
 
 // CheckAndSetDPoPProofUsed records a proof as spent and reports whether it already was, which the
@@ -440,14 +469,17 @@ type spentProofs struct {
 func (s spentProofs) CheckAndSetDPoPProofUsed(ctx context.Context, jti, _, _, _, htu string, _ time.Time) (bool, error) {
 	sum := sha256.Sum256([]byte(jti + "\x00" + htu))
 	key := hex.EncodeToString(sum[:])
-	// BoundedOn ends the wait with the request, or with the connection the create went out on, as
+	// The create is bounded by spentProofCreateBound, timed from here, within ctx, the request's.
+	ctx, cancel := clock.WithShownTimeout(s.clk(), ctx, spentProofCreateBound())
+	defer cancel()
+	// BoundedOn ends the wait with that bound, or with the connection the create went out on, as
 	// the session, interest and role-claim bucket calls a request makes do, and waits within it for
-	// a connection nats.go is reconnecting. The create is sent under the request's context
-	// (bus.KeyValue.CreateWithin), so none of it is sent once the request has ended, while the lag
-	// of a deadline's timer stays under 100 ms: a create that landed after the request answered
-	// would read the proof as spent when its client presents it again after a 503. A create
-	// already on the wire may still land, which is the right way round for a record whose whole
-	// purpose is to be there.
+	// a connection nats.go is reconnecting. The create is sent under that context
+	// (bus.KeyValue.CreateWithin), so none of it is sent once the request or the bound has ended,
+	// while the lag of a deadline's timer stays under 100 ms: a create that landed after the request
+	// answered would read the proof as spent when its client presents it again after a 503. A
+	// create already on the wire may still land, which is the right way round for a record whose
+	// whole purpose is to be there.
 	revision, _, err := bus.BoundedOn(ctx, s.kv, func() (uint64, error) {
 		return s.kv.CreateWithin(ctx, key, nil)
 	})
@@ -645,11 +677,11 @@ func brokerCaller(r *http.Request) (ciphertoken.Caller, bool) {
 //     projects of the same trade, reaches no route.
 //
 // What it lets a daemon do beyond its own session is what the shared bearer it replaces did, and
-// no more: make the clean stop of another session's registration (deleteSessionHandler), and send
-// its notices uncounted by the sender limit (senderLimit.take), since they have no sender. It also
-// takes something away: a daemon's publish gets no recipient count, and costs none
-// (publishHandler), since the daemon reads only the holder of its answer. Each route that reads it
-// says which of the three it is.
+// no more: make the clean stop of another session's registration (deleteSessionHandler), send
+// its notices uncounted by the sender limit (senderLimit.take), since they have no sender, and
+// write its own project's Legion agent registry (registryWriteRule). It also takes something
+// away: a daemon's publish gets no recipient count, and costs none (publishHandler), since the
+// daemon reads only the holder of its answer. Each route that reads it says which of these it is.
 func daemonCaller(r *http.Request) bool {
 	caller, proved := brokerCaller(r)
 	if !proved || !caller.LegionStatus || caller.ProjectScope != ciphertoken.ProjectScopeNamed || len(caller.Projects) != 1 {
@@ -700,10 +732,15 @@ func sessionNotBound(r *http.Request, logger *logging.Logger, session string) st
 	return fmt.Sprintf("this access token acts as session %s, so it may not act as %s", caller.Session, session)
 }
 
-// registryWriteBySession is the refusal a write to the Legion agent registry gets from a
-// credential that names a session: empty when the request presented no broker token, and
-// otherwise the message the route answers 403 with. It logs that refusal where it decides it, one
-// line naming the session and the path and never the token, as sessionNotBound does.
+// registryWriteRule is the rule of a write to the Legion agent registry for the credential
+// the request presented: refusal is empty when the request presented no broker token, or a Legion
+// daemon's own (daemonCaller) whose project has a Legion project token, and otherwise the message
+// the route answers 403 with; project is the Legion project token a daemon's own token may write the
+// entries and answering record of (legionclaim.ProjectToken of its one project), "" for any other
+// credential, which refuseRegistryWrite reads as no project held. A daemon whose project has no
+// Legion project token (one of no letter or digit) is refused: "" would let it write every project's.
+// It logs a refusal where it decides it, one line naming the session and the path and never the
+// token, as sessionNotBound does.
 //
 // The registry's writes - an entry (PUT /v1/legion/agents, PUT /v1/legion/agents/sessions/
 // <session_id>) and a project's answering record (PUT /v1/legion/projects/<legion_project>) -
@@ -712,23 +749,34 @@ func sessionNotBound(r *http.Request, logger *logging.Logger, session string) st
 // to a gone S answered by that daemon instead of stored for S. The daemon writes them under a
 // bearer, the shared token or a service account's OIDC token
 // (packages/daemon/internal/registrywrite sends envoy_token_file's token as Authorization:
-// Bearer), neither of which names a session. A broker token always names one
-// (ciphertoken.Caller.Session), so every broker token is refused here, the token of the very
-// session an entry names included.
+// Bearer), neither of which names a session, or, with no envoy_token_file, under its own broker
+// token, which names the daemon's session legion-daemon:<P> and its one project P. Every other
+// broker token names an agent's or a person's session (ciphertoken.Caller.Session), so it is refused
+// here, the token of the very session an entry names included; and a daemon's own writes only its
+// project's, each route holding the entries and the path to project.
 //
-// That closes the broker token's way in, and no other. Every launch also carries the daemon's
-// Envoy bearer, envoy_token_file's token, as its ENVOY_TOKEN launch secret
+// That closes a session's broker token's way in, and no other. Every launch also carries the
+// daemon's Envoy bearer, envoy_token_file's token, as its ENVOY_TOKEN launch secret
 // (packages/daemon/internal/daemon/launchsecrets.go, launchSecrets), which each runtime hands the
 // agent as a file behind ENVOY_TOKEN_FILE (packages/daemon/internal/runtime/paneenv.go). That
 // bearer names no session, so a session that presents it passes this check and writes the
 // registry as the daemon does.
-func registryWriteBySession(r *http.Request, logger *logging.Logger) string {
+func registryWriteRule(r *http.Request, logger *logging.Logger) (refusal, project string) {
 	caller, ok := brokerCaller(r)
 	if !ok {
-		return ""
+		return "", ""
+	}
+	if daemonCaller(r) {
+		if project := legionclaim.ProjectToken(caller.Projects[0]); project != "" {
+			return "", project
+		}
+		logger.Warn("listener: broker token of a Legion daemon of no Legion project writes the Legion agent registry",
+			slog.String("token_session", caller.Session),
+			slog.String("path", r.URL.Path))
+		return fmt.Sprintf("this access token is the Legion daemon of project %s, which has no Legion project token, so it may not write the Legion agent registry", caller.Projects[0]), ""
 	}
 	logger.Warn("listener: broker token of a session writes the Legion agent registry",
 		slog.String("token_session", caller.Session),
 		slog.String("path", r.URL.Path))
-	return fmt.Sprintf("this access token acts as session %s, and a secrets-broker access token may not write the Legion agent registry", caller.Session)
+	return fmt.Sprintf("this access token acts as session %s, and a secrets-broker access token may not write the Legion agent registry", caller.Session), ""
 }

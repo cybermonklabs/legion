@@ -5,20 +5,11 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/bodybudget"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/verify"
 )
-
-func typeName(value any) string {
-	text, _ := value.(string)
-	return text
-}
-
-func stringValue(value any) string {
-	text, _ := value.(string)
-	return text
-}
 
 // SlackAnswerBudget bounds a Slack event's publishes by default, from the handler's start.
 // Slack retries an event it has no answer to within 3 s. This budget leaves half a second to
@@ -32,7 +23,7 @@ const SlackAnswerBudget = 2500 * time.Millisecond
 // \uXXXX escape, the two come to 480,000 bytes, under half the limit.
 const slackMaxBody = 1 << 20
 
-// SlackRoomWait is the default wait for room in the listener's body budget (BodyBudget).
+// SlackRoomWait is the default wait for room in the listener's body budget (bodybudget.BodyBudget).
 // After it, the handler answers 503, which Slack retries. It leaves 1.5 s of SlackAnswerBudget
 // for the publish.
 const SlackRoomWait = time.Second
@@ -44,7 +35,7 @@ const SlackRoomWait = time.Second
 // (https://docs.slack.dev/reference/events/url_verification). So an event that does not check is
 // a 401, whatever its body holds, and a handler built with an empty secret refuses every event
 // (verify.Slack).
-func SlackHandler(secret string, publisher Publisher, bodies *BodyBudget, opts ...HandlerOption) http.HandlerFunc {
+func SlackHandler(secret string, publisher Publisher, bodies *bodybudget.BodyBudget, opts ...HandlerOption) http.HandlerFunc {
 	waits := webhookWaits(opts)
 	return func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
@@ -53,7 +44,7 @@ func SlackHandler(secret string, publisher Publisher, bodies *BodyBudget, opts .
 		}
 		ctx, cancel := waits.slackAnswerClock.WithTimeout(r.Context(), waits.slackAnswer)
 		defer cancel()
-		body, release, err := bodies.readBody(ctx, w, r, r.Body, slackMaxBody, waits.slackRoom)
+		body, release, err := bodies.ReadBody(ctx, w, r, r.Body, slackMaxBody, waits.slackRoom)
 		defer release()
 		if err != nil {
 			return
@@ -62,17 +53,19 @@ func SlackHandler(secret string, publisher Publisher, bodies *BodyBudget, opts .
 			http.Error(w, "invalid signature", http.StatusUnauthorized)
 			return
 		}
-		var payload map[string]any
-		if err := json.Unmarshal(body, &payload); err != nil {
+		payload, err := contracts.DecodeSlackBody(body)
+		if err != nil {
 			http.Error(w, "invalid json", http.StatusBadRequest)
 			return
 		}
-		if typeName(payload["type"]) == "url_verification" {
+		if payload.Type == "url_verification" {
 			w.Header().Set("Content-Type", "application/json")
-			_ = json.NewEncoder(w).Encode(map[string]any{"challenge": payload["challenge"]})
+			_ = json.NewEncoder(w).Encode(struct {
+				Challenge json.RawMessage `json:"challenge"`
+			}{payload.Challenge})
 			return
 		}
-		if typeName(payload["type"]) == "event_callback" && stringValue(payload["event_id"]) != "" {
+		if payload.Type == "event_callback" && payload.EventID != "" {
 			items := contracts.SlackEnvelopes(contracts.SlackEnvelopeInput{Body: payload, EventID: id.New(), TraceID: id.New()})
 			for _, item := range items {
 				if err := item.Validate(); err != nil {

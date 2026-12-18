@@ -466,15 +466,20 @@ func ReadRecords(dir string) ([]Record, map[string]bool, error) {
 // row that no recorded edge names stands where the code of its writers takes it: an access write
 // takes the approval lock of the person it removes, a group's name and then that group's owner
 // before a project's owner lock (access.LockForAccessWrite, access.PutGroup), and the session
-// owners' lock last (store.RecordReachedProjects); a pull request's head write takes its link-read
-// lock before any owner lock (delivery.UpsertPullRequestHead); the lens catalogue's add takes a
-// kind's lock first in its own transaction (graphstore.AddLensKind); the meaning vectors' owner
-// lock comes after every lock a writer of embeddings holds, since the triggers of that write take
-// it, shared, and the fill's batch only tries it; a merge bot staging's start, the snippet cache's
-// publication, the meaning vector partition's attach and the meaning vector index build take
-// their lock with no other; and the priority members' lock comes after every lock a transaction
-// takes, since the deferred triggers of priority_members and issue_resolved take it at the commit
-// and each boot fill's batch takes no other.
+// owners' lock last (accessrule.RecordReachedProjects); a pull request's head write takes its
+// link-read lock before any owner lock (delivery.UpsertPullRequestHead); the lens catalogue's add
+// takes a kind's lock first in its own transaction (graphstore.AddLensKind); the meaning vectors'
+// owner lock comes after every lock a writer of embeddings holds, since the triggers of that write
+// take it, shared, and the fill's batch only tries it; a merge bot staging's start, the snippet
+// cache's publication, the write of a merged head's kept CI runs, the meaning vector partition's
+// attach and the meaning vector index build take their lock with no other; an HNSW freeze pass
+// tries its work guard under its duty lease, on a connection of its own; the search items worker's
+// batch tries its duty lease for its transaction before the search items lock
+// (store.TryDrainSearchItemsQueue), and every take of a duty lease is a try, which no class orders
+// before it; a move between equal neighbours tries its issue rank keys after its owner locks
+// (boardrank.TryRankKeys), which a try may do, since it waits for nothing; and the priority members'
+// lock comes after every lock a transaction takes, since the deferred triggers of priority_members
+// and issue_resolved take it at the commit and each boot fill's batch takes no other.
 // This package's README.md states it between its order markers
 // (TestTheREADMEStatesThePublishedOrder).
 var Order = []string{
@@ -513,6 +518,7 @@ var Order = []string{
 	DeliverySessionGroups.Name,
 	DeliveryChangeLog.Name,
 	LegionObservations.Name,
+	DutyLease.Name,
 	SearchItems.Name,
 	GitHubSnippetCache.Name,
 	SearchIndexBuild.Name,
@@ -520,9 +526,10 @@ var Order = []string{
 	MeaningVectorPartition.Name,
 	MergeWindowPostBudget.Name,
 	MergeBotStagingStart.Name,
+	CIMergedHead.Name,
 	SearchCoverageCounts.Name,
 	FilesBackfill.Name,
-	DutyLease.Name,
+	HNSWFreezeWork.Name,
 	ProcessRegistry.Name,
 	BuildAnnounce.Name,
 	MeaningVectorsOwner.Name,

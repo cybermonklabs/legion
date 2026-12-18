@@ -44,8 +44,23 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 
-/** The parser, pinned: the module `go install` builds, once per build directory (shfmt). */
-const shfmtModule = "mvdan.cc/sh/v3/cmd/shfmt@v3.14.1";
+/** The parser, pinned: shfmt, the release the shfmt row of .github/ci-tools.yaml names (or its
+ *  shfmt-aarch64 row on arm64). A Bazel target that names the shfmt tool (bazel/tools/defs.bzl)
+ *  gets, in SOURCE_SCAN_SHFMT, the build of the release bazel/tools/shfmt-module/go.mod pins, which
+ *  the scan holds to the row's release, read with .github/scripts/ci-tools.sh; anywhere else
+ *  .github/scripts/fetch-ci-tool.sh fetches the row's release once per directory and holds it to
+ *  the row's sha256. */
+const shfmtRow = process.arch === "arm64" ? "shfmt-aarch64" : "shfmt";
+const fetchCiTool = join(
+  import.meta.dir,
+  "..",
+  "..",
+  "..",
+  ".github",
+  "scripts",
+  "fetch-ci-tool.sh"
+);
+const ciTools = join(dirname(fetchCiTool), "ci-tools.sh");
 
 /** What the scan found. */
 export interface SourceScan {
@@ -279,50 +294,84 @@ const escapeShape = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/g
  *  lone `[`, the test command, is a word. */
 const isGlob = (text: string): boolean => /[*?]|\[[^\]]+\]/.test(text);
 
-/** The directory a caller has the parser built in (buildShfmtIn), or undefined for one the scan
- *  makes itself. */
+/** The directory a caller has the parser fetched into (fetchShfmtIn), or undefined for one the
+ *  scan makes itself. */
 let shfmtHome: string | undefined;
 let shfmtPath: string | undefined;
 
-/** Has the parser built in `directory`, which the caller made and removes, from the next parse
- *  on; undefined gives it back a directory of the scan's own. A bun test file gives its own
+/** Has the parser fetched into `directory`, which the caller made and removes, from the next
+ *  parse on; undefined gives it back a directory of the scan's own. A bun test file gives its own
  *  temporaryDirectory in a beforeAll and undefined in an afterAll: bun test runs no `exit`
  *  handler, so a directory of the scan's own would outlive the run. */
-export function buildShfmtIn(directory: string | undefined): void {
+export function fetchShfmtIn(directory: string | undefined): void {
   shfmtHome = directory;
 }
 
-/** The shfmt binary, built with `go install` in the caller's directory (buildShfmtIn) or in a
- *  directory of the scan's own, which the process's exit removes. It is built again where that
- *  directory has changed or the binary is gone, as the next file of a bun process finds once the
- *  first file's afterAll has removed its directory. Throws, naming the build, when it cannot be
- *  built: the scan cannot read shell without it, and must not pass over it. A directory of the
- *  scan's own is removed before that throw. */
+/** The release the shfmt row of .github/ci-tools.yaml for this machine pins, as `shfmt --version`
+ *  prints it (v3.14.1), read with ci-tools.sh's ci_tools_field, which reads CI_TOOLS_MANIFEST where
+ *  it is set. Throws, naming the read, when the row cannot be read. */
+function shfmtRowRelease(): string {
+  const args = ["-c", '. "$1" && ci_tools_field "$2" version', "_", ciTools, shfmtRow];
+  const read = spawnSync("bash", args, { encoding: "utf8", timeout: 30_000 });
+  const version = (read.stdout ?? "").trim();
+  if (read.error !== undefined || read.status !== 0 || version === "") {
+    const how =
+      read.error !== undefined
+        ? `could not run (${read.error.message})`
+        : `exited ${read.status}: ${(read.stderr ?? "").trim()}`;
+    throw new Error(
+      `the source scan cannot parse shell: the ${shfmtRow} row of .github/ci-tools.yaml could not be read with ${ciTools}: ${how}`
+    );
+  }
+  return `v${version}`;
+}
+
+/** The shfmt binary: the one SOURCE_SCAN_SHFMT names, a Bazel target's declared build
+ *  (bazel/tools/defs.bzl's shfmt tool), which must print the release the shfmt row pins
+ *  (shfmtRowRelease); else one fetched with .github/scripts/fetch-ci-tool.sh into the caller's
+ *  directory (fetchShfmtIn) or into a directory of the scan's own, which the process's exit
+ *  removes. It is fetched again where that directory has changed or the binary is gone, as the
+ *  next file of a bun process finds once the first file's afterAll has removed its directory.
+ *  Throws, naming the check or the fetch, when it has none: the scan cannot read shell without it,
+ *  and must not pass over it. A directory of the scan's own is removed before that throw. */
 function shfmt(): string {
+  const declared = process.env.SOURCE_SCAN_SHFMT ?? "";
+  if (declared !== "") {
+    if (shfmtPath === declared) return declared;
+    const release = shfmtRowRelease();
+    const said = spawnSync(declared, ["--version"], { encoding: "utf8", timeout: 30_000 });
+    const printed = (said.stdout ?? "").trim();
+    if (said.error !== undefined || said.status !== 0 || printed !== release) {
+      throw new Error(
+        `the source scan cannot parse shell: SOURCE_SCAN_SHFMT=${declared} printed ${JSON.stringify(printed)} for --version, not ${release}, the release the ${shfmtRow} row of .github/ci-tools.yaml pins`
+      );
+    }
+    shfmtPath = declared;
+    return declared;
+  }
   if (
     shfmtPath !== undefined &&
     (shfmtHome === undefined || dirname(shfmtPath) === shfmtHome) &&
     existsSync(shfmtPath)
   )
     return shfmtPath;
-  const go = process.env.SOURCE_SCAN_GO ?? "go";
   const own = shfmtHome === undefined;
   const bin = shfmtHome ?? mkdtempSync(join(tmpdir(), "source-scan-shfmt-"));
   if (own) process.on("exit", () => rmSync(bin, { recursive: true, force: true }));
-  const built = spawnSync(go, ["install", shfmtModule], {
-    env: { ...process.env, GOBIN: bin, GOTOOLCHAIN: "local", GOFLAGS: "" },
-    encoding: "utf8",
-    timeout: 150_000,
-  });
-  if (built.error !== undefined || built.status !== 0) {
+  const out = join(bin, "shfmt");
+  const args = ["shfmt", out];
+  const fetched = spawnSync(fetchCiTool, args, { encoding: "utf8", timeout: 150_000 });
+  if (fetched.error !== undefined || fetched.status !== 0) {
     if (own) rmSync(bin, { recursive: true, force: true });
     const how =
-      built.error !== undefined
-        ? `could not run (${built.error.message})`
-        : `exited ${built.status}: ${built.stderr.trim()}`;
-    throw new Error(`the source scan cannot parse shell: \`${go} install ${shfmtModule}\` ${how}`);
+      fetched.error !== undefined
+        ? `could not run (${fetched.error.message})`
+        : `exited ${fetched.status}: ${fetched.stderr.trim()}`;
+    throw new Error(
+      `the source scan cannot parse shell: \`${[fetchCiTool, ...args].join(" ")}\` ${how}`
+    );
   }
-  shfmtPath = join(bin, "shfmt");
+  shfmtPath = out;
   return shfmtPath;
 }
 

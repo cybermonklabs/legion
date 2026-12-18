@@ -19,6 +19,7 @@ import (
 	"testing/fstest"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -30,15 +31,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/migrationid"
 )
-
-func testDatabaseURL(t *testing.T) string {
-	t.Helper()
-	databaseURL := os.Getenv("DISPATCH_TEST_DATABASE_URL")
-	if databaseURL == "" {
-		t.Skip("DISPATCH_TEST_DATABASE_URL must be set to run Postgres store tests")
-	}
-	return databaseURL
-}
 
 // openTestStore returns a store on a database of the test's own at the newest schema, dropped
 // when the test ends: a copy of the newest template (openMigratedTestStore(t, latestVersion)). A
@@ -229,7 +221,7 @@ func TestOpenRefusesAConnectionStringThatSetsThePoolSize(t *testing.T) {
 
 	// A test budget still refuses the parameter, naming its selected shared ceiling rather than
 	// production's size.
-	const budget = 20
+	budget := MinBudget()
 	scaled, err := ScaledPoolSizes(budget)
 	if err != nil {
 		t.Fatal(err)
@@ -318,6 +310,7 @@ func TestMigrateCreatesEmptySchemaAndIsIdempotent(t *testing.T) {
 		"reference_excerpt_owed",
 		"server_process_excerpts_owed_by_document",
 		"server_process_keyword_spec_vectors",
+		"server_process_rank_lock_order",
 		"events",
 		"event_horizon",
 		"user_issue_state",
@@ -613,12 +606,19 @@ func TestEveryMigrationFileIsEmbedded(t *testing.T) {
 }
 
 // The runner's textual reading of which tables a migration touches is held to the real set: every
-// name it finds is a table the set itself creates.
+// name it finds is a table the set itself creates, or one of handMadeTables.
 func TestTouchedTablesOfEveryMigrationAreTablesTheSetCreates(t *testing.T) {
 	t.Parallel()
-	if err := pgmigratetest.CheckTouchedTablesAreKnown(migrationFiles, "migrations"); err != nil {
+	if err := pgmigratetest.CheckTouchedTablesAreKnown(migrationFiles, "migrations", handMadeTables...); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// handMadeTables are the tables a deployment's database held that a person made by hand and no
+// migration made, each named by the migration that drops it.
+var handMadeTables = []string{
+	// 20261217054951_drop_user_threads_readthrough_bak: a copy of three columns of user_threads.
+	"user_threads_readthrough_bak_20261105",
 }
 
 // The runner's first lock of every real migration, applied in order to an empty database, takes
@@ -1135,9 +1135,8 @@ func TestMigratePrepareVersionTableBoundsItsAlterLock(t *testing.T) {
 			movePastEveryPause(t, fake)
 			err := testwait.Receive(t, "prepareVersionTable to give up after its last attempt", prepared)
 			waited := waitedSince(t, store, began)
-			var pgErr *pgconn.PgError
-			if !errors.As(err, &pgErr) || pgErr.Code != "55P03" || !strings.Contains(err.Error(), fmt.Sprintf("after %d attempts", threeAttemptCount)) {
-				t.Fatalf("prepareVersionTable returned %v %v after its first wait for the lock began, on the database's clock; want a lock-timeout error (SQLSTATE 55P03) after %d attempts: the alter was not bounded", err, waited, threeAttemptCount)
+			if !ReadSQLState(err).Is(pgerrcode.LockNotAvailable) || !strings.Contains(err.Error(), fmt.Sprintf("after %d attempts", threeAttemptCount)) {
+				t.Fatalf("prepareVersionTable returned %v %v after its first wait for the lock began, on the database's clock; want a lock-timeout error (SQLSTATE %s) after %d attempts: the alter was not bounded", err, waited, pgerrcode.LockNotAvailable, threeAttemptCount)
 			}
 			if pgmigrate.IsRefusal(err) {
 				t.Errorf("prepareVersionTable = %v; a lock timeout reads as a refusal of the recorded rows", err)
@@ -1374,7 +1373,7 @@ func openMigratedTestStore(t *testing.T, version int) *Store {
 	t.Helper()
 	admin := adminDatabaseURL(t)
 	template := migratedTemplates.template(t, admin, version)
-	return openDatabaseCopy(t, admin, "dispatch_test_"+randomDatabaseSuffix(t), template)
+	return openTemplateCopy(t, admin, template)
 }
 
 // adminDatabaseURL is DISPATCH_TEST_DATABASE_URL with its path set to the postgres database,
@@ -1385,7 +1384,7 @@ func openMigratedTestStore(t *testing.T, version int) *Store {
 // rather than after pgx's own two minutes or never.
 func adminDatabaseURL(t *testing.T) url.URL {
 	t.Helper()
-	admin, err := url.Parse(testdb.WithConnectDeadline(t, testDatabaseURL(t)))
+	admin, err := url.Parse(testdb.WithConnectDeadline(t, testdb.SkipWithoutServer(t)))
 	if err != nil {
 		// url.Parse's error, and the error it wraps, can quote the URL's password, so none of it is printed.
 		t.Fatal("the test database URL does not parse")
@@ -1516,6 +1515,13 @@ func copyOfTemplate(t *testing.T, admin url.URL, name, template string) string {
 	return databaseOn(admin, name)
 }
 
+// openTemplateCopy is openDatabaseCopy of template under a name of the test's own,
+// dispatch_test_<random>.
+func openTemplateCopy(t *testing.T, admin url.URL, template string) *Store {
+	t.Helper()
+	return openDatabaseCopy(t, admin, "dispatch_test_"+randomDatabaseSuffix(t), template)
+}
+
 // databaseOn is the server admin names with its path set to database.
 func databaseOn(admin url.URL, database string) string {
 	admin.Path = "/" + database
@@ -1566,7 +1572,9 @@ func TestMain(m *testing.M) {
 	}
 	advisorystore.RecordTo(os.Getenv(advisorystore.RecordEnv))
 	code := m.Run()
-	if admin, err := url.Parse(os.Getenv("DISPATCH_TEST_DATABASE_URL")); err == nil {
+	if raw, set, err := testdb.Server(); set && err == nil {
+		// testdb.Server refused a URL that does not parse.
+		admin, _ := url.Parse(raw)
 		admin.Path = "/postgres"
 		// Each template the drop failed on is a line of its own.
 		if err := migratedTemplates.dropAll(*admin); err != nil {
@@ -2005,9 +2013,9 @@ func TestMigrate0053RefusesAnApprovalOnAnyAskButAnApprovalAsk(t *testing.T) {
 				}
 				return
 			}
-			var refusal *pgconn.PgError
-			if !errors.As(err, &refusal) || refusal.Code != "23514" || refusal.ConstraintName != "asks_approval_kind_check" {
-				t.Fatalf("insert error = %v, want SQLSTATE 23514 naming asks_approval_kind_check", err)
+			state := ReadSQLState(err)
+			if !state.Is(pgerrcode.CheckViolation) || state.PgError().ConstraintName != "asks_approval_kind_check" {
+				t.Fatalf("insert error = %v, want SQLSTATE %s naming asks_approval_kind_check", err, pgerrcode.CheckViolation)
 			}
 		})
 	}

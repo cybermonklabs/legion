@@ -21,15 +21,18 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/config"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/prclose"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/logtest"
@@ -286,8 +289,9 @@ func rumTestOriginReachesOnlyTheForward(t *testing.T) {
 
 func assertRUMDisabled(t *testing.T, env settingValues, values map[string]string, missing []string, unsupported string) {
 	t.Helper()
-	var logged cmdtest.LockedBuffer
-	restore := logtest.Swap(t, slog.NewJSONHandler(&logged, nil))
+	logged := &logtest.Recorder{}
+	restore := logtest.Swap(t, logged)
+	slog.Info("unrelated background record")
 	boot, err := resolveBootConfig(env)
 	restore()
 	if err != nil || boot.RUM != nil {
@@ -296,26 +300,53 @@ func assertRUMDisabled(t *testing.T, env settingValues, values map[string]string
 	if rumShell(t, boot) != rumShellHTML {
 		t.Error("the dashboard must serve the original shell with RUM disabled")
 	}
-	output := logged.String()
+	records := logged.Records()
 	for name, value := range values {
-		if value := strings.TrimSpace(value); value != "" && strings.Contains(output, value) {
-			t.Errorf("startup warning exposed the value of %s", name)
+		value = strings.TrimSpace(value)
+		if value == "" {
+			continue
+		}
+		for _, record := range records {
+			if strings.Contains(record.Message, value) {
+				t.Errorf("startup warning exposed the value of %s", name)
+			}
+			record.Attrs(func(attribute slog.Attr) bool {
+				if strings.Contains(attribute.Key, value) || strings.Contains(attribute.Value.Resolve().String(), value) {
+					t.Errorf("startup warning exposed the value of %s", name)
+				}
+				return true
+			})
 		}
 	}
-	lines := logtest.JSONLines(t, output)
+	var warnings []slog.Record
+	for _, record := range records {
+		if record.Message == "dispatch: browser RUM disabled" {
+			warnings = append(warnings, record)
+		}
+	}
 	if len(missing) == 0 && unsupported == "" {
-		if len(lines) != 0 {
+		if len(warnings) != 0 {
 			t.Error("boot logged a warning with no RUM settings or override")
 		}
 		return
 	}
-	if len(lines) != 1 || lines[0][slog.LevelKey] != slog.LevelWarn.String() {
-		t.Fatalf("boot logged %d lines, want one warning", len(lines))
+	if len(warnings) != 1 || warnings[0].Level != slog.LevelWarn {
+		t.Fatalf("boot logged %d RUM records, want one warning", len(warnings))
 	}
-	if got, _ := lines[0]["missing"].(string); got != strings.Join(missing, ", ") {
+	var loggedMissing, loggedUnsupported string
+	warnings[0].Attrs(func(attribute slog.Attr) bool {
+		switch attribute.Key {
+		case "missing":
+			loggedMissing = attribute.Value.String()
+		case "unsupported":
+			loggedUnsupported = attribute.Value.String()
+		}
+		return true
+	})
+	if loggedMissing != strings.Join(missing, ", ") {
 		t.Errorf("the warning did not list exactly these missing settings: %v", missing)
 	}
-	if got, _ := lines[0]["unsupported"].(string); got != unsupported {
+	if loggedUnsupported != unsupported {
 		t.Errorf("the warning did not identify the unsupported setting %q", unsupported)
 	}
 }
@@ -459,19 +490,24 @@ var testSigningKey = auth.SingleSigningKey("signing-key")
 // is testSigningKey and the session store holds every session at generation 0 (currentSessions)
 // unless the case gives its own, as a case of a key rotation or of a sign-out's generation does. A
 // case that gives no document service (built.Docs) gets one over the router's store, event broker,
-// identity and server URL, which is shut down once t ends.
+// identity and server URL, which is shut down once t ends. The identity and the router share one
+// identity cache, as main's do: built.IdentityCache where the case gives one on a clock it moves
+// (signInRouterOn), and otherwise one on the real clock, as main builds it.
 func appContextFor(t testing.TB, boot bootConfig, built routes.AppContextOptions) (*routes.AppContext, error) {
 	t.Helper()
 	if built.SigningKey.Empty() {
 		built.SigningKey = testSigningKey
 	}
 	if built.People == nil {
-		built.People = store.NewPgPeopleStore(nil, built.SigningKey, nil)
+		built.People = peoplestore.NewPgPeopleStore(nil, built.SigningKey, nil)
 	}
 	if built.Sessions == nil {
 		built.Sessions = currentSessions{}
 	}
-	built.Identity = requestIdentityFor(boot, built.SigningKey, built.People, built.Sessions, built.SignIn)
+	if built.IdentityCache == nil {
+		built.IdentityCache = identity.NewCache(clock.Real())
+	}
+	built.Identity = requestIdentityFor(boot, built.SigningKey, built.People, built.Sessions, built.SignIn, built.IdentityCache)
 	options := appContextOptions(boot, built)
 	if options.Docs == nil {
 		if options.Events == nil {
@@ -493,7 +529,7 @@ func appContextFor(t testing.TB, boot bootConfig, built routes.AppContextOptions
 // test can date a confirmation back in SQL (ageConfirmation): the store dates every confirmation
 // by the database's clock.
 type testPeople struct {
-	*store.PgPeopleStore
+	*peoplestore.PgPeopleStore
 	pool *store.Pool
 }
 
@@ -502,7 +538,7 @@ type testPeople struct {
 func peopleStore(t *testing.T) testPeople {
 	t.Helper()
 	pool := storetest.Open(t).Pool
-	return testPeople{PgPeopleStore: store.NewPgPeopleStore(pool, testSigningKey, nil), pool: pool}
+	return testPeople{PgPeopleStore: peoplestore.NewPgPeopleStore(pool, testSigningKey, nil), pool: pool}
 }
 
 // currentSessions is a session store holding every login's session at generation 0, as a fresh
@@ -554,11 +590,20 @@ func signInPool(t *testing.T, clientID, clientSecret string) *oidctest.Issuer {
 // event log's head GET /auth/whoami answers.
 func signInRouter(t *testing.T, boot bootConfig, people auth.PeopleStore) http.Handler {
 	t.Helper()
+	return signInRouterOn(t, boot, people, nil)
+}
+
+// signInRouterOn is signInRouter whose identity and router keep their entries in cache, a case's
+// own on a clock it moves, so a case that dates a confirmation back by SQL can also move the cache
+// past the entry the confirmation's last read kept (identity.IdentityCacheTTL): what the hour that
+// dating stands for would do. A nil cache is one on the real clock, as main builds it.
+func signInRouterOn(t *testing.T, boot bootConfig, people auth.PeopleStore, cache *identity.Cache) http.Handler {
+	t.Helper()
 	flow := signInFlow(boot)
 	if flow == nil {
 		t.Fatalf("boot configures no sign-in pool: %+v", boot)
 	}
-	return routerFor(t, boot, routes.AppContextOptions{SignIn: flow, People: people, Store: storetest.Open(t)})
+	return routerFor(t, boot, routes.AppContextOptions{SignIn: flow, People: people, Store: storetest.Open(t), IdentityCache: cache})
 }
 
 // startSignIn answers GET /auth/start from handler: the redirect to the pool's authorization

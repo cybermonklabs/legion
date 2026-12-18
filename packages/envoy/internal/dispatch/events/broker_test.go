@@ -138,6 +138,28 @@ func TestQuietSeparatesAnAgentsActivityFromBookkeeping(t *testing.T) {
 			event: model.Event{Type: "artifact.version", Actor: agent, Payload: map[string]any{"version": map[string]any{"named": true}}},
 			quiet: false,
 		},
+		// A check state a release that withheld check.state_changed stored before the settler
+		// started is quiet; a change of a check's state is not.
+		{
+			name:  "a check state of the backlog",
+			event: model.Event{Type: model.CheckStateChangedEventType, Actor: model.CheckStatesActor, Payload: model.CheckStateChangedEventPayload{Issue: "T-1", Quiet: true}},
+			quiet: true,
+		},
+		{
+			name:  "that check state as the outbox scanned it",
+			event: model.Event{Type: model.CheckStateChangedEventType, Actor: model.CheckStatesActor, Payload: map[string]any{"issue": "T-1", "quiet": true}},
+			quiet: true,
+		},
+		{
+			name:  "a change of a check's state",
+			event: model.Event{Type: model.CheckStateChangedEventType, Actor: model.CheckStatesActor, Payload: model.CheckStateChangedEventPayload{Issue: "T-1"}},
+			quiet: false,
+		},
+		{
+			name:  "that change as the outbox scanned it",
+			event: model.Event{Type: model.CheckStateChangedEventType, Actor: model.CheckStatesActor, Payload: map[string]any{"issue": "T-1"}},
+			quiet: false,
+		},
 	}
 	for _, resolved := range []struct {
 		changed []string

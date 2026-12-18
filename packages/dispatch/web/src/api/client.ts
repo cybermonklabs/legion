@@ -926,6 +926,13 @@ export function askSnoozeRequest(id: string, snoozedUntil: string) {
   );
 }
 
+/** `PUT /api/v1/asks/{id}/agreement`: the reader's Agree mark on one answer of an ask, named by
+ *  its event id, set (`agreed: true`) or taken off (`agreed: false`). Dispatch takes it only on
+ *  the ask's current answer (`setAgreement`). */
+export function agreementRequest(askId: string, input: Body<"/api/v1/asks/{id}/agreement", "put">) {
+  return writeRequest("put", "/api/v1/asks/{id}/agreement", { id: askId }, input);
+}
+
 /** `DELETE /api/v1/me/asks/{id}/snooze`: bring a snoozed row back now (`unsnoozeAsk`). */
 export function askUnsnoozeRequest(id: string) {
   return writeRequest("delete", "/api/v1/me/asks/{id}/snooze", { id });
@@ -2107,6 +2114,13 @@ export class DispatchApiClient {
     return this.read("/api/v1/me/answers", {}, page);
   }
 
+  /** `GET /api/v1/me/agreements`: the reader's own Agree marks on the asks `ask` names, newest
+   *  mark first, each with whether the answer it endorses is still its ask's current one and the
+   *  answer that replaced it. Needs the `person` scope. */
+  listMyAgreements(query: Query<"/api/v1/me/agreements", "get">) {
+    return this.read("/api/v1/me/agreements", {}, query);
+  }
+
   /** `GET /api/v1/people/{login}/nodes`: one person's page — what they wrote and what reached
    *  them, newest first, one page at a time. Needs the `person` scope. */
   listPersonNodes(login: string, page: Query<"/api/v1/people/{login}/nodes", "get">) {
@@ -2399,8 +2413,7 @@ export class DispatchApiClient {
    *  no handoff of the issue, and `left`, the ids the answer stopped before so as to stay within
    *  `HANDOFF_BODIES_MAX_BYTES`, for a later call. The first id is always answered. At most
    *  `HANDOFF_BODIES_MAX_IDS` ids, each a whole uuid named once: past that the server answers
-   *  `400 INVALID_QUERY`. Each entry carries the trees of its body's texts (`field_trees`), but a
-   *  first entry whose trees would pass the limit, which this page then reads itself. */
+   *  `400 INVALID_QUERY`. Each entry carries the trees of its body's texts (`field_trees`). */
   getHandoffBodies(key: string, ids: readonly string[]) {
     return this.read("/api/v1/issues/{key}/handoffs/bodies", { key }, { ids: [...ids].join(",") });
   }

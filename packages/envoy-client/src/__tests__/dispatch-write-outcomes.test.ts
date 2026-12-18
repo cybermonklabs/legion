@@ -36,6 +36,7 @@ import {
   IDEMPOTENCY_KEY_REUSED,
   TEXT_REFUSAL_HEADER,
 } from "@legion/contracts";
+import { TEST_LONG_GUARD_MS } from "../../test/command-guards";
 import { hang } from "../../test/keyed-layer";
 import { routeAnswer } from "../../test/route-answers";
 import type { RequestCredential } from "../bearer";
@@ -45,6 +46,7 @@ import {
   DispatchWriteLandedError,
   type DispatchWriteRetry,
   DispatchWriteUnsettledError,
+  tokenNotChecked,
   writeOutcomeUnknown,
 } from "../dispatch-http";
 
@@ -620,6 +622,22 @@ const KINDS: readonly Kind[] = [
       ),
   },
   {
+    // Dispatch's own DPoP proof store did not record the proof (`brokerTokenActor`): a 503 made
+    // before any handler ran, so nothing of the write was stored, as `503 BROKER_UNAVAILABLE`.
+    // Dispatch sends it with `Retry-After: 1`, which this harness leaves out: its clock moves by
+    // the client's pauses alone (`LIMITS`), and the row is about the code.
+    name: "503 PROOF_STORE_UNAVAILABLE",
+    role: "repeatable",
+    at: "attempt",
+    own: { as: "refusal", status: 503 },
+    respond: () =>
+      refused(
+        503,
+        "PROOF_STORE_UNAVAILABLE",
+        "Dispatch's DPoP proof store could not record this request's proof, so the request did nothing; try again in a second"
+      ),
+  },
+  {
     name: "503 echoed",
     role: "repeatable",
     at: "attempt",
@@ -1154,6 +1172,24 @@ test("every (state, event) pair goes as the rule says", async () => {
   expect([...findings].slice(0, 40)).toEqual([]);
 });
 
+// Dispatch's two 503s of its check of a broker token that judged nothing, before any handler ran:
+// the broker's and its own proof store's. A write turned away by either, and then out of time,
+// ends with that answer as a check that judged no token (`tokenNotChecked`), never as a write that
+// may have stored (`writeOutcomeUnknown`).
+test.each([kind("503 BROKER_UNAVAILABLE"), kind("503 PROOF_STORE_UNAVAILABLE")])(
+  "a write turned away $name judged no token and stored nothing",
+  async (answer) => {
+    const { run, error } = await drive([answer, kind("deadline")]);
+
+    expect(run.keys).toHaveLength(1);
+    expect({
+      code: (error as DispatchServiceError | undefined)?.code,
+      checked: tokenNotChecked(error),
+      unknown: writeOutcomeUnknown(error),
+    }).toEqual({ code: answer.name.slice("503 ".length), checked: true, unknown: false });
+  }
+);
+
 test("a replayed handler 403 after a possibly landed answer settles as its refusal", async () => {
   const { run, error } = await drive([
     kind("201 body broken"),
@@ -1336,28 +1372,34 @@ const ENDINGS: readonly Kind[] = [
   kind("stop"),
 ];
 
-test("every sequence of events up to the client's limits goes as the rule says", async () => {
-  const findings = new Set<string>();
-  let runs = 0;
-  let longest = 0;
-  const explore = async (prefix: readonly Kind[]): Promise<void> => {
-    const { run, findings: found } = await judge(prefix);
-    runs += 1;
-    longest = Math.max(longest, run.consumed.length);
-    for (const one of found) findings.add(one);
-    if (!run.wantedMore || found.length > 0) return;
-    for (const [index, choices] of ASKING_AGAIN.entries()) {
-      const pick = choices[(prefix.length + index) % choices.length] as Kind;
-      await explore([...prefix, pick]);
-    }
-    for (const ending of ENDINGS) {
-      const { findings: endFound } = await judge([...prefix, ending]);
+// More than a thousand sequences, each run against the client (16,383 ms under package.json's
+// calibrated load), so the row takes test:long's guard of its own and a bare `bun test` holds it.
+test(
+  "every sequence of events up to the client's limits goes as the rule says",
+  async () => {
+    const findings = new Set<string>();
+    let runs = 0;
+    let longest = 0;
+    const explore = async (prefix: readonly Kind[]): Promise<void> => {
+      const { run, findings: found } = await judge(prefix);
       runs += 1;
-      for (const one of endFound) findings.add(one);
-    }
-  };
-  await explore([]);
-  expect(runs).toBeGreaterThan(1_000);
-  expect(longest).toBeGreaterThan(5);
-  expect([...findings].slice(0, 40)).toEqual([]);
-});
+      longest = Math.max(longest, run.consumed.length);
+      for (const one of found) findings.add(one);
+      if (!run.wantedMore || found.length > 0) return;
+      for (const [index, choices] of ASKING_AGAIN.entries()) {
+        const pick = choices[(prefix.length + index) % choices.length] as Kind;
+        await explore([...prefix, pick]);
+      }
+      for (const ending of ENDINGS) {
+        const { findings: endFound } = await judge([...prefix, ending]);
+        runs += 1;
+        for (const one of endFound) findings.add(one);
+      }
+    };
+    await explore([]);
+    expect(runs).toBeGreaterThan(1_000);
+    expect(longest).toBeGreaterThan(5);
+    expect([...findings].slice(0, 40)).toEqual([]);
+  },
+  TEST_LONG_GUARD_MS
+);

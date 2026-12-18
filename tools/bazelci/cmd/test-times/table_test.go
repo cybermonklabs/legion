@@ -233,6 +233,73 @@ func TestPackTimesSumAttemptsAndShardsAndTakeLargestRun(t *testing.T) {
 	}
 }
 
+// A pack run's leg that kept process samples gives each executed test the 90th percentile of the
+// cores it held in the latest pack run that saw it; a test the samples never saw, and a run whose
+// legs kept none, give none.
+func TestCoresAreTheNinetiethPercentileOfALegsProcessSamples(t *testing.T) {
+	f := newFixture(t)
+	f.run(100, candidate, map[string][]result{"bazel-bep-test-arm64-1": {
+		{label: "//:x", seconds: 30}, {label: "//:y", seconds: 10}, {label: "//:cached", seconds: 5, remote: true},
+	}})
+	f.run(101, candidate, map[string][]result{"bazel-bep-test-arm64-2": {{label: "//:x", seconds: 20}}})
+	var lines []string
+	for n := 1; n <= 10; n++ {
+		lines = append(lines, fmt.Sprintf(`{"t": %d, "groups": {"//:x": [%d.5, 900], "//:cached": [3.0, 50], "bazel": [6.0, 4000]}}`, n, n))
+	}
+	f.write("100/bazel-bep-test-arm64-1/ordinary/proc-samples.jsonl", strings.Join(lines, "\n")+"\n")
+	f.write("101/bazel-bep-test-arm64-2/ordinary/proc-samples.jsonl", `{"t": 1, "groups": {"//:x": [2.25, 900]}}`+"\n")
+	got, status, _, stderr := f.table("--pack-runs", "100,101")
+	if status != 0 {
+		t.Fatalf("status %d: %s", status, stderr)
+	}
+	if row := got.Targets["//:x"]; row.Cores == nil || *row.Cores != 2.25 {
+		t.Fatalf("//:x: want cores 2.25, run 101's, not run 100's larger 9.5: %+v", row)
+	}
+	if row := got.Targets["//:y"]; row.Cores != nil {
+		t.Fatalf("//:y, which no sample saw: want no cores: %+v", row)
+	}
+	if _, ok := got.Targets["//:cached"]; ok {
+		t.Fatalf("//:cached ran from the cache: want no row: %+v", got.Targets)
+	}
+	data, err := os.ReadFile(filepath.Join(f.dir, "table.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Contains(data, []byte(`"cores": 2.25`)) || bytes.Count(data, []byte(`"cores"`)) != 1 {
+		t.Fatalf("want one cores field, 2.25: %s", data)
+	}
+	f.write("100/bazel-bep-test-arm64-1/ordinary/proc-samples.jsonl", "{not json\n")
+	if _, status, _, stderr := f.table("--pack-runs", "100,101"); status != 1 || !strings.Contains(stderr, "proc-samples.jsonl line 1") {
+		t.Fatalf("an unreadable sample line: want a refusal that names it: status %d: %s", status, stderr)
+	}
+}
+
+// Every shard of a target carries the target's TEST_TARGET, so the sampler counts the shards of
+// one leg in one group: a row's cores are that group's over the shards the leg ran.
+func TestAShardedTestsCoresAreThatLegsGroupOverItsShards(t *testing.T) {
+	f := newFixture(t)
+	f.run(100, candidate, map[string][]result{"bazel-bep-test-arm64-1": {
+		{label: "//:sharded", shard: 1, seconds: 40}, {label: "//:sharded", shard: 2, seconds: 40},
+		{label: "//:sharded", shard: 3, seconds: 40}, {label: "//:sharded", shard: 4, seconds: 40},
+		{label: "//:whole", seconds: 40},
+	}})
+	f.write("100/bazel-bep-test-arm64-1/ordinary/proc-samples.jsonl",
+		`{"t": 1, "groups": {"//:sharded": [3.6, 900], "//:whole": [0.9, 100]}}`+"\n")
+	got, status, _, stderr := f.table("--pack-runs", "100")
+	if status != 0 {
+		t.Fatalf("status %d: %s", status, stderr)
+	}
+	if row := got.Targets["//:sharded"]; row.Cores == nil || *row.Cores != 0.9 {
+		t.Fatalf("//:sharded: want 3.6 cores over its 4 shards, 0.9: %+v", row)
+	}
+	if row := got.Targets["//:sharded"]; row.UncachedSeconds != 160 {
+		t.Fatalf("//:sharded: want its shards' 160 s summed, which one leg runs: %+v", row)
+	}
+	if row := got.Targets["//:whole"]; row.Cores == nil || *row.Cores != 0.9 {
+		t.Fatalf("//:whole, of one shard: want its group's 0.9: %+v", row)
+	}
+}
+
 func TestUnmeasuredTargetsAreOmittedAndReported(t *testing.T) {
 	f := newFixture(t)
 	f.run(100, candidate, map[string][]result{"bazel-bep-test-arm64-1": {
@@ -432,6 +499,75 @@ func TestOlderManifestReadsTheJobsThatKeptAnArtifact(t *testing.T) {
 	if status != 0 || !strings.Contains(stderr, "run 100's selection predates the `started` key") ||
 		!strings.Contains(stderr, "test-arm64 started") {
 		t.Fatalf("status %d: %s", status, stderr)
+	}
+}
+
+// A pull request's run whose newest gate record decided that it tests nothing started no test job,
+// whatever its selection's `started` says: its inventory reads clean and empty, with the line that
+// says why; without the gate record the same run owes every leg; the newest attempt's record
+// governs (attempt 10 over attempt 9); and a record of another run, of another attempt than its
+// artifact, of a decision no gate writes, not JSON, or missing from its artifact is refused, so
+// no such record suppresses an owed leg.
+func TestRunWhoseGateTestsNothingStartedNoLeg(t *testing.T) {
+	write := func(t *testing.T, files map[string]string) string {
+		dir := t.TempDir()
+		files["ci-targets/selection.json"] = `{"run_id": "100", "complete": true, "started": ["test-arm64", "test-x86_64"], "legs": {` +
+			`"test-arm64": {"1": {"labels": ["//:x"]}}, "test-x86_64": {"1": {"labels": []}}}}`
+		for name, text := range files {
+			if err := os.MkdirAll(filepath.Dir(filepath.Join(dir, name)), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if text == "" {
+				continue
+			}
+			if err := os.WriteFile(filepath.Join(dir, name), []byte(text), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return dir
+	}
+	record := func(decision string) string {
+		return `{"run_id": "100", "run_attempt": "1", "decision": "` + decision + `"}`
+	}
+	attempt := func(n, decision string) string {
+		return `{"run_id": "100", "run_attempt": "` + n + `", "decision": "` + decision + `"}`
+	}
+	for _, decision := range []string{"unapproved", "draft", "held", "stale", "testing-now", "tested-before"} {
+		legs, why, err := startedLegs(write(t, map[string]string{"ci-gate-1/gate.json": record(decision)}), "100")
+		if err != nil || len(legs) != 0 || !strings.Contains(why, "gate decided "+decision+", so it started no test job") {
+			t.Fatalf("%s: legs %v, why %q, err %v", decision, legs, why, err)
+		}
+	}
+	for name, c := range map[string]struct {
+		files map[string]string
+		legs  int
+	}{
+		"test":      {map[string]string{"ci-gate-1/gate.json": record("test")}, 2},
+		"no record": {map[string]string{}, 2},
+		"re-run tested": {map[string]string{"ci-gate-1/gate.json": record("unapproved"),
+			"ci-gate-2/gate.json": attempt("2", "test")}, 2},
+		"newest held": {map[string]string{"ci-gate-9/gate.json": attempt("9", "test"),
+			"ci-gate-10/gate.json": attempt("10", "held")}, 0},
+	} {
+		legs, _, err := startedLegs(write(t, c.files), "100")
+		if err != nil || len(legs) != c.legs {
+			t.Fatalf("%s: legs %v, err %v", name, legs, err)
+		}
+	}
+	for gate, want := range map[string]string{
+		`{"run_id": "101", "run_attempt": "1", "decision": "held"}`: "is no gate record of run 100",
+		// A record of another attempt, or of a decision no gate writes, suppresses no leg.
+		`{"run_id": "100", "run_attempt": "2", "decision": "held"}`: "names attempt 2, not the 1 its artifact does",
+		`{"run_id": "100", "run_attempt": "1", "decision": "tset"}`: `holds the decision "tset", which no gate writes`,
+		`{"run_id": "100", "run_attempt": "1", "decision": ""}`:     `holds the decision "", which no gate writes`,
+		`{`: "ci-gate-1/gate.json", "": "ci-gate-1/gate.json"} {
+		files := map[string]string{"ci-gate-1/gate.json": gate}
+		if gate == "" {
+			files = map[string]string{"ci-gate-1/.keep": ""}
+		}
+		if _, _, err := startedLegs(write(t, files), "100"); err == nil || !strings.Contains(err.Error(), want) {
+			t.Fatalf("gate %q: err %v, want %q", gate, err, want)
+		}
 	}
 }
 

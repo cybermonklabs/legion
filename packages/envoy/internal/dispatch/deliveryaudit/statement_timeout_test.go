@@ -7,7 +7,6 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -90,7 +89,7 @@ func TestTheScriptsAnswerPastTheRolesDefaultAndWriteWhatPsqlWrites(t *testing.T)
 			if early, answeredFirst := storetest.WaitForQueuedBehind(t, holder, pid, answered); answeredFirst {
 				t.Fatalf("the runner answered %v before it queued behind the hold on %s", early.err, script.table)
 			}
-			time.Sleep(storetest.LockWaitPastTheDefault)
+			storetest.HoldPastTheDefault(t)
 			if err := holder.Rollback(ctx); err != nil {
 				t.Fatalf("let %s go: %v", script.table, err)
 			}

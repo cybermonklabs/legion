@@ -38,7 +38,9 @@ func (ProjectControllerPublish) OutboxKind() OutboxKind { return OutboxKindProje
 // the issue's Dispatch row (PUT /api/v1/issues/{key}/design-gates) so Dispatch's write advice and
 // its CLI can name the document a step holds without reading the daemon's record. Issue is the
 // issue key, and Gates the steps it records a document for, empty for an issue whose gates record
-// none, which is the set that clears what Dispatch holds.
+// none, which is the set that clears what Dispatch holds. Open is the evaluated gate of the
+// issue's tree (TreeGate.Open over its root's rows), which the merge bot reads as the gate's
+// verdict, or nil when the root is not recorded or an older daemon queued the payload.
 //
 // The row belongs to its issue, unlike the gated_steps_publish beside it, so it waits on that
 // issue's board lane among the issue's other Dispatch writes. The write replaces the issue's
@@ -46,6 +48,7 @@ func (ProjectControllerPublish) OutboxKind() OutboxKind { return OutboxKindProje
 type DesignGatesPublish struct {
 	Issue string               `json:"issue"`
 	Gates []DesignGateDocument `json:"gates"`
+	Open  *bool                `json:"open"`
 }
 
 // DesignGateDocument is one step of a publication, the document that step's gate recorded, and
@@ -328,8 +331,9 @@ func CheckAnswers(answers []ModelCalls) (steprecord.AnswersFault, int) {
 // the generation from its last issue snapshot before the first Dispatch call, after any merge
 // metadata completion, and keeps it throughout that read. No reader of this release uses the
 // payload's Generation. The field stays because the outbox decodes a payload strictly and refuses
-// an unknown field, so a row an older daemon queued must still decode, and an older daemon tags
-// its read with it. One waiting row stands for an issue at a time.
+// an unknown field, so a row an older daemon queued must still decode. Only legion-v26.106.0 to
+// v27.5.3 read it, to tag their read (#8856 ended that), and each of them takes the project hold,
+// so none runs beside this release. One waiting row stands for an issue at a time.
 type CloseRead struct {
 	Generation uint64 `json:"generation"`
 }

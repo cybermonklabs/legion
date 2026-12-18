@@ -29,7 +29,7 @@ const (
 
 // serviceTokenIssuer is the shared local issuer plus the two conveniences these
 // tests want: a token for one audience, and a verifier for the audience
-// Dispatch runs with.
+// Dispatch runs with, as Dispatch builds it for one bare issuer URL.
 type serviceTokenIssuer struct {
 	*oidctest.Issuer
 	signing *oidctest.Key
@@ -48,11 +48,18 @@ func (ti *serviceTokenIssuer) mint(t *testing.T, audience string) string {
 	return ti.Mint(t, ti.signing, ti.Claims(serviceTokenSubject, audience))
 }
 
-func (ti *serviceTokenIssuer) verifier(t *testing.T) *oidc.Verifier {
+func (ti *serviceTokenIssuer) verifier(t *testing.T) *oidc.VerifierSet {
 	t.Helper()
-	verifier, err := oidc.New(context.Background(), ti.URL(), serviceTokenAudience)
-	if err != nil {
-		t.Fatalf("build verifier for %s: %v", ti.URL(), err)
+	return oidc.NewVerifierSet([]oidc.NamedIssuer{{URL: ti.URL()}}, serviceTokenAudience)
+}
+
+// discoveredVerifier is verifier with its issuer already discovered, so a test that runs on a fake
+// clock, or reads claims directly, never waits on discovery.
+func (ti *serviceTokenIssuer) discoveredVerifier(t *testing.T) *oidc.VerifierSet {
+	t.Helper()
+	verifier := ti.verifier(t)
+	if err := verifier.Discover(t.Context()); err != nil {
+		t.Fatalf("discover the service-token issuer: %v", err)
 	}
 	return verifier
 }
@@ -179,11 +186,11 @@ func TestServiceTokenForAnotherAudienceIsRejectedAsInvalidToken(t *testing.T) {
 }
 
 // issuerDownVerifier is a service-account token verifier whose issuer cannot be reached, as
-// *oidc.LazyVerifier answers before its issuer is discovered.
+// *oidc.VerifierSet answers before a token's issuer is discovered.
 type issuerDownVerifier struct{}
 
-func (issuerDownVerifier) VerifyClaims(context.Context, string, ...any) (oidc.Claims, error) {
-	return oidc.Claims{}, fmt.Errorf("%w: the test's issuer is down", oidc.ErrIssuerUnavailable)
+func (issuerDownVerifier) VerifyClaims(context.Context, string, ...any) (string, oidc.Claims, error) {
+	return "", oidc.Claims{}, fmt.Errorf("%w: the test's issuer is down", oidc.ErrIssuerUnavailable)
 }
 
 // signInDownIdentity is a person whose lapsed confirmation the sign-in issuer could not renew,
@@ -316,7 +323,7 @@ func TestAServiceTokensClaimsAreReadFromItsVerifiedPayload(t *testing.T) {
 	}
 
 	issuer := newServiceTokenIssuer(t)
-	verifier := oidc.DiscoveredVerifier(issuer.verifier(t))
+	verifier := issuer.discoveredVerifier(t)
 	now := time.Now()
 	prepare := func(claims map[string]any) {
 		claims["iss"] = issuer.URL()
@@ -337,11 +344,11 @@ func TestAServiceTokensClaimsAreReadFromItsVerifiedPayload(t *testing.T) {
 			t.Fatalf("fixture must carry non-empty sub, jti and kubernetes.io.pod.uid; got sub=%q jti=%q pod.uid=%q", wantSub, wantJTI, wantPodUID)
 		}
 		prepare(claims)
-		got, extra, err := verifyServiceToken(t.Context(), verifier, issuer.Mint(t, issuer.signing, claims))
+		issuerName, got, extra, err := verifyServiceToken(t.Context(), verifier, issuer.Mint(t, issuer.signing, claims))
 		if err != nil {
 			t.Fatalf("verifyServiceToken: %v", err)
 		}
-		if got.Subject != wantSub || extra.JTI != wantJTI || extra.Kubernetes.Pod.UID != wantPodUID || extra.tokenID() != wantJTI {
+		if issuerName != "" || got.Subject != wantSub || extra.JTI != wantJTI || extra.Kubernetes.Pod.UID != wantPodUID || extra.tokenID() != wantJTI {
 			t.Fatalf("got sub=%q jti=%q pod.uid=%q tokenID=%q; want sub=%q jti=%q pod.uid=%q tokenID=%q",
 				got.Subject, extra.JTI, extra.Kubernetes.Pod.UID, extra.tokenID(), wantSub, wantJTI, wantPodUID, wantJTI)
 		}
@@ -354,7 +361,7 @@ func TestAServiceTokensClaimsAreReadFromItsVerifiedPayload(t *testing.T) {
 		pod, _ := k8s["pod"].(map[string]any)
 		wantPodUID, _ := pod["uid"].(string)
 		prepare(claims)
-		_, extra, err := verifyServiceToken(t.Context(), verifier, issuer.Mint(t, issuer.signing, claims))
+		_, _, extra, err := verifyServiceToken(t.Context(), verifier, issuer.Mint(t, issuer.signing, claims))
 		if err != nil {
 			t.Fatalf("verifyServiceToken without jti: %v", err)
 		}
@@ -366,7 +373,7 @@ func TestAServiceTokensClaimsAreReadFromItsVerifiedPayload(t *testing.T) {
 
 	t.Run("without jti or pod uid gives neither", func(t *testing.T) {
 		claims := issuer.Claims(serviceTokenSubject, serviceTokenAudience)
-		got, extra, err := verifyServiceToken(t.Context(), verifier, issuer.Mint(t, issuer.signing, claims))
+		_, got, extra, err := verifyServiceToken(t.Context(), verifier, issuer.Mint(t, issuer.signing, claims))
 		if err != nil {
 			t.Fatalf("verifyServiceToken without jti or pod uid: %v", err)
 		}
@@ -377,7 +384,7 @@ func TestAServiceTokensClaimsAreReadFromItsVerifiedPayload(t *testing.T) {
 	})
 
 	t.Run("issuerDownVerifier reports ErrIssuerUnavailable", func(t *testing.T) {
-		if _, _, err := verifyServiceToken(t.Context(), issuerDownVerifier{}, "header.payload.signature"); !errors.Is(err, oidc.ErrIssuerUnavailable) {
+		if _, _, _, err := verifyServiceToken(t.Context(), issuerDownVerifier{}, "header.payload.signature"); !errors.Is(err, oidc.ErrIssuerUnavailable) {
 			t.Fatalf("issuerDownVerifier.VerifyClaims err = %v, want ErrIssuerUnavailable", err)
 		}
 	})

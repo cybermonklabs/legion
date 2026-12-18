@@ -23,7 +23,7 @@ The project uses `config.Project{}`, with no experiment override.
   Unset, the driver logs that it did not run that read.
 
 - `LEGION_E2E_NATS_BIN`: an optional native nats-server executable.
-  The shared wrapper otherwise installs its pinned nats-server into its own scratch directory.
+  The shared wrapper otherwise builds its pinned nats-server into its own scratch directory.
 
 - `LEGION_E2E_SIZE_DRIVER`: an optional absolute path of a prebuilt daemon test binary, built with `-tags e2e`.
   Without it, the shared wrapper builds that driver.
@@ -44,13 +44,13 @@ A daemon package without it would fail the driver at its first daemon read of a 
 Build outside the shared issue pod.
 Keep the source manifest unchanged and use a local Go overlay, following `packages/envoy/cmd/dispatch/older_build_test.go`.
 The overlay raises only the manifest's `version`, to `size.creatable_since` (19), the version that creates `size`.
-The version-16 build comes from a worktree of `6cece6d2631c`, fetched first where the checkout is shallow.
+The version-16 build comes from a worktree of `6cece6d2631c`, fetched first where the checkout lacks it, with [`fetch_base_commit`](lib/merge-base.md): one commit deep into a shallow checkout, and with its history into a whole one, which a depth would make shallow for every worktree of its clone.
 For example, from the repository root, with `TMPDIR` already set and `jq` available:
 
 ```bash
 scratch=$(mktemp -d "$TMPDIR/plan-task-size-build.XXXXXXXX")
-git cat-file -e 6cece6d2631cdcae657df24b08c873a9acc6e08d^{commit} 2>/dev/null ||
-  git fetch --depth 1 origin 6cece6d2631cdcae657df24b08c873a9acc6e08d
+. scripts/e2e/lib/merge-base.sh
+fetch_base_commit "$PWD" 6cece6d2631cdcae657df24b08c873a9acc6e08d
 git worktree add --detach "$scratch/v16" 6cece6d2631cdcae657df24b08c873a9acc6e08d
 go -C "$scratch/v16/packages/envoy" build -o "$scratch/v16-dispatch" ./cmd/dispatch
 git worktree remove --force "$scratch/v16"

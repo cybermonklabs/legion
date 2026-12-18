@@ -686,15 +686,17 @@ func TestTheImageProbeRequiresResumeInCWDWheneverARoleRunsOnOhMyPi(t *testing.T)
 }
 
 // A pod made at the task-branch entry already runs an Oh My Pi that takes --resume-in-cwd.
-// The resume threshold must not move to this release's entry and discard those live sessions.
+// The resume threshold must not move to this release's entry, nor to the floor, and discard those
+// live sessions: a pod made between the task-branch entry and the floor resumes with the flag
+// until the update round its floor drift opens replaces it.
 func TestTheResumeInCWDThresholdUsesTheTaskBranchImagePin(t *testing.T) {
 	t.Parallel()
 	contracts := sandboxContracts()
 	if want := api.DaemonAPITaskBranchAdoption(); contracts.ResumeInCWD != want || contracts.TaskBranch != want {
 		t.Fatalf("resume threshold %d and task-branch threshold %d, want both %d", contracts.ResumeInCWD, contracts.TaskBranch, want)
 	}
-	if contracts.ResumeInCWD-1 < contracts.Floor {
-		t.Fatalf("the contract below the task-branch entry %d is below the floor %d, so the unsupported-route stage cannot exercise both rules", contracts.ResumeInCWD, contracts.Floor)
+	if contracts.ResumeInCWD >= contracts.Floor {
+		t.Fatalf("the resume threshold %d is at or above the floor %d, so no pod alive at rollout below the floor resumes with the flag before its update round", contracts.ResumeInCWD, contracts.Floor)
 	}
 }
 
@@ -1227,20 +1229,27 @@ func TestEveryDurationKeyReachesTheRuntimeOptionThatTakesIt(t *testing.T) {
 }
 
 // sandboxOptions carries runtime.kubernetes.agent_secrets straight into the runtime's Options,
-// nil when the configuration sets no block, and the worker image's agent-secrets binary is
-// always the tools path (Task 11 mounts it there whether or not the deployment enrolls).
+// nil when the configuration sets no block, its github map among it, and the worker image's
+// agent-secrets binary is always the tools path (Task 11 mounts it there whether or not the
+// deployment enrolls). The renames a forwarder's bundle routes by come from the runtime factory's
+// GitHubRoute (appauth.Route), not from this block.
 func TestSandboxOptionsCarryTheAgentSecretsBlock(t *testing.T) {
 	t.Parallel()
 	cfg := kubernetesConfig(t, "https://127.0.0.1:1") // the file's fixture (`:32-41`): testConfig under runtime: kubernetes
 	cfg.Runtime.Kubernetes.AgentSecrets = &config.AgentSecretsConfig{
 		URL: "https://secrets.internal.example", Audience: "agent-secrets", TokenExpirySeconds: 1800, ExchangeAudience: "legion-broker-exchange",
+		GitHub:      map[claim.Role][]string{claim.RoleImplementer: {"LEGION_IMPLEMENT_APP"}},
+		GitHubHosts: []string{"api.github.com", "github.com"},
 	}
 	opts, err := sandboxOptions(cfg, *cfg.Runtime.Kubernetes, "test", sandbox.DispatchCredential{}, lookup(nil), quietLogger())
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := &sandbox.AgentSecrets{URL: "https://secrets.internal.example", Audience: "agent-secrets", TokenExpiry: 30 * time.Minute, ExchangeAudience: "legion-broker-exchange"}
-	if opts.AgentSecrets == nil || *opts.AgentSecrets != *want {
+	want := &sandbox.AgentSecrets{URL: "https://secrets.internal.example", Audience: "agent-secrets", TokenExpiry: 30 * time.Minute, ExchangeAudience: "legion-broker-exchange",
+		GitHub:      map[claim.Role][]string{claim.RoleImplementer: {"LEGION_IMPLEMENT_APP"}},
+		GitHubHosts: []string{"api.github.com", "github.com"},
+	}
+	if opts.AgentSecrets == nil || !reflect.DeepEqual(*opts.AgentSecrets, *want) {
 		t.Fatalf("AgentSecrets = %+v, want %+v", opts.AgentSecrets, want)
 	}
 	if opts.Tools.AgentSecrets != "/opt/legion/bin/agent-secrets" {

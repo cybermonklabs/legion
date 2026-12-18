@@ -50,10 +50,10 @@ func (j *specFormJudge) approvedUnder(ctx context.Context, root string) (approve
 // person's approval of a covered document decides against the list and then changes it, so it
 // takes this lock before it reads the list: of two approvals under one root at one time, the
 // second reads the list once the first committed, with the first one's terms in it, and a second
-// definition in it is refused. It is the single-key form, keyed as the api package's other
-// transaction locks are (lockProjectRankAllocation), and waits as they do, lifting the session's
-// default statement_timeout while keeping any bound the transaction set of its own (advisorystore's
-// lockwait.go).
+// definition in it is refused. It is the single-key form, keyed as the board rank lock is
+// (advisorystore.LockIssueRank), and waits as every registry take that waits does, lifting the
+// session's default statement_timeout while keeping any bound the transaction set of its own
+// (advisorystore's lockwait.go).
 func lockSpecTerms(ctx context.Context, q queryer, root string) error {
 	if err := advisorystore.LockSpecTerms(root).Scan(ctx, q, nil); err != nil {
 		return fmt.Errorf("lock the list of terms of %s: %w", root, err)
