@@ -191,15 +191,13 @@ func TestRelatedTermsLeaveOutAWordOnlyTheExcludedSourceHolds(t *testing.T) {
 	}
 }
 
-// Each df is counted live, from the items the index holds now: a word of an item written since
-// the last refresh of the statistics counts, the excluded source's items aside, and a word no item
-// holds is not picked.
-func TestRelatedTermsCountTheItemsWrittenSinceTheRefresh(t *testing.T) {
+// Each df is counted live, from the items the index holds now: a word each item holds counts, the
+// excluded source's items aside, and a word no item holds is not picked.
+func TestRelatedTermsCountEveryItemTheIndexHoldsNow(t *testing.T) {
 	t.Parallel()
-	handler, database, srv := relatedTermsServer(t)
+	handler, _, srv := relatedTermsServer(t)
 	createSuggestionProject(t, handler, "PROBE")
 	createSearchIssue(t, handler, "PROBE", "Harbour crane schedule", "")
-	refreshTermStats(t, database, "PROBE")
 	createSearchIssue(t, handler, "PROBE", "Flamingo enclosure", "")
 	document := createProjectDocument(t, handler, "PROBE", "Island notes", "# Notes\nZanzibar ferries.\n")
 

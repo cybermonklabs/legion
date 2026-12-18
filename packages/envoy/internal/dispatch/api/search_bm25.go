@@ -35,8 +35,8 @@ import (
 // the date window, the conditions) and the reader's visibility, so a filtered search reads the
 // best matches it keeps rather than a page of others with the rest struck out. The arms
 // (searchBM25Legs) join those candidates to their own tables for the columns every search arm
-// carries, in buildSearchKeywordLegs' column shape, so ranked, the page and its snippet read them
-// as they read any arm.
+// carries, in the keyword arms' column shape (joinKeywordSearchArms), so ranked, the page and its
+// snippet read them as they read any arm.
 
 // searchBM25Index is the bm25 index of every search_items row's text, and searchBM25NameIndex the
 // partial one of every name, whose corpus statistics the read scores its candidates' texts and
@@ -556,11 +556,11 @@ func searchBM25Top(p searchBM25Params) string {
 `, p.top, p.top+1, p.top+2, p.top+3)
 }
 
-// searchBM25Legs is the keyword arms of a search of the present over keyword_top, in
-// buildSearchKeywordLegs' column shape and kinds' selection: each arm joins its candidates to the
-// item's own table for the columns every arm carries, each row in its candidate's list (body or
+// searchBM25Legs is the keyword arms of a search of the present over keyword_top, in the keyword
+// arms' column shape and kinds' selection (joinKeywordSearchArms): each arm joins its candidates to
+// the item's own table for the columns every arm carries, each row in its candidate's list (body or
 // title), and the issue arm's second branch is the issues the query names by key, as
-// buildSearchKeywordLegs' is, which lead the page whatever their score (q.own_keys,
+// searchAsOfKeywordLegs' is, which lead the page whatever their score (q.own_keys,
 // searchOwnKeyLead), at their place in the body list. keyword_top is bound only from readBM25, in
 // the same REPEATABLE READ transaction as the page (runKeywordSearch, runMeaningSearch), and every
 // row it holds passed searchBM25OwnerFilter with the same viewer: so only the named-key arm, which

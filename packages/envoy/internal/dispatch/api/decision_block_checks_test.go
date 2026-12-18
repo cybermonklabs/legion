@@ -109,7 +109,6 @@ func TestDecisionBlockCheckAnswersTheEditsNewBlock(t *testing.T) {
 	target := createSearchIssue(t, handler, "DBLK", "Dashboard ledger for zymurgy batches", "")
 	spec := "# Spec\n\nPlanning notes.\n"
 	issue := createAdviceIssue(t, handler, "DBLK", "Quarterly planning", &spec)
-	refreshTermStats(t, database, "DBLK")
 
 	const question = "Should zymurgy ledger totals round down?"
 	checks, present := decisionBlockChecksOf(t, editDocument(t, handler, issue.PrimaryArtifactID,
@@ -158,7 +157,6 @@ func TestDecisionBlockChecksPastFiveAreNotMade(t *testing.T) {
 	createSearchIssue(t, handler, "SIX", "Dashboard ledger for zymurgy batches", "")
 	spec := "# Spec\n\nPlanning notes.\n"
 	issue := createAdviceIssue(t, handler, "SIX", "Six decisions", &spec)
-	refreshTermStats(t, database, "SIX")
 
 	var markdown []string
 	for index := range 6 {
@@ -291,7 +289,6 @@ func TestDecisionBlockCheckOnAProjectDocumentLeavesTheDocumentOut(t *testing.T) 
 			ID string `json:"id"`
 		} `json:"artifact"`
 	}](t, upload).Artifact.ID
-	refreshTermStats(t, database, "PDBL")
 
 	checks, present := decisionBlockChecksOf(t, editDocument(t, handler, document,
 		insertAtEnd(":::ask{#rounding}\nShould zymurgy ledger totals round down?\n:::")))
@@ -351,7 +348,6 @@ func TestDecisionBlockChecksEachReadTheirAskStatesAndRecord(t *testing.T) {
 	}
 	spec := "# Spec\n\nPlanning notes.\n"
 	issue := createAdviceIssue(t, handler, "RACE", "Fleet decisions", &spec)
-	refreshTermStats(t, database, "RACE")
 
 	var markdown []string
 	for _, block := range blocks {

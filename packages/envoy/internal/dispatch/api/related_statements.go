@@ -112,7 +112,7 @@ func relatedKeywordMatches(seen int) string {
 }
 
 // relatedKeywordLegs is the check's keyword legs: one arm for each of the five kinds, in the
-// column shape search's keyword and meaning arms answer (searchKeywordLegs lists it), which the
+// column shape search's keyword and meaning arms answer (joinKeywordSearchArms lists it), which the
 // bodies the check shares with search read. Each arm takes its kind's rows of keyword_matches and
 // joins the item and its owner live, by primary key, for everything the row does not hold: the
 // issue's title, status and updated_at, the owning document's project, slug and name, and an ask's

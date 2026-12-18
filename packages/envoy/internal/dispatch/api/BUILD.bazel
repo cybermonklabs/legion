@@ -1702,6 +1702,7 @@ go_test(
         "related_terms_oracle_test.go",
         "related_terms_refresh_test.go",
         "related_terms_test.go",
+        "related_terms_timing_test.go",
         "related_trees_test.go",
         "removal_indexed_check_test.go",
         "removed_block_visibility_test.go",

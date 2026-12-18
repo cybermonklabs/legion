@@ -16,7 +16,7 @@ import (
 )
 
 // search_items (migration 20261201082431) holds one row for every item the five keyword arms
-// search (api/search.go, buildSearchKeywordLegs), and a search of the present reads it through its
+// search (api's test oracle searchColumnKeywordLegs), and a search of the present reads it through its
 // bm25 and GIN indexes (api/search_bm25.go) once the fill has finished. Two writers keep it, and
 // only these two: the worker, which takes the queue 20261201082432's triggers fill inside each
 // person's write (DrainSearchItemsQueue), and the fill, which walks every item once
@@ -131,7 +131,7 @@ type searchItemSource struct {
 }
 
 // searchItemSources are the five kinds in the order the fill walks them. Each one's from and where
-// are its arm's (api/search.go buildSearchKeywordLegs, searchDocumentKeywordLegIn), each text
+// are its arm's (api's test oracle searchColumnKeywordLegs, searchColumnDocumentKeywordLeg), each text
 // the functions that make the kind's search column today, and each vector the vector today's arm
 // of the kind matches, copied as it stands: an issue's, a comment's, an ask's and a message's is
 // the item's own search column, and a document's is its document_search vector, the whole vector

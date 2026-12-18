@@ -30,11 +30,12 @@ import (
 // keyword arms' ranking, the keyword arms' reads of their matches, each meaning arm, and the page.
 //
 // The head's side is the weighted statements built from searchQueryBody and
-// searchQueryMeaningBody over search's own keyword legs (searchKeywordLegsSQL), each arm ranked by
-// ts_rank_cd: the bodies a search at a cut (searchAsOfQuery, searchAsOfMeaningQuery) and the
-// related-item check (relatedKeywordQuery, relatedMeaningQuery) run. A search of the present does
-// not run them: it ranks its keyword half by BM25 in a read of its own before its statement
-// (readBM25), which has no ranking in its keyword arms for this split to measure.
+// searchQueryMeaningBody over the keyword legs of each kind's own search column
+// (searchKeywordLegsSQL), each arm ranked by ts_rank_cd: the bodies a search at a cut
+// (searchAsOfQuery, searchAsOfMeaningQuery) and the related-item check (relatedKeywordQuery,
+// relatedMeaningQuery) run over legs of their own. A search of the present does not run them: it
+// ranks its keyword half by BM25 in a read of its own before its statement (readBM25), which has
+// no ranking in its keyword arms for this split to measure.
 //
 // One pipeline serves the seeded database and production alike, since the production read login
 // is reached through a command and not by a URL (packages/envoy/scripts/README.md, "The split of
@@ -289,19 +290,109 @@ const (
 // searchSplitSides are the two sides in that order.
 var searchSplitSides = []string{searchSplitMain, searchSplitHead}
 
-// searchKeywordLegsSQL is search's own keyword legs, each arm ranked by ts_rank_cd with length
-// normalisation (searchKeywordRank): the legs of the weighted statements this split and the
-// package's other tests build, which no search of the present runs.
-var searchKeywordLegsSQL = searchKeywordLegs(searchKeywordRank)
+// searchColumnKeywordLegs is the oracle of the keyword legs over each kind's own search column,
+// which no statement of the server runs: a search of the present and the related-item check read
+// search_items (searchBM25Legs, relatedKeywordLegs), and a search at a cut reads each item's
+// version at the cut (searchAsOfKeywordLegs). It is the five-kind union - issue, document,
+// comment, ask, message - each matched against q.tsq and ranked by rank of its own table's search
+// column, document_search's for a document, in the keyword arms' column shape
+// (joinKeywordSearchArms). rank is ts_rank_cd (searchKeywordRank) or the related-item check's
+// coordination rank (relatedCoordinationRank). Each arm narrows its rows to the one project $2
+// names, or keeps every project's where $2 is empty, to the projects the caller may read now
+// (searchProjectScope.ofReadable), and by q's three filters with a date window of its start alone
+// (searchRowFilters).
+//
+// The issue arm is two disjoint arms, the issues q.tsq finds and the issues the query names by key
+// (q.own_keys): the vector arm leaves out every issue the key arm answers, so the union is
+// `union all` and no issue is listed twice.
+func searchColumnKeywordLegs(rank func(searchColumn string) string) string {
+	issue := `
+  select 'issue' as kind, 'keyword' as list, i.key as issue_key, null::uuid as owner_artifact_id, null::uuid as artifact_id, i.key as id, null::text as block_id,
+         null::text as window_id, null::text[] as covers,
+         i.title as issue_title, i.status as issue_status,
+         null::text as owner_project, null::text as owner_slug, null::text as owner_name, i.updated_at,
+         false as own, ` + rank("i.search") + ` as r
+    from issues i, q
+   where i.search @@ q.tsq and not (i.key = any(q.own_keys)) and ` + searchOneProject.ofReadable("i.project_key") +
+		searchRowFilters("i.status", "i.created_by", "i.updated_at", searchSince) + `
+  union all
+  select 'issue', 'keyword', i.key, null::uuid, null::uuid, i.key, null::text,
+         null::text, null::text[],
+         i.title, i.status, null::text, null::text, null::text, i.updated_at,
+         true, ` + rank("i.search") + `
+    from q, unnest(q.own_keys) as named(key), issues i
+   where i.key = named.key and ` + searchOneProject.ofReadable("i.project_key") +
+		searchRowFilters("i.status", "i.created_by", "i.updated_at", searchSince)
+	comment := `
+  select 'comment' as kind, 'keyword', c.issue_key, c.artifact_id, coalesce(c.artifact_id, (c.anchor->>'artifact_id')::uuid), c.id::text, null::text,
+         null::text, null::text[],
+         i.title, i.status, p.key, a.slug, a.name,
+         coalesce(i.updated_at, c.created_at),
+         false, ` + rank("c.search") + `
+    from comments c
+    left join issues i on i.key = c.issue_key
+    left join artifacts a on a.id = c.artifact_id
+    left join projects p on p.key = a.project_key, q
+   where c.search @@ q.tsq and ` + searchOneProject.ofOwnedReadable("coalesce(i.project_key, p.key)", "a.session_id") +
+		searchRowFilters("i.status", "c.author", "coalesce(c.edited_at, c.created_at)", searchSince)
+	ask := `
+  select 'ask' as kind, 'keyword', k.issue_key, case when k.issue_key is null then coalesce(k.artifact_id, k.block_artifact_id) else null::uuid end,
+         coalesce(k.artifact_id, k.block_artifact_id, ` + store.CastableUUID(`k.anchor->>'artifact_id'`) + `), k.id::text, ` + askBlockNodeSQL + `,
+         null::text, null::text[],
+         i.title, i.status, p.key, a.slug, a.name, coalesce(i.updated_at, k.created_at),
+         false, ` + rank("k.search") + `
+    from asks k
+    left join issues i on i.key = k.issue_key
+    left join artifacts a on a.id = coalesce(k.artifact_id, k.block_artifact_id)
+    left join projects p on p.key = a.project_key, q
+   where k.search @@ q.tsq and ` + searchOneProject.ofOwnedReadable("coalesce(i.project_key, p.key)", "a.session_id") +
+		searchRowFilters("i.status", "k.author", "coalesce(k.edited_at, k.created_at)", searchSince)
+	message := `
+  select 'message' as kind, 'keyword', m.issue_key, null::uuid, null::uuid, m.id::text, null::text,
+         null::text, null::text[],
+         i.title, i.status, null::text, null::text, null::text, i.updated_at,
+         false, ` + rank("m.search") + `
+    from messages m join issues i on i.key = m.issue_key, q
+   where m.search @@ q.tsq and ` + searchOneProject.ofReadable("i.project_key") +
+		searchRowFilters("i.status", "m.author", "coalesce(m.edited_at, m.created_at)", searchSince)
+	return strings.Join([]string{issue, "\n" + searchColumnDocumentKeywordLeg(rank), comment, ask, message}, "\n  union all")
+}
+
+// searchColumnDocumentKeywordLeg is searchColumnKeywordLegs' document arm alone, so that a
+// measurement can rank and read it apart from the four arms beside it. It reads document_search
+// (migration 20261101182447), one row per document holding its latest version's vector, and the
+// join to artifacts decides the arm's project, kind and issue; an anti-join on
+// artifact_deletions leaves out a document an earlier build's delete marked, whose
+// document_search row stays. The text carries no newline of its own at either end: the legs join
+// it to its neighbours with the union the arms are separated by, and a caller running the arm by
+// itself wraps it in a select of its own.
+func searchColumnDocumentKeywordLeg(rank func(searchColumn string) string) string {
+	return `  select 'document' as kind, 'keyword', a.issue_key, case when a.issue_key is null then a.id else null::uuid end, a.id, a.id::text, null::text,
+         null::text, null::text[],
+         i.title, i.status, p.key, a.slug, a.name,
+         coalesce(i.updated_at, v.created_at),
+         false, ` + rank("v.search") + `
+    from document_search v
+    join artifacts a on a.id = v.artifact_id
+    left join issues i on i.key = a.issue_key
+    join projects p on p.key = a.project_key, q
+   where a.kind = 'doc' and not exists (select 1 from artifact_deletions ad where ad.artifact_id = a.id and ad.deleted_at is not null) and v.search @@ q.tsq and ` + searchOneProject.ofReadable("p.key") +
+		searchRowFilters("i.status", "a.created_by", "v.created_at", searchSince)
+}
+
+// searchKeywordLegsSQL is the oracle's keyword legs (searchColumnKeywordLegs), each arm ranked by
+// ts_rank_cd with length normalisation (searchKeywordRank): the legs of the weighted statements
+// this split and the package's other tests build.
+var searchKeywordLegsSQL = searchColumnKeywordLegs(searchKeywordRank)
 
 // searchSplitSQL is one statement as the split runs it: its text, and the same statement built
 // with keyword legs that rank nothing, whose keyword arms read the same matches and no vector for
 // a rank (D8, "The ranking").
 type searchSplitSQL struct{ ranked, rankFree string }
 
-// searchSplitRankFreeLegs is search's keyword legs with the constant rank `0::real` in place of
-// ts_rank_cd (searchKeywordLegs takes the rank expression).
-var searchSplitRankFreeLegs = searchKeywordLegs(func(string) string { return "0::real" })
+// searchSplitRankFreeLegs is the oracle's keyword legs with the constant rank `0::real` in place of
+// ts_rank_cd (searchColumnKeywordLegs takes the rank expression).
+var searchSplitRankFreeLegs = searchColumnKeywordLegs(func(string) string { return "0::real" })
 
 // The document arm's where clause as main wrote it and as the head writes it: the head's arm
 // leaves out a document its delete marked (an anti-join on artifact_deletions).
@@ -1064,7 +1155,7 @@ type searchSplitMatch struct {
 }
 
 // keywordMatches is each keyword arm's matches, in the order the plan unions them. The second
-// issue arm is the issues the query names by key (searchKeywordLegs).
+// issue arm is the issues the query names by key (searchColumnKeywordLegs).
 func (p searchSplitPlan) keywordMatches() []searchSplitMatch {
 	var matches []searchSplitMatch
 	issues := 0

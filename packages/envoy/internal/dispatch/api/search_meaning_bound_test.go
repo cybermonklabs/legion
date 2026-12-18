@@ -949,7 +949,6 @@ func TestEverySearchStatementRunsInsideItsBoundedTransaction(t *testing.T) {
 	issue := createInteractionIssue(t, handler, "BOUND", "Lighthouse keeper roster", "The keeper logs the tide at dawn.")
 	searchComment(t, handler, issue.Key, "alice", "The lighthouse keeper logs the tide at dawn.")
 	processAllPending(t, database, embedder)
-	RefreshEverySearchTermStats(context.Background(), database.Pool)
 	recordEmbeddingProjectKeyFill(t, database, true)
 
 	// texts names every text of every set by the first field that builds it. A set that ranks no

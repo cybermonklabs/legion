@@ -2342,6 +2342,17 @@ cd packages/envoy && DISPATCH_BENCH_DATABASE_URL=<seeded database> DISPATCH_BENC
   go test -run TestRelatedTermsRefreshTiming -v -count=1 -timeout 90m ./internal/dispatch/api
 ```
 
+`TestRelatedTermsPickTimingOnTheSeededDatabase`, in `internal/dispatch/api`, times what a create waits on for its two keyword steps: the near-copy gate's term pick and whole read, and the related-item check's term pick and keyword statement.
+It reads the titles and specs of 200 issues of the largest project, each as one create, once with nothing warmed and then in two warm rounds, and prints p50, p95 and p99 of each step and of each create's gate and check together.
+It holds that sum, over the warm rounds, to 250 ms at p95 and 1 s at p99, and prints the plan of the count statement of the slowest warm pick.
+It drains `search_items_queue` first and fails where the search items fill is not done, and it needs `DISPATCH_BENCH_TIMING` set as well.
+The database at production's counts is `cmd/dispatch-seed --profile expert-press --scale 1` (`cmd/dispatch/README.md`, "Expert press corpus").
+
+```bash
+cd packages/envoy && DISPATCH_BENCH_DATABASE_URL=<seeded database> DISPATCH_BENCH_TIMING=1 \
+  go test -run '^TestRelatedTermsPickTimingOnTheSeededDatabase$' -v -count=1 -timeout 3h ./internal/dispatch/api
+```
+
 ### The write routes
 
 `route-timings.sh` times the six write routes against one running server: the median wall time of

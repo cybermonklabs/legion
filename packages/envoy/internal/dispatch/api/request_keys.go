@@ -117,7 +117,9 @@ import (
 //     beside a stored success, is answered from it by the route's keyedReplay. A repeat that finds
 //     no answer and no mark, its holder gone, takes the key over as a new attempt, whatever the
 //     holder committed, and that attempt runs only the steps the point does not hold
-//     (keyedRoute.resumes). A stored answer that is not a success is replayed as it was stored.
+//     (keyedRoute.resumes). A stored answer that is not a success is replayed as any kept answer
+//     is (replayAnswer): as it was stored, except that a 409 POSSIBLE_DUPLICATE leaves out each
+//     near copy its caller may not read now (heldLessUnreadableNames).
 //     Every reader of a point reads it with the steps' entries and their moves (recoveryPointRead).
 //   - Every answer to a keyed request the layer judged carries the key back in the Idempotency-Key
 //     response header, a 5xx included: an earlier Dispatch ignores the header and answers without
@@ -198,11 +200,11 @@ type keyedReplay func(w http.ResponseWriter, r *http.Request, held heldRequestKe
 // point, it holds the route's keyedReplay, and whether a repeat resumes the route's write
 // (resumes), which a write made of steps that each commit does. A repeat of such a route whose
 // holder is gone before the point's mark takes the key over as a new attempt, which runs the steps
-// the point does not hold, and a stored refusal is replayed as it was stored
-// (heldRequestKey.resumedState). It also holds how the route answers a refusal the layer decides
-// itself (refuse), and how it answers a repeat whose kept answer is a post (reread). The zero value
-// is a route that commits no recovery point, rereads no post, and answers those refusals as every
-// route does.
+// the point does not hold, and a stored refusal is replayed as any kept answer is
+// (heldRequestKey.resumedState, replayAnswer). It also holds how the route answers a refusal the
+// layer decides itself (refuse), and how it answers a repeat whose kept answer is a post (reread).
+// The zero value is a route that commits no recovery point, rereads no post, and answers those
+// refusals as every route does.
 type keyedRoute struct {
 	replay  keyedReplay
 	resumes bool
@@ -1060,12 +1062,12 @@ func (held heldRequestKey) state(digest string, route keyedRoute) keyState {
 
 // resumedState is state on a route that resumes (keyedRoute.resumes), whose write is made of steps
 // that each commit. A success beside a recovery point is answered from the point, and any other
-// stored answer, a refusal midway among them, as it was stored: a refusal hands a keyedReplay
-// nothing (storedSuccess). A holder still inside its lease is in flight. A holder gone after its
-// point's mark, which follows the last step, is answered from the point too. A holder gone with no
-// answer and no mark, whatever it committed, leaves its key to be taken over: the new attempt runs
-// the steps the point does not hold, since each step decides its write under its own lock and no
-// step's write is made twice.
+// stored answer, a refusal midway among them, as any kept answer is (replayAnswer): a refusal
+// hands a keyedReplay nothing (storedSuccess). A holder still inside its lease is in flight. A
+// holder gone after its point's mark, which follows the last step, is answered from the point too.
+// A holder gone with no answer and no mark, whatever it committed, leaves its key to be taken
+// over: the new attempt runs the steps the point does not hold, since each step decides its write
+// under its own lock and no step's write is made twice.
 func (held heldRequestKey) resumedState() keyState {
 	switch {
 	case held.status != nil && held.recovery != nil && *held.status >= 200 && *held.status <= 299:
@@ -1602,10 +1604,11 @@ const answerEndedQuery = `
 // answer that holds text a delete withdrew is never replayed (replayStoredAnswer, answerHeldKey),
 // whatever route kept it.
 //
-// Only a kept success can end. A refusal names a post by its id at most, in its words, and is
-// replayed as it was given. A success is read as JSON (answerHoldingsOf) at the repeat itself,
-// so a delete that commits after the first answer was kept ends it all the same and the delete
-// writes nothing to any key. It is ended when it holds:
+// Only a kept success can end. A refusal names a post by its id at most, in its words, and no
+// delete ends it: it is replayed as it was given, except that a 409 POSSIBLE_DUPLICATE leaves out
+// each near copy its caller may not read now (heldLessUnreadableNames). A success is read as JSON
+// (answerHoldingsOf) at the repeat itself, so a delete that commits after the first answer was
+// kept ends it all the same and the delete writes nothing to any key. It is ended when it holds:
 //
 //   - an object whose own id is a comment or a message that is deleted: the post itself, or a
 //     related-item check's hit standing for it with its snippet (model.WriteSuggestion), in a

@@ -65,19 +65,18 @@ with q as (select $1::tsquery as tsq, $4::text as term, '{}'::text[] as own_keys
 }
 
 // searchTermItemsSQL selects the search vector of every searchable item of the project
-// {project} stands for, one row per item, each kind scoped exactly as searchKeywordLegs scopes
-// it: an issue, each doc artifact's row in document_search (the vector of the version search
-// reads), a comment or an ask by its issue's project or else its document's, a message by its
-// issue's.
+// {project} stands for, one row per item, each kind scoped exactly as the keyword legs over each
+// kind's own search column scope it (searchColumnKeywordLegs, the tests' oracle of those legs): an
+// issue, each doc artifact's row in document_search (the vector of the version search reads), a
+// comment or an ask by its issue's project or else its document's, a message by its issue's.
 //
-// The document arm reads document_search (migration 20261101182447) where it read each
-// artifact's latest version through a lateral join over artifact_versions, for two reasons.
-// Search's own document arm reads that table, so counting any other vector would give the check
-// a df for words search cannot find; and the queue's document rows are written from
-// document_search too (migration 20261101182522), so a step pass and a full build hold one
-// definition of a document's words. The two readings differ only for a document whose latest
-// version carries no markdown, which document_search does not hold and the lateral read as a
-// null vector.
+// The document arm reads document_search (migration 20261101182447), one row per document holding
+// its latest version's vector, for two reasons. The release before's related-item check, which
+// reads these counts, searches documents through that table (searchColumnDocumentKeywordLeg), so
+// counting any other vector would give it a df for words its search cannot find; and the queue's
+// document rows are written from document_search too (migration 20261101182522), so a step pass
+// and a full build hold one definition of a document's words. A document whose latest version
+// carries no markdown has no row there, and is not counted.
 const searchTermItemsSQL = `
 select i.search from issues i where i.project_key = {project}
 union all

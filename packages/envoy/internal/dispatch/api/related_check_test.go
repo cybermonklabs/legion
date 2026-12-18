@@ -159,7 +159,6 @@ func TestRelatedCheckListsTheRareWordMatchNotTheCommonWordMatches(t *testing.T) 
 	}
 	keys := seedRelatedTitles(t, database, "RARE", append(titles, "Dashboard ledger for zymurgy batches"))
 	common, target := keys[:len(titles)], keys[len(titles)]
-	refreshTermStats(t, database, "RARE")
 
 	response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]any{
 		"project": "RARE", "title": "Zymurgy ledger totals are wrong on the dashboard", "force": true,
@@ -195,8 +194,7 @@ func TestRelatedCheckRanksMoreChosenWordsAboveOneRepeated(t *testing.T) {
 	}
 	keys := seedRelatedTitles(t, database, "COORD", titles)
 	repeater, holder := keys[0], keys[1]
-	refreshTermStats(t, database, "COORD")
-	// Neither check records anything, so both can read the same corpus and statistics.
+	// Neither check records anything, so both read the same corpus.
 	for _, stage := range []struct {
 		name     string
 		embedder embed.Embedder
@@ -389,7 +387,6 @@ func TestRelatedCheckMeaningListsASameMeaningItemBehindAFullKeywordPage(t *testi
 	crowd := seedRelatedTitles(t, database, "CROWD", titles)
 	seedRelatedVectors(t, database, embedder, crowd, vectors)
 	key := createSearchIssue(t, handler, "CROWD", title, spec)
-	refreshTermStats(t, database, "CROWD")
 	processAllPending(t, database, embedder)
 
 	crowded := awaitRelatedCheck(t, srv, relatedInput{project: "CROWD", text: text, keywordsOnly: true, viewer: fixedRelatedViewer(everyProjectViewer)})
@@ -883,7 +880,6 @@ func TestRelatedCheckRecordBlockedPastItsSecondIsWrittenOnceTheLockIsReleased(t 
 	createSuggestionProject(t, handler, "MIGR")
 	keys := seedRelatedTitles(t, database, "MIGR", []string{"Quarterly zymurgy ledger drifts", "Zymurgy ledger totals drift"})
 	source := keys[1]
-	refreshTermStats(t, database, "MIGR")
 	srv := directServer(deps)
 	srv.suggestionTimeout = 500 * time.Millisecond
 	clk := clocktest.New(fakeClockEpoch)
@@ -977,7 +973,6 @@ func TestRelatedCheckRecordRetryStartedWhileShutdownWaitsIsWaitedFor(t *testing.
 	createSuggestionProject(t, handler, "SHUT")
 	keys := seedRelatedTitles(t, database, "SHUT", []string{"Quarterly zymurgy ledger drifts", "Zymurgy ledger totals drift"})
 	source := keys[1]
-	refreshTermStats(t, database, "SHUT")
 	srv.suggestionTimeout = 500 * time.Millisecond
 
 	lockTx, err := database.Pool.Begin(context.Background())
@@ -1395,10 +1390,9 @@ func TestRelatedCheckListsTheIssueItselfAndNotItsOwnDocument(t *testing.T) {
 	const title = "Astrolabe drift spoils the mooring calibration"
 	const spec = "The astrolabe drifts during the quadrant sweep and the mooring calibration is spoiled."
 	const text = "Astrolabe drift during mooring"
-	handler, database, srv := meaningServer(t, &fakeEmbedder{vectors: map[string][]float32{}})
+	handler, _, srv := meaningServer(t, &fakeEmbedder{vectors: map[string][]float32{}})
 	createSuggestionProject(t, handler, "OWNROW")
 	key := createSearchIssue(t, handler, "OWNROW", title, spec)
-	refreshTermStats(t, database, "OWNROW")
 
 	suggestions := awaitRelatedCheck(t, onHeldClock(srv),
 		relatedInput{project: "OWNROW", text: text, keywordsOnly: true, viewer: fixedRelatedViewer(everyProjectViewer)})
@@ -1447,12 +1441,11 @@ func TestRelatedCheckKeepsAnOpenAskOverTheIssueThatOwnsIt(t *testing.T) {
 	const decoyTitle = "Sextant backlash spoils the harbour survey log"
 	const decoySpec = "A sextant with backlash spoils every harbour survey the crew records."
 	const text = "Sextant backlash during the harbour survey"
-	handler, database, srv := meaningServer(t, &fakeEmbedder{vectors: map[string][]float32{}})
+	handler, _, srv := meaningServer(t, &fakeEmbedder{vectors: map[string][]float32{}})
 	createSuggestionProject(t, handler, "ASKROW")
 	createSearchIssue(t, handler, "ASKROW", decoyTitle, decoySpec)
 	key := createSearchIssue(t, handler, "ASKROW", title, spec)
 	askID := openRelatedAsk(t, handler, key, question)
-	refreshTermStats(t, database, "ASKROW")
 
 	suggestions := awaitRelatedCheck(t, onHeldClock(srv),
 		relatedInput{project: "ASKROW", text: text, keywordsOnly: true, viewer: fixedRelatedViewer(everyProjectViewer)})
@@ -1522,14 +1515,13 @@ func TestRelatedCheckKeepsAnOpenAskWhoseDocumentRowArrivesFirst(t *testing.T) {
 	const widestDecoy = "Theodolite gimbal capstan tally breakwater survey"
 	const narrowerDecoy = "Theodolite gimbal capstan tally drift"
 	const text = "Theodolite gimbal capstan tally breakwater"
-	handler, database, srv := meaningServer(t, &fakeEmbedder{vectors: map[string][]float32{}})
+	handler, _, srv := meaningServer(t, &fakeEmbedder{vectors: map[string][]float32{}})
 	createSuggestionProject(t, handler, "DOCROW")
 	host := createSearchIssue(t, handler, "DOCROW", widestDecoy, "")
 	createSearchIssue(t, handler, "DOCROW", narrowerDecoy, "")
 	key := createSearchIssue(t, handler, "DOCROW", title, spec)
 	openRelatedAsk(t, handler, host, decoyQuestion)
 	askID := openRelatedAsk(t, handler, key, question)
-	refreshTermStats(t, database, "DOCROW")
 
 	picked, err := recallPick(context.Background(), srv, "DOCROW", text, "", "")
 	if err != nil {
@@ -1585,26 +1577,27 @@ func addRelatedDocument(t *testing.T, handler http.Handler, issue, name, content
 
 // Where every row an owner has on the page is a document, the item it keeps is the BETTER-RANKED
 // document and not the last one to arrive. An issue owns a row per doc artifact and not its spec
-// alone (searchDocumentKeywordLeg selects every a.kind = 'doc' artifact, and the page gives each
-// the issue as owner), so a Legion issue with a spec, a plan and a verification document puts
-// three rows of kind "document" on the page under one owner. A loop that lets any later row
-// replace a held document lets the second of these replace the first, and the item for the owner
-// becomes the weaker match: the dialog's link, the CLI's link (related-check.ts) and
-// write_suggestions.suggested_id then all point at the document holding less of what was searched
-// for. The three tests above cannot see it, because each of their fixtures gives the owner a row
-// of some other kind, which under either loop takes the document's place.
+// alone (relatedKeywordLegs' document arm takes the search_items row of every a.kind = 'doc'
+// artifact, and the page gives each the issue as owner), so a Legion issue with a spec, a plan
+// and a verification document puts three rows of kind "document" on the page under one owner. A
+// loop that lets any later row replace a held document lets the second of these replace the
+// first, and the item for the owner becomes the weaker match: the dialog's link, the CLI's link
+// (related-check.ts) and write_suggestions.suggested_id then all point at the document holding
+// less of what was searched for. The three tests above cannot see it, because each of their
+// fixtures gives the owner a row of some other kind, which under either loop takes the
+// document's place.
 //
 // The assertion is the document's id, not its kind: both rows are documents, so a check of the
 // kind alone passes under the defect.
 //
 // The fixture leaves this owner the two document rows and nothing else. Its title holds none of
 // the text's rare words and it is filed with no spec, so no issue row of it reaches the page
-// (an empty primary document is not in document_search at all), and it has no ask and no
-// comment. Of the two documents the wider one is the better ranked, and by a margin no idf has
-// to be guessed at: relatedCoordinationRank sums the idf of each distinct chosen lexeme a row
-// holds, the wider document holds all four of the text's rare words and the narrower a strict
-// subset of two, and every idf is positive. The run reads the rows back off the check's own
-// keyword statement before it asserts the item, so a fixture that stopped seeding the second
+// (an empty primary document is in neither document_search nor search_items), and it has no ask
+// and no comment. Of the two documents the wider one is the better ranked, and by a margin no
+// idf has to be guessed at: relatedCoordinationRank sums the idf of each distinct chosen lexeme a
+// row holds, the wider document holds all four of the text's rare words and the narrower a
+// strict subset of two, and every idf is positive. The run reads the rows back off the check's
+// own keyword statement before it asserts the item, so a fixture that stopped seeding the second
 // document, or that let the issue row onto the page, fails here rather than passing by luck.
 //
 // Keyword-only, as TestRelatedCheckListsTheIssueItselfAndNotItsOwnDocument and the two open-ask
@@ -1616,12 +1609,11 @@ func TestRelatedCheckKeepsTheBetterRankedOfAnIssuesTwoDocuments(t *testing.T) {
 	const widerDocument = "The binnacle verdigris reaches the chronometer escapement in the damp."
 	const narrowerDocument = "The binnacle verdigris is wiped from the brass at each change of watch."
 	const text = "Binnacle verdigris chronometer escapement"
-	handler, database, srv := meaningServer(t, &fakeEmbedder{vectors: map[string][]float32{}})
+	handler, _, srv := meaningServer(t, &fakeEmbedder{vectors: map[string][]float32{}})
 	createSuggestionProject(t, handler, "TWODOC")
 	key := createSearchIssue(t, handler, "TWODOC", title, "")
 	wider := addRelatedDocument(t, handler, key, "wider.md", widerDocument)
 	narrower := addRelatedDocument(t, handler, key, "narrower.md", narrowerDocument)
-	refreshTermStats(t, database, "TWODOC")
 
 	picked, err := recallPick(context.Background(), srv, "TWODOC", text, "", "")
 	if err != nil {

@@ -327,12 +327,13 @@ func searchAsOfLiteral(versions store.TextVersions) string {
 	return asof.CutAt(versions.Cut).Literal()
 }
 
-// searchAsOfKeywordLegs is searchKeywordLegs at the cut, a timestamptz literal: the same arms,
-// filters and rank (searchKeywordRank), over the version of each item at the cut that the query
-// matches (text_matched, searchAsOfVersions, which carries each match's rank as r) in place of the
-// item's search column. The issue arm joins the issues shadow by the version's id. The comment,
-// ask and message arms read text_posts and text_issues: what ranks a row, scores it and orders the
-// page (own, r, updated_at and id) and what the filters read comes from there. They are
+// searchAsOfKeywordLegs is the keyword legs over each kind's own search column
+// (searchColumnKeywordLegs, the tests' oracle of them) at the cut, a timestamptz literal: the same
+// arms, filters and rank (searchKeywordRank), over the version of each item at the cut that the
+// query matches (text_matched, searchAsOfVersions, which carries each match's rank as r) in place
+// of the item's search column. The issue arm joins the issues shadow by the version's id. The
+// comment, ask and message arms read text_posts and text_issues: what ranks a row, scores it and
+// orders the page (own, r, updated_at and id) and what the filters read comes from there. They are
 // searchAsOfBoundedPostArms for a search that ranks first (ranksFirst, searchAsOfBoundedPosts) and
 // searchAsOfPostArms for one that reads each post kind's matches whole. The columns a hit only
 // shows that a write changes - a comment's document as its anchor names it, an ask's documents and
@@ -368,7 +369,7 @@ func searchAsOfKeywordLegs(cut string, ranksFirst bool, kinds searchKinds) strin
 }
 
 // searchAsOfCommentArm, searchAsOfAskArm and searchAsOfMessageArm are each post kind's arm at the
-// cut up to its last join: the columns of the kind's arm in searchKeywordLegs, read from text_posts
+// cut up to its last join: the columns of the kind's arm in searchBM25Legs, read from text_posts
 // and text_issues. searchAsOfPostArms and searchAsOfBoundedPostArms hold them once and each ends
 // an arm with a tail of its own: the project test and the row filters in a search that reads each
 // post kind whole, the kind test alone in a search that ranks first.
@@ -397,8 +398,8 @@ const (
 
 // searchAsOfPostArms is the comment, ask and message arms at the cut for a search that reads each
 // post kind's matches whole (searchAsOfPosts): each matched post of text_posts, with its issue at
-// the cut from text_issues, narrowed by the project and the three filters as the present arms
-// narrow (searchKeywordLegs), the date by the post's written time at the cut
+// the cut from text_issues, narrowed by the project and the three filters as the oracle's arms
+// narrow (searchColumnKeywordLegs), the date by the post's written time at the cut
 // (searchAsOfPostRowFilters).
 var searchAsOfPostArms = [...]string{
 	"\n" + searchAsOfCommentArm + `, q
@@ -504,14 +505,14 @@ const searchAsOfAskDocumentSession = `(
            select a.session_id from artifacts a
             where a.id = coalesce(k.artifact_id, (select b.block_artifact_id from asks b where b.id = k.id)))`
 
-// searchAsOfDocumentLegs is searchDocumentKeywordLeg at the cut, a timestamptz literal: each
-// document's newest version at the cut, the newest artifact_versions row with markdown whose
-// insert began at or before the cut (the shadow). document_search holds each document's present
-// newest version with markdown, and its created_at is that version's: trigger 20261101182454 and
-// store.FillDocumentSearch both copy it from the version, and the boot's fill gives every document
-// with markdown its row before the server serves. So a document's newest version at the cut is its
-// present newest one exactly when that row's created_at is at or before the cut, and the two arms
-// split the documents on it:
+// searchAsOfDocumentLegs is the document arm over document_search (searchColumnDocumentKeywordLeg,
+// the tests' oracle of it) at the cut, a timestamptz literal: each document's newest version at
+// the cut, the newest artifact_versions row with markdown whose insert began at or before the cut
+// (the shadow). document_search holds each document's present newest version with markdown, and
+// its created_at is that version's: trigger 20261101182454 and store.FillDocumentSearch both copy
+// it from the version, and the boot's fill gives every document with markdown its row before the
+// server serves. So a document's newest version at the cut is its present newest one exactly when
+// that row's created_at is at or before the cut, and the two arms split the documents on it:
 //
 //   - At or before the cut: the row's own version, matched through document_search's GIN index.
 //   - After the cut: the newest version at the cut, read through
@@ -523,7 +524,7 @@ const searchAsOfAskDocumentSession = `(
 // of artifact_versions_artifact_id_number_key and 1.6 s of the first run of the keyword-only
 // statement for `issue` at the newest event of a copy of production's event log, to find the
 // documents whose newest version came later, of which that cut has none. Both arms carry the
-// present arm's columns, filters and rank, and its rule for a document its delete marked, read as
+// oracle arm's columns, filters and rank, and its rule for a document its delete marked, read as
 // of the cut: artifact_deletions is the shadow there, whose deleted_at is the mark the document
 // held at the cut (asof.artifactDeletionsShadow), so a document deleted after the cut is found and
 // one deleted at the cut is not.

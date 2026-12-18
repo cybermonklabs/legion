@@ -747,12 +747,11 @@ with q as materialized (select $1::tsquery as tsq, ''::text as term, '{}'::text[
 select count(*) from document_arm`
 }
 
-// relatedDocumentKeywordLeg is the document arm of the related-item check's keyword legs alone:
-// searchDocumentKeywordLeg under relatedCoordinationRank, the rank relatedKeywordQuery and
+// relatedDocumentKeywordLeg is the document arm over document_search alone:
+// searchColumnDocumentKeywordLeg under relatedCoordinationRank, the rank relatedKeywordQuery and
 // relatedMeaningQuery rank their arms by, which makes it the after side of that arm's pair. It
-// is built here rather than beside those two statements because this measurement is its only
-// reader, and a server would otherwise build it at start for nothing.
-var relatedDocumentKeywordLeg = searchDocumentKeywordLeg(relatedCoordinationRank)
+// is built here because this measurement is its only reader.
+var relatedDocumentKeywordLeg = searchColumnDocumentKeywordLeg(relatedCoordinationRank)
 
 // databaseHoldsDocumentSearch answers whether the database under measurement holds
 // document_search (migration 20261101182447), which is what decides how the five document-arm
