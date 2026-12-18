@@ -187,7 +187,7 @@ func (s *Store) markMeaningVectorsDefaultWalk(ctx context.Context) (int64, error
 	if _, err := tx.Exec(ctx, meaningVectorsDefaultMarkBounds); err != nil {
 		return 0, err
 	}
-	if _, err := tx.Exec(ctx, `lock table only public.meaning_vectors_default in share update exclusive mode`); err != nil {
+	if _, err := tx.Exec(ctx, `lock table only public.meaning_vectors_default in share update exclusive mode nowait`); err != nil {
 		return 0, err
 	}
 	if _, err := tx.Exec(ctx, `lock table only public.meaning_vectors_default in share mode nowait`); err != nil {
