@@ -152,7 +152,7 @@ ARG MISE_VERSION=v2026.8.12
 # 24853EC9F655CE80B48E6C3A8B81C9D17413A06D
 # (published at https://mise.jdx.dev/gpg-key.pub, and at keys.openpgp.org by the same fingerprint).
 ARG MISE_SHA256=0c782233b97745fd3ed317ba3acbfd7d256e6268470373757f0cc48d57bb87e6
-ARG MISE_ARM64_SHA256=3ec7d4fd8ebd923794612a3cc89cb44617943845ebf0f4cea9a325dbb3756184
+ARG MISE_ARM64_SHA256=3ec7d4fd8ebd923794612a3cc89cb44617943845ebf0f4cea9a325dbb3756185
 # sjawhar/jj#3 gives jj 0.46 a gix-pack that maps each pack, index and multi-pack-index in 8 MiB
 # chunks and keeps the chunks reads mark within 512 MiB (JJ_PACK_MAPPED_LIMIT sets another
 # budget): under gVisor a whole mapping counts as the pod's memory once one page of it is read.
