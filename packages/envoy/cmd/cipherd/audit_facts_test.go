@@ -26,10 +26,28 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// backfillRun is one finished run of the binary's audit-facts backfill: its exit and what it wrote.
+// backfillRun is one finished run of the binary's audit-facts backfill: its exit and what it wrote,
+// with standard error's own lines alone (commandLines).
 type backfillRun struct {
 	exit           int
 	stdout, stderr string
+}
+
+// commandLines is stderr without the broker's log entries: each line setUpLogging's handler
+// writes is one JSON object with a severity, such as pgmigrate's line for a pending concurrent
+// migration the store's open parses. The command's own answer on standard error is plain text.
+func commandLines(stderr string) string {
+	var own strings.Builder
+	for line := range strings.Lines(stderr) {
+		var entry struct {
+			Severity string `json:"severity"`
+		}
+		if json.Unmarshal([]byte(line), &entry) == nil && entry.Severity != "" {
+			continue
+		}
+		own.WriteString(line)
+	}
+	return own.String()
 }
 
 // backfillCommand is binary's audit-facts backfill, with args after its two words, on databaseURL
@@ -47,7 +65,7 @@ func runBackfill(t *testing.T, cmd *exec.Cmd) backfillRun {
 	t.Helper()
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
-	run := backfillRun{exit: exitCodeOf(t, cmd.Run()), stdout: stdout.String(), stderr: stderr.String()}
+	run := backfillRun{exit: exitCodeOf(t, cmd.Run()), stdout: stdout.String(), stderr: commandLines(stderr.String())}
 	t.Logf("audit-facts backfill exited %d; stdout %q; stderr %q", run.exit, run.stdout, run.stderr)
 	return run
 }
@@ -476,7 +494,7 @@ func TestBackfillCancellationCannotReportCompletion(t *testing.T) {
 				<-done
 				t.Fatalf("audit-facts backfill was still running five seconds after %s; it wrote %q and %q", sig, stdout.String(), stderr.String())
 			}
-			run := backfillRun{exit: exitCodeOf(t, exited), stdout: stdout.String(), stderr: stderr.String()}
+			run := backfillRun{exit: exitCodeOf(t, exited), stdout: stdout.String(), stderr: commandLines(stderr.String())}
 			t.Logf("audit-facts backfill exited %d %s after %s; stdout %q; stderr %q", run.exit, time.Since(signalled), sig, run.stdout, run.stderr)
 			run.failed(t, "the cancelled pass", int64(len(committed)))
 			if !strings.Contains(run.stderr, "cancelled") {
