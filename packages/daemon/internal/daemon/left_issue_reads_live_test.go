@@ -35,15 +35,17 @@
 //   - one-read-per-issue, K2 in verifying: once K2's read has failed 6 times, the front holds its
 //     next read, the attempt a of a row R that the daemon's `outbox close read starts` line names,
 //     and as soon as that read reaches the front the person records a result on K2 through
-//     Dispatch's route. While the read was held the daemon logged the result's ask of K2's read
-//     with outcome=enqueued (asked-while-held, a precondition: without it the event came too late
-//     to make the case, on any build); within 15 s after the held read ended K2 has one close_read
-//     row, R, and the daemon logged the fold of K2's other read (folded); K2's next read reaches the
-//     front within 15 s after the held read ended (event-read-now); from the held read's end to 3
-//     min after the fold the daemon logged no other ask of K2's read (one-ask, a precondition: a
-//     second ask would queue a row the fold pulls to now, on any build); and for those 3 min every
-//     start of a read of K2 names R at an attempt above a, and no read of K2 reaches the front
-//     within 2 min after the first read after the fold ended (one-row-climbs).
+//     Dispatch's route. While the read was held the daemon logged an ask of K2's read
+//     (asked-while-held, a precondition: without it the event came too late to make the case, on
+//     any build); R is leased then, so another row of K2 carries the ask's read, whatever its
+//     outcome: one the ask enqueued, or one an earlier ask queued beside R, which it expedited or
+//     kept. Within 15 s after the held read ended K2 has one close_read row, R, and the daemon
+//     logged the fold of K2's other read (folded); K2's next read reaches the front within 15 s
+//     after the held read ended (event-read-now); from the held read's end to 3 min after the fold
+//     the daemon logged no other ask of K2's read (one-ask, a precondition: a second ask would
+//     queue a row the fold pulls to now, on any build); and for those 3 min every start of a read
+//     of K2 names R at an attempt above a, and no read of K2 reaches the front within 2 min after
+//     the first read after the fold ended (one-row-climbs).
 //   - backlog: each issue moved to backlog as the person, through Dispatch's route; the daemon logs
 //     `workflow: issue left the workflow` with that issue and status=backlog, and that line's
 //     moment is the issue's leave, t_left (left).
@@ -496,17 +498,21 @@ func (r *leftReadsProof) oneReadPerIssue() {
 	asks := r.daemonLog.matching(func(line loggedRecord) bool {
 		return line.Message == leftReadsAskedLine && line.Attrs["issue"] == r.k2
 	})
+	// R is leased while its read is held, and an ask counts only a row no live lease holds
+	// (record.Store.OutboxWaiting), so another row of K2 carries an ask made then, whatever its
+	// outcome: a row it enqueued, or one an earlier ask queued beside R, which it expedited or
+	// kept, as on a build that folds nothing.
 	var during []loggedRecord
 	for _, line := range asks {
-		if line.Attrs["outcome"] == "enqueued" && !line.at.Before(held.Arrived) && !line.at.After(ended) {
+		if !line.at.Before(held.Arrived) && !line.at.After(ended) {
 			during = append(during, line)
 		}
 	}
 	if len(during) == 0 {
-		r.fail("asked-while-held", "the daemon logged no %q of %s with outcome=enqueued from the held read's arrival %s to its end %s; its asks of %s: %s",
+		r.fail("asked-while-held", "the daemon logged no %q of %s from the held read's arrival %s to its end %s; its asks of %s: %s",
 			leftReadsAskedLine, r.k2, leftReadsStamp(held.Arrived), leftReadsStamp(ended), r.k2, leftReadsAsks(asks))
 	}
-	r.note("the daemon logged %q of %s with outcome=enqueued at %s, while the read was held", leftReadsAskedLine, r.k2, leftReadsStamp(during[0].at))
+	r.note("the daemon logged %q of %s with outcome=%v at %s, while the read was held", leftReadsAskedLine, r.k2, during[0].Attrs["outcome"], leftReadsStamp(during[0].at))
 
 	foldBy := ended.Add(leftReadsFoldWithin)
 	var fold loggedRecord
