@@ -187,6 +187,8 @@ The undo is to end the poll, or to end the read-only token, by its kind:
 
 - One narrowed from a dev box's machine login: that login's revoke (`POST /api/v1/machine-logins/{id}/revoke`), which ends its launcher credential and with it every read token traded from the login's access token (`oauthstore.NarrowedLive`).
 
+- One narrowed from a box's enrollment key (`urn:envoy:params:oauth:token-type:enrollment`): the enrollment's unenroll (`agent-secrets unenroll --helper --enrollment <id>`), or the revoke of the machine login that made it (`POST /api/v1/machine-logins/{id}/revoke`), which ends its enrollments. Each end deactivates the token's row (migration 0064's trigger on `enrollments.revoked_at`), and `oauthstore.NarrowedLive` answers it inactive. Such a token lives no longer than the enrollment's lease, and a machine login that only passes its expiry does not end it.
+
 - A read entry's token, or one narrowed from a pod's, a GitHub workflow's or a Google machine's identity token, which no person's revoke ends: taking its entry out of the broker's settings, which the broker reads when it starts, so a restart refuses its next trade, and waiting for the token to expire.
   For a read entry's token, take its entry out of `BROKER_EXCHANGE_READ_ACCOUNTS`.
   For one narrowed from a pod's, take the pod's entry out of `BROKER_EXCHANGE_ACCOUNTS`, or out of `BROKER_EXCHANGE_READ_ACCOUNTS` for a read entry's pod.
