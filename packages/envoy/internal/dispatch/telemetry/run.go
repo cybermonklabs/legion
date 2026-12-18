@@ -89,30 +89,37 @@ func Run(ctx context.Context, cfg Config, lock Lock, snapshot func(context.Conte
 	}
 }
 
-// snapshotRow is one row of events.project_visibility as StoreSnapshot inserts it.
+// snapshotRow is one row of events.project_visibility as StoreSnapshot inserts it. Repositories is
+// never null: ClickHouse takes an Array column from JSON's array alone.
 type snapshotRow struct {
-	ProjectKey string `json:"project_key"`
-	Visibility string `json:"visibility"`
-	EventID    uint64 `json:"event_id"`
-	IsSnapshot uint8  `json:"is_snapshot"`
+	ProjectKey   string   `json:"project_key"`
+	Visibility   string   `json:"visibility"`
+	EventID      uint64   `json:"event_id"`
+	IsSnapshot   uint8    `json:"is_snapshot"`
+	Repositories []string `json:"repositories"`
 }
 
 // StoreSnapshot inserts projects into events.project_visibility as snapshot rows (is_snapshot 1),
-// in one insert; none is no insert.
+// each with its repositories, in one insert; none is no insert.
 func StoreSnapshot(ctx context.Context, client *Client, projects []Visibility) error {
 	if len(projects) == 0 {
 		return nil
 	}
 	var rows strings.Builder
 	for _, project := range projects {
-		row, err := json.Marshal(snapshotRow{ProjectKey: project.Project, Visibility: project.Visibility, EventID: project.EventID, IsSnapshot: 1})
+		repositories := project.Repositories
+		if repositories == nil {
+			repositories = []string{}
+		}
+		row, err := json.Marshal(snapshotRow{ProjectKey: project.Project, Visibility: project.Visibility, EventID: project.EventID, IsSnapshot: 1,
+			Repositories: repositories})
 		if err != nil {
 			return err
 		}
 		rows.Write(row)
 		rows.WriteByte('\n')
 	}
-	if err := client.Exec(ctx, "INSERT INTO events.project_visibility (project_key, visibility, event_id, is_snapshot) FORMAT JSONEachRow\n"+rows.String()); err != nil {
+	if err := client.Exec(ctx, "INSERT INTO events.project_visibility (project_key, visibility, event_id, is_snapshot, repositories) FORMAT JSONEachRow\n"+rows.String()); err != nil {
 		return fmt.Errorf("store each project's visibility: %w", err)
 	}
 	return nil
