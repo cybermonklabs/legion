@@ -23,24 +23,46 @@ import (
 // signOutRig is a router under a sign-in rule, with the real people and session stores on a
 // database of its own, whose broker client reaches a stand-in for the broker's
 // GET /v1/person-access: the stand-in answers each person with what the test gave it, and records
-// whom it was asked about.
+// whom it was asked about. The router ends sessions through revokes, which can sign a person in
+// right after a sign-out's revoke.
 type signOutRig struct {
 	handler  http.Handler
 	database *store.Store
 	people   *store.PgPeopleStore
 	sessions *store.PgSessionStore
+	revokes  *signInAfterRevoke
 	rule     identity.SignInRule
 	mu       sync.Mutex
 	asked    []string
 }
 
+// signInAfterRevoke is a session store whose RevokeSessions, once after is set, runs it right after
+// the revoke commits: the window between a sign-out's revoke and anything the sign-out does next.
+type signInAfterRevoke struct {
+	auth.SessionStore
+	after func()
+}
+
+func (s *signInAfterRevoke) RevokeSessions(ctx context.Context, login string) error {
+	if err := s.SessionStore.RevokeSessions(ctx, login); err != nil {
+		return err
+	}
+	if after := s.after; after != nil {
+		s.after = nil
+		after()
+	}
+	return nil
+}
+
 func newSignOutRig(t *testing.T, rule identity.SignInRule, answers map[string]http.HandlerFunc) *signOutRig {
 	t.Helper()
 	database := storetest.Open(t)
+	sessions := store.NewPgSessionStore(database.Pool)
 	rig := &signOutRig{
 		database: database,
 		people:   store.NewPgPeopleStore(database.Pool, testSigningKey, nil),
-		sessions: store.NewPgSessionStore(database.Pool),
+		sessions: sessions,
+		revokes:  &signInAfterRevoke{SessionStore: sessions},
 		rule:     rule,
 	}
 	broker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -67,7 +89,7 @@ func newSignOutRig(t *testing.T, rule identity.SignInRule, answers map[string]ht
 	ctx, err := BuildAppContext(withDocuments(t, AppContextOptions{
 		SigningKey:            testSigningKey,
 		People:                rig.people,
-		Sessions:              rig.sessions,
+		Sessions:              rig.revokes,
 		Identity:              identity.CookieIdentity{SigningKey: testSigningKey, Sessions: rig.sessions},
 		SignInRule:            rule,
 		Store:                 database,
@@ -183,8 +205,10 @@ func warned(logged *logtest.Buffer, email string) bool {
 // machine login, keeps hers. A broker answering 500 or 404 cannot be asked, so erin and frank keep
 // theirs, and the sign-out logs a WARN naming the person. A sign-in that commits while the broker
 // delays its answer keeps its own token, not signed out, whether the answer would have forgotten
-// the old one (dave) or kept it (gail). Under the sign-in pool's rule, hana's token is forgotten as
-// on main, though she holds a dsp_ token, and the broker is not asked.
+// the old one (dave) or kept it (gail). So does a sign-in that commits right after the sign-out's
+// revoke, whose session is live, whether the answer would forget (ivy) or keep (jo). Under the
+// sign-in pool's rule, hana's token is forgotten as on main, though she holds a dsp_ token, and the
+// broker is not asked.
 func TestSignOutKeepsTheTokenOfAPersonWhoseAgentsStillAct(t *testing.T) {
 	// Not parallel: it replaces the process's default logger (logtest.SetDefault).
 	if os.Getenv(storetest.DatabaseURLEnv) == "" {
@@ -215,6 +239,8 @@ func TestSignOutKeepsTheTokenOfAPersonWhoseAgentsStillAct(t *testing.T) {
 		"frank@example.com": http.NotFound,
 		"dave@example.com":  delayed("dave@example.com", `{"person":"dave@example.com","machine_logins":0,"signins":0,"exchange_entries":0,"pod_operator_mappings":0}`),
 		"gail@example.com":  delayed("gail@example.com", `{"person":"gail@example.com","machine_logins":1,"signins":0,"exchange_entries":0,"pod_operator_mappings":0}`),
+		"ivy@example.com":   personAccess(`{"person":"ivy@example.com","machine_logins":0,"signins":0,"exchange_entries":0,"pod_operator_mappings":0}`),
+		"jo@example.com":    personAccess(`{"person":"jo@example.com","machine_logins":1,"signins":0,"exchange_entries":0,"pod_operator_mappings":0}`),
 	})
 
 	ada := rig.signIn(t, "ada@example.com", "refresh-ada")
@@ -260,6 +286,20 @@ func TestSignOutKeepsTheTokenOfAPersonWhoseAgentsStillAct(t *testing.T) {
 			t.Fatalf("POST /auth/logout as %s answered %d %s, want 200", email, response.Code, response.Body.String())
 		}
 		rig.expect(t, email+" signed in again while the broker delayed its answer to the sign-out", email, "refresh-again-"+email, false)
+	}
+
+	for _, email := range []string{"ivy@example.com", "jo@example.com"} {
+		cookie := rig.signIn(t, email, "refresh-"+email)
+		signedIn := false
+		rig.revokes.after = func() {
+			rig.signIn(t, email, "refresh-again-"+email)
+			signedIn = true
+		}
+		rig.signOut(t, email, cookie)
+		if !signedIn {
+			t.Fatalf("%s's sign-out ended no sessions, so the sign-in after its revoke never ran", email)
+		}
+		rig.expect(t, email+" signed in again right after the sign-out's revoke", email, "refresh-again-"+email, false)
 	}
 
 	pool := newSignOutRig(t, identity.GroupRule{Group: rigGroup}, nil)

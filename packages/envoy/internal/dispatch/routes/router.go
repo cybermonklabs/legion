@@ -828,7 +828,10 @@ func (r *router) authLogout(w http.ResponseWriter, req *http.Request) {
 	holds := r.ctx.SignInRule != nil && r.ctx.SignInRule.Holds()
 	// The sign-in is read before the sessions end, so the write after them reaches only a sign-in
 	// whose sessions this sign-out ended: one that commits after the revoke keeps a live session,
-	// and must keep its token too.
+	// and must keep its token too. One sign-in with a live session is still reached: one whose row
+	// is written before this read and whose session generation is read after the revoke. On main the
+	// sign-out forgets that token as well; sparing it needs the sign-in to read its generation in
+	// the transaction that writes its row.
 	var signedIn auth.PersonMembership
 	var readErr error
 	if holds {
