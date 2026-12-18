@@ -992,8 +992,9 @@ has no blocker (the occupant is held for its children, and `u`'s held start reco
 (`startIdentity`), and that occupant holds `t`'s agent: `t` still waits for it. Before LEGION's decision 11 of
 2026-12-18 08:34Z `Occupants` read only occupants not held for children, so `cx` kept `Inv` and `held_releases` needed a
 hypothesis that no occupant is held for its children. `Occupants` now reads every occupant (the loader never hands one
-held for its children: `record/record_holds.go:341-347`), so `cx` is outside `Inv` (`cx_unreleased`). The control
-(`control`, no occupant) keeps `Inv` and releases both (`control_released`). -/
+held for its children: `record/record_holds.go:341-347`), so `cx`, which keeps every other part of `Inv` (`cx_kept`),
+is outside it in `Occupants` alone (`cx_unreleased`). The control (`control`, no occupant) keeps `Inv` and releases
+both (`control_released`). -/
 
 namespace HeldOccupantCx
 
@@ -1021,28 +1022,36 @@ def cx : State :=
 /-- `cx` with no occupant. -/
 def control : State := { cx with runningAgents := [] }
 
-/-- The control keeps the invariant. -/
-theorem control_inv : Inv control := by
+/-- `cx` keeps every part of `Inv` but `Occupants`: the contract, no hold, and every task's history read no occupant. -/
+theorem cx_kept : Contract cx ∧ NoHolds cx ∧ Ledger [] cx := by
   refine ⟨⟨by unfold Rows.Contract Rows.ImplementsAtSteps; decide +kernel, rfl, by decide,
     ⟨fun _ => 0, by decide +kernel⟩, by unfold OneMerge; decide +kernel, by decide +kernel,
     by unfold OwesApart; decide +kernel, by unfold EntriesBelow; decide +kernel, by unfold RunsApart; decide +kernel,
-    by decide +kernel⟩, by unfold NoHolds; decide +kernel, ?_, by unfold Occupants; decide +kernel⟩
+    by decide +kernel⟩, by unfold NoHolds; decide +kernel, ?_⟩
   intro x hx
-  have hx' : x = u ∨ x = t := by simpa [control, cx] using hx
+  have hx' : x = u ∨ x = t := by simpa [cx] using hx
   rcases hx' with rfl | rfl
   · refine ⟨by decide, fun _ => ⟨by decide, by decide, by decide, by decide, by decide, by decide,
       fun h => absurd h.2 (by decide), fun h => absurd h.2 (by decide), fun _ _ => ⟨0, by decide +kernel⟩⟩⟩
   · refine ⟨by decide, fun _ => ⟨by decide, by decide, by decide, by decide, by decide, by decide,
       fun h => absurd h.2 (by decide), fun h => absurd h.2 (by decide), fun _ _ => ⟨1, by decide +kernel⟩⟩⟩
 
-/-- **`cx` is outside the invariant**: its occupant names `u`, which waits for its agent, so `Occupants` (which reads
-every occupant) fails. `t`'s held start has no blocker, and after `AgentAvailable` at the generation `t` (index 1)
-still waits for its agent: the state `held_releases` would fail on, which `Inv` now excludes. -/
+/-- The control keeps the invariant: it is `cx` without its occupant. -/
+theorem control_inv : Inv control :=
+  ⟨cx_kept.1, cx_kept.2.1, cx_kept.2.2, by unfold Occupants; decide +kernel⟩
+
+/-- **`cx` is outside the invariant in `Occupants` alone**: it keeps the contract, no hold and every task's history
+(`cx_kept`), but its occupant names `u`, which waits for its agent, and `Occupants` now reads every occupant (before
+LEGION's decision 11 it skipped this one, held for its children, and `cx` kept `Inv`). `t`'s held start has no blocker,
+and after `AgentAvailable` at the generation `t` (index 1) still waits for its agent: the state `held_releases` would
+fail on, which `Inv` now excludes. -/
 theorem cx_unreleased :
-    ¬ Occupants cx ∧ ¬ Inv cx ∧ HeldStart cx t 1 ∧ (∀ a, ¬ OccupantHolds cx 1 a) ∧ (∀ j, ¬ EarlierHolds cx 1 j) ∧
+    Contract cx ∧ NoHolds cx ∧ Ledger [] cx ∧ ¬ Occupants cx ∧ ¬ Inv cx ∧ HeldStart cx t 1 ∧
+      (∀ a, ¬ OccupantHolds cx 1 a) ∧ (∀ j, ¬ EarlierHolds cx 1 j) ∧
       ((step cx (NewAgentAvailable 300 cx.generation)).1.tasks.getD 1 default).wait = WaitAgent := by
   have hocc : ¬ Occupants cx := by unfold Occupants; decide +kernel
-  refine ⟨hocc, fun h => hocc h.2.2.2, by decide +kernel, fun a h => ?_, fun j h => ?_, by decide +kernel⟩
+  refine ⟨cx_kept.1, cx_kept.2.1, cx_kept.2.2, hocc, fun h => hocc h.2.2.2, by decide +kernel, fun a h => ?_,
+    fun j h => ?_, by decide +kernel⟩
   · have hm : a = heldOcc := by simpa [cx] using h.1
     subst hm
     exact absurd h.2.2.1 (by decide)

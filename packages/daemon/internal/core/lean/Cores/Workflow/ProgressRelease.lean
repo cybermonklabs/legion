@@ -30,7 +30,8 @@ it, and what it leaves of the task:
   `reviewRound_releases` (the reviewer's next report, taken, as M3), `closeHeld_releases` (the engine's take of the
   merge, to verifying), `mergedIntoIssueBase_releases` (no GitHub write turns the merge back and no write but the
   engine's move moves the task; the act the engine tells the architect of is a person's close of the issue, which
-  takes it out of the workflow, where `Progressing` asks nothing).
+  takes it out of the workflow, where `Progressing` asks nothing), `pullRequestClosed_releases` (the architect's
+  reopen of the pull request, a GitHub write after which the task's case is M8, or the issue's close).
 - M8 `mergeQueued_releases`: GitHub's merge of the queued pull request to main (`EngineWrite.gitHub`) leaves the task's
   take owed (`mergeTakes`), and the engine's take (`EngineWrite.engineMove` to verifying) gives it: finished.
 - M9 `startReady_releases`: the engine's start of an unstarted task whose needs are done (`CloseAct.readyMove`, an
@@ -342,6 +343,34 @@ theorem mergedIntoIssueBase_releases (s : State) (reaches : Notice → Prop) :
       Progressing reaches { s with outOfWorkflow := true } :=
   ⟨fun _ _ _ h => h.1, EngineWrite.wanted s true, fun h => absurd h (by simp)⟩
 
+/-- **M7, the issue's pull request closed unmerged** (LEGION 2026-12-18 08:34Z, decision 7): the architect the engine
+tells decides whether to reopen, reassign or cancel (`workflow/pullrequest.go:1616-1618` at daemon-cutover 3e5132c7).
+A reopen is the engine's GitHub write of the pull request open again (`EngineWrite.gitHub`: `GitHubWrite` keeps only a
+merged pull request merged), which leaves no take owed and the task at its merge with its pull request open: its case
+is M8 (`mergeQueued_releases`), and no notice of the closed pull request is owed. A cancel closes the issue, which takes
+it out of the workflow (`EngineWrite.wanted`), where `Progressing` asks nothing of it. -/
+theorem pullRequestClosed_releases (s : State) (i : Nat) (pr : PullRequest) (reaches : Notice → Prop)
+    (hidle : Idle (s.tasks.getD i default)) (hph : phaseAt (s.tasks.getD i default) = Merging)
+    (hcl : s.pullRequest.state = PullRequestClosed) (hopen : pr.state = PullRequestOpen) :
+    let t := s.tasks.getD i default
+    EngineWrite s { s with pullRequest := pr } (mergeTakes s pr) [] ∧ mergeTakes s pr = [] ∧
+      MergeQueued { s with pullRequest := pr } t ∧
+      (∀ n, NoticeOwed { s with pullRequest := pr } t n → n.kind ≠ NoticePullRequestClosed) ∧
+      EngineWrite s { s with outOfWorkflow := true } (handOffs s) [] ∧
+      Progressing reaches { s with outOfWorkflow := true } := by
+  intro t
+  have hnm : s.pullRequest.state ≠ PullRequestMerged := by rw [hcl]; decide
+  have hG : GitHubWrite s pr s.rows s.tasks :=
+    ⟨fun h => absurd h hnm, rfl, fun _ _ => rfl, rfl, fun _ _ => ⟨rfl, fun h => ⟨h, rfl⟩⟩⟩
+  refine ⟨EngineWrite.gitHub s pr s.linked s.rows s.tasks hG, ?_, ⟨hidle, hph, hopen⟩, fun n hn => ?_,
+    EngineWrite.wanted s true, fun h => absurd h (by simp)⟩
+  · unfold mergeTakes
+    have hpm : pr.state ≠ PullRequestMerged := by rw [hopen]; decide
+    simp [hpm]
+  · cases hn with
+    | pullRequestClosed _ _ hc => exact absurd (hopen.symm.trans hc) (by decide)
+    | _ => dsimp only; decide
+
 /-! ## M8 -/
 
 /-- **M8**: GitHub's merge of the queued pull request to main is the engine's GitHub write (`EngineWrite.gitHub`),
@@ -449,6 +478,10 @@ info: 'Workflow.Progress.closeHeld_releases' depends on axioms: [propext, Classi
 info: 'Workflow.Progress.mergedIntoIssueBase_releases' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/
 #guard_msgs in #print axioms mergedIntoIssueBase_releases
+/--
+info: 'Workflow.Progress.pullRequestClosed_releases' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs in #print axioms pullRequestClosed_releases
 /--
 info: 'Workflow.Progress.mergeQueued_releases' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/

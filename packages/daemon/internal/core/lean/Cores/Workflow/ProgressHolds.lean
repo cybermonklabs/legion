@@ -9,6 +9,10 @@ import Cores.Workflow.Progress
 meet `FactActs` after which the issue, which wants agents, has an open task with no next move for any `reaches`; and the
 control: the same fact from the state without the hold meets `FactActs` and leaves that task a next move (M1, its start
 owed), so the issue progresses. Holds (4) to (6) give no such counterexample; each says what excludes it instead.
+`Occupants`, which M2's release reads through `Inv` (`ProgressRelease2.lean`, `HeldOccupantCx`), reads every occupant,
+one held for its children too (LEGION 2026-12-18 08:34Z, decision 11). No state here records an occupant held for its
+children (the one occupant, of `planning`, names task `a`, idle at its step), so each `Occupants` part below holds under
+the old reading and the new.
 
 - (1) The tree lingers (R41): `lingers_cx`, control `planning_impl_control`.
 - (2) A retro held for children (R29, R13; R5 and R37 for a resting root): issues beneath (`beneath_cx`), a resting root
@@ -128,6 +132,7 @@ theorem idle_no_move {reaches : Notice → Prop} {s : State} {t : Task} (hI : Id
       exact hR ⟨r, hr, h1, h2, h3⟩
     | mergedIntoIssueBase _ hp _ _ => exact hM hp
     | closeHeld _ hp _ _ _ => exact hM hp
+    | pullRequestClosed _ hp _ => exact hM hp
     | reviewRound _ _ hr =>
       obtain ⟨r, hr, h1, h2, h3, _⟩ := hr
       exact hR ⟨r, hr, h1, h2, h3⟩
