@@ -3463,17 +3463,22 @@ test("write receipts keep the deployed accept body and distinguish reservation, 
   expect(legacy.write_receipt).toBeUndefined();
 });
 
-// A host whose earlier plugin recorded an attempt handled and never accepted it states so on the
-// accept, beside write_receipt=required, so Dispatch takes the accept past its minute; every other
-// accept carries no such statement, and the body stays the deployed one.
-test("an accept states that the earlier plugin recorded the attempt handled only where asked to", async () => {
+// A host states why a first accept comes late on the accept, beside write_receipt=required, so
+// Dispatch takes the accept past its minute: its earlier plugin recorded the attempt handled and
+// never accepted it, or the frame waited behind the hold of its bridge. Every other accept carries
+// no such statement, and the body stays the deployed one.
+test("an accept states why it comes late only where asked to", async () => {
   const answer = {
     message_id: "message",
     body: "stored",
     delivery: "steer",
     write_receipt: "pending",
   };
-  const { fetchImpl, requests } = fakeFetch([jsonResponse(answer), jsonResponse(answer)]);
+  const { fetchImpl, requests } = fakeFetch([
+    jsonResponse(answer),
+    jsonResponse(answer),
+    jsonResponse(answer),
+  ]);
   const client = new DispatchClient("http://dispatch.test", bearerCredential("secret"), fetchImpl);
   await client.acceptMessageDelivery(
     "message",
@@ -3481,13 +3486,20 @@ test("an accept states that the earlier plugin recorded the attempt handled only
     { actor },
     { writeReceipt: "required", handoff: "required", handled: "before_receipts" }
   );
+  await client.acceptMessageDelivery(
+    "message",
+    1,
+    { actor },
+    { writeReceipt: "required", handled: "behind_bridge_hold" }
+  );
   await client.acceptMessageDelivery("message", 1, { actor }, { writeReceipt: "required" });
   const queries = requests.map(({ url }) => Object.fromEntries(new URL(url).searchParams));
   expect(queries).toEqual([
     { write_receipt: "required", handoff: "required", handled: "before_receipts" },
+    { write_receipt: "required", handled: "behind_bridge_hold" },
     { write_receipt: "required" },
   ]);
-  expect(requests.map(requestBody)).toEqual([{ actor }, { actor }]);
+  expect(requests.map(requestBody)).toEqual([{ actor }, { actor }, { actor }]);
 });
 
 // A Dispatch older than the recovery route answers its /api/v2 path 404 NO_ROUTE, as its router
