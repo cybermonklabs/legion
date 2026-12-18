@@ -441,6 +441,7 @@ go_test(
         "room_handover_test.go",
         "room_heap_test.go",
         "room_load_bench_test.go",
+        "room_load_diagnostic_test.go",
         "room_memory_test.go",
         "room_peers_race_test.go",
         "room_query_test.go",
