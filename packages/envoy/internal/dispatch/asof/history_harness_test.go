@@ -53,8 +53,6 @@ type historyEntity struct {
 	ownerColumns []string
 	// keys are the columns of the table that name one of its rows.
 	keys []string
-	// oldShadow is the payload shadow as the tree held it before the history, frozen.
-	oldShadow func(cut string) string
 	// times selects the times the shadow compares the cut with beside the events' created_at,
 	// one timestamptz column: present rows' times, schema_migrations.applied_at, constants.
 	times string
@@ -85,13 +83,25 @@ type historyWrite struct {
 // historyCommitRow is one of the entity's own rows of TestAHistoryRowCommitsWithItsWrite: an
 // event the shadow reads that writes no row of the entity's table, or one of a type of its when
 // list that its owners leave out. columns are the history row's values, as text, where recorded;
-// filled holds the fill to the same columns, run again over the row's events.
+// filled holds the fill to the same columns, run again over the row's events; read, where set,
+// holds what the row's events leave to read at their cut.
 type historyCommitRow struct {
 	name     string
 	write    historyWrite
 	recorded bool
 	columns  map[string]any
 	filled   bool
+	read     *historyCommitRead
+}
+
+// historyCommitRead is a read of the state a commit row's events change: prior, committed in a
+// transaction of its own just before them, sets that state, and read, bound to a cut through the
+// history reader, answers before at prior's time and after at the time of the row's last event.
+type historyCommitRead struct {
+	prior         historyWrite
+	read          string
+	args          []any
+	before, after any
 }
 
 // historyReadRow is one row of TestAPickedEntityReadsItsHistoryAtACut.
@@ -113,7 +123,7 @@ type historyRead struct {
 
 // historyWorkloadRow is one workload row of TestAVersionBeforeTheHistoryAnswersAtItsCut. Its
 // steps run written before the trigger, after it, straddling it (the first straddle steps before
-// it, 0 for half of them) and after the fill. pins are answers the frozen shadow gives, which name
+// it, 0 for half of them) and after the fill. pins are answers the payload derivation gives, which name
 // the case the row holds; then is a write after the comparison, followed by another comparison
 // and thenPins; check holds what the answers alone do not.
 type historyWorkloadRow struct {
@@ -434,29 +444,29 @@ func (r *historyRun) cuts(extra ...string) []asof.Cut {
 // historyDifferencesShown bounds the differences one comparison names.
 const historyDifferencesShown = 20
 
-// compare holds the history reader to the frozen shadow at every cut of the workload, row by row
+// compare holds the history reader to the payload derivation at every cut of the workload, row by row
 // and column by column. stage names the moment in the test's failures.
 func (r *historyRun) compare(stage string, extra ...string) {
 	r.t.Helper()
 	var differences []string
 	for _, cut := range r.cuts(extra...) {
-		frozen, read := r.rowsAt(cut, true), r.rowsAt(cut, false)
-		for _, key := range slices.Sorted(mapKeys(frozen, read)) {
-			olds, news := frozen[key], read[key]
+		payload, read := r.rowsAt(cut, 0), r.rowsAt(cut, store.AllHistoriesDone)
+		for _, key := range slices.Sorted(mapKeys(payload, read)) {
+			olds, news := payload[key], read[key]
 			switch {
 			case len(news) == 0:
-				differences = append(differences, fmt.Sprintf("%s %s at the cut %s: the frozen shadow answers the row, the history reader none", r.entity.table, key, cut))
+				differences = append(differences, fmt.Sprintf("%s %s at the cut %s: the payload derivation answers the row, the history reader none", r.entity.table, key, cut))
 			case len(olds) == 0:
-				differences = append(differences, fmt.Sprintf("%s %s at the cut %s: the history reader answers the row, the frozen shadow none", r.entity.table, key, cut))
+				differences = append(differences, fmt.Sprintf("%s %s at the cut %s: the history reader answers the row, the payload derivation none", r.entity.table, key, cut))
 			case len(olds) != len(news):
-				differences = append(differences, fmt.Sprintf("%s %s at the cut %s: the frozen shadow answers %d rows of the key, the history reader %d",
+				differences = append(differences, fmt.Sprintf("%s %s at the cut %s: the payload derivation answers %d rows of the key, the history reader %d",
 					r.entity.table, key, cut, len(olds), len(news)))
 			default:
 				for index := range olds {
 					old, now := olds[index], news[index]
 					for _, column := range slices.Sorted(mapKeys(old, now)) {
 						if !reflect.DeepEqual(old[column], now[column]) {
-							differences = append(differences, fmt.Sprintf("%s %s, column %s, at the cut %s: the frozen shadow answers %s, the history reader %s",
+							differences = append(differences, fmt.Sprintf("%s %s, column %s, at the cut %s: the payload derivation answers %s, the history reader %s",
 								r.entity.table, key, column, cut, shown(old[column]), shown(now[column])))
 						}
 					}
@@ -474,15 +484,13 @@ func (r *historyRun) compare(stage string, extra ...string) {
 }
 
 // rowsAt are the rows of the entity's table at cut by key, each a map of column to value as
-// to_jsonb gives it: from the frozen shadow, or from the shadow the tree holds. A key keeps every
-// row that holds it, in the order of their JSON text, so a reader that answers a row more or less
-// often than the frozen shadow differs from it even where the shadow itself repeats a row.
-func (r *historyRun) rowsAt(cut asof.Cut, frozen bool) map[string][]map[string]any {
+// to_jsonb gives it, from the entity's shadow under histories: its payload derivation where
+// histories lacks its fill, else its history reader. A key keeps every row that holds it, in the
+// order of their JSON text, so a reader that answers a row more or less often than the payload
+// derivation differs from it even where the derivation itself repeats a row.
+func (r *historyRun) rowsAt(cut asof.Cut, histories store.HistoryDone) map[string][]map[string]any {
 	r.t.Helper()
-	member := asof.Shadows(cut, r.entity.table)
-	if frozen {
-		member = r.entity.table + " as not materialized (" + r.entity.oldShadow(cut.Literal()) + ")"
-	}
+	member := asof.ShadowsWith(cut, histories, r.entity.table)
 	texts := r.texts("with " + member + "\nselect to_jsonb(s)::text from " + r.entity.table + " s")
 	slices.Sort(texts)
 	rows := map[string][]map[string]any{}
@@ -497,22 +505,24 @@ func (r *historyRun) rowsAt(cut asof.Cut, frozen bool) map[string][]map[string]a
 	return rows
 }
 
-// requirePins holds the frozen shadow and the history reader to each pin's answer.
+// requirePins holds the payload derivation and the history reader to each pin's answer: the
+// payload derivation of the entity's table alone, and the read bound to the cut (Bind) through
+// the history reader of every table it names.
 func (r *historyRun) requirePins(stage string, pins ...historyPin) {
 	r.t.Helper()
 	for _, pin := range pins {
 		cut := mustCut(r.t, pin.cut)
-		frozen := r.answer("with "+r.entity.table+" as not materialized ("+r.entity.oldShadow(cut.Literal())+")\n"+pin.read, pin.args...)
-		if frozen != pin.want {
-			r.t.Errorf("(%s) %s: the frozen shadow answers %s at %s to %q, want %s: the row no longer holds the case it names",
-				stage, r.entity.table, shown(frozen), pin.cut, pin.read, shown(pin.want))
+		payload := r.answer("with "+asof.ShadowsWith(cut, 0, r.entity.table)+"\n"+pin.read, pin.args...)
+		if payload != pin.want {
+			r.t.Errorf("(%s) %s: the payload derivation answers %s at %s to %q, want %s: the row no longer holds the case it names",
+				stage, r.entity.table, shown(payload), pin.cut, pin.read, shown(pin.want))
 		}
 		bound, err := asof.Bind(pin.read, cut)
 		if err != nil {
 			r.t.Fatalf("bind %q: %v", pin.read, err)
 		}
 		if read := r.answer(bound, pin.args...); read != pin.want {
-			r.t.Errorf("(%s) %s: the history reader answers %s at %s to %q, want the frozen shadow's %s",
+			r.t.Errorf("(%s) %s: the history reader answers %s at %s to %q, want the payload derivation's %s",
 				stage, r.entity.table, shown(read), pin.cut, pin.read, shown(pin.want))
 		}
 	}

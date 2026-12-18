@@ -98,7 +98,6 @@ func init() {
 		},
 		ownerColumns: []string{"issue_key", "artifact_id", "project_key"},
 		keys:         []string{"message_id", "attempt"},
-		oldShadow:    oldShadowMessageDeliveries,
 		times: `select created_at from public.message_deliveries
 			union all select accepted_at from public.message_deliveries
 			union all select withdrawn_at from public.message_deliveries

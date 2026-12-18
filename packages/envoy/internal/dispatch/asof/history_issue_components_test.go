@@ -35,7 +35,6 @@ func init() {
 		owners:       trackedOwners,
 		ownerColumns: []string{"issue_key"},
 		keys:         []string{"issue_key"},
-		oldShadow:    oldShadowIssueComponents,
 		times:        `select updated_at from public.issue_components`,
 		seed:         seedTracked,
 		eventOf:      trackedEventOf,

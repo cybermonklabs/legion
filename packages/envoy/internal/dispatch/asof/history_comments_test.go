@@ -3,7 +3,7 @@ package asof_test
 import "time"
 
 func init() {
-	entity := commentPost.postEntity(oldShadowComments)
+	entity := commentPost.postEntity()
 	entity.ownerColumns = []string{"issue_key", "artifact_id"}
 	document := artifactOwned(postsDocument)
 	entity.commits = append(entity.commits, historyCommitRow{

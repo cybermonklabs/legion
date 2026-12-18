@@ -259,6 +259,62 @@ func asksShadow(cut string) string {
 	) s`
 }
 
+// asksPayloadShadow is asksShadow by the payload derivation, by the same rules: each column that
+// asksShadow takes from asks_history it takes from the newest state event's payload at the cut
+// itself, read from public.events by the ask's id in their payload through events_ask_state
+// (askEvents), and the hand-back's reply from its creating event through events_comment_state
+// (commentCreatedEvent).
+func asksPayloadShadow(cut string) string {
+	question, options := askWordingAt.question, askWordingAt.options
+	answer := jsonValue(`s.payload->'answer'`)
+	state := `coalesce(s.payload->>'state', 'open')`
+	return `select a.id as id,
+		a.issue_key as issue_key,
+		a.author as author,
+		` + question + ` as question,
+		` + options + ` as options,
+		` + askWordingAt.multiple + ` as multiple,
+		` + askWordingAt.urgency + ` as urgency,
+		` + jsonValue(`s.payload->'anchor'`) + ` as anchor,
+		` + state + ` as state,
+		case when a.node_kind is null or ` + state + ` = 'answered' then ` + answer + ` end as answer,
+		a.created_at as created_at,
+		case when a.node_kind is null or ` + state + ` = 'resolved' then ` + jsonValue(`s.payload->'resolution'`) + ` end as resolution,
+		a.artifact_id as artifact_id,
+		(s.payload->>'edited_at')::timestamptz as edited_at,
+		a.kind as kind,
+		` + jsonValue(`s.payload->'approval'`) + ` as approval,
+		s.payload->>'block_id' as block_id,
+		coalesce((s.payload->'block_artifact'->>'id')::uuid, a.block_artifact_id) as block_artifact_id,
+		public.search_vector('', public.search_text(` + question + ` || ' ' || public.ask_search_suffix(` + options + `, ` + answer + `))) as search,
+		case when a.kind = 'approval' then (
+			select (r.payload->>'id')::uuid
+			from (
+				select ev.id from (` + askEvents("a.id") + `) ev
+				where ev.type = 'ask.handed_back' and ev.created_at <= ` + cut + `
+				order by ev.id desc limit 1
+			) h
+			cross join lateral (
+				select ce.payload from public.comments c
+				cross join lateral (` + commentCreatedEvent("c", "") + `) ce
+				where c.ask_id = a.id and ce.id < h.id
+				order by ce.id desc limit 1
+			) r
+		) end as handed_back_reply_id,
+		a.written_version as written_version,
+		s.payload->>'asked_of' as asked_of,
+		s.payload->>'asked_of_by' as asked_of_by,
+		(s.payload->>'asked_of_at')::timestamptz as asked_of_at,
+		null::text as node_kind,
+		null::text as node_address
+	from public.asks a
+	cross join lateral (
+		select ev.payload from (` + askEvents("a.id") + `) ev
+		where ev.created_at <= ` + cut + `
+		order by ev.id desc limit 1
+	) s`
+}
+
 // askFollowersShadow is decision 2's ask_followers: of each ask, the sessions that followed it at
 // the cut, read from ask_followers_history, the typed copy of each event below (migration
 // 20261214100007). Every follow is one of three writes, each in a transaction that appends the
@@ -301,9 +357,50 @@ func askFollowersShadow(cut string) string {
 	where f.since is not null`
 }
 
+// askFollowersPayloadShadow is askFollowersShadow by the payload derivation, by the same rules,
+// which reads the ask's opening and its follows from public.events by the ask's id in their
+// payload, through events_ask_state (askEvents) and events_ask_follower, and each reply's creating
+// event through events_comment_state (commentCreatedEvent).
+func askFollowersPayloadShadow(cut string) string {
+	return `select a.id as ask_id, f.session_id as session_id, f.since as since,
+		null::text as node_kind, null::text as node_address
+	from public.asks a
+	cross join lateral (
+		select v.session_id, min(v.created_at) filter (where v.follows and v.id > v.left_at) as since
+		from (
+			select w.session_id, w.follows, w.id, w.created_at,
+				coalesce(max(w.id) filter (where not w.follows) over (partition by w.session_id), 0) as left_at
+			from (
+				select ev.payload->'author'->>'id' as session_id, true as follows, ev.id, ev.created_at
+				from (` + askEvents("a.id") + `) ev
+				where ev.type = 'ask.opened' and ev.created_at <= ` + cut + `
+					and ev.payload->'author'->>'kind' = 'session'
+				union all
+				select e.payload->'author'->>'id', true, e.id, e.created_at
+				from public.comments c
+				cross join lateral (` + commentCreatedEvent("c", cut) + `) e
+				where c.ask_id = a.id and e.payload->'author'->>'kind' = 'session'
+				union all
+				select ev.payload->>'session_id', ev.type = 'ask.follower_added', ev.id, ev.created_at
+				from (` + ownEvents("ask_id", "a.id", askFollowerList, false) + `) ev
+				where ev.created_at <= ` + cut + `
+			) w
+			where coalesce(w.session_id, '') <> ''
+		) v
+		group by v.session_id
+	) f
+	where f.since is not null`
+}
+
 // askFollowerTypes are the events of a follow and an unfollow, which name the ask as ask_id in
-// their payload.
+// their payload. The predicate of the partial index events_ask_follower names exactly these
+// types, in this order, so that the planner can prove that the index serves the read of them by
+// askFollowersShadow's payload derivation: a change here needs a new index.
 var askFollowerTypes = []string{"ask.follower_added", "ask.follower_removed"}
+
+// AskFollowerTypes are the event types the ask followers shadow reads a follow and an unfollow
+// from, in the order of the predicate of events_ask_follower.
+func AskFollowerTypes() []string { return slices.Clone(askFollowerTypes) }
 
 // replyCreatedInHistory is the event that created the comment aliased comment, as the history
 // table holds it: its event_id, its created_at and the columns that columns names (each after a
@@ -317,4 +414,21 @@ func replyCreatedInHistory(table, columns, comment, cut string) string {
 	return `select ce.event_id, ce.created_at` + columns + ` from public.` + table + ` ce
 					where ce.item_id = ` + comment + `.id::text and ce.kind in ` + commentCreatedList + bound + `
 					order by ce.event_id limit 1`
+}
+
+// commentCreatedEvent is replyCreatedInHistory read from public.events, for the payload
+// derivations of the asks and ask_followers shadows: the event that created the comment aliased
+// comment, its id, its created_at and its payload, read by the comment's id in their payload
+// (postEvents), at or before cut when cut is not empty, the time tested, the order and the limit
+// outside that read. It is one row, for a lateral join: PostgreSQL keeps no statistics of
+// payload->>'id', and a plain join of the comments to their events it plans as a hash of every
+// comment.created.
+func commentCreatedEvent(comment, cut string) string {
+	bound := ""
+	if cut != "" {
+		bound = `
+					where ce.created_at <= ` + cut
+	}
+	return `select ce.id, ce.created_at, ce.payload from (` + postEvents(comment+".id", commentCreatedList) + `) ce` + bound + `
+					order by ce.id limit 1`
 }

@@ -631,6 +631,129 @@ func TestTheCutDecoratorBindsEveryPath(t *testing.T) {
 	})
 }
 
+// The cut decorator binds each picked entity's shadow by the set of history fills that the
+// process's gate holds: its payload derivation while the gate lacks the entity's fill, and its
+// history reader once the gate holds it. A row, a statement, a cursor and a batch outside a
+// transaction each read the gate as they find it. A transaction reads it once, at its begin, and
+// every statement and batch of it and of its savepoints binds by that set though the gate grows
+// while it runs: a repeatable-read snapshot taken before a fill's last range committed misses that
+// range's rows. A transaction begun after the gate grew binds by the grown set, and a decorator
+// with no gate binds every payload derivation. A tracer on each pool (cutTrace) reads which
+// definition each statement it sent binds issue_links by (issueLinksBoundBy).
+func TestTheCutDecoratorReadsTheHistoryGateOncePerStatementOrTransaction(t *testing.T) {
+	gate := store.NewHistoryGate()
+	database := storetest.OpenWith(t, asof.WithCutDecorator(gate))
+	ctx := context.Background()
+	atCut := asof.WithCut(ctx, mustCut(t, "2026-11-10T00:00:00Z"))
+	trace := &cutTrace{}
+	traced := storetest.Traced(t, database.Pool, trace, nil)
+	const links = "select count(*) from issue_links"
+	require := func(t *testing.T, what string, want ...string) {
+		t.Helper()
+		if got := issueLinksBoundBy(t, trace.take().sent); !slices.Equal(got, want) {
+			t.Errorf("%s bound issue_links by %q, want %q", what, got, want)
+		}
+	}
+	outside := func(t *testing.T, definition string) {
+		t.Helper()
+		countOf(t, "a row at the cut", traced.QueryRow(atCut, links))
+		require(t, "a row at the cut", definition)
+		if _, err := traced.Exec(atCut, links); err != nil {
+			t.Fatalf("a statement at the cut: %v", err)
+		}
+		require(t, "a statement at the cut", definition)
+		rows, err := traced.Query(atCut, links)
+		if err != nil {
+			t.Fatalf("open a cursor at the cut: %v", err)
+		}
+		rows.Close()
+		require(t, "a cursor at the cut", definition)
+		batch := &pgx.Batch{}
+		batch.Queue(links)
+		batch.Queue(links)
+		if err := traced.SendBatch(atCut, batch).Close(); err != nil {
+			t.Fatalf("a batch at the cut: %v", err)
+		}
+		require(t, "a batch at the cut", definition, definition)
+	}
+
+	trace.take()
+	outside(t, "payload derivation")
+	tx, err := traced.BeginTx(atCut, pgx.TxOptions{IsoLevel: pgx.RepeatableRead})
+	if err != nil {
+		t.Fatalf("begin at the cut: %v", err)
+	}
+	defer tx.Rollback(ctx)
+	countOf(t, "the transaction's first read", tx.QueryRow(ctx, links))
+	require(t, "the transaction's first read, begun while its fill was owed", "payload derivation")
+
+	gate.MarkDone(store.HistoryDone(1) << store.HistoryIndex("issue_links"))
+	t.Run("outside a transaction each statement reads the gate it finds", func(t *testing.T) {
+		outside(t, "history reader")
+	})
+	t.Run("a transaction binds every statement and savepoint by the set it read at its begin", func(t *testing.T) {
+		countOf(t, "the transaction's read", tx.QueryRow(ctx, links))
+		if _, err := tx.Exec(ctx, links); err != nil {
+			t.Fatalf("the transaction's statement: %v", err)
+		}
+		batch := &pgx.Batch{}
+		batch.Queue(links)
+		if err := tx.SendBatch(ctx, batch).Close(); err != nil {
+			t.Fatalf("the transaction's batch: %v", err)
+		}
+		savepoint, err := tx.Begin(ctx)
+		if err != nil {
+			t.Fatalf("open a savepoint: %v", err)
+		}
+		countOf(t, "the savepoint's read", savepoint.QueryRow(ctx, links))
+		nested, err := savepoint.Begin(ctx)
+		if err != nil {
+			t.Fatalf("open a savepoint of the savepoint: %v", err)
+		}
+		countOf(t, "the nested savepoint's read", nested.QueryRow(ctx, links))
+		require(t, "the transaction's read, statement, batch, savepoint and nested savepoint once its fill was done",
+			"payload derivation", "payload derivation", "payload derivation", "payload derivation", "payload derivation")
+		if err := tx.Rollback(ctx); err != nil {
+			t.Fatalf("roll back the transaction: %v", err)
+		}
+	})
+	t.Run("a transaction begun once the gate grew binds by the grown set", func(t *testing.T) {
+		later, err := traced.Begin(atCut)
+		if err != nil {
+			t.Fatalf("begin at the cut: %v", err)
+		}
+		defer later.Rollback(ctx)
+		countOf(t, "the later transaction's read", later.QueryRow(ctx, links))
+		require(t, "the later transaction's read", "history reader")
+	})
+	t.Run("a decorator with no gate binds the payload derivation", func(t *testing.T) {
+		ungated := storetest.Traced(t, storetest.OpenWith(t, asof.WithCutDecorator(nil)).Pool, trace, nil)
+		trace.take()
+		countOf(t, "a row at the cut", ungated.QueryRow(atCut, links))
+		require(t, "a row at the cut with no gate", "payload derivation")
+	})
+}
+
+// issueLinksBoundBy names, for each statement of sent that reads issue_links, the definition it
+// binds the table by: its history reader, which reads public.issue_links_history, or its payload
+// derivation, which reads public.events and no history.
+func issueLinksBoundBy(t *testing.T, sent []string) []string {
+	t.Helper()
+	var definitions []string
+	for _, statement := range sent {
+		switch {
+		case !strings.Contains(statement, "issue_links"):
+		case strings.Contains(statement, "public.issue_links_history"):
+			definitions = append(definitions, "history reader")
+		case strings.Contains(statement, "public.events"):
+			definitions = append(definitions, "payload derivation")
+		default:
+			t.Errorf("a statement names issue_links bound by neither definition: %q", statement)
+		}
+	}
+	return definitions
+}
+
 // guardRowLogged is whether a run of the guard's row has read the refusals' lines in this process:
 // the store logs each call site once a process, so a later run reads none (-count).
 var guardRowLogged atomic.Bool

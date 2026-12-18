@@ -35,7 +35,6 @@ func init() {
 		},
 		ownerColumns: []string{"issue_key", "artifact_id"},
 		keys:         []string{"id"},
-		oldShadow:    oldShadowArtifacts,
 		times:        `select created_at from public.artifacts union all select retired_at from public.artifact_retirements`,
 		seed:         seedDocuments,
 		eventOf: func(eventType string) historyWrite {

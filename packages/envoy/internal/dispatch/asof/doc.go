@@ -11,9 +11,14 @@
 //
 // The shadows of issues, issue_links, issue_external_links, issue_components, projects, asks,
 // ask_followers, comments, messages, comment_deliveries, message_deliveries and artifacts each
-// read their entity's typed history, public.<table>_history, and not events. A trigger on events
-// writes a history row in the transaction that appends its event, and a fill wrote the rows of
-// the events before the trigger (internal/dispatch/store/README.md says what each history holds).
+// have two definitions: a history reader, which reads their entity's typed history,
+// public.<table>_history, and not events, and the payload derivation of the release before the
+// histories, which reads the event payloads. A trigger on events writes a history row in the
+// transaction that appends its event, and a background fill writes the rows of the events before
+// the trigger. Until an entity's fill is done its shadow is its payload derivation: the decorator
+// reads which fills are done from the process's gate (store.HistoryGate) once for each statement
+// or batch it binds outside a transaction and once for each transaction it opens, and binds by
+// that set (BindWith). internal/dispatch/store/README.md says what each history holds.
 //
 // The package imports the store and no part of the API: its decorator wraps the store's pool
 // (store.Conn), and the store imports no part of it.

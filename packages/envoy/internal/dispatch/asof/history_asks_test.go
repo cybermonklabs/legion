@@ -40,10 +40,9 @@ func init() {
 		},
 		// Each read names its event by the id in its payload, the ask's or the reply's, whatever
 		// the event's owner; the reader keeps the thread's gate on the present comments.ask_id.
-		owners:    func(row string) string { return row + ".payload->>'id' is not null" },
-		keys:      []string{"id"},
-		oldShadow: oldShadowAsks,
-		seed:      seedAsks,
+		owners: func(row string) string { return row + ".payload->>'id' is not null" },
+		keys:   []string{"id"},
+		seed:   seedAsks,
 		eventOf: func(eventType string) historyWrite {
 			if eventType == "comment.created" || eventType == "comment.answered" {
 				return historyWrite{issueOwned(asksIssue), eventType, commentPayload(askReply(seededAsk(questionAskID), firstReplyID, sessionActor("s-2"), historyCommitAt))}
@@ -146,9 +145,8 @@ func init() {
 		owners: func(row string) string {
 			return row + ".payload->>'id' is not null or " + row + ".payload->>'ask_id' is not null"
 		},
-		keys:      []string{"ask_id", "session_id"},
-		oldShadow: oldShadowAskFollowers,
-		seed:      seedAsks,
+		keys: []string{"ask_id", "session_id"},
+		seed: seedAsks,
 		eventOf: func(eventType string) historyWrite {
 			switch eventType {
 			case "ask.follower_added", "ask.follower_removed":
@@ -239,8 +237,8 @@ func init() {
 }
 
 // askShapeColumns are the typed columns the asks history takes from an ask state payload; its
-// times, which to_jsonb writes in another form than the payload, are held by the frozen-oracle
-// comparison instead.
+// times, which to_jsonb writes in another form than the payload, are held by the comparison with
+// the payload derivation instead.
 var askShapeColumns = []historyShapeColumn{
 	{"item_id", []string{"id"}}, {"question", []string{"question"}}, {"options", []string{"options"}},
 	{"multiple", []string{"multiple"}}, {"urgency", []string{"urgency"}}, {"anchor", []string{"anchor"}},
