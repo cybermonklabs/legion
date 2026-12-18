@@ -86,6 +86,13 @@ export type { BlockSeed, SeededIds } from "./reset";
  *  hold a row to its block's `seededByBlock`. */
 let blockStateCalls = 0;
 
+/** The annotation of a row that reads no state of the server, which `freshDatabase` neither resets
+ *  for nor holds to a block's state, so it may sit in a `seededByBlock` block. */
+export const NO_SERVER_STATE = {
+  description: "the row writes its page itself",
+  type: "no-server-state",
+};
+
 /** What a spec may set with `test.use`. */
 type DispatchOptions = {
   /** The login Playwright's own `context` is signed in as, or `false` for a context nobody
@@ -132,6 +139,12 @@ export const test = base.extend<DispatchOptions & DispatchFixtures, DispatchWork
   ],
   freshDatabase: [
     async ({ seededByBlock }, use, testInfo) => {
+      // A row that reads no state of the server - it writes its page itself - declares
+      // `{ annotation: NO_SERVER_STATE }`, and takes neither a reset nor a block's state.
+      if (testInfo.annotations.some(({ type }) => type === NO_SERVER_STATE.type)) {
+        await use(undefined);
+        return;
+      }
       const before = blockStateCalls;
       if (!seededByBlock) await resetDatabase();
       await use(undefined);

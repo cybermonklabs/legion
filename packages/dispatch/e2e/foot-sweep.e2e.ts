@@ -82,7 +82,7 @@ import { pendingWrites } from "./keyed-writes";
 import { expectConversationInFront } from "./live-view-cost";
 import { listedRequests, type ReviewSeed, routeRows, waitForRouteSettled } from "./review-routes";
 import { seedReviewRoutes } from "./review-seed";
-import { type BlockSeed, type Browser, expect, type Page, test } from "./test";
+import { type BlockSeed, type Browser, expect, NO_SERVER_STATE, type Page, test } from "./test";
 import { asUser } from "./users";
 import { reviewSessions } from "./workspace";
 
@@ -1540,11 +1540,9 @@ async function readPendingList({ page }: { readonly page: Page }): Promise<void>
     });
 }
 
-// The one row that seeds nothing: it writes its page itself, so it starts from the reset.
-test.describe(() => {
-  test.use({ seededByBlock: false });
-  test(
-    "a list that scrolls inside Pending changes is not read against the floats, and a control goes unread only where a box that clips it hides its centre @foot",
-    readPendingList
-  );
-});
+// The one row that seeds nothing: it writes its page itself, so it reads no state of the server.
+test(
+  "a list that scrolls inside Pending changes is not read against the floats, and a control goes unread only where a box that clips it hides its centre @foot",
+  { annotation: NO_SERVER_STATE },
+  readPendingList
+);
