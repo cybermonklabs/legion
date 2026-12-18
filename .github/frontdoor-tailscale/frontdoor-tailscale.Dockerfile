@@ -22,6 +22,10 @@ FROM ghcr.io/cybermonklabs/legion/ci@sha256:d200d2dd76b03a99b52651fd1325aff7dcd3
 # and the go command checks the toolchain it downloads against the Go checksum database.
 ENV GOTOOLCHAIN=go1.27.4 CGO_ENABLED=0
 
+# The golang image's busybox has no patch applet.
+# hadolint ignore=DL3018
+RUN apk add --no-cache patch
+
 WORKDIR /src/servetest
 COPY servetest/go.mod servetest/go.sum ./
 RUN go mod download tailscale.com \

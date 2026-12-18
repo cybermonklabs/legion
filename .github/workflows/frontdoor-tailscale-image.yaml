@@ -8,10 +8,15 @@ name: Front-door Tailscale Image
 # pin to a build of a main commit by this workflow. The Dockerfile's build runs the Serve proxy
 # regression before it builds tailscaled, so a push is an image whose proxy passed it.
 #
-# On a push to main that changes the recipe or this file, and on a dispatch, which GitHub accepts
-# only once this file is on the default branch. A dispatch of another branch builds that branch's
-# recipe and pushes nothing.
+# On a pull request that changes the recipe or this file, it builds the pull request's head and
+# pushes nothing, so the regression runs before the merge. On a push to main that changes them,
+# and on a dispatch, which GitHub accepts only once this file is on the default branch, it builds
+# and, on main alone, pushes.
 on:
+  pull_request:
+    paths:
+      - .github/frontdoor-tailscale/**
+      - .github/workflows/frontdoor-tailscale-image.yaml
   push:
     branches: [main]
     paths:
@@ -29,13 +34,15 @@ jobs:
     # One run of a commit at a time, never cancelled: a cancelled push can leave a digest that no
     # attestation covers.
     concurrency:
-      group: frontdoor-tailscale-image-${{ github.sha }}
+      group: frontdoor-tailscale-image-${{ github.event.pull_request.head.sha || github.sha }}
       cancel-in-progress: false
     permissions:
       contents: read
       packages: write # ghcr.io push
     env:
-      BUILT_SHA: ${{ github.sha }}
+      # The pull request's head on a pull request (github.sha is GitHub's merge commit there), the
+      # pushed or dispatched commit otherwise.
+      BUILT_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
     outputs:
       image: ${{ steps.image.outputs.image }}
       digest: ${{ steps.build.outputs.digest }}
