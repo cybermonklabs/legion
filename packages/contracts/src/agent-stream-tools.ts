@@ -201,14 +201,21 @@ export interface AgentStreamImage {
   readonly cursor: string;
 }
 
-/** One piece of an image's bytes, base64, answered on a history request for an image's cursor. */
+/** One piece of an image's bytes, base64, answered on a history request for an image's cursor.
+ *  It is a history page with no frames because Dispatch's relay passes a session's answer to a
+ *  history request only when it is a history page (`kind: "history"`, a `frames` array, the
+ *  session's id), and every Dispatch already deployed has to pass it. `image` tells it apart: a
+ *  viewer reads no page that carries `image` as turns, and no page of frames as a piece. */
 export interface AgentStreamImagePiece {
   readonly v: 1;
-  readonly kind: "image";
+  readonly kind: "history";
   readonly session_id: string;
-  readonly data: string;
-  /** The cursor of the next piece; absent on the last. */
-  readonly next?: string;
+  readonly frames: readonly [];
+  readonly image: {
+    readonly data: string;
+    /** The cursor of the next piece; absent on the last. */
+    readonly next?: string;
+  };
 }
 
 /** The largest image a viewer joins and shows: the most a session takes in through Dispatch's own

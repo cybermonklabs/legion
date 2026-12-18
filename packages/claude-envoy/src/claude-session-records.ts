@@ -989,11 +989,11 @@ export class ClaudeSessionRecords {
           )
         : undefined
     return {
-      data: data.slice(offset, following),
-      kind: "image",
+      frames: [],
+      image: { data: data.slice(offset, following), ...(next === undefined ? {} : { next }) },
+      kind: "history",
       session_id: sessionID,
       v: AGENT_STREAM_PROTOCOL,
-      ...(next === undefined ? {} : { next }),
     }
   }
 }

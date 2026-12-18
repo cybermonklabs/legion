@@ -472,8 +472,14 @@ test("follows the subagent's own rollout beside the session's, and answers its r
     const image = result?.kind === "tool-result" ? result.result.images?.[0] : undefined
     expect(image).toMatchObject({ bytes: 70, mimeType: "image/png" })
     const piece = await host.ask<AgentStreamImagePiece>(historyRequest(image?.cursor ?? ""))
-    expect(piece).toEqual({ data: PICTURE, kind: "image", session_id: SESSION, v: 1 })
-    expect(Buffer.from(piece.data, "base64")).toHaveLength(70)
+    expect(piece).toEqual({
+      frames: [],
+      image: { data: PICTURE },
+      kind: "history",
+      session_id: SESSION,
+      v: 1,
+    })
+    expect(Buffer.from(piece.image.data, "base64")).toHaveLength(70)
     expect(host.warnings).toEqual([])
   } finally {
     await host.stop()

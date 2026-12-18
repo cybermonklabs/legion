@@ -116,13 +116,14 @@ export async function seedParts(
     "replay"
   );
   const piece: AgentStreamImagePiece = {
-    data: PNG_RED,
-    kind: "image",
+    frames: [],
+    image: { data: PNG_RED },
+    kind: "history",
     session_id: PARTS_SESSION_ID,
     v: AGENT_STREAM_PROTOCOL,
   };
   // The history hook stores the bytes it is posted unread, which `publishAgentStreamHistory`
-  // cannot post: it writes a page of frames, and the image's answer is a piece.
+  // cannot post: it writes a page of turns alone, and the image's answer carries `image`.
   const hook = new URL(`/api/v1/agents/${PARTS_SESSION_ID}/stream/_test/publish`, baseUrl);
   hook.search = new URLSearchParams({ as: "history", before: PARTS_IMAGE.cursor }).toString();
   const response = await fetch(hook, {
@@ -148,7 +149,9 @@ export function callOf(page: Page, toolCallId: string): Locator {
 }
 
 /** Waits until the thread draws a row of each message the first state's replay holds, and every
- *  picture in it has its bytes: the scope every row's reading of the parts stands on. */
+ *  picture in it has drawn its bytes: the scope every row's reading of the parts stands on. A
+ *  picture holds a loaded `img` only once its bytes are drawn, so one that drew its failed state
+ *  fails the wait. */
 export async function expectPartsDrawn(page: Page, conversation: PartsConversation): Promise<void> {
   const rows = partsView(page).getByTestId("agent-thread").locator("[data-message-id]");
   await expect
@@ -162,9 +165,12 @@ export async function expectPartsDrawn(page: Page, conversation: PartsConversati
     .poll(
       () =>
         partsView(page).evaluate((view) =>
-          [...view.querySelectorAll("img")].every((image) => image.complete)
+          [...view.querySelectorAll('[data-testid="agent-image"]')].every((picture) => {
+            const image = picture.querySelector("img");
+            return image?.complete === true && image.naturalWidth > 0;
+          })
         ),
-      { message: "each picture of the parts session's thread has its bytes" }
+      { message: "each picture of the parts session's thread has drawn its bytes" }
     )
     .toBe(true);
 }

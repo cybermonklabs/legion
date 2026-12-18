@@ -852,11 +852,14 @@ function pictureTurn(images: AgentStreamImage[]): KeyedMessage[] {
 
 function imagePiece(bytes: Uint8Array, next?: string): AgentStreamImagePiece {
   return {
-    data: btoa(String.fromCharCode(...bytes)),
-    kind: "image",
+    frames: [],
+    image: {
+      data: btoa(String.fromCharCode(...bytes)),
+      ...(next === undefined ? {} : { next }),
+    },
+    kind: "history",
     session_id: SESSION,
     v: 1,
-    ...(next === undefined ? {} : { next }),
   };
 }
 
@@ -887,6 +890,45 @@ test("a message's image is joined from the two pieces its cursor's history reque
     const [[blob]] = made.mock.calls as unknown as [[Blob]];
     expect(blob.type).toBe("image/png");
     expect([...new Uint8Array(await blob.arrayBuffer())]).toEqual([...bytes]);
+  } finally {
+    cleanup();
+    read.mockRestore();
+    made.mockRestore();
+    revoked.mockRestore();
+  }
+});
+
+test("an image whose cursor is answered by no image piece draws its failed state, and its turn stays", async () => {
+  const read = spyOn(api, "getAgentStreamHistory").mockImplementation(
+    async (_session, before) =>
+      (before === "image:u10:0"
+        ? { data: "iVBORw0KGgo=", kind: "image", session_id: SESSION, v: 1 }
+        : {
+            frames: [childRow("c1", 10, "user", "Print the hostname using bash.")],
+            image: { data: "iVBORw0KGgo=" },
+            kind: "history",
+            session_id: SESSION,
+            v: 1,
+          }) as never
+  );
+  const made = spyOn(URL, "createObjectURL").mockReturnValue("blob:joined");
+  const revoked = spyOn(URL, "revokeObjectURL").mockImplementation(() => {});
+  try {
+    render(
+      <Harness
+        messages={pictureTurn([
+          { bytes: 8, cursor: "image:u10:0", mimeType: "image/png" },
+          { bytes: 8, cursor: "image:u10:1", mimeType: "image/png" },
+        ])}
+      />
+    );
+    const row = screen.getByTestId("agent-message-user");
+    await waitFor(() =>
+      expect(within(row).getAllByText("Could not load the image.")).toHaveLength(2)
+    );
+    expect(within(row).queryByRole("img")).toBeNull();
+    expect(row).toHaveTextContent("Here is how the report looks now.");
+    expect(made).not.toHaveBeenCalled();
   } finally {
     cleanup();
     read.mockRestore();
@@ -992,6 +1034,35 @@ test("a task card opens its subagent's own rows through its transcript cursor, a
       [SESSION, "child:latest"],
       [SESSION, "child:older"],
     ]);
+  } finally {
+    read.mockRestore();
+  }
+});
+
+test("a task card whose transcript cursor is answered by an image's piece says it could not load the transcript", async () => {
+  const user = userEvent.setup();
+  const read = spyOn(api, "getAgentStreamHistory").mockResolvedValue(
+    imagePiece(Uint8Array.from([137, 80, 78, 71])) as never
+  );
+  try {
+    render(
+      <Harness
+        messages={threadOf([
+          turnFrame(1, "a10", 10, [callPart("task", { kind: "subagent" })]),
+          {
+            kind: "subagents",
+            seq: 2,
+            subagents: [subagent("Child", "task", { transcript: "child:latest" })],
+            v: 1,
+          },
+        ])}
+      />
+    );
+    const card = within(callOf("task")).getByTestId("agent-task-card");
+    await user.click(within(card).getByRole("button", { name: "Show its transcript" }));
+    const rows = within(card).getByTestId("agent-subagent-transcript");
+    expect(await within(rows).findByText("Could not load its transcript.")).toBeTruthy();
+    expect(read.mock.calls.map(([, before]) => before)).toEqual(["child:latest"]);
   } finally {
     read.mockRestore();
   }

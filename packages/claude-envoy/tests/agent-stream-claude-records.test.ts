@@ -700,15 +700,20 @@ test("an image of a prompt and of a tool result goes out as its type, size and a
     ])
 
     const first = await piece(prompt.message.images?.[0]?.cursor ?? "", "_INBOX.piece-1")
-    expect(first).toMatchObject({ kind: "image", session_id: SESSION, v: AGENT_STREAM_PROTOCOL })
-    expect(typeof first.next).toBe("string")
-    const second = await piece(first.next ?? "", "_INBOX.piece-2")
-    expect(second.next).toBeUndefined()
-    expect(first.data + second.data).toBe(big)
+    const { image: firstImage, ...firstPage } = first
+    expect(firstPage).toEqual({
+      frames: [],
+      kind: "history",
+      session_id: SESSION,
+      v: AGENT_STREAM_PROTOCOL,
+    })
+    expect(typeof firstImage.next).toBe("string")
+    const second = await piece(firstImage.next ?? "", "_INBOX.piece-2")
+    expect(second.image.next).toBeUndefined()
+    expect(firstImage.data + second.image.data).toBe(big)
     expect(new TextEncoder().encode(JSON.stringify(first)).length).toBeLessThanOrEqual(512 * 1024)
     const resultPiece = await piece(result?.images?.[0]?.cursor ?? "", "_INBOX.piece-3")
-    expect(resultPiece).toMatchObject({ data: small })
-    expect(resultPiece.next).toBeUndefined()
+    expect(resultPiece.image).toEqual({ data: small })
   } finally {
     live.runner.stop()
     live.mod.close()

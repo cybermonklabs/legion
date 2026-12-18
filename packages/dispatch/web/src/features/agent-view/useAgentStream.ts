@@ -469,7 +469,8 @@ export function useAgentStream(sessionID: string): AgentStreamState {
           page?.v !== AGENT_STREAM_PROTOCOL ||
           page.kind !== "history" ||
           page.session_id !== scope.sessionID ||
-          !Array.isArray(page.frames)
+          !Array.isArray(page.frames) ||
+          "image" in page
         ) {
           throw new Error("Invalid agent history page");
         }
@@ -603,13 +604,21 @@ export function useAgentStream(sessionID: string): AgentStreamState {
 
 function isImagePiece(value: unknown, sessionID: string): value is AgentStreamImagePiece {
   if (typeof value !== "object" || value === null) return false;
-  const piece = value as Partial<AgentStreamImagePiece>;
+  const { frames, image, kind, session_id, v } = value as Record<string, unknown>;
+  if (
+    v !== AGENT_STREAM_PROTOCOL ||
+    kind !== "history" ||
+    session_id !== sessionID ||
+    !Array.isArray(frames) ||
+    frames.length > 0 ||
+    typeof image !== "object" ||
+    image === null
+  ) {
+    return false;
+  }
+  const { data, next } = image as Record<string, unknown>;
   return (
-    piece.v === AGENT_STREAM_PROTOCOL &&
-    piece.kind === "image" &&
-    piece.session_id === sessionID &&
-    typeof piece.data === "string" &&
-    (piece.next === undefined || (typeof piece.next === "string" && piece.next !== ""))
+    typeof data === "string" && (next === undefined || (typeof next === "string" && next !== ""))
   );
 }
 
@@ -640,11 +649,11 @@ export async function readAgentStreamImage(
     read.add(cursor);
     const piece: unknown = await api.getAgentStreamHistory(sessionID, cursor, signal);
     if (!isImagePiece(piece, sessionID)) throw new Error("Invalid agent image piece");
-    const bytes = base64Bytes(piece.data);
+    const bytes = base64Bytes(piece.image.data);
     size += bytes.length;
     if (size > AGENT_STREAM_IMAGE_SHOWN_MAX_BYTES) throw new Error("An image past its shown size");
     pieces.push(bytes);
-    cursor = piece.next;
+    cursor = piece.image.next;
   }
   return new Blob(pieces, { type: image.mimeType });
 }
@@ -670,7 +679,8 @@ export async function readAgentStreamTranscriptPage(
     v !== AGENT_STREAM_PROTOCOL ||
     kind !== "history" ||
     session_id !== sessionID ||
-    !Array.isArray(frames)
+    !Array.isArray(frames) ||
+    "image" in page
   ) {
     throw new Error("Invalid agent history page");
   }

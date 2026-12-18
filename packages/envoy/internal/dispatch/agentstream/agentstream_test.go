@@ -339,6 +339,25 @@ func TestTheStopShapesAreTheContractsFixtures(t *testing.T) {
 	}
 }
 
+// A session answers the history request for an image's cursor with one piece of the image's bytes,
+// as each publisher writes it (`AgentStreamImagePiece`, packages/contracts/src/agent-stream-tools.ts):
+// at its largest, the base64 the publishers fit in a history page's budget and a cursor at the
+// cursor bound. The relay answers 409 to anything ValidHistoryPage refuses, so a piece it refuses
+// is a picture no viewer can draw.
+func TestAnImagePieceIsAHistoryPageTheRelayPasses(t *testing.T) {
+	const sessionID = "ses_picture"
+	data := strings.Repeat("QUJD", (contracts.AgentStreamHistoryBytes-1024)/4)
+	next := strings.Repeat("c", contracts.AgentStreamHistoryCursorBytes)
+	for name, piece := range map[string]string{
+		"a piece before another": `{"frames":[],"image":{"data":"` + data + `","next":"` + next + `"},"kind":"history","session_id":"` + sessionID + `","v":1}`,
+		"the last piece":         `{"frames":[],"image":{"data":"` + data + `"},"kind":"history","session_id":"` + sessionID + `","v":1}`,
+	} {
+		if !agentstream.ValidHistoryPage(agentstream.Frame(piece), sessionID) {
+			t.Errorf("%s: ValidHistoryPage refuses the piece a publisher writes", name)
+		}
+	}
+}
+
 // A NATS source closes the channel Disconnected handed out once its connection is lost: from then
 // until nats.go has subscribed again on a new connection, a frame a session publishes reaches no
 // subscription. A later call gets a fresh channel, which that loss leaves open. A close is a loss

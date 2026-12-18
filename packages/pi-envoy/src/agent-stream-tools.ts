@@ -701,11 +701,11 @@ export class OmpAgentStreamTools {
         ? this.#host.mint(JSON.stringify(["i", child, owner, part, following]))
         : undefined;
     return {
-      data: image.data.slice(offset, following),
-      kind: "image",
+      frames: [],
+      image: { data: image.data.slice(offset, following), ...(next && { next }) },
+      kind: "history",
       session_id: sessionID,
       v: AGENT_STREAM_PROTOCOL,
-      ...(next && { next }),
     };
   }
 

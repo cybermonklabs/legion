@@ -4,6 +4,7 @@ import {
   type AgentStreamConversationFrame,
   type AgentStreamFrame,
   type AgentStreamHistoryPage,
+  type AgentStreamImagePiece,
   type AgentStreamReplay,
   type AgentStreamReplayNeededFrame,
 } from "@legion/contracts";
@@ -1324,6 +1325,32 @@ test("a top press reads on past a page with no turn and shows an error only for 
       kind: "page",
     });
     expect(ids()).toEqual(["t2", "t3", "t4"]);
+  } finally {
+    read.mockRestore();
+  }
+});
+
+// An image's piece is a history page with no frames and no older cursor: read as earlier turns,
+// it would end the walk at a start the session never reached.
+test("a press answered with an image's piece shows the top's error and keeps the turns", async () => {
+  const piece: AgentStreamImagePiece = {
+    frames: [],
+    image: { data: "iVBORw0KGgo=" },
+    kind: "history",
+    session_id: PLANNER,
+    v: 1,
+  };
+  const read = spyOn(api, "getAgentStreamHistory").mockResolvedValue(piece as never);
+  try {
+    const { result } = renderStream(PLANNER);
+    const socket = sockets.latest();
+    act(() => socket.open());
+    replay(socket, PLANNER, { earlier: "before t3", frames: [turn("t3", 3, 3), turn("t4", 4, 4)] });
+    await act(() => pressEarlier(result.current));
+    await settleReads();
+    expect(read.mock.calls.map((call) => call[1])).toEqual(["before t3"]);
+    expect(result.current.history.control).toMatchObject({ error: true, kind: "page" });
+    expect(result.current.conversation.messages.map(({ id }) => id)).toEqual(["t3", "t4"]);
   } finally {
     read.mockRestore();
   }

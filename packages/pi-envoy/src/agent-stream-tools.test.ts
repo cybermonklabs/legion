@@ -405,13 +405,19 @@ describe("Oh My Pi's tool calls in the live view", () => {
         | AgentStreamImagePiece
         | undefined;
       if (piece === undefined) throw new Error("an image cursor answered nothing");
-      expect(piece).toMatchObject({ kind: "image", session_id: "s1", v: AGENT_STREAM_PROTOCOL });
+      const { image, ...page } = piece;
+      expect(page).toEqual({
+        frames: [],
+        kind: "history",
+        session_id: "s1",
+        v: AGENT_STREAM_PROTOCOL,
+      });
       expect(Buffer.byteLength(JSON.stringify(piece))).toBeLessThanOrEqual(
         AGENT_STREAM_LIMITS.historyBytes
       );
-      joined += piece.data;
+      joined += image.data;
       pieces += 1;
-      cursor = piece.next;
+      cursor = image.next;
     }
     expect(pieces).toBe(2);
     expect(joined).toBe(data);

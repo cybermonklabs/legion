@@ -595,11 +595,14 @@ export function startCodexAgentStream(options: CodexAgentStreamOptions): CodexAg
         ? mint(codexCursorBody({ ...cursor, offset: following }))
         : undefined
     return {
-      data: image.data.slice(cursor.offset, following),
-      kind: "image",
+      frames: [],
+      image: {
+        data: image.data.slice(cursor.offset, following),
+        ...(next !== undefined && { next }),
+      },
+      kind: "history",
       session_id: sessionID,
       v: AGENT_STREAM_PROTOCOL,
-      ...(next !== undefined && { next }),
     }
   }
 
