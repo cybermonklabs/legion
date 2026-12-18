@@ -387,7 +387,6 @@ func newLateCompletionLive(t *testing.T, backend runtime.Backend, inputs *twoTre
 	}
 
 	r.rt = newLocalRuntime(t, r.cfg.StateDir, r.legion, omp, r.home, r.profile)
-	r.rt.canonicalWorkspaces(liveRepo)
 	r.rt.daemonURL, r.rt.envoyURL, r.rt.natsURLs = r.cfg.DaemonURL, newPaneListener(t), r.cfg.NatsURLs
 	r.rt.dispatchURL, r.rt.dispatchTokenFile = r.cfg.DispatchURL, r.cfg.DispatchTokenFile
 	r.rt.overlays = func(token claim.Token) []string {
@@ -480,7 +479,7 @@ func (r *lateCompletionLive) initWorkspace(work string) {
 	t := r.t
 	t.Helper()
 	r.run = fixturegit.Isolated(t, r.home)
-	r.workspace = r.rt.workDir(r.key)
+	r.workspace = r.rt.workDir(liveRepo, r.key)
 	if err := os.MkdirAll(r.workspace, 0o700); err != nil {
 		t.Fatalf("make the panes' working directory %s: %v", r.workspace, err)
 	}

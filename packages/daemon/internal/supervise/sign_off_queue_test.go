@@ -365,7 +365,7 @@ func TestEveryOtherStartKeepsItsQueueAndThePace(t *testing.T) {
 			case j.first && c.Role == claim.RoleMerger:
 				h.signOffStart(m, 41)
 			case j.first:
-				h.mustPostTo(m, MessageMarked{Claim: j.token, At: h.clock.Now()})
+				h.markMessage(m, h.clock.Now())
 			}
 			h.mustPostTo(m, RequestSpawn{Claim: j.token})
 		}
@@ -436,7 +436,7 @@ func TestASignOffMarkMovesAWaitingWakeToTheFirstQueueAndItsLineNamesTheReason(t 
 		t.Fatalf("the merger's mark wrote %d lines of its waiting wake's move, want 1: %s", len(moved),
 			strings.Join(h.logs.lines("claim="+string(mergerToken)), " | "))
 	}
-	h.mustPostTo(messaged, MessageMarked{Claim: thirdToken, At: h.clock.Now()})
+	h.markMessage(messaged, h.clock.Now())
 	h.mustPostTo(messaged, RequestRuleResume{Claim: thirdToken, Reason: "it owns its issue's phase"})
 
 	order := []claim.Token{mergerToken, thirdToken, secondToken}

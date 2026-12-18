@@ -3893,7 +3893,7 @@ export function pathCheck(runDir: string): string {
   if (id === "" || result == null || !result.includes(id) || !result.includes("recorded"))
     return PATH_FAILURES.result;
   const scripted = text(
-    json(path.join(runDir, STANDIN_SCRIPT), StandinScript).calls[0]?.input,
+    json(path.join(runEvidenceDir(runDir), STANDIN_SCRIPT), StandinScript).calls[0]?.input,
     "defect"
   );
   if (
