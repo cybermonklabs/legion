@@ -219,6 +219,7 @@ import {
   COMMAND_WAITING_VARIABLE,
   createUserTurnRouter,
   type PreparedUserTurn,
+  pendingWrites,
   replyWarning,
   type UserTurnRouter,
   type UserTurnRouterOptions,
@@ -1547,11 +1548,18 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
   const sessionStderr = gatedStderr(() => shuttingDown)
   const terminalMod =
     options.claudeStop?.inboxSocket === undefined ? options.claudeStop?.tmux?.mod : undefined
-  const taken = (take: TakenMessage): void => {
-    void recordTakenMessage(options.stateDirectory, take).catch((error: unknown) => {
-      sessionStderr(`envoy-channel: could not record message take — ${messageFor(error)}\n`)
-    })
-  }
+  /** The take records the server starts itself, kept until they land. A stop waits for them
+   *  (`shutdown`), so a message taken just before it is on disk when the process goes. */
+  const landing = pendingWrites()
+  /** Every router this server built: the session's, and each one a `/clear` replaced, which can
+   *  still be finishing a delivery that started before the `/clear`. A stop waits for each. */
+  const routers = new Set<UserTurnRouting["router"]>()
+  const taken = (take: TakenMessage): Promise<void> =>
+    landing.track(
+      recordTakenMessage(options.stateDirectory, take).catch((error: unknown) => {
+        sessionStderr(`envoy-channel: could not record message take — ${messageFor(error)}\n`)
+      }),
+    )
   const delivery = createChannelDelivery({
     identity,
     notifier: options.notifier,
@@ -1730,12 +1738,18 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
    */
   const restoreTurns = async (): Promise<void> => {
     routing = undefined
-    if (options.router === undefined) return
+    const build = options.router
+    if (build === undefined) return
+    const route = (state: UserTurnState): UserTurnRouting => {
+      const router = build(state, reply, taken)
+      routers.add(router)
+      return { router, state }
+    }
     const closing = closingRelays.get(identity.id)?.turns
     if (closing !== undefined) {
       // A fast return can reopen this id before its original accept or refusal finishes.
       // Share its record until then, rather than restoring an older snapshot of the file.
-      routing = { router: options.router(closing, reply, taken), state: closing }
+      routing = route(closing)
       return
     }
     const file = userTurnStateFile(options.stateDirectory, identity.id)
@@ -1751,8 +1765,7 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
     for (const row of restored.rows) {
       taken({ sessionId: identity.id, messageId: row.message_id })
     }
-    const state = userTurnState(file, restored)
-    routing = { router: options.router(state, reply, taken), state }
+    routing = route(userTurnState(file, restored))
   }
 
   interface RelayHandoff {
@@ -3276,7 +3289,8 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
       // What was written meanwhile (a resume point, a ledger record, a message taken) lands
       // before the process goes.
       await stateWriter?.idle()
-      await routing?.state.idle()
+      for (const router of routers) await router.idle()
+      await landing.idle()
       // The handoff directory stays: Claude Code restarts this server inside the
       // same `claude` process (plugin reload, changed config), and the hook does
       // not rewrite the file until the next SessionStart. Startup pruning removes
