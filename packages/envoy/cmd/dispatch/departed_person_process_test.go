@@ -120,6 +120,13 @@ func domainSignInOptions(google *oidctest.Issuer, options dispatchOptions) dispa
 func processSignIn(t *testing.T, p *dispatchProcess, google *oidctest.Issuer, email, subject string) *http.Cookie {
 	t.Helper()
 	google.SignInAs(map[string]any{"sub": subject, "email": email, "email_verified": true, "hd": "example.com"})
+	return processCodeFlow(t, p, google, email)
+}
+
+// processCodeFlow walks the code flow a browser walks on p through issuer, as the person
+// issuer.SignInAs queued, and answers the session cookie; email names that person in a failure.
+func processCodeFlow(t *testing.T, p *dispatchProcess, issuer *oidctest.Issuer, email string) *http.Cookie {
+	t.Helper()
 	started := browserGet(t, p.url("/auth/start"), nil)
 	_ = started.Body.Close()
 	var state *http.Cookie
@@ -131,7 +138,7 @@ func processSignIn(t *testing.T, p *dispatchProcess, google *oidctest.Issuer, em
 	if started.StatusCode != http.StatusFound || state == nil {
 		t.Fatalf("/auth/start answered %d with cookies %v, want a redirect to the issuer and the sign-in state cookie", started.StatusCode, started.Cookies())
 	}
-	code, returned := google.Authorize(t, started.Header.Get("Location"))
+	code, returned := issuer.Authorize(t, started.Header.Get("Location"))
 	callback := browserGet(t, p.url("/auth/callback?code="+url.QueryEscape(code)+"&state="+url.QueryEscape(returned)), state)
 	defer callback.Body.Close()
 	for _, cookie := range callback.Cookies() {

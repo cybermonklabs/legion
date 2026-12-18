@@ -2974,6 +2974,10 @@ Both commands cover a request that would change a link and one already satisfied
 This row reads `needs` when present, else `blocked_by`, and requires both lists to agree when both are answered.
 The row probes each server directly for merge support, requiring it from the current server.
 Against a previous build that supports merges, including the same-tree pairing, the blocker commands instead exit 0 and print the resulting list and the added, removed or unchanged keys; every case keeps at least one dependency.
+Beside the previous release it checks that this tree holds a person only until they sign in again, and holds nobody for what that release writes (`TestTwoBuildsHoldAcrossARoll` in `twobuild_hold_test.go`).
+That release takes `DISPATCH_SIGNIN_DOMAIN` only with Google's own issuer, so it signs people in under `DISPATCH_SIGNIN_GROUP`, and this tree under `DISPATCH_SIGNIN_DOMAIN` with `DISPATCH_TEST_SIGNIN_DOMAIN_ISSUER=1`, both at one fake issuer.
+Once this tree holds ada, that release's sign-in of her sets `signed_in_at` later than the `held_since` it leaves, and this tree answers her personal token 200, from her row and from a refresh once her confirmation is two hours old.
+That release's sign-out of bob forgets his refresh token, its hourly end of a person whose row records no Google account records no hold, and this tree answers each of their personal tokens 200.
 It also runs the page admission across the earlier build's departure.
 Beside the previous release, a page of this tree is admitted by that release's numbers, and it stays writable throughout when they are this tree's own.
 The first rollout of the fleet's numbers needs a release before the fleet columns, so `build-dispatch-build.sh` builds the first-rollout build as well, with `--commit edb69e0d7588ec037847182e74a04a343a0664c9` (the release tagged `legion-envoy-v30.20.2`), and the test runs it and holds a page of this tree read-only while that build's process is live and writable once that process has left.
