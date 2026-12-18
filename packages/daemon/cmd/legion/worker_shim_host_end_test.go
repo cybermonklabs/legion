@@ -61,9 +61,9 @@ func TestTheRealSwitchEndsAHelperThatWillNotStop(t *testing.T) {
 		// to the file "$1" names: $PPID is the helper.
 		child string
 	}{
-		{"a process of the pane user's stops the helper", `kill -STOP "$PPID"; exec sleep 600`},
+		{"a process of the pane user's stops the helper", `kill -STOP "$PPID"; exec sleep 86400`},
 		{"a process of the pane user's stops the helper in the middle of a line that never ends",
-			`while :; do printf x; sleep 0.05; done >"/proc/$PPID/fd/1" & echo "$!" >>"$1"; kill -STOP "$PPID"; exec sleep 600`},
+			`while :; do printf x; sleep 0.05; done >"/proc/$PPID/fd/1" & echo "$!" >>"$1"; kill -STOP "$PPID"; exec sleep 86400`},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			paneusertest.Bound(t, paneuser.OpRun, 3*time.Second)
@@ -155,14 +155,14 @@ func TestTheRealSwitchReapsItsOwnSudoWhereTheEndFails(t *testing.T) {
 	paneusertest.Bound(t, paneuser.OpEnd, 2*time.Second)
 	where := paneDir(t, under, "row", 0o777)
 	pids := filepath.Join(where, "pids")
-	// The helper ($PPID), the shell that becomes `sleep 600` ignoring SIGTERM, and the stopper,
+	// The helper ($PPID), the shell that becomes `sleep 86400` ignoring SIGTERM, and the stopper,
 	// which runs for a minute at the most. Its pattern holds `[e]nd`, so it names no process whose
 	// command line holds the pattern itself, the stopper's own among them.
 	stopper := `me=$(id -u); until=$(($(date +%s) + 60)); while [ "$(date +%s)" -lt "$until" ]; do ` +
 		`kill -STOP "$1" 2>/dev/null; pkill -STOP -u "$me" -f "worker-shim host [e]nd"; sleep 0.02; done`
 	argv := []string{"sh", "-c", `echo "$PPID" >"$1"; echo "$$" >>"$1"; ` +
 		`setsid sh -c '` + stopper + `' stopper "$PPID" & ` +
-		`echo "$!" >>"$1"; trap '' TERM; exec sleep 600`, "sh", pids}
+		`echo "$!" >>"$1"; trap '' TERM; exec sleep 86400`, "sh", pids}
 	t.Cleanup(func() {
 		kill := []string{"sh", "-c", `kill -KILL "$@" 2>/dev/null; pkill -KILL -u "$(id -u)" -f "worker-shim host [e]nd"; exit 0`, "sh"}
 		for _, pid := range pidsIn(t, pids) {
@@ -184,9 +184,12 @@ func TestTheRealSwitchReapsItsOwnSudoWhereTheEndFails(t *testing.T) {
 	if !strings.Contains(err.Error(), "could not be ended") {
 		t.Errorf("the run answered %q, want it to say the helper could not be ended: its end failed at its bound", err)
 	}
-	if left := childrenOfThisProcess(t, "worker-shim"); len(left) != 0 {
-		t.Errorf("after the act answered, the processes it started are still there: %s; want each continued, killed where it did not exit, and reaped", strings.Join(left, "; "))
-	}
+	// finish reaps a killed sudo whenever it ends where its exit outlasts the stop's delay, so the
+	// row waits for the processes the act started to go, until the test binary's deadline.
+	testwait.Until(t, "the processes the act started to be continued, killed where they did not exit, and reaped (the last read lists those still there)", func() (string, bool) {
+		left := childrenOfThisProcess(t, "worker-shim")
+		return strings.Join(left, "; "), len(left) == 0
+	})
 }
 
 // childrenOfThisProcess is each child of this test process whose command line holds word, in any

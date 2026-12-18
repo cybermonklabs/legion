@@ -212,20 +212,13 @@ const heldSpell = 500 * time.Millisecond
 // Held waits heldSpell and then reads that the file is not there yet, which a reply sent before
 // held ran would have made. The read of the helper's stat alone could not tell: with no sudo the
 // helper is the switch's own child, which /proc shows until the op reaps it, after it exited too.
-//
-// The helper exits only once the op closes its input, after the op's read of it ended, and the op
-// then waits for that exit no longer than its stop's delay (finish), which a loaded machine's slow
-// exit of a shell can outlast: the op would answer that it ended the helper. So the row's switch
-// has a stop of its own whose delay is what is left of the test binary's time (testwait.Remaining).
 func TestHostOneHeldRunsHeldWhileTheHelperRunsAndReleasesItWithOneReply(t *testing.T) {
 	t.Parallel()
 	kept := filepath.Join(t.TempDir(), "replies")
-	account := paneuser.Account{Name: "pane", UID: os.Getuid() + 1, GID: os.Getgid(), Home: t.TempDir()}
-	host := paneusertest.StandInStoppingFor(t, account, paneusertest.AnswersItsOwnPID(paneuser.SelfTestAnswer{},
+	host := switchTo(t, paneusertest.AnswersItsOwnPID(paneuser.SelfTestAnswer{},
 		"read -r reply || exit 3\n"+
 			"exec >&-\n"+
-			"{ printf '%s\\n' \"$reply\"; cat; } >"+shellprefix.Literal(kept)+"\n"),
-		paneusertest.RowGrace, testwait.Remaining(t)).Switch
+			"{ printf '%s\\n' \"$reply\"; cat; } >"+shellprefix.Literal(kept)+"\n"))
 	// state and running are what paneusertest.Running read of the helper inside held, and replied
 	// whether the file the helper makes once it read a reply was there by then.
 	var state string

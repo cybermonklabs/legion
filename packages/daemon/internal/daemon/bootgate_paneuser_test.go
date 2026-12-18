@@ -230,10 +230,12 @@ func TestABootUnderAPaneUserEndsItsGateAtTheOneAttemptsBound(t *testing.T) {
 	bound := pluginGate{timeout: cfg.SlowCommandTimeout}.launchProbeBound()
 
 	// The gate as the boot runs it, whose answer the row reads once the daemon serves: what the
-	// gate answered, or, where it had not answered by the test binary's deadline less testwait's
-	// margin, that wait, which the boot is handed as the gate's refusal and goes on past. A gate
-	// that waits on the helper past the one attempt's bound waits the gate op's hour.
-	giveUp := time.Now().Add(testwait.Remaining(t))
+	// gate answered, or, where it had not answered by half the test binary's remaining time, that
+	// wait, which the boot is handed as the gate's refusal and goes on past. Half, so the daemon
+	// still has time to serve and the row names the gate, not the daemon's start, which waits to
+	// the deadline itself. A gate that waits on the helper past the one attempt's bound waits the
+	// gate op's hour.
+	giveUp := time.Now().Add(testwait.Remaining(t) / 2)
 	gated := make(chan error, 1)
 	booted := fakeRuntime(fake.NewRuntime(), &built{})
 	booted.gate = func(ctx context.Context) error {
@@ -243,7 +245,7 @@ func TestABootUnderAPaneUserEndsItsGateAtTheOneAttemptsBound(t *testing.T) {
 		select {
 		case err = <-ran:
 		case <-time.After(time.Until(giveUp)):
-			err = fmt.Errorf("it had not answered by %s, the test binary's deadline less testwait's margin: it waits on a helper of the pane user's past the bound of the one attempt it makes, %s",
+			err = fmt.Errorf("it had not answered by %s, half the test binary's remaining time: it waits on a helper of the pane user's past the bound of the one attempt it makes, %s",
 				giveUp.UTC().Format(time.RFC3339), bound)
 		}
 		gated <- err

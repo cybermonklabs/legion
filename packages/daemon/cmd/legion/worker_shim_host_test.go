@@ -215,8 +215,10 @@ const printsItsPlace = "#!/bin/sh\npwd\necho \"$ELAN_HOME\"\necho 'and this on s
 // sleepsInItsGroup is a program that writes its own pid and the pid of a child of its own into
 // the file its first argument names, and then waits for that child: the two processes of one
 // group, which a row reads to see that the stop reached the group and not the one process the
-// helper holds.
-const sleepsInItsGroup = "#!/bin/sh\necho $$ >\"$1\"\nsleep 600 &\necho $! >>\"$1\"\nwait\n"
+// helper holds. The child sleeps a day, longer than any test binary's deadline, so a group the
+// stop missed is still there when waitForTheGroupToGo gives up, and never ends by itself into a
+// pass.
+const sleepsInItsGroup = "#!/bin/sh\necho $$ >\"$1\"\nsleep 86400 &\necho $! >>\"$1\"\nwait\n"
 
 // pidsIn is the pids a run of sleepsInItsGroup wrote, and nothing while it has not written both.
 func pidsIn(t *testing.T, path string) []int {
@@ -244,13 +246,15 @@ func alive(pid int) bool {
 	return err == nil || errors.Is(err, syscall.EPERM)
 }
 
-// waitForTheGroupToGo fails t unless every pid is gone within the bound.
+// waitForTheGroupToGo fails t unless every pid goes before the test binary's deadline: the end of
+// a group takes the stop's grace and delay and its processes' exits, each as long as a loaded
+// machine makes it.
 func waitForTheGroupToGo(t *testing.T, pids []int) {
 	t.Helper()
-	testwait.WithinPolling(t, testwait.Bounded(t, 30*time.Second, time.Minute), testwait.Poll,
-		fmt.Sprintf("the run's whole process group %v to go", pids), func() bool {
-			return !slices.ContainsFunc(pids, alive)
-		})
+	testwait.Until(t, fmt.Sprintf("the run's whole process group %v to go (the last read lists those still there)", pids), func() (string, bool) {
+		left := slices.DeleteFunc(slices.Clone(pids), func(pid int) bool { return !alive(pid) })
+		return fmt.Sprint(left), len(left) == 0
+	})
 }
 
 // `legion worker-shim host <op>` answers each op it makes from the one request the daemon writes

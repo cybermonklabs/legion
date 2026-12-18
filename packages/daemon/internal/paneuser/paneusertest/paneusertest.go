@@ -1,14 +1,14 @@
 // Package paneusertest is the pane user's helper as a test stands it in: a switch whose helper is a
 // shell script of the test's own, run as the test's own user (StandIn, StandInStopping for a row
-// that runs beside others and gives its switch a short stop of its own, StandInStoppingFor for one
-// that gives it a stop it names, or StandInWithEnd for a row whose end op is a script of its own
-// too), the self-test's helper that answers its own pid (AnswersItsOwnPID), and the two helpers
-// every act that waits on the pane user is held to — one the pane user stopped with SIGSTOP
-// (Stops), and one that writes a line with no end (WritesAnEndlessLine) — with the short bound
-// such a row gives the op it sends (Bound) and the reads of its verdict: the act answered (Ended),
-// it failed naming the op and the bound (NamesTheBound), the pid a script wrote (PIDIn), a process
-// still runs (Running), the helper goes (Gone) or goes and is reaped (Reaped), and what it said of
-// a long text the helper wrote is cut to the bound (CutToTheBound).
+// that runs beside others and gives its switch a short stop of its own, or StandInWithEnd for a
+// row whose end op is a script of its own too), the self-test's helper that answers its own pid
+// (AnswersItsOwnPID), and the two helpers every act that waits on the pane user is held to — one
+// the pane user stopped with SIGSTOP (Stops), and one that writes a line with no end
+// (WritesAnEndlessLine) — with the short bound such a row gives the op it sends (Bound) and the
+// reads of its verdict: the act answered (Ended), it failed naming the op and the bound
+// (NamesTheBound), the pid a script wrote (PIDIn), a process still runs (Running), the helper
+// goes (Gone) or goes and is reaped (Reaped), and what it said of a long text the helper wrote is
+// cut to the bound (CutToTheBound).
 //
 // No read of a verdict holds a call to a span of the wall clock: the end of a helper takes the
 // stop's grace and delay, the end op's start and its scan of /proc, each as long as a loaded
@@ -112,15 +112,7 @@ func StandIn(t *testing.T, account paneuser.Account, body string) *Helper {
 // so may not call Bound, reads the end of a helper that will not stop in a second or two.
 func StandInStopping(t *testing.T, account paneuser.Account, body string) *Helper {
 	t.Helper()
-	return StandInStoppingFor(t, account, body, RowGrace, RowDelay)
-}
-
-// StandInStoppingFor is StandInStopping whose switch's own stop is grace and delay, for a row
-// whose helper exits on an event of the row's own, such as the close of its input, and so must
-// not meet a delay that a loaded machine's slow exit outlasts.
-func StandInStoppingFor(t *testing.T, account paneuser.Account, body string, grace, delay time.Duration) *Helper {
-	t.Helper()
-	return standIn(t, account, realEnd(t, grace, delay), body, grace, delay)
+	return standIn(t, account, realEnd(t, RowGrace, RowDelay), body, RowGrace, RowDelay)
 }
 
 // StandInWithEnd is StandIn whose end op is the shell script end rather than the real one, for a
@@ -224,11 +216,17 @@ func serveEnd() int {
 }
 
 // Stops is a helper that writes each of lines, one protocol line each, and then stops itself with
-// SIGSTOP, as any process of the pane user's may stop it. It ignores SIGTERM, which a SIGCONT
-// would otherwise let end it, and SIGPIPE, so only a kill ends it.
+// SIGSTOP, as any process of the pane user's may stop it (StopsForGood). It ignores SIGTERM, which
+// a SIGCONT would otherwise let end it, and SIGPIPE, so only a kill ends it.
 func Stops(lines ...string) string {
-	return written(lines) + "trap '' TERM PIPE\nkill -STOP $$\nexec sleep 600\n"
+	return written(lines) + "trap '' TERM PIPE\n" + StopsForGood
 }
+
+// StopsForGood is the end of a stand-in script that stops itself with SIGSTOP and, once a SIGCONT
+// resumes it, sleeps a day, longer than any test binary's deadline: a stand-in the switch resumed
+// and left behind is still there when Gone or ReapedAt give up at that deadline, and never ends by
+// itself into a pass.
+const StopsForGood = "kill -STOP $$\nexec sleep 86400\n"
 
 // WritesAnEndlessLine is a helper that writes each of lines and then a line that never ends, a
 // byte every 50 ms and no newline, far below the length the switch refuses a line at. It ignores
