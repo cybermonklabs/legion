@@ -106,13 +106,14 @@ func TestTheKeptInputsCostWhatTheBudgetSays(t *testing.T) {
 		t.Errorf("the kept inputs hold %d issues, want the tree's %d", kept.Issues(), productionTreeIssues)
 	}
 	keyedRows := productionTreeIssues * (1 + 4 + 6 + 3 + 2 + 2 + 1)
-	if want := productionTreeMarks + keyedRows; kept.Rows() != want {
-		t.Errorf("the kept inputs hold %d rows, want the tree's %d marks and %d keyed rows", kept.Rows(), productionTreeMarks, keyedRows)
+	if want := productionTreeIssues + productionTreeMarks + keyedRows; kept.Rows() != want {
+		t.Errorf("the kept inputs hold %d rows, want the tree's %d issues, %d marks and %d keyed rows",
+			kept.Rows(), productionTreeIssues, productionTreeMarks, keyedRows)
 	}
 	held := float64(after) - float64(before)
 	perRow := held / float64(kept.Rows())
-	t.Logf("kept %d issues, %d rows (%d marks, %d keyed): heap %.1f MiB, %.1f bytes a row; at the consumer's budget of 4,000,000 rows that is %.0f MiB",
-		kept.Issues(), kept.Rows(), productionTreeMarks, keyedRows, held/(1<<20), perRow, perRow*4_000_000/(1<<20))
+	t.Logf("kept %d issues, %d rows (%d issues, %d marks, %d keyed): heap %.1f MiB, %.1f bytes a row; at the consumer's budget of 4,000,000 rows that is %.0f MiB",
+		kept.Issues(), kept.Rows(), productionTreeIssues, productionTreeMarks, keyedRows, held/(1<<20), perRow, perRow*4_000_000/(1<<20))
 	if perRow > keptBytesPerRowAtMost {
 		t.Errorf("a kept row costs %.1f bytes, over the %d the budget is stated at", perRow, keptBytesPerRowAtMost)
 	}
@@ -122,10 +123,11 @@ func TestTheKeptInputsCostWhatTheBudgetSays(t *testing.T) {
 // TestKeptForgetsTheIssuesUsedLongestAgo (constraint 3, eviction): a Kept over its budget forgets
 // whole issues, those its computations used longest ago first, down to nine tenths of its budget,
 // and never an issue of the computation that took it over while an older one is left: three trees
-// of 100 rows each are kept in turn under a budget of 250 rows, so the third computation forgets
-// the first tree and keeps the second and the third; a computation of the second then makes it the
-// newest, and a fourth tree forgets the third, not the second. Each tree not held whole is read
-// cold, every issue of it its plan holds no longer, the next time a computation's scope holds it.
+// of 110 rows each (10 issues, 90 marks and 10 keyed rows) are kept in turn under a budget of 250
+// rows, so the third computation forgets the first tree and keeps the second and the third; a
+// computation of the second then makes it the newest, and a fourth tree forgets the third, not the
+// second. Each tree not held whole is read cold, every issue of it its plan holds no longer, the
+// next time a computation's scope holds it.
 func TestKeptForgetsTheIssuesUsedLongestAgo(t *testing.T) {
 	t.Parallel()
 	from := time.Date(2026, 11, 21, 0, 0, 0, 0, time.UTC)

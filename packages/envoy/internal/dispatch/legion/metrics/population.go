@@ -334,6 +334,9 @@ func read(ctx context.Context, pool *store.Pool, project string, to time.Time, k
 	population.fillReportedTrees()
 	keys := of.scope(population)
 	placed := of.placed(population, keys)
+	// An issue kept read KeptAge or more before this computation's moment is read cold again
+	// (Kept.age), so no input a feed does not name stays in a computation longer than the age.
+	kept.age(project, slices.Concat(keys, placed), to)
 	plan := kept.plan(project, keys, placed)
 	// Each read by key reads the issues plan holds cold for its part, and none where it holds
 	// none: a computation whose consumer holds every input its scope reads sends none of them.

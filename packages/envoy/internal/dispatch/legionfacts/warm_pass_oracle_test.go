@@ -102,13 +102,11 @@ type warmStep struct {
 // tree out of the one tree, a filing, and a run write no listener heard, which the compare of a
 // new listener's first pass finds.
 //
-// Its control writes an input no feed names: it rewrites, in place, the status of the newest
-// status event of an issue that holds a row, which the process has read already, so no new event,
-// observation, change or signal says the issue moved, and then an observation names the issue.
-// The control first requires that the rewrite moves the issue's row in a computation of the whole
-// project, so it is an input a fact reads. A process that read the issue's inputs again would
-// write the whole computation's row; this one holds the inputs it read before, and the comparison
-// must fail. That is what shows the comparison sees inputs the process kept rather than reads.
+// An input no feed names, an event's status rewritten in place, is bounded by the age the kept
+// inputs hold an issue (metrics.KeptAge) and held to the whole computation once that age passes by
+// TestAnInPlaceStatusRewriteIsReadOnceTheKeptInputsAgeOut. The comparison's negative control is a
+// build whose events page forgets no kept input (readPage's loop over the touches removed), under
+// which the status-event step's comparison fails; the pull request records that run.
 func TestEveryPassOfAProcessWritesTheWholeComputation(t *testing.T) {
 	t.Parallel()
 	run, cases := newOneTree(t)
@@ -214,29 +212,6 @@ func TestEveryPassOfAProcessWritesTheWholeComputation(t *testing.T) {
 	if difference := wholeDifference(t, run); difference != "" {
 		t.Errorf("after the compare of a run write no listener heard, the stored rows are not the whole computation:\n%s", difference)
 	}
-
-	// The control: an input no feed names, then an observation that names its issue. The compare
-	// above forgot every issue's keyed inputs, and the tree of otherUnseen, which left the one tree,
-	// was in no computation since, so a pass after a claim of it first reads them again.
-	run.at = run.at.Add(time.Minute)
-	run.observe(t, otherUnseen, legion.ClaimFieldPrefix+"implementer", "idle", run.at.Add(-30*time.Second))
-	run.pass(t)
-	run.at = run.at.Add(time.Minute)
-	before := computedWhole(t, run)[otherUnseen]
-	requireOneRow(t, run, "rewrite the newest status of "+otherUnseen+" in place", `
-		update events set payload = jsonb_set(payload, '{status}',
-			case when payload->>'status' = 'needs_review' then '"in_progress"'::jsonb else '"needs_review"'::jsonb end)
-		where id = (select max(id) from events where issue_key = $1 and type like 'issue.%' and payload->>'status' is not null)`, otherUnseen)
-	if after := computedWhole(t, run)[otherUnseen]; rowDifference(after, before) == "" {
-		t.Fatalf("the control's rewrite of %s's newest status moves no fact of its row, so it cannot show what the process kept", otherUnseen)
-	}
-	run.observe(t, otherUnseen, legion.ClaimFieldPrefix+"implementer", "working", run.at.Add(-30*time.Second))
-	run.pass(t)
-	difference := wholeDifference(t, run)
-	if difference == "" {
-		t.Fatalf("after an input no feed names, the next pass still writes the whole computation, so the comparison cannot see what the process kept")
-	}
-	t.Logf("the control's input, which no feed names, makes the comparison fail:\n%s", difference)
 }
 
 // TestAProcessThatDidNotRunTheLastPassReadsCold (constraint 4, restart and lease move): a process
