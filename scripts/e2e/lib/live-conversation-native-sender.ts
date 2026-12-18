@@ -3,6 +3,7 @@ import { join } from "node:path";
 import type { ConversationPage, StoredSend } from "./live-conversation-browser";
 import { type Check, checkPhase, type Report } from "./live-conversation-check";
 import { type CodexDelivery, cardCase, personCase, userMessageOf } from "./live-conversation-codex";
+import { inboxItems } from "./live-conversation-hook-hold";
 import {
   type NativeCodex,
   type NativeCodexThread,
@@ -36,22 +37,6 @@ function inbox(runtime: NativeCodex, target: NativeCodexThread) {
 async function kept(file: string): Promise<Fields[]> {
   const record = fields(JSON.parse(await readFile(file, "utf8")));
   return Array.isArray(record.items) ? blocks(record.items) : [record];
-}
-
-/** The deliveries waiting in the session's inbox for the running turn's PostToolUse hook. */
-async function waitingItems(directory: string): Promise<Fields[]> {
-  const items: Fields[] = [];
-  for await (const name of new Bun.Glob("waiting/*.json").scan(directory)) {
-    const raw = await readFile(join(directory, name), "utf8").catch(
-      (error: NodeJS.ErrnoException) => {
-        // Taken by the hook or a sweep meanwhile.
-        if (error.code === "ENOENT") return undefined;
-        throw error;
-      }
-    );
-    if (raw !== undefined) items.push(fields(JSON.parse(raw)));
-  }
-  return items;
 }
 
 /** The real PostToolUse context after line `after`: a developer item Codex itself marks
@@ -479,7 +464,9 @@ async function terminalCases(
     await waitFor(
       "the real Envoy card waiting for the native hook",
       async () =>
-        (await waitingItems(directory)).some((item) => item.eventId === card) ? true : undefined,
+        (await inboxItems(directory, "waiting")).some((item) => item.eventId === card)
+          ? true
+          : undefined,
       60000,
       view.signal
     );
@@ -491,7 +478,9 @@ async function terminalCases(
       "the person's message waiting for the second native tool call",
       async () =>
         held.entered(1) &&
-        (await waitingItems(directory)).some((item) => item.dispatchMessageId === stored.id)
+        (await inboxItems(directory, "waiting")).some(
+          (item) => item.dispatchMessageId === stored.id
+        )
           ? true
           : undefined,
       60000,

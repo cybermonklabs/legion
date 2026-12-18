@@ -165,10 +165,13 @@ type Observation = {
    *  knows it (`drawnLines`); empty without one. */
   lines: (number | undefined)[];
 };
+/** The size of the replay a document opened on (`replaySize`). */
+export type ReplaySize = { frames: number; messages: number; bytes: number };
 /** One observation's presses of the thread's "Load earlier turns" (`checkPhase`'s `pages`). */
 type EarlierTurns = {
   /** The opening replay before the first press, each case expected absent from it. */
   opening: Observation;
+  replay: ReplaySize;
   presses: number;
   /** A page answered with no older page: the presses reached the conversation's start. */
   start: boolean;
@@ -764,19 +767,23 @@ export function assess(
     if (tool) {
       // Join by the exact wire turn and its tool-part slot, and check that the card at that slot
       // renders that call's name, command and result. A plugin of this checkout sends the call as
-      // the case's kind, and this checkout's card names the call and heads it with that kind's
-      // words. A baseline runs an older release's plugins, which send no kind, so the card heads
-      // the call with its tool's name. `main`'s older card names no call and names its tool, and
-      // passes only on a run whose web may be that old: an older Dispatch's, or a baseline's,
+      // the case's kind, with a title, the tool's name where it has none better, and this
+      // checkout's card names the call and heads it with that kind's words and then that title. A
+      // baseline runs an older release's plugins, which send no kind and no title, so the card
+      // heads the call with its tool's name. `main`'s older card names no call and names its tool,
+      // and passes only on a run whose web may be that old: an older Dispatch's, or a baseline's,
       // which is `main`'s unless the run names another.
       const card = dom.tools[slot];
       const args = text(call?.argsText);
-      const sent = baseline || call?.kind === tool.toolKind;
-      const header = baseline ? tool.name : KIND_WORDS[tool.toolKind];
+      const title = normalize(text(call?.title));
+      const sent = baseline || (call?.kind === tool.toolKind && title !== "");
       const named =
         card?.callId === null
           ? (olderWeb || baseline) && card.name === tool.name
-          : card?.callId === tool.id && card.name === header;
+          : card?.callId === tool.id &&
+            (baseline
+              ? card.name === tool.name
+              : card.name === KIND_WORDS[tool.toolKind] && normalize(card.title) === title);
       source =
         ids.has(dom.id) &&
         dom.model !== "" &&
@@ -983,10 +990,11 @@ export type Report = {
   /** A row older than the replay window: what each opening replay showed of it before the first
    *  press of "Load earlier turns". */
   openingReplay?: { beforeReload?: Result; afterReload?: Result };
-  /** A phase of such rows: each observation's presses, and whether they reached the start. */
+  /** A phase of such rows: each observation's presses, whether they reached the start, the rows
+   *  the opening drew and the size of the replay it opened on. */
   earlierTurns?: Record<
     "beforeReload" | "afterReload",
-    { presses: number; start: boolean; openingRows: number } | undefined
+    (Pick<EarlierTurns, "presses" | "start" | "replay"> & { openingRows: number }) | undefined
   >;
   /** A phase of such rows: the rows that pushed them out of the replay window, their characters,
    *  and the model calls made while they were written. */
@@ -1574,6 +1582,62 @@ export function earlierTurnsProblems(
   return failures;
 }
 
+/** The size of the replay a document opened on: the frames its replays carried, those that are
+ *  messages, which the replay keeps at most `AGENT_STREAM_LIMITS.historyMessages` of, and their
+ *  bytes as JSON, which it keeps at most `historyBytes` of. */
+export function replaySize(wires: readonly Wire[]): ReplaySize {
+  const frames = wires.filter(({ mode }) => mode === "replay").map(({ frame }) => frame);
+  return {
+    frames: frames.length,
+    messages: frames.filter((frame) => frame.kind === "message").length,
+    bytes: frames.reduce((sum, frame) => sum + Buffer.byteLength(JSON.stringify(frame)), 0),
+  };
+}
+
+/**
+ * One phase's cases as its check judged them: `scope` keeps the session's rows that check read,
+ * and `failed` names each of the phase's native operations that failed, by operation.
+ */
+export type JudgedPhase = {
+  cases: readonly Check[];
+  scope: (rows: TranscriptRow[]) => TranscriptRow[];
+  failed: ReadonlyMap<string, string>;
+};
+
+/**
+ * The cases of `phases`, one session's, to be judged again once their rows are older than the
+ * session's replay, each with the failure of its own native operation where its phase recorded
+ * one. Each case selects from its own phase's rows, as that phase's check did. A baseline that drew
+ * a Send out of transcript order live draws it at its journal place in a replay, and the earlier
+ * turns read replays and their pages alone, so there that Send is expected in its place.
+ */
+export function earlierTurnsCases(
+  phases: readonly JudgedPhase[]
+): { check: Check; failed?: string }[] {
+  return phases.flatMap(({ cases, scope, failed }) =>
+    cases.map((check) => {
+      const { select, hook, bodyRow, tool, carriers } = check;
+      const failure = failed.get(check.operation);
+      return {
+        check: {
+          ...check,
+          ...(check.baseline === "wrong order" && { baseline: "shown" as const }),
+          ...(select && { select: (rows: TranscriptRow[]) => select(scope(rows)) }),
+          ...(hook && { hook: (rows: TranscriptRow[]) => hook(scope(rows)) }),
+          ...(bodyRow && {
+            bodyRow: (row: TranscriptRow, rows: TranscriptRow[]) => bodyRow(row, scope(rows)),
+          }),
+          ...(tool && {
+            tool: (row: TranscriptRow, rows: TranscriptRow[]) => tool(row, scope(rows)),
+          }),
+          ...(carriers && { carriers: (rows: TranscriptRow[]) => carriers(scope(rows)) }),
+        },
+        ...(failure !== undefined && { failed: failure }),
+      };
+    })
+  );
+}
+
 export async function checkPhase({
   view,
   journal,
@@ -1951,7 +2015,7 @@ export async function checkPhase({
    *  draws each case from its native row (`stillUndrawn`) or reaches the conversation's start
    *  (`pages`). */
   const observeEarlier = async (transport: "frame" | "replay", limit: number) => {
-    const earlier: Omit<EarlierTurns, "opening"> = { presses: 0, start: false };
+    const earlier: Omit<EarlierTurns, "opening" | "replay"> = { presses: 0, start: false };
     try {
       // The thread draws the replay before a row can be absent from what it drew.
       await waitFor(
@@ -1965,6 +2029,7 @@ export async function checkPhase({
       if (!(error instanceof WaitTimeout)) throw error;
     }
     const opening = await inspect(transport, absent);
+    const opened = replaySize(view.frames);
     try {
       while (earlier.presses < limit) {
         const frames = currentFrames(view.frames, transport);
@@ -1999,7 +2064,7 @@ export async function checkPhase({
       view.signal.throwIfAborted();
       earlier.failure = failureStatus(error);
     }
-    return { ...earlier, opening };
+    return { ...earlier, opening, replay: opened };
   };
 
   const liveEarlier = pages === undefined ? undefined : await observeEarlier(mode, pages);
@@ -2279,8 +2344,8 @@ export async function checkPhase({
         failures.push(`${when}: no observation`);
         continue;
       }
-      const { opening, presses, start } = earlier;
-      earlierTurns[key] = { presses, start, openingRows: opening.ids.length };
+      const { opening, presses, start, replay: opened } = earlier;
+      earlierTurns[key] = { presses, start, openingRows: opening.ids.length, replay: opened };
       const undrawn =
         settledView?.results.some(
           (result, index) => (selected[index]?.row || selected[index]?.hook) && result.count === 0

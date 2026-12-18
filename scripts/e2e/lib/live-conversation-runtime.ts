@@ -459,6 +459,64 @@ export function claudeInput(
   );
 }
 
+/**
+ * An inputs watch on the Claude Code bridge's inbox (`inbox.go` in
+ * packages/daemon/internal/claudebridge): once the bridge accepts it, the bridge reports each input
+ * it writes to Claude Code, the last ones it wrote first, with the uuid of the row the input
+ * becomes and, for an inbox line, the id its client wrote the line under. `lines` maps each such
+ * row's uuid to that line id as the reports come, until `close`.
+ */
+export function watchPaneInputs(
+  socketPath: string,
+  signal: AbortSignal
+): Promise<{ lines: ReadonlyMap<string, string>; close: () => void }> {
+  const id = crypto.randomUUID();
+  return within(
+    "the Claude Code bridge to accept an inputs watch",
+    ({ signal }) => {
+      const lines = new Map<string, string>();
+      const { promise, resolve, reject } = Promise.withResolvers<{
+        lines: ReadonlyMap<string, string>;
+        close: () => void;
+      }>();
+      const socket = createConnection({ path: socketPath, signal }, () =>
+        socket.write(`${JSON.stringify({ id, kind: "inputs" })}\n`)
+      );
+      const close = () => socket.destroy();
+      let accepted = false;
+      let pending = "";
+      socket.setEncoding("utf8");
+      socket.on("data", (chunk: string) => {
+        pending += chunk;
+        for (let end = pending.indexOf("\n"); end !== -1; end = pending.indexOf("\n")) {
+          const answer = readObject(pending.slice(0, end));
+          pending = pending.slice(end + 1);
+          if (answer.id !== id) continue;
+          if (!accepted) {
+            accepted = answer.ok === true;
+            if (accepted) resolve({ lines, close });
+            else {
+              close();
+              reject(new Error("The Claude Code bridge refused the inputs watch"));
+            }
+            continue;
+          }
+          const uuid = text(answer.uuid);
+          const line = text(answer.line);
+          if (answer.source === "inbox" && uuid !== "" && line !== "") lines.set(uuid, line);
+        }
+      });
+      socket.once("error", () => reject(new Error("Claude Code's inbox connection failed")));
+      socket.once("close", () =>
+        reject(new Error("The Claude Code bridge closed the inputs watch before accepting it"))
+      );
+      return promise;
+    },
+    15000,
+    signal
+  );
+}
+
 /** A version-2 journal containing the one historical role the current host no longer writes. */
 export async function legacySession(runtime: Runtime): Promise<Runtime> {
   const id = crypto.randomUUID();

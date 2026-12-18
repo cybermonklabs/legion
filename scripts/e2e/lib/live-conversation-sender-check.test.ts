@@ -1,10 +1,19 @@
 import { expect, test } from "bun:test";
 import { EventEmitter } from "node:events";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import {
+  appendFileSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  renameSync,
+  writeFileSync,
+} from "node:fs";
 import { createRequire } from "node:module";
+import { createServer } from "node:net";
 import { join } from "node:path";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { versionControlEnvironment } from "@legion/test-fixtures/version-control-environment";
+import { until } from "@legion/test-fixtures/wait";
 import type { Page } from "@playwright/test";
 import {
   ConversationPage,
@@ -20,6 +29,7 @@ import {
   dispatchLogRefusals,
   drawnBelowReplay,
   drawnLines,
+  earlierTurnsCases,
   earlierTurnsProblems,
   frameBody,
   type HistoryProbeRecord,
@@ -32,6 +42,7 @@ import {
   type RowWatch,
   referenceProblems,
   replayedRowIds,
+  replaySize,
   rowWatchProblems,
   type SendTake,
   stillUndrawn,
@@ -49,9 +60,17 @@ import {
   sessionStartContexts,
   settledOldPluginRefusals,
 } from "./live-conversation-codex";
+import { heldCommand, holdForOneHook } from "./live-conversation-hook-hold";
 import { nativeTurnEnd } from "./live-conversation-native-codex";
-import { blocks, type Fields, fields, type TranscriptRow, text } from "./live-conversation-runtime";
-import { pictureSendRow, taskReminder } from "./live-conversation-scenarios";
+import {
+  blocks,
+  type Fields,
+  fields,
+  type TranscriptRow,
+  text,
+  watchPaneInputs,
+} from "./live-conversation-runtime";
+import { pictureSendRow, taskReminder, words } from "./live-conversation-scenarios";
 import {
   bridgeWaiting,
   cardBoundProblems,
@@ -68,6 +87,8 @@ import { busyPaneFailure, paneDelivery, paneSendRow } from "./live-conversation-
 import { liveSocketURL } from "./live-socket";
 
 const temporary = temporaryDirectories("live-conversation-sender-check");
+// A socket's path holds at most 107 bytes, which a test's TMPDIR can pass on its own.
+const sockets = temporaryDirectories("pane-watch", { root: "/tmp" });
 
 function frame(id: string, body: string, dispatchMessageId?: string): Fields {
   return {
@@ -213,9 +234,9 @@ test("Dispatch identity keeps equal words distinct and rejects duplicate message
   ]);
 });
 
-test("A tool card is judged by the header that names its call and the case's kind, or its tool's name on a baseline's older plugins, and main's older card only on a run whose web may be main's", () => {
+test("A tool card is judged by the header that names its call, the case's kind and then the call's title, or its tool's name on a baseline's older plugins, and main's older card only on a run whose web may be main's", () => {
   const argsText = JSON.stringify({ command: "printf hi" }, null, 2);
-  const turn = (kind?: string): Fields => ({
+  const turn = (kind?: string, title?: string): Fields => ({
     v: 1,
     kind: "message",
     seq: 2,
@@ -234,6 +255,7 @@ test("A tool card is judged by the header that names its call and the case's kin
           toolName: "bash",
           argsText,
           ...(kind === undefined ? {} : { kind }),
+          ...(title === undefined ? {} : { title }),
         },
       ],
     },
@@ -292,37 +314,50 @@ test("A tool card is judged by the header that names its call and the case's kin
       "shown"
     );
   const wrong = ["wrong frame shape, source or rendered content"];
-  // This checkout's card of an execute call: its header names the call and calls it Run, and its
-  // terminal prints the output without its last newline.
-  const head = { callId: "call-1", name: "Run", args: argsText, output: "hi" };
-  expect(judge(turn("execute"), head)).toEqual([]);
-  expect(judge(turn("execute"), { ...head, name: "bash" })).toEqual(wrong);
-  expect(judge(turn("execute"), { ...head, callId: "call-2" })).toEqual(wrong);
-  expect(judge(turn("execute"), { ...head, args: "hi" })).toEqual(wrong);
-  expect(judge(turn("execute"), { ...head, output: "" })).toEqual(wrong);
+  // This checkout's card of an execute call: its header names the call, calls it Run and then
+  // shows the call's title, and its terminal prints the output without its last newline.
+  const sent = turn("execute", "Print hi");
+  const head = { callId: "call-1", name: "Run", title: "Print hi", args: argsText, output: "hi" };
+  expect(judge(sent, head)).toEqual([]);
+  expect(judge(sent, { ...head, name: "bash" })).toEqual(wrong);
+  expect(judge(sent, { ...head, callId: "call-2" })).toEqual(wrong);
+  expect(judge(sent, { ...head, args: "hi" })).toEqual(wrong);
+  expect(judge(sent, { ...head, output: "" })).toEqual(wrong);
+  // The header shows the call's own title after the kind's words: a header with no title, with the
+  // tool's name where the call has a title, or with another title fails.
+  for (const title of ["", "bash", "Print bye"]) {
+    expect(judge(sent, { ...head, title })).toEqual(wrong);
+  }
+  // A head run's plugin titles every call, with its tool's name where it has nothing better: a
+  // call sent with no title fails, whatever the header shows.
+  for (const title of ["", "bash"]) {
+    expect(judge(turn("execute"), { ...head, title })).toEqual(wrong);
+  }
   // A head run's plugin must send the shell call as the case's kind: sent as `other`, with no kind
   // or with one the web does not know, it fails under the header the web draws for it, and under
   // the case's.
-  expect(judge(turn("other"), { ...head, name: "Tool" })).toEqual(wrong);
-  for (const frame of [turn(), turn("shell")]) {
+  expect(judge(turn("other", "Print hi"), { ...head, name: "Tool" })).toEqual(wrong);
+  for (const frame of [turn(undefined, "Print hi"), turn("shell", "Print hi")]) {
     expect(judge(frame, { ...head, name: "bash" })).toEqual(wrong);
   }
-  for (const frame of [turn("other"), turn(), turn("shell")]) {
-    expect(judge(frame, head)).toEqual(wrong);
+  for (const kind of ["other", undefined, "shell"]) {
+    expect(judge(turn(kind, "Print hi"), head)).toEqual(wrong);
   }
-  // A baseline runs an older release's plugins, which send no kind: the card heads the call with
-  // its tool's name.
-  expect(judge(turn(), { ...head, name: "bash" }, { baseline: true })).toEqual([]);
-  expect(judge(turn(), head, { baseline: true })).toEqual(wrong);
-  // `main`'s older card names no call and names its tool: a run on this checkout's web refuses
-  // it, and a run on an older web or a baseline's passes it.
-  const older = { callId: null, name: "bash", args: argsText, output: "hi\n" };
-  expect(judge(turn("execute"), older)).toEqual(wrong);
-  expect(judge(turn("execute"), older, { olderWeb: true })).toEqual([]);
-  expect(judge(turn("execute"), older, { baseline: true })).toEqual([]);
-  expect(judge(turn("execute"), { ...older, name: "Run" }, { olderWeb: true })).toEqual(wrong);
-  // The head's plugins on an older web still send the case's kind.
-  expect(judge(turn(), older, { olderWeb: true })).toEqual(wrong);
+  // A baseline runs an older release's plugins, which send no kind and no title: the card heads
+  // the call with its tool's name.
+  expect(judge(turn(), { ...head, name: "bash", title: "" }, { baseline: true })).toEqual([]);
+  expect(judge(turn(), { ...head, title: "" }, { baseline: true })).toEqual(wrong);
+  // `main`'s older card names no call and names its tool, with no title: a run on this checkout's
+  // web refuses it, and a run on an older web or a baseline's passes it.
+  const older = { callId: null, name: "bash", title: "", args: argsText, output: "hi\n" };
+  expect(judge(sent, older)).toEqual(wrong);
+  expect(judge(sent, older, { olderWeb: true })).toEqual([]);
+  expect(judge(sent, older, { baseline: true })).toEqual([]);
+  expect(judge(sent, { ...older, name: "Run" }, { olderWeb: true })).toEqual(wrong);
+  // The head's plugins on an older web still send the case's kind and the call's title.
+  for (const frame of [turn(undefined, "Print hi"), turn("execute")]) {
+    expect(judge(frame, older, { olderWeb: true })).toEqual(wrong);
+  }
 });
 
 test("Literal terminal tags stay in their own native row and reject other tags, including a 1,000,000-character row within 1,000 ms", () => {
@@ -871,6 +906,63 @@ test("Load earlier turns requires the session's replay rows of a baseline that a
   expect(
     earlierTurnsProblems("reload replay", observation(["dispatch:send-a"], [], 2), true, false)
   ).toEqual(["reload replay: the thread drew no row of the session's replay"]);
+});
+
+test("Each phase's cases are judged again in the earlier turns from that phase's own rows, a baseline's Send out of order live there in its place", () => {
+  const reply = (line: number, said: string): TranscriptRow => ({
+    line,
+    type: "message",
+    message: { role: "assistant", content: [{ type: "text", text: said }] },
+  });
+  // Two phases of one session reply in the same words; each phase's check read its own rows.
+  const rows = [
+    reply(1, "CONVERSATION-ACK"),
+    reply(2, "CONVERSATION-OTHER"),
+    reply(3, "CONVERSATION-ACK"),
+    reply(4, "CONVERSATION-ACK"),
+  ];
+  const acks = (rows: TranscriptRow[]) => rows.filter((row) => row.line !== 2);
+  const between =
+    (floor: number, ceiling: number) =>
+    (rows: TranscriptRow[]): TranscriptRow[] =>
+      rows.filter((row) => row.line > floor && row.line <= ceiling);
+  const taken = earlierTurnsCases([
+    {
+      cases: [words("reply", "first prompt", "assistant", "CONVERSATION-ACK")],
+      failed: new Map([["first prompt", "the prompt timed out"]]),
+      scope: between(0, 2),
+    },
+    {
+      cases: [
+        words("reply", "second prompt", "assistant", "CONVERSATION-ACK"),
+        {
+          ...words("Dispatch Send", "second prompt", "user", "CONVERSATION-SEND"),
+          baseline: "wrong order",
+          carriers: acks,
+        },
+      ],
+      failed: new Map(),
+      scope: between(2, 3),
+    },
+  ]);
+  expect(taken.map(({ check }) => check.select?.(rows)?.line)).toEqual([1, 3, undefined]);
+  expect(taken[2]?.check.carriers?.(rows).map(({ line }) => line)).toEqual([3]);
+  expect(taken.map(({ check }) => check.baseline)).toEqual(["shown", "shown", "shown"]);
+  expect(taken.map(({ failed }) => failed)).toEqual(["the prompt timed out", undefined, undefined]);
+});
+
+test("The replay's size counts the frames and messages the opening replay carried, and their bytes, and no live frame or page", () => {
+  const replayed = [frame("r1", "a reply"), { v: 1, kind: "plan", seq: 2, plan: { entries: [] } }];
+  const wires: Wire[] = [
+    ...replayed.map((sent) => ({ frame: sent, mode: "replay" as const })),
+    { frame: frame("live", "a later reply"), mode: "frame" },
+    { frame: frame("p1", "an older reply"), mode: "page" },
+  ];
+  expect(replaySize(wires)).toEqual({
+    frames: 2,
+    messages: 1,
+    bytes: replayed.reduce((sum, sent) => sum + Buffer.byteLength(JSON.stringify(sent)), 0),
+  });
 });
 
 /**
@@ -2263,13 +2355,19 @@ const paneCarriers = [
   paneRow(10, "meta-row", { isMeta: true }),
 ].filter((row) => paneSendRow(row, paneSend.body, 5, undefined));
 
-test("A pane Send's deliveries are counted from the bridge's logs, Dispatch's accepts and the transcript, and fail nothing by themselves", () => {
+test("A pane Send's deliveries are counted from the bridge's logs of the plugin's inbox lines that carried it, Dispatch's accepts and the transcript, and fail nothing by themselves", () => {
   const line = (id: string, form: string) => `[claude-bridge] Envoy delivery ${id} ${form}`;
-  // The launch before the restart started a turn with the Send, and the one after it got the Send
-  // again during a turn.
+  // The plugin wrote the Send in two inbox lines, each under an id of its own, which the bridge
+  // logs: the launch before the restart started a turn with the first, and the one after it got
+  // the second during a turn. Another delivery's line sits between them.
+  const [first, second, other] = [
+    "0b9e7a52-8c1d-4f6a-9e3b-1d2c3b4a5f60",
+    "5a6b7c8d-9e0f-4a1b-8c2d-3e4f5a6b7c8d",
+    "c0ffee00-1111-4222-8333-444455556666",
+  ];
   const bridge = [
-    `${line(paneSend.id, "starts a turn")}\n${line("019b2c4e-0000-7000-8000-000000000001", "starts a turn")}\n`,
-    `[claude-bridge] resumed session\n${line(paneSend.id, "waits for the next step")}\n`,
+    `${line(first, "starts a turn")}\n${line(other, "starts a turn")}\n`,
+    `[claude-bridge] resumed session\n${line(second, "waits for the next step")}\n`,
   ];
   const accept = (id: string, attempt: number, status: number) =>
     `time=2026-12-16T10:00:0${attempt}Z level=INFO msg="dispatch: request" method=POST route=/api/v1/messages/{id}/deliveries/{attempt}/accept path=/api/v1/messages/${id}/deliveries/${attempt}/accept caller_kind=shared-token status=${status} elapsed_ms=3`;
@@ -2279,21 +2377,86 @@ test("A pane Send's deliveries are counted from the bridge's logs, Dispatch's ac
     accept(paneSend.id, 2, 409),
   ].join("\n");
   expect(paneCarriers.map(({ uuid }) => uuid)).toEqual(["first-delivery", "second-delivery"]);
-  expect(paneDelivery(paneSend.id, bridge, dispatch, paneCarriers.length)).toEqual({
-    deliveryId: paneSend.id,
-    bridgeDeliveries: 2,
-    accepts: [
-      [1, 200],
-      [2, 409],
-    ],
-    transcriptRows: 2,
-  });
+  expect(paneDelivery(paneSend.id, [first, second], bridge, dispatch, paneCarriers.length)).toEqual(
+    {
+      deliveryId: paneSend.id,
+      lines: [first, second],
+      bridgeDeliveries: 2,
+      accepts: [
+        [1, 200],
+        [2, 409],
+      ],
+      transcriptRows: 2,
+    }
+  );
+  // A Send the plugin wrote once is one delivery of the bridge's, and a line the bridge logged
+  // under the Send's Dispatch message, which no line of the plugin's is written under, is none.
+  const once = [`${line(first, "starts a turn")}\n${line(paneSend.id, "starts a turn")}\n`];
+  expect(paneDelivery(paneSend.id, [first], once, dispatch, 1).bridgeDeliveries).toBe(1);
   // A card records no accepts.
-  expect(paneDelivery("evt-card", [line("evt-card", "starts a turn")], undefined, 1)).toEqual({
+  expect(paneDelivery("evt-card", [other], bridge, undefined, 1)).toEqual({
     deliveryId: "evt-card",
+    lines: [other],
     bridgeDeliveries: 1,
     transcriptRows: 1,
   });
+});
+
+test("An inputs watch on the bridge's inbox maps each row an inbox line put in to that line's id", async () => {
+  const path = join(sockets(), "inbox");
+  const asked: Fields[] = [];
+  const server = createServer((socket) => {
+    socket.setEncoding("utf8");
+    socket.once("data", (chunk: string) => {
+      const watch = fields(JSON.parse(chunk));
+      asked.push(watch);
+      const answer = (line: Fields) => socket.write(`${JSON.stringify(line)}\n`);
+      answer({ id: watch.id, ok: true });
+      answer({ id: watch.id, uuid: "row-of-a-send", source: "inbox", line: "line-of-the-send" });
+      answer({ id: watch.id, uuid: "row-of-a-task", source: "bridge" });
+      answer({ id: "another-watch", uuid: "row-elsewhere", source: "inbox", line: "line-other" });
+      answer({ id: watch.id, uuid: "row-of-a-card", source: "inbox", line: "line-of-the-card" });
+    });
+  });
+  const listening = Promise.withResolvers<void>();
+  server.listen(path, () => listening.resolve());
+  await listening.promise;
+  try {
+    const watch = await watchPaneInputs(path, new AbortController().signal);
+    try {
+      await until("the watch to read each report", () => watch.lines.size >= 2);
+      expect(asked).toEqual([{ id: expect.any(String), kind: "inputs" }]);
+      expect([...watch.lines]).toEqual([
+        ["row-of-a-send", "line-of-the-send"],
+        ["row-of-a-card", "line-of-the-card"],
+      ]);
+    } finally {
+      watch.close();
+    }
+  } finally {
+    server.close();
+  }
+});
+
+test("An inputs watch the bridge refuses fails, naming the refusal", async () => {
+  const path = join(sockets(), "inbox");
+  const server = createServer((socket) => {
+    socket.setEncoding("utf8");
+    socket.once("data", (chunk: string) => {
+      const watch = fields(JSON.parse(chunk));
+      socket.write(`${JSON.stringify({ id: watch.id, error: "unknown kind" })}\n`);
+    });
+  });
+  const listening = Promise.withResolvers<void>();
+  server.listen(path, () => listening.resolve());
+  await listening.promise;
+  try {
+    await expect(watchPaneInputs(path, new AbortController().signal)).rejects.toThrow(
+      "The Claude Code bridge refused the inputs watch"
+    );
+  } finally {
+    server.close();
+  }
 });
 
 test("Each transcript row that carries a pane Send is drawn by one row of its own, as the person's", () => {
@@ -2362,6 +2525,7 @@ test("A pane left busy after the bridge's deliveries fails naming each Send it r
       kind: "pasted Claude Code command-output block",
       delivery: {
         deliveryId: paneSend.id,
+        lines: ["line-1", "line-2", "line-3", "line-4", "line-5", "line-6", "line-7"],
         bridgeDeliveries: 7,
         accepts: [
           [1, 200],
@@ -2374,6 +2538,7 @@ test("A pane left busy after the bridge's deliveries fails naming each Send it r
       kind: "typed Dispatch item header inside a message",
       delivery: {
         deliveryId: "019b2c4e-0000-7000-8000-000000000002",
+        lines: ["line-8"],
         bridgeDeliveries: 1,
         accepts: [[1, 200]] as [number, number][],
         transcriptRows: 1,
@@ -2924,4 +3089,137 @@ test("A native turn ends at its turn/completed, and at its rollout's task_comple
       turn
     )
   ).toBeUndefined();
+});
+
+/**
+ * A Codex session's rollout and inbox in `directory`, whose running turn's tool call waits for
+ * `gate` (`heldCommand`), an agent's card and a person's message, and what Codex and the plugin's
+ * PostToolUse hook write once a call returns: the call's output, and a context of the words of the
+ * items the hook took from the inbox.
+ */
+function heldTurn(directory: string) {
+  const inbox = join(directory, "inbox");
+  mkdirSync(join(inbox, "waiting"), { recursive: true });
+  mkdirSync(join(inbox, "taken"));
+  const rollout = join(directory, "rollout.jsonl");
+  const gate = join(directory, "gate");
+  const append = (row: Fields) => appendFileSync(rollout, `${JSON.stringify(row)}\n`);
+  append({
+    type: "response_item",
+    payload: {
+      type: "function_call",
+      name: "exec_command",
+      arguments: JSON.stringify({ cmd: heldCommand(gate) }),
+      call_id: "call-held",
+    },
+  });
+  const items = {
+    card: { content: "Envoy message from another session: CARD-WORDS", eventId: "event-card" },
+    message: { content: "The person's MESSAGE-WORDS", dispatchMessageId: "message-person" },
+  };
+  return {
+    inbox,
+    rollout,
+    gate,
+    items,
+    /** Puts `item` in the inbox as the plugin puts a delivery for the running turn. */
+    wait: (name: keyof typeof items) =>
+      writeFileSync(join(inbox, "waiting", `${name}.json`), JSON.stringify(items[name])),
+    returned: () =>
+      append({
+        type: "response_item",
+        payload: { type: "function_call_output", call_id: "call-held", output: "" },
+      }),
+    /** One hook's take of `names` and its context of their words. */
+    hook: (names: (keyof typeof items)[]) => {
+      for (const name of names) {
+        renameSync(join(inbox, "waiting", `${name}.json`), join(inbox, "taken", `${name}.json`));
+      }
+      append({
+        type: "response_item",
+        payload: {
+          type: "message",
+          role: "developer",
+          content: [
+            {
+              type: "input_text",
+              text: ["Delivered:", ...names.map((name) => items[name].content)].join("\n\n"),
+            },
+          ],
+          internal_chat_message_metadata_passthrough: {
+            content_item_kinds: ["hooks.additional_context"],
+          },
+        },
+      });
+    },
+  };
+}
+
+test("A tool call held on its gate keeps an agent's card and a person's message waiting until one hook context carries both", async () => {
+  const turn = heldTurn(temporary());
+  const codex = (async () => {
+    await until("the driver to write the gate", () => existsSync(turn.gate));
+    turn.returned();
+    turn.hook(["card", "message"]);
+  })();
+  const held = await holdForOneHook({
+    ...turn,
+    deliver: async () => {
+      turn.wait("card");
+      turn.wait("message");
+      return { eventId: "event-card", dispatchMessageId: "message-person" };
+    },
+    signal: new AbortController().signal,
+  });
+  await codex;
+  expect(held.call).toEqual({ line: 1, callId: "call-held" });
+  expect(held.held).toEqual([turn.items.card, turn.items.message]);
+  expect(held.context.line).toBe(3);
+});
+
+test("Holding a card and a person's message for one hook fails where each takes a hook context of its own", async () => {
+  const turn = heldTurn(temporary());
+  const codex = (async () => {
+    await until("the driver to write the gate", () => existsSync(turn.gate));
+    turn.returned();
+    turn.hook(["card"]);
+    turn.hook(["message"]);
+  })();
+  const outcome = holdForOneHook({
+    ...turn,
+    deliver: async () => {
+      turn.wait("card");
+      turn.wait("message");
+      return { eventId: "event-card", dispatchMessageId: "message-person" };
+    },
+    signal: new AbortController().signal,
+  }).then(
+    () => "held",
+    (error: unknown) => (error instanceof Error ? error.message : "failed")
+  );
+  await codex;
+  expect(await outcome).toStartWith(
+    "One hook context did not carry both deliveries: the context at line 3 holds the words of 1 of 2"
+  );
+});
+
+test("Holding a card and a person's message for one hook fails where a tool call returned before both waited", async () => {
+  const turn = heldTurn(temporary());
+  // The held call returns, as a command that yields does, once the card waits and before the
+  // person's message does, and its hook takes the card alone.
+  const outcome = holdForOneHook({
+    ...turn,
+    deliver: async () => {
+      turn.wait("card");
+      turn.returned();
+      turn.hook(["card"]);
+      turn.wait("message");
+      return { eventId: "event-card", dispatchMessageId: "message-person" };
+    },
+    signal: new AbortController().signal,
+  });
+  await expect(outcome).rejects.toThrow(
+    "A tool call of the turn returned before both deliveries waited in the inbox"
+  );
+  expect(existsSync(turn.gate)).toBe(false);
 });

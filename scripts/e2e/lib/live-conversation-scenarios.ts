@@ -14,8 +14,10 @@ import {
   checkPhase,
   DISPATCH_ANSWER,
   DISPATCH_ANSWERS_SOURCE,
+  earlierTurnsCases,
   failureStatus,
   type HeldTurnWitness,
+  type JudgedPhase,
   type MainReference,
   type Report,
 } from "./live-conversation-check";
@@ -581,6 +583,89 @@ export function scopedSeen(
     waitFor(label, async () => scope(await journal.read()).find(predicate), 60000, signal);
 }
 
+/** The rows a session wrote to push older rows out of its replay (`Report.padding`). */
+type Padding = NonNullable<Report["padding"]>;
+
+/**
+ * Writes one visible Envoy card more than the replay keeps messages into Oh My Pi session
+ * `runtime`, with no turn, through the test extension's `/conversation-history-cards`, each
+ * `<marker>-<n>`, so the session's replay holds none of its rows before them. Answers the cards
+ * `scope` keeps, their characters and the replies written after the first, which a caller
+ * requires none of.
+ */
+export async function padWithCards(
+  runtime: Runtime,
+  journal: Journal,
+  scope: (rows: TranscriptRow[]) => TranscriptRow[],
+  marker: string,
+  signal: AbortSignal
+): Promise<Padding> {
+  const cards = AGENT_STREAM_LIMITS.historyMessages + 1;
+  await promptWhenIdle(runtime, `/conversation-history-cards ${cards} ${marker}`, signal);
+  const card = (row: TranscriptRow) =>
+    custom("envoy-message")(row) &&
+    row.display === true &&
+    text(row.content).startsWith(`${marker}-`);
+  const rows = await waitFor(
+    "the session's padding cards",
+    async () => {
+      const rows = scope(await journal.read());
+      return rows.filter(card).length >= cards ? rows : undefined;
+    },
+    60000,
+    signal
+  );
+  const written = rows.filter(card);
+  const first = written[0]?.line ?? 0;
+  return {
+    rows: written.length,
+    characters: written.reduce((sum, row) => sum + text(row.content).length, 0),
+    modelCalls: rows.filter((row) => row.line > first && roleOf(row) === "assistant").length,
+  };
+}
+
+/**
+ * Sends Claude Code pane `runtime` one local `/effort` command more than the replay keeps
+ * messages, none of which asks the model, so the session's replay holds none of its rows before
+ * them. Each writes the echo of its line, which `main`'s view draws too, and its output, which the
+ * head's view draws beside it. Answers those rows that `scope` keeps, their characters and the
+ * replies written meanwhile, which a caller requires none of.
+ */
+export async function padWithEfforts(
+  runtime: Runtime,
+  journal: Journal,
+  scope: (rows: TranscriptRow[]) => TranscriptRow[],
+  signal: AbortSignal
+): Promise<Padding> {
+  const commands = AGENT_STREAM_LIMITS.historyMessages + 1;
+  await waitIdle(runtime, signal);
+  const floor = (await journal.read()).length;
+  // Each command moves the level, so none leaves it where it was.
+  for (let index = 1; index <= commands; index++) {
+    await padWhenIdle(runtime, `/effort ${index % 2 === 0 ? "medium" : "high"}`, signal);
+  }
+  const echo = (row: TranscriptRow) => includes(row, "<command-name>/effort</command-name>");
+  const rows = await waitFor(
+    "the padding commands' rows",
+    async () => {
+      const rows = scope(await journal.read()).filter((row) => row.line > floor);
+      return rows.filter(echo).length >= commands ? rows : undefined;
+    },
+    60000,
+    signal
+  );
+  // A command's output row names its echo as its parent (`commandOutput`).
+  const echoes = new Set(rows.filter(echo).map((row) => text(row.uuid)));
+  const written = rows.filter(
+    (row) => echoes.has(text(row.uuid)) || echoes.has(text(row.parentUuid))
+  );
+  return {
+    rows: written.length,
+    characters: written.reduce((sum, row) => sum + customBody(row).join("\n").length, 0),
+    modelCalls: rows.filter((row) => roleOf(row) === "assistant").length,
+  };
+}
+
 /** The inputs Oh My Pi holds for its running turn in its steering queue, as `get_state` says. */
 export function steeringQueue(state: Fields): string[] {
   const queue = fields(state.queuedMessages).steering;
@@ -908,14 +993,20 @@ export async function scenarios(
       recordFailure(failures, phase, operation, error, signal);
     }
   };
+  // The phases of the session the cases run on now, as their checks judged them.
+  let judgedPhases: JudgedPhase[] = [];
   const check = async (cases: Check[], mode: "frame" | "replay" = "frame") => {
+    const name = runtimeName;
+    const id = runtime.id;
+    const floor = caseFloor;
+    const scope = (rows: TranscriptRow[]) => only(name, rows, id).filter((row) => row.line > floor);
     const result = await checkPhase({
       baseline,
       journal,
       mode,
       phase,
       reference,
-      scope: (rows) => only(runtimeName, rows, runtime.id).filter((row) => row.line > caseFloor),
+      scope,
       view,
       cases,
     });
@@ -927,8 +1018,56 @@ export async function scenarios(
       }
     }
     reports.push(...result);
+    // The rows this check read, which its cases select from again in the earlier turns.
+    const ceiling = (await journal.read()).length;
+    judgedPhases.push({
+      cases,
+      failed: new Map(failures),
+      scope: (rows) => scope(rows).filter((row) => row.line <= ceiling),
+    });
     failures.clear();
   };
+  /**
+   * The phases of the session the cases ran on, judged again once their rows are older than its
+   * replay (c-shown-local step 4): `pad` writes more rows the view draws than the replay keeps,
+   * none of them a turn, and the view, opened only then, must draw no case in its opening replay
+   * and each from the pages "Load earlier turns" reads, once, under its sender, in transcript
+   * order, live and after a reload, as `historyPageScenario` judges its targets.
+   */
+  const earlierTurns = async (label: string, padOperation: string, pad: () => Promise<Padding>) => {
+    const taken = earlierTurnsCases(judgedPhases);
+    judgedPhases = [];
+    phase = `${label}, Load earlier turns`;
+    let padding: Padding | undefined;
+    await attempt(padOperation, async () => {
+      padding = await pad();
+      if (padding.modelCalls > 0) throw new Error("A padding row started a turn");
+    });
+    const padFailed = failures.get(padOperation);
+    failures.clear();
+    await view.open(runtime.id);
+    const result = await checkPhase({
+      baseline,
+      journal,
+      mode: "replay",
+      pages: earlierPresses,
+      phase,
+      reference,
+      scope: (rows) => only(runtimeName, rows, runtime.id),
+      view,
+      cases: taken.map(({ check }) => check),
+    });
+    // A case fails with its own phase's native operation, and every report with the padding.
+    for (const [index, report] of result.entries()) {
+      if (report.kind === "earlier turns") report.padding = padding;
+      const failed = (index < taken.length ? taken[index]?.failed : undefined) ?? padFailed;
+      if (failed === undefined) continue;
+      report.failures.push(`native operation: ${failed}`);
+      delete report.verdict;
+    }
+    reports.push(...result);
+  };
+  const cardsOperation = `Pi ${AGENT_STREAM_LIMITS.historyMessages + 1} visible Envoy cards with no turn`;
   const arm = async (name: string) => {
     phase = name;
     signal.throwIfAborted();
@@ -1823,6 +1962,9 @@ export async function scenarios(
       (row) => fields(row.message).tag === CONTROLLER_START_TAG
     ),
   ]);
+  await earlierTurns("Oh My Pi", cardsOperation, () =>
+    padWithCards(rig.pi, journal, (rows) => rows, "CONVERSATION-PI-EARLIER-CARD", signal)
+  );
 
   runtime = await legacySession(rig.pi);
   journal = new Journal(runtime.transcript);
@@ -1849,6 +1991,9 @@ export async function scenarios(
       ),
     ],
     "replay"
+  );
+  await earlierTurns("Oh My Pi legacy resume", cardsOperation, () =>
+    padWithCards(runtime, journal, (rows) => rows, "CONVERSATION-PI-LEGACY-CARD", signal)
   );
 
   runtime = rig.cc;
@@ -2355,6 +2500,11 @@ export async function scenarios(
       },
     },
   ]);
+  await earlierTurns(
+    "Claude Code",
+    `Claude Code pane ${AGENT_STREAM_LIMITS.historyMessages + 1} /effort commands`,
+    () => padWithEfforts(rig.cc, journal, (rows) => only("cc", rows, rig.cc.id), signal)
+  );
   return reports;
 }
 
@@ -2626,33 +2776,10 @@ export async function historyPageScenario(
     await promptWhenIdle(pi, customInput, signal);
     await waitIdle(pi, signal);
   });
-  // One card more than the replay keeps messages, so the session's ring holds none of the rows.
-  const cards = AGENT_STREAM_LIMITS.historyMessages + 1;
-  const cardMarker = "CONVERSATION-PI-HISTORY-CARD";
-  const cardOperation = `Pi ${cards} visible Envoy cards with no turn`;
+  const cardOperation = `Pi ${AGENT_STREAM_LIMITS.historyMessages + 1} visible Envoy cards with no turn`;
   let piPadding: Report["padding"];
   await attempt(piPhase, cardOperation, async () => {
-    await promptWhenIdle(pi, `/conversation-history-cards ${cards} ${cardMarker}`, signal);
-    const card = (row: TranscriptRow) =>
-      custom("envoy-message")(row) &&
-      row.display === true &&
-      text(row.content).startsWith(`${cardMarker}-`);
-    const rows = await waitFor(
-      "the session's padding cards",
-      async () => {
-        const rows = piScope(await piJournal.read());
-        return rows.filter(card).length >= cards ? rows : undefined;
-      },
-      60000,
-      signal
-    );
-    const written = rows.filter(card);
-    const first = written[0]?.line ?? 0;
-    piPadding = {
-      rows: written.length,
-      characters: written.reduce((sum, row) => sum + text(row.content).length, 0),
-      modelCalls: rows.filter((row) => row.line > first && roleOf(row) === "assistant").length,
-    };
+    piPadding = await padWithCards(pi, piJournal, piScope, "CONVERSATION-PI-HISTORY-CARD", signal);
     if (piPadding.modelCalls > 0) throw new Error("A padding card started a turn");
   });
   await view.open(pi.id);
@@ -2714,39 +2841,10 @@ export async function historyPageScenario(
     textFrom("user", paneCardMarker)(row) &&
     blocks(fields(row.message).content).every((part) => part.type === "text") &&
     holdsCard(row, paneCardEvent);
-  // One command more than the replay keeps messages. Each writes the echo of its line, which
-  // `main`'s view draws too, and its output, which the head's view draws beside it; neither is a
-  // turn.
-  const paneCommands = AGENT_STREAM_LIMITS.historyMessages + 1;
-  const panePadOperation = `Claude Code pane ${paneCommands} /effort commands`;
+  const panePadOperation = `Claude Code pane ${AGENT_STREAM_LIMITS.historyMessages + 1} /effort commands`;
   let panePadding: Report["padding"];
   await attempt(panePhase, panePadOperation, async () => {
-    await waitIdle(pane, signal);
-    const padFloor = (await paneJournal.read()).length;
-    // Each command moves the level, so none leaves it where it was.
-    for (let index = 1; index <= paneCommands; index++) {
-      await promptWhenIdle(pane, `/effort ${index % 2 === 0 ? "medium" : "high"}`, signal);
-    }
-    const echo = (row: TranscriptRow) => includes(row, "<command-name>/effort</command-name>");
-    const rows = await waitFor(
-      "the padding commands' rows",
-      async () => {
-        const rows = paneScope(await paneJournal.read()).filter((row) => row.line > padFloor);
-        return rows.filter(echo).length >= paneCommands ? rows : undefined;
-      },
-      60000,
-      signal
-    );
-    // A command's output row names its echo as its parent (`commandOutput`).
-    const echoes = new Set(rows.filter(echo).map((row) => text(row.uuid)));
-    const written = rows.filter(
-      (row) => echoes.has(text(row.uuid)) || echoes.has(text(row.parentUuid))
-    );
-    panePadding = {
-      rows: written.length,
-      characters: written.reduce((sum, row) => sum + customBody(row).join("\n").length, 0),
-      modelCalls: rows.filter((row) => roleOf(row) === "assistant").length,
-    };
+    panePadding = await padWithEfforts(pane, paneJournal, paneScope, signal);
     if (panePadding.modelCalls > 0) throw new Error("A padding command asked the model");
   });
   await view.open(pane.id);

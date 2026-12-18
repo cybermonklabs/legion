@@ -14,6 +14,7 @@ import {
   text,
   waitFor,
   idle as waitIdle,
+  watchPaneInputs,
 } from "./live-conversation-runtime";
 import {
   claudeEnvoyBody,
@@ -97,38 +98,46 @@ export function paneSendRow(
 /**
  * What the bridge, Dispatch and the transcript hold of one delivery to the pane, which a case's
  * report records and nothing is judged by: the delivery's id, a Send's stored message or the
- * card's listener event; the bridge's deliveries of it; a Send's accepts in Dispatch's log, each
- * `[attempt, status]`; and the transcript rows that carry it.
+ * card's listener event; the id of each inbox line the plugin wrote that put in a row carrying
+ * it, as the bridge reported the row's input; the bridge's deliveries of those lines; a Send's
+ * accepts in Dispatch's log, each `[attempt, status]`; and the transcript rows that carry it.
  */
 export type PaneDelivery = {
   deliveryId: string;
+  lines: string[];
   bridgeDeliveries: number;
   accepts?: [attempt: number, status: number][];
   transcriptRows: number;
 };
 
 /**
- * `PaneDelivery` of `deliveryId` from the bridge's log of each launch of the pane (`bridge`),
- * Dispatch's log for a Send (`dispatch`, undefined for the card) and the count of transcript rows
- * that carry the delivery (`carriers`). The bridge logs each delivery once: `Envoy delivery <id>
- * starts a turn` where the pane is idle, and `Envoy delivery <id> waits for the next step` where a
- * turn runs (`deliver` in packages/daemon/internal/claudebridge/bridge.go).
+ * `PaneDelivery` of `deliveryId` from the ids of the plugin's inbox lines that carried it
+ * (`lines`), the bridge's log of each launch of the pane (`bridge`), Dispatch's log for a Send
+ * (`dispatch`, undefined for the card) and the count of transcript rows that carry the delivery
+ * (`carriers`). The bridge logs each line it takes once, under the id the plugin wrote it with:
+ * `Envoy delivery <line> starts a turn` where the pane is idle, and `Envoy delivery <line> waits
+ * for the next step` where a turn runs (`deliver` in packages/daemon/internal/claudebridge/
+ * bridge.go).
  */
 export function paneDelivery(
   deliveryId: string,
+  lines: readonly string[],
   bridge: readonly string[],
   dispatch: string | undefined,
   carriers: number
 ): PaneDelivery {
-  const forms = ["starts a turn", "waits for the next step"].map(
-    (form) => `[claude-bridge] Envoy delivery ${deliveryId} ${form}`
+  const logged = lines.flatMap((line) =>
+    ["starts a turn", "waits for the next step"].map(
+      (form) => `[claude-bridge] Envoy delivery ${line} ${form}`
+    )
   );
   const bridgeDeliveries = bridge.reduce(
     (sum, log) =>
-      sum + log.split("\n").filter((line) => forms.some((form) => line.includes(form))).length,
+      sum + log.split("\n").filter((line) => logged.some((form) => line.includes(form))).length,
     0
   );
-  if (dispatch === undefined) return { deliveryId, bridgeDeliveries, transcriptRows: carriers };
+  const named = { deliveryId, lines: [...lines], bridgeDeliveries };
+  if (dispatch === undefined) return { ...named, transcriptRows: carriers };
   const path = ` path=/api/v1/messages/${encodeURIComponent(deliveryId)}/deliveries/`;
   const accepts = dispatch.split("\n").flatMap((line): [number, number][] => {
     const at = line.indexOf(path);
@@ -137,7 +146,7 @@ export function paneDelivery(
     const status = /\bstatus=(\d+)\b/.exec(line)?.[1];
     return attempt === undefined || status === undefined ? [] : [[Number(attempt), Number(status)]];
   });
-  return { deliveryId, bridgeDeliveries, accepts, transcriptRows: carriers };
+  return { ...named, accepts, transcriptRows: carriers };
 }
 
 /**
@@ -179,6 +188,13 @@ async function claudeOrigin(view: ConversationPage, rig: Rig, tag: string): Prom
   const journal = new Journal(runtime.transcript);
   await waitIdle(runtime, signal);
   await view.open(runtime.id);
+  // Each launch of the pane has a bridge of its own, whose inputs watch reports the plugin's inbox
+  // line that put in each row, under the id that bridge logs the line's delivery with.
+  const watches: { lines: ReadonlyMap<string, string>; close: () => void }[] = [];
+  const watchOperation = "watch the Claude Code bridge's inputs";
+  await attempt(watchOperation, async () => {
+    watches.push(await watchPaneInputs(rig.ccInbox, signal));
+  });
   const floor = (await journal.read()).length;
   const scope = (rows: TranscriptRow[]) =>
     only("cc", rows, runtime.id).filter((row) => row.line > floor);
@@ -295,22 +311,26 @@ async function claudeOrigin(view: ConversationPage, rig: Rig, tag: string): Prom
       journal.read(),
     ]);
     const scoped = scope(rows);
-    return deliveries.flatMap(({ kind, operation, deliveryId, send, carriers }) =>
-      deliveryId() === ""
-        ? []
-        : [
-            {
-              kind,
-              operation,
-              delivery: paneDelivery(
-                deliveryId(),
-                bridge,
-                send ? dispatch : undefined,
-                carriers(scoped).length
-              ),
-            },
-          ]
-    );
+    return deliveries.flatMap(({ kind, operation, deliveryId, send, carriers }) => {
+      if (deliveryId() === "") return [];
+      const carried = carriers(scoped);
+      const lines = carried.flatMap((row) =>
+        watches.flatMap(({ lines }) => lines.get(text(row.uuid)) ?? [])
+      );
+      return [
+        {
+          kind,
+          operation,
+          delivery: paneDelivery(
+            deliveryId(),
+            lines,
+            bridge,
+            send ? dispatch : undefined,
+            carried.length
+          ),
+        },
+      ];
+    });
   };
   const reports = await checkPhase({
     baseline: false,
@@ -326,6 +346,9 @@ async function claudeOrigin(view: ConversationPage, rig: Rig, tag: string): Prom
   await attempt(restartOperation, async () => {
     await restartSession(rig, "cc", signal);
     await waitIdle(runtime, signal);
+  });
+  await attempt(watchOperation, async () => {
+    watches.push(await watchPaneInputs(rig.ccInbox, signal));
   });
   await view.open(runtime.id);
   reports.push(
@@ -405,6 +428,7 @@ async function claudeOrigin(view: ConversationPage, rig: Rig, tag: string): Prom
   const recorded = new Map(
     (await counted()).map(({ operation, delivery }) => [operation, delivery] as const)
   );
+  for (const watch of watches) watch.close();
   for (const report of reports)
     report.evidence = {
       listenerEventId: cardEvent,

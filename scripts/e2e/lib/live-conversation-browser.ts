@@ -197,11 +197,11 @@ export type Row = {
   testId: string;
   text: string[];
   /**
-   * Each call's card: the call it names (`data-tool-call-id`), what its header calls it, its raw
-   * arguments and what it answered or printed. `main`'s older card names no call (`callId` null)
-   * and names its tool in its button.
+   * Each call's card: the call it names (`data-tool-call-id`), what its header calls it and the
+   * title its header shows after that, its raw arguments and what it answered or printed. `main`'s
+   * older card names no call (`callId` null) and names its tool in its button, with no title.
    */
-  tools: { callId: string | null; name: string; args: string; output: string }[];
+  tools: { callId: string | null; name: string; title: string; args: string; output: string }[];
 };
 
 /** Observe the socket used by the page, not an auxiliary replay subscription. */
@@ -1209,14 +1209,18 @@ export class ConversationPage {
                       callId: null,
                       args: visibleText(card.querySelector("pre")),
                       name: visibleText(card.querySelector("button > span:first-child")),
+                      title: "",
                       output: visibleText(card.querySelector('[data-testid="agent-tool-result"]')),
                     };
                   }
+                  // What the call is and its title: the header's first two spans, after the kind's
+                  // glyph.
+                  const [name, title] = Array.from(header.querySelectorAll(":scope > span"));
                   return {
                     callId: card.getAttribute("data-tool-call-id"),
                     args: visibleText(card.querySelector('[data-slot="tool-fallback-args"] pre')),
-                    // What the call is: the header's first span, after the kind's glyph.
-                    name: visibleText(header.querySelector(":scope > span")),
+                    name: visibleText(name ?? null),
+                    title: visibleText(title ?? null),
                     output: visibleText(
                       card.querySelector('[data-testid="agent-tool-result"]') ??
                         card.querySelector('[data-testid="agent-terminal"] pre')
