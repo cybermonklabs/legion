@@ -125,8 +125,7 @@ func applyRaisedEpoch(claim *RoleClaim, newEpoch uint64) {
 // (clock.Real) for at most 10 ms at a time inside ctx. It returns the raised
 // epoch and the epoch clock's reading that produced it, or, if ctx ends before
 // that clock passes floor, ctx.Err() with the last reading it took, the one the
-// wait stopped at. The reading is the epoch's alone: a caller stamps the claim it
-// writes from the registry's own clock (r.now).
+// wait stopped at.
 func (r *Registry) raiseHolderEpoch(ctx context.Context, floor uint64) (uint64, time.Time, error) {
 	for {
 		now := r.epochNow()

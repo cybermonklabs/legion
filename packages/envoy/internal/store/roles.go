@@ -1369,14 +1369,19 @@ func (r *Registry) readRoleRecordFromLeader(ctx context.Context, role string) (c
 // quorum holds it, so a read made at once after such a refusal can still answer the very record
 // the refused write was conditional on: a claim that lost to another claimant would then name the
 // holder both had read, which no longer stands. A refusal over a record already replaced (10071)
-// comes after the leader stored the write that won, and its first read answers that write. Each
-// read waits no longer than ctx, and the first read that fails ends the wait with its error, a ctx
-// that has ended among them.
+// comes after the leader stored the write that won, and its first read answers that write. Between
+// two reads that answer the record at writeRev it pauses a millisecond on the real clock, so it does
+// not spin on the leader while the winning write is replicated. Each read and each pause waits no
+// longer than ctx, and the first read that fails, or ctx's end in a pause, ends the wait with its
+// error.
 func (r *Registry) readRoleRecordPastFromLeader(ctx context.Context, role string, writeRev uint64) (RoleClaim, uint64, uint64, error) {
 	for {
 		claim, revision, floorEpoch, err := r.readRoleRecordFromLeader(ctx, role)
 		if err != nil || revision != writeRev {
 			return claim, revision, floorEpoch, err
+		}
+		if err := clock.Real().Sleep(ctx, roleEpochWaitMin); err != nil {
+			return RoleClaim{}, 0, 0, fmt.Errorf("read role %s's claim: %w", role, err)
 		}
 	}
 }

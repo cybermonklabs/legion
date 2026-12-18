@@ -176,8 +176,10 @@ func requireNoClaimedAt(t *testing.T, what string, answer *httptest.ResponseReco
 	}
 }
 
-// epochConflict is the body of a 409 of POST /v1/roles/set, as a client decodes it.
+// epochConflict is the body of a 409 of POST /v1/roles/set or /v1/roles/set-if-holder, as a client
+// decodes it.
 type epochConflict struct {
+	Code          string  `json:"code"`
 	Error         string  `json:"error"`
 	Role          string  `json:"role"`
 	Holder        string  `json:"holder"`
@@ -631,7 +633,7 @@ func TestEveryRoleAnswerThatNamesAHolderCarriesItsEpoch(t *testing.T) {
 		requireAnswerHolderEpoch(t, "the held role's 409", answer, want.HolderEpoch())
 	})
 
-	t.Run("I-A18 the holder-conditional claim's 200 carries the epoch of its grant, which the holding process's claim again keeps and another process's claim after the holder lapsed raises, and its 409 holder_condition_failed names the holder and that claim's epoch", func(t *testing.T) {
+	t.Run("I-A18 the holder-conditional claim's 200 carries the epoch of its grant, which the holding process's claim again keeps and another process's claim raises, and its 409 holder_condition_failed names the holder and that claim's epoch", func(t *testing.T) {
 		t.Parallel()
 		const holder, claimant, role = "ses_epoch_if_holder", "ses_epoch_if_holder_claimant", "epoch-answer-if-holder"
 		rig := newEpochAnswerRig(t)
@@ -665,27 +667,19 @@ func TestEveryRoleAnswerThatNamesAHolderCarriesItsEpoch(t *testing.T) {
 
 		refused := rig.serve(t, http.MethodPost, "/v1/roles/set-if-holder", conditionalClaim(claimant, secondProcess))
 
-		var conflict struct {
-			Code   string `json:"code"`
-			Role   string `json:"role"`
-			Holder string `json:"holder"`
-		}
-		if err := json.Unmarshal(refused.Body.Bytes(), &conflict); err != nil {
-			t.Fatalf("decode the 409 %s: %v", refused.Body.String(), err)
-		}
+		conflict := decodeEpochConflict(t, refused)
 		if refused.Code != http.StatusConflict || conflict.Code != "holder_condition_failed" || conflict.Role != role || conflict.Holder != holder {
 			t.Fatalf("%s's holder-conditional claim of %s, held by %s, answered %d %s, want the 409 holder_condition_failed naming %s",
 				claimant, role, holder, refused.Code, strings.TrimSpace(refused.Body.String()), holder)
 		}
 		requireAnswerHolderEpoch(t, "the holder-conditional claim's 409", refused, want.HolderEpoch())
 
-		// The holding process stops answering for its claim, and another process of its session
-		// takes the role: a change of holder, which raises the epoch.
-		ageRoleClaim(t, rig.deps, role, 2*roleClaimLiveWindow(rig.deps))
+		// Another process of the holder's session takes the role with its hard claim: a change of
+		// holder, which raises the epoch.
 		taken := rig.serve(t, http.MethodPost, "/v1/roles/set-if-holder", conditionalClaim(holder, secondProcess))
 
 		if taken.Code != http.StatusOK {
-			t.Fatalf("%s's holder-conditional claim of %s from another process after the holding process lapsed answered %d, want 200", holder, role, taken.Code)
+			t.Fatalf("%s's holder-conditional claim of %s from another process answered %d, want 200", holder, role, taken.Code)
 		}
 		raised := epochLeaderClaim(t, rig.registry, role)
 		if raised.HolderSessionID != holder || raised.ClientInstanceID != secondProcess || raised.HolderEpoch() <= want.HolderEpoch() {

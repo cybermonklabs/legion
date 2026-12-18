@@ -13,7 +13,8 @@ body: |-
   (it prints `raised <n>; left <m> that a write changed first; left <k> unreadable; failed <f>` and
   exits 1 unless the last three are 0). `GET /v1/roles/<role>` reads the claim from the role bucket
   stream's leader and names `holder_epoch` on its 200 and on its lapsed-holder 404; `POST
-  /v1/roles/set` names it on its 200 and on each 409 that names the holder; `POST
+  /v1/roles/set` and `POST /v1/roles/set-if-holder` name it on their 200 and on each 409 that names
+  the holder, `holder_condition_failed` included; `POST
   /v1/messages/publish` names the stored forward's on a role publish's 200 that answers with that
   forward and names the holder, and none on one that names no holder; each role message the
   listener stores for a holder on its own agent subject carries it in the envelope; a copy on a

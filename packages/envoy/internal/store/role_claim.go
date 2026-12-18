@@ -267,7 +267,7 @@ func (r *Registry) SetRoleWithPrevious(ctx context.Context, req RoleClaimRequest
 		// The claim replaces the stored one at its revision, keeping the fields a newer build stored
 		// in it that this build does not know. It is stamped at the registration time its request
 		// wrote, where the caller states one (RoleClaimRequest.RegisteredAt), and otherwise at the
-		// registry's clock (r.now), never the epoch clock its raise read.
+		// registry's clock.
 		now := req.RegisteredAt
 		if now == 0 {
 			now = r.now().UnixMilli()

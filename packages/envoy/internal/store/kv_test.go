@@ -2954,10 +2954,10 @@ func TestSetRoleConcurrentHardClaimsOfOneRoleAllLand(t *testing.T) {
 	defer cleanup()
 
 	reg, _ := coldRegistry(t, conn)
-	// Every claim after the first is a change of holder, which waits for the registry's clock to
-	// pass the epoch of the claim it replaces, so the claimants read the wall clock rather than
-	// coldRegistry's still one.
-	reg.now = time.Now
+	// Every claim after the first is a change of holder, which waits for the registry's epoch clock
+	// to pass the epoch of the claim it replaces, so the claimants raise on the wall clock rather
+	// than on coldRegistry's still one.
+	reg.epochNow = time.Now
 	const (
 		role       = "legion-controller"
 		roleTopic  = "notifications.role.legion-controller"

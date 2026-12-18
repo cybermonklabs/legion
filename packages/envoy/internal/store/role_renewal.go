@@ -393,8 +393,8 @@ func roleOfTopic(topic string) (string, bool) {
 // also write a raised epoch (raiseHolderEpoch, applyRaisedEpoch): into the grant id's prefix
 // where the grant id carries one, else into BoundEpoch (holder_epoch) paired with BoundGrantID
 // (holder_epoch_grant_id), raising from claim.epochFloor(), with RenewedAt registeredAt as for
-// any renewal, or where registeredAt is zero the registry's clock (r.now), never the epoch clock
-// the raise read. A raise whose clock wait outlasts ctx writes nothing and is a failure
+// any renewal, or where registeredAt is zero the registry's clock. A raise whose clock wait
+// outlasts ctx writes nothing and is a failure
 // of the renewal (ErrRoleEpochAheadOfClock). HolderSessionID, ClaimedAt, PreviousSessionID and
 // the grant id's random part are the claim's own provenance and are carried over untouched, so a
 // renewal never re-dates a claim, rewrites who took it from whom, or reads as a grant of its own
