@@ -11,7 +11,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
@@ -22,7 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/toolspec"
 	"github.com/sjawhar/envoy/internal/explaintest"
-	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
 // vectorArmWorld is a searchAtCutWorld whose server walks the meaning vector graphs residency
@@ -362,35 +361,23 @@ func answerIn(t *testing.T, ctx context.Context, tx pgx.Tx, statement string, ar
 	return answer
 }
 
-// otherLoginSnapshot connects to database as a login of its own, which it makes and drops at the
-// test's end (a role that may only connect, as production's read-only login is to the dispatch
-// login), and answers a repeatable-read transaction of it that has taken its snapshot and its
-// transaction ID, as a write in flight holds one. Only such a transaction holds a partition's
-// clean: a rebuild builds from its own MVCC snapshot, so a copy whose delete committed before it is
-// in no graph it makes, whatever read-only snapshots stay open; but a transaction with an ID below
-// the mark keeps pg_snapshot_xmin, the clean's reading and a rebuild's horizon, below the mark until
-// it ends.
+// otherLoginSnapshot connects to database as a login of its own (testdb.OtherLogin: a role that
+// may only connect, as production's read-only login is to the dispatch login) and answers a
+// repeatable-read transaction of it that has taken its snapshot and its transaction ID, as a write
+// in flight holds one. Only such a transaction holds a partition's clean: a rebuild builds from its
+// own MVCC snapshot, so a copy whose delete committed before it is in no graph it makes, whatever
+// read-only snapshots stay open; but a transaction with an ID below the mark keeps
+// pg_snapshot_xmin, the clean's reading and a rebuild's horizon, below the mark until it ends.
 func otherLoginSnapshot(t *testing.T, database *store.Store) pgx.Tx {
 	t.Helper()
 	ctx := context.Background()
-	role := "meaning_other_" + strings.ReplaceAll(uuid.NewString()[:8], "-", "")
-	seedExec(t, database, "make another login", `create role `+role+` login password 'other'`)
-	config := database.Pool.Config().ConnConfig.Copy()
-	config.User, config.Password = role, "other"
-	conn, err := pgx.ConnectConfig(ctx, config)
-	if err != nil {
-		t.Fatalf("connect as %s: %v", role, err)
-	}
-	testcleanup.Add(t, func() {
-		_ = conn.Close(context.Background())
-		_, _ = database.Pool.Exec(context.Background(), `drop role if exists `+role)
-	})
+	conn := testdb.OtherLogin(t, database.Pool.Config().ConnConfig)
 	tx, err := conn.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if _, err := tx.Exec(ctx, `select pg_current_xact_id()`); err != nil {
-		t.Fatalf("take %s's snapshot and transaction ID: %v", role, err)
+		t.Fatalf("take another login's snapshot and transaction ID: %v", err)
 	}
 	return tx
 }

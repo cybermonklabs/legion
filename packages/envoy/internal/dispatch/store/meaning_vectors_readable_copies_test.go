@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/pgmigrate"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
 // TestAWriteThatHidesAnOwnerMarksItsPartitionDirty holds every write that hides an owner from the
@@ -205,7 +206,7 @@ func TestADirtyPartitionWaitsOnlyForTheRepairsOfItsOwnWrites(t *testing.T) {
 		t.Fatal(err)
 	}
 	exec("clear the fixture's repairs and dirty rows", `delete from meaning_vectors_owner_repairs; delete from meaning_vectors_dirty`)
-	other := otherLogin(t, db)
+	other := testdb.OtherLogin(t, db.Pool.Config().ConnConfig)
 	exec("let the other login lock source rows", `grant select, update on embeddings to `+other.Config().User)
 	hold, err := other.Begin(ctx)
 	if err != nil {

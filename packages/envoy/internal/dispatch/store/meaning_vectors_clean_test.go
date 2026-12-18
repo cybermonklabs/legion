@@ -6,14 +6,13 @@ import (
 	"fmt"
 	"slices"
 	"strconv"
-	"strings"
 	"testing"
 	"time"
 
-	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/pgmigrate"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/lockwaittest"
 )
 
@@ -100,27 +99,6 @@ func inFlightOf(t *testing.T, conn *pgx.Conn) pgx.Tx {
 		t.Fatalf("take the transaction's ID: %v", err)
 	}
 	return tx
-}
-
-// otherLogin connects to db's database as a login of its own, which the test makes and drops: a
-// role with no privilege beyond connecting, as production's read-only login is to the dispatch
-// login.
-func otherLogin(t *testing.T, db *Store) *pgx.Conn {
-	t.Helper()
-	ctx := context.Background()
-	role := "meaning_other_" + strings.ReplaceAll(uuid.NewString()[:8], "-", "")
-	execFixture(t, ctx, db, "make another login", fmt.Sprintf(`create role %s login password 'other'`, role))
-	config := db.Pool.Config().ConnConfig.Copy()
-	config.User, config.Password = role, "other"
-	conn, err := pgx.ConnectConfig(ctx, config)
-	if err != nil {
-		t.Fatalf("connect as %s: %v", role, err)
-	}
-	t.Cleanup(func() {
-		_ = conn.Close(context.Background())
-		_, _ = db.Pool.Exec(context.Background(), fmt.Sprintf(`drop role if exists %s`, role))
-	})
-	return conn
 }
 
 // ownByUpkeep records project's partition in the index upkeep's record of the tables it holds
@@ -336,7 +314,7 @@ func TestAnOutOfSearchPartitionIsHeldThenWantedThenCleanedAtItsHorizon(t *testin
 			ctx := context.Background()
 			var conn *pgx.Conn
 			if login != "the dispatch login" {
-				conn = otherLogin(t, db)
+				conn = testdb.OtherLogin(t, db.Pool.Config().ConnConfig)
 			} else {
 				pooled, err := db.Pool.Acquire(ctx)
 				if err != nil {
@@ -847,7 +825,7 @@ func commentWithoutGraph(t *testing.T, db *Store) (comment, window string) {
 // repeatable-read transaction, its snapshot and its transaction ID taken (inFlightOf).
 func heldByOtherLogin(t *testing.T, db *Store) pgx.Tx {
 	t.Helper()
-	other := otherLogin(t, db)
+	other := testdb.OtherLogin(t, db.Pool.Config().ConnConfig)
 	execFixture(t, context.Background(), db, "let the other login read LABL's partition", `grant select on meaning_vectors_p_labl to `+other.Config().User)
 	return inFlightOf(t, other)
 }
@@ -1099,7 +1077,7 @@ func TestAnOlderHideCommittedAfterANewerReEmbedKeepsItsPartitionHeld(t *testing.
 	if _, err := hide.Exec(ctx, `update comments set deleted_at = now(), deleted_by = '{"kind":"user","id":"alice"}' where id = $1::uuid`, comment); err != nil {
 		t.Fatal(err)
 	}
-	inFlight, err := otherLogin(t, db).Begin(ctx)
+	inFlight, err := testdb.OtherLogin(t, db.Pool.Config().ConnConfig).Begin(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1160,7 +1138,7 @@ func TestAHideCommittedBetweenTheSyncsCheckAndItsDeleteKeepsItsPartitionHeld(t *
 	if err := locker.QueryRow(ctx, `select count(*) from (select 1 from meaning_vectors_p_labl where kind = 'comment_block' and id = $1 for update) l`, window).Scan(&locked); err != nil || locked != 1 {
 		t.Fatalf("lock the comment's copy: %d rows, %v", locked, err)
 	}
-	inFlight, err := otherLogin(t, db).Begin(ctx)
+	inFlight, err := testdb.OtherLogin(t, db.Pool.Config().ConnConfig).Begin(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1257,7 +1235,7 @@ func TestACopyDeleteInFlightKeepsItsOwnersRepairUnswept(t *testing.T) {
 				var write pgx.Tx
 				var err error
 				if login == "another login" {
-					other := otherLogin(t, db)
+					other := testdb.OtherLogin(t, db.Pool.Config().ConnConfig)
 					execFixture(t, ctx, db, "let the other login write", `grant all on all tables in schema public to `+other.Config().User+`; grant all on all sequences in schema public to `+other.Config().User)
 					write, err = other.Begin(ctx)
 				} else {
@@ -1385,7 +1363,7 @@ func TestAWriteAfterTheSweepDeletesNoCopyOfAHiddenOwner(t *testing.T) {
 			}
 			hiddenAtTheCap(t, db)
 			cleanedPast(t, db)
-			other := otherLogin(t, db)
+			other := testdb.OtherLogin(t, db.Pool.Config().ConnConfig)
 			execFixture(t, ctx, db, "let the other login read", `grant select on all tables in schema public to `+other.Config().User)
 			held := snapshotOf(t, other)
 			defer func() { _ = held.Rollback(ctx) }()

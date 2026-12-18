@@ -9,6 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/lockwaittest"
 )
 
@@ -50,7 +51,7 @@ func TestVacuumsAndConcurrentIndexBuildsHoldNoRepair(t *testing.T) {
 		create table public.repair_gate_plain (id integer);
 		insert into public.repair_gate_plain values (1);
 		create index repair_gate_plain_kept on public.repair_gate_plain (public.repair_gate_wait(id))`)
-	other := otherLogin(t, db)
+	other := testdb.OtherLogin(t, db.Pool.Config().ConnConfig)
 	execFixture(t, ctx, db, "let the other login read, write and lock the commands' tables", `grant all on all tables in schema public to `+other.Config().User)
 	command, err := pgx.ConnectConfig(ctx, db.Pool.Config().ConnConfig.Copy())
 	if err != nil {
