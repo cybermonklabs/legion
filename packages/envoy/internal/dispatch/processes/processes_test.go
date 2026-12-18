@@ -1252,6 +1252,32 @@ func TestRegisterWritesBlockSpansAndLiveReadsBothBuilds(t *testing.T) {
 	liveProcess(t, database, legacyID)
 }
 
+// A process of this build registers its rank lock order (RankLockOrder) in the same statement as
+// its server_processes row (RegisterStatement), so a fleet of this build alone holds no earlier
+// rank lock order. RegisterStatement holds the rank row beside this build's own registration rows,
+// and a write of it that went missing would read as an earlier build to every board move.
+func TestRegisterWritesItsRankLockOrder(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+
+	registration := mustRegister(t, database, "c1", "K0")
+	var order int
+	if err := database.Pool.QueryRow(context.Background(),
+		`select rank_lock_order from server_process_rank_lock_order where instance = $1`, registration.ID).Scan(&order); err != nil {
+		t.Fatalf("read the registered process's server_process_rank_lock_order row: %v", err)
+	}
+	if order != RankLockOrder {
+		t.Errorf("the registered process's rank lock order = %d, want %d", order, RankLockOrder)
+	}
+	earlier, err := EarlierRankLockOrder(context.Background(), database.Pool)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if earlier {
+		t.Error("EarlierRankLockOrder reads true with only this build registered, want false")
+	}
+}
+
 // A process registers at this build's reading of the keyword table's issue versions
 // (KeywordSpecVectors), which no Instance carries, so a fleet of this build alone holds no earlier
 // one. A process of an earlier build writes no keyword registration row, so its reading is 0:
