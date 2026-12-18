@@ -751,3 +751,20 @@ func TestLean_Faults_MergedSentBack_outside_refuted(t *testing.T) {
 func TestLean_Faults_MergedSentBack_copy_keeps_outside(t *testing.T) {
 	saMergedSentBack.Check(t, "Workflow.Faults.MergedSentBack.copy_keeps_outside")
 }
+
+var saLateReportTaken = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.LateReportTaken",
+	"Workflow.Faults.LateReportTaken.attestCode_takes_late", "Workflow.Faults.LateReportTaken.facts",
+	"Workflow.Faults.LateReportTaken.controls", "Workflow.Faults.LateReportTaken.refutes")
+
+func TestLean_Faults_LateReportTaken_attestCode_takes_late(t *testing.T) {
+	saLateReportTaken.Check(t, "Workflow.Faults.LateReportTaken.attestCode_takes_late")
+}
+func TestLean_Faults_LateReportTaken_facts(t *testing.T) {
+	saLateReportTaken.Check(t, "Workflow.Faults.LateReportTaken.facts")
+}
+func TestLean_Faults_LateReportTaken_controls(t *testing.T) {
+	saLateReportTaken.Check(t, "Workflow.Faults.LateReportTaken.controls")
+}
+func TestLean_Faults_LateReportTaken_refutes(t *testing.T) {
+	saLateReportTaken.Check(t, "Workflow.Faults.LateReportTaken.refutes")
+}

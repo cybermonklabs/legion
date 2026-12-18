@@ -114,12 +114,12 @@ theorem mout_step (s : State) (e : Event) (hc : Rows.Contract s) : MOut s (step 
   · exact mout_same hc.1 []
 
 theorem refused_of_step (s : State) (e : Event) : MergedFailureRefused s e (step s e) := by
-  intro hk hJ hC hn hall
+  intro hk hJ hC hl hn hall
   have he : step s e = report s e.«at» e.report := by
     unfold step
     simp only [hk, beq_self_eq_true, ↓reduceIte]
   rw [he]
-  exact report_refuses_main hJ hC hn hall
+  exact report_refuses_main hJ hC hl hn hall
 
 /-- A step keeps the task count, and each task's id and line, so the rows' contract. -/
 theorem step_keeps_contract {s : State} {e : Event} (hc : Rows.Contract s) :

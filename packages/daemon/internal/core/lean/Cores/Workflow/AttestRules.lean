@@ -99,14 +99,16 @@ instance (pr : PullRequest) : Decidable (LetsMove pr) := by unfold LetsMove; inf
 /-- doc.go lines 494-507, the code rule 14c refuses `r` with, "" where it refuses nothing: `r` reports on `T` at the
 row `row` and the run `entry`, `current` where `r` is of `T`'s current step, `late` where it is a late review.
 
-The two codes FAILED_INPUTS_ON_MAIN are LEGION's: no step changes a task whose own pull request merged to main except
-to close it, and a failure that would send it back is refused (2026-12-17 22:52Z, INFRA-3570), first and whether or
-not the plan attests, also for an integration task whose failure names inputs not merged, their work being on main
-through its merged head (confirmed 2026-12-18 00:00Z); and any failure that names only work on main by its own pull
-request is refused (22:48Z, (i)(a); 16:46Z for a task that implements nothing), before the late review and the
-no-input case, so whatever evidence it would keep. HANDOFF_NO_PULL_REQUEST is LEGION's progress decision of 23:07Z:
-an implementer's completion while `T`'s pull request lets no implementation move would move nothing and tell no one,
-so it is refused, and the refusal is the implementer's next move. Each records nothing. -/
+Of the two codes FAILED_INPUTS_ON_MAIN, the first is LEGION's rule of 2026-12-17 22:52Z (INFRA-3570): no step changes
+a task whose own pull request merged to main except to close it, so a report that would send it back is refused,
+first and whether or not the plan attests, also for an integration task whose failure names inputs not merged, their
+work being on main through its merged head (confirmed 2026-12-18 00:00Z). The second is the refusal of a failure that
+names only work on main (22:48Z, (i)(a); 16:46Z for a task that implements nothing), before the no-input case, so
+whatever evidence it would keep; it does NOT refuse a LATE report, which is taken as main takes it (LEGION 2026-12-18
+17:14Z; main 689380f4 `workflow/attestation.go:43-45` keeps no evidence for a late report, and `:510-529` with
+`:182-188` reads that evidence). HANDOFF_NO_PULL_REQUEST is LEGION's progress decision of 23:07Z: an implementer's
+completion while `T`'s pull request lets no implementation move would move nothing and tell no one, so it is refused,
+and the refusal is the implementer's next move. Each records nothing. -/
 def attestCode (s : State) (t : Task) (row : Row) (entry : Run) (r : Report) (current late : Bool) : String :=
   if current = true ∧ OwnOnMain t row r then "FAILED_INPUTS_ON_MAIN"
   else if current = true ∧ standing t = Implementing ∧ ¬ LetsMove s.pullRequest then "HANDOFF_NO_PULL_REQUEST"
@@ -115,7 +117,7 @@ def attestCode (s : State) (t : Task) (row : Row) (entry : Run) (r : Report) (cu
   else if namedCode (attestedInputs s t t.«at») row r ≠ "" then namedCode (attestedInputs s t t.«at») row r
   else if r.role = Reviewer ∧ FailedHolds (attestedInputs s t t.«at») row r ∧
       row.decision.state = DecisionApproved then "FAILED_TASKS_NEED_REJECTION"
-  else if AllOnMain s (Names (attestedInputs s t t.«at») row r) then "FAILED_INPUTS_ON_MAIN"
+  else if late = false ∧ AllOnMain s (Names (attestedInputs s t t.«at») row r) then "FAILED_INPUTS_ON_MAIN"
   else if attestedInputs s t t.«at» = [] ∧ (stepAt t t.«at»).1.implements = false ∨ late = true then ""
   else if t.wait ≠ "" then "ATTESTATION_WAITING"
   else if (completionInputs s t t.«at»).2 = false then "ATTESTATION_INPUT_RUNNING"
@@ -486,10 +488,14 @@ theorem attestationOf_code (s : State) (t : Task) (row : Row) (entry : Run) (r :
   · rw [ite_t (hrej.mpr hR), ite_t hR]
   rw [ite_f (fun h => hR (hrej.mp h)), ite_f hR]
   have hnames : failed = Names (attestedInputs s t t.«at») row r := report_names heq (fails_iff row r) hc0
-  by_cases hM : AllOnMain s (Names (attestedInputs s t t.«at») row r)
-  · rw [ite_t (show onMainFailure s failed = true by rw [hnames]; exact (onMainFailure_iff _ _).mpr hM), ite_t hM]
-  rw [ite_f (show ¬ (onMainFailure s failed = true) by
-    rw [hnames]; exact fun h => hM ((onMainFailure_iff _ _).mp h)), ite_f hM]
+  by_cases hM : late = false ∧ AllOnMain s (Names (attestedInputs s t t.«at») row r)
+  · rw [ite_t (show (!late && onMainFailure s failed) = true by
+      simp only [Bool.and_eq_true, Bool.not_eq_true']
+      exact ⟨hM.1, by rw [hnames]; exact (onMainFailure_iff _ _).mpr hM.2⟩), ite_t hM]
+  rw [ite_f (show ¬ ((!late && onMainFailure s failed) = true) by
+    intro h
+    simp only [Bool.and_eq_true, Bool.not_eq_true'] at h
+    exact hM ⟨h.1, by rw [hnames] at h; exact (onMainFailure_iff _ _).mp h.2⟩), ite_f hM]
   have hT : ((attestedInputs s t t.«at»).length == 0 && !(stepAt t t.«at»).1.implements || late) = true ↔
       (attestedInputs s t t.«at» = [] ∧ (stepAt t t.«at»).1.implements = false ∨ late = true) := by
     simp [List.length_eq_zero_iff]
