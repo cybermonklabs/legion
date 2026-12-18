@@ -1135,8 +1135,6 @@ bun_script_test(
     ],
     tags = [
         "exclusive",
-        "no-sandbox",
-        "requires-network",
         "x86_64",
     ],
     tools = _HOST_BROWSER_TOOLS,
