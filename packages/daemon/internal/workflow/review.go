@@ -1865,8 +1865,8 @@ func (e *Engine) settleReview(ctx context.Context, tx pgx.Tx, s TaskScope, row r
 		if lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree); err != nil || lingers {
 			return false, err
 		}
-		if s.plan != nil && s.plan.TaskAttestations && !s.plan.Implements(s.walk.Task) {
-			ready, err := e.rejectedAttestation(ctx, tx, s, row)
+		if s.plan != nil && s.plan.TaskAttestations {
+			ready, err := e.rejectedAttestation(ctx, tx, s, row, r.other)
 			if err != nil || !ready {
 				return false, err
 			}
@@ -2277,7 +2277,10 @@ func (e *Engine) recordPass(ctx context.Context, tx pgx.Tx, s TaskScope, from, t
 		return err
 	}
 	counts.Pass++
-	if openMergeForHead(pr) {
+	// A return into the phase it leaves, where no hook can name that move (phase.IsMovePair), such as
+	// a task's one implementation step sent back to itself, counts the pass alone. Every other pair
+	// is counted as it stands.
+	if openMergeForHead(pr) || from == to && !phase.IsMovePair(from, to) {
 		return e.store.PutReturnCounts(ctx, tx, issue.Key, issue.Generation, task, counts)
 	}
 	if counts.BackwardMoves == nil {
@@ -2570,7 +2573,8 @@ func capPrompt(issue string, w Walk, value, counted int, agents []capAgent) stri
 	default:
 		fmt.Fprintf(&b, " When that plan is written, %s work through it together on Envoy, in one pass, until the head is right.", listed(pass, "and"))
 	}
-	b.WriteString(" A defect found in the pass is fixed inside it, with no fail and no request for changes; the pass ends with a pass and an approval on a head whose CI passed." +
+	b.WriteString(" A defect found in the pass is fixed inside it, with no fail and no request for changes. The pass ends when the tester passes, and the reviewer approves, a head whose checks passed and where CI shows no red job; the implementer hands off only at such a head, once neither has a finding open." +
+		" A `ci-ok` that tested nothing is no red job there: one its run names not tested, one from a draft's run, or a failed one whose message starts \"Not tested: the merge window holds this pull request\", which is a hold, not a test failure." +
 		" For a defect found after the implementer's handoff, the tester and the reviewer hold their verdicts and the architect decides; it is never another round.")
 	b.WriteString(" This prompt moves no phase and holds no step.")
 	return b.String()
