@@ -929,6 +929,192 @@ theorem Ph.reenterReview {st : Stepping} {ti : Nat} (h : Ph st) : Ph (reenterRev
   · exact Ph.enter h
   · exact h
 
+/-! ### The engine's review functions (`ReviewHandler.lean`) -/
+
+/-- The engine's rejection writes one row, a fail (`ReviewHandler.lean`, `engineRejectedAttestation`). -/
+theorem Ph.engineRejectedAttestation {st : Stepping} {t : Task} {row : Row} (h : Ph st) :
+    Ph (engineRejectedAttestation st t row).2 := by
+  show PhP _
+  ok_unfold [Workflow.engineRejectedAttestation]
+  repeat' ph_step
+  all_goals first | exact good_of_verdict fail_ne_pass | skip
+
+theorem Ph.keepCore {b x : Stepping} (h : Ph x) : Ph (keepCore b x) := h
+
+theorem Ph.engineTell {st : Stepping} {e : Effect} (h : Ph st) : Ph (engineTell st e) := h
+
+theorem Ph.arrived {st : Stepping} (h : Ph st) : Ph (arrived st) := h
+
+theorem Ph.seeReview {st : Stepping} {v : ReviewFact} (h : Ph st) : Ph (seeReview st v) := by
+  unfold Workflow.seeReview
+  split
+  · exact h
+  · exact h
+
+theorem Ph.engineWait {st : Stepping} {ti : Nat} (h : Ph st) : Ph (engineWait st ti) := by
+  unfold Workflow.engineWait
+  dsimp only
+  split
+  · exact h
+  · exact h
+
+theorem Ph.engineEnter {st : Stepping} {ti : Nat} (h : Ph st) : Ph (engineEnter st ti) := by
+  ok_unfold [Workflow.engineEnter]
+  repeat' ph_step
+
+theorem Ph.engineTellStuckMergeState {st : Stepping} {t : Task} {row : Row} {r : Round} {said : String}
+    (h : Ph st) : Ph (engineTellStuckMergeState st t row r said) := by
+  ok_unfold [Workflow.engineTellStuckMergeState]
+  repeat' ph_step
+
+theorem Ph.engineStuckRound {st : Stepping} {t : Task} {row : Row} {before r : Round} {answered : Bool}
+    {said : String} (h : Ph st) : Ph (engineStuckRound st t row before r answered said) := by
+  ok_unfold [Workflow.engineStuckRound]
+  repeat' ph_step
+
+/-! ### The engine's moves, which may err (`Option`) -/
+
+/-- Every result of an `Option` computation meets `I`. -/
+def Opt {α : Type} (I : α → Prop) (o : Option α) : Prop := ∀ x, o = some x → I x
+
+theorem opt_pure {α : Type} {I : α → Prop} {a : α} (h : I a) : Opt I (pure a) := by
+  intro x hx
+  cases hx
+  exact h
+
+theorem opt_none {α : Type} {I : α → Prop} : Opt I none := by
+  intro x hx
+  cases hx
+
+theorem opt_failure {α : Type} {I : α → Prop} : Opt I (failure : Option α) := by
+  intro x hx
+  cases hx
+
+theorem opt_bind {α β : Type} {I : β → Prop} {J : α → Prop} {m : Option α} {k : α → Option β}
+    (hm : Opt J m) (hk : ∀ a, J a → Opt I (k a)) : Opt I (m >>= k) := by
+  intro x hx
+  cases hm' : m with
+  | none => rw [hm'] at hx; cases hx
+  | some a => rw [hm'] at hx; exact hk a (hm a hm') x hx
+
+theorem opt_ite {α : Type} {I : α → Prop} {c : Prop} [Decidable c] {a b : Option α} (ha : Opt I a)
+    (hb : Opt I b) : Opt I (if c then a else b) := by
+  split
+  · exact ha
+  · exact hb
+
+theorem opt_mono {α : Type} {I J : α → Prop} {o : Option α} (h : Opt I o) (hIJ : ∀ x, I x → J x) : Opt J o :=
+  fun x hx => hIJ x (h x hx)
+
+/-- A loop in `Option` keeps an invariant each pass keeps, whether the pass goes on or stops. -/
+theorem opt_forIn {α β : Type} (l : List α) (init : β) (f : α → β → Option (ForInStep β)) (I : β → Prop)
+    (h0 : I init) (hf : ∀ a ∈ l, ∀ b, I b → Opt (fun r => I r.value) (f a b)) : Opt I (forIn l init f) := by
+  induction l generalizing init with
+  | nil => exact opt_pure h0
+  | cons a l ih =>
+    rw [List.forIn_cons]
+    refine opt_bind (hf a List.mem_cons_self init h0) fun r hr => ?_
+    cases r with
+    | done b => exact opt_pure hr
+    | yield b => exact ih b hr fun a' ha' => hf a' (List.mem_cons_of_mem _ ha')
+
+/-- A pass that errs (`failure`) has no result. -/
+theorem opt_failure_bind {α β : Type} {I : β → Prop} {k : α → Option β} : Opt I ((failure : Option α) >>= k) :=
+  opt_bind (J := fun _ => False) opt_failure fun _ hf => hf.elim
+
+/-- The walk of an engine move that may err, for `Ph`: its branches, its errors, its binds of the engine's moves
+(each named lemma gives the invariant of the move's result), and the steppings it returns. -/
+syntax "opt_ph" ("[" term,* "]")? : tactic
+
+macro_rules
+  | `(tactic| opt_ph) => `(tactic| opt_ph [])
+  | `(tactic| opt_ph [$ls,*]) => do
+    let binds ← ls.getElems.mapM fun l => `(tacticSeq| refine opt_bind ($l ?_) fun _ _ => ?_)
+    let directs ← ls.getElems.mapM fun l => `(tacticSeq| refine $l ?_)
+    `(tactic| (
+      repeat' (first
+        | exact opt_failure
+        | exact opt_failure_bind
+        | with_reducible apply opt_ite
+        | with_reducible apply opt_pure
+        | first | fail "no bind" $[| $binds]*
+        | first | fail "no move" $[| $directs]*
+        | split)
+      all_goals (try dsimp only [ForInStep.value])
+      all_goals (repeat' (first | assumption | ph_step))))
+
+theorem Ph.engineFinishPass {st : Stepping} (h : Ph st) : Opt Ph (engineFinishPass st) := by
+  unfold Workflow.engineFinishPass
+  dsimp only
+  refine opt_bind (J := Ph) (opt_forIn _ _ _ Ph h fun t _ b hb => ?_) fun y hy => ?_
+  · split
+    · exact opt_pure hb
+    · refine opt_bind (J := Ph) (opt_forIn _ _ _ Ph hb fun a _ c hc => ?_) fun z hz => opt_pure hz
+      split
+      · exact opt_pure (Ph.keepCore (Ph.tellInputHead hc))
+      · exact opt_pure hc
+  · refine opt_bind (J := fun p : Stepping × Nat => Ph p.1) (opt_forIn _ _ _ _ hy fun t _ p hp => ?_)
+      fun q hq => opt_pure hq
+    opt_ph
+
+theorem Ph.engineFinishRounds : ∀ {n : Nat} {st : Stepping}, Ph st → Opt Ph (engineFinishRounds n st)
+  | 0, _, h => opt_pure h
+  | n + 1, st, h => by
+    unfold Workflow.engineFinishRounds
+    refine opt_bind (Ph.engineFinishPass h) fun y hy => ?_
+    split
+    · exact opt_pure hy
+    · exact Ph.engineFinishRounds hy
+
+theorem Ph.engineFinishAttested {st : Stepping} (h : Ph st) : Opt Ph (engineFinishAttested st) :=
+  Ph.engineFinishRounds h
+
+theorem Ph.engineMergeAttested {st : Stepping} {ti : Nat} (h : Ph st) :
+    Opt (fun p : Bool × Stepping => Ph p.2) (engineMergeAttested st ti) := by
+  unfold Workflow.engineMergeAttested
+  dsimp only
+  split
+  · exact opt_pure h
+  refine opt_bind (J := Ph) (Ph.engineFinishAttested h) fun y hy => ?_
+  refine opt_bind (J := fun p : Option (Bool × Stepping) × Unit => ∀ r, p.1 = some r → Ph r.2)
+    (opt_forIn _ _ _ _ (fun r hr => by cases hr) fun u _ p _ => ?_) fun q hq => ?_
+  · split
+    · exact opt_pure fun r hr => by cases hr; exact hy
+    · exact opt_pure fun r hr => by cases hr
+  · split
+    · rename_i r hr
+      exact opt_pure (hq r hr)
+    · opt_ph
+
+theorem Ph.engineMoveOn {st : Stepping} {ti : Nat} {row : Row} (h : Ph st) : Opt Ph (engineMoveOn st ti row) := by
+  unfold Workflow.engineMoveOn
+  dsimp only
+  opt_ph [Ph.engineMergeAttested]
+
+theorem Ph.engineReturnAttested {st : Stepping} {ti : Nat} {row : Row} (h : Ph st) :
+    Opt Ph (engineReturnAttested st ti row) := by
+  unfold Workflow.engineReturnAttested
+  dsimp only
+  split
+  · exact opt_failure_bind
+  refine opt_bind (J := Ph) (opt_forIn _ _ _ Ph (Ph.engineWait h) fun id _ b hb =>
+    opt_pure (Ph.keepCore (Ph.tellInputHead hb))) fun y hy => ?_
+  refine opt_bind (J := Ph) (opt_forIn _ _ _ Ph hy fun id _ b hb => ?_) fun z hz => opt_pure hz
+  opt_ph
+
+theorem Ph.engineReturnWork {st : Stepping} {ti : Nat} {row : Row} (h : Ph st) :
+    Opt Ph (engineReturnWork st ti row) := by
+  unfold Workflow.engineReturnWork
+  dsimp only
+  opt_ph [Ph.engineReturnAttested]
+
+/-- The engine's settle of a review round writes the evidence only through its rejection and approval. -/
+theorem Ph.engineSettleReview {st : Stepping} {ti : Nat} {row : Row} {before : Round} {said : String}
+    {answered : Bool} (h : Ph st) : Opt Ph (engineSettleReview st ti row before said answered) := by
+  unfold Workflow.engineSettleReview
+  dsimp only
+  opt_ph [Ph.engineReturnWork, Ph.engineMoveOn]
+
 theorem Ph.settleRound {st : Stepping} {ti : Nat} {row : Row} {before : Round} {at' : Core.Time} {c : Handoff}
     {n : Notice} {w : StepRecord} (h : Ph st) : Ph (settleRound st ti row before at' c n w) := by
   ok_unfold [Workflow.settleRound]
@@ -1090,9 +1276,11 @@ theorem write_passReadHead {s s' : State} {Q R : List (String × Int64)} (hw : E
   | reviewHandler =>
     ok_unfold [Workflow.reviewHandler]
     repeat' ph_step
+    all_goals (rename_i hs; exact Ph.engineSettleReview (by repeat' ph_step) _ hs)
   | roundSettle =>
     ok_unfold [Progress.roundSettle]
     repeat' ph_step
+    all_goals (rename_i hs; exact Ph.engineSettleReview (by repeat' ph_step) _ hs)
 
 /-- Every act list the contract on acts admits keeps `PassReadHead`, whatever its guard, and ends where `final` holds. -/
 theorem acts_passReadHead {guard : State → Act → Prop} {final : State → Prop} :
@@ -1151,9 +1339,9 @@ theorem readHead_of_found {s : State} {id att : String} {p : Int64} (h : PassRea
     (evidenceOf s.evidence id att p).1.readHead ≠ "" :=
   h _ (DoneOnly.evidenceOf_found hf).1 hv
 
-/-- **No current pass without a read head** (the body of `ProgressClose.NoReadHead`, word for word): where
-`PassReadHead` holds, `t`'s own evidence for `id` at `p` is never a current pass that records no read head. The
-integrator drops `OwnAttestationStale`'s `NoReadHead` disjunct with it: `fun hn => not_noReadHead h hn`. -/
+/-- **No current pass without a read head**: where `PassReadHead` holds, `t`'s own evidence for `id` at `p` is never a
+current pass that records no read head. This is the case `OwnAttestationStale` held of an empty read head, which
+`not_noReadHead` refutes and `Kept` removed from the close's exclusions (`ProgressCloseSettle.stale_or_failAtHead`). -/
 theorem not_noReadHead {s : State} {t : Task} {p : Int64} {id : String} (h : PassReadHead s) :
     ¬ ((evidenceOf s.evidence id t.id p).2 = true ∧
       (evidenceOf s.evidence id t.id p).1.sourceHead = (taskOf s.tasks id).1.passedHead ∧
