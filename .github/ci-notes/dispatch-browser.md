@@ -137,7 +137,7 @@ The browser step's bound is then what the job's ceiling leaves, in whole minutes
   job                    browser step, longest  x 1.15 ->  bound  job sum                 ceiling
   shard                  1,599 s                31 min     34   2,832 s, 47 min 12 s        56, 528 s left for 2 unread steps
   alone                    367 s                8 min      8     1,273 s, 21 min 13 s        22, 47 s left
-  multiprocess             605 s               12 min     10   1,899 s, 31 min 39 s        33, 81 s left
+  multiprocess             613 s               12 min     10   1,899 s, 31 min 39 s        33, 81 s left
   multiprocess-witness   1,079 s                21 min     21   2,115 s, 35 min 15 s        37, 105 s left
   embedder                  94 s                2 min      3     1,035 s, 17 min 15 s        19, 105 s left
   visual                   183 s                4 min      4       992 s, 16 min 32 s        17, 28 s left
@@ -149,12 +149,13 @@ The alone and visual ceilings are 22 and 17 minutes for the cold data build.
 The alone row is chromium-alone's, whose browser step also runs `conversation-large.e2e.ts` and `deep-documents.e2e.ts`, and also the Dismissed timing row: its 367 s, which [the alone job's budget](#alone-budget) derives from the 333 s of job 151060783510 of run 49107222212 and the timing row's thirty-two counted pairs; the other legs' bound stays 3 minutes, from 141 s.
 Its Bazel target, `//packages/dispatch:e2e_chromium_alone`, takes Bazel's `long` timeout, 900 s, above the browser step's 8 minutes, so the step's bound fires first: the target's attempt in run 48960447382 took 273.68 s, and 274 x 1.15 = 315 s passes `moderate`'s 300 s, which the other three alone targets keep ([the alone job's budget](#alone-budget)).
 The multiprocess job's browser step runs the two-builds rows, the dashboard rows and the sign-in row in one target (//packages/dispatch:e2e_multiprocess).
-Its longest on a runner is 605.2 s, the target's own time in job 155461399802 of nightly-workflow run 50388939351 (a dispatch at 525f5dcd), where the target passed and the runner cut the step at its 10 minutes; main's own nightly 50255537899 (41c4cb20, job 155001027518) took 563.5 s, and main's nightly 50128226789 (c89f1689) was cut at the 10 minutes too.
-Both ran the dashboard rows on one worker, before #10628 gave that run two ([the dashboard section](#multiprocess-dashboard)).
-605 x 1.15 = 696 s, 12 minutes, so on those runs the step's 10-minute bound breaks the rule above.
-The only figures for two workers are a 4-CPU build pod's, another machine: gVisor, the image's Postgres binaries in place of the docker image, and the server built with `go` in place of Bazel's: the target's script took 785 s at main 6ad3bb3e (Job legion-rt-clx9b) and 560 s with two workers at c7b2c764 (Job legion-rt-7c6b4).
-The next nightly must show the target's `PASSED in` at most 521 s, the longest whose 15 per cent fits the 10 minutes (521 x 1.15 = 599 s); its figure then replaces the 605 s here, and a figure above 521 s means the rule still breaks.
-The two-builds rows run first (`bun run e2e:multiprocess:run -- two-builds.multiprocess`), with DISPATCH_E2E_WEB_DIST_B the `web/` of the previous build the job built under `$RUNNER_TEMP/dispatch-previous` and the retention step's build on DISPATCH_E2E_RETENTION_BUILD, which the step passes through `--test_env`; then `bun run e2e:multiprocess:run -- --workers=2`, then the sign-in (`DISPATCH_E2E_SIGNIN=oidc bunx playwright test … e2e/signin.multiprocess.e2e.ts`).
+Its longest is a step time, the step's own start to its end as the jobs API reports them: 613 s, in which the runner cut the step at its 10 minutes, in main's nightly 50128226789 (c89f1689, job 154568176699) and in the dispatches 50335547066 (job 155274287245) and 50388939351 (job 155461399802, 612 s).
+Main's nightlies 50255537899 (job 155001027518), 50361956220 (job 155366052747) and 50362760183 (job 155414707699) took 568, 578 and 573 s, and the dispatch 50388944760 (job 155461421286) 578 s.
+The target's own `PASSED in`, which leaves out Bazel's analysis and the step's start and end, is a diagnosis beside them and no budget figure: 563.5, 573.2, 568.0 and 572.3 s in those four, and 605.2 s in job 155461399802, whose target passed under a step the runner cut.
+Before 2026-12-17 the step took 233 to 334 s; #8370 then added `e2e/update-refused.multiprocess.e2e.ts` and `e2e/ordinary-edits-checked.multiprocess.e2e.ts` to the dashboard run.
+613 x 1.15 = 705 s, 12 minutes, so the step's 10-minute bound breaks the rule above: the rule holds again once the step takes at most 521 s (521 x 1.15 = 599 s).
+What the step's time is, read row by row in a 4-CPU build pod at main 6ad3bb3e (Job legion-rt-6xv5h, gVisor, the image's Postgres binaries, a prebuilt server): of the dashboard run's 564 s, about 360 s is real time its rows hold by what they check - the update-refused rows' eight 30 s windows in which a page must send nothing (240 s), define-lost-answer's wait for the server's own 60 s key lease, the stale-readers and outlived-room rows' 10 s holds of A's appends with the room's close after them, and cross-build's 6 s with the document's lock held - and expect.poll's backoff between reads adds about 15 s; the two-builds run took 114 s, about 11 s of it that backoff, and the sign-in run 29 s, of which its row was 1.5 s.
+The two-builds rows run first (`bun run e2e:multiprocess:run -- two-builds.multiprocess`), with DISPATCH_E2E_WEB_DIST_B the `web/` of the previous build the job built under `$RUNNER_TEMP/dispatch-previous` and the retention step's build on DISPATCH_E2E_RETENTION_BUILD, which the step passes through `--test_env`; then `bun run e2e:multiprocess:run`, then the sign-in (`DISPATCH_E2E_SIGNIN=oidc bunx playwright test … e2e/signin.multiprocess.e2e.ts`).
 The multiprocess, two-process witness and embedder steps pass HOME too, and the verified GitHub target inherits it: the Chromium their jobs' install steps put there is under the runner's HOME.
 Its bound is 10 minutes, under the 11 those sections derive, and the embedder job's is 3 minutes, under the 4 its section derives: a change that only lowers a job's sum leaves its bound as it leaves its ceiling, and each bound is above its step's longest run plus 15 per cent, but the multiprocess one, whose longest the paragraph above gives.
 The multiprocess job's sum counts the fetch, the retention and the install steps at their budgets (2 + 3 + 4 min) and the steps without a budget at 279 s, as its section counts them.
@@ -1211,7 +1212,7 @@ job of its own so the default suite's job does not wait on the previous release'
 more servers. The two-process witness file is the one such spec it leaves out, which runs in a job
 of its own as well ([its section](#two-process-witness-job)).
 
-That Postgres is the harness's own, a `docker run` of the image the job's "Pull the multiprocess stack's Postgres image" step pulls, per stack, one stack for each Playwright worker
+That Postgres is the harness's own, a `docker run` of the image the job's "Pull the multiprocess stack's Postgres image" step pulls, per Playwright run
 (e2e/harness-postgres.ts), as the visual job's is, and not a `services:` container. The
 harness starts its servers with crash safety off, so no commit waits for the runner's disk.
 With it on, merge-group run 44456291758 (job 135332117623) failed here: the disk stopped
@@ -1487,42 +1488,12 @@ before runs that one, and the two-process witness file out of a run that does no
 the two-process witness job runs ([its section](#two-process-witness-job)). `bun run e2e:multiprocess:run` runs the rows alone, where
 `bun run e2e:multiprocess`, the command a person runs, builds the contracts and the dashboard first
 (packages/dispatch/package.json).
-It runs on two Playwright workers (`--workers=2`, e2e/multiprocess-run.sh), each with a stack of its
-own, and so with a Postgres of its own, which the harness starts from the image the "Pull the
-multiprocess stack's Postgres image" step pulls. DISPATCH_E2E_PG_STALL_DIR is the directory the
-harness builds e2e/fsync-stall.c into and preloads into those servers, which
+It runs against one Postgres the harness
+starts from the image the "Pull the multiprocess stack's Postgres image" step pulls. DISPATCH_E2E_PG_STALL_DIR is the directory the
+harness builds e2e/fsync-stall.c into and preloads into that server, which
 e2e/read-marker-disk-stall.multiprocess.e2e.ts needs: on GitHub Actions
 (GITHUB_ACTIONS=true) the row fails without it, and elsewhere, an agent's shell
-included, it is skipped. The runner's own cc builds it. Both stacks watch its one stall file, and a
-stall holds no server but the probe the row runs on its own stack's: every harness server runs
-with fsync off (e2e/disk-stall.ts, `stallEnvironment`).
-
-Why two workers. From nightly run 50128226789 (2026-12-17) the browser step took 568 to 613 s of
-its 10 minutes, against 233 to 334 s before: #8370 added e2e/update-refused.multiprocess.e2e.ts and
-e2e/ordinary-edits-checked.multiprocess.e2e.ts to this run. The step's log prints only the
-target's total and a green run uploads no report, so the phases come from the file times of the
-test-results artifact of job 155461399802 (run 50388939351, the target passed in 605.2 s): the
-two-builds run about 77 s, this run about 515 s and the sign-in run about 13 s. The rows come from
-a run of the target's script in a 4-CPU build pod, main 6ad3bb3e (Job legion-rt-clx9b), where this
-run took 581 s: the four update-refused rows about 265 s, of which 240 s are eight 30 s watches,
-five on the longest row's path and three on two others, each a span in which the page must send
-nothing, 30 s of the real clock that the rows' check counts sends over. Those spans stay; on one worker every
-other row waited behind them. On two workers, at c7b2c764 in the same pod (Job legion-rt-7c6b4),
-this run took 342 s and the step 560 s against 785 s, every row passing, coedit's one-second bounds
-among them:
-
-  phase or row (pod seconds; Playwright prints a row past a minute in tenths of one)   one worker   two workers
-  two-builds run (with a go build of the server)                                        176          190
-  dashboard run                                                                          581          342
-  sign-in run                                                                             28           28
-  whole step                                                                             785          560
-  update-refused, a refused row through a Discard                                       2.7 min      2.7 min
-  define-lost-answer (the server's 60 s key lease)                                      1.2 min      1.2 min
-  update-refused, the depth bounds                                                      1.1 min      1.1 min
-  ordinary-edits, each kind the manifest reads                                          46.6         46.0
-
-A row keeps its own time; what moves is the run around it. CI takes the server from Bazel, so its
-two-builds run builds nothing, which is most of the pod's difference from CI's 77 s.
+included, it is skipped. The runner's own cc builds it.
 
 ## Multiprocess sign-in
 

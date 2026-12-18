@@ -149,6 +149,7 @@ test("a run of more than one stack refuses every variable one stack owns, by nam
     // A bus run gives each stack a JetStream server of its own (e2e/harness-bus.ts): one bus
     // named for the run would hand every stack's fake listener the other stacks' frames.
     DISPATCH_E2E_NATS_URLS: "nats://127.0.0.1:4222",
+    DISPATCH_E2E_PROCESSES: "2",
     DISPATCH_E2E_REUSE_SERVERS: "1",
     PLAYWRIGHT_BASE_URL: "https://dispatch.example",
     // One harness port, which is refused for its own reason: a port is one listener's.
@@ -162,9 +163,8 @@ test("a run of more than one stack refuses every variable one stack owns, by nam
     // One worker is one stack, and one stack is what every one of these belongs to.
     expect(() => refuseStackConflicts(1, { [variable]: value })).not.toThrow();
   }
-  // Two-process mode is two servers on each stack's own database, so it is no conflict.
-  expect(stackConflicts({ DISPATCH_E2E_PROCESSES: "2" })).toEqual([]);
-  expect(() => refuseStackConflicts(2, { DISPATCH_E2E_PROCESSES: "2" })).not.toThrow();
+  // `DISPATCH_E2E_PROCESSES=1` is what one stack runs, so it is no conflict.
+  expect(stackConflicts({ DISPATCH_E2E_PROCESSES: "1" })).toEqual([]);
 });
 
 test("a run of more than one stack that sets none of them is not refused", () => {

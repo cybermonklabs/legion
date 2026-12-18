@@ -8,13 +8,6 @@
 # webhook listener and the signed-IAP server they need. e2e/playwright.config.ts runs the
 # two-builds spec only in a run that names a B.
 #
-# The dashboard run takes two workers, each with a stack of its own: two servers, their proxy and
-# their Postgres (e2e/harness-pool.ts). The rows of e2e/update-refused.multiprocess.e2e.ts spend
-# most of their time in 30 s watches in which a page must send nothing, and on one worker every
-# other row waits behind those watches; on two, the other rows run beside them. Two is what the
-# runner's four CPUs hold beside the rows' one-second bounds (.github/ci-notes/dispatch-browser.md,
-# "Multiprocess dashboard", has the measurements).
-#
 #   e2e/multiprocess-run.sh
 #
 # Where RUNNER_TEMP reaches the target (dispatch-browser.yaml's multiprocess job passes it with
@@ -55,7 +48,7 @@ fi
 
 env -u DISPATCH_E2E_PG_STALL_DIR DISPATCH_E2E_WEB_DIST_B="$previous/web" \
   bun run e2e:multiprocess:run -- --output "$output/two-builds" two-builds.multiprocess
-bun run e2e:multiprocess:run -- --output "$output/two-processes" --workers=2
+bun run e2e:multiprocess:run -- --output "$output/two-processes"
 DISPATCH_E2E_PROCESSES=2 DISPATCH_E2E_SIGNIN=oidc \
   NODE_OPTIONS="${NODE_OPTIONS:+$NODE_OPTIONS }--require \"$PWD/e2e/tools/module-timing-preload.cjs\"" \
   bunx playwright test --config e2e/playwright.config.ts --output "$output/sign-in" \

@@ -420,7 +420,7 @@ its memory map. A server short of any of them fails the row, naming what it
 lacks.
 
 A run of more than one worker is one stack per worker, each with a Postgres, a
-file-store bucket, ports and, in a bus run, a bus of its own, so five variables
+file-store bucket, ports and, in a bus run, a bus of its own, so six variables
 that name one of those are refused before anything starts:
 
 - `DATABASE_URL`, because each stack runs its own Postgres, whose URL the
@@ -433,9 +433,11 @@ that name one of those are refused before anything starts:
   would share,
 - `DISPATCH_E2E_REUSE_SERVERS`, because the servers a person started are one
   set,
+- `DISPATCH_E2E_PROCESSES=2`, because two-process mode is two servers on one
+  stack's database,
 - any harness port you set yourself, because a port is one listener's.
 
-Run instead a Postgres provider with those five unset: `DISPATCH_E2E_PG_BIN`, a
+Run instead a Postgres provider with those six unset: `DISPATCH_E2E_PG_BIN`, a
 directory holding `initdb` and `pg_ctl`, or `DISPATCH_E2E_PG_IMAGE`, each of
 which is a Postgres per stack. The other way is one worker, which the config
 defaults to and the one case that takes a `DATABASE_URL`.
@@ -443,14 +445,12 @@ defaults to and the one case that takes a `DATABASE_URL`.
 variable and the reason, so you meet a sentence rather than an `EADDRINUSE`.
 The refusal is the harness's own rule, not one caller's habit: a run of more
 than one worker meets it however you started it, because one stack owns each of
-the five. CI's shard leg sets `DISPATCH_E2E_PG_BIN` and none of the five, and the
-multiprocess job's dashboard run (`e2e/multiprocess-run.sh`) sets
-`DISPATCH_E2E_PG_IMAGE` and none of them, so the rule reaches only a run by hand.
+the six. CI's shard leg sets `DISPATCH_E2E_PG_BIN` and none of the six, so
+the rule reaches no job of this repository and only a run by hand.
 
-Two-process mode runs as wide as the run's workers: each stack has its own two
-servers on its own Postgres, behind its own proxy and control server.
 Every other mode runs on the default one worker, and so one stack: the deployed
-run, a run against servers you started (`DISPATCH_E2E_REUSE_SERVERS=1`) and
+run, two-process mode,
+a run against servers you started (`DISPATCH_E2E_REUSE_SERVERS=1`) and
 `bun run dispatch:local`. `e2e/harness-pool.ts` and `e2e/harness-ports.ts` hold the whole model.
 
 `e2e/run-server.sh` on its own is the server for a shell caller: with
@@ -472,12 +472,12 @@ DATABASE_URL='postgres://127.0.0.1:55432/dispatch_<issue>?user=postgres&password
   bun run e2e:multiprocess
 ```
 
-CI's multiprocess job runs it on the harness's own Postgres instead, on two workers, each with a stack of its own (`e2e/multiprocess-run.sh` says why), and with the disk stall the read-mark row needs, which a run by hand can do the same way:
+CI's multiprocess job runs it on the harness's own Postgres instead, with the disk stall the read-mark row needs, which a run by hand can do the same way:
 
 ```bash
 cd packages/dispatch
 DISPATCH_E2E_PG_IMAGE=ghcr.io/cybermonklabs/legion/ci@sha256:6f31c588b6e2967c443496f3f42d1dbdf62404963e0749e0bf52a12afc88b8c6 \
-  DISPATCH_E2E_PG_STALL_DIR="$(mktemp -d)" bun run e2e:multiprocess -- --workers=2
+  DISPATCH_E2E_PG_STALL_DIR="$(mktemp -d)" bun run e2e:multiprocess
 ```
 
 It builds the contracts and the dashboard (`web/dist`), then runs Playwright with `DISPATCH_E2E_PROCESSES=2`.

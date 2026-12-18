@@ -292,17 +292,20 @@ const stackConflictReasons: Record<string, string> = {
     "each stack of a bus run runs its own JetStream server (e2e/harness-bus.ts), whose stream " +
     "and buckets that stack's Dispatch server and fake listener read, so one bus would hand " +
     "every stack's listener the other stacks' frames",
+  DISPATCH_E2E_PROCESSES:
+    "two-process mode is two servers on one stack's database, which one stack runs",
   DISPATCH_E2E_REUSE_SERVERS:
     "the servers a person started are one set of servers, which every stack would share",
   PLAYWRIGHT_BASE_URL: "a deployed run has one server, which every stack would share",
 };
 
 /** The variables `env` sets that a run of more than one stack cannot honour, in the order a
- *  message names them. `DISPATCH_E2E_PROCESSES=2` is none of them: each stack runs its own two
- *  servers on its own database, behind its own proxy and control (`e2e/harness-pool.ts`). */
+ *  message names them. `DISPATCH_E2E_PROCESSES` counts only at `2`: `1` is what one stack runs. */
 export function stackConflicts(env: NodeJS.ProcessEnv): readonly string[] {
-  const named = Object.keys(stackConflictReasons).filter(
-    (variable) => (env[variable] ?? "").trim() !== ""
+  const named = Object.keys(stackConflictReasons).filter((variable) =>
+    variable === "DISPATCH_E2E_PROCESSES"
+      ? env[variable] === "2"
+      : (env[variable] ?? "").trim() !== ""
   );
   const ports = Object.values(harnessVariables).filter(
     (variable) => (env[variable] ?? "").trim() !== ""
