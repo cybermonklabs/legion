@@ -1,7 +1,6 @@
 package api
 
 import (
-	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -17,8 +16,8 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/explaintest"
@@ -26,11 +25,9 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The meaning statements of the present leave out the document and comment arms
-// (searchMeaningUnindexedKinds), and read the windows of the documents and comments their keyword
-// arms find, each through its owner (searchOwnWindowLegs); a search of the present naming no
-// other kind takes a meaning slot only if one is free (runSearch). A search at a cut keeps both
-// arms.
+// The present can rank keyword-matched documents and comments by their own windows, even though
+// neither kind has a meaning arm. A cut has no own-window scoring, so those kinds use words alone
+// and a search naming no retained meaning kind needs no embedder or meaning slot.
 
 // unindexedKindsAnswer is a search's answer as these tests read it: the id of each hit by its
 // kind, the degraded mark, and the id of the search's record.
@@ -71,12 +68,10 @@ func unindexedKindsAnswerOf(t *testing.T, target string, response *httptest.Resp
 // GET /api/v2/search-results of several projects, of several narrowed by an author, and of one and
 // of several to a date window's end; each search's record names the shape it ran.
 //
-// The control is the same search at a cut taken after every window was embedded: a search at a
-// cut keeps the document and comment arms (searchAsOfMeaningBody), and it answers the comment and
-// the document by meaning, so their windows are near enough to the query to be found, and their
-// absence at the present is the present's statement's. A search of the present naming comments,
-// documents or both and no other kind finds nothing, since none of them holds the query's word
-// for its keyword arm to find, and the same search at the cut finds those kinds by meaning.
+// Main's frozen statement still has both removed arms, so it must find the comment and document
+// on this corpus. That distinguishes omitted arms from windows too far away to match. A mixed
+// search at the cut must still find the issue, ask and message by meaning, while document/comment
+// sets alone return no hit for a word their text does not hold.
 func TestAMeaningSearchOfThePresentFindsNoCommentOrDocumentByMeaning(t *testing.T) {
 	t.Parallel()
 	const project, title, spec = "UNIX", "Rig the schooner", "The rigging plan."
@@ -96,6 +91,16 @@ func TestAMeaningSearchOfThePresentFindsNoCommentOrDocumentByMeaning(t *testing.
 	processAllPending(t, w.database, w.embedder)
 	recordEmbeddingProjectKeyFill(t, w.database, true)
 	cut := w.cut(t)
+
+	parameters := searchParameters{text: searchAtCutQuery, limit: searchDefaultLimit, viewer: everyProjectViewer}
+	main := readStatementAnswer(t, t.Context(), w.database, mainAt4975Statements(0).meaningEvery,
+		mainAt4975Arguments(searchMeaningQueryArguments(t.Context(), parameters, queryVector(), w.embedder.Identity()), true),
+		searchScanSettings(searchMeaningScan, searchStatementBound))
+	for _, item := range []string{"comment/" + comment, "document/" + notes.ID} {
+		if !slices.Contains(main.items, item) {
+			t.Fatalf("main's frozen meaning statement misses %s: %v; the omitted-arm control has no matching window", item, main.items)
+		}
+	}
 
 	want := map[string][]string{"issue": {w.issue}, "ask": {ask}, "message": {message}}
 	end := time.Now().Add(time.Hour).UTC().Format(time.RFC3339Nano)
@@ -134,19 +139,9 @@ func TestAMeaningSearchOfThePresentFindsNoCommentOrDocumentByMeaning(t *testing.
 			}
 		})
 	}
-	// A search of comments alone, of documents alone and of both: at the present each finds
-	// nothing, since no comment or document holds the query's word, and at the cut each finds its
-	// kinds by meaning (below).
-	onlyThese := []struct {
-		kinds []string
-		want  map[string][]string
-	}{
-		{[]string{"comment"}, map[string][]string{"comment": {comment}}},
-		{[]string{"document"}, map[string][]string{"document": {notes.ID}}},
-		{[]string{"comment", "document"}, map[string][]string{"comment": {comment}, "document": {notes.ID}}},
-	}
+	onlyThese := [][]string{{"comment"}, {"document"}, {"comment", "document"}}
 	for _, set := range onlyThese {
-		present := v1(url.Values{"q": {searchAtCutQuery}, "kind": set.kinds})
+		present := v1(url.Values{"q": {searchAtCutQuery}, "kind": set})
 		if answer := searchUnindexedKinds(t, w.handler, present); len(answer.hits) != 0 || answer.degraded != "" {
 			t.Errorf("%s answered %v, degraded %q, want no hit and no mark: no comment or document holds its word", present, answer.hits, answer.degraded)
 		}
@@ -157,19 +152,24 @@ func TestAMeaningSearchOfThePresentFindsNoCommentOrDocumentByMeaning(t *testing.
 	if at.Degraded != "" {
 		t.Fatalf("the search at the cut answered degraded %q: its meaning statement did not answer", at.Degraded)
 	}
-	for _, hit := range [][2]string{{"comment", comment}, {"document", notes.ID}, {"issue", w.issue}, {"ask", ask}, {"message", message}} {
+	for _, hit := range [][2]string{{"issue", w.issue}, {"ask", ask}, {"message", message}} {
 		if at.hit(hit[0], hit[1]) == nil {
-			t.Errorf("the search at the cut misses the %s %s by meaning, so the control decides nothing: %+v", hit[0], hit[1], at.Results)
+			t.Errorf("the mixed search at the cut misses the %s %s by meaning: %+v", hit[0], hit[1], at.Results)
+		}
+	}
+	for _, hit := range [][2]string{{"comment", comment}, {"document", notes.ID}} {
+		if at.hit(hit[0], hit[1]) != nil {
+			t.Errorf("the mixed search at the cut finds the %s %s without matching words: %+v", hit[0], hit[1], at.Results)
 		}
 	}
 	for _, set := range onlyThese {
-		at := w.searchAt(t, url.Values{"q": {searchAtCutQuery}, "kind": set.kinds}, cut)
+		at := w.searchAt(t, url.Values{"q": {searchAtCutQuery}, "kind": set}, cut)
 		found := map[string][]string{}
 		for _, result := range at.Results {
 			found[result.Kind] = append(found[result.Kind], result.ID)
 		}
-		if at.Degraded != "" || !maps.EqualFunc(found, set.want, slices.Equal[[]string]) {
-			t.Errorf("the search at the cut naming %v alone answers %v, degraded %q, want %v by meaning", set.kinds, found, at.Degraded, set.want)
+		if at.Degraded != "" || len(found) != 0 {
+			t.Errorf("the search at the cut naming %v alone answers %v, degraded %q, want no hit and no mark", set, found, at.Degraded)
 		}
 	}
 }
@@ -281,109 +281,191 @@ func TestASearchOfCommentsOrDocumentsAloneWaitsOnASlowEmbedderUnderItsSlot(t *te
 	}
 }
 
-// TestAPastTimeCommentHitNamesItsBestBlock: at a cut taken once its window was embedded, a comment
-// of three paragraphs, embedded as one window over all three, is found by meaning, and its hit
-// names the block whose own text ranks highest for the query, not the comment's first block. A
-// comment's covered block is ranked on its block text (searchPageAndTailReading's
-// comment_block_texts), and the query's words stand past the head of the third paragraph that a
-// block's stored excerpt holds (refs.BlockExcerptRunes), so a reading of the excerpt, as a
-// message's block is read, ranks no block above the first. The search is at a cut because the
-// present finds no comment by meaning alone (searchMeaningUnindexedKinds).
-func TestAPastTimeCommentHitNamesItsBestBlock(t *testing.T) {
+// Embedded windows cannot supply ranks or blocks at a cut for document/comment-only sets, even
+// when every meaning slot is held. The mixed-kind control must still embed and find a message
+// whose words do not match, so an unconditional keyword route cannot pass.
+func TestAPastTimeCommentOnlySearchUsesWordsWithoutEmbedding(t *testing.T) {
 	t.Parallel()
 	const query = "theodolite recalibration"
-	w := newSearchAtCutWorld(t, "ASBB", "Survey gear", "Body text.")
+	statements := &statementCounter{}
+	w := newSearchAtCutWorldWith(t, testServerOptions{tracer: statements, slotWait: busySlotWait}, "ASBB", "Survey gear", "Body text.")
 	w.embedder.vectors[query] = queryVector()
-	third := strings.Repeat("The survey party walks the ridge line. ", 15) + "The theodolite needs recalibration before the survey."
-	if runes := len([]rune(third)); runes <= refs.BlockExcerptRunes {
-		t.Fatalf("the third paragraph is %d runes, want more than the %d a block's excerpt holds", runes, refs.BlockExcerptRunes)
-	}
-	comment := w.comment(t, "Alpha notes on the mounting bracket.\n\nBeta notes on the tripod legs.\n\n"+third)
-	if windows := windowTexts(t, w.database, "comment_block", "comment/"+comment); len(windows) != 1 || windows["b1"] == "" {
-		t.Fatalf("the comment's windows = %v, want one window named for its first block", windows)
-	}
-	w.embedPost(t, "comment", comment, angledVector(0.9, 2))
-	processAllPending(t, w.database, w.embedder)
-	cut := w.cut(t)
-	w.fill(t, cut)
-
-	at := w.searchAt(t, meaning(query), cut)
-	if at.Degraded != "" {
-		t.Fatalf("the search at the cut answered degraded %q: its meaning arms did not run", at.Degraded)
-	}
-	hit := at.hit("comment", comment)
-	if hit == nil {
-		t.Fatalf("the search at the cut misses the comment: %+v", at.Results)
-	}
-	if hit.BlockID == nil || *hit.BlockID != "b3" {
-		t.Fatalf("block_id = %q, want b3, the block holding the query's words", *cmp.Or(hit.BlockID, new("none")))
-	}
-}
-
-// TestAPastTimeSearchFindsOtherDocumentsPastOneLongDocumentsWindows is why the document arm at a
-// cut walks searchWindowCandidates windows rather than the contracts.SearchKindDepth items it
-// keeps: one document of more windows than that depth, every one of them nearer the query than
-// anything else, fills a walk of that depth on its own, and the arm's `distinct on (id)` then
-// yields that one document, losing the short document the query matches by meaning too. The
-// search is at a cut because the present finds no document by meaning alone
-// (searchMeaningUnindexedKinds). The test drops embeddings_cosine in its own database so the
-// walk reads an exact order and only its depth decides which documents survive: an approximate
-// walk can miss the short document among the long one's nearer windows at any depth.
-func TestAPastTimeSearchFindsOtherDocumentsPastOneLongDocumentsWindows(t *testing.T) {
-	t.Parallel()
-	w := newSearchAtCutWorld(t, "ASCR", "Crowded windows", "Body text.")
-	// One block per window: a block of exactly the most block text a window holds
-	// (itemblocks.WindowTextChars) leaves no room for the one after it.
-	const windowChars = 1200
-	paragraphs := make([]string, contracts.SearchKindDepth+1)
-	for index := range paragraphs {
-		line := fmt.Sprintf("Passage %04d of the long document. ", index)
-		paragraphs[index] = strings.Repeat(line, 1+windowChars/len(line))[:windowChars]
-	}
-	long := uploadSearchDocument(t, w.handler, w.issue, "long.md", strings.Join(paragraphs, "\n\n")+"\n")
-	short := uploadSearchDocument(t, w.handler, w.issue, "short.md", "A short note on the same subject.\n")
+	comment := w.comment(t, "The theodolite needs recalibration before the survey.")
+	document := asOfUpload(t, w.handler, "/api/v1/issues/"+w.issue, "survey.md", "# Notes\n\nThe theodolite needs recalibration before the survey.\n")
+	message := w.message(t, "The tripod legs need tightening.")
 	windowOwedOwners(t, w.served.deps)
-	windows := windowTexts(t, w.database, "document_block", long.ID)
-	if len(windows) <= contracts.SearchKindDepth {
-		t.Fatalf("the long document holds %d windows, want more than the %d items an arm keeps", len(windows), contracts.SearchKindDepth)
-	}
-	// Each of the long document's windows has a vector of its own, a hair apart from the next and
-	// every one nearer the query than the short document's 0.5, so the exact order has one total
-	// order.
-	for index, id := range slices.Sorted(maps.Keys(windows)) {
-		w.embedder.vectors[windows[id]] = angledVector(0.9-float64(index)*0.0001, 10+index)
-	}
-	embedWindowsAs(t, w.database, w.embedder, "document_block", short.ID, angledVector(0.5, 3))
-	// The index goes before the vectors are written, so none of them is inserted into a graph the
-	// test never reads.
-	if _, err := w.database.Pool.Exec(t.Context(), `drop index embeddings_cosine`); err != nil {
-		t.Fatalf("drop embeddings_cosine, so the document arm reads an exact order: %v", err)
-	}
+	w.embedPost(t, "comment", comment, angledVector(0.9, 2))
+	embedWindowsAs(t, w.database, w.embedder, "document_block", document.ID, angledVector(0.9, 3))
+	w.embedPost(t, "message", message, angledVector(0.85, 4))
 	processAllPending(t, w.database, w.embedder)
 	cut := w.cut(t)
 	w.fill(t, cut)
 
-	if words := w.searchAt(t, keywords(searchAtCutQuery), cut); len(words.Results) != 0 {
-		t.Fatalf("the keyword search at the cut answers %+v, want nothing: each hit below must be the meaning arm's", words.Results)
+	withoutHandler, _, _, withoutServer := newRegisteredTestServer(t, testServerOptions{store: w.database})
+	for _, configuration := range []struct {
+		name      string
+		handler   http.Handler
+		served    *server
+		holdSlots bool
+	}{
+		{"configured embedder", w.handler, w.served, false},
+		{"configured embedder, slots held", w.handler, w.served, true},
+		{"absent embedder", withoutHandler, withoutServer, false},
+		{"absent embedder, slots held", withoutHandler, withoutServer, true},
+	} {
+		t.Run(configuration.name, func(t *testing.T) {
+			for _, set := range []struct {
+				kinds []string
+				set   searchKinds
+				want  map[string][]string
+			}{
+				{[]string{"comment"}, searchNoKind &^ (1 << searchCommentKind), map[string][]string{"comment": {comment}}},
+				{[]string{"document"}, searchNoKind &^ (1 << searchDocumentKind), map[string][]string{"document": {document.ID}}},
+				{[]string{"comment", "document"}, searchNoKind &^ searchMeaningUnindexedKinds,
+					map[string][]string{"comment": {comment}, "document": {document.ID}}},
+			} {
+				for _, path := range []string{"/api/v1/search", "/api/v1/search/results"} {
+					t.Run(strings.Join(set.kinds, "+")+" "+path, func(t *testing.T) {
+						if configuration.holdSlots {
+							defer holdEverySlot(t, configuration.served)()
+						}
+						sql, err := asof.Bind(searchAsOfKeywordQuery(store.TextVersions{Cut: cut.Time()}, true, set.set, true), cut)
+						if err != nil {
+							t.Fatalf("bind the keyword statement at the cut: %v", err)
+						}
+						w.embedder.callsMu.Lock()
+						before := w.embedder.calls
+						w.embedder.callsMu.Unlock()
+						mark := statements.mark()
+						target := withAsOf(t, path+"?"+url.Values{"q": {query}, "kind": set.kinds}.Encode(), cut)
+						response := serveSearch(configuration.handler, searchAs(target, "alice", ""))
+						answer := unindexedKindsAnswerOf(t, target, response)
+						w.embedder.callsMu.Lock()
+						calls := w.embedder.calls - before
+						w.embedder.callsMu.Unlock()
+						if calls != 0 {
+							t.Errorf("%s made %d embedding calls, want none", target, calls)
+						}
+						if answer.degraded != "" || !maps.EqualFunc(answer.hits, set.want, slices.Equal[[]string]) {
+							t.Errorf("%s answers %v, degraded %q, want %v and no mark", target, answer.hits, answer.degraded, set.want)
+						}
+						if named := response.Header().Get(contracts.DispatchAsOfHeader); named != cut.String() {
+							t.Errorf("%s names the cut %q, want %q", target, named, cut)
+						}
+						found := decodeBody[displaymodel.SearchResponse](t, response)
+						if want := len(set.want); found.Total != want || found.Reachable != want {
+							t.Errorf("%s counts total %d, reachable %d, want %d", target, found.Total, found.Reachable, want)
+						}
+						for _, hit := range found.Results {
+							if hit.BlockID != nil {
+								t.Errorf("%s names block %q for the %s %s, want none", target, *hit.BlockID, hit.Kind, hit.ID)
+							}
+						}
+						if ran := statements.holding(mark, sql); ran != 1 {
+							t.Errorf("%s ran its historical keyword statement %d times, want once", target, ran)
+						}
+						if ran := statements.holding(mark, "meaning_message_candidates"); ran != 0 {
+							t.Errorf("%s ran a historical meaning statement %d times, want none", target, ran)
+						}
+						configuration.served.detached.Wait()
+						record := oneSearchRecord(t, w.database, "id = $1::uuid", answer.record)
+						if record.Shape != searchShapeKeyword || record.KeywordsOnly || record.FallbackReason != nil {
+							t.Errorf("%s records shape %q, keywords_only %t and fallback %v, want an unmarked implicit keyword search",
+								target, record.Shape, record.KeywordsOnly, record.FallbackReason)
+						}
+						if record.EmbedUS != nil || record.Embedder != nil || record.TextVersion != nil {
+							t.Errorf("%s records embedding data: %+v", target, record)
+						}
+						for _, step := range record.Steps {
+							if step.Name == searchStepEmbed || step.Name == searchStepMeaningSlot {
+								t.Errorf("%s records an unexpected %s step", target, step.Name)
+							}
+						}
+					})
+				}
+			}
+		})
 	}
-	at := w.searchAt(t, meaning(searchAtCutQuery), cut)
-	if at.Degraded != "" {
-		t.Fatalf("the search at the cut answered degraded %q: its meaning arms did not run", at.Degraded)
+
+	w.embedder.callsMu.Lock()
+	before := w.embedder.calls
+	w.embedder.callsMu.Unlock()
+	mark := statements.mark()
+	mixed := w.searchAt(t, url.Values{"q": {query}, "kind": {"comment", "document", "message"}}, cut)
+	w.embedder.callsMu.Lock()
+	calls := w.embedder.calls - before
+	w.embedder.callsMu.Unlock()
+	if calls != 1 || mixed.Degraded != "" || mixed.hit("message", message) == nil {
+		t.Fatalf("the mixed-kind control made %d embedding calls, degraded %q, hits %+v; want one call and the message by meaning", calls, mixed.Degraded, mixed.Results)
 	}
-	for _, document := range []model.Artifact{long, short} {
-		if at.hit("document", document.ID) == nil {
-			t.Errorf("the search at the cut misses the document %s (%s): it answers %v", document.Name, document.ID, searchResultKeys(at.Results))
+	if ran := statements.holding(mark, "meaning_message_candidates"); ran != 1 {
+		t.Errorf("the mixed-kind control ran %d historical meaning statements, want one", ran)
+	}
+	for _, hit := range [][2]string{{"comment", comment}, {"document", document.ID}} {
+		if got := mixed.hit(hit[0], hit[1]); got == nil || got.BlockID != nil {
+			t.Errorf("the mixed-kind control answers the %s as %+v, want its keyword hit without a block", hit[0], got)
 		}
 	}
+	w.served.detached.Wait()
+	if record := oneSearchRecord(t, w.database, "id = $1::uuid", mixed.SearchID); record.Shape != searchShapeMeaningAsOf {
+		t.Errorf("the mixed-kind control records shape %q, want %q", record.Shape, searchShapeMeaningAsOf)
+	}
+
+	absentTarget := withAsOf(t, "/api/v1/search/results?"+url.Values{"q": {query}, "kind": {"comment", "document", "message"}}.Encode(), cut)
+	absent := searchUnindexedKinds(t, withoutHandler, absentTarget)
+	if absent.degraded != contracts.SearchDegradedEmbedderUnavailable || len(absent.hits["message"]) != 0 {
+		t.Errorf("the absent-embedder mixed-kind control answers %v, degraded %q, want keyword hits marked %q and no message",
+			absent.hits, absent.degraded, contracts.SearchDegradedEmbedderUnavailable)
+	}
+	withoutServer.detached.Wait()
+	if record := oneSearchRecord(t, w.database, "id = $1::uuid", absent.record); record.Shape != searchShapeKeywordDegraded {
+		t.Errorf("the absent-embedder mixed-kind control records shape %q, want %q", record.Shape, searchShapeKeywordDegraded)
+	}
+
+	t.Run("mixed kinds with every meaning slot held", func(t *testing.T) {
+		defer holdEverySlot(t, w.served)()
+		w.embedder.callsMu.Lock()
+		before := w.embedder.calls
+		w.embedder.callsMu.Unlock()
+		mark := statements.mark()
+		mixed := w.searchAt(t, url.Values{"q": {query}, "kind": {"comment", "document", "message"}}, cut)
+		w.embedder.callsMu.Lock()
+		calls := w.embedder.calls - before
+		w.embedder.callsMu.Unlock()
+		if calls != 0 || mixed.Degraded != contracts.SearchDegradedEmbedderUnavailable || mixed.hit("message", message) != nil {
+			t.Errorf("the held-slot mixed-kind control made %d embedding calls, degraded %q, hits %+v; want keyword fallback marked %q and no message",
+				calls, mixed.Degraded, mixed.Results, contracts.SearchDegradedEmbedderUnavailable)
+		}
+		for _, hit := range [][2]string{{"comment", comment}, {"document", document.ID}} {
+			if got := mixed.hit(hit[0], hit[1]); got == nil || got.BlockID != nil {
+				t.Errorf("the held-slot mixed-kind control answers the %s as %+v, want its keyword hit without a block", hit[0], got)
+			}
+		}
+		if ran := statements.holding(mark, "meaning_message_candidates"); ran != 0 {
+			t.Errorf("the held-slot mixed-kind control ran %d historical meaning statements, want none", ran)
+		}
+		requireKeywordBusyRecord(t, w.served, w.database, "the held-slot mixed-kind control", mixed.SearchID, searchOutcomeOK)
+	})
 }
 
-// TestAPastTimeDocumentMeaningSearchReadsItsNewestVersionsDate: at a cut, the document arm reads
-// a document's updated_since date from its newest version, the one that stood at the cut. Of two
-// documents embedded near the query, both written before a mark, one gets a second version after
-// the mark; a meaning search at a cut after both narrowed by updated_since at the mark finds that
-// document, whose first version is older than the mark, and not the other, whose one version is.
-// The same search without updated_since finds both, so the other's absence is the filter's.
-func TestAPastTimeDocumentMeaningSearchReadsItsNewestVersionsDate(t *testing.T) {
+// holding is how many statements recorded since mark contain text. It reads no argument: the store
+// sends a statement bound to a cut with its query mode ahead of its parameters (boundArgs), so
+// count's test of the first argument never matches at a cut.
+func (c *statementCounter) holding(since int, text string) int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	held := 0
+	for _, statement := range c.sent[since:] {
+		if strings.Contains(statement.sql, text) {
+			held++
+		}
+	}
+	return held
+}
+
+// A document's first version is older than the mark, so only the newest version's date can keep
+// revised.md under updated_since. The unfiltered keyword search is the control for kept.md.
+func TestAPastTimeDocumentKeywordSearchReadsItsNewestVersionsDate(t *testing.T) {
 	t.Parallel()
 	w := newSearchAtCutWorld(t, "ASVD", "Versioned notes", "Body text.")
 	owner := "/api/v1/issues/" + w.issue
@@ -394,10 +476,6 @@ func TestAPastTimeDocumentMeaningSearchReadsItsNewestVersionsDate(t *testing.T) 
 	if again := asOfUpload(t, w.handler, owner, "revised.md", "# Revised\n\nThe second draft of the tide table.\n"); again.ID != revised.ID {
 		t.Fatalf("the second upload of revised.md wrote the document %s, want a version of %s", again.ID, revised.ID)
 	}
-	windowOwedOwners(t, w.served.deps)
-	embedWindowsAs(t, w.database, w.embedder, "document_block", revised.ID, angledVector(0.9, 2))
-	embedWindowsAs(t, w.database, w.embedder, "document_block", kept.ID, angledVector(0.85, 3))
-	processAllPending(t, w.database, w.embedder)
 	var versions int
 	if err := w.database.Pool.QueryRow(t.Context(), `
 		select count(*) from artifact_versions where artifact_id = $1::uuid and created_at < $2 and number = 1`,
@@ -407,14 +485,15 @@ func TestAPastTimeDocumentMeaningSearchReadsItsNewestVersionsDate(t *testing.T) 
 	cut := w.cut(t)
 	w.fill(t, cut)
 
-	every := w.searchAt(t, meaning(searchAtCutQuery), cut)
+	every := w.searchAt(t, keywords("draft"), cut)
 	if every.Degraded != "" || every.hit("document", revised.ID) == nil || every.hit("document", kept.ID) == nil {
-		t.Fatalf("the search at the cut, with no updated_since, answers %+v, degraded %q, want both documents by meaning", every.Results, every.Degraded)
+		t.Fatalf("the search at the cut, with no updated_since, answers %+v, degraded %q, want both documents by keyword", every.Results, every.Degraded)
 	}
-	since := url.Values{"q": {searchAtCutQuery}, "updated_since": {mark.Time().UTC().Format(time.RFC3339Nano)}}
+	since := keywords("draft")
+	since.Set("updated_since", mark.Time().UTC().Format(time.RFC3339Nano))
 	at := w.searchAt(t, since, cut)
 	if at.Degraded != "" {
-		t.Fatalf("the search at the cut answered degraded %q: its meaning arms did not run", at.Degraded)
+		t.Fatalf("the keyword search at the cut answered degraded %q", at.Degraded)
 	}
 	if at.hit("document", revised.ID) == nil {
 		t.Errorf("the search at the cut since the mark misses revised.md, whose newest version is after the mark: %+v", at.Results)
@@ -768,6 +847,23 @@ func TestNoMeaningStatementOfThePresentReadsAWindowButThroughItsOwner(t *testing
 		}
 		return append(bound, documentSearchSeen()...)
 	}
+	// boundFor is argumentsFor read once for each binding of each set: the forms that share a
+	// binding (meaningScoped and meaningJoined, their several forms, the related-item check's
+	// scoped pairs) bind the same BM25 read and the same values. Its memo is keyed by the binding
+	// and the set as their own types, so no other pair of numbers can name an entry.
+	type boundKey struct {
+		binding presentMeaningBinding
+		set     searchKinds
+	}
+	read := map[boundKey][]any{}
+	boundFor := func(binding presentMeaningBinding, set searchKinds) []any {
+		key := boundKey{binding: binding, set: set}
+		if arguments, done := read[key]; done {
+			return arguments
+		}
+		read[key] = argumentsFor(binding, set)
+		return read[key]
+	}
 	// owns is the window kinds a statement must read through their owners: those of the document
 	// and comment kinds its set ranks.
 	ownsOf := func(set searchKinds) []string {
@@ -790,7 +886,7 @@ func TestNoMeaningStatementOfThePresentReadsAWindowButThroughItsOwner(t *testing
 				t.Fatalf("%s reads own windows %t for the kinds %v, and its candidates are not %q", statement.name,
 					strings.Contains(statement.text, "ranked_legs as ("), owns, searchOwnWindowCandidates)
 			}
-			for _, plan := range searchStatementPlans(t, connection, fmt.Sprintf("present_meaning_reads_%d", index), statement.text, argumentsFor(statement.binding, statement.set)) {
+			for _, plan := range searchStatementPlans(t, connection, fmt.Sprintf("present_meaning_reads_%d", index), statement.text, boundFor(statement.binding, statement.set)) {
 				problems, _, owned := presentMeaningReadProblems(t, newSearchPlanTree(t, plan.plan), catalog)
 				for _, problem := range problems {
 					t.Errorf("%s, %s plan: %s", statement.name, plan.mode, problem)
@@ -810,7 +906,7 @@ func TestNoMeaningStatementOfThePresentReadsAWindowButThroughItsOwner(t *testing
 		args       []any
 	}{
 		{"main's meaningEvery at 497581c7", mainAt4975Statements(0).meaningEvery, controlArguments},
-		{"this build's meaningEvery reading every window of each kind", ownWindowScanControl(searchKinds(0).statements().meaningEvery), argumentsFor(presentMeaningEvery, 0)},
+		{"this build's meaningEvery reading every window of each kind", ownWindowScanControl(searchKinds(0).statements().meaningEvery), boundFor(presentMeaningEvery, 0)},
 	}
 	for index, control := range controls {
 		for _, plan := range searchStatementPlans(t, connection, fmt.Sprintf("present_meaning_reads_control_%d", index), control.text, control.args) {

@@ -17,7 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
-	"github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotgithub"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
@@ -104,7 +103,7 @@ func TestMergeBotRetryRecordOffAdmitsNothing(t *testing.T) {
 	record := []byte(`{"version":1,"repository":"acme/widgets","read_from":"2026-12-02T00:00:00Z","read_through":"2026-12-09T00:00:00Z","complete":true,"confirmed_flaky":[{"target":"//pkg:x_test","input_key":"` + key + `","main_commit":"1111111111111111111111111111111111111111","excluded_runs":[1,2,5],"confirmation":{"at":"2026-12-09T00:00:00Z","run":4,"attempt":1},"failed":{"run":1,"attempt":1},"passed":{"run":2,"attempt":1}}],"confirmed_cases":[],"failing_on_main":[]}`)
 	zipped := retryArtifact(t, "main-record.json", record)
 	failed, err := json.Marshal(mergebot.FailedTargetsFile{
-		Version: 1, Complete: true, GlobalNames: []string{"MODULE.bazel"}, GlobalDirs: []string{}, Packages: []string{"pkg"},
+		Version: mergebot.FailedTargetsVersion, Complete: true, GlobalNames: []string{"MODULE.bazel"}, GlobalDirs: []string{}, Packages: []string{"pkg"},
 		Targets: []mergebot.FailedTarget{{Label: "//pkg:x_test", Status: "FAILED", Inputs: []string{"pkg/BUILD.bazel", "pkg/x.go"}, FailedInputKeys: []string{key}}},
 	})
 	if err != nil {
@@ -170,7 +169,7 @@ func TestMergeBotRetryRecordOffAdmitsNothing(t *testing.T) {
 			githubtest.Unexpected(t, w, r)
 		}
 	}})
-	_, pem := githubapptest.Key(t)
+	_, pem := githubtest.Key(t)
 	client, err := githubapp.New(&auth.AppConfig{ClientID: "Iv1.retry-policy", PEM: pem}, base)
 	if err != nil {
 		t.Fatal(err)

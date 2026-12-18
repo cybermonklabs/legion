@@ -548,7 +548,7 @@ func (s *server) rewordAsk(w http.ResponseWriter, r *http.Request, input editAsk
 	// The person this credential acts for, where it holds the `person` scope, resolved here and
 	// not at the author check below: resolving a credential reads the store, and the pool
 	// refuses a second connection inside the transaction the next line opens
-	// (store.ErrNestedAcquire). It is nil for every credential that is nobody's person.
+	// (poolguard.ErrNestedAcquire). It is nil for every credential that is nobody's person.
 	var asThePerson *model.Actor
 	if s.callerHoldsScope(r, model.ScopePerson) {
 		person, held := s.actingPerson(w, r)
@@ -682,7 +682,7 @@ func (wording askWording) applyTo(ask model.Ask) model.Ask {
 
 // writeAskEdit writes wording into the open ask as actor's edit, in tx, whose document context
 // is ctx and whose writes queue on ledger (docs.API.Join): the edit route's one path (rewordAsk),
-// which a Rewrite takes too (applyAskRewrite, rewriteDecisionBlock). The caller has taken the
+// which a Rewrite takes too (writeRunRewrite, rewriteDecisionBlock). The caller has taken the
 // ask's owner's lock, read the ask under it and checked the wording's bounds. A block ask's
 // `:::ask` block is written first and the row takes what
 // the block parses back to, so the document's next version holds the wording; the row, the ask's
@@ -824,9 +824,9 @@ func blockArtifactOf(ask model.Ask) (string, error) {
 // askDocument is the document a write of an ask would write, read beside the ask in the
 // statement readAskForTransition sends: a block ask's document is the one holding its block, and
 // an approval request's the one it asks approval of. It holds whether the row is there, its slug
-// and name, and its deleted mark. The read runs in the writer's transaction, which holds the ask's
-// owner's lock: a block ask's owner is its block document's owner (createAskBlock), and the delete
-// and the restore take that lock too, so the mark read is the mark as it stands.
+// and name, and the deleted mark an earlier build's delete left. The read runs in the writer's
+// transaction, which holds the ask's owner's lock: a block ask's owner is its block document's
+// owner (createAskBlock). No route of this build writes or clears the mark.
 type askDocument struct {
 	found      bool
 	slug, name *string

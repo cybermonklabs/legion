@@ -8,25 +8,29 @@ load("//bazel/sh:defs.bzl", "harness_test")
 def ci_run_targets():
     """Declares the targets."""
     # Job test-arm64: the steps of a test job's leg (ci-leg.sh): the validated empty part and each
-    # refusal of the targets job's selection by name, the change base in the checkout (through
-    # edited-migrations-base.sh, which fetches through fetch-depth-if-shallow.sh), what prepare
+    # refusal of the targets job's selection by name, the change base in the checkout (a checkout
+    # that is shallow, or whose history does not hold base.txt's commit as an ancestor of HEAD,
+    # refused by name, and real-git cases in a checkout the history step made), what prepare
     # readies from the part (the Go modules, the listener and held-port image
     # builds, gh_read_test's Runner.Worker case and the contract-order stamp), the frozen
-    # runtime.bazelrc, the ordinary run, the scheduled daily pair and the leg verdict. Stand-in
+    # runtime.bazelrc, the ordinary run, the daily pair run from nothing and the leg verdict. Stand-in
     # Bazel, Docker, Git and Go, and stand-in gh-read.test.sh and dispatch-e2e-prepare.sh, answer
     # every command of theirs but `bazel-cache verdict`, which CI_LEG_TEST_BAZEL_CACHE makes the
-    # real reader, so the FLAKY control is that reader's judgment of the captured flaky shape.
+    # real reader, so the FLAKY control is that reader's judgment of the captured flaky shape. The
+    # ordinary step's own `run:` text, read from ci.yaml, is signalled as the runner signals it at
+    # the step's timeout-minutes.
     harness_test(
         name = "ci_leg_test",
         src = "ci-leg.test.sh",
         data = [
             "ci-leg.sh",
-            "edited-migrations-base.sh",
-            "fetch-depth-if-shallow.sh",
+            "fetch-main-history.sh",
             "leg-evidence.sh",
+            "leg-failed-targets.sh",
             "test-lib.sh",
             "//tools:bazelci_testdata_leg",
             "//tools/bazelci/cmd/bazel-cache",
+            "//:.github/workflows/ci.yaml",
         ],
         env = {"CI_LEG_TEST_BAZEL_CACHE": "$(rootpath //tools/bazelci/cmd/bazel-cache)"},
     )
@@ -43,17 +47,44 @@ def ci_run_targets():
         ],
     )
 
-    # The Go CPU and kept-proof reader over captured artifacts served by a stand-in gh. Cases
-    # exercise fixture Go modules and current or historical job evidence without network reads.
     harness_test(
-        name = "go_cpu_record_test",
-        src = "go_cpu_record.test.sh",
-        data = native.glob(["testdata/go-cpu/**"]) + [
-            "go-cpu-runner.py",
-            "go_build_tags.py",
-            "go_cpu_record.py",
+        name = "daily_report_test",
+        src = "daily-report.test.sh",
+        data = [
+            "daily-report.sh",
             "test-lib.sh",
+            "//tools:bazelci_testdata_leg",
+            "//tools/bazelci/cmd/bazel-cache",
         ],
+        env = {"DAILY_REPORT_TEST_BAZEL_CACHE": "$(rootpath //tools/bazelci/cmd/bazel-cache)"},
+    )
+    # Job test-arm64: the CI run reading (ci_run_reading.py) as a command, over a stand-in gh and a
+    # stand-in Bazel: a run's jobs, runner-minutes, queue entry and Bazel test targets read from its
+    # logs; two runs of one tree, and the refusal to call two trees' overlap reruns; UNKNOWN, never
+    # 0, for a log GitHub holds no more, refuses, cuts or counts otherwise; and the external-test
+    # query's block. The reading runs the pinned copy of ci-reading.py version 23 that ci-test-results
+    # embeds, checked against its sha256.
+    harness_test(
+        name = "ci_run_reading_test",
+        src = "//bazel/sh:python-unittest.sh",
+        args = [
+            ".github/scripts",
+            "ci_run_reading_test",
+        ],
+        data = [
+            "ci_run_reading.py",
+            "ci_run_reading_test.py",
+            "//tools/bazelci/cmd/ci-test-results:pinned/ci-reading-v23.py",
+        ],
+    )
+
+    # The reader of a run's leg inventory that coverage-list --from-bep reads: the started jobs'
+    # legs on each route, what each leg owes, a manifest from before `started`, and each refusal,
+    # over manifests written as the targets job writes them.
+    harness_test(
+        name = "leg_selection_test",
+        src = "leg_selection.test.sh",
+        data = ["leg_selection.py"],
     )
 
     # Job test-arm64: the Postgres service settings and their read-back.
@@ -61,7 +92,7 @@ def ci_run_targets():
         name = "postgres_service_settings_test",
         src = "postgres-service-settings.test.sh",
         data = [
-            "fetch-depth-if-shallow.sh",
+            "fetch-main-history.sh",
             "postgres-service-settings.sh",
             "test-lib.sh",
         ],
@@ -95,10 +126,11 @@ def ci_run_targets():
 
     # Job test-arm64: go_name_lists.py over wrapped Go targets, with a stand-in Bazel that answers
     # its one query from a fixture graph: each wrapper read as its inner under its own label, rules
-    # 1 to 4 through wrappers (the plugin-pack part among them), a wrapper whose args name its inner
-    # in no $(rootpath), a test name only a block comment and a raw string write, a test after a
-    # string's escaped backslash and a rune's escaped quote, and a failed query. go_build_tags.py
-    # lists the fixture's test files with the go on PATH.
+    # 1 to 5 through wrappers (the plugin-pack part among them, and parts of other builds and run
+    # shapes for rule 5), a wrapper whose args name its inner in no $(rootpath), a test name only a
+    # block comment and a raw string write, a test after a string's escaped backslash and a rune's
+    # escaped quote, and a failed query. go_build_tags.py lists the fixture's test files with the
+    # go on PATH.
     harness_test(
         name = "go_name_lists_test",
         src = "go-name-lists.test.sh",
@@ -110,24 +142,15 @@ def ci_run_targets():
         ],
     )
 
-    # Job test-arm64: the edited-migrations check's choice of base (fixture git remotes; no GitHub).
+    # Job test-arm64: the edited-migrations check's choice of base (fixture git remotes; no
+    # GitHub), in checkouts the history step (fetch-main-history.sh) made whole, and its refusal of
+    # a shallow one.
     harness_test(
         name = "edited_migrations_base_test",
         src = "edited-migrations-base.test.sh",
         data = [
             "edited-migrations-base.sh",
-            "fetch-depth-if-shallow.sh",
-            "test-lib.sh",
-        ],
-    )
-
-    # Job test-arm64: the fetch that gives a depth to a shallow checkout alone (fixture git remotes;
-    # no GitHub).
-    harness_test(
-        name = "fetch_depth_if_shallow_test",
-        src = "fetch-depth-if-shallow.test.sh",
-        data = [
-            "fetch-depth-if-shallow.sh",
+            "fetch-main-history.sh",
             "test-lib.sh",
         ],
     )
@@ -139,14 +162,14 @@ def ci_run_targets():
         name = "with_legion_base_test",
         src = "with-legion-base.test.sh",
         data = [
-            "fetch-depth-if-shallow.sh",
             "test-lib.sh",
             "with-legion-base.sh",
         ],
     )
 
-    # Job test-arm64: the fetch of main's history and the release tags that the two-build jobs and
-    # the browser suite's multiprocess job run (a fixture git remote; pkill and pgrep stand-ins).
+    # Job test-arm64: the one fetch of history every CI job that reads history makes, HEAD's and
+    # main's history and the release tags without their files (a fixture git remote; pkill and
+    # pgrep stand-ins).
     harness_test(
         name = "fetch_main_history_test",
         src = "fetch-main-history.test.sh",
@@ -173,7 +196,9 @@ def ci_run_targets():
     # Job test-arm64: the machine watch. It starts the watch in a user, mount and PID namespace of
     # its own (unshare, setpriv) and mounts tmpfs there, which the sandbox's own namespaces refuse;
     # the job lets unprivileged user namespaces first (sudo sysctl). Under GITHUB_ACTIONS a refused
-    # namespace fails the harness rather than skipping it: no-sandbox.
+    # namespace fails the harness rather than skipping it: no-sandbox. It reads only its data, from
+    # harness.sh's copy, the kernel's own readings and host programs whose bytes CI keys
+    # (LEGION_RUNNER_TOOLS), and no network, so its result is cached (cacheable).
     harness_test(
         name = "disk_watch_test",
         src = "disk_watch.test.sh",
@@ -181,6 +206,7 @@ def ci_run_targets():
             "disk_watch.py",
             "test-lib.sh",
         ],
+        cacheable = True,
         tags = [
             "no-sandbox",
             "requires-userns",
@@ -202,20 +228,6 @@ def ci_run_targets():
         ],
     )
 
-    # Job test-arm64: the Go CPU record's wrapper and runner. Its W12 case runs the host go's go
-    # test, go run, go vet and go list through the wrapper over a scratch module that imports
-    # nothing, with a build cache, module cache and GOFLAGS of its own; its runner cases read
-    # fixtures captured from real runners.
-    harness_test(
-        name = "go_cpu_test",
-        src = "go-cpu.test.sh",
-        data = native.glob(["testdata/go-cpu/**"]) + [
-            "go-cpu-exec.py",
-            "go-cpu-runner.py",
-            "test-lib.sh",
-        ],
-    )
-
     # Retained expression/matrix reader regressions and real ci.yaml concurrency, scope, and
     # comparison/MIGRATION_BASE handoff checks (running edited-migrations-base.sh over a fixture git
     # remote).
@@ -224,7 +236,7 @@ def ci_run_targets():
         src = "workflow-expressions.test.sh",
         data = [
             "edited-migrations-base.sh",
-            "fetch-depth-if-shallow.sh",
+            "fetch-main-history.sh",
             "workflow_expression_unit_cases.py",
             "workflow_expressions.py",
             "//:.github/workflows/ci.yaml",
@@ -232,27 +244,34 @@ def ci_run_targets():
     )
 
     # ci.yaml's routes: ci-route.sh's one case per route and per refusal, each run through the
-    # script and through each job condition of ci.yaml (and of the two native leg workflows it
-    # calls) with the shared evaluator, the broken copies that must disagree, ci-ok's verdict over
-    # fixtures of its needs, the jobs each route starts with each test job at its most legs
-    # (targets.py's JOBS), and the steps an empty leg runs.
+    # script and through each job condition of ci.yaml with the shared evaluator, the broken copies
+    # that must disagree, ci-ok's verdict over fixtures of its needs, the jobs each route starts
+    # with each test job at its most legs (targets.py's JOBS), the steps an empty leg runs, and the
+    # gate's outputs, from gate.sh over the stand-in GitHub, through ci.yaml's wiring.
     harness_test(
         name = "ci_route_test",
         src = "ci-route.test.sh",
         data = [
+            "ci-ok-judge.sh",
             "ci-route.sh",
+            "ci-targets/cancel-runs.sh",
+            "ci-targets/fake-gh.py",
+            "ci-targets/gate.py",
+            "ci-targets/gate.sh",
+            "ci-targets/pr-state.sh",
             "ci-targets/targets.py",
+            "gh-read.sh",
             "workflow_expressions.py",
             "//:github_workflows",
         ],
     )
 
     # The targets job's selection: each route's population, the classes, the slow,
-    # merge-group-placement, merge-group-excluded, native-envoy-go and graph-audit exclusions, the
+    # merge-group-placement, merge-group-excluded and graph-audit exclusions, the
     # release population, the bootstrap's dealt partition and the times table's packed one, each
-    # leg's flags and time limit, the manifest and the browser rows it writes, the placement tags
-    # that cannot be combined, and bazel-diff's invocation, over a fixture graph a fake `bazel
-    # query` answers and a fake bazel-diff over a scratch git repository.
+    # leg's flags and time limit, the manifest and the browser rows it writes, and bazel-diff's
+    # invocation, over a fixture graph a fake `bazel query` answers and a fake bazel-diff over a
+    # scratch git repository.
     harness_test(
         name = "ci_targets_test",
         src = "ci-targets/targets.test.sh",
@@ -261,6 +280,24 @@ def ci_run_targets():
             "ci-targets/targets.py",
             "//:.bazelrc",
             "//.github/actions/setup-bazel:home_rc",
+        ],
+    )
+
+    # The pull request's gate (gate.py): each row of its decision table and of the approval's, each
+    # with a planted fault its row catches; and gate.sh, pr-state.sh, cancel-runs.sh and
+    # start-approved-tests.sh over a stand-in gh that counts their calls, two heads in either order
+    # and label runs crossed with a change of head among them.
+    harness_test(
+        name = "ci_gate_test",
+        src = "ci-targets/gate.test.sh",
+        data = [
+            "ci-targets/cancel-runs.sh",
+            "ci-targets/fake-gh.py",
+            "ci-targets/gate.py",
+            "ci-targets/gate.sh",
+            "ci-targets/pr-state.sh",
+            "ci-targets/start-approved-tests.sh",
+            "gh-read.sh",
         ],
     )
 
@@ -277,15 +314,12 @@ def ci_run_targets():
         ],
     )
 
-    # Job test-arm64: graph_inputs.py, the retained graph-input checker, over a scratch checkout and
-    # a stand-in Bazel: an executed file no test reads, a directory file its reader does not hold,
-    # or holds only through a generated file, a pin, bazel-diff's go.work answer, an ignored
-    # directory, the tree aggregates, and a failed query, asked once, and one that fails after its
-    # answer, each of which fails only the cases that read the graph.
+    # Job test-arm64: graph_inputs.py over a scratch checkout and a stand-in Bazel.
     harness_test(
         name = "graph_inputs_test",
         src = "graph-inputs.test.sh",
         data = [
+            "ci-targets/targets.py",
             "graph_inputs.py",
             "test-lib.sh",
             "//bazel:bazel_patterns.py",

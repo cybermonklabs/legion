@@ -30,7 +30,7 @@ before them the script refuses a host with no `bun` or no `node_modules`, and ex
 
 | check | what it holds |
 | :--- | :--- |
-| `prerequisites` | `LEGION_TEST_PG_DSN` is set (the DSN itself is not printed), `go`, `awk` and `python3` are on PATH, the DSN names a loopback host ([`lib/loopback-dsn.sh`](./lib/loopback-dsn.md#libloopback-dsnsh)'s `require_loopback_dsn` reads it, and a host that is not `127.0.0.1`, `localhost` or `::1` ends the run with exit 2 before the driver is built), and a `nats-server` is named or installed |
+| `prerequisites` | `LEGION_TEST_PG_DSN` is set (the DSN itself is not printed), `go`, `awk` and `python3` are on PATH, the DSN names a loopback host ([`lib/loopback-dsn.sh`](./lib/loopback-dsn.md#libloopback-dsnsh)'s `require_loopback_dsn` reads it, and a host that is not `127.0.0.1`, `localhost` or `::1` ends the run with exit 2 before the driver is built), and a `nats-server` is named or built |
 | `broker` | that `nats-server`, with JetStream, listening on a loopback address of the run's own and ready |
 | `driver` | a test binary of `TestHandoffRecordsLive` (`internal/daemon/handoff_records_live_test.go`, `-tags e2e`) |
 | `proof` | the steps below, each printing what it drove and what it read back between its own `== <name>` and `ok <name>` |
@@ -51,6 +51,7 @@ Each issue retains three retired claims, one each for the planner, tester and re
 The issue's phase therefore differs from every claim's completion phase.
 The `completion head` step's reports are the real `findHandoffReport` itself, run under bun by `completion-head.ts` as a pane's `handoff_complete` asks it.
 The program reads the issue's record for the claim from the daemon (`GET /legion/v1/issues/<KEY>/record?claim=<token>`) with the shipped daemon client (`createLegionDaemonClient`, stating the contract this checkout's pi-legion speaks).
+It reads as the operator, with the bearer of the file `LEGION_E2E_DAEMON_TOKEN_FILE` names (the daemon's `operator_token_file`) and no claim named, since every record read presents a credential of the daemon and the retired claims hold no registration secret.
 It passes that record, with `stepCopy`'s step where the record lists tasks, to `paneHandoffReport` on the session's envoy.json by the pane's rule (`sessionConfigFile("omp", …)`), as pi-legion's extension makes the call.
 So the phase each report is of is the `completionPhase` the daemon selects for that claim, never one the role or the issue's phase gives, and the report reads its handoff record from this run's Dispatch over HTTP with that session's own credential.
 The program prints the completion that call would send as one line of JSON.

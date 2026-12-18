@@ -18,8 +18,9 @@ import (
 // TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation reads the older release's
 // up-migration files and SHA-256 digests from testdata/older_migrations.txt, selects every
 // embedded migration whose file name is absent from that file or whose digest differs from it,
-// and applies each selected migration in version order over a fresh store that ran every other
-// embedded migration, as a deployed database of the older release meets them as pending. It
+// but for the one correction of comments alone it names below, and applies each selected
+// migration in version order over a fresh store that ran every other embedded migration, as a
+// deployed database of the older release meets them as pending. It
 // reads from pg_locks every lock each migration's connection holds on a table or view that
 // existed before this change's migrations ran, and it logs every lock above ACCESS SHARE. No
 // migration of this change takes ACCESS EXCLUSIVE on a relation of the held list, the 28 tables
@@ -55,13 +56,33 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		}
 	}
 
+	// The comment of 20261125125702_after_merge_states.up.sql was corrected after the fixture's
+	// commit: it printed the drops and the delete of its down file as separate statements to copy
+	// (INFRA-7885). A database of the older release recorded the identity the fixture lists and
+	// applied that text, and the runner accepts that row against the corrected file, through the
+	// file's replaces line (pgmigrate.Reconcile), so it applies the file nowhere. The test prepares
+	// the file with the rest rather than selecting it: selected, it would be missing from the
+	// preparation when 20261203074731_deploy_fan_out, which the fixture lists unchanged, alters its
+	// deploys. Only the reviewed corrected text, afterMergeStatesCorrected, is taken so; any other
+	// text of the file is selected as every changed file is.
+	afterMergeStatesListed := pgmigrate.Identity{Name: "20261125125702_after_merge_states.up.sql", Checksum: "a8befc85b8bc53b6679e2d6f7829ca99018c6492df49baeaeaf04facbd61bd1c"}
+	afterMergeStatesCorrected := pgmigrate.Identity{Name: afterMergeStatesListed.Name, Checksum: "052b910f1dff9f71554aa536e9f8096eca5b2992d9267b2cbce70f30b43217ef"}
+	if older[afterMergeStatesListed.Name] != afterMergeStatesListed.Checksum {
+		t.Fatalf("testdata/older_migrations.txt does not list %s", afterMergeStatesListed)
+	}
+	afterMergeStates := embeddedByName[afterMergeStatesListed.Name]
+	olderRow := pgmigrate.Recorded{Version: afterMergeStates.Version, Identity: afterMergeStatesListed, Applied: afterMergeStatesListed.Checksum}
+	if _, err := pgmigrate.Reconcile([]pgmigrate.Migration{afterMergeStates}, []pgmigrate.Recorded{olderRow}); err != nil {
+		t.Fatalf("the runner refuses a database that applied %s against %s: %v", afterMergeStatesListed, afterMergeStates.Identity(), err)
+	}
+
 	// allMigrations is in version order, so pending keeps that order.
 	var pending []pgmigrate.Migration
 	var pendingStems []string
 	pendingSet := map[string]bool{}
 	for _, m := range allMigrations {
 		oldSum, ok := older[m.Name]
-		if ok && oldSum == m.Checksum {
+		if ok && (oldSum == m.Checksum || m.Identity() == afterMergeStatesCorrected) {
 			continue
 		}
 		stem := strings.TrimSuffix(m.Name, ".up.sql")

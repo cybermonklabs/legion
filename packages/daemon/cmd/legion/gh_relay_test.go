@@ -36,7 +36,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
 	"github.com/sjawhar/legion/daemon/internal/testlog"
-	"github.com/sjawhar/legion/daemon/internal/testnats"
 	"github.com/sjawhar/legion/daemon/internal/testport"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -140,7 +139,7 @@ func ghRelayUpstream(t *testing.T, handler http.HandlerFunc) (*httptest.Server, 
 func ghRelayStartTLS(t *testing.T, server *httptest.Server) string {
 	t.Helper()
 	_ = server.Listener.Close()
-	listener, err := testnats.ListenLoopback()
+	listener, err := testport.ListenLoopback()
 	if err != nil {
 		t.Fatal(err)
 	}

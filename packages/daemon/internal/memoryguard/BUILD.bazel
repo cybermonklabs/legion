@@ -40,11 +40,11 @@ go_test(
         "memoryguard_test.go",
         "processes_test.go",
         "wake_linux_test.go",
+        "warmup_test.go",
     ],
     data = glob(["testdata/**"]),
     deadline = 900,  # keep
     embed = [":memoryguard"],
-    env_inherit = ["LEGION_E2E_PG_DSN"],  # keep
     tags = ["x86_64"],
     deps = [
         "//packages/daemon/internal/shimwire",
