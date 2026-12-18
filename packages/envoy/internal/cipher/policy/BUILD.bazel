@@ -92,6 +92,7 @@ go_test(
         "scopes_digest_test.go",
         "stores_test.go",
         "type_test.go",
+        "userdata_test.go",
         "value_test.go",
     ],
     check = "//packages/envoy/scripts:database_skips_check",
