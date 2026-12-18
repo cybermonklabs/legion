@@ -1231,7 +1231,8 @@ done
 # skipped titles, or null.
 # shellcheck disable=SC2016 # $path and $specs are jq's own variables
 specs_filter='def specs($path):
-    ((.specs // [])[] | {title: (($path + [.title]) | map(select(. != "")) | join(" › ")), statuses: [.tests[]?.status]}),
+    ((.specs // [])[] | {title: (($path + [.title]) | map(select(. != "")) | join(" › ")),
+      statuses: [.tests[]?.status], expected: [.tests[]?.expectedStatus]}),
     ((.suites // [])[] | specs($path + [.title]));
   def titles: [(.suites // [])[] | specs([.title])];'
 # shellcheck disable=SC2016 # $specs is jq's own variable
@@ -1274,17 +1275,15 @@ structural_witness_rows_of() {
 # Playwright's shard split shares out, and how many of those the report ran. The split counts the
 # tests the listing does not skip at load, or every test where it skips them all; a row that skips
 # itself as it runs, as the base side's report rows do, still counts.
-# shellcheck disable=SC2016 # $path, $title, $listing, $report, $l, $r and $static are jq's own variables
-shared_filter='def tests($path):
-    ((.specs // [])[] | (($path + [.title]) | map(select(. != "")) | join(" › ")) as $title
-      | .tests[]? | {title: $title, expected: .expectedStatus}),
-    ((.suites // [])[] | tests($path + [.title]));
-  def all_tests: [(.suites // [])[] | tests([.title])];
-  ($listing[0] | all_tests) as $l
-  | [$l[] | select(.expected == "skipped") | .title] as $static
-  | ($report[0] | all_tests) as $r
-  | if ($static | length) == ($l | length) then "\($l | length) \($r | length)"
-    else "\(($l | length) - ($static | length)) \([$r[] | select(.title | IN($static[]) | not)] | length)" end'
+# shellcheck disable=SC2016 # $listing, $report, $l, $r, $tests, $static and $skipped are jq's own variables
+shared_filter="$specs_filter"'
+  ($listing[0] | titles) as $l
+  | ([$l[].expected[]] | length) as $tests
+  | [$l[] | select(.expected | index("skipped")) | .title] as $static
+  | ([$l[].expected[] | select(. == "skipped")] | length) as $skipped
+  | ($report[0] | titles) as $r
+  | if $skipped == $tests then "\($tests) \([$r[].expected[]] | length)"
+    else "\($tests - $skipped) \([$r[] | select(.title | IN($static[]) | not) | .expected[]] | length)" end'
 structural_witness_shared_of() {
   jq -nr --slurpfile report "$1" --slurpfile listing "$2" "$shared_filter"
 }
@@ -1540,11 +1539,13 @@ for side in head base; do
     # --reporter=list,json replaces the config's reporters, e2e/shard-reporter.ts among them, which
     # would place rows by measured time instead, so that split is the one that runs. Each row of
     # the witness files is a test group of its own (no serial suite, no beforeAll or afterAll), so a
-    # shard that finished ran exactly that share; one that ran another count ran other rows than its
-    # own, and the rows of a late shard beside it are unknown.
+    # shard whose rows finished ran exactly that share, whatever its record copy did after; one that
+    # ran another count ran other rows than its own, and the rows of a late shard beside it are
+    # unknown. Playwright moves a group whole to the shard of its first row, so a group across two
+    # shards' ranges would put a shard off its share too, and one inside them would not.
     off_share=""
     for part in "${group[@]}"; do
-      [ -n "${collected_part[$part]:-}" ] && [ -n "${shared_part[$part]:-}" ] || continue
+      [ -n "${shared_part[$part]:-}" ] || continue
       read -r shared shard_ran <<< "${shared_part[$part]}"
       shard=${part##*-}
       n=${part_shards[$part]}
@@ -1555,11 +1556,11 @@ for side in head base; do
         break
       fi
     done
-    # Every shard listed the same rows, every shard's report is read, each finished shard ran its
-    # share, the file lists at least one row, and the shards' rows add up to the rows it lists. A
-    # skipped row is in that sum: each Job's verdict judges its skips. Where the only shards short of
-    # a listing or of collected records reached no verdict inside their deadline, the rows are
-    # unproved for want of time, not for a fault.
+    # Every shard listed the same rows, every shard's report is read, each shard whose rows finished
+    # ran its share, the file lists at least one row, and the shards' rows add up to the rows it
+    # lists. A skipped row is in that sum: each Job's verdict judges its skips. Where the only
+    # shards short of a listing or of collected records reached no verdict inside their deadline,
+    # the rows are unproved for want of time, not for a fault.
     exhaustive=false
     reason=""
     if [ "$late_short" -eq 0 ] && [ "$other_short" -eq 0 ] && [ "$agree" -eq 1 ] && [ -z "$off_share" ] &&
