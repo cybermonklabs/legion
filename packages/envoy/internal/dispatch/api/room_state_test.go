@@ -407,10 +407,9 @@ func setAbortOtherWrites(t *testing.T, database *store.Store, artifactID string)
 // TestEachStoredChangeWritesItsDocumentsRoomStateInItsTransaction:
 // every transaction that changes a document's stored history writes doc_room_state in that same
 // transaction and announces {r,v,p,g} on dispatch_doc_head; no-write operations leave the row
-// alone; a joined transaction that appends and rebuilds, in either order, leaves the row the
-// history it commits stands at; a transaction that rolls back leaves a standing row, history,
-// checkpoint and notifications unchanged, whether its row's write or another of its writes failed;
-// and a removal cleans up removed rows older than one day while keeping younger ones.
+// alone; a transaction that rolls back leaves a standing row, history, checkpoint and
+// notifications unchanged, whether its row's write or another of its writes failed; and a removal
+// cleans up removed rows older than one day while keeping younger ones.
 func TestEachStoredChangeWritesItsDocumentsRoomStateInItsTransaction(t *testing.T) {
 	// Not parallel: its upload rebuild rows each build a history of about a million items
 	// (makeNearCapHistory, just under ygo's decode cap) and store it, and docs' own upload
@@ -887,117 +886,6 @@ func TestEachStoredChangeWritesItsDocumentsRoomStateInItsTransaction(t *testing.
 		if got := headPayloadsFor(t, notes, art.ID); len(got) != 0 {
 			t.Fatalf("recovery by a snapshot announced dispatch_doc_head %+v, want none", got)
 		}
-	})
-
-	// requireRecordedRoomHead requires the room head contract's read through the pool to answer
-	// the row's own pair, recording the history the joined transaction left.
-	requireRecordedRoomHead := func(t *testing.T, what string, database *store.Store, artifactID string, wantGen, wantHead int64) {
-		t.Helper()
-		head, err := docs.ReadRoomHead(ctx, database.Pool, artifactID)
-		if err != nil {
-			t.Fatalf("%s: ReadRoomHead: %v", what, err)
-		}
-		if head != (docs.RoomHead{Generation: wantGen, Head: wantHead, Recorded: true}) {
-			t.Fatalf("%s: ReadRoomHead = %+v, want generation %d, head %d, Recorded", what, head, wantGen, wantHead)
-		}
-	}
-
-	// A transaction a caller joined that appends to a document and then rebuilds it leaves the row
-	// the rebuild wrote: the generation raised once and the seed's version as the head, which is
-	// where the history stands. The appended version is gone with the rest of the history the
-	// rebuild replaced, so the commit writes no row and announces nothing of it.
-	t.Run("append then rebuild in one joined transaction", func(t *testing.T) {
-		handler, database, deps := newTestServer(t, testServerOptions{settle: time.Hour})
-		docService := deps.Docs.(*docs.Service)
-		issue := createArtifactIssue(t, handler)
-		art := newDocument(t, handler, issue.Key, "append-rebuild.md", "Before.\n")
-		headBefore := readHeadVersion(t, ctx, database, art.ID)
-		requireRoomState(t, "document creation before the joined transaction", readRoomState(t, database, art.ID), 0, headBefore, false)
-		listener := listenDocChannels(t, database)
-		versioned := docs.NewPgVersioned(database)
-
-		tx, err := database.Pool.Begin(ctx)
-		if err != nil {
-			t.Fatalf("begin the joined transaction: %v", err)
-		}
-		defer func() { _ = tx.Rollback(ctx) }()
-		joined, ledger := docService.Join(ctx, tx)
-		defer ledger.Discard()
-		appended, err := versioned.AppendUpdateTx(joined, tx, art.ID, makeDocUpdate(t, 91, "Appended.\n"), true)
-		if err != nil {
-			t.Fatalf("append in the joined transaction: %v", err)
-		}
-		if int64(appended) != headBefore+1 {
-			t.Fatalf("the joined append stored version %d, want %d", appended, headBefore+1)
-		}
-		if _, err := versioned.RebuildTx(joined, tx, art.ID, persistence.Version(headBefore), 0, makeDocUpdate(t, 92, "Rebuilt.\n")); err != nil {
-			t.Fatalf("rebuild after the append in the joined transaction: %v", err)
-		}
-		if err := ledger.Commit(ctx); err != nil {
-			t.Fatalf("commit the joined transaction: %v", err)
-		}
-
-		seedHead := headBefore + 2
-		if head := readHeadVersion(t, ctx, database, art.ID); head != seedHead {
-			t.Fatalf("headVersion after the joined append and rebuild = %d, want the seed's %d", head, seedHead)
-		}
-		if count := storedUpdateCount(t, database, art.ID); count != 1 {
-			t.Fatalf("doc_updates holds %d rows after the rebuild, want the seed alone", count)
-		}
-		notes := listener.collect(t)
-		requireRoomState(t, "append then rebuild", readRoomState(t, database, art.ID), 1, seedHead, false)
-		requireHeadAnnouncement(t, "append then rebuild", headPayloadsFor(t, notes, art.ID), 1, seedHead)
-		requireRecordedRoomHead(t, "append then rebuild", database, art.ID, 1, seedHead)
-	})
-
-	// The other order: a rebuild and then an append past the seed in one joined transaction leaves
-	// the generation the rebuild raised and the append's version as the head.
-	t.Run("rebuild then append in one joined transaction", func(t *testing.T) {
-		handler, database, deps := newTestServer(t, testServerOptions{settle: time.Hour})
-		docService := deps.Docs.(*docs.Service)
-		issue := createArtifactIssue(t, handler)
-		art := newDocument(t, handler, issue.Key, "rebuild-append.md", "Before.\n")
-		headBefore := readHeadVersion(t, ctx, database, art.ID)
-		requireRoomState(t, "document creation before the joined transaction", readRoomState(t, database, art.ID), 0, headBefore, false)
-		listener := listenDocChannels(t, database)
-		versioned := docs.NewPgVersioned(database)
-
-		tx, err := database.Pool.Begin(ctx)
-		if err != nil {
-			t.Fatalf("begin the joined transaction: %v", err)
-		}
-		defer func() { _ = tx.Rollback(ctx) }()
-		joined, ledger := docService.Join(ctx, tx)
-		defer ledger.Discard()
-		report, err := versioned.RebuildTx(joined, tx, art.ID, persistence.Version(headBefore), 0, makeDocUpdate(t, 93, "Rebuilt.\n"))
-		if err != nil {
-			t.Fatalf("rebuild in the joined transaction: %v", err)
-		}
-		if report.Head != headBefore+1 {
-			t.Fatalf("the rebuild's seed is at version %d, want %d", report.Head, headBefore+1)
-		}
-		appended, err := versioned.AppendUpdateTx(joined, tx, art.ID, makeDocUpdate(t, 94, "Appended after the rebuild.\n"), true)
-		if err != nil {
-			t.Fatalf("append after the rebuild in the joined transaction: %v", err)
-		}
-		if int64(appended) != headBefore+2 {
-			t.Fatalf("the append after the rebuild stored version %d, want %d", appended, headBefore+2)
-		}
-		if err := ledger.Commit(ctx); err != nil {
-			t.Fatalf("commit the joined transaction: %v", err)
-		}
-
-		appendedHead := headBefore + 2
-		if head := readHeadVersion(t, ctx, database, art.ID); head != appendedHead {
-			t.Fatalf("headVersion after the joined rebuild and append = %d, want the append's %d", head, appendedHead)
-		}
-		if count := storedUpdateCount(t, database, art.ID); count != 2 {
-			t.Fatalf("doc_updates holds %d rows after the rebuild and the append, want the seed and the append", count)
-		}
-		notes := listener.collect(t)
-		requireRoomState(t, "rebuild then append", readRoomState(t, database, art.ID), 1, appendedHead, false)
-		requireHeadAnnouncement(t, "rebuild then append", headPayloadsFor(t, notes, art.ID), 1, appendedHead)
-		requireRecordedRoomHead(t, "rebuild then append", database, art.ID, 1, appendedHead)
 	})
 
 	t.Run("rollback", func(t *testing.T) {

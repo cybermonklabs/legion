@@ -460,6 +460,7 @@ go_test(
         "room_server_backoff_test.go",
         "room_server_test.go",
         "room_settle_and_store_order_test.go",
+        "room_state_joined_test.go",
         "room_state_locks_test.go",
         "room_sync_lanes_test.go",
         "room_sync_test.go",
