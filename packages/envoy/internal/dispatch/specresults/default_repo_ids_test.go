@@ -2,19 +2,19 @@ package specresults
 
 import (
 	"testing"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // TestAFillNeverReplacesTheIdsASetRecordsMeanwhile: a set of a project's default repository from A
 // to B records B's ids in a transaction that holds the project's owner lock, as package api's
-// writeProjectDefaultRepository does. A fill for A that starts before the set commits waits on that
-// lock, and once the set commits it finds the project no longer defaults to A: it writes nothing,
+// writeProjectDefaultRepository does. A fill for A that starts before the set commits queues
+// behind that lock, and once the set commits it finds the project no longer defaults to A: it
 // writes nothing, so the project keeps B's ids. Without the lock, the fill read A as the default,
-// waited on the set's uncommitted row, and then replaced B's ids with A's.
+// queued behind the set's uncommitted row, and then replaced B's ids with A's.
 func TestAFillNeverReplacesTheIdsASetRecordsMeanwhile(t *testing.T) {
 	t.Parallel()
 	db := storetest.Open(t)
@@ -44,36 +44,27 @@ func TestAFillNeverReplacesTheIdsASetRecordsMeanwhile(t *testing.T) {
 		written bool
 		err     error
 	}
+	// The fill runs on a connection of its own, so the test watches that one backend queue behind
+	// the set's transaction (on the owner lock, or, without it, on the set's uncommitted row),
+	// never a count of whatever else waits.
+	conn, err := db.Pool.Acquire(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Release()
+	fillPID := conn.Conn().PgConn().PID()
 	filled := make(chan answer, 1)
 	go func() {
-		written, err := FillDefaultRepositoryIDs(ctx, db.Pool, project, first, &githubapp.RepositoryIDs{ID: 101, OwnerID: 10}, "")
+		written, err := FillDefaultRepositoryIDs(ctx, conn, project, first, &githubapp.RepositoryIDs{ID: 101, OwnerID: 10}, "")
 		filled <- answer{written, err}
 	}()
-	// The fill waits on a lock the set holds: on the owner lock, or, without it, on the set's
-	// uncommitted row. Either way a backend of this database waits on a lock before the set commits.
-	deadline := time.Now().Add(30 * time.Second)
-	for {
-		var waiting int
-		if err := db.Pool.QueryRow(ctx, `select count(*) from pg_stat_activity where datname = current_database() and wait_event_type = 'Lock'`).Scan(&waiting); err != nil {
-			t.Fatal(err)
-		}
-		if waiting > 0 {
-			break
-		}
-		select {
-		case got := <-filled:
-			t.Fatalf("the fill answered %+v before the set committed, without waiting on it", got)
-		default:
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("the fill never waited on the set within 30s")
-		}
-		time.Sleep(20 * time.Millisecond)
+	if got, early := storetest.WaitForQueuedBehind(t, set, fillPID, filled); early {
+		t.Fatalf("the fill for %s answered %+v before it queued behind the set's transaction", first, got)
 	}
 	if err := set.Commit(ctx); err != nil {
 		t.Fatal(err)
 	}
-	got := <-filled
+	got := testwait.Receive(t, "the fill's answer once the set commits", filled)
 	if got.err != nil {
 		t.Fatalf("the fill for %s: %v", first, got.err)
 	}
