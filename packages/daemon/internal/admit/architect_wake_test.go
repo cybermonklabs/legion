@@ -692,26 +692,26 @@ func TestTheTookNothingArchitectWakeCountsFromTheEntrysFirstQueueing(t *testing.
 	}
 }
 
-// The second arm wakes the controller for an architect claim that runs nothing — failed, or queued
-// with its session ended — only while no start of the root's run is the daemon's next move for it
-// (workflow.ArchitectRelaunchOf): a start a lane holds under a live lease is, and so is a start
-// queued in the last ten minutes unless it has already run against the claim and a run of it ended
-// without success. A lapsed lease, which a lane that died mid-run leaves on the row until the
-// outbox's sweep runs the row again, holds nothing, as the store's own due predicate reads it
-// (record.QueuedSupervise.Running). A queued start is the daemon's own next move: the outbox's start
-// of a failed or a queued claim relaunches it, on its kept session, or a new one once supervise's
-// Machine.forgetSession has dropped that (an architect's start asks for no new session), and a
-// controller woken now would take `fresh_session`, which discards that session. Every re-admission
-// of a closed tree makes this shape: the linger's end ends the architect's session, leaving its
-// claim queued, and the promotion queues the architect's start in the same pass that reads the
-// arms. A start in its run against the claim is still the next move: the outbox records the start
-// on the claim (claims.last_start_row) before it relaunches the claim, so a pass that reads the
-// record in that moment reads the claim failed or queued beside the start that is relaunching it,
-// whatever an earlier run of that start that waited added to its attempts.
+// The second arm wakes the controller for a failed architect claim only while no start of the
+// root's run is the daemon's next move for it (workflow.ArchitectRelaunchOf): a start a lane holds
+// under a live lease is, and so is a start queued in the last ten minutes unless it has already run
+// against the claim and a run of it ended without success. A lapsed lease, which a lane that died
+// mid-run leaves on the row until the outbox's sweep runs the row again, holds nothing, as the
+// store's own due predicate reads it (record.QueuedSupervise.Running). A queued start is the
+// daemon's own next move: the outbox's start of a failed or a queued claim relaunches it, on its
+// kept session, or a new one once supervise's Machine.forgetSession has dropped that (an
+// architect's start asks for no new session), and a controller woken now would take
+// `fresh_session`, which discards that session.
 //
-// A root waiting on a person is in the workflow, so a failed or a queued claim of it with no start
-// queued is a claim the arm names, and the reason says the root waits: the daemon queues the next
-// start of its architect only when that wait is answered (workflow.Engine.ResumeAwaitedRoot).
+// A queued claim — its session ended, kept, still holding its role — is reachable: a message to
+// it, the start the daemon sends it, wakes it (Main's ruling on INFRA-3570, 2026-12-18). So the arm
+// names a queued claim only once that wake has failed: a start of its run has run against it and
+// ended without success, refused or failed to start (workflow.RelaunchFailing). A queued claim
+// with no start queued, or only a start of an earlier run, wakes nobody.
+//
+// A root waiting on a person is in the workflow, so a failed claim of it with no start queued is a
+// claim the arm names, and the reason says the root waits: the daemon queues the next start of its
+// architect only when that wait is answered (workflow.Engine.ResumeAwaitedRoot).
 func TestTheUnreachableClaimArchitectWakeIsRaisedOnlyWhereNoQueuedStartRelaunchesTheClaim(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -739,21 +739,22 @@ func TestTheUnreachableClaimArchitectWakeIsRaisedOnlyWhereNoQueuedStartRelaunche
 	}{
 		{name: "a queued claim with a start of its run queued", state: supervise.StateQueued, queued: architectWakeGeneration,
 			why: "the queued start relaunches the queued claim on its kept session"},
-		{name: "a queued claim with no start queued", state: supervise.StateQueued, woken: true,
-			says: "no start of its run queued in the last 10m0s waits to relaunch it",
-			why:  "nothing the daemon has queued will relaunch the queued claim, which runs nothing"},
+		{name: "a queued claim with no start queued", state: supervise.StateQueued,
+			why: "a message wakes a queued claim, which holds its role: only a wake that failed tells the controller"},
 		{name: "a queued claim with a start of an earlier run queued", state: supervise.StateQueued, queued: architectWakeGeneration - 1,
-			woken: true, says: "no start of its run queued in the last 10m0s waits to relaunch it",
-			why: "a start of the run before reaches no claim of this run"},
+			why: "a message wakes a queued claim, which holds its role: only a wake that failed tells the controller"},
+		{name: "a queued claim whose own start has run against it and ended without success", state: supervise.StateQueued,
+			queued: architectWakeGeneration, ran: true, attempts: 3, woken: true,
+			says: "The start of its run has run against it and left it queued",
+			why:  "the wake failed: the start ran against the claim and ended without success, refused or failed to start"},
 		{name: "a failed claim with a start of its run queued", state: supervise.StateFailed, queued: architectWakeGeneration,
 			why: "the queued start relaunches the failed claim on its kept session"},
 		{name: "a failed claim with no start queued", state: supervise.StateFailed, woken: true,
 			says: "no start of its run queued in the last 10m0s waits to relaunch it",
 			why:  "nothing the daemon has queued will relaunch the failed claim"},
 		{name: "a queued claim of a root waiting on a person", state: supervise.StateQueued,
-			awaiting: &record.Awaiting{Ask: "ask-q", Since: seqMark(10)}, woken: true,
-			says: "The root waits on a person, and the daemon queues the next start of its architect when that wait is answered.",
-			why:  "the root is in the workflow and no start the daemon has queued relaunches the queued claim"},
+			awaiting: &record.Awaiting{Ask: "ask-q", Since: seqMark(10)},
+			why: "the answer to the wait sends the queued claim a start, which wakes it: no wake has failed"},
 		{name: "a failed claim of a root waiting on a person", state: supervise.StateFailed,
 			awaiting: &record.Awaiting{Ask: "ask-q", Since: seqMark(10)}, woken: true,
 			says: "The root waits on a person, and the daemon queues the next start of its architect when that wait is answered.",

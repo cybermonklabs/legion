@@ -207,22 +207,24 @@ func TestTheArchitectUpgradeSendsNoTaskAndRaisesNoWakeOnTheFirstPasses(t *testin
 	}
 }
 
-// A claim the fill settled that then fails, and one whose session then ends (queued, its session
-// kept, no process), each wake the project's controller once. The fill marks the first and the
-// third arm and leaves the second unmarked, because the second reports a claim that runs nothing
+// A claim the fill settled that then fails wakes the project's controller once, and one whose
+// session then ends (queued, its session kept, still holding its role) wakes nobody: a message
+// to a queued claim, the start the daemon sends it, wakes it, so it is reachable. The fill marks the
+// first and the third arm and leaves the second unmarked, because the second reports a failed claim
 // with no start of its run queued to relaunch it: the record states that plainly, no send of the
 // sweep cures it, and the reason the fill stands on does not cover it.
-func TestTheArchitectUpgradeStillWakesForAClaimThatFailsOrWhoseSessionEnded(t *testing.T) {
+func TestTheArchitectUpgradeStillWakesForAClaimThatFailsAndNotForOneWhoseSessionEnded(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name  string
 		state supervise.ClaimState
+		woken bool
 		why   string
 	}{
-		{name: "a claim that failed", state: supervise.StateFailed,
+		{name: "a claim that failed", state: supervise.StateFailed, woken: true,
 			why: "a failed architect claim of a running tree with no start of its run queued is a claim no start will reach"},
 		{name: "a claim whose session ended", state: supervise.StateQueued,
-			why: "the sweep sends a queued claim nothing, and only a start that relaunches it, such as the controller's fresh_session, starts it again"},
+			why: "a message wakes a queued claim, which holds its role: only a wake that failed tells the controller"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
@@ -237,10 +239,14 @@ func TestTheArchitectUpgradeStillWakesForAClaimThatFailsOrWhoseSessionEnded(t *t
 				applySweep(t, pool, admission, pass)
 			}
 
-			assertArchitectWakes(t, pool, root, []record.ArchitectStallArm{record.ArchitectClaimUnreachable}, tc.why)
-			marks := architectWakeMarks(t, pool, root, architectUpgradeGeneration)
-			if len(marks) != 3 {
-				t.Fatalf("the arms %s is marked told for = %v, want the fill's two and this arm: %s", root, marks, tc.why)
+			var want []record.ArchitectStallArm
+			marked := 2
+			if tc.woken {
+				want, marked = []record.ArchitectStallArm{record.ArchitectClaimUnreachable}, 3
+			}
+			assertArchitectWakes(t, pool, root, want, tc.why)
+			if marks := architectWakeMarks(t, pool, root, architectUpgradeGeneration); len(marks) != marked {
+				t.Fatalf("the arms %s is marked told for = %v, want %d, the fill's two and any arm this pass raised: %s", root, marks, marked, tc.why)
 			}
 		})
 	}
