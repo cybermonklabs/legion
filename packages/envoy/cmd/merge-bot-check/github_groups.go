@@ -296,7 +296,7 @@ func (g *groupsRun) land(ctx context.Context, l *groupsLanding, name string, spe
 	}
 	l.Checks = append([]checkRun{}, checks...)
 	// The bot's verdict on the group is the staging run's ci-ok; one it cannot find is no pass.
-	if ciOK, _ := ciOKOf(l); ciOK.Conclusion != "success" {
+	if ciOK, _ := ciOKOf(l); !runPassed(ciOK) {
 		l.Stop = fmt.Sprintf("the staging run %d's ci-ok is %q, not success", run.ID, ciOK.Conclusion)
 		return g.finish(ctx, l)
 	}
@@ -413,7 +413,7 @@ func (g *groupsRun) awaitOtherAppSuccess(ctx context.Context, p groupsPull) erro
 			return err
 		}
 		if slices.ContainsFunc(runs, func(run checkRun) bool {
-			return run.Name == "merge-bot" && run.HeadSHA == p.Head && run.App.ID != queueWriterAppID && run.Conclusion == "success"
+			return run.Name == "merge-bot" && run.HeadSHA == p.Head && run.App.ID != queueWriterAppID && runPassed(run)
 		}) {
 			return nil
 		}

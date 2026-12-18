@@ -9,6 +9,9 @@
 // explicitly named scratch repository; github-stack, there too, creates pull
 // requests, stacks, reviews and check runs, and merges them. Both refuse
 // cybermonklabs/legion.
+// success-window opens, pushes and merges pull requests and posts check runs,
+// with two tokens, only in an explicitly named scratch repository, and refuses
+// cybermonklabs/legion too.
 package main
 
 import (
@@ -34,7 +37,7 @@ type options struct {
 	repo, fromFile, record, githubAPI, day, from, sha, base, head, fault string
 	run, self                                                            int64
 	members, days, layers                                                int
-	staging                                                              bool
+	staging, keepSuccess, oldHead                                        bool
 }
 
 type result struct{ failures, unknown, summary []string }
@@ -68,7 +71,7 @@ func newSubcommand[R any](name, description string, collect func(context.Context
 	}
 }
 
-const usage = "usage: merge-bot-check <staging|github-groups|github-stack|required-set|writer|goal|private-names|untouched|failed-targets> [flags]"
+const usage = "usage: merge-bot-check <staging|github-groups|github-stack|required-set|writer|goal|private-names|untouched|success-window|failed-targets> [flags]"
 const exitHelp = "Exit status: 0 PASS, 1 FAIL, 2 invalid arguments, 3 UNKNOWN (unreadable or empty evidence)."
 
 var subcommands = []subcommand{
@@ -88,6 +91,8 @@ var subcommands = []subcommand{
 		collectPrivateNames, checkPrivateNames),
 	newSubcommand("untouched", "Checks, from ci-ok on a merge group or the merge bot's staging run, that every failed job is a test leg whose failed-target file explains it and that the group's change reaches none of its failed targets (mergebot.FindCause), so ci-ok may pass the run.\nEvidence: the run's attempt-1 jobs and steps, leaving out ci-ok's own job, the run's artifacts, each failed leg's failed-target file and the group's change, git diff from the comparison base to the tested commit.",
 		collectUntouched, checkUntouched),
+	newSubcommand("success-window", "Measures, in a scratch repository with legion's rules after the cutover, what an agent's token can do with a merge-bot success: with no merge-bot the agent's merge is refused; right after the bot's success the agent merges at once and GitHub takes it, the known limit, which the bot counts as a merge found done; on a two-layer stack the agent merges the lower layer while the bot's merge-async call is in flight, and the bot counts the upper layer if the call reads merged, or posts failure on it alone if it reads failed; after the bot's stop with a failure, and at a new head the author pushes, the agent's merge is refused.\nEvidence: each token's identity, read first (GH_TOKEN acts as the bot, App 5341240 with checks write; GH_AGENT_TOKEN as an agent, App 5341240 with no checks write); the scratch ruleset (no merge_queue rule, squash alone, required_linear_history, strict off, merge-bot from App 5341240 alone, active); each merge-bot post, each merge call with merge-bot's check runs at its head before it and the pull request after it, main before and after each case, and the merge-async result; and the time from each post to each merge.\nA known-limit merge GitHub refuses, a token of another App, or an unreadable check-run or merge read is UNKNOWN. Writes to the scratch repository. --keep-success leaves the success standing after the stop, and --old-head leaves it on an earlier head the author pushes back: a run with either must FAIL.",
+		collectSuccessWindow, checkSuccessWindow),
 }
 
 func main() {
@@ -151,6 +156,9 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		fs.StringVar(&o.base, "base", "", "the comparison base the run's targets job wrote to base.txt")
 		fs.StringVar(&o.head, "head", "HEAD", "the tested commit")
 		fs.BoolVar(&o.staging, "staging", false, "the run is the merge bot's staging dispatch, whose verdict is ci-ok (dispatch)")
+	case "success-window":
+		fs.BoolVar(&o.keepSuccess, "keep-success", false, "fault: leave the bot's success standing after after-stop's stop")
+		fs.BoolVar(&o.oldHead, "old-head", false, "fault: leave the bot's success on new-head's earlier head, which the author pushes back")
 	}
 	if err := fs.Parse(args[1:]); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -165,6 +173,21 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	if !repoName.MatchString(o.repo) {
 		_, _ = fmt.Fprintln(stderr, "--repo must name owner/repository")
 		return 2
+	}
+	if command.name == "success-window" {
+		usageError := ""
+		switch {
+		case o.keepSuccess && o.oldHead:
+			usageError = "--keep-success and --old-head each plant a fault: give at most one fault"
+		case o.fromFile != "" && (o.keepSuccess || o.oldHead):
+			usageError = "a fault applies to a live run, not to --from-file"
+		case o.fromFile == "" && (strings.EqualFold(o.repo, productionRepo) || !explicitFlag(args[1:], "repo")):
+			usageError = "success-window requires --repo naming a scratch repository, not cybermonklabs/legion"
+		}
+		if usageError != "" {
+			_, _ = fmt.Fprintln(stderr, usageError)
+			return 2
+		}
 	}
 	if command.name == "github-groups" && (o.members < 1 || o.members > 50 || o.fault == "untested-order" && o.members < 2) {
 		_, _ = fmt.Fprintln(stderr, "--members must be from 1 through 50, and at least 2 for untested-order")

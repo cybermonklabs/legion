@@ -55,6 +55,7 @@ type groupsStandIn struct {
 	titleAfter        map[int]int   // reads of #n's head checks before pr-title succeeds there; -1 never
 	titleApp          int64         // the App that posts pr-title
 	newerFailed       map[int]bool  // a newer pr-title run at #n's head failed after the success
+	foreignFails      bool          // the foreign workflow's merge-bot concludes failure
 	refuseMerge       int           // GitHub finds the pull request of this number not mergeable
 	moveMain          int           // an outside commit lands on main before the nth read after a staging push
 	mergeGroupRun     bool          // Actions lists a merge_group run in the window
@@ -243,7 +244,11 @@ func (s *groupsStandIn) runsAt(sha string, read bool) []map[string]any {
 			}
 		}
 		if s.foreign[p.number] && s.titleReads[p.number] > 1 {
-			runs = append(runs, checkRunJSON(int64(6000+p.number), "merge-bot", sha, "success", time.Now().UTC(), 15368, "github-actions"))
+			conclusion := "success"
+			if s.foreignFails {
+				conclusion = "failure"
+			}
+			runs = append(runs, checkRunJSON(int64(6000+p.number), "merge-bot", sha, conclusion, time.Now().UTC(), 15368, "github-actions"))
 		}
 	}
 	return runs

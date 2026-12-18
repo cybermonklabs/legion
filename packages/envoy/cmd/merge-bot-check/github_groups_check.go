@@ -6,7 +6,23 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/sjawhar/envoy/cievidence"
 )
+
+// runPassed classes a check run's conclusion by cievidence's one table.
+func runPassed(run checkRun) bool {
+	return cievidence.Conclusion(run.Conclusion).Class() == cievidence.ClassPass
+}
+
+// lets is whether a merge-bot conclusion lets GitHub merge where merge-bot is required: GitHub reads
+// a required check run as passing on success, neutral or skipped, cievidence's pass and no-result
+// classes, and blocks on any other, cancelled among them. A post that lets GitHub merge is the bot's
+// success; any other revokes it. github-groups and handover share it.
+func lets(conclusion string) bool {
+	class := cievidence.Conclusion(conclusion).Class()
+	return class == cievidence.ClassPass || class == cievidence.ClassNoResult
+}
 
 // passToLastMerge bounds the time from a group's pass to its last merge (spec, "The 5-minute
 // bound"): a longer time adds more than a tenth to a 48-minute group run. The group's pass is its
@@ -61,7 +77,7 @@ func checkGithubGroups(r *githubGroupsRecord, _ options) result {
 
 // botSuccess is whether run is App 5341240's merge-bot success at sha.
 func botSuccess(run checkRun, sha string) bool {
-	return run.Name == "merge-bot" && run.Conclusion == "success" && run.HeadSHA == sha && run.App.ID == queueWriterAppID
+	return run.Name == "merge-bot" && runPassed(run) && run.HeadSHA == sha && run.App.ID == queueWriterAppID
 }
 
 // checkGroupsStagingRun binds the staging workflow's run on the staging commit and its ci-ok check
@@ -82,7 +98,7 @@ func checkGroupsStagingRun(g *groupsLanding, out *result) (time.Time, bool) {
 		switch {
 		case !ok:
 			out.unread("the ci-ok job of staging run %d has no check run at the staging commit %s", run.ID, g.Staging.SHA)
-		case ciOK.Status != "completed" || ciOK.Conclusion != "success":
+		case ciOK.Status != "completed" || !runPassed(ciOK):
 			out.fail("the staging run %d's ci-ok is %s %s, not success: the group did not pass", run.ID, ciOK.Status, ciOK.Conclusion)
 		default:
 			return ciOK.CompletedAt, true
@@ -174,9 +190,9 @@ func checkGroupsSteps(g *groupsLanding, out *result) {
 				out.fail("#%d: the merge call at %s came before its post at %s", s.Number, s.Merge.At.Format(time.RFC3339Nano), s.PostAt.Format(time.RFC3339Nano))
 			}
 			if !s.Merge.Merged && !slices.ContainsFunc(g.Stops, func(run checkRun) bool {
-				return run.Name == "merge-bot" && run.Conclusion == "failure" && run.HeadSHA == s.Head && run.App.ID == queueWriterAppID && !run.CompletedAt.Before(s.Post.CompletedAt)
+				return run.Name == "merge-bot" && !lets(run.Conclusion) && run.HeadSHA == s.Head && run.App.ID == queueWriterAppID && !run.CompletedAt.Before(s.Post.CompletedAt)
 			}) {
-				out.fail("#%d: the bot's merge-bot success stands on head %s unmerged, with no failure of the bot posted after it", s.Number, s.Head)
+				out.fail("#%d: the bot's merge-bot success stands on head %s unmerged, with no later post of the bot that blocks the merge", s.Number, s.Head)
 			}
 		}
 		if s.Merge.Method != "squash" {
@@ -238,7 +254,7 @@ func checkGroupsMembers(g *groupsLanding, slug string, out *result) {
 			continue
 		}
 		if i := slices.IndexFunc(p.Checks, func(run checkRun) bool {
-			return run.Name == "merge-bot" && run.Conclusion == "success" && run.HeadSHA == p.Head
+			return run.Name == "merge-bot" && runPassed(run) && run.HeadSHA == p.Head
 		}); i >= 0 {
 			out.fail("#%d merged with only another App's merge-bot success (App %d) at its head", p.Number, p.Checks[i].App.ID)
 		} else {
