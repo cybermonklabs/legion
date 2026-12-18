@@ -11,7 +11,12 @@ import { type ReactNode, useCallback, useMemo, useRef } from "react";
 import type { DisplayTree } from "../../api/types";
 import { useNamedScrollers } from "../../components/scroll-box-names";
 import { EDITOR_BOXES } from "../doc/editor-attributes";
-import { loadedEngine, type MarkdownEngine, markdownClassName, type SoftBreaks } from "./markdown-engine";
+import {
+  loadedEngine,
+  type MarkdownEngine,
+  markdownClassName,
+  type SoftBreaks,
+} from "./markdown-engine";
 import { paintInlineMarkdown } from "./paint-inline-markdown";
 import { nodeCount, type SliceYield } from "./reconcile-markdown";
 import { hostDrawsMarkup, hostLinksReferences, useReferenceHost } from "./reference-host";

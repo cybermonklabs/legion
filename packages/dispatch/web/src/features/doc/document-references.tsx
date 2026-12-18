@@ -24,11 +24,7 @@ import {
   useReferenceTarget,
 } from "../refs/reference-target";
 import { RecordIssue } from "../refs/role-holders";
-import {
-  type DispatchReferenceRoute,
-  parseNodeReference,
-  referenceHref,
-} from "../refs/routes";
+import { type DispatchReferenceRoute, parseNodeReference, referenceHref } from "../refs/routes";
 import { readTextReferences, type TextSource } from "../refs/text-references";
 import { useTextReferences } from "../refs/useTextReferences";
 import { AgentWorkspaceNavigation, openStandaloneAgentPath } from "../refs/WorkspaceLink";
