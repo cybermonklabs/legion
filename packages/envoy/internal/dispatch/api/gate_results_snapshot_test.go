@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 // gateHeadOf is the head of pull request number of acme/widgets in the twelve-head rig: #70's is
@@ -144,6 +145,36 @@ func TestTheGateAnswersAsTheListingDid(t *testing.T) {
 				t.Fatalf("the gate answers %+v (%v); want read, failing %v, as the listing of the same run answered", got, err, row.failing)
 			}
 		})
+	}
+}
+
+// TestTheSnapshotsResultIsTheAskedHeadsOwnDerivedResult: the gate's read at #70's head derives
+// c1's pass from the snapshot's success. That result names no check run, yet its id is a derived
+// result's (ciResultIDPrefix) and the one its `ci` names, so derivedAtAnotherHead counts it at the
+// asked head, where c1's pass stands and names it, and reads it as another head's result at a head
+// whose own run derived a pass of its own.
+func TestTheSnapshotsResultIsTheAskedHeadsOwnDerivedResult(t *testing.T) {
+	t.Parallel()
+	r := newGateRig(t, ciEachHeadVerification)
+	evidence := &ciSnapshotEvidence{repo: r.repo, checks: mergebot.SnapshotChecks{Head: headCommit, Successful: []string{mergebot.CIOKCheck, "go-checks"}}}
+	body, _, _, err := r.served.readIssueChecks(t.Context(), r.issue, headCommit, evidence, nil)
+	if err != nil || len(body.Checks) != 1 || body.Checks[0].CI == nil || len(body.Checks[0].Results) != 1 {
+		t.Fatalf("the gate's read at #70's head answers %+v (%v); want c1 with its ci and one derived result", body.Checks, err)
+	}
+	c1 := body.Checks[0]
+	derived := c1.Results[0]
+	if !strings.HasPrefix(derived.ID, ciResultIDPrefix) || derived.ID != c1.CI.Result || derived.Verdict != "pass" {
+		t.Fatalf("c1's result from the snapshot is %q, a %s, and its ci names %q; want a derived result's id, the one its ci names, of a pass",
+			derived.ID, derived.Verdict, c1.CI.Result)
+	}
+	if derivedAtAnotherHead(derived, c1.CI) {
+		t.Errorf("derivedAtAnotherHead reads %q as another head's result at the head that derived it", derived.ID)
+	}
+	if another := (&model.CheckCI{State: derived.Verdict, Result: ciResultIDPrefix + "81"}); !derivedAtAnotherHead(derived, another) {
+		t.Errorf("derivedAtAnotherHead counts %q at a head whose own run derived %q; want it read as another head's result", derived.ID, another.Result)
+	}
+	if c1.PassStands.Answer != model.PassStandsYes || !slices.Equal(c1.PassStands.Results, []string{derived.ID}) {
+		t.Errorf("c1's pass at #70's head is %+v; want yes, naming %q", c1.PassStands, derived.ID)
 	}
 }
 
