@@ -323,6 +323,19 @@ func TestGithubStackFromChangedPass(t *testing.T) {
 			stackSet(r, 15368, "group", "posts", 1, "check", "app", "id")
 			stackSet(r, "failure", "group", "posts", 2, "check", "conclusion")
 		}, nil, 1, []string{"layer #44's merge-bot at 7fed8b6ea2479290fb43ad90b8d1e425b39bfdec is merge-bot success from App 15368", "layer #45's merge-bot at 7b1943c28b86fc1880afacebd1ba6191af4312b6 is merge-bot failure from App 5341240"}},
+		{"a layer post after a read of the tested main, not the plain squash", func(r map[string]any) {
+			stackSet(r, "9e912699fe48a2cd47264225fed164d082ba2d2b", "group", "main_reads", 2, "sha")
+		}, nil, 1, []string{"layer #44's merge-bot followed a read of main at 9e912699fe48a2cd47264225fed164d082ba2d2b, not 36d9d9361030030e44bef9eb82df33f38e53a1f7"}},
+		{"the plain post after its merge call", func(r map[string]any) { stackSet(r, "2026-12-18T03:50:53.000Z", "group", "posts", 0, "posted_at") }, nil, 1, []string{"plain pull request #43's merge-bot at bae2f672250cab3933c6832ad03a6b5a16989696 was posted at 2026-12-18T03:50:53Z, not before its merge call"}},
+		{"no read of main before the plain post", func(r map[string]any) {
+			stackDrop(r, 0, "group", "main_reads")
+			stackDrop(r, 0, "group", "main_reads")
+		}, nil, 3, []string{"no read of main before plain pull request #43's merge-bot"}},
+		{"a second merge-async call on the top layer", func(r map[string]any) {
+			stackSet(r, append(stackValue(r, "writes").([]any),
+				map[string]any{"method": "PUT", "path": "/repos/cybermonklabs/merge-queue-spike/pulls/45/merge-async", "at": "2026-12-18T03:51:03Z", "http_status": 202},
+			), "writes")
+		}, nil, 1, []string{"the record holds 2 merge-async calls on the top layer #45, not 1"}},
 		{"a plain merge at another head with another method", func(r map[string]any) {
 			stackSetAll(r, map[string]any{"sha": "7fed8b6ea2479290fb43ad90b8d1e425b39bfdec", "merge_method": "rebase"}, "group", "plain_merge")
 		}, nil, 1, []string{"the plain merge of #43 named sha 7fed8b6ea2479290fb43ad90b8d1e425b39bfdec and merge_method \"rebase\""}},
