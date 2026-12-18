@@ -152,14 +152,16 @@ func TestARouteAwaitingItsV2RouteCarriesDeprecationAndLinksV2(t *testing.T) {
 // A /api/v1 write that a layer answers before reading its body, whose body runs past the route's
 // limit, is answered 413 in place of that layer's answer (the drain, api/body_drain.go), and that
 // 413 is a /api/v1 answer: it carries Deprecation, the Link to its successor and,
-// while the end is ahead, Sunset (R3.1, R3.4). The query's NUL is refused before any credential is
-// read, so the write needs no store.
+// while the end is ahead, Sunset (R3.1, R3.4). The caller is one the route's caller gate admits,
+// which answers a caller it refuses before any other layer, and the query's NUL is refused before
+// anything reads a row, so the write needs no store.
 func TestAV1AnswerTheDrainReplacesCarriesItsDeprecationSuccessorAndSunset(t *testing.T) {
 	t.Parallel()
 	now := testAPIV1End.Add(-24 * time.Hour)
 	handler := apiV1EndRouter(t, nil, testAPIV1End, &now)
 	request := httptest.NewRequest(http.MethodPost, "http://dispatch.test/api/v1/issues/CORE-1/comments?q=%00", bytes.NewReader(make([]byte, 2<<20)))
 	request.Header.Set("Content-Type", "application/json")
+	request.Header.Set("X-Dispatch-User", "alice")
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, request)
 	requireCodedRefusal(t, "a /api/v1 write past its body limit", response, http.StatusRequestEntityTooLarge, "REQUEST_TOO_LARGE")
