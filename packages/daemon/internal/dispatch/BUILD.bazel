@@ -122,7 +122,9 @@ exports_files(
 )
 
 # Files the tests of other packages read, each named in the data of that test: the api package's
-# fence guard (daemonClientWriteRoutes) parses the client for each write route it calls.
+# daemonClientWriteRoutes parses the client for each write route it calls, in
+# TestEveryWriteRouteIsBehindTheFence and TestARaiseRefusesEachDaemonRouteBeforeItCommits (api_test)
+# and TestNoDaemonRouteWritesOutsideAFencedTransaction (api_source_guards_test).
 # keep
 exports_files(
     [

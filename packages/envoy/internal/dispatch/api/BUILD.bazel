@@ -2041,6 +2041,12 @@ go_test(
         # manifests, Bun version, patches); the bun_checkout tool publishes node_modules.
         "//packages/contracts:srcs",  # keep
         "//packages/contracts:testdata/approval-readers.json",  # keep
+        # daemonClientWriteRoutes parses the daemon's client (daemonClientSource) for the write
+        # routes it calls: TestEveryWriteRouteIsBehindTheFence and
+        # TestARaiseRefusesEachDaemonRouteBeforeItCommits run here (api_group1_test and
+        # api_group2_test inherit this data), TestNoDaemonRouteWritesOutsideAFencedTransaction in
+        # api_source_guards_test.
+        "//packages/daemon/internal/dispatch:client.go",  # keep
         "//packages/dispatch:e2e/fixtures/acme-1098-premortem.json",  # keep
         "//packages/dispatch:web/src/features/refs/ReferencedBy.tsx",  # keep
         # The Go source the tests read: the cipher-refgen below parses the broker's packages,
@@ -2562,8 +2568,10 @@ go_test_part(
     data = [
         ":commands_go_srcs",
         "//packages/contracts:testdata/approval-readers.json",
-        # TestNoDaemonRouteWritesOutsideAFencedTransaction parses the daemon's client
-        # (daemonClientSource) for the write routes it calls.
+        # daemonClientWriteRoutes parses the daemon's client (daemonClientSource) for the write
+        # routes it calls: TestNoDaemonRouteWritesOutsideAFencedTransaction runs here,
+        # TestEveryWriteRouteIsBehindTheFence and TestARaiseRefusesEachDaemonRouteBeforeItCommits in
+        # api_test.
         "//packages/daemon/internal/dispatch:client.go",
         "//packages/envoy:tree",
     ],
