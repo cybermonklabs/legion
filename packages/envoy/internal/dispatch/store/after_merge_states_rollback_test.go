@@ -35,8 +35,8 @@ var afterMergeStatesObjects = []string{
 // runAfterMergeStatesDownByStatement runs 20261125125702_after_merge_states.down.sql on store's
 // database as `psql -v ON_ERROR_STOP=1 -f` runs a file with autocommit: each statement on its own,
 // each its own transaction, stopping at the first that fails. It answers that statement's error.
-// Sending the whole file in one Exec would run it as one implicit transaction, which an operator's
-// psql run does not.
+// Sending the whole file in one Exec would run it as one implicit transaction, which psql with
+// autocommit, run without --single-transaction, does not.
 func runAfterMergeStatesDownByStatement(t *testing.T, store *Store) error {
 	t.Helper()
 	down, err := migrationFiles.ReadFile("migrations/20261125125702_after_merge_states.down.sql")

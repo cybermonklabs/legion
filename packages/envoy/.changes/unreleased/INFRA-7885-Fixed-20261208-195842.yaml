@@ -6,8 +6,8 @@ body: |-
   remain intact. A successful rollback removes the same objects and version as before, so the
   next boot of a release that carries the migration applies it again. It refuses, changing
   nothing, while `schema_migrations` still records 20261203080541, 20261203074732 or
-  20261203074731, the later migrations that build on `deploys`: dropping `deploys` under them left
-  their versions recorded without their columns, which no boot put back.
+  20261203074731, the later migrations that build on `deploys`: dropping `deploys` under the last
+  two left their versions recorded without their columns, which no boot put back.
 time: 2026-12-08T19:58:42Z
 custom:
     Issue: INFRA-7885

@@ -9,8 +9,9 @@
 --
 -- It refuses, changing nothing, while schema_migrations records 20261203074731, 20261203074732 or
 -- 20261203080541. Each builds on deploys, and each .up.sql prints its own rollback, which runs
--- first, newest first. Dropping deploys under them would drop their columns and indexes with it
--- and leave their versions recorded, so no boot would put those back.
+-- first, newest first. Under 20261203080541, drop table deploys fails on pull_request_deploys'
+-- foreign key; under the other two it would drop the columns and indexes they add to deploys and
+-- leave their versions recorded, so no boot would put those back.
 do $$
 declare
 	later text;
