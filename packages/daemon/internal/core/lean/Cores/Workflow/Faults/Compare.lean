@@ -348,7 +348,7 @@ def settleAttestationsMovedBack (st : Stepping) : Stepping := Id.run do
   for t in settled.tasks do
     let (ti, _) := taskIndex st.s.tasks t.id
     let (_, ready) := joinInputs settled.tasks t
-    if !implements t && !onMainByOwnPullRequest t && ready &&
+    if !implements t && !onMain t && ready &&
         (t.state == TaskPassed || t.state == TaskRunning && t.wait == "" && !t.joinBlocked) &&
         !joinedCurrent settled.tasks t then
       st := rejoinAttester st ti
@@ -360,10 +360,10 @@ def settleAttestationsMovedBack (st : Stepping) : Stepping := Id.run do
     if row.completed == 0 && (row.decision.state != DecisionApproved || row.decision.person) then
       continue
     let rejected := row.verdict == VerdictFail || row.decision.state == DecisionChangesRequested
-    if !implements t && !onMainByOwnPullRequest t && (rejected || !joinedCurrent settled.tasks t) then
+    if !implements t && !onMain t && (rejected || !joinedCurrent settled.tasks t) then
       st := rejoinAttester st ti
       continue
-    if step.phase == Reviewing && !onMainByOwnPullRequest t &&
+    if step.phase == Reviewing && !onMain t &&
         !(row.decision.state == DecisionApproved && row.decision.head == t.pullHead) then
       continue
     let (word, writer) := handoffOf step.phase
@@ -384,7 +384,7 @@ def pullRequestEventMovedBack (s : State) («at» : Core.Time) (p : PullRequestE
   if !found || standing (s.tasks.getD ti default) != Implementing then
     return (st.s, [])
   let t := s.tasks.getD ti default
-  if onMainByOwnPullRequest t && stepsPassed t then
+  if onMain t && stepsPassed t then
     return (st.s, [])
   let row := rowAt s.rows t.id (rolePlace t Implementer) Implementer
   if row.commit == "" && row.record == "" then

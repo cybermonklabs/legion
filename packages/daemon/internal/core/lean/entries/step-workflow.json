@@ -5366,6 +5366,16 @@
       "name": "Workflow.Faults.SilentRound.facts",
       "module": "Cores.Workflow.Faults.SilentRound",
       "test": "TestLean_Faults_SilentRound_facts"
+    },
+    {
+      "name": "Workflow.Faults.OnMainOutside.revocable_rule",
+      "module": "Cores.Workflow.Faults.OnMainOutside",
+      "test": "TestLean_Faults_OnMainOutside_revocable_rule"
+    },
+    {
+      "name": "Workflow.Faults.OnMainOutside.facts",
+      "module": "Cores.Workflow.Faults.OnMainOutside",
+      "test": "TestLean_Faults_OnMainOutside_facts"
     }
   ],
   "faults": [
@@ -7055,6 +7065,16 @@
       "test": "TestLean_Faults_SilentRound_refutes_open",
       "valid": "Workflow.Faults.SilentRound.controls",
       "valid_test": "TestLean_Faults_SilentRound_controls"
+    },
+    {
+      "id": "on-main-outside-own-pull-request-returns",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.OnMainOutside",
+      "refutes": "Workflow.Faults.OnMainOutside.revocable_rule",
+      "witness": "Workflow.Faults.OnMainOutside.refutes",
+      "test": "TestLean_Faults_OnMainOutside_refutes",
+      "valid": "Workflow.Faults.OnMainOutside.controls",
+      "valid_test": "TestLean_Faults_OnMainOutside_controls"
     }
   ]
 }

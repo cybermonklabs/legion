@@ -70,6 +70,7 @@ import Cores.Workflow.Faults.MergedReturns
 import Cores.Workflow.Faults.MergedRejection
 import Cores.Workflow.Faults.MergedStands
 import Cores.Workflow.Faults.SilentRound
+import Cores.Workflow.Faults.OnMainOutside
 import Cores.Workflow.Faults.OnMainRefusalSpends
 import Cores.Workflow.DoneOnly
 import Cores.Workflow.DoneOnlyWalk

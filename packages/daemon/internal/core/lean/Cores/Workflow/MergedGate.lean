@@ -57,14 +57,14 @@ def StandsMergedAtGate (gate : Stepping → Nat → Bool × Stepping) : Prop :=
 
 /-- The copy's gate lets a task whose own pull request merged to main through. -/
 theorem mergeAttested_stands : StandsMergedAtGate mergeAttested := fun st ti hm ho =>
-  (gate_iff st ti).2 (by unfold GateOpensAt GateOpen; exact ⟨ho, Or.inl hm⟩)
+  (gate_iff st ti).2 (by unfold GateOpensAt GateOpen; exact ⟨ho, Or.inl (onMain_of_own hm)⟩)
 
 /-- Every other case of the gate is as it was: for a task whose own pull request did not merge to main (it is open,
 closed, or merged into another issue's branch), the gate opens exactly where each other task is done or stands as on
 main and the task's attestation is complete; and wherever the gate is read, its stepping is the rounds, then the task's
 ancestry read, whatever the task's pull request. -/
 theorem gate_frame (st : Stepping) (ti : Nat)
-    (hm : onMainByOwnPullRequest ((finishAttested st).s.tasks.getD ti default) = false) :
+    (hm : onMain ((finishAttested st).s.tasks.getD ti default) = false) :
     ((mergeAttested st ti).1 = true ↔
       (∀ u ∈ (finishAttested st).s.tasks, u.id ≠ ((finishAttested st).s.tasks.getD ti default).id →
         inputDone u = true) ∧
@@ -124,7 +124,7 @@ theorem merged_never_waits (x : Stepping) (j : Nat) (c : Handoff) (n : Notice) (
   obtain ⟨hid, hpull⟩ := finishAttested_pull x j
   have hg : GateOpensAt x j := by
     unfold GateOpensAt GateOpen
-    refine ⟨?_, Or.inl (hpull.trans hm)⟩
+    refine ⟨?_, Or.inl (onMain_of_own (hpull.trans hm))⟩
     rw [hid]
     exact finishAttested_others x _ ho
   have hf : (passAttested x j).1 = false := by

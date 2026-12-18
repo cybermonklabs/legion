@@ -423,7 +423,7 @@ def tellReviewerOnce (st : Stepping) (t : Task) (row : Row) (other : Nat) (kind 
 
 It writes only evidence; what a rejection that returns nothing tells the reviewer is `rejectionTell`. -/
 def rejectedAttestation (st : Stepping) (t : Task) (row : Row) : Bool × Stepping := Id.run do
-  if onMainByOwnPullRequest t then
+  if onMain t then
     return (false, st)
   if implements t then
     return (true, st)
@@ -460,7 +460,7 @@ of 2026-12-17 22:48Z ((i)(b), (iii), (iv)) and 22:52Z: `t`'s own pull request me
 rejection fails is on main by its own pull request, tells that the failure is main's; a linked pull request's
 rejection where `t`'s own row holds no decision tells that it names no task; anything else tells nothing. -/
 def rejectionTell (s : State) (t : Task) (row : Row) (other : Nat) : Option (String × List String) := Id.run do
-  if onMainByOwnPullRequest t then
+  if onMain t then
     return some (ToldFailureOnMain, [t.id])
   if implements t then
     return none

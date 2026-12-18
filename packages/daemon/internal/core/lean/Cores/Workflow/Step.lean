@@ -468,7 +468,7 @@ def settleAttestations (st : Stepping) : Stepping := Id.run do
     let (_, ready) := joinInputs settled.tasks t
     -- A task whose own pull request merged to main stands as on main: a stale join does not rejoin it (LEGION
     -- 2026-12-17 22:52Z, INFRA-3570: no step changes such a task except to close it).
-    if !implements t && !onMainByOwnPullRequest t && ready &&
+    if !implements t && !onMain t && ready &&
         (t.state == TaskPassed || t.state == TaskRunning && t.wait == "" && !t.joinBlocked) &&
         !joinedCurrent settled.tasks t then
       st := rejoinAttester st ti
@@ -482,11 +482,11 @@ def settleAttestations (st : Stepping) : Stepping := Id.run do
     if row.completed == 0 && (row.decision.state != DecisionApproved || row.decision.person) then
       continue
     let rejected := row.verdict == VerdictFail || row.decision.state == DecisionChangesRequested
-    if !implements t && !onMainByOwnPullRequest t && (rejected || !joinedCurrent settled.tasks t) then
+    if !implements t && !onMain t && (rejected || !joinedCurrent settled.tasks t) then
       st := rejoinAttester st ti
       continue
     -- A merged task's wait is not held for its review either: it moves on, and its gate opens on its own merge.
-    if step.phase == Reviewing && !onMainByOwnPullRequest t &&
+    if step.phase == Reviewing && !onMain t &&
         !(row.decision.state == DecisionApproved && row.decision.head == t.pullHead) then
       continue
     let (word, writer) := handoffOf step.phase
@@ -508,7 +508,7 @@ def pullRequestEvent (s : State) («at» : Core.Time) (p : PullRequestEvent) : S
   let t := s.tasks.getD ti default
   -- A passed task whose own pull request merged to main stands as on main: its own pull request's event moves nothing
   -- (LEGION 2026-12-17 22:52Z, INFRA-3570: no step changes such a task except to close it).
-  if onMainByOwnPullRequest t && stepsPassed t then
+  if onMain t && stepsPassed t then
     return (st.s, [])
   let row := rowAt s.rows t.id (rolePlace t Implementer) Implementer
   if row.commit == "" && row.record == "" then
@@ -895,7 +895,7 @@ head's read stands and lacks an input (`readLacksInput`, LEGION's decisions of 2
 implements and cannot be read, no run of it at its place standing in the current generation (`unreadable`, LEGION's
 decisions of 2026-12-17 06:33Z for a passed task and 08:05Z at the merge's gate). INFRA-3570. -/
 def returnsLacking (s : State) (t : Task) : Bool :=
-  s.attests && !s.lingers && !onMainByOwnPullRequest t &&
+  s.attests && !s.lingers && !onMain t &&
     (t.state == TaskPassed || t.state == TaskRunning && t.wait == WaitAttestation && merges t) &&
     (readLacksInput s t || implements t && unreadable s t)
 
@@ -904,7 +904,7 @@ runs again): the plan attests, the tree does not linger, `t`'s own pull request 
 main and holds no task), `t` passed, implements nothing, and cannot be read (`unreadable`; LEGION's decision of
 2026-12-17 08:05Z). INFRA-3570. -/
 def rejoinsUnread (s : State) (t : Task) : Bool :=
-  s.attests && !s.lingers && !onMainByOwnPullRequest t && t.state == TaskPassed && !implements t && unreadable s t
+  s.attests && !s.lingers && !onMain t && t.state == TaskPassed && !implements t && unreadable s t
 
 /-- Go's `lackingWhy`: what the return of `t` carries to its implementer, its own head as the one that failed, as the
 task `u` the stepping holds of its id. -/

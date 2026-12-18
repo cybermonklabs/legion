@@ -56,12 +56,20 @@ def onMainByOwnPullRequest (t : Task) : Bool :=
 /-- Go's `onMain`: `t`'s work is already on main, by either way R7 names ("it merged by itself, or a person merged it
 outside Legion's merge"): its own pull request merged to main (`onMainByOwnPullRequest`), or its last passed head is an
 ancestor of the head of the issue's base branch (`passedHeadOnMain`, the fact the loader reads with each task from the
-engine's ancestry read). LEGION's decision of 2026-12-18 00:51Z: one per-task fact in one place, which `revocable`,
+engine's ancestry read). LEGION's decision of 2026-12-18 00:51Z: one per-task fact in one place, read by `revocable`,
 `standsOnMain`, `onMainFailure`, `ownOnMainFailure`, the merge's gate, the settle's rejoins and holds, the late review,
-`returnsLacking` and `rejoinsUnread` all read. A squash merge leaves the passed head off main, so the merged own pull
-request counts on its own. -/
+`returnsLacking` and `rejoinsUnread`. A squash merge leaves the passed head off main, so the merged own pull request
+counts on its own. The gate reads it because `revocable` does: once a task's work is on main no failure of an attester
+returns it, so holding it at its gate for an attestation that can change nothing is a wait with no effect (LEGION,
+2026-12-18 03:00Z). The merge that a move takes is still the task's own (`takesMergeAtMove`). -/
 def onMain (t : Task) : Bool :=
   onMainByOwnPullRequest t || t.passedHeadOnMain
+
+/-- A task whose own pull request merged to main is on main. -/
+theorem onMain_of_own {t : Task} (h : onMainByOwnPullRequest t = true) : onMain t = true := by
+  unfold onMain
+  rw [h]
+  rfl
 
 /-- Go's `revocable`: an input a failure sends back to its last implementation step: its steps passed (passed,
 verifying or done) and its work is not on main (`onMain`, LEGION 2026-12-18 00:51Z; a merge into another issue's branch
@@ -410,12 +418,12 @@ def attestationsKept (s : State) (t : Task) (row : Row) (entry : Run) (r : Repor
 
 /-- Go's `onMainFailure`: the failure names at least one task (`failed`, the tasks `attestationReport` settles on: the
 tasks the report names, or the one input of a failure that names none) and every task it names is on main by its own
-pull request (`onMainByOwnPullRequest`), an implementing task failed by its own tester or reviewer included. Such a
+pull request (`onMain`), an implementing task failed by its own tester or reviewer included. Such a
 failure is main's: no return can take that work back, so the report is refused (FAILED_INPUTS_ON_MAIN), recording
 nothing. LEGION's decision of 2026-12-17 22:48Z (INFRA-3570, (i)(a)): any failure that names only merged work is
 refused, whatever the evidence the report would keep (rows 7 and 8 of the model-coverage report). -/
 def onMainFailure (s : State) (failed : List String) : Bool :=
-  !failed.isEmpty && failed.all fun id => onMainByOwnPullRequest (taskOf s.tasks id).1
+  !failed.isEmpty && failed.all fun id => onMain (taskOf s.tasks id).1
 
 /-- The current report `r` would send `t` back: a test or step that fails, or, where `t` stands at its review, the
 reviewer's row requests changes on `t`'s own pull request, which rejects the round (`pullRound`). -/
@@ -429,7 +437,7 @@ a failure that would send it back is refused, whether or not the plan attests an
 LEGION confirmed on 2026-12-18 00:00Z that this holds for an integration task whose failure names inputs not merged:
 their work is on main through the merged task's head, so R7's refusal applies as written. -/
 def ownOnMainFailure (t : Task) (row : Row) (r : Report) : Bool :=
-  onMainByOwnPullRequest t && returnsTask t row r
+  onMain t && returnsTask t row r
 
 /-- The current report `r` is the completion of `t`'s implementation while `t`'s pull request, as the state holds it,
 lets no implementation move (`letsImplementationMove`: open, or merged other than into another issue's branch): it is
@@ -517,7 +525,7 @@ def tellLateReview (st : Stepping) (ti : Nat) (entry : Int64) (carried : Handoff
     let (input, _) := taskOf st.s.tasks id
     let place := lastImplementation input
     -- An input on main by its own pull request was never returned: its worker hears nothing (LEGION 22:48Z, (i)(b)).
-    if place == 0 || onMainByOwnPullRequest input then
+    if place == 0 || onMain input then
       continue
     let role := (stepAt input place).1.role
     let (run, ok) := lastRunOfRole st.s.runs id role
@@ -604,13 +612,13 @@ def tellInputHead (st : Stepping) (input source verdict head : String) : Steppin
                 why := inputHeadWords input st.s.issue verdict head source id } }).2
   return st
 
-/-- Go's `standsOnMain`: `t`'s steps passed and its own pull request merged to main (`onMainByOwnPullRequest`; a merge
+/-- Go's `standsOnMain`: `t`'s steps passed and its own pull request merged to main (`onMain`; a merge
 into another issue's branch is none, spec v105), whoever merged it. Its work is on main: no return can bring an input
 its head lacks (`revocable` is false), and it holds no task that needs it nor the merge's gate (`inputDone`), so the
 issue reaches verifying, whose checks raise a defect of main's. It is done only as any task is, through
 `finishAttested` (LEGION's decision of 2026-12-16 22:42Z, INFRA-3570). -/
 def standsOnMain (t : Task) : Bool :=
-  stepsPassed t && onMainByOwnPullRequest t
+  stepsPassed t && onMain t
 
 /-- Go's `inputDone`: `need` holds no task that needs it, nor the merge's gate: it is done or verifying, or stands as on
 main (`standsOnMain`). -/
@@ -799,7 +807,7 @@ complete is made done, and the ancestry read T's attestation waits for is asked 
 so the read is asked wherever the gate is read, also where another task is not done and keeps the gate shut. Model
 first: LEGION ruled on 2026-12-15 (22:33Z) that the code follows doc.go here; the Go (`attest.go` `mergeAttested`)
 follows this copy. Where each other task is done or stands as on main, the gate opens on the task's own coverage, or
-where its own pull request merged to main (`onMainByOwnPullRequest`): such a task stands as merged at its gate, also
+where its own pull request merged to main (`onMain`): such a task stands as merged at its gate, also
 where the read of its own head lacks an input or no read of it stands, so its merge, the merge already made, moves the
 issue to verifying (LEGION's decision of 2026-12-17 04:13Z, the spec's R7 and R24 at v104; "to main" at v105). -/
 def mergeAttested (st : Stepping) (ti : Nat) : Bool × Stepping := Id.run do
@@ -809,7 +817,7 @@ def mergeAttested (st : Stepping) (ti : Nat) : Bool × Stepping := Id.run do
   for u in st.s.tasks do
     if u.id != t.id && !inputDone u then
       return (false, st)
-  return ((onMainByOwnPullRequest t || (passedHeadCurrent t && inputsDone st.s.tasks t && joinedCurrent st.s.tasks t &&
+  return ((onMain t || (passedHeadCurrent t && inputsDone st.s.tasks t && joinedCurrent st.s.tasks t &&
     taskAttested st.s t.id && attesterCovered st.s t && containsAttestationHeads st.s t)), st)
 
 /-- Go's `waitAttestation`: the task waits for its attestation. It withdraws the starts still owed at its place and

@@ -995,14 +995,14 @@ no fail: no step changes such a task except to close it (LEGION 2026-12-17 22:52
 def Failed : Prop :=
   (Case.stands s r = Testing ∨ Case.stands s r = StepPhase) ∧ r.verdict = VerdictFail ∨
   Case.stands s r = Reviewing ∧ (RoundRules.roundRule s (Case.task s r) (completedRow s t r) t).1 = .roundRejected ∧
-    onMainByOwnPullRequest (Case.task s r) = false
+    onMain (Case.task s r) = false
 
 /-- LEGION's rule of 2026-12-17 22:52Z and its decision (iii) of 22:48Z: the review round of a task whose own pull
 request merged to main is rejected (a linked pull request's request for changes, the own one's being refused before):
 nothing returns, and the reviewer is told once. -/
 def MergedRejected : Prop :=
   Case.stands s r = Reviewing ∧ (RoundRules.roundRule s (Case.task s r) (completedRow s t r) t).1 = .roundRejected ∧
-    onMainByOwnPullRequest (Case.task s r) = true
+    onMain (Case.task s r) = true
 
 /-- Group 4, rule 3: a merger's completion that serves no run repeats one its receipt says was taken. -/
 def RepeatsReceipt : Prop :=
@@ -2362,20 +2362,20 @@ theorem approveAttestation_off {st : Stepping} {t : Task} {row : Row} (h : st.s.
   simp [attestedInputs_off h]
 
 theorem rejectedAttestation_off {st : Stepping} {t : Task} {row : Row} (h : st.s.attests = false)
-    (hm : onMainByOwnPullRequest t = false) : rejectedAttestation st t row = (true, st) := by
+    (hm : onMain t = false) : rejectedAttestation st t row = (true, st) := by
   unfold rejectedAttestation
   simp [attestedInputs_off h, hm]
 
 /-- On a plan that does not attest, the review round of a task whose own pull request merged to main returns nothing
 (LEGION 2026-12-17 22:52Z). -/
-theorem rejectedAttestation_merged {st : Stepping} {t : Task} {row : Row} (hm : onMainByOwnPullRequest t = true) :
+theorem rejectedAttestation_merged {st : Stepping} {t : Task} {row : Row} (hm : onMain t = true) :
     rejectedAttestation st t row = (false, st) := by
   unfold rejectedAttestation
   simp [hm]
 
 theorem settleRound_rejected {st : Stepping} {ti : Nat} {row : Row} {before : Round} {at' : Core.Time} {c : Handoff}
     {n : Notice} {w : StepRecord} (h : st.s.attests = false)
-    (hm : onMainByOwnPullRequest (st.s.tasks.getD ti default) = false)
+    (hm : onMain (st.s.tasks.getD ti default) = false)
     (hr : (reviewRound st.s (st.s.tasks.getD ti default) row at').outcome = .roundRejected) :
     settleRound st ti row before at' c n w =
       returnWork st ti 0 c (reviewRound st.s (st.s.tasks.getD ti default) row at').body n w := by
@@ -2386,7 +2386,7 @@ theorem settleRound_rejected {st : Stepping} {ti : Nat} {row : Row} {before : Ro
 /-- The review round of a task whose own pull request merged to main, rejected, tells the reviewer what
 `rejectionTell` says, moves nothing, and opens the round (LEGION 2026-12-17 22:48Z (iii), 22:52Z, 23:07Z). -/
 theorem settleRound_mergedRejected {st : Stepping} {ti : Nat} {row : Row} {before : Round} {at' : Core.Time}
-    {c : Handoff} {n : Notice} {w : StepRecord} (hm : onMainByOwnPullRequest (st.s.tasks.getD ti default) = true)
+    {c : Handoff} {n : Notice} {w : StepRecord} (hm : onMain (st.s.tasks.getD ti default) = true)
     (hr : (reviewRound st.s (st.s.tasks.getD ti default) row at').outcome = .roundRejected) :
     settleRound st ti row before at' c n w =
       openRound (tellRejection st (st.s.tasks.getD ti default) row
@@ -3433,7 +3433,7 @@ theorem clause_still (hv : Valid s r) (ha : s.attests = false) (hs : Still s t r
       cases h : (RoundRules.roundRule s (Case.task s r) (completedRow s t r) t).1
       · rfl
       · exact absurd (Or.inr (Or.inr (Or.inr (Or.inr ⟨hV, h⟩)))) hnp
-      · cases hm : onMainByOwnPullRequest (Case.task s r)
+      · cases hm : onMain (Case.task s r)
         · exact absurd (Or.inr ⟨hV, h, hm⟩) hnf
         · exact absurd ⟨hV, h, hm⟩ hnm
       · exact absurd ⟨hV, h⟩ hns
@@ -7703,28 +7703,28 @@ theorem keepAttestations_line (st : Stepping) (ti : Nat) (r : Report) (kept : Li
         (joinedOf ((keepEvidence st kept).s.tasks.getD ti default) r)).getD ti default).line = _
     rw [putTask, getD_set_self_proof (by rw [hE]; exact hi), joinedOf_line, hE]
 
-theorem joinedOf_onMain (u : Task) (r : Report) : onMainByOwnPullRequest (joinedOf u r) = onMainByOwnPullRequest u := by
+theorem joinedOf_onMain (u : Task) (r : Report) : onMain (joinedOf u r) = onMain u := by
   unfold joinedOf
-  refine forIn_yields (fun x : Task => onMainByOwnPullRequest x = onMainByOwnPullRequest u) _ ?_ r.read.inputs _ rfl
+  refine forIn_yields (fun x : Task => onMain x = onMain u) _ ?_ r.read.inputs _ rfl
   intro _ x hx
   dsimp only
   split <;> exact ⟨_, rfl, hx⟩
 
 theorem keepAttestations_onMain (st : Stepping) (ti : Nat) (r : Report) (kept : List Attestation)
     (hi : ti < st.s.tasks.length) :
-    onMainByOwnPullRequest ((keepAttestations st ti r kept).s.tasks.getD ti default) =
-      onMainByOwnPullRequest (st.s.tasks.getD ti default) := by
+    onMain ((keepAttestations st ti r kept).s.tasks.getD ti default) =
+      onMain (st.s.tasks.getD ti default) := by
   have hE := (keepEvidence_only st kept).1
   rw [keepAttestations_eq]
   split
   · rw [hE]
-  · show onMainByOwnPullRequest ((putTask (keepEvidence st kept).s.tasks ti
+  · show onMain ((putTask (keepEvidence st kept).s.tasks ti
         (joinedOf ((keepEvidence st kept).s.tasks.getD ti default) r)).getD ti default) = _
     rw [putTask, getD_set_self_proof (by rw [hE]; exact hi), joinedOf_onMain, hE]
 
 /-- The task the review round reads stands on main by its own pull request as the report's task does. -/
 theorem reviewTask_onMain (hv : Valid s r) (ha : s.attests = true) :
-    onMainByOwnPullRequest (reviewTask s t r) = onMainByOwnPullRequest (Case.task s r) := by
+    onMain (reviewTask s t r) = onMain (Case.task s r) := by
   obtain ⟨hlt, _⟩ := hv.found
   unfold reviewTask
   rw [takenSt_attests hv.2 ha]
@@ -7940,7 +7940,7 @@ theorem stillAttest_of_still (hv : Valid s r) (ha : s.attests = true) (hs : Stil
       cases h : (RoundRules.roundRule s (Case.task s r) (completedRow s t r) t).1
       · rfl
       · exact absurd (Or.inr (Or.inr (Or.inr (Or.inr ⟨hV, h⟩)))) hnp
-      · cases hm : onMainByOwnPullRequest (Case.task s r)
+      · cases hm : onMain (Case.task s r)
         · exact absurd (Or.inr ⟨hV, h, hm⟩) hnf
         · exact absurd ⟨hV, h, hm⟩ hnm
       · exact absurd ⟨hV, h⟩ hns
@@ -9708,13 +9708,13 @@ whose own pull request did not merge to main (LEGION 2026-12-17 22:52Z). -/
 def Failed : Prop :=
   (stands s r = Testing ∨ stands s r = StepPhase) ∧ r.verdict = VerdictFail ∨
   stands s r = Reviewing ∧ (RoundRules.roundRule s (task s r) (completedRow s t r) t).1 = .roundRejected ∧
-    onMainByOwnPullRequest (task s r) = false
+    onMain (task s r) = false
 
 /-- LEGION 2026-12-17 22:52Z and 22:48Z (iii): the review round rejected for a task whose own pull request merged to
 main. -/
 def MergedRejected : Prop :=
   stands s r = Reviewing ∧ (RoundRules.roundRule s (task s r) (completedRow s t r) t).1 = .roundRejected ∧
-    onMainByOwnPullRequest (task s r) = true
+    onMain (task s r) = true
 
 /-- Rule 3 (doc.go:433-436): the merger's newest receipt at r.Commit is of s.Generation and the task r.Task names stands
 at verifying. -/

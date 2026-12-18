@@ -508,6 +508,7 @@ MODULES = {
         "Cores.Workflow.Faults.MootAnyBy",
         "Cores.Workflow.Faults.MootUnentered",
         "Cores.Workflow.Faults.OnMainHolds",
+        "Cores.Workflow.Faults.OnMainOutside",
         "Cores.Workflow.Faults.OnMainRefusalSpends",
         "Cores.Workflow.Faults.OpenOnResend",
         "Cores.Workflow.Faults.OpenTwice",
@@ -789,6 +790,9 @@ MODULES = {
     ],
     "Cores.Workflow.Faults.OnMainHolds": [
         "Cores.Workflow.LackingRules",
+    ],
+    "Cores.Workflow.Faults.OnMainOutside": [
+        "Cores.Workflow.Proofs",
     ],
     "Cores.Workflow.Faults.OnMainRefusalSpends": [
         "Cores.Workflow.Witnesses.RevokeInputs",

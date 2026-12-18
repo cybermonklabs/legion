@@ -1876,3 +1876,25 @@ func TestLean_Faults_SilentRound_controls(t *testing.T) {
 func TestLean_Faults_SilentRound_refutes_open(t *testing.T) {
 	faultsSilentRound.Check(t, "Workflow.Faults.SilentRound.refutes_open")
 }
+
+var faultsOnMainOutside = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.OnMainOutside",
+	"Workflow.Faults.OnMainOutside.revocable_rule",
+	"Workflow.Faults.OnMainOutside.facts",
+	"Workflow.Faults.OnMainOutside.controls",
+	"Workflow.Faults.OnMainOutside.refutes")
+
+func TestLean_Faults_OnMainOutside_revocable_rule(t *testing.T) {
+	faultsOnMainOutside.Check(t, "Workflow.Faults.OnMainOutside.revocable_rule")
+}
+
+func TestLean_Faults_OnMainOutside_facts(t *testing.T) {
+	faultsOnMainOutside.Check(t, "Workflow.Faults.OnMainOutside.facts")
+}
+
+func TestLean_Faults_OnMainOutside_controls(t *testing.T) {
+	faultsOnMainOutside.Check(t, "Workflow.Faults.OnMainOutside.controls")
+}
+
+func TestLean_Faults_OnMainOutside_refutes(t *testing.T) {
+	faultsOnMainOutside.Check(t, "Workflow.Faults.OnMainOutside.refutes")
+}
