@@ -159,14 +159,14 @@ export function useFollowLatest({
 
   // Whether any part of the newest card is in the visible band is read from that card itself,
   // through an IntersectionObserver: the browser reports a crossing of the band's edge off the
-  // scroll path, so a scroll costs no layout read (`ConversationTab.test.tsx` holds a scroll to
-  // none). The band the docked composer covers is no part of the screen here - a card under the
-  // composer is a card the reader cannot see - so the observer is built with that band taken off
-  // its root (`composerBand`), and built again when the band moves (the composer growing with a
-  // hint or a reply chip, or a resize that docks it elsewhere) or when another card becomes the
-  // newest, which a change of the list's children says. Only a resize reads the band again: it is
-  // the composer's, which no change of the list moves, and reading it forces a layout of the
-  // whole page, which a list drawn a few cards at a time would pay at every step.
+  // scroll path, so a scroll costs no layout read. The band the docked composer covers is no part
+  // of the screen here - a card under the composer is a card the reader cannot see - so the
+  // observer is built with that band taken off its root (`composerBand`), and built again when the
+  // band moves (the composer growing with a hint or a reply chip, or a resize that docks it
+  // elsewhere) or when another card becomes the newest, which a change of the list's children
+  // says. Only a resize reads the band again: it is the composer's, which no change of the list
+  // moves, and reading it forces a layout of the whole page, which a list drawn a few cards at a
+  // time would pay at every step.
   useEffect(() => {
     // Nothing is watched while the caller is not live: a hidden tab draws no pill.
     if (turnList === null || !enabled) {

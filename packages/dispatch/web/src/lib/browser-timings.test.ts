@@ -1011,12 +1011,12 @@ test.each(["before the visit starts", "while the watch is running"] as const)(
   }
 );
 
-// The Inbox's Reply rows (`/?type=reply`, also reached from `/replies`) can draw their first row
-// twice, and Chromium can deliver the first paint's Element Timing entry after the row is drawn
-// again, with `element` null, because its element is no longer connected. A mark of the redraw
-// overstates the first screen, so the mark keeps the paint of the first eligible row, whether a
-// frame of the watcher found the first row or the row was added after the watcher's frame
-// callback and painted before its next one.
+// The Inbox's Comment and Message rows (`/?type=comment,message`, also reached from `/replies`)
+// can draw their first row twice, and Chromium can deliver the first paint's Element Timing entry
+// after the row is drawn again, with `element` null, because its element is no longer connected.
+// A mark of the redraw overstates the first screen, so the mark keeps the paint of the first
+// eligible row, whether a frame of the watcher found the first row or the row was added after the
+// watcher's frame callback and painted before its next one.
 test.each(["on the page when the visit starts", "added after a frame callback"] as const)(
   "an Inbox first screen whose first row, %s, is drawn again before Chromium reports it keeps the first paint",
   async (first) => {

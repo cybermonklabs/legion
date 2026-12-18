@@ -79,12 +79,12 @@ func deployWriterOf(actor model.Actor) model.Actor {
 	return actor.Recorded()
 }
 
-func (s *server) deployRepository(value string) (string, error) {
+func deployRepository(value string) (string, error) {
 	owner, repo, err := refs.ParseGitHubRepo(value)
 	if err != nil {
 		return "", errorf(apicode.DeployInput, "repo must be owner/repo")
 	}
-	return s.deps.Renames.Canonical(strings.ToLower(owner + "/" + repo)), nil
+	return strings.ToLower(owner + "/" + repo), nil
 }
 
 // createDeploy is POST /api/v1/deploys: the record recordDeploy makes of the body, answered
@@ -102,7 +102,7 @@ func (s *server) createDeploy(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, apicode.DeployInput, err.Error())
 		return
 	}
-	deploy, created, err := s.recordDeploy(r.Context(), actor, input)
+	deploy, created, err := s.recordDeploy(r, actor, input)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -118,7 +118,7 @@ func (s *server) createDeployV2(w http.ResponseWriter, r *http.Request) {
 		s.writeAuthenticationError(w, r, err)
 		return
 	}
-	deploy, created, err := s.recordDeploy(r.Context(), actor, v2Body[deployInput](r))
+	deploy, created, err := s.recordDeploy(r, actor, v2Body[deployInput](r))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -141,8 +141,9 @@ func deployStatus(created bool) int {
 // image_digest or config_fingerprint it does not take, 400 DEPLOY_COMMIT_UNKNOWN where GitHub proves
 // the repository holds no such commit, and 409 DEPLOY_NOT_NEWEST for a deploy older than the
 // program's current one, or a generation below the program's newest.
-func (s *server) recordDeploy(ctx context.Context, actor model.Actor, input deployInput) (displaymodel.Deploy, bool, error) {
-	repo, err := s.deployRepository(input.Repo)
+func (s *server) recordDeploy(r *http.Request, actor model.Actor, input deployInput) (displaymodel.Deploy, bool, error) {
+	ctx := r.Context()
+	repo, err := deployRepository(input.Repo)
 	if err != nil {
 		return displaymodel.Deploy{}, false, err
 	}
@@ -154,6 +155,10 @@ func (s *server) recordDeploy(ctx context.Context, actor model.Actor, input depl
 	}
 	if input.ImageDigest != nil && !deployImageDigest.MatchString(*input.ImageDigest) {
 		return displaymodel.Deploy{}, false, errorf(apicode.DeployInput, "image_digest must be sha256: and 64 lowercase hexadecimal characters")
+	}
+	warnOfALoneCR(r, "url", input.URL)
+	if input.ConfigFingerprint != nil {
+		warnOfALoneCR(r, "config_fingerprint", *input.ConfigFingerprint)
 	}
 	if input.ConfigFingerprint != nil && !validDeployFingerprint(*input.ConfigFingerprint) {
 		return displaymodel.Deploy{}, false, errorf(apicode.DeployInput, "config_fingerprint must be 1 to %d characters", deployFingerprintMax)
@@ -184,6 +189,13 @@ func (s *server) recordDeploy(ctx context.Context, actor model.Actor, input depl
 	})
 	if late := (*delivery.DeployNotNewest)(nil); errors.As(err, &late) {
 		return displaymodel.Deploy{}, false, errorf(apicode.DeployNotNewest, "%s", late.Error())
+	}
+	if created {
+		// A new deploy owes its deploy.recorded events, which the fan-out worker appends on the
+		// issues that hold a live check of the program after this answer (delivery.RunDeployFanOut),
+		// so the answer cannot name who the write reaches. A build named again records nothing
+		// and owes no event.
+		partialWriteRecipients(ctx)
 	}
 	return deploy, created, err
 }
@@ -220,7 +232,7 @@ func (s *server) listDeploysV2(w http.ResponseWriter, r *http.Request) {
 // currentDeploysIn answers the repository value names, as Dispatch stores it (deployRepository),
 // and each of its programs' current deploy, ordered by program.
 func (s *server) currentDeploysIn(ctx context.Context, value string) (string, []displaymodel.Deploy, error) {
-	repo, err := s.deployRepository(value)
+	repo, err := deployRepository(value)
 	if err != nil {
 		return "", nil, err
 	}
@@ -269,6 +281,10 @@ func (c *comparisonReader) withLiveDeploy(ctx context.Context, check displaymode
 		compared.deployReason = "read_failed"
 		return compared
 	}
+	var commitRepo *string
+	if scope := ciRepoScope(check); scope != "" {
+		repo, commitRepo = &scope, &scope
+	}
 	if c.deploys == nil {
 		c.deploys = map[string]currentDeploysAnswer{}
 	}
@@ -288,7 +304,9 @@ func (c *comparisonReader) withLiveDeploy(ctx context.Context, check displaymode
 	for _, deploy := range answer.deploys {
 		if deploy.Program == compared.program {
 			compared.deploy = &displaymodel.CheckDeploy{Program: deploy.Program, Commit: deploy.Commit, DeployedAt: deploy.DeployedAt}
-			compared.deployHolds = c.commitStands(ctx, check, compared, displaymodel.CheckResult{CommitSHA: deploy.Commit, CheckIssueKey: check.IssueKey})
+			compared.deployHolds = c.commitStands(ctx, check, compared, displaymodel.CheckResult{
+				CommitSHA: deploy.Commit, CheckIssueKey: check.IssueKey, CommitRepo: commitRepo,
+			})
 			return compared
 		}
 	}

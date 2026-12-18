@@ -14,9 +14,12 @@
  * definition's four columns, and up to a typed block's opening indentation. A missing prefix stops
  * the stripping for a lazy continuation. Only spaces and tabs count as indentation; four columns
  * make indented code, which that parser leaves alone. Under four, it judges the rest of the line
- * up to its LF, trailing whitespace included, so it refuses `:::` then spaces on any line. A
- * paragraph's first line starts in the tree where its text does, past its containers' prefixes
- * and its indentation, so the parser reads that line from there.
+ * up to its LF, trailing whitespace included, so it refuses `:::` then spaces on any line; a typed
+ * block's opening that spaces or tabs end is that opening to it (`ParseTypedDirectiveOpen`), as it
+ * is to the browser's tokenizer (./directive-container), so inside `maxDirectiveNesting` typed
+ * blocks it refuses that opening as it refuses the opening that nothing follows. A paragraph's
+ * first line starts in the tree where its text does, past its containers' prefixes and its
+ * indentation, so the parser reads that line from there.
  *
  * Its paragraph reading (pmdoc `paragraphDirectiveReason`) refuses a typed block's opening that
  * continues the paragraph, at any indentation: a later line's text past its containers' prefixes
@@ -43,14 +46,27 @@
  * the reader gives, count into the view's text. They read the judged lines, and the enclosing
  * containers' prefixes on their opening lines, with all of a list marker's spacing, once per
  * document, not a document prefix and not the rest of an opening line.
+ *
+ * `firstRefusedParagraphLine` walks a tree remark parsed and asks that reader of each of its
+ * paragraphs. It is the strict reader's paragraph-line pass (`rejectUnsupportedDirectiveSyntax` in
+ * ./block-schema.ts) and its search for a typed block's opening past the typed nesting bound
+ * (`typedNestingBoundRefusal` in ./strict-typed-refusals.ts).
  */
 
-import type { LineFeedText } from "./line-feeds.js";
+import { type LineFeedText, lineFeedText, lineNumber } from "./line-feeds.js";
 
-interface MarkdownContainer {
+/** A node of the tree remark parsed, as this module reads it. Its positions are the tree's own
+ *  offsets, which count into the source remark parsed. */
+interface MarkdownNode {
   readonly type: string;
-  readonly children?: readonly MarkdownContainer[];
-  readonly position?: { readonly start?: { readonly line?: number; readonly offset?: number } };
+  readonly children?: readonly MarkdownNode[];
+  /** A list item's task state: a boolean where it holds a checkbox
+   *  (mdast-util-gfm-task-list-item). */
+  readonly checked?: boolean | null;
+  readonly position?: {
+    readonly start?: { readonly line?: number; readonly offset?: number };
+    readonly end?: { readonly offset?: number };
+  };
 }
 
 /** A position in a line of the text, with a zero-based, tab-expanded column. A partially
@@ -193,7 +209,7 @@ function listContent(text: string, marker: Cursor): Cursor {
  *  tree's own offsets. */
 function containerOf(
   source: LineFeedText,
-  node: MarkdownContainer,
+  node: MarkdownNode,
   outer: readonly Container[]
 ): Container | null {
   const nodeStart = node.position?.start;
@@ -241,8 +257,8 @@ function containerOf(
  *  a long opening line costs nothing for each paragraph inside the container. */
 function containersOf(
   source: LineFeedText,
-  built: Map<MarkdownContainer, Container | null>,
-  ancestors: readonly MarkdownContainer[]
+  built: Map<MarkdownNode, Container | null>,
+  ancestors: readonly MarkdownNode[]
 ): Container[] {
   const containers: Container[] = [];
   for (const node of ancestors) {
@@ -260,13 +276,29 @@ function containersOf(
  *  in it stands (`paragraphTypedOpening` in packages/envoy/internal/dispatch/pmdoc/directive.go). */
 export const TYPED_OPENING = /^:::[A-Za-z0-9_-]+\{[^\u2028\u2029]*\}$/;
 
+/** A typed block's opening line (`TYPED_OPENING`) that spaces or tabs end, the opening in its first
+ *  group. Go's block parser reads the opening alone (`ParseTypedDirectiveOpen` in
+ *  packages/envoy/internal/dispatch/pmdoc/directive.go), as the browser's directive tokenizer
+ *  does (./directive-container), and so does its paragraph reading (`typedOpeningReason`); its
+ *  browser reading does not. */
+const TYPED_OPENING_THEN_BLANKS = new RegExp(`^(${TYPED_OPENING.source.slice(1, -1)})[ \\t]+$`);
+
+/** A typed block's opening line as Go's block parser reads one (`ParseTypedDirectiveOpen` in
+ *  packages/envoy/internal/dispatch/pmdoc/directive.go): a run of three or more colons, a name,
+ *  then braces that end the line but for spaces or tabs after them. Go makes a typed block of no
+ *  other line: a bare `:::name` is a malformed directive to it. Unlike `TYPED_OPENING`, the run
+ *  may be longer than three colons, as it is for a typed block that holds typed blocks. */
+export const TYPED_BLOCK_OPENING = /^:{3,}[A-Za-z0-9_-]+\{[^\n\r]*\}[ \t]*$/;
+
 /** Go's paragraph reading of a later line: the refusal of a typed block's opening written from
  *  `from` to `end` in `text`, the line past its containers' prefixes and its indentation, up to
- *  its end in the paragraph. */
+ *  its end in the paragraph, judged and quoted without the spaces and tabs that end it. Go keeps
+ *  those of every line of a paragraph but its last (`paragraphLineEnd`), and they end an opening
+ *  as nothing at all, so a line with them is refused as the same line without them is. */
 function typedOpeningReason(text: string, from: number, end: number): string | undefined {
-  // The pattern opens with three colons, so a line that does not can match it nowhere.
+  // Both patterns open with three colons, so a line that does not can match them nowhere.
   if (!text.startsWith(":::", from)) return undefined;
-  const written = text.slice(from, end);
+  const written = text.slice(from, end).replace(TYPED_OPENING_THEN_BLANKS, "$1");
   if (!TYPED_OPENING.test(written)) return undefined;
   return `${JSON.stringify(written)} continues a paragraph, so it is the paragraph's text rather than a typed block: a typed block opens on a line of its own, indented less than four columns past the lines around it; put it in code to write it as text`;
 }
@@ -346,7 +378,7 @@ interface ParagraphLines {
   /** The paragraph's end offset in the tree. */
   readonly end: number;
   /** The nodes around the paragraph, outermost first. */
-  readonly ancestors: readonly MarkdownContainer[];
+  readonly ancestors: readonly MarkdownNode[];
   /** Whether the paragraph opens with a checkbox: whether it is a task item's first paragraph. */
   readonly opensWithCheckbox: boolean;
   /** How many typed blocks stand around the paragraph. */
@@ -360,8 +392,11 @@ interface LineRefusal {
 }
 
 /** The reader of the paragraphs of one document, whose LF view is `source`: it gives the first
- *  line of a paragraph, in document order, that Go refuses, or undefined where Go reads each of
- *  its lines as the paragraph's text. `lineReason` is the refusal of a line's text past the
+ *  line of a paragraph, in document order, that Go refuses for a reason `counts` takes, or
+ *  undefined where Go reads each of its lines as the paragraph's text or refuses it for a reason
+ *  `counts` does not take. A line's reason is that of the first of its readings that refuses it, in
+ *  Go's order; the reader goes on past a line whose reason `counts` does not take, and asks that
+ *  line none of its later readings. `lineReason` is the refusal of a line's text past the
  *  whitespace it opens with, inside a count of typed blocks, or undefined where the line is text
  *  (block-schema's `unsupportedDirectiveReason`). The block parser's reading asks it at the
  *  paragraph's count of typed blocks, and the browser's at none, since the browser's parser reads
@@ -369,18 +404,25 @@ interface LineRefusal {
  *  the first time it judges a later line of a paragraph under that node, and keeps it for every
  *  later paragraph under it, so it serves the paragraphs of the one tree remark parsed from
  *  `source`. */
-export function paragraphLineReader(
+function paragraphLineReader(
   source: LineFeedText,
-  lineReason: (line: string, directives: number) => string | undefined
+  lineReason: (line: string, directives: number) => string | undefined,
+  counts: (reason: string) => boolean
 ): (paragraph: ParagraphLines) => LineRefusal | undefined {
   const { text } = source;
-  const built = new Map<MarkdownContainer, Container | null>();
+  const built = new Map<MarkdownNode, Container | null>();
   return (paragraph) => {
     const { ancestors, opensWithCheckbox, directives } = paragraph;
     const start = source.at(paragraph.start);
     const paragraphEnd = source.at(paragraph.end);
     const judges: LineJudges = {
-      blockParser: (line) => lineReason(line, directives),
+      // `TYPED_OPENING_THEN_BLANKS` opens with three colons, so a line that does not can match it
+      // nowhere.
+      blockParser: (line) =>
+        lineReason(
+          line.startsWith(":::") ? line.replace(TYPED_OPENING_THEN_BLANKS, "$1") : line,
+          directives
+        ),
       browser: (line) => lineReason(line, 0),
     };
     // A task item's first paragraph starts on the line under its checkbox exactly when an LF
@@ -409,8 +451,64 @@ export function paragraphLineReader(
       } else if (!opensWithCheckbox) {
         reason = firstLineReason(text, offset, paragraphEnd, judges);
       }
-      if (reason !== undefined) return { offset, reason };
+      if (reason !== undefined && counts(reason)) return { offset, reason };
     }
     return undefined;
   };
+}
+
+/**
+ * The first paragraph line of `tree`, in document order, that Go refuses for a reason `counts`
+ * takes, as the strict reader names it: `line <n>: ` then the reason, or undefined where Go reads
+ * each paragraph line of `tree` as text or refuses it for a reason `counts` does not take. Left
+ * out, `counts` takes every reason, so the first refused line is named. `tree` is the tree remark
+ * parsed from `markdown`, and `lineReason` is the refusal of a line's text that
+ * `paragraphLineReader` takes.
+ *
+ * It builds the LF view of `markdown` and the reader of its paragraphs once, and asks that reader
+ * once of each paragraph of `tree`, with the paragraph's start and end offsets, the nodes around it
+ * from the root down, the count of container directives around it, and whether it is a task item's
+ * first paragraph, the one that opens with a checkbox. n is the line of the view that holds the
+ * refused line's start (`lineNumber` of ./line-feeds.ts), counted from that offset for the named
+ * line alone, so it does not depend on the task-list extension's line numbers and costs one scan
+ * of a document prefix at most.
+ */
+export function firstRefusedParagraphLine(
+  tree: MarkdownNode,
+  markdown: string,
+  lineReason: (line: string, directives: number) => string | undefined,
+  counts: (reason: string) => boolean = () => true
+): string | undefined {
+  const source = lineFeedText(markdown);
+  const refusalOf = paragraphLineReader(source, lineReason, counts);
+  const ancestors: MarkdownNode[] = [];
+  const visit = (
+    node: MarkdownNode,
+    directives: number,
+    opensWithCheckbox: boolean
+  ): string | undefined => {
+    const start = node.position?.start?.offset;
+    const end = node.position?.end?.offset;
+    if (node.type === "paragraph" && start !== undefined && end !== undefined) {
+      const refusal = refusalOf({ start, end, ancestors, opensWithCheckbox, directives });
+      if (refusal !== undefined) {
+        return `line ${lineNumber(source.text, refusal.offset)}: ${refusal.reason}`;
+      }
+    }
+    const inner = node.type === "containerDirective" ? directives + 1 : directives;
+    // A task item's first paragraph holds its checkbox (mdast-util-gfm-task-list-item).
+    const checkboxParagraph =
+      typeof node.checked === "boolean"
+        ? node.children?.find((child) => child.type === "paragraph")
+        : undefined;
+    ancestors.push(node);
+    for (const child of node.children ?? []) {
+      const refusal = visit(child, inner, child === checkboxParagraph);
+      // Once a line is refused nothing pops `ancestors`, which nothing reads again.
+      if (refusal !== undefined) return refusal;
+    }
+    ancestors.pop();
+    return undefined;
+  };
+  return visit(tree, 0, false);
 }

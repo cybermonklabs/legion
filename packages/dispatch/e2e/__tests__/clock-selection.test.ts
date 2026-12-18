@@ -1,5 +1,6 @@
-/** The wall-clock file a Playwright command names, read as `e2e/playwright.config.ts` reads it
- *  before it refuses such a command (`e2e/configurations.ts`'s `clockFileOnCommandLine`).
+/** The timing file a Playwright command names without the project that runs it, and its kind,
+ *  read as `e2e/playwright.config.ts` reads them before it refuses such a command
+ *  (`e2e/configurations.ts`'s `timingFileWithoutProject`).
  *
  *  Both directions cost a reader something, and only one of them is loud. A command the reader
  *  misses runs no row of the file the person named - for example, Playwright answers "No tests
@@ -28,37 +29,57 @@
  */
 import { describe, expect, test } from "bun:test";
 
-import { clockFileOnCommandLine, clockSpecPattern } from "../configurations";
+import {
+  clockSpecPattern,
+  type TimingFile,
+  timingFileWithoutProject,
+  viewAckTimingSpecPattern,
+} from "../configurations";
 import { optionValueClasses } from "../playwright-argv";
 import { playwrightArgv } from "./playwright-listing";
 
 const clockFile = "e2e/heavy-bodies.e2e.ts";
 
-const refused: readonly { title: string; argv: readonly string[]; answer: string }[] = [
+/** The answer for `file`, a wall-clock file named with no project. */
+function wallClock(file: string): TimingFile {
+  return { file, kind: "wall-clock" };
+}
+
+const refused: readonly { title: string; argv: readonly string[]; answer: TimingFile }[] = [
   {
     title: "the path of a wall-clock spec, which is what a person copies out of the suite",
     argv: playwrightArgv("e2e/heavy-bodies.e2e.ts"),
-    answer: "e2e/heavy-bodies.e2e.ts",
+    answer: wallClock("e2e/heavy-bodies.e2e.ts"),
   },
   {
     title: "that spec's bare name, which Playwright matches against the whole path",
     argv: playwrightArgv("heavy-bodies"),
-    answer: "heavy-bodies",
+    answer: wallClock("heavy-bodies"),
   },
   {
     title: "one row of a wall-clock spec, named by its file and line",
     argv: playwrightArgv("e2e/heavy-bodies.e2e.ts:245"),
-    answer: "e2e/heavy-bodies.e2e.ts:245",
+    answer: wallClock("e2e/heavy-bodies.e2e.ts:245"),
   },
   {
     title: "the other wall-clock spec, which `chromium-alone` alone runs",
     argv: playwrightArgv("e2e/nested-directive.e2e.ts"),
-    answer: "e2e/nested-directive.e2e.ts",
+    answer: wallClock("e2e/nested-directive.e2e.ts"),
+  },
+  {
+    title: "the on-demand view timing file without its project",
+    argv: playwrightArgv("e2e/issue-page-view-ack.e2e.ts"),
+    answer: { file: "e2e/issue-page-view-ack.e2e.ts", kind: "view-switch" },
+  },
+  {
+    title: "the on-demand view timing file with a CI clock project",
+    argv: playwrightArgv("--project=chromium-alone", "e2e/issue-page-view-ack.e2e.ts"),
+    answer: { file: "e2e/issue-page-view-ack.e2e.ts", kind: "view-switch" },
   },
   {
     title: "an option's own value standing between the command word and the filter",
     argv: playwrightArgv("--repeat-each", "2", "heavy-bodies"),
-    answer: "heavy-bodies",
+    answer: wallClock("heavy-bodies"),
   },
   {
     // The dash token is not the seed: an optional-value option leaves a token that begins with
@@ -66,7 +87,7 @@ const refused: readonly { title: string; argv: readonly string[]; answer: string
     // flag of its own, so the path behind it is a file this command does name.
     title: "a wall-clock file behind `--shuffle --headed`, whose dash token is no seed",
     argv: playwrightArgv("--shuffle", "--headed", "e2e/heavy-bodies.e2e.ts"),
-    answer: "e2e/heavy-bodies.e2e.ts",
+    answer: wallClock("e2e/heavy-bodies.e2e.ts"),
   },
   {
     // `--ui` here is `--grep`'s value and no mode: a required-value option takes the token after
@@ -78,7 +99,7 @@ const refused: readonly { title: string; argv: readonly string[]; answer: string
     // exists to replace.
     title: "a wall-clock file where the `--ui` before it is `--grep`'s value",
     argv: playwrightArgv("--grep", "--ui", "e2e/heavy-bodies.e2e.ts"),
-    answer: "e2e/heavy-bodies.e2e.ts",
+    answer: wallClock("e2e/heavy-bodies.e2e.ts"),
   },
   {
     // The scan stops at the `--`, so the `--ui` behind it is no carve-out; Playwright reads it as
@@ -88,7 +109,7 @@ const refused: readonly { title: string; argv: readonly string[]; answer: string
     // arguments are regular expressions matching test files.`
     title: "a wall-clock file whose only `--ui` stands behind the `--` separator",
     argv: playwrightArgv("e2e/heavy-bodies.e2e.ts", "--", "--ui"),
-    answer: "e2e/heavy-bodies.e2e.ts",
+    answer: wallClock("e2e/heavy-bodies.e2e.ts"),
   },
   {
     // The `--` is `--grep`'s own value, so it is no separator and the scan goes on past it to the
@@ -101,7 +122,7 @@ const refused: readonly { title: string; argv: readonly string[]; answer: string
     // tests found` above `Total: 0 tests in 0 files`.
     title: "a wall-clock file after a `--` that is `--grep`'s value and no separator",
     argv: playwrightArgv("--grep", "--", "e2e/heavy-bodies.e2e.ts"),
-    answer: "e2e/heavy-bodies.e2e.ts",
+    answer: wallClock("e2e/heavy-bodies.e2e.ts"),
   },
   {
     // `-x-` is `-x --` to commander, so every token after it is a filter, the `--ui` too, and the
@@ -109,7 +130,7 @@ const refused: readonly { title: string; argv: readonly string[]; answer: string
     // project the run selects holds the file (`e2e/playwright-argv.ts`).
     title: "a wall-clock file after the `--` that `-x-` ends in, where a `--ui` is a filter",
     argv: playwrightArgv("-x-", "--ui", "e2e/heavy-bodies.e2e.ts"),
-    answer: "e2e/heavy-bodies.e2e.ts",
+    answer: wallClock("e2e/heavy-bodies.e2e.ts"),
   },
 ];
 
@@ -163,6 +184,10 @@ const allowed: readonly { title: string; argv: readonly string[] }[] = [
     argv: playwrightArgv("--project", "chromium-alone", "e2e/heavy-bodies.e2e.ts"),
   },
   {
+    title: "the on-demand view timing file with its own project",
+    argv: playwrightArgv("--project=chromium-view-ack-timing", "e2e/issue-page-view-ack.e2e.ts"),
+  },
+  {
     title: "a directory, which names no wall-clock file",
     argv: playwrightArgv("e2e/"),
   },
@@ -193,7 +218,7 @@ const allowed: readonly { title: string; argv: readonly string[] }[] = [
   {
     // `--ui-port` takes the token after it, so the port is read as its value either way: what
     // this row holds is the carve-out, read inside the scan and before the `valuesTakenAt` step
-    // (`clockFileOnCommandLine`, e2e/configurations.ts). Driven at this head, `--list --ui-port
+    // (`timingFileWithoutProject`, e2e/configurations.ts). Driven at this head, `--list --ui-port
     // 0 e2e/heavy-bodies.e2e.ts` is not refused: it printed `Listening on
     // http://localhost:29092` and held the port open until a 45-second `timeout` killed it,
     // exit 124.
@@ -257,7 +282,7 @@ const allowed: readonly { title: string; argv: readonly string[] }[] = [
 describe("the command lines the configuration refuses", () => {
   for (const row of refused) {
     test(row.title, () => {
-      expect(clockFileOnCommandLine(row.argv)).toBe(row.answer);
+      expect(timingFileWithoutProject(row.argv)).toEqual(row.answer);
     });
   }
 });
@@ -265,9 +290,56 @@ describe("the command lines the configuration refuses", () => {
 describe("the command lines it leaves alone", () => {
   for (const row of allowed) {
     test(row.title, () => {
-      expect(clockFileOnCommandLine(row.argv)).toBeUndefined();
+      expect(timingFileWithoutProject(row.argv)).toBeUndefined();
     });
   }
+});
+
+describe("the view-switch timing project's wildcard selection", () => {
+  const file = "e2e/issue-page-view-ack.e2e.ts";
+  for (const pattern of ["chromium-view-ack-*", "*view-ack*", "*", "chromium-view-ack-timing*"]) {
+    test(`a matching project pattern ${pattern} runs the timing file`, () => {
+      expect(
+        timingFileWithoutProject(playwrightArgv(`--project=${pattern}`, file))
+      ).toBeUndefined();
+    });
+  }
+
+  for (const pattern of [
+    "chromium-alone*",
+    "xchromium-view-ack-*",
+    "chromium-view-ack-*x",
+    "chromium-view-ack-.+",
+    "chromium-view-ack-?iming",
+    "chromium-view-ack-[t]iming",
+  ]) {
+    test(`a project pattern ${pattern} that selects no timing project is refused`, () => {
+      expect(timingFileWithoutProject(playwrightArgv(`--project=${pattern}`, file))).toEqual({
+        file,
+        kind: "view-switch",
+      });
+    });
+  }
+
+  test("a variadic mixed-case pattern beside a non-matching project still selects the timing project", () => {
+    expect(
+      timingFileWithoutProject(
+        playwrightArgv("--project", "chromium-alone", "CHROMIUM-VIEW-ACK-*", "--list", file)
+      )
+    ).toBeUndefined();
+  });
+
+  test("another option's value cannot select the timing project", () => {
+    expect(
+      timingFileWithoutProject(playwrightArgv("--output", "--project=chromium-view-ack-*", file))
+    ).toEqual({ file, kind: "view-switch" });
+  });
+
+  test("a project pattern behind the option separator cannot select the timing project", () => {
+    expect(
+      timingFileWithoutProject(playwrightArgv(file, "--", "--project=chromium-view-ack-*"))
+    ).toEqual({ file, kind: "view-switch" });
+  });
 });
 
 /** The pinned Playwright's option table, read where this tree reads it: `optionValueClasses`
@@ -288,12 +360,14 @@ describe("the reader against the option classes it steps over", () => {
     ];
     // A parse that found nothing would assert nothing below.
     expect(rows.length).toBeGreaterThan(30);
+    const named = (answer: TimingFile | undefined) =>
+      answer === undefined ? "no file named" : `${answer.kind} ${answer.file}`;
     const answers = rows.map(({ spelling }) => {
-      const alone = clockFileOnCommandLine(playwrightArgv(spelling, clockFile));
-      const behindDash = clockFileOnCommandLine(playwrightArgv(spelling, "--headed", clockFile));
+      const alone = timingFileWithoutProject(playwrightArgv(spelling, clockFile));
+      const behindDash = timingFileWithoutProject(playwrightArgv(spelling, "--headed", clockFile));
       return [
-        `${spelling} <path> → ${alone ?? "no file named"}`,
-        `${spelling} --headed <path> → ${behindDash ?? "no file named"}`,
+        `${spelling} <path> → ${named(alone)}`,
+        `${spelling} --headed <path> → ${named(behindDash)}`,
       ].join(", ");
     });
     // An option that takes a value, of whatever class, takes the path and the command names no
@@ -306,13 +380,14 @@ describe("the reader against the option classes it steps over", () => {
     // name no file either way, since the scan ends on them: the user interface lists the
     // non-default projects and a file filter does select their rows, so the refusal's premise
     // does not hold for such a command (e2e/configurations.ts).
+    const refusedFile = named(wallClock(clockFile));
     const expected = rows.map(({ spelling, taking }) => {
       const userInterface = spelling === "--ui" || spelling.startsWith("--ui-");
       const namesAFilter = taking === "nothing" && !userInterface;
       const behindDash = !userInterface && taking !== "variadic";
       return [
-        `${spelling} <path> → ${namesAFilter ? clockFile : "no file named"}`,
-        `${spelling} --headed <path> → ${behindDash ? clockFile : "no file named"}`,
+        `${spelling} <path> → ${namesAFilter ? refusedFile : "no file named"}`,
+        `${spelling} --headed <path> → ${behindDash ? refusedFile : "no file named"}`,
       ].join(", ");
     });
     expect(answers).toEqual(expected);
@@ -324,5 +399,8 @@ describe("the pattern the wall-clock projects select their files by", () => {
     expect(clockSpecPattern.test("e2e/heavy-bodies.ts")).toBe(false);
     expect(clockSpecPattern.test("e2e/heavy-bodies-page.ts")).toBe(false);
     expect(clockSpecPattern.test("e2e/heavy-streamed-turn.e2e.ts")).toBe(false);
+    expect(clockSpecPattern.test("e2e/issue-page-view-ack.e2e.ts")).toBe(false);
+    expect(viewAckTimingSpecPattern.test("e2e/issue-page-view-ack.e2e.ts")).toBe(true);
+    expect(viewAckTimingSpecPattern.test("e2e/issue-page-view-ack.ts")).toBe(false);
   });
 });

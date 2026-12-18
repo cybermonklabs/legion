@@ -35,6 +35,7 @@ import {
   seedReadingWorld,
 } from "./reading-rows";
 import { conversationTurn, RENDERED_BODY, referenceAgent } from "./reference-surfaces";
+import { searchable } from "./search";
 import { expect, type Locator, type Page, test } from "./test";
 
 /** Opens the search palette with Ctrl+K, as a reader does on any route, searches for the word
@@ -181,6 +182,8 @@ test("search-ask-status: an ask hit draws every form of its stored question's an
     text: readingText(world),
   });
   expect(answered.answer).not.toBeNull();
+  // The palette finds the ask by the lead word, so it is searchable before the palette searches.
+  await searchable(READING_LEAD, "ask", ask.id);
 
   const dialog = await searchPalette(page);
   const hit = dialog.locator(`#search-option-ask-${ask.id}`);
@@ -209,6 +212,8 @@ test("search-ask-chosen-options: an ask hit's chosen option draws every form of 
     referenceAgent
   );
   await answerAsk(ask.id, { expected_edited_at: null, selected: [label] });
+  // The palette finds the ask by the lead word, so it is searchable before the palette searches.
+  await searchable(READING_LEAD, "ask", ask.id);
 
   const dialog = await searchPalette(page);
   const hit = dialog.locator(`#search-option-ask-${ask.id}`);
@@ -226,6 +231,9 @@ test("search-result: a result row's snippet draws every form of a stored referen
 }) => {
   const world = await seedReadingWorld();
   const comment = await createComment(world.host.key, { body: readingText(world) }, referenceAgent);
+  // The palette finds the comment by the lead word, so it is searchable before the palette
+  // searches.
+  await searchable(READING_LEAD, "comment", comment.id);
 
   const dialog = await searchPalette(page);
   const hit = dialog.locator(`#search-option-comment-${comment.id}`);

@@ -45,3 +45,16 @@ func environment(name, value string) core.Object {
 func secret(name, arn string) core.Object {
 	return core.Object{{Key: "name", Value: name}, {Key: "valueFrom", Value: arn}}
 }
+
+// EcsExecLabels are the labels a component's main container carries: envoy-infra.ecs-exec=off
+// while ECS Exec is off, and none while it is on. ECS Exec is a setting of the service, not of the
+// task definition, and reaches only tasks started after it changes; with the label, a change of
+// the setting also changes the task definition, so the service rolls its tasks once, each new task
+// starting under the new setting, and a later update that leaves the task definition alone starts
+// no deployment.
+func EcsExecLabels(enabled bool) []core.Field {
+	if enabled {
+		return nil
+	}
+	return []core.Field{{Key: "dockerLabels", Value: core.Object{{Key: "envoy-infra.ecs-exec", Value: "off"}}}}
+}

@@ -388,7 +388,9 @@ func TestACloseHappensOncePerEntryAndAfterAFreshRead(t *testing.T) {
 		r.pass()
 		var readPaths []string
 		for _, req := range r.github.requests()[before:] {
-			if req.method == http.MethodGet && strings.HasPrefix(req.path, "/repos/"+testRepo+"/pulls/") {
+			// The close step's fresh read of a pull request whose title alone names its issue is
+			// followed by a read of its commit list, and the read bound counts the pull request reads alone.
+			if rest, ok := strings.CutPrefix(req.path, "/repos/"+testRepo+"/pulls/"); req.method == http.MethodGet && ok && !strings.Contains(rest, "/") {
 				readPaths = append(readPaths, req.path)
 			}
 		}
@@ -398,6 +400,38 @@ func TestACloseHappensOncePerEntryAndAfterAFreshRead(t *testing.T) {
 		r.pass()
 		r.assertGitHubState(older, "closed")
 		r.assertPull(older, key, true)
+	})
+
+	t.Run("more pull requests whose commit list GitHub refuses than the read bound do not stop an older close", func(t *testing.T) {
+		t.Parallel()
+		r := newRulesRig(t)
+		const newer = freshReadsPerPass + 1
+		keys := make([]string, newer+1)
+		for n := 1; n <= newer; n++ {
+			keys[n] = r.seedClose(n, "done", r.now.Add(-time.Duration(n)*time.Minute))
+			// The title alone credits the pull request to its issue, so its attribution reads the
+			// commits, and a 404 there is GitHub's lasting answer, which the next read meets again.
+			r.github.amendPull(n, func(p *rulesPull) { p.commitStatus = http.StatusNotFound })
+		}
+		older := newer + 1
+		key := r.seedClose(older, "done", r.now.Add(-time.Hour))
+		r.pass()
+		r.assertPullMethods(older)
+
+		r.pass()
+		r.assertGitHubState(older, "closed")
+		r.assertCloseCounts(older, key, 1, 1, 1)
+		for n := 1; n <= newer; n++ {
+			r.assertPull(n, keys[n], false)
+			r.assertCloseCounts(n, keys[n], 1, 0, 0)
+		}
+		var deferred int
+		must(t, r.pool.QueryRow(r.ctx, `
+			select count(*) from pull_request_closes
+			where number <> $1 and refused_at is not null and dropped_at is null`, older).Scan(&deferred))
+		if deferred != newer {
+			t.Errorf("%d attempts are deferred behind new work, want one for each of the %d pull requests whose commit list GitHub refuses", deferred, newer)
+		}
 	})
 
 	t.Run("a fork head is read once", func(t *testing.T) {
@@ -699,6 +733,36 @@ func TestACloseHappensOncePerEntryAndAfterAFreshRead(t *testing.T) {
 		r.pass()
 		r.assertGitHubState(1, "closed")
 		r.assertPullMethods(1, http.MethodGet, http.MethodPost, http.MethodPatch, http.MethodGet, http.MethodPatch)
+		r.assertCloseCounts(1, key, 1, 1, 1)
+	})
+
+	t.Run("a commit read GitHub fails to answer after the comment: the attempt waits, and a later pass closes", func(t *testing.T) {
+		t.Parallel()
+		r, key := done(t)
+		r.github.mu.Lock()
+		r.github.patchRefusal = http.StatusForbidden
+		r.github.mu.Unlock()
+		r.pass()
+		r.assertGitHubState(1, "open")
+		r.assertCloseCounts(1, key, 1, 1, 0)
+
+		// The title alone credits the pull request to key, so its attribution reads the commits,
+		// and a 503 there leaves the fresh head incomplete, with no issue.
+		r.github.amendPull(1, func(p *rulesPull) { p.commitStatus = http.StatusServiceUnavailable })
+		r.pass()
+		r.assertGitHubState(1, "open")
+		r.assertPullMethods(1, http.MethodGet, http.MethodPost, http.MethodPatch, http.MethodGet)
+		r.assertCloseCounts(1, key, 1, 1, 0)
+		var dropped bool
+		must(t, r.pool.QueryRow(r.ctx, `select dropped_at is not null from pull_request_closes where number = 1`).Scan(&dropped))
+		if dropped {
+			t.Error("the attempt was dropped after a commit read GitHub failed to answer")
+		}
+
+		r.github.amendPull(1, func(p *rulesPull) { p.commitStatus = 0 })
+		r.pass()
+		r.assertGitHubState(1, "closed")
+		r.assertPullMethods(1, http.MethodGet, http.MethodPost, http.MethodPatch, http.MethodGet, http.MethodGet, http.MethodPatch)
 		r.assertCloseCounts(1, key, 1, 1, 1)
 	})
 
@@ -1050,6 +1114,27 @@ func TestACloseHappensOncePerEntryAndAfterAFreshRead(t *testing.T) {
 			t.Errorf("requests = %+v, want %+v", got, want)
 		}
 	})
+}
+
+// A new entry whose commit list GitHub fails to answer now (an outage status) waits as a new entry:
+// the pass records no attempt for it, refused or dropped, so the next pass reads it again with the
+// new work rather than behind the deferred refusals, and closes it once GitHub answers.
+func TestANewEntryWhoseCommitReadGitHubFailsToAnswerWaitsWithNoAttempt(t *testing.T) {
+	t.Parallel()
+	r := newRulesRig(t)
+	key := r.seedClose(1, "done", r.now)
+	// The title alone credits the pull request to key, so its attribution reads the commits, and a
+	// 503 there is GitHub failing to answer now.
+	r.github.amendPull(1, func(p *rulesPull) { p.commitStatus = http.StatusServiceUnavailable })
+	r.pass()
+	r.assertGitHubState(1, "open")
+	r.assertPullMethods(1, http.MethodGet)
+	r.assertCloseCounts(1, key, 0, 0, 0)
+
+	r.github.amendPull(1, func(p *rulesPull) { p.commitStatus = 0 })
+	r.pass()
+	r.assertGitHubState(1, "closed")
+	r.assertCloseCounts(1, key, 1, 1, 1)
 }
 
 func (r *rulesRig) seedClose(number int, status string, at time.Time) string {

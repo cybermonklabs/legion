@@ -27,7 +27,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -71,7 +73,7 @@ func newStateRig(t *testing.T) *stateRig {
 // is published is what the writes after it change.
 func (r *stateRig) seed(t *testing.T, write func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error) {
 	t.Helper()
-	if err := store.Transact(context.Background(), r.pool, func(ctx context.Context, tx pgx.Tx) error {
+	if err := store.Transact(pg.InClass(context.Background(), pg.ClassFacts), r.pool, func(ctx context.Context, tx pgx.Tx) error {
 		return write(ctx, tx, record.NewStore())
 	}); err != nil {
 		t.Fatalf("seed the records: %v", err)
@@ -92,7 +94,7 @@ func (r *stateRig) serveState(t *testing.T, view source) *store.Store {
 	view.store, view.records, view.project, view.projectToken = st, r.records, "LEGION", "legion"
 	view.deployment = func([]sandbox.CacheStatus) capabilities.Deployment { return capabilities.Deployment{} }
 	view.reports = func() map[claim.Token]capabilities.Report { return nil }
-	server := httptest.NewServer(api.NewServer("127.0.0.1", 0, api.Options{State: &view, StateTransactions: st.Pool(), Log: quietLogger()}).Handler)
+	server := httptest.NewServer(api.NewServer("127.0.0.1", 0, api.Options{State: &view, StateTransactions: st.Pool(), OperatorToken: testOperatorToken, Log: quietLogger()}).Handler)
 	t.Cleanup(server.Close)
 	r.stateURL, r.stateClient = server.URL, server.Client()
 	return st
@@ -106,11 +108,7 @@ func (r *stateRig) getState(t *testing.T) []byte {
 	t.Helper()
 	ctx, cancel := replyContext(t)
 	defer cancel()
-	request, err := http.NewRequestWithContext(ctx, http.MethodGet, r.stateURL+"/legion/v1/state", nil)
-	if err != nil {
-		t.Fatalf("build the state request: %v", err)
-	}
-	response, err := r.stateClient.Do(request)
+	response, err := operatorGet(ctx, r.stateClient, r.stateURL+"/legion/v1/state")
 	if err != nil {
 		t.Fatalf("GET the state: %v", err)
 	}
@@ -125,14 +123,13 @@ func (r *stateRig) getState(t *testing.T) []byte {
 // stateWrite is one write a test commits through records.
 type stateWrite func(ctx context.Context, tx pgx.Tx, records record.Store) error
 
-// commit runs write through records in a transaction of its own, under the commit scope the
+// commitIDs runs write through records in a transaction of its own, under the commit scope the
 // daemon's facts run in (store.Transact, whose hooks run once it commits), and answers the ids of
 // the state rows it queued, read inside the transaction while they still carry no sequence: every
 // committed state row has one (record.OutboxRow.StateSeq).
-func (r *stateRig) commit(t *testing.T, records record.Store, write stateWrite) []int64 {
-	t.Helper()
+func (r *stateRig) commitIDs(ctx context.Context, records record.Store, write stateWrite) ([]int64, error) {
 	var ids []int64
-	if err := store.Transact(context.Background(), r.pool, func(ctx context.Context, tx pgx.Tx) error {
+	err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
 		if err := write(ctx, tx, records); err != nil {
 			return err
 		}
@@ -142,7 +139,14 @@ func (r *stateRig) commit(t *testing.T, records record.Store, write stateWrite) 
 		}
 		ids, err = pgx.CollectRows(rows, pgx.RowTo[int64])
 		return err
-	}); err != nil {
+	})
+	return ids, err
+}
+
+func (r *stateRig) commit(t *testing.T, records record.Store, write stateWrite) []int64 {
+	t.Helper()
+	ids, err := r.commitIDs(context.Background(), records, write)
+	if err != nil {
 		t.Fatalf("commit the write: %v", err)
 	}
 	return ids
@@ -161,7 +165,7 @@ func stateKindNames() []string {
 // each time it is woken (outbox.drain).
 func (r *stateRig) drain(t *testing.T) {
 	t.Helper()
-	if drained, _ := r.runner.drain(store.ForConcurrentWorker(context.Background()), "LEGION", stateKinds); !drained {
+	if drained, _ := r.runner.drain(pg.Worker(context.Background(), pg.ClassSupervise), "LEGION", stateKinds); !drained {
 		t.Fatalf("the state lane did not drain; log:\n%s", r.logged.String())
 	}
 }
@@ -327,10 +331,13 @@ func TestStateEventsArePublishedOnTheProjectsStateSubjectInSequence(t *testing.T
 		t.Fatalf("the state topic of project legion is %q, want notifications.legion.legion.state", topic)
 	}
 	issue := stateIssue()
+	// Each move stands the issue at its phase on the rows the daemon computes it from
+	// (seedIssueAt), whose one write of the copy queues the move's state row.
 	moveTo := func(at phase.Phase) stateWrite {
 		return func(ctx context.Context, tx pgx.Tx, records record.Store) error {
 			issue.Phase = at
-			return records.PutIssue(ctx, tx, issue)
+			_, err := seedIssueAt(ctx, tx, records, issue, at)
+			return err
 		}
 	}
 	one := func(ids []int64) int64 {
@@ -489,7 +496,7 @@ func TestTheStateEventsOfOneTransactionArePublishedAsOneMessage(t *testing.T) {
 		r := newStateRig(t)
 		issue := stateIssue()
 		r.commit(t, r.records, func(ctx context.Context, tx pgx.Tx, records record.Store) error {
-			if err := records.PutIssue(ctx, tx, issue); err != nil {
+			if err := recordtest.WriteIssue(ctx, tx, records, issue); err != nil {
 				return err
 			}
 			return records.PutSlot(ctx, tx, record.Slot{Issue: issue.Key, Index: 0, AdmittedAt: time.Now()})
@@ -504,7 +511,8 @@ func TestTheStateEventsOfOneTransactionArePublishedAsOneMessage(t *testing.T) {
 				return err
 			}
 			issue.Phase = phase.Planning
-			return records.PutIssue(ctx, tx, issue)
+			_, err := seedIssueAt(ctx, tx, records, issue, phase.Planning)
+			return err
 		})
 		rows := r.stateRows(t)
 		if len(ids) != 3 || len(rows) != 3 {
@@ -547,7 +555,7 @@ func TestTheStateEventsOfOneTransactionArePublishedAsOneMessage(t *testing.T) {
 		member.Key, member.Title = "LEGION-2", "member"
 		r.seed(t, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
 			for index, slotted := range []record.Issue{member, root} {
-				if err := records.PutIssue(ctx, tx, slotted); err != nil {
+				if err := recordtest.WriteIssue(ctx, tx, records, slotted); err != nil {
 					return err
 				}
 				if err := records.PutSlot(ctx, tx, record.Slot{Issue: slotted.Key, Index: index, AdmittedAt: time.Now()}); err != nil {
@@ -628,25 +636,8 @@ func TestTheStateEventsOfOneTransactionArePublishedAsOneMessage(t *testing.T) {
 			}
 			// Every message of the split transaction but its last says the transaction goes on in
 			// the next message, and the last says nothing: the key is absent from it, never false.
-			encoded, err := json.Marshal(r.publisher.publishes()[i].payload)
-			if err != nil {
-				t.Fatal(err)
-			}
-			var keys map[string]json.RawMessage
-			if err := json.Unmarshal(encoded, &keys); err != nil {
-				t.Fatal(err)
-			}
-			more, carried := keys["more"]
-			if last := i == len(published)-1; last && carried {
-				t.Fatalf("the transaction's last message carries more = %s, want the key absent", more)
-			} else if !last && (!carried || string(more) != "true") {
-				t.Fatalf("message %d of the split transaction carries more = %s (on the wire = %v), want true: the transaction goes on in the next message", i, more, carried)
-			}
-			if carried := stateCarried(encoded); carried > stateMessageBound {
-				t.Fatalf("message %d takes %d bytes as the envelope carries it, past the bound of %d", i, carried, stateMessageBound)
-			} else {
-				t.Logf("message %d carries events %d-%d in %d bytes as the envelope carries it, more = %v", i, state.message.FirstSeq, state.message.Seq, carried, state.message.More)
-			}
+			carried := requireMoreAndBound(t, r.publisher.publishes()[i].payload, i == len(published)-1, fmt.Sprintf("message %d of the split transaction", i))
+			t.Logf("message %d carries events %d-%d in %d bytes as the envelope carries it, more = %v", i, state.message.FirstSeq, state.message.Seq, carried, state.message.More)
 			events = append(events, state.message.Events...)
 		}
 		whole, err := json.Marshal(stateMessage{Project: "LEGION", Run: stateTestRun, StateID: published[0].message.StateID,
@@ -661,6 +652,33 @@ func TestTheStateEventsOfOneTransactionArePublishedAsOneMessage(t *testing.T) {
 			t.Fatalf("state rows left = %d, want every row finished with its message", len(rows))
 		}
 	})
+}
+
+// requireMoreAndBound checks that payload's wire JSON carries `more: true` only when last is false
+// (absent when last is true) and fits within stateMessageBound as the listener's envelope carries
+// it, returning that carried byte count.
+func requireMoreAndBound(t *testing.T, payload any, last bool, label string) int {
+	t.Helper()
+	encoded, err := json.Marshal(payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var keys map[string]json.RawMessage
+	if err := json.Unmarshal(encoded, &keys); err != nil {
+		t.Fatal(err)
+	}
+	more, carried := keys["more"]
+	if last && carried {
+		t.Fatalf("%s carries more = %s, want the key absent", label, more)
+	}
+	if !last && (!carried || string(more) != "true") {
+		t.Fatalf("%s carries more = %s (on the wire = %v), want true: the transaction goes on in the next message", label, more, carried)
+	}
+	size := stateCarried(encoded)
+	if size > stateMessageBound {
+		t.Fatalf("%s takes %d bytes as the envelope carries it, past the bound of %d", label, size, stateMessageBound)
+	}
+	return size
 }
 
 // admissionStateRig is a stateRig with the daemon's handlers over its records, in the order
@@ -694,7 +712,7 @@ func (r *admissionStateRig) root(key, rank, status string) record.Issue {
 func (r *admissionStateRig) waiting(t *testing.T, key, rank string) {
 	t.Helper()
 	r.seed(t, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
-		return records.PutIssue(ctx, tx, r.root(key, rank, "todo"))
+		return recordtest.WriteIssue(ctx, tx, records, r.root(key, rank, "todo"))
 	})
 }
 
@@ -703,7 +721,7 @@ func (r *admissionStateRig) waiting(t *testing.T, key, rank string) {
 func (r *admissionStateRig) running(t *testing.T, key, rank string) {
 	t.Helper()
 	r.seed(t, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
-		if err := records.PutIssue(ctx, tx, r.root(key, rank, "in_progress")); err != nil {
+		if err := recordtest.WriteIssue(ctx, tx, records, r.root(key, rank, "in_progress")); err != nil {
 			return err
 		}
 		if err := records.PutSlot(ctx, tx, record.Slot{Issue: key, Index: 0, AdmittedAt: time.Now()}); err != nil {
@@ -724,8 +742,15 @@ func (r *admissionStateRig) mirror(t *testing.T, key, status string, waits ...st
 	})
 }
 
-// apply applies fact through the daemon's handlers, as the intake does.
+// apply applies fact through the daemon's handlers, then settles the pass it owes.
 func (r *admissionStateRig) apply(t *testing.T, source, eventID string, fact intake.Fact) {
+	t.Helper()
+	r.applyUnsettled(t, source, eventID, fact)
+	settleOwedPasses(t, r.pool, r.handlers...)
+}
+
+// applyUnsettled leaves owed passes to the live timer, or to a test's next explicit pass.
+func (r *admissionStateRig) applyUnsettled(t *testing.T, source, eventID string, fact intake.Fact) {
 	t.Helper()
 	if _, err := intake.ApplyFact(context.Background(), r.pool, source, eventID, fact, r.handlers...); err != nil {
 		t.Fatalf("apply %s: %v", eventID, err)
