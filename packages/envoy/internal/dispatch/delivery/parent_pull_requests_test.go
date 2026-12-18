@@ -310,3 +310,40 @@ func TestTheMoveLeavesARowReplacedDuringItsGuardRead(t *testing.T) {
 		t.Fatalf("(%s, 90) = %+v (held %v), want it as stored", forkRepo, row, held)
 	}
 }
+
+// A parent's pull request merged upstream is no merge of its issue's work in the repository the
+// issue resolves to, the fork, so MergeOfIssue leaves it out, as main did while such a row never
+// read merged; and an issue that links the parent's pull request by its URL while another issue
+// holds it gets no head of it, which it could not satisfy (its commit is the fork's).
+//
+// Mutants: MergeOfIssue reads every merged row of the issue; the linked arm joins a parent's row.
+func TestAParentsMergeIsNoMergeOfTheForkAndNoLinkedHead(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	holder, linker := seedHeadIssue(t, ctx, pool, 8), seedHeadIssue(t, ctx, pool, 9)
+	const head, merge = "9595959595959595959595959595959595959595", "9696969696969696969696969696969696969696"
+	at := time.Now().Add(-time.Hour)
+	if err := UpsertPullRequestHead(ctx, pool, nil, PullRequestHead{
+		Repo: parentRepo, Number: 95, HeadSHA: head, HeadRef: "legion/" + holder, BaseRef: "main", State: "merged",
+		IssueKey: &holder, AttributionSource: string(sourceBranch), AttributionComplete: true, Title: "the work",
+		URL: parentURL(95), ReadVia: forkRepo, MergeCommitSHA: merge, MergedAt: &at, EventAt: &at, CheckedAt: &at,
+	}); err != nil {
+		t.Fatalf("store (%s, 95): %v", parentRepo, err)
+	}
+	if _, err := pool.Exec(ctx, `insert into issue_external_links (issue_key, url, kind) values ($1, $2, 'url')`, linker, parentURL(95)); err != nil {
+		t.Fatalf("link %s to %s#95: %v", linker, parentRepo, err)
+	}
+	merges, err := NewAttributor().MergeOfIssue(ctx, pool, holder, HeadAnswers{})
+	if err != nil || len(merges) != 0 {
+		t.Fatalf("the merges of %s = %+v, %v; want none: the merge is the parent's", holder, merges, err)
+	}
+	heads, err := NewAttributor().HeadsAttributedTo(ctx, pool, linker, HeadAnswers{})
+	if err != nil {
+		t.Fatalf("read the heads of %s: %v", linker, err)
+	}
+	for _, held := range heads {
+		if held.Number == 95 {
+			t.Fatalf("%s holds %+v, a head of the parent's pull request it links, want none", linker, held)
+		}
+	}
+}

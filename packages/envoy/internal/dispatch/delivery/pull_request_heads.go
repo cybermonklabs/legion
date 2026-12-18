@@ -1808,9 +1808,10 @@ func (a HeadAnswers) args() []any {
 // was learned through, whose commit its head is: repo is the read_via, and pull_repo the row's own
 // repository, which a reader names beside the number. Every other row's pull_repo is "". nullif
 // reads a read_via of ” as none, since a read-only caller's answers lay ” where the writer stores
-// null (HeadAnswers.Add). The linked arm leaves out a parent's pull request the attributed arm holds
-// for this issue already: an issue that also links the parent's URL would otherwise hold its head
-// twice, once as its own repository's commit and once as the linked repository's.
+// null (HeadAnswers.Add). The linked arm leaves out every parent's pull request: its head is a
+// commit of the fork it was learned through, so an issue that links the parent's URL would hold it
+// as a commit of the parent, at which no result of the fork's stands; the issue the read-through
+// gave it holds it through the attributed arm.
 //
 // Of the rows of one pull request under several case spellings of its repository, each arm keeps
 // only the one that wins (headWinsItsSpellings), so a second spelling never answers beside the row
@@ -1832,7 +1833,7 @@ var headsAttributedQuery = `
 			from linked_pulls l
 			` + linkedHeadJoin + `
 			where h.state in ('open', 'merged') and ` + headWinsItsSpellings + `
-				and (nullif(h.read_via, '') is null or h.issue_key is distinct from $1)
+				and nullif(h.read_via, '') is null
 		) arms
 		order by lower(repo), number, head_sha, checked_at, event_at, pull_repo, linked_repo desc
 	) heads
