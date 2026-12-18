@@ -77,12 +77,16 @@ func TryRankKeys(ctx context.Context, tx pgx.Tx, projects []string) error {
 // dependency lock while it waits. The key is contended's project's (store.IssueRankKey), which
 // every project name that gives it shares.
 func WaitKey(ctx context.Context, pool *store.Pool, contended *Contended) error {
-	tx, err := pool.BeginHolding(ctx, pgx.TxOptions{}, store.HoldKeys(store.IssueRankKey(contended.Project)))
+	tx, err := pool.Begin(ctx)
 	if err != nil {
+		return err
+	}
+	defer tx.Rollback(context.WithoutCancel(ctx))
+	if _, err := tx.Exec(ctx, `select pg_advisory_xact_lock($1::bigint)`, contended.Key); err != nil {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
 		return fmt.Errorf("wait for the board rank key %d of project %s: %w", contended.Key, contended.Project, err)
 	}
-	return tx.Rollback(ctx)
+	return nil
 }
