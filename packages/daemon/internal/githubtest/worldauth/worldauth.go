@@ -7,11 +7,13 @@ package worldauth
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strconv"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/appauth"
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
 )
 
@@ -48,13 +50,23 @@ func (s source) lease(role appauth.AppRole, owner string, repositories []string,
 	if owner == "" || len(repositories) == 0 {
 		return appauth.Lease{}, fmt.Errorf("a %s token names owner %q and repositories %v: a token needs both", role, owner, repositories)
 	}
+	for _, name := range repositories {
+		if _, err := ghrepo.Parse(fmt.Sprintf("a repository the %s App's token on %s names", role, owner), owner+"/"+name); err != nil {
+			return appauth.Lease{}, err
+		}
+	}
 	app, ok := s.w.AppOfRole(string(role))
 	if !ok {
 		return appauth.Lease{}, fmt.Errorf("the World has no App of role %s", role)
 	}
-	grant, err := s.w.Token(app.Slug, owner, read)
-	if err != nil {
-		return appauth.Lease{}, fmt.Errorf("the %s App (%s) is not installed on %s: %v", role, app.Slug, owner, err)
+	grant, err := s.w.Token(app.Slug, owner, read, repositories...)
+	switch {
+	case errors.Is(err, githubtest.ErrNotInstalled):
+		return appauth.Lease{}, fmt.Errorf("%w: %w", appauth.ErrNotInstalled, err)
+	case errors.Is(err, githubtest.ErrNotHeld):
+		return appauth.Lease{}, fmt.Errorf("%w (repositories %v of %s): %w", appauth.ErrNarrowingRefused, repositories, owner, err)
+	case err != nil:
+		return appauth.Lease{}, err
 	}
 	now := time.Now()
 	return appauth.Lease{

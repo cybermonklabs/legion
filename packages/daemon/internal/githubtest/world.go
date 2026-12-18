@@ -240,12 +240,22 @@ func (w *World) Token(slug, owner string, read bool, repositories ...string) (Gr
 	if installed == "" {
 		return Grant{}, fmt.Errorf("%w: %s on %s", ErrNotInstalled, slug, owner)
 	}
+	if w.ignoreRepositories {
+		repositories = nil
+	}
+	var reached []string
+	for _, name := range repositories {
+		if w.repos[repoKey(installed, name)] == nil {
+			return Grant{}, fmt.Errorf("%w: %s holds no repository %s", ErrNotHeld, installed, name)
+		}
+		reached = append(reached, strings.ToLower(name))
+	}
 	if read {
 		access = "read"
 	}
 	grant := Grant{
 		Token: "ghs_" + randomText(36), App: app.Slug, Login: app.Login, Owner: installed, Access: access,
-		Installation: app.ID*1000 + int64(len(installed)),
+		Repositories: reached, Installation: w.installation(app.Slug, installed),
 	}
 	w.grants[grant.Token] = grant
 	return grant, nil
@@ -456,7 +466,7 @@ func (w *World) route(method, urlPath string, query map[string][]string, body []
 		return answer{status: http.StatusUnauthorized, body: refusal(http.StatusUnauthorized, "Bad credentials", "https://docs.github.com/rest")}, true
 	}
 	repo := w.repos[repoKey(owner, name)]
-	reached := repo != nil && strings.EqualFold(grant.Owner, repo.Owner)
+	reached := repo != nil && grant.reaches(repo)
 	if repo == nil || (repo.Private && !reached) {
 		return answer{status: http.StatusNotFound, body: refusal(http.StatusNotFound, "Not Found", doc)}, true
 	}
@@ -527,6 +537,15 @@ func (w *World) createReview(repo *repoState, pull *Pull, body []byte, grant Gra
 		w.t.Errorf("the World serves no review event %q", request.Event)
 		return answer{status: http.StatusUnprocessableEntity, body: refusal(http.StatusUnprocessableEntity, "Unprocessable Entity", docReviewCreate)}
 	}
+	route := fmt.Sprintf("POST /repos/%s/%s/pulls/%d/reviews", repo.Owner, repo.Name, pull.Number)
+	if request.Body == "" && (state == "COMMENTED" || state == "CHANGES_REQUESTED") {
+		return w.uncaptured(route, "a "+request.Event+" review with no body", docReviewCreate)
+	}
+	if state == "PENDING" && slices.ContainsFunc(repo.reviews[pull.Number], func(review Review) bool {
+		return review.State == "PENDING" && review.Author == grant.Login
+	}) {
+		return w.uncaptured(route, "a second pending review of "+grant.Login, docReviewCreate)
+	}
 	if request.CommitID == "" {
 		request.CommitID = pull.Head
 	}
@@ -549,6 +568,9 @@ func (w *World) createComment(repo *repoState, number int, body []byte, grant Gr
 	}
 	if err := json.Unmarshal(body, &request); err != nil {
 		w.t.Errorf("the World cannot read the comment request %s: %v", body, err)
+	}
+	if request.Body == "" {
+		return w.uncaptured(fmt.Sprintf("POST /repos/%s/%s/issues/%d/comments", repo.Owner, repo.Name, number), "a comment with no body", docCommentCreate)
 	}
 	comment := Comment{ID: w.newID(), Body: request.Body, Author: grant.Login}
 	repo.comments[number] = append(repo.comments[number], comment)
@@ -584,12 +606,23 @@ func (w *World) pullJSON(repo *repoState, pull *Pull) map[string]any {
 	side := func(ref, sha string) map[string]any {
 		return map[string]any{"label": repo.Owner + ":" + ref, "ref": ref, "sha": sha, "repo": w.repoJSON(repo)}
 	}
+	var closed, mergeable any
+	mergeableState := "unknown"
+	if pull.State == "closed" {
+		closed = pullUpdated
+	} else {
+		mergeable, mergeableState = true, "clean"
+	}
 	return map[string]any{
 		"url": api + "/pulls/" + strconv.Itoa(pull.Number), "id": id, "node_id": nodeID("PR_", id),
 		"html_url": "https://github.com/" + repo.Owner + "/" + repo.Name + "/pull/" + strconv.Itoa(pull.Number),
 		"number":   pull.Number, "state": pull.State, "locked": false, "title": pull.Title, "body": nil,
 		"user": accountJSON(repo.Owner, "Organization", ""), "draft": false, "merged": false,
 		"head": side(pull.HeadRef, pull.Head), "base": side(pull.Base, fakeSHA(repo.Owner+"/"+repo.Name+"@"+pull.Base)),
+		"updated_at": pullUpdated, "closed_at": closed, "merged_at": nil,
+		"mergeable": mergeable, "mergeable_state": mergeableState,
+		"merge_commit_sha":    fakeSHA(repo.Owner + "/" + repo.Name + "#" + strconv.Itoa(pull.Number) + "@" + pull.Head),
+		"requested_reviewers": []any{}, "requested_teams": []any{},
 	}
 }
 
