@@ -441,8 +441,11 @@ export const WrittenAskEditEventPayloadSchema = /* @__PURE__ */ lazySchema(
          *  person's Rewrite), who asked for it and why, whether it read the asking session's answer to
          *  Dispatch's side question (`agent_answer`), and the message that keeps that question and its
          *  answer on the session's own conversation (`question_message`, absent where none was sent).
-         *  `previous` holds the original wording; the edit is Dispatch's own. Absent on every other
-         *  edit. This key replaces the read-only `rewrite` of the ask row, which no payload carries. */
+         *  `previous` holds the wording the edit replaced; the edit is Dispatch's own. On a refine, the
+         *  edit that writes a rewrite that read the agent's answer over the run's first rewrite,
+         *  `original` holds the wording before that first rewrite, the agent's own. Absent on every
+         *  other edit. This key replaces the read-only `rewrite` of the ask row, which no payload
+         *  carries. */
         rewrite: z
           .strictObject({
             by: z.enum(TEXT_REWRITE_BY),
@@ -450,6 +453,7 @@ export const WrittenAskEditEventPayloadSchema = /* @__PURE__ */ lazySchema(
             reason: z.string(),
             agent_answer: z.boolean().optional(),
             question_message: z.string().optional(),
+            original: TextWordingSchema.optional(),
           })
           .optional(),
       })
