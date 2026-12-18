@@ -36,23 +36,26 @@ directory bun ran in is the report's directory.
 
 A Bazel leg is read run by run. Its artifact's root is a run where it holds a bep.json or a
 targets.txt there, as the older layout does, or holds no run directory and is no empty part's
-leg; each of ordinary/ and fresh/ that it holds is a run too. An artifact that holds empty-part
-and nothing else is the leg of a validated empty part, which ran no test (.github/scripts/ci-leg.sh
-validate writes the file, and the selection gave the leg no target): it gives no line. Any other
-entry beside empty-part, a directory included, makes the leg's root a run as above. A run is read
-from its bep.json (<run>/bep.json in a run directory, never the copy of it under go-test-events/)
-and from its targets file, the labels it
+leg; each of ordinary/ and fresh/ that it holds is a run too, and fresh/ with no ordinary/ beside
+it is unknown, since a leg's ordinary run holds the tests the leg took. An artifact that holds
+empty-part and nothing else is the leg of a validated empty part, which ran no test
+(.github/scripts/ci-leg.sh validate writes the file, and the selection gave the leg no target): it
+gives no line. Any other entry beside empty-part, a directory included, makes the leg's root a
+run as above. A run is read from its bep.json (<run>/bep.json in a run directory, never the copy
+of it under go-test-events/) and from its targets file, the labels it
 requests: targets.txt at the root, and <run>/go-test-events/bazel/<the artifact's name after
 bazel-bep->/targets.txt in a run directory. Each testResult event of a bun_test target names the
 target's test.xml among its testActionOutput, and the run keeps that file at testlogs/<its path
 after the first `/testlogs/`> beside its bep.json; bun_test_record.read_report reads it. A
 bun_test target is one named bun_test or bun_test_<lane>, the names defs.bzl gives that macro's
-targets, but for one whose name its package's BUILD.bazel under --root, or a .bzl file of the
-main repository that BUILD file loads (not the files that one loads), gives as a literal string
-to a call of another function, where none of them gives it to a bun_test call: a target the
-reader leaves out as it leaves out any other (.github/scripts/BUILD.bazel calls ci_run_targets()
-of families/ci_run.bzl, which gives bun_test_reports_test to a harness_test). A loaded file the
-reader cannot look up, read or parse gives no name, so a target only it declares stays unknown.
+targets. One whose configured tags hold BUN_RUNNER is one whatever any file declares. An untagged
+one is left out as the reader leaves out any other target where its package's BUILD.bazel under
+--root, or a .bzl file of the main repository that BUILD file loads (not the files that one
+loads), gives its name as a literal string to a call of another function, where none of them
+gives it to a bun_test call and none gives a bun_test call a name that is no literal string
+(.github/scripts/BUILD.bazel calls ci_run_targets() of families/ci_run.bzl, which gives
+bun_test_reports_test to a harness_test). A loaded file the reader cannot look up, read or parse
+gives no name, so a target only it declares stays unknown, on a line that names the file.
 The names decide because the BEP's kind of every target of the Bun macros, and of a job's steps
 target, is `sh_test rule`, and the runner's --junit, which marks a bun_test, is an argument no
 build event holds. The directory bun ran in is the `directory` of the target's bun_test call in
@@ -72,7 +75,8 @@ job is the job of that caller whose start and end hold the start of the run's Ba
 more than one job does (a called workflow's jobs or a matrix's legs that ran at once), the job list
 cannot say which ran the leg, which the artifact's name already names, so its tests are printed
 with a null job_id, `job` the caller those jobs share and `attempt` the one they share (else null),
-and the record is not unknown for it. A later
+and the record is not unknown for it; a run directory, whose artifact names one matrix job, is
+unknown where more than one job matches it. A later
 attempt that re-runs a leg replaces its artifact (the leg uploads with overwrite), so a leg's
 tests are read from the last attempt that ran it.
 A result Bazel reused rather than ran (its testResult event's `cachedLocally`, or its
@@ -92,12 +96,13 @@ These are every such line:
     - one line for each clause of bun_test_record.py's rule the run breaks (`clause N: …`), but
       clause 4, which gives one for each failed entry, beside the tests its report holds;
     - for a Bazel bun_test target: its result names no test.xml, or one the artifact does not
-      hold, or its test.xml breaks clause 2 (`clause 2: …`); one line for each failed entry of
-      clause 4; Bazel's status for it is neither PASSED nor FLAKY and its report shows no failure
-      that explains it; a `bazel test` holds no result for it, though its run's targets file or
-      bep.json names it; its label's package is neither the root nor a canonical relative POSIX
-      package, which the reader checks before it looks for any BUILD file; or its BUILD file under
-      --root does not say which directory bun ran it in.
+      hold, or one at a URI that holds a percent escape or a `..` segment, or its test.xml breaks
+      clause 2 (`clause 2: …`); one line for each failed entry of clause 4; Bazel's status for it
+      is neither PASSED nor FLAKY and its report shows no failure that explains it; a `bazel test`
+      holds no result for it, though its run's targets file or bep.json names it, or none in a
+      configuration its bep.json names it in; its label's package is neither the root nor a
+      canonical relative POSIX package, which the reader checks before it looks for any BUILD
+      file; or its BUILD file under --root does not say which directory bun ran it in.
   {"job_id", "job", "attempt", "report": null, "unknown"}, for a job's whole record:
     - the job ended cancelled or timed out (beside the runs it has): its steps after the cancel
       did not run;
@@ -132,18 +137,20 @@ These are every such line:
     - a bazel-bep-* artifact is missing or expired with no usable cached files, cannot be downloaded
       or unpacked, exceeds a bound above, has not been unpacked, or is known but missing from the
       offline store or cannot be looked up there; holds no bep.json this reader can look up at its
-      root (a directory it may not search); or, for a run it holds (its root, ordinary/ or fresh/,
-      each line naming the run's files from the artifact's root): holds no bep.json, but for a run
-      that took no target (its targets file is empty) or the leg of a validated empty part (above),
-      or one that does not parse or has no started event; holds no run directory, or no bep.json in
-      one, that this reader can look up (a link whose target it may not reach, a directory it may
-      not search); holds a targets file that
-      cannot be read; or holds a bep.json with no buildFinished event (Bazel was stopped before its
-      build ended) and no targets file it can read, which would name the targets Bazel had not
-      reached;
-    - a bazel-bep-* artifact's tests match no job of the run, or the run's job list holds no job's
-      start to match them by (a store an older reader kept): they are printed with a null job_id,
-      job and attempt, and a run directory's line names its bep.json;
+      root (a directory it may not search); cannot be listed where it may be the leg of a
+      validated empty part; holds fresh/ and no ordinary/; or, for a run it holds (its root,
+      ordinary/ or fresh/, each line naming the run's files from the artifact's root): holds no
+      bep.json, but for a run that took no target (its targets file is empty) or the leg of a
+      validated empty part (above), or one that does not parse (an event id, or an id an event
+      announces, of more than one key among it) or has no started event; holds no run directory,
+      or no bep.json in one, that this reader can look up (a link whose target it may not reach, a
+      directory it may not search); holds a targets file that cannot be read; or holds a bep.json
+      with no buildFinished event (Bazel was stopped before its build ended) and no targets file it
+      can read, which would name the targets Bazel had not reached;
+    - a bazel-bep-* artifact's tests match no job of the run, a run directory's tests match more
+      than one, or the run's job list holds no job's start to match them by (a store an older
+      reader kept): they are printed with a null job_id, job and attempt, and a run directory's
+      line names its bep.json;
     - a required file has no entry in any record (a row of a reused Bazel result is none).
 
 A job with no step of that name runs no bun test under the wrapper (rule 10 of
@@ -242,6 +249,11 @@ MATRIX_JOB = re.compile(r"(.+) \((.+)\)")
 # A label of the main repository, and the names bazel/bun/defs.bzl gives a bun_test target.
 LABEL = re.compile(r"@{0,2}//([^:]*):(.+)")
 BUN_TARGET = re.compile(r"bun_test(_.+)?")
+# The tag bazel/bun/defs.bzl gives every Bun test target but the public one of a bun_test with
+# services (it moves the tag to that test's inner target): a target that carries it is a bun_test.
+BUN_RUNNER = "bun-runner"
+# The build events whose ids name a target in a configuration.
+CONFIGURED = ("targetCompleted", "testSummary", "testResult")
 # The statuses of a Bazel test result that need no failure in its report to explain them.
 PASSING = ("PASSED", "FLAKY")
 # The checkout whose BUILD files say which directory bun ran a bun_test target in.
@@ -268,19 +280,17 @@ def stamp(text) -> float:
 
 def run_jobs(repo: str, run: str) -> list:
     """Every job of every attempt of the run, with the attempt that ran it, its start and end, and
-    its steps' names and conclusions, one attempt at a time and 30 jobs a page: for run
-    45993859209's second attempt, pages of 100 jobs, with or without filter=all, answered HTTP 502
-    on every try, and pages of 50 answered; for run 46179591750's 122 jobs, a page of 50 took 2.6
-    to 9.0 s, within about 2 s of the 11 s at which pages of 100 were answered HTTP 502, and each
-    page of 30 answered in 0.9 to 5.5 s (dispatch-browser-run-reads.sh's head)."""
+    its steps' names and conclusions, one attempt at a time and 30 jobs a page: GitHub can answer a
+    page of 100 jobs of a large run with HTTP 502 after about 11 s, a page of 50 can take nearly as
+    long, and a page of 30 answers well within it (dispatch-browser-run-reads.sh's head)."""
     attempts = gh(repo, f"actions/runs/{run}")["run_attempt"]
     jobs = {}
     for attempt in range(1, attempts + 1):
         for page in gh(repo, f"actions/runs/{run}/attempts/{attempt}/jobs?per_page=30", paginate=True):
             for j in page["jobs"]:
                 # A later attempt lists the jobs it did not re-run again, under new ids but with
-                # their first run's start and end (lint 140488599221 and 140499801160 of run
-                # 45993859209); the artifact is the first id's, so the copy is folded into it.
+                # their first run's start and end; the artifact is the first id's, so the copy is
+                # folded into it.
                 jobs.setdefault((j["name"], j["started_at"], j["completed_at"]), {**j, "attempt": attempt})
     return [{"id": j["id"], "name": j["name"], "conclusion": j["conclusion"], "attempt": j["attempt"],
              "steps": [{"name": s["name"], "conclusion": s["conclusion"]} for s in j["steps"]],
@@ -510,7 +520,7 @@ def download(repo: str, artifact: dict, into: Path):
                     leg, why = read_bep(partial, bep, bun_target)
                     if not why:
                         reports.update(selected.relative_to(partial).as_posix()
-                                       for _, _, _, outputs, _ in leg["results"]
+                                       for _, _, _, outputs, _, _ in leg["results"]
                                        if (path := kept((partial / bep).parent, outputs.get("test.xml"))) is not None
                                        for selected in (path, beside(path, PATTERN)))
                 needed = [member for member in members if member.filename in reports]
@@ -531,10 +541,12 @@ def bun_target(label):
     return (found[1], found[2]) if found and BUN_TARGET.fullmatch(found[2]) else None
 
 
-def is_bun_target(root: Path, label) -> bool:
-    # A name given to another function's call (a harness_test) is no bun_test target.
-    found = bun_target(label)
-    return found is not None and not other_target(root, *found)
+def harness(root: Path, label, tags) -> bool:
+    """Whether the bun_test-named `label`, configured with `tags`, is a harness the reader leaves out:
+    never a target tagged BUN_RUNNER, which bazel/bun/defs.bzl gives every Bun test target but the
+    public one of a bun_test with services; else a target other_target says another function's call
+    declares."""
+    return BUN_RUNNER not in tags and other_target(root, *bun_target(label))
 
 
 def execution(result: dict) -> str:
@@ -550,27 +562,41 @@ def execution(result: dict) -> str:
 
 def read_bep(where: Path, member: str, bun):
     """What a run's bep.json, the artifact's `member` unpacked under `where`, one build event a line,
-    says of its bun_test targets, each a label `bun` takes: the command, the start of the Bazel
-    command in epoch seconds (None where its started event gives none), whether a buildFinished
-    event ended it, the bun_test labels its patterns expanded to or Bazel configured, and each
-    bun_test testResult event as (label, (run, shard, attempt), status, {output name: URI},
-    execution()). The reason it cannot be read instead, which names `member`."""
+    says of the targets whose labels `bun` takes: the command, the start of the Bazel command in
+    epoch seconds (None where its started event gives none), whether a buildFinished event ended it,
+    the labels its patterns expanded to or Bazel configured, each label's configured tags, the
+    configurations each label is announced or completed in (the id of each targetCompleted,
+    testSummary or testResult event, or of one an event announces), and each testResult event as
+    (label, (run, shard, attempt), status, {output name: URI}, execution(), configuration). The
+    reason it cannot be read instead, which names `member`: among them an id, or an announced id,
+    that holds more than one key, which a build event never writes."""
     try:
         # One event a line, so split at "\n" alone: str.splitlines also splits at U+0085, U+2028 and
         # U+2029, which a JSON string (a progress event's stderr) may hold raw.
         lines = (where / member).read_text().split("\n")
     except (OSError, UnicodeDecodeError) as error:
         return None, f"holds a {member} that cannot be read: {error}"
-    leg = {"command": None, "start": None, "finished": False, "bun": set(), "results": []}
+    leg = {"command": None, "start": None, "finished": False, "bun": set(), "tags": {}, "configured": {},
+           "results": []}
+
+    def single(ident, what: str):
+        if not isinstance(ident, dict):
+            raise TypeError(f"{what} is no object")
+        if len(ident) != 1:
+            raise ValueError(f"{what} holds {len(ident)} keys, where a build event's id holds one")
+        kind, value = next(iter(ident.items()))
+        if kind in CONFIGURED and bun(value["label"]):
+            leg["configured"].setdefault(value["label"], set()).add(configuration(value))
+        return kind, value
+
     for number, line in enumerate(lines, 1):
         if not line.strip():
             continue
         try:
             event = json.loads(line)
-            ident = event["id"]
-            if not isinstance(ident, dict):
-                raise TypeError("its id is no object")
-            if "started" in ident:
+            kind, ident = single(event["id"], "its id")
+            children = [single(child, "an id it announces") for child in event.get("children", [])]
+            if kind == "started":
                 started = event["started"]
                 leg["command"] = started.get("command")
                 if "startTimeMillis" in started:
@@ -579,24 +605,31 @@ def read_bep(where: Path, member: str, bun):
                     leg["start"] = int(started["startTimeMillis"]) / 1000
                 elif "startTime" in started:
                     leg["start"] = stamp(started["startTime"])
-            elif "buildFinished" in ident:
+            elif kind == "buildFinished":
                 leg["finished"] = True
-            elif "pattern" in ident:
-                leg["bun"].update(child["targetConfigured"]["label"] for child in event.get("children", [])
-                                  if "targetConfigured" in child and bun(child["targetConfigured"]["label"]))
-            elif "targetConfigured" in ident:
-                if bun(ident["targetConfigured"]["label"]):
-                    leg["bun"].add(ident["targetConfigured"]["label"])
-            elif "testResult" in ident and bun(ident["testResult"]["label"]):
+            elif kind == "pattern":
+                leg["bun"].update(child["label"] for child_kind, child in children
+                                  if child_kind == "targetConfigured" and bun(child["label"]))
+            elif kind == "targetConfigured":
+                if bun(ident["label"]):
+                    leg["bun"].add(ident["label"])
+                    leg["tags"][ident["label"]] = set(event.get("configured", {}).get("tag", []))
+            elif kind == "testResult" and bun(ident["label"]):
                 result = event.get("testResult", {})
                 outputs = {output["name"]: output.get("uri") for output in result.get("testActionOutput", [])}
-                label = ident["testResult"]["label"]
+                label = ident["label"]
                 leg["bun"].add(label)
-                leg["results"].append((label, tuple(ident["testResult"].get(k, 1) for k in ("run", "shard", "attempt")),
-                                       result.get("status", "NO_STATUS"), outputs, execution(result)))
+                leg["results"].append((label, tuple(ident.get(k, 1) for k in ("run", "shard", "attempt")),
+                                       result.get("status", "NO_STATUS"), outputs, execution(result),
+                                       configuration(ident)))
         except (ValueError, OverflowError, RecursionError, KeyError, TypeError, AttributeError) as error:
             return None, f"holds a {member} that does not parse at line {number}: {type(error).__name__}: {error}"
     return leg, None
+
+
+def configuration(ident: dict):
+    """The configuration id a build event's id names, or None for one that names none."""
+    return ident.get("configuration", {}).get("id")
 
 
 def run_members(name: str, bazel_run):
@@ -626,12 +659,15 @@ def kept(where: Path, uri):
     """The copy in the artifact of a file Bazel wrote under testlogs/: a leg keeps each target's
     testlogs directory at testlogs/<its path after the first /testlogs/ of its file:// URI> under
     `where`, the directory of its run's bep.json (.github/scripts/leg-evidence.sh; the older layout
-    at the artifact's root). None for a URI of no such path."""
-    if not isinstance(uri, str) or not uri.startswith("file://"):
+    at the artifact's root). None for a URI of no such path, and for one that holds a percent escape
+    or a `..` segment anywhere: a reader that decodes or folds them names another file, so neither
+    this reader nor the proof reader's profile reads such a URI."""
+    if not isinstance(uri, str) or not uri.startswith("file://") or "%" in uri \
+            or ".." in PurePosixPath(uri.removeprefix("file://")).parts:
         return None
     _, found, rest = uri.partition("/testlogs/")
     parts = PurePosixPath(rest).parts
-    if not found or not parts or rest.startswith("/") or ".." in parts:
+    if not found or not parts or rest.startswith("/"):
         return None
     return where.joinpath("testlogs", *parts)
 
@@ -683,17 +719,22 @@ def loaded(root: Path, package: str, tree):
 
 def loaded_names(path: Path):
     """The literal names the .bzl file at `path` gives its calls of other functions than bun_test,
-    and those it gives its bun_test calls. Two empty sets where the file cannot be looked up, read
-    or parsed: the package's BUILD file still says which directory each of its bun_test targets
-    ran in, and a harness only that file declares stays unknown."""
+    those it gives its bun_test calls, and whether any of its bun_test calls gives a name that is no
+    literal; or, where the file cannot be looked up, read or parsed, no names and the reason, which
+    the unknown line of a target only that file declares names."""
     found, error = held(path)
-    if error is not None or not found:
-        return set(), set()
+    if error is not None:
+        return set(), set(), False, f"{path} cannot be looked up: {error}"
+    if not found:
+        return set(), set(), False, f"{path} is no file"
     try:
         calls, others = file_calls(ast.parse(path.read_text(), str(path)))
-    except (OSError, UnicodeDecodeError, SyntaxError, ValueError, RecursionError):
-        return set(), set()
-    return others, {name for name, _ in calls if isinstance(name, str)}
+    except OSError as error:
+        return set(), set(), False, f"{path} cannot be read: {error}"
+    except (UnicodeDecodeError, SyntaxError, ValueError, RecursionError) as error:
+        return set(), set(), False, f"{path} does not parse: {error}"
+    return others, {name for name, _ in calls if isinstance(name, str)}, \
+        any(name is UNREAD for name, _ in calls), None
 
 
 @functools.cache
@@ -701,36 +742,42 @@ def bun_calls(root: Path, package: str):
     """(name, directory) of each bun_test call of the package's BUILD file under `root` (file_calls);
     the literal names that file, and each .bzl file it loads from the main repository (loaded, but
     not the files those load), give their calls of other functions (a harness_test's), and those
-    they give their bun_test calls; or the reason the package is invalid (neither the root nor a
-    canonical relative POSIX package, which it checks before it looks for a BUILD file) or its
-    BUILD file cannot be read. A loaded file that cannot be read gives no name (loaded_names)."""
+    they give their bun_test calls; whether any bun_test call of those files gives a name that is
+    no literal; the reason each loaded file that cannot be read gives no name (loaded_names); or
+    the reason the package is invalid (neither the root nor a canonical relative POSIX package,
+    which it checks before it looks for a BUILD file) or its BUILD file cannot be read."""
     if package and ("\\" in package or "\0" in package
                     or any(part in ("", ".", "..") for part in package.split("/"))):
-        return None, None, None, f"the package {package!r} is not a canonical relative POSIX package"
+        return None, None, None, None, None, f"the package {package!r} is not a canonical relative POSIX package"
     build = None
     for file in ("BUILD.bazel", "BUILD"):
         found, error = held(root / package / file)
         if error is not None:
-            return None, None, None, (f"the BUILD file of the package {package or '(the root)'} cannot be looked "
-                                      f"up: {error}")
+            return None, None, None, None, None, (f"the BUILD file of the package {package or '(the root)'} cannot "
+                                                  f"be looked up: {error}")
         if found:
             build = root / package / file
             break
     if build is None:
-        return None, None, None, f"{root} holds no BUILD file of the package {package or '(the root)'}"
+        return None, None, None, None, None, f"{root} holds no BUILD file of the package {package or '(the root)'}"
     try:
         tree = ast.parse(build.read_text(), str(build))
     except OSError as error:
-        return None, None, None, f"{build} cannot be read: {error}"
+        return None, None, None, None, None, f"{build} cannot be read: {error}"
     except (UnicodeDecodeError, SyntaxError, ValueError, RecursionError) as error:
-        return None, None, None, f"{build} does not parse: {error}"
+        return None, None, None, None, None, f"{build} does not parse: {error}"
     calls, others = file_calls(tree)
     named = {called for called, _ in calls if isinstance(called, str)}
+    opaque = any(called is UNREAD for called, _ in calls)
+    unread = []
     for path in loaded(root, package, tree):
-        other, bun = loaded_names(path)
+        other, bun, unnamed, why = loaded_names(path)
         others |= other
         named |= bun
-    return calls, others, named, None
+        opaque |= unnamed
+        if why:
+            unread.append(why)
+    return calls, others, named, opaque, unread, None
 
 
 def other_target(root: Path, package: str, name: str) -> bool:
@@ -738,11 +785,13 @@ def other_target(root: Path, package: str, name: str) -> bool:
     `name`, a literal string, to a call of a function other than bun_test, and none of them gives
     it to a bun_test call: such a target is named as defs.bzl names a bun_test's and is none
     (//.github/scripts:bun_test_reports_test is a harness_test, which families/ci_run.bzl declares
-    for that BUILD file). An invalid package, a BUILD file that cannot be read, or files that give
-    the name to no call say no, so bun_directory names the target unknown rather than leave a
-    bun_test out."""
-    _, others, named, why = bun_calls(root, package)
-    return why is None and name in others and name not in named
+    for that BUILD file). A package where any bun_test call of those files gives a name that is no
+    literal declares no such target, since that call (a list comprehension's, or a macro's that
+    passes its own name on) can name any target. An invalid package, a BUILD file that cannot be
+    read, or files that give the name to no call say no, so bun_directory names the target unknown
+    rather than leave a bun_test out."""
+    _, others, named, opaque, _, why = bun_calls(root, package)
+    return why is None and not opaque and name in others and name not in named
 
 
 def bun_directory(root: Path, package: str, name: str):
@@ -751,7 +800,7 @@ def bun_directory(root: Path, package: str, name: str):
     file loads gives none), else the package, as bazel/bun/defs.bzl passes it to
     bazel/bun/runner.sh. A call whose name is no literal (a list comprehension's) is the target's
     only when no such call of the file gives a directory. The reason it cannot be read instead."""
-    calls, _, _, why = bun_calls(root, package)
+    calls, _, _, _, unread, why = bun_calls(root, package)
     if why:
         return None, f"the directory bun ran it in is unknown: {why}"
     given = [directory for called, directory in calls if called == name]
@@ -759,8 +808,9 @@ def bun_directory(root: Path, package: str, name: str):
             and all(directory is None for called, directory in calls if called is UNREAD):
         given = [None]
     if not given:
+        lost = "".join(f"; {reason}, so a target only it declares is unread" for reason in unread)
         return None, (f"the directory bun ran it in is unknown: the BUILD file of {package or '(the root)'} under "
-                      f"{root} has no bun_test call named {name!r} whose directory it can read")
+                      f"{root} has no bun_test call named {name!r} whose directory it can read{lost}")
     directory = package if given[0] is None else given[0]
     if directory is UNREAD:
         return None, "the directory bun ran it in is unknown: its bun_test call gives one that is no literal string"
@@ -823,15 +873,15 @@ def leg_jobs(name: str, start, jobs: list, current: bool) -> list:
     return found
 
 
-def empty_part_alone(where: Path) -> bool:
+def empty_part_alone(where: Path):
     """Whether the artifact's directory `where` holds EMPTY_PART, a file, and nothing beside it: the
-    leg of a validated empty part, which ran no test. A directory this reader cannot list is no such
-    leg: its root is read as a run, which names what it lacks."""
+    leg of a validated empty part, which ran no test; and the error its listing raised, where it
+    cannot be listed."""
     try:
         names = [entry.name for entry in os.scandir(where)]
-    except OSError:
-        return False
-    return names == [EMPTY_PART] and held(where / EMPTY_PART)[0]
+    except OSError as error:
+        return False, error
+    return names == [EMPTY_PART] and held(where / EMPTY_PART)[0], None
 
 
 def leg_lines(run, name: str, where: Path, jobs: list, root: Path):
@@ -839,8 +889,9 @@ def leg_lines(run, name: str, where: Path, jobs: list, root: Path):
     row for each test of its bun_test targets, and each unknown line. The artifact's root is such a
     run where it holds a bep.json or targets.txt, as the older layout does, or holds no run
     directory and is no empty part's leg (empty_part_alone): such a leg ran no Bazel run, and gives
-    no line. Each of BAZEL_RUNS is a run where the artifact holds that directory. Each line of a run
-    directory names the run's own files from the artifact's root, and its report
+    no line. Each of BAZEL_RUNS is a run where the artifact holds that directory; a fresh/ run with
+    no ordinary/ beside it is unknown, since a leg's ordinary run holds the tests the leg took. Each
+    line of a run directory names the run's own files from the artifact's root, and its report
     `<artifact>/<run> <label>`."""
     def leg_unknown(why: str) -> dict:
         return {"run": run, "unknown": f"the artifact {name} {why}"}
@@ -849,7 +900,8 @@ def leg_lines(run, name: str, where: Path, jobs: list, root: Path):
         return leg_unknown(f"holds no {member} this reader can look up ({error}), so the bun_test targets its leg "
                            "ran are unknown")
 
-    bun = functools.partial(is_bun_target, root)
+    def bun_named(label) -> bool:
+        return bun_target(label) is not None
 
     def run_lines(bazel_run, found: bool, listed, unread):
         # The run at the artifact's root (bazel_run None) or in its directory bazel_run, whose bep.json
@@ -865,7 +917,7 @@ def leg_lines(run, name: str, where: Path, jobs: list, root: Path):
                     else f"a run that took no target has an empty {targets}"
                 yield leg_unknown(f"holds no {bep}, so the bun_test targets its leg ran are unknown ({took_none})")
             return
-        leg, why = read_bep(where, bep, bun)
+        leg, why = read_bep(where, bep, bun_named)
         if why:
             yield leg_unknown(f"{why}, so the bun_test targets its leg ran are unknown")
             return
@@ -877,21 +929,29 @@ def leg_lines(run, name: str, where: Path, jobs: list, root: Path):
             yield leg_unknown(f"holds a {bep} with no buildFinished event and no {targets} it can read: Bazel was "
                               "stopped before its build ended, so a bun_test target it had not reached is unknown")
         # A bun_test target the run took is in its targets file, or in its build events.
-        expected = leg["bun"] | {label for label in listed or () if bun(label)}
+        took = leg["bun"] | {label for label in listed or () if bun_named(label)}
+        left_out = {label for label in took if harness(root, label, leg["tags"].get(label, ()))}
+        expected = took - left_out
+        results = [result for result in leg["results"] if result[0] not in left_out]
         tested = leg["command"] == "test"
-        if not leg["results"] and not (tested and expected):
+        if not results and not (tested and expected):
             return
         matched = leg_jobs(name, leg["start"], jobs, bazel_run is not None)
         if len(matched) == 1:
             head = job_head(matched[0])
-        elif matched:
-            # More than one job of the caller the artifact names ran then (at the root, a called
-            # workflow's jobs or a matrix's legs; for a run directory, a job listed twice): the job
-            # list does not say which ran the leg, which the artifact's name already names, and the
-            # record is whole, so its tests are printed with no check run and the caller they share.
+        elif matched and bazel_run is None:
+            # More than one job of the caller the artifact names ran then (a called workflow's jobs
+            # or a matrix's legs): the job list does not say which ran the leg, which the artifact's
+            # name already names, and the record is whole, so its tests are printed with no check
+            # run and the caller they share.
             attempts = {job["attempt"] for job in matched}
             head = {"job_id": None, "job": caller(matched[0]),
                     "attempt": attempts.pop() if len(attempts) == 1 else None}
+        elif matched:
+            head = {"job_id": None, "job": None, "attempt": None}
+            yield leg_unknown(f"holds a bun_test target in {bep}, and {len(matched)} jobs of the run named as it "
+                              "names its job ran when its Bazel command started, so the job that ran its leg is "
+                              "unknown and its tests are printed with no job")
         else:
             head = {"job_id": None, "job": None, "attempt": None}
             # The artifact can hold two runs, so a run directory's line names its bep.json.
@@ -914,9 +974,9 @@ def leg_lines(run, name: str, where: Path, jobs: list, root: Path):
                 yield leg_unknown(f"holds a bun_test target{held_in}, and no job of the run {named} ran when its "
                                   f"Bazel command started ({when}), so its tests are printed with no job")
         base = (where / bep).parent
-        resulted = set()
-        for label, (ran, shard, attempt), status, outputs, provenance in leg["results"]:
-            resulted.add(label)
+        resulted = {}
+        for label, (ran, shard, attempt), status, outputs, provenance, config in results:
+            resulted.setdefault(label, set()).add(config)
             report = f"{prefix} {label}" + ("" if (ran, shard, attempt) == (1, 1, 1) else
                                             f" (run {ran}, shard {shard}, attempt {attempt})")
             of = {**head, "report": report}
@@ -957,10 +1017,15 @@ def leg_lines(run, name: str, where: Path, jobs: list, root: Path):
                 yield {**of, "unknown": f"Bazel's status for it is {status}, and its report shows no failure that "
                                         "explains it (a file that did not load, an error outside any test, a timeout)"}
         if tested:
-            for label in sorted(expected - resulted):
+            for label in sorted(expected - resulted.keys()):
                 yield {**head, "report": f"{prefix} {label}", "unknown": f"the {bep} of its bazel test holds no result "
                                                                          "for it: Bazel did not run it (it did not "
                                                                          "build, or the run was cut short)"}
+            for label in sorted(resulted):
+                for config in sorted(leg["configured"].get(label, set()) - resulted[label], key=str):
+                    yield {**head, "report": f"{prefix} {label}",
+                           "unknown": f"the {bep} of its bazel test names it in the configuration {config} and holds "
+                                      "no result for it there, so its tests in that configuration are unknown"}
 
     found, error = held(where / BEP)
     if error is not None:
@@ -972,10 +1037,20 @@ def leg_lines(run, name: str, where: Path, jobs: list, root: Path):
     runs = [(bazel_run, *held(where / bazel_run, stat.S_ISDIR)) for bazel_run in BAZEL_RUNS]
     at_root = found or listed is not None or unread is not None
     no_run = not any(is_run or refused is not None for _, is_run, refused in runs)
-    if not at_root and no_run and empty_part_alone(where):
-        return
+    if not at_root and no_run:
+        alone, error = empty_part_alone(where)
+        if error is not None:
+            yield leg_unknown(f"cannot be listed ({error}), so whether it is the leg of an empty part, which ran no "
+                              "test, is unknown")
+            return
+        if alone:
+            return
     if at_root or no_run:
         yield from run_lines(None, found, listed, unread)
+    if dict((bazel_run, is_run) for bazel_run, is_run, _ in runs) == {"ordinary": False, "fresh": True} \
+            and runs[0][2] is None:
+        yield leg_unknown("holds fresh/ and no ordinary/: a leg's ordinary run holds the tests it took, and its "
+                          "fresh run repeats them, so the tests of its ordinary run are unknown")
     for bazel_run, is_run, error in runs:
         if error is not None:
             yield unsearchable(f"{bazel_run}/", error)
