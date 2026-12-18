@@ -46,7 +46,8 @@
 // packages/envoy/scripts/dev-postgres.sh runs holds the local Dispatch's), and a change to them
 // outlives the run. It sets one setting of each database it makes, which goes with the database:
 // JIT is off (testdb.WithoutJIT), as on production's database. Open's template also turns
-// autovacuum off for one table, embeddings, which each clone copies (embeddingsStatistics).
+// autovacuum off for two tables, embeddings and search_items, which each clone copies
+// (embeddingsStatistics, searchItemsStatistics).
 //
 // A test's database is dropped in the background once the test ends, and Main waits for the
 // drops, up to a bound (Run). Dropping a database forces a checkpoint and waits for it, and every
@@ -85,6 +86,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testservicetiming"
 )
 
 // DatabaseURLEnv names the Postgres server the tests run against. Its database path is ignored:
@@ -94,9 +96,9 @@ const DatabaseURLEnv = "DISPATCH_TEST_DATABASE_URL"
 // DatabaseURLFromEnv, where it is set, names another variable that names the server in place of
 // DatabaseURLEnv, for a test binary whose tests need a server of their own: the Bazel target
 // //packages/envoy/internal/dispatch/api:api_pg_stat_test sets it to DISPATCH_PG_STAT_DATABASE_URL,
-// a Postgres that preloads pg_stat_statements, and CI's one bazel test passes both variables to
-// every target it runs. Where the variable it names is unset or empty, the server is
-// DatabaseURLEnv's, so a run that sets only DatabaseURLEnv still chooses the server.
+// the URL its service gives of a Postgres of its own that preloads pg_stat_statements. Where the
+// variable it names is unset or empty, the server is DatabaseURLEnv's, so a run that sets only
+// DatabaseURLEnv still chooses the server.
 const DatabaseURLFromEnv = "DISPATCH_TEST_DATABASE_URL_FROM"
 
 var shared struct {
@@ -371,11 +373,27 @@ func (h *heldConnections) split() (open int, closed []*pgx.Conn) {
 // analyzes the table itself (search_index_test.go, docs' block_index_test.go).
 const embeddingsStatistics = `alter table embeddings set (autovacuum_enabled = false, toast.autovacuum_enabled = false)`
 
+// searchItemsStatistics turns autovacuum off for search_items in each template migrateWith builds
+// (Open's, which OpenFilled and OpenBuilt copy, OpenAtSendRequestKeyColumn's and the two question
+// revision templates), and so in each clone of them, for the reason embeddingsStatistics turns it
+// off for embeddings: the table's statistics are then only the template's and any analyze the
+// test runs itself. A template whose OpenFrom migrate does not call migrateWith,
+// Built{From: Template1} and Empty keep autovacuum on.
+//
+// A test fills search_items by draining search_items_queue, a batch at a time, oldest first. An
+// autovacuum pass that analyzes the clone part way through that drain records the kinds not yet
+// drained as almost absent, and until its next pass a plan prices them so: the generic plan of a
+// search of comments alone reads search_items through a hashed scan of every comment's row in
+// search_items_kind_written_at, not one row by its key. A fixture that analyzes for a plan check
+// drains the queue first (api's drainThenAnalyze).
+const searchItemsStatistics = `alter table search_items set (autovacuum_enabled = false, toast.autovacuum_enabled = false)`
+
 // templateSteps are the statements migrateWith runs, each in turn and in this order, on each
-// template it builds, after the migrations. It builds Open's template and the two question revision
-// templates (question_map_revisions.go). The list also names Open's template alone (templateForm,
-// server_template.go), so a step added here changes that template's name.
-var templateSteps = []string{embeddingsStatistics}
+// template it builds, after the migrations. It builds Open's template, OpenAtSendRequestKeyColumn's
+// (send_request_key_column.go) and the two question revision templates (question_map_revisions.go).
+// The list also names Open's template alone (templateForm, server_template.go), so a step added
+// here changes that template's name.
+var templateSteps = []string{embeddingsStatistics, searchItemsStatistics}
 
 // ready makes sure the package's TestMain runs Run, skips t when DISPATCH_TEST_DATABASE_URL is
 // unset, and opens the admin pool, once: here, in the first test that asks, with that test's
@@ -810,7 +828,7 @@ func makeOpen(end time.Time, bounded bool) (string, error) {
 
 // makeFilled answers filled's template, made where no caller has made it yet (makeTemplate), as a
 // copy of Open's, which it resolves first where no caller has (makeOpen), and again, once, where
-// the copy finds it gone (createFrom, through resolveOpen), as Open's clone does; or, where
+// the copy finds it gone (createFrom, through resolveOpenTiming), as Open's clone does; or, where
 // filled.From is set, as a copy of From's template, which it makes first where no caller has
 // (makeFilled), and which only Run drops, so it is not resolved again. Where the template it
 // copies could not be made it answers that template's error, which is every later caller's too,
@@ -819,7 +837,9 @@ func makeOpen(end time.Time, bounded bool) (string, error) {
 // those pools did not close (fillThroughStore), or where it left a session connected to the
 // template (noSessionLeftOpen).
 func makeFilled(filled Filled, end time.Time, bounded bool) (string, error) {
-	fromKey, again := openKey, func() (string, error) { return resolveOpen(end, bounded) }
+	// makeTemplate's timing includes this retry, so its resolve must not append another line for
+	// the same time. The resolve's human log and creation error are still returned unchanged.
+	fromKey, again := openKey, func() (string, error) { return resolveOpenTiming(end, bounded, false) }
 	var from string
 	var err error
 	if filled.From != nil {
@@ -854,7 +874,7 @@ func makeBuilt(built Built, end time.Time, bounded bool) (string, error) {
 	switch built.From {
 	case nil:
 		from, err = makeOpen(end, bounded)
-		again = func() (string, error) { return resolveOpen(end, bounded) }
+		again = func() (string, error) { return resolveOpenTiming(end, bounded, false) }
 	case Template1:
 		from = emptyTemplate
 	default:
@@ -977,6 +997,7 @@ func makeTemplate(key string, end time.Time, bounded bool, from string, again fu
 		// Set first, and cleared only once fill returns, so a fill that ends its test
 		// (t.Fatal) leaves a template no later test clones.
 		entry.err = fmt.Errorf("the test that made it ended before its %s returned", step)
+		began := time.Now()
 		suffix, err := randomSuffix()
 		if err != nil {
 			entry.err = err
@@ -1011,7 +1032,9 @@ func makeTemplate(key string, end time.Time, bounded bool, from string, again fu
 			entry.err = fmt.Errorf("close template database to connections: %w", err)
 			return
 		}
-		entry.err = nil
+		// The template's timing line, once per template of the binary (testservicetiming.Template),
+		// under Main as under RunEager; one that cannot be written fails each test that asks.
+		entry.err = testservicetiming.Template(time.Since(began), testdb.Endpoint(shared.server.String()))
 	})
 	return entry.name, entry.err
 }
@@ -1158,12 +1181,11 @@ func Main(m *testing.M) int { return Run(m.Run) }
 // has its connection is bounded here only by cmd/go's kill; the time this takes is the binary's
 // before the tests, which testdb.TeardownGrace's margin under that kill counts. It makes nothing,
 // and the tests skip or fail as they would, where DISPATCH_TEST_DATABASE_URL is unset or cannot be
-// parsed, and where the command line names -test.list: go test -list runs TestMain and no test,
-// and packages/envoy/scripts/database-skips.sh runs it in CI (eagerServer). It reads the command
-// line (-test.list, -test.timeout) before run, and so parses it, as m.Run would: a package whose
-// TestMain calls SetDefaultParallel calls it before Run. So a run of one test by name, even one
-// that opens no database, looks for Open's template, and makes it where the server holds none of
-// this migration set for this login.
+// parsed, and where the command line names -test.list: go test -list runs TestMain and no test
+// (eagerServer). It reads the command line (-test.list, -test.timeout) before run, and so parses
+// it, as m.Run would: a package whose TestMain calls SetDefaultParallel calls it before Run. So a
+// run of one test by name, even one that opens no database, looks for Open's template, and makes
+// it where the server holds none of this migration set for this login.
 //
 // After run its wait for the drops is bounded (testdb.TeardownDeadline: testdb.TeardownGrace past
 // the -timeout, counted from the start of the tests, and five minutes from their end under

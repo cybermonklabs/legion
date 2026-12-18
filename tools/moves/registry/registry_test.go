@@ -4,6 +4,7 @@ package registry_test
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"strings"
 	"testing"
@@ -14,18 +15,20 @@ import (
 	"github.com/sjawhar/legion/tools/moves/internal/refuse"
 )
 
-// main is the branch every move is checked against: main as the remote has it.
+// main is the branch a local run checks against: main as the remote has it.
 const main = "origin/main"
 
-// TestRegistryMoves uses the checked-out head in ordinary pull-request and local runs: each
-// registry directory the head adds over its merge base with origin/main must be its map applied
-// to that merge base, and the head may edit no map origin/main has merged. A merge group and a
-// manual main run instead check each registry-changing commit on HEAD's first-parent line after
-// origin/main against its own first parent. Either mode fails where it cannot read its history;
-// it never passes having checked nothing.
+// TestRegistryMoves holds the head to its moves. A run CI names gives its mode and its range:
+// REGISTRY_MODE head checks each registry directory REGISTRY_HEAD_SHA adds over its merge base
+// with REGISTRY_BASE_SHA, which must be its map applied to that merge base, and that the head edits
+// no map the base has merged; merged-range (a merge group, a manual main run) checks each
+// registry-changing commit on the head's first-parent line after the base against its own first
+// parent. A local run, which names no mode, checks the checked-out head against origin/main as
+// head does. Either mode fails where it cannot read its history; it never passes having checked
+// nothing.
 //
 // With the no-base fact CI_COMPARISON_KIND=none there is no base to hold a map
-// to: the test skips, naming the missing base, whatever event the environment names. The other
+// to: the test skips, naming the missing base, whatever range the environment names. The other
 // tests of this package read their own fixtures' histories and run as ever.
 func TestRegistryMoves(t *testing.T) {
 	if comparison, set := os.LookupEnv("CI_COMPARISON_KIND"); set {
@@ -47,21 +50,37 @@ func TestRegistryMoves(t *testing.T) {
 	t.Logf("checked registry maps [%s] at %s against %s", strings.Join(report.Moves, " "), report.Head, report.Base)
 }
 
-// registryReport selects the head mode for ordinary runs and the committed-range mode for a merge
-// group, which lands each pull request as one squashed commit after origin/main, and for a manual
-// dispatch on main, whose range can hold several registry commits. In both, the text-checks job
-// has pointed origin/main at the commit the run lands onto: main's commit under the group, or the
-// manual run's migration-base.
+// registryReport checks the range the run names (TestRegistryMoves says how), and fails a range it
+// cannot hold the checkout to: a mode with no base or head, a mode the check has not, or, in head
+// mode, which reads the checkout's head, a head that is not the one the run names. In CI, the
+// leg's history step puts the selected base in the checkout, and ci-leg.sh validates it there.
 func registryReport(ctx context.Context) (check.Report, error) {
-	event := os.Getenv("GITHUB_EVENT_NAME")
-	if event == "merge_group" || (event == "workflow_dispatch" && os.Getenv("GITHUB_REF") == "refs/heads/main") {
+	mode, named := os.LookupEnv("REGISTRY_MODE")
+	if !named {
+		return check.Head(ctx, ".", main)
+	}
+	base, head := os.Getenv("REGISTRY_BASE_SHA"), os.Getenv("REGISTRY_HEAD_SHA")
+	if base == "" || head == "" {
+		return check.Report{}, fmt.Errorf("REGISTRY_MODE is %q and the range needs REGISTRY_HEAD_SHA (%q) and REGISTRY_BASE_SHA (%q): "+
+			"in CI, .github/scripts/ci-leg.sh sets both from the selection; "+
+			"in a local run, set REGISTRY_BASE_SHA=$(git merge-base HEAD origin/main) beside the other two, or set none of the three", mode, head, base)
+	}
+	switch mode {
+	case "head":
+		report, err := check.Head(ctx, ".", base)
+		if err == nil && report.Head != head {
+			return check.Report{}, fmt.Errorf("the checkout's head is %s, and the run names REGISTRY_HEAD_SHA %s", report.Head, head)
+		}
+		return report, err
+	case "merged-range":
 		r, err := gitx.Open(ctx, ".")
 		if err != nil {
 			return check.Report{}, err
 		}
-		return check.MergedRange(ctx, r, "HEAD", main)
+		return check.MergedRange(ctx, r, head, base)
+	default:
+		return check.Report{}, fmt.Errorf("REGISTRY_MODE is %q: a run names head or merged-range", mode)
 	}
-	return check.Head(ctx, ".", main)
 }
 
 // TestMain runs the tests in the checkout's directory of this package, whose history

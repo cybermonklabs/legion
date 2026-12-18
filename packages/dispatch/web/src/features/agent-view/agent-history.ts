@@ -3,12 +3,12 @@ import type { AgentStreamMessage } from "@legion/contracts";
 import {
   type AgentConversation,
   compareMessages,
-  isRenderableFrame,
   mergeHistory,
   mergeReplay,
   resetStreamedTurns,
   transcriptKey,
 } from "./conversation";
+import { isRenderableFrame } from "./renderable-frame";
 
 interface GapBounds {
   readonly older: AgentStreamMessage;

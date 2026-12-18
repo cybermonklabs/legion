@@ -26,7 +26,7 @@
 # other write a row's page tries is stopped and fails that row by name (e2e/visual-guard.ts).
 #
 # WHY THE SEED RUNS ON THE HOST AND THE SHOTS IN THE CONTAINER. `e2e/psql.ts` spawns the `psql`
-# binary, and both `resetDatabase()` (e2e/seed.ts) and the delivery fixtures
+# binary, and both `resetDatabase()` (e2e/reset.ts) and the delivery fixtures
 # (e2e/delivery-seed.ts) reach it; the pinned Playwright image carries no `psql`. The stack this
 # script starts below also binds 127.0.0.1, and a page in a bridge-networked container would
 # reach it over some other address and so be no secure context - a different configuration of
@@ -64,6 +64,24 @@ here=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 package=$(CDPATH='' cd -- "$here/.." && pwd)
 root=$(CDPATH='' cd -- "$package/../.." && pwd)
 cd "$package"
+
+# Bazel's web directory can be outside the checkout mount. Resolve its runfile link on the host
+# and mount the real directory at the same path, so the browser process can read the same dist.
+dist_mount=$root
+dist_mode=
+if [ -n "${DISPATCH_E2E_WEB_DIST:-}" ]; then
+  case "$DISPATCH_E2E_WEB_DIST" in
+    /*) dist_path=$DISPATCH_E2E_WEB_DIST ;;
+    *) dist_path="$root/packages/envoy/$DISPATCH_E2E_WEB_DIST" ;;
+  esac
+  dist_mount=$(realpath -e -- "$dist_path") || {
+    echo "visual-run: cannot resolve web dist $dist_path" >&2
+    exit 1
+  }
+  [ -d "$dist_mount" ] || { echo "visual-run: web dist is not a directory: $dist_mount" >&2; exit 1; }
+  export DISPATCH_E2E_WEB_DIST="$dist_mount"
+  dist_mode=:ro
+fi
 
 # WHY ONE STACK IS ENOUGH, AND WHY NO SECOND ONE CAN ARISE. The seed below runs on the host,
 # outside any Playwright worker, so `TEST_PARALLEL_INDEX` is unset and `e2e/visual-seed.ts`
@@ -184,6 +202,7 @@ status=0
 docker run --rm --network host --ipc=host --user "$(id -u):$(id -g)" \
   --cpus 2 --memory 4g \
   -v "$root:$root" \
+  -v "$dist_mount:$dist_mount$dist_mode" \
   -v "$seed_json:$seed_in_container:ro" \
   -w "$root/packages/dispatch" \
   -e HOME=/tmp \
