@@ -24,6 +24,7 @@ import { DocumentRefPicker } from "../doc/DocumentRefPicker";
 import { DocumentReferences, useReferenceClick } from "../doc/document-references";
 import { referenceSeed } from "../doc/drawn-titles";
 import { createDoc, type EditorHandle } from "../doc/editor";
+import { EDITOR_BOXES } from "../doc/editor-attributes";
 import { DocumentRuntime } from "../doc/runtime";
 import { compiledBlockSchema } from "../doc/schema";
 import { MarkdownBody } from "../refs/MarkdownBody";
@@ -628,7 +629,16 @@ export function PriorityDescription({
           onClick={followReference}
         >
           <div ref={root} />
-          {editor === undefined ? (
+          {editor !== undefined ? null : none ? (
+            // No text: the empty editor's own three boxes, which its stylesheet holds at the
+            // editor's least height, as the empty editor will stand once it is built. The renderer
+            // draws an empty text 16 px taller than the empty editor stands.
+            <div className={EDITOR_BOXES.root}>
+              <div className={EDITOR_BOXES.container}>
+                <div className={EDITOR_BOXES.view} />
+              </div>
+            </div>
+          ) : (
             // The server's text as the editor will draw it, until the editor is built here
             // (`priority-description`): each reference the read answered as the title the editor
             // draws over it, and each other as its words, as the editor draws one until its title
@@ -642,7 +652,7 @@ export function PriorityDescription({
               tree={descriptionTree}
               variant="editor"
             />
-          ) : null}
+          )}
           <ReadTogether waiting={!unreadable}>
             <DocumentReferences editor={editor} seed={seed} source={undefined} />
           </ReadTogether>
