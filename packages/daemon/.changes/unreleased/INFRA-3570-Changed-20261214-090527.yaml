@@ -10,7 +10,7 @@ body: |-
     child closes from its merge and checks, and the controller or a person cancels, defers or
     redistributes it. The table `child_release_retries` is dropped (migration 20261214065846, whose
     header holds the way back), and the `child-release-stalled` notice is gone. Daemon API contract
-    entry `20261214063424_child-routes-removed`.
+    entry `20261218054114_child-routes-removed`.
 time: 2026-12-14T09:05:27Z
 custom:
     Issue: INFRA-3570
