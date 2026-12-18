@@ -1,0 +1,5 @@
+kind: Changed
+body: '`merge-bot-check required-set` also reads ruleset 12331919''s history back to the latest write that made `merge-bot` required, and fails when that write changed any merge-queue setting or leaves other than 5 entries to build and 10 to merge. A history GitHub refuses, one whose newest version holds other rules than the ruleset, and one whose oldest version already requires `merge-bot` are UNKNOWN.'
+time: 2026-12-17T23:53:47.712618596Z
+custom:
+    Issue: pr10166

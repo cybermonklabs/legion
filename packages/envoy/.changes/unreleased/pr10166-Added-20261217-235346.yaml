@@ -1,0 +1,5 @@
+kind: Added
+body: '`merge-bot-check queue-settings --from <the cutover''s time>` checks ruleset 12331919''s queue settings from the cutover on, from GitHub''s history of the ruleset, the merge bot''s groups and their pull requests, and the CI readings recorded in Dispatch. The cutover''s write must leave the merge-queue settings unchanged, at 5 entries to build and 10 to merge. After it, a write may only raise `max_entries_to_build` from 5 to 50 or `max_entries_to_merge` from 10 to 50, one setting alone, or return a setting whose raise read worse, and the first raise of `max_entries_to_build` must come after the first group the bot landed merged. Each raise needs a reading between the previous write of the ruleset and it, and readings between it and the next write. A setting whose after reading is worse, with merges per hour down or the median from last enqueue to merge up by more than 10%, must stand back at its earlier value. A refused history, a history with no write since `--from`, a reading of fewer than 100 merges, and groups or pull requests that cannot be read are UNKNOWN.'
+time: 2026-12-17T23:53:46.743475505Z
+custom:
+    Issue: pr10166
