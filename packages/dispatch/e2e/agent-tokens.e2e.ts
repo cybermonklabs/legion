@@ -571,11 +571,11 @@ async function framesPassed(page: Page): Promise<void> {
   });
 }
 
-/** Sets the Settings column to `width` px, as a main column that wide would give it: Settings
- *  keeps its `max-w-4xl`, 896 px, where the main column of a 1440 px window is 1,072 px, the
- *  width the approved desktop picture draws. Answers once the token section is that wide and the
- *  token list has drawn what it chose at that width. */
-async function widenSettings(page: Page, width: number): Promise<void> {
+/** Sets the Settings column to `width` px, narrower or wider than the window gives it: Settings
+ *  fills the main column, which is 1,072 px in a 1440 px window, the width the approved desktop
+ *  picture draws. Answers once the token section is that wide and the token list has drawn what it
+ *  chose at that width. */
+async function setSettingsColumn(page: Page, width: number): Promise<void> {
   const section = page.getByRole("region", { name: "Agent tokens" });
   await section.locator("xpath=../..").evaluate((column, px) => {
     (column as HTMLElement).style.maxWidth = `${px}px`;
@@ -655,13 +655,13 @@ async function expiryPassed(minted: AgentToken): Promise<void> {
     .toBe(true);
 }
 
-// At 1440 px, each token is a card in main's 896 px Settings column. A separate wider window
+// At 1440 px with the Settings column set to 896 px, each token is a card. A separate wider window
 // gives the full writable-scope fixture a 1,300 px column for its table: one line per token,
 // the expiry within 7 days a warning with the days left, and ended tokens below the live ones.
 // The Edit dialog changes a token's scopes, New token with 30 days gives a token that expires
 // 30 days after its making, and the Inbox shows nothing of any token.
 // SLOW(>=2s): the 30-second token must expire before the ended rows are read.
-test("c-c-expiry-notice: at 1440 px each token is a card in main's column and one line of the table in a wide-enough one, its expiry warns within 7 days, ended tokens stand below, Edit and New token work, and the Inbox shows no token", async ({
+test("c-c-expiry-notice: at 1440 px each token is a card in an 896 px column and one line of the table in a wide-enough one, its expiry warns within 7 days, ended tokens stand below, Edit and New token work, and the Inbox shows no token", async ({
   page,
 }, testInfo) => {
   test.setTimeout(120_000);
@@ -733,8 +733,9 @@ test("c-c-expiry-notice: at 1440 px each token is a card in main's column and on
   }
   await page.setViewportSize({ height: 900, width: 1440 });
   await page.goto("/settings");
-  // The normal Settings column draws cards; the separate wide context below exercises the
-  // complete writable-scope set as a table without changing the fixed-width layout cases.
+  await setSettingsColumn(page, 896);
+  // The 896 px column draws cards; the separate wide context below exercises the complete
+  // writable-scope set as a table without changing the fixed-width layout cases.
   await expect(tokenCard(page, "Six days left")).toHaveCount(1);
   await expect(page.getByRole("table", { name: "Agent tokens" })).toHaveCount(0);
   await page
@@ -742,7 +743,7 @@ test("c-c-expiry-notice: at 1440 px each token is a card in main's column and on
     .screenshot({ path: testInfo.outputPath("agent-tokens-1440-896.png") });
   const tableColumnWidth = 1300;
   await page.setViewportSize({ height: 900, width: 1728 });
-  await widenSettings(page, tableColumnWidth);
+  await setSettingsColumn(page, tableColumnWidth);
   const table = page.getByRole("table", { name: "Agent tokens" });
   await expect(tokenRow(page, "Six days left")).toBeVisible();
 
@@ -864,7 +865,7 @@ test("c-c-expiry-notice: at 1440 px each token is a card in main's column and on
   // keeping the time labels stable while the list measures its table.
   await page.clock.setFixedTime(Date.parse(tokens.shortLived.expires_at) + 1_000);
   await page.goto("/settings");
-  await widenSettings(page, tableColumnWidth);
+  await setSettingsColumn(page, tableColumnWidth);
   const live = ["Six days left", "Eight days left", tokens.hundred, "Every scope", "Thirty days"];
   await expect(tokenRow(page, "Thirty days")).toBeVisible();
   await expectOneLineEach(live);
@@ -1074,20 +1075,20 @@ async function mintSevenNames(): Promise<CreatedAgentToken[]> {
   return minted;
 }
 
-// In a 1440 px window with the Settings column main gives, 896 px: the table of these seven
+// In a 1440 px window with the Settings column set to 896 px: the table of these seven
 // tokens needs 949 px in the pod's font (DejaVu Sans, measured on the built page), so each token
 // is a card of at most three lines. Each name stands on one line, whole where it fits - the
 // 40-character and the 103-character names both do - and cut with an ellipsis only where it does
 // not, and each card keeps Edit and Revoke on its first line.
-test("c-c-token-layout (1): at 1440 px in main's 896 px column each token is a card of at most three lines, each name on one line and whole where it fits, with Edit and Revoke on its first line", async ({
+test("c-c-token-layout (1): at 1440 px in an 896 px column each token is a card of at most three lines, each name on one line and whole where it fits, with Edit and Revoke on its first line", async ({
   page,
 }, testInfo) => {
   const minted = await mintSevenNames();
   await page.setViewportSize({ height: 900, width: 1440 });
   await page.goto("/settings");
   const section = page.getByRole("region", { name: "Agent tokens" });
+  await setSettingsColumn(page, 896);
   await expect(section.getByRole("list", { exact: true, name: "Agent tokens" })).toBeVisible();
-  expect(Math.round((await section.boundingBox())?.width ?? 0), "main's Settings column").toBe(896);
   await expect(section.getByRole("table", { name: "Agent tokens" })).toHaveCount(0);
   for (const token of minted) {
     const card = tokenCard(page, token.name);
@@ -1137,8 +1138,9 @@ test("c-c-token-layout (2): in a 1,072 px Settings column each token is one line
   if (long === undefined || forty === undefined) throw new Error("the two long names are not made");
   await page.setViewportSize({ height: 900, width: 1440 });
   await page.goto("/settings");
+  await setSettingsColumn(page, 896);
   await expect(tokenCard(page, NAME_40)).toHaveCount(1);
-  await widenSettings(page, 1072);
+  await setSettingsColumn(page, 1072);
   const table = page.getByRole("table", { name: "Agent tokens" });
   await expect(table).toBeVisible();
   for (const token of minted) {
@@ -1216,7 +1218,7 @@ test("c-c-token-layout (2b): in a 1,072 px Settings column that cannot hold thes
   await page.setViewportSize({ height: 900, width: 1440 });
   await page.goto("/settings");
   await expect(tokenCard(page, "laptop")).toHaveCount(1);
-  await widenSettings(page, 1072);
+  await setSettingsColumn(page, 1072);
   // The names first, wherever the page draws them, so the table a fixed switch draws fails here.
   const section = page.getByRole("region", { name: "Agent tokens" });
   for (const token of minted.filter((each) => forties.includes(each.name))) {
@@ -1342,9 +1344,9 @@ async function expectShownFirst(page: Page, made: CreatedAgentToken): Promise<vo
   );
 }
 
-// At 1440 px with main's 896 px column and the seven tokens: once Create token closes the New
-// token dialog, the panel with the made token's one-time value stands in the viewport, above the
-// token list, and its first line holds the focus.
+// At 1440 px with the column the window gives and the seven tokens: once Create token closes the
+// New token dialog, the panel with the made token's one-time value stands in the viewport, above
+// the token list, and its first line holds the focus.
 test("c-c-token-layout (4): at 1440 px, once Create token closes the dialog, the one-time value stands in the viewport above the token list and its panel holds the focus", async ({
   page,
 }, testInfo) => {
@@ -1423,10 +1425,10 @@ test("c-c-token-layout (5): at 390 px, Tab and Enter alone copy the made token's
   await panel.screenshot({ path: testInfo.outputPath("c-c-token-layout-5-390.png") });
 });
 
-// A card with the room writes the days left in full. At main's 896 px column a 6-day token's card
+// A card with the room writes the days left in full. At an 896 px column a 6-day token's card
 // reads "Expires in 6 days", in the warning colour, and not the narrow "in 6d" that a 390 px card
 // takes.
-test("c-c-token-layout (6): at main's 896 px column a 6-day token's card writes its days left in full", async ({
+test("c-c-token-layout (6): at an 896 px column a 6-day token's card writes its days left in full", async ({
   page,
 }, testInfo) => {
   await mintAsAlice({ name: NAME_40, scopes: ["person", "approve", "p0", "issue-create"] });
@@ -1445,6 +1447,7 @@ test("c-c-token-layout (6): at main's 896 px column a 6-day token's card writes 
   }
   await page.setViewportSize({ height: 900, width: 1440 });
   await page.goto("/settings");
+  await setSettingsColumn(page, 896);
   const card = tokenCard(page, "Six days left");
   await expect(card).toHaveCount(1);
   const facts = card.locator(":scope > p");
