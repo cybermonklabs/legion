@@ -574,7 +574,7 @@ test("a later writable admission keeps this tab's own unacknowledged rows", asyn
 // A row typed against a history the server no longer has is set aside: the live document cannot take
 // it. The page keeps it, marks it in the store so that no page sends it again, and reports it as a
 // row it keeps and cannot send; it sets no time of a rebuild.
-test("a restore that parks keeps its row, marked to send no more, reports it kept, and leaves the live document alone", async () => {
+test("a restore that sets its row aside keeps it, marked to send no more, reports it kept, and leaves the live document alone", async () => {
   const artifact = artifactId();
   // The edit was typed against a history the server no longer has: a rebuild reseeded the same
   // text from a fresh document, so the items the edit sits beside are gone.
@@ -591,7 +591,7 @@ test("a restore that parks keeps its row, marked to send no more, reports it kep
   expect(doc.store.pendingStructs).toBeNull();
   expect(paragraphText(doc).toString()).toBe("shared");
   expect(await rowsOf(artifact)).toEqual([saved?.key]);
-  expect((await storedRowsOf(artifact)).map((row) => row.parked)).toEqual([true]);
+  expect((await storedRowsOf(artifact)).map((row) => row.setAside)).toEqual([true]);
   expect(states.at(-1)).toEqual({ count: 0, kept: 1, readOnly: false, stored: true });
 
   // The next writable load neither applies nor drops it.
@@ -604,7 +604,7 @@ test("a restore that parks keeps its row, marked to send no more, reports it kep
 // A row of v36.7.0's form that is set aside moves to this build's form in the transaction that marks it,
 // with no login added, so no path of that build - a v36.7.0 tab's restore or its delete on a 404 -
 // reaches it once this build's page has seen it.
-test("a restore that parks a row of v36.7.0's form moves it to this build's form, out of that build's reach", async () => {
+test("a restore that sets aside a row of v36.7.0's form moves it to this build's form, out of that build's reach", async () => {
   const artifact = artifactId();
   const [old] = await savedOldFormChanges(artifact, serverWith("shared", 100), (browser) =>
     typeInto(browser, " old")
@@ -621,7 +621,7 @@ test("a restore that parks a row of v36.7.0's form moves it to this build's form
   const clientId = old?.key[1] ?? -1;
   expect(await rowsOf(artifact)).toEqual([newFormKey(artifact, clientId, 1)]);
   const [moved] = await storedRowsOf(artifact);
-  expect([moved?.parked, moved?.login, moved?.update]).toEqual([true, undefined, old?.update]);
+  expect([moved?.setAside, moved?.login, moved?.update]).toEqual([true, undefined, old?.update]);
   expect(states.at(-1)).toEqual({ count: 0, kept: 1, readOnly: false, stored: true });
 });
 
@@ -643,7 +643,7 @@ test("a restore of a row of v36.7.0's form that applies moves it out of that bui
   expect(await v36Reach(artifact)).toBe(0);
   const moved = newFormKey(artifact, old.key[1], old.key[2]);
   expect(await rowsOf(artifact)).toEqual([moved]);
-  expect((await storedRowsOf(artifact))[0]?.parked).toBeUndefined();
+  expect((await storedRowsOf(artifact))[0]?.setAside).toBeUndefined();
   expect(sent).toEqual([old.update]);
 
   sync.socketOpened();
@@ -736,7 +736,7 @@ test("a row another tab sets aside between this page's read of the rows and thei
   sync.authenticated(false);
   const synced = sync.synced();
   await reading.promise;
-  await (await storeFor(artifact, 7301)).replace({ add: [], park: [saved.key] });
+  await (await storeFor(artifact, 7301)).replace({ add: [], setAside: [saved.key] });
   release.resolve();
   await synced;
 
@@ -827,7 +827,7 @@ test("a stale row does not let a later row from the same lost history through", 
   expect(states.at(-1)?.kept).toBe(2);
 });
 
-test("a first sync parks every row that parks in one IndexedDB write and keeps each row that applies", async () => {
+test("a first sync sets aside every row that cannot apply in one IndexedDB write and keeps each row that applies", async () => {
   const artifact = artifactId();
   const [stale] = await savedChanges(artifact, serverWith("shared", 100), (browser) =>
     typeInto(browser, " stale")
@@ -839,16 +839,16 @@ test("a first sync parks every row that parks in one IndexedDB write and keeps e
   Y.applyUpdate(doc, Y.encodeStateAsUpdate(server), SERVER);
   const edits = await storeFor(artifact, doc.clientID);
   const drops: (readonly PendingKey[])[] = [];
-  const parks: (readonly PendingKey[])[] = [];
+  const setAsideCalls: (readonly PendingKey[])[] = [];
   const store: PendingEdits = {
     ...edits,
     drop(keys) {
       drops.push(keys);
       return edits.drop(keys);
     },
-    park(keys) {
-      parks.push(keys);
-      return edits.park(keys);
+    setAside(keys) {
+      setAsideCalls.push(keys);
+      return edits.setAside(keys);
     },
   };
   const sync = startPendingSync({
@@ -863,7 +863,7 @@ test("a first sync parks every row that parks in one IndexedDB write and keeps e
 
   await admit(sync, false);
 
-  expect(parks).toEqual([[stale?.key]]);
+  expect(setAsideCalls).toEqual([[stale?.key]]);
   expect(drops).toEqual([]);
   expect(byClient(await rowsOf(artifact))).toEqual(byClient([stale?.key, one?.key, two?.key]));
 });
@@ -1045,7 +1045,7 @@ async function storedRecovery(
 ): Promise<PendingKey> {
   await (await storeFor(artifact, clientId)).replace({
     add: [{ kind: "recovery", update }],
-    park: [],
+    setAside: [],
   });
   return newFormKey(artifact, clientId, 1);
 }
@@ -1220,7 +1220,7 @@ async function expectTheSceneKept(scene: RefusalScene, answered: RefusalOutcome)
   const recovery = newFormKey(artifact, page.doc.clientID, 4);
   expect(answered).toEqual(outcome(3));
   expect(replaced).toHaveLength(1);
-  expect(sortedKeys(replaced[0]?.park ?? [])).toEqual(sortedKeys([keys.r, keys.b, keys.c]));
+  expect(sortedKeys(replaced[0]?.setAside ?? [])).toEqual(sortedKeys([keys.r, keys.b, keys.c]));
   expect(replaced[0]?.add.map((row) => row.kind)).toEqual(["recovery"]);
   expect(sortedKeys(await rowsOf(artifact))).toEqual(
     sortedKeys([keys.a, keys.b, keys.c, keys.d, keys.r, recovery])
@@ -1228,7 +1228,7 @@ async function expectTheSceneKept(scene: RefusalScene, answered: RefusalOutcome)
   expect(sortedKeys(await sendableKeys(artifact))).toEqual(sortedKeys([keys.a, keys.d, recovery]));
 }
 
-test("a refused update in a frame of its own parks its row, its client's later rows and the rows built on it in one transaction, and keeps every other row", async () => {
+test("a refused update in a frame of its own sets aside its row, its client's later rows and the rows built on it in one transaction, and keeps every other row", async () => {
   const scene = await refusalScene();
   const { page, refusedAt, updates } = scene;
   page.sync.socketOpened();
@@ -1245,7 +1245,7 @@ test("a refused update in a frame of its own parks its row, its client's later r
   await expectTheSceneKept(scene, dropped);
 });
 
-test("a refused reconnect SyncStep2 that holds every row parks what the refusal message names, as a refused Update does", async () => {
+test("a refused reconnect SyncStep2 that holds every row sets aside what the refusal message names, as a refused Update does", async () => {
   const scene = await refusalScene();
   const { page, refusedAt } = scene;
   page.sync.socketOpened();
@@ -1258,7 +1258,7 @@ test("a refused reconnect SyncStep2 that holds every row parks what the refusal 
   await expectTheSceneKept(scene, dropped);
 });
 
-test("after the park's transaction commits, a reload keeps the refused row and the rows built on it, restores neither, and sends neither", async () => {
+test("after the set-aside transaction commits, a reload keeps the refused row and the rows built on it, restores neither, and sends neither", async () => {
   const scene = await refusalScene();
   const { artifact, keys, page, refusedAt, server, updates } = scene;
   const client = page.doc.clientID;
@@ -1290,7 +1290,7 @@ test("after the park's transaction commits, a reload keeps the refused row and t
 // A v36.7.0 tab's row reaches the page's store with no login, so the refusal reads it as one of the
 // rows built on what it refused, and setting it aside moves it to this build's form, out of that build's
 // reach, as a restore's setting aside does.
-test("a refusal parks a row of v36.7.0's form built on the refused update and moves it out of that build's reach, and keeps an independent row sendable", async () => {
+test("a refusal sets aside a row of v36.7.0's form built on the refused update and moves it out of that build's reach, and keeps an independent row sendable", async () => {
   const artifact = artifactId();
   const server = serverWith("shared", 100);
   const page = await scripted(artifact, Y.encodeStateAsUpdate(server));
@@ -1325,14 +1325,14 @@ test("a refusal parks a row of v36.7.0's form built on the refused update and mo
     sortedKeys([moved, refused, recovery, independent])
   );
   expect(sortedKeys(await sendableKeys(artifact))).toEqual(sortedKeys([recovery, independent]));
-  const parked = (await storedRowsOf(artifact)).filter((row) => row.parked === true);
-  expect(parked.map((row) => [row.clientId, row.seq, row.update])).toEqual(
+  const setAside = (await storedRowsOf(artifact)).filter((row) => row.setAside === true);
+  expect(setAside.map((row) => [row.clientId, row.seq, row.update])).toEqual(
     expect.arrayContaining([
       [old.key[1], old.key[2], old.update],
       [client, 1, expect.anything()],
     ])
   );
-  expect(parked).toHaveLength(2);
+  expect(setAside).toHaveLength(2);
 });
 
 test("a refusal keeps, in its recovery row, the content a relay brought that the refused update deleted, and the next restore applies that row before the row typed after the relay", async () => {
@@ -1425,7 +1425,7 @@ test("a restored row whose deletion the page already holds through an unanswered
   for (const _update of out) {
     await reloaded.sync.frameReceived(syncStatusFrame(true));
   }
-  await eventually("every row retired but the refused one, which parks", async () =>
+  await eventually("every row retired but the refused one, which is set aside", async () =>
     expect(await rowsOf(artifact)).toEqual([newFormKey(artifact, client, 1)])
   );
 });
@@ -1457,7 +1457,7 @@ test("a recovery row applies before the ordinary rows, and its diff's answer ret
   expect(await rowsOf(artifact)).toEqual([]);
 });
 
-test("a refusal of content a recovery row holds parks that row and adds one that leaves it out", async () => {
+test("a refusal of content a recovery row holds sets that row aside and adds one that leaves it out", async () => {
   const artifact = artifactId();
   const server = serverWith("shared", 100);
   const recovered = browserDoc(8101, server);
@@ -1569,7 +1569,7 @@ test("a second refusal keeps the recovery row the page applied beside a new one 
   );
 });
 
-test("a page that restores another tab's refused row sends it once, parks it at the refusal, and sends nothing of it at its next admission", async () => {
+test("a page that restores another tab's refused row sends it once, sets it aside at the refusal, and sends nothing of it at its next admission", async () => {
   const artifact = artifactId();
   const server = serverWith("shared", 100);
   const refused = changeOf(browserDoc(9001, server), (other) => appendParagraph(other, "refused"));
@@ -1595,7 +1595,7 @@ test("a page that restores another tab's refused row sends it once, parks it at 
     next.sync.frameWritten(updateFrame(update));
     await next.sync.frameReceived(syncStatusFrame(true));
   }
-  await eventually("no row left but the refused one, which parks", async () =>
+  await eventually("no row left but the refused one, which is set aside", async () =>
     expect(await rowsOf(artifact)).toEqual([refusedKey])
   );
 });
@@ -1640,7 +1640,7 @@ test("a page with no IndexedDB keeps its rows in memory through a refusal: the n
   expect(second.states.at(-1)).toMatchObject({ count: 2, kept: 2, stored: false });
 });
 
-test("a recovery row built on a history a rebuild replaced parks once the server closes the socket as rebuilt", async () => {
+test("a recovery row built on a history a rebuild replaced is set aside once the server closes the socket as rebuilt", async () => {
   const artifact = artifactId();
   const lost = serverWith("shared", 100);
   const recovered = browserDoc(8201, lost);
@@ -1687,7 +1687,7 @@ test("the document keeps what the page's own unanswered edit deleted, and lets i
   expect(kept(itemAt(doc, 100, 4))).toBe(false);
 });
 
-test("a reload before the park's transaction commits restores the refused row once, which is refused again and then parks", async () => {
+test("a reload before the set-aside transaction commits restores the refused row once, which is refused again and then set aside", async () => {
   const artifact = artifactId();
   const server = serverWith("shared", 100);
   const refused = changeOf(browserDoc(9101, server), (other) => appendParagraph(other, "refused"));
@@ -1721,7 +1721,7 @@ test("a reload before the park's transaction commits restores the refused row on
   }
 });
 
-test("a refusal whose IndexedDB transaction aborts parks nothing and stores no recovery row, and the next admission handles the refusal again", async () => {
+test("a refusal whose IndexedDB transaction aborts sets nothing aside and stores no recovery row, and the next admission handles the refusal again", async () => {
   const artifact = artifactId();
   const server = serverWith("shared", 100);
   const logged = quietConsoleError();
@@ -1755,7 +1755,7 @@ test("a refusal whose IndexedDB transaction aborts parks nothing and stores no r
   }
 });
 
-test("a refusal close with no message parks no row, and a message from an earlier socket names nothing", async () => {
+test("a refusal close with no message sets no row aside, and a message from an earlier socket names nothing", async () => {
   const replaced: Parameters<PendingEdits["replace"]>[0][] = [];
   const { artifact, doc, sync, type } = await scripted(artifactId(), undefined, (store) => ({
     ...store,
@@ -1805,7 +1805,7 @@ test("an update answered 0 with no close keeps its row, and a reload sends its v
   expect(await rowsOf(artifact)).toEqual([newFormKey(artifact, doc.clientID, 1)]);
 });
 
-test("an early Update that parks on the room is retired by its answer 1 without dropping the predecessor the reconnect will send", async () => {
+test("an early Update that stays pending on the room is retired by its answer 1 without dropping the predecessor the reconnect will send", async () => {
   const { artifact, doc, sync, type } = await scripted();
   await admit(sync, false);
   sync.socketOpened();

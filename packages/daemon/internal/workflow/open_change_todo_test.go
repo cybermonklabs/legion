@@ -160,7 +160,7 @@ func TestATodoOnARunningNextChangeOfATreeThatIsNotLiveIsLeftToAdmission(t *testi
 			root.Phase, root.Status, root.DispatchStatus, root.LingerUntil = phase.Done, "done", "done", &until
 			seedAt(t, rig.pool, root, phase.Done)
 		}},
-		{name: "its root parked and lingers", apart: func(t *testing.T, rig *waitRig) {
+		{name: "its root moved to icebox and lingers", apart: func(t *testing.T, rig *waitRig) {
 			root, until := rig.issue(waitRoot), rig.now.Add(time.Hour)
 			root.Phase, root.Status, root.DispatchStatus, root.LingerUntil = phase.Done, "icebox", "icebox", &until
 			seedAt(t, rig.pool, root, phase.Done)

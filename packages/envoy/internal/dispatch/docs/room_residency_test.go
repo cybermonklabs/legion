@@ -1148,8 +1148,8 @@ func TestAWriteSurvivesItsIssueClosingAsItPublishes(t *testing.T) {
 				time.Sleep(30 * time.Millisecond)
 				committed := make(chan error, 1)
 				committing = true
-				parked, named := wedgedCommitTrial()
-				pausesThisTrial := named && parked == trial
+				pendingEntry, named := wedgedCommitTrial()
+				pausesThisTrial := named && pendingEntry == trial
 				go func() {
 					// The wedge is the hook of TestAWedgedCommitReportsRatherThanWedgingTheSuite,
 					// which runs this case in a child process of the test binary: the commit of

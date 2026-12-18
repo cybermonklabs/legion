@@ -418,12 +418,12 @@ func TestALaunchThatFailsPastTheLimitWaitsOutTheWindow(t *testing.T) {
 		h := windowHarnessOf(t, held, true)
 		h.must(RequestRetry{Claim: h.token})
 		wantWaitingOutTheHour(h, 0, epoch.Add(40*time.Minute))
-		h.must(RequestSuspend{Claim: h.token, Reason: "the tree of LEGION-209 is parked", By: SuspendedByDaemon})
+		h.must(RequestSuspend{Claim: h.token, Reason: "the tree of LEGION-209 is in the backlog", By: SuspendedByDaemon})
 		h.wantState(StateSuspended)
 		return h
 	}
 
-	t.Run("a re-admission's resume of a claim its tree's park suspended while it waited out the hour launches it at once", func(t *testing.T) {
+	t.Run("a re-admission's resume of a claim its tree's move to the backlog suspended while it waited out the hour launches it at once", func(t *testing.T) {
 		h := delayedWhileHeld(t, nil)
 
 		h.must(RequestRuleResume{Claim: h.token, Reason: "the re-admission's start", Readmission: readmitted})
@@ -441,7 +441,7 @@ func TestALaunchThatFailsPastTheLimitWaitsOutTheWindow(t *testing.T) {
 		h.must(RequestRuleResume{Claim: h.token, Reason: "the re-admission's start again", Readmission: readmitted})
 		wantWaitingOutTheHour(h, 0, epoch.Add(40*time.Minute))
 
-		h.must(RequestSuspend{Claim: h.token, Reason: "the tree of LEGION-209 is parked again", By: SuspendedByDaemon})
+		h.must(RequestSuspend{Claim: h.token, Reason: "the tree of LEGION-209 is in the backlog again", By: SuspendedByDaemon})
 		h.wantState(StateSuspended)
 		later := Readmission{Issue: "LEGION-209", Seq: 15}
 		h.must(RequestRuleResume{Claim: h.token, Reason: "the later re-admission's start", Readmission: later})

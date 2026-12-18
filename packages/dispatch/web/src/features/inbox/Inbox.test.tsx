@@ -6106,7 +6106,7 @@ test("a bulk Dismiss of a marked thread above the focused row leaves the window'
 // row for the hand-off's own focus, the write would never be let go of, and the landing would never
 // be made: the hold reads the same rows the hand-off is told of (`leavingNow`), so the row goes and
 // the landing lands on the row at its place.
-test("a bulk Dismiss lets the row it is taking away go though the hand-off parked the focus in it", async () => {
+test("a bulk Dismiss lets the row it is taking away go though the hand-off left the focus resting in it", async () => {
   const user = userEvent.setup();
   const reads = listThreads(12);
   const settle = Promise.withResolvers<{ dismissed: number }>();
@@ -6122,12 +6122,12 @@ test("a bulk Dismiss lets the row it is taking away go though the hand-off parke
     for (const id of [...marked].reverse()) await user.click(markOf(id));
     await screen.findByText("2 selected");
 
-    const parked = markOf(marked[0] as string);
+    const restingMark = markOf(marked[0] as string);
 
     await user.click(screen.getByRole("button", { name: "Dismiss selected threads" }));
     // The bar goes while the rows are still listed, so the focus is put on the mark of the row
     // marked last, which the press is taking away (`components/SelectionBar.tsx`).
-    await waitFor(() => expect(moves.focused.map((move) => move.target)).toContain(parked));
+    await waitFor(() => expect(moves.focused.map((move) => move.target)).toContain(restingMark));
     // The write is still out, and the rows go all the same.
     await waitFor(() => expect(rowIds()).toEqual(order.filter((id) => !marked.includes(id))));
     const landing = shortRow(order[4] as string);
@@ -6147,7 +6147,7 @@ test("a bulk Dismiss lets the row it is taking away go though the hand-off parke
 // band the reader saw it in until the write lands, so the focus rests on that row for as long as
 // the write is out. Once the write lands and the read drops the row, the hold lets it go and the
 // landing is made.
-test("a bulk Snooze lets the row it is taking away go though the hand-off parked the focus in it", async () => {
+test("a bulk Snooze lets the row it is taking away go though the hand-off left the focus resting in it", async () => {
   const user = userEvent.setup();
   const rows = Array.from({ length: 12 }, (_, index) =>
     inboxIssue(`ask-${index + 1}`, `CORE-${index + 1}`, `Question ${index + 1}?`)
@@ -6175,8 +6175,8 @@ test("a bulk Snooze lets the row it is taking away go though the hand-off parked
     await waitFor(() => expect(snoozeAsk).toHaveBeenCalledTimes(1));
     // The row is still in its band while the write is out, so the focus is put on its own mark
     // (`components/SelectionBar.tsx`).
-    const parked = markOf(marked);
-    await waitFor(() => expect(moves.focused.map((move) => move.target)).toContain(parked));
+    const restingMark = markOf(marked);
+    await waitFor(() => expect(moves.focused.map((move) => move.target)).toContain(restingMark));
 
     await act(async () => {
       landed.resolve();
@@ -14771,7 +14771,7 @@ for (const [host, column] of LIST_WIDTHS) {
     // Owed, resting: the bar goes while the press's rows are still drawn. The focus its going
     // dropped onto the body is put with no scroll on the mark of the row marked last, where
     // the reader can see part of it, else on the list's own stop.
-    test("Owed: the bar gone while its rows are drawn parks the focus on the mark of the row marked last, with no scroll", async () => {
+    test("Owed: the bar gone while its rows are drawn leaves the focus resting on the mark of the row marked last, with no scroll", async () => {
       const user = userEvent.setup();
       const held = await owedDismiss(user);
       const restingOn = held.focused.at(-1);
@@ -14787,7 +14787,7 @@ for (const [host, column] of LIST_WIDTHS) {
       expect(window.scrollY).toBe(0);
     });
 
-    test("Owed: with the mark of the row marked last scrolled out of sight, the bar's going parks the focus on the list's own stop, with no scroll", async () => {
+    test("Owed: with the mark of the row marked last scrolled out of sight, the bar's going leaves the focus resting on the list's own stop, with no scroll", async () => {
       const user = userEvent.setup();
       // Four rows above the window: the third row stands from -200 to -100 px.
       const held = await owedDismiss(user, 4 * LAID_ROW_PX);
@@ -14834,7 +14834,7 @@ for (const [host, column] of LIST_WIDTHS) {
     // Dispatch refuses the Dismiss, which ends the rows' names and puts them back: the row the
     // wheel left the focus in is still listed with the focus in it, so it did not go, and nothing
     // lands. The landing a refusal with no act before it makes is made on that same mark.
-    test("the act's end stands: a wheel over the parked mark of a row a refused Dismiss then keeps lands nothing once no row is named leaving", async () => {
+    test("the act's end stands: a wheel over the resting mark of a row a refused Dismiss then keeps lands nothing once no row is named leaving", async () => {
       const user = userEvent.setup();
       if (column) restores.push(widenToReadingPane());
       restores.push(listThreads(12));
@@ -14883,7 +14883,7 @@ for (const [host, column] of LIST_WIDTHS) {
     // row, the landing stays owed, and is made at the place of the row marked last.
     const stillOwed: readonly (readonly [string, InboxReader])[] = [
       [
-        "Tab from the parked mark onto the next control of a leaving row, a key with its own keyup",
+        "Tab from the resting mark onto the next control of a leaving row, a key with its own keyup",
         async (user, held) => {
           await user.keyboard("{Tab}");
           await act(afterTask);
@@ -14891,14 +14891,14 @@ for (const [host, column] of LIST_WIDTHS) {
         },
       ],
       [
-        "⌘C on the parked mark, whose keyup never comes",
+        "⌘C on the resting mark, whose keyup never comes",
         async (_user, held) => {
           metaKeyDown(markOf(held.last), "c", "KeyC");
           await act(afterTask);
         },
       ],
       [
-        "a press on the parked mark that the engine cancels",
+        "a press on the resting mark that the engine cancels",
         async (_user, held) => {
           const mark = markOf(held.last);
           await pressFor100ms(mark, mark, "pointercancel");
@@ -14906,7 +14906,7 @@ for (const [host, column] of LIST_WIDTHS) {
         },
       ],
       [
-        "a wheel over the parked mark",
+        "a wheel over the resting mark",
         async (_user, held) => {
           act(() => {
             markOf(held.last).dispatchEvent(new WheelEvent("wheel", { bubbles: true }));

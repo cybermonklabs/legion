@@ -11,7 +11,7 @@
  * a document when its by-id text read answers 404 `ARTIFACT_NOT_FOUND`. This build keys its own
  * rows by the id behind `NEW_FORM` (`newFormKey`), which no key of that build's ranges holds, so
  * no path of that build prunes, drops or deletes a row this build wrote or moved. It reads both
- * forms. A row of the old form moves to the new form as it is marked as one that parks (`park`)
+ * forms. A row of the old form moves to the new form as it is marked as one kept unsent (`keep`)
  * and before a restore applies it (`adopt`).
  *
  * A row names the count of the document's deletes its tab's connection carried when it wrote the
@@ -26,7 +26,7 @@
  *
  * A row is ordinary, one edit as the browser made it, unless its `kind` names it a recovery row:
  * the document a page held when the server refused one of its updates, without the refused
- * content and what depends on it. The rows that hold that content park in the transaction that
+ * content and what depends on it. The rows that hold that content are kept unsent in the transaction that
  * stores the recovery row (`pending-sync.ts`, `refused`). A browser that cannot open IndexedDB
  * keeps the same rows in memory instead, per document, for as long as the tab lives
  * (`memoryPendingEdits`).
@@ -143,13 +143,13 @@ export interface PendingEdits {
   restoreRows(): Promise<readonly RestoredEdit[]>;
   /** Deletes exactly the rows `keys` names. */
   drop(keys: readonly PendingKey[]): Promise<void>;
-  /** In one transaction, created at the call: marks each row `park` names that is still stored as
-   * one kept unsent (as `park` does), and appends each of `add` as this client's next row. The
+  /** In one transaction, created at the call: marks each row `keep` names that is still stored as
+   * one kept unsent (as `keep` does), and appends each of `add` as this client's next row. The
    * store holds every change or, should the transaction fail, none. */
-  replace(change: { park: readonly PendingKey[]; add: readonly NewPendingRow[] }): Promise<void>;
+  replace(change: { holdPending: readonly PendingKey[]; add: readonly NewPendingRow[] }): Promise<void>;
   /** Marks each row `keys` names that is still stored as one kept unsent, in one transaction, and
    * moves each such row of the old form to the new form in it. */
-  park(keys: readonly PendingKey[]): Promise<void>;
+  holdPending(keys: readonly PendingKey[]): Promise<void>;
   /** Moves each row `keys` names that is still stored in the old form to the new form, in one
    * transaction, so no path of v36.7.0 reaches it any longer, and answers the key each row is
    * stored under after it, in the order of `keys`: undefined for a row no longer stored, or one
@@ -184,7 +184,7 @@ function visibleTo(row: PendingRow, login: string | undefined): boolean {
 }
 
 /** Whether a row is kept unsent: a writable restore met it and could not apply it, so no page sends it. */
-export function rowParks(row: { parked?: boolean }): boolean {
+export function rowStillPending(row: { parked?: boolean }): boolean {
   return row.parked === true;
 }
 
@@ -199,12 +199,12 @@ export function rowBelowDeleteCount(
 
 /** Whether a reader at `deleteCount` keeps a row it can see but never sends it: one kept unsent or
  *  one below the count. The view of kept rows groups them by which of the two it is
- *  (`features/kept-edits/kept-rows.ts`, through `rowParks` and `rowBelowDeleteCount`). */
+ *  (`features/kept-edits/kept-rows.ts`, through `rowKept` and `rowBelowDeleteCount`). */
 function keptUnsent(
   row: { parked?: boolean; deletes?: number | undefined },
   deleteCount: number | undefined
 ): boolean {
-  return rowParks(row) || rowBelowDeleteCount(row, deleteCount);
+  return rowStillPending(row) || rowBelowDeleteCount(row, deleteCount);
 }
 
 function keptRow(row: PendingRow): KeptRow {
@@ -523,18 +523,18 @@ export async function openPendingEdits(
         })
       );
     },
-    replace({ add, park }) {
+    replace({ add, holdPending }) {
       forget();
       return written(
         write((store) => {
-          keepRows(store, park);
+          keepRows(store, holdPending);
           for (const { kind, update } of add) {
             store.add(nextRow(update, kind));
           }
         })
       );
     },
-    park(keys) {
+    holdPending(keys) {
       forget();
       return written(write((store) => keepRows(store, keys)));
     },
@@ -544,7 +544,7 @@ export async function openPendingEdits(
       await written(
         write((store) =>
           eachStoredRow(store, keys, (row, key, index) => {
-            if (rowParks(row)) {
+            if (rowStillPending(row)) {
               return;
             }
             held[index] = row.artifactId.startsWith(NEW_FORM)
@@ -669,21 +669,21 @@ export function memoryPendingEdits(
       keep((row) => !keys.some((key) => sameKey(row, key)));
       return changed();
     },
-    replace({ add, park }) {
-      keepIn(park);
+    replace({ add, holdPending }) {
+      keepIn(holdPending);
       for (const { kind, update } of add) {
         append(update, kind);
       }
       return changed();
     },
-    park(keys) {
+    holdPending(keys) {
       keepIn(keys);
       return changed();
     },
     async adopt(keys) {
       // Every row in memory is of the new form.
       return keys.map((key) =>
-        rowsOf().some((row) => sameKey(row, key) && !rowParks(row)) ? key : undefined
+        rowsOf().some((row) => sameKey(row, key) && !rowStillPending(row)) ? key : undefined
       );
     },
     async tally() {

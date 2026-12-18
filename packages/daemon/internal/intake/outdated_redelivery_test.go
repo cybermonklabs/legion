@@ -367,7 +367,7 @@ func TestAnOlderTriageEventRedeliveredAfterANewerOneAppliedQueuesNoTriageNotice(
 		[]outdatedEvent{issueEvent(61, 1, "issue.created", "triage").behind(62), issueEvent(62, 2, "issue.updated", "backlog")})
 
 	if r.controllerNoticeQueued() {
-		t.Errorf("the outbox holds a controller notice of %s, want none: the redelivered triage event at 1 reached admission after the park at 2", outdatedIssue)
+		t.Errorf("the outbox holds a controller notice of %s, want none: the redelivered triage event at 1 reached admission after the move to backlog at 2", outdatedIssue)
 	}
 	if got := r.recordOf(); got != nil {
 		t.Errorf("%s is recorded at sequence %d, want it unrecorded", outdatedIssue, got.LastDispatchSeq)
@@ -465,9 +465,9 @@ func TestAViewNoReadGaveASequenceAppliesNothingOnceAnIssueFactOfItsIssueApplied(
 		return intake.ObservedIssue(dispatch.Issue{Key: key, Status: status, Title: key, Rank: "M", Labels: []string{dispatch.LegionLabel},
 			HandedOver: true, ResolvedRepo: drainRepo, LastSeq: seq})
 	}
-	parked := intake.DispatchIssue{Key: key, Seq: 3, Type: "issue.updated", Status: "backlog", Title: key, Rank: "M",
+	movedToBacklog := intake.DispatchIssue{Key: key, Seq: 3, Type: "issue.updated", Status: "backlog", Title: key, Rank: "M",
 		Labels: []string{dispatch.LegionLabel}, HandedOver: true, ResolvedRepo: drainRepo}
-	answers := applyThroughTheDaemonsHandlers(t, pool, outdatedProject, view("backlog", 4), view("todo", 0), parked)
+	answers := applyThroughTheDaemonsHandlers(t, pool, outdatedProject, view("backlog", 4), view("todo", 0), movedToBacklog)
 	if issue := issueOf(t, pool, key); issue != nil {
 		t.Errorf("%s is recorded in %s at sequence %d (phase %s), want it unrecorded: the view at 0 applied after the view at 4",
 			key, issue.DispatchStatus, issue.LastDispatchSeq, issue.Phase)
@@ -493,11 +493,11 @@ func TestAnOlderTodoOfAnUnrecordedChildUnderALiveTreeRecordsNoChild(t *testing.T
 	}
 	answers := applyThroughTheDaemonsHandlers(t, pool, project, event(2, "backlog"), event(1, "todo"))
 	if issue := issueOf(t, pool, child); issue != nil {
-		t.Errorf("%s is recorded in tree %s at sequence %d (phase %s), want it unrecorded: its todo at 1 applied after its park at 2",
+		t.Errorf("%s is recorded in tree %s at sequence %d (phase %s), want it unrecorded: its todo at 1 applied after its move to backlog at 2",
 			child, issue.Tree, issue.LastDispatchSeq, issue.Phase)
 	}
 	if want := []int64{0, 2}; !slices.Equal(answers, want) {
-		t.Errorf("ApplyFact answered OutdatedBy %v for the park at 2 and the todo at 1, want %v", answers, want)
+		t.Errorf("ApplyFact answered OutdatedBy %v for the move to backlog at 2 and the todo at 1, want %v", answers, want)
 	}
 }
 

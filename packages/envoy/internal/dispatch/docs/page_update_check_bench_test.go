@@ -432,7 +432,7 @@ func (f *durableFixture) storeMarkedRows(tb testing.TB, database *store.Store, m
 	for index, row := range rows {
 		version, err := f.other.AppendPendingBytes(ctx, f.artifactID, row)
 		if err != nil {
-			tb.Fatalf("store parked row %d: %v", index, err)
+			tb.Fatalf("store pending row %d: %v", index, err)
 		}
 		if markers {
 			f.markers += storeCostBenchMarkers(tb, database, f.artifactID, version, row)

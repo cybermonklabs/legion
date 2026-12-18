@@ -1350,7 +1350,7 @@ async function storeRefusalRows(artifact: string, server: Y.Doc) {
   return { keys, refusedAt, updates: { a, b, c, d, r } };
 }
 
-test("a refused update stops the connection, which parks the refused row, its page's later rows and the rows built on it, keeps every other row, and the next connection sends none of them", async () => {
+test("a refused update stops the connection, which withholds the refused row, its page's later rows and the rows built on it, keeps every other row, and the next connection sends none of them", async () => {
   const artifact = artifactId();
   const server = serverWith("shared", 100);
   const { keys, refusedAt, updates } = await storeRefusalRows(artifact, server);
@@ -1411,7 +1411,7 @@ test("a refused update stops the connection, which parks the refused row, its pa
   });
 });
 
-test("a refused reconnect SyncStep2 that holds every row parks what the refusal message names, as a refused Update does", async () => {
+test("a refused reconnect SyncStep2 that holds every row withholds what the refusal message names, as a refused Update does", async () => {
   const artifact = artifactId();
   const server = serverWith("shared", 100);
   const { keys, refusedAt } = await storeRefusalRows(artifact, server);
@@ -1443,7 +1443,7 @@ test("a refused reconnect SyncStep2 that holds every row parks what the refusal 
   });
 });
 
-test("a close with another code, a 4413 with another reason and a refusal close whose message names nothing park no row", async () => {
+test("a close with another code, a 4413 with another reason and a refusal close whose message names nothing withhold no row", async () => {
   const artifact = artifactId();
   const server = serverWith("shared", 100);
   const logged = quietConsoleError();
@@ -1480,7 +1480,7 @@ test("a close with another code, a 4413 with another reason and a refusal close 
   }
 });
 
-test("a page that restores another tab's refused row sends it once, parks it at the refusal, and its next connection sends nothing of it", async () => {
+test("a page that restores another tab's refused row sends it once, withholds it at the refusal, and its next connection sends nothing of it", async () => {
   const artifact = artifactId();
   const server = serverWith("shared", 100);
   const refusedRow = changeOf(browserDoc(9001, server), (doc) => appendParagraph(doc, "refused"));
@@ -1710,7 +1710,7 @@ test("a second tab on the document receives nothing of an update the server refu
   });
 });
 
-test("a reconnect's early Update that parks on the room is cleared by its answer 1, and nothing is refused or dropped", async () => {
+test("a reconnect's early Update that the room holds pending is cleared by its answer 1, and nothing is refused or dropped", async () => {
   const artifact = artifactId();
   const server = serverWith("shared", 100);
   await withProvider(
@@ -1815,13 +1815,13 @@ test("a page with no IndexedDB keeps its rows in memory through a refusal, says 
   }
 });
 
-test("a recovery row built on a history a rebuild replaced parks when the server closes the socket as rebuilt, and the next connection sends nothing of it", async () => {
+test("a recovery row built on a history a rebuild replaced is withheld when the server closes the socket as rebuilt, and the next connection sends nothing of it", async () => {
   const artifact = artifactId();
   const recovered = browserDoc(8201, serverWith("shared", 100));
   typeInto(recovered, " recovered");
   await (await storeFor(artifact, 8201)).replace({
     add: [{ kind: "recovery", update: Y.encodeStateAsUpdate(recovered) }],
-    park: [],
+    withhold: [],
   });
   const recoveryKey = newFormKey(artifact, 8201, 1);
   const rebuilt = serverWith("shared", 200);
@@ -1852,13 +1852,13 @@ test("a recovery row built on a history a rebuild replaced parks when the server
   });
 });
 
-test("an update the room parks and answers 1 is cleared, and the page hears nothing more of it", async () => {
+test("an update the room holds pending and answers 1 is cleared, and the page hears nothing more of it", async () => {
   const artifact = artifactId();
   const server = serverWith("shared", 100);
   await withProvider(artifact, async ({ connection, outsideSchema, refused, socket }) => {
     const first = await socket(0);
     serveInYgoOrder(first, server, "read-write", artifact);
-    typeInto(connection.doc, " parked");
+    typeInto(connection.doc, " pending");
     await waitFor(() => expect(syncPayloads(first, artifact, 2)).toHaveLength(1));
     // The room holds the update pending and answers 1; a later landing refuses it on the server alone.
     first.receive(syncStatusFrame(true, artifact));
@@ -1867,7 +1867,7 @@ test("an update the room parks and answers 1 is cleared, and the page hears noth
     expect(refused).toEqual([]);
     expect(outsideSchema()).toBe(0);
     expect(OpenSocket.opened).toHaveLength(1);
-    expect(paragraphText(connection.doc).toString()).toBe("shared parked");
+    expect(paragraphText(connection.doc).toString()).toBe("shared pending");
   });
 });
 

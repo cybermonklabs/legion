@@ -1004,7 +1004,7 @@ func pauseSocketAfterItsIssueRead(service *Service, artifactID string) (paused c
 // stand over has not been made.
 func awaitSocketPaused(t *testing.T, paused <-chan struct{}) {
 	t.Helper()
-	testwait.Receive(t, "the socket's admission to park after its read of the issue", paused)
+	testwait.Receive(t, "the socket's admission to pause after its read of the issue", paused)
 }
 
 // dialedBrowser is what connectBrowserAsync's goroutine answers with: the browser it connected,
@@ -1214,7 +1214,7 @@ func pauseRefusedAppendClose(service *Service) (paused chan struct{}, release ch
 // unwritten by any other room.
 func awaitRefusedAppendClosePaused(t *testing.T, paused <-chan struct{}) {
 	t.Helper()
-	testwait.Receive(t, "the close the gate's refusal started to park", paused)
+	testwait.Receive(t, "the close the gate's refusal started to pause", paused)
 }
 
 // waitForRefusedAppendClose waits for the close the append gate's refusal started to have run.
@@ -2240,7 +2240,7 @@ func pauseCloseBetweenItsSnapshotReads(service *Service, artifactID string) (pau
 // reading, and work the test stages now would be in both rather than between them.
 func awaitClosePaused(t *testing.T, paused <-chan struct{}) {
 	t.Helper()
-	testwait.Receive(t, "the close to park between the two readings of its snapshot", paused)
+	testwait.Receive(t, "the close to pause between the two readings of its snapshot", paused)
 }
 
 // closeIssueOnItsOwnGoroutine closes issueKey in the database and hands service the notification

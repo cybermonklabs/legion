@@ -645,7 +645,7 @@ func TestTheCandidateAnswerForIssuesWithNoLiveClaim(t *testing.T) {
 		t.Fatal(err)
 	}
 	if want := []string{unowned, retroRoot, retroOpen, retroJustDone, checkVerifying, checkClosed, checkInBacklog}; !slices.Equal(candidates, want) {
-		t.Fatalf("the candidates = %v, want %v: the pod no claim owns under a tree the workflow still runs, the two pods an open retro after a close holds, the root whose own retro ended within the hour, and the verifying, closed and parked issues whose open check the gate counts", candidates, want)
+		t.Fatalf("the candidates = %v, want %v: the pod no claim owns under a tree the workflow still runs, the two pods an open retro after a close holds, the root whose own retro ended within the hour, and the verifying, closed and backlog issues whose open check the gate counts", candidates, want)
 	}
 }
 
@@ -684,7 +684,7 @@ func TestACancelRacingAMoveToBacklogLeavesNoResumeAboveTheClose(t *testing.T) {
 	}
 	// The toBacklog stands the root at done with its tree lingering (moveIssueTx, which ends its runs), in
 	// the backlog move's own transaction.
-	if err := moveIssueTx(ctx, park, rootIssue, phase.Done, func(root *record.Issue) {
+	if err := moveIssueTx(ctx, backlogTx, rootIssue, phase.Done, func(root *record.Issue) {
 		until := time.Now().Add(time.Hour)
 		root.Status, root.LingerUntil = "backlog", &until
 	}); err != nil {

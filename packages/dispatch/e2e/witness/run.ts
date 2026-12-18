@@ -362,11 +362,11 @@ async function pageBeforeApi(driving: Driving): Promise<void> {
       () => undefined,
       (error: unknown) => error
     );
-  const parked = await appendPending(driving.artifactId, api, "30s");
-  note(driving, "the API write parked", { parked });
-  if (!parked) {
+  const writePaused = await appendPending(driving.artifactId, api, "30s");
+  note(driving, "the API write paused", { writePaused });
+  if (!writePaused) {
     await releaseAppendPause(driving.artifactId, api);
-    const why = `no API write parked on ${api}`;
+    const why = `no API write paused on ${api}`;
     throw new Error(`the page-before-api schedule was not exercised: ${why}`);
   }
   release(driving, "B", "out");
@@ -375,14 +375,14 @@ async function pageBeforeApi(driving: Driving): Promise<void> {
   await expect
     .poll(() => holdsAll(room, updates), {
       intervals: [50, 100, 250, 500],
-      message: "the page's room held its updates while the API write was parked",
+      message: "the page's room held its updates while the API write was paused",
       timeout: remaining(driving, 30_000),
     })
     .toBe(true);
   const effect = apiEffect(prepared.step, room.tree());
   note(driving, "observed the page's room before the API write", { apiStep: effect });
   note(driving, "released the API process's pause", {
-    parked: await releaseAppendPause(driving.artifactId, api),
+    writePaused: await releaseAppendPause(driving.artifactId, api),
   });
   const failed = await write;
   if (failed !== undefined) throw failed;
@@ -390,7 +390,7 @@ async function pageBeforeApi(driving: Driving): Promise<void> {
   if (effect === "present") {
     throw new Error(
       "the page-before-api schedule was not exercised: the page's room showed the API's step " +
-        "while its write was parked"
+        "while its write was paused"
     );
   }
   release(driving, "B", "in");

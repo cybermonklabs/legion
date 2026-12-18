@@ -602,10 +602,10 @@ var priorityReadParts = priorityBacklogTerms(`members_seed s join member_issue i
 // its own way. counts is the from of the counts, a relation `counted` of one row per (priority,
 // status) with its open, claimed, asks and closed; newest is the select of the newest event under
 // each priority that has one, as (priority, newest_at); unplaced is the from of the first fault's
-// rows, its newest priorityFaultRows of `unplaced`, with each issue's columns under `i`; and parked
+// rows, its newest priorityFaultRows of `unplaced`, with each issue's columns under `i`; and deferred
 // is the from of the second fault's rows, the rows of backlog_listed under the name moved, which
 // carry the move's two cells, with each issue's columns under `i`.
-func priorityReadSelect(counts, newest, unplaced, moved, parked string) string {
+func priorityReadSelect(counts, newest, unplaced, moved, scheduledRetry string) string {
 	return `
 	select
 		(select coalesce(jsonb_agg(jsonb_build_object(
@@ -632,7 +632,7 @@ func priorityReadSelect(counts, newest, unplaced, moved, parked string) string {
 			'rows', (select coalesce(jsonb_agg(jsonb_build_object(` + priorityFaultRowColumns + `,
 			           'advances', jsonb_build_array(` + issueAdvancesColumns + `),
 			           'moved_at', ` + moved + `.moved_at, 'moved_by', ` + moved + `.moved_by)), '[]'::jsonb)
-			         from ` + parked + `
+			         from ` + scheduledRetry + `
 			         ` + issueAdvancesJoin + `)) as in_backlog`
 }
 

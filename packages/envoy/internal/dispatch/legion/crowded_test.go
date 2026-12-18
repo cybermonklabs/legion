@@ -1037,7 +1037,7 @@ func TestAReplacedConnectionKeepsTheCountsAndTheCallOfTheSubscriptionItBindsAgai
 // first creation and every one after it (delivery.NewHeldDurable), and the intake keeps what it
 // counted before. It returns once the second take-over has run that callback's body with the
 // durable bound at a deliver subject other than the first. The run hands the intake's messages
-// back on the rig's clock (park) and wraps the take-over hook the test set, as the first run did,
+// back on the rig's clock (armHandBack) and wraps the take-over hook the test set, as the first run did,
 // and stops at rig.stop or at the test's end. The test sets the rig's stop budget below 0, so the
 // stop gives up the work that holds a runner at once.
 func takeOverAgain(t *testing.T, rig *intakeRig, move time.Duration) {

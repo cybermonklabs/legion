@@ -271,14 +271,14 @@ func TestARestoreWaitsForTheCloseOfItsDeletedDocumentsRoom(t *testing.T) {
 	// runs beforeClose holding the room's close gate, before ygo's close. The release is a cleanup
 	// as well, registered after the service's shutdown and so run before it, so a row that fails
 	// while the close is held leaves no shutdown waiting on its gate.
-	parked, release := make(chan struct{}), make(chan struct{})
+	pendingEntry, release := make(chan struct{}), make(chan struct{})
 	let := sync.OnceFunc(func() { close(release) })
 	testcleanup.Add(t, let)
-	var park sync.Once
+	var pausedWrite sync.Once
 	removeAwareness := service.srv.beforeClose
 	service.srv.beforeClose = func(room string) {
-		park.Do(func() {
-			close(parked)
+		pausedWrite.Do(func() {
+			close(pendingEntry)
 			<-release
 		})
 		removeAwareness(room)
@@ -287,7 +287,7 @@ func TestARestoreWaitsForTheCloseOfItsDeletedDocumentsRoom(t *testing.T) {
 	go func() {
 		closed <- service.CloseDeletedRoom(poolguard.WithTransactionTracking(context.Background()), artifactID)
 	}()
-	testwait.Receive(t, "the close for the delete to reach the room once it read the mark", parked)
+	testwait.Receive(t, "the close for the delete to reach the room once it read the mark", pendingEntry)
 
 	restored := make(chan error, 1)
 	go func() { restored <- restoreDocument(context.Background(), database, "DOC-1", artifactID) }()
@@ -423,18 +423,18 @@ func pauseRefusal(t *testing.T, refusal stateRefusal) pausedRefusal {
 	if refused == nil {
 		t.Fatalf("the service lists no instance for the room of %s alice is in", artifactID)
 	}
-	parked, release := pauseRefusedAppendClose(service)
+	pendingEntry, release := pauseRefusedAppendClose(service)
 	let := sync.OnceFunc(func() { close(release) })
 	testcleanup.Add(t, let)
 
 	refusal.refuse(t, database, artifactID)
 	typeOver(t, alice, "before", refusedKeystrokeText)
-	awaitRefusedAppendClosePaused(t, parked)
+	awaitRefusedAppendClosePaused(t, pendingEntry)
 	if !refusal.started(refused).Load() {
-		t.Fatalf("the close that parked is not the refusal's of %s: the instance alice typed into took no mark of it", refusal.name)
+		t.Fatalf("the close that paused is not the refusal's of %s: the instance alice typed into took no mark of it", refusal.name)
 	}
 	return pausedRefusal{refusal: refusal, database: database, service: service, serverURL: server.URL,
-		artifactID: artifactID, alice: alice, refused: refused, let: let, begun: parked}
+		artifactID: artifactID, alice: alice, refused: refused, let: let, begun: pendingEntry}
 }
 
 // lift commits what lifts the refusal (the restore, the reopen).

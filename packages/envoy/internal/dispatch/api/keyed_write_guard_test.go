@@ -291,7 +291,7 @@ func TestTheKeyedWriteGuardSeesWhatItGuards(t *testing.T) {
 
 // TestTheKeyedWriteGuardFollowsAKeyedHandlerIntoTheMentionSendersLanes holds the guard to the
 // mention sender's lane worker, which a keyed comment or delivery route starts through the sender's
-// own duty.Work (queueLocked, unpark). Only the server's background tracker (server.detached) runs
+// own duty.Work (queueLocked, and the retry its timer runs). Only the server's background tracker (server.detached) runs
 // its work after the handler's commit step has ended, so the guard follows the Go of every other
 // Work.
 func TestTheKeyedWriteGuardFollowsAKeyedHandlerIntoTheMentionSendersLanes(t *testing.T) {

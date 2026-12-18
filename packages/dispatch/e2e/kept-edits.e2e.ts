@@ -68,7 +68,7 @@ async function noLongerPending(
   return {
     missing: await missingRows(page, id, rows),
     backInWorkflow: (await storedRows(page, id))
-      .filter((row) => names.has(rowName(row)) && row.parked !== true)
+      .filter((row) => names.has(rowName(row)) && row.keptForTree !== true)
       .map(rowName),
   };
 }
@@ -130,12 +130,12 @@ test("edits saved against a history the document was rebuilt from are kept unsen
     const rows = [...first.rows, ...second.rows];
     await expect
       .poll(() => noLongerPending(page, document.id, rows), {
-        message: "every row the two tabs saved is stored and marked parked",
+        message: "every row the two tabs saved is stored and set aside",
       })
       .toEqual({ missing: [], backInWorkflow: [] });
     const line = page.getByRole("link", { name: "Unsent edits that could not be sent" });
     await expect(line).toBeVisible();
-    await storedTextStays(document.id, stored, "the stored text, while the page holds parked rows");
+    await storedTextStays(document.id, stored, "the stored text, while the page holds rows set aside");
 
     await line.click();
     let panel = keptEditsPanel(page);
@@ -362,7 +362,7 @@ test("a row that names no login shows on a live document only once the reader's 
       artifactId: keptKey(document.id),
       at,
       clientId: 4_000_000_005,
-      parked: true,
+      keptForTree: true,
       seq,
       update,
     }));

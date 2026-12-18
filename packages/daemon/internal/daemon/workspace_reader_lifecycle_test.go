@@ -178,14 +178,14 @@ func leftPodCloseRig(t *testing.T) *idleRig {
 func leftPodCloseOverRead(t *testing.T, read readerRead) (*idleRig, readerOutcome) {
 	t.Helper()
 	rig := leftPodCloseRig(t)
-	parked := suspendedPods(rig)
+	suspendedBefore := suspendedPods(rig)
 	read(rig.rt.Runtime, rig.issue.Key, readerPod)
 	idlePasses(rig)
 	rig.drain(t)
 	if reads := rig.rt.CallsOf("WorkspaceWork"); len(reads) != 1 || reads[0].Token != mustClaimToken(t, rig.issue.Key, claim.RolePlanner) {
 		t.Fatalf("the close read the workspace %+v, want once through its live planner", reads)
 	}
-	return rig, readerOutcomeOf(t, rig.pool, rig.st, rig.issue.Key, suspendedPods(rig) > parked)
+	return rig, readerOutcomeOf(t, rig.pool, rig.st, rig.issue.Key, suspendedPods(rig) > suspendedBefore)
 }
 
 // launcherCloseOverRead is the close of a left pod with no live claim (noRoleRig), which its

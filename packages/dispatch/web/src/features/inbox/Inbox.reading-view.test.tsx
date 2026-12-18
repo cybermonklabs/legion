@@ -2708,7 +2708,7 @@ describe("the selection bar's hand-off over the Inbox reading view at 390 px, by
   // Owed, held: the bar goes while the open row is still drawn in its view. The focus its
   // going dropped onto the body is put with no scroll on the view's scroller, which stands for
   // the row marked last, and nothing else is focused while the row is drawn.
-  test("Owed: the bar gone while the open row is drawn parks the focus on the scroller of that row's view, with no scroll", async () => {
+  test("Owed: the bar gone while the open row is drawn leaves the focus resting on the scroller of that row's view, with no scroll", async () => {
     const user = userEvent.setup();
     const held = await owedOpenRow(user);
     const restingOn = held.focused.at(-1);

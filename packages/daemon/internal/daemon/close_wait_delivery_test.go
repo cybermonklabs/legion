@@ -128,10 +128,10 @@ func closedByAPersonOnANextChange(r *closeWaitRig) {
 func movedToBacklogByAPersonOnANextChange(r *closeWaitRig) {
 	r.t.Helper()
 	byHand(onNextChange())(r)
-	parked := personMoves(r, "LEGION-2-parked-by-a-person", "issue.updated", "backlog")
-	if parked.Phase != phase.Done || !record.OnNextChange(parked) || record.OutOfWorkflow(parked.Status) {
-		r.t.Fatalf("after the person's park LEGION-2 stands in %s with status %s at generation %d and next change %d, want done with a status of the workflow and its change still open",
-			parked.Phase, parked.Status, parked.Generation, parked.NextChange)
+	movedByPerson := personMoves(r, "LEGION-2-moved-to-backlog-by-a-person", "issue.updated", "backlog")
+	if movedByPerson.Phase != phase.Done || !record.OnNextChange(movedByPerson) || record.OutOfWorkflow(movedByPerson.Status) {
+		r.t.Fatalf("after the person's move to backlog LEGION-2 stands in %s with status %s at generation %d and next change %d, want done with a status of the workflow and its change still open",
+			movedByPerson.Phase, movedByPerson.Status, movedByPerson.Generation, movedByPerson.NextChange)
 	}
 }
 
@@ -467,7 +467,7 @@ func TestACloseWaitNoResultNoticeIsDroppedOnlyOutOfTheWorkflow(t *testing.T) {
 		{name: "on an open next change", move: byHand(onNextChange()), phase: phase.Implementing, status: "in_progress"},
 		{name: "done from verifying", move: byHand(closeWaitChild(phase.Done, "done")), phase: phase.Done, status: "done", dropped: true},
 		{name: "closed by a person on a next change", move: closedByAPersonOnANextChange, phase: phase.Done, status: "in_progress", dropped: true},
-		{name: "parked by a person on a next change", move: movedToBacklogByAPersonOnANextChange, phase: phase.Done, status: "in_progress", dropped: true},
+		{name: "moved to backlog by a person on a next change", move: movedToBacklogByAPersonOnANextChange, phase: phase.Done, status: "in_progress", dropped: true},
 		{name: "in backlog while in verifying", move: byHand(closeWaitChild(phase.Verifying, "backlog")), phase: phase.Verifying, status: "backlog", dropped: true},
 	}
 	for _, form := range noResultForms {

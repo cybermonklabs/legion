@@ -1046,7 +1046,7 @@ async function expectNothingRefused(pages: readonly OnePage[], what: string) {
 
 // SLOW(>=2s): an edit held unstored on A, the page moved to B with its SyncStep2 held, a dependent
 // edit left pending there, then the predecessor released.
-test("reconnect to a behind room: the page's dependent edit reaches B before its held SyncStep2, parks with no refusal and no close, and lands once the SyncStep2 brings its predecessor", async ({
+test("reconnect to a behind room: the page's dependent edit reaches B before its held SyncStep2, stays pending with no refusal and no close, and lands once the SyncStep2 brings its predecessor", async ({
   browser,
 }, testInfo) => {
   test.setTimeout(120_000);
@@ -1155,12 +1155,12 @@ test("reconnect to a behind room: the page's dependent edit reaches B before its
         timeout: 30_000,
       })
       .toBeDefined();
-    expect(await textOn("b", id, "live"), "U parks on B: its room shows neither").not.toContain(
+    expect(await textOn("b", id, "live"), "U is pending on B: its room shows neither").not.toContain(
       "U-edit"
     );
     expect(await pendingRanges(author, id, [u]), "U is still a pending row").toEqual([true]);
-    await expectNothingRefused([author, observer], "U parked");
-    expectNoServerClose(author, "U parked");
+    await expectNothingRefused([author, observer], "U pending");
+    expectNoServerClose(author, "U pending");
 
     // The SyncStep2 brings P: U lands, stored and shown on both processes.
     const { dropped, sent } = await author.transport.releaseClientFrames();
@@ -1300,7 +1300,7 @@ test("reconnect after an unstored relay: a page that holds a relayed edit A neve
 });
 
 // SLOW(>=2s): an offline edit, a reconnect whose SyncStep2 is held, and typing during the hold.
-test("typing while a reconnect's SyncStep2 is held: the dependent edit goes out, parks, and is stored once the SyncStep2 is released", async ({
+test("typing while a reconnect's SyncStep2 is held: the dependent edit goes out, waits pending, and is stored once the SyncStep2 is released", async ({
   browser,
 }, testInfo) => {
   test.setTimeout(120_000);

@@ -121,7 +121,7 @@ func TestASessionsOrAnAppsApprovalOpensNoGate(t *testing.T) {
 		queued    bool
 		refused   string
 	}
-	parked := []pendingRow{
+	rootInBacklogKey := []pendingRow{
 		{name: "a session's approval", actor: busSession, refused: "person"},
 		{name: "an App's approval", actor: busApp, refused: "person"},
 		{name: "a plan review", actor: busPerson, stored: map[string]any{"kind": "plan_review"}, refused: "plan_review"},
@@ -130,8 +130,8 @@ func TestASessionsOrAnAppsApprovalOpensNoGate(t *testing.T) {
 		{name: "stored as a carry and delivered as none", actor: busPerson, stored: map[string]any{"carries_version": 1}},
 		{name: "stored as none and delivered as a carry", actor: busPerson, delivered: map[string]any{"carries_version": 1}, queued: true},
 	}
-	backlogKeys := make([]string, len(parked))
-	for i := range parked {
+	backlogKeys := make([]string, len(rootInBacklogKey))
+	for i := range rootInBacklogKey {
 		backlogKeys[i] = r.key(100 + i)
 		r.rootInBacklog(backlogKeys[i], "spec-"+backlogKeys[i])
 	}
@@ -166,15 +166,15 @@ func TestASessionsOrAnAppsApprovalOpensNoGate(t *testing.T) {
 		})
 	}
 
-	t.Run("seven parked labelled roots", func(t *testing.T) {
+	t.Run("seven labelled roots in backlog", func(t *testing.T) {
 		release := r.board.holdWrites()
-		for i, row := range parked {
+		for i, row := range rootInBacklogKey {
 			key := backlogKeys[i]
 			stored := r.approval(key, "spec-"+key, 1, 2, row.actor).with(row.stored)
 			r.store(stored)
 			r.applied(stored.with(row.delivered))
 		}
-		for i, row := range parked {
+		for i, row := range rootInBacklogKey {
 			t.Run(row.name, func(t *testing.T) {
 				key := backlogKeys[i]
 				if pending := r.handoverPending(key); pending != row.queued {
@@ -192,7 +192,7 @@ func TestASessionsOrAnAppsApprovalOpensNoGate(t *testing.T) {
 		}
 		release()
 		r.waitDelivered(backlogKeys...)
-		for i, row := range parked {
+		for i, row := range rootInBacklogKey {
 			t.Run(row.name+", once the writes are released", func(t *testing.T) {
 				want := 0
 				if row.queued {
@@ -233,15 +233,15 @@ func TestAPersonsApprovalIsToldFromACarryByDispatchsRecordNotItsReason(t *testin
 		version int
 		queued  bool
 	}
-	parked := []pendingRow{
+	rootInBacklogKey := []pendingRow{
 		{name: "a carry, whose reason names no carry", payload: map[string]any{"carries_version": 1, "reason": "Kept from version 1"}, version: 2},
 		{name: "the person's approval, carry_version null, with the carry's old words", payload: map[string]any{"reason": carryWords}, version: 1, queued: true},
 		{name: "the person's approval, carry_version null, reason Approved", payload: map[string]any{"reason": "Approved"}, version: 1, queued: true},
 		{name: "the person's approval, no carries_version key, with the carry's old words", payload: map[string]any{"carries_version": nil, "reason": carryWords}, version: 1, queued: true},
 		{name: "the person's approval, no carries_version key, reason Approved", payload: map[string]any{"carries_version": nil, "reason": "Approved"}, version: 1, queued: true},
 	}
-	backlogKeys := make([]string, len(parked))
-	for i := range parked {
+	backlogKeys := make([]string, len(rootInBacklogKey))
+	for i := range rootInBacklogKey {
 		backlogKeys[i] = r.key(100 + i)
 		r.rootInBacklog(backlogKeys[i], "spec-"+backlogKeys[i])
 	}
@@ -293,15 +293,15 @@ func TestAPersonsApprovalIsToldFromACarryByDispatchsRecordNotItsReason(t *testin
 		stepAt(t, restored, true, 3)
 	})
 
-	t.Run("parked labelled roots", func(t *testing.T) {
+	t.Run("labelled roots in backlog", func(t *testing.T) {
 		release := r.board.holdWrites()
-		for i, row := range parked {
+		for i, row := range rootInBacklogKey {
 			key := backlogKeys[i]
 			stored := r.approval(key, "spec-"+key, row.version, 2, busPerson).with(row.payload)
 			r.store(stored)
 			r.applied(stored)
 		}
-		for i, row := range parked {
+		for i, row := range rootInBacklogKey {
 			t.Run(row.name, func(t *testing.T) {
 				if pending := r.handoverPending(backlogKeys[i]); pending != row.queued {
 					t.Fatalf("a person's handover of %s pending = %t, want %t", backlogKeys[i], pending, row.queued)
@@ -310,7 +310,7 @@ func TestAPersonsApprovalIsToldFromACarryByDispatchsRecordNotItsReason(t *testin
 		}
 		release()
 		r.waitDelivered(backlogKeys...)
-		for i, row := range parked {
+		for i, row := range rootInBacklogKey {
 			t.Run(row.name+", once the writes are released", func(t *testing.T) {
 				want := 0
 				if row.queued {

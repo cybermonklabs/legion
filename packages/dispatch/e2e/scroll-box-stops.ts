@@ -30,7 +30,7 @@
 
 import { expect, type Locator, type Page } from "@playwright/test";
 
-import { PARKED_SCROLLER } from "../web/src/components/scroll-box-names";
+import { HELD_SCROLLER } from "../web/src/components/scroll-box-names";
 import { expectTimeout } from "./expect-timeout";
 
 /** One stop of a Tab walk: an element the focus rested on after a press of Tab. */
@@ -89,7 +89,7 @@ interface SweptBox {
   /** The nearest element around it that carries an `id` or a `data-testid`, described. */
   readonly around: string | null;
   /** Whether the keys of a tree bring a reader to it while `tabindex="-1"` keeps it out of the
-   *  tab order: the page marks it `PARKED_SCROLLER`, a row (`[data-node-row]` or
+   *  tab order: the page marks it `HELD_SCROLLER`, a row (`[data-node-row]` or
    *  `[data-spec-cell]`) is around it, and that row does not hold the focus now
    *  (`reachedByRowKeys`, in `askIn`). */
   readonly rowKeysReach: boolean;
@@ -113,12 +113,12 @@ type PageRequest = keyof PageAnswers;
 
 /** What `askIn` sends the page with its request: the request; the name of the mark the page puts
  *  on a scroller held out of the tab order for a row whose keys bring it back
- *  (`PARKED_SCROLLER`), which the page's function cannot import; what is read, which names a
+ *  (`HELD_SCROLLER`), which the page's function cannot import; what is read, which names a
  *  `focus` or `sweep` reading that never settles in its failure; and how long such a reading may
  *  take to settle, in milliseconds. */
 interface AskedOfPage {
   readonly asked: PageRequest;
-  readonly parked: string;
+  readonly keptForTree: string;
   readonly settleMs: number;
   readonly what: string;
 }
@@ -162,12 +162,12 @@ function askIn<K extends PageRequest>(
 ): Promise<PageAnswers[K]> {
   const sent: AskedOfPage = {
     asked: request,
-    parked: PARKED_SCROLLER,
+    keptForTree: HELD_SCROLLER,
     settleMs: expectTimeout,
     what,
   };
   return target.evaluate(async (element: Element, asking: AskedOfPage) => {
-    const { asked, parked, settleMs, what } = asking;
+    const { asked, keptForTree, settleMs, what } = asking;
     type Walk = { readonly ids: WeakMap<Element, number>; next: number };
     const walks = window as unknown as Record<string, Walk | undefined>;
     const WALK = "__dispatchE2eTabWalk";
@@ -323,12 +323,12 @@ function askIn<K extends PageRequest>(
       return active;
     };
     // Whether the keys of a tree bring a reader to `node` while it is out of the tab order: it
-    // carries the mark `PARKED_SCROLLER`, a row (`[data-node-row]` or `[data-spec-cell]`) is
+    // carries the mark `HELD_SCROLLER`, a row (`[data-node-row]` or `[data-spec-cell]`) is
     // around it, and that row does not hold the focus. A marked scroller outside such a row is
     // never excused, and neither is one in the row that holds the focus: there every scroller
     // that runs past its box is already kept, so a mark there is no row's doing.
     const reachedByRowKeys = (node: Element): boolean => {
-      if (!node.hasAttribute(parked)) return false;
+      if (!node.hasAttribute(keptForTree)) return false;
       const row = node.closest("[data-node-row], [data-spec-cell]");
       return row !== null && !row.contains(focused());
     };
@@ -657,7 +657,7 @@ export function expectMarkedBoxIsNamedStop(
  *
  *  A box with a `tabindex` of `-1` is out of the tab order, and its content has a keyboard path
  *  only through what it holds or through the keys of a tree: it passes where it holds a control
- *  Tab can reach, or where `rowKeysReach` holds: the page marked it `PARKED_SCROLLER`, and a row
+ *  Tab can reach, or where `rowKeysReach` holds: the page marked it `HELD_SCROLLER`, and a row
  *  is around it that does not hold the focus. One that holds no control and runs past its box
  *  is refused otherwise, since nothing then takes a reader to its end. Any other box passes only
  *  with a fitting role and a name. */
@@ -685,7 +685,7 @@ function refusal(box: SweptBox): string | null {
  *   that overflows now passes only with a fitting role and an accessible name, and one that does
  *   not passes. It does not pass with `tabindex="-1"`: kept out of the tab order, it holds nothing
  *   a reader can reach and its content has no keyboard path. The one exception is a scroller the
- *   page marks `PARKED_SCROLLER` with a row (`[data-node-row]` or `[data-spec-cell]`) around it
+ *   page marks `HELD_SCROLLER` with a row (`[data-node-row]` or `[data-spec-cell]`) around it
  *   that does not hold the focus now (`reachedByRowKeys`, in `askIn`'s `sweep`).
  *
  * It also counts the boxes that hold no control, run past their box now, stay in the tab order

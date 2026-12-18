@@ -271,7 +271,7 @@ func TestTheStoreTakesOneBrowserUpdateItsRoomTook(t *testing.T) {
 // and stays pending, waiting for it, and the one it waits for lands next. Read points and forks read the
 // live room directly (crdt.Doc.View), so both hold what the room holds, the structs and deletions
 // that commit left pending included: caught up with the edit that fills the gap, as the room is, they
-// show the room's text with the parked edit integrated.
+// show the room's text with the pendingEntry edit integrated.
 func TestAReadPointAndForkHoldWhatACommitParked(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)

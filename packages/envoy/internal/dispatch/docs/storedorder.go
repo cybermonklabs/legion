@@ -235,7 +235,7 @@ func checkStoredOrderTx(ctx context.Context, tx pgx.Tx, artifactID string, since
 	if count == 0 {
 		return nil
 	}
-	// Both the fold and its parked-prefix replays cut the same marked bytes from this snapshot.
+	// Both the fold and its pending-prefix replays cut the same marked bytes from this snapshot.
 	cuts, err := readGuardedCuts(ctx, tx, artifactID, last)
 	if err != nil {
 		return err

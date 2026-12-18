@@ -25,7 +25,7 @@ export const KEPT_SCROLLER = "data-kept-scroller";
  *  give it back its stop, so its content has a keyboard path while the tab order lacks it. A
  *  text drawn with no row focus wired to it has no keys that bring a scroller back, and marks
  *  none. The mark goes where the scroller is kept, is given back, or its watcher ends. */
-export const PARKED_SCROLLER = "data-parked-scroller";
+export const HELD_SCROLLER = "data-resting-scroller";
 
 /** Whether `element`'s overflow lets it scroll its own content, on either axis. Firefox makes
  *  such an element a Tab stop of its own once its content runs past its box (and Chromium/WebKit
@@ -66,12 +66,12 @@ function scrollerName(scroller: HTMLElement): string {
 /**
  * - `"name-only"`: names each owned overflowing scroller (`aria-label`, plus `role="region"`
  *   unless it is a `<table>`), writing neither `tabindex` nor a mark (`KEPT_SCROLLER`,
- *   `PARKED_SCROLLER`).
+ *   `RESTING_SCROLLER`).
  * - `"out-of-tab-order"`: takes every owned scroller out of the tab order (`tabIndex = -1`),
  *   except when `rowFocus` is `"held"` and the scroller overflows, in which case it keeps
  *   `tabIndex = 0`, `data-kept-scroller=""`, `aria-label` and (for non-`table`) `role="region"`.
  *   Where `rowFocus` is `"elsewhere"`, it also marks each scroller it takes out
- *   `data-parked-scroller=""`.
+ *   `data-resting-scroller=""`.
  */
 type ScrollerMode = "name-only" | "out-of-tab-order";
 
@@ -86,7 +86,7 @@ interface ObserveScrollersOptions {
   /** Applies only to `"out-of-tab-order"`, and says how the focus of the row that draws the
    *  scrollers stands. `"held"`: the row holds the focus, and overflowing scrollers stay in the
    *  tab order. `"elsewhere"`: the row passes its focus on but does not hold it, so the
-   *  scrollers are taken out and marked `PARKED_SCROLLER`. Left out: no row's focus is wired to
+   *  scrollers are taken out and marked `RESTING_SCROLLER`. Left out: no row's focus is wired to
    *  the scrollers, so they are taken out and marked with nothing. */
   readonly rowFocus?: RowFocus;
   /** For a `selfOnly` box, the name it carries while it overflows, in place of the one
@@ -188,18 +188,18 @@ export function observeScrollers(
 ): () => void {
   const manageTabOrder = mode === "out-of-tab-order";
   const keeps = rowFocus === "held";
-  const parks = manageTabOrder && rowFocus === "elsewhere";
+  const marksResting = manageTabOrder && rowFocus === "elsewhere";
   const namesOverflowing = !manageTabOrder || keeps;
   let disposed = false;
 
   // Each scroller this run named, with its own name and role as they stood before.
   const named = new Map<HTMLElement, { label: string | null; role: string | null }>();
 
-  // Each scroller this run marked `PARKED_SCROLLER`.
-  const parked = new Set<HTMLElement>();
-  const unpark = (scroller: HTMLElement): void => {
-    parked.delete(scroller);
-    scroller.removeAttribute(PARKED_SCROLLER);
+  // Each scroller this run marked `RESTING_SCROLLER`.
+  const restingScrollers = new Set<HTMLElement>();
+  const unmarkResting = (scroller: HTMLElement): void => {
+    restingScrollers.delete(scroller);
+    scroller.removeAttribute(HELD_SCROLLER);
   };
 
   const giveBack = (scroller: HTMLElement): void => {
@@ -256,10 +256,10 @@ export function observeScrollers(
 
     // Take the mark off any held scroller that left the box, no longer scrolls, or moved to
     // another owner.
-    if (parked.size > 0) {
+    if (restingScrollers.size > 0) {
       const stillOwned = new Set(owned);
-      for (const scroller of [...parked]) {
-        if (!stillOwned.has(scroller)) unpark(scroller);
+      for (const scroller of [...restingScrollers]) {
+        if (!stillOwned.has(scroller)) unmarkResting(scroller);
       }
     }
 
@@ -267,9 +267,9 @@ export function observeScrollers(
       const label = kept.get(scroller);
       if (label === undefined) {
         if (manageTabOrder && scroller.getAttribute("tabindex") !== "-1") scroller.tabIndex = -1;
-        if (parks) {
-          parked.add(scroller);
-          if (!scroller.hasAttribute(PARKED_SCROLLER)) scroller.setAttribute(PARKED_SCROLLER, "");
+        if (marksResting) {
+          restingScrollers.add(scroller);
+          if (!scroller.hasAttribute(HELD_SCROLLER)) scroller.setAttribute(HELD_SCROLLER, "");
         }
         giveBack(scroller);
         continue;
@@ -364,7 +364,7 @@ export function observeScrollers(
     sized.clear();
     unregisterWatcher(watcher);
     for (const scroller of [...named.keys()]) giveBack(scroller);
-    for (const scroller of [...parked]) unpark(scroller);
+    for (const scroller of [...restingScrollers]) unmarkResting(scroller);
     notifyOverlapping(watcher);
   };
 }
@@ -374,7 +374,7 @@ const EMPTY_KEPT: ReadonlySet<HTMLElement> = new Set();
 /**
  * Names every overflowing scroll box inside `box` (or `box` itself with `selfOnly`) by the shared
  * `scrollerName` rule, or a `selfOnly` box by `name` where one is given, without writing any
- * `tabindex` or mark (`KEPT_SCROLLER`, `PARKED_SCROLLER`). Yields to an enclosing
+ * `tabindex` or mark (`KEPT_SCROLLER`, `RESTING_SCROLLER`). Yields to an enclosing
  * `useOutOfTabOrder` when one manages the same subtree.
  */
 export function useNamedScrollers(

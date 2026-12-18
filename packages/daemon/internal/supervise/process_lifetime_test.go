@@ -114,7 +114,7 @@ func TestAnOwedDeathDecisionLeavesNoUndoOfATurnCloseItNeverWrote(t *testing.T) {
 	h.clock.Advance(time.Second)
 	h.observe(runtime.Gone)
 	if h.m.View().WakeWaiting == nil {
-		t.Fatal("the death decided after the restart raised no waiting relaunch, want it parked over the same process")
+		t.Fatal("the death decided after the restart raised no waiting relaunch, want it delayed over the same process")
 	}
 	if stored := h.store.load(h.token); !stored.DeathCharged || !stored.LastTurnEnd.After(before) {
 		t.Fatalf("the store holds %+v, want the death decided and the turn closed", stored)

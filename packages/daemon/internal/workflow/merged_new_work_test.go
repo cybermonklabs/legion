@@ -909,8 +909,8 @@ func TestAPersonsRequestDoesNotEndOnTheOwnersWithdrawal(t *testing.T) {
 		// merge time was not recorded.
 		unfollowable bool
 	}{
-		{name: "a merged child parked in verifying while its check runs keeps its checking role and its pod"},
-		{name: "a merged child parked in verifying while its check runs keeps them where its stacked merge cannot be followed", unfollowable: true},
+		{name: "a merged child moved to backlog in verifying while its check runs keeps its checking role and its pod"},
+		{name: "a merged child moved to backlog in verifying while its check runs keeps them where its stacked merge cannot be followed", unfollowable: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -959,13 +959,13 @@ func TestAPersonsRequestDoesNotEndOnTheOwnersWithdrawal(t *testing.T) {
 			backlog.Status, backlog.Type = "backlog", "issue.updated"
 			rig.observe(backlog)
 			if got := rig.issue(waitChild); got.Phase != phase.Done || got.Status != "backlog" {
-				t.Fatalf("%s after a-person's backlog stands in %s with status %s, want it parked at done", waitChild, got.Phase, got.Status)
+				t.Fatalf("%s after a-person's backlog stands in %s with status %s, want it at done in backlog", waitChild, got.Phase, got.Status)
 			}
 			if got := suspends(true); got != checkers {
-				t.Errorf("the suspends of %s's checking role after a-person's backlog = %d, want %d: the park keeps its running check", waitChild, got, checkers)
+				t.Errorf("the suspends of %s's checking role after a-person's backlog = %d, want %d: the move to backlog keeps its running check", waitChild, got, checkers)
 			}
 			if got := suspends(false); got <= others {
-				t.Errorf("the suspends of %s's other roles after a-person's backlog = %d, want more than %d: a park suspends them", waitChild, got, others)
+				t.Errorf("the suspends of %s's other roles after a-person's backlog = %d, want more than %d: a move to backlog suspends them", waitChild, got, others)
 			}
 			if got := len(issueSuspensions(t, rig.pool, waitChild)); got != pods {
 				t.Errorf("the issue suspensions of %s after a-person's backlog = %d, want %d: the running check keeps the pod", waitChild, got, pods)

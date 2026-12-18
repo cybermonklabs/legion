@@ -407,9 +407,9 @@ func TestALiveEventTheCatchUpAppliedIsADuplicateWithNoRead(t *testing.T) {
 	r.caughtUpRoot(raced, phase.AwaitingPerson, 1, &record.Awaiting{GateVersion: 1, Artifact: "spec-" + raced, Since: record.EventMark{Seq: 6}}, 10,
 		record.DesignGate{Step: record.DesignStepSpec, ArtifactID: "spec-" + raced, LatestVersion: 1})
 	r.board.placeInBacklog(raced, "backlog", "spec-"+raced)
-	park := r.issueUpdated(raced, "backlog", 9)
+	backlogUpdate := r.issueUpdated(raced, "backlog", 9)
 	approval := r.approval(raced, "spec-"+raced, 1, 10, busPerson)
-	r.store(park)
+	r.store(backlogUpdate)
 	r.store(approval)
 
 	r.boot()
@@ -495,7 +495,7 @@ func TestALiveEventTheCatchUpAppliedIsADuplicateWithNoRead(t *testing.T) {
 			t.Fatalf("processed_events holds (dispatch, %s), want none: the live path prepares a person's approval, so the catch-up leaves it unmarked", id)
 		}
 		release := r.board.holdWrites()
-		r.applied(park)
+		r.applied(backlogUpdate)
 		r.handled(r.publish(approval))
 		if reads := r.board.idReadsOf(approval.ID); len(reads) != 1 {
 			t.Fatalf("the fake's reads of event %d = %v, want one: the approval's live delivery takes its read", approval.ID, reads)

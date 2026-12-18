@@ -103,7 +103,7 @@ func runHelper(helper string) int {
 		err = errors.Join(err, fmt.Errorf("the reaper's stop did not return within its share of the wait-allocation deadline %s; last read: %s", h.deadline.Format(time.RFC3339Nano), h.order()))
 	}
 	// The order of the steps noted on the way here (helperRun.events), which
-	// TestAHelperErrorWithTheReaperParkedReachesTheTest reads.
+	// TestAHelperErrorWithTheReaperBlockedReachesTheTest reads.
 	fmt.Println("release-order=" + h.order())
 	if err != nil {
 		fmt.Println("helper-error=" + strings.ReplaceAll(err.Error(), "\n", " "))
@@ -183,7 +183,7 @@ type helperRun struct {
 	reaped      []int
 	reapWake    map[int]string
 	// events are the steps around a blocked reaper in the order they first happened (note):
-	// "parked" as the reaper enters the delay in its record, "error" as together returns the error
+	// "blocked" as the reaper enters the delay in its record, "error" as together returns the error
 	// it forces, "released" as the delay lets the reaper go, "stop" as the helper enters its stop,
 	// and then "stopped" once the stop returned, or "stop-hung" when it had not within its share.
 	events []string
@@ -196,7 +196,7 @@ func (h *helperRun) share() time.Duration {
 
 func (h *helperRun) record(reaped []int, woke string) {
 	if h.delay != nil && len(reaped) != 0 {
-		h.note("parked")
+		h.note("blocked")
 		h.delay.entered <- struct{}{}
 		<-h.delay.release
 	}
@@ -736,14 +736,14 @@ func TestAHelperErrorWithTheReaperBlockedReachesTheTest(t *testing.T) {
 		}
 	}
 	if order != releaseOrder {
-		t.Errorf("the helper's steps came in the order %q, want %q: the parked reaper must be released before the helper enters its stop, and that stop must then return\n%s", order, releaseOrder, out)
+		t.Errorf("the helper's steps came in the order %q, want %q: the blocked reaper must be released before the helper enters its stop, and that stop must then return\n%s", order, releaseOrder, out)
 	}
 	t.Logf("release-order=%s", order)
 }
 
 // releaseOrder is the order of a helper's steps around a blocked reaper that releases it before its
-// stop (helperRun.events, TestAHelperErrorWithTheReaperParkedReachesTheTest).
-const releaseOrder = "parked,error,released,stop,stopped"
+// stop (helperRun.events, TestAHelperErrorWithTheReaperBlockedReachesTheTest).
+const releaseOrder = "blocked,error,released,stop,stopped"
 
 // A guarded child that has exited and that its wait has not read yet is passed over, and costs the
 // reaper no more than the pass its SIGCHLD makes: over a second of it the reaper makes at most that

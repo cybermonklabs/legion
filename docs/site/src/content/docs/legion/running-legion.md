@@ -2112,7 +2112,7 @@ Closing the terminal leaves the project without one, and the daemon logs
   A `working` holder entered it at the start of its oldest open turn, else at the oldest moment at which a start or a task of its roles still on its way was queued or began: when the outbox queued a start, when a claim's start that has not reached ready began, when the daemon queued a launch it owes a claim, when a pod was woken, or when a task that no turn has taken was queued.
   A launch keeps the moment it was queued while pacing holds it and through each start step until ready.
   A daemon restart keeps that time only for a start already under way or a relaunch of a process end the claim records.
-  A replacement parked over a process with no recorded end loses its wake at restart, and its queue time goes with it.
+  A replacement delayed behind a process with no recorded end loses its wake at restart, and its queue time goes with it.
   A later death or launch is dated by its own relaunch raise, not by that forgotten replacement.
   A tree refusal or an explicit cancellation also ends the queued start, so it cannot date unrelated later work.
   A store that did not answer a relaunch's lifecycle check ends no start.

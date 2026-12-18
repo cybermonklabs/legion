@@ -196,7 +196,7 @@ func TestEachReaderOfWhoApprovedTakesOnlyAPersonsApprovalOrItsCarry(t *testing.T
 				}
 				return whoGate(t, pool, records, whoRoot), whoLines(t, logs)
 			}},
-		{name: "a person's handover of a parked labelled root", version: 2,
+		{name: "a person's handover of a labelled root in backlog", version: 2,
 			want: func(m whoMaker) string {
 				if m.person && m.carries == nil {
 					return "queued=true listings=1"

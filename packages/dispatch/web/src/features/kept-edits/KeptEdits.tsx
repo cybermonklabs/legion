@@ -61,7 +61,7 @@ async function nameFromDispatch(artifactId: string): Promise<string | null> {
 /**
  * The documents whose kept rows the page cannot send, for the signed-in login: each document id
  * the store holds rows of, read by id, and listed where it is gone or deleted, or holds rows
- * stamped below its count of deletes or rows that park. Rows that wait only because their
+ * stamped below its count of deletes or rows that stay pending. Rows that wait only because their
  * document is read-only are left out: the document's read-only notice alone reaches them.
  */
 function useKeptDocuments(): { documents: readonly KeptDocument[]; loaded: boolean } {

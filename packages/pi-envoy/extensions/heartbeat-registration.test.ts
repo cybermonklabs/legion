@@ -197,12 +197,12 @@ describe("envoy OMP extension", () => {
       // and the tick's own refresh, the session's registry record lapses while the pane runs on,
       // and the listener reaps the very role claim the move was about.
       // The ticks are hand-driven. The tick that starts the pass is awaited until the pass's
-      // registration reaches the listener, and then until its move is parked at the listener. The
+      // registration reaches the listener, and then until its move is blocked at the listener. The
       // refresh after it is decided on the registration's age on the real clock, so a tick inside
       // the 25 ms interval posts nothing: the row ticks again until the refresh shows at the
       // listener, rather than reading the count after a sleep a loaded machine outruns.
       // An hour, past the command's guard, so no deadline ends the pass or its move
-      // (`UNRACED_PASS_DEADLINE_MS`). The move then stays parked until the row answers it, and only
+      // (`UNRACED_PASS_DEADLINE_MS`). The move then stays blocked until the row answers it, and only
       // the tick's own refresh can move the count meanwhile. A deadline a loaded host can reach
       // abandons the move, and an ordinary pass behind it then moves the count, so the row would
       // pass with the tick's own refresh removed.
@@ -211,7 +211,7 @@ describe("envoy OMP extension", () => {
         async () => {
           const role = "legion-controller";
           let wedgeRoleRead = false;
-          const parked = Promise.withResolvers<void>();
+          const paused = Promise.withResolvers<void>();
           const answered = Promise.withResolvers<void>();
           const intervals: (() => void)[] = [];
           const ticks = heartbeatTicks(intervals);
@@ -221,7 +221,7 @@ describe("envoy OMP extension", () => {
               if (wedgeRoleRead) {
                 // The move's read of its role, as a listener that never answers leaves it.
                 wedgeRoleRead = false;
-                parked.resolve();
+                paused.resolve();
                 await answered.promise;
               }
               return response({ role, holder: "ses_wedged_move", last_seen: 1 });
@@ -250,11 +250,11 @@ describe("envoy OMP extension", () => {
           await fixture.tools.find((tool) => tool.name === "envoy_role_set")?.execute("", { role });
           expect(ticks.registrations()).toBe(1);
 
-          // This tick registers, then parks in the role move its pass awaits.
+          // This tick registers, then blocks in the role move its pass awaits.
           wedgeRoleRead = true;
           await ticks.registered();
           expect(ticks.registrations()).toBe(2);
-          await settled("the tick's role move to park in its read of the role", parked.promise);
+          await settled("the tick's role move to block in its read of the role", paused.promise);
           expect(ticks.registrations()).toBe(2);
 
           // The move is still in flight, and a tick past the refresh interval refreshes the
@@ -268,7 +268,7 @@ describe("envoy OMP extension", () => {
         }
       );
       // What can hang is a refresh that never comes, which a tick with no refresh of its own leaves
-      // for good, since the parked move outlasts the row.
+      // for good, since the blocked move outlasts the row.
     })
   );
 
@@ -325,7 +325,7 @@ describe("envoy OMP extension", () => {
             await settle();
             expect(notifications).toEqual([]);
 
-            // The tick whose pass registers, and then parks in that registration.
+            // The tick whose pass registers, and then blocks in that registration.
             wedgePass = true;
             await ticks.registered();
             // No tick has met the stall yet.

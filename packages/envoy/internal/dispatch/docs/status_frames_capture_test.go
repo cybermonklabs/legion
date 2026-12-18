@@ -209,9 +209,9 @@ var statusFrameShapes = []statusFrameShape{
 			// The history's update types into a requirement its predecessor creates, on a base this
 			// room never held.
 			socket.sendSync(ygsync.EncodeUpdate(makeGuardedHistory(t, false).update))
-			socket.readTheAnswers("the room's SyncStatus for the parked edit")
+			socket.readTheAnswers("the room's SyncStatus for the pending edit")
 			if service.srv.GetDoc(artifactID).PendingStats().Guarded == 0 {
-				t.Fatal("the room answered the edit and parks none of it")
+				t.Fatal("the room answered the edit and holds none of it pending")
 			}
 			return socket
 		},

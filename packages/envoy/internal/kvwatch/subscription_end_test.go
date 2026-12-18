@@ -68,7 +68,7 @@ func TestASubscriptionEndingMidScanNeverPanics(t *testing.T) {
 			createdBy := testwait.Receive(t, "the watch to subscribe", creator)
 			consumeID := testwait.Receive(t, "the watch to start consuming", consuming)
 			testwait.Receive(t, "the scan's first record to reach the cache", held)
-			testwait.Until(t, "this subscription's delivery to park on its full updates buffer", func() ([]string, bool) {
+			testwait.Until(t, "this subscription's delivery to block on its full updates buffer", func() ([]string, bool) {
 				return deliveryBlocked(createdBy, "github.com/nats-io/nats%2ego.(*Conn).subscribeLocked")
 			})
 			bustest.Close(t, client)

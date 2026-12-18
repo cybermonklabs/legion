@@ -86,13 +86,13 @@ func holdRefusal(t *testing.T, refusal stateRefusal, opts heldRefusalOptions) he
 	if !ok {
 		t.Fatalf("the service appends through %T, which has no hook after an append gave its locks back", service.persistence)
 	}
-	parked, release := make(chan struct{}), make(chan struct{})
+	pendingEntry, release := make(chan struct{}), make(chan struct{})
 	let := sync.OnceFunc(func() { close(release) })
 	testcleanup.Add(t, let)
 	var releases atomic.Int32
 	appends.afterAppendRelease = func(room string) {
 		if room == artifactID && releases.Add(1) == 1 {
-			close(parked)
+			close(pendingEntry)
 			<-release
 		}
 	}
@@ -122,7 +122,7 @@ func holdRefusal(t *testing.T, refusal stateRefusal, opts heldRefusalOptions) he
 	} else {
 		typeOver(t, alice, "before", refusedKeystrokeText)
 	}
-	testwait.Receive(t, "the worker's refused append to give back the room's lock", parked)
+	testwait.Receive(t, "the worker's refused append to give back the room's lock", pendingEntry)
 	return held
 }
 
@@ -299,7 +299,7 @@ func TestTheBlockIDBackfillWhileTheRefusedAppendIsHeldStoresNothingOfTheRoom(t *
 // (gateAppend, appendRoomTx), which is the read that decides: the refusal that marks the
 // instance takes the mark under that lock. Here bob's update leaves bytes of another client pending and
 // its store is held
-// after the first read, with the mark clear (beforeParkedAppend); then the delete commits, alice's
+// after the first read, with the mark clear (beforePendingAppend); then the delete commits, alice's
 // keystroke is refused and its worker is held after its append gave back the lock, the restore
 // commits, and the pending bytes are let go: nothing of that other client is stored. A mark read
 // before the append took the lock, or taken after the refusal gave it back, leaves them stored.
@@ -317,7 +317,7 @@ func TestPendingBytesWhileTheRefusedAppendIsHeldStoreNothingOfTheRoom(t *testing
 					// this hold is in, and so run before it.
 					testcleanup.Add(t, letBytes)
 					var once sync.Once
-					held.service.beforeParkedAppend = func(room string) {
+					held.service.beforePendingAppend = func(room string) {
 						if room != held.artifactID {
 							return
 						}
@@ -335,17 +335,17 @@ func TestPendingBytesWhileTheRefusedAppendIsHeldStoreNothingOfTheRoom(t *testing
 					atBase := other.StateVector()
 					other.Transact(func(txn *crdt.Transaction) { otherText.Insert(txn, 4, " later", nil) })
 					if err := bob.Write(ygsync.EncodeUpdate(crdt.EncodeStateAsUpdateV1(other, atBase))); err != nil {
-						t.Fatalf("send bob's update that parks: %v", err)
+						t.Fatalf("send bob's update that leaves bytes pending: %v", err)
 					}
-					testwait.Receive(t, "the parked bytes to be read clear of the mark and held before their append", atAppend)
+					testwait.Receive(t, "the pending bytes to be read clear of the mark and held before their append", atAppend)
 				},
 			})
 			held.lift(t)
 
 			letBytes()
-			held.awaitReleases(t, 2, "the append of the parked bytes to return")
+			held.awaitReleases(t, 2, "the append of the pending bytes to return")
 			if rows := storedRowsOf(t, held.database, held.artifactID, waiting); rows != 0 {
-				t.Fatalf("%d stored updates of %s hold the parked bytes of a room whose instance had dropped the update its gate refused: they were stored although their append took the document's lock after the refusal took the mark", rows, held.artifactID)
+				t.Fatalf("%d stored updates of %s hold the pending bytes of a room whose instance had dropped the update its gate refused: they were stored although their append took the document's lock after the refusal took the mark", rows, held.artifactID)
 			}
 			requireNothingOfAliceStored(t, held.pausedRefusal)
 		})

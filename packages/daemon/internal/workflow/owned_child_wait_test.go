@@ -775,7 +775,7 @@ func TestEveryGenerationAdvanceClearsTheChildWaitOwner(t *testing.T) {
 			issue.Status = "todo"
 			return engine.moveIntoTree(ctx, tx, issue, root, intake.AdoptedChild{Issue: issue.Key, Parent: root.Key})
 		}},
-		{name: "adoption of a member parked at done", advance: func(ctx context.Context, tx pgx.Tx, engine *Engine, issue, root record.Issue) error {
+		{name: "adoption of a member in backlog at done", advance: func(ctx context.Context, tx pgx.Tx, engine *Engine, issue, root record.Issue) error {
 			return engine.moveIntoTree(ctx, tx, issue, root, intake.AdoptedChild{Issue: issue.Key, Parent: root.Key})
 		}},
 		{name: "re-entry of a child", advance: func(ctx context.Context, tx pgx.Tx, engine *Engine, issue, _ record.Issue) error {

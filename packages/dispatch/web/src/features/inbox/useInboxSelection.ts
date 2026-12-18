@@ -136,7 +136,7 @@ export interface InboxSelection {
   /** Whether a **Dismiss** the reader pressed here is taking this row off the page: from the
    *  press until the page no longer draws the row after Dispatch took it, or until Dispatch
    *  refused it. The list's hand hold skips such a row, so a row they dismissed leaves the list
-   *  even with their hand, or the bar's parked focus, still on it. */
+   *  even with their hand, or the focus the bar left resting there, still on it. */
   readonly dismissedHere: (id: string) => boolean;
   /** One press over the threads the bar is counting. */
   readonly dismissPick: () => void;

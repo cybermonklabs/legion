@@ -531,7 +531,7 @@ async function expectSceneBlocked(scene: TraceScene, answered: RefusalOutcome): 
   const recovery = newFormKey(artifact, client, 4);
   expect(answered).toEqual({ changed: true, dropped: 3, kept: 3 });
   expect(replaced).toHaveLength(1);
-  expect(sortedKeys(replaced[0]?.park ?? [])).toEqual(sortedKeys([keys.r, keys.b, keys.c]));
+  expect(sortedKeys(replaced[0]?.setAside ?? [])).toEqual(sortedKeys([keys.r, keys.b, keys.c]));
   expect(replaced[0]?.add.map((row) => row.kind)).toEqual(["recovery"]);
   expect(sortedKeys(await rowsOf(artifact))).toEqual(
     sortedKeys([keys.a, keys.b, keys.c, keys.d, keys.r, recovery])
@@ -540,7 +540,7 @@ async function expectSceneBlocked(scene: TraceScene, answered: RefusalOutcome): 
   expect(sortedKeys(sendable)).toEqual(sortedKeys([keys.a, keys.d, recovery]));
 }
 
-test("edit-refused.trace, a refused Update in a frame of its own, parks R, B and C in one transaction and keeps A and D", async () => {
+test("edit-refused.trace, a refused Update in a frame of its own, sets aside R, B and C in one transaction and keeps A and D", async () => {
   const trace = readTrace("edit-refused");
   const updates = sentSyncFrames(trace, messageYjsUpdate);
   if (updates.length !== 2) {
@@ -567,7 +567,7 @@ test("edit-refused.trace, a refused Update in a frame of its own, parks R, B and
   await expectSceneBlocked(scene, outcome);
 });
 
-test("step2-refused.trace, a refused reconnect SyncStep2 that holds A and R, parks R, B and C in one transaction and keeps A and D", async () => {
+test("step2-refused.trace, a refused reconnect SyncStep2 that holds A and R, sets aside R, B and C in one transaction and keeps A and D", async () => {
   const trace = readTrace("step2-refused");
   const step2s = sentSyncFrames(trace, messageYjsSyncStep2);
   if (step2s.length !== 1) {

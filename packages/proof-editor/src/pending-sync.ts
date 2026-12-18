@@ -1047,7 +1047,7 @@ export function startPendingSync({
       }
       // A destroy here leaves the rows; the next first sync judges them again.
       if (parked.length > 0 && !destroyed) {
-        await edits.park(parked);
+        await edits.holdPending(parked);
       }
       await report();
     } catch (error) {
@@ -1213,7 +1213,7 @@ export function startPendingSync({
         // The person's rows that hold refused content or build on it are held back: no page sends them
         // again, and the person can read and discard them. An unanswered edit only in memory, and
         // a held update, go with the document's copy of them.
-        const parkedRows = stored.filter((_, index) => tainted[index]);
+        const setAsideRows = stored.filter((_, index) => tainted[index]);
         const droppedUnstored = new Set(
           unstored.filter((_, index) => tainted[stored.length + index])
         );
@@ -1229,11 +1229,11 @@ export function startPendingSync({
         const recoveryKeeps = restoredRows.filter(
           (row) => row.recovery && touches(storedRecovery.get(keyText(row.key)) ?? row.sent)
         );
-        const park = [...parkedRows.map((row) => row.key), ...recoveryKeeps.map((row) => row.key)];
-        await edits.replace({ add: [{ kind: "recovery", update: recovery }], park });
-        const gone = new Set(park.map(keyText));
+        const holdPending = [...setAsideRows.map((row) => row.key), ...recoveryKeeps.map((row) => row.key)];
+        await edits.replace({ add: [{ kind: "recovery", update: recovery }], holdPending });
+        const gone = new Set(holdPending.map(keyText));
         const keptSeqs = new Set(
-          parkedRows.filter((row) => row.key[1] === doc.clientID).map((row) => row.key[2])
+          setAsideRows.filter((row) => row.key[1] === doc.clientID).map((row) => row.key[2])
         );
         recorded = recorded.filter(
           (entry) =>
@@ -1254,8 +1254,8 @@ export function startPendingSync({
         await report();
         return {
           changed: gone.size > 0 || droppedUnstored.size > 0 || droppedHeld.size > 0,
-          dropped: parkedRows.length + droppedUnstored.size,
-          kept: parkedRows.length,
+          dropped: setAsideRows.length + droppedUnstored.size,
+          kept: setAsideRows.length,
         };
       } catch (error) {
         console.error("Could not keep the browser's refused document edits apart", error);
@@ -1275,7 +1275,7 @@ export function startPendingSync({
       repairs = repairs.filter((repair) => repair.through < row.ordinal);
       try {
         const edits = await ready;
-        await edits.park([row.key]);
+        await edits.holdPending([row.key]);
       } catch (error) {
         console.error("Could not keep a pending document edit saved before a rebuild", error);
       }

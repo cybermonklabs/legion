@@ -776,7 +776,7 @@ func TestTheRoleClaimReaperAnswersAtItsContextsEndWhileItsDeleteOfAKeyItCannotRe
 	// A pass that answers at its context's end answers here at once. The delete it is blocked on
 	// answers only when this case releases it, so a pass that waits for the bucket rather than
 	// its context waits here until the shared wait gives up, which names what it waited for.
-	answered := testwait.Receive(t, "the pass's answer at its context's end, with its delete of a key it cannot read still parked: what bus.Bounded around that delete is for", answers)
+	answered := testwait.Receive(t, "the pass's answer at its context's end, with its delete of a key it cannot read still blocked: what bus.Bounded around that delete is for", answers)
 	if !errors.Is(answered.err, context.Canceled) {
 		t.Fatalf("a pass whose context ended under its blocked delete of an unreadable key = %+v, %v; want it to end with the context's error", answered.sweep, answered.err)
 	}

@@ -377,7 +377,7 @@ func (m *Machine) reserveWake(ctx context.Context, exempt bool, carried *wakepac
 			return run(ctx)
 		}
 		ran := &wake{place: place, joined: let.JoinedAt, kind: kind}
-		m.wakeQueued(ran, "the wake gate parked this launch, and its turn came before the gate bound it")
+		m.wakeQueued(ran, "the wake gate delayed this launch, and its turn came before the gate bound it")
 		m.wakeRan(kind, true, m.deps.Clock.Now().Sub(ran.joined), let, ran)
 		return run(ctx)
 	}
@@ -387,7 +387,7 @@ func (m *Machine) reserveWake(ctx context.Context, exempt bool, carried *wakepac
 	// machine, where the launch itself commits it (launchNow, commitPluginRelaunch).
 	waiting := &wake{place: place, joined: place.JoinedAt(), kind: kind, state: m.claim.State, paid: true, run: run, again: again,
 		pluginMark: m.takePluginRelaunch()}
-	m.wakeQueued(waiting, "the wake gate parked this launch")
+	m.wakeQueued(waiting, "the wake gate delayed this launch")
 	return m.waitOnMachine(ctx, waiting)
 }
 

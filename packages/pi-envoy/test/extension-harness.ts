@@ -763,7 +763,7 @@ const realTurn = () => new Promise<void>((resolve) => realSetImmediate(() => res
  * at the row's deadline, read in real time (`realTimeDeadline`), since the shared wait refuses to
  * start on the test's clock: one whose `done()` does not hold by then fails here, naming `what`
  * and that deadline, before the command's guard would end the row. `turn` is handed the moment
- * that deadline is reached, for a wait that parks on a promise rather than running turns.
+ * that deadline is reached, for a wait that blocks on a promise rather than running turns.
  * `caller` names the wait to `realTimeDeadline`. The caller checks its own row (`stillOn`).
  */
 async function heldUntil(
@@ -923,8 +923,8 @@ export interface PassClock {
    *  such as a trade, which first reads the pod's token from disk (`projectedToken`'s `readFile`).
    *  It runs no turns while it waits, so it takes no core from that work. It ends at the row's
    *  deadline, as `wait` does: a `pending` that has not settled by then fails here, naming `what`
-   *  and that deadline. Once its row has ended, a body parked here throws when `pending` settles,
-   *  naming `what`, and stays parked if `pending` never settles, since the next mark of the
+   *  and that deadline. Once its row has ended, a body waiting here throws when `pending` settles,
+   *  naming `what`, and stays blocked if `pending` never settles, since the next mark of the
    *  row-deadline preload retires the ended row's deadline unreached. */
   readonly waitOn: <T>(what: string, pending: Promise<T> | T) => Promise<T>;
   /** Each `AbortSignal.timeout` the code armed since the clock was installed, in order, by its
@@ -971,7 +971,7 @@ export interface PassClock {
  * wait and move of the clock throws, naming what it was waiting for and saying the row ended, and
  * so does this call: a row its guard abandoned is over, and `setUpRow` has put real timers and
  * `AbortSignal.timeout` back for the row after it, which may hold a fake clock of its own by
- * then. A body parked in `waitOn` throws so once its promise settles, and stays parked if the
+ * then. A body waiting in `waitOn` throws so once its promise settles, and stays blocked if the
  * promise never settles. So the abandoned body stops at its next wait rather than move that
  * clock, and its end leaves the timers and `AbortSignal.timeout` as that row has them.
  */

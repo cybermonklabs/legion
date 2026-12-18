@@ -484,7 +484,7 @@ const (
 	predecessorFromTheSender checkedPagePendingMode = "3c-predecessor-from-the-same-page"
 	mixedSenderOpen          checkedPagePendingMode = "5-mixed-frame"
 	mixedSenderGone          checkedPagePendingMode = "5-mixed-frame-sender-disconnected-before-the-predecessor"
-	mixedRestartBeforeP      checkedPagePendingMode = "5-mixed-frame-restart-between-the-park-and-the-predecessor"
+	mixedRestartBeforeP      checkedPagePendingMode = "5-mixed-frame-restart-between-the-pending-update-and-the-predecessor"
 )
 
 func (m checkedPagePendingMode) mixed() bool { return strings.HasPrefix(string(m), "5-") }
@@ -507,27 +507,27 @@ func checkPendingPage(t *testing.T, s *checkedPageStack, mode checkedPagePending
 	onB := openStatusPeer(t, s.pair.b, "carol", id)
 	state := crdt.EncodeStateAsUpdateV1(sender.doc, nil)
 	rows := logCheckedPageRows(t, s.pair.database, id, "before the update")
-	parking := checkedPagePending(t, state)
-	update := parking.invalid
+	pendingUpdates := checkedPagePending(t, state)
+	update := pendingUpdates.invalid
 	if mode.mixed() {
-		update = parking.mixed
+		update = pendingUpdates.mixed
 	}
-	if answer := sender.answer(t, sendCheckedPageUpdate(t, sender, "parked "+string(mode), update, false)); answer != editAcknowledged {
-		t.Fatalf("the room answered an update that parks %s, want acknowledged, as the room answers every update that parks", answer)
+	if answer := sender.answer(t, sendCheckedPageUpdate(t, sender, "pending "+string(mode), update, false)); answer != editAcknowledged {
+		t.Fatalf("the room answered an update left pending %s, want acknowledged, as the room answers every update left pending", answer)
 	}
 	requireCheckedPageOpen(t, sender, "the sender")
 	want := checkedPageCopy(t, state, checkedPageControlClient)
 	if mode.mixed() {
-		checkedPageApply(t, want, parking.valid)
+		checkedPageApply(t, want, pendingUpdates.valid)
 	}
-	s.requireRooms(t, id, want, "once the update parked")
-	stored := logCheckedPageRows(t, s.pair.database, id, "once the update parked")
+	s.requireRooms(t, id, want, "once the update is pending")
+	stored := logCheckedPageRows(t, s.pair.database, id, "once the update is pending")
 	if len(stored) == len(rows) || !checkedPageStoredHolds(t, s.pair.database, id, checkedPageInvalidClient) {
-		t.Fatal("the parked update was not stored")
+		t.Fatal("the pending update was not stored")
 	}
 	pendingText := s.apiText(t, id)
 	if mode.mixed() && !strings.Contains(pendingText, checkedPageValidPart) {
-		t.Fatalf("the API reads %q once the mixed frame parked, want its valid part", pendingText)
+		t.Fatalf("the API reads %q once the mixed frame is pending, want its valid part", pendingText)
 	}
 	requireNoCheckedPageRefusal(t, id, s.pair.a, s.pair.b)
 
@@ -550,10 +550,10 @@ func checkPendingPage(t *testing.T, s *checkedPageStack, mode checkedPagePending
 	case predecessorFromTheSender:
 		supplier = sender
 	}
-	if answer := supplier.answer(t, sendCheckedPageUpdate(t, supplier, "P", parking.predecessor, true)); answer != editAcknowledged {
+	if answer := supplier.answer(t, sendCheckedPageUpdate(t, supplier, "P", pendingUpdates.predecessor, true)); answer != editAcknowledged {
 		t.Fatalf("the room answered the predecessor %s, want acknowledged", answer)
 	}
-	checkedPageApply(t, want, parking.predecessor)
+	checkedPageApply(t, want, pendingUpdates.predecessor)
 	s.requireRooms(t, id, want, "once the predecessor arrived")
 	for _, page := range []*statusPeer{onA, onB} {
 		awaitCheckedPageDoc(t, page.doc, want, page.login+"'s document, open since before the predecessor")
@@ -568,7 +568,7 @@ func checkPendingPage(t *testing.T, s *checkedPageStack, mode checkedPagePending
 	}
 	fields := checkedPageOneLog(t, id, checkedPagePendingLog, "bullet_list", s.pair.a, s.pair.b)
 	if fields["clock"] != "0" {
-		t.Fatalf("the refusal line names clock %q, want the parked part's first clock, 0: %v", fields["clock"], fields)
+		t.Fatalf("the refusal line names clock %q, want the pending part's first clock, 0: %v", fields["clock"], fields)
 	}
 
 	// The page that sent P was not closed by the later refusal: it writes again on its socket.

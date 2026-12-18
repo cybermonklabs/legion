@@ -12,7 +12,7 @@
  * access can be checked for it then; a read that was refused or failed shows it to no one.
  */
 
-import { type KeptRow, rowBelowDeleteCount, rowParks } from "@legion/proof-editor/pending-store";
+import { type KeptRow, rowBelowDeleteCount, rowStillPending } from "@legion/proof-editor/pending-store";
 import type { KeptEntry } from "@legion/proof-editor/transport";
 
 import { api, isArtifactDeleted, isDocumentRemoved } from "../../api/client";
@@ -32,7 +32,7 @@ export type KeptReason =
   | "removed"
   | "deleted"
   | "before-delete"
-  | "parked"
+  | "stillPending"
   | "read-only"
   | "unread";
 
@@ -40,7 +40,7 @@ export const KEPT_HEADINGS: Readonly<Record<KeptReason, string>> = {
   removed: "This document was removed",
   deleted: "This document was deleted, and this Dispatch does not restore documents yet",
   "before-delete": "Saved before this document's last delete",
-  parked: "Saved edits that no longer fit this document",
+  stillPending: "Saved edits that no longer fit this document",
   "read-only":
     "Saved edits waiting while this document is read-only. Some may already be stored in Dispatch.",
   unread: "Saved edits of a document this page could not read",
@@ -118,21 +118,21 @@ export function keptGroups(
   if (answer.kind !== "live") {
     return [{ reason: answer.kind, rows: [...rows] }];
   }
-  const groups: Record<"before-delete" | "parked" | "read-only", KeptRow[]> = {
+  const groups: Record<"before-delete" | "stillPending" | "read-only", KeptRow[]> = {
     "before-delete": [],
-    parked: [],
+    stillPending: [],
     "read-only": [],
   };
   for (const row of rows) {
-    if (rowParks(row)) {
-      groups.parked.push(row);
+    if (rowStillPending(row)) {
+      groups.stillPending.push(row);
     } else if (rowBelowDeleteCount(row, answer.deleteCount)) {
       groups["before-delete"].push(row);
     } else if (waitingReadOnly) {
       groups["read-only"].push(row);
     }
   }
-  return (["before-delete", "parked", "read-only"] as const)
+  return (["before-delete", "stillPending", "read-only"] as const)
     .filter((reason) => groups[reason].length > 0)
     .map((reason) => ({ reason, rows: groups[reason] }));
 }

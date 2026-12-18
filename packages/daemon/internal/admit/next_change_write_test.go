@@ -546,7 +546,7 @@ func TestTodoFactsWithoutWriteIDsKeepOrStartWorkWithoutMatchingTheNextChangeWrit
 			r.rootOnChange()
 			apply(r.t, r.pool, r.admission, "root-backlog", mnwMove(ncwRoot, "", "backlog", 2, "person"), r.admission.engine)
 			if rows := r.nextChangeRows(ncwRoot); rows != 0 {
-				r.t.Fatalf("%s holds %d next change todo rows after its park, want none: the park drops its status writes", ncwRoot, rows)
+				r.t.Fatalf("%s holds %d next change todo rows after its move to the backlog, want none: the move to the backlog drops its status writes", ncwRoot, rows)
 			}
 			return r.lastRow()
 		}, move: func(r *ncwRig) {

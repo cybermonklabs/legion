@@ -269,7 +269,7 @@ func requireIntegrated(t *testing.T, live *crdt.Doc, update []byte, index int) {
 	for _, client := range ids.Inserts.Clients() {
 		for _, inserted := range ids.Inserts.Ranges(client) {
 			if clocks.Clock(client) < inserted.Clock+inserted.Len {
-				t.Fatalf("frame %d inserts client %d's clocks %d to %d, and the room has integrated them only to %d: it parked them",
+				t.Fatalf("frame %d inserts client %d's clocks %d to %d, and the room has integrated them only to %d: it left them pending",
 					index, client, inserted.Clock, inserted.Clock+inserted.Len, clocks.Clock(client))
 			}
 		}

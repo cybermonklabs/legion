@@ -373,7 +373,7 @@ go_test(
         "page_update_check_bench_test.go",
         "page_update_check_collected_test.go",
         "page_update_check_test.go",
-        "page_update_parking_test.go",
+        "page_update_pending_test.go",
         "panicked_fork_test.go",
         "parallel_rule_test.go",
         "pending_peer_update_test.go",

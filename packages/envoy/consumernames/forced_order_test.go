@@ -408,7 +408,7 @@ func anEnsureWhoseHeldCandidateReadsAbsent(t *testing.T, r *protocolRig, seqs []
 			event := hold.Reached(t)
 			t.Logf("held %s", event)
 			if event.Consumer != held {
-				t.Fatalf("a hold parked the apply of %s, want the first candidate %s's on every member", event.Consumer, held)
+				t.Fatalf("a hold paused the apply of %s, want the first candidate %s's on every member", event.Consumer, held)
 			}
 		}
 		if _, err := r.live.js.Consumer(ctx, testStream, held); !errors.Is(err, jetstream.ErrConsumerNotFound) {

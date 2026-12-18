@@ -53,7 +53,7 @@ const (
 // at the landing of a page update's pending part, which names the Yjs client that sent the part.
 const (
 	checkedPageImmediateLog = "dispatch: refuse a page's document update that inserts what the Proof schema never admits"
-	checkedPagePendingLog   = "dispatch: refuse a parked part of a page's document update that inserts what the Proof schema never admits"
+	checkedPagePendingLog   = "dispatch: refuse a pending part of a page's document update that inserts what the Proof schema never admits"
 )
 
 // checkedPageValidPart is the text the mixed frame's valid part appends to the first paragraph,
@@ -144,7 +144,7 @@ func checkedPagePending(t *testing.T, base []byte) checkedPagePendingEdits {
 	requirement := crdt.NewYXmlElement("requirement")
 	predecessor := docspeer.Transact(writer, func(txn *crdt.Transaction) {
 		fragment.InsertElement(txn, fragment.Len(), requirement)
-		requirement.SetAttribute(txn, pmdoc.BlockIDAttr, "parked-requirement")
+		requirement.SetAttribute(txn, pmdoc.BlockIDAttr, "pending-requirement")
 		paragraph := crdt.NewYXmlElement("paragraph")
 		requirement.InsertElement(txn, 0, paragraph)
 		text := crdt.NewYXmlText()
@@ -167,13 +167,13 @@ func checkedPagePending(t *testing.T, base []byte) checkedPagePendingEdits {
 	if err != nil {
 		t.Fatalf("merge the mixed frame: %v", err)
 	}
-	parked := checkedPageCopy(t, base, checkedPageControlClient)
-	checkedPageApply(t, parked, mixed)
-	if xml := parked.GetXmlFragment("prosemirror").ToXML(); strings.Contains(xml, "bullet_list") || !strings.Contains(xml, checkedPageValidPart) {
+	pendingDoc := checkedPageCopy(t, base, checkedPageControlClient)
+	checkedPageApply(t, pendingDoc, mixed)
+	if xml := pendingDoc.GetXmlFragment("prosemirror").ToXML(); strings.Contains(xml, "bullet_list") || !strings.Contains(xml, checkedPageValidPart) {
 		t.Fatalf("without P the mixed frame should integrate its valid part alone: %s", xml)
 	}
-	checkedPageApply(t, parked, predecessor)
-	if xml := parked.GetXmlFragment("prosemirror").ToXML(); !strings.Contains(xml, "bullet_list") {
+	checkedPageApply(t, pendingDoc, predecessor)
+	if xml := pendingDoc.GetXmlFragment("prosemirror").ToXML(); !strings.Contains(xml, "bullet_list") {
 		t.Fatalf("with P the unchecked apply should land the list: %s", xml)
 	}
 	return checkedPagePendingEdits{predecessor: predecessor, invalid: invalid, valid: valid, mixed: mixed}

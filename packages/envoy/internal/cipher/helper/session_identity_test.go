@@ -533,7 +533,7 @@ func requireTheGraceRunsOnTheServersClock(t *testing.T, r *rig, fake *clocktest.
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	if rec, ok := r.srv.Registry.Dormant(testSessionID); !ok || rec.GoneAt == nil || !rec.GoneAt.Equal(goneAt) {
-		t.Fatalf("the parked record: %+v (held %v); want it gone at %s, the server's clock when it was parked", rec, ok, goneAt)
+		t.Fatalf("the dormant record: %+v (held %v); want it gone at %s, the server's clock when it went dormant", rec, ok, goneAt)
 	}
 	for _, step := range []struct {
 		at   time.Time
@@ -732,8 +732,8 @@ func TestAStoppedSweepLoopSweepsNothing(t *testing.T) {
 			EnrollmentID: fmt.Sprintf("enr-first-%d", trial), Key: fmt.Sprintf("key-first-%d", trial), GoneAt: &firstGone}
 		second := Record{RuntimeID: fmt.Sprintf("session-second-%d", trial), SessionID: fmt.Sprintf("second-%d", trial),
 			EnrollmentID: fmt.Sprintf("enr-second-%d", trial), Key: fmt.Sprintf("key-second-%d", trial), GoneAt: &secondGone}
-		r.srv.Registry.Park(first)
-		r.srv.Registry.Park(second)
+		r.srv.Registry.KeepDormant(first)
+		r.srv.Registry.KeepDormant(second)
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
 		r.srv.Registry.saveMu.Lock()

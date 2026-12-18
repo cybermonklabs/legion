@@ -51,12 +51,12 @@ func TestALinkedMergeOfAnEarlierRunOpensNoCheckWhenTheNextRunLeavesBeforeItsFirs
 	r.at(5 * time.Hour)
 	r.person(t, child, "backlog")
 	if issue := issueRecord(t, r.pool, child); issue.Phase != phase.Done {
-		t.Fatalf("premise: after the park before its first phase %s stands in %s, want done", child, issue.Phase)
+		t.Fatalf("premise: after the move to backlog before its first phase %s stands in %s, want done", child, issue.Phase)
 	}
 	r.at(6 * time.Hour)
 	r.person(t, child, "done")
 	if check := productionCheck(t, r.pool, child); check != nil {
-		t.Fatalf("after a person's done on %s's next run, parked before its first phase and merging nothing, its check = %+v, want none: GitHub merged %s at %s, in the run before",
+		t.Fatalf("after a person's done on %s's next run, moved to backlog before its first phase and merging nothing, its check = %+v, want none: GitHub merged %s at %s, in the run before",
 			child, check, linkedPR, merge.Format(time.RFC3339))
 	}
 }

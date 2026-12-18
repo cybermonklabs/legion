@@ -1223,36 +1223,36 @@ func TestARefusalIsLoggedOnceWithItsRoomConnectionAndCause(t *testing.T) {
 	check, paragraph, run := crdt.NewYXmlElement("check"), crdt.NewYXmlElement("paragraph"), crdt.NewYXmlText()
 	predecessor := docspeer.Transact(writer, func(tx *crdt.Transaction) {
 		fragment.InsertElement(tx, 0, check)
-		check.SetAttribute(tx, pmdoc.BlockIDAttr, "parked-check")
+		check.SetAttribute(tx, pmdoc.BlockIDAttr, "pending-check")
 		check.InsertElement(tx, 0, paragraph)
 		paragraph.InsertText(tx, 0, run)
-		run.Insert(tx, 0, "Parked.", nil)
+		run.Insert(tx, 0, "Pending.", nil)
 	})
 	// The new check stands first, so U sets the value on it and not on the seed's check.
-	parked := pageAttribute("check", "surface", secret)(t, copyPageDocument(t, crdt.EncodeStateAsUpdateV1(writer, nil), 837))
+	pendingEntry := pageAttribute("check", "surface", secret)(t, copyPageDocument(t, crdt.EncodeStateAsUpdateV1(writer, nil), 837))
 	done := make(chan error, 1)
 	s.afterGuardedRefusal = func(_ string, _ []crdt.ID, err error) { done <- err }
 	answered := len(pendingPage.statuses)
-	pendingPage.sendSync(ygsync.EncodeUpdate(parked))
-	pendingPage.readUntil("the parked value's acknowledgement", func() bool { return len(pendingPage.statuses) == answered+1 })
+	pendingPage.sendSync(ygsync.EncodeUpdate(pendingEntry))
+	pendingPage.readUntil("the pending value's acknowledgement", func() bool { return len(pendingPage.statuses) == answered+1 })
 	if pendingPage.statuses[answered] != 1 || s.srv.GetDoc(valueRoom).PendingStats().Guarded == 0 {
-		t.Fatal("the value set on a check the room lacks was not acknowledged and parked")
+		t.Fatal("the value set on a check the room lacks was not acknowledged and held pending")
 	}
 	pendingPage.sendSync(ygsync.EncodeUpdate(predecessor))
 	pendingPage.readUntil("the new check's acknowledgement", func() bool { return len(pendingPage.statuses) == answered+2 })
 	if pendingPage.statuses[answered+1] != 1 {
 		t.Fatal("the page adding the check was refused")
 	}
-	if err := testwait.Receive(t, "the parked value's durable refusal", done); err != nil {
+	if err := testwait.Receive(t, "the pending value's durable refusal", done); err != nil {
 		t.Fatal(err)
 	}
-	lines = valueLogs.Lines("dispatch: refuse a parked part")
-	for _, field := range []string{valueRoom, "client=837", "block=parked-check", "type=check", `inserted="attribute \"surface\""`, valueRule, "error="} {
+	lines = valueLogs.Lines("dispatch: refuse a pending part")
+	for _, field := range []string{valueRoom, "client=837", "block=pending-check", "type=check", `inserted="attribute \"surface\""`, valueRule, "error="} {
 		if !strings.Contains(lines, field) {
-			t.Fatalf("the parked value's log misses %s: %s", field, lines)
+			t.Fatalf("the pending value's log misses %s: %s", field, lines)
 		}
 	}
-	if strings.Count(lines, "dispatch: refuse a parked part") != 1 {
+	if strings.Count(lines, "dispatch: refuse a pending part") != 1 {
 		t.Fatal(lines)
 	}
 	if logged := valueLogs.Lines(""); strings.Contains(logged, secret) {

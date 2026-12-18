@@ -223,7 +223,7 @@ func (s *supervision) refreshStalePlugins(ctx context.Context, claims []supervis
 		// A claim a delayed wake holds is passed over before its read on a daemon that can relaunch
 		// onto a plugin: nothing below posts it. A daemon that can relaunch onto none still reads
 		// every claim, and logs a read that fails (TestTheStalePluginPassLogsAFailedReadOnlyWhileTheDaemonRuns).
-		if s.plan.pluginRelaunchable && parked[c.Token] {
+		if s.plan.pluginRelaunchable && delayed[c.Token] {
 			continue
 		}
 		stale, err := staleForTheLane(ctx, c, noInstall)

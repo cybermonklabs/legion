@@ -683,12 +683,12 @@ func TestAReadCutShortByAStopKeepsItsStart(t *testing.T) {
 	// nothing and records its read, so the wait ends at that read too, and the clock moves only
 	// where the hand-back is waiting.
 	readAgain := func() bool { return len(wholeReadsOf(t, rig.database, "INFRA")) >= 2 }
-	var parked bool
+	var onHold bool
 	rig.waitFor(time.Until(end), func() bool {
-		_, parked = rig.parked()[holder]
-		return parked || readAgain()
+		_, onHold = rig.onHold()[holder]
+		return onHold || readAgain()
 	}, notReadAgain)
-	if parked && !rig.runUntil(readAgain, left, time.Until(end)) {
+	if onHold && !rig.runUntil(readAgain, left, time.Until(end)) {
 		t.Fatal(notReadAgain())
 	}
 	requireWholeRead(t, wholeReadsOf(t, rig.database, "INFRA")[1], ReadReasonGap, true)

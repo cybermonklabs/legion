@@ -264,12 +264,12 @@ func TestAGuardedLandingCarryingACollectedDeletedBlockApplies(t *testing.T) {
 			page.readTheAnswers("the room's answer to the guarded page update")
 			live := s.srv.GetDoc(room)
 			if page.ended != nil || page.statuses[len(page.statuses)-1] != 1 || live.PendingStats().Guarded == 0 {
-				t.Fatalf("the update did not park: statuses %v, close %v, pending %+v",
+				t.Fatalf("the update was not held pending: statuses %v, close %v, pending %+v",
 					page.statuses, page.ended, live.PendingStats())
 			}
 			waitForLandedAppends(t, s, room)
 			if guardedMarkerCount(t, s.store, room) == 0 {
-				t.Fatal("the parked page structs have no stored markers")
+				t.Fatal("the pending page structs have no stored markers")
 			}
 			if row.load {
 				loaded, err := s.persistence.pgVersioned().LoadDocument(context.Background(), room)
@@ -766,8 +766,8 @@ func TestTwoProcessesRefusingOnePartLogOnce(t *testing.T) {
 			t.Fatalf("%s: %v", what, err)
 		}
 	}
-	lines := logs.Lines("dispatch: refuse a parked part")
-	if strings.Count(lines, "dispatch: refuse a parked part") != 1 || !strings.Contains(lines, room) || !strings.Contains(lines, "client=72") {
+	lines := logs.Lines("dispatch: refuse a pending part")
+	if strings.Count(lines, "dispatch: refuse a pending part") != 1 || !strings.Contains(lines, room) || !strings.Contains(lines, "client=72") {
 		t.Fatalf("refusal logs: %s", lines)
 	}
 }

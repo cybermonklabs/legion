@@ -1012,55 +1012,55 @@ func TestABacklogChangeWithdrawalStartsNoWork(t *testing.T) {
 			rig.ranOut(waitRoot, "close_read")
 			before := rig.issue(waitRoot)
 			mark := lastOutboxID(t, rig.pool)
-			parked := func() {
+			movedToBacklog := func() {
 				t.Helper()
 				got := rig.issue(waitRoot)
 				if got.Phase != phase.Done || got.Status != status || got.Generation != before.Generation ||
 					got.NextChange != before.NextChange || got.NextChanges != before.NextChanges {
-					t.Fatalf("parked change restarted: got %+v, want phase done, status %s and change %d at generation %d",
+					t.Fatalf("change in backlog restarted: got %+v, want phase done, status %s and change %d at generation %d",
 						got, status, before.NextChange, before.Generation)
 				}
 				if ended := rig.stored(waitRoot).Ended; ended != nil {
-					t.Fatalf("parked change was ended: %+v", ended)
+					t.Fatalf("change in backlog was ended: %+v", ended)
 				}
 				queued, err := queuedSince(t.Context(), rig.pool, mark)
 				if err != nil {
-					t.Fatalf("read the parked change's queued effects: %v", err)
+					t.Fatalf("read the queued effects of the change in backlog: %v", err)
 				}
 				for _, row := range queued {
 					if row.issue == waitRoot && row.payload.OutboxKind() != record.OutboxKindCloseWaitPublish {
-						t.Fatalf("parked change queued new work: %#v", row.payload)
+						t.Fatalf("change in backlog queued new work: %#v", row.payload)
 					}
 				}
 			}
 
 			rig.withdraw(waitRoot, defect, "The retry was the fixture's.")
 
-			parked()
+			movedToBacklog()
 			if stored := rig.stored(waitRoot); len(stored.Defects) != 0 || len(stored.Withdrawn) != 1 || stored.Withdrawn[0].ID != defect {
-				t.Fatalf("parked withdrawal was not recorded in its wait: %+v", stored)
+				t.Fatalf("withdrawal in backlog was not recorded in its wait: %+v", stored)
 			}
 			rig.readAt(waitRoot, changeGeneration, answer)
-			parked()
+			movedToBacklog()
 
 			defects := rig.defectRows(waitRoot)
 			if len(defects) != 1 || defects[0].id != defect || !defects[0].withdrawn {
-				t.Fatalf("parked withdrawal's durable defects = %+v, want the original defect %d withdrawn", defects, defect)
+				t.Fatalf("durable defects after the withdrawal in backlog = %+v, want the original defect %d withdrawn", defects, defect)
 			}
 			failedReadMark := lastOutboxID(t, rig.pool)
 
 			rig.readAt(waitRoot, changeGeneration, answerOf(waitRoot, nil, failing("c-after", waitRootMerge)))
 
-			parked()
+			movedToBacklog()
 			if got := rig.defectRows(waitRoot); !reflect.DeepEqual(got, defects) {
-				t.Fatalf("parked failed read changed durable defects: got %+v, want %+v", got, defects)
+				t.Fatalf("failed read in backlog changed durable defects: got %+v, want %+v", got, defects)
 			}
 			queued, err := queuedSince(t.Context(), rig.pool, failedReadMark)
 			if err != nil {
-				t.Fatalf("read the parked failed read's queued effects: %v", err)
+				t.Fatalf("read the queued effects of the failed read in backlog: %v", err)
 			}
 			if len(queued) != 0 {
-				t.Fatalf("parked failed read queued new effects: %+v", queued)
+				t.Fatalf("failed read in backlog queued new effects: %+v", queued)
 			}
 		})
 	}
@@ -3109,7 +3109,7 @@ func TestAReassessmentFailureCannotBeAttributedToOtherWork(t *testing.T) {
 			pending: func(_ *testing.T, _ *waitRig, _ record.ProductionCheck, oldLook supervise.CheckLook) *supervise.Delivery {
 				return &supervise.Delivery{CheckLook: oldLook}
 			}},
-		{name: "a parked change", want: phase.Done, quiet: true,
+		{name: "a change stood at done", want: phase.Done, quiet: true,
 			pending: func(_ *testing.T, rig *waitRig, origin record.ProductionCheck, _ supervise.CheckLook) *supervise.Delivery {
 				rig.standIn(waitRoot, phase.Done, "done")
 				return &supervise.Delivery{CheckLook: supervise.CheckLook{Look: origin.Looks, OpenedAt: origin.OpenedAt}}
@@ -3171,7 +3171,7 @@ func TestAReassessmentFailureCannotBeAttributedToOtherWork(t *testing.T) {
 			}
 			notices := noticesOfKind(t, rig.pool, waitRoot, "worker-died")
 			if tc.quiet && len(notices) != died {
-				t.Fatalf("worker-died notices = %d after a parked or lingering failure, want the %d it had", len(notices), died)
+				t.Fatalf("worker-died notices = %d after a failure stood at done or lingering, want the %d it had", len(notices), died)
 			}
 			if !tc.told {
 				return

@@ -1518,7 +1518,7 @@ test.each([false, true])(
 // moves an ask into an open Later band, rather than taking it away, so that mark is still drawn
 // once the press's rows have gone, and the target the page names (`land`'s `to`, R8's row of the
 // Inbox) takes the focus then.
-test("a landing on the page's named target, with the focus parked on the row marked last, which the press then moves, is made on that target once the rows have gone", () => {
+test("a landing on the page's named target, with the focus resting on the row marked last, which the press then moves, is made on that target once the rows have gone", () => {
   const laidOut = layRowsOut("[data-row]", 9);
   const view = render(
     <PlacedList
@@ -1560,7 +1560,7 @@ test("a landing on the page's named target, with the focus parked on the row mar
 // has been answered owes the landing again from where the key left the focus. Here the press moves
 // both rows rather than taking them away, so the mark the key moved to is still drawn once they
 // stop leaving, and the landing is made then, on the target the page names (`land`'s `to`).
-test("k from the parked mark into another leaving row owes the landing again from that mark, and it is made on the page's named target once the rows stop leaving", async () => {
+test("k from the mark the focus rests on into another leaving row owes the landing again from that mark, and it is made on the page's named target once the rows stop leaving", async () => {
   const user = userEvent.setup();
   const laidOut = layRowsOut("[data-row]", 9);
   const view = render(

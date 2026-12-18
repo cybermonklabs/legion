@@ -56,7 +56,7 @@ func TestADeferredStopObservesBytesBeforeTheReaderCanReadThem(t *testing.T) {
 			t.Fatal("waited for " + what)
 		}
 	}
-	wait(out.settled, "the reader to park on the empty pipe")
+	wait(out.settled, "the reader to settle on the empty pipe")
 	if unread, err := out.unread(); unread || err != nil {
 		t.Fatalf("empty pipe: unread=%t, err=%v", unread, err)
 	}
@@ -77,7 +77,7 @@ func TestADeferredStopObservesBytesBeforeTheReaderCanReadThem(t *testing.T) {
 	case <-time.After(deadlineWait(t)):
 		t.Fatal("the reader did not hand over the result")
 	}
-	wait(out.settled, "the reader to park after handing over the result")
+	wait(out.settled, "the reader to settle after handing over the result")
 	if unread, err := out.unread(); unread || err != nil {
 		t.Fatalf("result handed over: unread=%t, err=%v", unread, err)
 	}
@@ -107,7 +107,7 @@ func TestAnUnreadOutputProbeFailureNeverReportsAnEmptyPipe(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			out.parked = true
+			out.blockedRead = true
 			if tc.closed {
 				if err := read.Close(); err != nil {
 					t.Fatal(err)

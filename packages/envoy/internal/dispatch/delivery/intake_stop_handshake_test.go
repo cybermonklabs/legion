@@ -657,7 +657,7 @@ func TestAnIntakesStopDoesNotWaitOutAHeldHandshake(t *testing.T) {
 		// on (SetReconnectHandler).
 		reconnecting := make(chan uint64, 1)
 		goOnReconnecting := make(chan struct{})
-		var parking, goingOn sync.Once
+		var pausing, goingOn sync.Once
 		letReconnectGoOn := func() { goingOn.Do(func() { close(goOnReconnecting) }) }
 		// The first message's handler runs until the row lets it return, so the stop waits for it
 		// once it has drained; the second stays in the subscription's callback while it is keyed, so
@@ -710,7 +710,7 @@ func TestAnIntakesStopDoesNotWaitOutAHeldHandshake(t *testing.T) {
 		})
 		busReconnected := row.conn.ReconnectHandler()
 		row.conn.SetReconnectHandler(func(nc *natsgo.Conn) {
-			parking.Do(func() {
+			pausing.Do(func() {
 				reconnecting <- goroutinetest.ID()
 				<-goOnReconnecting
 			})
@@ -1114,11 +1114,11 @@ func (r *stopRow) awaitDrainReadBlocked(t *testing.T, stopping uint64) {
 	start := r.clock.Now()
 	advanced := false
 	testwait.Until(t, what+" to wait for nats.go's lock (natsConnected, nats.Conn.IsConnected) on the goroutine callNATS started for it", func() (string, bool) {
-		trace, parked := blockedCall(stopping, drainRead...)
-		if !parked && !advanced {
+		trace, callBlocked := blockedCall(stopping, drainRead...)
+		if !callBlocked && !advanced {
 			passNextWait(r.clock, callWait(t))
 			advanced = !r.clock.Now().Equal(start)
 		}
-		return trace, parked
+		return trace, callBlocked
 	})
 }

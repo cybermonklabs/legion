@@ -191,7 +191,7 @@ type streamEntry struct {
 	// update (emptyUpdateV1), it guards no struct (crdt.LoggedUpdate.Guarded), and its update and
 	// pending bytes, applied to the replay, change neither the replay's encoded state nor what it
 	// holds pending. ygo logs one, with no note, for a commit that changed nothing and left pending only
-	// delete ranges the document already held pending (crdt/live_document_test.go, "parked delete
+	// delete ranges the document already held pending (crdt/live_document_test.go, "pendingEntry delete
 	// without new clocks"). A commit that guards a page's structs (crdt.Doc.SetGuardedParking,
 	// installPageUpdateCheck) leaves something new pending, and ygo notes it.
 	replay bool
@@ -286,7 +286,7 @@ func (s *commitStream) add(t testing.TB, logged crdt.LoggedUpdate) {
 	}
 	if len(logged.Parked) > 0 {
 		if err := crdt.ApplyUpdateV1(s.replay, logged.Parked, nil); err != nil {
-			t.Errorf("apply stream entry %d's parked bytes to the replay: %v", number, err)
+			t.Errorf("apply stream entry %d's pending bytes to the replay: %v", number, err)
 		}
 	}
 	entry := streamEntry{logged: logged}
@@ -346,7 +346,7 @@ func (s *commitStream) delivered(t *testing.T, record *deliveryRecord) []deliver
 
 // describeEntry names entry for a failure.
 func describeEntry(index int, entry streamEntry) string {
-	return fmt.Sprintf("stream entry %d (origin %T, %d update bytes, %d parked bytes, %d guarded bytes, replay %t, position %d, changed %t, verdict %s, asks %q)",
+	return fmt.Sprintf("stream entry %d (origin %T, %d update bytes, %d pending bytes, %d guarded bytes, replay %t, position %d, changed %t, verdict %s, asks %q)",
 		index+1, entry.logged.Origin, len(entry.logged.Update), len(entry.logged.Parked), len(entry.logged.Guarded), entry.replay, entry.seq,
 		entry.changed, entry.rendering.verdict, entry.rendering.asks)
 }
@@ -1433,11 +1433,11 @@ func liveCommitRows() []liveCommitRow {
 				}
 			}}
 		}},
-		{name: "the drain of parked structs", run: func(t *testing.T) classifiedRow {
+		{name: "the drain of pending structs", run: func(t *testing.T) classifiedRow {
 			room := newClassifiedRoom(t, identifiedFixture(t, classifiedProse))
 			room.load(t)
 			from, touchesFrom := room.marks(t)
-			waits, predecessor := pendingParagraph(t, room.live(t), "blk-parked", "A paragraph that waited.")
+			waits, predecessor := pendingParagraph(t, room.live(t), "blk-pending", "A paragraph that waited.")
 			for sent, update := range [][]byte{waits, predecessor} {
 				if err := crdt.ApplyUpdateV1(room.live(t), update, directPeerOrigin); err != nil {
 					t.Fatalf("apply update %d to the room: %v", sent+1, err)
@@ -1451,15 +1451,15 @@ func liveCommitRows() []liveCommitRow {
 			// which it inserts.
 			return classifiedRow{room: room, from: from, touchesFrom: touchesFrom,
 				touches: []touchExpect{{whole: true}},
-				touched: [][]touchedJSON{{}, {{ID: "blk-parked", Kind: "inserted"}}},
+				touched: [][]touchedJSON{{}, {{ID: "blk-pending", Kind: "inserted"}}},
 				both: func(t *testing.T) {
 					room.stream.requireOrigins(t, from, originDirectPeer, originDirectPeer)
-					parked, drained := room.stream.entries[from], room.stream.entries[from+1]
-					if !bytes.Equal(parked.logged.Update, emptyUpdateV1) || len(parked.logged.Parked) == 0 || len(parked.logged.Guarded) != 0 {
-						t.Errorf("%s, want a commit that only parks, in the ordinary queue", describeEntry(from, parked))
+					pendingEntry, drained := room.stream.entries[from], room.stream.entries[from+1]
+					if !bytes.Equal(pendingEntry.logged.Update, emptyUpdateV1) || len(pendingEntry.logged.Parked) == 0 || len(pendingEntry.logged.Guarded) != 0 {
+						t.Errorf("%s, want a commit that only holds pending, in the ordinary queue", describeEntry(from, pendingEntry))
 					}
 					if drained.rendering.markdown == nil || !strings.Contains(*drained.rendering.markdown, "A paragraph that waited.") || pending.Items != 0 {
-						t.Errorf("%s, with %+v left parked in the room: want the one commit to integrate both updates", describeEntry(from+1, drained), pending)
+						t.Errorf("%s, with %+v left pending in the room: want the one commit to integrate both updates", describeEntry(from+1, drained), pending)
 					}
 				}}
 		}},
@@ -1467,7 +1467,7 @@ func liveCommitRows() []liveCommitRow {
 			room := newClassifiedRoom(t, identifiedFixture(t, classifiedProse))
 			room.load(t)
 			peer := room.connect(t, "alice")
-			waits, predecessor := pendingParagraph(t, room.live(t), "blk-parked", "A paragraph that waited.")
+			waits, predecessor := pendingParagraph(t, room.live(t), "blk-pending", "A paragraph that waited.")
 			from, touchesFrom := room.marks(t)
 			sendRaw(t, peer, waits)
 			room.stream.awaitEntries(t, from+1)
@@ -1479,8 +1479,8 @@ func liveCommitRows() []liveCommitRow {
 			// paragraph the text waited for, which it inserts, and leaves the text guarded; ygo's
 			// landing of the guarded text, judged, is the third commit, and changes the paragraph.
 			return classifiedRow{room: room, from: from, touchesFrom: touchesFrom,
-				touches: []touchExpect{{whole: true}, {blocks: []string{"blk-parked"}}},
-				touched: [][]touchedJSON{{}, {{ID: "blk-parked", Kind: "inserted"}}, {{ID: "blk-parked", Kind: "changed"}}},
+				touches: []touchExpect{{whole: true}, {blocks: []string{"blk-pending"}}},
+				touched: [][]touchedJSON{{}, {{ID: "blk-pending", Kind: "inserted"}}, {{ID: "blk-pending", Kind: "changed"}}},
 				both: func(t *testing.T) {
 					room.stream.requireOrigins(t, from, originPeer, originPeer, originLanding)
 					guarded, predecessor, landed := room.stream.entries[from], room.stream.entries[from+1], room.stream.entries[from+2]
@@ -1491,7 +1491,7 @@ func liveCommitRows() []liveCommitRow {
 						t.Errorf("%s, want the paragraph integrated without the guarded text", describeEntry(from+1, predecessor))
 					}
 					if landed.rendering.markdown == nil || !strings.Contains(*landed.rendering.markdown, "A paragraph that waited.") || pending.Items != 0 || pending.Guarded != 0 {
-						t.Errorf("%s, with %+v left parked in the room: want the landing to integrate the guarded text", describeEntry(from+2, landed), pending)
+						t.Errorf("%s, with %+v left pending in the room: want the landing to integrate the guarded text", describeEntry(from+2, landed), pending)
 					}
 				}}
 		}},
@@ -1720,7 +1720,7 @@ func liveCommitRows() []liveCommitRow {
 			room := newClassifiedRoom(t, identifiedFixture(t, classifiedProse))
 			room.load(t)
 			peer := room.connect(t, "alice")
-			waits, predecessor := pendingParagraph(t, room.live(t), "blk-parked", "A paragraph that waited.")
+			waits, predecessor := pendingParagraph(t, room.live(t), "blk-pending", "A paragraph that waited.")
 			stored := storedUpdateCount(t, room.database, room.artifactID)
 			from, touchesFrom := room.marks(t)
 			sendRaw(t, peer, waits)
@@ -1756,8 +1756,8 @@ func liveCommitRows() []liveCommitRow {
 			// The first note touches no block; the second names the paragraph its commit inserts,
 			// and the landing's the paragraph its text changes.
 			return classifiedRow{room: room, from: from, touchesFrom: touchesFrom,
-				touches: []touchExpect{{whole: true}, {blocks: []string{"blk-parked"}}},
-				touched: [][]touchedJSON{{}, {{ID: "blk-parked", Kind: "inserted"}}, {{ID: "blk-parked", Kind: "changed"}}},
+				touches: []touchExpect{{whole: true}, {blocks: []string{"blk-pending"}}},
+				touched: [][]touchedJSON{{}, {{ID: "blk-pending", Kind: "inserted"}}, {{ID: "blk-pending", Kind: "changed"}}},
 				both: func(t *testing.T) {
 					room.stream.requireOrigins(t, from, originPeer, originPeer, originLanding)
 					if !bytes.Equal(guarded.logged.Update, emptyUpdateV1) || len(guarded.logged.Parked) != 0 || len(guarded.logged.Guarded) == 0 {
@@ -1770,10 +1770,10 @@ func liveCommitRows() []liveCommitRow {
 						t.Errorf("the store holds %d updates, want the guarded bytes among them", count)
 					}
 					if history.Items != 0 || history.Guarded != 0 {
-						t.Errorf("the stored history without its guarded part parks %+v, want nothing: no ordinary apply takes guarded bytes", history)
+						t.Errorf("the stored history without its guarded part leaves %+v pending, want nothing: no ordinary apply takes guarded bytes", history)
 					}
 					if held.Guarded == 0 {
-						t.Errorf("a reload of the stored history with its guarded part parks %+v, want the text guarded", held)
+						t.Errorf("a reload of the stored history with its guarded part leaves %+v pending, want the text guarded", held)
 					}
 				}}
 		}},
@@ -1818,11 +1818,11 @@ func liveCommitRows() []liveCommitRow {
 					}
 					landed := room.stream.entries[from+1]
 					if landed.rendering.markdown == nil || !strings.Contains(*landed.rendering.markdown, "A paragraph restored at load.") || pending.Items != 0 || pending.Guarded != 0 {
-						t.Errorf("%s, with %+v left parked in the room: want the landing to integrate the restored text", describeEntry(from+1, landed), pending)
+						t.Errorf("%s, with %+v left pending in the room: want the landing to integrate the restored text", describeEntry(from+1, landed), pending)
 					}
 				}}
 		}},
-		{name: "a replayed parked delete", run: func(t *testing.T) classifiedRow {
+		{name: "a replayed pending delete", run: func(t *testing.T) classifiedRow {
 			ids := topBlockIDs(identifiedFixture(t, classifiedProse))
 			room := newClassifiedRoom(t, identifiedFixture(t, classifiedProse))
 			room.load(t)
@@ -1833,7 +1833,7 @@ func liveCommitRows() []liveCommitRow {
 			for sent := 1; sent <= 2; sent++ {
 				sendRaw(t, peer, deletion)
 				room.stream.awaitEntries(t, from+sent)
-				testwait.Until(t, fmt.Sprintf("storePendingBytes to store the parked bytes of send %d", sent), func() (int, bool) {
+				testwait.Until(t, fmt.Sprintf("storePendingBytes to store the pending bytes of send %d", sent), func() (int, bool) {
 					count := storedUpdateCount(t, room.database, room.artifactID)
 					return count, count >= stored+sent
 				})
@@ -1841,22 +1841,22 @@ func liveCommitRows() []liveCommitRow {
 			queuedAt := func(entry streamEntry) bool {
 				return entry.seq != 0 && queuedClassAt(room.service, room.artifactID, room.stream.load.instance, entry.seq)
 			}
-			parked, replayed := room.stream.entries[from], room.stream.entries[from+1]
-			queued := queuedAt(parked) || queuedAt(replayed)
+			pendingEntry, replayed := room.stream.entries[from], room.stream.entries[from+1]
+			queued := queuedAt(pendingEntry) || queuedAt(replayed)
 			typeAsPeer(t, peer, typeInto("Typed ", ids[1]))
 			room.stream.awaitEntries(t, from+3)
 			// The pending delete and its replay change no type: only the keystroke is recorded. The
 			// pending delete's note touches no block, and the replay takes no note.
 			return classifiedRow{room: room, from: from, touchesFrom: touchesFrom, touches: []touchExpect{{blocks: []string{ids[1]}}}, touched: [][]touchedJSON{{}, {{ID: ids[1], Kind: "changed"}}}, both: func(t *testing.T) {
 				room.stream.requireOrigins(t, from, originPeer, originPeer, originPeer)
-				if parked.replay || !bytes.Equal(parked.logged.Update, emptyUpdateV1) || len(parked.logged.Parked) == 0 {
-					t.Errorf("%s, want a commit that only parks the delete", describeEntry(from, parked))
+				if pendingEntry.replay || !bytes.Equal(pendingEntry.logged.Update, emptyUpdateV1) || len(pendingEntry.logged.Parked) == 0 {
+					t.Errorf("%s, want a commit that only holds the delete pending", describeEntry(from, pendingEntry))
 				}
 				if !replayed.replay {
 					t.Errorf("%s, want a replay", describeEntry(from+1, replayed))
 				}
 				if queued {
-					t.Error("the room queued a class for the parked delete or its replay, want none")
+					t.Error("the room queued a class for the pending delete or its replay, want none")
 				}
 				keystroke := room.stream.entries[from+2]
 				want := uint64(from + 2)
@@ -2012,7 +2012,7 @@ func liveCommitRows() []liveCommitRow {
 					t.Errorf("%s, want only the keystroke after the refused update", describeEntry(from, entry))
 				}
 				if pending.DeleteRanges != 0 {
-					t.Errorf("the room parks %+v after the refused update, want nothing", pending)
+					t.Errorf("the room holds %+v pending after the refused update, want nothing", pending)
 				}
 			}}
 		}},
@@ -2861,7 +2861,7 @@ func awaitBlockedInDocumentWrite(t *testing.T, id uint64, done <-chan error) err
 			return errors.New("the writer's commit ended without waiting on the document's write lock, so the fork read did not hold it off")
 		}
 		if ctx.Err() != nil {
-			return errors.New("the writer's goroutine never parked in the document's write lock")
+			return errors.New("the writer's goroutine never blocked on the document's write lock")
 		}
 		time.Sleep(time.Millisecond)
 	}
@@ -2927,24 +2927,24 @@ func TestAForkPairsItsStateWithItsCommitPosition(t *testing.T) {
 		_, update := peerEdit(t, live, replaceRun("Delta paragraph holds words.", "Delta paragraph holds the words the writer wrote."))
 		written := make(chan error, 1)
 		started := false
-		var parkErr error
+		var blockedErr error
 		// Run by the hook inside forkPoint's read, on this goroutine: it fails nothing itself,
 		// since the read holds the document's lock until the hook returns.
 		wait := func() {
 			started = true
 			writer := make(chan uint64, 1)
 			go commitAsWaitingWriter(live, update, writer, written)
-			parkErr = awaitBlockedInDocumentWrite(t, <-writer, written)
+			blockedErr = awaitBlockedInDocumentWrite(t, <-writer, written)
 		}
 		armed.Store(&wait)
 		fork, point, _, err := room.service.forkPoint(room.artifactID, live, forkWriteClient, nil)
 		if !started {
 			t.Fatal("forkPoint never called afterForkPointPosition for the room")
 		}
-		if parkErr != nil {
+		if blockedErr != nil {
 			// Past an error from blocking the writer, the writer did not commit where this test needs it, so the checks
 			// below would test nothing.
-			t.Fatal(parkErr)
+			t.Fatal(blockedErr)
 		}
 		if err != nil {
 			t.Fatalf("fork the room: %v", err)
@@ -2973,7 +2973,7 @@ func TestAForkPairsItsStateWithItsCommitPosition(t *testing.T) {
 			}
 			if len(delivered.logged.Parked) > 0 {
 				if err := crdt.ApplyUpdateV1(replay, delivered.logged.Parked, nil); err != nil {
-					t.Fatalf("replay what %s parked: %v", describeDelivery(delivered), err)
+					t.Fatalf("replay what %s left pending: %v", describeDelivery(delivered), err)
 				}
 			}
 		}
@@ -3194,7 +3194,7 @@ func pendOnTheWritesItems(t *testing.T, ctx context.Context, room *classifiedRoo
 	predicted := browser.StateVector()
 	transactEdit(t, browser, "the browser's edit", browse)
 	room.stream.take(t)
-	parks := len(room.stream.entries)
+	blockedAt := len(room.stream.entries)
 	update := crdt.EncodeStateAsUpdateV1(browser, predicted)
 	origin := originPeer
 	if peer == nil {
@@ -3205,16 +3205,16 @@ func pendOnTheWritesItems(t *testing.T, ctx context.Context, room *classifiedRoo
 	} else {
 		sendRaw(t, peer, update)
 	}
-	room.stream.awaitEntries(t, parks+1)
-	parked := room.stream.entries[parks]
+	room.stream.awaitEntries(t, blockedAt+1)
+	pendingEntry := room.stream.entries[blockedAt]
 	// The socket's pending apply holds its structs guarded and its deletions in the ordinary queue; the
 	// direct apply's holds all of it in the ordinary queue and guards nothing.
-	held := len(parked.logged.Parked) > 0 || len(parked.logged.Guarded) > 0
+	held := len(pendingEntry.logged.Parked) > 0 || len(pendingEntry.logged.Guarded) > 0
 	if peer == nil {
-		held = len(parked.logged.Parked) > 0 && len(parked.logged.Guarded) == 0
+		held = len(pendingEntry.logged.Parked) > 0 && len(pendingEntry.logged.Guarded) == 0
 	}
-	if fmt.Sprintf("%T", parked.logged.Origin) != origin || !bytes.Equal(parked.logged.Update, emptyUpdateV1) || !held {
-		t.Fatalf("%s, want the browser's update parked whole, waiting on the write's items", describeEntry(parks, parked))
+	if fmt.Sprintf("%T", pendingEntry.logged.Origin) != origin || !bytes.Equal(pendingEntry.logged.Update, emptyUpdateV1) || !held {
+		t.Fatalf("%s, want all of the browser's update pending, waiting on the write's items", describeEntry(blockedAt, pendingEntry))
 	}
 }
 
@@ -3224,7 +3224,7 @@ func pendOnTheWritesItems(t *testing.T, ctx context.Context, room *classifiedRoo
 func requireReleased(t *testing.T, room *classifiedRoom, released string) {
 	t.Helper()
 	if pending := room.live(t).PendingStats(); pending.Items != 0 || pending.Guarded != 0 || pending.DeleteRanges != 0 {
-		t.Fatalf("the room parks %+v once the write has published, want nothing: the browser's edit was not released", pending)
+		t.Fatalf("the room holds %+v pending once the write has published, want nothing: the browser's edit was not released", pending)
 	}
 	room.stream.take(t)
 	if current := room.stream.current.markdown; current == nil || !strings.Contains(*current, released) {
@@ -3344,9 +3344,9 @@ type releasedPendingRow struct {
 	markdown string
 	// prepare runs before the measured write.
 	prepare func(t *testing.T, room *classifiedRoom)
-	// park is what the write is to make and the browser's edit that waits on it
+	// pause is what the write is to make and the browser's edit that waits on it
 	// (pendOnTheWritesItems), for the fixture's top-level block ids.
-	park func(ids []string) (predict, browse docEdit)
+	pausedWrite func(ids []string) (predict, browse docEdit)
 	// write is the write's operations, made once the browser's edit is pending.
 	write joinedOperations
 	// direct are the origins of the measured commits where an apply the page update check does not
@@ -3366,10 +3366,10 @@ func releasedPendingRows() []releasedPendingRow {
 	askEdit := replaceOp("Which scope?", "Which scope now?")
 	return []releasedPendingRow{
 		{
-			name:     "a margin write's publish that releases a parked edit of a paragraph",
+			name:     "a margin write's publish that releases a pending edit of a paragraph",
 			markdown: classifiedProse,
 			prepare:  func(t *testing.T, room *classifiedRoom) { anchorComment(t, room, "c-released", "Bravo paragraph") },
-			park: func(ids []string) (docEdit, docEdit) {
+			pausedWrite: func(ids []string) (docEdit, docEdit) {
 				return setMarginRecord("c-released", map[string]any{"kind": "comment"}),
 					setMarginRecord("c-released", map[string]any{"kind": "comment", "by": "user:alice", "text": "a browser's edit of the note"},
 						typeInto("Released ", ids[3]))
@@ -3380,18 +3380,18 @@ func releasedPendingRows() []releasedPendingRow {
 			released: "Released Charlie paragraph holds words.",
 		},
 		{
-			name:     "an agent edit's publish that releases a parked edit of an ask block",
+			name:     "an agent edit's publish that releases a pending edit of an ask block",
 			markdown: classifiedProse + "\n" + classifiedAsk,
-			park:     func([]string) (docEdit, docEdit) { return releasedAskEdits() },
+			pausedWrite:     func([]string) (docEdit, docEdit) { return releasedAskEdits() },
 			write:    agentOperations(askEdit),
 			direct:   []string{originDirectPeer, originLiveWrite},
 			guarded:  []string{originPeer, originLiveWrite, originLanding},
 			released: releasedQuestion,
 		},
 		{
-			name:     "a write of two operations whose first publish releases a parked edit of an ask block and whose second changes another block",
+			name:     "a write of two operations whose first publish releases a pending edit of an ask block and whose second changes another block",
 			markdown: classifiedProse + "\n" + classifiedAsk,
-			park:     func([]string) (docEdit, docEdit) { return releasedAskEdits() },
+			pausedWrite:     func([]string) (docEdit, docEdit) { return releasedAskEdits() },
 			write:    agentOperations(askEdit, replaceOp("Bravo paragraph holds", "Bravo paragraph now holds")),
 			direct:   []string{originDirectPeer, originLiveWrite, originLiveWrite},
 			guarded:  []string{originPeer, originLiveWrite, originLanding, originLiveWrite},
@@ -3434,7 +3434,7 @@ func TestAPublishThatReleasesAPendingEditIsClassifiedByItsState(t *testing.T) {
 			socket  bool
 			origins []string
 		}{
-			{name: "parked by an apply the check does not judge", origins: row.direct},
+			{name: "left pending by an apply the check does not judge", origins: row.direct},
 			{name: "sent through the browser's socket", socket: true, origins: row.guarded},
 		} {
 			t.Run(row.name+"/"+route.name, func(t *testing.T) {
@@ -3451,7 +3451,7 @@ func TestAPublishThatReleasesAPendingEditIsClassifiedByItsState(t *testing.T) {
 					row.prepare(t, room)
 				}
 				from, _ := room.marks(t)
-				predict, browse := row.park(ids)
+				predict, browse := row.pausedWrite(ids)
 				writeJoined(t, room, func(ctx context.Context, room *classifiedRoom) error {
 					pendOnTheWritesItems(t, ctx, room, peer, predict, browse)
 					return row.write(ctx, room)
@@ -3600,7 +3600,7 @@ func warmWriteRows() []warmWriteRow {
 	pendingPeer := func(t *testing.T, room *classifiedRoom, integrate bool) {
 		t.Helper()
 		peer := room.connect(t, "alice")
-		waits, predecessor := pendingParagraph(t, room.live(t), "blk-parked", "A paragraph that waited.")
+		waits, predecessor := pendingParagraph(t, room.live(t), "blk-pending", "A paragraph that waited.")
 		room.stream.take(t)
 		sent := len(room.stream.entries)
 		sendRaw(t, peer, waits)
@@ -3611,7 +3611,7 @@ func warmWriteRows() []warmWriteRow {
 			room.stream.requireOrigins(t, sent, originPeer, originPeer, originLanding)
 		}
 		if pending := room.live(t).PendingStats(); (pending.Items+pending.Guarded > 0) == integrate {
-			t.Fatalf("the room parks %+v before the write, want the paragraph's text parked %t", pending, !integrate)
+			t.Fatalf("the room holds %+v pending before the write, want the paragraph's text pending %t", pending, !integrate)
 		}
 	}
 	// pendingOnTheWrite is a row whose write's publish meets the browser's edit browse makes of the
@@ -3657,7 +3657,7 @@ func warmWriteRows() []warmWriteRow {
 			check: origins(originLiveWrite, originLiveWrite),
 		},
 		{
-			name:     "an agent edit of a one-paragraph document in a room that parked a peer's update and integrated it before the fork read",
+			name:     "an agent edit of a one-paragraph document in a room that held a peer's update pending and integrated it before the fork read",
 			markdown: paragraph,
 			prepare: func(t *testing.T, room *classifiedRoom, ids []string) func(*testing.T) {
 				pendingPeer(t, room, true)
@@ -3667,7 +3667,7 @@ func warmWriteRows() []warmWriteRow {
 			check: origins(originLiveWrite),
 		},
 		{
-			name:     "an agent edit of a one-paragraph document in a room that holds a peer's parked struct the publish leaves parked",
+			name:     "an agent edit of a one-paragraph document in a room that holds a peer's pending struct the publish leaves pending",
 			markdown: paragraph,
 			prepare: func(t *testing.T, room *classifiedRoom, ids []string) func(*testing.T) {
 				pendingPeer(t, room, false)
@@ -3677,7 +3677,7 @@ func warmWriteRows() []warmWriteRow {
 			check: func(t *testing.T, room *classifiedRoom, from int) {
 				room.stream.requireOrigins(t, from, originLiveWrite)
 				if pending := room.live(t).PendingStats(); pending.Items+pending.Guarded == 0 {
-					t.Errorf("the room parks %+v after the write, want the peer's text still guarded: it waits on the peer's own paragraph", pending)
+					t.Errorf("the room holds %+v pending after the write, want the peer's text still guarded: it waits on the peer's own paragraph", pending)
 				}
 			},
 		},
@@ -3735,7 +3735,7 @@ func warmWriteRows() []warmWriteRow {
 			check: origins(originLiveWrite, "<nil>", originLiveWrite),
 		},
 		{
-			name:     "an agent edit of a one-paragraph document whose publish releases a struct an unjudged apply parked on the write's own item",
+			name:     "an agent edit of a one-paragraph document whose publish releases a struct an unjudged apply left pending on the write's own item",
 			markdown: paragraph,
 			prepare: pendingOnTheWrite(false, func(id string) blockEdit {
 				return insertIntoBlock(id, len("Only paragraph now "), "really ")
@@ -3763,7 +3763,7 @@ func warmWriteRows() []warmWriteRow {
 			},
 		},
 		{
-			name:     "an agent edit of a one-paragraph document in a room that holds a parked delete range of the write's own items at the fork read",
+			name:     "an agent edit of a one-paragraph document in a room that holds a pending delete range of the write's own items at the fork read",
 			markdown: paragraph,
 			prepare: pendingOnTheWrite(true, func(id string) blockEdit {
 				return deleteFrom(id, len("Only paragraph "), len("now "))
@@ -3776,7 +3776,7 @@ func warmWriteRows() []warmWriteRow {
 				// them, so its commit leaves the markdown as it was.
 				requireReleased(t, room, "Only paragraph holds words.")
 				if publish := room.stream.entries[len(room.stream.entries)-1]; publish.changed {
-					t.Errorf("the publish's %s changed the markdown, want it unchanged: the parked deletion took what it inserted", describeEntry(len(room.stream.entries)-1, publish))
+					t.Errorf("the publish's %s changed the markdown, want it unchanged: the pending deletion took what it inserted", describeEntry(len(room.stream.entries)-1, publish))
 				}
 			},
 		},

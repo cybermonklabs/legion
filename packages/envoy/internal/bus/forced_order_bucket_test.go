@@ -51,8 +51,8 @@ func TestForcedOrderASelectionBucketIsReadOnlyOnceTheMetaLeaderHasAppliedIt(t *t
 	// read the rig makes go through the member that refuses them while it is paused.
 	r.conn = testnats.Connect(t, r.Servers.Servers[leader].URL())
 	t.Cleanup(r.conn.Close)
-	const parked = "forced-meta-parked"
-	meta := r.Hooks.Hold(testnats.MetaApply, testnats.OnServer(r.Servers.Servers[leader]), testnats.Stream(Stream), testnats.Consumer(parked))
+	const pausedConsumer = "forced-meta-paused"
+	meta := r.Hooks.Hold(testnats.MetaApply, testnats.OnServer(r.Servers.Servers[leader]), testnats.Stream(Stream), testnats.Consumer(pausedConsumer))
 	js, err := r.conn.JetStream()
 	if err != nil {
 		t.Fatal(err)
@@ -60,7 +60,7 @@ func TestForcedOrderASelectionBucketIsReadOnlyOnceTheMetaLeaderHasAppliedIt(t *t
 	// The create is answered by the consumer's leader among the other two members; the row needs
 	// only the meta leader's apply of it, held.
 	go func() {
-		_, _ = js.AddConsumer(Stream, &natsgo.ConsumerConfig{Durable: parked, AckPolicy: natsgo.AckExplicitPolicy})
+		_, _ = js.AddConsumer(Stream, &natsgo.ConsumerConfig{Durable: pausedConsumer, AckPolicy: natsgo.AckExplicitPolicy})
 	}()
 	t.Logf("held %s", meta.Reached(t))
 
@@ -83,7 +83,7 @@ func TestForcedOrderASelectionBucketIsReadOnlyOnceTheMetaLeaderHasAppliedIt(t *t
 	var blockedAtSentinel atomic.Bool
 	leaderAtSentinel.Store(-1)
 	sentinel := r.Hooks.Hold(testnats.StreamApply, testnats.Stream(forcedSelectionStream))
-	sentinel.Release() // reached and recorded, never parked
+	sentinel.Release() // reached and recorded, never pausedConsumer
 	// The release runs on its own after the test too, harmlessly: a Release only lets a hold go.
 	testnats.SetOnReached(sentinel, func() {
 		leaderAtSentinel.Store(int64(r.Cluster.MetaLeader()))
@@ -105,7 +105,7 @@ func TestForcedOrderASelectionBucketIsReadOnlyOnceTheMetaLeaderHasAppliedIt(t *t
 	t.Logf("held %s", createRead.Reached(t))
 	createRead.Release()
 	if got := leaderAtSentinel.Load(); got != int64(leader) || !blockedAtSentinel.Load() {
-		t.Fatalf("control: when the sentinel's write was applied the meta leader was member %d with its meta layer parked %t; want member %d, parked",
+		t.Fatalf("control: when the sentinel's write was applied the meta leader was member %d with its meta layer paused %t; want member %d, paused",
 			got, blockedAtSentinel.Load(), leader)
 	}
 

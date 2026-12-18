@@ -278,7 +278,7 @@ export interface MarkedList {
  * drawn it (the Inbox draws its empty message only once the rows a press takes away have gone),
  * or the row marked last, where a windowed table holds it and has not drawn it. The list's own
  * stop holds the focus meanwhile, with no scroll, taken from the page's body or from a mark the
- * hand-off parked it on in the list (`holdOnStop`), and the landing is owed: the named target
+ * hand-off left it resting on in the list (`holdOnStop`), and the landing is owed: the named target
  * takes the focus at its nearest edge by the least scroll (`landNearest`) in the first commit that
  * draws it, once the foot's pass has run, and the table draws its row and lands on it itself
  * (`MarkedList`'s `drawRow`), after that pass too, while the hand-off owes that landing and holds
@@ -645,7 +645,7 @@ export function useLastMarkedPlace(list: MarkedList): MarkedPlace {
     });
   }, [landNow, settle]);
   /** Holds the focus, where it stands on the page's body, while the list names a listed row as
-   *  leaving, as `park` does for the row `last` (or the target `to` the page named); else makes
+   *  leaving, as `holdOnStop` does for the row `last` (or the target `to` the page named); else makes
    *  the owed landing after the foot's pass. */
   const askLanding = useCallback(
     (live: MarkedList, last: string | null, to?: LandingTarget) => {

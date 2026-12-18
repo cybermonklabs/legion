@@ -249,12 +249,12 @@ func TestTheMergeOfAnIssueIsItsMergingTasksPullRequest(t *testing.T) {
 			reader: "unfinishedHandOvers",
 			open: func(t *testing.T, m mergingIssue) {
 				if handed := handedOver(t, m); !slices.Equal(handed, []string{"LEGION-209"}) {
-					t.Fatalf("a parked LEGION-208 hands over %v while #45 is open, want LEGION-209, whose open pull request nothing would merge", handed)
+					t.Fatalf("a LEGION-208 in backlog hands over %v while #45 is open, want LEGION-209, whose open pull request nothing would merge", handed)
 				}
 			},
 			merged: func(t *testing.T, m mergingIssue) {
 				if handed := handedOver(t, m); len(handed) != 0 {
-					t.Fatalf("a parked LEGION-208 hands over %v once #45 merged, want none", handed)
+					t.Fatalf("a LEGION-208 in backlog hands over %v once #45 merged, want none", handed)
 				}
 			},
 		},

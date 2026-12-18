@@ -182,11 +182,11 @@ func TestARetryWaitingLanesWaitKeepsItsSchedule(t *testing.T) {
 	const ms = time.Millisecond
 	want := []time.Duration{50 * ms, 100 * ms, 200 * ms, 400 * ms, 800 * ms, 1600 * ms, 2000 * ms, 2000 * ms}
 	waits := make([]time.Duration, 0, len(want))
-	for parks := 1; parks <= len(want); parks++ {
-		waits = append(waits, mentionOrderRetry.Ceiling(parks))
+	for retryCount := 1; retryCount <= len(want); retryCount++ {
+		waits = append(waits, mentionOrderRetry.Ceiling(retryCount))
 	}
 	if !slices.Equal(waits, want) {
-		t.Errorf("a lane parked 1 to %d times waits %v, want %v", len(want), waits, want)
+		t.Errorf("a lane that waited for a retry 1 to %d times waits %v, want %v", len(want), waits, want)
 	}
 }
 

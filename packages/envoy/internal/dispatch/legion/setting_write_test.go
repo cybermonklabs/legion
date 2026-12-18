@@ -212,9 +212,9 @@ func TestAWriteBackWhoseFirstReadFailsIsReadAgainAtItsDaemonsNextMessage(t *test
 
 	// The message waits out its hand-back on the rig's clock, until the read is due at the earliest.
 	// Its redelivery, once the test moves the clock on to the read's due time, makes the owed read.
-	back, parked := rig.parked()[holder]
-	if !parked {
-		t.Fatalf("control: the daemon's message is not parked on the rig's clock while it holds the owed read: %v", rig.parked())
+	back, onHold := rig.onHold()[holder]
+	if !onHold {
+		t.Fatalf("control: the daemon's message is not held on the rig's clock while it holds the owed read: %v", rig.onHold())
 	}
 	if due := lastReadStartedAt(t, rig, "INFRA").Add(ReadRetryAfter); back.Before(due) {
 		t.Errorf("the daemon's message went back to the stream until %s on the intake's clock, want until the owed read is due, ReadRetryAfter after the failed read began, at %s",

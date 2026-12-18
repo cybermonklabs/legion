@@ -40,7 +40,7 @@ import (
 // the package's tests, the read rule's seeds among them, hold a rig each and run at once.
 //
 // Each intake the rig starts reads the module's fake clock and defers its calls on it
-// (Intake.clock, intakeClock), hands its messages back on that fake (park), and tells the rig when
+// (Intake.clock, intakeClock), hands its messages back on that fake (armHandBack), and tells the rig when
 // its take-over's callback has run (awaitTakeOver) and when it has handled a wake (wakeUp). A timer
 // armed on the fake fires only when the test moves it (intakeClock.advance, runUntil), so a
 // deferred call is made, and a hand-back comes back, only at a move of the clock, never by itself.
@@ -108,9 +108,9 @@ type intakeRig struct {
 
 // intakeRun is the rig's record of one run of an intake (runIntake). stopping is set, under the
 // rig's mu, once the rig has begun to stop the run: the rig refuses its hand-backs from then on
-// (park). tookOver is closed once the body of the run's first take-over's callback (takenOver) has
+// (armHandBack). tookOver is closed once the body of the run's first take-over's callback (takenOver) has
 // run. handBackAfter is the hand-back the test gave the intake (begin's set), nil for none, where
-// the run arms each hand-back on the rig's clock (park), and takeOverHook the take-over hook the
+// the run arms each hand-back on the rig's clock (armHandBack), and takeOverHook the take-over hook the
 // test set, which the run wraps: the intake holds the run's own from then on, so a later run of the
 // same intake starts from these (takeOverAgain).
 type intakeRun struct {
@@ -123,7 +123,7 @@ type intakeRun struct {
 
 // intakeClock is the rig's clock: the module's fake (clocktest.Held, since the intake stamps rows
 // that the database compares with its own now()), which every intake the rig starts reads and
-// defers its calls on (Intake.clock), and on which the rig arms its hand-backs (park). Its moment
+// defers its calls on (Intake.clock), and on which the rig arms its hand-backs (armHandBack). Its moment
 // is the wall clock plus the moves made on it: the test's (advance, runUntil) and, once the test
 // sets a jump, one at each reading the intake makes (jumps). A timer armed on it fires only at a
 // move, never by itself, and a deadline can come due by wall time: the next move of any size then
@@ -233,7 +233,7 @@ func (c *intakeClock) nextDue() (time.Time, bool) {
 	return armed[0], true
 }
 
-// heldHandBack is a hand-back the rig holds (park): the message, its stream sequence, when it
+// heldHandBack is a hand-back the rig holds (armHandBack): the message, its stream sequence, when it
 // is due on the rig's clock, the intake that handed it back, the timer it is armed with on the
 // clock, nil while a test withholds it, and the test's request that withholds it (withhold), nil
 // for none.
@@ -246,7 +246,7 @@ type heldHandBack struct {
 	withheld *withheldHandBack
 }
 
-// park is the rig's Intake.handBackAfter for the intake run (runIntake): in place of NATS's delay,
+// armHandBack is the rig's Intake.handBackAfter for the intake run (runIntake): in place of NATS's delay,
 // it arms the hand-back on the rig's clock, back from the clock's moment, and answers true, as
 // delivery does for a hand-back it admits; once the test moves the clock past that deadline, the
 // rig hands the message back with no delay (handBack), a real hand-back that NATS redelivers at
@@ -254,7 +254,7 @@ type heldHandBack struct {
 // nothing, as delivery's own hand-back refuses once a stop has begun (handBackOwn). A test's request
 // to withhold a hand-back (withhold) that m is arms nothing until the test lets it go (release).
 // It signals the rig's changes as it returns (rigChanges).
-func (r *intakeRig) park(run *intakeRun, m delivery.HeldMessage, back time.Duration) bool {
+func (r *intakeRig) armHandBack(run *intakeRun, m delivery.HeldMessage, back time.Duration) bool {
 	seq, _ := deliveryOf(m.Msg)
 	defer r.changes.signal()
 	r.mu.Lock()
@@ -263,38 +263,38 @@ func (r *intakeRig) park(run *intakeRun, m delivery.HeldMessage, back time.Durat
 		return false
 	}
 	r.handBacks++
-	parked := &heldHandBack{message: m, seq: uint64(seq), due: r.clock.peek().Add(back), run: run}
+	onHold := &heldHandBack{message: m, seq: uint64(seq), due: r.clock.peek().Add(back), run: run}
 	for i, w := range r.withholds {
-		if (w.nth != 0 && w.nth == r.handBacks) || (w.nth == 0 && w.seq == parked.seq) {
-			parked.withheld, w.parked = w, parked
+		if (w.nth != 0 && w.nth == r.handBacks) || (w.nth == 0 && w.seq == onHold.seq) {
+			onHold.withheld, w.onHold = w, onHold
 			r.withholds = slices.Delete(r.withholds, i, i+1)
 			close(w.taken)
 			break
 		}
 	}
-	r.backs[parked] = struct{}{}
-	if parked.withheld == nil {
-		parked.timer = r.clock.Fake.AfterFunc(back, func() { r.handBack(parked) })
+	r.backs[onHold] = struct{}{}
+	if onHold.withheld == nil {
+		onHold.timer = r.clock.Fake.AfterFunc(back, func() { r.handBack(onHold) })
 	}
 	return true
 }
 
-// handBack hands parked's message back with no delay (delivery.HeldMessage.HandBackAfter), so NATS
+// handBack hands onHold's message back with no delay (delivery.HeldMessage.HandBackAfter), so NATS
 // redelivers it at once: the function of its timer on the rig's clock. It hands nothing back once a
-// stop has dropped parked (stopping). It signals the rig's changes once the message is back.
-func (r *intakeRig) handBack(parked *heldHandBack) {
+// stop has dropped onHold (stopping). It signals the rig's changes once the message is back.
+func (r *intakeRig) handBack(onHold *heldHandBack) {
 	defer r.changes.signal()
 	r.mu.Lock()
-	_, still := r.backs[parked]
-	delete(r.backs, parked)
+	_, still := r.backs[onHold]
+	delete(r.backs, onHold)
 	r.mu.Unlock()
 	if still {
-		parked.message.HandBackAfter(0)
+		onHold.message.HandBackAfter(0)
 	}
 }
 
 // stopping marks run as an intake the rig has begun to stop, so its hand-backs are refused from here
-// on (park), and drops each hand-back it holds, withheld ones included, stopping its timer: the next
+// on (armHandBack), and drops each hand-back it holds, withheld ones included, stopping its timer: the next
 // take-over redelivers their messages from the durable's ack floor. It signals the rig's changes as
 // it returns.
 func (r *intakeRig) stopping(run *intakeRun) {
@@ -302,27 +302,27 @@ func (r *intakeRig) stopping(run *intakeRun) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	run.stopping = true
-	for parked := range r.backs {
-		if parked.run != run {
+	for onHold := range r.backs {
+		if onHold.run != run {
 			continue
 		}
-		if parked.timer != nil {
-			parked.timer.Stop()
+		if onHold.timer != nil {
+			onHold.timer.Stop()
 		}
-		delete(r.backs, parked)
+		delete(r.backs, onHold)
 	}
 }
 
-// parked is the stream sequence of each hand-back the rig holds, withheld ones included, and
+// onHold is the stream sequence of each hand-back the rig holds, withheld ones included, and
 // when it is due on the rig's clock.
-func (r *intakeRig) parked() map[uint64]time.Time {
+func (r *intakeRig) onHold() map[uint64]time.Time {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	parked := make(map[uint64]time.Time, len(r.backs))
+	onHold := make(map[uint64]time.Time, len(r.backs))
 	for back := range r.backs {
-		parked[back.seq] = back.due
+		onHold[back.seq] = back.due
 	}
-	return parked
+	return onHold
 }
 
 // withheldHandBack is a test's request that the rig hold one hand-back until the test lets it go
@@ -334,7 +334,7 @@ type withheldHandBack struct {
 	nth    int
 	seq    uint64
 	taken  chan struct{}
-	parked *heldHandBack
+	onHold *heldHandBack
 }
 
 func (w *withheldHandBack) String() string {
@@ -354,7 +354,7 @@ func (r *intakeRig) withhold(nth int) *withheldHandBack {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if nth <= r.handBacks {
-		r.t.Fatalf("withhold hand-back %d: the rig has parked %d hand-backs already", nth, r.handBacks)
+		r.t.Fatalf("withhold hand-back %d: the rig has taken %d hand-backs already", nth, r.handBacks)
 	}
 	w := &withheldHandBack{rig: r, nth: nth, taken: make(chan struct{})}
 	r.withholds = append(r.withholds, w)
@@ -374,10 +374,10 @@ func (r *intakeRig) withholdOf(seq uint64) *withheldHandBack {
 // and when it is due on the rig's clock.
 func (w *withheldHandBack) await() (seq uint64, due time.Time) {
 	w.rig.t.Helper()
-	testwait.Receive(w.rig.t, fmt.Sprintf("the rig to park %s, which the test withholds", w), w.taken)
+	testwait.Receive(w.rig.t, fmt.Sprintf("the rig to take %s, which the test withholds", w), w.taken)
 	w.rig.mu.Lock()
 	defer w.rig.mu.Unlock()
-	return w.parked.seq, w.parked.due
+	return w.onHold.seq, w.onHold.due
 }
 
 // release lets the hand-back w holds go from here on as any other held one: it is armed on the rig's
@@ -393,24 +393,24 @@ func (w *withheldHandBack) release() {
 	due := func() *heldHandBack {
 		r.mu.Lock()
 		defer r.mu.Unlock()
-		parked := w.parked
-		if parked == nil {
+		onHold := w.onHold
+		if onHold == nil {
 			r.withholds = slices.DeleteFunc(r.withholds, func(other *withheldHandBack) bool { return other == w })
 			return nil
 		}
-		if parked.withheld == nil {
+		if onHold.withheld == nil {
 			return nil
 		}
-		parked.withheld = nil
-		if _, still := r.backs[parked]; !still {
+		onHold.withheld = nil
+		if _, still := r.backs[onHold]; !still {
 			return nil
 		}
-		if now := r.clock.peek(); parked.due.After(now) {
-			parked.timer = r.clock.Fake.AfterFunc(parked.due.Sub(now), func() { r.handBack(parked) })
+		if now := r.clock.peek(); onHold.due.After(now) {
+			onHold.timer = r.clock.Fake.AfterFunc(onHold.due.Sub(now), func() { r.handBack(onHold) })
 			return nil
 		}
-		delete(r.backs, parked)
-		return parked
+		delete(r.backs, onHold)
+		return onHold
 	}()
 	if due != nil {
 		due.message.HandBackAfter(0)
@@ -521,7 +521,7 @@ func (r *intakeRig) startHandingBackOnNATS() (delays func() []time.Duration) {
 // subject of its own (runIntake). The intake tells the rig of each wake it handles (handledWake),
 // and runs its durable with the rig's stop budget where a test set one. Where set is not nil, set
 // runs on the intake before its Run starts and may replace any of its hooks: the run arms the
-// intake's hand-backs on the rig's clock (park) unless set gives it a hand-back of its own
+// intake's hand-backs on the rig's clock (armHandBack) unless set gives it a hand-back of its own
 // (Intake.handBackAfter), and wraps the take-over hook set leaves.
 func (r *intakeRig) begin(source timeSource, set func(*Intake)) {
 	r.t.Helper()
@@ -552,7 +552,7 @@ func (r *intakeRig) begin(source timeSource, set func(*Intake)) {
 // returns once its take-over has bound the durable on a deliver subject other than the one the
 // rig's last run bound it to: begin's run of a new intake, and takeOverAgain's run of the same
 // intake once more. Each run has a record of its own (intakeRun). The run hands the intake's
-// messages back on the rig's clock (park) where the test gave the intake no hand-back of its own,
+// messages back on the rig's clock (armHandBack) where the test gave the intake no hand-back of its own,
 // and wraps the take-over hook the test set, so the rig learns when the take-over's body has run
 // whoever runs it (awaitTakeOver). A run of the intake that runs now starts from the hooks the test
 // set, which the run before recorded, since the intake holds that run's own. stop marks the run as
@@ -566,7 +566,7 @@ func (r *intakeRig) runIntake(intake *Intake, client *bus.Client) {
 	}
 	intake.handBackAfter = run.handBackAfter
 	if intake.handBackAfter == nil {
-		intake.handBackAfter = func(m delivery.HeldMessage, back time.Duration) bool { return r.park(run, m, back) }
+		intake.handBackAfter = func(m delivery.HeldMessage, back time.Duration) bool { return r.armHandBack(run, m, back) }
 	}
 	intake.takeOverHook = func(body func()) {
 		ran := func() {
@@ -775,7 +775,7 @@ type rigState struct {
 	deliveredStream, acknowledgedStream   uint64
 	stored                                uint64
 	busy                                  bool
-	parked, handBacks, armed              int
+	onHold, handBacks, armed              int
 	deferred, made                        int
 	wakesSent, wakesHandled, wakesWaiting int
 	logged                                int
@@ -786,7 +786,7 @@ type rigState struct {
 // (received), the only messages not acknowledged the hand-backs the rig holds, nothing in
 // hand, and every wake sent handled.
 func (s rigState) idle() bool {
-	return s.pending == 0 && s.received() && s.ackPending == s.parked && !s.busy && s.wakesHandled == s.wakesSent && s.wakesWaiting == 0
+	return s.pending == 0 && s.received() && s.ackPending == s.onHold && !s.busy && s.wakesHandled == s.wakesSent && s.wakesWaiting == 0
 }
 
 // received reports whether the durable has taken every message the stream acknowledged to the
@@ -801,7 +801,7 @@ func (s rigState) idle() bool {
 // ack and nothing delivered past the message before, while the intake has nothing in hand
 // (TestForcedOrderQuietWaitsForAStoredMessageTheDurableHasNotCounted).
 func (s rigState) received() bool {
-	return s.acknowledgedStream >= s.stored || (s.parked > 0 && s.deliveredStream >= s.stored)
+	return s.acknowledgedStream >= s.stored || (s.onHold > 0 && s.deliveredStream >= s.stored)
 }
 
 // state reads the rig's state (rigState) as it stands. It fails the test where the rig's intakes
@@ -822,7 +822,7 @@ func (r *intakeRig) state() rigState {
 	}
 	in.mu.Unlock()
 	r.mu.Lock()
-	s.parked, s.handBacks, s.stored = len(r.backs), r.handBacks, r.stored
+	s.onHold, s.handBacks, s.stored = len(r.backs), r.handBacks, r.stored
 	s.wakesSent, s.wakesHandled, s.wakesWaiting = r.wakesSent, r.wakesHandled, len(r.wake)
 	r.mu.Unlock()
 	if s.wakesHandled > s.wakesSent {
@@ -930,7 +930,7 @@ func (r *intakeRig) waitFor(within time.Duration, done func() bool, failure func
 
 // rigChanges is the rig's broadcast of each change of its own state that its waits read: the log
 // its intakes write (signalledLog), the calls they defer on its clock and those made
-// (intakeClock.AfterFunc), the hand-backs it holds, hands back, lets go or drops (park, handBack,
+// (intakeClock.AfterFunc), the hand-backs it holds, hands back, lets go or drops (armHandBack, handBack,
 // release, stopping), the wakes it sends and those handled (wakeUp, handledWake), and the stream
 // sequence it records for a publish (publishEnvelope). next answers the channel the next change
 // closes, and the shared wait takes it before each question (testwait.HoldsOnChange), so a change
@@ -1032,7 +1032,7 @@ func (r *intakeRig) waitingOn(project string) int {
 // judgedOrWaiting reports whether the durable has delivered every message the rig stored (its
 // delivered stream sequence at or past stored, publishEnvelope), and each one the durable has not
 // acknowledged waits on project's runner (waitingOn) or is held to come back on the rig's clock
-// (park), and answers what it read, for a wait's failure to print. The durable's count of messages
+// (armHandBack), and answers what it read, for a wait's failure to print. The durable's count of messages
 // not delivered does not say every message was delivered: the server answers a publish before it
 // counts the message among the durable's pending ones (nats-server v2.15.1, stream.go:
 // processJetStreamMsg sends the PubAck, then queues the signal that signalConsumersLoop applies
@@ -1049,11 +1049,11 @@ func (r *intakeRig) judgedOrWaiting(project string) (string, bool) {
 	info := r.consumerInfo()
 	waiting := r.waitingOn(project)
 	r.mu.Lock()
-	parked, stored := len(r.backs), r.stored
+	onHold, stored := len(r.backs), r.stored
 	r.mu.Unlock()
-	read := fmt.Sprintf("%d messages not delivered, delivered through stream sequence %d of %d stored, %d not acknowledged, %d waiting on %s's runner, %d parked",
-		info.NumPending, info.Delivered.Stream, stored, info.NumAckPending, waiting, project, parked)
-	return read, info.NumPending == 0 && info.Delivered.Stream >= stored && info.NumAckPending == waiting+parked
+	read := fmt.Sprintf("%d messages not delivered, delivered through stream sequence %d of %d stored, %d not acknowledged, %d waiting on %s's runner, %d on hold",
+		info.NumPending, info.Delivered.Stream, stored, info.NumAckPending, waiting, project, onHold)
+	return read, info.NumPending == 0 && info.Delivered.Stream >= stored && info.NumAckPending == waiting+onHold
 }
 
 // storedSeq is the highest stream sequence the stream acknowledged a message of the rig's at
@@ -3564,8 +3564,8 @@ func TestAProjectThatOwesAReadAndGoesQuietIsReadWithinTheMinute(t *testing.T) {
 	// hand-back. That hand-back is the one deadline armed on the rig's clock, and runUntil moves
 	// the clock to it once the rig is quiet, within left.
 	_, armed := rig.clock.nextDue()
-	if _, parked := rig.parked()[holder]; !parked || !armed {
-		t.Fatalf("control: the second gap's hand-back is not the deadline armed on the rig's clock once LINUX's events are applied: parked %v, armed %v", rig.parked(), rig.clock.Armed())
+	if _, onHold := rig.onHold()[holder]; !onHold || !armed {
+		t.Fatalf("control: the second gap's hand-back is not the deadline armed on the rig's clock once LINUX's events are applied: on hold %v, armed %v", rig.onHold(), rig.clock.Armed())
 	}
 	if served := infra.served(); served != 2 {
 		t.Fatalf("INFRA's daemon served %d reads while the second gap's message waited out its hand-back, want the starting read and the first gap's: the owed read was made before the minute ended", served)
@@ -3803,8 +3803,8 @@ func TestAHeldReadThatFailsTwiceIsMadeByItsThirdRedelivery(t *testing.T) {
 	rig.settledHolding(1)
 	// The first hand-back, for what is left of the minute, is held on the rig's clock, which
 	// nothing moves until runUntil does: the message comes back only once the jump is set.
-	if _, parked := rig.parked()[holder]; !parked {
-		t.Fatalf("control: the second gap's first hand-back is not parked on the rig's clock as the jump is set: %v", rig.parked())
+	if _, onHold := rig.onHold()[holder]; !onHold {
+		t.Fatalf("control: the second gap's first hand-back is not held on the rig's clock as the jump is set: %v", rig.onHold())
 	}
 	rig.clock.jumps(ReadRetryAfter - holdAtLeast)
 	// runUntil moves the clock to the end of each hand-back once the rig is quiet: left for the

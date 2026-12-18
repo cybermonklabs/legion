@@ -565,7 +565,7 @@ func TestTheJobIntakeReadsAtMostABoundedNumberOfRunsAtOnce(t *testing.T) {
 	})
 	// A read that went on from its slot wait with no slot shows nothing until its request reaches
 	// GitHub, so the span gives such a read the time to arrive, as #4445's row did.
-	testwait.Span(t, 500*time.Millisecond, "a run waiting for a slot is a goroutine parked on the slot channel, and one that went on from that wait with no slot is a goroutine on its way to GitHub: neither the intake's state (its pending runs are gone as each fires, and its slot channel counts the slots taken, not its waiters) nor the fake GitHub, which sees only reads that arrived, tells the two apart; only the process's goroutine dump does, which the package keeps to serial rows (deliveryTestParallelism), and the code does network I/O, so no synctest bubble reaches it")
+	testwait.Span(t, 500*time.Millisecond, "a run waiting for a slot is a goroutine blocked on the slot channel, and one that went on from that wait with no slot is a goroutine on its way to GitHub: neither the intake's state (its pending runs are gone as each fires, and its slot channel counts the slots taken, not its waiters) nor the fake GitHub, which sees only reads that arrived, tells the two apart; only the process's goroutine dump does, which the package keeps to serial rows (deliveryTestParallelism), and the code does network I/O, so no synctest bubble reaches it")
 	if got := most.Load(); got != reconcilePartialConcurrency {
 		t.Fatalf("%d of %d runs' jobs read at once, want at most %d", got, runs, reconcilePartialConcurrency)
 	}

@@ -496,11 +496,11 @@ type Service struct {
 	// runs. Nil outside tests; tests use it to count the closes those paths start and to hold one
 	// while they make the room load again or restore its document.
 	beforeRefusedAppendClose func(room string)
-	// beforeParkedAppend runs on the goroutine that stores a commit's pending bytes (storePendingBytes),
+	// beforePendingAppend runs on the goroutine that stores a commit's pending bytes (storePendingBytes),
 	// after it read the instance's mark clear and before the append that takes the document's
 	// lock. Nil outside tests; tests use it to hold the bytes there while the instance's
 	// persistence takes the mark, which the append then has to read under the lock.
-	beforeParkedAppend func(room string)
+	beforePendingAppend func(room string)
 	// betweenCloseSnapshotReads runs in a close for a closed issue between the two readings its
 	// snapshot is made of: the document's pending-settlement row, read first, and the room's
 	// record, read after it (setRoomIssueOpen, closeRefusedAppendRoom, closeSnapshot). Nil

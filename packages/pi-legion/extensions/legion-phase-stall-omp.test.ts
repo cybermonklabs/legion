@@ -2354,8 +2354,8 @@ test.skipIf(skip)(
 const releaseDirectory = temporaryDirectories("legion-phase-stall-release");
 
 /**
- * How long the session waits parked on its own background job before the case ends it: 4 s, the
- * wait `main`'s `sleep 4` job gave the row (4,047 ms from the parked `agent_end` to the job's wake
+ * How long the session waits blocked on its own background job before the case ends it: 4 s, the
+ * wait `main`'s `sleep 4` job gave the row (4,047 ms from the waiting `agent_end` to the job's wake
  * in one measured run). A reminder the host lets through while it waits on the job, at any point
  * up to then, reaches the worker inside the row: a host whose `session_stop` deferral gave up
  * after 1 s fails it. No event can stand for the wait, since what the row proves is that nothing
@@ -2409,12 +2409,12 @@ test.skipIf(skip)(
         // mark starts nothing. A row that fails sooner removes the job's directory, which ends
         // the job and makes the release write nothing.
         onFrame: (frame) => {
-          const parked =
+          const waitingOnJob =
             "type" in frame &&
             frame.type === "agent_end" &&
             "awaitingAsyncWork" in frame &&
             frame.awaitingAsyncWork === true;
-          if (!parked || released) return;
+          if (!waitingOnJob || released) return;
           released = true;
           setTimeout(() => {
             if (existsSync(releaseDir)) writeFileSync(release, "");

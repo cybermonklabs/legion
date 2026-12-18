@@ -79,7 +79,7 @@ func TestNoListingRequestReadsMoreOnTheGenericPlan(t *testing.T) {
 			planStableRequest{"the largest project's list with moves", bench, "/api/v1/issues?project=" + project + "&moved=true"})
 	}
 	t.Logf("%s; seed: %s", corpus.String(), seed)
-	requests = append(requests, planStableRequest{"the priorities page's parked list as the page sends it", corpus.database,
+	requests = append(requests, planStableRequest{"the priorities page's backlog and icebox list as the page sends it", corpus.database,
 		"/api/v1/issues?advances=any&own=true&status=backlog&status=icebox&moved=true"},
 		planStableRequest{"the priorities page's list list", corpus.database,
 			"/api/v1/issues?advances=any&status=backlog&status=icebox&moved=true&open=true"},

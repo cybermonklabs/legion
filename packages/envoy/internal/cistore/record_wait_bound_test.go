@@ -304,7 +304,7 @@ func newBoundRig(t *testing.T) *boundRig {
 	// OpenWriter opens, with its jetstream context made again with a default no test reaches.
 	streams, err := jetstream.New(conn, jetstream.WithDefaultTimeout(time.Duration(1<<63-1)))
 	if err != nil {
-		t.Fatalf("jetstream with a parked default timeout: %v", err)
+		t.Fatalf("jetstream with an unbounded default timeout: %v", err)
 	}
 	watch, err := streams.KeyValue(testnats.Context(t), bus.CIStateBucket)
 	if err != nil {

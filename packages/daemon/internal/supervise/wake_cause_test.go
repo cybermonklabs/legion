@@ -456,7 +456,7 @@ func TestEveryLoggedJoinThatNeverRunsWritesOneDropLine(t *testing.T) {
 	t.Parallel()
 	const (
 		heldToken     claim.Token = "legion-LEGION-209-held-at-its-turn"
-		refusedToken  claim.Token = "legion-LEGION-209-park-refused"
+		refusedToken  claim.Token = "legion-LEGION-209-delay-refused"
 		replacedToken claim.Token = "legion-LEGION-209-join-replaced"
 		outsideToken  claim.Token = "legion-LEGION-209-dropped-outside-handle"
 		pause                     = 7
@@ -489,45 +489,45 @@ func TestEveryLoggedJoinThatNeverRunsWritesOneDropLine(t *testing.T) {
 	refusing.refuseWhere(func(method string, c Claim) bool { return method == "PutClaim" && c.State == StateLaunching })
 	refused.deps.Store = refusing
 	if err := h.postTo(refused, RequestSpawn{Claim: refusedToken}); err == nil {
-		t.Fatal("the spawn whose park the store refused answered nil, want the refusal")
+		t.Fatal("the spawn whose delay the store refused answered nil, want the refusal")
 	}
 	if calls := refusing.since(0); !slices.Contains(calls, "PutClaim"+refusedCall) {
-		t.Fatalf("the store was asked %v, want the park's claim write among them, refused", calls)
+		t.Fatalf("the store was asked %v, want the delay's claim write among them, refused", calls)
 	}
 	h.wantStarts(refusedToken, 0)
 	if w := refused.View().WakeWaiting; w != nil {
-		t.Fatalf("the claim whose park was refused holds wake %+v, want none: the rebuilt claim holds no wake", w)
+		t.Fatalf("the claim whose delay was refused holds wake %+v, want none: the rebuilt claim holds no wake", w)
 	}
-	refusedJoin := h.oneLineOf(refusedToken, "the join line of the refused park", joinFields...)
-	dropped = h.oneLineOf(refusedToken, "the drop line of the refused park", dropFields...)
+	refusedJoin := h.oneLineOf(refusedToken, "the join line of the refused delay", joinFields...)
+	dropped = h.oneLineOf(refusedToken, "the drop line of the refused delay", dropFields...)
 	wantTime(t, dropped, "due", field(t, refusedJoin, "due").Time())
 	wantCause(t, dropped, string(onSpawn))
 
 	replaced := h.machineFor(wakeClaim(replacedToken, StateQueued))
 	var firstDue time.Time
 	if err := h.insideDecision(replaced, func() error {
-		park := func() (*wake, error) {
+		holdBack := func() (*wake, error) {
 			place := replaced.deps.WakePace.Pacer.Join(wakepace.Second)
 			if _, out := replaced.bindWake(place); out {
 				return nil, errors.New("the place behind the waiting ones was let out at its join")
 			}
 			w := &wake{place: place, joined: h.clock.Now(), kind: WakeLaunch, state: StateQueued, paid: true,
 				run: func(context.Context) error { return nil }}
-			replaced.wakeQueued(w, "the test parks it")
+			replaced.wakeQueued(w, "the test delays it")
 			return w, replaced.waitOnMachine(h.ctx, w)
 		}
-		first, err := park()
+		first, err := holdBack()
 		if err != nil {
 			return err
 		}
 		firstDue = first.dueAtJoin
-		_, err = park()
+		_, err = holdBack()
 		return err
 	}); err != nil {
-		t.Fatalf("park two launches of %s in one decision: %v", replacedToken, err)
+		t.Fatalf("delay two launches of %s in one decision: %v", replacedToken, err)
 	}
 	if joins := h.linesOf(replacedToken, joinFields...); len(joins) != 2 {
-		t.Fatalf("the two parks of %s wrote join lines %+v, want two", replacedToken, joins)
+		t.Fatalf("the two delays of %s wrote join lines %+v, want two", replacedToken, joins)
 	}
 	dropped = h.oneLineOf(replacedToken, "the drop line of the replaced join", dropFields...)
 	wantTime(t, dropped, "due", firstDue)

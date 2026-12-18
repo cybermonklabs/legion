@@ -354,8 +354,8 @@ func TestTheBootListingNamesTheWriteOfItsNewestStatusChange(t *testing.T) {
 		// reasserted is the sequence of the listed todo the running-child guard writes in_progress
 		// back over (workflow's keepNextChange), 0 where the case asserts no such write.
 		reasserted int64
-		// parked puts backlogWriteChild over the child writeBoard records.
-		parked bool
+		// waiting puts backlogWriteChild, a child in backlog, over the child writeBoard records.
+		childInBacklog bool
 	}{
 		{name: "the marked write is the newest status change", identity: openIdentity, status: "todo", seq: 3,
 			log: []json.RawMessage{writeEvent(2, "daemon", "todo", write), commentEvent(3)}, reads: 1, matched: 2, child: kept(3)},
@@ -370,9 +370,9 @@ func TestTheBootListingNamesTheWriteOfItsNewestStatusChange(t *testing.T) {
 			log: []json.RawMessage{writeEvent(2, "daemon", "todo", write)}, reads: 1, matched: -1, child: guarded(2), reasserted: 2},
 		{name: "the status source is read with a matched identity", identity: matchedIdentity, status: "todo", seq: 3,
 			log: []json.RawMessage{commentEvent(3)}, reads: 1, matched: 2, child: kept(3)},
-		{name: "a parked child's log is not read without an identity", identity: noIdentity, parked: true, status: "todo", seq: 3,
+		{name: "the log of a child in backlog is not read without an identity", identity: noIdentity, childInBacklog: true, status: "todo", seq: 3,
 			log: []json.RawMessage{writeEvent(3, "person", "todo", "")}, reads: 0, matched: -1, child: reentered},
-		{name: "a parked child's log is read with an open identity", identity: openLaterIdentity, parked: true, status: "todo", seq: 5,
+		{name: "the log of a child in backlog is read with an open identity", identity: openLaterIdentity, childInBacklog: true, status: "todo", seq: 5,
 			log:   []json.RawMessage{writeEvent(3, "person", "testing", ""), writeEvent(4, "daemon", "todo", write), commentEvent(5)},
 			reads: 1, matched: 4, child: keptInBacklog(5)},
 		{name: "a page the client cannot read", identity: openIdentity, status: "todo", seq: 3,
@@ -391,7 +391,7 @@ func TestTheBootListingNamesTheWriteOfItsNewestStatusChange(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			w, client, logs := writeBoard(t, tc.identity, write, tc.status, tc.seq, tc.log, tc.readErr)
-			if tc.parked {
+			if tc.childInBacklog {
 				putOutboxIssue(t, w.pool, w.records, backlogWriteChild())
 			}
 

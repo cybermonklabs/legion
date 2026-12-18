@@ -34,7 +34,7 @@ func TestADeferredLinkReadRunsAfterReopen(t *testing.T) {
 					t.Fatal("a deferred link must end after a merge without reading GitHub")
 				}
 			}
-			if wake := nextNotification(t, wakes, "the refresh wake that makes the parked link read due"); wake.Payload != deferredLinkRepo {
+			if wake := nextNotification(t, wakes, "the refresh wake that makes the deferred link read due"); wake.Payload != deferredLinkRepo {
 				t.Fatalf("making the link read due woke %+v, want %s", wake, deferredLinkRepo)
 			}
 		})

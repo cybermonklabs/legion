@@ -107,7 +107,7 @@ const readRuleDefaultSteps = 40
 // readRuleCatchUp is how long a sequence's end waits for the cursor to reach the setting's daemon
 // once the intake's clock has moved past ReadRetryAfter, in real time and in the moves of the
 // intake's clock runUntil makes: a message that holds the owed read goes back for ReadRetryAfter at
-// the most, and comes back once the clock reaches the end of that delay (intakeRig.park).
+// the most, and comes back once the clock reaches the end of that delay (intakeRig.armHandBack).
 // readRuleFloor is how long it then waits, in real time and in runUntil's moves of the clock, for the
 // durable's ack floor to reach the last message, after a take-over where the floor is not reached
 // within readRuleSettle of either: a message handed back with a delay before the inputs stopped comes
@@ -204,7 +204,7 @@ var readRuleInvariants = map[int]string{
 // logger and client window are the rig's (Intake.clock, Intake.log, Intake.stateOptions) — so the
 // seeds share nothing but the test process. The intake's clock is the module's fake
 // (intakeClock), which moves only where a step or a wait moves it, and the hand-backs come back on
-// it (intakeRig.park): each wait of a sequence ends at its event, the rig quiet among them
+// it (intakeRig.armHandBack): each wait of a sequence ends at its event, the rig quiet among them
 // (intakeRig.quiet), or moves the clock on to the next deadline armed on it within the budget the
 // step or the end names (intakeRig.runUntil), a budget that bounds the wait's wall-clock time too.
 // The parent is parallel too, and the seeds run beside the package's other parallel tests,
@@ -900,8 +900,8 @@ func (m *readRuleModel) burstStep() {
 		if c.readHolder == nil {
 			return false
 		}
-		_, parked := m.rig.parked()[uint64(*c.readHolder)]
-		return parked
+		_, onHold := m.rig.onHold()[uint64(*c.readHolder)]
+		return onHold
 	}
 	switch trigger {
 	case 0:
@@ -929,12 +929,12 @@ func (m *readRuleModel) burstStep() {
 		withheld := m.rig.withholdOf(holder)
 		m.publish(s, false, m.commit(s, 1)...)
 		testwait.Holds(3*time.Second, 20*time.Millisecond, func() bool {
-			parked := m.rig.parked()
-			if _, out := parked[holder]; out || held.fake.served() > before {
+			onHold := m.rig.onHold()
+			if _, out := onHold[holder]; out || held.fake.served() > before {
 				return true
 			}
 			info := m.rig.consumerInfo()
-			return info.NumPending == 0 && info.Delivered.Stream >= holder && info.NumAckPending == len(parked) && m.intakeIdle()
+			return info.NumPending == 0 && info.Delivered.Stream >= holder && info.NumAckPending == len(onHold) && m.intakeIdle()
 		})
 		m.rig.clock.advance(ReadRetryAfter + time.Second)
 		before = held.fake.served()
@@ -1331,7 +1331,7 @@ func (m *readRuleModel) checkIdleCursor(index int) {
 		return
 	}
 	if !idle() {
-		m.t.Fatalf("the rig was quiet with no message parked, and the intake is not idle since, though nothing moved its clock: %+v", m.rig.state())
+		m.t.Fatalf("the rig was quiet with no message on hold, and the intake is not idle since, though nothing moved its clock: %+v", m.rig.state())
 	}
 	seen := floor
 	// unmoved fails the test as the check above does where the intake is not idle any more, or the
@@ -1339,7 +1339,7 @@ func (m *readRuleModel) checkIdleCursor(index int) {
 	// state of an idle intake.
 	unmoved := func() {
 		if !idle() || floor != seen {
-			m.t.Fatalf("the rig was quiet with no message parked, and the intake is not idle, or the durable's ack floor moved from %d to %d, while INFRA's cursor was read, though nothing moved its clock: %+v",
+			m.t.Fatalf("the rig was quiet with no message on hold, and the intake is not idle, or the durable's ack floor moved from %d to %d, while INFRA's cursor was read, though nothing moved its clock: %+v",
 				seen, floor, m.rig.state())
 		}
 	}
@@ -1719,10 +1719,10 @@ func TestAHandBackLoggedAfterItsRedelivery(t *testing.T) {
 				return false, m.rig.consumerInfo().AckFloor.Stream >= first
 			}
 		})
-	_, parked := m.rig.parked()[first]
-	if !held || !parked {
-		t.Fatalf("the message at stream sequence %d logged no hand-back to hold (held %t), or one the rig holds no parked hand-back of: %v\n%s",
-			first, held, m.rig.parked(), m.logDigest())
+	_, onHold := m.rig.onHold()[first]
+	if !held || !onHold {
+		t.Fatalf("the message at stream sequence %d logged no hand-back to hold (held %t), or one the rig holds no hand-back of: %v\n%s",
+			first, held, m.rig.onHold(), m.logDigest())
 	}
 	testwait.Until(t, fmt.Sprintf("every message delivered and %d of INFRA's waiting on its runner, the held one included", stateMaxWaiting),
 		func() (string, bool) {

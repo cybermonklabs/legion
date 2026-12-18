@@ -394,13 +394,13 @@ func TestEveryStartOrTaskOfAHoldersRoleOnItsWayReadsWorking(t *testing.T) {
 		{name: "a claim whose process died in its turn, holding no task, its relaunch delayed", seed: func(r *onItsWayRig) (string, time.Time) {
 			h := r.machine(claim.RoleImplementer, supervise.StateWorking, nil)
 			h.observe(runtime.Gone, nil)
-			h.parked()
+			h.loopBlocked()
 			return "working", h.clock.Now()
 		}},
 		{name: "a claim whose pod was ended from outside in its turn, holding no task, its relaunch delayed", seed: func(r *onItsWayRig) (string, time.Time) {
 			h := r.machine(claim.RoleImplementer, supervise.StateWorking, nil)
 			h.observe(runtime.Gone, outsideObservation)
-			h.parked()
+			h.loopBlocked()
 			return "working", h.clock.Now()
 		}},
 		{name: "a claim whose process died while idle, holding no task, keeps its restart raise through launching and unready", seed: func(r *onItsWayRig) (string, time.Time) {
@@ -413,7 +413,7 @@ func TestEveryStartOrTaskOfAHoldersRoleOnItsWayReadsWorking(t *testing.T) {
 				r.t.Fatalf("record the idle process's empty activity report: known %v, %v", known, err)
 			}
 			h.observe(runtime.Gone, nil)
-			h.parked()
+			h.loopBlocked()
 			r.wantSlot("paced after idle death", "working", raised)
 			h.runWake()
 			c := h.m.Claim()
@@ -437,25 +437,25 @@ func TestEveryStartOrTaskOfAHoldersRoleOnItsWayReadsWorking(t *testing.T) {
 		{name: "a claim displaced in its turn, holding no task, reads since its relaunch", seed: func(r *onItsWayRig) (string, time.Time) {
 			h := r.machine(claim.RoleImplementer, supervise.StateWorking, nil)
 			h.observe(runtime.Gone, displacedObservation)
-			h.parked()
+			h.loopBlocked()
 			return "working", h.clock.Now()
 		}},
 		{name: "another runtime's process taken over in its turn reads since its relaunch", seed: func(r *onItsWayRig) (string, time.Time) {
 			h := r.machine(claim.RoleImplementer, supervise.StateWorking, nil)
 			h.observe(runtime.NotRecordedProcess, displacedObservation)
-			h.parked()
+			h.loopBlocked()
 			return "working", h.clock.Now()
 		}},
 		{name: "an idle displaced process with no task owes its queued restart", seed: func(r *onItsWayRig) (string, time.Time) {
 			h := r.machine(claim.RoleImplementer, supervise.StateIdle, nil)
 			h.observe(runtime.Gone, displacedObservation)
-			h.parked()
+			h.loopBlocked()
 			return "working", h.clock.Now()
 		}},
 		{name: "an idle pod ended from outside with no task owes its queued restart", seed: func(r *onItsWayRig) (string, time.Time) {
 			h := r.machine(claim.RoleImplementer, supervise.StateIdle, nil)
 			h.observe(runtime.Gone, outsideObservation)
-			h.parked()
+			h.loopBlocked()
 			return "working", h.clock.Now()
 		}},
 		{name: "gone under a live repoint keeps the original replacement raise", seed: goneUnderReplacement("repoint", runtime.Gone)},
@@ -479,14 +479,14 @@ func TestEveryStartOrTaskOfAHoldersRoleOnItsWayReadsWorking(t *testing.T) {
 			h := r.machine(claim.RoleImplementer, supervise.StateIdle, nil)
 			end := h.m.Claim().LastTurnEnd
 			h.observe(runtime.StaleAddress, nil)
-			h.parked()
+			h.loopBlocked()
 			return "idle", end
 		}},
 		{name: "a live turn waiting for a repoint remains its own turn", seed: func(r *onItsWayRig) (string, time.Time) {
 			h := r.machine(claim.RoleImplementer, supervise.StateWorking, nil)
 			start := h.m.Claim().LastTurnStart
 			h.observe(runtime.StaleAddress, nil)
-			h.parked()
+			h.loopBlocked()
 			return "working", start
 		}},
 		{name: "a live turn's forgotten replacement does not date its death after restart", seed: liveReplacementRestartDatesLaterDeath(supervise.StateWorking)},
@@ -494,7 +494,7 @@ func TestEveryStartOrTaskOfAHoldersRoleOnItsWayReadsWorking(t *testing.T) {
 		{name: "a canceled live replacement does not date a later death after restart", seed: canceledLiveReplacementDoesNotDateLaterWork},
 		{name: "a stall replacement forgotten after the turn ends does not date a later death", seed: forgottenStallReplacementDoesNotDateLaterWork(runtime.Gone)},
 		{name: "a stall replacement forgotten after the turn ends does not date a later launch", seed: forgottenStallReplacementDoesNotDateLaterWork(runtime.StaleAddress)},
-		{name: "a store outage at a dead process's parked relaunch keeps its original raise", seed: delayedDeathRelaunchSurvivesStoreOutage},
+		{name: "a store outage at a dead process's delayed relaunch keeps its original raise", seed: delayedDeathRelaunchSurvivesStoreOutage},
 		// A turn of the implementer that confirmed the task its phase's entry was given and ended an
 		// hour ago before that prompt's result came: the claim is idle holding the task that turn
 		// confirmed and took, whose row stays until that turn's result (pending_task_deliveries).

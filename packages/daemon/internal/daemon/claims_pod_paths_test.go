@@ -236,7 +236,7 @@ func TestTheIdleTickReadsOnlyItsCandidatesAndEachPodsOwnClaims(t *testing.T) {
 			rig.stoppedImplementer(t, false)
 			return rig
 		}, queued: []string{"issue_bundle", "issue_release"}},
-		{name: "the close of a parked child's pod", rig: func(t *testing.T) *idleRig { return newLeftPodRig(t, true) },
+		{name: "the close of a backlog child's pod", rig: func(t *testing.T) *idleRig { return newLeftPodRig(t, true) },
 			queued: []string{"issue_bundle"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

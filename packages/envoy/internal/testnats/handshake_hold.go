@@ -464,8 +464,8 @@ func (h *HandshakeHold) FreezeWrite(t *testing.T, conn *natsgo.Conn) *FrozenWrit
 	if !ok {
 		return &FrozenWrite{thaw: thaw}
 	}
-	if err := testwait.InHelper("testnats", "a write of nats.go's own to park on a socket to the hold's proxy holding its connection lock, or the publishes to end", func() bool {
-		return publishes.ended() || writeParked(publishes.id) && lockTaken(lock)
+	if err := testwait.InHelper("testnats", "a write of nats.go's own to block on a socket to the hold's proxy holding its connection lock, or the publishes to end", func() bool {
+		return publishes.ended() || blockedInWrite(publishes.id) && lockTaken(lock)
 	}); err != nil {
 		t.Errorf("%v", err)
 	}

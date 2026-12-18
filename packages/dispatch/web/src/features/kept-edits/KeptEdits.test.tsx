@@ -81,7 +81,7 @@ async function keepAll(artifactId: string, login: string): Promise<void> {
   if (store === undefined) throw new Error("fake-indexeddb refused to open");
   try {
     const held = await listKeptDocuments(login);
-    await store.park(
+    await store.markStillPending(
       held.find((document) => document.artifactId === artifactId)?.rows.map((row) => row.key) ?? []
     );
   } finally {
@@ -234,12 +234,12 @@ test("the panel shows a login's own rows and rows with no login, and none of ano
 // A live document shows the rows that wait for a reason of their own under that reason's
 // heading: rows stamped below its count of deletes and rows that are held back. A row that waits only
 // because the document is read-only shows only where the read-only notice asks for them.
-test("a live document's panel shows rows saved before its last delete and rows that park, under their headings", async () => {
+test("a live document's panel shows rows saved before its last delete and rows that stay pending, under their headings", async () => {
   const artifactId = documentId();
   await save(artifactId, alice, [" before the delete"], 0);
-  const parked = documentId();
-  await save(parked, alice, [" no longer fits"], 1);
-  await keepAll(parked, "alice");
+  const stillPending = documentId();
+  await save(stillPending, alice, [" no longer fits"], 1);
+  await keepAll(stillPending, "alice");
   const waiting = documentId();
   await save(waiting, alice, [" waits"], 1);
   const getArtifactText = spyOn(api, "getArtifactText").mockResolvedValue(live(1));
@@ -251,8 +251,8 @@ test("a live document's panel shows rows saved before its last delete and rows t
         <div data-testid="below">
           <KeptEditsPanel artifactId={artifactId} />
         </div>
-        <div data-testid="parked">
-          <KeptEditsPanel artifactId={parked} />
+        <div data-testid="still-pending">
+          <KeptEditsPanel artifactId={stillPending} />
         </div>
         <div data-testid="waiting">
           <KeptEditsPanel artifactId={waiting} />
@@ -268,7 +268,7 @@ test("a live document's panel shows rows saved before its last delete and rows t
       })
     ).not.toBeNull();
     expect(
-      await within(screen.getByTestId("parked")).findByRole("heading", {
+      await within(screen.getByTestId("still-pending")).findByRole("heading", {
         name: "Saved edits that no longer fit this document",
       })
     ).not.toBeNull();
@@ -366,7 +366,7 @@ test("a document's connection dot links to its kept rows, and its read-only noti
 
 test("keptGroups keeps every row of a removed or deleted document, and of a read that said nothing only the signed-in login's own", () => {
   const row = (
-    overrides: Partial<{ deletes: number; parked: boolean; login: string; seq: number }>
+    overrides: Partial<{ deletes: number; stillPending: boolean; login: string; seq: number }>
   ) => ({
     at: 1,
     clientId: 1,
@@ -374,11 +374,11 @@ test("keptGroups keeps every row of a removed or deleted document, and of a read
     document: undefined,
     key: ["\u0001doc", 1, overrides.seq ?? 1] as [string, number, number],
     login: overrides.login,
-    parked: overrides.parked ?? false,
+    stillPending: overrides.stillPending ?? false,
     seq: overrides.seq ?? 1,
     update: new Uint8Array(),
   });
-  const rows = [row({ deletes: 0 }), row({ parked: true }), row({ deletes: 2 })];
+  const rows = [row({ deletes: 0 }), row({ stillPending: true }), row({ deletes: 2 })];
   const reasons = (answer: DocumentAnswer, readOnly = false) =>
     keptGroups(rows, answer, readOnly).map((group) => [group.reason, group.rows.length]);
 
@@ -387,11 +387,11 @@ test("keptGroups keeps every row of a removed or deleted document, and of a read
   expect(reasons({ kind: "unknown" })).toEqual([]);
   expect(reasons({ deleteCount: 2, kind: "live" })).toEqual([
     ["before-delete", 1],
-    ["parked", 1],
+    ["stillPending", 1],
   ]);
   expect(reasons({ deleteCount: 2, kind: "live" }, true)).toEqual([
     ["before-delete", 1],
-    ["parked", 1],
+    ["stillPending", 1],
     ["read-only", 1],
   ]);
 

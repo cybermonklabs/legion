@@ -124,14 +124,14 @@ export function hookAt(
 const pausePath = (artifactId: string) =>
   `/api/v1/artifacts/${artifactId}/_test/live-write-pauses/after-first-append`;
 
-/** What a pause hook answered about a paused write: its `parked`, refused where the hook answered
+/** What a pause hook answered about a paused write: its `writePaused`, refused where the hook answered
  *  anything else. */
 function blockedOf(answer: Answer, what: string): boolean {
-  const parked = (answer.body as { parked?: unknown } | null)?.parked;
-  if (answer.status !== 200 || typeof parked !== "boolean") {
+  const writePaused = (answer.body as { writePaused?: unknown } | null)?.writePaused;
+  if (answer.status !== 200 || typeof writePaused !== "boolean") {
     throw new Error(`${what} answered ${answer.status}: ${JSON.stringify(answer.body)}`);
   }
-  return parked;
+  return writePaused;
 }
 
 /** Arms `process`'s pause of the document's next live write after its first append, while that

@@ -65,12 +65,12 @@ func TestTheMentionSenderWritesToItsLoggerAndWithNoneWhereTheDefaultPointsAtEach
 			func(context.Context, []mentionClaim) ([]mentionClaim, error) { return nil, errDatabaseUnreachable },
 			func(context.Context, []mentionClaim) error { return errDatabaseUnreachable },
 		)
-		// The queue holds one send, so a second one is refused. The retry's timer signals parked and
+		// The queue holds one send, so a second one is refused. The retry's timer signals deferred and
 		// never runs, so the lane waiting for its retry gets no goroutine again.
-		parked := make(chan struct{}, 1)
+		scheduledRetry := make(chan struct{}, 1)
 		sender.mu.Lock()
 		sender.capacity = 1
-		sender.after = func(time.Duration, func()) { parked <- struct{}{} }
+		sender.after = func(time.Duration, func()) { scheduledRetry <- struct{}{} }
 		sender.mu.Unlock()
 		testcleanup.Add(t, func() { stopMentionSender(t, stop, sender) })
 		c1 := mentionSend{
@@ -84,7 +84,7 @@ func TestTheMentionSenderWritesToItsLoggerAndWithNoneWhereTheDefaultPointsAtEach
 		// c1's lane sends it, the send waits, and the lane schedules its retry: once the retry's timer is asked
 		// for, no try of c1 is in flight, and c1 holds the queue's one place.
 		sender.enqueue(ctx, c1)
-		testwait.Receive(t, "the timer of c1's park, its send having waited", parked)
+		testwait.Receive(t, "the timer of c1's retry, its send having waited", scheduledRetry)
 		// c2 finds the queue full, and the claim it gives back fails.
 		sender.enqueue(ctx, c2)
 		// The refresh of c1's claim fails, which leaves the claim unsure, and its re-read fails too.

@@ -315,7 +315,7 @@ export function createDocumentConnection({
       // (`DOCUMENT_SCHEMA_CLOSE_CODE`), or it was deleted after this connection's read of it
       // (`DOCUMENT_DELETED_CLOSE_CODE`), whose count a reconnect would send again. A page that
       // sent history a rebuild replaced keeps the restored row the server refused for it, saved
-      // before that rebuild, as one that parks.
+      // before that rebuild, as one kept unsent.
       if (event.code === DOCUMENT_SCHEMA_CLOSE_CODE) {
         provider.disconnect();
         if (event.reason === DOCUMENT_REBUILT_CLOSE_REASON) {

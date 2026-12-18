@@ -69,7 +69,7 @@ func TestAMergeInABacklogTreeWaitsForItsChecks(t *testing.T) {
 	rig.seedChild(waitChild, phase.Merging, "retro")
 	rig.fact(intake.DispatchIssue{Key: waitRoot, Seq: 2, Type: "issue.updated", Status: "backlog", Title: "root", Rank: "U"})
 	if !rig.issue(waitRoot).Lingers() {
-		t.Fatalf("the parked root does not linger")
+		t.Fatalf("the root in backlog does not linger")
 	}
 	rig.mergeChild()
 	rig.stands(waitChild, phase.Verifying, "testing")

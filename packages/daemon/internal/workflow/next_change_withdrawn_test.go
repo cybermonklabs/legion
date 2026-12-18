@@ -88,12 +88,12 @@ func TestANextChangeEndsWhenItsLastReasonIsWithdrawn(t *testing.T) {
 		name    string
 		defects []string
 		ends    bool
-		// parked moves the issue to backlog with a person's backlog while its change is open.
-		parked bool
+		// inBacklog moves the issue to backlog with a person's backlog while its change is open.
+		movedToBacklog bool
 	}{
 		{name: "the last reported defect is withdrawn", defects: []string{"The page is blank after a save."}, ends: true},
 		{name: "one of two reported defects is withdrawn", defects: []string{"The page is blank after a save.", "The save button stays disabled."}},
-		{name: "the last reported defect of a parked change is withdrawn", defects: []string{"The page is blank after a save."}, parked: true},
+		{name: "the last reported defect of a change moved to backlog is withdrawn", defects: []string{"The page is blank after a save."}, movedToBacklog: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -106,7 +106,7 @@ func TestANextChangeEndsWhenItsLastReasonIsWithdrawn(t *testing.T) {
 			rig.read(waitRoot, answerOf(waitRoot, nil, passing("c-after", waitRootMerge)))
 			rig.started(waitRoot, changeGeneration, 1)
 			queued := changeInImplementing(t, rig)
-			if tc.parked {
+			if tc.movedToBacklog {
 				backlogChangeStands(t, rig, defects[0])
 				return
 			}
@@ -177,11 +177,11 @@ func TestANextChangeEndsWhenItsLastReasonIsWithdrawn(t *testing.T) {
 		for _, tc := range []struct {
 			name        string
 			otherReason bool
-			parked      bool
+			movedToBacklog      bool
 		}{
 			{name: "already withdrawn held change"},
 			{name: "held change with another open reason", otherReason: true},
-			{name: "already withdrawn parked change", parked: true},
+			{name: "already withdrawn change in backlog", movedToBacklog: true},
 		} {
 			t.Run(entry.name+"/"+tc.name, func(t *testing.T) {
 				t.Parallel()
@@ -194,7 +194,7 @@ func TestANextChangeEndsWhenItsLastReasonIsWithdrawn(t *testing.T) {
 				rig.read(waitRoot, answerOf(waitRoot, nil, passing("c-after", waitRootMerge)))
 				rig.started(waitRoot, changeGeneration, 1)
 				queued := changeInImplementing(t, rig)
-				if tc.parked {
+				if tc.movedToBacklog {
 					open := rig.issue(waitRoot)
 					rig.observe(intake.DispatchIssue{Key: waitRoot, Seq: open.LastDispatchSeq + 1, Type: "issue.updated", Status: "backlog", Title: open.Title,
 						Rank: open.Rank, ResolvedRepo: waitRepo, ClaimKnown: true, PersonActor: "a-person"})
@@ -243,7 +243,7 @@ func TestANextChangeEndsWhenItsLastReasonIsWithdrawn(t *testing.T) {
 						t.Fatalf("the task %s = %+v, want the same stopped task at its original place and pass", when, task)
 					}
 				}
-				if !tc.parked {
+				if !tc.movedToBacklog {
 					held("before recovery")
 				} else if before.Phase != phase.Done || before.Status != "backlog" {
 					t.Fatalf("the change before recovery stands in %s with %s, want done with backlog", before.Phase, before.Status)
@@ -252,22 +252,22 @@ func TestANextChangeEndsWhenItsLastReasonIsWithdrawn(t *testing.T) {
 
 				mustTake(t, "recover the already withdrawn change", rig.fact(entry.fact))
 
-				if tc.parked {
+				if tc.movedToBacklog {
 					readsQueued(t, rig, 0)
 					if writes := rowsSince(t, rig.pool, waitRoot, string(record.OutboxKindDispatchStatus), mark); len(writes) != 0 {
-						t.Fatalf("the parked change's recovery queued status writes %+v, want none", writes)
+						t.Fatalf("the recovery of the change in backlog queued status writes %+v, want none", writes)
 					}
 					if got := rig.issue(waitRoot); got.Phase != phase.Done || got.Status != "backlog" || got.Generation != before.Generation ||
 						got.NextChange != before.NextChange || got.NextChanges != before.NextChanges {
-						t.Fatalf("the parked change after recovery = %+v, want it unchanged at done with backlog", got)
+						t.Fatalf("the change in backlog after recovery = %+v, want it unchanged at done with backlog", got)
 					}
 					if task := taskOf(t, rig.pool, rig.engine, waitRoot); task.Task != taskBefore.Task || task.State != taskBefore.State ||
 						task.Place != taskBefore.Place || task.Counts.Pass != taskBefore.Counts.Pass || task.StoppedReason != taskBefore.StoppedReason {
-						t.Fatalf("the parked change's task after recovery = %+v, want it unchanged from %+v", task, taskBefore)
+						t.Fatalf("the task of the change in backlog after recovery = %+v, want it unchanged from %+v", task, taskBefore)
 					}
 					for _, request := range supervisesSince(t, rig.pool, waitRoot, mark) {
 						if request.Op == "start" {
-							t.Fatalf("the parked change's recovery queued a worker start %+v, want none", request)
+							t.Fatalf("the recovery of the change in backlog queued a worker start %+v, want none", request)
 						}
 					}
 					return
@@ -352,20 +352,20 @@ func backlogChangeStands(t *testing.T, rig *waitRig, defect int64) {
 	open := rig.issue(waitRoot)
 	rig.observe(intake.DispatchIssue{Key: waitRoot, Seq: open.LastDispatchSeq + 1, Type: "issue.updated", Status: "backlog", Title: open.Title,
 		Rank: open.Rank, ResolvedRepo: waitRepo, ClaimKnown: true, PersonActor: "a-person"})
-	parked := func(when string) {
+	movedToBacklog := func(when string) {
 		t.Helper()
 		if got := rig.issue(waitRoot); got.Phase != phase.Done || got.Status != "backlog" || got.Generation != changeGeneration || got.NextChange != changeGeneration {
-			t.Fatalf("%s %s stands in %s with status %s at generation %d with change %d open, want it parked at done with backlog and change %d as the park left it",
+			t.Fatalf("%s %s stands in %s with status %s at generation %d with change %d open, want it at done with backlog and change %d as the move to backlog left it",
 				waitRoot, when, got.Phase, got.Status, got.Generation, got.NextChange, changeGeneration)
 		}
 	}
-	parked("after a-person's backlog")
+	movedToBacklog("after a-person's backlog")
 	mark := lastOutboxID(t, rig.pool)
 	rig.ranOut(waitRoot, "close_read")
 	rig.ranOut(waitRoot, "close_wait_publish")
 
 	rig.withdraw(waitRoot, defect, "same as the merged fix")
-	parked("after the withdrawal of its last defect")
+	movedToBacklog("after the withdrawal of its last defect")
 	readsQueued(t, rig, 0)
 	stored := rig.stored(waitRoot)
 	if !slices.ContainsFunc(stored.Withdrawn, func(w record.WaitWithdrawal) bool { return w.ID == defect }) ||
@@ -376,18 +376,18 @@ func backlogChangeStands(t *testing.T, rig *waitRig, defect int64) {
 		t.Fatalf("the close_wait_publish rows of %s after the withdrawal = %d, want one: close-wait.md says the withdrawal", waitRoot, publishes)
 	}
 	rig.fact(intake.DispatchArtifact{Key: waitRoot, ArtifactID: waitDocument, Kind: intake.DispatchArtifactVersion, Version: 2, Mark: record.EventMark{Seq: 10}})
-	parked("after a new version of its Verification document")
+	movedToBacklog("after a new version of its Verification document")
 	readsQueued(t, rig, 0)
 	// A read the outbox queued before the move to backlog, here the change's own read, lands fresh and passing.
 	rig.readAt(waitRoot, changeGeneration, answerOf(waitRoot, nil, passing("c-after", waitRootMerge)))
-	parked("after a passing read of its checks lands")
+	movedToBacklog("after a passing read of its checks lands")
 
 	if writes := rowsSince(t, rig.pool, waitRoot, string(record.OutboxKindDispatchStatus), mark); len(writes) != 0 {
-		t.Fatalf("the status writes of %s queued after the park = %+v, want none: the park stands, and no write of testing goes over the person's backlog", waitRoot, writes)
+		t.Fatalf("the status writes of %s queued after the move to backlog = %+v, want none: the backlog stands, and no write of testing goes over the person's backlog", waitRoot, writes)
 	}
 	for _, request := range supervisesSince(t, rig.pool, waitRoot, mark) {
 		if request.Op == "start" {
-			t.Fatalf("a worker start of %s queued after the park = %+v, want none: no worker gets a task of a parked change", waitRoot, request)
+			t.Fatalf("a worker start of %s queued after the move to backlog = %+v, want none: no worker gets a task of a change in backlog", waitRoot, request)
 		}
 	}
 }

@@ -705,7 +705,7 @@ func TestACompactionAFalseDeathDroppedGivesTheClaimBackAtTheRunningVerdict(t *te
 				h.observe(runtime.Gone)
 				waiting := h.wantWaitingWake(WakeLaunch)
 				if got := h.claim(); got.State != StateWorking || got.Locator == nil || *got.Locator != kept {
-					t.Fatalf("premise: after the gone report the claim is %s over %+v, want it working over the process the park kept, %+v",
+					t.Fatalf("premise: after the gone report the claim is %s over %+v, want it working over the process the delayed relaunch kept, %+v",
 						got.State, got.Locator, kept)
 				}
 				h.wantPrompts(ladderSends)
