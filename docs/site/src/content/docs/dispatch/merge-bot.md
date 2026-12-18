@@ -420,8 +420,10 @@ under the merge-window lease. It waits for a window evaluation that matches the 
 input, then takes the staging's units in their staged order, a stack's layers bottom first. For
 each unit not merged yet it:
 
-1. Reads each of the unit's pull requests from GitHub. Each must be open, unmerged, at its tested
-   head and on its base: the default branch, or the branch of the layer below it.
+1. Reads the changed files of each of the unit's pull requests, which choose the merge's profile,
+   then reads each pull request from GitHub. Each must be open, unmerged, at its tested head and on
+   its base: the default branch, or the branch of the layer below it. A change list that cannot be
+   read makes the landing wait for the next step.
 2. Rereads readiness, with linked issue acceptance, `before_merge` results and the design gate, for
    the unit and for every member after it, so no merge lands part of a group whose rest cannot
    follow. A person's order that cannot be read makes the landing wait for the next step.
@@ -433,10 +435,11 @@ each unit not merged yet it:
    unit it starts runs from here to its merge, or to the reset of its `merge-bot` success, on a
    context of its own bounded at 30 seconds, so the end of the lease cannot leave a success
    standing on a head that did not merge.
-5. Mints the merge's Contents: write token, then journals the unit, one row with each of its
-   layers and the commit it read, then posts the `merge-bot` check as success on each of the
-   unit's heads, and records the post on the row. No token mint stands between the post and the
-   merge.
+5. Takes the merge's grant from the secrets broker, of `GITHUB_MERGE_BOT_LAND` or, for a unit
+   that changes a workflow file, its `_WORKFLOWS` profile, then journals the unit, one row with
+   each of its layers and the commit it read, then posts the `merge-bot` check as success on each
+   of the unit's heads, and records the post on the row. No request to the broker stands between
+   the post and the merge.
 6. Merges. A plain pull request merges through `PUT /repos/{owner}/{repo}/pulls/{number}/merge`
    with `merge_method` `squash` and `sha` pinned to the tested head. GitHub squashes onto the
    branch as it stands at the call, so the bot reads its squash commit's parent: where it is not
@@ -448,10 +451,11 @@ each unit not merged yet it:
    that `DISPATCH_MERGE_BOT_STACKS` does not name stops the landing as `stack_not_proven`, before
    any post on its heads.
 
-The merges use a Contents: write installation token of the bot's App, and the check posts a
-Checks: write token. After the last unit merged, the default branch's head must still be the
-commit of that merge, and its root tree must equal the tree the staging tested; the staging then
-ends as landed. Any other head or tree stops the landing, and a different tree also logs an error.
+The merges carry that grant's placeholder, and the check posts carry the grant of
+`GITHUB_DISPATCH_CHECKS`, each through the airlock proxy as App 5341240. After the last unit
+merged, the default branch's head must still be the commit of that merge, and its root tree must
+equal the tree the staging tested; the staging then ends as landed. Any other head or tree stops
+the landing, and a different tree also logs an error.
 
 ### Before the cutover, and stagings another mode started
 
