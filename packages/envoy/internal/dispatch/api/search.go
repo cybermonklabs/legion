@@ -87,9 +87,14 @@ const (
 	// leaves the page statement (queryEmbedding.collect): a search of the present collects the
 	// embedding in its open transaction, after its read and capped count, and the page statement
 	// runs in that transaction after it. An embedding that has not answered when only this much of
-	// the bound is left is ended, and the search answers by keywords from its read. 1.7 s is the
-	// cold meaning page statement on #8323's recipe fixture at production's 0.687 ms per cold read,
-	// after #8323's candidate walk (dispatch://LINUX-2878); warm it takes 0.30 to 0.44 s.
+	// the bound is left is ended, and the search answers by keywords from its read. With
+	// production's 15 s bound the embedding's own 3 s bound (searchEmbedTimeout) ends it first,
+	// so the reserve binds only a bound under about 4.7 s; what holds production's transaction to
+	// its bound is the page statement's timeout after the wait (runMeaningSearch). 1.7 s is the
+	// cold meaning page statement after the candidate walk of #8323, which is not merged yet, on
+	// #8323's recipe fixture at production's 0.687 ms per cold read (dispatch://LINUX-2878); the
+	// statement this code runs reads 14.7 to 17.2 s cold there, which no reserve within the bound
+	// leaves room for, and 0.30 to 0.44 s warm.
 	searchEmbedWaitReserve = 1700 * time.Millisecond
 	// searchMeaningFloor is the lowest cosine similarity a meaning-leg row may score to reach legs
 	// at all: below it, a row is noise, not a weak match, and letting it through would put a row
@@ -3878,9 +3883,10 @@ func (e *queryEmbedding) collect(deadline time.Time) (vector []float32, waited b
 		case <-timer.C:
 			e.cancel()
 			<-e.done
-			if e.err != nil {
+			if e.err != nil && e.reason == searchFallbackEmbedCancelled && e.search.Err() == nil {
 				// The embedding saw its context cancelled (embed_cancelled), but the search lives:
-				// the time it had for the embedding ran out, as its own bound running out does.
+				// the time it had for the embedding ran out, as its own bound running out does. An
+				// embedder's own error, or the search's context ending, keeps its own reason.
 				outcome, e.reason = searchOutcomeTimedOut, searchFallbackEmbedTimeout
 				e.err = fmt.Errorf("embedding did not answer before %s of the search's bound was left: %w", searchEmbedWaitReserve, e.err)
 			}
