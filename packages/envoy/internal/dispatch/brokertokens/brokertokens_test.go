@@ -135,6 +135,40 @@ func TestBrokerTokensDropTheGrantsOfASessionThatEnded(t *testing.T) {
 	require.Equal(t, requests[1].Enrollment, requests[2].Enrollment, "the dropped profile is asked on the new session")
 }
 
+// A grant the broker ends before grantReuse has passed answers again until it ends, and the next
+// Grant of its profile after its end asks the broker again; a grant released at the same moment
+// that names no end answers again for the whole of grantReuse.
+func TestBrokerTokensAskAgainForAGrantOnceItEnds(t *testing.T) {
+	rig := accountsessiontest.NewRig(t, brokertokens.Account)
+	rig.GrantLifetime(brokertokens.GITHUB_MERGE_BOT_STAGE, 30*time.Second)
+	client := newClient(t, rig)
+	now := time.Now()
+	client.SetClock(func() time.Time { return now })
+	stage, err := client.Grant(t.Context(), brokertokens.GITHUB_MERGE_BOT_STAGE)
+	require.NoError(t, err)
+	require.WithinDuration(t, now.Add(30*time.Second), stage.ExpiresAt, 5*time.Second, "the release names the grant's end")
+	land, err := client.Grant(t.Context(), brokertokens.GITHUB_MERGE_BOT_LAND)
+	require.NoError(t, err)
+	require.True(t, land.ExpiresAt.IsZero(), "a grant that lasts as long as its session")
+
+	now = stage.ExpiresAt.Add(-time.Second)
+	held, err := client.Grant(t.Context(), brokertokens.GITHUB_MERGE_BOT_STAGE)
+	require.NoError(t, err)
+	require.Equal(t, stage.Placeholder, held.Placeholder, "the grant answers again before it ends")
+	require.Len(t, rig.Requests(), 2)
+
+	now = stage.ExpiresAt
+	again, err := client.Grant(t.Context(), brokertokens.GITHUB_MERGE_BOT_STAGE)
+	require.NoError(t, err)
+	require.NotEqual(t, stage.Placeholder, again.Placeholder, "the Grant after the grant's end asked the broker again")
+	heldLand, err := client.Grant(t.Context(), brokertokens.GITHUB_MERGE_BOT_LAND)
+	require.NoError(t, err)
+	require.Equal(t, land.Placeholder, heldLand.Placeholder, "a grant that names no end answers again within grantReuse")
+	requests := rig.Requests()
+	require.Len(t, requests, 3)
+	require.Equal(t, []string{brokertokens.GITHUB_MERGE_BOT_STAGE}, requests[2].Profiles)
+}
+
 // A Grant waits for the client, which another Grant holds while the broker takes its trade, only
 // while its own context lives: once that ends it answers an error that wraps its context's and
 // names its profile, long before the holder's trade could give up and let the client go (the

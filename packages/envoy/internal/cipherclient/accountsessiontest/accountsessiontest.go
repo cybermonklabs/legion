@@ -107,6 +107,7 @@ type Rig struct {
 	services     map[string]string
 	refused      map[string]string
 	holds        map[string]bool
+	lifetimes    map[string]time.Duration
 	pending      map[string]bool
 	credentials  map[string]*credential
 	credentialOf map[string]string
@@ -138,8 +139,11 @@ type enrollment struct {
 	live                                     bool
 }
 
+// grant is a granted request of one profile: expires is when it ends, zero for when its session
+// does.
 type grant struct {
 	id, profile, placeholder, token, enrollment string
+	expires                                     time.Time
 }
 
 // NewRig serves every stand until the test ends and points GCE_METADATA_HOST at its metadata
@@ -162,6 +166,7 @@ func NewProcessRig(t testing.TB, account string) *Rig {
 		services:     map[string]string{account: WriterService},
 		refused:      map[string]string{},
 		holds:        map[string]bool{},
+		lifetimes:    map[string]time.Duration{},
 		pending:      map[string]bool{},
 		requestIDs:   map[string]int{},
 		credentials:  map[string]*credential{},
@@ -234,6 +239,14 @@ func (r *Rig) Hold(profile string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.holds[profile] = true
+}
+
+// GrantLifetime makes every later grant of profile end lifetime after the broker grants it, and
+// its release name that end as its expires_at.
+func (r *Rig) GrantLifetime(profile string, lifetime time.Duration) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.lifetimes[profile] = lifetime
 }
 
 // StallTrades makes every later exchange wait, once the broker has taken it, until resume is
@@ -603,6 +616,9 @@ func (r *Rig) serveRequest(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	g := &grant{id: fmt.Sprintf("grant-%d", len(r.grants)+1), profile: profiles[0], placeholder: "agent-secrets-placeholder-" + randomText(), token: "ghs_" + randomText(), enrollment: id}
+	if lifetime, ends := r.lifetimes[g.profile]; ends {
+		g.expires = time.Now().Add(lifetime)
+	}
 	r.grants[g.id] = g
 	writeJSON(w, http.StatusOK, map[string]any{"request_id": requestID, "state": "granted", "grant_id": g.id})
 }
@@ -646,8 +662,12 @@ func (r *Rig) serveRelease(w http.ResponseWriter, req *http.Request) {
 		writeJSON(w, http.StatusNotFound, map[string]string{"code": "NOT_FOUND", "error": "no such grant"})
 		return
 	}
+	var expires any
+	if !g.expires.IsZero() {
+		expires = g.expires
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"values": map[string]string{}, "expires_at": nil,
+		"values": map[string]string{}, "expires_at": expires,
 		"airlock": map[string]any{
 			"proxy_url": r.ProxyURL, "ca_certificate": r.caPEM, "proxy_password": g.placeholder,
 			"names": map[string]any{g.profile: map[string]any{
