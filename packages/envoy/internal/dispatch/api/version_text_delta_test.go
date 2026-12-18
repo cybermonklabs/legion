@@ -494,12 +494,9 @@ type deltaRead struct {
 	want    int
 }
 
-// reads is every read the delta test makes: each artifact's own reads, each version of each
-// artifact through every route that reads a version by number, and the issue's, the project's,
-// the agent's, the references', the reads of several records', the searches' and the related
-// terms' reads. Each read whose route answers as_of is read again at the cut, where a version made
-// after the cut answers 404; each route that does not answer as_of is read once with as_of, which
-// it refuses 400 before and after the change alike.
+// reads is every read the delta test makes. Each read whose route answers as_of is read again at
+// the cut, where a version made after the cut answers 404; each route that does not answer as_of
+// is read once with as_of, which it refuses 400 before and after the change alike.
 func (w *deltaWorld) reads(t *testing.T, mux *http.ServeMux) []deltaRead {
 	t.Helper()
 	var present []deltaRead

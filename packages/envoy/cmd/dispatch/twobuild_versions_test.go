@@ -566,16 +566,7 @@ func writePreviousWorld(t *testing.T, builds *twoBuilds) *previousWorld {
 	return w
 }
 
-// reads is every read the read-back makes: each document's own (servedDocument.reads); the lists of
-// the issue's, the project's and the agent session's documents, with their text where a list
-// carries it; the chain's text with its blocks, and the blocks under the issue's and the project's
-// slug routes; the spec form of a chain version and of the spec; the project's spec sources; the
-// decisions; the issue, its listing, its results and checks and its references; the references
-// to the chain and to its block pinned to the version at the cut, with the display trees, the
-// reference targets, the spec's questions and asks; those references, targets and questions and
-// the agent session's file in one read of several records, through each of its mounts; the
-// keyword searches for a word of the versions before the cut and one of the versions after it;
-// and the project's related terms. Each is read again at the cut: a route that answers as_of
+// reads is every read the read-back makes, each read again at the cut: a route that answers as_of
 // answers the version visible then, or 404 for one written after it, and one that does not
 // refuses it, which the manifest records alike.
 func (w *previousWorld) reads(t *testing.T) []versionRead {
