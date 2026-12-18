@@ -81,7 +81,13 @@
       "Cores.Workflow.Faults.ProgressGateUnreadWaits",
       "Cores.Workflow.Faults.ProgressAttesterUnreadWaits",
       "Cores.Workflow.Faults.ProgressMergedGateWaits",
-      "Cores.Workflow.Faults.ProgressLinkedRejection"
+      "Cores.Workflow.Faults.ProgressLinkedRejection",
+      "Cores.Workflow.ProgressKept",
+      "Cores.Workflow.ProgressStated",
+      "Cores.Workflow.ProgressPassHead",
+      "Cores.Workflow.ProgressSelfCovered",
+      "Cores.Workflow.Witnesses.ReachMergeMissing",
+      "Cores.Workflow.Witnesses.ReachFinishedOnMain"
     ],
     "archive": "Cores.Workflow.Link"
   },
@@ -6236,6 +6242,76 @@
       "name": "Workflow.Witnesses.RerunUnmerged.control_no_merge",
       "module": "Cores.Workflow.Witnesses.RerunUnmerged",
       "test": "TestLean_Witnesses_RerunUnmerged_control_no_merge"
+    },
+    {
+      "name": "Workflow.Witnesses.ReachMergeMissing.r2_stuck",
+      "module": "Cores.Workflow.Witnesses.ReachMergeMissing",
+      "test": "TestLean_Witnesses_ReachMergeMissing_r2_stuck"
+    },
+    {
+      "name": "Workflow.Witnesses.ReachMergeMissing.acts1_ok",
+      "module": "Cores.Workflow.Witnesses.ReachMergeMissing",
+      "test": "TestLean_Witnesses_ReachMergeMissing_acts1_ok"
+    },
+    {
+      "name": "Workflow.Witnesses.ReachMergeMissing.acts2_ok",
+      "module": "Cores.Workflow.Witnesses.ReachMergeMissing",
+      "test": "TestLean_Witnesses_ReachMergeMissing_acts2_ok"
+    },
+    {
+      "name": "Workflow.Witnesses.ReachMergeMissing.control_full",
+      "module": "Cores.Workflow.Witnesses.ReachMergeMissing",
+      "test": "TestLean_Witnesses_ReachMergeMissing_control_full"
+    },
+    {
+      "name": "Workflow.Witnesses.ReachMergeMissing.guard_takes",
+      "module": "Cores.Workflow.Witnesses.ReachMergeMissing",
+      "test": "TestLean_Witnesses_ReachMergeMissing_guard_takes"
+    },
+    {
+      "name": "Workflow.Witnesses.ReachMergeMissing.answer_closes",
+      "module": "Cores.Workflow.Witnesses.ReachMergeMissing",
+      "test": "TestLean_Witnesses_ReachMergeMissing_answer_closes"
+    },
+    {
+      "name": "Workflow.Witnesses.ReachFinishedOnMain.witness_stuck",
+      "module": "Cores.Workflow.Witnesses.ReachFinishedOnMain",
+      "test": "TestLean_Witnesses_ReachFinishedOnMain_witness_stuck"
+    },
+    {
+      "name": "Workflow.Witnesses.ReachFinishedOnMain.witness_off_main",
+      "module": "Cores.Workflow.Witnesses.ReachFinishedOnMain",
+      "test": "TestLean_Witnesses_ReachFinishedOnMain_witness_off_main"
+    },
+    {
+      "name": "Workflow.Witnesses.ReachFinishedOnMain.r5_stuck",
+      "module": "Cores.Workflow.Witnesses.ReachFinishedOnMain",
+      "test": "TestLean_Witnesses_ReachFinishedOnMain_r5_stuck"
+    },
+    {
+      "name": "Workflow.Witnesses.ReachFinishedOnMain.acts2_ok",
+      "module": "Cores.Workflow.Witnesses.ReachFinishedOnMain",
+      "test": "TestLean_Witnesses_ReachFinishedOnMain_acts2_ok"
+    },
+    {
+      "name": "Workflow.Witnesses.ReachFinishedOnMain.acts3_ok",
+      "module": "Cores.Workflow.Witnesses.ReachFinishedOnMain",
+      "test": "TestLean_Witnesses_ReachFinishedOnMain_acts3_ok"
+    },
+    {
+      "name": "Workflow.Witnesses.ReachFinishedOnMain.acts5_ok",
+      "module": "Cores.Workflow.Witnesses.ReachFinishedOnMain",
+      "test": "TestLean_Witnesses_ReachFinishedOnMain_acts5_ok"
+    },
+    {
+      "name": "Workflow.Witnesses.ReachFinishedOnMain.control_not_on_main",
+      "module": "Cores.Workflow.Witnesses.ReachFinishedOnMain",
+      "test": "TestLean_Witnesses_ReachFinishedOnMain_control_not_on_main"
+    },
+    {
+      "name": "Workflow.Witnesses.ReachFinishedOnMain.control_flag_outlives_head",
+      "module": "Cores.Workflow.Witnesses.ReachFinishedOnMain",
+      "test": "TestLean_Witnesses_ReachFinishedOnMain_control_flag_outlives_head"
     },
     {
       "name": "Workflow.Faults.MainGateStalls.rule",
