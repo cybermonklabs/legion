@@ -1437,7 +1437,7 @@ Production stays in off or print mode until the owner's cutover approval.
 
 `mergeBotGroupSizes` is a map of repository names to their fixed maximum N, rendered in `DISPATCH_MERGE_BOT_GROUP_SIZES` as name-sorted `owner/name=<N>` entries.
 Each name must be in `mergeWindowRepos`, named once without regard to case, and N must be from 1 through 2147483647.
-Stage, drain and land repositories require N at most 64, matching the staging worker.
+Stage, drain and land repositories require N at most 43, so a stack's unit, which takes a group to N plus half of N, fits the staging worker's 64 members.
 The component refuses any other entry and the map with `clusterOnly`.
 Every repository in print, stage, drain or land mode needs N: cybermonklabs/legion uses 4.
 With every repository off, an empty map is allowed and renders no variable.

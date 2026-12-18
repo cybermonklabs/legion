@@ -267,7 +267,7 @@ type DispatchArgs struct {
 	// MergeBotGroupSizes sets each repository's maximum group size N, rendered as
 	// DISPATCH_MERGE_BOT_GROUP_SIZES in name order. Names must be unique ignoring case,
 	// belong to mergeWindowRepos, and have 1 <= N <= 2147483647. Stage, drain and land require
-	// N <= 64, matching the staging worker. Each enabled repository needs N.
+	// N <= 43, so a stack's unit (N + N/2) fits the staging worker's 64. Each enabled repository needs N.
 	// Empty by default; refused with clusterOnly.
 	MergeBotGroupSizes map[string]int `pulumi:"mergeBotGroupSizes,optional"`
 	// FrontDoorToolsImage is the image the front door's cert-publish container runs on, pinned by
