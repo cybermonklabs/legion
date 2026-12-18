@@ -1309,7 +1309,9 @@ func TestRenderReuseACommittedWriteKeepsNoRendering(t *testing.T) {
 // E14. A room resident but behind the durable head (another process appended) makes the write
 // fork cold, from the store, and the publish goes into that room: a cold fork carries no
 // rendering, and the version is above the room's loaded head, so the update, which deletes text
-// in one paragraph, is measured, and spliced in.
+// in one paragraph, is measured, and spliced in. The publish first catches the room up to the
+// write's base (catchUpBeforePublish), and the other process's paragraph that batch brings is
+// measured and spliced in too: two incremental notes.
 func TestRenderReuseARoomBehindTheHeadRendersThePublish(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -1340,7 +1342,7 @@ func TestRenderReuseARoomBehindTheHeadRendersThePublish(t *testing.T) {
 		t.Fatal("the write forked the room behind the head, so nothing here is tested")
 	}
 	sh.check(t)
-	m.expect(t, renderPaths{beforeRendered: 1, noteIncremental: 1})
+	m.expect(t, renderPaths{beforeRendered: 1, noteIncremental: 2})
 	sh.versions(t, write)
 }
 

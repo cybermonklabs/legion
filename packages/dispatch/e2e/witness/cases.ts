@@ -36,7 +36,8 @@
  *  The deliberate-delete report check (`witness c-report:<name>`, the two-process file) runs
  *  `reportRuns`, whose own cases stand outside `witnessCases`: each holds a page's deliberate
  *  delete, or its typing beside a Tab it takes in one catch-up, and the remote edit its structural
- *  carry answers with a compensating delete or the alignment's fallback (`report-rows.ts`).
+ *  carry answers with a compensating delete or the alignment's fallback, or, for a fresh character
+ *  typed inside the copy, leaves as it came (`report-rows.ts`).
  *
  *  `e2e/__tests__/witness-cases.test.ts` holds this table to the inventory, one line at a time,
  *  and each seed to the words, marks and box states its case names. */
@@ -2626,6 +2627,31 @@ const tabThenTypeZ: WitnessStep = {
   writer: "A",
 };
 
+const deleteTheB: WitnessStep = {
+  adds: ["az"],
+  deletes: deleting(["azb"]),
+  does: "puts the caret at the end of azb, right after its b, and presses Backspace: the page deletes the b on purpose",
+  edit: { edge: "after", kind: "character-deleted", quote: "az", text: "b" },
+  producers: ["keyboard-backspace"],
+  writer: "B",
+};
+
+const tabThenTypeBAtTheEnd: WitnessStep = {
+  adds: ["azb"],
+  deletes: deleting([]),
+  does: "presses Tab in the item az, which writes the item's copy, then types a fresh b at the end of the copy",
+  edit: {
+    edge: "after",
+    kind: "item-sunk-typed",
+    quote: "az",
+    text: "az",
+    typed: "b",
+    typedFirst: false,
+  },
+  producers: ["keyboard-tab-type"],
+  writer: "A",
+};
+
 const keepItemTwo: WitnessStep = {
   adds: [],
   deletes: deleting([]),
@@ -2688,7 +2714,7 @@ const typeQsThenTab: WitnessStep = {
 };
 
 /** What the compensating delete or the fallback of a report run reports, and the page that makes
- *  it (`report-rows.ts`). */
+ *  it (`report-rows.ts`); or, where `kept`, the other writer's fresh character that page keeps. */
 export interface ReportExpectation {
   readonly writer: "A" | "B";
   readonly case: "fresh-character" | "paste" | "alignment-fallback";
@@ -2697,11 +2723,15 @@ export interface ReportExpectation {
   readonly element: string;
   /** For a fallback: the characters of the whole element and of its target, in that order. */
   readonly lengths?: readonly [number, number];
+  /** The page deletes no fresh character and so reports nothing: one typed inside the copy, not
+   *  at its end, is no copy of the page's logged delete
+   *  (`packages/proof-editor/tests/structural-carry.test.ts`, case 8). */
+  readonly kept?: true;
 }
 
 /** One row of the deliberate-delete report check: its name in the row's title
  *  (`witness c-report:<name>`), its case, the one order it runs in on two processes, and what it
- *  reports; none for a run whose carry deletes nothing through the log. */
+ *  reports or keeps; none for a case of the table whose carry deletes nothing through the log. */
 export interface ReportRun {
   readonly name: string;
   readonly case: WitnessCase;
@@ -2749,37 +2779,40 @@ const fallbackText = `K${FALLBACK_ITEM}${FALLBACK_TYPED}`;
 
 /** The runs of the deliberate-delete report check (`report-rows.ts`), each on two processes:
  *
- *  - `fresh-character`: B deletes the z of azb on purpose, and A, which took that delete, Tabs
- *    the item and types a fresh z in its copy while B is offline; B takes the copy and the fresh z
- *    in one catch-up frame of its reconnect, deletes the fresh z, and the item reads ab;
+ *  - `fresh-character-at-end`, the end-of-text case: B deletes the b at the end of azb on
+ *    purpose, and A, which took that delete, Tabs the item and types a fresh b at the end of its
+ *    copy while B is offline; B takes the copy and the fresh b in one catch-up frame of its
+ *    reconnect, deletes the fresh b, reports it, and the item reads az;
  *  - `paste-list-item` and `paste-row`: A keeps item 2, or the last body row, with its block id; B
  *    deletes it on purpose, A takes the delete and pastes its kept copy back; B deletes the paste;
  *  - `alignment-fallback`: B, offline, types K at the start of 999 a's while A types 1,002 q's
  *    after them and nests the item in one transaction; B takes both in one catch-up frame, and
  *    its element of 1,000 characters and the copy's 2,001 take the fallback, which keeps the K at
  *    the copy's start;
+ *  - `no-report-fresh-inside`: the same as the first, with the z of azb, and A's fresh z typed
+ *    right after the copy's a; B keeps it, deletes nothing, reports nothing, and the item reads
+ *    azb;
  *  - `no-report-carry`: K-tab's carry of KEPT into A's copy, which deletes nothing through the log;
  *  - `no-report-own-delete`: K-delete-last-item, a page's own deliberate delete of the last item.
  *
- *  The cases of the four that report stand outside `witnessCases`; the last two are cases of the
- *  table. */
+ *  The cases of the first five stand outside `witnessCases`; the last two are cases of the table. */
 export const reportRuns: readonly ReportRun[] = [
   reportRun(
-    "fresh-character",
+    "fresh-character-at-end",
     { case: "fresh-character", element: "azb", writer: "B" },
     {
-      before: [deleteTheZ],
-      id: "R-fresh-character",
+      before: [deleteTheB],
+      id: "R-fresh-character-at-end",
       line: 5,
       order: "b-offline",
       placement: {
         deleted: ["azb"],
-        item: "ab",
-        list: nestedUnderFirst("ab"),
-        words: [placed("ab")],
+        item: "az",
+        list: nestedUnderFirst("az"),
+        words: [placed("az")],
       },
       seed: azbSeed,
-      steps: [tabThenTypeZ],
+      steps: [tabThenTypeBAtTheEnd],
     }
   ),
   reportRun(
@@ -2825,16 +2858,29 @@ export const reportRuns: readonly ReportRun[] = [
       steps: [typeQsThenTab, typeKAtTheStart],
     }
   ),
+  reportRun(
+    "no-report-fresh-inside",
+    { case: "fresh-character", element: "azb", kept: true, writer: "B" },
+    {
+      before: [deleteTheZ],
+      id: "R-fresh-character-inside",
+      line: 5,
+      order: "b-offline",
+      placement: { item: "azb", list: nestedUnderFirst("azb"), words: [placed("azb")] },
+      seed: azbSeed,
+      steps: [tabThenTypeZ],
+    }
+  ),
   { case: caseNamed("K-tab"), name: "no-report-carry", order: "a-first" },
   { case: caseNamed("K-delete-last-item"), name: "no-report-own-delete", order: "a-first" },
 ];
 
 /** The report rows the two-process file runs outside witness mode, tracking on: the fresh
- *  character, whose action is the case alone after a catch-up a carry must take in one
- *  transaction, and the fallback, whose action also holds the two lengths. Witness mode runs every
- *  report run, each that reports also with tracking off. */
+ *  character at the end of the copy, whose action is the case alone after a catch-up a carry
+ *  must take in one transaction, and the fallback, whose action also holds the two lengths.
+ *  Witness mode runs every report run, each that reports also with tracking off. */
 export const reportCiRuns: readonly ReportRun[] = reportRuns.filter(({ name }) =>
-  ["fresh-character", "alignment-fallback"].includes(name)
+  ["fresh-character-at-end", "alignment-fallback"].includes(name)
 );
 
 /** One real-stack control (`witness control:<id>`, `stack-controls.ts`): its seed, what that seed

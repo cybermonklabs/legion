@@ -48,6 +48,32 @@ export interface UnitToken {
   readonly length: number;
   readonly own: boolean;
   readonly marks?: string;
+  /**
+   * The marks its writer, another client than the page's, wrote it with, where they differ from
+   * `marks`: read with each format item the page's own edit removed
+   * (`DeletionLog.removedFormats`) standing where it stood, since y-prosemirror's diff, deleting a
+   * letter by place, can delete an equal letter's item instead and leave the deleted letter's look
+   * on the one it keeps.
+   */
+  readonly wroteMarks?: string;
+}
+
+/** `token`'s look as its writer wrote it. */
+function wroteLook(token: UnitToken): string | undefined {
+  return token.wroteMarks ?? token.marks;
+}
+
+/** `token`'s look as its writer wrote it: a copy token's as the copy wrote it. */
+function copyLook(token: TargetToken): string | undefined {
+  return token.copyMarks ?? token.marks;
+}
+
+/**
+ * The look the alignment pairs `token` by: as its writer wrote it, or its live look where nothing
+ * readable tells the copy's (`TargetToken.known`), whose known keys alone would read as a look.
+ */
+function pairingLook(token: TargetToken): string | undefined {
+  return token.known === undefined ? copyLook(token) : token.marks;
 }
 
 /**
@@ -66,8 +92,9 @@ export interface TargetToken {
   readonly fresh: boolean;
   readonly marks?: string;
   /**
-   * Whether its writer wrote it before an item of its own already there: after its copy, where
-   * the replacer typed into the copy it had written.
+   * Whether its writer wrote it before an item of its own already there, or before another
+   * client's that the transaction brought: after its copy, where the replacer typed into the copy
+   * it had written.
    */
   readonly later?: boolean;
   /**
@@ -75,6 +102,13 @@ export interface TargetToken {
    * `marks`: a format item written later, or by another writer, sets marks on the copy by place.
    */
   readonly copyMarks?: string;
+  /**
+   * Where one of the replacer's fresh items before it came in collected: the keys a readable
+   * format item of hers set again since, the only ones whose value in the copy is known.
+   */
+  readonly known?: readonly string[];
+  /** Whether a live format item of another writer than the replacer sets a key of its look. */
+  readonly foreign?: boolean;
 }
 
 /**
@@ -111,12 +145,13 @@ export interface LoggedPlace {
 
 /**
  * A placed logged character that explained nothing, by its item, and the rule that refused it:
- * an equal character around its place, its window's count, or a window the copy's order does not
- * decide (`pairsInOrder`).
+ * an equal character around its place, its window's count, an equal token of the replacer's in
+ * its window whose look the copy wrote is not known (`TargetToken.known`), or a window the copy's
+ * order does not decide (`pairsInOrder`).
  */
 export interface Refusal {
   readonly id: ItemId;
-  readonly rule: "around" | "count" | "order";
+  readonly rule: "around" | "count" | "look" | "order";
 }
 
 /**
@@ -188,9 +223,15 @@ export interface UnitOrder {
  * with the logged one that explains it and
  * its index in `target`, and puts in `refused`, where given, each placed logged character that
  * explains nothing because a character around its place equals it, because its window's
- * candidates number otherwise than the logged characters sharing it, or because the copy's order
+ * candidates number otherwise than the logged characters sharing it, because an equal token of
+ * the replacer's there has a look the copy wrote that is not known, or because the copy's order
  * does not decide its window.
  * A candidate's marks are compared, exactly, as the copy wrote them (`TargetToken.copyMarks`).
+ * Where a window's one candidate and the equal letter the alignment matched at the window's
+ * bound beside it wear each other's look as the copy wrote it, live, the replacer's later typing
+ * swapped their looks by place (`swappedBound`): the one whose live look is the logged one is
+ * deleted, so each look stays where it stands, and the candidate becomes the kept letter's
+ * counterpart in `matches`.
  * Where a character of the replacer's own among the `members` between the window's matched
  * characters equals the logged one and follows an equal character, or one whose content is gone,
  * y-prosemirror's diff may have set her look on the copy of the logged character, so the window
@@ -292,12 +333,16 @@ export function explainLogged<Logged extends LoggedPlace>(
     const { content, marks } = character;
     const start = Math.max(lo, 0);
     const around = unit.slice(start, hi + 1);
-    const uncertain = around.some(
-      (token, at) =>
-        token.key === content &&
-        (token.marks === marks ||
-          (matches[start + at] >= 0 && target[matches[start + at]].marks !== token.marks))
-    );
+    // An equal letter in other marks that the alignment matched in its own look took no copy of
+    // the logged letter: were its look and that copy's swapped by y-prosemirror's diff, deleting
+    // the token left in the logged look leaves its look standing at that place, so the document
+    // reads the same.
+    const uncertain = around.some((token, at) => {
+      if (token.key !== content) return false;
+      const look = wroteLook(token);
+      const matched = matches[start + at];
+      return look === marks || (matched >= 0 && pairingLook(target[matched]) !== look);
+    });
     if (uncertain) {
       refused?.push({ id: character.id, rule: "around" });
       continue;
@@ -366,19 +411,95 @@ export function explainLogged<Logged extends LoggedPlace>(
       }
     }
     const candidates: number[] = [];
-    for (let at = from; at < to; at++) {
+    let unsure = false;
+    for (let at = from; at < to && !unsure; at++) {
       const token = target[at];
       if (used[at] === 1 || !token.live || !token.fresh || token.client !== replacer) continue;
       if (token.later === true || token.key !== content) continue;
-      if ((token.copyMarks ?? token.marks) === marks) candidates.push(at);
+      // Nothing readable tells its look in the copy: it may copy the logged character whatever its
+      // live look, so no token there is certainly the copy.
+      unsure = token.known !== undefined;
+      if (copyLook(token) === marks) candidates.push(at);
     }
-    if (candidates.length !== sharing.length) {
-      for (const { id } of sharing) refused?.push({ id, rule: "count" });
+    if (unsure || candidates.length !== sharing.length) {
+      const rule = unsure ? "look" : "count";
+      for (const { id } of sharing) refused?.push({ id, rule });
       continue;
+    }
+    if (candidates.length === 1) {
+      const [at] = candidates;
+      const bound = swappedBound(unit, target, replacer, at, window, matches, marks);
+      if (bound !== undefined) {
+        matches[bound.token] = at;
+        used[at] = 1;
+        explain(sharing[0], bound.at);
+        continue;
+      }
     }
     for (const [rank, at] of candidates.entries()) explain(sharing[rank], at);
   }
   return explained;
+}
+
+/**
+ * The unit token matched at a bound of `window` right beside its one candidate `at`, and that
+ * bound's target index, where the replacer's later typing swapped the two letters' looks by place:
+ * a letter typed beside equal ones has y-prosemirror's diff set the run's looks by place, so her
+ * copy of the logged letter can wear the kept one's look, and her copy of the kept one the logged
+ * look. Deleting the bound instead keeps every look where the document shows it. The swap must
+ * be proven, and nothing else may explain the crossed looks:
+ * - both are copies, live and of her copy, not letters she typed after it (`later`), so no letter
+ *   of her own typing is deleted;
+ * - the candidate's copy look is the logged look, the bound's is the kept unit letter's, and
+ *   their live looks are exactly crossed;
+ * - they stand side by side, equal in content, and are the only copies in their run of letters of
+ *   that content;
+ * - no live format item of another writer sets either live look (`TargetToken.foreign`), one
+ *   added in this transaction or one that stood before it, as in an element a promotion rewrote in
+ *   place: their live looks come from the replacer's format items alone.
+ * The kept letter is a unit token, so it was live in the page's unit. A format item this
+ * transaction deleted over either is not refused: 1262's swap needs the deletes her own diff makes
+ * of her copy's format items in the frame that writes it, and the page cannot tell them from
+ * another writer's. Since that writer could only delete, and deletes alone cross no two looks,
+ * only such deletes together with her own diff could fool this. Undefined otherwise.
+ */
+function swappedBound(
+  unit: readonly UnitToken[],
+  target: readonly TargetToken[],
+  replacer: number,
+  at: number,
+  window: { readonly left: number; readonly right: number },
+  matches: Int32Array,
+  marks: string
+): { readonly token: number; readonly at: number } | undefined {
+  const copy = (token: TargetToken) =>
+    token.live &&
+    token.fresh &&
+    token.client === replacer &&
+    token.later !== true &&
+    token.copyMarks !== undefined &&
+    token.known === undefined &&
+    token.foreign !== true;
+  const candidate = target[at];
+  if (!copy(candidate) || candidate.copyMarks !== marks) return undefined;
+  for (const token of [window.left, window.right]) {
+    if (token < 0 || token >= unit.length) continue;
+    const bound = matches[token];
+    if (bound !== at - 1 && bound !== at + 1) continue;
+    const kept = target[bound];
+    if (!copy(kept) || kept.key !== candidate.key || unit[token].key !== candidate.key) continue;
+    if (kept.copyMarks !== wroteLook(unit[token]) || kept.copyMarks === marks) continue;
+    if (kept.marks !== candidate.copyMarks || candidate.marks !== kept.copyMarks) continue;
+    let start = Math.min(at, bound);
+    while (start > 0 && target[start - 1].key === candidate.key) start--;
+    let copies = 0;
+    for (let each = start; each < target.length && target[each].key === candidate.key; each++) {
+      const other = target[each];
+      if (other.live && other.fresh && other.client === replacer && other.later !== true) copies++;
+    }
+    if (copies === 2) return { at: bound, token };
+  }
+  return undefined;
 }
 
 /**
@@ -447,8 +568,8 @@ function pairsInOrder(
 
 /**
  * Whether `token`'s marks as the copy wrote them (`TargetToken.copyMarks`) equal `marks`, every
- * format key holding the same value but those `unknown` names. Undefined `marks` match any.
- * `read` parses a marks string, as often as the caller lets it.
+ * format key holding the same value but those `unknown` names and those not `TargetToken.known`.
+ * Undefined `marks` match any. `read` parses a marks string, as often as the caller lets it.
  */
 function sameLook(
   token: TargetToken,
@@ -457,12 +578,13 @@ function sameLook(
   read: (marks: string) => Readonly<Record<string, unknown>>
 ): boolean {
   if (marks === undefined) return true;
-  const copied = token.copyMarks ?? token.marks ?? "{}";
-  if (unknown === undefined) return copied === marks;
+  const copied = copyLook(token) ?? "{}";
+  const { known } = token;
+  if (unknown === undefined && known === undefined) return copied === marks;
   const ours = read(copied);
   const theirs = read(marks);
   for (const name of new Set([...Object.keys(ours), ...Object.keys(theirs)])) {
-    if (unknown.includes(name)) continue;
+    if (unknown?.includes(name) === true || known?.includes(name) === false) continue;
     if (JSON.stringify(ours[name]) !== JSON.stringify(theirs[name])) return false;
   }
   return true;
@@ -668,13 +790,14 @@ const SCALE = 2 ** 24;
 /**
  * The longest common subsequence of `unit` and `target` by content, a wildcard matching any
  * character, scored in this order: the most matched characters; then the most matched
- * characters of other clients than the page's; then the fewest matched characters in other marks;
- * then the page's own characters matched with the lowest clocks; then the fewest characters
- * matched to a wildcard; then the replacer's characters matched with the lowest clocks. Among
- * equal alignments it matches each character as early in the unit as it can. Answers, for each
- * unit token, the index of the target token it is matched to, or -1. It computes every cell of
- * the table: the planner hands it an element whose `(unit.length + 1) * (target.length + 1)`
- * entries are within `ALIGNMENT_BOUND`.
+ * characters of other clients than the page's; then the fewest matched characters in other marks,
+ * each compared as its writer wrote it (`wroteLook`, `pairingLook`), since y-prosemirror's diff sets
+ * looks by place on either side; then the page's own characters matched with the lowest clocks;
+ * then the fewest characters matched to a wildcard; then the replacer's characters matched with
+ * the lowest clocks. Among equal alignments it matches each character as early in the unit as it
+ * can. Answers, for each unit token, the index of the target token it is matched to, or -1. It
+ * computes every cell of the table: the planner hands it an element whose
+ * `(unit.length + 1) * (target.length + 1)` entries are within `ALIGNMENT_BOUND`.
  */
 export function alignTokens(
   unit: readonly UnitToken[],
@@ -709,8 +832,8 @@ function marksOf(unit: readonly UnitToken[], target: readonly TargetToken[]): Ma
     return id;
   };
   return {
-    target: Int32Array.from(target, ({ marks }) => idOf(marks)),
-    unit: Int32Array.from(unit, ({ marks }) => idOf(marks)),
+    target: Int32Array.from(target, (token) => idOf(pairingLook(token))),
+    unit: Int32Array.from(unit, (token) => idOf(wroteLook(token))),
   };
 }
 

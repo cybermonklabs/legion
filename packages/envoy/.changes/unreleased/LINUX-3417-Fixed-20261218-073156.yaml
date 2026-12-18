@@ -1,0 +1,19 @@
+kind: Fixed
+body: |-
+  An API edit now reaches the browsers on the Dispatch process that made it after every edit it was
+  made over, and before any edit the other process stores after it.
+  Before, an API edit could reach a browser ahead of an edit it was made over: one the process had
+  not yet taken in from the other process, was still sending to its browsers, or had not yet read
+  because it was still loading the document. An edit the other process stored just after the API
+  edit could also reach a browser first. The browser's editor then held the API edit without the
+  text it changed, and an editor carrying text a person typed through a structural edit (a Tab, a
+  move, a list-type change) could delete another person's letter.
+  When the process cannot take in the edits it lacks within 10 seconds, the API edit is still saved
+  and answered as made, with `lost_ops` null, and the document's browsers reconnect and load it
+  again. A client that hangs up after its edit is saved changes none of this.
+  Two cases remain: a person's keystroke, a block-ID repair or the removal of an expired mark can
+  still reach a browser before an edit the process has taken in and not yet sent, and two edits
+  can still reach a browser in another order than the document took them in.
+time: 2026-12-18T07:31:56Z
+custom:
+    Issue: LINUX-3417

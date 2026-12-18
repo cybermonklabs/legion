@@ -33,9 +33,11 @@
  *  catch-up the carry needs; for the fresh character, the page's delete of the other writer's fresh
  *  character, within 60 s of its own deliberate delete; for a paste, the page's delete of the
  *  paste, within those 60 s, and no element left with that block id; for the fallback, one warning
- *  of the page naming the two lengths. A row of a carry that deletes nothing, and of a page's own
- *  delete, runs with `witnessRow`'s own assertions and requires no deliberate-delete action of
- *  pages whose SDKs tracked their view. Every row attaches what it saw
+ *  of the page naming the two lengths. A row of a fresh character the page keeps (`kept`) requires
+ *  the same frames as the fresh character's, the page's take of them within the 60 s, no delete of
+ *  that character and no deliberate-delete action. A row of a carry that deletes nothing, and of a
+ *  page's own delete, runs with `witnessRow`'s own assertions and requires no deliberate-delete
+ *  action of pages whose SDKs tracked their view. Every row attaches what it saw
  *  (`deliberate-delete-report.json`) beside the witness record. */
 
 import { ISSUE_PATH } from "../../web/src/app-route-paths";
@@ -308,7 +310,10 @@ function caseEvidence(
     } else {
       const deleted = sentAfter.find(({ update }) => deletesItem(update, character));
       compensatedAt = deleted?.entry.at;
-      if (deleted === undefined) {
+      if (report.kept === true && deleted !== undefined) {
+        failures.push(`${own} deleted ${other}'s fresh ${character.text}, which it keeps`);
+      }
+      if (report.kept !== true && deleted === undefined) {
         failures.push(`${own} sent no delete of ${other}'s fresh ${character.text}`);
       }
     }
@@ -345,8 +350,14 @@ function caseEvidence(
 
   // The 60 s from the page's deliberate delete to the remote edit its log answers.
   // An outgoing compensation or a warning proves delivery already happened. Its timestamp is a
-  // conservative upper bound on delivery, rather than the earlier time a frame was queued.
-  const delivered = compensatedAt ?? fallbackAt;
+  // conservative upper bound on delivery, rather than the earlier time a frame was queued. A page
+  // that keeps the fresh character writes nothing in answer, so the frame it took of the step, or
+  // the release of its held frames where that came later, bounds the delivery instead.
+  const taken =
+    report.kept === true && took !== undefined
+      ? Math.max(took.entry.at, deliveredAt(record, own) ?? took.entry.at)
+      : undefined;
+  const delivered = compensatedAt ?? fallbackAt ?? taken;
   facts.compensatingDeleteAt = compensatedAt ?? null;
   const deliberate = witnessCase.before?.find(
     (step) => step.writer === own && step.deletes.words.length > 0
@@ -633,9 +644,9 @@ async function attachEvidence(testInfo: TestInfo, evidence: unknown): Promise<vo
   });
 }
 
-/** Runs `run`, which reports, with the pages' RUM tracking as `tracking` says, and holds it to the
- *  document, the frames of its case, each watched page's flush and the actions the receiver
- *  kept. */
+/** Runs `run`, which reports or keeps (`ReportExpectation.kept`), with the pages' RUM tracking as
+ *  `tracking` says, and holds it to the document, the frames of its case, each watched page's
+ *  flush and the actions the receiver kept. */
 export async function reportRow(
   fixtures: { readonly browser: Browser; readonly testInfo: TestInfo },
   run: ReportRun,
@@ -700,7 +711,7 @@ export async function reportRow(
           };
     const wanted: ActionsWanted = {
       build: entryChunkOf(webDistOf(watch.process)),
-      count: tracking === "on" ? 1 : 0,
+      count: tracking === "on" && report.kept !== true ? 1 : 0,
       fields,
       login: watch.login,
       ...forbiddenOf(run.case, record),

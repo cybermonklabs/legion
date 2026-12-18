@@ -2,23 +2,33 @@
  *  read in headless Chromium.
  *
  *  It times one full alignment at the alignment's size bound (999 by 999 and 9 by 99,999 tokens,
- *  1,000,000 entries each) and the band's attempts up to its cell limit on two independent random
- *  texts (1,000 by 1,000 and 600 by 1,800 tokens), each 15 times after one run it does not time,
- *  and the fallback's whole `planCarry` on a 1,048,000-character item, the largest element a
- *  server write makes, 7 times. The page side is `CARRY_TIMING_PAGE` of
- *  `@legion/proof-editor/testing`, which this bundles in memory with `Bun.build`.
+ *  1,000,000 entries each), the band's attempts up to its cell limit on two independent random
+ *  texts (1,000 by 1,000 and 600 by 1,800 tokens), and `explainLogged` alone on an item of 999
+ *  letters, one of which the page deleted deliberately beside an equal one, so it places it by the
+ *  unique embedding of the copy into the item's 999 members, a table of 1,000,000 entries; each
+ *  15 times after one run it does not time. It times three whole `planCarry` cases 7 times each:
+ *  that 999-letter item, whose alignment's 999,000 entries the embedding's table follows; and the
+ *  fallback on a 1,048,000-character item, the largest element a server write makes, where the
+ *  page typed KEPT, and again where it typed 1,000 letters under the authorship mark, each of
+ *  which the plan looks for among the update's spare characters. The page side is
+ *  `CARRY_TIMING_PAGE` of `@legion/proof-editor/testing`, which this bundles in memory with
+ *  `Bun.build`.
  *
  *  Who runs it: a builds-linux Job of the class its gates are set for (gVisor, 4 CPUs requested
- *  and 8 as the limit, 8 GiB, the Chromium of `@playwright/test` 1.64, 156.0.8078.4). Never CI or
- *  an issue pod: the load other work puts on those machines would read as the carry's.
+ *  and 8 as the limit, 8 GiB, an e2-standard node, the Chromium of `@playwright/test` 1.64,
+ *  156.0.8078.4). Never CI or an issue pod: the load other work puts on those machines would read
+ *  as the carry's. The Job hands its pod's node name in as `CARRY_TIMING_NODE`, from
+ *  `spec.nodeName` through the downward API, since the spot class it runs in also makes e2-highmem
+ *  nodes and no node selector that admission takes tells the two apart. On a node of another type,
+ *  or with no name, it times nothing: it prints `CARRY-TIMING not run: …` on stderr and exits 2.
  *
  *  It prints one line, `CARRY-TIMING <json>`: each case with its sizes, each run's time, the
- *  median and the slowest, in milliseconds, and its gate; the browser and its version;
- *  `navigator.hardwareConcurrency`; and the user agent. It exits 1, naming on stderr each case
- *  whose median is over its gate (50 ms for each alignment and band case, 1,000 ms for the
- *  fallback) or whose slowest run is over 1.5 times it, and 0 otherwise. A page that throws, as
- *  it does for a case that did not run as the row needs, fails the run before the line. It writes
- *  nothing.
+ *  median and the slowest, in milliseconds, and its gate; the node's name and type; the browser
+ *  and its version; `navigator.hardwareConcurrency`; and the user agent. It exits 1, naming on
+ *  stderr each case whose median is over its gate (50 ms for each alignment, band and embedding
+ *  case, 1,000 ms for each whole `planCarry`) or whose slowest run is over 1.5 times it, and 0
+ *  otherwise. A page that throws, as it does for a case that did not run as the row needs, fails
+ *  the run before the line. It writes nothing.
  */
 import { CARRY_TIMING_PAGE, type CarryTimingPage } from "@legion/proof-editor/testing";
 import { chromium } from "@playwright/test";
@@ -30,20 +40,40 @@ const ALIGNMENTS = [
   { alignment: "band", m: 1_000, n: 1_000 },
   { alignment: "band", m: 600, n: 1_800 },
 ] as const;
-/** The timed runs of each alignment case, each after one run it does not time, and of the
- *  fallback, which times every run: odd counts, so the middle run is the median. */
+/** The timed runs of each alignment and embedding case, each after one run it does not time, and
+ *  of each whole `planCarry`, which times every run: odd counts, so the middle run is the median. */
 export const ALIGNMENT_RUNS = 15;
+export const PLAN_RUNS = 7;
+
+/** The letters of the item at the bound whose deleted letter the evidence path places: its
+ *  embedding's (999 + 1)² entries are the alignment's bound. */
+const EVIDENCE_LETTERS = 999;
 
 const FALLBACK_CHARACTERS = 1_048_000;
-export const FALLBACK_RUNS = 7;
+/** The fallback cases: the page's KEPT, and its letters under the authorship mark. */
+const FALLBACKS = [
+  { authored: undefined, name: "fallback" },
+  { authored: 1_000, name: "fallback with 1000 authored letters" },
+] as const;
 
 /** The most a case's median run may take, in milliseconds: the carry's own speed. */
 export const ALIGNMENT_GATE_MS = 50;
-export const FALLBACK_GATE_MS = 1_000;
+export const PLAN_GATE_MS = 1_000;
 
 /** The most a case's slowest run may take, as a multiple of its gate: a few runs that other load
  *  on the node slowed pass while the median holds, and none of them may pass 1.5 times the gate. */
 const SLOWEST_PER_GATE = 1.5;
+
+/** The node type the gates are set for, as `nodeType` reads it. */
+export const NODE_TYPE = "e2-standard";
+
+/** The machine type a GKE node's name holds, as far as the name keeps it: GKE names a node of a
+ *  node pool it made itself `gk3-<cluster>-nap-<machine type>-<hash>-<suffix>`, the machine type
+ *  cut to fit, so its family and series stay whole (`e2-standard` of e2-standard-32) while its
+ *  size may not. Undefined for any other name. */
+export function nodeType(node: string): string | undefined {
+  return /-nap-([a-z][a-z0-9]*-[a-z]+)-/.exec(node)?.[1];
+}
 
 /** A statistic of a case that is over its bound: the median or the slowest run, its time
  *  unrounded, and the bound. */
@@ -96,6 +126,14 @@ export function caseTiming(
 }
 
 if (import.meta.main) {
+  const nodeName = process.env.CARRY_TIMING_NODE ?? "";
+  const node = { name: nodeName, type: nodeType(nodeName) ?? null };
+  if (node.type !== NODE_TYPE) {
+    console.error(
+      `CARRY-TIMING not run: node "${nodeName}" is of type ${node.type ?? "unknown"}, not ${NODE_TYPE}`
+    );
+    process.exit(2);
+  }
   // Bun.build rejects, with the bundler's messages, where the page does not bundle. It defines
   // NODE_ENV as the app's build does: a module that reads it would find no `process` in a browser.
   // The bundle is an IIFE, since the page adds it as a classic script.
@@ -111,8 +149,9 @@ if (import.meta.main) {
   try {
     const page = await browser.newPage();
     await page.addScriptTag({ content: script });
+    // In each call below, one answer is the row: the page times every run inside the call and
+    // keeps nothing after.
     for (const { alignment, m, n } of ALIGNMENTS) {
-      // One answer is the row: the page times every run inside this call and keeps nothing after.
       const times = await page.evaluate(
         (input) => {
           const { carryTiming } = globalThis as unknown as CarryTimingPage;
@@ -123,21 +162,53 @@ if (import.meta.main) {
       const sizes = { entries: (m + 1) * (n + 1), target: n, unit: m };
       cases.push(caseTiming(`${alignment} ${m} by ${n}`, sizes, ALIGNMENT_GATE_MS, times));
     }
-    // One answer is the row: the page times every run inside this call and keeps nothing after.
-    const { times, tokens } = await page.evaluate(
+    const letters = EVIDENCE_LETTERS;
+    const evidenceSizes = {
+      embedding_entries: (letters + 1) * (letters + 1),
+      entries: letters * (letters + 1),
+      members: letters,
+      target: letters,
+      unit: letters - 1,
+    };
+    const embedding = await page.evaluate(
       (input) => {
         const { carryTiming } = globalThis as unknown as CarryTimingPage;
-        return carryTiming.fallback(input.characters, input.runs);
+        return carryTiming.embedding(input.letters, input.runs);
       },
-      { characters: FALLBACK_CHARACTERS, runs: FALLBACK_RUNS }
+      { letters, runs: ALIGNMENT_RUNS }
     );
-    const sizes = { characters: FALLBACK_CHARACTERS, target: tokens[1], unit: tokens[0] };
-    cases.push(caseTiming("fallback", sizes, FALLBACK_GATE_MS, times));
+    const embeddingName = `embedding ${letters} by ${letters}`;
+    cases.push(caseTiming(embeddingName, evidenceSizes, ALIGNMENT_GATE_MS, embedding));
+    const evidence = await page.evaluate(
+      (input) => {
+        const { carryTiming } = globalThis as unknown as CarryTimingPage;
+        return carryTiming.evidence(input.letters, input.runs);
+      },
+      { letters, runs: PLAN_RUNS }
+    );
+    const evidenceName = `evidence ${letters - 1} by ${letters}`;
+    cases.push(caseTiming(evidenceName, evidenceSizes, PLAN_GATE_MS, evidence));
+    for (const { authored, name } of FALLBACKS) {
+      const { times, tokens } = await page.evaluate(
+        (input) => {
+          const { carryTiming } = globalThis as unknown as CarryTimingPage;
+          return carryTiming.fallback(input.characters, input.runs, input.authored);
+        },
+        { authored, characters: FALLBACK_CHARACTERS, runs: PLAN_RUNS }
+      );
+      const sizes = {
+        ...(authored === undefined ? {} : { authored }),
+        characters: FALLBACK_CHARACTERS,
+        target: tokens[1],
+        unit: tokens[0],
+      };
+      cases.push(caseTiming(name, sizes, PLAN_GATE_MS, times));
+    }
     const machine = await page.evaluate(() => ({
       hardwareConcurrency: navigator.hardwareConcurrency,
       userAgent: navigator.userAgent,
     }));
-    const line = { browser: `chromium ${browser.version()}`, ...machine, cases };
+    const line = { browser: `chromium ${browser.version()}`, ...machine, cases, node };
     console.log(`CARRY-TIMING ${JSON.stringify(line)}`);
   } finally {
     await browser.close();

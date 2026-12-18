@@ -29,6 +29,35 @@ bun_test(
     git_index = True,
 )
 
+# The collab file's generator of other writers' typing beside a structural edit, at 1,500 seeds:
+# :bun_test runs its first 60, and the merge group runs all of them before each merge. Pull
+# requests leave it out by its tag. Its script is bun test itself, with the package script's
+# timeout and preload, since that script names every test directory.
+bun_test(
+    name = "bun_test_structural_carry_sweep",
+    timeout = "long",
+    srcs = ["tests/structural-carry-collab.test.ts"],
+    bun_args = [
+        "--timeout",
+        "47000",
+        "--preload",
+        "@legion/test-fixtures/row-deadline",
+        "tests/structural-carry-collab.test.ts",
+        "-t",
+        "generated: other writers type beside",
+    ],
+    data = glob(
+        ["**"],
+        exclude = ["**/*.test.ts"],
+    ) + [
+        "//packages/contracts:srcs",
+        "//packages/test-fixtures:srcs",
+    ],
+    env = {"STRUCTURAL_CARRY_SEEDS": "1500"},
+    script = None,
+    tags = ["merge-group-placement"],
+)
+
 # Job test-arm64: the package's typecheck (`bun run typecheck`: contracts' gen-api.ts, then tsc over
 # tsconfig.json, which takes src/, tests/ and scripts/).
 bun_script_test(
