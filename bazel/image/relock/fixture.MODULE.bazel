@@ -1,0 +1,11 @@
+"""The relock trial's PGDG row: postgresql-common one build behind the newest the archive lists."""
+
+http_archive = use_repo_rule("@bazel_tools//tools/build_defs/repo:http.bzl", "http_archive")
+
+http_archive(
+    name = "relock_fixture_postgresql_common",
+    build_file_content = 'exports_files(["control.tar.xz", "data.tar.xz"])',
+    sha256 = "72e74cc5d9474be7b87bb512df049d3c6364ce6a8ec3a77e388f349728e9b944",
+    type = "deb",
+    urls = ["https://apt-archive.postgresql.org/pub/repos/apt/pool/main/p/postgresql-common/postgresql-common_295.pgdg13+1_all.deb"],
+)
