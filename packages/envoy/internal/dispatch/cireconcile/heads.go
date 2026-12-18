@@ -121,17 +121,12 @@ func (h pullHead) repository() string {
 const errTooManyPages = githubapp.PageLimitError(maxPages)
 
 // headAnswer is what GitHub answered for one head read whole: its check runs and check suites,
-// and its commit statuses where the read took them and GitHub answered them. What takeUpHead
-// stamps a head by reads the answer through three questions: whether it names the head's pull
-// request in the repository the pass read (namesPull: a run or a suite listing that pull request
-// with that base repository, or a suite on refs/pull/<number>/head), whether it holds nothing at
-// all (empty: no run, no suite and no status), and whether a status it holds is pending (pending).
+// and its commit statuses where the read took them and GitHub answered them.
 type headAnswer struct {
 	runs     []github.CheckRun
 	suites   []github.CheckSuite
 	statuses []github.RepoStatus
-	// statusesUnread says the token holds Commit statuses and the status listing failed, so
-	// statuses is nil though GitHub may hold some (readWhole, statusesUnread).
+
 	statusesUnread bool
 }
 

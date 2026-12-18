@@ -135,7 +135,6 @@ start_ci_listener() {
     fail_with_log setup "start the GitHub webhook listener" "its line names no address: $line" "$work/listener.log"
   listener_url="http://${BASH_REMATCH[1]}"
   readonly listener_url
-  # Each try is bounded by a second, and the tries end 30 s after the listening line.
   healthy_by=$((SECONDS + 30))
   until curl -sS --max-time 1 "$listener_url/healthz" 2>/dev/null | grep -q '"status":"healthy"'; do
     kill -0 "$pid" 2>/dev/null || fail_with_log setup "the GitHub webhook listener answers healthy" "the listener stopped" "$work/listener.log"

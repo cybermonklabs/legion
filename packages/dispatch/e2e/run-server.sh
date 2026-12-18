@@ -483,11 +483,7 @@ if [ -n "${DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL:-}" ]; then
 fi
 
 # How often the CI reconcile pass runs, and whether its loop ticks at startup, read before the sweep
-# below and passed under the same DISPATCH_TEST_HOOKS=1. Unset is the server's own five minutes
-# (cireconcile.Interval) and a first tick one interval after startup, longer than any row's window,
-# so nothing changes for a caller that does not ask. A driver of the CI reconcile
-# (acceptance/ci-reconcile-reads.sh) sets both: DISPATCH_TEST_CI_RECONCILE_INTERVAL to a short
-# period and DISPATCH_TEST_CI_RECONCILE_AT_START=1, so its passes run inside its window.
+# below and passed under the same DISPATCH_TEST_HOOKS=1.
 ci_reconcile_env=()
 for name in DISPATCH_TEST_CI_RECONCILE_INTERVAL DISPATCH_TEST_CI_RECONCILE_AT_START; do
   if [ -n "${!name:-}" ]; then

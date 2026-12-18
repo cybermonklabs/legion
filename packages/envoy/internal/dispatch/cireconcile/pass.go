@@ -186,17 +186,13 @@ func (r *Reconciler) stampAnswered(ctx context.Context, writer Writer, head unre
 	if ctx.Err() != nil {
 		return pgtype.Timestamptz{}, false
 	}
-	var exists bool
-	var created time.Time
-	if owner, name, named := r.recordName(head); named {
-		var err error
-		if exists, created, err = writer.HasRecord(ctx, owner, name, strconv.Itoa(head.number), head.sha); err != nil {
-			if ctx.Err() == nil {
-				r.Logger.Warn("ci reconcile did not read whether the CI bucket holds a record of a head its read answered",
-					"repository", head.repo, "pr", head.number, "sha", head.sha, "error", err)
-			}
-			return pgtype.Timestamptz{}, false
+	exists, created, err := r.probeRecord(ctx, writer, head, false)
+	if err != nil {
+		if ctx.Err() == nil {
+			r.Logger.Warn("ci reconcile did not read whether the CI bucket holds a record of a head its read answered",
+				"repository", head.repo, "pr", head.number, "sha", head.sha, "error", err)
 		}
+		return pgtype.Timestamptz{}, false
 	}
 	// deadline is the record's expiry, or infinity where the bucket keeps records for ever, and null
 	// where the row's deadline is the database's now() plus age.
@@ -218,7 +214,7 @@ func (r *Reconciler) stampAnswered(ctx context.Context, writer Writer, head unre
 			return pgtype.Timestamptz{}, false
 		}
 	}
-	err := r.Pool.QueryRow(ctx, `
+	err = r.Pool.QueryRow(ctx, `
 		update pull_request_heads
 		set ci_read_sha = $3,
 		    ci_record_expires_at = greatest(ci_record_expires_at,
@@ -337,16 +333,10 @@ func (r *Reconciler) forgetGivenUp(now time.Time) {
 }
 
 // leftUnstamped is every way out of takeUpHead but a give-up that leaves head unstamped, and the
-// end of a pass for each head whose record had expired that it did not reach
-// (checkExpired): a read that failed or that a rate limit stopped, a write of what GitHub answered
-// that did not land, and a read whose record carries nothing after it and whose answer the pass
-// does not stamp the head by (takeUpHead): beside the older listener, GitHub's answer empty or one
-// the record held already, and beside a listener that marks records, an answer that names no pull
-// request of the repository read, or one whose read was not whole, holds a pending status or left
-// a record waiting on an end. Beside a listener that marks records, an empty answer of a whole
-// read is stamped (stampAnswered), with the mark below, its deadline the database's now() plus the
-// bucket's MaxAge (infinity where the bucket keeps records for ever), and does not come here
-// unless that stamp wrote nothing. It asks the bucket whether it holds a record of the head at all
+// end of a pass for each head whose record had expired that it did not reach (checkExpired): a
+// read that failed or that a rate limit stopped, a write of what GitHub answered that did not
+// land, and a read whose record carries nothing after it and whose answer the pass does not stamp
+// the head by (takeUpHead). It asks the bucket whether it holds a record of the head at all
 // (HasRecord, under recordName). Where it does, the row's deadline moves to that record's expiry
 // (keepExpiry): the record's own writes mark the issues that hold its pull request (delivery's
 // settlement intake and record watch). Where it does not, and the row that wins across the case
@@ -906,18 +896,13 @@ func (r *Reconciler) takeUp(ctx context.Context, writer Writer, heads []unreadHe
 // stamped or left by the record after the read, as every head read is. A read whose writes all
 // landed and repaired the head's record is named at INFO (noteRepair). A head whose records still
 // carry nothing after its read is stamped from the read's answer where that answer shows later CI
-// reaching the head without a read of the pass, named at INFO: beside a listener that marks
-// records, with no verify stop read before the read or after its writes, where the record under
-// the writes' key waits on no end, the read was whole (no failed status listing), no status GitHub
-// answered is pending, and GitHub's answer names the head's pull request in the repository read
-// (headAnswer.namesPull) or holds nothing at all (headAnswer.empty). That stamp's deadline is the
-// record's expiry, or where the bucket holds no record the database's now() plus the bucket's
-// MaxAge, infinity where the bucket keeps records for ever (stampAnswered). Any other such head is
-// left unread to read again, a stamped one among them (leaveUnread): after a wait, named at INFO,
-// beside a listener that marks records, and in the round, named by no line of its own, beside the
-// older listener, where such heads are some hundreds a pass. A refused verify-stop clear instead
-// leaves the head with no wait, so the next pass reads it again. It answers the rate limit that
-// ended the pass at this head, which leaves the head as it was, and nil for every other outcome.
+// reaching the head without a read of the pass, named at INFO, beside a listener that marks
+// records (stampAnswered). Any other such head is left unread to read again, a stamped one among
+// them (leaveUnread): after a wait, named at INFO, beside a listener that marks records, and in
+// the round, named by no line of its own, beside the older listener, where such heads are some
+// hundreds a pass. A refused verify-stop clear instead leaves the head with no wait, so the next
+// pass reads it again. It answers the rate limit that ended the pass at this head, which leaves the
+// head as it was, and nil for every other outcome.
 //
 // The head is read from GitHub, and what GitHub answered written, only while it is still the head
 // of its open pull request by the row that wins across the case spellings of its repository
@@ -1074,31 +1059,24 @@ func (r *Reconciler) takeUpHead(ctx context.Context, writer Writer, head unreadH
 		}
 	}
 	// The head is stamped once its records carry it on by itself (cistore's CarriesHead), which
-	// the bucket decides and keeps across a restart. A head whose records carry nothing is stamped
-	// too, beside a listener that marks records, where the read was whole and its own answer shows
-	// later CI reaching the head with no read of the pass: no verify stop was read before the read,
-	// the record under the writes' key, read after the look below, holds no stop and waits on no
-	// end, no status GitHub answered is pending, and the answer names the head's pull request in
-	// the repository read (namesPull), so the listener's webhooks of that repository bring the
-	// head's later check runs, or GitHub answered nothing at all (empty). Its deadline is when the
-	// pass reads it again (stampAnswered). A stop is the stop machinery's to end (reactivateHead),
-	// at a take-up that reads it before the read; that record's read comes after the look, so it
-	// sees any stop the look saw.
-	// Otherwise the head is left unread for the pass to read again (waits.go), and a stamp a pass
-	// wrote before, at a read whose records carried the head, is cleared: nothing else reads such a
-	// head again beside a listener that marks records.
+	// the bucket decides and keeps across a restart.
 	last, carried, ok := r.carriesHead(writer, pull.owner, pull.repo, number, head, c)
 	if !ok {
 		return nil
 	}
 	candidate := !carried && c.marks && !first.Stopped
-	// after is the record under the writes' key once they landed (cistore's ReadHead), read where
-	// a write changed it and before was read, for the repair line, and where the head is a
-	// candidate for a stamp from its answer, whether that record waits on an end: a read that fails
-	// names no repair and stamps nothing.
+	var how string
+	if candidate && !answer.statusesUnread && !answer.pending() {
+		switch {
+		case answer.namesPull(pull.owner, pull.repo, head.number):
+			how = "names_pull_request"
+		case answer.empty():
+			how = "empty"
+		}
+	}
 	var after headRecord
 	afterRead := false
-	if (changed && judged) || candidate {
+	if (changed && judged) || how != "" {
 		var err error
 		if after, err = writer.ReadHead(pull.owner, pull.repo, number, head.sha); err == nil {
 			afterRead = true
@@ -1107,23 +1085,17 @@ func (r *Reconciler) takeUpHead(ctx context.Context, writer Writer, head unreadH
 			}
 		}
 	}
-	if candidate && afterRead && !after.WaitsOnAnEnd() && !answer.statusesUnread && !answer.pending() && !after.Stopped {
-		var how string
-		switch {
-		case answer.namesPull(pull.owner, pull.repo, head.number):
-			how = "names_pull_request"
-		case answer.empty():
-			how = "empty"
-		}
-		if how != "" {
-			if expires, stamped := r.stampAnswered(ctx, writer, head); stamped {
-				c.answered++
-				r.Logger.Info("ci reconcile stamped a head from its read",
-					"repository", head.repo, "pr", head.number, "sha", head.sha, "answer", how, "expires", deadlineText(expires))
-				return nil
-			}
+	if how != "" && afterRead && !after.WaitsOnAnEnd() && !after.Stopped {
+		if expires, stamped := r.stampAnswered(ctx, writer, head); stamped {
+			c.answered++
+			r.Logger.Info("ci reconcile stamped a head from its read",
+				"repository", head.repo, "pr", head.number, "sha", head.sha, "answer", how, "expires", deadlineText(expires))
+			return nil
 		}
 	}
+	// Otherwise the head is left unread for the pass to read again (waits.go), and a stamp a pass
+	// wrote before, at a read whose records carried the head, is cleared: nothing else reads such a
+	// head again beside a listener that marks records.
 	if !carried {
 		c.waiting++
 		if head.stamped {
@@ -1144,8 +1116,6 @@ func (r *Reconciler) takeUpHead(ctx context.Context, writer Writer, head unreadH
 	return nil
 }
 
-// deadlineText is a row's deadline (ci_record_expires_at) as a line names it: RFC 3339 in UTC, or
-// infinity where the bucket keeps records for ever.
 func deadlineText(at pgtype.Timestamptz) string {
 	if at.InfinityModifier == pgtype.Infinity {
 		return "infinity"

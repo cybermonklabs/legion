@@ -1334,9 +1334,6 @@ const fake = {
       });
     }
 
-    // A commit's check suites, which every head read of Dispatch's CI reconcile lists after its
-    // check runs. It must match before the bare `commits/{ref}` route below. An unknown
-    // repository answers 404, as the check-runs read does.
     const checkSuites = url.pathname.match(
       /^\/repos\/([^/]+)\/([^/]+)\/commits\/([^/]+)\/check-suites$/
     );
