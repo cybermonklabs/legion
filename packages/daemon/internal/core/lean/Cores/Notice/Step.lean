@@ -49,6 +49,13 @@ def sendTo (x : Notice) : List Effect :=
 def startFor (s : State) (x : Notice) : List Effect :=
   if (holderOf s x.target).startable then [.start x.id x.target] else []
 
+/-- `x` gone on to the controller now: its next publish, there. -/
+def toController (s : State) (x : Notice) : Notice :=
+  { x with escalated := true, attempts := x.attempts + 1, sent := s.now }
+
+/-- `x`'s next publish, at the same target and under the same keep. -/
+def bump (x : Notice) : Notice := { x with attempts := x.attempts + 1 }
+
 /-- `x` leaves its current target: an upgrade notice onto its issue with one alert; a plain notice
 at the controller into the outage item; a plain notice at its recipient to the controller, when the
 controller takes it, else into the outage item. A notice that goes to the controller starts the
@@ -59,17 +66,15 @@ def moveOn (l : Limits) (s : State) (x : Notice) : Option Notice × List Effect 
   | .plain, .controller => (none, [.outage x.id])
   | .plain, .role _ =>
     if s.controller.takes then
-      let y := { x with escalated := true, attempts := x.attempts + 1, sent := s.now }
-      let effs := sendTo y ++ startFor s y
-      if y.sent + l.keep ≤ s.now then (none, effs ++ [.outage x.id]) else (some y, effs)
+      if s.now + l.keep ≤ s.now then
+        (none, sendTo (toController s x) ++ startFor s (toController s x) ++ [.outage x.id])
+      else (some (toController s x), sendTo (toController s x) ++ startFor s (toController s x))
     else (none, [.outage x.id])
 
 /-- The next publish of `x` to its current target, or its move on where the target does not take
 it. The target's keep is not moved: `sent` stays. -/
 def publish (l : Limits) (s : State) (x : Notice) : Option Notice × List Effect :=
-  if canSend s x then
-    let y := { x with attempts := x.attempts + 1 }
-    (some y, sendTo y ++ startFor s y)
+  if canSend s x then (some (bump x), sendTo (bump x) ++ startFor s (bump x))
   else moveOn l s x
 
 /-- `x` must leave its current target: the target does not take it, or its keep there ended. -/
@@ -106,13 +111,21 @@ def update (n : Id) (o : Option Notice) : List Notice → List Notice
   | [] => []
   | x :: xs => if x.id = n then o.toList ++ xs else x :: update n o xs
 
-/-- `f` on each notice in turn: the notices it keeps, in order, and its effects, in order. -/
-def sweep (f : Notice → Option Notice × List Effect) : List Notice → List Notice × List Effect
-  | [] => ([], [])
-  | x :: xs =>
-    let (o, effs) := f x
-    let (ys, rest) := sweep f xs
-    (o.toList ++ ys, effs ++ rest)
+/-- `f` on each notice in turn: the notices it keeps, in order. -/
+def sweepNotices (f : Notice → Option Notice × List Effect) (xs : List Notice) : List Notice :=
+  xs.flatMap fun x => (f x).1.toList
+
+/-- `f` on each notice in turn: its effects, in order. -/
+def sweepEffects (f : Notice → Option Notice × List Effect) (xs : List Notice) : List Effect :=
+  xs.flatMap fun x => (f x).2
+
+/-- The notice a raise creates: now, with no publish. -/
+def fresh (s : State) (n : Id) (t : Target) (k : Kind) : Notice := ⟨n, t, k, s.now, 0, false, s.now⟩
+
+/-- The starts a holder event asks: one for each notice that waits at `t`, where `h` is startable. -/
+def holderStarts (ns : List Notice) (t : Target) (h : Holder) : List Effect :=
+  if h.startable then ns.filterMap fun x => if x.target = t then some (.start x.id t) else none
+  else []
 
 /-- The event's own change. A raise of an id the core holds changes nothing; a new notice is
 created now, with no publish, and given to the raise rule. A result answers the notice's current
@@ -121,30 +134,26 @@ start for each notice that waits at a target made startable. -/
 def Rules.apply (R : Rules) (l : Limits) (s : State) : Event → State × List Effect
   | .raise n t k _ =>
     if (find n s.notices).isSome then (s, [])
-    else
-      let (o, effs) := R.raise l s ⟨n, t, k, s.now, 0, false, s.now⟩
-      ({ s with notices := s.notices ++ o.toList }, effs)
+    else ({ s with notices := s.notices ++ (R.raise l s (fresh s n t k)).1.toList },
+      (R.raise l s (fresh s n t k)).2)
   | .result n a o _ =>
     match find n s.notices with
     | some x =>
       if x.attempts = a then
-        let (o', effs) := R.result l s x o
-        ({ s with notices := update n o' s.notices }, effs)
+        ({ s with notices := update n (R.result l s x o).1 s.notices }, (R.result l s x o).2)
       else (s, [])
     | none => (s, [])
-  | .holder t h _ =>
-    let s' := setHolder s t h
-    (s', if h.startable then
-        s'.notices.filterMap fun x => if x.target = t then some (.start x.id t) else none
-      else [])
+  | .holder t h _ => (setHolder s t h, holderStarts s.notices t h)
   | .tick _ => (s, [])
+
+/-- The state the event sees: the clock set to its runner time where that is later. -/
+def clocked (s : State) (e : Event) : State := { s with now := max s.now e.time }
 
 /-- One step: the clock, the event, then every notice settled. -/
 def Rules.step (R : Rules) (l : Limits) (s : State) (e : Event) : State × List Effect :=
-  let s₁ := { s with now := max s.now e.time }
-  let (s₂, effs) := R.apply l s₁ e
-  let (ns, effs') := sweep (R.settle l s₂) s₂.notices
-  ({ s₂ with notices := ns }, effs ++ effs')
+  let s₂ := (R.apply l (clocked s e) e).1
+  ({ s₂ with notices := sweepNotices (R.settle l s₂) s₂.notices },
+    (R.apply l (clocked s e) e).2 ++ sweepEffects (R.settle l s₂) s₂.notices)
 
 /-- The notice core's step. -/
 def step : Limits → State → Event → State × List Effect := Rules.model.step

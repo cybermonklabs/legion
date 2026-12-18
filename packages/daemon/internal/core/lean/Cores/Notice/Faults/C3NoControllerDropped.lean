@@ -9,7 +9,8 @@ notices. Only the stalled-tree notice tries again at a later pass.
 
 The plant: the raise of a notice to the controller while the controller has no holder holds nothing
 and writes nothing. It breaks `NoNoticeDropped` clause 2, where the model writes it into the outage
-item.
+item. `refutes` proves that the plant breaks clause 2 at this raise, and `control` that the model
+meets the same instance of it.
 -/
 
 namespace Notice.Faults.C3NoControllerDropped
@@ -25,7 +26,27 @@ def step : StepFn := rules.step
 
 def raise : Event := .raise 1 .controller .plain 1
 
-example : find 1 (step l State.init raise).1.notices = none ∧ (step l State.init raise).2 = [] ∧
-    (Notice.step l State.init raise).2 = [.outage 1] := by decide
+/-- Clause 2 fails for the plant at the raise of a notice to the controller with none registered:
+nothing is held after the step, and the step writes nothing. -/
+theorem refutes : ¬ NoNoticeDropped step := by
+  intro h
+  exact absurd (h.2 l State.init 1 .controller .plain 1 (by decide)) (by decide)
+
+/--
+info: 'Notice.Faults.C3NoControllerDropped.refutes' depends on axioms: [propext]
+-/
+#guard_msgs in #print axioms refutes
+
+/-- The model meets the same instance of clause 2: it writes the plain notice into the outage item.
+The plant holds nothing and writes nothing. -/
+theorem control : Effect.outage 1 ∈ (Notice.step l State.init raise).2 ∧
+    (Notice.step l State.init raise).2 = [.outage 1] ∧
+    find 1 (step l State.init raise).1.notices = none ∧ (step l State.init raise).2 = [] := by
+  decide
+
+/--
+info: 'Notice.Faults.C3NoControllerDropped.control' depends on axioms: [propext]
+-/
+#guard_msgs in #print axioms control
 
 end Notice.Faults.C3NoControllerDropped

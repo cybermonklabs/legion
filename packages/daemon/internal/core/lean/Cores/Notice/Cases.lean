@@ -32,6 +32,20 @@ def lastEffects (es : List Event) : List Effect :=
   | [] => []
   | e :: rest => (step l (after rest.reverse) e).2
 
+/-- A run whose events' times rise pairwise keeps runner time from going back: the run-level
+statements' premise, for a concrete run, by `decide` on the pairwise check. -/
+theorem monotone_of_pairwise {evs : List Event} (h : evs.Pairwise fun a b => a.time ≤ b.time) :
+    Monotone evs := by
+  intro a b ea eb hab ha hb
+  obtain ⟨ha', rfl⟩ := List.getElem?_eq_some_iff.mp ha
+  obtain ⟨hb', rfl⟩ := List.getElem?_eq_some_iff.mp hb
+  rcases Nat.lt_or_eq_of_le hab with hlt | rfl
+  · exact List.pairwise_iff_getElem.mp h a b ha' hb' hlt
+  · exact Nat.le_refl _
+
+/-- info: 'Notice.Cases.monotone_of_pairwise' depends on axioms: [propext, Quot.sound] -/
+#guard_msgs in #print axioms monotone_of_pairwise
+
 /-! ## A raise, by the recipient's holder -/
 
 /-- A running, eligible recipient: the notice is delivered, and nothing starts. -/

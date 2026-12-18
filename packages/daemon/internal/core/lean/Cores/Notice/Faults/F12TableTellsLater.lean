@@ -11,9 +11,10 @@ so F1 to F10 apply to it. For a step or start obligation the table's controller 
 minutes 20 seconds) after the owner check under `DefaultLimits` (`core/daemon/table.go:63-71`).
 
 The plant: a notice whose target cannot take it waits there, unpublished, and goes to the
-controller only `gap` after its creation. It breaks `NoticeReachesSomeone` clause 3: the raise of a
+controller only `gap` after its creation. It breaks `NoticeReachesSomeone` clause 4: the raise of a
 notice to a suspended owner moves it nowhere in that step, where the model sends it to the
-controller at once.
+controller at once. `refutes` proves that the plant breaks clause 4 at this raise, and `control`
+that the model meets the same instance of it.
 -/
 
 namespace Notice.Faults.F12TableTellsLater
@@ -36,8 +37,30 @@ def step : StepFn := rules.step
 def before : State := after [ctlUp, role1 (held .suspended)]
 def raise : Event := .raise 1 r1 .plain 1
 
-example : ¬ MovesOn 1 r1 .plain (step l before raise).2 ∧ ¬ MayWait (step l before raise).1 r1 .plain ∧
+/-- Clause 4 fails for the plant at the raise of a notice to a suspended owner: the owner cannot take
+the notice after the step, and the step moves it nowhere. -/
+theorem refutes : ¬ NoticeReachesSomeone step := by
+  intro h
+  exact absurd (h.2.2.2.1 l before 1 r1 .plain 1 (by decide) (by decide)) (by decide)
+
+/--
+info: 'Notice.Faults.F12TableTellsLater.refutes' depends on axioms: [propext]
+-/
+#guard_msgs in #print axioms refutes
+
+/-- The model meets the same instance of clause 4: the owner cannot take the notice, and the step
+sends it to the controller. The plant sends it nowhere at the raise, and to the controller only at
+`1 + gap`. -/
+theorem control : find 1 before.notices = none ∧ ¬ MayWait (Notice.step l before raise).1 r1 .plain ∧
+    MovesOn 1 r1 .plain (Notice.step l before raise).2 ∧
     (Notice.step l before raise).2 = [.escalate 1 1] ∧
-    (step l (step l before raise).1 (.tick (1 + gap))).2 = [.escalate 1 1] := by decide
+    ¬ MayWait (step l before raise).1 r1 .plain ∧ ¬ MovesOn 1 r1 .plain (step l before raise).2 ∧
+    (step l (step l before raise).1 (.tick (1 + gap))).2 = [.escalate 1 1] := by
+  decide
+
+/--
+info: 'Notice.Faults.F12TableTellsLater.control' depends on axioms: [propext]
+-/
+#guard_msgs in #print axioms control
 
 end Notice.Faults.F12TableTellsLater
