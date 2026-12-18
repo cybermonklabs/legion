@@ -1431,10 +1431,32 @@ export class DispatchApiClient {
     }) as DispatchApiClient;
   }
 
-  /** Whether one read of `GET /api/v1/agents/states` met no route on every attempt
-   *  (`isNotOfferedYet`): the Dispatch behind the page is a build from before that route. From
-   *  then on `listAgentStates` reads the full list alone, for as long as this client lives. */
-  #statesRouteAbsent = false;
+  /** What this client learns as it reads, which every client bound over it (`reading`) reads
+   *  and writes too, since a bound client holds no field but its context and so takes this
+   *  object from this client: a field of this client's own (`#…`) would throw as a bound client
+   *  read it.
+   *  - `statesRouteAbsent`: whether one read of `GET /api/v1/agents/states` met no route on every
+   *    attempt (`isNotOfferedYet`), so the Dispatch behind the page is a build from before that
+   *    route. From then on `listAgentStates` reads the full list alone, for as long as this
+   *    client lives.
+   *  - `referenceReadsRouteAbsent`: the same of the read of several records
+   *    (`getReferenceReads`), the build behind the page being one from before that route,
+   *    `legion-envoy-v37.0.0` among them. From then on `getReferenceReads` reads each record at
+   *    its own route, which every build serves, for as long as this client lives.
+   *  - `referenceReadsOut` and `referenceReadsWaiting`: the reads of a record at its own route
+   *    this client has out (`queuedReferenceRead`), at most `REFERENCE_READS_IN_FLIGHT`, and
+   *    those waiting for one of them to end, in the order asked. */
+  private readonly learned: {
+    statesRouteAbsent: boolean;
+    referenceReadsRouteAbsent: boolean;
+    referenceReadsOut: number;
+    readonly referenceReadsWaiting: (() => void)[];
+  } = {
+    referenceReadsOut: 0,
+    referenceReadsRouteAbsent: false,
+    referenceReadsWaiting: [],
+    statesRouteAbsent: false,
+  };
 
   /** One request to Dispatch, answered with what `read` makes of its response. It is held to a
    *  deadline on Dispatch's silence - `deadlineMs`, or `REQUEST_DEADLINE_MS` for a GET that names
@@ -2191,7 +2213,7 @@ export class DispatchApiClient {
     sessions: readonly string[],
     roles: readonly string[]
   ): Promise<AgentStateRow[]> {
-    if (!this.#statesRouteAbsent) {
+    if (!this.learned.statesRouteAbsent) {
       try {
         const page = await this.read(
           "/api/v1/agents/states",
@@ -2201,7 +2223,7 @@ export class DispatchApiClient {
         return page.items ?? [];
       } catch (error) {
         if (!isNotOfferedYet(error)) throw error;
-        this.#statesRouteAbsent = true;
+        this.learned.statesRouteAbsent = true;
       }
     }
     return statesOfList(await this.listAgents(), sessions, roles);
@@ -2883,17 +2905,6 @@ export class DispatchApiClient {
     return this.read("/api/v1/reference-targets", {}, { ref: [...refs] });
   }
 
-  /** Whether a Dispatch answered the read of several records with no route (`isNotOfferedYet`):
-   *  the build behind the page is one from before that route, `legion-envoy-v37.0.0` among them.
-   *  From then on `getReferenceReads` reads each record at its own route, which every build
-   *  serves, for as long as this client lives. */
-  #referenceReadsRouteAbsent = false;
-
-  /** The reads of a record at its own route this client has out (`#queuedReferenceRead`), at most
-   *  `REFERENCE_READS_IN_FLIGHT`, and those waiting for one of them to end, in the order asked. */
-  #referenceReadsOut = 0;
-  readonly #referenceReadsWaiting: (() => void)[] = [];
-
   /** The single reads of several records in one request (`GET /api/v1/reference-reads`): `reads`
    *  names each single read by the path and query this client sends it at (`routeUrl`), and the
    *  answer holds one member per read, in order, each the status and the JSON body that single
@@ -2904,18 +2915,18 @@ export class DispatchApiClient {
    *  A Dispatch from before the route - one a release rolls out from or rolls back to - answers
    *  it no route on every attempt. The read then sends each member at its own path, which every
    *  build serves, and answers the members those reads give, so the page draws what it would
-   *  have drawn; this client asks the route no more (`#referenceReadsRouteAbsent`). Any other
-   *  refusal is the read's own. */
+   *  have drawn; this client asks the route no more (`learned.referenceReadsRouteAbsent`). Any
+   *  other refusal is the read's own. */
   async getReferenceReads(reads: readonly string[]): Promise<ReferenceReadsPage> {
-    if (!this.#referenceReadsRouteAbsent) {
+    if (!this.learned.referenceReadsRouteAbsent) {
       try {
         return await this.read("/api/v1/reference-reads", {}, { read: [...reads] });
       } catch (error) {
         if (!isNotOfferedYet(error)) throw error;
-        this.#referenceReadsRouteAbsent = true;
+        this.learned.referenceReadsRouteAbsent = true;
       }
     }
-    const settled = await Promise.allSettled(reads.map((read) => this.#queuedReferenceRead(read)));
+    const settled = await Promise.allSettled(reads.map((read) => this.queuedReferenceRead(read)));
     const items = settled.map((result) => {
       if (result.status === "rejected") throw result.reason;
       return result.value;
@@ -2925,19 +2936,20 @@ export class DispatchApiClient {
 
   /** `oneReferenceRead` within the client's bound (`REFERENCE_READS_IN_FLIGHT`): a read past it
    *  waits for one out to end, which hands it its place, so the reads go in the order asked. */
-  async #queuedReferenceRead(read: string): Promise<ReferenceReadMember> {
-    if (this.#referenceReadsOut < REFERENCE_READS_IN_FLIGHT) {
-      this.#referenceReadsOut += 1;
+  private async queuedReferenceRead(read: string): Promise<ReferenceReadMember> {
+    const { learned } = this;
+    if (learned.referenceReadsOut < REFERENCE_READS_IN_FLIGHT) {
+      learned.referenceReadsOut += 1;
     } else {
       const place = Promise.withResolvers<void>();
-      this.#referenceReadsWaiting.push(place.resolve);
+      learned.referenceReadsWaiting.push(place.resolve);
       await place.promise;
     }
     try {
       return await this.oneReferenceRead(read);
     } finally {
-      const next = this.#referenceReadsWaiting.shift();
-      if (next === undefined) this.#referenceReadsOut -= 1;
+      const next = learned.referenceReadsWaiting.shift();
+      if (next === undefined) learned.referenceReadsOut -= 1;
       else next();
     }
   }

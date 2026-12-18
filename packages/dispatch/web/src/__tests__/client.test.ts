@@ -2055,6 +2055,49 @@ test("the read of several records against a Dispatch with no such route reads ea
   expect(stub.requests.slice(several.length + 2).map(({ path }) => path)).toEqual([reads[0]]);
 });
 
+// A page reads through clients bound over its shared one (`reading`), each of which holds only
+// its read's context. Each reads the states and several records as the shared client does, and a
+// route one of them finds absent is absent for the shared client and every client bound over it.
+test("clients bound over one client read the states and several records, and a route one finds absent no other asks again", async () => {
+  const issue = "/api/v1/issues/CORE-1";
+  const stub = stubFetch(({ path }) => {
+    const absent = ["/api/v1/agents/states", "/api/v1/reference-reads"].find((route) =>
+      path.startsWith(route)
+    );
+    if (absent !== undefined) {
+      return Response.json(
+        {
+          code: "NOT_FOUND",
+          error: `no route for GET ${absent}`,
+          hint: "GET /api/v1 lists every route",
+        },
+        { status: 404 }
+      );
+    }
+    if (path === "/api/v1/agents") return Response.json([]);
+    if (path === issue) return Response.json({ key: "CORE-1", title: "Ship it" });
+    return Response.json({ code: "UNEXPECTED", error: path }, { status: 500 });
+  });
+  const api = createApiClient(stub.fetch, undefined, async () => {});
+  const member = { body: { key: "CORE-1", title: "Ship it" }, read: issue, status: 200 };
+
+  const first = api.reading({ purpose: "interactive" });
+  expect(await first.listAgentStates(["planner-session"], [])).toEqual([]);
+  expect((await first.getReferenceReads([issue])).items).toEqual([member]);
+  const askedFirst = stub.requests.length;
+  expect(stub.requests.at(-1)?.path).toBe(issue);
+
+  const later = api.reading({ purpose: "initial" });
+  expect(await later.listAgentStates(["planner-session"], [])).toEqual([]);
+  expect((await later.getReferenceReads([issue])).items).toEqual([member]);
+  expect(await api.listAgentStates(["planner-session"], [])).toEqual([]);
+  expect(stub.requests.slice(askedFirst).map(({ path }) => path)).toEqual([
+    "/api/v1/agents",
+    issue,
+    "/api/v1/agents",
+  ]);
+});
+
 // Where it reads each record alone, the page holds at most as many of those reads open at once as
 // a browser opens to one host: a page can name a few hundred records.
 test("the reads of each record alone run a few at a time, and answer in the order asked", async () => {
