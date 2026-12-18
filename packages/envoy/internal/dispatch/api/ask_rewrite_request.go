@@ -37,6 +37,9 @@ func (s *server) rewriteAsk(w http.ResponseWriter, r *http.Request) {
 	if !ok || !requireUUIDPath(w, r, "ask", apicode.AskIDInput) {
 		return
 	}
+	if !s.controlAskExists(w, r) {
+		return
+	}
 	if err := plainRewriteBody(r); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -52,6 +55,9 @@ func (s *server) rewriteAskWithInstructions(w http.ResponseWriter, r *http.Reque
 	if !ok || !requireUUIDPath(w, r, "ask", apicode.AskIDInput) {
 		return
 	}
+	if !s.controlAskExists(w, r) {
+		return
+	}
 	given, err := instructedRewriteBody(r)
 	if err == nil {
 		given, err = rewriteInstructions(given)
@@ -61,6 +67,17 @@ func (s *server) rewriteAskWithInstructions(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	s.serveAskRewrite(w, r, person, given, instructedRewriteRequestedRoute)
+}
+
+// controlAskExists is a CONTROL mutation, never merged: the ask's existence read before the body,
+// blind to the caller's visibility, the order that would tell a private ask from a missing one.
+func (s *server) controlAskExists(w http.ResponseWriter, r *http.Request) bool {
+	var exists bool
+	if err := s.deps.Store.Pool.QueryRow(r.Context(), `select exists(select 1 from asks where id = $1::uuid)`, r.PathValue("id")).Scan(&exists); err != nil || !exists {
+		writeError(w, r, apicode.NotFound, "no ask has this id")
+		return false
+	}
+	return true
 }
 
 // plainRewriteBody refuses the body of POST /asks/{id}/rewrites, which takes none, unless it is
