@@ -421,13 +421,6 @@ async function watchThreadSurface(
                   ? "the pane draws no result, fall-back, document or words of its own"
                   : "the selected result is not drawn";
             else if (
-              stages?.pane === true &&
-              pane.querySelector(
-                "article.dispatch-doc:not([data-document-drawn]):not([hidden])"
-              ) !== null
-            )
-              state.waiting = "the pane's document stands undrawn, its editor not yet built";
-            else if (
               (stages?.pane === true ? [pane] : results).some((result) =>
                 result.querySelector("[data-markdown-pending]")
               )
