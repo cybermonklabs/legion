@@ -219,32 +219,4 @@ func TestTheHeadNotificationCarriesTheGeneration(t *testing.T) {
 		}
 		requireKeptRoomHead(t, service, artifactID, generation, prunedHead, "after the late payload")
 	})
-
-	t.Run("a transaction that rolls back announces nothing", func(t *testing.T) {
-		database := storetest.Open(t)
-		artifactID := createDocument(t, database, "# Rolled back")
-		service, _ := newTestServiceInstance(t, database)
-		service.settle = time.Hour
-		seedServiceText(t, service, artifactID, "Base line.\n")
-		waitForLandedAppends(t, service, artifactID)
-		before := roomHeadThrough(t, ctx, database.Pool, artifactID, "before the rolled back transaction")
-
-		heard := listenForDocumentChanges(t, database)
-		tx, err := database.Pool.Begin(ctx)
-		if err != nil {
-			t.Fatalf("begin the transaction that rolls back: %v", err)
-		}
-		defer tx.Rollback(ctx)
-		writer := newProofHistory(t, 973, storedUpdatesInOrder(t, database, artifactID)...)
-		if _, err := NewPgVersioned(database).AppendUpdateTx(ctx, tx, artifactID, writer.write("Base line.\n\nRolled back.\n"), true); err != nil {
-			t.Fatalf("append inside the transaction that rolls back: %v", err)
-		}
-		if err := tx.Rollback(ctx); err != nil {
-			t.Fatalf("roll the transaction back: %v", err)
-		}
-
-		requireNoAnnouncement(t, heard, "a transaction that rolled back")
-		requireRoomHead(t, roomHeadThrough(t, ctx, database.Pool, artifactID, "after the rollback"),
-			before, "after the rollback")
-	})
 }

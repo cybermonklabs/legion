@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -1572,16 +1573,38 @@ func TestAWriteDoesNotForkFromTheStoreInsideAnAppendsCursorWindow(t *testing.T) 
 // answer without text the room has already sent the browser that typed it. That is how
 // TestDeleteColumnWithAListedColumnRemovesThatCell (package api) read a document holding only its
 // intro paragraph after a browser peer had added a table the room answered its sync with (CI run
-// 41548117572). A read of a room waits for the room's state as every reader of it does
-// (heldTree, awaitRoomRecovery), so a read made in this window answers once the batch has
-// recorded its run - with both paragraphs, never with less - and once the room's appends have
-// landed the stored document holds both by itself. A read of a room left behind by another
-// process's append, which holds no state of it, merges what only the room holds into the stored
-// document instead (storedWithUpdates) and waits for nothing.
+// 41548117572).
+//
+// Each read here starts inside the window, and the window is let go only once each has met it:
+// answered there, or stopped there on the room's state, which the batch holds until it has
+// recorded its run and which both reads take before they read the room (awaitRoomRecovery, from
+// heldDocument for the text and from the room's Apply for the tree, allowInjectOf). A read that
+// waits reads the room once its run has landed; one that answered inside the window would read a
+// room behind the head, and merge what only the room holds into the stored document
+// (storedWithUpdates). Either way it holds both paragraphs, never less, and once the room's
+// appends have landed the stored document holds both by itself.
 func TestAReadInsideAnAppendsCursorWindowHoldsTheRoomsKeystroke(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
 	service.settle = time.Hour
+	// A read meets the window where it answers before the window is let go, or where its own
+	// goroutine looks the room's state up, which the batch holds there. The hook is installed
+	// before the room loads, so no goroutine of the room reads it unordered with this write.
+	reads := []*windowRead{
+		{name: "the text", frame: "(*Service).Text(", met: make(chan struct{}), answered: make(chan error, 1)},
+		{name: "the block of the room's keystroke", frame: "(*Service).BlockForQuote(", met: make(chan struct{}), answered: make(chan error, 1)},
+	}
+	var inWindow atomic.Bool
+	service.afterStateLookup = func(room string) {
+		if room != artifactID || !inWindow.Load() {
+			return
+		}
+		for _, read := range reads {
+			if goroutineStackNames(read.frame) {
+				read.meet()
+			}
+		}
+	}
 	seedServiceText(t, service, artifactID, "First.\n")
 	if err := service.warmLiveDocument(context.Background(), artifactID); err != nil {
 		t.Fatalf("load the room: %v", err)
@@ -1608,28 +1631,29 @@ func TestAReadInsideAnAppendsCursorWindowHoldsTheRoomsKeystroke(t *testing.T) {
 		t.Fatalf("the stored document = %q, want it without the keystroke the room took inside the window", stored)
 	}
 
-	// The reads are made inside the window, on a goroutine of their own: each waits there for
-	// the batch to record what it stored, and neither may answer with the stored document alone.
-	type windowRead struct {
-		text string
-		err  error
-	}
-	reads := make(chan windowRead, 1)
+	inWindow.Store(true)
+	var text string
 	go func() {
-		text, err := service.Text(context.Background(), artifactID)
-		if err == nil {
-			_, err = service.BlockForQuote(context.Background(), artifactID, "Bravo paragraph.")
-		}
-		reads <- windowRead{text: text, err: err}
+		var err error
+		text, err = service.Text(context.Background(), artifactID)
+		reads[0].answer(err)
 	}()
+	go func() {
+		_, err := service.BlockForQuote(context.Background(), artifactID, "Bravo paragraph.")
+		reads[1].answer(err)
+	}()
+	for _, read := range reads {
+		testwait.Receive(t, "the read of "+read.name+" to meet the window, answering or waiting there", read.met)
+	}
 	window.releaseCommit()
-	read := testwait.Receive(t, "the reads made inside the window to answer", reads)
-	if read.err != nil {
-		t.Fatalf("a read inside the window: %v; want the text and the block the room holds", read.err)
+	for _, read := range reads {
+		if err := testwait.Receive(t, "the read of "+read.name+" made inside the window to answer", read.answered); err != nil {
+			t.Fatalf("the read of %s made inside the window: %v; want the room's own keystroke", read.name, err)
+		}
 	}
 	for _, want := range []string{"Alpha paragraph.", "Bravo paragraph."} {
-		if !strings.Contains(read.text, want) {
-			t.Fatalf("a read inside the window = %q, want the room's own %q", read.text, want)
+		if !strings.Contains(text, want) {
+			t.Fatalf("a read inside the window = %q, want the room's own %q", text, want)
 		}
 	}
 
@@ -1637,6 +1661,34 @@ func TestAReadInsideAnAppendsCursorWindowHoldsTheRoomsKeystroke(t *testing.T) {
 	if text, err := service.Text(context.Background(), artifactID); err != nil || !strings.Contains(text, "Bravo paragraph.") {
 		t.Fatalf("a read once the room's appends landed = %q, %v; want both paragraphs", text, err)
 	}
+}
+
+// windowRead is one read TestAReadInsideAnAppendsCursorWindowHoldsTheRoomsKeystroke makes inside
+// the window: frame names its call on the stack of the goroutine that makes it, met is closed
+// once the read has met the window, and answered carries its result.
+type windowRead struct {
+	name     string
+	frame    string
+	once     sync.Once
+	met      chan struct{}
+	answered chan error
+}
+
+func (r *windowRead) meet() {
+	r.once.Do(func() { close(r.met) })
+}
+
+// answer records the read's result; a read that answers before the window is let go met it
+// there.
+func (r *windowRead) answer(err error) {
+	r.answered <- err
+	r.meet()
+}
+
+// goroutineStackNames reports whether the calling goroutine's stack names function.
+func goroutineStackNames(function string) bool {
+	stack := make([]byte, 64<<10)
+	return bytes.Contains(stack[:runtime.Stack(stack, false)], []byte(function))
 }
 
 // recordedClasses holds what a service's room update observer recorded for each update its rooms

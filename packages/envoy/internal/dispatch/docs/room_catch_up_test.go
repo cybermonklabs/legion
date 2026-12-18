@@ -887,14 +887,37 @@ func requireAnnouncement(t *testing.T, heard <-chan documentHeadNotification, ar
 	}
 }
 
-// requireNoAnnouncement fails when anything is heard within a fifth of a second.
-func requireNoAnnouncement(t *testing.T, heard <-chan documentHeadNotification, what string) {
+// announcementFence is a document of a test's own, on an issue of its own so that no transaction
+// of the test holds a lock its appends wait on, whose committed appends fence what the test's
+// listener heard before them: Postgres hands a listening session the notifications of committed
+// transactions in the order those transactions committed, so a notification any transaction
+// committed before the fence's append is heard before that append's announcement.
+type announcementFence struct {
+	persist    *PgVersioned
+	artifactID string
+}
+
+// fenceSender is the process the fence's appends announce themselves as.
+const fenceSender = "the-fence"
+
+func newAnnouncementFence(t *testing.T, database *store.Store) *announcementFence {
 	t.Helper()
-	select {
-	case got := <-heard:
-		t.Fatalf("%s: heard %s %q", what, got.channel, got.payload)
-	case <-time.After(200 * time.Millisecond):
+	persist := NewPgVersioned(database)
+	persist.processID = fenceSender
+	return &announcementFence{persist: persist, artifactID: createIssueDocument(t, database, 900, "# Fence")}
+}
+
+// requireNothingHeardBefore commits an append to the fence's document and fails unless the first
+// notifications heard from here on are that append's announcement and its bare twin: nothing
+// committed before it announced anything the test has not read yet.
+func (f *announcementFence) requireNothingHeardBefore(t *testing.T, heard <-chan documentHeadNotification, what string) {
+	t.Helper()
+	version, err := f.persist.AppendUpdate(testwait.Context(t), f.artifactID, paragraphUpdate())
+	if err != nil {
+		t.Fatalf("%s: append the fence's change: %v", what, err)
 	}
+	// An append replaces no history, so the fence's row keeps generation 0.
+	requireAnnouncement(t, heard, f.artifactID, int64(version), 0, fenceSender, what+", fenced by a later commit")
 }
 
 // A durable change is announced by the transaction that made it, so it is announced only if that
@@ -905,6 +928,7 @@ func TestADurableAppendIsAnnouncedOnlyWhenItsTransactionCommits(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "# First")
+	fence := newAnnouncementFence(t, database)
 	heard := listenForDocumentChanges(t, database)
 	persist := NewPgVersioned(database)
 	persist.processID = "process-under-test"
@@ -915,16 +939,19 @@ func TestADurableAppendIsAnnouncedOnlyWhenItsTransactionCommits(t *testing.T) {
 		if err != nil {
 			t.Fatalf("begin the append: %v", err)
 		}
+		// A failure below would otherwise leave the transaction holding its pool connection,
+		// which the test database's cleanup waits for.
+		defer func() { _ = tx.Rollback(ctx) }()
 		version, err := persist.AppendUpdateTx(ctx, tx, artifactID, paragraphUpdate(), true)
 		if err != nil {
 			t.Fatalf("append an update: %v", err)
 		}
-		requireNoAnnouncement(t, heard, "before the append's transaction ended")
+		fence.requireNothingHeardBefore(t, heard, "before the append's transaction ended")
 		if !commit {
 			if err := tx.Rollback(ctx); err != nil {
 				t.Fatalf("roll the append back: %v", err)
 			}
-			requireNoAnnouncement(t, heard, "a rolled-back append")
+			fence.requireNothingHeardBefore(t, heard, "a rolled-back append")
 			continue
 		}
 		if err := tx.Commit(ctx); err != nil {
@@ -944,13 +971,14 @@ func TestAJoinedTransactionAnnouncesEachDocumentOnceWithItsLastVersion(t *testin
 	service, artifactID := newTestService(t)
 	service.settle = time.Hour
 	seedServiceText(t, service, artifactID, "First.\n\nSecond.\n")
+	fence := newAnnouncementFence(t, service.store)
 	heard := listenForDocumentChanges(t, service.store)
 	ctx := context.Background()
 	tx, err := service.store.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin the transaction: %v", err)
 	}
-	defer tx.Rollback(ctx)
+	defer func() { _ = tx.Rollback(ctx) }()
 	joined, ledger := service.Join(ctx, tx)
 	defer ledger.Discard()
 	agent := model.Actor{Kind: "session", ID: "agent-session"}
@@ -964,12 +992,12 @@ func TestAJoinedTransactionAnnouncesEachDocumentOnceWithItsLastVersion(t *testin
 		t.Fatal("the transaction did not append twice, so nothing here is tested")
 	}
 	last := int64(write.versions[1])
-	requireNoAnnouncement(t, heard, "before the commit")
+	fence.requireNothingHeardBefore(t, heard, "before the commit")
 	if err := ledger.Commit(ctx); err != nil {
 		t.Fatalf("commit: %v", err)
 	}
 	requireAnnouncement(t, heard, artifactID, last, 0, service.ProcessID(), "the joined transaction's commit")
-	requireNoAnnouncement(t, heard, "after the commit's one announcement")
+	fence.requireNothingHeardBefore(t, heard, "after the commit's one announcement")
 }
 
 // One transaction a caller joined can append to several documents - an accept writes a document
@@ -984,13 +1012,14 @@ func TestOneJoinedTransactionAnnouncesEachDocumentOnce(t *testing.T) {
 	for _, artifactID := range []string{firstID, secondID} {
 		seedServiceText(t, service, artifactID, "First.\n\nSecond.\n")
 	}
+	fence := newAnnouncementFence(t, service.store)
 	heard := listenForDocumentChanges(t, service.store)
 	ctx := context.Background()
 	tx, err := service.store.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin the transaction: %v", err)
 	}
-	defer tx.Rollback(ctx)
+	defer func() { _ = tx.Rollback(ctx) }()
 	joined, ledger := service.Join(ctx, tx)
 	defer ledger.Discard()
 	agent := model.Actor{Kind: "session", ID: "agent-session"}
@@ -1007,7 +1036,7 @@ func TestOneJoinedTransactionAnnouncesEachDocumentOnce(t *testing.T) {
 		}
 		last[artifactID] = int64(write.versions[1])
 	}
-	requireNoAnnouncement(t, heard, "before the commit")
+	fence.requireNothingHeardBefore(t, heard, "before the commit")
 	if err := ledger.Commit(ctx); err != nil {
 		t.Fatalf("commit: %v", err)
 	}
@@ -1015,7 +1044,7 @@ func TestOneJoinedTransactionAnnouncesEachDocumentOnce(t *testing.T) {
 	// last version it appended to it and the generation its row holds.
 	requireAnnouncement(t, heard, firstID, last[firstID], 0, service.ProcessID(), "the first document's announcement")
 	requireAnnouncement(t, heard, secondID, last[secondID], 0, service.ProcessID(), "the second document's announcement")
-	requireNoAnnouncement(t, heard, "after the commit's one announcement per document")
+	fence.requireNothingHeardBefore(t, heard, "after the commit's one announcement per document")
 	for _, artifactID := range []string{firstID, secondID} {
 		if generation, head := docRoomStateRow(t, service.store, artifactID); generation != 0 || head != last[artifactID] {
 			t.Fatalf("the room state row of %s is (%d, %d), want (0, %d)", artifactID, generation, head, last[artifactID])
