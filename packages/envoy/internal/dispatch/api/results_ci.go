@@ -745,10 +745,9 @@ func ciRunOfLine(name string, words lineWords) string {
 // with the run that proved it (ciRunOfLine), where a recorded line names its recorder, and the
 // check's own words where a recorded line carries the role's reading, since no role read anything.
 // The words go through the same keepThrough and lineCut path as checkResultLine's reading: each
-// run of consecutive dropped words leaves one `…` in its place. They are check.Text, from which
-// blockWords already left out every word that writes a URL with a scheme, so such a URL leaves no
-// mark here. A check of whose words only marks or nothing remain ends the line at the run, as a
-// check with no words does.
+// run of consecutive dropped words leaves one `…` in its place. They are check.Text, in which
+// blockWords already wrote every URL with a scheme as its host and path alone. A check of whose
+// words only marks or nothing remain ends the line at the run, as a check with no words does.
 func ciVerdictLine(check displaymodel.CheckBlock, name, verdict, sha string, words lineWords) string {
 	line := fmt.Sprintf("- Check %s (%s): %s at %s, from %s.", check.BlockID, check.When, verdict, sha, ciRunOfLine(name, words))
 	tail := lineCut(words.keepThrough(check.Text, checkResultReadingRunes))

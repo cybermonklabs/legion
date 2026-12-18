@@ -6,7 +6,9 @@ body: |-
   host and Dispatch's own host now stay. It still drops whole each word that holds a rune other
   than a visible letter, a digit or `. , ; : ! ? ' " - + ( ) /`, such as `@`, `#` or markup, so the
   line mentions and pings nobody and renders as written. The record no longer reads the project
-  keys before it writes.
+  keys before it writes. A check's and a requirement's `text` (the results, checks and coverage
+  reads) now keep a bare URL or an autolink as its host and path without the scheme, where they
+  dropped the word; a Markdown link still keeps its text alone.
 time: 2026-12-18T08:58:54Z
 custom:
   Issue: result-line-plain-words

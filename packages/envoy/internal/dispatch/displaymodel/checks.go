@@ -141,8 +141,8 @@ type CheckResult struct {
 // where the block names none. CI is what Dispatch read of the run that `ci_check` names, set only for a
 // check CI proves, and CI.Run is that run's name. Such a check's one result is the one derived
 // from that run. Text is the block's words with each link's text
-// and no link target: every word that writes a URL with a scheme is dropped, and each dispatch://
-// address stays as written; TextTree is the block's own
+// and no link target: every word that writes a URL with a scheme keeps its host and path without
+// the scheme, and each dispatch:// address stays as written; TextTree is the block's own
 // content whole, links and references kept, as the reader is shown it, present only for a
 // caller that sent `Dispatch-Trees: 1`. Subject is what the check reads, its `subject` as stored:
 // code, production or graph, and "" where the block names none, which reads as code. Program is

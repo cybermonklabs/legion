@@ -540,23 +540,26 @@ func TestThePlainPunctuationIsWhatItsDocCommentLists(t *testing.T) {
 	}
 }
 
-// hostTexts are a reading or a check's words that hold a host written with no scheme: a bare
-// `www.` address and a schemeless host and path. parsed is what the markdown parse and blockWords
-// leave of text, as measured: the parse reads a bare `www.` address as a link, and blockWords keeps
-// a link's text (R10 of dispatch://INFRA-4071/spec).
+// hostTexts are a reading or a check's words that hold a host: a bare `www.` address, a
+// schemeless host and path, and a URL with its scheme. parsed is what the markdown parse and
+// blockWords leave of text, as measured: the parse reads a bare `www.` address as a link, and
+// blockWords keeps a link's text (R10 of dispatch://INFRA-4071/spec) and a URL's host and path
+// without its scheme (withoutURLSchemes).
 var hostTexts = []struct{ name, text, parsed string }{
 	{"a bare www. address", "see www.example.com for logs", "see www.example.com for logs"},
 	{"a schemeless host and path", "example.com/logs", "example.com/logs"},
+	{"a URL with its scheme", "see https://logs.example.com/run for logs", "see logs.example.com/run for logs"},
 }
 
-// A host written with no scheme, through both lines, with and without the markdown parse a
-// check's words go through. On the real paths a reading reaches the recorded line unparsed
-// (checkResultLine, through the record route), and a check's words reach the CI line through the
-// document's markdown parse and blockWords (ciVerdictLine, through the results read). The other
-// two pairings run the same line builders on the other form of the text: the record route given
-// the parsed words as its reading, and ciVerdictLine given the raw words. Neither line drops a
-// host by lineWords; the parse reads a bare `www.` address as a link, as GFM does, and blockWords
-// keeps a link's text, so the parsed form keeps the `www.` host as the raw form does.
+// A host, through both lines, with and without the markdown parse a check's words go through. On
+// the real paths a reading reaches the recorded line unparsed (checkResultLine, through the record
+// route), and a check's words reach the CI line through the document's markdown parse and
+// blockWords (ciVerdictLine, through the results read). The other two pairings run the same line
+// builders on the other form of the text: the record route given the parsed words as its reading,
+// and ciVerdictLine given the raw words. Neither line drops a host by lineWords; the parse reads a
+// bare `www.` address as a link, as GFM does, and blockWords keeps a link's text, so the parsed
+// form keeps the `www.` host as the raw form does, and keeps a URL's host and path without its
+// scheme.
 func TestALineKeepsAPublicHostWithNoSchemeAsTheParseLeavesIt(t *testing.T) {
 	t.Parallel()
 	handler, database, fake := resultsGitHubCheckRuns(t)

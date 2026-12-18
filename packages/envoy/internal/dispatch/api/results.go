@@ -1090,18 +1090,21 @@ func addressChecks(checks []displaymodel.CheckBlock, artifact model.Artifact) {
 
 // blockWords is a block's text as a reader sees it: every text node under it, joined by single
 // blanks. A markdown link keeps its text and loses only its target, which is a mark's attribute
-// and no text at all, so `[the link text](https://example.com)` reads `the link text`; a word
-// that writes a URL with a scheme outside every dispatch:// address in it (holdsURL) - a bare URL,
-// an autolink to one - is dropped wherever it stands, so a check's text and a requirement's carry
-// no link target and no host. A dispatch:// address names an item of this Dispatch and no host,
-// so it stays as written, bare or as an autolink's words. A sentence that names an issue still
-// names it in the check text printed by `dispatch results` and in the Spec tab's requirement text.
-// Dispatch reads the markdown as GFM does, so a bare `www.` address is link text and stays, as a
-// host written with neither a scheme nor `www.`, such as `example.com/logs`, does
-// (TestALineKeepsAPublicHostWithNoSchemeAsTheParseLeavesIt). It is a check's or a requirement's
-// `text`, and the line of a check CI proves keeps a check's words by lineWords (ciVerdictLine),
-// which keeps a dispatch:// address unless it holds a rune outside the plain set, such as the `#`
-// of a block's address. blockContent is the same block with every link target and reference kept.
+// and no text at all, so `[the link text](https://example.com)` reads `the link text`. A word
+// that writes a URL with a scheme outside every dispatch:// address in it - a bare URL, an
+// autolink to one - keeps its host and path and loses only the scheme (withoutURLSchemes), so
+// `https://logs.example.com/run` reads `logs.example.com/run`: the reader still sees where it
+// points, and the web app, which draws `text` as markdown where it holds no tree of the block,
+// makes no link of it, as it makes none of a markdown link's text. A dispatch:// address names an
+// item of this Dispatch, so it stays as written, bare or as an autolink's words. A sentence that
+// names an issue still names it in the check text printed by `dispatch results` and in the Spec
+// tab's requirement text. Dispatch reads the markdown as GFM does, so a bare `www.` address is
+// link text and stays, as a host written with neither a scheme nor `www.`, such as
+// `example.com/logs`, does (TestALineKeepsAPublicHostWithNoSchemeAsTheParseLeavesIt). It is a
+// check's or a requirement's `text`, and the line of a check CI proves keeps a check's words by
+// lineWords (ciVerdictLine), which keeps a dispatch:// address unless it holds a rune outside the
+// plain set, such as the `#` of a block's address. blockContent is the same block with every link
+// target and reference kept.
 func blockWords(node *pmdoc.Node) string {
 	var words []string
 	pmdoc.Walk(node, func(child *pmdoc.Node) bool {
@@ -1109,45 +1112,42 @@ func blockWords(node *pmdoc.Node) string {
 			return true
 		}
 		for _, word := range strings.Fields(child.Text) {
-			if holdsURL(word) {
-				continue
+			if word = withoutURLSchemes(word); word != "" {
+				words = append(words, word)
 			}
-			words = append(words, word)
 		}
 		return true
 	})
 	return strings.Join(words, " ")
 }
 
-// holdsURL reports whether word holds `://` (holdsLink) anywhere but at the scheme of each
-// dispatch:// address in it, where text reads one (text.DispatchSpans): a URL written with a
-// scheme and a host, which blockWords drops, whether it stands beside an address or runs on inside
-// one's span, as `dispatch://CORE-1,https://example.com/x` does. The bare Dispatch scheme is
-// prose, not an external URL.
-func holdsURL(word string) bool {
-	if !holdsLink(word) {
-		return false
+// urlScheme is a URL's scheme and its `://`, a scheme as RFC 3986 spells one: a letter, then
+// letters, digits, `+`, `-` and `.`.
+var urlScheme = regexp.MustCompile(`[A-Za-z][A-Za-z0-9+.-]*://`)
+
+// withoutURLSchemes is word with the scheme and `://` of each URL in it left out, but for the
+// scheme of each dispatch:// address in it, where text reads one (text.DispatchSpans): so
+// `https://example.com/x` reads `example.com/x`, and `dispatch://CORE-1,https://example.com/x`
+// reads `dispatch://CORE-1,example.com/x`. The bare Dispatch scheme is prose and stays. A word that
+// is a scheme alone reads empty.
+func withoutURLSchemes(word string) string {
+	if !strings.Contains(word, "://") {
+		return word
 	}
 	const scheme = "dispatch://"
 	if strings.Trim(word, "\"'()[]{}<>`,.;!?") == scheme {
-		return false
+		return word
 	}
+	var kept strings.Builder
 	at := 0
 	for _, span := range text.DispatchSpans(word) {
-		if holdsLink(word[at:span[0]]) || holdsLink(word[span[0]+len(scheme):span[1]]) {
-			return true
-		}
+		kept.WriteString(urlScheme.ReplaceAllString(word[at:span[0]], ""))
+		kept.WriteString(word[span[0] : span[0]+len(scheme)])
+		kept.WriteString(urlScheme.ReplaceAllString(word[span[0]+len(scheme):span[1]], ""))
 		at = span[1]
 	}
-	return holdsLink(word[at:])
-}
-
-// holdsLink reports whether a word holds `://`, which a dispatch:// reference and every URL written
-// with a scheme and a host carry; a link written another way, such as GitHub's `www.` autolink,
-// holds none. blockWords drops each such word that holdsURL finds beside its dispatch://
-// addresses.
-func holdsLink(word string) bool {
-	return strings.Contains(word, "://")
+	kept.WriteString(urlScheme.ReplaceAllString(word[at:], ""))
+	return kept.String()
 }
 
 // lineWords is the rule a pull-request body line keeps the words of a text by: the reading a

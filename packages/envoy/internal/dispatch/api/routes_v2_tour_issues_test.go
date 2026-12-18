@@ -524,10 +524,12 @@ func TestAChecksTextAndARequirementsTextKeepALinksText(t *testing.T) {
 
 // TestAChecksTextAndARequirementsTextKeepADispatchAddress: a check's text and a requirement's
 // keep each dispatch:// address their words write, as written, bare or as an autolink's words,
-// where a link written [words](dispatch://...) keeps its words alone, as every link does, and a
-// URL with a host is still left out, including one written straight after an address in the same
-// word. `dispatch results` prints a check's text as the read answers it, and
-// the Spec tab a requirement's, so a sentence that names an issue still names it there.
+// where a link written [words](dispatch://...) keeps its words alone, as every link does. A URL
+// with a host keeps its host and path and loses only its scheme, so no reader that draws the text
+// as markdown makes a link of it, including one written straight after an address in the same
+// word; a markdown link's target, which is no text, stays out. `dispatch results` prints a check's
+// text as the read answers it, and the Spec tab a requirement's, so a sentence that names an issue
+// or a host still names it there.
 func TestAChecksTextAndARequirementsTextKeepADispatchAddress(t *testing.T) {
 	t.Parallel()
 	tour := newRouteTour(t)
@@ -547,7 +549,8 @@ func TestAChecksTextAndARequirementsTextKeepADispatchAddress(t *testing.T) {
 	tour.issueDocument(t, issue.Key, "verification.md",
 		":::check{#k1 surface=\"cli\" run=\"go test ./...\"}\nThe check "+words+"\n:::\n")
 	kept := "reads the link text and the spec until dispatch://" + named + " replaces it, see dispatch://" + named +
-		"/spec#b-r1 too, and left out. The scheme dispatch:// also appears as dispatch:// in code."
+		"/spec#b-r1 too, dispatch://" + named + ",example.net/x and example.org/bare left out. The scheme dispatch:// " +
+		"also appears as dispatch:// in code."
 	check, requirement := "The check "+kept, "The report "+kept
 	get := func(target string) []byte {
 		t.Helper()
@@ -555,8 +558,8 @@ func TestAChecksTextAndARequirementsTextKeepADispatchAddress(t *testing.T) {
 		if response.Code != http.StatusOK {
 			t.Fatalf("GET %s: %d %s", target, response.Code, response.Body.String())
 		}
-		if strings.Contains(response.Body.String(), "example.") {
-			t.Errorf("GET %s answers a link's target: %s", target, response.Body.String())
+		if body := response.Body.String(); strings.Contains(body, "example.com") || strings.Contains(body, "https://") {
+			t.Errorf("GET %s answers a link's target or a URL's scheme: %s", target, body)
 		}
 		return response.Body.Bytes()
 	}
