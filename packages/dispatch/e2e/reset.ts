@@ -920,7 +920,7 @@ export interface BlockStates {
 
 /** A seed's key: the template's database name, from a hash of the name and the parameters with
  *  their keys in order, and the words a step's title names it by. */
-function blockKey(seed: BlockSeed): { template: string; title: string } {
+function blockKey(seed: Pick<BlockSeed, "name" | "params">): { template: string; title: string } {
   const ordered = (value: unknown): unknown =>
     Array.isArray(value)
       ? value.map(ordered)
@@ -1014,10 +1014,7 @@ export function blockStates(harness: BlockStateHarness): BlockStates {
 
 /** The worker's real harness for `blockStates`: its stack's database and server, `step` being
  *  the row's `test.step`. */
-export function stackBlockStates(
-  api: Api,
-  step: BlockStateHarness["step"]
-): BlockStates {
+export function stackBlockStates(api: Api, step: BlockStateHarness["step"]): BlockStates {
   return blockStates({
     afterCopy: async () => {
       await measured("reset-fakes", resetFakes);

@@ -556,7 +556,10 @@ test("the floats leave the foot of the Agents page clear in every combination at
   const endedSession = "01a04731-0c07-7000-8000-000000000400";
   const sessions = [
     ...titles.map((title, index) =>
-      listedSession(`01a04731-0c07-7000-8000-0000000004${String(index + 1).padStart(2, "0")}`, title)
+      listedSession(
+        `01a04731-0c07-7000-8000-0000000004${String(index + 1).padStart(2, "0")}`,
+        title
+      )
     ),
     listedSession(endedSession, "Ended"),
   ];

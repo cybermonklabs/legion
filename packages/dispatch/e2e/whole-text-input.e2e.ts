@@ -85,7 +85,12 @@ function issuesSeed(
       for (const { spec, title } of issues) {
         const issue = await api.createIssue({ project: "CORE", spec, title });
         const { markdown } = await api.getArtifactText(issue.primary_artifact_id);
-        made.push({ key: issue.key, markdown, primary_artifact_id: issue.primary_artifact_id, title });
+        made.push({
+          key: issue.key,
+          markdown,
+          primary_artifact_id: issue.primary_artifact_id,
+          title,
+        });
       }
       return { issues: made };
     },

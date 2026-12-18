@@ -46,10 +46,13 @@ func (s *server) releaseDatabase(w http.ResponseWriter, r *http.Request) {
 // where the key that finds the answer is an id or a count the database keeps: the list answers
 // (by their validators, which the question-map revisions and the rows' versions make), the
 // comment lists (each built forward from its stamp), the parsed question blocks (by document and
-// version) and the routes' roster (by the stored answer's sent_at). The harness puts an earlier
-// copy of the database back under the server between rows, and the copy holds those ids and
-// counts again for other content, so a kept answer would be served for the copy's rows. Answers
-// kept by the content they read (display trees, footnote parses, spec files) stay.
+// version), the routes' roster (by the stored answer's sent_at) and the documents' cold readings
+// (by version and row, docs.Service.ForgetColdReads). The harness puts an earlier copy of the
+// database back under the server between rows, and the copy holds those ids and counts again for
+// other content, so a kept answer would be served for the copy's rows. What the process keeps by
+// the content it read (display trees, footnote parses, spec files), from GitHub (snippets, check
+// runs, responses, tokens), for a resident room (which the harness's quiesce closes first) or
+// for the GitHub intakes' routing (the delivery settings, which no page reads) stays.
 func (s *server) forgetDatabaseReads() {
 	if s.listAnswers != nil {
 		s.listAnswers.DeleteFunc(func(listAnswerKey) bool { return true })
@@ -63,6 +66,9 @@ func (s *server) forgetDatabaseReads() {
 	}
 	if s.questionBlocksCache != nil {
 		s.questionBlocksCache.Clear()
+	}
+	if docs, ok := s.deps.Docs.(interface{ ForgetColdReads() }); ok {
+		docs.ForgetColdReads()
 	}
 	s.rosters.mu.Lock()
 	s.rosters.built, s.rosters.builtSent = routeRoster{}, time.Time{}
