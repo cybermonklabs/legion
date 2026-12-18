@@ -86,6 +86,33 @@ test("a message that only quotes a reminder, or carries none, is left as it is",
   expect(newestMessage(body())).toBe("null");
 });
 
+test("people's answers after the newest message are not the newest message, in each form pi-envoy appends them", () => {
+  const turn = { role: "user", content: [{ type: "text", text: "Settle now." }] };
+  // The line a read that missed its 800 ms appends, as the pr-10206 merge group's request carried it.
+  const failure = {
+    role: "user",
+    content:
+      "[Dispatch: people's answers from the last 72 hours could not be read (Dispatch did not answer within 800 ms); run `dispatch answers`.]",
+  };
+  const list = {
+    role: "user",
+    content: [
+      {
+        type: "text",
+        text: "[Dispatch: what people wrote to this session in the last 72 hours, newest first, word for word. Reference, not a new request.]\n\nNo item.",
+      },
+    ],
+  };
+  expect(newestMessage(body(turn, failure))).toBe(JSON.stringify(turn));
+  expect(newestMessage(body(turn, list))).toBe(JSON.stringify(turn));
+  expect(newestMessage(body(failure, turn))).toBe(JSON.stringify(turn));
+  expect(newestMessage(body(failure))).toBe("null");
+  // A message that only quotes the line is a message a turn can start on.
+  const quoted = { role: "user", content: `Read this: ${failure.content}` };
+  expect(newestMessage(body(turn, quoted))).toBe(JSON.stringify(quoted));
+  expect(ownMessages(body(turn, failure))).toHaveLength(2);
+});
+
 test("a side question is a side question when the host sends its reminder after it", () => {
   const question = {
     role: "user",

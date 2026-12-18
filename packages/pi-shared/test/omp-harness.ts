@@ -13,6 +13,7 @@ import { mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import * as path from "node:path";
 import { deliverSubject, type RelayReply } from "@legion/envoy-client/consumer-delivery";
 import { RelayHeader } from "@legion/envoy-client/relay-frame";
+import { isSessionAnswersText } from "@legion/envoy-client/session-answers";
 import { keyedLayer } from "@legion/envoy-client/test/keyed-layer";
 import { consumerDelivery } from "@legion/envoy-client/test/subscribe-answer";
 import type { DeliveryAnswer } from "@legion/envoy-client/transport";
@@ -1075,10 +1076,34 @@ export function ownMessages(body: Record<string, unknown>): unknown[] {
   return messages.map(withoutDateCwdReminder).filter((message) => message !== undefined);
 }
 
-/** The newest of a Messages request's own messages (`ownMessages`), as JSON: the message the turn
- *  the request asks for was started on. */
+/** The text a message starts with: its string content, or its first block's text. */
+function leadingText(message: unknown): string {
+  if (typeof message !== "object" || message === null || !("content" in message)) return "";
+  const { content } = message;
+  if (typeof content === "string") return content;
+  if (!Array.isArray(content)) return "";
+  const [first] = content;
+  return typeof first === "object" &&
+    first !== null &&
+    "text" in first &&
+    typeof first.text === "string"
+    ? first.text
+    : "";
+}
+
+/**
+ * The newest of a Messages request's own messages (`ownMessages`) that is not people's answers, as
+ * JSON: the message the turn the request asks for was started on. pi-envoy reads people's answers
+ * before every model request and appends the list, or the line saying it could not be read, after
+ * the request's newest message (`withSessionAnswers`); a read that misses its 800 ms
+ * (`SESSION_ANSWERS_DEADLINE_MS`) puts that line on whatever request it was, so it is never the
+ * message a turn started on (`isSessionAnswersText`). In the pr-10206 merge group's run
+ * 50347992983 a stale-ask continuation's request ended with that line, after its reminder.
+ */
 export function newestMessage(body: Record<string, unknown>): string {
-  return JSON.stringify(ownMessages(body).at(-1) ?? null);
+  return JSON.stringify(
+    ownMessages(body).findLast((message) => !isSessionAnswersText(leadingText(message))) ?? null
+  );
 }
 
 /**
