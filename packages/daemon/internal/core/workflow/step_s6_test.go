@@ -286,6 +286,27 @@ func TestStepBackwardListsTheStepsAsThePlanWritesThem(t *testing.T) {
 	}
 }
 
+// The report's fail place check names each step as the engine's returnStep did, the one check both
+// the fail and the move back used (LEGION's decision of 2026-12-18 04:12Z, INFRA-3570 S6): by its
+// plan's word in "step N (word)", the owner's acceptance `acceptance`, and in the list of a task's
+// steps as its plan writes them, role:key.
+func TestTheReportsFailNamesEachStepAsItsPlanDoes(t *testing.T) {
+	t.Parallel()
+	past := Task{ID: "a", Line: ownerLine(true), At: 5, State: TaskRunning}
+	if got, want := returnRefusal("L-7", past, 0, Testing, 1),
+		"returnTo is 1, and task a of L-7 has no step that runs as testing now (its steps are implementer checker:k linter acceptance:owner), "+
+			"so this fail names no step of the task to return to; send the fail again without returnTo; this report moved nothing"; got != want {
+		t.Errorf("the fail at no step is refused %q, want %q", got, want)
+	}
+	line := append(ownerLine(false), LineStep{Phase: Testing, Role: Tester, Claim: "t"})
+	atTester := Task{ID: "a", Line: line, At: 5, State: TaskRunning}
+	if got, want := returnRefusal("L-7", atTester, 4, Testing, 4),
+		"returnTo is 4, and step 4 (acceptance) of task a of L-7 is not before step 4 (acceptance), the step that failed; "+
+			"send the fail again naming an earlier step, or without returnTo; this report moved nothing"; got != want {
+		t.Errorf("the fail naming the owner's step from it is refused %q, want %q", got, want)
+	}
+}
+
 func testerRetry() Retry { return Retry{Role: Tester, Claim: "t", Reason: "again"} }
 
 func retryAt(s State, r Retry) (State, []Effect) { return Step(s, NewRetry(200, r)) }

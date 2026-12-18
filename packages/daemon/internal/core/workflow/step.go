@@ -704,21 +704,23 @@ func returnTarget(t Task) int64 {
 
 // returnRefusal is why a fail that names step n to return to from site is refused, "" where it may.
 // The one task of an issue with no plan rows (ID "") has no step to name, as the engine's
-// returnStep reads an unstored walk.
+// returnStep reads an unstored walk. Each step is named as returnStep named it: by its plan's word
+// (stepWord) in "step N (word)", and in the list of the task's steps as its plan writes it, with its
+// key (stepListWord, plan.Words).
 func returnRefusal(issue string, t Task, site int64, reported Phase, n int64) string {
 	if t.ID == "" {
 		return returnNoPlanWords(n, issue)
 	}
 	if site == 0 {
-		var roles []string
+		var words []string
 		for p := int64(1); p <= int64(len(t.Line)); p++ {
 			if isStepPlace(t, p) {
-				roles = append(roles, t.Line[p-1].Role)
+				words = append(words, stepListWord(t.Line[p-1]))
 			}
 		}
-		return returnNoStepWords(n, t.ID, issue, reported, strings.Join(roles, " "))
+		return returnNoStepWords(n, t.ID, issue, reported, strings.Join(words, " "))
 	}
-	sent := fmt.Sprintf("step %d (%s)", site, t.Line[site-1].Role)
+	sent := fmt.Sprintf("step %d (%s)", site, stepWord(t.Line[site-1]))
 	switch t.Line[site-1].Phase {
 	case Retro:
 		sent = "retro"
@@ -730,7 +732,7 @@ func returnRefusal(issue string, t Task, site int64, reported Phase, n int64) st
 	case n > steps:
 		return returnPastWords(n, t.ID, issue, steps, sent)
 	case n >= site:
-		return returnNotBeforeWords(n, t.Line[n-1].Role, t.ID, issue, sent)
+		return returnNotBeforeWords(n, stepWord(t.Line[n-1]), t.ID, issue, sent)
 	}
 	return ""
 }
