@@ -4,6 +4,7 @@ import type { KeptWrite } from "../web/src/features/writes/write-storage";
 
 declare global {
   interface Window {
+    __dispatchTabAtLoad?: Record<string, string>;
     __dispatchUploadAttempts?: UploadAttempt[];
   }
 }
@@ -59,26 +60,38 @@ export function watchWrites<T>(
   return writes;
 }
 
+/** One request the page made that is no read: its method, its path, and the key it went under,
+ *  read from the `Idempotency-Key` header (a `PUT` or a `DELETE` sends none). */
+export interface PageWrite {
+  readonly key: string | undefined;
+  readonly method: string;
+  readonly path: string;
+}
+
+/** Every request but a `GET` the page makes from here on to one of `roots` or to a path under
+ *  one, in order, whatever its method and route: a row that holds a surface to one route reads
+ *  here a request to any other. A route that fulfils or aborts a request itself still lists it,
+ *  as `watchWrites` does. */
+export function watchWritesUnder(page: Page, roots: readonly string[]): PageWrite[] {
+  const writes: PageWrite[] = [];
+  page.on("request", (request) => {
+    const path = new URL(request.url()).pathname;
+    if (
+      request.method() === "GET" ||
+      !roots.some((root) => path === root || path.startsWith(`${root}/`))
+    ) {
+      return;
+    }
+    writes.push({ key: request.headers()["idempotency-key"], method: request.method(), path });
+  });
+  return writes;
+}
+
 /** The keys of `writes`, each once, in the order the page first sent them. The store sends an
  *  action again under its own key when its request got no answer. A write whose key was not
  *  observed is listed as `undefined`. */
 export function distinctKeys(writes: readonly KeyedWrite<unknown>[]): (string | undefined)[] {
   return [...new Set(writes.map((write) => write.key))];
-}
-
-/** When the page sent each `method` request to `path` from here on, in order, in milliseconds of
- *  the run's own clock (`Date.now()` as the request event reaches the row): the requests
- *  `watchWrites` lists, at the same indexes, for a row that reads how far apart two attempts went
- *  out. The run's clock and not the page's, since a row that drives the page's clock moves no
- *  real time, and what a send time is read against - a hold on Dispatch's side - is real time. */
-export function watchSendTimes(page: Page, method: string, path: string): number[] {
-  const times: number[] = [];
-  page.on("request", (request) => {
-    if (request.method() === method && new URL(request.url()).pathname === path) {
-      times.push(Date.now());
-    }
-  });
-  return times;
 }
 
 /** The first write sent under each key, in first-sent order. */
@@ -201,6 +214,27 @@ export function keptWrites(page: Page): Promise<number> {
   );
 }
 
+/** One write the tab keeps, as a reload will read it: where it stood when it was last kept, and
+ *  how long before now, on the page's own clock, it was pressed. */
+export interface KeptAge {
+  readonly age: number;
+  readonly status: KeptWrite["state"]["status"];
+}
+
+/** Each write the tab keeps for a reload to resume, leaving out read marks as `keptWrites` does,
+ *  with where it stood and how long ago it was pressed. A reload makes a write still out again on
+ *  its own only within `KEPT_SEND_RESUME_MS` of its press, so a row that reloads past that reads
+ *  here that the page's clock has gone past it, and that the write is still out. */
+export function keptAges(page: Page): Promise<KeptAge[]> {
+  return page.evaluate(() =>
+    Object.entries(window.sessionStorage)
+      .filter(([name]) => name.startsWith("dispatch.write:"))
+      .map(([, json]): KeptWrite => JSON.parse(json))
+      .filter((kept) => kept.presentation !== "quiet")
+      .map((kept) => ({ age: Date.now() - kept.pressedAt, status: kept.state.status }))
+  );
+}
+
 /** Records every matching PUT under the write store's own key. A PUT sends no `Idempotency-Key`
  *  (`goesUnderKey` in the API client). The store saves the key and request before sending, so
  *  read that entry while the route still holds the request and before an answer can remove it.
@@ -262,6 +296,31 @@ export function tabEntries(page: Page, prefix: string): Promise<Record<string, s
 export async function keptEntry(page: Page, name: string): Promise<unknown> {
   const kept = await page.evaluate((key) => window.sessionStorage.getItem(key), name);
   return JSON.parse(kept ?? "null");
+}
+
+/** Keeps, as each document of `page` starts and before any script of its own runs, the tab's
+ *  sessionStorage entries whose names begin with `prefix`: what the page before it left in the
+ *  tab, what that page wrote as it went included, before this document can read or write any of
+ *  it. `tabEntriesAtLoad` reads them from the document that kept them. */
+export async function keepTabEntriesAtLoad(page: Page, prefix: string): Promise<void> {
+  await page.addInitScript((start) => {
+    if (window !== window.top) return;
+    window.__dispatchTabAtLoad = Object.fromEntries(
+      Object.entries(window.sessionStorage).filter(([name]) => name.startsWith(start))
+    );
+  }, prefix);
+}
+
+/** The entries `keepTabEntriesAtLoad` kept as the page's current document started, by name, as
+ *  the page before it left them. */
+export function tabEntriesAtLoad(page: Page): Promise<Record<string, string>> {
+  return page.evaluate(() => {
+    const kept = window.__dispatchTabAtLoad;
+    if (kept === undefined) {
+      throw new Error("this document kept no entries at its start (keepTabEntriesAtLoad)");
+    }
+    return kept;
+  });
 }
 
 /** Fails every `method` request matching `pattern` at the connection until `end`, as a network
@@ -338,6 +397,31 @@ export async function dropFirstAnswer(
     await until;
     // A reload cancelled the request already; there is nothing left to answer.
     await route.abort("failed").catch(() => undefined);
+  });
+  return promise;
+}
+
+/** Holds the first `method` request matching `pattern` away from Dispatch, unanswered, until
+ *  `until` settles, then fails it at the connection, as a network that has gone silent loses it:
+ *  it never reaches Dispatch, and the page waits on it meanwhile, so it starts no other attempt of
+ *  its write until that attempt's silence runs out (`KEYED_SEND_ATTEMPT_MS`, 15 s, in
+ *  `web/src/features/writes/keyed-write.ts`). Every later request goes through untouched. Resolves
+ *  once the request is held. */
+export async function holdFirstRequest(
+  page: Page,
+  pattern: string,
+  method: string,
+  until: Promise<unknown>
+): Promise<void> {
+  const { promise, resolve } = Promise.withResolvers<void>();
+  let held = false;
+  await page.route(pattern, async (route: Route) => {
+    if (route.request().method() !== method || held) return route.fallback();
+    held = true;
+    resolve();
+    await until;
+    // A reload cancelled the request already; there is nothing left to fail.
+    await route.abort("internetdisconnected").catch(() => undefined);
   });
   return promise;
 }

@@ -1,6 +1,6 @@
 import type { RefObject } from "react";
 
-import { abortOnReaderAct } from "../../../lib/reader-acts";
+import { abortOnReaderAct } from "../../../components/reader-acts";
 import { moveTheScroll } from "../../doc/readers-place";
 
 /** A decision cell's words (`SpecFilterBody`'s `DecisionCell`), which stay at the top of the

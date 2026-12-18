@@ -279,6 +279,7 @@ async function approveThenChange(
   expect(edited.advice?.superseded_approval).toEqual({
     approved_by: "alice",
     approved_version: 1,
+    carries_version: null,
     version: 2,
   });
   expect((await getArtifact(id, { login: "alice" })).approval).toMatchObject({
@@ -650,6 +651,9 @@ test("a hand-back is an Activity line, live and after a reload, and leaves one a
   }
 });
 
+// SLOW(>=2s): it seeds an approval request and a comment, signs in and makes three loads across
+// two pages, opening the Inbox drawer on each with a hand-back between them, then polls until the
+// answer lands.
 test("an answer started before a hand-back that rewords nothing is saved, and the card gains no edit history", async ({
   browser,
 }) => {
@@ -932,7 +936,7 @@ test("an approval request for an unassigned issue's non-primary document remains
   browser,
 }, testInfo) => {
   await createProject({ key: "GATE", name: "Gate" });
-  // A create always lands on a person, so the issue nobody holds is created and then cleared.
+  // Create an issue and clear its assignee.
   const created = await createIssue(
     { project: "GATE", spec: "Primary review target.", title: "Two approval targets" },
     session

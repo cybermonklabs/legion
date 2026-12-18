@@ -148,8 +148,7 @@ async function theComment(issueKey: string, artifactId: string) {
  *  server's `docs/mutation.go`), and once the tab is severed and every other write of the row is
  *  in, the sweep is the one thing left to change the document, so the token moving is the mark
  *  going. The sweep ages a mark whose author has gone from that departure (`sweepUnrecordedMarks`,
- *  `docs/marks.go`), so it lands one TTL after the sever. A sweep that never ran times this out,
- *  where a fixed wait let Send attach to the mark that survived and pass. */
+ *  `docs/marks.go`), so it lands one TTL after the sever. A sweep that never runs times this out. */
 async function untilSwept(artifactId: string): Promise<void> {
   const marked = (await getArtifactText(artifactId)).token;
   await expect
@@ -318,8 +317,7 @@ test("a comment whose mark another writer's edit removed re-anchors to the same 
   }
 });
 
-// @pr: A two-context race: another writer deletes the text a comment is being written about, and the composer says so and keeps the draft.
-test("a comment whose selected text another writer deleted says so and keeps its draft @pr", async ({
+test("a comment whose selected text another writer deleted says so and keeps its draft", async ({
   browser,
 }) => {
   const issue = await reviewIssue();

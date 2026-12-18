@@ -14,6 +14,7 @@ import {
   NODE_TYPE_NAMES,
   type NodeType,
 } from "../web/src/features/issue-page/page-words";
+import { FAILED_READ_RETRY, TAB_STOP_ROW } from "../web/src/features/issue-page/tree-focus";
 import { buildDispatchReference } from "../web/src/features/refs/routes";
 import {
   answerAsk,
@@ -211,6 +212,34 @@ export async function expectOpeningLanded(page: Page): Promise<void> {
 }
 
 /**
+ * Waits until the view a chord or a press has just opened has taken the focus (`ViewStage`,
+ * `slots/stage.tsx`): onto its tree's tab-stop row, or a failed read's Retry where it draws no
+ * row, or, for the outline, the row its opening lands on (`expectOpeningLanded`). A view takes the
+ * focus once the reads its tree comes from have answered, a frame or several after it mounts, and
+ * while nothing holds the focus it takes it again, so a row that leaves the focus for the page
+ * after opening a view (`focusThePage`) waits for this first. Like `expectOpeningLanded`, it has no
+ * clock of its own: the row's own timeout ends the wait.
+ */
+export async function expectViewTookFocus(page: Page): Promise<void> {
+  await expect
+    .poll(
+      () =>
+        page.evaluate(
+          ({ nodeRow, retry, row }) => {
+            const active = document.activeElement;
+            return (
+              active !== null &&
+              (active.matches(row) || active.matches(retry) || active.closest(nodeRow) !== null)
+            );
+          },
+          { nodeRow: SELECTORS.nodeRow, retry: FAILED_READ_RETRY, row: TAB_STOP_ROW }
+        ),
+      { message: "the view took no focus onto its row or its Retry", timeout: 0 }
+    )
+    .toBe(true);
+}
+
+/**
  * Leaves whatever control holds the focus, for the page itself. `body.focus()` does not do it:
  * `body` takes no focus and the control keeps it. The page places a focus of its own a frame
  * after it decides to - the outline's opening (`landOnRow`), a view's take of its row or Retry
@@ -218,7 +247,8 @@ export async function expectOpeningLanded(page: Page): Promise<void> {
  * made before that frame is undone. So the blur waits two frames, for a focus the page has
  * already asked of the next one, and the focus is read two frames after it, failing the row with
  * the element that holds it then. A focus the page has not decided on yet is not one the frames
- * see: after a load, wait for the page's opening first (`expectOpeningLanded`).
+ * see: after a load, wait for the page's opening first (`expectOpeningLanded`), and after a chord
+ * or a press that opens a view, for the view's take (`expectViewTookFocus`).
  */
 export async function focusThePage(page: Page): Promise<void> {
   const holder = await page.evaluate(async () => {
@@ -1451,6 +1481,19 @@ export async function seedLongRows(): Promise<LongRowsSeed> {
  *  that no line breaks, far more than the width of a row's words. */
 export const WIDE_NOTE_COLUMNS = 16;
 
+/** A markdown table of `WIDE_NOTE_COLUMNS` columns, as a note of `seedWideNote` holds it: a line
+ *  of heads, `column1` on, and a line of values, `value1` on, its first cell `first` where one is
+ *  given (`scroll-box-names.e2e.ts` puts a link there). */
+export function wideNoteTable(first = "value1"): string {
+  const line = (cells: readonly string[]) => `| ${cells.join(" | ")} |`;
+  const columns = Array.from({ length: WIDE_NOTE_COLUMNS }, (_unused, at) => at + 1);
+  return [
+    line(columns.map((column) => `column${column}`)),
+    line(columns.map(() => "---")),
+    line(columns.map((column) => (column === 1 ? first : `value${column}`))),
+  ].join("\n");
+}
+
 /** What `seedWideNote` wrote: the issue, and its note's node id. */
 export interface WideNoteSeed {
   readonly key: string;
@@ -1477,16 +1520,9 @@ export async function seedWideNote(): Promise<WideNoteSeed> {
     project: PROJECT,
     title: "A note holds a table wider than a phone",
   });
-  const line = (cells: readonly string[]) => `| ${cells.join(" | ")} |`;
-  const columns = Array.from({ length: WIDE_NOTE_COLUMNS }, (_unused, at) => at + 1);
-  const table = [
-    line(columns.map((column) => `column${column}`)),
-    line(columns.map(() => "---")),
-    line(columns.map((column) => `value${column}`)),
-  ].join("\n");
   const summary =
     ':::callout{#summary kind="note"}\nWhat the issue is about, in a sentence.\n:::\n';
-  const note = `:::callout{#n-wide kind="note"}\n${table}\n:::\n`;
+  const note = `:::callout{#n-wide kind="note"}\n${wideNoteTable()}\n:::\n`;
   await editArtifact(issue.primary_artifact_id, {
     ops: [{ after: "end", markdown: `${summary}\n${note}`, op: "insert" }],
   });

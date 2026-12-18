@@ -13,6 +13,7 @@ import { notifyManager } from "@tanstack/react-query";
 import { resetPageGoing } from "../api/client";
 import { setDispatchOrigins } from "../api/origins";
 import { resetReachability } from "../api/reachability";
+import { resetSendTakes } from "../features/agent-view/send-takes";
 import { resetFormRefusals } from "../features/doc/form-refusals";
 import { resetWhereThePageLeftIt } from "../features/doc/readers-place";
 import { resetAnswerDrafts } from "../features/inbox/answer-drafts";
@@ -22,6 +23,7 @@ import { resetPinState } from "../features/issue/pin-write";
 import { resetRowReferenceReadings } from "../features/issue-page/row-references";
 import { resetTimestampTick } from "../features/refs/Timestamp";
 import { resetOpenedHits } from "../features/search/opened-hits";
+import { resetQuotes } from "../features/threads/quote-reply";
 import { resetWriteStorage } from "../features/writes/write-storage";
 import { type Writes, watchWriteStores } from "../features/writes/write-store";
 import { themeTokenDeclarations } from "../theme/built-css-tokens";
@@ -84,10 +86,8 @@ expect.extend(reportableJestDomMatchers());
 // exploration that takes minutes, and wait on nothing else (that file and the note say why). In
 // `e2e/__tests__` a row's or a hook's own limit is a call of `rowLimit` of
 // `e2e/__tests__/bounded-subprocess.ts`, read from the bounds of the children and the polls it
-// waits for, or a number with its reason on the line directly above it: `e2e/row-limits.ts`
-// holds every test file of that directory to that rule, and `e2e/__tests__/row-limits.test.ts`
-// runs it on that lane. What lowering a flag would cut is every row of its command that sets
-// none.
+// waits for, or a number with its reason on the line directly above it. What lowering a flag
+// would cut is every row of its command that sets none.
 //
 // The wait budget is set as each wait starts, from the row's own deadline. Every `waitFor` and
 // `findBy*` runs inside Testing Library's `asyncWrapper` and reads `asyncUtilTimeout` as the wait
@@ -245,10 +245,12 @@ notifyManager.setScheduler((callback) => callback());
 // same ask id. A refusal of Approve for the form of The Spec is kept in one too
 // (`form-refusals.ts`), which would show on the next test's card of that ask id.
 // What every draft store kept in the tab's storage goes too, the composers' own with it: their
-// stores go with the test's query client, and the next test's sign-in would take it up.
+// stores go with the test's query client, and the next test's sign-in would take it up. So do the
+// Send takes a live view kept for a reload (`send-takes.ts`).
 afterEach(resetReplyDrafts);
 afterEach(resetAnswerDrafts);
 afterEach(resetDraftStorage);
+afterEach(resetSendTakes);
 afterEach(resetFormRefusals);
 
 // A write a test leaves out keeps writing what it keeps, and the next test's signed-in app would
@@ -293,6 +295,10 @@ afterEach(resetTimestampTick);
 // the page holds only while it is mounted - the reader's scroll and press - is let go by that part
 // as it unmounts, and needs nothing here.
 afterEach(resetWhereThePageLeftIt);
+// A quote no reply box has taken yet (`quote-reply.ts`) is kept by the name of the box's send,
+// which a thread's id names. Rows draw their threads under the same ids, so a quote one row handed
+// to a box that never mounted would land in the next row's box of that name.
+afterEach(resetQuotes);
 // Each text a row reads is kept in one module-level cache (`row-references.ts`), and so is the id of
 // each list of keys it was read against. A rerun of the file keeps both with the module: a row that
 // counts the readings it makes found its texts read by the run before and counted fewer reads than

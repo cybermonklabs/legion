@@ -8,7 +8,9 @@
  * with none:
  *
  * 1. A CI step runs it: a `run:` of a workflow under .github/workflows, with the text of each
- *    shell script under .github/scripts that the step runs. A file item's path, from the
+ *    shell script under .github/scripts that the step runs, or the command of a test target of
+ *    the two packages' BUILD.bazel files (../bazel-steps.ts reads them: every test target is in a
+ *    unit of some job, so a job runs it), with the same scripts. A file item's path, from the
  *    repository root or from the step's directory, is the first argument of a runner, or the step
  *    runs `bun run <name>` in the package's directory, or it runs the package script's own
  *    command there.
@@ -17,22 +19,29 @@
  *    an import, `new URL("<relative>", import.meta.url)` or `join`/`resolve` from its own
  *    directory; or the file reads the item's directory, imports its entries and keeps the item's
  *    name. This kind is applied until no item gets a new place.
- * 3. A test that CI runs imports it or names its path in a string.
+ * 3. A test that CI runs imports it or names its path in a string, or loads it through tracked
+ *    support modules in the test directories, following relative runtime imports and re-exports.
+ *    Runtime imports/re-exports and `new URL` or `join`/`resolve` paths from a support module's
+ *    own directory place items; other string literals do not. Constructed paths do not establish
+ *    support-import edges.
  * 4. A guide of its package (README.md, AGENTS.md or docs/*.md), or a rule of the testing guide
  *    (each docs/testing/*.md file), names its command: `bun run <name>`, a runner with the
  *    file's path, or `bun run` of a package script whose command runs the file.
  *
  * Every command the group reads is split into the program it starts and that program's
  * arguments by the shell's rules, through the wrappers `exec`, `env`, `timeout`, `nice` and
- * `time` and the two scripts of .github/scripts that run the command they are given. A run is
+ * `time` and the script of .github/scripts that runs the command it is given. A run is
  * only the program `bun` with the arguments `run <name>`, or a runner (`bun`, `bash`, `sh`,
  * `node` or `python3`) with the item's path as its first argument. The group follows no variable
- * and evaluates no value: a word that holds an expansion names nothing, and after a `cd` to such
- * a word a command's relative paths name nothing either.
+ * and evaluates one value only: in a shell file it reads, `$(dirname "${BASH_SOURCE[0]}")` at the
+ * start of a word, before the file's first `cd`, is the file's own directory, so the word is a
+ * path from the repository root. Any other word that holds an expansion names nothing, and after
+ * a `cd` to such a word a command's relative paths name nothing either.
  */
 import { readFileSync } from "node:fs";
 import { join, posix } from "node:path";
 import ts from "typescript";
+import { BAZEL_PACKAGES, bazelSteps } from "../bazel-steps";
 import type { CensusGroup, CensusHit } from "../census";
 
 const PACKAGES = ["packages/dispatch", "packages/proof-editor"];
@@ -49,11 +58,9 @@ const GUIDE = /(^|\/)(README|AGENTS)\.md$|(^|\/)docs\/[^/]+\.md$/;
 const SHARED_GUIDE_RULES = /^docs\/testing\/[^/]+\.md$/;
 const WORKFLOW = /^\.github\/workflows\/[^/]+\.ya?ml$/;
 const CI_SCRIPTS = ".github/scripts/";
-/** The two scripts of .github/scripts that run a command they are given:
- *  `bun_test_run.py <name> <command> …` and
- *  `harness-pool.sh start [--minutes <n>] <name> <command> …`. */
+/** The script of .github/scripts that runs a command it is given:
+ *  `bun_test_run.py <name> <command> …`. */
 const BUN_TEST_RUN = ".github/scripts/bun_test_run.py";
-const HARNESS_POOL = ".github/scripts/harness-pool.sh";
 const SHELL_SHEBANG = /^#![^\n]*\b(?:ba)?sh\b/;
 const SCRIPT_FILE = /\.[cm]?[jt]sx?$/;
 
@@ -78,6 +85,8 @@ const KEYWORDS = new Set([
   "esac",
 ]);
 const ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*\+?=/;
+/** A shell file's own directory: `$(dirname "${BASH_SOURCE[0]}")`, perhaps with `--`. */
+const OWN_DIRECTORY = /\$\(dirname (?:-- )?"\$\{BASH_SOURCE\[0\]\}"\)/y;
 const REDIRECT = /\d*(<<<|<<-|<<|<>|<&|>>|>&|>\||<|>)/y;
 /** A word that names a path below the workspace, which is the repository root in CI. */
 const WORKSPACE_PATH = /^"?\$\{?GITHUB_WORKSPACE\}?\/([^"$`\\\s]+)"?$/;
@@ -95,14 +104,16 @@ const DIRECTORY_READS = new Set(["readdir", "readdirSync", "opendir", "opendirSy
 const DIRECTORY_CHANGES = new Set(["cd", "pushd", "popd"]);
 
 const NO_PLACE =
-  "no CI step runs it, no item with a place runs it, no test names it, and no guide of its package names its command";
+  "no CI step or test target runs it, no item with a place runs it, no test names it, and no guide of its package names its command";
 
 /** A word of a command: its text as written, and its value with the quotes taken off, or null
- *  where it holds an expansion. */
-type Word = { raw: string; text: string | null };
+ *  where it holds an expansion. `fromRoot` marks a value that starts with the directory of the
+ *  shell file the word is in, so it is a path from the repository root. */
+type Word = { raw: string; text: string | null; fromRoot?: true };
 /** A simple command: the `NAME=value` words before it, its other words, and the directory a
- *  `cd` before it moved to, from where its text runs: null where that directory is no literal
- *  path, so the command's relative paths name nothing. */
+ *  `cd` before it moved to, from where its text runs, or from the repository root where it starts
+ *  with `/` (a `cd` from the file's own directory moved there): null where that directory is no
+ *  literal path, so the command's relative paths name nothing. */
 type Command = { assigns: string[]; words: Word[]; moved: string | null };
 
 /** The index just past the bracket that closes the one at `at`. */
@@ -120,13 +131,43 @@ function closingIndex(source: string, at: number, open: string, close: string): 
   return source.length;
 }
 
+/** `path`, from the repository root, with its `.` and `..` parts resolved: "" for the root, null
+ *  where it leaves the repository. */
+function inRepository(path: string): string | null {
+  const normal = posix.normalize(path).replace(/(.)\/$/, "$1");
+  if (normal === ".") return "";
+  return normal === ".." || normal.startsWith("../") || normal.startsWith("/") ? null : normal;
+}
+
+/** Where a `cd` to `target` moves a shell that is at `moved`, in the form of `Command.moved`. */
+function movedTo(moved: string | null, target: Word | undefined): string | null {
+  const text = target?.text;
+  if (text === undefined || text === null) return null;
+  if (target?.fromRoot) {
+    const path = inRepository(text);
+    return path === null ? null : `/${path}`;
+  }
+  if (moved === null || !/^[^/~]/.test(text)) return null;
+  if (!moved.startsWith("/")) return posix.join(moved, text);
+  const path = inRepository(posix.join(moved.slice(1), text));
+  return path === null ? null : `/${path}`;
+}
+
 /** The simple commands of a shell text, the commands of its substitutions included. `start` is
- *  where the text runs, from the directory its outermost text runs in. */
-function shellCommands(source: string, start: string | null = ""): Command[] {
+ *  where the text runs, from the directory its outermost text runs in. `own` is the directory,
+ *  from the repository root, of the shell file the text is in, or null for a text of no file. */
+function shellCommands(
+  source: string,
+  start: string | null = "",
+  own: string | null = null
+): Command[] {
   const commands: Command[] = [];
   let words: Word[] = [];
   let heredocs: { delimiter: string; tabs: boolean }[] = [];
   let moved = start;
+  // The file's own directory names a path only until the shell moves: a relative BASH_SOURCE is
+  // from the directory the file was started in.
+  let ownDir = own;
   let at = 0;
 
   const endCommand = (): void => {
@@ -139,9 +180,11 @@ function shellCommands(source: string, start: string | null = ""): Command[] {
       commands.push({ assigns, words: words.slice(program), moved });
     }
     if (DIRECTORY_CHANGES.has(words[program]?.raw ?? "")) {
-      const target = words.slice(program + 1).find((word) => !word.raw.startsWith("-"))?.text;
-      const relative = target !== undefined && target !== null && /^[^/~]/.test(target);
-      moved = moved !== null && relative ? posix.join(moved, target) : null;
+      moved = movedTo(
+        moved,
+        words.slice(program + 1).find((word) => !word.raw.startsWith("-"))
+      );
+      ownDir = null;
     }
     words = [];
   };
@@ -166,11 +209,11 @@ function shellCommands(source: string, start: string | null = ""): Command[] {
     if (source[at] === "`") {
       const end = source.indexOf("`", at + 1);
       const stop = end < 0 ? source.length : end;
-      commands.push(...shellCommands(source.slice(at + 1, stop), moved));
+      commands.push(...shellCommands(source.slice(at + 1, stop), moved, ownDir));
       at = stop + 1;
     } else if (next === "(") {
       const end = closingIndex(source, at + 1, "(", ")");
-      commands.push(...shellCommands(source.slice(at + 2, end - 1), moved));
+      commands.push(...shellCommands(source.slice(at + 2, end - 1), moved, ownDir));
       at = end;
     } else if (next === "{") {
       at = closingIndex(source, at + 1, "{", "}");
@@ -186,6 +229,18 @@ function shellCommands(source: string, start: string | null = ""): Command[] {
     const start = at;
     let text = "";
     let literal = true;
+    let fromRoot = false;
+    /** Moves past `$(dirname "${BASH_SOURCE[0]}")` at `at`, where it starts the word's value and
+     *  the file's own directory still names a path, and takes that directory as the value. */
+    const readOwnDirectory = (): boolean => {
+      if (ownDir === null || text !== "" || !literal) return false;
+      OWN_DIRECTORY.lastIndex = at;
+      if (!OWN_DIRECTORY.test(source)) return false;
+      at = OWN_DIRECTORY.lastIndex;
+      text = ownDir;
+      fromRoot = true;
+      return true;
+    };
     while (at < source.length) {
       const char = source[at];
       const next = source[at + 1];
@@ -206,8 +261,10 @@ function shellCommands(source: string, start: string | null = ""): Command[] {
             if (escaped !== "\n") text += escaped;
             at += 2;
           } else if (inner === "$" || inner === "`") {
-            literal = false;
-            skipExpansion();
+            if (inner === "`" || !readOwnDirectory()) {
+              literal = false;
+              skipExpansion();
+            }
           } else {
             text += inner;
             at++;
@@ -215,8 +272,10 @@ function shellCommands(source: string, start: string | null = ""): Command[] {
         }
         at++;
       } else if (char === "$" || char === "`" || ((char === "<" || char === ">") && next === "(")) {
-        literal = false;
-        skipExpansion();
+        if (char !== "$" || !readOwnDirectory()) {
+          literal = false;
+          skipExpansion();
+        }
       } else if (/[ \t\r\n;&|()<>]/.test(char)) {
         // A word ends only where the loop below moves on: at a space, a tab, a carriage return, a
         // newline, `;&|()`, or a `<` or `>`, which it reads as a redirect. Bash ends a word at no
@@ -228,7 +287,9 @@ function shellCommands(source: string, start: string | null = ""): Command[] {
         at++;
       }
     }
-    return { raw: source.slice(start, at), text: literal ? text : null };
+    const raw = source.slice(start, at);
+    if (!literal) return { raw, text: null };
+    return fromRoot ? { raw, text, fromRoot: true } : { raw, text };
   };
 
   while (at < source.length) {
@@ -278,6 +339,10 @@ function namedPaths(word: Word, dirs: readonly string[]): string[] {
   if (workspace) return [posix.normalize(workspace[1])];
   const text = word.text;
   if (text === null || text === "" || text.startsWith("/")) return [];
+  if (word.fromRoot) {
+    const path = inRepository(text);
+    return path === null ? [] : [path];
+  }
   return dirs.map((dir) => posix.join(dir, text));
 }
 
@@ -286,6 +351,7 @@ function namedPaths(word: Word, dirs: readonly string[]): string[] {
 function commandDirs(command: Command, dirs: readonly string[]): string[] {
   const moved = command.moved;
   if (moved === null) return [];
+  if (moved.startsWith("/")) return [moved.slice(1)];
   return dirs.map((dir) => (moved === "" ? dir : posix.join(dir, moved)));
 }
 
@@ -308,9 +374,7 @@ function programWords(command: Command, dirs: readonly string[]): Word[] {
     }
     const script = namedPaths(rest[0], here);
     if (script.includes(BUN_TEST_RUN)) rest = rest.slice(2);
-    else if (script.includes(HARNESS_POOL) && rest[1]?.text === "start") {
-      rest = rest.slice(rest[2]?.text === "--minutes" ? 5 : 3);
-    } else return rest;
+    else return rest;
   }
   return rest;
 }
@@ -329,10 +393,17 @@ function holds(step: Command, script: Command, dirs: readonly string[]): boolean
 
 /** What a TypeScript file loads, names and runs. */
 type TypeScriptReads = {
-  /** Each path the file loads: a relative import specifier, static or dynamic, resolved from the
-   *  file's directory as written and with `.ts` and `.tsx` added, and each path built from the
-   *  file's own place. */
+  /** The reference paths used by items and tests: relative import/re-export specifiers other
+   *  than whole `import type`/`export type` declarations, resolved from the file's directory as
+   *  written and with `.ts` and `.tsx` added, and paths built by `new URL` with `import.meta.url`
+   *  or `join`/`resolve` from the file's own directory. Inline type-only bindings stay references. */
   loaded: string[];
+  /** Relative runtime import/re-export paths, resolved as in `loaded`, to follow support modules.
+   *  Type-only bindings and constructed paths do not establish import edges. */
+  runtimeImports: string[];
+  /** Runtime import/re-export paths and the constructed URL/join/resolve paths in `loaded`,
+   *  used only to place items from reached support modules, never arbitrary string literals. */
+  runtimeLoaded: string[];
   literals: string[];
   /** The commands passed directly to a spawn or exec call. */
   commands: Command[];
@@ -416,16 +487,24 @@ function readTypeScript(path: string, text: string): TypeScriptReads {
   const source = ts.createSourceFile(path, text, ts.ScriptTarget.Latest, false, kind);
   const reads: TypeScriptReads = {
     loaded: [],
+    runtimeImports: [],
+    runtimeLoaded: [],
     literals: [],
     commands: [],
     directories: [],
     suffixes: [],
     dynamicImport: false,
   };
-  const addImport = (specifier: ts.Node | undefined): void => {
+  const addImport = (specifier: ts.Node | undefined, runtime = true): void => {
     if (specifier && ts.isStringLiteralLike(specifier) && /^\.\.?\//.test(specifier.text)) {
       const target = posix.join(dir, specifier.text);
-      reads.loaded.push(target, `${target}.ts`, `${target}.tsx`);
+      const tsPath = `${target}.ts`;
+      const tsxPath = `${target}.tsx`;
+      reads.loaded.push(target, tsPath, tsxPath);
+      if (runtime) {
+        reads.runtimeImports.push(target, tsPath, tsxPath);
+        reads.runtimeLoaded.push(target, tsPath, tsxPath);
+      }
     }
   };
   /** Each string among a directory read's arguments, from the file's directory, and each path
@@ -437,11 +516,32 @@ function readTypeScript(path: string, text: string): TypeScriptReads {
   };
   const visit = (node: ts.Node): void => {
     if (ts.isStringLiteralLike(node)) reads.literals.push(node.text);
-    if (ts.isImportDeclaration(node) && !node.importClause?.isTypeOnly)
-      addImport(node.moduleSpecifier);
-    if (ts.isExportDeclaration(node) && !node.isTypeOnly) addImport(node.moduleSpecifier);
+    if (ts.isImportDeclaration(node) && !node.importClause?.isTypeOnly) {
+      const bindings = node.importClause?.namedBindings;
+      addImport(
+        node.moduleSpecifier,
+        node.importClause?.name !== undefined ||
+          !bindings ||
+          !ts.isNamedImports(bindings) ||
+          bindings.elements.length === 0 ||
+          bindings.elements.some((binding) => !binding.isTypeOnly)
+      );
+    }
+    if (ts.isExportDeclaration(node) && !node.isTypeOnly) {
+      const clause = node.exportClause;
+      addImport(
+        node.moduleSpecifier,
+        !clause ||
+          !ts.isNamedExports(clause) ||
+          clause.elements.length === 0 ||
+          clause.elements.some((binding) => !binding.isTypeOnly)
+      );
+    }
     const built = builtPath(node, dir);
-    if (built !== null) reads.loaded.push(built);
+    if (built !== null) {
+      reads.loaded.push(built);
+      reads.runtimeLoaded.push(built);
+    }
     if (ts.isCallExpression(node)) {
       const name = nameOf(node.expression);
       const method = name.slice(name.lastIndexOf(".") + 1);
@@ -515,6 +615,12 @@ function stepDirectory(...candidates: unknown[]): string {
   return typeof dir === "string"
     ? posix.normalize(dir).replace(/\/+$/, "").replace(/^\.$/, "")
     : "";
+}
+
+/** A word of a target's command as the shell would read it back: as it is where it holds only
+ *  characters the shell takes literally, else in single quotes. */
+function shellWord(word: string): string {
+  return /^[A-Za-z0-9_@%+=:,./-]+$/.test(word) ? word : `'${word.replaceAll("'", `'\\''`)}'`;
 }
 
 const group: CensusGroup = {
@@ -608,13 +714,16 @@ const group: CensusGroup = {
     const scriptCommands = new Map<string, Command[]>();
     const commandsOf = (path: string, moved: string | null): Command[] => {
       const key = `${moved ?? "\0"}\n${path}`;
-      const found = scriptCommands.get(key) ?? shellCommands(read(path), moved);
+      const found =
+        scriptCommands.get(key) ?? shellCommands(read(path), moved, posix.dirname(path));
       scriptCommands.set(key, found);
       return found;
     };
 
-    // Kind 1: each step with a `run:`, and each shell script of .github/scripts it runs, in turn.
-    const placeStep = (workflow: string, stepName: string, dir: string, run: string): void => {
+    // Kind 1: each step with a `run:`, and each test target's command, and each shell script of
+    // .github/scripts it runs, in turn. `where` names the step: its workflow and name, or its
+    // BUILD.bazel and label.
+    const placeStep = (where: string, dir: string, run: string): void => {
       const dirs = dir === "" ? [""] : [dir, ""];
       const sources: { script: string | null; commands: Command[] }[] = [
         { script: null, commands: shellCommands(run) },
@@ -622,7 +731,7 @@ const group: CensusGroup = {
       const followed = new Set<string>();
       for (let index = 0; index < sources.length; index++) {
         const { script, commands } = sources[index];
-        const place = `kind 1: ${workflow}, "${stepName}"${script === null ? "" : `, ${script}`}`;
+        const place = `kind 1: ${where}${script === null ? "" : `, ${script}`}`;
         for (const command of commands) {
           for (const item of ran(command, dirs, [dir])) addPlace(item, place);
           const next = ciScript(command, dirs);
@@ -654,9 +763,20 @@ const group: CensusGroup = {
             workflow?.defaults?.run?.["working-directory"]
           );
           const name = typeof step.name === "string" ? step.name : `Run ${step.run.split("\n")[0]}`;
-          placeStep(path, name, dir, step.run);
+          placeStep(`${path}, "${name}"`, dir, step.run);
         }
       }
+    }
+    // The Bazel form's steps: a test target of the two packages runs its command from its
+    // directory, as a step's `run:` runs from its working directory.
+    const { steps, missing } = bazelSteps(repoRoot);
+    for (const pkg of BAZEL_PACKAGES) if (!missing.includes(pkg)) read(`${pkg}/BUILD.bazel`);
+    for (const step of steps) {
+      placeStep(
+        `${step.build}, ${step.label}`,
+        step.directory,
+        step.words.map(shellWord).join(" ")
+      );
     }
 
     // Kind 2: what each item runs. A package script's paths are from its package; a file's,
@@ -686,17 +806,17 @@ const group: CensusGroup = {
         for (const target of loaded) if (fileItemSet.has(target)) addRun(path, target);
         commands.push(...reads.commands);
       } else if (isShellFile(path)) {
-        commands.push(...shellCommands(read(path)));
+        commands.push(...shellCommands(read(path), "", posix.dirname(path)));
       }
       for (const command of commands) {
         for (const target of ran(command, dirs, dirs)) addRun(path, target);
       }
     }
 
-    // Kind 3: a test imports a file item or names its path.
     const tests = tracked.filter(
       (path) => TEST_FILE.test(path) && TEST_DIRECTORIES.some((dir) => path.startsWith(dir))
     );
+    const supportReads = new Map<string, TypeScriptReads>();
     for (const test of tests) {
       const pkg = packageOf(test);
       const reads = readTypeScript(test, read(test));
@@ -709,6 +829,29 @@ const group: CensusGroup = {
         ]),
       ];
       for (const path of named) if (fileItemSet.has(path)) addPlace(path, `kind 3: ${test}`);
+      const sources = [reads];
+      const followed = new Set<string>();
+      for (let index = 0; index < sources.length; index++) {
+        for (const path of sources[index].runtimeImports) {
+          if (
+            followed.has(path) ||
+            !trackedSet.has(path) ||
+            !SCRIPT_FILE.test(path) ||
+            TEST_FILE.test(path) ||
+            fileItemSet.has(path) ||
+            !TEST_DIRECTORIES.some((dir) => path.startsWith(dir))
+          ) {
+            continue;
+          }
+          followed.add(path);
+          const support = supportReads.get(path) ?? readTypeScript(path, read(path));
+          supportReads.set(path, support);
+          for (const target of support.runtimeLoaded) {
+            if (fileItemSet.has(target)) addPlace(target, `kind 3: ${test}`);
+          }
+          sources.push(support);
+        }
+      }
     }
 
     // Kind 4: a guide of the item's package names its command.

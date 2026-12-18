@@ -11,6 +11,8 @@ import { expectUncovered } from "./layout";
 import { frontLiveView } from "./live-views";
 import { expect, test } from "./test";
 
+// SLOW(>=2s): it loads the live view, writes a file and uploads it through the real chooser into
+// the draft, then sends it and polls until the fake Envoy and Dispatch's message list hold it.
 test("Attach file adds a saved file to the live draft before Send delivers its reference @phone", async ({
   page,
 }, testInfo) => {

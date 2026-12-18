@@ -401,6 +401,8 @@ function growTheSheetAndReadTheEdges(page: Page, height: number): Promise<BarAnd
 // with no render of the sheet - here a block that arrives in it, as a picture loading would - and
 // the bar follows it, so it never comes to cover the sheet's handle, its toggle or its tabs
 // (dispatch://INFRA-5200).
+// SLOW(>=2s): it seeds an issue with a spec, signs in, loads the issue at 390 px, opens the review
+// panel and selects a word in the editor, then grows the sheet and reads both edges again.
 test("on a phone the selection bar stays above an open review panel that grows @phone", async ({
   browser,
 }) => {
@@ -805,12 +807,12 @@ test("an inline link keeps its line and grows its hit box without covering its n
     //    second.
     expect(measured.onFirstLowerEdge).toBe("First choice");
     expect(measured.firstBottom).toBeLessThanOrEqual(measured.secondTop);
-    // 5. Two choices a hard break puts on consecutive lines of the card's 15px text on 24.375px
-    //    lines (`text-[15px] leading-relaxed`): the lower one's padded box starts at or below
-    //    the upper one's own text.
+    // 5. Two choices a hard break puts on consecutive lines of a paragraph after the question's
+    //    first, which the card sets at 14px on 24px lines (`askQuestionProse`'s `text-sm
+    //    leading-6`): the lower one's padded box starts at or below the upper one's own text.
     await expectConsecutiveLinksClear(card, "Upper choice", "Lower choice", {
-      fontSize: 15,
-      lineHeight: 24.375,
+      fontSize: 14,
+      lineHeight: 24,
     });
   } finally {
     await context.close();

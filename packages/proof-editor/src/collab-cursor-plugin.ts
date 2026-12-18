@@ -6,6 +6,7 @@ import {
 } from "proof-sdk-upstream/src/editor/plugins/collab-cursors";
 import { yCursorPlugin, yCursorPluginKey } from "y-prosemirror";
 import type { Awareness } from "y-protocols/awareness";
+import { foldAnchor } from "./fold-anchor";
 import { canReadTheCaret, readThePage } from "./progressive-build";
 
 /** The class `lib.css` hangs a peer's caret label with back from the caret, toward the line's
@@ -26,7 +27,10 @@ const INWARD_LABEL_CLASS = "proof-collab-cursor__label--inward";
  * caret, only a stale selection, so it draws every peer; y-prosemirror republishes the local
  * cursor on focusin and focusout, and that awareness change redraws the decorations. The update
  * that installs this plugin into a running editor is read as a focused editor's, since the plugin
- * has no view to ask yet, and the plugin's first view draws an unfocused editor once more.
+ * has no view to ask yet, and the plugin's first view draws an unfocused editor once more. That
+ * install calls no plugin view's `update`, so y-prosemirror has published no cursor of the
+ * editor's, and its focusout then republishes nothing; a blur dispatches no transaction either.
+ * So the plugin also redraws the decorations once an editor has lost the focus.
  * Everything else — the awareness updates, the peer's selection highlight, the builders — is
  * y-prosemirror's own plugin.
  *
@@ -70,14 +74,17 @@ export function collabCursorPlugin(awareness: Awareness): Plugin {
       // The update that made the plugin's first view left out a peer on an unfocused editor's
       // selection, so that view draws it once more. ProseMirror makes the plugin's view again each
       // time the plugin set changes, and by then the decorations already drew every peer.
-      if (editor === undefined && !view.hasFocus()) {
-        queueMicrotask(() => {
-          if (!view.isDestroyed) {
-            view.dispatch(view.state.tr.setMeta(yCursorPluginKey, { awarenessUpdated: true }));
-          }
-        });
-      }
+      if (editor === undefined && !view.hasFocus()) queueMicrotask(() => redrawPeers(view));
       editor = view;
+      // The decorations a focused editor drew leave out a peer on its caret, and nothing else
+      // redraws them at a blur after an install (the header says why), so the editor that has
+      // lost the focus draws that peer once more.
+      const redrawOnBlur = (): void => {
+        queueMicrotask(() => {
+          if (!view.hasFocus()) redrawPeers(view);
+        });
+      };
+      view.dom.addEventListener("focusout", redrawOnBlur);
       const readThePageFirst = (_changes: unknown, origin: unknown): void => {
         if (origin === "local" || !canReadTheCaret(view)) return;
         readThePage(view);
@@ -91,6 +98,7 @@ export function collabCursorPlugin(awareness: Awareness): Plugin {
           labels.schedule();
         },
         destroy: () => {
+          view.dom.removeEventListener("focusout", redrawOnBlur);
           awareness.off("change", readThePageFirst);
           labels.destroy();
           peers.destroy?.();
@@ -98,6 +106,14 @@ export function collabCursorPlugin(awareness: Awareness): Plugin {
       };
     },
   });
+}
+
+/** Has `view` draw its peers' carets again, with the transaction y-prosemirror's own awareness
+ *  listener dispatches for that, unless the view is gone. */
+function redrawPeers(view: EditorView): void {
+  if (!view.isDestroyed) {
+    view.dispatch(view.state.tr.setMeta(yCursorPluginKey, { awarenessUpdated: true }));
+  }
 }
 
 function peerDecorationsAwayFromCaret(state: EditorState): DecorationSet | undefined {
@@ -126,6 +142,7 @@ function peerDecorationsAwayFromCaret(state: EditorState): DecorationSet | undef
  * label, and after the editor or a label's box resizes: every read first, in one layout the
  * frame needs anyway, then every class write. An editor no peer's caret is in reads nothing.
  * prosemirror-view ignores what changes inside a widget, so the class is no edit.
+ * A caret inside a hidden block has no visible label, so it reads no box.
  */
 function labelPlacement(view: EditorView): { schedule(): void; destroy(): void } {
   const editorWindow = view.dom.ownerDocument.defaultView;
@@ -172,7 +189,7 @@ function labelFit(
   editorWindow: Window
 ): { box: Element | null; inward: boolean } {
   const caret = label.parentElement;
-  if (caret === null) return { box: null, inward: false };
+  if (caret === null || foldAnchor(caret) !== caret) return { box: null, inward: false };
   const { box, end, start } = unscrolledBox(caret, editorWindow);
   const bar = caret.getBoundingClientRect();
   const at = bar.left + bar.width / 2;

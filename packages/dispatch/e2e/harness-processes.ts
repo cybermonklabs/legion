@@ -31,6 +31,10 @@ export function isDispatchProcess(value: string): value is DispatchProcess {
 /** The request header that sends one request to one process, whatever the cookie says. */
 export const processPinHeader = "X-Dispatch-E2E-Process";
 
+/** The test proxy's attribution of a relayed response: process, upstream origin and request id.
+ *  Production servers do not set it; its id also appears in `/_proxy/requests`. */
+export const responseAttributionHeader = "X-Dispatch-E2E-Response";
+
 /** The cookie that sends every request of a browser context to one process, websocket upgrades
  *  included, which carry no header a page can set. */
 export const processPinCookie = "dispatch-e2e-process";
@@ -42,7 +46,8 @@ export const processPinCookie = "dispatch-e2e-process";
 export const pagePinCookie = "dispatch-e2e-page";
 export const apiPinCookie = "dispatch-e2e-api";
 
-/** packages/envoy, which a path in `DISPATCH_E2E_BINARY_B` is read from. */
+/** packages/envoy, which a path in `DISPATCH_E2E_BINARY_B` or in a web dist variable is read from,
+ *  as the server, which runs there, reads its own. */
 const envoyDirectory = fileURLToPath(new URL("../../envoy", import.meta.url));
 
 /** The envoy-dispatch Dispatch B runs in place of the one e2e/run-server.sh builds from this tree,
@@ -59,19 +64,22 @@ export const binaryB = process.env.DISPATCH_E2E_BINARY_B
   : undefined;
 
 /** The web dist each process's server serves, which is where a page of that process comes from.
- *  A's is always this tree's `web/dist`. B's is the `web/` beside `binaryB` when a previous build
- *  runs, which build-dispatch-build.sh wrote into that build's one directory; with no previous
- *  build it is what the harness was told to serve (`DISPATCH_E2E_WEB_DIST_B`, a path from
- *  packages/envoy, as e2e/harness-listeners.ts hands it to run-server.sh), and A's dist where that
- *  is unset, which is the default run-server.sh itself takes. One place decides this, so a spec
- *  that reads a page's own build reads the same answer as the one the harness was told, where the
- *  caller gave the harness that same value: it is the rule both follow, not a check that they
- *  agree, and a caller that hands run-server.sh some other dist is what the cross-build spec's own
- *  assertion catches. */
+ *  A's is this tree's: `DISPATCH_E2E_WEB_DIST` where a Bazel browser target names the dist it built
+ *  (`//packages/dispatch:web_dist`), and `web/dist`, which a local run builds, where it is unset or
+ *  empty. B's is the `web/` beside `binaryB` when a previous build runs, which
+ *  build-dispatch-build.sh wrote into that build's one directory; with no previous build it is
+ *  what the harness was told to serve (`DISPATCH_E2E_WEB_DIST_B`, as e2e/harness-listeners.ts
+ *  hands it to run-server.sh), and A's dist where that is unset, which is the default run-server.sh
+ *  itself takes. Each variable is a path from packages/envoy, as run-server.sh hands it to the
+ *  server. One place decides this, so a spec that reads a page's own build reads the same answer
+ *  as the one the harness was told, where the caller gave the harness that same value: it is the
+ *  rule both follow, not a check that they agree, and a caller that hands run-server.sh some other
+ *  dist is what the cross-build spec's own assertion catches. */
 export function webDistOf(target: DispatchProcess): string {
-  if (target === "a") return resolve(envoyDirectory, "../dispatch/web/dist");
+  const treeDist = process.env.DISPATCH_E2E_WEB_DIST || "../dispatch/web/dist";
+  if (target === "a") return resolve(envoyDirectory, treeDist);
   if (binaryB !== undefined) return resolve(dirname(binaryB), "web");
-  return resolve(envoyDirectory, process.env.DISPATCH_E2E_WEB_DIST_B || "../dispatch/web/dist");
+  return resolve(envoyDirectory, process.env.DISPATCH_E2E_WEB_DIST_B || treeDist);
 }
 
 /** The entry chunk a dist's `index.html` names, `/assets/index-*.js`: the file a page of that

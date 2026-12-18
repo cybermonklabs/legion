@@ -12,7 +12,7 @@ import {
   withOpenedAsk,
 } from "./api";
 import { holdFirstRequest } from "./editor";
-import { nextFrames, resizeSettled } from "./frames";
+import { nextFrames } from "./frames";
 import { drawer, peekTrigger } from "./inbox-drawer";
 import { inboxPane, paneScroller, selectedRow, selectRow } from "./inbox-pane";
 import { READING_PANE_WIDTH } from "./reading-pane";
@@ -28,7 +28,7 @@ import { asUser } from "./users";
  * the replies on the request's own ask and the box a reply is written in, as every ask card does.
  *
  * Every document here is made up: this repository is public, so nothing names a real person, host
- * or project. The seed is built from `e2e/api.ts`, `e2e/seed.ts` and `e2e/users.ts` alone, so this
+ * or project. The seed is built from `e2e/api.ts`, `e2e/reset.ts` and `e2e/users.ts` alone, so this
  * file runs against the commit before the block and fails there.
  *
  * No row is tagged `@phone`: the column is drawn from `READING_PANE_WIDTH`, which the `chromium`
@@ -463,10 +463,7 @@ test("a reply typed in the approval pane and not sent is not read as a reply to 
     };
 
     // Below the column, the reading view draws the same pane: its box holds the draft.
-    // The page draws the new width a few frames after the resize; `resizeSettled` waits until it
-    // does and four frames more, so the row is picked in the narrow layout and not the wide one.
     await page.setViewportSize({ height: 900, width: READING_PANE_WIDTH - 1 });
-    await resizeSettled(page, READING_PANE_WIDTH - 1);
     await selectRow(page, seed.askId);
     await expect(box, "the reading view's reply box holds the draft").toHaveValue(draft);
     await unsent();

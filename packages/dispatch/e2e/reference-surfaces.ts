@@ -18,9 +18,12 @@ import {
 } from "./api";
 import { blockId, openedThreadCard, setSheet } from "./editor";
 import { seedFakeGithub } from "./fake-github-helpers";
+import { answerEntries, inboxRow } from "./inbox-pane";
 import { replyRowId } from "./inbox-threads";
 import { pressOnceTheShellListens } from "./keyboard";
+import { searchable } from "./search";
 import { sessionIds } from "./session-ids";
+import { clickWithRendererDiagnosis } from "./settled";
 
 /**
  * The one world every reference spec is walked across, and the surfaces it is read on.
@@ -28,7 +31,7 @@ import { sessionIds } from "./session-ids";
  * One fixture rather than four: the forms a reference is written in (a `dispatch://` reference, a
  * dashboard address, an issue key on its own, a `#` and a question block's id, and any of their
  * ids written short) all resolve against the same records, so the margin, the Conversation, the
- * Inbox's thread rows, the Answers page, the live editor and a past version are read against
+ * Inbox's thread rows, Done's answered asks, the live editor and a past version are read against
  * one seeding.
  * `seedReferenceWorld` makes it; the helpers below are how each surface is reached.
  */
@@ -292,6 +295,16 @@ export async function seedReferenceWorld(): Promise<ReferenceWorld> {
     }
   }
 
+  // The records the specs find by their words through the picker's search, each searchable
+  // before a spec types its words: search reads the search items, which the server fills from
+  // these writes a tick later. A key or a number is answered from the issues themselves.
+  await searchable("warm", "issue", target.key);
+  await searchable("Cross-project", "issue", other.key);
+  await searchable("notes", "document", document.artifact.id);
+  await searchable("warmed", "ask", targetAsk.id);
+  await searchable("halves", "comment", targetComment.id);
+  await searchable("noon", "message", targetMessage.id);
+
   return {
     acme,
     host,
@@ -457,7 +470,10 @@ export async function openMarginThread(
   project: string,
   rootId: string
 ): Promise<Locator> {
-  await (await collapsedMarginThread(page, project, rootId)).locator("blockquote").click();
+  await clickWithRendererDiagnosis(
+    "the margin thread preview",
+    (await collapsedMarginThread(page, project, rootId)).locator("blockquote")
+  );
   const card = openedThreadCard(page, project, rootId);
   await expect(card).toBeVisible();
   await expect(card.locator('button[aria-expanded="false"]')).toHaveCount(0);
@@ -474,16 +490,17 @@ export async function closeMarginThread(page: Page, project: string): Promise<vo
   await expect(thread).toHaveCount(0);
 }
 
-/** The attribute an Answers row carries its ask's id in, and the inert one-line preview inside
- *  that row (`web/src/features/answers/AnswersPage.tsx`). */
-export const ANSWER_ROW_ATTRIBUTE = "data-answer-row";
-export const ANSWER_PREVIEW = "[data-markdown-preview]";
+/** The inert one-line preview of an answered ask's question inside its row of Done
+ *  (`inboxRow`): in the row's head from 768 px, in the row's text under it on a phone. */
+export const ANSWER_PREVIEW =
+  "[data-inbox-row-head] [data-markdown-preview], [data-inbox-row-text] [data-markdown-preview]";
 
 /**
- * The one-line preview a reader still meets: an answered ask's question on the Answers page
- * (`web/src/features/answers/AnswersPage.tsx`, a `MarkdownPreview`). Its host is a record a
- * reader reads (`DISPATCH_READING_SURFACES`'s `answers-subject`), so its references are live
- * links (`ReferenceHostIs`).
+ * The one-line preview a reader still meets: an answered ask's question on its row of Done, the
+ * Inbox's view of what the reader answered (`AnsweredShortRow` in `web/src/features/inbox/
+ * Inbox.tsx`, a `MarkdownPreview`): line one from 768 px, the row's text under it on a phone.
+ * Its host is a record a reader reads (`DISPATCH_READING_SURFACES`'s `answers-subject`), so its
+ * references are live links (`ReferenceHostIs`).
  *
  * The Replies page's own row carried this before INFRA-450, and that page is gone: `/replies`
  * lands on the Inbox, and the Inbox draws a thread row's thread whole with `MarkdownBody` and
@@ -491,12 +508,13 @@ export const ANSWER_PREVIEW = "[data-markdown-preview]";
  * read.
  */
 export function answeredQuestionPreview(page: Page, askId: string): Locator {
-  return page.locator(`[${ANSWER_ROW_ATTRIBUTE}="${askId}"]`).locator(ANSWER_PREVIEW).first();
+  return inboxRow(page, askId).locator(ANSWER_PREVIEW).first();
 }
 
-/** The reply preview follows the question preview in the same Answers row. */
-export function answeredReplyPreview(row: Locator): Locator {
-  return row.locator("[data-markdown-preview]").nth(1);
+/** A reply's preview, in the record of the answered ask `askId` that its opened pane holds
+ *  (`answerEntries`): three lines of the reply, its surface `answers-reply`. */
+export function answeredReplyPreview(page: Page, askId: string): Locator {
+  return answerEntries(page, askId, "reply").locator("[data-markdown-preview]").first();
 }
 
 /** Opens the Inbox drawer, whose every row is the card that draws its own thread rather than a

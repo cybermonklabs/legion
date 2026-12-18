@@ -29,9 +29,10 @@ test("the drawer's own bar filters the drawer alone, and the Inbox page keeps it
   const alice = await asUser(browser, "alice");
   try {
     const page = await alice.newPage();
-    // The Inbox page, narrowed to its Reply rows: the list the drawer must not touch.
-    await page.goto("/?type=reply");
-    await expect(page.locator("[data-inbox-row]")).toHaveCount(4);
+    // The Inbox page, narrowed to its Comment and Message rows - the two comment threads and the
+    // message thread: the list the drawer must not touch.
+    await page.goto("/?type=comment,message");
+    await expect(page.locator("[data-inbox-row]")).toHaveCount(3);
 
     // The drawer is offered on every page but the Inbox itself, so the reader opens it with `i`
     // from a page of its own.
@@ -54,8 +55,8 @@ test("the drawer's own bar filters the drawer alone, and the Inbox page keeps it
     await page.keyboard.press("Escape");
     await drawer.getByRole("button", { name: "Close" }).click();
     await expect(drawer).toHaveCount(0);
-    await page.goto("/?type=reply");
-    await expect(page.locator("[data-inbox-row]")).toHaveCount(4);
+    await page.goto("/?type=comment,message");
+    await expect(page.locator("[data-inbox-row]")).toHaveCount(3);
     await expect(
       page.getByRole("button", { name: "Remove Type: Agent message filter" })
     ).toHaveCount(0);
@@ -114,6 +115,9 @@ async function clampedParts(turn: Locator): Promise<string[]> {
 }
 
 // It is no stubbed row either: it carries `@phone`, and the `iphone` project runs none.
+// SLOW(>=2s): it seeds an issue and a thread with a forty-line reply, signs in, loads the Inbox and
+// then the Agents page with the Inbox drawer open, reads the whole reply in each and walks every
+// element of it for a clamp.
 test("a long reply shows whole in the reading pane and on a card @phone", async ({ browser }) => {
   await setLiveSessions([THREAD_SESSION]);
   await createProject({ key: "CORE", name: "Core" });

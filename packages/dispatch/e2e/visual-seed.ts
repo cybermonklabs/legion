@@ -1,7 +1,7 @@
 /** `bun e2e/visual-seed.ts <path>`: empties this stack's database, writes the review corpus into
  *  it, and saves the ids that corpus made as JSON at `<path>`.
  *
- *  It runs on the HOST, under `bun`, inside the stack `e2e/harness-up.ts` started: `e2e/seed.ts`
+ *  It runs on the HOST, under `bun`, inside the stack `e2e/harness-up.ts` started: `e2e/reset.ts`
  *  and `e2e/delivery-seed.ts` reach the `psql` binary (`e2e/psql.ts`), and the pinned Playwright
  *  image carries none. The container that takes the shots reads this file instead of seeding -
  *  `DISPATCH_E2E_VISUAL_SEED` names it there - so the visual specs import nothing that reaches
@@ -13,9 +13,9 @@
 import { writeFileSync } from "node:fs";
 
 import { sql } from "./psql";
+import { resetDatabase } from "./reset";
 import type { ReviewSeed, VisualSeed } from "./review-routes";
 import { seedReviewRoutes } from "./review-seed";
-import { resetDatabase } from "./seed";
 import { midnightToSeedAfter } from "./visual-day";
 
 const path = process.argv[2];

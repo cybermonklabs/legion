@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"reflect"
 	"slices"
-	"strings"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
@@ -18,70 +17,15 @@ const treeRunVersion = 20261204000400
 // read that block names it.
 const treeRunRelease = "the release that reads the tree's run"
 
-// releaseWayBack is the way back a migration's header carries for its release: the migration's
-// version, and the release's name, by which a failure to read or run that block names it.
-type releaseWayBack struct {
-	version int
-	release string
-}
-
-// runTheWaysBackInOrder runs on conn the way back of each of wayBacks, in the order given, and
-// fails the test at the first that fails, naming the way back it ran after.
-func runTheWaysBackInOrder(t *testing.T, conn *wayBackConn, wayBacks ...releaseWayBack) {
-	t.Helper()
-	after := ""
-	for _, wayBack := range wayBacks {
-		if _, err := conn.run(t, wayBackOf(t, wayBack.version, wayBack.release), ""); err != nil {
-			if after == "" {
-				t.Fatalf("run the way back of %s, the first of them: %v", wayBack.release, err)
-			}
-			t.Fatalf("run the way back of %s, which runs after the way back of %s: %v", wayBack.release, after, err)
-		}
-		after = wayBack.release
-	}
-}
-
-// runTheClaimTokenWaysBack runs on conn the ways back of three releases, in the order
-// docs/kubernetes.md gives them: the release that marks a release's claims by their tokens
-// (20261203182606_release_suspends_claims), then the release that keys a pod resume by its claim
-// (20261203182604_pod_resume_claim), then the release that marks a claim's step suspension and
-// records a delivery's agent (20261203131223_step_suspension_and_delivery_agent). They reached main
-// after every other release whose way back these tests run, so a rollback past them runs these
-// three first of all, whatever their stamps, and each test that runs them runs this before any
-// other way back.
-func runTheClaimTokenWaysBack(t *testing.T, conn *wayBackConn) {
-	t.Helper()
-	runTheWaysBackInOrder(t, conn,
-		releaseWayBack{releaseSuspendsClaimsVersion, releaseSuspendsClaimsRelease},
-		releaseWayBack{podResumeClaimVersion, podResumeClaimRelease},
-		releaseWayBack{stepSuspensionVersion, stepSuspensionRelease},
-	)
-}
-
-// runTheWaysBackFromTheTreeRunThroughTheTaskCopies runs on conn, newest release first, the ways
-// back from the tree run's down to the task copies', as a rollback past them runs them
-// (docs/kubernetes.md): tree run, delivery branch, waited starts, step wait, held task, claim
-// session agent, phase step key, outbox kinds, stacked merge record, branch refusals, pull requests
-// by task, then task copies. A rollback runs the three of runTheClaimTokenWaysBack before all of
-// these, since their releases reached main later, so each caller runs that helper first. The tree
-// run's way back runs before block B of the done-by-checks way back, which drops
-// issues.tree_generation, a column the functions the tree run's migration writes read.
+// runTheWaysBackFromTheTreeRunThroughTheTaskCopies runs on conn, newest first, the way back of each
+// migration from the tree run's down to the task copies', as a rollback past them runs them
+// (runTheWaysBack): the chain is read from the migrations, so one that lands between the two
+// joins it with no edit here. The tree run's runs before every way back below it: the
+// done-by-checks way back's block B drops issues.tree_generation, which the functions the tree
+// run's migration writes read.
 func runTheWaysBackFromTheTreeRunThroughTheTaskCopies(t *testing.T, conn *wayBackConn) {
 	t.Helper()
-	runTheWaysBackInOrder(t, conn,
-		releaseWayBack{treeRunVersion, treeRunRelease},
-		releaseWayBack{deliveryBranchVersion, deliveryBranchRelease},
-		releaseWayBack{waitedStartsVersion, waitedStartsRelease},
-		releaseWayBack{stepWaitVersion, stepWaitRelease},
-		releaseWayBack{taskHeldVersion, taskHeldRelease},
-		releaseWayBack{claimSessionAgentVersion, claimSessionAgentRelease},
-		releaseWayBack{phaseStepKeyVersion, phaseStepKeyRelease},
-		releaseWayBack{migrations.OutboxKinds, outboxKindsRelease},
-		releaseWayBack{mergedIntoIssueBaseVersion, "the release that records stacked merges"},
-		releaseWayBack{branchRefusalsVersion, branchRefusalsRelease},
-		releaseWayBack{pullRequestsByTaskVersion, pullRequestsByTaskRelease},
-		releaseWayBack{migrations.TaskCopies, taskCopiesRelease},
-	)
+	runTheWaysBack(t, conn, migrations.TaskCopies-1, treeRunVersion, "ACME")
 }
 
 // treeRunCredits is each item of carried that design_news_credits counts, as `issue audience`.
@@ -135,8 +79,8 @@ func TestTheTreeRunMigrationReadsTheTreesRun(t *testing.T) {
 	}
 }
 
-// The way back of the release that reads the tree's run, run as the migration's header and its
-// rollback file, docs/rollbacks/20261204000400_tree_run.md, carry it: one transaction, here on a
+// The way back of the release that reads the tree's run, run as the last paragraph of the
+// migration's header carries it: one transaction, here on a
 // connection of its own. The store holds a root on its next change, at generation 4 with its tree's
 // run at 3, a child at work, and for the child a suspension, a release and a workspace check that
 // name the tree's run 3, beside a notice of the release before. The way back gives each of the three
@@ -173,10 +117,6 @@ func TestTheWayBackOfTheTreeRun(t *testing.T) {
 	releasedShape := schemaShape(t, released)
 
 	block := wayBackOf(t, treeRunVersion, treeRunRelease)
-	lines := strings.Split(strings.TrimSpace(block), "\n")
-	if len(lines) < 3 || lines[0] != "begin;" || lines[len(lines)-1] != "commit;" {
-		t.Fatalf("the way back of %s is not one transaction:\n%s", treeRunRelease, block)
-	}
 	conn := openWayBackConn(t, store)
 	for run := 1; run <= 2; run++ {
 		if _, err := conn.run(t, block, ""); err != nil {

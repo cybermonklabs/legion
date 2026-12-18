@@ -33,13 +33,14 @@ import {
 import { useAgentPinWrite, usePinnedAgents } from "../agents/pins";
 import { useMarkRepliesRead } from "../agents/unread";
 import { deliveryModesOf, MODE_LABELS, noDeliveryLine } from "../conversation/delivery";
-import { useAgents } from "../conversation/useAgents";
 import { useSessionSends } from "../conversation/useSessionSends";
 import { AgentName, AgentUnresponsiveNote, useAgentText } from "../refs/AgentName";
+import { useAgentStates } from "../refs/agent-registry";
 import { ErrorBoundary } from "../shell/ErrorBoundary";
 import { DIALOG_RETURN_ATTRIBUTE } from "../shell/useDialog";
-import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
+import { endedWithoutVerdict, SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
+import { STOPPED_TURN_STOP_WORDS } from "../writes/write-words";
 import { AgentRuntimeThread } from "./AgentRuntimeThread";
 import { sessionCommands, sessionSettingsView } from "./conversation";
 import { MessageBoxHelp } from "./MessageBoxHelp";
@@ -102,8 +103,8 @@ const STATUS: Record<Presence, PresenceView> = {
   ),
 };
 
-/** What the registry says of the session: the word of the last list a read of it returned, which
- *  `useAgents` keeps in `agents` through a failed read. `unresponsive`: the list holds the
+/** What the registry says of the session: the word of the last read of its state row, which
+ *  `useAgentStates` keeps in `agents` through a failed read. `unresponsive`: the list holds the
  *  session as missing its heartbeats. `gone`: the list no longer holds the session, which this
  *  view has seen it hold - it left the registry. A failed read - the list refilling, the listener
  *  down - brings no list, so it neither ends a fact nor starts one: only a later read that returns
@@ -270,7 +271,7 @@ export function AgentConversationPage({
    *  the address that opened it. */
   sessionId: string;
 }): ReactNode {
-  const { agents, current, isPending, refilling } = useAgents(true, true);
+  const { agents, current, isPending, refilling } = useAgentStates({ sessions: [sessionId] });
   const agent = agents.find((candidate) => candidate.session_id === sessionId);
   // The session a list has held, while this view shows it: only a session the view has seen
   // listed can leave the list. `agents` holds only rows a read returned, kept through a failed
@@ -280,7 +281,7 @@ export function AgentConversationPage({
   const [seenListed, setSeenListed] = useState<string | null>(null);
   if (agent !== undefined && seenListed !== sessionId) setSeenListed(sessionId);
   // The registry gives the composer and pin control the same name as the header.
-  const label = useAgentText().sessionText(sessionId, undefined);
+  const label = useAgentText(sessionId).sessionText(sessionId, undefined);
   // The pin is the person's, not this browser's (INFRA-812): pinning here lists the session in
   // the rail, as pinning its row on the Agents page does, and either place unpins it.
   const pinned = usePinnedAgents().includes(sessionId);
@@ -420,6 +421,7 @@ export function AgentConversationPage({
   const stopWrite = useKeyedWrite({
     inline: true,
     label: () => "Stop turn",
+    made: STOPPED_TURN_STOP_WORDS.made,
     request: (turnId: string) => interruptRequest(sessionId, { turn_id: turnId }),
     target: () => `stop:${sessionId}`,
   });
@@ -445,12 +447,22 @@ export function AgentConversationPage({
           result = "Dispatch could not confirm whether the turn stopped.";
       }
     } catch (error) {
+      // A stop that ended without Dispatch's verdict - the reader stopped it, its key ran out, or
+      // Dispatch refused it after an attempt that may have landed unseen - may have been made, so
+      // it never says the turn could not be stopped, as Dispatch's own refusal or an error does.
+      const { anew, made, what } = STOPPED_TURN_STOP_WORDS;
       result =
         error instanceof ApiError && error.status === 409 && error.code === "AGENT_NO_ANSWER"
           ? error.stopNoAnswerCause === "no_responder"
             ? "The stop reached no session. Nothing stopped."
             : null
-          : apiErrorMessage(error, "Could not stop the turn.");
+          : endedWithoutVerdict(error)
+            ? stoppedWriteNote(
+                what,
+                made,
+                error instanceof SendStoppedError ? { anew, stopped: error } : { anew }
+              )
+            : apiErrorMessage(error, "Could not stop the turn.");
     } finally {
       stopping.current = false;
     }
@@ -577,7 +589,7 @@ export function AgentConversationPage({
         )}
         {agent === undefined ? null : (
           <AgentUnresponsiveNote
-            lastSeen={agent.last_seen}
+            lastSeen={agent.last_seen ?? undefined}
             state={agent.state === "unresponsive" ? "unresponsive" : "running"}
           />
         )}
@@ -641,7 +653,7 @@ export function AgentConversationPage({
           placeholder={
             switchPending
               ? "Waiting for the session to answer the switch…"
-              : `Message ${label} — delivered as ${MODE_LABELS[mode]}${shellHint}${slashHint(commands !== undefined)}…`
+              : `Delivered as ${MODE_LABELS[mode]} — Message ${label}${shellHint}${slashHint(commands !== undefined)}…`
           }
           replayCount={replays}
           replayedIds={replayedIds}

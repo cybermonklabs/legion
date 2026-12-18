@@ -21,21 +21,33 @@ import (
 // with the document service (Join). They queue writes on the ledger, which Commit sends as one
 // batch in the write phase.
 
-// ArtifactColumns is the canonical artifact column list ScanArtifact reads. role is read through
-// coalesce because model.Artifact carries it as "" when the document plays no role, and
-// model.Artifact.Retired as whether artifact_retirements holds a row for the document.
-const ArtifactColumns = `id::text, issue_key, project_key, session_id, ref_key, slug, name, kind, is_primary, coalesce(role, ''), created_by, created_at, exists (select 1 from artifact_retirements r where r.artifact_id = artifacts.id)`
+// ArtifactColumns is the canonical artifact column list ScanArtifact reads, from the artifacts
+// table named as itself and joined to its deleted mark (ArtifactDeletionJoin). role is read
+// through coalesce because model.Artifact carries it as "" when the document plays no role.
+// deleted_at and deleted_by are a deleted document's mark, its row of artifact_deletions
+// (migration 20261210055750_artifact_deletions), so every read of an artifact row carries it, and
+// a write that reads the row first sees whether its document is deleted. model.Artifact.Retired
+// independently records whether artifact_retirements holds a row for the document.
+const ArtifactColumns = `id::text, issue_key, project_key, session_id, ref_key, slug, name, kind, is_primary, coalesce(role, ''), created_by, created_at, artifact_deletions.deleted_at, artifact_deletions.deleted_by, exists (select 1 from artifact_retirements r where r.artifact_id = artifacts.id)`
+
+// ArtifactDeletionJoin joins the artifacts table, named as itself, to the document's row of
+// artifact_deletions, which ArtifactColumns reads the mark from: a statement that selects
+// ArtifactColumns writes it after `from artifacts`. A document never deleted has no row, and a
+// restored one a row whose mark is null, so either reads live. One probe of the table's primary
+// key gives both columns of the mark.
+const ArtifactDeletionJoin = ` left join artifact_deletions on artifact_deletions.artifact_id = artifacts.id`
 
 // ScanArtifact reads ArtifactColumns; extra receives the columns a row carries after them. A
 // session-owned artifact's project is "".
 func ScanArtifact(row pgx.Row, extra ...any) (model.Artifact, error) {
 	var artifact model.Artifact
 	var project *string
-	var createdBy []byte
-	targets := make([]any, 0, 13+len(extra))
+	var createdBy, deletedBy []byte
+	targets := make([]any, 0, 15+len(extra))
 	targets = append(targets,
 		&artifact.ID, &artifact.IssueKey, &project, &artifact.SessionID, &artifact.RefKey, &artifact.Slug,
-		&artifact.Name, &artifact.Kind, &artifact.Primary, &artifact.Role, &createdBy, &artifact.CreatedAt, &artifact.Retired,
+		&artifact.Name, &artifact.Kind, &artifact.Primary, &artifact.Role, &createdBy, &artifact.CreatedAt,
+		&artifact.DeletedAt, &deletedBy, &artifact.Retired,
 	)
 	targets = append(targets, extra...)
 	if err := row.Scan(targets...); err != nil {
@@ -46,6 +58,10 @@ func ScanArtifact(row pgx.Row, extra ...any) (model.Artifact, error) {
 	}
 	if err := json.Unmarshal(createdBy, &artifact.CreatedBy); err != nil {
 		return model.Artifact{}, fmt.Errorf("decode artifact author: %w", err)
+	}
+	var err error
+	if artifact.DeletedAt, artifact.DeletedBy, err = model.DeletedPostMark(artifact.DeletedAt, deletedBy); err != nil {
+		return model.Artifact{}, fmt.Errorf("decode the actor that deleted the artifact: %w", err)
 	}
 	return artifact, nil
 }
@@ -138,7 +154,7 @@ func QueueNewArtifact(ctx context.Context, ledger *Ledger, row NewArtifact) (mod
 	if graphstore.AddressFits(artifact.RefKey) {
 		// The document is the node this create makes (graphstore.Created).
 		node := graphstore.Created(graphstore.ArtifactNode(artifact.RefKey, artifact.Project, stringOf(row.Session), row.CreatedBy, artifact.CreatedAt))
-		held, found, err := graphstore.ReadNode(ctx, ledger.tx, graphstore.KindArtifact, artifact.RefKey)
+		held, found, err := graphstore.ReadNode[graphstore.NoAttributes](ctx, ledger.tx, graphstore.KindArtifact, artifact.RefKey)
 		if err != nil {
 			return model.Artifact{}, graphstore.Uncaused{}, err
 		}
@@ -330,12 +346,12 @@ func isVersionedSeed(ctx context.Context) bool {
 // none should); any ask block, with an id or without, which the reconciliation indexes, repairs
 // or flags (reconcileAskBlocks); and any check block carrying `ci_check`, which it holds to the
 // four rules (reconcileCICheckBlocks), though the seed's own refusal has held it to them already
-// (refuseCICheckBlocks). A check block carrying `ci_repo` carries `ci_check` too, or the seed
-// refuses it (refuseCICheckText), so this counts each check block a settlement holds to the rules
-// of `ci_repo`. The rest of a settlement writes nothing for such a seed: the version is the
-// caller's, at the seed's head, so no content follows it (contentChangedSinceVersion); the parse
-// took out every anchor mark (asUploaded), so the sweep finds none (sweepUnrecordedMarks); and a
-// new document has no ask row, pending author or check result to reconcile.
+// (refuseCICheckBlocks). Valid ordinary repository scope has already passed the seed's
+// validation (refuseCICheckText) and owes no extra repair. The rest of a settlement writes
+// nothing for such a seed: the version is the caller's, at the seed's head, so no content follows
+// it (contentChangedSinceVersion); the parse took out every anchor mark (asUploaded), so the sweep
+// finds none (sweepUnrecordedMarks); and a new document has no ask row, pending author or check
+// result to reconcile.
 func seedOwesSettlement(tree *pmdoc.Node) bool {
 	return pmdoc.BlockIDRepairCount(tree) > 0 || pmdoc.HoldsAskBlock(tree) ||
 		slices.ContainsFunc(checkBlockNodes(tree), func(node *pmdoc.Node) bool {

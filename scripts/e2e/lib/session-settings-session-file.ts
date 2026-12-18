@@ -13,6 +13,16 @@ export interface Entry {
     readonly turnId?: string;
     readonly messageIds?: readonly string[];
     readonly at?: number;
+    readonly route?: string;
+    readonly patches?: readonly {
+      readonly entryId?: string;
+      readonly message?: {
+        readonly retryRecovery?: {
+          readonly recovery?: string;
+          readonly supersededBy?: { readonly provider?: string; readonly model?: string };
+        };
+      };
+    }[];
   };
   readonly content?: unknown;
   readonly message?: {
@@ -21,6 +31,8 @@ export interface Entry {
     readonly model?: string;
     readonly stopReason?: string;
     readonly errorMessage?: string;
+    readonly isError?: boolean;
+    readonly toolName?: string;
     readonly tag?: string;
     /** When the host started the message, in milliseconds. */
     readonly timestamp?: number;

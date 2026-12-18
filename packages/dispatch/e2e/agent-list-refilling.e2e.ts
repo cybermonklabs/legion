@@ -19,39 +19,17 @@ import {
   patchIssue,
   userHeaders,
 } from "./api";
+import { openAskRecipients } from "./ask-card";
 import { openIssueDetails } from "./issue-details";
 import { frontLiveView } from "./live-views";
 import { openRefPicker } from "./ref-picker";
 import { expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
 
-// The Envoy listener refuses its two list reads while its copy of a bucket cannot be served: 503,
-// `Retry-After` and code `refilling` (the fake's `refilling` state). Dispatch answers that as
-// ENVOY_REFILLING, and every view that reads the agent list or an owner's subscribers says the
-// list is refilling where it would otherwise say an agent is absent: no "No agents are connected",
-// no "may have ended", no "No reference matches" in the reference picker, no subscriber or
-// recipient count, no offline dot and no no_holder route marker. A listener that could not answer
-// at all (the fake's `down` state) is unreachable wording on the same views, never the refilling
-// notice.
-//
-// The Agents page and an agent's conversation page poll the list (the shell's 15 s,
-// `AGENT_REGISTRY_POLL_MS`; these rows' pages every `ROW_POLL_MS`, `pollAgentListEvery`), so they
-// move from a complete read to a refilling one in place, keeping the rows they had. The other
-// views read again on a reload or a Retry. A refused read surfaces only once the shared retry
-// policy's two retries are out (`web/src/main.tsx`), and a refusal that names a wait is left alone
-// for it: Dispatch passes the listener's `Retry-After` on with ENVOY_REFILLING (`agentsAnswer`
-// below pins it, the real listener's 5 and the rows' own 1), and each retry waits that long plus a
-// random share of it again (`queryRetryDelay`, `web/src/api/query-client.ts`). At the listener's
-// 5 s a view's first refilling read says so only once up to 20 s of the page's own time are out;
-// the rows set `ROW_RETRY_AFTER_SECONDS`, so each view's wait is up to 4 s. The polls and those
-// waits are page timers: a row about a refilling list installs its context's clock before its
-// first page loads, and each wait for a view to say it is refilling, or to stop, moves that clock
-// until the view does (`untilRefilling` and `untilNotRefilling` below), rather than waiting the
-// timers out. The row whose listener cannot answer at all moves the same clock: each of its views
-// says so only once its read's two retries are out, and its two polling pages only after their
-// next poll, so it moves the clock until each one does (`untilShown`). Running-state marks are
-// found by their accessible names (`Running`, `Not running`, `Running state unknown`:
-// `AgentName`'s mark).
+// A refused registry read cannot establish absence, whether it asked for states or the full list.
+// The shared retry policy waits Retry-After plus jitter before reporting failure. The rows spend
+// those waits on the page's clock (`untilRefilling`, `untilNotRefilling`, `untilShown`) rather
+// than waiting them out.
 
 const REFILLING = "The agent list is refilling. Try again in a moment.";
 // The agent list's cadence on these rows' pages.
@@ -164,13 +142,14 @@ async function expectPlannerFacts(page: Page): Promise<void> {
   await expect(footer.getByTestId("agent-footer-dir")).toHaveText("/srv/refill-planner");
 }
 
-/** What the server answers `GET /api/v1/agents`: its status, its `Retry-After` and its code. */
-async function agentsAnswer(): Promise<{
+const STATES_READ = `/api/v1/agents/states?id=${planner.session_id}&id=${watcher.session_id}`;
+
+async function agentsAnswer(path = "/api/v1/agents"): Promise<{
   code: unknown;
   retryAfter: string | null;
   status: number;
 }> {
-  const response = await fetch(new URL("/api/v1/agents", baseUrl), {
+  const response = await fetch(new URL(path, baseUrl), {
     headers: await userHeaders(),
   });
   const body = (await response.json()) as { code?: unknown };
@@ -189,7 +168,7 @@ async function expectNoAbsenceClaim(page: Page): Promise<void> {
   await expect(page.getByText("No reference matches.")).toHaveCount(0);
   await expect(page.getByText(/may have ended/)).toHaveCount(0);
   await expect(page.getByRole("button", { name: /^Subscribers: \d/ })).toHaveCount(0);
-  await expect(page.getByRole("button", { name: /^Reaches \d/ })).toHaveCount(0);
+  await expect(page.getByRole("heading", { name: /^Reaches \d/ })).toHaveCount(0);
   await expect(page.getByRole("img", { exact: true, name: "Not running" })).toHaveCount(0);
   await expect(page.getByTestId("issue-route-unreachable")).toHaveCount(0);
 }
@@ -224,8 +203,10 @@ async function openReferencePicker(page: Page): Promise<Locator> {
   return openRefPicker(field, "@");
 }
 
-function askRecipients(page: Page, askId: string): Locator {
-  return page.getByTestId(`ask-${askId}`).getByRole("region", { name: "Recipients" });
+/** The ask's Reaches list, which the chevron beside its asker's name opens in a popover on its
+ *  card: opened, and answered. */
+async function askRecipients(page: Page, askId: string): Promise<Locator> {
+  return openAskRecipients(page.getByTestId(`ask-${askId}`));
 }
 
 async function openProjectList(page: Page, issueKey: string): Promise<void> {
@@ -270,11 +251,9 @@ async function expectFreshViewsRefilling(page: Page, fixture: RefillFixture): Pr
   await expectNoUnreachableWording(page);
 
   await page.goto("/");
-  const recipients = askRecipients(page, fixture.askId);
+  const recipients = await askRecipients(page, fixture.askId);
   await untilRefilling(recipients);
   await expect(refillingNotice(recipients)).toHaveText(REFILLING);
-  const toggle = recipients.getByRole("button", { name: "Recipients", exact: true });
-  await toggle.click();
   await expect(
     recipients
       .getByRole("list", { name: "Followers" })
@@ -289,6 +268,10 @@ async function expectFreshViewsRefilling(page: Page, fixture: RefillFixture): Pr
   await expect(page.getByTestId("issue-route-unreachable")).toHaveCount(0);
 }
 
+// SLOW(>=2s): it seeds an issue, an ask and a document, signs in and makes a dozen loads across
+// four pages, reading the views before the list refills and after it recovers, and every view,
+// the project list and board too, while it refills; it moves the page's clock through each poll
+// and retry until the view shows the change.
 test("a list that starts refilling after a complete read claims no agent absent, and recovers", async ({
   browser,
 }) => {
@@ -330,8 +313,8 @@ test("a list that starts refilling after a complete read claims no agent absent,
     await expect(subscribed.getByText(watcher.title, { exact: true })).toBeVisible();
     await expect(subscribed.getByRole("img", { exact: true, name: "Running" })).toHaveCount(1);
     await page.goto("/");
-    const recipients = askRecipients(page, fixture.askId);
-    await expect(recipients.getByRole("button", { name: "Reaches 2" })).toBeVisible();
+    const recipients = await askRecipients(page, fixture.askId);
+    await expect(recipients).toContainText("Reaches 2");
 
     await setListsState("refilling", { retryAfterSeconds: ROW_RETRY_AFTER_SECONDS });
 
@@ -361,7 +344,7 @@ test("a list that starts refilling after a complete read claims no agent absent,
 
     // The ask card read while the list refilled is the one a Retry brings back.
     await page.goto("/");
-    const refilled = askRecipients(page, fixture.askId);
+    const refilled = await askRecipients(page, fixture.askId);
     await untilRefilling(refilled);
     await expect(refillingNotice(refilled)).toHaveText(REFILLING);
 
@@ -385,7 +368,7 @@ test("a list that starts refilling after a complete read claims no agent absent,
     await expectNoRefillingWording(issuePage);
 
     await refilled.getByRole("button", { name: "Retry" }).click();
-    await expect(refilled.getByRole("button", { name: "Reaches 2" })).toBeVisible();
+    await expect(refilled).toContainText("Reaches 2");
     await expectNoRefillingWording(page);
 
     await page.goto(documentPath);
@@ -400,6 +383,9 @@ test("a list that starts refilling after a complete read claims no agent absent,
   }
 });
 
+// SLOW(>=2s): it seeds an issue, an ask and a document, signs in and makes ten loads across four
+// pages, reading each view on the complete empty list and again while it refills; it moves the
+// page's clock through each poll and retry until the view shows the refilling notice.
 test("an empty list that starts refilling never says nobody is connected", async ({ browser }) => {
   // Four pages and ten loads of them, each a few seconds' work on a busy machine; the waits on
   // the agent list are page timers the clock spends, so they cost this deadline only the real
@@ -446,8 +432,8 @@ test("an empty list that starts refilling never says nobody is connected", async
         .getByRole("img", { exact: true, name: "Not running" })
     ).toHaveCount(1);
     await page.goto("/");
-    const recipients = askRecipients(page, fixture.askId);
-    await recipients.getByRole("button", { name: "Reaches 2" }).click();
+    const recipients = await askRecipients(page, fixture.askId);
+    await expect(recipients).toContainText("Reaches 2");
     await expect(recipients.getByRole("img", { exact: true, name: "Not running" })).toHaveCount(2);
     await openProjectList(page, fixture.issueKey);
     await expect(page.getByTestId("issue-route-unreachable")).toHaveCount(1);
@@ -479,21 +465,26 @@ test("an empty list that starts refilling never says nobody is connected", async
   }
 });
 
+// SLOW(>=2s): it seeds an issue, an ask and a document, polls the server's agent list until its
+// copy of the listener's answer, up to 5 s old, carries the new Retry-After, then signs in and
+// makes six loads, moving the page's clock through each read's retries until each view says the
+// list is refilling.
 test("a listener refilling from the first read shows every view refilling", async ({ browser }) => {
   const fixture = await seedRefillFixture([planner, watcher]);
-  // What every view below reads: Dispatch's own refilling answer, not an unreachable listener,
-  // with the listener's `Retry-After` passed on as it is - the real listener's 5, and then the
-  // rows' own 1, which the views below wait out. Dispatch serves the listener's answer from a copy
-  // at most 5 s old (`routeRosterTTL`, `readRouteRoster` in internal/dispatch/api/agents.go), so
-  // the second figure shows once that copy is read again.
+  // The harness disables roster caching, so changing Retry-After reaches the next read rather
+  // than waiting out the production cache's five-second TTL.
   await setListsState("refilling");
-  expect(await agentsAnswer()).toEqual({ code: "ENVOY_REFILLING", retryAfter: "5", status: 503 });
+  const refusedFirst = { code: "ENVOY_REFILLING", retryAfter: "5", status: 503 };
+  expect(await agentsAnswer()).toEqual(refusedFirst);
+  expect(await agentsAnswer(STATES_READ)).toEqual(refusedFirst);
   await setListsState("refilling", { retryAfterSeconds: ROW_RETRY_AFTER_SECONDS });
-  await expect.poll(agentsAnswer, { timeout: REFILL_TIMEOUT }).toEqual({
+  const refused = {
     code: "ENVOY_REFILLING",
     retryAfter: String(ROW_RETRY_AFTER_SECONDS),
     status: 503,
-  });
+  };
+  await expect.poll(() => agentsAnswer(), { timeout: REFILL_TIMEOUT }).toEqual(refused);
+  expect(await agentsAnswer(STATES_READ)).toEqual(refused);
   expect(await getIssue(fixture.issueKey)).toMatchObject({
     route_status: "unknown",
     route_status_reason: "refilling",
@@ -524,6 +515,9 @@ test("a listener refilling from the first read shows every view refilling", asyn
   }
 });
 
+// SLOW(>=2s): it seeds an issue, an ask and a document, signs in and makes eight loads across
+// three pages, moving the page's clock through each read's two retries, and each polling page's
+// next poll, until every view says the listener is unreachable.
 test("a listener that cannot answer reads as unreachable on every view, never as refilling", async ({
   browser,
 }) => {
@@ -543,11 +537,9 @@ test("a listener that cannot answer reads as unreachable on every view, never as
     await expectPlannerFacts(livePage);
 
     await setListsState("down");
-    expect(await agentsAnswer()).toEqual({
-      code: "ENVOY_UNAVAILABLE",
-      retryAfter: null,
-      status: 503,
-    });
+    const unavailable = { code: "ENVOY_UNAVAILABLE", retryAfter: null, status: 503 };
+    expect(await agentsAnswer()).toEqual(unavailable);
+    expect(await agentsAnswer(STATES_READ)).toEqual(unavailable);
     expect(await getIssue(fixture.issueKey)).toMatchObject({
       route_status: "unknown",
       route_status_reason: "unreachable",
@@ -603,13 +595,12 @@ test("a listener that cannot answer reads as unreachable on every view, never as
     await expectNoAbsenceClaim(page);
 
     await page.goto("/");
-    const recipients = askRecipients(page, fixture.askId);
+    const recipients = await askRecipients(page, fixture.askId);
     const askSubscribers = recipients
       .getByRole("alert")
       .filter({ hasText: "Subscribers unavailable — Envoy listener unreachable." });
     await untilShown(askSubscribers, "the ask card says its subscribers are unavailable");
     await expect(askSubscribers).toBeVisible();
-    await recipients.getByRole("button", { name: "Recipients", exact: true }).click();
     await expect(
       recipients
         .getByRole("list", { name: "Followers" })

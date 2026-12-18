@@ -24,7 +24,9 @@
  *  the pool gives each of its stacks a JetStream server of its own (`e2e/harness-bus.ts`), whose
  *  address the stack carries as `DISPATCH_E2E_NATS_URLS`. A run that selects a bus project beside
  *  a project of another kind is refused before anything starts, since the bus changes the server
- *  for every row of the stack it runs in.
+ *  for every row of the stack it runs in. A `DISPATCH_E2E_GITHUB_EVENTS=1` run of the verified
+ *  OIDC two-process profile gets the same bus from the same provider, which its real GitHub
+ *  webhook listener and both Dispatch processes share (`e2e/harness-github-events.ts`).
  *
  *  What a stack is, and why there is one per worker, is in `e2e/harness-pool.ts`. The pool
  *  reports its stacks on stderr, and this file's own line comes after those, so the log reads in
@@ -65,7 +67,8 @@ import { chromium, type FullConfig, type FullProject, firefox, webkit } from "@p
 import { resetFakeEnvoy, setLiveSessions } from "./agents";
 import { baseUrlOf, devSignInPath, listAgents, sessionCookieFrom } from "./api";
 import { openCliTranspilerCache } from "./cli-transpiler-cache";
-import { busRunOf, stubProjectNames } from "./configurations";
+import { askCardPicturesProject, busRunOf, stubProjectNames } from "./configurations";
+import { githubEventsRun } from "./harness-github-events";
 import { type Stack, startStacks } from "./harness-pool";
 import { harnessPorts, refuseStackConflicts, stacksVariable } from "./harness-ports";
 import {
@@ -85,14 +88,17 @@ const playwrightEngines = ["chromium", "firefox", "webkit"] as const;
 type PlaywrightEngine = (typeof playwrightEngines)[number];
 
 /** The projects of `e2e/playwright.config.ts` whose names do not hold their engine's: `iphone`
- *  and `stub-phone` are an iPhone's viewport in Chromium, and `stub` is Chromium at the desktop
- *  width. Every other project is named for its engine (`chromium-plain-http`, `firefox-alone`,
- *  `webkit-iphone`), and a name this cannot read takes every engine of the mode, so a project
- *  added there is never skipped here. */
+ *  and `stub-phone` are an iPhone's viewport in Chromium, `stub` and `stub-layout` are Chromium at
+ *  the desktop width, and the ask card's pictures are Chromium at the demo's 1440 px. Every other
+ *  project is named for its engine (`chromium-plain-http`, `firefox-alone`, `webkit-iphone`), and
+ *  a name this cannot read takes every engine of the mode, so a project added there is never
+ *  skipped here. */
 const namedProjectEngines: Readonly<Record<string, PlaywrightEngine>> = {
+  [askCardPicturesProject]: "chromium",
   iphone: "chromium",
   stub: "chromium",
   "stub-phone": "chromium",
+  "stub-layout": "chromium",
 };
 
 /** The engines the projects of this run launch: two-process mode has the one Chromium project,
@@ -270,7 +276,7 @@ export default async function globalSetup(config: FullConfig): Promise<(() => vo
   // `config.workers` is this run's resolved worker count, a `--workers` on the command line
   // included, and under `--shard` it is this process's own.
   const count = config.workers;
-  const stacks = await startStacks(count, { bus });
+  const stacks = await startStacks(count, { bus: bus || githubEventsRun });
   // Every worker inherits what this writes (Playwright carries the environment `globalSetup`
   // leaves behind into each worker process), and resolves its own stack out of the manifest
   // through `TEST_PARALLEL_INDEX`; a process with no index of its own, this one included, reads

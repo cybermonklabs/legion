@@ -8,16 +8,17 @@
 # reach it rather than the root's architect; it reruns only issues under its own and is answered
 # 403 ISSUE_NOT_OWNED for its sibling and for the root, and its own backlog in Dispatch stands on
 # an issue under its own and is set back on its sibling and on the root; when its claim fails
-# because its launches ran out, the root's architect is told and hears the child's next notice too,
-# and the child's next phase start retries the claim in the same session with fresh budgets; and a
-# child's architect is suspended when the root's architect writes backlog on the child, and resumed
-# in its session by the child's rerun. The whole daemon is
-# booted by the function `legion start` calls, over a real PostgreSQL and a real nats-server, and
-# driven only through the Dispatch envelopes of the ENVOY_NOTIFICATIONS stream, its own HTTP
-# routes, its worker stream and the fake runtime's report of a process; every step of its seven is
-# read back from GET /legion/v1/state, the operator's claim listing, the notices the listener
-# stand-in took on each architect's topic, what the daemon wrote to the Dispatch stand-in, the
-# launches the fake runtime was asked for and the daemon's own log
+# because its launches ran out, the root's architect is told and hears the child's next notice too.
+# The driver requires no early relaunch. It advances the daemon's clock by one hour before the
+# next phase start retries the claim in the same session with fresh budgets. A child's architect
+# is suspended when the root's architect writes backlog on the child, and resumed in its session
+# by the child's rerun.
+# The whole daemon is booted by the function `legion start` calls, over a real PostgreSQL and a
+# real nats-server, and driven only through the Dispatch envelopes of the ENVOY_NOTIFICATIONS
+# stream, its own HTTP routes, its worker stream and the fake runtime's report of a process.
+# Each of its seven steps is read back from GET /legion/v1/state, the operator's claim listing,
+# the notices the listener stand-in took on each architect's topic, what the daemon wrote to the
+# Dispatch stand-in, the launches the fake runtime was asked for and the daemon's own log
 # (packages/daemon/internal/daemon/sub_architect_live_test.go, which this script builds with
 # `-tags e2e`). Each check prints `== <name>`, what it observed and `ok <name>`; the first that
 # fails ends the run non-zero, naming it.
@@ -31,8 +32,8 @@
 # must be this machine's: prerequisites reads the DSN with lib/loopback-dsn.sh's
 # require_loopback_dsn and refuses a host that is not 127.0.0.1, localhost or ::1 with exit 2,
 # before it builds or starts anything. The broker is the run's own: a nats-server from
-# LEGION_E2E_NATS_BIN, or the pinned one this script installs with `go install` into a GOBIN of
-# its own, started with JetStream on a port of the run's own and stopped on any exit.
+# LEGION_E2E_NATS_BIN, or the pinned one this script builds into a directory of its own, started
+# with JetStream on a port of the run's own and stopped on any exit.
 # SUB_ARCHITECT_EVIDENCE_DIR (default a fresh directory under TMPDIR, or /tmp when it is unset,
 # kept and printed) keeps the transcript, the nats-server's log, the daemon's own and the driver's
 # output; the run's work directory, the driver binary among it, is under TMPDIR too, since a pod's

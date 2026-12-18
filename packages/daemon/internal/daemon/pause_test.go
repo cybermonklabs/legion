@@ -1,15 +1,12 @@
 package daemon
 
 import (
-	"context"
 	"fmt"
 	"net/http"
 	"reflect"
 	"slices"
 	"testing"
 	"time"
-
-	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -19,7 +16,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
-	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
@@ -135,11 +131,7 @@ func TestTheResumeLaunchesAClaimOfAnotherProjectsIssueOnlyForTheWorkThePauseHeld
 			const owedIssue, idleIssue = "OTHERPROJECT-7", "OTHERPROJECT-8"
 			if tc.recorded {
 				for _, key := range []string{owedIssue, idleIssue} {
-					recorded := r.root(key, phase.Planning)
-					recorded.Project = "OTHERPROJECT"
-					if err := store.Transact(r.ctx, r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error { return r.records.PutIssue(r.ctx, tx, recorded) }); err != nil {
-						t.Fatalf("record %s as the OTHERPROJECT daemon's issue: %v", key, err)
-					}
+					seedOtherProjectIssue(t, r, key)
 				}
 			}
 			startsOf := func(issue string) int {
@@ -285,12 +277,17 @@ func TestARoundsBoundCountsTheHeldPodOnToTheLetOutOfItsLastHeldLaunch(t *testing
 		hook bool
 		// dueBefore is whether that hook's prompt was already due when the pause began.
 		dueBefore bool
+		// completed is whether P's resumed worker's first turn completes before reading the round's bound.
+		completed bool
 	}{
 		{name: "a held wake"},
+		{name: "a held wake with a completed resume", completed: true},
 		{name: "a held hook prompt", hook: true},
 		{name: "a held hook prompt due before the pause", hook: true, dueBefore: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			// The cases run one at a time: each boots a daemon over 85 pods, and side by side four
+			// such rigs slowed each other and the target's other tests more than they overlapped.
 			const others = 84
 			r := newPauseDaemonRig(t, func(cfg *config.Config) { cfg.AdmissionCap = others + 10 })
 			// The update rounds' sweep runs beside the machines (overrides.orphanSweep), reading the
@@ -357,8 +354,11 @@ func TestARoundsBoundCountsTheHeldPodOnToTheLetOutOfItsLastHeldLaunch(t *testing
 
 			before, resumedAt := len(r.rt.launches()), r.clock.Now()
 			r.resumeProject()
+			// The wakes are read from the daemon's machines (pacedLaunches), not the state, at each
+			// ask of these waits and at each turn of the pacing: runPacing checks once that the state
+			// names the same.
 			testwait.WithinPolling(t, 3*time.Minute, 200*time.Millisecond, "every other worker's launch to reserve its turn", func() bool {
-				return len(r.rt.launches())-before+len(r.state().WakesWaiting) == others
+				return len(r.rt.launches())-before+len(r.pacedLaunches()) == others
 			})
 			if got := r.count(`select count(*) from project_pause_pod_holds where issue = $1 and ended_why = 'resumed'`, P); got != 1 {
 				t.Fatalf("P's holds the resume ended = %d, want the one the pause put on it, ended because P's architect is live", got)
@@ -368,13 +368,13 @@ func TestARoundsBoundCountsTheHeldPodOnToTheLetOutOfItsLastHeldLaunch(t *testing
 			}
 			// The outbox's sweep, every pauseRigOutboxSweep of the wall clock, wakes P's lane.
 			testwait.WithinPolling(t, 2*time.Minute, 200*time.Millisecond, "P's worker's launch to reserve the last turn", func() bool {
-				return len(r.rt.launches())-before+len(r.state().WakesWaiting) == others+1
+				return len(r.rt.launches())-before+len(r.pacedLaunches()) == others+1
 			})
 			if tc.hook {
 				r.applyFact("listener", "wake-1", intake.ListenerWake{Kind: intake.ListenerWakeRole, Role: string(worker(P)),
 					At: r.clock.Now(), Report: "report-1"})
 				testwait.WithinPolling(t, time.Minute, 100*time.Millisecond, "the message to move P's worker's launch behind every other worker's", func() bool {
-					waiting := r.state().WakesWaiting
+					waiting := r.pacedLaunches()
 					last := slices.MaxFunc(waiting, func(a, b api.WakeWaiting) int { return a.DueAt.Compare(b.DueAt) })
 					return len(waiting) > 1 && last.Claim == worker(P)
 				})
@@ -391,9 +391,20 @@ func TestARoundsBoundCountsTheHeldPodOnToTheLetOutOfItsLastHeldLaunch(t *testing
 					t.Fatalf("P's pod was replaced %d times by %s after the resume, at the launch of %s, while P's worker had not yet been let out of the pacing",
 						replaced, r.clock.Now().Sub(resumedAt), launch.claim)
 				}
-			}, func(api.State) {})
+			}, nil)
 			if got := r.count(`select count(*) from pod_resumes where issue = $1 and role = 'implementer' and pause_id = $2`, P, pause.ID); got != 1 {
 				t.Fatalf("P's worker's resumes held by pause %d = %d, want its wake marked with the pause", pause.ID, got)
+			}
+			if tc.completed {
+				// Complete the resumed worker's first turn before reading the round's bound.
+				// Its historical resume must still contribute the latest let-out.
+				r.ready(worker(P))
+				r.handle(worker(P), supervise.StreamTurnStart{Claim: worker(P)})
+				r.handle(worker(P), supervise.StreamTurnEnd{Claim: worker(P)})
+				testwait.Eventually(t, "the resumed worker's first turn to be recorded", func() bool {
+					return r.count(`select count(*) from pod_resumes where issue = $1 and role = 'implementer'
+						and pause_id = $2 and first_turn_at is not null`, P, pause.ID) == 1
+				})
 			}
 			if !letOut.After(resumedAt.Add(left)) {
 				t.Fatalf("P's worker was let out %s after the resume, want it past the %s the round had left of its grace at the pause",
@@ -648,11 +659,7 @@ func TestTheResumedSpawnOfAnotherProjectsRootArchitectTouchesNoRowOfThatProjectA
 	r := newPauseDaemonRig(t, nil)
 	r.boot()
 	const issue = "OTHERPROJECT-9"
-	recorded := r.root(issue, phase.Planning)
-	recorded.Project = "OTHERPROJECT"
-	if err := store.Transact(r.ctx, r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error { return r.records.PutIssue(r.ctx, tx, recorded) }); err != nil {
-		t.Fatalf("record %s as the OTHERPROJECT daemon's issue: %v", issue, err)
-	}
+	seedOtherProjectIssue(t, r, issue)
 	const task = "Summarize the incident for the operator."
 	// The launch reads the issue's repository from Dispatch, so Dispatch holds the issue.
 	r.board.place(issue, "todo", "", false)
@@ -783,11 +790,7 @@ func TestAFactOfTheResumedSpawnOfAnotherProjectsIssueTouchesNoRowOfThatProject(t
 		t.Run(tc.name, func(t *testing.T) {
 			r := newPauseDaemonRig(t, nil)
 			r.boot()
-			recorded := r.root(issue, phase.Planning)
-			recorded.Project = "OTHERPROJECT"
-			if err := store.Transact(r.ctx, r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error { return r.records.PutIssue(r.ctx, tx, recorded) }); err != nil {
-				t.Fatalf("record %s as the OTHERPROJECT daemon's issue: %v", issue, err)
-			}
+			seedOtherProjectIssue(t, r, issue)
 			// The launch reads the issue's repository from Dispatch, so Dispatch holds the issue.
 			r.board.place(issue, "todo", "", false)
 			token := r.d.spawn(api.SpawnRequest{Tree: issue, Issue: issue, Role: role, Prompt: "Reply ready and wait.",
@@ -870,11 +873,7 @@ func TestThePausesStopOfASpawnOfAnotherProjectsIssueTouchesNoRoleHoldersRowOfTha
 	r := newPauseDaemonRig(t, nil)
 	r.boot()
 	const issue = "OTHERPROJECT-9"
-	recorded := r.root(issue, phase.Planning)
-	recorded.Project = "OTHERPROJECT"
-	if err := store.Transact(r.ctx, r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error { return r.records.PutIssue(r.ctx, tx, recorded) }); err != nil {
-		t.Fatalf("record %s as the OTHERPROJECT daemon's issue: %v", issue, err)
-	}
+	seedOtherProjectIssue(t, r, issue)
 	holderRows := func() (int, string) {
 		t.Helper()
 		var n int
@@ -939,4 +938,13 @@ func TestThePausesStopOfASpawnOfAnotherProjectsIssueTouchesNoRoleHoldersRowOfTha
 			t.Errorf("the pause's stop of the spawn queued outbox row %d (%s) keyed %s, want none", id, what, issue)
 		}
 	}
+}
+
+// seedOtherProjectIssue records issue as the OTHERPROJECT daemon's record of it, a root of that
+// project in planning, standing there on the rows that daemon's workflow wrote (seedIssueAt).
+func seedOtherProjectIssue(t *testing.T, r *pauseDaemonRig, issue string) {
+	t.Helper()
+	recorded := r.root(issue, phase.Planning)
+	recorded.Project = "OTHERPROJECT"
+	putOutboxIssue(t, r.st.Pool(), r.records, recorded)
 }

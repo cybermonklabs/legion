@@ -1,0 +1,36 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "changed": {
+      "items": {
+        "$ref": "#/components/schemas/StatusChangeEntry"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "code": {
+      "type": "string"
+    },
+    "error": {
+      "type": "string"
+    },
+    "issues": {
+      "items": {
+        "$ref": "#/components/schemas/ParentStatusConflictIssue"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "code",
+    "error",
+    "issues",
+    "changed"
+  ],
+  "type": "object"
+}

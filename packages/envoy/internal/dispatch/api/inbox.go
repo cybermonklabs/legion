@@ -9,7 +9,9 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
@@ -32,10 +34,10 @@ type inboxDocument struct {
 // fetch per ask. `answers` is empty on an Inbox row, which is an open ask; the issue ask list
 // fills it for the answered asks on the page.
 type askThread struct {
-	Replies   []shapedComment           `json:"replies"`
-	Edits     []askEditRead             `json:"edits"`
-	Answers   []model.AskAnswerWithTree `json:"answers"`
-	Followers []model.AskFollower       `json:"followers"`
+	Replies   []shapedComment                  `json:"replies"`
+	Edits     []askEditRead                    `json:"edits"`
+	Answers   []displaymodel.AskAnswerWithTree `json:"answers"`
+	Followers []model.AskFollower              `json:"followers"`
 	askReach
 }
 
@@ -102,7 +104,8 @@ func (s *server) inboxAssigneeFilter(ctx context.Context, raw string, caller mod
 // empty. listInbox reads it twice, as its own filter and as the filter of `subjects`, the issues
 // its priority walk climbs from, so the walk climbs from the issue of every ask the read can list:
 // a change of which asks the Inbox lists moves the walk with it, and no listed ask reads a
-// resolved priority of null for want of a climb.
+// resolved priority of null for want of a climb. The count reads take it as the filter of their one
+// statement (inboxCountRowsStatement, api/inbox_counts.go), so they count the asks this read lists.
 var inboxListedAsks = askOpenOf("a") + `
 		  and (i.key is null or i.closed_at is null)
 		  and ($1 = '' or coalesce(i.project_key, ar.project_key) = $1)`
@@ -123,9 +126,9 @@ func (s *server) listInbox(w http.ResponseWriter, r *http.Request) {
 	// bare, never inside an expression such as `waiting_on = 'agent'`, so the rule runs once a row.
 	//
 	// ?assignee= filters on the person the ask waits on (askedOfPersonExpression), not on the
-	// issue's assignee: an ask handed to somebody is in that person's list and out of the
-	// assignee's, and an ask on an issue nobody holds is in the list of the person its project
-	// defaults to. askReadFrom joins all three tables that expression reads - the ask's issue as
+	// issue's assignee: an ask with an explicit recipient is in that person's list, while an ask
+	// with no explicit recipient on an unassigned issue follows the project default.
+	// askReadFrom joins all three tables that expression reads - the ask's issue as
 	// i, its own document as ar and their project as p - so this read joins none of them itself
 	// and reads the document's columns off the shared join. `unassigned` is left standing for
 	// the caller that sends it: every question reaches a person now, so it answers nothing.
@@ -228,7 +231,7 @@ func (s *server) listInbox(w http.ResponseWriter, r *http.Request) {
 	}
 	// Read gates for the same issues the Inbox listed, in its ask-details batch.
 	batch := &pgx.Batch{}
-	applyAskDetails := queueAskDetails(r.Context(), batch, caller, askPointers)
+	applyAskDetails := queueAskReadDetails(r.Context(), batch, caller, askPointers)
 	gates := queueApprovalGates(r.Context(), batch, issueKeys)
 	if batch.Len() != 0 {
 		if err := s.deps.Store.Pool.SendBatch(r.Context(), batch).Close(); err != nil {
@@ -249,9 +252,13 @@ func (s *server) listInbox(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	gated := 0
 	for index := range asks {
 		if issue := asks[index].Issue; issue != nil {
 			asks[index].ApprovalGate = gates[issue.Key]
+		}
+		if len(asks[index].ApprovalGate) > 0 {
+			gated++
 		}
 		asks[index].Thread = threads[asks[index].ID]
 		// The row's shape is taken once the ask is final: attachAskReadFields has just written
@@ -264,5 +271,8 @@ func (s *server) listInbox(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	accesslog.NoteInboxGated(r.Context(), gated)
+	// The route answers open asks alone, and no ask is a comment, so none quotes document text.
+	accesslog.NoteInboxQuoted(r.Context(), 0)
 	WriteJSON(w, http.StatusOK, asks)
 }

@@ -19,6 +19,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -298,13 +299,13 @@ var mergeBaseIssueAdvancesTerms = `advances_chain as (
 
 const mergeBaseIssueAdvancesJoin = `left join advances on advances.issue_key = i.key`
 
-func (s *server) mergeBaseReadPriorities(ctx context.Context, projects []string, summary bool) (model.Priorities, int, error) {
+func (s *server) mergeBaseReadPriorities(ctx context.Context, projects []string, summary bool) (displaymodel.Priorities, int, error) {
 	nodes, err := mergeBaseListPriorities(ctx, s.deps.Store.Pool)
 	if err != nil {
-		return model.Priorities{}, 0, err
+		return displaymodel.Priorities{}, 0, err
 	}
-	body := model.Priorities{
-		Priorities:          make([]model.PriorityRow, 0, len(nodes)),
+	body := displaymodel.Priorities{
+		Priorities:          make([]displaymodel.PriorityRow, 0, len(nodes)),
 		WorkUnderNoPriority: model.WorkUnderNoPriority{ByProject: map[string]int{}, Issues: []model.PriorityIssue{}},
 		PriorityWorkParked:  model.PriorityWorkParked{ByPriority: map[string]int{}, Issues: []model.PriorityIssue{}},
 	}
@@ -319,18 +320,18 @@ func (s *server) mergeBaseReadPriorities(ctx context.Context, projects []string,
 	if summary {
 		if err := s.deps.Store.Pool.QueryRow(ctx, mergeBasePrioritySummaryQuery, ids, projects).
 			Scan(&body.WorkUnderNoPriority.Count, &body.PriorityWorkParked.Count); err != nil {
-			return model.Priorities{}, 0, fmt.Errorf("count the work under no priority and the work in backlog or icebox: %w", err)
+			return displaymodel.Priorities{}, 0, fmt.Errorf("count the work under no priority and the work in backlog or icebox: %w", err)
 		}
 		return body, len(nodes), nil
 	}
 	var answer mergeBasePriorityReadAnswer
 	if err := s.deps.Store.Pool.QueryRow(ctx, mergeBasePriorityReadQuery, ids, projects).Scan(answer.targets()...); err != nil {
-		return model.Priorities{}, 0, fmt.Errorf("read the work under the priorities: %w", err)
+		return displaymodel.Priorities{}, 0, fmt.Errorf("read the work under the priorities: %w", err)
 	}
 	at := make(map[string]int, len(nodes))
 	for _, node := range nodes {
 		at[node.ID] = len(body.Priorities)
-		body.Priorities = append(body.Priorities, model.PriorityRow{
+		body.Priorities = append(body.Priorities, displaymodel.PriorityRow{
 			Priority: mergeBasePriorityFrom(node),
 			Work:     model.PriorityWork{ByStatus: mergeBaseZeroPriorityStatusCounts()},
 		})
@@ -340,7 +341,7 @@ func (s *server) mergeBaseReadPriorities(ctx context.Context, projects []string,
 }
 
 // mergeBaseListPriorities is prioritystore.List at the merge base.
-func mergeBaseListPriorities(ctx context.Context, q prioritystore.Queryer) ([]prioritystore.Node, error) {
+func mergeBaseListPriorities(ctx context.Context, q store.Queryer) ([]prioritystore.Node, error) {
 	rows, err := q.Query(ctx, mergeBasePriorityListQuery, "live")
 	if err != nil {
 		return nil, fmt.Errorf("read the live priorities: %w", err)
@@ -360,7 +361,7 @@ func mergeBaseListPriorities(ctx context.Context, q prioritystore.Queryer) ([]pr
 	return nodes, nil
 }
 
-// mergeBaseScanNode is prioritystore's scanNode at the merge base.
+// mergeBaseScanNode uses the merge base's JSON decoder with the current node type.
 func mergeBaseScanNode(row pgx.Row) (prioritystore.Node, error) {
 	var node prioritystore.Node
 	var attributes, madeBy []byte
@@ -377,18 +378,14 @@ func mergeBaseScanNode(row pgx.Row) (prioritystore.Node, error) {
 	return node, nil
 }
 
-// mergeBasePriorityFrom is priorityFrom at the merge base, with the attribute names written out.
-func mergeBasePriorityFrom(node prioritystore.Node) model.Priority {
-	title, _ := node.Attribute("title")
-	description, _ := node.Attribute("description")
-	owner, _ := node.Attribute("owner")
-	order, _ := node.Attribute("rank")
-	return model.Priority{
+// mergeBasePriorityFrom projects the fields the merge base answered.
+func mergeBasePriorityFrom(node prioritystore.Node) displaymodel.Priority {
+	return displaymodel.Priority{
 		ID:          node.ID,
-		Title:       title,
-		Description: description,
-		Owner:       owner,
-		Rank:        order,
+		Title:       node.Attributes.Title,
+		Description: node.Attributes.Description,
+		Owner:       node.Attributes.Owner,
+		Rank:        node.Attributes.Rank,
 		State:       node.State,
 		MadeAt:      node.MadeAt,
 		MadeBy:      node.MadeBy,
@@ -430,7 +427,7 @@ type mergeBasePriorityNewestEvent struct {
 	At       *time.Time `json:"at"`
 }
 
-func (a mergeBasePriorityReadAnswer) fill(body *model.Priorities, at map[string]int) {
+func (a mergeBasePriorityReadAnswer) fill(body *displaymodel.Priorities, at map[string]int) {
 	for _, counted := range a.counts {
 		index, listed := at[counted.Priority]
 		if !listed {
@@ -607,7 +604,7 @@ func TestThePrioritiesReadAnswersAsTheMergeBaseAnswers(t *testing.T) {
 			if state.setup != nil {
 				state.setup(t, corpus.database)
 			}
-			compareReadsWithMergeBase(t, corpus.database, "the corpus "+state.name, [][]string{{}, largest[:1], largest}, func(form prioritiesReadForm, projects []string, want model.Priorities) {
+			compareReadsWithMergeBase(t, corpus.database, "the corpus "+state.name, [][]string{{}, largest[:1], largest}, func(form prioritiesReadForm, projects []string, want displaymodel.Priorities) {
 				switch {
 				case len(projects) == 0:
 					holdReadCorpusAnswer(t, want, form, "the read below this change")
@@ -619,7 +616,7 @@ func TestThePrioritiesReadAnswersAsTheMergeBaseAnswers(t *testing.T) {
 	}
 
 	empty := seedNoLivePriority(t)
-	compareReadsWithMergeBase(t, empty.database, "a store with no live priority", [][]string{{}, empty.projects[:1], empty.projects}, func(form prioritiesReadForm, projects []string, want model.Priorities) {
+	compareReadsWithMergeBase(t, empty.database, "a store with no live priority", [][]string{{}, empty.projects[:1], empty.projects}, func(form prioritiesReadForm, projects []string, want displaymodel.Priorities) {
 		if want.Empty != mergeBasePriorityNoneWritten || len(want.Priorities) != 0 {
 			t.Errorf("%s with %s on a store with no live priority answers %d priorities and empty %q in the read below this change, want none and the sentence saying why",
 				form.called, projectsNamed(projects), len(want.Priorities), want.Empty)
@@ -819,7 +816,7 @@ func appendAsTheReleaseBefore(t *testing.T, database *store.Store) {
 // after a server reads it not done. The copy reads no path, so it answers each form and list once
 // for every server, each line names the path, and check is handed the copy's answer of each, to
 // hold it to what the store was built to hold.
-func compareReadsWithMergeBase(t *testing.T, database *store.Store, over string, projectLists [][]string, check func(prioritiesReadForm, []string, model.Priorities)) {
+func compareReadsWithMergeBase(t *testing.T, database *store.Store, over string, projectLists [][]string, check func(prioritiesReadForm, []string, displaymodel.Priorities)) {
 	t.Helper()
 	ctx := context.Background()
 	type path struct {
