@@ -393,10 +393,12 @@ func TestAHeadStampedFromItsReadIsNotReadAgainAfterARestart(t *testing.T) {
 // answerWriter is the writer the pass binds (Reconciler.Open) with the faults and the pauses the
 // tests of a stamp from a read's answer need around the real one: the bucket's MaxAge answered as
 // maxAge says (the bucket's own where nil), a hook that runs once before the next HasRecord, a
-// HasRecord that fails, a pause after each HasRecord answers, and a failure of the first ReadHead
-// after a RecordRuns, the read of the record after the read's writes (takeUpHead). created keeps
-// the put time each HasRecord answered, by pull request number. The pass runs on the test's own
-// goroutine, so nothing here is shared.
+// HasRecord that fails, a pause after each HasRecord answers, a failure of the first ReadHead
+// after a RecordRuns, the read of the record after the read's writes (takeUpHead), and a hook
+// that runs once after the first CarriesHead that follows a RecordRuns, the look after the read's
+// writes, before that read of the record. created keeps the put time each HasRecord answered, by
+// pull request number, and clears counts the verify-stop clears asked. The pass runs on the test's
+// own goroutine, so nothing here is shared.
 type answerWriter struct {
 	Writer
 	maxAge             func() (time.Duration, error)
@@ -406,6 +408,9 @@ type answerWriter struct {
 	created            map[string]time.Time
 	failReadAfterWrite bool
 	failNextRead       bool
+	afterLook          func()
+	lookArmed          bool
+	clears             int
 }
 
 // bindAnswerWriter makes the pass bind an answerWriter around the writer it binds.
@@ -452,7 +457,24 @@ func (w *answerWriter) RecordRuns(ctx context.Context, observations []contracts.
 	if w.failReadAfterWrite {
 		w.failReadAfterWrite, w.failNextRead = false, true
 	}
+	if w.afterLook != nil {
+		w.lookArmed = true
+	}
 	return changed, err
+}
+
+func (w *answerWriter) CarriesHead(owner, repo, number, sha string) (cistore.Carriage, error) {
+	carriage, err := w.Writer.CarriesHead(owner, repo, number, sha)
+	if hook := w.afterLook; hook != nil && w.lookArmed {
+		w.afterLook, w.lookArmed = nil, false
+		hook()
+	}
+	return carriage, err
+}
+
+func (w *answerWriter) ClearVerifyStop(ctx context.Context, head contracts.CIHead, stop cistore.VerifyStop, stream int64) (bool, error) {
+	w.clears++
+	return w.Writer.ClearVerifyStop(ctx, head, stop, stream)
 }
 
 func (w *answerWriter) ReadHead(owner, repo, number, sha string) (cistore.HeadRecord, error) {
@@ -571,6 +593,52 @@ func TestAHeadAVerifyStopReachesDuringItsReadIsNotStampedFromIt(t *testing.T) {
 	}
 	if read := h.ciReadSHA(gitHubRepository, 7); read != "" {
 		t.Errorf("the head a verify stop reached during its read is stamped at %q, want it unread", read)
+	}
+}
+
+// A head whose record a verify stop reaches after the look that follows the read's writes, and
+// before the read of the record that the stamp's rule reads, is not stamped from its read: that
+// read found the stop, so the head keeps the pass's wait, though its answer names its pull request
+// in the repository read and its record waits on no end. The controls in the same pass are that
+// the hook ran after that look, that the take-up asked no clear, which shows its look before the
+// read found no stop, and the pass line's listener_marks=true. The control for the rule is a stamp
+// rule that leaves out the stop the read of the record found, under which the head is stamped.
+func TestAHeadAVerifyStopReachesAfterItsLastLookIsNotStampedFromIt(t *testing.T) {
+	t.Parallel()
+	h, _, _, _, stopped := stoppedProofHarness(t, false)
+	h.github.setPull(gitHubRepository, 7, "open", headSHA)
+	h.github.setCheckSuites(gitHubRepository, headSHA)
+	h.github.setCheckRuns(gitHubRepository, headSHA,
+		listsPulls(checkRun(1, "ci-ok", "completed", "success", otherApp, "2026-11-22T00:05:00Z"), gitHubRepository, 7))
+	unstopped, stoppedUnmarked := stopped, stopped
+	unstopped.VerifyStopped, unstopped.VerifyStops, unstopped.VerifyRetryAt = "", 0, 0
+	unstopped.Webhook, stoppedUnmarked.Webhook = false, false
+	h.putProofRecord(unstopped)
+	h.markAnotherHead()
+	writer := h.bindAnswerWriter()
+	h.reconciler.startRead = true
+	writer.afterLook = func() { h.putProofRecord(stoppedUnmarked) }
+
+	h.pass()
+
+	if writer.afterLook != nil {
+		t.Fatal("the pass made no look after the head's writes, so no stop reached it after that look")
+	}
+	if writer.clears != 0 {
+		t.Fatalf("the take-up asked %d clears, want none: its look before the read must find no stop", writer.clears)
+	}
+	line := h.passLine()
+	if marks, _ := line["listener_marks"].(bool); !marks {
+		t.Fatalf("the pass line is %v, want listener_marks=true: no stamp from an answer happens beside the older listener", line)
+	}
+	if lines := h.lines(stampedLine); len(lines) != 0 {
+		t.Errorf("a head whose record read after its writes holds a verify stop is stamped from its read: %v", lines)
+	}
+	if number(t, line, "heads_answered") != 0 || number(t, line, "heads_waiting") != 1 {
+		t.Errorf("the pass line is %v, want no head answered and the head waiting", line)
+	}
+	if read := h.ciReadSHA(gitHubRepository, 7); read != "" {
+		t.Errorf("the head whose record read after its writes holds a verify stop is stamped at %q, want it unread", read)
 	}
 }
 
