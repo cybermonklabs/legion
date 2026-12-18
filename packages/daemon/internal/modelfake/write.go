@@ -545,7 +545,12 @@ func responsesItems(turn Turn, incomplete bool) []responsesItem {
 			done:  map[string]any{"type": "function_call", "id": id, "call_id": c.ID, "name": c.Name, "arguments": c.Input, "status": itemStatus},
 			between: func(s *Stream, index int) {
 				s.responsesEvent("response.function_call_arguments.delta", map[string]any{"item_id": id, "output_index": index, "delta": c.Input, "obfuscation": "modelfake"})
-				s.responsesEvent("response.function_call_arguments.done", map[string]any{"item_id": id, "output_index": index, "arguments": c.Input})
+				// A call the output bound cut is never finalized, so it gets no arguments-done
+				// event: a client that sees one takes the call as whole (the pinned Oh My Pi's
+				// hasExecutableIncompleteResponsesToolCalls), and reads the cut as a tool use.
+				if itemStatus != "incomplete" {
+					s.responsesEvent("response.function_call_arguments.done", map[string]any{"item_id": id, "output_index": index, "arguments": c.Input})
+				}
 			},
 		})
 	}

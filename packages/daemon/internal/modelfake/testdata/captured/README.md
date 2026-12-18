@@ -45,7 +45,7 @@ The model made the call with no reasoning item before it.
 `responses-reasoning-text.sse` is a reasoning item with its encrypted content, then text, streamed (`requests/responses-reasoning-text.json`).
 
 `responses-incomplete.sse` is the end of a response cut at its output bound (`max_output_tokens` 40), streamed (`requests/responses-incomplete.json`): the low effort's reasoning spent the bound before the forced call began, so the answer is one reasoning item, then `response.incomplete` with the reason `max_output_tokens`, no `cost` in its usage and no `completed_at`.
-The pinned Oh My Pi reads such an end as a tool-use stop where the answer holds a function call (`TestThePinnedOhMyPiReadsEveryTurn`, its cut leg).
+No capture shows a function call the bound cuts, since the reasoning spends the bound first. The stand-in writes such a call with no `response.function_call_arguments.done`, as no finalized call is cut: the pinned Oh My Pi takes a call that has one as whole, and would read the cut as a tool use rather than `length`.
 
 `chat-tool-calls.sse` is a call of the one tool the request offers, by `kimi-k3.1-pro` on Chat Completions, streamed with `stream_options.include_usage`, after its reasoning as `reasoning_content` (`requests/chat-tool-calls.json`).
 
