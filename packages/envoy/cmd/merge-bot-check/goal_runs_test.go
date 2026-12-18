@@ -638,3 +638,42 @@ func TestSearchPRsTakesTheTotalFromTheFirstPage(t *testing.T) {
 		})
 	}
 }
+
+// pullStack reads GitHub's stack object through GraphQL: null is a pull request in no stack, a
+// stack gives its number and its trunk (baseRefName), and a stack with no trunk, an answer with no
+// pull request, or an error answer is an error, never a stack or no stack.
+func TestGoalPullStackReadsGraphQLsStackObject(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, answer string
+		want         *goalStack
+		err          string
+	}{
+		{"in no stack", `{"data":{"repository":{"pullRequest":{"stack":null}}}}`, nil, ""},
+		{"a layer of stack 41 on main", `{"data":{"repository":{"pullRequest":{"stack":{"number":41,"baseRefName":"main"}}}}}`, &goalStack{Number: 41, Trunk: "main"}, ""},
+		{"a stack with no trunk", `{"data":{"repository":{"pullRequest":{"stack":{"number":41,"baseRefName":""}}}}}`, nil, "a stack of #4 with no trunk"},
+		{"no pull request", `{"data":{"repository":{"pullRequest":null}}}`, nil, "no pull request #4"},
+		{"an error answer", `{"errors":[{"message":"Something went wrong"}]}`, nil, "incomplete response"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var request struct {
+					Query     string `json:"query"`
+					Variables map[string]any
+				}
+				if err := json.NewDecoder(r.Body).Decode(&request); err != nil || r.URL.Path != "/graphql" || !strings.Contains(request.Query, "stack{number baseRefName}") ||
+					request.Variables["owner"] != "acme" || request.Variables["name"] != "widgets" || request.Variables["number"] != float64(4) {
+					t.Errorf("request %s %+v (%v); want the GraphQL stack of acme/widgets#4", r.URL, request, err)
+				}
+				_, _ = fmt.Fprint(w, tc.answer)
+			}))
+			defer server.Close()
+			client := apiClient{http: server.Client(), github: server.URL}
+			stack, err := client.pullStack(t.Context(), "acme/widgets", 4)
+			if (err == nil) != (tc.err == "") || err != nil && !strings.Contains(err.Error(), tc.err) || (stack == nil) != (tc.want == nil) || stack != nil && *stack != *tc.want {
+				t.Errorf("stack %+v and %v; want %+v and %q", stack, err, tc.want, tc.err)
+			}
+		})
+	}
+}

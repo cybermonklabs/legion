@@ -247,6 +247,12 @@ func TestGoalPopulationRulesEachGiveTheirOwnLine(t *testing.T) {
 		}, []string{"merges a day: 0.14", "0 in the week before, 1 in the window",
 			"merged in the window with a merge commit that main's first-parent history gives to another pull request, outside the count: #9 into scratch/x (commit merged-1, #1's merge)"},
 			[]string{"UNKNOWN: #9", "UNKNOWN: #1's"}},
+		// The commit's subject number is a hint: the commits/pulls answer says whose merge it is.
+		{"a squash commit whose subject ends with another number", func() *goalRecord {
+			r := newGoalBuild().pr(1, 1, goalAt(-h), goalAt(2*h)).group("ready", goalAt(h), goalIn(1)).record()
+			r.MainHistory.Commits[0].Number = 12
+			return r
+		}, []string{"0 in the week before, 1 in the window", "#1 merged into main at 2026-12-09T07:00:00Z as commit merged-1"}, []string{"outside the count", "UNKNOWN: #12"}},
 		{"a merged stacked layer whose facts carry no stack key", func() *goalRecord {
 			b := newGoalBuild().pr(1, 1, goalAt(-h), goalAt(2*h)).pr(6, 6, goalAt(-h), goalAt(3*h)).stacked(6, "legion/ACME-1", 40, "main").
 				group("ready", goalAt(h), goalIn(1), goalIn(6))
