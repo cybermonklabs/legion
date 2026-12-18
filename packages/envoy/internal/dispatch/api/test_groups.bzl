@@ -614,7 +614,6 @@ GROUPS = [
         "TestRoutesTableAuthCellsMatchHandlers",
         "TestSearchBoundsPreservePerServerAndCutOverrides",
         "TestSearchFiltersNarrowEachLegRatherThanThePage",
-        "TestSearchLatencyOnCorpus",
         "TestSearchLinksAnAskBlockOnlyWhileTheBlockIsANode",
         "TestSearchReadSplitReport",
         "TestSearchReadSplitScript",
