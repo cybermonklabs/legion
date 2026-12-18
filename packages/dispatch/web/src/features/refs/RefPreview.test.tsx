@@ -2,7 +2,6 @@ import { afterEach, beforeAll, expect, jest, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: the hover-intent sites below need a pointer event user-event cannot send (a pointerType, a held button, a relatedTarget), and `scroll` has no user-event form at all.
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import type { Node as ProseMirrorNode } from "prosemirror-model";
 import { type ReactNode, useEffect, useRef } from "react";
 import { Link, MemoryRouter } from "react-router-dom";
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
@@ -1005,7 +1004,7 @@ test("a version-pinned document preview draws the version's tree with each block
   if (engine === undefined) {
     throw new Error("the Markdown engine did not load");
   }
-  const drawnDocuments: (ProseMirrorNode | undefined)[] = [];
+  const drawnDocuments: ReturnType<typeof engine.draw>[] = [];
   const drawWithTheEngine = engine.draw.bind(engine);
   const draw = spyOn(engine, "draw").mockImplementation((tree) => {
     const drawn = drawWithTheEngine(tree);
