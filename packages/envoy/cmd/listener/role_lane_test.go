@@ -215,8 +215,10 @@ func keepRegistered(t *testing.T, listener *listenerProcess, sessionID string) {
 }
 
 // renewRegistration posts sessionID's registration (holderRegistration) to listener's
-// /v1/interests/subscribe once, as the test's shared-token caller, and returns why it was not
-// answered 200. ctx is the request's, which keepRegistered's cleanup cancels.
+// /v1/interests/subscribe once, as the test's shared-token caller. It returns nil for a 200 and
+// for an answer a deployed client sends again (sentAgainByAClient), which is a missed heartbeat the
+// next renewal makes up, and otherwise why the renewal failed: the request's error or the answer.
+// ctx is the request's, which keepRegistered's cleanup cancels.
 func renewRegistration(ctx context.Context, listener *listenerProcess, sessionID string) error {
 	url := "http://127.0.0.1:" + strconv.Itoa(listener.port) + "/v1/interests/subscribe"
 	request, err := http.NewRequestWithContext(ctx, http.MethodPost, url, strings.NewReader(holderRegistration(sessionID)))
