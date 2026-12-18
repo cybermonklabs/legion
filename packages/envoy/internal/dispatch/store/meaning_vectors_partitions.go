@@ -66,8 +66,13 @@ func (e *meaningVectorsAttachPassedBound) Unwrap() error { return e.err }
 // EnsureMeaningVectorPartitions creates missing project partitions outside request transactions.
 // No Dispatch writer copies a vector into the default partition (migration 20261216010614); the
 // attach moves out the rows of the project a writer outside Dispatch or a release before that one
-// put there.
+// put there, and where those rows are more than an attach can move and scan within its bounds, it
+// first drains the default partition (drainMeaningVectorsDefault), and attaches nothing in a pass
+// whose drain stopped past its read of the partition's size.
 func (s *Store) EnsureMeaningVectorPartitions(ctx context.Context) error {
+	if drained, err := s.drainMeaningVectorsDefault(ctx); err != nil || !drained {
+		return err
+	}
 	rows, err := s.Pool.Query(ctx, `select p.key, public.meaning_vectors_partition_name(p.key)
 		from public.projects p
 		where not exists (
