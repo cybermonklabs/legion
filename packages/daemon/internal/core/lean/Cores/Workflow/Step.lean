@@ -921,10 +921,15 @@ def returnsLacking (s : State) (t : Task) : Bool :=
 
 /-- Go's `rejoinsUnread`: the settle's last pass rejoins task `t` of `s` (`rejoinAttester`: a new join, its own step
 runs again): the plan attests, the tree does not linger, `t`'s own pull request did not merge to main (it stands as on
-main and holds no task), `t` passed, implements nothing, and cannot be read (`unreadable`; LEGION's decision of
-2026-12-17 08:05Z). INFRA-3570. -/
+main and holds no task, or as merged at the merge's gate), `t` passed, or merges and waits for attestation at the
+merge's gate, `t` implements nothing, and cannot be read (`unreadable`; LEGION's decisions of 2026-12-17 08:05Z for a
+passed task and of 2026-12-18 08:34Z, #10082, for the task that merges at its gate: with no run in the generation no
+read of its head is ever asked, so its gate stays shut, and the rejoin runs its step again, whose run lets the read be
+asked). INFRA-3570. -/
 def rejoinsUnread (s : State) (t : Task) : Bool :=
-  s.attests && !s.lingers && !onMain t && t.state == TaskPassed && !implements t && unreadable s t
+  s.attests && !s.lingers && !onMain t &&
+    (t.state == TaskPassed || t.state == TaskRunning && t.wait == WaitAttestation && merges t) &&
+    !implements t && unreadable s t
 
 /-- Go's `lackingWhy`: what the return of `t` carries to its implementer, its own head as the one that failed, as the
 task `u` the stepping holds of its id. -/

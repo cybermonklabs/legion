@@ -494,6 +494,7 @@ MODULES = {
         "Cores.Workflow.Faults.EmptyFailedStays",
         "Cores.Workflow.Faults.FailReturns",
         "Cores.Workflow.Faults.FinishOwed",
+        "Cores.Workflow.Faults.GateAttesterUnreadWaits",
         "Cores.Workflow.Faults.GateReadAfterOthers",
         "Cores.Workflow.Faults.GateUnreadWaits",
         "Cores.Workflow.Faults.GateWaits",
@@ -553,6 +554,7 @@ MODULES = {
         "Cores.Workflow.Faults.UnreadWaits",
         "Cores.Workflow.Faults.WorkPointCloses",
         "Cores.Workflow.GateRules",
+        "Cores.Workflow.GateUnreadRules",
         "Cores.Workflow.LackingOnce",
         "Cores.Workflow.LackingRules",
         "Cores.Workflow.Link",
@@ -590,6 +592,7 @@ MODULES = {
         "Cores.Workflow.UnreadRules",
         "Cores.Workflow.Witnesses.DoneInputs",
         "Cores.Workflow.Witnesses.EntryZeroRuns",
+        "Cores.Workflow.Witnesses.GateUnreadable",
         "Cores.Workflow.Witnesses.MergedForwardReview",
         "Cores.Workflow.Witnesses.MergedGate",
         "Cores.Workflow.Witnesses.NoFailedInputs",
@@ -749,6 +752,10 @@ MODULES = {
     ],
     "Cores.Workflow.Faults.FinishOwed": [
         "Cores.Workflow.Witnesses.SettleAgain",
+    ],
+    "Cores.Workflow.Faults.GateAttesterUnreadWaits": [
+        "Cores.Workflow.Witnesses.GateUnreadable",
+        "Cores.Workflow.Witnesses.UnreadReturn",
     ],
     "Cores.Workflow.Faults.GateReadAfterOthers": [
         "Cores.Workflow.Faults.SettleGateFaults",
@@ -942,6 +949,9 @@ MODULES = {
     ],
     "Cores.Workflow.GateRules": [
         "Cores.Workflow.Step",
+    ],
+    "Cores.Workflow.GateUnreadRules": [
+        "Cores.Workflow.UnreadRules",
     ],
     "Cores.Workflow.GoText": [
         "Cores.Workflow.Types",
@@ -1178,6 +1188,9 @@ MODULES = {
         "Cores.Workflow.Proofs",
         "Cores.Workflow.StartAgentStep",
         "Cores.Workflow.Witnesses.UnreadReturn",
+    ],
+    "Cores.Workflow.Witnesses.GateUnreadable": [
+        "Cores.Workflow.GateUnreadRules",
     ],
     "Cores.Workflow.Witnesses.MergedForwardReview": [
         "Cores.Workflow.Proofs",

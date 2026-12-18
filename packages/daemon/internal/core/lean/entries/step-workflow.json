@@ -5556,6 +5556,46 @@
       "name": "Workflow.LackingOnce.returnLacking_again",
       "module": "Cores.Workflow.LackingOnce",
       "test": "TestLean_LackingOnce_returnLacking_again"
+    },
+    {
+      "name": "Workflow.GateUnreadRules.gate_attester_unread_rejoins",
+      "module": "Cores.Workflow.GateUnreadRules",
+      "test": "TestLean_GateUnreadRules_gate_attester_unread_rejoins"
+    },
+    {
+      "name": "Workflow.GateUnreadRules.gate_attester_unread_joins",
+      "module": "Cores.Workflow.GateUnreadRules",
+      "test": "TestLean_GateUnreadRules_gate_attester_unread_joins"
+    },
+    {
+      "name": "Workflow.GateUnreadRules.rejoinsUnread_iff",
+      "module": "Cores.Workflow.GateUnreadRules",
+      "test": "TestLean_GateUnreadRules_rejoinsUnread_iff"
+    },
+    {
+      "name": "Workflow.GateUnreadRules.rejoin_cases_disjoint",
+      "module": "Cores.Workflow.GateUnreadRules",
+      "test": "TestLean_GateUnreadRules_rejoin_cases_disjoint"
+    },
+    {
+      "name": "Workflow.GateUnreadRules.returnLacking_gate_frame",
+      "module": "Cores.Workflow.GateUnreadRules",
+      "test": "TestLean_GateUnreadRules_returnLacking_gate_frame"
+    },
+    {
+      "name": "Workflow.GateUnreadRules.merged_stays",
+      "module": "Cores.Workflow.GateUnreadRules",
+      "test": "TestLean_GateUnreadRules_merged_stays"
+    },
+    {
+      "name": "Workflow.Witnesses.GateUnreadable.close_rejoins",
+      "module": "Cores.Workflow.Witnesses.GateUnreadable",
+      "test": "TestLean_Witnesses_GateUnreadable_close_rejoins"
+    },
+    {
+      "name": "Workflow.Witnesses.GateUnreadable.readable_close_reads",
+      "module": "Cores.Workflow.Witnesses.GateUnreadable",
+      "test": "TestLean_Witnesses_GateUnreadable_readable_close_reads"
     }
   ],
   "faults": [
@@ -7285,6 +7325,16 @@
       "test": "TestLean_Faults_AttestationReleasable_refutes",
       "valid": "Workflow.Faults.AttestationReleasable.releasable_differs",
       "valid_test": "TestLean_Faults_AttestationReleasable_releasable_differs"
+    },
+    {
+      "id": "gate-attester-unread-waits",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.GateAttesterUnreadWaits",
+      "refutes": "Workflow.GateUnreadRules.gate_attester_unread_rejoins",
+      "witness": "Workflow.Faults.GateAttesterUnreadWaits.refutes",
+      "test": "TestLean_Faults_GateAttesterUnreadWaits_refutes",
+      "valid": "Workflow.Faults.GateAttesterUnreadWaits.control",
+      "valid_test": "TestLean_Faults_GateAttesterUnreadWaits_control"
     }
   ]
 }

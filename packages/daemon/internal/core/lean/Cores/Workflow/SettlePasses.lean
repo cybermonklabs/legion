@@ -693,7 +693,7 @@ theorem returnLacking_read {st : Stepping}
     · unfold returnsLacking
       simp [h1, h3]
     · unfold rejoinsUnread
-      simp [h1]
+      simp [h1, h3]
 
 /-- A `Settle` of `settleState`: no attestation settle, as the plan does not attest; the run of `a`'s retro place is
 over, as `a` is held for its children and stands in no step, and ends first; then `a` is released and its retro

@@ -29,7 +29,9 @@ not returned (`readLacksInput` needs a read that stands), and its read never ask
   returns a task exactly where the pass before the decisions (`lackingPass`, whose case is `lackingCase`: LEGION's
   decisions of 2026-12-16 22:36Z and 22:53Z) returns it, or where it is in a new return case (`unreadCase`), and the two
   cases never meet; from every stepping no task of which is in a new case (`unreadCase`, `rejoinsUnread`), the pass is
-  the pass before, state and effects.
+  the pass before, state and effects. Since LEGION's decision of 2026-12-18 08:34Z (#10082) `rejoinsUnread` also takes
+  such a task that implements nothing, merges and waits for attestation at the merge's gate; `GateUnreadRules.lean`
+  states that case and that the pass is otherwise the pass of 08:05Z.
 - `merged_unread_stands`: a passed task no read of whose own head stands, whose own pull request merged to main, is
   not returned, not rejoined, not made done by the finish, and holds no task: it stands as on main (LEGION's decision
   of 2026-12-16 22:42Z), whether or not a run of it stands.

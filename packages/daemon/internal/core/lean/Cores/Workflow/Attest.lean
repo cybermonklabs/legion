@@ -735,8 +735,8 @@ runs of the issue's current generation alone, so a task a re-admission carried i
 joined head with it, has none, and the read of its head names that run's entry (`queueAttestationRead`). The settle's
 last pass returns such a task that implements, passed or waiting for attestation at the merge's gate, to its last
 implementation step through the ordinary start (LEGION's decisions of 2026-12-17 06:33Z and 08:05Z), and rejoins such
-a passed task that implements nothing (`rejoinAttester`, 08:05Z), unless it stands as on main (`returnLacking`,
-`Step.lean`). INFRA-3570. -/
+a task that implements nothing, passed (`rejoinAttester`, 08:05Z) or waiting for attestation at the merge's gate
+(2026-12-18 08:34Z, #10082), unless it stands as on main (`returnLacking`, `Step.lean`). INFRA-3570. -/
 def unreadable (s : State) (t : Task) : Bool :=
   inputsDone s.tasks t && !ownHeadCovered t && !(latestRunAt s.runs t.id t.«at»).2
 

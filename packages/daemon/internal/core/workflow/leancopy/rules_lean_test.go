@@ -2134,3 +2134,59 @@ func TestLean_LackingOnce_returnLacking_no_new_case(t *testing.T) {
 func TestLean_LackingOnce_returnLacking_again(t *testing.T) {
 	lackingOnce.Check(t, "Workflow.LackingOnce.returnLacking_again")
 }
+
+var gateUnreadRules = leanlink.NewTheorems("../../lean", "Cores.Workflow.GateUnreadRules",
+	"Workflow.GateUnreadRules.gate_attester_unread_rejoins",
+	"Workflow.GateUnreadRules.gate_attester_unread_joins",
+	"Workflow.GateUnreadRules.rejoinsUnread_iff",
+	"Workflow.GateUnreadRules.rejoin_cases_disjoint",
+	"Workflow.GateUnreadRules.returnLacking_gate_frame",
+	"Workflow.GateUnreadRules.merged_stays")
+
+func TestLean_GateUnreadRules_gate_attester_unread_rejoins(t *testing.T) {
+	gateUnreadRules.Check(t, "Workflow.GateUnreadRules.gate_attester_unread_rejoins")
+}
+
+func TestLean_GateUnreadRules_gate_attester_unread_joins(t *testing.T) {
+	gateUnreadRules.Check(t, "Workflow.GateUnreadRules.gate_attester_unread_joins")
+}
+
+func TestLean_GateUnreadRules_rejoinsUnread_iff(t *testing.T) {
+	gateUnreadRules.Check(t, "Workflow.GateUnreadRules.rejoinsUnread_iff")
+}
+
+func TestLean_GateUnreadRules_rejoin_cases_disjoint(t *testing.T) {
+	gateUnreadRules.Check(t, "Workflow.GateUnreadRules.rejoin_cases_disjoint")
+}
+
+func TestLean_GateUnreadRules_returnLacking_gate_frame(t *testing.T) {
+	gateUnreadRules.Check(t, "Workflow.GateUnreadRules.returnLacking_gate_frame")
+}
+
+func TestLean_GateUnreadRules_merged_stays(t *testing.T) {
+	gateUnreadRules.Check(t, "Workflow.GateUnreadRules.merged_stays")
+}
+
+var witnessesGateUnreadable = leanlink.NewTheorems("../../lean", "Cores.Workflow.Witnesses.GateUnreadable",
+	"Workflow.Witnesses.GateUnreadable.close_rejoins",
+	"Workflow.Witnesses.GateUnreadable.readable_close_reads")
+
+func TestLean_Witnesses_GateUnreadable_close_rejoins(t *testing.T) {
+	witnessesGateUnreadable.Check(t, "Workflow.Witnesses.GateUnreadable.close_rejoins")
+}
+
+func TestLean_Witnesses_GateUnreadable_readable_close_reads(t *testing.T) {
+	witnessesGateUnreadable.Check(t, "Workflow.Witnesses.GateUnreadable.readable_close_reads")
+}
+
+var faultsGateAttesterUnreadWaits = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.GateAttesterUnreadWaits",
+	"Workflow.Faults.GateAttesterUnreadWaits.control",
+	"Workflow.Faults.GateAttesterUnreadWaits.refutes")
+
+func TestLean_Faults_GateAttesterUnreadWaits_control(t *testing.T) {
+	faultsGateAttesterUnreadWaits.Check(t, "Workflow.Faults.GateAttesterUnreadWaits.control")
+}
+
+func TestLean_Faults_GateAttesterUnreadWaits_refutes(t *testing.T) {
+	faultsGateAttesterUnreadWaits.Check(t, "Workflow.Faults.GateAttesterUnreadWaits.refutes")
+}
