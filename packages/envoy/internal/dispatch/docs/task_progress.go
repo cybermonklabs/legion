@@ -73,10 +73,11 @@ const stampTaskProgress = `
 	on conflict (issue_key) do update set counted_version = excluded.counted_version, rule = excluded.rule`
 
 // RecordTaskProgressMarkdown is RecordTaskProgress for a caller that holds the canonical markdown
-// it has just stored as the document's version rather than the tree: issue creation and an upload
-// insert their version row themselves, after the document write, and record the count once the
-// row exists so tasks_version names it. The markdown is read for its task items alone
-// (pmdoc.CountTasksMarkdown): a count never needs the whole document to fit the Proof schema.
+// of a version rather than the tree it was rendered from: the seed, which writes its rows itself
+// (cmd/dispatch-seed), and the test hook that stores a version directly (testhooks.go). A write
+// through the document service counts the tree it stored instead (Stored, RecordTaskProgress). The
+// markdown is read for its task items alone (pmdoc.CountTasksMarkdown): a count never needs the
+// whole document to fit the Proof schema.
 func RecordTaskProgressMarkdown(ctx context.Context, tx pgx.Tx, artifactID, markdown string) error {
 	progress, err := pmdoc.CountTasksMarkdown(markdown)
 	if err != nil {

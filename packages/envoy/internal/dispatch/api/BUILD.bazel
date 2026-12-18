@@ -1378,6 +1378,7 @@ go_test(
         "issue_create_gated_steps_test.go",
         "issue_create_scope_test.go",
         "issue_create_self_reference_test.go",
+        "issue_create_task_count_test.go",
         "issue_cross_project_dependencies_test.go",
         "issue_dependencies_test.go",
         "issue_design_gates_test.go",

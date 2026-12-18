@@ -128,8 +128,8 @@ type SeedTaskProgress string
 
 const (
 	// SeedCounted records this build's count of the version's markdown, and its stamp, in the
-	// version's transaction (RecordTaskProgressMarkdown), as issue creation and an upload record
-	// theirs: the mode of the form fixtures.
+	// version's transaction (RecordTaskProgressMarkdown), as the offline seed records a version
+	// it writes itself: the mode of the form fixtures.
 	SeedCounted SeedTaskProgress = "counted"
 	// SeedUncounted counts nothing: it clears the issue's three count columns together, as the
 	// migration that added them left every row, and leaves the stamp as it stood, absent or naming
@@ -157,7 +157,7 @@ const clearSeededTaskProgress = `
 // what a writer accepts.
 //
 // Under SeedCounted the count is recorded by RecordTaskProgressMarkdown, after the version's
-// insert, as issue creation and an upload record theirs. Markdown whose task items the reader
+// insert, as the offline seed records it. Markdown whose task items the reader
 // cannot count at all (nested past its bounds, pmdoc.ErrSchema) is refused,
 // ErrSeedMarkdownUncounted, and the transaction rolls back, so no version stands without the
 // count its markdown gives. With a tree the count is taken once before the tree is written too,

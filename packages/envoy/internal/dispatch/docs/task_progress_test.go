@@ -436,9 +436,10 @@ func TestTaskProgressRunsNoRoundAfterItsBootRound(t *testing.T) {
 // Every production writer of a count writes its stamp in the same statement, so the version, the
 // count and the stamp commit together, and a transaction that rolls back commits none of them: an
 // upload's or a create's write of a document's text, queued after its version (WriteDocumentText,
-// RecordWrittenTaskProgress); a settlement's version (writeVersionTx, RecordTaskProgress); and the
-// count a caller records in a transaction of its own after inserting the version row itself
-// (RecordTaskProgressMarkdown). A document that is no issue's primary records nothing.
+// RecordTaskProgress of the tree it stored); a settlement's version (writeVersionTx,
+// RecordTaskProgress); and the count a caller records in a transaction of its own after inserting
+// the version row itself (RecordTaskProgressMarkdown). A document that is no issue's primary
+// records nothing.
 func TestTaskProgressCountsAndRuleCommitTogether(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
