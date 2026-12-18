@@ -958,19 +958,31 @@ func TestAClientThatDoesNotAskForInputsGetsTheAnswersItGotBefore(t *testing.T) {
 	turns.noAnswer()
 }
 
-// An inputs watch whose client stops reading is closed once more reports wait for it than its
-// queue holds, while the bridge goes on writing inputs, and a watch opened again is sent the
-// reports of the inputs written last, at most inputBacklog, oldest first.
+// An inputs watch whose client stops reading stays open while its queue holds every report that
+// waits for it, and is closed at the first report more, while the bridge goes on writing inputs;
+// a watch opened again is sent the reports of the inputs written last, at most inputBacklog,
+// oldest first.
 func TestALaggingInputsWatchIsClosedAndAReopenedOneGetsTheBacklog(t *testing.T) {
 	r := newRig(t, "--resume", sessionID)
 	// One large watch id fills the socket with the acceptance alone, so every report waits.
 	lagging := r.dialInbox()
 	lagging.writeLine(map[string]string{"id": strings.Repeat("w", 1<<20), "kind": "inputs"})
 	r.logged("input watch subscribed")
-	// The queue holds the acceptance, the backlog and as many reports again, and its handler has
-	// taken the acceptance off it, blocked writing it: the input after a full queue is one too many.
+	// The acceptance's first byte shows that its handler has taken it off the queue and is blocked
+	// writing the rest, so the queue's whole room is left for the reports.
+	if err := lagging.conn.SetReadDeadline(time.Now().Add(deadlineWait(t))); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := io.ReadFull(lagging.conn, make([]byte, 1)); err != nil {
+		t.Fatalf("the inputs watch's acceptance did not start: %v", err)
+	}
+	// The queue holds the acceptance, the backlog and as many reports again: the input after a
+	// full queue is one too many.
 	inputs := 1 + inputBacklog + inboxPending + 1
 	for i := range inputs {
+		if i == inputs-1 && strings.Contains(r.log.String(), "closing an input watch that stopped reading") {
+			t.Fatalf("the inputs watch was closed with %d reports waiting, which its queue holds", i)
+		}
 		r.prompt("next", fmt.Sprintf("say next %d", i))
 		r.expect("agent_start", nil)
 		r.endPrompt("next", false)

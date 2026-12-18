@@ -65,11 +65,12 @@ var (
 
 // event is one input to the bridge's loop from the shim or the inbox.
 type event struct {
-	daemon   []byte    // a frame from the shim
-	delivery *delivery // an Envoy delivery from the inbox
-	stop     *stopRequest
-	watch    *inboxWatch
-	unwatch  *inboxWatch
+	daemon     []byte    // a frame from the shim
+	delivery   *delivery // an Envoy delivery from the inbox
+	stop       *stopRequest
+	turnWatch  *inboxWatch // a turns line's watch to open
+	inputWatch *inboxWatch // an inputs line's watch to open
+	unwatch    *inboxWatch // a watch of either kind whose connection ended
 }
 
 // delivery is one Envoy delivery waiting to be a user turn. answer, buffered, is answered once:
@@ -134,10 +135,8 @@ type bridge struct {
 	claudeExited    bool
 	pendingStop     *turnStop
 	interrupts      uint64
-	watches         map[*inboxWatch]struct{}
-	// inputs is the reports of the inputs written last, at most inputBacklog, oldest first, which
-	// an inputs watch is sent when it opens (addWatch).
-	inputs []InboxInputReport
+	turnWatches     watchSet
+	inputs          inputWatches
 	// reports is this backend's producer of turn outcomes, nil for a pane that names no daemon
 	// (turnoutcome.go).
 	reports *turnReports
@@ -405,10 +404,12 @@ func Run(ctx context.Context, cfg Config) (int, error) {
 				b.deliver(*ev.delivery)
 			case ev.stop != nil:
 				b.requestStop(*ev.stop, claudeIn == nil)
-			case ev.watch != nil:
-				b.addWatch(ev.watch)
+			case ev.turnWatch != nil:
+				b.openTurnWatch(ev.turnWatch)
+			case ev.inputWatch != nil:
+				b.openInputWatch(ev.inputWatch)
 			case ev.unwatch != nil:
-				b.removeWatch(ev.unwatch)
+				b.closeWatch(ev.unwatch)
 			}
 		case <-done:
 			done, stopping = nil, true

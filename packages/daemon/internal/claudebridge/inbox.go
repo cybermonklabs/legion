@@ -47,42 +47,6 @@ type InboxAnswer struct {
 	Withdrawn *[]string `json:"withdrawn,omitempty"` // present (possibly empty) for stopped only
 }
 
-// InboxInputReport is one line of an inputs watch: one user message the bridge wrote to Claude
-// Code's stdin, named by the uuid the bridge wrote it under, which is the uuid of the row Claude
-// Code writes for it in its transcript, and who put it in. Source is "inbox" for a message made
-// from an inbox line (InboxDelivery), with Line that line's id as its client wrote it, and
-// "bridge" for the daemon's prompt, which the bridge puts in itself, with no Line. The seed's
-// `/rename` is written with no uuid, so no report names it.
-//
-// A client asks with the line {"id":<watch id>,"kind":"inputs"} on a connection of its own. As
-// with a turns line, the bridge reads no more lines there, and the client's next byte or its EOF
-// closes it. The bridge answers {"id":<watch id>,"ok":true} (InboxAnswer), then a report of each
-// of the inputs it wrote last, at most inputBacklog, then one of each input as it writes it, in
-// the order it writes them, each with the watch's id as ID.
-//
-// The bridge queues a report in the step of its loop that writes the input, ahead of the input,
-// and nothing holds it back but the client's own reading. The report and the input go out on
-// writers of their own, though, so a report can reach its client after Claude Code has written
-// the row. A watch that falls inboxPending reports behind is closed, and one opened again is sent
-// the backlog first.
-//
-// Only this build and later ones report inputs. An older bridge answers the inputs line with ok
-// false and an error, as it answers any line it does not read. A client that never sends it, as
-// a plugin of an older build, gets no report and every other line byte for byte as before, since
-// a report rides on no line such a client reads.
-type InboxInputReport struct {
-	ID     string `json:"id"`
-	UUID   string `json:"uuid"`
-	Source string `json:"source"`
-	Line   string `json:"line,omitempty"`
-}
-
-// The sources an InboxInputReport names.
-const (
-	inputFromInbox  = "inbox"
-	inputFromBridge = "bridge"
-)
-
 // inbox is the bridge's listener: a unix socket in a directory of its own, 0700, so only this user
 // reaches it, made under the system's temporary directory because a socket's path is bounded (108
 // bytes on Linux) and a claim's directory under a state directory need not fit.
@@ -146,11 +110,6 @@ const (
 	// inboxPending bounds the deliveries one client has sent and the bridge has not yet answered;
 	// past it the inbox reads that client's next line once the oldest is answered.
 	inboxPending = 64
-	// inputBacklog bounds the reports of the inputs written last that the bridge keeps for an
-	// inputs watch opened after them: a plugin whose server connects after the daemon's first
-	// prompt was written, or one that opens its watch again after the bridge closed it. The
-	// bridge writes one input a step, so the few such a gap holds fit many times over.
-	inputBacklog = 64
 	// inboxFlushTimeout bounds writing what a client is owed once the inbox closes: the answers
 	// the loop gave before closing it, each one short line a reading client takes at once.
 	inboxFlushTimeout = 100 * time.Millisecond
@@ -158,11 +117,12 @@ const (
 )
 
 // owed is one response in the order the client wrote its inbox lines. A watch takes over that
-// connection after all earlier replies, if any.
+// connection after all earlier replies, if any, and open is the event that opens it.
 type owed struct {
 	id     string
 	answer <-chan InboxAnswer
 	watch  *inboxWatch
+	open   event
 }
 
 // inboxWatch is a connection that asked to be told of what the bridge does as it does it: each
@@ -170,10 +130,48 @@ type owed struct {
 // Its handler writes each line the loop queues on updates, in order.
 type inboxWatch struct {
 	id       string
-	inputs   bool     // an inputs line's watch, not a turns line's
 	updates  chan any // a turnState; or an InboxAnswer and then each InboxInputReport
 	dropped  chan struct{}
 	peerGone chan struct{}
+}
+
+func newInboxWatch(id string, queue int) *inboxWatch {
+	return &inboxWatch{id: id, updates: make(chan any, queue), dropped: make(chan struct{}), peerGone: make(chan struct{})}
+}
+
+// watchSet is the open watches of one kind. The loop alone touches it.
+type watchSet map[*inboxWatch]struct{}
+
+func (s *watchSet) add(w *inboxWatch) {
+	if *s == nil {
+		*s = watchSet{}
+	}
+	(*s)[w] = struct{}{}
+}
+
+// offer queues line for w, or closes w when its queue is full, so a watch that stopped reading
+// never holds the loop. It reports whether w took line.
+func (s watchSet) offer(w *inboxWatch, line any) bool {
+	select {
+	case w.updates <- line:
+		return true
+	default:
+		delete(s, w)
+		close(w.dropped)
+		return false
+	}
+}
+
+// closeWatch forgets w, of either kind, once its connection ends; offer may have closed it first.
+func (b *bridge) closeWatch(w *inboxWatch) {
+	if _, open := b.turnWatches[w]; open {
+		delete(b.turnWatches, w)
+		b.log.Printf("turn watch %s closed", w.id)
+	}
+	if _, open := b.inputs.open[w]; open {
+		delete(b.inputs.open, w)
+		b.log.Printf("input watch %s closed", w.id)
+	}
 }
 
 // turnState is a turns watch's line: the bridge's turn id while a turn runs.
@@ -241,6 +239,7 @@ func serveInbox(conn net.Conn, events chan<- event, stop <-chan struct{}, clock 
 			answer := make(chan InboxAnswer, 1)
 			var request event
 			var watch *inboxWatch
+			var open event
 			var refusal string
 			// The kind decides what the line is, and so what it must name and how it is refused.
 			switch err := json.Unmarshal(line, &d); {
@@ -252,15 +251,12 @@ func serveInbox(conn net.Conn, events chan<- event, stop <-chan struct{}, clock 
 				request = event{delivery: &delivery{id: d.ID, message: d.Message, content: d.Content, blocks: d.Blocks, answer: answer}}
 			case (d.Kind == "turns" || d.Kind == "inputs") && d.ID == "":
 				refusal = "an inbox " + d.Kind + " line has no id"
-			case d.Kind == "turns" || d.Kind == "inputs":
-				queue := inboxPending
-				if d.Kind == "inputs" {
-					// The acceptance and the backlog are queued at once, ahead of as many
-					// unread reports as a turns watch holds updates.
-					queue += 1 + inputBacklog
-				}
-				watch = &inboxWatch{id: d.ID, inputs: d.Kind == "inputs", updates: make(chan any, queue),
-					dropped: make(chan struct{}), peerGone: make(chan struct{})}
+			case d.Kind == "turns":
+				watch = newInboxWatch(d.ID, inboxPending)
+				open = event{turnWatch: watch}
+			case d.Kind == "inputs":
+				watch = newInboxWatch(d.ID, inputWatchQueue)
+				open = event{inputWatch: watch}
 			case d.Kind == "stop" && d.ID == "":
 				refusal = "an inbox stop line has no id"
 			case d.Kind == "stop" && d.Turn == "":
@@ -272,7 +268,7 @@ func serveInbox(conn net.Conn, events chan<- event, stop <-chan struct{}, clock 
 			}
 			next := owed{id: d.ID, answer: answer}
 			if watch != nil {
-				next = owed{id: d.ID, watch: watch}
+				next = owed{id: d.ID, watch: watch, open: open}
 			}
 			// Reserve the response slot before handing the loop the request; it can
 			// then settle the response even if it closes the inbox immediately.
@@ -303,7 +299,7 @@ func serveInbox(conn net.Conn, events chan<- event, stop <-chan struct{}, clock 
 	encoder := json.NewEncoder(conn)
 	for o := range pending {
 		if o.watch != nil {
-			serveWatch(conn, encoder, o.watch, hand, stop)
+			serveWatch(conn, encoder, o.watch, o.open, hand, stop)
 			return
 		}
 		var answer InboxAnswer
@@ -323,10 +319,11 @@ func serveInbox(conn net.Conn, events chan<- event, stop <-chan struct{}, clock 
 	}
 }
 
-// serveWatch writes only on the connection's handler. A slow reader is dropped when its
-// update queue fills; closing the socket releases both the writer and disconnect reader.
-func serveWatch(conn net.Conn, encoder *json.Encoder, w *inboxWatch, hand func(event) bool, stop <-chan struct{}) {
-	if !hand(event{watch: w}) {
+// serveWatch opens w with open and then writes only on the connection's handler. A slow reader
+// is dropped when its update queue fills; closing the socket releases both the writer and
+// disconnect reader.
+func serveWatch(conn net.Conn, encoder *json.Encoder, w *inboxWatch, open event, hand func(event) bool, stop <-chan struct{}) {
+	if !hand(open) {
 		return
 	}
 	defer hand(event{unwatch: w})
