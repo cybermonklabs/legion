@@ -6,7 +6,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/accessrule"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -20,12 +20,12 @@ func TestTheAccessWritesLocksWaitPastTheRolesDefault(t *testing.T) {
 	group := func(ctx context.Context, tx pgx.Tx) error { return LockGroupName(ctx, tx, "operators") }
 	owner := func(ctx context.Context, tx pgx.Tx) error { return roomForAGroup(ctx, tx, "owner@example.test") }
 	reached := func(ctx context.Context, tx pgx.Tx) error {
-		return store.RecordReachedProjects(ctx, tx, []string{"WAIT"}, []string{"reached@example.test"})
+		return accessrule.RecordReachedProjects(ctx, tx, []string{"WAIT"}, []string{"reached@example.test"})
 	}
 	storetest.RequireLockWaitsPastTheRolesDefault(t, database, []storetest.LockWait{
 		{Name: "a group's name (LockGroupName)", Hold: group, Wait: group},
 		{Name: "the Slack channels (lockSlackChannels)", Hold: lockSlackChannels, Wait: lockSlackChannels},
 		{Name: "an owner's groups (roomForAGroup)", Hold: owner, Wait: owner},
-		{Name: "a person's sessions (store.RecordReachedProjects)", Hold: reached, Wait: reached},
+		{Name: "a person's sessions (accessrule.RecordReachedProjects)", Hold: reached, Wait: reached},
 	})
 }

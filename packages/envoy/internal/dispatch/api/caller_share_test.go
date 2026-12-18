@@ -19,7 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/oidc"
@@ -439,7 +439,7 @@ func TestEachCallersShareOfDatabaseTimeIsChargedCountedAndLoggedAndNoneIsRefused
 		database := storetest.Open(t)
 		cookieIdentity := identity.CookieIdentity{
 			SigningKey: testSigningKey,
-			Sessions:   store.NewPgSessionStore(database.Pool),
+			Sessions:   peoplestore.NewPgSessionStore(database.Pool),
 		}
 		handler, _, _, _ := newRegisteredTestServer(t, testServerOptions{
 			store: database, identity: cookieIdentity,

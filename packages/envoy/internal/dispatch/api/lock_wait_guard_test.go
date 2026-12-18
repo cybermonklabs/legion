@@ -77,7 +77,7 @@ var lockWaitHelperSites = map[string][]string{
 	"internal/dispatch/processes/processes.go":             {"lockRegistry"},
 	"internal/dispatch/refs/excerpts.go":                   {"ClearExcerpts"},
 	"internal/dispatch/refs/item_blocks.go":                {"queueStateLock"},
-	"internal/dispatch/store/access_rule.go":               {"lockSessionOwnersSQL"},
+	"internal/dispatch/store/accessrule/access_rule.go":    {"lockSessionOwnersSQL"},
 	"internal/dispatch/store/cursor_fill.go":               {"lockPriorityMembers", "lockPriorityMembersQuery"},
 	"internal/dispatch/store/machine_login_revocations.go": {"LockMachineLoginApprovals"},
 	"internal/dispatch/store/ownerlock.go": {
