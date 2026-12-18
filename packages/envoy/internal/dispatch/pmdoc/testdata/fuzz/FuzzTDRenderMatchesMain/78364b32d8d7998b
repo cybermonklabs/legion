@@ -1,0 +1,3 @@
+go test fuzz v1
+int64(231)
+string("| Where | Cell |\n| --- | --- |\n| text | one\\|two |\n| code | Hold `x: Promise<void> \\| undefined`; every caller waits. |\n| link | [one\\|two](https://example.test/one\\|two \"one\\|two\") |\n| image | ![one\\|two](https://example.test/one\\|two.png \"one\\|two\") |\n| escaped text | one\\\\\\|two |\n| escaped code | `one\\\\\\|two` |\n| escaped link | [one\\\\\\|two](https://example.test/one\\\\\\|two \"one\\\\\\|two\") |\n| escaped image | ![one\\\\\\|two](https://example.test/one\\\\\\|two.png \"one\\\\\\|two\") |\n| even run \\\\| ends the cell ̠(\xb6\xf6\xe37\x91\xaa\xdf\xe0:\xaa\xf2NM\x96\x1dr\x96\xcb\xdex\xf5|\n")

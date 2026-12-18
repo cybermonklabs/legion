@@ -1,0 +1,3 @@
+go test fuzz v1
+int64(235)
+string("Definitions ending in lists[^a][^b][^c], in quoted list items.\n\n> - a\n>   [^a]: - ```\n>         a\n>         ```\n> Tail a.\n\nNext.\n\n> - b\n>   [^b]: - ```\n>         b\n>         ```\n>   Tail b.\n\nNext.\n\n> - c\n>   [^c]: > - ```\n>       >   c\n>       >   ```\n> Tail c.\n")

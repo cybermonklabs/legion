@@ -1,0 +1,3 @@
+go test fuzz v1
+int64(50)
+string("A run of asterisks or underscores next to another asterisk or underscore can open toward it and\nclose away from it.\n\nb_*a**\n\n\\_*a**\n\na*_b_*\n\n*_a_*b\n\na**_b_**c\n\na*_b*\n\n- *(c)\\*\\*\\*\\* \\*****x's****x's*\\_\n\nA\xfd\b run of asterisks or underscores beside a tilde opens or closes toward it as beside another\nasterisk or underscore, so a link's strong struck text reads as strong and struck.\n\n[**~~**d**~~**](https://e.com/u)\n")

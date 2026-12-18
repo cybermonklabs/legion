@@ -1,0 +1,3 @@
+go test fuzz v1
+int64(352)
+string("A footnote definition inside2a typed block, then a line holding only an HTML tag.\n\nNext.\n\n:::callout{#d1 kind=\"note\" title=\"\"}\n[^a]:e\n<b>\n:::\n\nNext.\n\n:::callout{#d2 kind=\"note\" title=\"\"}\n[^b]:x\n<b>\n:::\n\nNext.\n\n:::callout{#d3 kind=\"note\" title=\"\"}\n[^c]:x\n<b>\n:::\n\nNext.\n\n:::callout{#d4 kind=\"warning\"}\n[^d]:e\n<b>\n:::\n\nNext.\n\n:::callout{#d5 kind=\"warning\"}\n[^e]:x\n<b>\n:::\n\nNext.\n\n:::callout{#d6}\n:::callout{#d7}\n[^f]:e\n<b>\n:::\n\nNext.\n\n:::callout{#d8}\n[^g]:e\n<b>\n:::\n\nNext.\n\n:::callout{#d9}\n[^h]:x\n<b>\n:::\n\nNext.\n\n:::callout{#d10}\n[^i]:x\n<b>\n:::\n\nNext.\n\n>:::callout{#d11 kind=\"warning\"}\n>[^j]:o\n><b>\n")

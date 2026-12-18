@@ -1,0 +1,3 @@
+go test fuzz v1
+int64(24)
+string(":::callout{#0 kind 0}\nAh\n* Ah\n```0\n0\n```\n> \n:::\n")

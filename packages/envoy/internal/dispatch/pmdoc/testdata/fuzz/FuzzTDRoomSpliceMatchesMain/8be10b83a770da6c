@@ -1,0 +1,3 @@
+go test fuzz v1
+int64(165)
+string("Indented code whose blank lines hold tabs, measured from the column each tab stands at.\n\nNext.\n\n    a\n  \t\n    b\n\nNext.\n\n    a\n \t  \n    b\n\nNext.\n\n- x\n  \n      a\n   \t\n      b\n\nNext.\n\n- x\n  \n      a\x06  \t  \n      b\n\nNext.\n\n- x\n  \n      a\n   \t   \n      b\n\nNext.\n\n- x\n  \n      a\n\t\t\n      b\n\nNext.\n\n1. x\n   \n       a\n   \t \n       b\n\nNext.\n\n> - x\n>   \n>       a\n>    \t\n>       b\n")

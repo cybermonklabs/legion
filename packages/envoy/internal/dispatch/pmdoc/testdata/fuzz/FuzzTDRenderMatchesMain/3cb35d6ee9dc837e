@@ -1,0 +1,3 @@
+go test fuzz v1
+int64(118)
+string("```\n00\n``` \n```\n\x80\x00\x00\"0")

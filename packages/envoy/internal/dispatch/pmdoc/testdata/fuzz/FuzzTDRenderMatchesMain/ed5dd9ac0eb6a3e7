@@ -1,0 +1,3 @@
+go test fuzz v1
+int64(149)
+string("x\\\n<i>a</i>\n\n- x\\\n  <i>a</i>\n\n> x\\\n> <i>a</i>\n\nx\\\n    <!-- c -->\n\n- x\\\n      <!-- c -->\n\n> x\\\n>     <!-- c -->\n\nx\\\n    <div>\n\n- x\\\n      <div>\n\n> x\\\n>     <div>\n\nx\\\n<meta\t>\n\nx\\\n<meta\tname=\"a\">more\n")

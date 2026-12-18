@@ -1,0 +1,3 @@
+go test fuzz v1
+int64(267)
+string("000)\n\xbe 00")

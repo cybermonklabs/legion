@@ -1,0 +1,3 @@
+go test fuzz v1
+int64(68)
+string("Refs[^1][^2][^3][^4][^5].\n\n[^1]: ```\n     x\n    ```\n\n[^2]: - a\n      ```\n      x\n      ```\n\n[^3]: - a\n\n      b\n\n[^4]: > ```\n    >  x\n    > ```\n\n[^5]: 1. a\n       ```\n        y\n       ```\n\nA definition[^bl] whose code holds only blank lines:\n\n[^bl]: a\n\n    ```\n\n\n    ```\n\nAnd one[^bm] whose code opens with one:\n\n[^bm]: a\n\n    ```\n\n    c\n    ```\n\nIn a quote, a definition[^bq] whose code holds a blank line:\n\n> [^bq]: ```\n>     c\n>\n>     d\n>     ```\n\nAnd one[^br] in a quoted list item:\n\n> - a\n>   [^br]: ```\n>       c\n>\n>       \nd>       ```\n\nAnd one[^bs] whose blank code line holds spaces:\n\n> [^bs]: ```\n>     c\n>    \n>     d\n>     ```\n")

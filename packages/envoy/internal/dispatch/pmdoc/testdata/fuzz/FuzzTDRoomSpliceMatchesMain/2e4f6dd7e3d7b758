@@ -1,0 +1,3 @@
+go test fuzz v1
+int64(258)
+string("Callouts in quotes holding an unclosed fence that ends in a blank line, the last before a line of the quote's marker alone that ends the document with no line feed.\n\n- x\n  > :::callout{#qe1 kind=\"note\" title=\"T\"}\n  > ~~~\n  > code\n  >\n\nafter\n\n> - x\n>   :::callout{#qe2 kind=\"note\" title=\"T\"}\n>   ~~~\n>   code\n>\n>")

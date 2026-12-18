@@ -1,0 +1,3 @@
+go test fuzz v1
+int64(131)
+string("zqitemhead CHARLIE opens this question in plain words, enough of them that the head the graph read cuts from its text\x00\x00\x00dsht after the comment of the task below it, whose words after that comment the cut leaves out of it\n\n- [x] <!-- --> AFTER\n  # Heading CHARLIE\n")

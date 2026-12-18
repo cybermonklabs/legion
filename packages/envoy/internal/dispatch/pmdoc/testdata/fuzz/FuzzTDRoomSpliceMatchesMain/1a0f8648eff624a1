@@ -1,0 +1,3 @@
+go test fuzz v1
+int64(201)
+string("An inline leaf carries no mark, a declaration is raw HTML, and an autolink in a link label leaves the label's own link on the text around it: one block for each.\n\n**a<b>c**\n\n*[^d]*\n\n[^d]: note\n\n**[![x](i.png)](https://u.test)**\n\np <!a> q\n\n[<https://u.test>](u)\n\n[a <https://u.test> b](u)\n")

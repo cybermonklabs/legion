@@ -1,0 +1,3 @@
+go test fuzz v1
+int64(254)
+string("Items in quotes ending in footnote definitions[^qa][^qb][^qc], some referenced and some not.\n\n> - a\n>\n>   [^qa]: d\n>\n> p\n\nNext.\n\n> 1. a\n>\n>    [^qb]: d\n>\n> p\n\nNext.\n\n> - a\n>   [^qc]: d\n>\n> - b\n\nNext.\n\n> - a\n>   [^qd]: d\n>\n>\n> - b\n\nNext.\n\n> - a\n>   [^qe]: d\n>\n> p\n\nNext.\n\n> - a\n>   [^qf]: d\n>\n>\n> p\n\nNext.\n\n> - a\n>   [^qg]: d\n>\n> > q\n\nNext.\n\n> 1. a\n>    [^qh]: d\n>\n>\n\nAfter.\n")

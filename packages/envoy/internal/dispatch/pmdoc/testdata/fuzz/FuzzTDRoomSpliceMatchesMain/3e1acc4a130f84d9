@@ -1,0 +1,3 @@
+go test fuzz v1
+int64(147)
+string("Text[^f] and[^g].\n\nnote\n\n\n:::callout{}\n1. 1. -\n      -\n        code\n     ```\n        \n   \n   \n   [^g]:```\n       code\n       ```\n   :::callout{}\n   Text[^f] and[^g].\n       \n\n   :::\n    1. \n       ```\n          code\n       ```\n          y\n       ===\n          \n\n\n- [^g]:Text[^f] and[^g].\n  x\n  :::callout{kind=\"note\" title=\"T\"}\n  ```\n\n  :::callout{}\n  note\n\n  :::\n  Text[^f] and[^g].\n  \n  :::\n\n    indented\n\n:::\n\n\nafter\n")

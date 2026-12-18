@@ -1,0 +1,3 @@
+go test fuzz v1
+int64(250)
+string("[<https://u.test>](u)\n\n[<mailto:a@b.test>](u)\n\n[<a@b.test>](u)\n\n[a <https://u.test> b](u)\n\n**[<https://u.test>](u)**\n\n**[<mailto:a@b.test>](u)**\n\n**[<a@b.test>](u)**\n\n**[a <https://u.test> b](u)**\n\n~~[<https://u.test>](u)~~\n\n~~[<mailto:a@b.test>](u)~~\n\n~~[<a@b.test>](u)~~\n\n~~[a <https://u.test> b](u)~~\n\n# [<https://u.test>](u)\n\n> [<https://u.test>](u)\n\n| a |\n| --- |\n| [<https://u.test>](u) |\n\n[foo [bar](/uri)](/uri2)\n\n[www.a.test](u)\n\n[https://u.test](u)\n\n![<https://u.test>](u)\n")

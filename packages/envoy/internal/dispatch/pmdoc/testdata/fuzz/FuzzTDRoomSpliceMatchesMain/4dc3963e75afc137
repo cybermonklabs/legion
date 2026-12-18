@@ -1,0 +1,3 @@
+go test fuzz v1
+int64(152)
+string(" ~ \n# 000")

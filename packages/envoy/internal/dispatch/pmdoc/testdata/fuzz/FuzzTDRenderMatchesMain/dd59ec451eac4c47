@@ -1,0 +1,3 @@
+go test fuzz v1
+int64(155)
+string("Labels written with escapes and character references, which the browser editor's parser decodes.\n\nSee[^a\\*], [^b\\_c], [^d\\\\e], [^f&amp;g], [^h\\]i], [^A\\*j], [^k&b], [^l\\m], [^n&#32;o] and [^p\\|q].\n\n[^a\\*]: One.\n\n[^b\\_c]: Two.\n\n[^d\\\\e]: Three.\n\n[^f&amp;g]: Four.\n\n[^h\\]i]: Five.\n\n> [^a\\*j]: Six, in a quote.\n\n[^k&b]: Seven.\n\n[^l\\m]: Eight.\n\n[^n&#32;o]: Nine.\n\n[^p\\|q]: Ten.\n")

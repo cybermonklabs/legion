@@ -1,0 +1,3 @@
+go test fuzz v1
+int64(161)
+string("Code in list items whose blank lines hold more than the item's indentation, some in footnote definitions[^q][^t].\n\n- a\n\n  ```\n  c\n    \n  d\n  ```\n\nNext.\n\n- a\n\n  ```\n  c\n  \t\n  d\n  ```\n\nNext.\n\n- a\n\n  ```\n  c\n\t  \n  d\n  ```\n\nNext.\n\n1. a\n\n   ```\n   c\n       \n   \xb9\xf9\xae*\x02\x14\x99,\xd8\xddrL\f?3by\xfdDb\xab\x8f;ߑ\xc6d\n   ```\n\nNext.\n\n- a\n  - b\n\n    ```\n    c\n       \n    d\n    ```\n\nNext.\n\n> - a\n>\n>   ```\n>   c\n>     \n>   d\n>   ```\n\nNext.\n\n- a\n\n      c\n        \n      d\n\nNext.\n\n- a\n\n  ```\n  c\n    \n  ```\n\nNext.\n\n> - a\n>   [^q]: ```\n>       c\n>         \n>       d\n>       ```\n\nNext.\n\n- a\n\n  [^t]: ```\n      c\n         \n      d\n      ```\n")
