@@ -58,11 +58,18 @@ func countedWalkLine(walk string, n int, walking, answer string) string {
 	return fmt.Sprintf("%s|%d|%s: %s", walk, n, walking, answer)
 }
 
-// Count the API and the standard-library helpers that can do a scan or sort on
-// its behalf. Counting only the API would treat slices.Contains as one step,
-// regardless of how many elements it examines. The specform tests separately
-// count document parsing so that its cost does not hide a repeated list walk.
-var countedWalkPackages = []string{"github.com/sjawhar/envoy/internal/dispatch/api", "slices", "sort", "maps"}
+// Count the API, the text package it reads documents through, and the standard-library helpers
+// that can do a scan, a sort or a match on their behalf: slices, sort, maps, strings, bytes and
+// regexp. Counting only the API would treat slices.Contains or strings.Index as one step,
+// regardless of how much it examines. An assembly routine under strings or bytes (IndexByte, the
+// byte compares) holds no statement and counts as the one statement that calls it, so a scan
+// repeated per text still counts once a call. The specform tests separately count document
+// parsing so that its cost does not hide a repeated list walk.
+var countedWalkPackages = []string{
+	"github.com/sjawhar/envoy/internal/dispatch/api",
+	"github.com/sjawhar/envoy/internal/dispatch/text",
+	"slices", "sort", "maps", "strings", "bytes", "regexp",
+}
 
 // countedWalkBuild is this process's one counted test binary (countedWalkBinary): the first test
 // that counts builds it, into a directory of the process's own that TestMain removes once every

@@ -1,5 +1,5 @@
 kind: Changed
-body: Updated the ygo dependency to v1.55.1-legion.20 to stay aligned with the shared document sync library.
+body: Updated the ygo dependency from v1.55.1-legion.18 to v1.55.1-legion.20, as envoy's, which the root go.work requires to agree.
 time: 2026-12-09T22:53:00.000000000Z
 custom:
     Issue: pr8529

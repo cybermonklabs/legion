@@ -362,10 +362,11 @@ const (
 // a bound of twenty-four, between linear growth of eight and quadratic growth of sixty-four.
 const chainedClientsSlack = 3
 
-// Answering a browser's SyncStep1 costs no more than linearly in the clients whose structs chain,
-// which is what a room where people append in turn looks like: the item of each client names the
-// item of the client before it as its left origin, so the structs depend on one another in the
-// order the clients arrived.
+// Answering a browser's SyncStep1 makes readiness checks no more than linearly in the clients whose
+// structs chain, which is what a room where people append in turn looks like: the item of each
+// client names the item of the client before it as its left origin, so the structs depend on one
+// another in the order the clients arrived. The row counts the cut's readiness checks, the walk
+// the defect below was in, and nothing else of the answer.
 //
 // The cut walked the clients in the order the encoder writes them, which is the reverse of the
 // order such a chain runs in, and repeated whole passes until a pass placed nothing: each pass

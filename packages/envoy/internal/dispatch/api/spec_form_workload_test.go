@@ -47,10 +47,13 @@ const levelTwoWorkGrowth = 6
 // document with every statement clean, is judged in work in proportion to its statements. The
 // judgment (specFormOf) of a document of four times as many statements sends as many statements to
 // the database, so it reads the database once for the document and not once for each text, and
-// its work grows less than levelTwoWorkGrowth times, so it does no work for each pair of texts.
-// The work is the statements the judgment executes in the API and in the standard-library scan
-// and sort helpers, counted in the walks' counted test binary (countedWalkPackages); the form's own
-// work table counts its parsing (specform.TestTheWorkOfAJudgmentGrowsInProportionToItsText). Each
+// its counted work grows less than levelTwoWorkGrowth times, so it does no counted work for each
+// pair of texts.
+// The work is the statements the judgment executes in the API, in the text package and in the
+// standard-library helpers countedWalkPackages names (slices, sort, maps, strings, bytes, regexp),
+// counted in the walks' counted test binary; work under them that holds no statement, an assembly
+// scan of strings or bytes, counts as the one call that reaches it. The form's own work table
+// counts its parsing (specform.TestTheWorkOfAJudgmentGrowsInProportionToItsText). Each
 // counted run opens the parent's settled database without a document service or background
 // workers, and the run that only opens its input is subtracted from the run that also judges; no
 // clock decides the result. The SQL count bounds database work.
