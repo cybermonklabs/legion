@@ -237,12 +237,14 @@ func twoBuildsOn(t *testing.T, build previousBuild, database *store.Store) *twoB
 }
 
 // previousOnlyDatabase is a database build alone migrated from empty, as the release before this
-// tree migrated production's (laneDatabase with build alone): it holds build's schema and none of
-// this tree's migrations that build lacks, so what build writes on it is what production holds
-// when this tree's first process starts.
+// tree migrated production's (migrateInOrder): it holds build's schema and none of this tree's
+// migrations that build lacks, and no seeded row, so what build writes on it is what production
+// holds when this tree's first process starts.
 func previousOnlyDatabase(t *testing.T, build previousBuild) *store.Store {
 	t.Helper()
-	return laneDatabase(t, "the previous build alone after "+build.dir, build.executable())
+	return openLaneDatabase(t, "the previous build alone after "+build.dir, func(url string) {
+		migrateInOrder(t, url, build.executable())
+	})
 }
 
 // laneDatabaseAfter keeps this tree's migration-order control unstamped: the lane page must
@@ -253,29 +255,32 @@ func laneDatabaseAfter(t *testing.T, build previousBuild) *store.Store {
 		unstampedTwoBuildExecutable(t, "migration-order"))
 }
 
-// laneDatabase is the database a row's builds share: a clone of a template made once per key in
-// the test binary, in production's order. The first of binaries, the earlier build, migrates the
-// empty database, as the release before this tree migrated production's. Where builds follow it,
-// the earlier build writes rows through its own API (seedThroughTheEarlierBuild) and each after it
-// then migrates the database forward over those rows, as a rollout does
-// (migrateInOrderOverSeededRows), so the earlier build boots on what production would hold, and
-// every row on a database of more than one build runs over the seeded rows; a database of the
-// earlier build alone holds no seeded row, only what its boot writes (migrateInOrder). A database
-// the later build migrated from empty, as storetest.Open's is for this tree, records the later
+// laneDatabase is the database a row's two builds share: a clone of a template made once per key
+// in the test binary, in production's order, over rows the earlier build wrote. The earlier build
+// migrates the empty database, as the release before this tree migrated production's, and writes
+// rows through its own API (seedThroughTheEarlierBuild); the later one then migrates it forward
+// over those rows, as a rollout does (migrateInOrderOverSeededRows), so the earlier build boots on
+// what production would hold, and every row of the suite runs over the seeded rows. A database the
+// later build migrated from empty, as storetest.Open's is for this tree, records the later
 // build's text of every migration as applied, which an earlier build that judges the applied text
 // refuses wherever the later one edits a migration it holds: the lane would be red for every pull
 // request that edits a shipped migration, its replaces line in place
 // (TestTheReleaseBeforeBootsOverTheLaneDatabaseOfAPullRequestThatEditsAShippedMigration, which runs
-// this function with such a pair). The arrival mark a boot of a build before the owner lock stamps
-// (owner_lock_legacy_mark) is cleared after the boots, as every test database starts without one.
-func laneDatabase(t *testing.T, key string, binaries ...twoBuildExecutable) *store.Store {
+// this function with such a pair).
+func laneDatabase(t *testing.T, key string, earlier, later twoBuildExecutable) *store.Store {
+	t.Helper()
+	return openLaneDatabase(t, key, func(url string) {
+		migrateInOrderOverSeededRows(t, url, earlier, later)
+	})
+}
+
+// openLaneDatabase is a clone of the template migrate fills once per key in the test binary. The
+// arrival mark a boot of a build before the owner lock stamps (owner_lock_legacy_mark) is cleared
+// after migrate's boots, as every test database starts without one.
+func openLaneDatabase(t *testing.T, key string, migrate func(url string)) *store.Store {
 	t.Helper()
 	return storetest.OpenFrom(t, key, func(url string) error {
-		if len(binaries) > 1 {
-			migrateInOrderOverSeededRows(t, url, binaries[0], binaries[1:]...)
-		} else {
-			migrateInOrder(t, url, binaries...)
-		}
+		migrate(url)
 		ctx := context.Background()
 		config, err := store.ConnConfig(url)
 		if err != nil {
@@ -299,8 +304,8 @@ const lanePageEntry = "/assets/index-twobuild-lane.js"
 // stops it as a deploy does once it serves: the first migrates the empty database, as a release
 // before this one migrated production's, and each after it migrates the database forward, as each
 // rollout does. It writes no row of its own, so the database holds only what the binaries' boots
-// write; the lane's database of more than one build is migrateInOrderOverSeededRows', which
-// carries the earlier build's seeded rows.
+// write; the lane's database is migrateInOrderOverSeededRows', which carries the earlier build's
+// seeded rows.
 func migrateInOrder(t *testing.T, url string, binaries ...twoBuildExecutable) {
 	t.Helper()
 	boot := laneBoots(t, url)
@@ -309,18 +314,16 @@ func migrateInOrder(t *testing.T, url string, binaries ...twoBuildExecutable) {
 	}
 }
 
-// migrateInOrderOverSeededRows is migrateInOrder of earlier and then each of later, with the
-// earlier build writing rows through its own API before it stops (seedThroughTheEarlierBuild): the
-// later builds' migrations then run over those rows, as a rollout's run over what production holds.
-func migrateInOrderOverSeededRows(t *testing.T, url string, earlier twoBuildExecutable, later ...twoBuildExecutable) {
+// migrateInOrderOverSeededRows is migrateInOrder of earlier and then later, with the earlier build
+// writing rows through its own API before it stops (seedThroughTheEarlierBuild): the later build's
+// migrations then run over those rows, as a rollout's run over what production holds.
+func migrateInOrderOverSeededRows(t *testing.T, url string, earlier, later twoBuildExecutable) {
 	t.Helper()
 	boot := laneBoots(t, url)
 	process := boot(earlier)
 	seedThroughTheEarlierBuild(t, process, url)
 	stop(t, process)
-	for _, binary := range later {
-		stop(t, boot(binary))
-	}
+	stop(t, boot(later))
 }
 
 // laneBoots answers a start of one binary alone on the database url names, which returns once the
