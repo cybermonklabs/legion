@@ -55,7 +55,9 @@ type brokerRig struct {
 // is what a dev box and the dev stack run, so the session binding below is proved where it has
 // to hold rather than behind a bearer that already keeps strangers out. Its interest and session
 // registries, its Legion agent registry store and its spent-proof bucket take the time left to the
-// shared give-up (untilGiveUp), so no call a row needs answered ends at its production wait.
+// shared give-up (untilGiveUp), so no call a row needs answered ends at its production wait, and
+// its routes' and consumer calls' bounds (holdRouteBounds) and its delivery configuration's bounds
+// (holdDeliveryBounds) are held for the same reason.
 func newBrokerRig(t *testing.T) *brokerRig {
 	t.Helper()
 	return newBrokerRigWith(t)
@@ -91,13 +93,14 @@ func newBrokerRigWith(t *testing.T, options ...bus.ConnectOption) *brokerRig {
 	if err != nil {
 		t.Fatalf("open the legion agent registry: %v", err)
 	}
-	deps := withRoleClaimDrain(t, &listenerDeps{
+	deps := holdRouteBounds(withRoleClaimDrain(t, &listenerDeps{
 		client:       client,
 		registry:     registry,
 		sessions:     sessions,
 		consumers:    setupSessionConsumers(t, client),
 		legionAgents: newLegionAgentRegistry(agents),
-	})
+	}))
+	holdDeliveryBounds(deps.delivery)
 
 	broker := ciphertokentest.NewStubBroker(t)
 	accountFile := filepath.Join(t.TempDir(), "account-token")
@@ -413,7 +416,7 @@ func TestNoBrokerTokenWritesTheLegionAgentRegistry(t *testing.T) {
 
 // v1RoutePatterns is how many patterns registerV1Routes registers today, each of which the walk
 // below must visit at least once.
-const v1RoutePatterns = 18
+const v1RoutePatterns = 19
 
 // walkSession is where a walk request's path or body names the session its token names.
 const walkSession = "<session>"
@@ -439,6 +442,7 @@ var v1Walk = []struct {
 	{http.MethodPost, "/v1/interests/unsubscribe", "/v1/interests/unsubscribe",
 		`{"session_id":"<session>","topics":["notifications.github.rig"]}`},
 	{http.MethodPost, "/v1/roles/set", "/v1/roles/set", `{"session_id":"<session>","role":"rig-walk-role"}`},
+	{http.MethodPost, "/v1/roles/set-if-holder", "/v1/roles/set-if-holder", `{"session_id":"<session>","role":"rig-walk-role","if_holder_session_id":"<session>"}`},
 	{http.MethodGet, "/v1/roles/rig-walk-role", "/v1/roles/", ""},
 	{http.MethodGet, "/v1/registry/<session>", "/v1/registry/", ""},
 	{http.MethodGet, "/v1/legion/agents?issue=INFRA-3825", "/v1/legion/agents", ""},

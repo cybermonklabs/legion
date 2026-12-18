@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 
 import type { CheckBlock, CheckResult } from "../../api/types";
 import { checkFacts, resultFacts } from "./check-node-facts";
-import { nodeFactLabel, RESULT_STANDS_WORDS } from "./page-words";
+import { nodeFactLabel, RESULT_STANDS_WORDS, STATE_LINES } from "./page-words";
 
 /** The commit the result ran at, which is also the one its check compares results with. */
 const RESULT_COMMIT = "c".repeat(40);
@@ -148,6 +148,19 @@ function ciRead(extra: Partial<NonNullable<CheckBlock["ci"]>> = {}): NonNullable
 function factsByName(block: CheckBlock): Record<string, string> {
   return Object.fromEntries(checkFacts(block).map((fact) => [fact.name, fact.value]));
 }
+
+test("check facts name the branches and say when none has a pull request of the issue", () => {
+  const facts = factsByName(
+    check({
+      branches: ["legion/ACME-1-p1", "legion/ACME-1-p2"],
+      compared_nothing: "no_pull_request_on_branches",
+      pass_stands: { answer: "no", reason: "no_pull_request_on_branches" },
+    })
+  );
+  expect(facts.branches).toBe("legion/ACME-1-p1, legion/ACME-1-p2");
+  expect(facts.compared_nothing).toBe(STATE_LINES.no_pull_request_on_branches);
+  expect(factsByName(check()).branches).toBeUndefined();
+});
 
 // A check CI proves names the CI run that proves it, under the label the document draws its
 // `ci_check` under, and its one result is the one the server derived from that run, drawn under

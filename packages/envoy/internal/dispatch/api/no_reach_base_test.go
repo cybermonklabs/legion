@@ -16,6 +16,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/openapifiles"
 	"github.com/sjawhar/envoy/internal/testbaseline"
+	"github.com/sjawhar/envoy/testcheckout"
 )
 
 // TestNoRouteOrFieldTheForkPointServedIsGone is the half of c-no-regression that needs the fork
@@ -53,12 +54,14 @@ import (
 //
 // It runs under the build tag `basebuild` because it reads the repository's history: a checkout
 // that does not hold the named commit (a shallow clone, an archive) has nothing to read, which is
-// the reason cmd/dispatch's older-build test reads its base the same way. CI's dispatch-api-base
-// job runs every API test basebuild adds in api_basebuild_test, with BASELINE_SHA set to its
-// run's base.
+// the reason cmd/dispatch's older-build test reads its base the same way. git runs at the root of
+// the checkout that holds the test's package (testcheckout), not in Bazel's runfiles tree
+// (repositoryRoot), which is in no repository. CI runs every API test basebuild adds in
+// //packages/envoy/internal/dispatch/api:api_basebuild_test, with BASELINE_SHA set to the commit
+// the change lands onto.
 func TestNoRouteOrFieldTheForkPointServedIsGone(t *testing.T) {
 	t.Parallel()
-	root := repositoryRoot(t)
+	root := gitOutput(t, testcheckout.Dir(t), "rev-parse", "--show-toplevel")
 	commit := testbaseline.Commit(t)
 	table := map[string]bool{}
 	for _, route := range (&server{deps: Deps{TestHooksEnabled: true}}).routes() {

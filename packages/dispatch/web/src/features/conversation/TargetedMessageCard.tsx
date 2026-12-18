@@ -4,7 +4,7 @@ import {
 } from "@legion/contracts/dispatch-api-constants";
 import type { ReactNode } from "react";
 
-import type { Actor, Agent, MessageDeliveryMode } from "../../api/types";
+import type { Actor, AgentStateRow, MessageDeliveryMode } from "../../api/types";
 import { heldPress } from "../../components/held-press";
 import { surfaceMutedHoverBg, textPrimaryOnSurface } from "../../theme/classes";
 import {
@@ -22,7 +22,7 @@ import {
   failureGuidance,
   isSafeRetry,
   MODE_LABELS,
-  queuedParts,
+  queuedAttemptParts,
   resendable,
   withGuidance,
 } from "./delivery";
@@ -32,14 +32,14 @@ import { ReplyButton } from "./ReplyButton";
  *  re-resolved to whoever holds it now, since a role's holder can change between a recorded
  *  attempt and a retry rendered from it. `undefined` means unknown (no live registration),
  *  which every caller treats as permissive rather than as a reason to disable a control. So does
- *  an `agents` roster of `undefined`, which a caller passes while its read of the agent list is
- *  not current (`useAgents`): a refilling or unreachable list says nothing about what a session
- *  takes. Every retry control must resolve through this from the delivery's own stored target -
- *  never from the attempt's recorded session, and never from an enclosing agent/session
+ *  an `agents` roster of `undefined`, which a caller passes while its read of the registry is
+ *  not current (`useAgentStates`): a refilling or unreachable read says nothing about what a
+ *  session takes. Every retry control must resolve through this from the delivery's own stored
+ *  target - never from the attempt's recorded session, and never from an enclosing agent/session
  *  context, both of which can go stale after a role hands off. */
 export function capabilitiesForTarget(
   target: string | null | undefined,
-  agents: readonly Agent[] | undefined
+  agents: readonly Pick<AgentStateRow, "capabilities" | "roles" | "session_id">[] | undefined
 ): readonly string[] | undefined {
   if (target === null || target === undefined || agents === undefined) return undefined;
   // A session the roster names that advertises no capability takes none, so its empty list is
@@ -68,6 +68,9 @@ export interface TargetedMessageAttempt {
   /** The listener already held this message, so this attempt reached it and changed nothing. */
   readonly duplicate?: boolean;
   readonly error?: string | null;
+  /** The listener kept this queued attempt for the role it was addressed to, for the role's next
+   *  session, rather than storing it for a session (`keptForRole`). Absent means it did not. */
+  readonly keptForRole?: boolean;
   readonly state: DeliveryAttemptState;
   /** The session this attempt reached (an agent part, so it is drawn by `AgentName`), else the
    *  address it was aimed at; a role address is text. */
@@ -94,11 +97,12 @@ function failedText(attempt: Pick<TargetedMessageAttempt, "error">): string {
 
 const WITHDRAWN = "A stop withdrew this message before it ran.";
 
-/** The headline one targeted message gets: who answered it, that it reached the session's own
- *  conversation, that the post's delete ended it or why it failed, that it is queued for a
- *  session that is not running, that it is still going out, that it is a BTW waiting on an
- *  answer, or that it was delivered, naming the mode as the composer does (`MODE_LABELS`). It is
- *  `AgentPart`s, so the agents it names keep their identity until `AgentParts` draws them.
+/** The headline one targeted message gets: who answered it, that a stop withdrew it before it
+ *  ran, that it reached the session's own conversation, that the post's delete ended it or why
+ *  it failed, that it is queued for a session that is not running or kept for a role's next
+ *  session, that it is still going out, that it is a BTW waiting on an answer, or that it was
+ *  delivered, naming the mode as the composer does (`MODE_LABELS`). It is `AgentPart`s, so the
+ *  agents it names keep their identity until `AgentParts` draws them.
  *  `asking` is that BTW branch, whose line ends in a separator because it carries a timestamp:
  *  the two belong to one decision, so the caller reads it here rather than restating the
  *  condition.
@@ -131,9 +135,14 @@ function deliveryHeadline(
     };
   }
   // A queued attempt is read before a pending one, a BTW's wait and a duplicate: the listener
-  // took the message for a session that is not running, and that is the fact a person acts on,
-  // whatever mode it went in.
-  if (delivery?.state === "queued") return { parts: queuedParts(targetName), asking: false };
+  // took the message for a session that is not running, or kept it for a role's next session,
+  // and that is the fact a person acts on, whatever mode it went in.
+  if (delivery?.state === "queued") {
+    return {
+      parts: queuedAttemptParts(targetName, delivery.keptForRole === true),
+      asking: false,
+    };
+  }
   const mode = delivery?.delivery ?? "steer";
   if (delivery?.state === "pending")
     return { parts: ["Sending to ", targetName, ` (${MODE_LABELS[mode]})`], asking: false };
@@ -151,17 +160,18 @@ function attemptSummary(attempt: TargetedMessageAttempt, targetName: AgentPart):
   if (attempt.withdrawnAt != null) return [WITHDRAWN];
   const reached = attempt.targetName ?? targetName;
   if (attempt.state === "failed") return [failedText(attempt)];
-  if (attempt.state === "queued") return queuedParts(reached);
+  if (attempt.state === "queued") return queuedAttemptParts(reached, attempt.keptForRole === true);
   if (attempt.duplicate === true) return [duplicateText];
   const verb = attempt.state === "pending" ? "Sending" : "Sent";
   return [`${verb} to `, reached, ` (${MODE_LABELS[attempt.delivery]})`];
 }
 
-/** What became of a targeted message: answered, taken into the session's conversation as the
- *  person's own turn, ended by the post's delete, failed, queued for a session that is not
- *  running, asking (BTW), or sent - then the earlier attempts, oldest first. Shared by the card
- *  and by a delivered reply in its thread. `retryRow` is whether the surface shows
- *  `DeliveryRetry` beneath it, whose buttons the failure's guidance names. */
+/** What became of a targeted message: answered, withdrawn by a stop, taken into the session's
+ *  conversation as the person's own turn, ended by the post's delete, failed, queued for a
+ *  session that is not running or kept for a role's next session, asking (BTW), or sent - then
+ *  the earlier attempts, oldest first. Shared by the card and by a delivered reply in its thread.
+ *  `retryRow` is whether the surface shows `DeliveryRetry` beneath it, whose buttons the failure's
+ *  guidance names. */
 export function DeliveryStatus({
   answeredBy,
   deliveries,

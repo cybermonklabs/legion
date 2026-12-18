@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs"
 import { chmod, mkdir, rename, rm, stat } from "node:fs/promises"
 import { request as httpRequest } from "node:http"
 import { createServer, type Server } from "node:net"
-import { dirname, join } from "node:path"
+import { basename, dirname, join } from "node:path"
 import { type DeliveryReplyArgs, renderInbound } from "@legion/envoy-client/delivery"
 import type { DispatchClient } from "@legion/envoy-client/dispatch-http"
 import { realTimeDeadline } from "@legion/test-fixtures/deadline"
@@ -24,7 +24,12 @@ import {
   type ModResult,
   modSocketPath,
 } from "../hooks/mod-protocol"
-import { type ModLink, ModRequestNotSentError, startModLink } from "../src/mod-link"
+import {
+  MOD_POLL_HOLD_VARIABLE,
+  type ModLink,
+  ModRequestNotSentError,
+  startModLink,
+} from "../src/mod-link"
 import { type ModSession, modSession } from "../src/mod-session"
 import { createUserTurnRouter } from "../src/user-turn-router"
 import { userTurnState } from "../src/user-turn-state"
@@ -264,6 +269,48 @@ test("binds the path the mod computes, answers the liveness marker, and keeps th
   expect((await stat(dirname(link.socketPath))).mode & 0o777).toBe(0o700)
 })
 
+// A Legion pane under tmux names `<state_dir>/claude/<claim token>` as its CLAUDE_CONFIG_DIR, and
+// gets no run directory under a pane user: once its state directory and claim token together pass
+// 54 bytes, the socket path under it passes the bound, and the link must still bind where the mod
+// will look.
+test("a configuration directory too deep for its socket links under the home's .claude, says where, and carries the mod's rows", async () => {
+  const home = await modSocketScratch("home-", "HOME")
+  scratch.push(home)
+  const env = { CLAUDE_CONFIG_DIR: join(home, "c".repeat(100)), HOME: home }
+  const warned: string[] = []
+  const link = await startModLink({ sessionId: "deep", env, warn: (text) => warned.push(text) })
+  links.push(link)
+  expect(dirname(link.socketPath)).toBe(join(home, ".claude", "claude-envoy"))
+  expect(modSocketPath("deep", env)).toBe(link.socketPath)
+  const passedOver = join(env.CLAUDE_CONFIG_DIR, "claude-envoy", basename(link.socketPath))
+  expect(warned).toHaveLength(1)
+  expect(warned[0]).toContain(link.socketPath)
+  expect(warned[0]).toContain(`${passedOver} (${Buffer.byteLength(passedOver)} bytes)`)
+  const row: ModEvent = {
+    kind: "append",
+    uuid: "row-deep",
+    door: "prompt",
+    origin: { kind: "plugin", name: "claude-envoy", asUser: true },
+    message: { type: "user", role: "user", content: [{ type: "text", text: "a person's Send" }] },
+  }
+  expect(await call(link.socketPath, "POST", MOD_ROUTE_EVENTS, { events: [row] })).toEqual({
+    status: 200,
+    body: { ok: true },
+  })
+  expect(await readEvents(link, 1)).toEqual([row])
+})
+
+test("a configuration directory whose socket fits keeps it there, and says nothing", async () => {
+  const config = await directory()
+  const env = { CLAUDE_CONFIG_DIR: config, HOME: "/home/kim" }
+  const warned: string[] = []
+  const link = await startModLink({ sessionId: "fits", env, warn: (text) => warned.push(text) })
+  links.push(link)
+  expect(dirname(link.socketPath)).toBe(join(config, "claude-envoy"))
+  expect(modSocketPath("fits", env)).toBe(link.socketPath)
+  expect(warned).toEqual([])
+})
+
 test("refuses a socket directory another user could use, rather than binding in it", async () => {
   const dir = await directory()
   const path = sessionModSocket("open", { XDG_RUNTIME_DIR: dir })
@@ -353,6 +400,46 @@ test("a poll with nothing to do answers an empty list once the hold is up, rathe
     jest.advanceTimersByTime(MOD_POLL_HOLD_MS)
     const answer = unwrap(await beforeTheRowsDeadline("the held poll's answer", link, poll))
     expect(answer).toEqual({ status: 200, body: { requests: [] } })
+  })
+})
+
+// The real-binary rows name a short hold (`MOD_POLL_HOLD_VARIABLE`): Claude Code run headless
+// waits for the mod's poll in flight before a queued turn and before it exits.
+test("a link whose environment names a shorter hold answers an empty poll once that hold is up", async () => {
+  const dir = await directory()
+  const link = await startModLink({
+    sessionId: "s7",
+    env: { XDG_RUNTIME_DIR: dir, [MOD_POLL_HOLD_VARIABLE]: "250" },
+  })
+  links.push(link)
+  await onHeldPoll(link, async (poll) => {
+    // To the named hold exactly: the fake clock never reaches the default's 5 s, so a link that
+    // held the poll that long never answers, and the wait for the answer names it.
+    jest.advanceTimersByTime(250)
+    const answer = unwrap(await beforeTheRowsDeadline("the held poll's answer", link, poll))
+    expect(answer).toEqual({ status: 200, body: { requests: [] } })
+  })
+})
+
+// The window in which the mod counts as connected stays two of the default hold's length, 10 s
+// after its last poll, whatever hold the variable names, so the delivery modes read off
+// `connected()` are the same with a short hold.
+test("a link whose environment names a shorter hold still counts the mod as connected for 10 s after its last poll", async () => {
+  const dir = await directory()
+  const link = await startModLink({
+    sessionId: "s7",
+    env: { XDG_RUNTIME_DIR: dir, [MOD_POLL_HOLD_VARIABLE]: "250" },
+  })
+  links.push(link)
+  const window = MOD_POLL_HOLD_MS * 2
+  await onHeldPoll(link, async (poll) => {
+    jest.advanceTimersByTime(250)
+    unwrap(await beforeTheRowsDeadline("the held poll's answer", link, poll))
+    // The poll came at the fake clock's start and is answered: only its time keeps the link live.
+    jest.advanceTimersByTime(window - 100 - 250)
+    expect(link.connected(), `${window - 100} ms after the mod's last poll`).toBe(true)
+    jest.advanceTimersByTime(200)
+    expect(link.connected(), `${window + 100} ms after the mod's last poll`).toBe(false)
   })
 })
 
@@ -687,6 +774,7 @@ async function commandRouterOn(link: ModLink, dir: string, body: string, staleCo
   const session = modSession({ link, warn: () => undefined })
   const mode = "steer"
   const router = createUserTurnRouter({
+    taken: () => undefined,
     // A connected check can precede a close. The request still uses the real closed link.
     session: staleConnection ? { ...session, connected: () => true } : session,
     sessionId: () => liveSessionId,

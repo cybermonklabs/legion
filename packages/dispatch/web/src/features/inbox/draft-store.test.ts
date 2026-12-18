@@ -1,8 +1,10 @@
 import { expect, test } from "bun:test";
+import { QueryClient } from "@tanstack/react-query";
 import { act, render, screen } from "@testing-library/react";
 import { createElement } from "react";
 
 import { keptTab } from "../../__tests__/kept-sends-harness";
+import { unsentDraftsOf } from "../conversation/unsent-drafts";
 import { DraftsNotKept } from "./DraftsNotKept";
 import { createDraftStore, DRAFT_KEPT_UNITS, draftStore, STORE_KEPT_UNITS } from "./draft-store";
 import { REPLY_DRAFTS } from "./reply-drafts";
@@ -46,6 +48,27 @@ test("a draft is kept in the tab, and the next page load takes it up once the sa
     afterTheSignIn: "My answer",
     beforeTheSignIn: "",
   });
+});
+
+test("an owner can update a kept draft before sign-in without changing another owner's draft", () => {
+  const { storage } = keptTab();
+  const before = createDraftStore("answer", storage);
+  before.signedIn("alice");
+  before.set("ask-1", "My answer");
+  before.set("ask-2", "To discard");
+  const after = createDraftStore("answer", storage);
+  after.updateKept("bob", "ask-1", () => "Not Bob's answer");
+  expect(JSON.parse(storage.getItem(entry("ask-1")) ?? "null")).toEqual({
+    login: "alice",
+    text: "My answer",
+    version: 1,
+  });
+  after.updateKept("alice", "ask-1", (text) => `${text} updated`);
+  after.updateKept("alice", "ask-2", () => "");
+  expect(storage.getItem(entry("ask-2"))).toBeNull();
+  expect(after.read("ask-1")).toBe("");
+  after.signedIn("alice");
+  expect(after.read("ask-1")).toBe("My answer updated");
 });
 
 test("the next page load takes up none of another person's drafts, and drops them from the tab", () => {
@@ -275,4 +298,22 @@ test("a storage that refuses the write keeps the draft in the page, and the page
       said: "This browser refused to keep a draft you have not sent (its storage for this tab is full, or turned off), so the draft is lost if the page reloads. It stays while the page is open.",
     },
   });
+});
+
+// A thread card says whether its reply composer keeps a draft, and draws every reply of its
+// thread: it reads that fact alone, so a keystroke in the reply draws it again only when a draft
+// starts or ends being kept.
+test("a thread card's read of its kept reply draws again only when a draft is kept or let go, not at each keystroke", () => {
+  const unsent = unsentDraftsOf(new QueryClient());
+  const drawn: boolean[] = [];
+  function Card() {
+    drawn.push(unsent.useKept("reply-1"));
+    return null;
+  }
+  render(createElement(Card));
+  for (const typed of ["S", "Sh", "Shi", "Ship"]) {
+    act(() => unsent.write("reply-1", { body: typed, replacement: "" }));
+  }
+  act(() => unsent.write("reply-1", undefined));
+  expect(drawn).toEqual([false, true, false]);
 });

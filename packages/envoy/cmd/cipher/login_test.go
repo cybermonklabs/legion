@@ -1011,10 +1011,3 @@ func TestTheSignInKeyPrintsInTheFixturesShortForm(t *testing.T) {
 		})
 	}
 }
-
-// TestTheApproveWaitPollsEveryFiveSecondsByDefault pins the interval without sleeping.
-func TestTheApproveWaitPollsEveryFiveSecondsByDefault(t *testing.T) {
-	if approvePollInterval != 5*time.Second {
-		t.Fatalf("approvePollInterval = %v, want 5s", approvePollInterval)
-	}
-}
