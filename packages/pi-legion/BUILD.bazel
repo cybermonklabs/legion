@@ -190,30 +190,37 @@ _RIG_ENV = dict(
 # Programs test:main's rows run as Bazel builds them from this checkout, rather than linking each
 # with go at test time (test/prebuilt.ts prebuiltProgram): the Dispatch server of the
 # controller-start records rows (test/controller-start-omp-records-support.ts), the legion of
-# scripts/skill-scenarios/rebuild.test.ts's credentials rows, and daemon-pane.go and its test
+# scripts/skill-scenarios/rebuild.test.ts's credentials rows, daemon-pane.go and its test
 # binary in this checkout's daemon module (:daemon_pane_programs, read by
 # scripts/skill-scenarios/daemon-pane.ts goInDaemonModule), which the rig's children keep
-# (rig-test-fixtures.ts PREBUILT_PROGRAMS). Linked at test time, each compiled from the test's own
-# empty Go build cache (bazel/tools/with-tools.sh, GOCACHE): the Dispatch server passed the rows'
-# 300 s guard, and the tester pane's daemon-pane.go its 240 s bound on a loaded machine. Each
-# BUN_RUNNER_RUNFILE_ONLY_ twin keeps it out of the test's copy of the tree, as _RIG_ENV's do. The
-# rig's own programs (_RIG_BINARIES) are bun_test_controller_p0's: rig.sh runs them only under
-# SKILL_SCENARIOS_PREBUILT_KEY, which controller-p0-run.test.ts alone sets, so bun_test's rig rows
-# build theirs with go.
+# (rig-test-fixtures.ts PREBUILT_PROGRAMS), and the tests' Dispatch parser of this checkout
+# (:repository_parsers, read by scripts/skill-scenarios/dispatch-fixtures.ts repositoryParser),
+# which thirteen of bun_test's files open at module load or in a hook. Linked at test time, each
+# compiled from the test's own empty Go build cache (bazel/tools/with-tools.sh, GOCACHE): the
+# Dispatch server passed the rows' 300 s guard, the tester pane's daemon-pane.go its 240 s bound on
+# a loaded machine, and the parser's one build held every other worker on its lock for minutes at
+# the run's start. Each BUN_RUNNER_RUNFILE_ONLY_ twin keeps it out of the test's copy of the tree,
+# as _RIG_ENV's do. The rig's own programs (_RIG_BINARIES) are bun_test_controller_p0's: rig.sh
+# runs them only under SKILL_SCENARIOS_PREBUILT_KEY, which controller-p0-run.test.ts alone sets,
+# so bun_test's rig rows build theirs with go.
 _ROW_PROGRAMS = {
     "LEGION_TEST_DISPATCH_SERVER": "//packages/envoy/cmd/dispatch:dispatch",
     "LEGION_TEST_LEGION": "//packages/daemon/cmd/legion:legion",
     "SKILL_SCENARIOS_DAEMON_PANE": ":daemon_pane_programs",
+    "SKILL_SCENARIOS_REPOSITORY_PARSERS": ":repository_parsers",
 }
 
 # daemon-pane.go and its test binary, built in this checkout's daemon module as daemon-pane.ts
 # builds them (`go build -overlay`, `go test -c -vet=off -overlay`) by an action Bazel caches, which
-# reads the daemon module's modules from the declared tree (@go_module_proxy) and no network. A
-# call for another checkout's module or another overlay builds its own.
+# reads the daemon module's modules from the declared tree (@go_module_proxy) and no network; and
+# the program again against the daemon less its key plan_guidance (key-table-without.sh, which
+# daemon-pane.ts keyTableWithout makes the same table with). A call for another checkout's module
+# or another overlay builds its own.
 daemon_pane_programs(
     name = "daemon_pane_programs",
     srcs = [
         "scripts/skill-scenarios/daemon-pane.go",
+        "scripts/skill-scenarios/key-table-without.sh",
         "scripts/skill-scenarios/testdata/daemon-pane_test.go",
         "//:go_work",
         "//packages/daemon:daemon_pane_go_srcs",
@@ -271,12 +278,13 @@ served_parsers(
     },
 )
 
-# This checkout's builds the replay tests read: the tests' Dispatch parser, the same with the
-# document-text glue's undeclared form (replay-write-contracts.test.ts calls the upload handler
-# through it) and the captured-ask tests' oracle in its nodes form, built once by an action Bazel
-# caches (served-parsers.ts) from the declared Go sources of what they import and //:go_work, with
-# @go_module_proxy's modules, and no network. They name no commit (served-checkout.ts
-# REPOSITORY_BUILD), so their bytes change only with the sources they are built from.
+# This checkout's builds the replay tests read, and whose parser bun_test reads (_ROW_PROGRAMS): the
+# tests' Dispatch parser, the same with the document-text glue's undeclared form
+# (replay-write-contracts.test.ts calls the upload handler through it) and the captured-ask tests'
+# oracle in its nodes form, built once by an action Bazel caches (served-parsers.ts) from the
+# declared Go sources of what they import and //:go_work, with @go_module_proxy's modules, and no
+# network. They name no commit (served-checkout.ts REPOSITORY_BUILD), so their bytes change only
+# with the sources they are built from.
 repository_parsers(
     name = "repository_parsers",
     srcs = _PARSER_SRCS + [
