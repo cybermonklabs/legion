@@ -198,6 +198,12 @@ line_for() {
   grep -F "msg=\"$2" "$1" 2>/dev/null | grep -qE "(^| )pr=$3( |$)"
 }
 
+# repairs LOG N: how many `ci reconcile repaired a head's CI record` lines of LOG name pr=N. The first
+# read of a head with no record writes one too, so a later read that repaired the record makes two.
+repairs() {
+  grep -F "msg=\"ci reconcile repaired a head's CI record\"" "$1" 2>/dev/null | grep -cE "(^| )pr=$2( |$)" || true
+}
+
 # stamp_answer LOG N: the answer= of LOG's stamp lines naming pr=N, space-separated, or empty.
 stamp_answer() {
   grep -F 'msg="ci reconcile stamped a head from its read"' "$1" 2>/dev/null | grep -E "(^| )pr=$2( |$)" |
@@ -411,8 +417,8 @@ snapshot wait
 
 begin fork-read-on-wait
 [[ "$(window passes wait 81)" == 3 ]] || miss read-again "G1 sent $(window passes wait 81) requests on its wait, want 3"
-line_for "$work/process-1.log" "ci reconcile repaired a head's CI record" 81 ||
-  miss repaired "process 1 logged no 'repaired a head's CI record' line naming pr=81: its read did not bring the rerun"
+[[ "$(repairs "$work/process-1.log" 81)" -ge 2 ]] ||
+  miss repaired "process 1 logged $(repairs "$work/process-1.log" 81) 'repaired a head's CI record' lines naming pr=81, want 2 (the first read's and the one on its wait): its read did not bring the rerun"
 [[ "$(stamp 81)" == "|"* ]] || miss unstamped "G1's row is $(stamp 81), want no ci_read_sha"
 finish
 
@@ -479,8 +485,8 @@ got="$(requests_of first 86) $(window first passes 86) $(window passes wait 86) 
   miss requests "G6 sent $got requests (first, passes, wait, restart), want ${want[86]}: a fork head's rerun reaches its record only by Dispatch's read"
 [[ -z "$(stamp_answer "$work/process-1.log" 86)" ]] ||
   miss unstamped "process 1 stamped G6 from its read (answer=$(stamp_answer "$work/process-1.log" 86)), though GitHub Actions' suite on its fork's branch names no pull request"
-line_for "$work/process-1.log" "ci reconcile repaired a head's CI record" 86 ||
-  miss repaired "process 1 logged no 'repaired a head's CI record' line naming pr=86: the green rerun never reached its record"
+[[ "$(repairs "$work/process-1.log" 86)" -ge 2 ]] ||
+  miss repaired "process 1 logged $(repairs "$work/process-1.log" 86) 'repaired a head's CI record' lines naming pr=86, want 2 (the first read's and the one on its wait): the green rerun never reached its record"
 finish
 
 if [[ "${#failed_rows[@]}" -gt 0 ]]; then
