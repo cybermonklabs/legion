@@ -95,15 +95,24 @@ It exits 3, UNKNOWN, when the stack never came up or a step every check rests on
 Each p check fails with the first property it found missing, named in its `FAIL` line, and its observations say what the role, the brokers and the stand saw:
 
 - `p1`, `p3c` and `p7b` fail when the keeper exits non-zero, its latest attempt is not `ok`, the session's live grants do not name the mirror's grant, or the two ends differ.
+
 - `p2` fails when the read exits non-zero or is not on the `airlock` route, when no broker logged one call line under the role's enrollment and grant, or when the stand recorded the read under the role's lease, its placeholder, or a token no broker logged minting.
+
 - `p3`, `p3b` and `p3d` fail when the reads are not one token of each broker, when the stand was sent a validator it never gave that token, or when a broker's line of a repeat read is not `cache=revalidated`, `upstream_status=304`.
   `p3` fails against a relay that keeps its own cache on for airlock requests, the mutant each change to the relay's cache is checked against.
+
 - `p3d` also fails when its control passes or fails for any other reason than a charged 200 under a token of the new scope: then the check cannot tell a shared token from another.
+
 - `p4` fails when S was not sent the log's GET once, or a broker logged a call to S.
+
 - `p5` fails when a marker survives the rollback, the mirror still holds the owner, or the read is not direct under the lease.
+
 - `p6` fails when the token printed is not the lease, or the clone fails or went through a broker.
+
 - `p7` fails when the read with both brokers stopped is not `direct-fallback` under the lease, or the read after their restart is not through the airlock.
+
 - `p8` fails when a tick exits non-zero, an owner is not released, a renewal is not a later successor, the target change is not followed, or the key directory grows past 16 KiB or keeps a capture's directory.
+
 - `p9` fails when the read is not `direct-fallback`, or when `p2`'s check holds for a read that went direct.
 
 ## Where it runs
