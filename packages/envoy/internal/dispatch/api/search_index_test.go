@@ -1550,7 +1550,7 @@ func TestEverySearchStatementReadsEachGrowingTableThroughAnIndex(t *testing.T) {
 				searchMeaningQueryArguments(ctx, parameters, queryVector(), fixture.embedder.Identity())))
 			explaintest.RequireControlFails(t, fmt.Sprintf("set 0 meaningEvery for %s with its condition test planted unindexed, with values plan", query),
 				"the control", "a condition test read by its key from one that reads search_items whole", plan, func(tb testing.TB) {
-					requireSearchItemsReadThroughTheCount(tb, "the control", plan)
+					requireSearchItemsReadByKeyOrWord(tb, "the control", plan)
 				})
 		}
 	}
@@ -1585,6 +1585,17 @@ func TestEverySearchStatementReadsEachGrowingTableThroughAnIndex(t *testing.T) {
 					read := bm25ReadPlan(t, ctx, fixture.database, parameters, searchPlanSettings...)
 					requireKeyed(t, name+", its bm25 read", "with values", read, true)
 					requireBM25ReadThroughItsIndexes(t, name, read, set.candidateKinds())
+					// The count is a statement of its own, which pgx prepares and a keyword
+					// transaction leaves to plan_cache_mode's default, so both its plans count.
+					_, count := parameters.statements().bm25For(parameters)
+					engine, err := readSearchEngine(ctx, connection, parameters.text)
+					if err != nil {
+						t.Fatalf("read %q: %v", parameters.text, err)
+					}
+					for _, plan := range searchStatementPlans(t, connection, fmt.Sprintf("growing_count_%d_%d", set, number), count,
+						searchBM25CountArguments(parameters, engine)) {
+						requireCountReadsTheGINIndex(t, name+", "+plan.mode+" plan", plan.plan)
+					}
 				}
 				prepared := fmt.Sprintf("growing_reads_%d_%d", set, number)
 				var plans []searchStatementPlan
@@ -1596,7 +1607,7 @@ func TestEverySearchStatementReadsEachGrowingTableThroughAnIndex(t *testing.T) {
 				}
 				for _, plan := range plans {
 					tree := requireKeyed(t, name, plan.mode, plan.plan, false)
-					requireSearchItemsReadThroughTheCount(t, name+", "+plan.mode+" plan", plan.plan)
+					requireSearchItemsReadByKeyOrWord(t, name+", "+plan.mode+" plan", plan.plan)
 					if !meaning {
 						continue
 					}
@@ -1630,7 +1641,7 @@ func TestEverySearchStatementReadsEachGrowingTableThroughAnIndex(t *testing.T) {
 					}
 					plan := searchStatementPlanWithValues(t, connection, field.text, arguments)
 					requireKeyed(t, name, mode, plan, false)
-					requireSearchItemsReadThroughTheCount(t, name+", "+mode+" plan", plan)
+					requireSearchItemsReadByKeyOrWord(t, name+", "+mode+" plan", plan)
 				}
 			})
 			number++
