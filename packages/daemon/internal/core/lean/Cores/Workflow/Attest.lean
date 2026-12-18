@@ -472,7 +472,7 @@ run and the row are T's (`entry.task == t.id`, `row.task == t.id`). Model first:
 (`attest.go` `lateReviewReport`) follows this copy. -/
 def lateReviewReport (s : State) (t : Task) (row : Row) (entry : Run) (r : Report) : Bool :=
   s.attests && !implements t && entry.role == Reviewer && entry.task == t.id && entry.place == t.«at» && entry.given &&
-    isStepPlace t t.«at» && t.wait == WaitAttestation && row.task == t.id && row.place == t.«at» && row.completed == 0 &&
+    isStepPlace t t.«at» && waitsAttestation t && row.task == t.id && row.place == t.«at» && row.completed == 0 &&
     row.decision.state == DecisionChangesRequested && row.decision.head == r.commit && r.commit != ""
 
 def keepAttestations (st : Stepping) (ti : Nat) (r : Report) (kept : List Attestation) : Stepping := Id.run do
@@ -566,7 +566,7 @@ def tellInputHead (st : Stepping) (input source verdict head : String) : Steppin
     if !implements t || t.«at» == 0 || !(t.state == TaskRunning || t.state == TaskPassed) then
       continue
     let mut place := t.«at»
-    if t.state == TaskPassed || t.wait == WaitAttestation then
+    if t.state == TaskPassed || waitsAttestation t then
       place := lastImplementation t
     let (recipient, ok) := inputHeadRecipient st.s.runs t place
     if !ok then
@@ -860,7 +860,7 @@ def passAttested (st : Stepping) (ti : Nat) : Bool × Stepping := Id.run do
   let lastStep := isStepPlace t t.«at» && !isStepPlace t (t.«at» + 1)
   let implemented := t.«at» == lastImplementation t
   let mut changed := t.wait != ""
-  if st.s.attests && isStepPlace t t.«at» && t.wait != WaitAttestation && (implemented || lastStep) then
+  if st.s.attests && isStepPlace t t.«at» && !waitsAttestation t && (implemented || lastStep) then
     let step := (stepAt t t.«at»).1
     let row := rowAt st.s.rows t.id t.«at» step.role
     let mut head := row.commit

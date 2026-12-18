@@ -242,7 +242,7 @@ def enterMovedBack (st : Stepping) (t : Task) (movedBack : Bool) (carried : Hand
 def moveOnMovedBack (st : Stepping) (ti : Nat) (carried : Handoff) (ended : Notice) (worked : StepRecord) :
     Stepping := Id.run do
   let worked := if worked.result == "" then { worked with result := ResultPassed } else worked
-  let waited := (st.s.tasks.getD ti default).wait == WaitAttestation
+  let waited := waitsAttestation (st.s.tasks.getD ti default)
   let (held, st) := passAttested st ti
   if held then
     if !waited then
@@ -298,7 +298,7 @@ def returnAttestedMovedBack (st : Stepping) (ti : Nat) (carried : Handoff) : Boo
 
 def returnWorkMovedBack (st : Stepping) (ti : Nat) (returnTo : Int64) (carried : Handoff) (reason : String)
     (ended : Notice) (worked : StepRecord) : Stepping := Id.run do
-  let waited := (st.s.tasks.getD ti default).wait == WaitAttestation
+  let waited := waitsAttestation (st.s.tasks.getD ti default)
   let (returned, st) := returnAttestedMovedBack st ti carried
   if returned then
     if !waited then
@@ -375,7 +375,7 @@ def settleAttestationsMovedBack (st : Stepping) : Stepping := Id.run do
       st := rejoinAttester st ti
       continue
     let (step, ok) := stepAt t t.«at»
-    if t.state != TaskRunning || t.wait != WaitAttestation || !ready || !ok then
+    if t.state != TaskRunning || !waitsAttestation t || !ready || !ok then
       continue
     let row := rowAt st.s.rows t.id t.«at» step.role
     if row.completed == 0 && (row.decision.state != DecisionApproved || row.decision.person) then

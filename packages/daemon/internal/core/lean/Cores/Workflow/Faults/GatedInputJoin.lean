@@ -45,7 +45,7 @@ def oldBody (settled : State) (t : Task) (st : Stepping) : Id (ForInStep Steppin
       !joinedCurrent settled.tasks t then
     return .yield (rejoinAttester st ti)
   let (step, ok) := stepAt t t.«at»
-  if t.state != TaskRunning || t.wait != WaitAttestation || !ready || !ok then
+  if t.state != TaskRunning || !waitsAttestation t || !ready || !ok then
     return .yield st
   let row := rowAt st.s.rows t.id t.«at» step.role
   if row.completed == 0 && (row.decision.state != DecisionApproved || row.decision.person) then

@@ -281,28 +281,29 @@ theorem forgetRunningAgent_eq (q : Stepping) (task : String) :
 abbrev waitMatch (t : Task) : Owed → Bool :=
   fun o => o.task == t.id && o.place == t.«at» && o.role == (stepAt t t.«at»).1.role
 
-/-- `waitAttestation` whole: where the task does not yet wait for its attestation, the starts owed at its place and
-role are withdrawn (their moots emitted, entry superseded), its occupant is forgotten and it waits; else nothing
-changes. -/
-theorem waitAttestation_spec (st : Stepping) (ti : Nat) :
-    ∃ ra, waitAttestation st ti =
-      if ((st.s.tasks.getD ti default).wait != WaitAttestation) = true then
+/-- `waitAttestation` whole: where the task does not yet wait with `w` (the merge's gate's `WaitAttestation`, or the
+`WaitReturned` of an attester waiting for the inputs it returned, LEGION's decision of 2026-12-18 03:18Z), the starts
+owed at its place and role are withdrawn (their moots emitted, entry superseded), its occupant is forgotten and it
+waits; else nothing changes. -/
+theorem waitAttestation_spec (st : Stepping) (ti : Nat) (w : String := WaitAttestation) :
+    ∃ ra, waitAttestation st ti w =
+      if ((st.s.tasks.getD ti default).wait != w) = true then
         { s := { st.s with
             owed := st.s.owed.filter (fun o => !waitMatch (st.s.tasks.getD ti default) o),
             lastEffect := lastAfter st.s.lastEffect (st.s.owed.filter (waitMatch (st.s.tasks.getD ti default))),
             runningAgents := ra,
-            tasks := putTask st.s.tasks ti { st.s.tasks.getD ti default with wait := WaitAttestation } },
+            tasks := putTask st.s.tasks ti { st.s.tasks.getD ti default with wait := w } },
           effects := st.effects ++ emitted (mootOf st.s.issue Core.EntrySuperseded) st.s.lastEffect
             (st.s.owed.filter (waitMatch (st.s.tasks.getD ti default))),
           «at» := st.«at» }
       else st := by
-  have hdef : waitAttestation st ti =
-      if ((st.s.tasks.getD ti default).wait != WaitAttestation) = true then
+  have hdef : waitAttestation st ti w =
+      if ((st.s.tasks.getD ti default).wait != w) = true then
         { forgetRunningAgent (mootOwed st (waitMatch (st.s.tasks.getD ti default)) Core.EntrySuperseded)
             (st.s.tasks.getD ti default).id with
           s.tasks := putTask (forgetRunningAgent (mootOwed st (waitMatch (st.s.tasks.getD ti default))
             Core.EntrySuperseded) (st.s.tasks.getD ti default).id).s.tasks ti
-            { st.s.tasks.getD ti default with wait := WaitAttestation } }
+            { st.s.tasks.getD ti default with wait := w } }
       else st := rfl
   obtain ⟨ra, hr⟩ := forgetRunningAgent_eq
     (mootOwed st (waitMatch (st.s.tasks.getD ti default)) Core.EntrySuperseded) (st.s.tasks.getD ti default).id

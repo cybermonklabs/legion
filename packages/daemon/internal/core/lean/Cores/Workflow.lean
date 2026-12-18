@@ -128,6 +128,11 @@ import Cores.Workflow.StartRunOnce
 import Cores.Workflow.Faults.HandOffOpensRun
 import Cores.Workflow.SettleRerun
 import Cores.Workflow.Faults.RerunWithdrawsOwe
+import Cores.Workflow.StartRules
+import Cores.Workflow.SeveralMergesRules
+import Cores.Workflow.Witnesses.SeveralMerges
+import Cores.Workflow.Faults.GatedInputJoin
+import Cores.Workflow.Faults.ReturnedWait
 
 /-!
 # The workflow core's copy, its proofs and its planted faults

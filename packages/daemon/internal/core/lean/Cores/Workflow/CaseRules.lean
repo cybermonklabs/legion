@@ -1109,12 +1109,13 @@ a late review that moved nothing. `Faults/LateReviewAnyTask.lean` plants that re
 were not there. -/
 
 /-- doc.go:490-494, rule 14b beside `current`: Attests, T implements nothing, entry is the reviewer's run of T's place,
-given, a step place, T waits for attestation, row is of that place, not completed, and its Decision is
-changes_requested at the Head r.Commit, which is named. -/
+given, a step place, T waits for attestation, at its merge's gate or for the inputs it returned (`waitsAttestation`,
+LEGION's decision of 2026-12-18 03:18Z), row is of that place, not completed, and its Decision is changes_requested at
+the Head r.Commit, which is named. -/
 def LateReview (s : State) (t : Task) (row : Row) (entry : Run) (r : Report) : Prop :=
   s.attests = true ∧ (∀ step ∈ t.line, step.implements = false) ∧
     entry.role = Reviewer ∧ entry.task = t.id ∧ entry.place = t.«at» ∧ entry.given = true ∧ IsStepPlace t t.«at» ∧
-    t.wait = WaitAttestation ∧ row.task = t.id ∧ row.place = t.«at» ∧ row.completed = 0 ∧
+    waitsAttestation t = true ∧ row.task = t.id ∧ row.place = t.«at» ∧ row.completed = 0 ∧
     row.decision.state = DecisionChangesRequested ∧ row.decision.head = r.commit ∧ r.commit ≠ ""
 
 instance (s : State) (t : Task) (row : Row) (entry : Run) (r : Report) : Decidable (LateReview s t row entry r) := by

@@ -151,7 +151,7 @@ def PullRequestPlaceCandidate (s : State) (p : PullRequestEvent) (task : String)
 def WaitingAttestationPlaceCandidate (s : State) (task : String) (place : Int64) : Prop :=
   s.attests = true ∧ s.lingers = false ∧
     ∃ target ∈ s.tasks, target.id = task ∧ target.state = TaskRunning ∧
-      target.wait = WaitAttestation ∧ place = target.«at» + 1
+      waitsAttestation target = true ∧ place = target.«at» + 1
 
 /-! ## The places an event enters a task at (`doc.go`, Rules of Step) -/
 

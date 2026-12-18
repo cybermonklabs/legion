@@ -36,6 +36,7 @@ def startIdentity (s : State) (t : Task) (step : LineStep) (claim : String) : Ag
     | some o => { a with claim := o.claimAgent }
     | none => a
 
+/-- Go's `agentRunning` (`agent_wait.go`): a task other than `except` runs a step under the agent `identity`. -/
 def agentRunning (s : State) (except : String) (identity : AgentIdentity) : Bool := Id.run do
   if s.runningAgentsKnown then
     for running in s.runningAgents do
@@ -290,7 +291,7 @@ def enter (st : Stepping) (t : Task) (movedBack : Bool) (carried : Handoff) (rea
 another result. -/
 def moveOn (st : Stepping) (ti : Nat) (carried : Handoff) (ended : Notice) (worked : StepRecord) : Stepping := Id.run do
   let worked := if worked.result == "" then { worked with result := ResultPassed } else worked
-  let waited := (st.s.tasks.getD ti default).wait == WaitAttestation
+  let waited := waitsAttestation (st.s.tasks.getD ti default)
   let (held, st) := passAttested st ti
   if held then
     if !waited then
@@ -359,12 +360,13 @@ def returnInputs (st : Stepping) (ids : List String) (base : FailedInput) (carri
 
 /-- Go's `returnAttested`. A failure that holds no failed input of its run's entry and join attempt claims nothing
 (`false`, the stepping unchanged): the failure falls to `returnPlace` in `returnWork`, and the step runs again, or the
-first implementation step before it is entered (LEGION's decision of 2026-12-16 11:25Z). Else the task waits for
-attestation and each revocable failed input goes back to its last implementation step (`returnInputs`): the status
-change of the owner's model, which `enter` starts, with no rerun of the task at the same failing head. LEGION's
-decision of 2026-12-16 16:46Z (INFRA-3570), on the owner's comment
-dispatch://INFRA-3570/comment/55f56ed3-548c-4b43-b08d-b4ed7da355a1; a failure every failed input of which is on main
-by its own pull request never reaches here, since `attestationOf` refuses it (FAILED_INPUTS_ON_MAIN). -/
+first implementation step before it is entered (LEGION's decision of 2026-12-16 11:25Z). Else the task waits for the
+inputs it returned (`WaitReturned`, LEGION's decision of 2026-12-18 03:18Z: not the merge's gate's wait) and each
+revocable failed input goes back to its last implementation step (`returnInputs`): the status change of the owner's
+model, which `enter` starts, with no rerun of the task at the same failing head. LEGION's decision of 2026-12-16
+16:46Z (INFRA-3570), on the owner's comment dispatch://INFRA-3570/comment/55f56ed3-548c-4b43-b08d-b4ed7da355a1; a
+failure every failed input of which is on main never reaches here, since `attestationOf` refuses it
+(FAILED_INPUTS_ON_MAIN). -/
 def returnAttested (st : Stepping) (ti : Nat) (carried : Handoff) : Bool × Stepping := Id.run do
   let mut st := st
   let t := st.s.tasks.getD ti default
@@ -376,7 +378,7 @@ def returnAttested (st : Stepping) (ti : Nat) (carried : Handoff) : Bool × Step
   let failed := failedInputs st.s t t.«at» entry.entry
   if failed.length == 0 then
     return (false, st)
-  st := waitAttestation st ti
+  st := waitAttestation st ti WaitReturned
   for id in failed do
     let (a, _) := evidenceOf st.s.evidence id t.id t.«at»
     st := tellInputHead st id a.sourceHead "failed" a.readHead
@@ -395,7 +397,7 @@ def returnPlace (t : Task) (returnTo : Int64) : Int64 :=
 
 def returnWork (st : Stepping) (ti : Nat) (returnTo : Int64) (carried : Handoff) (reason : String)
     (ended : Notice) (worked : StepRecord) : Stepping := Id.run do
-  let waited := (st.s.tasks.getD ti default).wait == WaitAttestation
+  let waited := waitsAttestation (st.s.tasks.getD ti default)
   let (returned, st) := returnAttested st ti carried
   if returned then
     if !waited then
@@ -472,7 +474,7 @@ def settleAttestations (st : Stepping) : Stepping := Id.run do
       st := rejoinAttester st ti
       continue
     let (step, ok) := stepAt t t.«at»
-    if t.state != TaskRunning || t.wait != WaitAttestation || !ready || !ok then
+    if t.state != TaskRunning || !waitsAttestation t || !ready || !ok then
       continue
     let row := rowAt st.s.rows t.id t.«at» step.role
     -- A step's work stands once its row completed, or on a reviewer's own approval (doc.go): a row
@@ -888,7 +890,7 @@ cannot be read, no run of it at its place standing in the current generation (`u
 2026-12-17 06:33Z for a passed task and 08:05Z at the merge's gate). INFRA-3570. -/
 def returnsLacking (s : State) (t : Task) : Bool :=
   s.attests && !s.lingers && !onMain t &&
-    (t.state == TaskPassed || t.state == TaskRunning && t.wait == WaitAttestation && merges t) &&
+    (t.state == TaskPassed || t.state == TaskRunning && waitsAttestation t && merges t) &&
     (readLacksInput s t || implements t && unreadable s t)
 
 /-- Go's `rejoinsUnread`: the settle's last pass rejoins task `t` of `s` (`rejoinAttester`: a new join, its own step

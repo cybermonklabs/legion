@@ -1710,8 +1710,9 @@ theorem ok_moot_attestWait {st : Stepping} {t : Task} {m : Owed → Bool} (h : O
 /-- `waitAttestation` at an event that runs the attestation passes: the attestation wait's withdrawal, the task's
 occupant forgotten, and the task waiting. -/
 theorem Ok.waitAttestation {st : Stepping} {ti : Nat} (h : Ok s e A st)
-    (hev : MergeEntered s e (st.s.tasks.getD ti default).id ((st.s.tasks.getD ti default).«at» + 1)) :
-    Ok s e A (waitAttestation st ti) := by
+    (hev : MergeEntered s e (st.s.tasks.getD ti default).id ((st.s.tasks.getD ti default).«at» + 1))
+    (w : String := WaitAttestation) :
+    Ok s e A (waitAttestation st ti w) := by
   have hm : Ok s e A (mootOwed st (waitMatch (st.s.tasks.getD ti default)) Core.EntrySuperseded) :=
     ok_moot_attestWait h (C5Frames.linked_getD h.lines ti) hev (fun o hmo => by
       simp only [waitMatch, Bool.and_eq_true, beq_iff_eq] at hmo
@@ -1719,7 +1720,7 @@ theorem Ok.waitAttestation {st : Stepping} {ti : Nat} (h : Ok s e A st)
   have hput : ∀ q : Stepping, Ok s e A q → q.s.tasks = st.s.tasks →
       Ok s e A { Workflow.forgetRunningAgent q (st.s.tasks.getD ti default).id with
         s.tasks := putTask (Workflow.forgetRunningAgent q (st.s.tasks.getD ti default).id).s.tasks ti
-          { st.s.tasks.getD ti default with wait := WaitAttestation } } := by
+          { st.s.tasks.getD ti default with wait := w } } := by
     intro q hq hqt
     have hf := Ok.forgetRunningAgent (task := (st.s.tasks.getD ti default).id) hq
     have hft : (Workflow.forgetRunningAgent q (st.s.tasks.getD ti default).id).s.tasks = st.s.tasks := by
@@ -2561,7 +2562,7 @@ theorem Ok.returnAttested {st : Stepping} {ti : Nat} {c : Handoff} (h : Ok s e A
   refine forIn_inv (Ok s e A) ?_ fun _ _ p hp =>
     Ok.returnInputStep hp fun hd => ⟨Or.inl ⟨(hin hd).1, (hin hd).2.1⟩, (hin hd).2.2 ▸ ha⟩
   unfold failedTells
-  exact forIn_inv (Ok s e A) (Ok.waitAttestation h hent) fun _ _ p hp => Ok.tellInputHead hp
+  exact forIn_inv (Ok s e A) (Ok.waitAttestation h hent WaitReturned) fun _ _ p hp => Ok.tellInputHead hp
 
 /-- The task at `ti` of `st` returns, by the event, to the place a fail returns it to (`returnPlace`); the event
 would also move it on from its place (where an attester's failed inputs return, it waits there for its attestation). -/
@@ -2651,7 +2652,7 @@ run and wait for their attestation, on a plan that attests and does not linger. 
 def SettleOK (s : State) (e : Event) (st : Stepping) : Prop :=
   C5Frames.DistinctTasks s → (st.s.tasks.map (·.id)).Nodup ∧
     (st.s.attests = true → st.s.lingers = false → ∀ T ∈ st.s.tasks, T.state = TaskRunning →
-      T.wait = WaitAttestation → C5Frames.EnteredByEvent s e T.id (T.«at» + 1))
+      waitsAttestation T = true → C5Frames.EnteredByEvent s e T.id (T.«at» + 1))
 
 set_option maxHeartbeats 1000000 in
 theorem Ok.settleAttestations {st : Stepping} (h : Ok s e A st) (hset : SettleOK s e st)
@@ -2700,7 +2701,7 @@ theorem Ok.settleAttestations {st : Stepping} (h : Ok s e A st) (hset : SettleOK
     have hT : (Workflow.finishAttested st).s.tasks.getD n default = st.s.tasks.getD n default := by
       rcases hS n with h0 | ⟨-, h0⟩
       · exact h0
-      · rw [h0] at hw; simp [WaitAttestation] at hw
+      · rw [h0] at hw; simp [waitsAttestation, WaitAttestation, WaitReturned] at hw
     have hxn : x.s.tasks.getD n default = (Workflow.finishAttested st).s.tasks.getD n default :=
       (hxi'.2 n (Nat.le_refl n)).of_ne (by rw [hr]; exact SettleFrame.running_ne_passed)
     have hmv : MovesOn s e x n := by

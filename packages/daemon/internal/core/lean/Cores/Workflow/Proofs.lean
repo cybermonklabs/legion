@@ -4366,14 +4366,14 @@ theorem length_of_frame {a b : Stepping} (h : AttestFrame a b) : b.s.tasks.lengt
 
 /-- `waitAttestation` withdraws the starts still owed at the task's place and role (entry superseded), forgets its
 running agent and makes it wait, unless it waits already (LEGION, 2026-12-16 17:05Z). -/
-theorem waitAttestation_eq (st : Stepping) (ti : Nat) :
-    waitAttestation st ti =
-      if ((st.s.tasks.getD ti default).wait != WaitAttestation) = true then
+theorem waitAttestation_eq (st : Stepping) (ti : Nat) (w : String) :
+    waitAttestation st ti w =
+      if ((st.s.tasks.getD ti default).wait != w) = true then
         { forgetRunningAgent (mootOwed st (waitMatch (st.s.tasks.getD ti default)) Core.EntrySuperseded)
             (st.s.tasks.getD ti default).id with
           s.tasks := putTask (forgetRunningAgent (mootOwed st (waitMatch (st.s.tasks.getD ti default))
             Core.EntrySuperseded) (st.s.tasks.getD ti default).id).s.tasks ti
-            { st.s.tasks.getD ti default with wait := WaitAttestation } }
+            { st.s.tasks.getD ti default with wait := w } }
       else st := rfl
 
 /-- What a withdrawal of the starts owed at `T`'s place does to the owed tasks `before`, leaving `after` and emitting
@@ -4399,14 +4399,14 @@ theorem WithdrawsAt.congr {T U : Task} {before after : List Owed} {moots : List 
 /-- `waitAttestation` keeps everything but the tasks, the owed tasks, the running agents and the last effect id; puts
 the task waiting at its index; and withdraws, as `WithdrawsAt`, the starts owed at that task's place, emitting their
 moots after the effects it was handed. -/
-theorem waitAttestation_withdraws (st : Stepping) (ti : Nat) :
-    ∃ moots, (waitAttestation st ti).effects = st.effects ++ moots ∧
-      WithdrawsAt (st.s.tasks.getD ti default) st.s.owed (waitAttestation st ti).s.owed moots ∧
-      (∃ tasks ra L O, (waitAttestation st ti).s =
+theorem waitAttestation_withdraws (st : Stepping) (ti : Nat) (w : String) :
+    ∃ moots, (waitAttestation st ti w).effects = st.effects ++ moots ∧
+      WithdrawsAt (st.s.tasks.getD ti default) st.s.owed (waitAttestation st ti w).s.owed moots ∧
+      (∃ tasks ra L O, (waitAttestation st ti w).s =
         { st.s with tasks, runningAgents := ra, lastEffect := L, owed := O }) ∧
-      (waitAttestation st ti).s.tasks = st.s.tasks.set ti { st.s.tasks.getD ti default with wait := WaitAttestation } ∧
-      (waitAttestation st ti).«at» = st.«at» := by
-  obtain ⟨ra, hs⟩ := waitAttestation_spec st ti
+      (waitAttestation st ti w).s.tasks = st.s.tasks.set ti { st.s.tasks.getD ti default with wait := w } ∧
+      (waitAttestation st ti w).«at» = st.«at» := by
+  obtain ⟨ra, hs⟩ := waitAttestation_spec st ti w
   rw [hs]
   split
   · refine ⟨_, rfl, ?_, ⟨_, _, _, _, rfl⟩, rfl, rfl⟩
@@ -4428,9 +4428,9 @@ theorem waitAttestation_withdraws (st : Stepping) (ti : Nat) :
       have := (List.mem_filter.1 hin).2
       simp [waitMatch, hmo.1.1, hmo.1.2, hmo.2] at this
   · rename_i hw
-    have hw' : (st.s.tasks.getD ti default).wait = WaitAttestation := by simpa using hw
+    have hw' : (st.s.tasks.getD ti default).wait = w := by simpa using hw
     refine ⟨[], by simp, WithdrawsAt.refl _ _, ⟨_, _, _, _, rfl⟩, ?_, rfl⟩
-    have ht : { st.s.tasks.getD ti default with wait := WaitAttestation } = st.s.tasks.getD ti default := by
+    have ht : { st.s.tasks.getD ti default with wait := w } = st.s.tasks.getD ti default := by
       rw [← hw']
     rw [ht, set_getD_self]
 
