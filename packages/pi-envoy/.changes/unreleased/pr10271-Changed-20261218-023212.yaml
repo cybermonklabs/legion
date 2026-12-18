@@ -1,0 +1,5 @@
+kind: Changed
+body: using-dispatch puts a Markdown or text file, evidence and logs included, on the work's Dispatch record, where search reads it, and only a large or binary file in storage the deployment names, linked from the record; it no longer sends every log and evidence file out of Dispatch.
+time: 2026-12-18T02:32:12.115802413Z
+custom:
+    Issue: pr10271
