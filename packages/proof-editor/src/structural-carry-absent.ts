@@ -27,12 +27,14 @@ function nodeName(key: string): string {
  * character member a copy character of its content, an inline member a copy inline node of its
  * name, a wildcard one copy character, and a child Yjs collected whole (`COLLECTED`), which may
  * have been several texts and inline nodes, any run of copy tokens; a member may hold none. A copy
- * wildcard, which may have been a format item, a copy token no member can hold, which may copy a
- * letter the page never had, and one the replacer wrote at a text's end after her copy
- * (`TargetToken.appended`), which copies nothing, may stand anywhere. Looks and attributes are not
- * compared, and a collected child holds anything, so that a member the copy may hold never reads
- * as one it cannot. Empty where the copy has no way into the members, or where its table would
- * pass `ALIGNMENT_BOUND`.
+ * wildcard, which may have been a format item, and a copy token no member can hold, which may copy
+ * a letter the page never had, may stand anywhere. Looks and attributes are not compared, and a
+ * collected child holds anything, so that a member the copy may hold never reads as one it cannot.
+ * Empty where the copy has no way into the members, or where its table would pass
+ * `ALIGNMENT_BOUND`. A token the replacer wrote at a text's end after her copy
+ * (`TargetToken.appended`), which copies nothing, may stand anywhere too, but only once the copy
+ * has a way without that: freeing a token only adds ways, which may withdraw an absence the
+ * other ways show, and must not show one where they find no way at all.
  *
  * Each other copy token copies an item of the replaced element, so this rests, as every reading
  * of the copy against the members does, on causal delivery and on the members holding every such
@@ -60,35 +62,45 @@ export function absentNodes(
     return member === WILDCARD || member === key;
   };
   const anyCollected = members.some(({ key }) => key === COLLECTED);
-  const free = new Uint8Array(n);
+  // held[i]: whether some member can hold copy token i.
+  const held = new Uint8Array(n);
+  let appended = false;
   for (let i = 0; i < n; i++) {
     const token = target[copy[i]];
-    let held = token.key !== WILDCARD && anyCollected;
-    for (let j = 0; j < m && !held; j++) held = holds(j, i);
-    free[i] = held && !token.appended ? 0 : 1;
+    let holder = token.key !== WILDCARD && anyCollected;
+    for (let j = 0; j < m && !holder; j++) holder = holds(j, i);
+    held[i] = holder ? 1 : 0;
+    appended ||= token.appended === true;
   }
-  // before[i * width + j]: whether the copy's first i tokens have a way into the first j members;
-  // after[i * width + j]: whether its tokens from i on have one into the members from j on.
-  const before = new Uint8Array((n + 1) * width).fill(1, 0, width);
-  for (let i = 1; i <= n; i++) {
-    for (let j = 0; j <= m; j++) {
-      const up = before[(i - 1) * width + j] === 1;
-      const way =
-        (free[i - 1] === 1 && up) ||
-        (j > 0 &&
-          (before[i * width + j - 1] === 1 ||
-            (collected(j - 1) && up) ||
-            (holds(j - 1, i - 1) && before[(i - 1) * width + j - 1] === 1)));
-      before[i * width + j] = way ? 1 : 0;
+  // before[i * width + j]: whether the copy's first i tokens have a way into the first j members,
+  // where a token stands free when `free` says so.
+  const waysBefore = (free: (i: number) => boolean): Uint8Array => {
+    const table = new Uint8Array((n + 1) * width).fill(1, 0, width);
+    for (let i = 1; i <= n; i++) {
+      for (let j = 0; j <= m; j++) {
+        const up = table[(i - 1) * width + j] === 1;
+        const way =
+          (free(i - 1) && up) ||
+          (j > 0 &&
+            (table[i * width + j - 1] === 1 ||
+              (collected(j - 1) && up) ||
+              (holds(j - 1, i - 1) && table[(i - 1) * width + j - 1] === 1)));
+        table[i * width + j] = way ? 1 : 0;
+      }
     }
-  }
-  if (before[n * width + m] === 0) return absent;
+    return table;
+  };
+  const strict = waysBefore((i) => held[i] === 0);
+  if (strict[n * width + m] === 0) return absent;
+  const isFree = (i: number): boolean => held[i] === 0 || target[copy[i]].appended === true;
+  const before = appended ? waysBefore(isFree) : strict;
+  // after[i * width + j]: whether the copy's tokens from i on have one into the members from j on.
   const after = new Uint8Array((n + 1) * width).fill(1, n * width);
   for (let i = n - 1; i >= 0; i--) {
     for (let j = m; j >= 0; j--) {
       const down = after[(i + 1) * width + j] === 1;
       const way =
-        (free[i] === 1 && down) ||
+        (isFree(i) && down) ||
         (j < m &&
           (after[i * width + j + 1] === 1 ||
             (collected(j) && down) ||

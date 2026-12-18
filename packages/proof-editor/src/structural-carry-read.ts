@@ -647,16 +647,13 @@ function writtenLater(transaction: Y.Transaction, { id, rightOrigin }: Y.Item): 
 }
 
 /**
- * Whether its writer wrote `item` at a text's end, after an item of her own that she did not write
- * right before it (`TargetToken.appended`).
+ * Whether its writer wrote `item` at a text's end after anything other than her own item right
+ * before its clock: another writer's item, or one of hers she did not write just before it
+ * (`TargetToken.appended`).
  */
 function writtenAtEnd({ id, origin, rightOrigin }: Y.Item): boolean {
-  return (
-    rightOrigin === null &&
-    origin !== null &&
-    origin.client === id.client &&
-    origin.clock !== id.clock - 1
-  );
+  if (rightOrigin !== null || origin === null) return false;
+  return origin.client !== id.client || origin.clock !== id.clock - 1;
 }
 
 /**
