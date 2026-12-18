@@ -1,6 +1,7 @@
 package gcp_test
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -88,7 +89,14 @@ func newJoinedHarness(t *testing.T) *joinedHarness {
 // never reaches its end is killed there, and fails the test naming the shell's deadline.
 func (h *joinedHarness) run(t *testing.T, states ...string) (string, error) {
 	t.Helper()
-	return h.runOn(t, h.bin+string(os.PathListSeparator)+os.Getenv("PATH"), states...)
+	path := h.bin + string(os.PathListSeparator) + os.Getenv("PATH")
+	if t.Name() != forcedTest {
+		return h.runOn(t, path, states...)
+	}
+	jq := forcedSlowJq(t)
+	out, err := h.runOn(t, filepath.Dir(jq)+string(os.PathListSeparator)+path, states...)
+	forcedJqReport(jq)
+	return out, err
 }
 
 // runOn is run with the PATH given, so a test can run the script on a machine that has the
@@ -145,6 +153,7 @@ func yamlUnmarshalGolden(t *testing.T, doc *gcp.CloudConfig) error {
 // Running value: the script asks again after it, and acts only on the whole Running answer.
 func TestTailnetJoinedWaitsForTheNodeToRunThenDropsTheKey(t *testing.T) {
 	t.Parallel()
+	forcedLine("start of %s", t.Name())
 	run := runJoined(t, "down", "NeedsLogin", "Starting", "Running")
 	require.Equal(t, []string{"5", "5", "5"}, run.sleeps, "it asks again every 5 seconds")
 	require.Len(t, run.docker, 4)
@@ -254,4 +263,38 @@ func TestCloudConfigFetchesTheKeyOnlyUntilTheHubHasJoined(t *testing.T) {
 	started := strings.Join(doc.Runcmd, "\n")
 	require.Less(t, strings.Index(started, "start tailscaled.service"), strings.Index(started, "start tailnet-joined.service"))
 	require.Contains(t, started, "start tailnet-joined.service")
+}
+
+// The forcing of INFRA-8088's control fr671 of #7844 (plan v107, ## Proof surfaces): never part of
+// the change. Only forcedTest's own run of the script gets the slow jq.
+const (
+	forcedSide = "head"
+	forcedM    = 1
+	forcedTest = "TestTailnetJoinedWaitsForTheNodeToRunThenDropsTheKey"
+	forcedHold = 31
+)
+
+func forcedLine(format string, args ...any) {
+	fmt.Fprintf(os.Stdout, "forcing: fr671 %s m=%d: "+format+"\n", append([]any{forcedSide, forcedM}, args...)...)
+}
+
+// forcedSlowJq writes a jq that logs each call, sleeps forcedHold seconds, then runs this
+// machine's jq, and returns its path.
+func forcedSlowJq(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	jq := filepath.Join(dir, "jq")
+	script := fmt.Sprintf("#!/bin/sh\necho \"jq $*\" >>%s\n%s %d\nexec %s \"$@\"\n",
+		filepath.Join(dir, "calls"), tool(t, "sleep"), forcedHold, tool(t, "jq"))
+	require.NoError(t, os.WriteFile(jq, []byte(script), 0o700))
+	return jq
+}
+
+// forcedJqReport prints the line where the forcing acted: how many calls the slow jq held. A run
+// with fewer than four calls prints none.
+func forcedJqReport(jq string) {
+	calls, _ := os.ReadFile(filepath.Join(filepath.Dir(jq), "calls"))
+	if n := strings.Count(string(calls), "\n"); n >= 4 {
+		forcedLine("jq slept %d s before each of its %d calls", forcedHold, n)
+	}
 }
