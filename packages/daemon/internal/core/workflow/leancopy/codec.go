@@ -499,10 +499,17 @@ func PutTask(w *leancodec.Writer, t workflow.Task) {
 	PutMergeForward(w, t.PullMergeForward)
 	w.Bool(t.PullMergedIntoIssueBase)
 	w.Bool(t.AgentHeldByChildren)
+	// The copy's Task.passedHeadOnMain, Task.pullRepo and Task.pullNumber (Mark p+21 to p+23; the one
+	// on-main fact, LEGION 2026-12-18 00:51Z, and the task's own pull request, LEGION 2026-12-18 01:51Z):
+	// the Go core's Task does not carry them yet, so the comparison writes them false and empty, and the
+	// copy's take_merge and tell_close_holds name an empty pull request where the Go names the event's.
+	w.Bool(false)
+	w.String("")
+	w.Int64(0)
 }
 
 func GetTask(r *leancodec.Reader) workflow.Task {
-	return workflow.Task{ID: r.String(), Line: leancodec.ReadList(r, GetLineStep), At: r.Int64(),
+	t := workflow.Task{ID: r.String(), Line: leancodec.ReadList(r, GetLineStep), At: r.Int64(),
 		State: workflow.TaskState(r.String()), Pass: r.Int64(), OwnersRetro: r.Bool(),
 		RetroHeldTold: leancodec.ReadList(r, (*leancodec.Reader).String),
 		Needs:         leancodec.ReadList(r, (*leancodec.Reader).String), PassedHead: r.String(), JoinedHead: r.String(),
@@ -510,6 +517,12 @@ func GetTask(r *leancodec.Reader) workflow.Task {
 		JoinUnqueued: r.Bool(),
 		PullState:    r.String(), PullHead: r.String(), PullMergeForward: GetMergeForward(r),
 		PullMergedIntoIssueBase: r.Bool(), AgentHeldByChildren: r.Bool()}
+	// The copy's Task.passedHeadOnMain, Task.pullRepo and Task.pullNumber, which the Go core's Task does not
+	// carry yet.
+	r.Bool()
+	r.String()
+	r.Int64()
+	return t
 }
 
 func MarkTask(at int64, t workflow.Task) workflow.Task {

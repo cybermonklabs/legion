@@ -25,8 +25,9 @@ which the move into the merge reads, is `m`'s own pull request #7 in the state i
   a read would find, so it moves as in `merged_lacking_moves`; the read of `h` is still asked first, as wherever the
   gate is read (LEGION 2026-12-15 22:33Z).
 - `merged_lacking_moves` meets the loader's contract (`MergedGate.GatePullLoaded`, LEGION 2026-12-17 05:01Z: a
-  `Settle` loads the own pull request of a task at its merge's gate). The same gate with no pull request loaded, the
-  contract broken, owes the merger instead: `Faults/MergedGateUnloaded.lean`'s `unloaded_owes_merger`.
+  `Settle` loads the own pull request of a task at its merge's gate). The same gate with no pull request loaded takes
+  the same merge, since the move reads `m`'s own pull request (LEGION 2026-12-18 01:51Z):
+  `Witnesses/MergedGateUnloaded.lean`'s `unloaded_takes_merge`.
 - `issue_base_passed_returns`: #9982's `c`, passed with its read lacking `a`, its pull request merged into another
   issue's branch: it does not stand as on main (v105), so the settle returns it, where `read_lacking_input_keeps_passed`
   leaves `c` whose pull request merged to main.
@@ -50,7 +51,7 @@ def mTask (inputs : List Input) (pull : String) (intoBase : Bool) : Task :=
   { (default : Task) with
     id := "m", «at» := 1, state := TaskRunning, wait := WaitAttestation, needs := ["a"], passedHead := "h",
     joinedHead := "h", joinedInputs := inputs, pullState := pull, pullHead := "h",
-    pullMergedIntoIssueBase := intoBase, line := [implStep, mergeStep] }
+    pullMergedIntoIssueBase := intoBase, pullRepo := "o/r", pullNumber := 7, line := [implStep, mergeStep] }
 
 /-- `m`'s own pull request #7 as the issue's. -/
 def mPull (pull : String) (intoBase : Bool) : PullRequest :=

@@ -226,6 +226,11 @@ structure Task where
   "a task whose work is already on main does not return: it merged by itself, or a person merged it outside Legion's
   merge"). The one fact `onMain` reads beside the task's own pull request. -/
   passedHeadOnMain : Bool := false
+  /-- The repository and number of the task's own pull request (the record's row of it, `PullRequestRowOfTask`): the
+  pull request a merge of this task takes, and whose close holds are told (LEGION's decision of 2026-12-18 01:51Z: the
+  move into a merge decides from, and names, the moving task's own pull request, never the event's). -/
+  pullRepo : String := ""
+  pullNumber : Int64 := 0
   deriving DecidableEq, Repr, Inhabited
 
 structure Run where
