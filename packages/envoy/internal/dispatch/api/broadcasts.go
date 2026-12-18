@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // A broadcast is one human's message to many sessions. It is a grouping over the targeted
@@ -50,7 +51,7 @@ import (
 
 // broadcastDeliveryWorkers is how many recipients are delivered to at once, once the create
 // request has already answered. Each worker takes a tracking context of its own
-// (store.ForConcurrentRead): the pool's one-connection guard is per context, so workers sharing
+// (poolguard.ForConcurrentRead): the pool's one-connection guard is per context, so workers sharing
 // one would both trip it and race on its flag. Four keeps a large send's wall time down without
 // holding more than four of the shared pool's connections for one broadcast.
 const broadcastDeliveryWorkers = 4
@@ -329,7 +330,7 @@ func (s *server) replayBroadcast(w http.ResponseWriter, r *http.Request, point b
 		return
 	}
 	ctx := r.Context()
-	read, err := s.readBroadcast(ctx, who, point.BroadcastID, wantsDisplayTrees(r))
+	read, err := s.readBroadcast(ctx, who, point.BroadcastID, wantsDisplayTrees(r), nil)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -593,7 +594,7 @@ func (s *server) writeBroadcast(
 // resumeOwedDeliveries), or a repeat under the send's key (sendOwedBroadcastRecipients), resumes
 // once the claim lease has passed.
 func (s *server) deliverBroadcast(ctx context.Context, sends []broadcastSend, delivery string, actor model.Actor) {
-	// A hold mark of this delivery's own (store.ForConcurrentWorker), as hardening: nothing sets
+	// A hold mark of this delivery's own (poolguard.ForConcurrentWorker), as hardening: nothing sets
 	// the request's mark during a delivery today. ctx is the request's, detached from its
 	// cancellation but not from its mark, and the request goroutine lives on past the hand-off -
 	// it writes its JSON, records the answer and releases the key (settleRequestKey,
@@ -601,11 +602,11 @@ func (s *server) deliverBroadcast(ctx context.Context, sends []broadcastSend, de
 	// never sets it; only Pool.Query, whose cursor holds its connection, and Pool.Begin do. Were
 	// that bookkeeping to move into a transaction, or a handler to read through Pool.Query after
 	// the hand-off, the shared mark would refuse a worker's ForConcurrentRead below
-	// (store.ErrNestedAcquire) and leave that recipient's send to the delivery sweep. Both callers
+	// (poolguard.ErrNestedAcquire) and leave that recipient's send to the delivery sweep. Both callers
 	// hand the delivery over with no connection of their own held - the create's transaction
 	// committed before it detached, and a repeat's reads are closed before it resumes anyone -
 	// which is what a mark of its own needs.
-	ctx = store.ForConcurrentWorker(ctx)
+	ctx = poolguard.ForConcurrentWorker(ctx)
 	workers := min(broadcastDeliveryWorkers, len(sends))
 	pending := make(chan broadcastSend)
 	var wait sync.WaitGroup
@@ -615,9 +616,9 @@ func (s *server) deliverBroadcast(ctx context.Context, sends []broadcastSend, de
 			defer wait.Done()
 			for send := range pending {
 				// A mark of this worker's own: workers sharing one would refuse each other a
-				// connection (store.ErrNestedAcquire), and nothing but this delivery's own
+				// connection (poolguard.ErrNestedAcquire), and nothing but this delivery's own
 				// workers holds the mark it runs on.
-				sending, err := store.ForConcurrentRead(ctx)
+				sending, err := poolguard.ForConcurrentRead(ctx)
 				if err != nil {
 					slog.Error("dispatch: broadcast delivery",
 						"message", send.message.ID, "target", messageTarget(send.message.Target), "error", err)
@@ -754,7 +755,7 @@ func (s *server) getBroadcast(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, apicode.BroadcastNotFound, "broadcast not found")
 		return
 	}
-	read, err := s.readBroadcast(r.Context(), who, id, wantsDisplayTrees(r))
+	read, err := s.readBroadcast(r.Context(), who, id, wantsDisplayTrees(r), &who)
 	if errors.Is(err, pgx.ErrNoRows) {
 		writeError(w, r, apicode.BroadcastNotFound, "broadcast not found")
 		return
@@ -768,7 +769,11 @@ func (s *server) getBroadcast(w http.ResponseWriter, r *http.Request) {
 
 // readBroadcast reads one broadcast with every recipient's state, as GET /api/v1/broadcasts/{id}
 // and GET /api/v2/broadcasts/{id} answer it to who (getBroadcast); an unknown id is pgx.ErrNoRows.
-func (s *server) readBroadcast(ctx context.Context, who model.Actor, id string, trees bool) (broadcastRead, error) {
+// Each reply's block is read for who. Where scopeFor is not nil, as those reads pass who, each
+// message also names the document its body resolves against for scopeFor
+// (loadMessageReplyChains); the answer of a keyed send's repeat (replayBroadcast) passes nil and
+// names none, as the send's own answer does.
+func (s *server) readBroadcast(ctx context.Context, who model.Actor, id string, trees bool, scopeFor *model.Actor) (broadcastRead, error) {
 	var read broadcastRead
 	var author []byte
 	if err := s.deps.Store.Pool.QueryRow(ctx, `
@@ -784,7 +789,7 @@ func (s *server) readBroadcast(ctx context.Context, who model.Actor, id string, 
 	// rest of the request.
 	reader := s.readDisplayTrees(ctx, trees)
 	read.attachTrees(reader)
-	recipients, err := s.loadBroadcastRecipients(ctx, who, read.ID, reader)
+	recipients, err := s.loadBroadcastRecipients(ctx, who, read.ID, reader, scopeFor)
 	if err != nil {
 		return broadcastRead{}, err
 	}
@@ -794,11 +799,12 @@ func (s *server) readBroadcast(ctx context.Context, who model.Actor, id string, 
 }
 
 // loadBroadcastRecipients reads every message the broadcast sent in the sender's requested
-// order, each reply's block read for who. Messages created before positions existed, or by an
-// old server during a rolling deploy, have no position; their request order was never stored, so
-// they retain the created_at and id fallback order. created_at cannot order one current broadcast
-// because all of its rows share the one transaction's now().
-func (s *server) loadBroadcastRecipients(ctx context.Context, who model.Actor, broadcastID string, reader *displayTreeReader) ([]broadcastRecipient, error) {
+// order, each reply's block read for who, and where scopeFor is not nil each message's documents
+// for scopeFor. Messages created before positions existed, or by an old server during a rolling
+// deploy, have no position; their request order was never stored, so they retain the created_at
+// and id fallback order. created_at cannot order one current broadcast because all of its rows
+// share the one transaction's now().
+func (s *server) loadBroadcastRecipients(ctx context.Context, who model.Actor, broadcastID string, reader *displayTreeReader, scopeFor *model.Actor) ([]broadcastRecipient, error) {
 	rows, err := s.deps.Store.Pool.Query(ctx, `
 		select `+messageColumns+`
 		from messages
@@ -829,12 +835,15 @@ func (s *server) loadBroadcastRecipients(ctx context.Context, who model.Actor, b
 	if err != nil {
 		return nil, err
 	}
-	replies, err := s.loadMessageReplyChains(ctx, s.deps.Store.Pool, ids)
+	replies, scopes, err := s.loadMessageReplyChains(ctx, s.deps.Store.Pool, ids, scopeFor)
 	if err != nil {
 		return nil, err
 	}
 	if err := hydrateThreadReplyBlocks(ctx, s.deps.Store.Pool, who, messages, replies); err != nil {
 		return nil, err
+	}
+	if scopeFor != nil {
+		nameMessageScopes(messages, replies, scopes)
 	}
 	recipients := make([]broadcastRecipient, len(messages))
 	for index, message := range messages {

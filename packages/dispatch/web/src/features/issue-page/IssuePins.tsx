@@ -109,16 +109,22 @@ export function IssuePins({
   const events =
     fetchedEventPins.data === undefined ? logEvents : [...logEvents, ...fetchedEventPins.data];
   /** The record a pin names, as the read that holds it answered it: its text as stored, the
-   *  server's reading of it, and for a comment or a message its author's corrections of it
-   *  (`edited_at`, `deleted_at`, `deleted_by`), which its line is marked by. None where that read
-   *  has not answered or holds no such record, and for a handoff, whose words no read here
-   *  holds. */
+   *  server's reading of it, the document that read named for a `#id` in it, and for a comment
+   *  or a message its author's corrections of it (`edited_at`, `deleted_at`, `deleted_by`),
+   *  which its line is marked by. None where that read has not answered or holds no such
+   *  record, and for a handoff, whose words no read here holds. */
   const pinRecord = (kind: ConversationPinKind, id: string): PinnedRecord | undefined => {
     if (kind === "ask") {
       const ask = asks.data?.find((one) => one.id === id);
       return ask === undefined
         ? undefined
-        : { deleted: null, edited: null, text: ask.question, tree: ask.question_tree };
+        : {
+            deleted: null,
+            edited: null,
+            questionDocument: ask.question_document,
+            text: ask.question,
+            tree: ask.question_tree,
+          };
     }
     const post =
       kind === "comment"
@@ -133,6 +139,7 @@ export function IssuePins({
       : {
           deleted: postDeletion(post),
           edited: post.edited_at,
+          questionDocument: post.question_document,
           text: post.body,
           tree: post.body_tree,
         };
@@ -258,12 +265,14 @@ export function IssuePins({
   );
 }
 
-/** A pinned record's text as stored, the server's reading of it where the read sent one, and a
- *  comment's or a message's corrections: its delete and when it was last edited, none for an
+/** A pinned record's text as stored, the server's reading of it where the read sent one, the
+ *  document the read named for a `#id` in it (`question_document`, `TextSource.document`), and
+ *  a comment's or a message's corrections: its delete and when it was last edited, none for an
  *  ask. */
 interface PinnedRecord {
   readonly deleted: PostDeletion | null;
   readonly edited: string | null | undefined;
+  readonly questionDocument: string | null | undefined;
   readonly text: string;
   readonly tree: DisplayTree | undefined;
 }
@@ -271,10 +280,11 @@ interface PinnedRecord {
 /** A pin's line: its record's one line, as the outline draws a node's (`node-line.tsx`'s
  *  `useNodeLine`) - its first line, projected from the server's reading of its text where the
  *  read sent one and from its text as stored otherwise, each reference in it read as its
- *  target's name, and cut by R1's first-line rule - with the record as the source its references
- *  are read against. Nothing of it until the projection has answered, and the page's word for
- *  the pin's kind where the line holds no words. A pin no read holds the record of is drawn by
- *  `IssuePins` itself, so the projection runs only for a record there is. */
+ *  target's name, and cut by R1's first-line rule. Of the record's source the line reads only
+ *  the issue the record is on (`source.issue`), which each role in it is read by. Nothing of it
+ *  until the projection has answered, and the page's word for the pin's kind where the line
+ *  holds no words. A pin no read holds the record of is drawn by `IssuePins` itself, so the
+ *  projection runs only for a record there is. */
 function PinLine({
   id,
   issueKey,
@@ -289,7 +299,7 @@ function PinLine({
   const { line, reads } = useNodeLine(
     {
       id,
-      source: textSourceOf(textSourceKind(kind), id, issueKey),
+      source: textSourceOf(textSourceKind(kind), id, issueKey, record.questionDocument),
       text: record.text,
       tree: record.tree,
       type: kind,

@@ -43,6 +43,7 @@ import {
   createApiClient,
   NetworkError,
   REQUEST_DEADLINE_MS,
+  type ReferenceSourceKind,
   requestTimeoutMessage,
 } from "../../api/client";
 import { inboxQuery } from "../../api/queries";
@@ -66,6 +67,7 @@ import { useAgentRegistry } from "../refs/agent-registry";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { mentionOptions, stoppedRoleOptions } from "../refs/party-options";
+import { REF_PICKER_COMMENT_STOPPED_ROLE } from "../refs/ref-picker";
 import { settleRefPickerSearch } from "../refs/ref-picker-fixture";
 import { recordedRoles, roleHolders } from "../refs/role-holders";
 import { WHOLE_TEXT } from "../refs/task-comments";
@@ -644,7 +646,7 @@ test("a draft's bare key and #id get the titled pills a reader of the stored tex
         <MarkdownBody
           taskComments={WHOLE_TEXT}
           markdown={text}
-          source={{ id: "comment-1", issue: "CORE-1", kind: "comment" }}
+          source={{ document: "spec-1", id: "comment-1", issue: "CORE-1", kind: "comment" }}
         />
       </QueryClientProvider>
     </MemoryRouter>
@@ -677,47 +679,71 @@ test("a draft's bare key and #id get the titled pills a reader of the stored tex
 
 // The record the write will have decides which question map a draft's `#id` reads, and nothing
 // else does (`draftSource`): a reply to a comment on an issue is in its parent's scope, so its
-// `#q2` gets the pill that scope declares, never the one the issue's spec would. The reply's
-// source names its document, `notes-1`, whose map the draft then reads (`useQuestionMap`).
-test("a reply's #id gets the pill its parent comment's scope declares, not the spec's", async () => {
-  const user = userEvent.setup();
-  const getReferenceQuestions = spyOn(api, "getReferenceQuestions").mockImplementation(
-    async (kind, id) =>
-      (kind === "comment" && id === "comment-9") || (kind === "artifact" && id === "notes-1")
-        ? {
-            document: "notes-1",
-            questions: [{ ask: "ask-2", block_id: "q2", reference: "dispatch://CORE-1/ask/ask-2" }],
-          }
-        : {
-            document: "spec-1",
-            questions: [{ ask: "ask-3", block_id: "q2", reference: "dispatch://CORE-1/ask/ask-3" }],
-          }
-  );
-  const getAsk = spyOn(api, "getAsk").mockImplementation((id) => Promise.resolve(askRead(id)));
-  const { view } = renderComposer({
-    replyTo: { actor: plannerAuthor, excerpt: "Question", id: "comment-9" },
-  });
-
-  try {
-    const field = screen.getByLabelText("Comment");
-    await user.click(field);
-    await user.paste("See #q2 here.");
-    const pills = await screen.findByRole("region", { name: "References" });
-    await waitFor(() =>
-      expect(pillsDrawn(pills)).toEqual([
-        { href: "/issues/CORE-1/asks/ask-2", name: "Which way round?" },
-      ])
-    );
-    expect(getReferenceQuestions.mock.calls).toEqual([
+// `#q2` gets the pill that scope declares, never the one the issue's spec would. Where the host's
+// read of the parent named its document (`ReplyTarget.questionDocument`), `notes-1`, the draft
+// reads that document's map alone; a parent no read named - a send kept before the field - is
+// first read for its own binding, which names the same document (`useQuestionMap`).
+for (const row of [
+  {
+    calls: [["artifact", "notes-1"]] as [ReferenceSourceKind, string][],
+    named: "notes-1" as string | undefined,
+    title: "a reply's #id gets the pill its named parent scope declares, not the spec's",
+  },
+  {
+    calls: [
       ["comment", "comment-9"],
       ["artifact", "notes-1"],
-    ]);
-  } finally {
-    view.unmount();
-    getReferenceQuestions.mockRestore();
-    getAsk.mockRestore();
-  }
-});
+    ] as [ReferenceSourceKind, string][],
+    named: undefined,
+    title: "a reply's #id under a parent no read named reads the parent's binding, then its map",
+  },
+]) {
+  test(row.title, async () => {
+    const user = userEvent.setup();
+    const getReferenceQuestions = spyOn(api, "getReferenceQuestions").mockImplementation(
+      async (kind, id) =>
+        (kind === "comment" && id === "comment-9") || (kind === "artifact" && id === "notes-1")
+          ? {
+              document: "notes-1",
+              questions: [
+                { ask: "ask-2", block_id: "q2", reference: "dispatch://CORE-1/ask/ask-2" },
+              ],
+            }
+          : {
+              document: "spec-1",
+              questions: [
+                { ask: "ask-3", block_id: "q2", reference: "dispatch://CORE-1/ask/ask-3" },
+              ],
+            }
+    );
+    const getAsk = spyOn(api, "getAsk").mockImplementation((id) => Promise.resolve(askRead(id)));
+    const { view } = renderComposer({
+      replyTo: {
+        actor: plannerAuthor,
+        excerpt: "Question",
+        id: "comment-9",
+        ...(row.named === undefined ? {} : { questionDocument: row.named }),
+      },
+    });
+
+    try {
+      const field = screen.getByLabelText("Comment");
+      await user.click(field);
+      await user.paste("See #q2 here.");
+      const pills = await screen.findByRole("region", { name: "References" });
+      await waitFor(() =>
+        expect(pillsDrawn(pills)).toEqual([
+          { href: "/issues/CORE-1/asks/ask-2", name: "Which way round?" },
+        ])
+      );
+      expect(getReferenceQuestions.mock.calls).toEqual(row.calls);
+    } finally {
+      view.unmount();
+      getReferenceQuestions.mockRestore();
+      getAsk.mockRestore();
+    }
+  });
+}
 
 /** The links of this dashboard a rendered body draws, by what each reads as and the page it
  *  opens. A link whose words are partly formatted is drawn as one anchor for each stretch of
@@ -751,7 +777,7 @@ async function expectPillsAsStored(
         <MarkdownBody
           taskComments={WHOLE_TEXT}
           markdown={text}
-          source={{ id: "comment-1", issue: "CORE-1", kind: "comment" }}
+          source={{ document: "spec-1", id: "comment-1", issue: "CORE-1", kind: "comment" }}
         />
       </QueryClientProvider>
     </MemoryRouter>
@@ -2344,6 +2370,110 @@ test("stopped role options leave out held roles and name each role once", () => 
     ["role:legion-p-core-1-reviewer", "new-reviewer"],
   ]);
 });
+
+/** The detail the picker draws on the stopped reviewer's row in a composer of CORE-1 drawn with
+ *  `options`, opened at the end of its field named `label`: the issue's collaborators record the
+ *  reviewer, and no live agent holds its role. An edit's field takes its words once the editor has
+ *  read the comment's body, so the picker is opened after that read. */
+async function stoppedReviewerDetail(options: ComposerOptions, label: string): Promise<string> {
+  const user = userEvent.setup();
+  const listAgents = spyOn(api, "listAgents").mockResolvedValue([]);
+  const getCommentBody = spyOn(api, "getCommentBody").mockResolvedValue(bodyRead("Original"));
+  collaboratorsRead.mockResolvedValue(
+    issueCollaborators({ agents: collaboratorsAnswer.agents ?? [] })
+  );
+  const { view } = renderComposer(options);
+
+  try {
+    const field = screen.getByLabelText<HTMLTextAreaElement>(label);
+    await waitFor(() => expect(field.readOnly).toBe(false));
+    await user.click(field);
+    await user.keyboard("{End}");
+    await user.paste(" @");
+    const reviewer = await screen.findByRole("option", { name: /legion-p-core-1-reviewer/ });
+    expect(collaboratorsRead).toHaveBeenCalledWith("CORE-1");
+    return reviewer.textContent ?? "";
+  } finally {
+    view.unmount();
+    listAgents.mockRestore();
+    getCommentBody.mockRestore();
+  }
+}
+
+/** A message of CORE-1 the planner wrote, which a reply answers: in a thread aimed at a session
+ *  (`thread`), or in one aimed at nobody. */
+function plannersMessage(thread?: ReplyTarget["thread"]): NonNullable<ComposerOptions["replyTo"]> {
+  return {
+    actor: plannerAuthor,
+    excerpt: "Status?",
+    id: "message-9",
+    parentKind: "message",
+    ...(thread === undefined ? {} : { thread }),
+  };
+}
+
+// Each write of an issue's composer says of a role nobody holds what that write does with its
+// mention. A comment of the issue keeps its mention of the issue's own role for the role's next
+// session within the listener's hour (`keptForIssueRole` in the Go API), and so do a reply to a
+// comment and a suggestion's reason, which are comments of the issue. A reply to a message is a
+// message, which reaches its one target alone (`messages.go`); an ask keeps its mentions as
+// references and delivers to nobody (`asks.go`); an edit of a comment changes its words and
+// delivers nothing (`editCommentAs`); and a suggestion's replacement is words for the document,
+// whose parties nobody is told (its writing row delivers nothing). So those say `not told`, the
+// words a message box says (`pickerWordsFor`, which the field applies to its writing row).
+for (const [write, options, label, words] of [
+  ["a comment of the issue", {}, "Comment", "kept"],
+  [
+    "a reply to a comment of the issue",
+    {
+      replyTo: { actor: plannerAuthor, excerpt: "Status?", id: "comment-9", parentKind: "comment" },
+    },
+    "Comment",
+    "kept",
+  ],
+  [
+    "a reply to a message in a thread aimed at a session",
+    { replyTo: plannersMessage({ delivery: "btw", target: "session:A" }) },
+    "Comment",
+    "not told",
+  ],
+  [
+    "a reply to a message in a thread aimed at nobody",
+    { replyTo: plannersMessage() },
+    "Comment",
+    "not told",
+  ],
+  ["an ask's Question", { kind: "ask" }, "Question", "not told"],
+  [
+    "an edit of a comment",
+    { edit: { body: "Original", id: "comment-1" } },
+    "Edit comment",
+    "not told",
+  ],
+  [
+    "a suggestion's Reason",
+    { anchor: { artifact: "artifact-1", mark_id: "mark-1", quote: "brown" }, kind: "suggestion" },
+    "Reason",
+    "kept",
+  ],
+  [
+    "a suggestion's Replacement",
+    { anchor: { artifact: "artifact-1", mark_id: "mark-1", quote: "brown" }, kind: "suggestion" },
+    "Replacement",
+    "not told",
+  ],
+] as const satisfies readonly (readonly [string, ComposerOptions, string, "kept" | "not told"])[]) {
+  test(`${write} says of a role nobody runs that a mention ${words === "kept" ? "waits for its next session" : "tells nobody"}`, async () => {
+    const detail = await stoppedReviewerDetail(options, label);
+    if (words === "kept") {
+      expect(detail).toContain(`reviewer · ${REF_PICKER_COMMENT_STOPPED_ROLE}`);
+      expect(detail).not.toContain("not told");
+    } else {
+      expect(detail).toContain("reviewer · not running, not told");
+      expect(detail).not.toContain(REF_PICKER_COMMENT_STOPPED_ROLE);
+    }
+  });
+}
 
 // A token the answer records only by replaced sessions - its newest one gone from the registry's
 // record - is offered where the answer names it, between the tokens around it, not after all of

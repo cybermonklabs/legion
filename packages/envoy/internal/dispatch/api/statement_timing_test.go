@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/benchtime"
 	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -65,10 +66,11 @@ const (
 //     is measured. The newest event and the backlog move are gated on their top plan node's shared
 //     buffers too, for the reason given where each is measured.
 //
-//   - Protocol 2, one side alone: listIssueAsksQueryAll, listIssueRootMessagesQuery and
-//     listArtifactAsksQueryOpen. This release edits the two ask statements only to read each
-//     ask's answer state off its node (asks.NodeAnswerColumn), and listArtifactAsksQueryOpen also to
-//     pick its open asks by that state (asks.NodeStateOf); their gain is
+//   - Protocol 2, one side alone: readerIssueAsksQueryAll, listIssueRootMessagesQuery and
+//     readerArtifactAsksQueryOpen. This release edits the two ask statements only to read each
+//     ask's answer state off its node (asks.NodeAnswerColumn), and readerArtifactAsksQueryOpen
+//     also to pick its open asks by that state (asks.NodeStateOf); both, the lists the routes run,
+//     also name each ask's scope for a reader who proves no author. Their gain is
 //     asks_issue_key (20261101182426) and messages_issue_roots (20261101182433), and for the
 //     artifact list the drop of asks_open_artifact (20261101182440), whose before side needs
 //     that index present. No one schema holds both sides of those, so each is measured alone,
@@ -134,12 +136,12 @@ func TestStatementTimings(t *testing.T) {
 	if !thisReleasesSchema {
 		oneSide = runner.Before
 	}
-	oneSide(t, "listIssueAsksQueryAll",
-		benchtime.Statement{SQL: listIssueAsksQueryAll, Args: []any{subjects.Issue}})
+	oneSide(t, "readerIssueAsksQueryAll",
+		benchtime.Statement{SQL: readerIssueAsksQueryAll, Args: []any{subjects.Issue, refs.VisibilityArg(everyReader)}})
 	oneSide(t, "listIssueRootMessagesQuery",
 		benchtime.Statement{SQL: listIssueRootMessagesQuery, Args: []any{subjects.Issue}})
-	oneSide(t, "listArtifactAsksQueryOpen",
-		benchtime.Statement{SQL: listArtifactAsksQueryOpen, Args: []any{subjects.AnchoredDocument}})
+	oneSide(t, "readerArtifactAsksQueryOpen",
+		benchtime.Statement{SQL: readerArtifactAsksQueryOpen, Args: []any{subjects.AnchoredDocument, refs.VisibilityArg(everyReader)}})
 
 	// Search is measured on the middling word: a word in a handful of items ranks almost
 	// nothing, and the commonest word is a query nobody runs. The related-item check is measured
@@ -242,25 +244,36 @@ func TestStatementTimings(t *testing.T) {
 		return
 	}
 
-	// A search of the present sends two statements in one transaction:
+	// A search of the present sends three statements in one transaction:
 	// the bm25 read, over pgx's simple protocol with its values written into its text (readBM25),
-	// and then its statement, which takes the read's answer as arguments. So its side of each pair
-	// is that series (PairSeries), the read first and the statement after it, the statement bound
-	// to the read's answer on this database, read once here (bm25ReadAnswered). The read runs under
-	// searchBM25ReadPlanSettings, which beginSearchRead applies before a present search, and the
-	// page after searchBM25ReadPlanReset, which readBM25 sends after the read.
+	// the capped count (countBM25), and then its statement, which takes both answers as arguments.
+	// So its side of each pair is that series (PairSeries), the read, the count and the statement in
+	// turn, the statement bound to the read's and the count's answers on this database, read once
+	// here (bm25ReadAnswered). The read runs under what searchParameters.readScan adds for this
+	// scoped search of the present, the BM25 read's plan settings; the count after
+	// searchBM25ReadPlanReset, which readBM25 sends after the read, and under what
+	// searchParameters.countScan sets for this scoped search; and the page after searchCountWorkMemReset, at the
+	// server's work_mem. The before side, which counts inside its one statement, runs at the count's
+	// work_mem (countWorkMem), so the count compares under one setting and the after side's other
+	// statements have no more memory than the before side's.
 	database := benchtime.OpenStore(t, os.Getenv(benchtime.DatabaseURLEnv))
 	present := searchKinds(0).statements()
 	engine, err := readSearchEngine(context.Background(), database.Pool, afterParameters.text)
 	if err != nil {
 		t.Fatalf("read %q: %v", afterParameters.text, err)
 	}
+	if !afterParameters.namesProjects() {
+		t.Fatalf("the pairs measure a scoped search of the present, but afterParameters names no project")
+	}
+	countWorkMem := afterParameters.countScan()
 	read := benchtime.Statement{SQL: present.bm25Read, Args: searchBM25ReadArguments(afterParameters, engine, present.bm25ReadNames),
-		Setup: []string{searchBM25ReadPlanSettings}}
-	readReset := []string{searchBM25ReadPlanReset}
+		Setup: afterParameters.readScan(nil)}
+	count := benchtime.Statement{SQL: present.bm25Count, Args: searchBM25CountArguments(afterParameters, engine),
+		Setup: append([]string{searchBM25ReadPlanReset}, countWorkMem...)}
+	countReset := []string{searchCountWorkMemReset}
 	runner.PairSeries(t, "searchQuery, keywords only",
-		benchtime.Statement{SQL: mainSearchQuery, Args: searchArguments},
-		[]benchtime.Statement{read, {SQL: present.keyword, Setup: readReset,
+		benchtime.Statement{SQL: mainSearchQuery, Args: searchArguments, Setup: countWorkMem},
+		[]benchtime.Statement{read, count, {SQL: present.keyword, Setup: countReset,
 			Args: bm25ReadAnswered(t, context.Background(), database, afterParameters, afterSearchArguments)}})
 	// The before side is main's meaning statement at 497581c7 (mainAt4975SearchQueryMeaningScoped),
 	// written out whole, not the older main's frozen meaning text: this release moved meaning
@@ -273,14 +286,15 @@ func TestStatementTimings(t *testing.T) {
 	//
 	// Both sides are the scoped shape: afterSearchMeaningArguments binds the subject's project,
 	// and that is the statement search sends for one (runMeaningSearch, meaningProjectScope). Both
-	// run under meaningSetup, as every meaning statement does; the after side also applies the BM25
-	// plan settings before the read, as beginSearchRead does for a present search.
+	// run under meaningSetup, as every meaning statement does, and the before side at countWorkMem;
+	// the after side takes meaningSetup from searchParameters.readScan, as beginMeaningRead does for
+	// a scoped search of the present, and sets the count's work_mem around the count alone.
 	meaningRead := read
-	meaningRead.Setup = slices.Concat(meaningSetup, read.Setup)
+	meaningRead.Setup = afterParameters.readScan(meaningSetup)
 	runner.PairSeries(t, "searchQueryMeaning, main's at 497581c7",
 		benchtime.Statement{SQL: mainAt4975SearchQueryMeaningScoped, Args: mainAt4975Arguments(afterSearchMeaningArguments, true),
-			Setup: meaningSetup},
-		[]benchtime.Statement{meaningRead, {SQL: present.meaningScoped, Setup: readReset,
+			Setup: slices.Concat(meaningSetup, countWorkMem)},
+		[]benchtime.Statement{meaningRead, count, {SQL: present.meaningScoped, Setup: countReset,
 			Args: bm25ReadAnswered(t, context.Background(), database, afterParameters, afterSearchMeaningArguments)}})
 	// relatedKeywordQuery and relatedMeaningQuery are gated on the document arm they share
 	// rather than on either whole statement. The arm is the piece whose text differs, and it is

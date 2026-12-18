@@ -11,7 +11,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/projectowners"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // buildAppContext answers closeWatch, the end of the CI verify requests watch of the CI reconcile
@@ -30,7 +31,7 @@ func (startup *startupState) buildAppContext() (closeWatch func(), ok bool) {
 	// over. With the setting off it reads and writes nothing. A stop during the wait is a clean stop,
 	// as one during the registry's admission wait in serve is; a step that fails ends the boot with
 	// no record, and the next boot plans again from what stands.
-	parentStatusRule, err := api.RunParentStatusFixAtBoot(store.WithTransactionTracking(ctx),
+	parentStatusRule, err := api.RunParentStatusFixAtBoot(poolguard.WithTransactionTracking(ctx),
 		api.Deps{Store: database, Docs: documentService, Events: broker}, parentStatusFixLeases, boot.ParentStatusRule)
 	if err != nil {
 		if ctx.Err() != nil && errors.Is(err, context.Canceled) {
@@ -47,7 +48,7 @@ func (startup *startupState) buildAppContext() (closeWatch func(), ok bool) {
 	// lock (restoreDecidedWordings, which main runs before this stage, and the parent status fix
 	// just before it), and before the outbox, every loop and the listen, so the server serves no
 	// project without an owner.
-	if err := store.EnsureProjectOwners(store.WithTransactionTracking(ctx), database.Pool, boot.ProjectOwnerFallback, giveOwnerlessProject); err != nil {
+	if err := projectowners.EnsureProjectOwners(poolguard.WithTransactionTracking(ctx), database.Pool, boot.ProjectOwnerFallback, giveOwnerlessProject); err != nil {
 		slog.Error("dispatch: give every project an owner", "error", err)
 		os.Exit(1)
 	}
@@ -82,14 +83,16 @@ func (startup *startupState) buildAppContext() (closeWatch func(), ok bool) {
 		os.Exit(1)
 	}
 	// The process's two readers of the listener's CI record bucket (ciRecordReaders), one each:
-	// the merge window reconcile's, which startGitHubLoops gives the reconcile and which reads the
-	// one key a head's identity builds, and the check states settler's, which the API's
-	// dependencies carry (api.Deps.CIRecords) and which reads a head under every case spelling of
-	// its repository's name. With NATS off the settler has no reader, and each check a CI job
-	// proves reads unknown for read_failed.
+	// the merge window reconcile's, which startGitHubLoops gives the reconcile, and which the API's
+	// CI verification read shares (api.Deps.CIStamps, through ciRecordStamps), reads the one key a
+	// head's identity builds, and the check states settler's, which the API's dependencies carry
+	// (api.Deps.CIRecords) and which reads a head under every case spelling of its repository's
+	// name. With NATS off neither route has a reader: each check a CI job proves reads unknown for
+	// read_failed, and the CI verification read fails.
 	windowRecords, settlerRecords := ciRecordReaders(natsClient)
 	if natsClient != nil {
 		built.CIRecords = settlerRecords
+		built.CIStamps = ciRecordStamps{records: windowRecords}
 		// With NATS on and no CI reconcile pass (no App private key), no pass reads a current
 		// head again once its record expires, so the settler wakes itself at that expiry and
 		// publishes the head's state from what the bucket then holds.

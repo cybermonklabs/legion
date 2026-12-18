@@ -89,9 +89,9 @@ func startHelper(dir string) (*exec.Cmd, *rpc.Client, error) {
 	return helper, jsonrpc.NewClient(pipes{stdout, stdin}), nil
 }
 
-// callStart calls Helper.Start on client, for a 2.15.3 server logging in dir.
+// callStart calls Helper.Start on client, for a 2.15.4 server logging in dir.
 func callStart(client *rpc.Client, dir string) error {
-	return client.Call("Helper.Start", StartArgs{Release: "2.15.3", Log: filepath.Join(dir, "nats.log")}, &StartReply{})
+	return client.Call("Helper.Start", StartArgs{Release: "2.15.4", Log: filepath.Join(dir, "nats.log")}, &StartReply{})
 }
 
 // runParent is a test binary that starts a helper, records its process id in dir/helper.pid, and
@@ -289,7 +289,7 @@ func TestALateStartWhoseRemovalFailsFailsTheEnd(t *testing.T) {
 		return StartReply{Container: "late"}, term.terminate, nil
 	}}
 	started := make(chan error, 1)
-	go func() { started <- h.Start(StartArgs{Release: "2.15.3", Log: log}, &StartReply{}) }()
+	go func() { started <- h.Start(StartArgs{Release: "2.15.4", Log: log}, &StartReply{}) }()
 	<-entered
 	ended := make(chan error, 1)
 	go func() { ended <- h.removeAll() }()

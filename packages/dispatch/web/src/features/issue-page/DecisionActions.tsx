@@ -10,7 +10,7 @@ import {
   useState,
 } from "react";
 import { api } from "../../api/client";
-import type { Artifact, DecisionEntry, DisplayTree, IssueDecisions } from "../../api/types";
+import type { Artifact, DecisionEntry, DisplayTree } from "../../api/types";
 import { heldPress } from "../../components/held-press";
 import { useTooltips } from "../../components/tooltips";
 import {
@@ -33,11 +33,11 @@ import { MentionField, type MentionFieldHandle } from "../conversation/MentionFi
 import {
   anchorBlock,
   anchorQuote,
+  applyDecisionKeep,
   changeSubject,
   changeWordsOf,
   changeWrite,
   decisionBlockId,
-  keptDecisions,
 } from "../decision-card/change-anchor";
 import {
   fieldAfterChangeError,
@@ -50,7 +50,7 @@ import { useDecisionHeadingWords } from "../issue/decision-heading";
 import { usePlainHeadline } from "../refs/plain-text";
 import { EVENT_FRESH } from "../refs/reference-target";
 import { EMPTY_CUT } from "../refs/task-comments";
-import { type TextSource, textSourceOf } from "../refs/text-references";
+import { documentSourceOf, type TextSource } from "../refs/text-references";
 import { SendInterruptedError, SendStoppedError } from "../writes/keyed-write";
 import { refusedRetryNote, useKeyedWrite } from "../writes/useKeyedWrite";
 import { DISCARD_LABEL } from "../writes/write-words";
@@ -227,10 +227,7 @@ function DecisionControls({
   // block a Change is anchored to, and its words, which the write anchors to.
   const block = useMemo(() => anchorBlock(decision), [decision]);
   const quote = useMemo(() => anchorQuote(decision), [decision]);
-  const source = useMemo(
-    () => textSourceOf("artifact", documentId, issueKey),
-    [documentId, issueKey]
-  );
+  const source = useMemo(() => documentSourceOf(documentId, issueKey), [documentId, issueKey]);
   // The heading as plain words, which Keep and Change are named after: a write's label and a
   // form's name hold no markup (the reading list's `decision-heading-words`).
   const { reads, words: name } = useDecisionHeadingWords(decision, source);
@@ -247,14 +244,7 @@ function DecisionControls({
       // The tree notes the node before the answer is drawn (`own-act.ts`).
       noteOwnAct(decision.ref);
       const decisionsKey = issueDecisionsQuery(issueKey, true).queryKey;
-      if (kept === null) {
-        void queryClient.invalidateQueries({ exact: true, queryKey: decisionsKey });
-        return;
-      }
-      // The Keep is of the text this node showed, which the server took (`keptDecisions`).
-      queryClient.setQueryData<IssueDecisions>(decisionsKey, (view) =>
-        keptDecisions(view, kept, decision)
-      );
+      applyDecisionKeep(queryClient, decisionsKey, kept, decision);
     },
   });
   // The decision's one Change write: a comment of the issue, anchored to the decision's own

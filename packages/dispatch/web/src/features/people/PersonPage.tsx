@@ -110,11 +110,12 @@ export function PersonPage(): ReactNode {
                     // conversation, so a role reference in its line is read by that issue.
                     // An address of the new issue page alone, which no row's link is, names no
                     // issue here, as on `main` (`unknownToShell`).
-                    unknownToShell(row.href) ? undefined : parseIssuePath(row.href)?.key
+                    unknownToShell(row.href) ? undefined : parseIssuePath(row.href)?.key,
+                    row.question_document
                   )}
                   surface="person-node-title"
                   tree={row.title_tree}
-                  wholeText
+                  wholeText={!row.title_piece}
                 />
                 <Link
                   className={`mt-2 inline-block min-h-11 py-2 text-sm ${linkText} ${linkHoverText}`}

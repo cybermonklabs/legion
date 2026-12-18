@@ -1466,13 +1466,14 @@ func (c *Client) RateBucket(installationID int64, resource string, bucket github
 }
 
 // OwnCalls is installation id's own calls on each of its two counters, REST core and GraphQL, by
-// caller kind, since each counter's last reset, and the GraphQL points those GraphQL calls cost by
-// caller kind, all three read at once (githubrate.Counter.OwnWithPoints): the calls of every
-// client that counts on this client's Counter, which in Dispatch is the whole process's. All three
-// are empty, never nil, for a client built without one (WithRateCounter).
-func (c *Client) OwnCalls(installationID int64) (core, graphql, points map[string]int) {
+// caller kind, since each counter's last reset, and the GraphQL points those GraphQL calls measured
+// and the bound of the points it could not measure, each by caller kind, all four read at once
+// (githubrate.Counter.OwnWithPoints): the calls of every client that counts on this client's
+// Counter, which in Dispatch is the whole process's. All four are empty, never nil, for a client
+// built without one (WithRateCounter).
+func (c *Client) OwnCalls(installationID int64) (core, graphql, points, bound map[string]int) {
 	if c == nil || c.rate == nil {
-		return map[string]int{}, map[string]int{}, map[string]int{}
+		return map[string]int{}, map[string]int{}, map[string]int{}, map[string]int{}
 	}
 	return c.rate.OwnWithPoints(strconv.FormatInt(installationID, 10))
 }

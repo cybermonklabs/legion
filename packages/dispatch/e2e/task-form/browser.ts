@@ -1,6 +1,7 @@
 /** Reads of the live and read-only editors used by the task-form rows. */
 import { fixture } from "../../web/src/__tests__/pmdoc-fixtures";
 import { createPriority } from "../api";
+import { keptRewrites } from "../kept-assets";
 import { expect, type Locator, type Page, type Route } from "../test";
 import { keepDocumentView } from "../unread-caret";
 import { type Entry, type Node, walk } from "./readings";
@@ -15,9 +16,20 @@ export async function editorTree(page: Page): Promise<Node> {
   });
 }
 
+/** Each script a task-form page asks for, with its setMarkdown call sites sent through the
+ *  `__taskFormMarkdown` getter: an `/assets/` chunk once for the whole worker (`keptRewrites`). */
+const markedChunk = keptRewrites((source) => {
+  let sites = 0;
+  const code = source.replace(/\.setMarkdown\(/g, () => {
+    sites++;
+    return '["__taskFormMarkdown"](';
+  });
+  return { code, sites };
+});
+
 /** Capture the receiver of an actual setMarkdown call without replacing the parser or its result.
  *  Dispose of the chunk rewrite route once the page has retained that receiver. */
-async function keepMarkdownHandle(
+export async function keepMarkdownHandle(
   page: Page
 ): Promise<{ sites: () => number; dispose: () => Promise<void> }> {
   let sites = 0;
@@ -32,16 +44,9 @@ async function keepMarkdownHandle(
   });
   const pattern = /\.js(\?|$)/;
   const rewrite = async (route: Route): Promise<void> => {
-    const response = await route.fetch();
-    const source = await response.text();
-    const body = source.replace(/\.setMarkdown\(/g, () => {
-      sites++;
-      return '["__taskFormMarkdown"](';
-    });
-    const headers = { ...response.headers() };
-    delete headers["content-encoding"];
-    delete headers["content-length"];
-    await route.fulfill({ body, headers, status: response.status() });
+    const chunk = await markedChunk(route);
+    sites += chunk.sites;
+    await route.fulfill(chunk.answer);
   };
   await page.route(pattern, rewrite);
   return { dispose: () => page.unroute(pattern, rewrite), sites: () => sites };

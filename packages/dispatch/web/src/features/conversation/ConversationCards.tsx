@@ -172,6 +172,7 @@ function replyTargetFor(
     excerptTree: message.body_tree,
     id: message.id,
     parentKind: "message",
+    questionDocument: message.question_document,
     to: buildIssuePath({ id: message.id, key: issueKey, kind: "message" }),
     ...(thread === undefined ? {} : { thread }),
   };
@@ -239,7 +240,7 @@ function ConversationReply({
             taskComments={WHOLE_TEXT}
             deleted={postDeletion(reply)}
             markdown={reply.body}
-            source={textSourceOf("message", reply.id, issueKey)}
+            source={textSourceOf("message", reply.id, issueKey, reply.question_document)}
             surface="conversation-reply"
             tree={reply.body_tree}
             wholeText
@@ -268,7 +269,7 @@ function ConversationReply({
         edited: parent?.edited_at,
         excerpt: parent?.body ?? "",
         excerptTree: parent?.body_tree,
-        source: textSourceOf("message", parent?.id, issueKey),
+        source: textSourceOf("message", parent?.id, issueKey, parent?.question_document),
         to:
           reply.in_reply_to === null
             ? undefined
@@ -409,7 +410,7 @@ function MessageTurnText({
   onQuoteReply: QuoteReply | undefined;
 }): ReactNode {
   const deleted = postDeletion(item.root);
-  const source = textSourceOf("message", item.root.id, issueKey);
+  const source = textSourceOf("message", item.root.id, issueKey, item.root.question_document);
   return (
     <QuotableText
       onQuote={
@@ -533,6 +534,7 @@ function commentReplyTarget(
     id: comment.id,
     mentions,
     parentKind: "comment",
+    questionDocument: comment.question_document,
     to: buildIssuePath({ id: comment.id, key: issueKey, kind: "comment" }),
   };
 }
