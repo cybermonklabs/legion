@@ -51,9 +51,14 @@ import (
 //     open with a head_sha or head_branch that matches the check", GitHub's REST description of
 //     check-run.pull_requests; on cybermonklabs/legion the check runs of merged #10019's head list
 //     none, those of open #10024's head list #10024), so pull_requests is empty and the check
-//     suite's head_branch is #a's branch. The plan (INFRA-3663 W2-R1, D4) says the settlement
-//     handler "covers a run that ends, or is rerun, after the merge": acme-lint's row must move to
-//     the rerun's success (row-moves-to-rerun).
+//     suite's head_branch is #a's branch. The listener writes such a delivery onto every record it
+//     holds of that commit (INFRA-3663 W2-L, cistore's RecordHeld), which re-arms #a's record and
+//     settles it, and the settlement moves acme-lint's row to the rerun's success
+//     (row-moves-to-rerun).
+//   - unheld-commit: the same delivery at H3, a commit no pull request of the run heads, with the
+//     branch merged-head/c: the listener makes no record there (no-record-at-the-commit), since a
+//     record keyed by no pull request could never settle on a pull request's subject, and it
+//     settles nothing (no-settlement).
 //   - restart: Dispatch is stopped and started again on its database: every row reads as before
 //     (rows-survive-restart).
 //   - record-expired: the record of #a at H leaves the bucket at its age limit
@@ -63,7 +68,7 @@ import (
 const statesMergedHeadGroup = "merged-head-ci"
 
 // statesMergedHeadRows is the rows of the group, in the order a run makes them.
-var statesMergedHeadRows = []string{"merge-keeps", "redelivery", "unmerged-close", "rerun-after-merge", "rerun-as-github-sends", "restart", "record-expired"}
+var statesMergedHeadRows = []string{"merge-keeps", "redelivery", "unmerged-close", "rerun-after-merge", "rerun-as-github-sends", "unheld-commit", "restart", "record-expired"}
 
 // statesLintJob is the second CI job of merge-keeps, recorded under the second spelling.
 const statesLintJob = "acme-lint"
@@ -129,6 +134,7 @@ func (r *statesProof) mergedHeadCI() {
 		"unmerged-close":        func() { r.unmergedClose(m) },
 		"rerun-after-merge":     func() { r.rerunAfterMerge(m) },
 		"rerun-as-github-sends": func() { r.rerunAsGitHubSends(m) },
+		"unheld-commit":         func() { r.unheldCommit(m) },
 		"restart":               func() { r.keptAcrossRestart(m) },
 		"record-expired":        func() { r.keptPastRecord(m) },
 	}
@@ -368,6 +374,52 @@ func (r *statesProof) rerunAsGitHubSends(m *mergedHeadRun) {
 		}
 		time.Sleep(500 * time.Millisecond)
 	}
+}
+
+// unheldCommit is the row unheld-commit (the group's comment).
+func (r *statesProof) unheldCommit(m *mergedHeadRun) {
+	head := headCommit(r.cfg.Project+"-merged-head", "H3")
+	if keys := r.recordKeysAt(m.a.head); len(keys) == 0 {
+		r.fail("no-record-at-the-commit", "the CI record's bucket holds no key at H %.12s, so a reading of none at H3 would say nothing", m.a.head)
+	}
+	from := time.Now()
+	run := mergedHeadRunOf(statesCIJob, "completed", "success")
+	r.github.holds(head, run)
+	body := checkRunHook("completed", m.merged, head, run)
+	object := body["check_run"].(map[string]any)
+	object["pull_requests"] = []any{}
+	object["check_suite"] = map[string]any{"id": run.id + 1_000_000, "head_branch": "merged-head/c", "head_sha": head}
+	r.listener.post("check_run", body)
+	r.note("posted %s's run %d at H3 %.12s as GitHub sends a check run that names no pull request, its check suite's head_branch merged-head/c: no pull request of this run heads H3",
+		statesCIJob, run.id, head)
+	time.Sleep(statesHold)
+	if keys := r.recordKeysAt(head); len(keys) != 0 {
+		r.fail("no-record-at-the-commit", "the CI record's bucket holds %v at H3 %.12s, want no record: a delivery that names no pull request makes none",
+			keys, head)
+	}
+	settled := append(r.bus.settlementsOf(m.a.number, from), r.bus.settlementsOf(m.b.number, from)...)
+	if len(settled) != 0 {
+		r.fail("no-settlement", "the listener published %d settlements of #%d and #%d, the group's two pull requests, in the %s after the delivery at H3: %+v",
+			len(settled), m.a.number, m.b.number, statesHold, settled)
+	}
+	r.note("read back: %s after the delivery the CI record's bucket holds no key at H3, and the listener published no settlement of #%d or #%d",
+		statesHold, m.a.number, m.b.number)
+}
+
+// recordKeysAt is every key of the CI record's bucket that ends in head: each record of that
+// commit, under any spelling of the repository and any pull request.
+func (r *statesProof) recordKeysAt(head string) []string {
+	all, err := r.ciRecords.Keys()
+	if err != nil && !errors.Is(err, nats.ErrNoKeysFound) {
+		r.t.Fatalf("list the CI record's keys: %v", err)
+	}
+	var keys []string
+	for _, key := range all {
+		if strings.HasSuffix(key, head) {
+			keys = append(keys, key)
+		}
+	}
+	return keys
 }
 
 // keptAcrossRestart is the row restart (the group's comment).
