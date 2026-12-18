@@ -79,6 +79,7 @@ def tree_checks_targets():
             "gh-read.sh",
             "merge-group-entries.sh",
             "pr-title-check.sh",
+            "release-push.sh",
             "test-lib.sh",
         ],
     )
@@ -180,6 +181,7 @@ def tree_checks_targets():
         data = [
             "check-daemon-api-contract.sh",
             "fetch-main-history.sh",
+            "release-push.sh",
             "test-lib.sh",
         ],
     )
@@ -223,6 +225,7 @@ def tree_checks_targets():
         data = [
             "dispatch-modules-mode.sh",
             "fetch-main-history.sh",
+            "release-push.sh",
             "test-lib.sh",
         ],
     )

@@ -116,6 +116,7 @@ def github_targets():
             "find-pr-payload.sh",
             "gh-read.sh",
             "merge-group-entries.sh",
+            "release-push.sh",
             "test-lib.sh",
         ],
     )

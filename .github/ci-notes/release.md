@@ -224,7 +224,10 @@ So each job checks out the run's commit at depth 1 and runs `release-push.sh his
 command fetches, how it retries, and which steps then fetch an old file on demand
 ([release-envoy-listener.md](release-envoy-listener.md#why-the-release-jobs-fetch-only-the-runs-history-and-the-release-tags)).
 It is a command of release-push.sh rather than a script of its own because a job that holds a
-credential runs no script but release-push.sh (.github/scripts/check-release-credentials.sh).
+credential runs no script but release-push.sh (.github/scripts/check-release-credentials.sh). The
+CI jobs that read history run the same command as `history --main-tip legion-envoy-v` through
+.github/scripts/fetch-main-history.sh, which 35 files of the repository name, so one retry loop
+serves them all.
 The publish jobs fetch the history too, though no step of theirs reads an old commit's files on
 purpose, so that `release-push.sh tag`'s fetch of every tag after it leaves out their files as
 well: in a shallow clone that is not a partial one, that fetch would bring every file of every

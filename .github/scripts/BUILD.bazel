@@ -111,6 +111,8 @@ exports_files(
         "leg_selection.py",
         "merge-group-entries.sh",
         "postgres-service-settings.sh",
+        # fetch-main-history.sh runs it, so a target that runs that script names both.
+        "release-push.sh",
         "repo-paths.sh",
         "squawk-migrations.sh",
         "test-lib.sh",
