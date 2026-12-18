@@ -174,7 +174,7 @@ func TestARoleMentionWithNoHolderIsKeptAndHandedToLegion(t *testing.T) {
 		// every other row's answer leaves that out, or, with writesFalse, writes it false.
 		answering, writesFalse bool
 		connectedOnly          bool
-		daemon func(t *testing.T, handler http.Handler, database *store.Store)
+		daemon                 func(t *testing.T, handler http.Handler, database *store.Store)
 		// private files PRIV-1 before the sends and makes PRIV private, owned by bob and listing
 		// carol, with a daemon that reports the token priv.
 		private bool
