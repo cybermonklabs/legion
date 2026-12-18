@@ -179,10 +179,10 @@ func (s *server) referenceTargets(ctx context.Context, caller, who model.Actor, 
 		parsed[index] = ref
 	}
 	ctx = withRequestViewer(ctx, caller)
-	// The caller's projects are read here, whatever the references name, so a read that names a
-	// record of a project the caller does not read runs the statements that the same read naming
-	// a record no row holds runs: neither the document check (hiddenDocumentRefs) nor the project
-	// check of every other target (unreadProjectTargets) reads them only where a record exists.
+	// The caller's projects are read here, whatever the references name, so whether the read of
+	// them runs does not depend on whether a record exists: neither the document check
+	// (hiddenDocumentRefs) nor the project check of every other target (unreadProjectTargets)
+	// reads them only where a record of some project is found.
 	viewer, err := s.requestViewer(ctx)
 	if err != nil {
 		return nil, err
