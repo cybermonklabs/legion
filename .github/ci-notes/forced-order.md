@@ -4,11 +4,17 @@
 
 Four targets of `packages/envoy/scripts/BUILD.bazel` run the forced-order proofs, which a test leg of `.github/workflows/ci.yaml` runs wherever a change reaches them ([graph selection](ci-job-targets.md#graph-selection-and-partitioning)): the three below run the envoy module's, and `forced_order_daemon_test` the daemon module's.
 `forced_order_test` runs the refusal harness.
-`forced_order_linked_test` runs `forced-order.sh` on `./internal/testnats/hooktest/`, `./internal/bus/`, `./consumernames/`, `./cmd/listener/`, `./internal/dispatch/legion/` and `./internal/topology/` against the nats-server version the workspace links, v2.15.4, which the clustered hub runs.
-`forced_order_v2_10_29_test` runs hooktest and `./consumernames/` against v2.10.29.
+`forced_order_linked_test` runs `forced-order.sh` on `./internal/testnats/hooktest/`, `./internal/bus/`, `./consumernames/`, `./cmd/listener/`, `./internal/dispatch/delivery/`, `./internal/dispatch/legion/` and `./internal/topology/` against the nats-server version the workspace links, v2.15.4, which the clustered hub runs.
+`forced_order_v2_10_29_test` runs hooktest, `./consumernames/` and `./internal/dispatch/delivery/` against v2.10.29.
 That server writes a consumer's state file in place, so a read during the write can find the file empty or cut short.
 Every reader of the file in these runs reads it again until it is whole (`testnats.AwaitConsumerStored`, `forcedorder.StoredState` and hooktest's `state`), so the target runs beside the others: a busy machine only makes such a reader read again.
 The session consumers and the listener refuse 2.10.29, so the v2.10.29 target runs neither `internal/bus` nor listener.
+
+Both targets run `./internal/dispatch/delivery/`, Dispatch's held durables.
+`TestForcedOrderAPredecessorsHeldWriteReachesNoSuccessor` (`fresh_names_forced_order_test.go`, which requires `odatrace`) holds a deleted consumer's late state write and checks that the generation a fresh take-over creates after it does not take that write; its control, a same-name re-creation across the same hold, must take it.
+The package's other `TestForcedOrder…` rows of the fresh take-over (`fresh_names_test.go`) run in both targets too.
+Both targets declare the package's `all_files`, and `forced_order_go_srcs` depends on `delivery_test`, whose visibility admits the scripts package.
+Its rig opens Postgres through `DISPATCH_TEST_DATABASE_URL`, as the Legion package's does (below).
 
 The linked target is the runner for the three tests in `internal/dispatch/legion/forced_order_quiet_test.go`:
 
