@@ -20,9 +20,13 @@
 --   is the deployment's for priority.updated, access_group.changed and
 --   github_repository.invalidated, which name no project; its payload document's for
 --   references.published; its message's for message.*; else its payload session's, the one target
---   names, else session_id. One whose payload names no row it can read is the deployment's, so no
---   event of no owner is left unkeyed, while one of an issue or a document that is gone is: the key
---   census names it.
+--   names, else session_id. An event of references.published, message.* or
+--   user_agent_state.updated, the other kinds of no owner Dispatch writes (events.eventOwnerKey),
+--   whose payload names no row it can read is the deployment's too. An event of any other kind of
+--   no owner whose payload names no session, or of an issue or a document that is gone, is left
+--   unkeyed, so the key census names it, flip slice 3's check refuses it, and no new kind of event
+--   becomes readable to every full member unseen
+--   (store.TestOnlyTheNamedKindsOfNoOwnerFallToTheDeployment).
 -- - dispatch_keys_of_event() is events' key trigger. It reads an issue event's issue `for key share`,
 --   as each issue-keyed key trigger does (20261217062945), so an insert and the issue's move
 --   serialize and the move's re-key (20261218184406) sees the event.
@@ -141,7 +145,9 @@ begin
       from public.dispatch_session_owner(named_session) o;
     end if;
   end if;
-  if subject_project is null and subject_owner is null then
+  if subject_project is null and subject_owner is null and event_type in ('message.accepted', 'message.answered',
+      'message.created', 'message.deleted', 'message.delivery', 'message.edited', 'message.withdrawn',
+      'references.published', 'user_agent_state.updated') then
     subject_owner := 'deployment';
     subject_parties := '{}';
   end if;

@@ -17,6 +17,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -631,6 +632,58 @@ func TestTheKeyCensusCountsAnEventKeyedAgainstItsParent(t *testing.T) {
 		if rows != want[table] {
 			t.Errorf("the key census counts %d rows of %s, want %d", rows, table, want[table])
 		}
+	}
+}
+
+// eventKindsOfTheDeployment are the kinds of an event of no owner that dispatch_subject_of_event
+// gives to the deployment where its payload names nothing it can read: the writes of a priority, a
+// group and a repository's authority, which name no project, and the kinds of no owner Dispatch
+// writes whose payload names a document, a message or a session (events.eventOwnerKey).
+var eventKindsOfTheDeployment = []string{
+	"access_group.changed",
+	"github_repository.invalidated",
+	"message.accepted",
+	"message.answered",
+	"message.created",
+	"message.deleted",
+	"message.delivery",
+	"message.edited",
+	"message.withdrawn",
+	"priority.updated",
+	"references.published",
+	"user_agent_state.updated",
+}
+
+// TestOnlyTheNamedKindsOfNoOwnerFallToTheDeployment: of every kind of event Dispatch writes
+// (contracts.DispatchEventTypes), and one no release writes, an event of no owner whose payload
+// names nothing is the deployment's for exactly the kinds of eventKindsOfTheDeployment, and holds
+// neither key nor owner for every other kind, so a kind of no owner a later release adds is left
+// unkeyed, where the key census names it, rather than readable to every full member unseen.
+//
+// Control: user_state.updated added to the function's list of kinds that fall to the deployment
+// fails it at the comparison of the two lists.
+func TestOnlyTheNamedKindsOfNoOwnerFallToTheDeployment(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database := openMigratedTestStore(t, latestVersion)
+	var deployment []string
+	for _, kind := range append(slices.Clone(contracts.DispatchEventTypes), "kind.no_release_writes") {
+		var project, owner *string
+		if err := database.Pool.QueryRow(ctx, `select s.subject_project, s.subject_owner
+			from public.dispatch_subject_of_event(null, null, null, $1, '{}'::jsonb) s`, kind).Scan(&project, &owner); err != nil {
+			t.Fatalf("read the subject of an event of no owner of kind %s: %v", kind, err)
+		}
+		switch {
+		case project == nil && owner != nil && *owner == "deployment":
+			deployment = append(deployment, kind)
+		case project != nil || owner != nil:
+			t.Errorf("an event of no owner of kind %s whose payload names nothing has the subject %v, %v, want the deployment or none", kind, project, owner)
+		}
+	}
+	slices.Sort(deployment)
+	if !slices.Equal(deployment, eventKindsOfTheDeployment) {
+		t.Errorf("the kinds an event of no owner whose payload names nothing falls to the deployment as are %v, want %v: name a new kind in eventKindsOfTheDeployment and in dispatch_subject_of_event only where every full member may read it",
+			deployment, eventKindsOfTheDeployment)
 	}
 }
 

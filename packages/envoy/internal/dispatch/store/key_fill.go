@@ -223,8 +223,9 @@ func eventSubjectOf(row string) string {
 }
 
 // eventsFill is events' Fill: keysetFill's walk by id, with a batch that carries an event's payload
-// only where its subject reads it (eventSubjectOf). It writes no event whose subject no row gives,
-// an event of an issue or a document that is gone, which the census counts.
+// only where its subject reads it (eventSubjectOf). It writes no event whose subject no row gives:
+// an event of an issue or a document that is gone, or of a kind of no owner
+// dispatch_subject_of_event does not name, each of which the census counts.
 var eventsFill = `
 	with batch as materialized (
 		select t.id, t.project_key, t.issue_key, t.artifact_id, t.type,
