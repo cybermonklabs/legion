@@ -53,6 +53,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
 	"github.com/sjawhar/envoy/internal/dispatch/safedeletehooks"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/toolspec"
@@ -247,7 +248,7 @@ type testServerOptions struct {
 	oidc ServiceTokenVerifier
 	// brokerTokens decides a caller presenting an access token the secrets broker issued, under
 	// the DPoP scheme. It is built from the test's own database, as the persistence seam below
-	// is, because the verifier's DPoP replay store is a table of it (store.NewDPoPProofs); nil
+	// is, because the verifier's DPoP replay store is a table of it (dpopreplay.NewDPoPProofs); nil
 	// is the deployment with no broker, which is every test but broker_token_test.go's and
 	// project_scope_test.go's, and answers such a presentation 401 UNAUTHORIZED.
 	brokerTokens func(*store.Store) *ciphertoken.Verifier
@@ -314,6 +315,12 @@ type testServerOptions struct {
 	// a timer, or sets the moment a route judges against or a row is dated at, passes a
 	// clocktest.Fake.
 	clock clock.Clock
+	// pageWaits is the clock the Attributor's own reads wait on between a GitHub page's tries
+	// (delivery.Attributor.WithPageWaits): nil keeps the real clock NewAttributor gives it, and a
+	// test whose GitHub answers a page 502 on purpose passes a clocktest.Fake it moves.
+	pageWaits interface {
+		Sleep(ctx context.Context, d time.Duration) error
+	}
 	// streamHeartbeat replaces the sockets' fifteen-second heartbeat.
 	streamHeartbeat time.Duration
 	// takeoverWindow replaces the listener take-over window (Deps.ListenerTakeoverWindow); zero is
@@ -437,6 +444,9 @@ type testServerOptions struct {
 	metrics *metrics.Registry
 	// issueCreateScope is Deps.IssueCreateScope; false keeps the default create behavior.
 	issueCreateScope bool
+	// projectRepositoryReaders is Deps.ProjectRepositoryReaders; none refuses every caller of the
+	// project repositories read.
+	projectRepositoryReaders []string
 	// parentStatusRule turns DISPATCH_PARENT_STATUS_RULE on for the server (Deps.ParentStatusRule).
 	parentStatusRule bool
 	// listenerRosterUncached is Deps.ListenerRosterUncached: every read of the listener's session
@@ -494,13 +504,13 @@ var testSigningKey = auth.SingleSigningKey("signing-key")
 
 // headerIdentity is the test header identity that records each named person in the database.
 func headerIdentity(database *store.Store) identity.HeaderIdentity {
-	return identity.HeaderIdentity{People: store.NewPgPeopleStore(database.Pool, testSigningKey, nil)}
+	return identity.HeaderIdentity{People: peoplestore.NewPgPeopleStore(database.Pool, testSigningKey, nil)}
 }
 
 // seedPeople records emails as people who have signed in: the assignee picker's options.
 func seedPeople(t testing.TB, database *store.Store, emails ...string) {
 	t.Helper()
-	people := store.NewPgPeopleStore(database.Pool, testSigningKey, nil)
+	people := peoplestore.NewPgPeopleStore(database.Pool, testSigningKey, nil)
 	for _, email := range emails {
 		if err := people.Record(context.Background(), email); err != nil {
 			t.Fatalf("seed person %q: %v", email, err)
@@ -567,8 +577,9 @@ func cleanupsOf(t testing.TB) func(func()) {
 // cleanups, in the order those run: the wait for the server's background work
 // (waitBackgroundOf), its removal from the quiet wait's registry and its document service's
 // Shutdown. stop runs them once, however often it is called. It closes no pool: the server runs on
-// options.store, whose owner closes it once stop has returned.
-func newStoppableTestServer(t testing.TB, options testServerOptions) (handler http.Handler, deps Deps, stop func()) {
+// options.store, whose owner closes it once stop has returned. It answers the server itself too,
+// for a Fill whose writes wait for its detached work (awaitBackgroundWrites, safeHorizon).
+func newStoppableTestServer(t testing.TB, options testServerOptions) (handler http.Handler, deps Deps, served *server, stop func()) {
 	t.Helper()
 	if options.lifetime == nil {
 		options.lifetime = t.Context()
@@ -576,11 +587,11 @@ func newStoppableTestServer(t testing.TB, options testServerOptions) (handler ht
 	lifetime, end := context.WithCancel(options.lifetime)
 	options.lifetime = lifetime
 	var steps []func()
-	handler, _, deps, _ = buildTestServer(t, options, func(step func()) { steps = append(steps, step) })
+	handler, _, deps, served = buildTestServer(t, options, func(step func()) { steps = append(steps, step) })
 	// A sync.Once, not sync.OnceFunc: a step that ends its test (testwait's Fatalf at the deadline)
 	// leaves through runtime.Goexit, which sync.OnceFunc turns into panic(nil).
 	var once sync.Once
-	return handler, deps, func() {
+	return handler, deps, served, func() {
 		once.Do(func() {
 			end()
 			for _, step := range slices.Backward(steps) {
@@ -699,33 +710,34 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 		// five and thirty seconds, as a cmd/dispatch test process's does, so a row's output names
 		// whoever holds the horizon while it waits; the wait itself reads no warning
 		// (horizontest.WaitInProcess).
-		HorizonStallAfter:      horizontest.StallWarning,
-		HorizonWarnEvery:       horizontest.StallWarning,
-		OIDC:                   options.oidc,
-		BrokerTokens:           brokerTokens,
-		AgentSecretsURL:        options.agentSecretsURL,
-		AgentSecretsTokenFile:  agentSecretsTokenFile,
-		AgentStream:            options.agentStream,
-		AgentPublisher:         agentPublisher,
-		Embedder:               options.embedder,
-		Answerer:               options.answerer,
-		Files:                  options.files,
-		DashboardEntry:         options.dashboardEntry,
-		RewriteDefine:          options.rewriteDefine,
-		TestModels:             options.testModels,
-		BuildCommit:            options.buildCommit,
-		QuestionMapETagKeys:    questionMapKeys,
-		DashboardAssets:        options.dashboardAssets,
-		OutboxPublishes:        options.outboxPublishes,
-		Metrics:                options.metrics,
-		IssueCreateScope:       options.issueCreateScope,
-		SearchHedgeAfter:       options.searchHedgeAfter,
-		ParentStatusRule:       ParentStatusRule{on: options.parentStatusRule},
-		ListenerRosterUncached: options.listenerRosterUncached,
-		MergeWindowQueueCaps:   options.mergeWindowQueueCaps,
-		Clock:                  options.clock,
-		Logger:                 options.logger,
-		CIRecords:              options.ciRecords,
+		HorizonStallAfter:        horizontest.StallWarning,
+		HorizonWarnEvery:         horizontest.StallWarning,
+		OIDC:                     options.oidc,
+		BrokerTokens:             brokerTokens,
+		AgentSecretsURL:          options.agentSecretsURL,
+		AgentSecretsTokenFile:    agentSecretsTokenFile,
+		AgentStream:              options.agentStream,
+		AgentPublisher:           agentPublisher,
+		Embedder:                 options.embedder,
+		Answerer:                 options.answerer,
+		Files:                    options.files,
+		DashboardEntry:           options.dashboardEntry,
+		RewriteDefine:            options.rewriteDefine,
+		TestModels:               options.testModels,
+		BuildCommit:              options.buildCommit,
+		QuestionMapETagKeys:      questionMapKeys,
+		DashboardAssets:          options.dashboardAssets,
+		OutboxPublishes:          options.outboxPublishes,
+		Metrics:                  options.metrics,
+		IssueCreateScope:         options.issueCreateScope,
+		ProjectRepositoryReaders: options.projectRepositoryReaders,
+		SearchHedgeAfter:         options.searchHedgeAfter,
+		ParentStatusRule:         ParentStatusRule{on: options.parentStatusRule},
+		ListenerRosterUncached:   options.listenerRosterUncached,
+		MergeWindowQueueCaps:     options.mergeWindowQueueCaps,
+		Clock:                    options.clock,
+		Logger:                   options.logger,
+		CIRecords:                options.ciRecords,
 
 		CheckStatesCurrentHeadExpiry: options.checkStatesCurrentHeadExpiry,
 	})
@@ -738,6 +750,9 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 	deps.LiveSocketPingClock = options.liveSocketPingClock
 	deps.GoingStreamPollClock = options.goingStreamPollClock
 	deps.BodyDrainClock = options.bodyDrainClock
+	if options.pageWaits != nil {
+		deps.Attributor.WithPageWaits(options.pageWaits)
+	}
 	if options.noMergeBot {
 		deps.MergeBot = nil
 	}
@@ -2608,7 +2623,7 @@ type cookieRequest func(method, target string, body any) *httptest.ResponseRecor
 // newCookieServer is a server whose people sign in with a session cookie, beside the shared agent
 // bearer: the handler, the store's session table, which a test revokes, alice@d.example's cookie,
 // and a request sent with it.
-func newCookieServer(t *testing.T) (http.Handler, *store.PgSessionStore, *http.Cookie, cookieRequest) {
+func newCookieServer(t *testing.T) (http.Handler, *peoplestore.PgSessionStore, *http.Cookie, cookieRequest) {
 	t.Helper()
 	handler, sessions, cookie, request, _ := newCookieServerOn(t, storetest.Open(t), 0)
 	return handler, sessions, cookie, request
@@ -2616,9 +2631,9 @@ func newCookieServer(t *testing.T) (http.Handler, *store.PgSessionStore, *http.C
 
 // newCookieServerOn is newCookieServer on database, with heartbeat as the API's StreamHeartbeat
 // (zero leaves it unset), also returning the server's document service.
-func newCookieServerOn(t *testing.T, database *store.Store, heartbeat time.Duration) (http.Handler, *store.PgSessionStore, *http.Cookie, cookieRequest, *docs.Service) {
+func newCookieServerOn(t *testing.T, database *store.Store, heartbeat time.Duration) (http.Handler, *peoplestore.PgSessionStore, *http.Cookie, cookieRequest, *docs.Service) {
 	t.Helper()
-	sessions := store.NewPgSessionStore(database.Pool)
+	sessions := peoplestore.NewPgSessionStore(database.Pool)
 	cookieIdentity := identity.CookieIdentity{SigningKey: testSigningKey, Sessions: sessions}
 	broker := events.NewBroker()
 	documentService := docs.New(docs.Deps{

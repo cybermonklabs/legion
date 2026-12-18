@@ -2,6 +2,7 @@ package natscallout
 
 import (
 	"bytes"
+	"encoding/base32"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -13,6 +14,13 @@ import (
 	"github.com/nats-io/nkeys"
 	"github.com/stretchr/testify/require"
 )
+
+// curvePublicBytes is the length of a curve public key as nkeys encodes it, once decoded: its
+// prefix byte, the raw key and a CRC-16.
+const curvePublicBytes = 1 + curveKeyBytes + 2
+
+// curvePublicEncoding is nkeys' own encoding of a key: base32 with no padding (nkeys' b32Enc).
+var curvePublicEncoding = base32.StdEncoding.WithPadding(base32.NoPadding)
 
 // The service's keys answer as nkeys' own do: a server's curve key opens what the service's key
 // seals to it and the service's key opens what the server's seals, for each server key it meets,
@@ -72,10 +80,13 @@ func TestTheServiceKeysAnswerAsNkeysKeysDo(t *testing.T) {
 	require.Equal(t, accountPublic, decoded.Issuer)
 }
 
-// The service's curve key refuses a server key that nkeys' own Seal and Open refuse: one whose
-// prefix byte differs from a curve key's in its low 3 bits, under a CRC that holds. nkeys.Decode
-// takes that key, since it compares the prefix byte with those bits masked; nkeys' Seal and Open
-// compare it whole.
+// The service's curve key refuses each server key nkeys' own Seal and Open refuse, and takes each
+// they take, with nkeys' errors: one whose prefix byte differs from a curve key's in its low 3
+// bits, under a CRC that holds (nkeys v0.4's generic Decode took it, masking those bits, though
+// its Seal and Open compared the byte whole; v0.5.1 reads them as the key's algorithm and refuses
+// it); the all-zero key, of low order, whose shared key with any key is all zeros (nkeys v0.5.1
+// refuses it before nacl's box, through crypto/ecdh); and a server key with a line break inside,
+// which nkeys v0.5.1 drops before it reads the key.
 func TestTheServiceKeyRefusesAServerKeyNkeysRefuses(t *testing.T) {
 	t.Parallel()
 	curve, err := nkeys.CreateCurveKeys()
@@ -99,19 +110,38 @@ func TestTheServiceKeyRefusesAServerKeyNkeysRefuses(t *testing.T) {
 	raw[0] |= 0b001
 	binary.LittleEndian.PutUint16(sum, crc16XModem(body))
 	masked := curvePublicEncoding.EncodeToString(raw)
-	_, err = nkeys.Decode(nkeys.PrefixByteCurve, []byte(masked))
-	require.NoError(t, err, "nkeys.Decode refused the key, so it is not one whose prefix byte only its mask passes")
+	lowOrder, err := nkeys.EncodeWithAlg(nkeys.PrefixByteCurve, nkeys.AlgX25519, make([]byte, curveKeyBytes))
+	require.NoError(t, err)
 
-	_, err = curve.Seal([]byte("an answer"), masked)
-	require.ErrorIs(t, err, nkeys.ErrInvalidRecipient, "nkeys' Seal sealed to the key")
-	_, err = service.Seal([]byte("an answer"), masked)
-	require.ErrorIs(t, err, nkeys.ErrInvalidRecipient, "the service's key sealed to a key nkeys' Seal refuses")
-	_, err = curve.Open(request, masked)
-	require.ErrorIs(t, err, nkeys.ErrInvalidSender, "nkeys' Open opened a box as the key's")
-	_, err = service.Open(request, masked)
-	require.ErrorIs(t, err, nkeys.ErrInvalidSender, "the service's key opened a box as a key nkeys' Open refuses")
+	for _, row := range []struct {
+		name, key string
+		taken     bool
+	}{
+		{"a prefix byte whose low bits differ", masked, false},
+		{"the all-zero key, of low order", string(lowOrder), false},
+		{"the server's key with a line break inside", serverPublic[:28] + "\n" + serverPublic[28:], true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			_, wantSeal := curve.Seal([]byte("an answer"), row.key)
+			_, gotSeal := service.Seal([]byte("an answer"), row.key)
+			wantOpened, wantOpen := curve.Open(request, row.key)
+			gotOpened, gotOpen := service.Open(request, row.key)
+			if row.taken {
+				require.NoError(t, wantSeal, "nkeys' Seal refused the key")
+				require.NoError(t, wantOpen, "nkeys' Open refused the key")
+			} else {
+				require.ErrorIs(t, wantSeal, nkeys.ErrInvalidRecipient, "nkeys' Seal sealed to the key")
+				require.ErrorIs(t, wantOpen, nkeys.ErrInvalidSender, "nkeys' Open opened a box as the key's")
+			}
+			require.Equal(t, wantSeal, gotSeal, "the service's key sealed to the key otherwise than nkeys' Seal")
+			require.Equal(t, wantOpen, gotOpen, "the service's key opened a box as the key's otherwise than nkeys' Open")
+			require.Equal(t, wantOpened, gotOpened)
+		})
+	}
 	_, err = decodeCurvePublic(masked)
-	require.ErrorIs(t, err, nkeys.ErrInvalidPublicKey, "the key's decode answers another error than nkeys' own")
+	require.Error(t, err, "the key's decode took a key nkeys refuses")
+	_, err = decodeCurvePublic(serverPublic)
+	require.NoError(t, err)
 }
 
 // The service's keys stay compatible with nkeys across concurrent requests on one server, across
@@ -299,6 +329,14 @@ func TestTheServiceSealWithRandKeepsNkeysWireAndErrorBehavior(t *testing.T) {
 	require.ErrorIs(t, err, boom)
 	_, err = service.SealWithRand(plaintext, serverPublic, &failingReader{prefix: []byte{1, 2, 3}, err: io.EOF})
 	require.ErrorIs(t, err, io.ErrUnexpectedEOF)
+	// A nil reader is crypto/rand's, as nkeys' own SealWithRand takes it: the server opens the box.
+	_, err = curve.SealWithRand(plaintext, serverPublic, nil)
+	require.NoError(t, err, "nkeys' SealWithRand refused a nil reader")
+	sealed, err := service.SealWithRand(plaintext, serverPublic, nil)
+	require.NoError(t, err, "the service's key refused a nil reader")
+	opened, err := server.Open(sealed, servicePublic)
+	require.NoError(t, err)
+	require.Equal(t, plaintext, opened)
 
 	// Malformed recipient/sender keys match nkeys' error classification.
 	badCRC := []byte(serverPublic)
@@ -325,26 +363,42 @@ func TestTheServiceSealWithRandKeepsNkeysWireAndErrorBehavior(t *testing.T) {
 	} {
 		_, err = service.Seal(plaintext, badKey)
 		require.ErrorIs(t, err, nkeys.ErrInvalidRecipient, "Seal must refuse malformed key %q", badKey)
+		_, want := curve.Seal(plaintext, badKey)
+		require.Equal(t, want, err, "Seal refused malformed key %q otherwise than nkeys", badKey)
 		_, err = service.SealWithRand(plaintext, badKey, bytes.NewReader(nonce))
 		require.ErrorIs(t, err, nkeys.ErrInvalidRecipient, "SealWithRand must refuse malformed key %q", badKey)
 		_, err = service.Open(validRequest, badKey)
 		require.ErrorIs(t, err, nkeys.ErrInvalidSender, "Open must refuse malformed sender %q", badKey)
+		_, want = curve.Open(validRequest, badKey)
+		require.Equal(t, want, err, "Open refused malformed sender %q otherwise than nkeys", badKey)
 	}
 
-	// Malformed boxes and wrong sender match nkeys' Open errors.
+	// Malformed boxes and a wrong sender: the service's key answers nkeys' own Open error for each,
+	// in nkeys' order of checks.
 	headerLen := len(nkeys.XKeyVersionV1) + curveNonceBytes
-	_, err = service.Open(make([]byte, headerLen), serverPublic)
-	require.ErrorIs(t, err, nkeys.ErrInvalidEncrypted)
 	badVersion := append([]byte(nil), validRequest...)
 	badVersion[0] = 'y'
-	_, err = service.Open(badVersion, serverPublic)
-	require.ErrorIs(t, err, nkeys.ErrInvalidEncVersion)
 	tampered := append([]byte(nil), validRequest...)
 	tampered[len(tampered)-1] ^= 0xff
-	_, err = service.Open(tampered, serverPublic)
-	require.ErrorIs(t, err, nkeys.ErrCouldNotDecrypt)
-	_, err = service.Open(validRequest, strangerPublic)
-	require.ErrorIs(t, err, nkeys.ErrCouldNotDecrypt)
+	for _, box := range []struct {
+		name   string
+		input  []byte
+		sender string
+		want   error
+	}{
+		{"shorter than the version", []byte("xk"), serverPublic, nkeys.ErrInvalidEncrypted},
+		{"a header of zeros, no version", make([]byte, headerLen), serverPublic, nkeys.ErrInvalidEncVersion},
+		{"the version and a nonce, no box", validRequest[:headerLen], serverPublic, nkeys.ErrInvalidEncrypted},
+		{"the version, a nonce and less than a box's overhead", validRequest[:headerLen+8], serverPublic, nkeys.ErrInvalidEncrypted},
+		{"another version", badVersion, serverPublic, nkeys.ErrInvalidEncVersion},
+		{"a tampered box", tampered, serverPublic, nkeys.ErrCouldNotDecrypt},
+		{"another sender", validRequest, strangerPublic, nkeys.ErrCouldNotDecrypt},
+	} {
+		_, want := curve.Open(box.input, box.sender)
+		require.ErrorIs(t, want, box.want, "nkeys' Open answered %s otherwise than the row says", box.name)
+		_, err = service.Open(box.input, box.sender)
+		require.Equal(t, want, err, "the service's key opened %s otherwise than nkeys", box.name)
+	}
 
 	// Delegated nkeys.KeyPair methods remain compatible on both wrappers.
 	gotSeed, err := service.Seed()
@@ -364,10 +418,10 @@ func TestTheServiceSealWithRandKeepsNkeysWireAndErrorBehavior(t *testing.T) {
 
 // The service's keys answer as nkeys' own do once wiped. nkeys' Wipe leaves an account key no
 // seed, so the wiped issuer's PublicKey and Sign, and a claim it signs, answer the errors the
-// account's wiped nkeys key answers. It leaves a curve key a new key of a random seed, so the
-// wiped service's key seals to and opens from a server key it met before Wipe and one it had not
-// met as the key its PublicKey reports after Wipe, as nkeys' own wiped key does, and no longer as
-// the key it was.
+// account's wiped nkeys key answers. It leaves a curve key wiped (nkeys v0.5.1), so the wiped
+// service's key answers nkeys' error for its public key and seed, and for a seal to and an open from
+// a server key it met before Wipe and one it had not met, and so does not open, from the shared key
+// it kept, a box sealed to the key it was.
 func TestTheServiceKeysKeepNkeysBehaviorAfterWipe(t *testing.T) {
 	t.Parallel()
 	t.Run("the issuer", func(t *testing.T) {
@@ -396,7 +450,7 @@ func TestTheServiceKeysKeepNkeysBehaviorAfterWipe(t *testing.T) {
 		_, wantErr = jwt.NewUserClaims(userPublic).Encode(account)
 		require.Error(t, wantErr, "the account's wiped nkeys key signed a claim")
 		_, err = jwt.NewUserClaims(userPublic).Encode(issuer)
-		require.ErrorIs(t, err, wantErr, "the wiped issuer signed a claim the wiped account key does not")
+		require.EqualError(t, err, wantErr.Error(), "the wiped issuer signed a claim the wiped account key does not")
 	})
 	t.Run("the curve key", func(t *testing.T) {
 		curve, err := nkeys.CreateCurveKeys()
@@ -417,9 +471,13 @@ func TestTheServiceKeysKeepNkeysBehaviorAfterWipe(t *testing.T) {
 		require.NoError(t, err)
 
 		service.Wipe()
-		after, err := service.PublicKey()
-		require.NoError(t, err)
-		require.NotEqual(t, before, after, "nkeys' Wipe left the curve key the key it was")
+		_, wantErr := curve.PublicKey()
+		require.Error(t, wantErr, "the wiped nkeys curve key reported a public key")
+		_, err = service.PublicKey()
+		require.Equal(t, wantErr, err, "the wiped service's key answered its public key otherwise than its wiped nkeys key")
+		_, wantErr = curve.Seed()
+		_, err = service.Seed()
+		require.Equal(t, wantErr, err, "the wiped service's key answered its seed otherwise than its wiped nkeys key")
 		nonce := bytes.Repeat([]byte{0x42}, curveNonceBytes)
 		for _, server := range []struct {
 			name string
@@ -427,29 +485,20 @@ func TestTheServiceKeysKeepNkeysBehaviorAfterWipe(t *testing.T) {
 		}{{"a server key met before Wipe", met}, {"a server key not met before Wipe", unmet}} {
 			serverPublic, err := server.key.PublicKey()
 			require.NoError(t, err)
-			sealed, err := service.Seal([]byte("an answer"), serverPublic)
+			request, err := server.key.Seal([]byte("a request"), before)
 			require.NoError(t, err)
-			opened, err := server.key.Open(sealed, after)
-			require.NoError(t, err, "%s did not open what the wiped service's key sealed to it", server.name)
-			require.Equal(t, "an answer", string(opened))
-			_, err = server.key.Open(sealed, before)
-			require.ErrorIs(t, err, nkeys.ErrCouldNotDecrypt, "the wiped service's key sealed to %s as the key it was",
-				server.name)
-			request, err := server.key.Seal([]byte("a request"), after)
-			require.NoError(t, err)
-			opened, err = service.Open(request, serverPublic)
-			require.NoError(t, err, "the wiped service's key did not open what %s sealed to it", server.name)
-			require.Equal(t, "a request", string(opened))
-			want, err := curve.SealWithRand([]byte("an answer"), serverPublic, bytes.NewReader(nonce))
-			require.NoError(t, err)
-			got, err := service.SealWithRand([]byte("an answer"), serverPublic, bytes.NewReader(nonce))
-			require.NoError(t, err)
-			require.Equal(t, want, got, "the wiped service's key sealed to %s otherwise than its wiped nkeys key",
-				server.name)
+			_, wantErr := curve.Open(request, serverPublic)
+			require.Error(t, wantErr, "the wiped nkeys curve key opened what %s sealed to it", server.name)
+			_, err = service.Open(request, serverPublic)
+			require.Equal(t, wantErr, err, "the wiped service's key opened what %s sealed otherwise than its wiped nkeys key", server.name)
+			_, wantErr = curve.SealWithRand([]byte("an answer"), serverPublic, bytes.NewReader(nonce))
+			require.Error(t, wantErr, "the wiped nkeys curve key sealed to %s", server.name)
+			_, err = service.SealWithRand([]byte("an answer"), serverPublic, bytes.NewReader(nonce))
+			require.Equal(t, wantErr, err, "the wiped service's key sealed to %s otherwise than its wiped nkeys key", server.name)
 		}
+		_, wantErr = curve.Open(earlier, metPublic)
 		_, err = service.Open(earlier, metPublic)
-		require.ErrorIs(t, err, nkeys.ErrCouldNotDecrypt,
-			"the wiped service's key opened a box sealed to the key it was")
+		require.Equal(t, wantErr, err, "the wiped service's key opened, from the shared key it kept, a box sealed to the key it was")
 	})
 }
 

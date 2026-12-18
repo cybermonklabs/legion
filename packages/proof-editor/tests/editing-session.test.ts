@@ -64,6 +64,7 @@ async function withUnreadInput(
     const base = Y.encodeStateAsUpdate(ydoc);
     const store = wrapStore(await storeFor(artifact, ydoc.clientID));
     const sync = startPendingSync({
+      artifactId: artifact,
       doc: ydoc,
       onChange() {},
       remoteOrigin: SERVER,

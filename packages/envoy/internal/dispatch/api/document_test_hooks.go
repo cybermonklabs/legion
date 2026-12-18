@@ -24,6 +24,7 @@ type documentTestHooks interface {
 	AskBlockAttributes(ctx context.Context, artifactID string) (map[string]map[string]any, error)
 	RoomCounters(artifactID string) (docs.RoomCounters, error)
 	HoldVerdicts(artifactID string) ([]docs.HoldVerdict, error)
+	YjsState(ctx context.Context, artifactID string) (docs.YjsState, error)
 	HoldRoomPersistence(artifactID string, duration time.Duration) error
 	ArmLiveWritePause(artifactID string, point docs.LiveWritePausePoint) error
 	AwaitLiveWriteParked(ctx context.Context, artifactID string, point docs.LiveWritePausePoint) error
@@ -38,6 +39,7 @@ type documentTestHooks interface {
 	ReadTaskProgressWorker() (docs.TaskProgressWorkerState, error)
 	PauseTaskProgressWorker(ctx context.Context) (docs.TaskProgressWorkerState, error)
 	ResumeTaskProgressWorker() (docs.TaskProgressWorkerState, error)
+	RecheckSchemaAdmission(ctx context.Context) (int, error)
 }
 
 // pauseParkedWait is how long a GET of a pause (.../_test/live-write-pauses/{point},
@@ -177,6 +179,45 @@ func (s *server) getHoldVerdicts(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	WriteJSON(w, http.StatusOK, holdVerdicts{Verdicts: verdicts})
+}
+
+// getYjsState answers {"live": base64, "stored": base64}: this process's live room of the
+// document as an encoded Yjs state, and the state a fresh load of its stored history decodes to
+// (docs.Service.YjsState), each null where there is none.
+func (s *server) getYjsState(w http.ResponseWriter, r *http.Request) {
+	hooks, ok := s.requireDocumentTestHooks(w, r)
+	if !ok {
+		return
+	}
+	state, err := hooks.YjsState(r.Context(), r.PathValue("id"))
+	if err != nil {
+		writeDocumentTestHookError(w, r, err)
+		return
+	}
+	WriteJSON(w, http.StatusOK, state)
+}
+
+// schemaRecheckAnswer is the body POST /api/v1/artifacts/_test/schema-recheck answers: how many
+// writable document sockets the pass closed.
+type schemaRecheckAnswer struct {
+	Closed int `json:"closed"`
+}
+
+// recheckSchemaAdmission runs one pass of this process's schema-admission re-check now
+// (docs.Service.RecheckSchemaAdmission), the pass its ticker makes every live window of the
+// registry, and answers {"closed": n}: the writable document sockets the pass closed, each still
+// closing as the answer is written.
+func (s *server) recheckSchemaAdmission(w http.ResponseWriter, r *http.Request) {
+	hooks, ok := s.requireDocumentTestHooks(w, r)
+	if !ok {
+		return
+	}
+	closed, err := hooks.RecheckSchemaAdmission(r.Context())
+	if err != nil {
+		writeDocumentTestHookError(w, r, err)
+		return
+	}
+	WriteJSON(w, http.StatusOK, schemaRecheckAnswer{Closed: closed})
 }
 
 // holdPersistenceInput is the body of POST /api/v1/artifacts/{id}/_test/hold-persistence.

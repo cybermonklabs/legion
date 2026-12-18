@@ -105,14 +105,19 @@ func (s *Service) appendParked(room string, state *roomState) {
 }
 
 // storeParkedEntry stores one entry of parked bytes with no class, no credit and no settlement
-// owed, gated on the cursor of the room instance that parked it (AppendParkedUpdate): they changed
-// nothing the room renders, and the commit that integrates them marks the document owed. A load of
-// the stored history parks them again and integrates them once their predecessor arrives, which a
-// browser that reconnects sends; the commit that integrates them stores them a second time, in its
-// own update, which a load applies to no effect, since a struct a document already holds is
-// skipped. The bytes are bounded by the room's pending queue (MaxPendingItems), which refuses an
-// update that would park past it, and a struct sent again parks only once, so a peer that keeps
-// sending what cannot integrate cannot grow the store past that bound per room instance.
+// owed, gated on the cursor of the room instance that parked it: ordinary parked bytes with
+// AppendParkedUpdate, and the guarded bytes a page's judged apply parked with AppendGuardedUpdate,
+// which stores their markers in the same transaction. They changed nothing the room renders, and
+// the commit that integrates them marks the document owed. A load of the stored history parks
+// ordinary bytes again and integrates them once their predecessor arrives, which a browser that
+// reconnects sends; the commit that integrates them stores them a second time, in its own update,
+// which a load applies to no effect, since a struct a document already holds is skipped. A load
+// cuts guarded bytes out by their markers and guards them again (onRoomReady); the landing commit
+// that integrates them stores them in its own update, whose append moves them out of the row that
+// guarded them and deletes their markers (landedGuardRewrites), so the store holds them once. The
+// bytes are bounded by the room's pending queue (MaxPendingItems), which refuses an update that
+// would park past it, and a struct sent again parks only once, so a peer that keeps sending what
+// cannot integrate cannot grow the store past that bound per room instance.
 //
 // The bytes carry no observed time, so the gate refuses them once the document's issue is closed,
 // whenever the room took them (observedBeforeClose), and once the document is deleted. On either
@@ -137,7 +142,12 @@ func (s *Service) storeParkedEntry(room string, entry parkedBytes) {
 	err := s.failNextAppend(room)
 	var version persistence.Version
 	if err == nil {
-		version, err = s.persistence.AppendParkedUpdate(withRoomCursor(context.Background(), &entry.instance.cursor), room, entry.update)
+		ctx := withRoomCursor(context.Background(), &entry.instance.cursor)
+		if entry.guarded {
+			version, err = s.persistence.AppendGuardedUpdate(ctx, room, entry.update)
+		} else {
+			version, err = s.persistence.AppendParkedUpdate(ctx, room, entry.update)
+		}
 	}
 	if err != nil {
 		s.appendFailed(room, entry.instance, fmt.Errorf("store the parked bytes of a document update: %w", err))

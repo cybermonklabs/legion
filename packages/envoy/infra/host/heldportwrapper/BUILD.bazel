@@ -35,16 +35,31 @@ go_test(
         "receive_linux_test.go",
     ],
     data = [
-        "//packages/envoy:listener_go_srcs",  # keep
+        ":heldportwrapper",  # keep
+        "//packages/envoy/cmd/listener",  # keep
     ],
     deadline = 1800,  # keep
     embed = [":heldportwrapper_lib"],
+    # Its tests run the wrapper and the listener Bazel built (cmdtest's ENVOY_TEST_BINARIES), not
+    # host go builds, against NATS servers they start in the process, so they run in the sandbox
+    # and Bazel can reuse their result.
+    env = {"ENVOY_TEST_BINARIES": json.encode([
+        {
+            "binaries": [{
+                "flags": [],
+                "path": "$(rlocationpath :heldportwrapper)",
+            }],
+            "command": "envoy-listener-heldport",
+        },
+        {
+            "binaries": [{
+                "flags": [],
+                "path": "$(rlocationpath //packages/envoy/cmd/listener)",
+            }],
+            "command": "envoy-listener",
+        },
+    ])},  # keep
     race = "on",  # keep
-    # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
-    tags = [
-        "no-sandbox",
-        "requires-network",
-    ],  # keep
     deps = [
         "//packages/envoy/infra/internal/pulumitest",
         "//packages/envoy/internal/bus/bustest",
@@ -101,4 +116,12 @@ step_test(
         "x86_64",
     ],
     visibility = ["//packages/envoy/infra/host:__pkg__"],
+)
+
+# A file of CI's reach that .github/scripts/check-ci-images.sh reads image references out of, for
+# that check's package mode and its tests (//.github/scripts, families/images.bzl).
+# keep
+exports_files(
+    ["Dockerfile"],
+    visibility = ["//.github/scripts:__pkg__"],
 )

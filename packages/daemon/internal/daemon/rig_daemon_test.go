@@ -37,9 +37,10 @@ import (
 // TestRigDaemon is the skill-scenario rig's daemon in a check of its own: the label's whole daemon
 // on the rig of an issue that closes when its checks pass (done_by_checks_rig_test.go), with a real
 // PostgreSQL, a real NATS, a Dispatch of its own and a GitHub stand-in of its own, over the fake
-// runtime. Fake claimants work each task step. It reads no request. CI's daemon-go job runs it
-// with the rest of the package. `label-texts.sh build`
-// (packages/pi-legion/scripts/skill-scenarios/label-texts.sh) runs no case of it.
+// runtime. Fake claimants work each task step. It reads no request. CI runs it in
+// //packages/daemon/internal/daemon:daemon_test, in a test-x86_64 leg of ci.yaml.
+// `label-texts.sh build` (packages/pi-legion/scripts/skill-scenarios/label-texts.sh) runs no case
+// of it.
 // From packages/daemon it runs alone as
 // `go test ./internal/daemon -run '^TestRigDaemon$'`, and each case alone by its name:
 //
@@ -263,8 +264,9 @@ func newFakeRigDaemon(t *testing.T, world rigDaemonWorld, file rigWorldFile) *ri
 	t.Helper()
 	natsURL := workflowNATS(t)
 	// The proof creates the stream the daemon consumes before Dispatch starts.
-	// Dispatch reconciles that stream to its own settings as it starts, and a create of the
-	// test's settings after that is refused as a stream already in use.
+	// startScratchDispatchOn then reconciles it to the listener's settings through
+	// testnatsstream.Provision; creating it with the test's settings after that is refused as a
+	// stream already in use.
 	proof := newLiveProofOn(t, natsURL)
 	standIn := newDoneByChecksGitHub(t)
 	dispatchOptions := scratchDispatchOptions{natsURL: natsURL, github: standIn.url}
@@ -358,8 +360,8 @@ func (r *rigDaemon) start(o overrides, handed createdIssue, spec string) {
 // The scored pane needs it both to author commits and to validate the role identities it reads on push.
 type rigAppTokens struct{ *workflowTokenRecorder }
 
-func (t rigAppTokens) Token(ctx context.Context, role appauth.AppRole, owner string) (appauth.Lease, error) {
-	lease, err := t.workflowTokenRecorder.Token(ctx, role, owner)
+func (t rigAppTokens) Token(ctx context.Context, role appauth.AppRole, owner string, _ []string) (appauth.Lease, error) {
+	lease, err := t.workflowTokenRecorder.Token(ctx, role, owner, []string{"legion"})
 	if err != nil {
 		return lease, err
 	}

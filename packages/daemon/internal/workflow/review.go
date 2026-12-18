@@ -16,8 +16,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
 // NoRecordedPullRequestLine is the line that names a checks settlement dropped because no pull
@@ -147,7 +147,7 @@ func (e *Engine) logUnappliedSettlement(ctx context.Context, fact intake.PullReq
 func (e *Engine) logDroppedSettlement(ctx context.Context, fact intake.PullRequestChecks, msg string, args ...any) {
 	identity := fact.Identity()
 	args = append(identity.Attributes(), args...)
-	store.OnCommit(ctx, func() {
+	pg.OnCommit(ctx, func() {
 		if e.droppedSettlements.Add(identity) {
 			e.log.Info(msg, args...)
 		}
@@ -1865,8 +1865,8 @@ func (e *Engine) settleReview(ctx context.Context, tx pgx.Tx, s TaskScope, row r
 		if lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree); err != nil || lingers {
 			return false, err
 		}
-		if s.plan != nil && s.plan.TaskAttestations && !s.plan.Implements(s.walk.Task) {
-			ready, err := e.rejectedAttestation(ctx, tx, s, row)
+		if s.plan != nil && s.plan.TaskAttestations {
+			ready, err := e.rejectedAttestation(ctx, tx, s, row, r.other)
 			if err != nil || !ready {
 				return false, err
 			}
@@ -2112,7 +2112,7 @@ func (e *Engine) askMergeState(ctx context.Context, tx pgx.Tx, fact intake.Fact)
 		}
 		if owed {
 			read := keyOf(prs[at])
-			store.OnCommit(ctx, func() { e.cfg.ReadMergeState(read) })
+			pg.OnCommit(ctx, func() { e.cfg.ReadMergeState(read) })
 		}
 	}
 	return nil
@@ -2213,6 +2213,18 @@ func (e *Engine) mergeStateOwed(ctx context.Context, tx pgx.Tx, pr *record.PullR
 	return r.waitsOnMergeState || r.outcome == roundApproved, issue, nil
 }
 
+// MergeStateReadOwed says whether a fact of pr, an open pull request the record holds, that moves
+// neither its head nor its base would owe a read of GitHub's merge state as the record stands
+// (mergeStateOwed, as a CI settlement of the recorded head weighs it): the round waits on GitHub's
+// answer or an approval ends it, a technical review stands at a confirmed conflict, or a
+// settlement decides a conflict again. A read such a fact asked for is held in memory
+// (Config.ReadMergeState), so a restart ends it, and the daemon's start read reads the pull
+// request in its place.
+func (e *Engine) MergeStateReadOwed(ctx context.Context, tx pgx.Tx, pr record.PullRequest) (bool, error) {
+	owed, _, err := e.mergeStateOwed(ctx, tx, &pr, causeHeadSettled)
+	return owed, err
+}
+
 // A rollup read can remain in flight while the last CI settlement commits, then record running
 // checks after that settlement. Neither an unconfirmed conflict nor the recorded HeadChecks
 // can suppress the settlement's read without losing that event.
@@ -2265,7 +2277,10 @@ func (e *Engine) recordPass(ctx context.Context, tx pgx.Tx, s TaskScope, from, t
 		return err
 	}
 	counts.Pass++
-	if openMergeForHead(pr) {
+	// A return into the phase it leaves, where no hook can name that move (phase.IsMovePair), such as
+	// a task's one implementation step sent back to itself, counts the pass alone. Every other pair
+	// is counted as it stands.
+	if openMergeForHead(pr) || from == to && !phase.IsMovePair(from, to) {
 		return e.store.PutReturnCounts(ctx, tx, issue.Key, issue.Generation, task, counts)
 	}
 	if counts.BackwardMoves == nil {

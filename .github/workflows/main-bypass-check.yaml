@@ -3,7 +3,8 @@ name: CI (main bypass check)
 # The backstop for a commit that reached main without the merge queue: an administrator's merge, a
 # direct push, a ruleset bypass. ci.yaml runs on no push
 # (.github/ci-notes/ci-job-targets.md#routes-and-events says why), and its
-# daily scheduled run reaches such a commit only within a day, at main's tip then
+# daily scheduled run tests such a commit only when it next runs, and GitHub can start that run
+# hours after its cron time; it tests main's tip then
 # (.github/ci-notes/ci-job-targets.md#concurrency-and-check-names); this check
 # tests it at its push. On every push to main this workflow reads the push's head alone and decides
 # whether the merge queue tested it or it ends a passing merge-train group's landing
@@ -61,9 +62,7 @@ jobs:
       JOB_TIMEOUT_MINUTES: 10 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
     # The dispatch of ci.yaml needs `actions: write`, and `gh run list` needs no more than that;
     # nothing here needs another scope. The checkout needs no `contents: read`, because this
-    # repository is public and GitHub serves a public repository's git data to any valid token,
-    # and the run list it reads is the one the cancel act of ci.yaml's targets job reads under the
-    # same one scope.
+    # repository is public and GitHub serves a public repository's git data to any valid token.
     permissions:
       actions: write
     steps:

@@ -2,13 +2,16 @@
 """What each test leg of .github/workflows/ci.yaml runs, read from the Bazel graph alone.
 
 The `targets` job runs this program after .github/scripts/ci-route.sh has named the run's route
-and .github/scripts/edited-migrations-base.sh its base. Two commands:
+and .github/scripts/edited-migrations-base.sh its base. Its one command:
 
 select --route <route> [--job <job>] --execution <file> [--impacted <file> --base <sha>] --out <dir>
   1. The population: `tests(<universe>)` without the tests tagged ci-inner, the inner tests of the
-     wrappers, which only their wrapper runs, without the test executables a rig_binaries
-     collector (packages/daemon/rig_binaries.bzl) holds, which the skill-scenario rig runs with
-     its own -test.run selection, and without the tests tagged graph-audit, the graph
+     wrappers, which only their wrapper runs, without the tests tagged ci-step, which a leg runs
+     as a step of its own and never in its part (the test Docker's canary, ci.yaml's "Check the
+     test Docker's contract"; the ci-step tests of the same universe are read apart, for step 5),
+     without the test executables a rig_binaries collector (packages/daemon/rig_binaries.bzl)
+     holds, which the skill-scenario rig runs with its own -test.run selection, and without the
+     tests tagged graph-audit, the graph
      audits that .github/scripts/graph-checks.sh runs itself exactly once per admitted route:
      last in test-arm64 leg 1 on pull_request, group, full and named test-arm64 dispatches, or in
      targets on release and other named dispatches. This placement changes no test population.
@@ -35,11 +38,12 @@ select --route <route> [--job <job>] --execution <file> [--impacted <file> --bas
      image (ENVOY_SMOKE_IMAGE or ENVOY_SMOKE_HELD_PORT_IMAGE in its env_inherit) must be of the
      x86_64 class, as the image is linux/amd64: one of another class refuses the selection. So
      does a test of the arm64 class that carries a leg-prepare:<preparation> tag, since only a
-     test-x86_64 or test-browser leg makes those preparations (dispatch-e2e-prepare.sh).
+     test-x86_64 or test-browser leg makes those preparations (dispatch-e2e-prepare.sh), and a
+     test of the browser class tagged requires-docker, ci-step or not, since only a test-arm64 or
+     test-x86_64 leg starts the test Docker and checks its contract: a test-browser leg runs in a
+     container image with no dockerd, and its job has no canary step.
   3. What the route leaves out or keeps: every route leaves out tests tagged ci-shared-image, the
-     image targets the image leg's preparation builds (step 4), and native-envoy-go, whose tests
-     the retained native envoy-go-legs or envoy-go-race-docs job runs, so no test runs twice in a run (the change that
-     moves such a job's tests to Bazel takes the tag off with the job); pull_request leaves out the
+     image targets the image leg's preparation builds (step 4); pull_request leaves out the
      tests tagged slow (placed in the merge group) and those tagged
      merge-group-placement (a placement that rests on no reading: the work the two dispatch-two-builds jobs ran
      in the merge group before the graph chose CI's work, and the worker image, the image job of
@@ -47,8 +51,8 @@ select --route <route> [--job <job>] --execution <file> [--impacted <file> --bas
      workflow_dispatch starts it (a manual dispatch of main or main-bypass-check.yaml's), leave out
      the tests tagged merge-group-excluded; full keeps every other test; release keeps only the tests tagged
      release-comparison, which must all be x86_64, since the route starts test-x86_64 alone; named
-     keeps only the named job's class, slow and merge-group-placement included (a retained native
-     leg job selects nothing here).
+     keeps only the named job's class, slow and merge-group-placement included. A ci-step test is
+     kept or left out by the same rules, by its own tags.
   4. The legs of each class and its partition across them, which decide only where a test runs,
      never whether. Each test's estimate: with .github/ci/test-times.json, its uncached_seconds; a
      test without a row runs, estimated at the nearest-rank 90th percentile of the job's selected
@@ -63,23 +67,45 @@ select --route <route> [--job <job>] --execution <file> [--impacted <file> --bas
      it, so only that leg builds the image and no other waits for it; a selection with no reader
      has no image leg. A class that selects no test still takes one leg, with an empty part:
      GitHub fails a job whose matrix has no row, and no job's `if:` reads a selection, so the
-     job's one leg validates its empty part and skips its setup (ci-leg.sh restores' empty=true).
+     job's one leg validates its empty part and skips its setup (ci-leg.sh restores' empty=true),
+     unless step 5 gives it a ci-step test's fact (docker): then it sets up, runs that step, and
+     passes its empty part (ci-leg.sh restores' empty=false).
   5. For each leg: its labels; bun_checkout, true where a test of it reaches @bun_checkout's
-     install through its data; playwright, true where one reaches //packages/dispatch:e2e_data,
-     the data of every Dispatch Playwright target, whose contracts bundle the leg then builds;
+     install through its data (a filegroup's srcs counting as its data); playwright, true where
+     one reaches //packages/dispatch:e2e_data the same way, the data of every Dispatch
+     Playwright target, whose contracts bundle the leg then builds;
      dispatch_host, true where a test has the tag leg-prepare:dispatch-host (a Dispatch
      Playwright target that runs on the host: the leg installs packages/dispatch's Chromium and
      pulls the pinned Postgres image); docs_chromium, true where one has the tag
      leg-prepare:docs-chromium (the leg installs docs/site's Chromium); machine_watch, true where
      a test has the requires-userns tag; dispatch_build_cache, true where a public test declares
-     DISPATCH_BUILD_CACHE in env_inherit; and daily, its tests tagged daily-compare. The leg's
-     preparation (.github/scripts/ci-leg.sh, dispatch-e2e-prepare.sh) reads these facts, never
-     the labels, so a target gets a preparation by declaring it.
-  6. Each leg's time limit, in minutes: its family's limit from the table where it names one (the
-     pair limit on the scheduled run of main, which runs the daily pair), else its setup plus
-     LEG_WORK_FACTOR times its estimated test work plus LEG_BUILD_MINUTES; where the leg holds a
-     test whose own deadline (its tag deadline:<seconds>) plus the family's setup is longer, that.
-     GitHub cancels a leg that runs past it, and ci-ok fails a cancelled leg.
+     DISPATCH_BUILD_CACHE in env_inherit; daily and daily_withheld; docker, true where a test has
+     the requires-docker tag (the leg starts the test Docker and runs its canary first), and, for
+     each ci-step test the route keeps whose tags name it (requires-docker), on one leg of that
+     test's class where no leg of it has the fact already: the leg with the least estimated test
+     work, which is the class's one empty leg where it selected no test. The canary is such a test,
+     in no part, so a change to it alone, which reaches no requires-docker test, still runs it. And
+     env_inherit, every variable its public tests, or a rule their data reaches (a wrapper's inner,
+     a timed service test's service), declare in env_inherit, sorted, from which ci-leg.sh restores
+     decides which tools the leg installs. The leg's preparation (.github/scripts/ci-leg.sh,
+     dispatch-e2e-prepare.sh) reads these facts, never the labels, so a target gets a preparation
+     by declaring it.
+  6. Each leg's time limit, in minutes: its family's ordinary limit from the table where it names
+     one, else its setup plus LEG_WORK_FACTOR times its estimated test work plus LEG_BUILD_MINUTES;
+     where the leg holds a test whose own deadline (its tag deadline:<seconds>) plus the setup,
+     LEG_BUILD_MINUTES and LEG_TAIL_MINUTES is longer, that. The setup is the table's setup_minutes
+     for the family, which test-times measures as all of a leg's time outside its test step (the
+     steps before it and the steps after it), else DEFAULT_SETUP_MINUTES. The test step's own limit
+     is that limit less its setup and LEG_TAIL_MINUTES, at least 2 minutes (a shorter one refuses
+     the selection), and the leg's entry carries it as step_minutes: ci-leg.sh interrupts Bazel 60 s
+     before it, in a job container too, where the runner's signal at the limit reaches no process
+     of the step, and the step ends `failure`, so the evidence, upload and verdict steps after it
+     still run. On a run that owes the daily pair, whose run from nothing follows the evidence step,
+     that step gets a limit of its own: the table's pair limit less the ordinary limit, and at least
+     its run's own estimate (LEG_WORK_FACTOR times the work, plus LEG_BUILD_MINUTES), within
+     MAX_MINUTES and at least 2 (a shorter one refuses the selection); the leg's limit is the
+     ordinary limit plus the daily step's. GitHub cancels a leg that runs past its own limit, which
+     then runs no step under `!cancelled()`, and ci-ok fails a cancelled leg.
   It writes, under --out: parts/<job>-<leg>.txt for each leg of each test job, 1 to the job's
   count (one label a line, empty for a class's one empty leg); selection.json, the manifest every
   leg validates before it runs (.github/scripts/ci-leg.sh validate), whose `started` names the
@@ -88,23 +114,18 @@ select --route <route> [--job <job>] --execution <file> [--impacted <file> --bas
   (.github/scripts/leg_selection.py); and browser-expected.json,
   each selected browser test's identity from its tags (e2e-lane and e2e-shard, or e2e-project),
   which ci-ok's browser row accounting reads. A browser test with neither identity, or both,
-  refuses the selection. It appends to $GITHUB_OUTPUT the two outputs ci.yaml reads:
-  `legs=<JSON>`, each test job's leg numbers, from which the job builds its matrix, and
-  `timeouts=<JSON>`, each leg's time limit by `<job>-<leg>`, which its timeout-minutes reads.
-  No job's `if:` reads either.
-
-slow
-  Checks the slow tag, which keeps a test off pull requests, against the table, both ways: every
-  test tagged slow must measure above SLOW_SECONDS uncached in .github/ci/test-times.json, the
-  developing-ci bar above which a suite runs in the merge group only, and a test tagged slow with
-  no row, or a row at or below it, refuses by name; a row above it whose test carries neither slow
-  nor merge-group-placement refuses by name too. No test carries both slow and
-  merge-group-placement, the placement that rests on no reading. The table never places a test:
-  select reads the tags alone.
+  refuses the selection. It appends to $GITHUB_OUTPUT the four outputs ci.yaml reads:
+  `legs=<JSON>`, each test job's leg numbers, from which the job builds its matrix;
+  `timeouts=<JSON>`, each leg's time limit by `<job>-<leg>`, which its timeout-minutes reads;
+  `ordinary-timeouts=<JSON>`, each leg's test step limit by `<job>-<leg>`, which that step's
+  timeout-minutes reads; and `daily-timeouts=<JSON>`, each leg's daily step limit by
+  `<job>-<leg>` on a run that owes the daily pair (empty on any other run, whose daily step does
+  not run), which that step's timeout-minutes reads. No job's or step's `if:` reads any of them.
 
 Run from the repository's root. BAZEL names the Bazel command (default: bazel). select reads
-GITHUB_RUN_ID, GITHUB_RUN_ATTEMPT, GITHUB_SHA, GITHUB_EVENT_NAME and GITHUB_REF from the
-environment, as Actions sets them. A refusal prints an ::error:: line and exits 1.
+GITHUB_RUN_ID, GITHUB_RUN_ATTEMPT, GITHUB_SHA and GITHUB_EVENT_NAME from the environment, as
+Actions sets them, and CI_DAILY_PAIR. A refusal prints an
+::error:: line and exits 1.
 """
 
 import argparse
@@ -134,22 +155,32 @@ IMAGE_VARIABLES = ("ENVOY_SMOKE_IMAGE", "ENVOY_SMOKE_HELD_PORT_IMAGE")
 # The image leg: where a selection holds a reader of the listener image, test-x86_64's last leg
 # holds every such reader and nothing else, so ci-leg.sh prepare builds the image there once.
 IMAGE_JOB = "test-x86_64"
-# A test tagged slow leaves pull requests; the table must measure it above this many uncached
-# seconds, the developing-ci bar above which a suite runs in the merge group only.
-SLOW_SECONDS = 600
 ROUTES = ("pull_request", "group", "full", "release", "named")
-# The retained native leg jobs a dispatch may name: they select no test of the graph.
-NATIVE_JOBS = ("envoy-go-legs", "envoy-go-race-docs")
-# The tag of the tests a retained native leg job runs: no route selects them.
-NATIVE_TAG = "native-envoy-go"
 # The tag of the graph audits that .github/scripts/graph-checks.sh runs itself, once per admitted
 # route in arm64 leg 1 or targets: no route selects them, so no leg's part holds one.
 AUDIT_TAG = "graph-audit"
 # The image targets the image leg's preparation builds (ci-leg.sh prepare): no route selects them.
 SHARED_IMAGE_TAG = "ci-shared-image"
+# The test that holds such a test runs it, so no route selects it.
+HELD_TAGS = ("ci-inner", "ci-service-inner")
+# The skill-scenario rig runs these executables with its own selection.
+RIG_RULE = "rig_binaries"
 TIMES = Path(".github/ci/test-times.json")
 # The leg allows unprivileged user namespaces before running tests with this tag.
 USERNS_TAG = "requires-userns"
+EXTERNAL_TAG = "external"
+PREPARED_VARIABLES = (*IMAGE_VARIABLES, "LEGION_ENVOY_STACK_BIN")
+# The tag of a test that runs on the test Docker (bazel/sh/defs.bzl): its leg starts that Docker
+# (setup-bazel's test-docker input) and runs the Docker's canary first. Only a test-arm64 or
+# test-x86_64 leg does: a test-browser leg runs in a container image with no dockerd, and that job
+# has no canary step, so a browser test with this tag refuses the selection.
+DOCKER_TAG = "requires-docker"
+DOCKER_JOBS = ("test-arm64", "test-x86_64")
+# A test tagged ci-step runs as a step of a leg of its class, never in a part (population leaves it
+# out). Each of its tags here names the leg fact on which that step runs: the test Docker's canary,
+# tagged requires-docker, is ci.yaml's step "Check the test Docker's contract", which runs on a leg
+# whose entry says docker.
+STEP_FACTS = {DOCKER_TAG: "docker"}
 # The browser preparations a test target declares by tag, which dispatch-e2e-prepare.sh makes for
 # its leg: a Dispatch Playwright target on the host needs packages/dispatch's Chromium and the
 # pinned Postgres image, and a target that runs docs/site's screenshots docs/site's Chromium. Only
@@ -165,14 +196,30 @@ PLAYWRIGHT_DATA = "//packages/dispatch:e2e_data"
 BUN_CHECKOUT_INSTALL = "bun_checkout//:install"
 # The most a hosted runner gives one job.
 MAX_MINUTES = 360
-# A family's setup, before the table measures it: checkout, restores, installs and setup-bazel.
+# A family's setup, before the table measures it: checkout, restores, installs and setup-bazel. The
+# table's setup_minutes is wider: all of a leg's time outside its test step, so it holds the steps
+# after the test step too, and a measured family's test step limit leaves that time twice.
 DEFAULT_SETUP_MINUTES = 15
 # A leg's limit where the table names none: its setup, twice its estimated test work (its tests'
 # uncached seconds summed as if they ran one at a time) and 15 minutes for its builds and evidence,
 # so a leg that stalls is cut within about an hour, not after GitHub's 360 minutes.
 LEG_WORK_FACTOR = 2
 LEG_BUILD_MINUTES = 15
-# How many wrappers deep a test's data is followed for bun_checkout and playwright.
+# What a leg runs after its step "Run this leg's ordinary bazel test", which that step's own limit
+# (the `ordinary-timeouts` output: the leg's limit less its setup and this, and less the daily
+# step's own limit on a run that owes the daily pair) leaves time for: the evidence, upload and
+# verdict steps, leg 1's graph checks, the post steps and the containers' stop.
+# ci-leg.sh interrupts the Bazel client 60 s before that limit (its own deadline, from the leg's
+# step_minutes, which a step in a job container needs, since the runner's signal at the limit
+# reaches no process there), so the server cancels the run and the step ends `failure`. Those steps
+# then run and keep its evidence, where a job cut at its own limit is `cancelled` and runs none of
+# them. Measured over 860 legs of 50 runs
+# (2026-12-16): at most 3.25 minutes, on a leg 1 whose graph checks took 181 s, and 0.75 for the
+# other legs; setup-bazel's remote-cache drain, which may wait 60 s, took a second or less in the
+# slowest legs, so its bound adds about a minute: 5.
+LEG_TAIL_MINUTES = 5
+# How many wrappers deep a test's data is followed for bun_checkout and playwright (a filegroup's
+# srcs count as its data: query_xml).
 DATA_DEPTH = 4
 
 
@@ -276,6 +323,9 @@ def query_failure(result, expression, what="bazel query"):
 
 def query_xml(expression):
     """The rules `bazel query` answers for expression, by label: kind, tags, data and env_inherit.
+    A filegroup's data holds its srcs too: they reach a test's runfiles as its data does, and
+    //packages/dispatch:e2e_harness_data holds PLAYWRIGHT_DATA in its srcs alone. Another rule's
+    srcs are its own sources (a test's script, a binary's code), which data_reach does not follow.
     A failed query, a partial result among them, refuses (QueryFailed, query_failure)."""
     result = run_query(expression)
     if result.returncode != 0:
@@ -287,6 +337,8 @@ def query_xml(expression):
         lists = {item.get("name"): item for item in element.findall("list")}
         tags = [value.get("value") for value in lists["tags"].findall("string")] if "tags" in lists else []
         data = [value.get("value") for value in lists["data"].findall("label")] if "data" in lists else []
+        if element.get("class") == "filegroup" and "srcs" in lists:
+            data += [value.get("value") for value in lists["srcs"].findall("label")]
         env_inherit = ([value.get("value") for value in lists["env_inherit"].findall("string")]
                        if "env_inherit" in lists else [])
         rules[element.get("name")] = {"kind": element.get("class"), "tags": tags, "data": data,
@@ -300,15 +352,46 @@ def one_line(text, limit=200):
 
 
 def population(universe):
-    """The tests of universe (a list of labels, or None for //...), without generated inners and
-    without the rig's test executables (a rig_binaries collector's binaries), which the
-    skill-scenario rig runs with its own selection, so no leg runs them whole."""
+    """The tests of universe (a list of labels, or None for //...), without generated inners,
+    without a test tagged ci-step, which a leg runs as a step of its own rather than in its
+    selection (step_tests reads those), and without the rig's test executables (a rig_binaries
+    collector's binaries), which the skill-scenario rig runs with its own selection, so no leg
+    runs them whole."""
     if universe is not None and not universe:
         return {}
     pattern = "//..." if universe is None else quoted_set(universe)
-    return query_xml(f'let t = tests({pattern}) in $t except attr(tags, "\\bci-inner\\b", $t) '
-                     'except attr(tags, "\\bci-service-inner\\b", $t) '
-                     'except labels(binaries, kind("^rig_binaries rule$", //...))')
+    held = "".join(f'except attr(tags, "\\b{tag}\\b", $t) ' for tag in HELD_TAGS)
+    return query_xml(f'let t = tests({pattern}) in $t {held}'
+                     'except attr(tags, "\\bci-step\\b", $t) '
+                     f'except labels(binaries, kind("^{RIG_RULE} rule$", //...))')
+
+
+def left_out(tags, route, job="", event=None):
+    """Why the route leaves out a test with these tags, or None where it selects it."""
+    for tag in (AUDIT_TAG, SHARED_IMAGE_TAG):
+        if tag in tags:
+            return tag
+    if route == "pull_request":
+        for tag in ("slow", "merge-group-placement"):
+            if tag in tags:
+                return tag
+    if (route == "group" or (route == "full" and event == "workflow_dispatch")) and "merge-group-excluded" in tags:
+        return "merge-group-excluded"
+    if route == "release" and "release-comparison" not in tags:
+        return "no release-comparison tag"
+    if route == "named" and class_job(class_of(tags)) != job:
+        return f"the {class_of(tags)} class, not {job}'s"
+    return None
+
+
+def step_tests(universe):
+    """The tests of universe tagged ci-step, which population leaves out: each runs as a step of a
+    leg of its class (the test Docker's canary, .github/workflows/ci.yaml), on the leg fact its
+    tags name (STEP_FACTS), so the selection gives that fact to a leg wherever universe holds it."""
+    if universe is not None and not universe:
+        return {}
+    pattern = "//..." if universe is None else quoted_set(universe)
+    return query_xml(f'attr(tags, "\\bci-step\\b", tests({pattern}))')
 
 
 def main_repository_label(label):
@@ -399,6 +482,10 @@ def class_of(tags):
     if "browser" in tags:
         return "browser"
     return "x86_64" if "x86_64" in tags else "arm64"
+
+
+def class_job(klass):
+    return next(job for job, (name, _) in JOBS.items() if name == klass)
 
 
 def deadline_of(label, tags):
@@ -504,10 +591,13 @@ def pack(times, legs):
 
 def data_reach(labels, rules):
     """For each label, every data label it reaches through the data of this repository's rules,
-    up to DATA_DEPTH wrappers deep. It loads only labels of this repository, so no external
-    repository is fetched to answer it. Where a load fails, the refusal names each rule whose data
-    lists a label Bazel named missing, or a label in a package Bazel named missing: Bazel names no
-    rule there, since the query names the data labels themselves."""
+    up to DATA_DEPTH wrappers deep, and every variable that label or a rule it reaches declares in
+    env_inherit: a wrapper takes its inner's environment (a timed_service_test its service's,
+    bazel/sh/defs.bzl), so the variables a test reads are not all on its own rule. It loads only
+    labels of this repository, so no external repository is fetched to answer it. Where a load
+    fails, the refusal names each rule whose data lists a label Bazel named missing, or a label in
+    a package Bazel named missing: Bazel names no rule there, since the query names the data labels
+    themselves."""
     known = dict(rules)
     frontier = {data for label in labels for data in known[label]["data"]}
     for _ in range(DATA_DEPTH):
@@ -523,15 +613,17 @@ def data_reach(labels, rules):
                               and (inner in named or inner[2:].split(":", 1)[0] in failure.packages)})
             if not listers:
                 raise
-            raise QueryFailed(str(failure) + "".join(f"; {rule} lists {label} in its data" for rule, label in listers),
+            where = {rule: "data or srcs" if known[rule]["kind"] == "filegroup" else "data" for rule, _ in listers}
+            raise QueryFailed(str(failure) + "".join(f"; {rule} lists {label} in its {where[rule]}" for rule, label in listers),
                               failure.targets, failure.packages) from None
         known.update(loaded)
         for label in load - set(loaded):
             known[label] = {"kind": "file", "tags": [], "data": []}
         frontier = {data for label in loaded for data in loaded[label]["data"]}
-    reach = {}
+    reach, inherited = {}, {}
     for label in labels:
         seen, stack = set(), list(known[label]["data"])
+        variables = set(known[label].get("env_inherit", []))
         while stack:
             item = stack.pop()
             if item in seen:
@@ -540,8 +632,10 @@ def data_reach(labels, rules):
             inner = main_repository_label(item)
             if inner in known:
                 stack.extend(known[inner]["data"])
+                variables.update(known[inner].get("env_inherit", []))
         reach[label] = seen
-    return reach
+        inherited[label] = variables
+    return reach, inherited
 
 
 def limit_minutes(table, job, pair):
@@ -563,8 +657,11 @@ def leg_minutes(limit, setup, predicted_seconds):
 def select(args):
     if args.route not in ROUTES:
         raise Refusal(f"route {args.route!r} is none of {', '.join(ROUTES)}")
-    if args.route == "named" and args.job not in (*JOBS, *NATIVE_JOBS):
+    if args.route == "named" and args.job not in JOBS:
         raise Refusal(f"the named route names job {args.job!r}, which is no job a dispatch can name")
+    daily_pair = os.environ.get("CI_DAILY_PAIR", "")
+    if daily_pair not in ("", "true", "false"):
+        raise Refusal(f"CI_DAILY_PAIR is {daily_pair!r}; want true, false or empty")
     changed = set()
     if args.route == "pull_request":
         if not args.impacted or not args.base:
@@ -581,13 +678,12 @@ def select(args):
             print("select: the change adds, removes or edits an option line of .bazelrc, which can change what "
                   "any test runs, so every test is selected", file=sys.stderr)
             universe = None
-    elif args.route == "named" and args.job in NATIVE_JOBS:
-        universe = []
     else:
         # group (a merge group, the train or the merge bot's dispatch) requests every required
         # test, as full does, and Bazel's test cache answers the ones the change did not touch: root R6.
         universe = None
     tests = population(universe)
+    steps = step_tests(universe)
     if args.route == "pull_request" and not tests and changed:
         # Every tracked file is data of a //:tree check (//.github/scripts:check_private_names among
         # them), so a change always reaches a test: an empty answer means bazel-diff saw less than
@@ -599,32 +695,35 @@ def select(args):
     table = read_table()
 
     chosen = {job: [] for job in JOBS}
+    stepped = {job: [] for job in JOBS}
     readers = []
     expected = []
-    for label in sorted(tests):
-        tags = tests[label]["tags"]
+    rules = {**tests, **steps}
+    for label in sorted(rules):
+        tags = rules[label]["tags"]
         klass = class_of(tags)
-        job = next(job for job, (name, _) in JOBS.items() if name == klass)
+        job = class_job(klass)
         prepared = sorted(tag for tag in tags if tag.startswith(LEG_PREPARE_PREFIX))
         if prepared and job not in LEG_PREPARE_JOBS:
             raise Refusal(f"{label} carries {', '.join(prepared)} and runs in the {klass} class, but only a "
                           f"{' or '.join(LEG_PREPARE_JOBS)} leg makes a leg-prepare preparation "
                           f"(dispatch-e2e-prepare.sh), so its leg would run it unprepared: tag it x86_64 or "
                           f"browser, or take the tag off")
-        if NATIVE_TAG in tags or AUDIT_TAG in tags or SHARED_IMAGE_TAG in tags:
+        if DOCKER_TAG in tags and job not in DOCKER_JOBS:
+            raise Refusal(f"{label} carries {DOCKER_TAG} and runs in the {klass} class, but only a "
+                          f"{' or '.join(DOCKER_JOBS)} leg starts the test Docker and checks its contract (a "
+                          f"test-browser leg runs in a container image with no dockerd, and its job has no canary "
+                          f"step), so its leg would run it with no Docker: take the browser tag off, or the "
+                          f"{DOCKER_TAG} tag")
+        if left_out(tags, args.route, args.job, os.environ.get("GITHUB_EVENT_NAME")):
             continue
-        if args.route == "pull_request" and ("slow" in tags or "merge-group-placement" in tags):
-            continue
-        manual_full = args.route == "full" and os.environ.get("GITHUB_EVENT_NAME") == "workflow_dispatch"
-        if (args.route == "group" or manual_full) and "merge-group-excluded" in tags:
-            continue
-        if args.route == "release":
-            if "release-comparison" not in tags:
-                continue
-            if klass != "x86_64":
-                raise Refusal(f"{label} is tagged release-comparison and runs in the {klass} class, but the release "
-                              f"route starts test-x86_64 alone: tag it x86_64 or take the tag off")
-        if args.route == "named" and job != args.job:
+        if args.route == "release" and klass != "x86_64":
+            raise Refusal(f"{label} is tagged release-comparison and runs in the {klass} class, but the release "
+                          f"route starts test-x86_64 alone: tag it x86_64 or take the tag off")
+        if label in steps:
+            # A ci-step test the route keeps runs as a step of a leg of its class, never in a part:
+            # the legs below give one of them the fact its tags name.
+            stepped[job].append(label)
             continue
         read = [variable for variable in IMAGE_VARIABLES if variable in tests[label]["env_inherit"]]
         if read and job != IMAGE_JOB:
@@ -638,14 +737,15 @@ def select(args):
             expected.append(browser_identity(label, tags))
 
     selected = [label for labels in chosen.values() for label in labels]
-    reach = data_reach(selected, tests)
-    pair = os.environ.get("GITHUB_EVENT_NAME") == "schedule" and os.environ.get("GITHUB_REF") == "refs/heads/main"
+    reach, inherited = data_reach(selected, tests)
+    pair = daily_pair == "true"
 
     out = Path(args.out)
     (out / "parts").mkdir(parents=True, exist_ok=True)
-    legs, timeouts = {}, {}
+    legs, timeouts, ordinary, daily_steps = {}, {}, {}, {}
     for job, (_, most) in JOBS.items():
-        limit, setup = limit_minutes(table, job, pair)
+        limit, setup = limit_minutes(table, job, False)
+        pair_limit = limit_minutes(table, job, True)[0] if pair else None
         times = estimates(chosen[job], table, job)
         image = sorted(label for label in readers if label in times)
         others = {label: seconds for label, seconds in times.items() if label not in image}
@@ -661,6 +761,12 @@ def select(args):
         for number, part in enumerate(parts, start=1):
             (out / "parts" / f"{job}-{number}.txt").write_text("".join(f"{label}\n" for label in part))
             reached = set().union(*(reach[label] for label in part)) if part else set()
+            withheld = {}
+            for label in part:
+                read = [variable for variable in PREPARED_VARIABLES if variable in tests[label]["env_inherit"]]
+                if read and EXTERNAL_TAG not in tests[label]["tags"]:
+                    withheld[label] = (f"reads {' and '.join(read)}, which the leg's prepare step builds with the "
+                                       f"cache, so its run from nothing would run that cached build too")
             legs[job][str(number)] = {
                 "labels": part,
                 "predicted_test_seconds": predicted[number - 1],
@@ -670,16 +776,68 @@ def select(args):
                 "docs_chromium": any(DOCS_CHROMIUM_TAG in tests[label]["tags"] for label in part),
                 "machine_watch": any(USERNS_TAG in tests[label]["tags"] for label in part),
                 "dispatch_build_cache": any("DISPATCH_BUILD_CACHE" in tests[label]["env_inherit"] for label in part),
-                "daily": [label for label in part if "daily-compare" in tests[label]["tags"]],
+                "daily": [label for label in part if EXTERNAL_TAG not in tests[label]["tags"] and label not in withheld],
+                "daily_withheld": withheld,
+                "docker": any(DOCKER_TAG in tests[label]["tags"] for label in part),
+                "env_inherit": sorted(set().union(*(inherited[label] for label in part))),
             }
+            # A test's `deadline:` is its own run alone: its leg also builds (LEG_BUILD_MINUTES) and
+            # keeps its evidence (LEG_TAIL_MINUTES), so the test step's own limit is at least the
+            # deadline and the builds.
             deadlines = [deadline_of(label, tests[label]["tags"]) or 0 for label in part]
             minutes = max([leg_minutes(limit, setup, predicted[number - 1])]
-                          + [math.ceil(seconds / 60) + setup for seconds in deadlines if seconds])
+                          + [math.ceil(seconds / 60) + setup + LEG_BUILD_MINUTES + LEG_TAIL_MINUTES
+                             for seconds in deadlines if seconds])
             if minutes > MAX_MINUTES:
                 print(f"::warning::{job} leg {number} would need {minutes} minutes, above the {MAX_MINUTES} a hosted "
                       f"runner gives a job; it gets {MAX_MINUTES}", file=sys.stderr)
                 minutes = MAX_MINUTES
+            step = minutes - setup - LEG_TAIL_MINUTES
+            # ci-leg.sh's own deadline falls 60 s before the step's limit (its
+            # CI_LEG_DEADLINE_MARGIN_SECONDS), so the step needs that minute and at least one more.
+            if step < 2:
+                raise Refusal(f"{job} leg {number}'s limit of {minutes} minutes leaves its test step {step} after its "
+                              f"setup of {setup} and the {LEG_TAIL_MINUTES} minutes after the step "
+                              f"(LEG_TAIL_MINUTES), where it needs 2: raise the limit {TIMES} names")
+            # On a run that owes the daily pair, its run from nothing follows the evidence step
+            # (ci-leg.sh daily), so it gets a limit of its own after the test step's: the pair
+            # limit's minutes past the ordinary run's, and at least that run's own estimate, its work
+            # twice and its builds, with no setup. The leg's limit is the two, so a cut test step and
+            # a cut daily step still leave LEG_TAIL_MINUTES for the upload and the verdict.
+            if pair:
+                daily = max((pair_limit or 0) - minutes, leg_minutes(None, 0, predicted[number - 1]))
+                if minutes + daily > MAX_MINUTES:
+                    print(f"::warning::{job} leg {number} would need {minutes + daily} minutes with its daily step, "
+                          f"above the {MAX_MINUTES} a hosted runner gives a job; it gets {MAX_MINUTES}", file=sys.stderr)
+                    daily = MAX_MINUTES - minutes
+                if daily < 2:
+                    raise Refusal(f"{job} leg {number} leaves its daily step {daily} minutes after its ordinary run's "
+                                  f"{minutes}, within the {MAX_MINUTES} a hosted runner gives a job, where it needs 2: "
+                                  f"lower the ordinary limit {TIMES} names")
+                daily_steps[f"{job}-{number}"] = daily
+                minutes += daily
             timeouts[f"{job}-{number}"] = minutes
+            ordinary[f"{job}-{number}"] = step
+            # The same limit, for ci-leg.sh's own deadline, which a step in a job container needs:
+            # there the runner's signal at the step's limit reaches no process of the step.
+            legs[job][str(number)]["step_minutes"] = step
+        # Each ci-step test the route keeps runs as a step of one leg of its class, on the fact its
+        # tags name: where no leg's part gives that fact already, the leg with the least estimated
+        # test work takes it (a class with a test has no empty leg; one with none has its one empty
+        # leg, which then sets up for the step alone, ci-leg.sh restores). Such a test is in no
+        # part, so a change to it alone would otherwise run it nowhere.
+        named = {}
+        for label in stepped[job]:
+            for tag in steps[label]["tags"]:
+                if tag in STEP_FACTS:
+                    named.setdefault(STEP_FACTS[tag], []).append(label)
+        for fact, labels in sorted(named.items()):
+            if any(entry[fact] for entry in legs[job].values()):
+                continue
+            number = min(legs[job], key=lambda n: (legs[job][n]["predicted_test_seconds"], int(n)))
+            legs[job][number][fact] = True
+            print(f"select: {job} leg {number} takes {fact} for {', '.join(labels)}, which runs as a step of its leg",
+                  file=sys.stderr)
 
     selection = {
         "run_id": os.environ.get("GITHUB_RUN_ID", ""),
@@ -698,6 +856,8 @@ def select(args):
         with open(output, "a") as handle:
             handle.write(f"legs={json.dumps(numbers, sort_keys=True, separators=(',', ':'))}\n")
             handle.write(f"timeouts={json.dumps(timeouts, sort_keys=True, separators=(',', ':'))}\n")
+            handle.write(f"ordinary-timeouts={json.dumps(ordinary, sort_keys=True, separators=(',', ':'))}\n")
+            handle.write(f"daily-timeouts={json.dumps(daily_steps, sort_keys=True, separators=(',', ':'))}\n")
     for job in JOBS:
         sizes = ", ".join(f"leg {leg}: {len(entry['labels'])}" for leg, entry in legs[job].items())
         print(f"{job}: {len(chosen[job])} tests over {len(legs[job])} leg(s) of at most {JOBS[job][1]} ({sizes})",
@@ -708,37 +868,6 @@ def select(args):
 
 def is_seconds(value):
     return not isinstance(value, bool) and isinstance(value, (int, float))
-
-
-def check_slow(_args):
-    """The slow tag keeps a test off pull requests, which developing-ci allows only for a suite
-    measured above ten minutes: every tagged test must have a table row above SLOW_SECONDS, and
-    every row above it must name a test tagged slow or merge-group-placement, so a pull request
-    runs no suite the table measures above ten minutes."""
-    rules = query_xml('attr(tags, "\\bslow\\b", tests(//...))')
-    tagged = {label for label, rule in rules.items() if "slow" in rule["tags"]}
-    placed = set(query_xml('attr(tags, "\\bmerge-group-placement\\b", tests(//...))'))
-    faults = [f"{label} is tagged slow and merge-group-placement: a test takes one of the two placements"
-              for label in sorted(tagged) if "merge-group-placement" in rules[label]["tags"]]
-    rows = (read_table() or {}).get("targets") or {}
-    for label in sorted(tagged):
-        seconds = (rows.get(label) or {}).get("uncached_seconds")
-        if not is_seconds(seconds):
-            faults.append(f"{label} is tagged slow and {TIMES} holds no uncached_seconds for it: measure it, or "
-                          f"take the tag off so pull requests run it")
-        elif seconds <= SLOW_SECONDS:
-            faults.append(f"{label} is tagged slow and measures {seconds:g} s uncached in {TIMES}, not above "
-                          f"{SLOW_SECONDS} s: take the tag off so pull requests run it")
-    for label, row in sorted(rows.items()):
-        seconds = (row or {}).get("uncached_seconds")
-        if is_seconds(seconds) and seconds > SLOW_SECONDS and label not in tagged and label not in placed:
-            faults.append(f"{label} measures {seconds:g} s uncached in {TIMES}, above {SLOW_SECONDS} s, and is "
-                          f"tagged neither slow nor merge-group-placement: tag it slow so pull requests leave it "
-                          f"out, or drop its row if the target is gone")
-    if faults:
-        raise Refusal("; ".join(faults))
-    print(f"slow: {len(tagged)} tests carry the tag, each measured above {SLOW_SECONDS} s uncached in {TIMES}, "
-          f"and every row above it is tagged slow or merge-group-placement", file=sys.stderr)
 
 
 def main(argv):
@@ -752,7 +881,6 @@ def main(argv):
     chooser.add_argument("--execution", required=True, help="the shared ci-executed command's JSON output")
     chooser.add_argument("--out", required=True)
     chooser.set_defaults(run=select)
-    commands.add_parser("slow").set_defaults(run=check_slow)
     args = parser.parse_args(argv)
     try:
         args.run(args)

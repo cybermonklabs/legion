@@ -889,7 +889,8 @@ type Store interface {
 	// Dispatch event log shows that the write never landed (intake's SettleOwnWrites), an
 	// acceptance's set-back cannot be queued so its request is never sent, or a real event of the
 	// issue past the reading takes it. A row another transaction commits while the insert waits on
-	// it is answered as the zero row, which is no write's own (OwnWriteAsker.SameWrite).
+	// it holds the reading as well, and is answered as it stands. tx runs at read committed
+	// (intake.WriteOwnStatus names it): at repeatable read that insert fails to serialize instead.
 	RecordOwnWriteAsker(ctx context.Context, tx pgx.Tx, asker OwnWriteAsker) (OwnWriteAsker, bool, error)
 	// DropOwnWriteAsker deletes asker's row, by its issue, reading and operation, where it stands,
 	// once its write is known never to land, so no event of it comes: Dispatch refused that very
@@ -1514,9 +1515,8 @@ type Store interface {
 	// (supervise.HoldsRole), by role, that the claim holds (claim_sessions holds every name of it
 	// for that claim): the set a role-holder publication sends.
 	RoleHolders(ctx context.Context, tx pgx.Tx, issue string) ([]RoleHolder, error)
-	// RecentClaimIssues is every issue of the Dispatch project with a claim that holds its role, or
-	// a claim that changed at or after since, in key order: the issues the boot publishes.
-	RecentClaimIssues(ctx context.Context, tx pgx.Tx, dispatchProject string, since time.Time) ([]string, error)
+	// RecentClaimIssues is the shown claims' issues that hold a role or changed since.
+	RecentClaimIssues(ctx context.Context, tx pgx.Tx, dispatchProject string, since, now time.Time) ([]string, error)
 	// StatePublished says whether the state events are on (Postgres.PublishState): the switch a
 	// writer reads before it judges an event of its own, the admission pass before its block
 	// (QueueAdmissionBlock).

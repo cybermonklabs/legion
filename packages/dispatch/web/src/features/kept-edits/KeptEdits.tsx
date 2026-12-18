@@ -295,6 +295,17 @@ function useCurrentDocument({
           writable = false;
           show();
         },
+        // The server refused an update this connection sent, which Apply's rows can carry: the
+        // connection takes no more edits, and once the store has parked the refused rows the
+        // panel reads them again, as kept rows that park.
+        onUpdateRefused(outcome) {
+          if (stopped) return;
+          writable = false;
+          show();
+          void outcome.then(() => {
+            if (!stopped) void queryClient.invalidateQueries({ queryKey: ["kept-edits"] });
+          });
+        },
         onPending(state) {
           if (stopped) return;
           if (state.count === 0) {

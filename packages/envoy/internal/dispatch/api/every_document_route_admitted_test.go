@@ -20,7 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
@@ -150,13 +150,13 @@ var designDocumentRoutes = func() []string {
 // X-Dispatch-User (sessionOrHeader).
 type admittedDocumentRig struct {
 	*privateDocumentRig
-	sessions *store.PgSessionStore
+	sessions *peoplestore.PgSessionStore
 }
 
 func newAdmittedDocumentRig(t *testing.T) *admittedDocumentRig {
 	t.Helper()
 	database := storetest.Open(t)
-	sessions := store.NewPgSessionStore(database.Pool)
+	sessions := peoplestore.NewPgSessionStore(database.Pool)
 	signIn := sessionOrHeader{
 		cookie: identity.CookieIdentity{SigningKey: testSigningKey, Sessions: sessions},
 		header: headerIdentity(database),

@@ -31,6 +31,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/dpopreplay"
+	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/oidc"
@@ -492,8 +494,8 @@ func newAgentBearerRig(t *testing.T, fake *clocktest.Fake) *agentBearerRig {
 	issuer := oidctest.New(t)
 	issuer.EnableCodeFlow(issuer.PublishKey(t, "signing-key"), rigClientID, "dispatch-secret", agentBearerOrigin+"/auth/callback")
 	flow := oidc.NewCodeFlow(issuer.URL(), rigClientID, "dispatch-secret", rigDomain, oidc.WithWaitArm(testwait.BoundArm(t)))
-	people := store.NewPgPeopleStore(database.Pool, testSigningKey, nil)
-	sessions := store.NewPgSessionStore(database.Pool)
+	people := peoplestore.NewPgPeopleStore(database.Pool, testSigningKey, nil)
+	sessions := peoplestore.NewPgSessionStore(database.Pool)
 	rule := identity.DomainRule{Domain: rigDomain}
 
 	broker := ciphertokentest.NewStubBroker(t)
@@ -505,7 +507,7 @@ func newAgentBearerRig(t *testing.T, fake *clocktest.Fake) *agentBearerRig {
 		BrokerURL: broker.Server.URL,
 		Account:   ciphertoken.NewAccountToken("DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE", accountToken),
 		Origins:   []string{agentBearerOrigin},
-		Replay:    store.NewDPoPProofs(database.Pool),
+		Replay:    dpopreplay.NewDPoPProofs(database.Pool),
 		Address:   auth.ForwardedAddress,
 		// What cmd/dispatch's brokerTokenVerifier passes.
 		ServesReadOnly: true, ServesResults: true, ServesApproveOnly: true,

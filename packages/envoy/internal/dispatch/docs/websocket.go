@@ -50,7 +50,7 @@ type ownerVerifiedContextKey struct{}
 // comment's anchor operations under WithCommentMarks, whose caller holds the owner's lock and
 // decided under it that the comment is written, or deleted. Their injections skip the issue
 // read in allowInject - for the settlement that read would be a second pooled connection taken
-// while its transaction is open (store.ErrNestedAcquire), for its warm-up a refusal its closed
+// while its transaction is open (poolguard.ErrNestedAcquire), for its warm-up a refusal its closed
 // issue does not make (a closed issue's document settles as an open one's does), for the publish
 // a read other writers' connections can starve (see publishLiveUpdate), for the backfill a
 // question already answered, and for a comment's anchor a refusal its closed issue does not make.
@@ -230,17 +230,17 @@ func (a *servicePersistenceAdapter) LoadDoc(room string) (_ []byte, err error) {
 		}
 	}()
 	if loaded, rendered, ok := a.service.takePreload(room); ok {
-		load.read(loaded.Version, loaded.Update, rendered)
+		load.read(loaded, rendered)
 		return nil, nil
 	}
-	result, err := a.store.Load(context.Background(), room)
+	result, err := loadRoomHistory(context.Background(), a.store, room)
 	if err == nil {
 		err = loadableHistory(result.Update)
 	}
 	if err != nil {
 		return nil, err
 	}
-	load.read(result.Version, result.Update, admissionRendering{})
+	load.read(result, admissionRendering{})
 	return nil, nil
 }
 
@@ -981,6 +981,9 @@ func (s *Service) onLoadDocument(ctx context.Context, room string, doc *crdt.Doc
 			s.observeRoomUpdates(room, rendering)
 		}
 	})
+	// Judging starts after the trusted load and with every observer above in place. A guarded part
+	// the load cut out is restored in OnRoomReady, after ygo's persistence observer exists.
+	s.installPageUpdateCheck(room, doc)
 	// The note, last and outside any transaction (crdt.Doc.SetCommitNote takes the document's
 	// lock): every commit from here on - and nothing ygo hands out commits before this hook
 	// returns - is classified under the document's lock, against the state above.
@@ -1013,9 +1016,16 @@ func (s *Service) onPeerUpdate(info websocket.PeerUpdateInfo, apply func() error
 	if refusal := s.refuseRetiredClients(info); refusal != nil {
 		return refusal
 	}
+	// The origin is visible to the document's judged-origin predicate for this apply alone: ygo
+	// applies the update once, and reads the peer's next frame only after the hook returns. The
+	// delete is deferred so that an apply check's panic, which ygo raises again once the commit is
+	// done, does not leave the origin, a peer with its connection, in pageApplies for the life of
+	// the process.
+	s.pageApplies.Store(info.Origin, struct{}{})
+	defer s.pageApplies.Delete(info.Origin)
 	err := apply()
 	s.handOffParked(info.Room)
-	return err
+	return s.refusePageUpdate(info, err)
 }
 
 // refuseClosedSocket is the refusal of an update that arrives on a socket whose request context
@@ -1108,11 +1118,13 @@ func (s *Service) armDrainedSettle(room string, outcome drainedOutcome) {
 // and they are queued on the room's record, numbered on the instance that parked them
 // (queueParked), for the room's appender to store on their own, outside the room's deliver
 // (parked_appender.go) - a drain runs under a settlement's document lock too (readPoint), and the
-// store takes that lock. Parked bytes a published live write left are already durable, stored by the
-// transaction that wrote it, and a catch-up's are the stored rows themselves, so only another
-// origin's bytes are queued. A commit that only parked
-// is logged with an empty update (emptyUpdateV1), and ygo calls no OnUpdate for it, so no
-// persistence call will ever take a class for it: none is queued.
+// store takes that lock. A page's judged apply can also guard bytes, which ygo logs in Guarded:
+// they are queued and numbered the same way, as their own entry after the commit's parked bytes,
+// and the appender stores them with their markers (AppendGuardedUpdate). Parked bytes a published
+// live write left are already durable, stored by the transaction that wrote it, and a catch-up's
+// are the stored rows themselves, so only another origin's bytes are queued. A commit that only
+// parked or guarded is logged with an empty update (emptyUpdateV1), and ygo calls no OnUpdate for
+// it, so no persistence call will ever take a class for it: none is queued.
 //
 // The cursor is the instance's, taken here rather than looked up when the update reaches the
 // store: a room evicted and reloaded in between is a different instance, which did not take this
@@ -1124,13 +1136,20 @@ func (s *Service) armDrainedSettle(room string, outcome drainedOutcome) {
 func (s *Service) classifyDrained(room string, instance *roomInstance, logged crdt.LoggedUpdate, seq uint64, contentChanged bool, asks map[string]struct{}) (settles, changed, local bool) {
 	origin, published := logged.Origin.(*liveWriteOrigin)
 	_, remote := logged.Origin.(*remoteUpdateOrigin)
-	if len(logged.Parked) > 0 && !published && !remote {
-		entry := parkedBytes{update: logged.Parked, instance: instance, seq: instance.queueParked()}
+	held := len(logged.Parked) > 0 || len(logged.Guarded) > 0
+	if !published && !remote && held {
+		var entries []parkedBytes
+		if len(logged.Parked) > 0 {
+			entries = append(entries, parkedBytes{update: logged.Parked, instance: instance, seq: instance.queueParked()})
+		}
+		if len(logged.Guarded) > 0 {
+			entries = append(entries, parkedBytes{update: logged.Guarded, instance: instance, guarded: true, seq: instance.queueParked()})
+		}
 		state := s.lockState(room)
-		state.parked = append(state.parked, entry)
+		state.parked = append(state.parked, entries...)
 		s.unlockState(room, state)
 	}
-	if len(logged.Parked) > 0 && bytes.Equal(logged.Update, emptyUpdateV1) {
+	if held && bytes.Equal(logged.Update, emptyUpdateV1) {
 		return false, false, false
 	}
 	class := documentUpdateClass{
@@ -1139,6 +1158,16 @@ func (s *Service) classifyDrained(room string, instance *roomInstance, logged cr
 		cursor:         &instance.cursor,
 		resident:       instance.resident,
 		observed:       time.Now(),
+	}
+	if _, landing := logged.Origin.(*crdt.GuardedLanding); landing {
+		// The landing is an ordinary durable commit, which also holds what its drain of the
+		// ordinary pending queue integrated. Its append moves the bytes it landed out of their
+		// guarded rows and deletes their markers (landedGuardRewrites).
+		if ranges, err := insertedRanges(logged.Update); err == nil {
+			class.landed = ranges
+		} else {
+			s.log().Warn("dispatch: read the clocks a guarded landing stored", "room", room, "error", err)
+		}
 	}
 	if repair, identityRepair := logged.Origin.(*identityClosureOrigin); identityRepair {
 		// A repair's writer appends its update in its own transaction, under the document's

@@ -208,6 +208,7 @@ type documentUpdateClass struct {
 	resident       *residentLoad
 	observed       time.Time
 	instance       *roomInstance
+	landed         []guardedRange
 }
 
 // queuedClass is a class in the room's queue (roomState.updateClasses), with where it stands:
@@ -429,12 +430,14 @@ func (s *Service) unusedLocked(state *roomState) bool {
 		len(state.parked) == 0 && !state.appendingParked && state.retiring == nil
 }
 
-// parkedBytes is one commit's parked bytes, the room instance that took them and the number that
-// instance gave them (queueParked).
+// parkedBytes is one commit's parked bytes, or the bytes a page's judged apply guarded (guarded,
+// stored with their markers), the room instance that took them and the number that instance gave
+// them (queueParked).
 type parkedBytes struct {
 	update   []byte
 	instance *roomInstance
 	seq      uint64
+	guarded  bool
 }
 
 // queueUpdateClass records what the room's update observer read off one update, for the

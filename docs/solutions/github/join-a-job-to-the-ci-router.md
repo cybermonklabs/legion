@@ -14,7 +14,6 @@ symptoms:
   - "a new test never runs in CI"
   - "a test runs in CI on the wrong machine"
   - "a slow test holds up every pull request"
-  - "the targets job refuses a slow tag on a test the times table measures at 600 s or less"
 ---
 
 # Join a Test to CI: Make It a Bazel Test Target
@@ -41,23 +40,19 @@ CI by being a Bazel test target, and by nothing else.
    `test-arm64`, `test-x86_64` or `test-browser`.
 4. The tags that change where or when it runs:
    - `slow`: left out of pull requests, and run on merge groups, the daily run and dispatches.
-     A test carries it only when the times table, `.github/ci/test-times.json`, measures its
-     uncached time (its row's `uncached_seconds`) above 600 s. The `targets` job's step "Check
-     test placement tags" (`targets.py slow`) refuses the tag on a test whose row is 600 s or
-     less, or that has no row. The placement is not tied to a fix issue or an issue's state.
+     A test carries it only when it runs longer than 600 s uncached, as measured, for example, by
+     its row's `uncached_seconds` in the times table, `.github/ci/test-times.json`. No step holds
+     the tag to the table, and the table places no test. The placement is not tied to a fix issue
+     or an issue's state.
    - `merge-group-placement`: left out of pull requests, and run on merge groups, the daily run and
      dispatches, whatever its measured time: work that ran only in the merge group before the
      graph chose CI's work and keeps that place, such as the full browser shards, the
-     dispatch-two-builds tests and the worker image's build. A test carries it or `slow`, never
-     both.
-   - `native-envoy-go`: left out of every run, because the retained native `envoy-go-legs` or
-     `envoy-go-race-docs` job runs every test of the target; the change that moves that job's
-     tests to Bazel takes the tag off with the job.
+     dispatch-two-builds tests and the worker image's build. A test that carries it needs no
+     `slow`.
    - `merge-group-excluded`: left out of merge groups, authorized trains and full dispatches of main, but retained on pull requests, scheduled full and applicable named dispatches; ask-card uses this tag.
    - `exclusive`: Bazel runs it alone on its runner.
    - `ci-inner`: an inner test, which only its wrapper runs.
    - `release-comparison`: run on the release route, which a release dispatches.
-   - `daily-compare`: run a second time on the daily run with every cache read off, and compared.
    - `e2e-lane:<l>`, `e2e-shard:<n>` and `e2e-project:<p>`: a browser test's rows, which `ci-ok`'s
      row accounting reads.
 5. Its environment through Bazel: a test that reads history declares
