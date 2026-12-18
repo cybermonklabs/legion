@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 )
 
@@ -128,7 +129,7 @@ func TestPerfIssueCreateStatements(t *testing.T) {
 		const issues = 60
 		began = time.Now()
 		for i := 0; i < issues; i++ {
-			body := map[string]any{"project": "P00", "title": fmt.Sprintf("A %t issue number %d about the walk of the list", force, i)}
+			body := map[string]any{"project": "P00", "title": uuid.NewString() + " " + uuid.NewString()}
 			if force {
 				body["force"] = true
 			}
