@@ -279,6 +279,12 @@ type Request struct {
 	// a run that sets it marks one boundary fewer in the history. Request.NoCache turns it
 	// off with the others, and on every other kind the field changes nothing.
 	CacheSystem bool
+	// Session names the conversation the run belongs to, for a gateway in front of the
+	// provider that keeps one conversation's calls on one upstream account: every request of
+	// the run carries it as the x-litellm-session-id header. A provider keeps a prompt cache
+	// per account, so a later call reads a cached prefix back only from the account that wrote
+	// it, and calls that share a prefix name one session. Empty sends no such header.
+	Session string
 	// Tools are the tools the model may call.
 	Tools []Tool
 	// Bounds are the limits of the run.

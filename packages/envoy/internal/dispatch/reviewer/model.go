@@ -3,6 +3,8 @@ package reviewer
 import (
 	"cmp"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -247,8 +249,11 @@ func (m Model) try(ctx context.Context, deadline time.Time, c *Call, p prepared,
 		// Every call about every record sends the same system prompt, so its mark is read back
 		// on each one, while the record's part is written for the next call about that record.
 		CacheSystem: true,
-		Bounds:      agentloop.Bounds{Time: left, Calls: 1, OutputTokens: output},
-		Final:       schema,
+		// The gateway keeps a session's calls on one Anthropic organization, whose cache alone
+		// holds what an earlier call about the record wrote.
+		Session: p.session(),
+		Bounds:  agentloop.Bounds{Time: left, Calls: 1, OutputTokens: output},
+		Final:   schema,
 		OnPartial: func(call int, snapshot json.RawMessage) error {
 			if piece.IsZero() {
 				piece = clk.Now()
@@ -295,6 +300,16 @@ func (p prepared) messages() (history, input []agentloop.Message) {
 		return nil, text(p.input)
 	}
 	return text(p.input[:p.cut]), text(p.input[p.cut:])
+}
+
+// session is the gateway session of p's calls: a hash of what the prompt cache holds for them,
+// the system prompt and the part of the message before the cut. Every call about one record under
+// one purpose and one set of rules names the same session, so the gateway sends it to the one
+// organization whose cache holds that part; calls about other records name other sessions, so
+// their load still spreads across the organizations.
+func (p prepared) session() string {
+	sum := sha256.Sum256([]byte(p.system + "\x00" + p.input[:min(p.cut, len(p.input))]))
+	return "dispatch-model-aid-" + hex.EncodeToString(sum[:16])
 }
 
 // plus is two usages added, as agentloop adds a run's calls: the sum is metered where either

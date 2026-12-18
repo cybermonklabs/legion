@@ -222,6 +222,28 @@ func TestAnthropicSendsEffortOffAsThinkingDisabledAtLowEffort(t *testing.T) {
 	}
 }
 
+// A run that names a session sends it to the gateway as the x-litellm-session-id header, which
+// keeps the session's calls on one upstream account and so on the prompt cache that account
+// holds; a run that names none sends no such header.
+func TestARunNamesItsSessionToTheGateway(t *testing.T) {
+	t.Parallel()
+	for _, session := range []string{"dispatch-model-aid-1f2e", ""} {
+		s := newStandIn(t, anthropicStream("end_turn", anthropicUsage{Input: 10, Output: 5}, anthropicText("The note says plum.")))
+		f := newFixture(t, s, AnthropicMessages, 1)
+		f.req.Session = session
+		if result, err := Run(context.Background(), f.req); err != nil || result.Fault != "" {
+			t.Fatalf("result %+v, %v", result, err)
+		}
+		got := s.requests()
+		if len(got) != 1 {
+			t.Fatalf("%d model calls, want 1", len(got))
+		}
+		if header := got[0].header.Get("X-Litellm-Session-Id"); header != session {
+			t.Errorf("a run naming the session %q sent the x-litellm-session-id header %q", session, header)
+		}
+	}
+}
+
 // An openai-chat run asking for a Final object sends that schema as the Chat Completions API's
 // json_schema response format, rather than the bare json_object the provider falls back to, and
 // in OpenAI's strict mode, so the reply is constrained as it is generated: every Final schema is
