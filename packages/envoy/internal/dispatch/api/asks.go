@@ -745,7 +745,7 @@ func (s *server) editPreviousSources(ctx context.Context, ask model.Ask, artifac
 
 // writeAskEdit writes wording into the open ask as actor's edit, in tx, whose document context
 // is ctx and whose writes queue on ledger (docs.API.Join): the edit route's one path (rewordAsk),
-// which a Rewrite takes too (applyAskRewrite, rewriteDecisionBlock). The caller has taken the
+// which a Rewrite takes too (writeRunRewrite, rewriteDecisionBlock). The caller has taken the
 // ask's owner's lock, read the ask under it and checked the wording's bounds. A block ask's
 // `:::ask` block is written first and the row takes what
 // the block parses back to, so the document's next version holds the wording; the row, the ask's
