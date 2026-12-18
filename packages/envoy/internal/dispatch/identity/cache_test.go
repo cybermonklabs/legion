@@ -510,7 +510,7 @@ type panickingSessionStore struct {
 }
 
 func (s panickingSessionStore) CurrentSessionGeneration(ctx context.Context, login string) (int64, bool, error) {
-	s.heldSessionStore.CurrentSessionGeneration(ctx, login)
+	_, _, _ = s.heldSessionStore.CurrentSessionGeneration(ctx, login)
 	panic(sessionPanic)
 }
 
