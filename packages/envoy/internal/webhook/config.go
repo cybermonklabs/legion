@@ -22,6 +22,9 @@ const MergeWindowAppEnvVar = "ENVOY_MERGE_WINDOW_APP_ID"
 // MergeBotAppEnvVar names the merge bot's App (GitHubWebhook.MergeBotAppID).
 const MergeBotAppEnvVar = "ENVOY_MERGE_BOT_APP_ID"
 
+// CILaneEnvVar turns the GitHub route's CI lane on (GitHubWebhook.CILane).
+const CILaneEnvVar = "ENVOY_CI_LANE"
+
 // WebhookConfig holds parsed configuration for enabled webhook providers.
 // Nil pointer = provider not enabled.
 type WebhookConfig struct {
@@ -66,6 +69,11 @@ type GitHubWebhook struct {
 	// it. The pair is one-way — a current name is published under its former name, never the
 	// other way round — and the zero value configures none.
 	RepositoryRenames ghrename.Renames
+	// CILane is CILaneEnvVar set to "on": the listener creates the CI events stream when the hub
+	// lacks it and the route stores each workflow_job delivery there (WithCILane). Unset or
+	// blank, the route takes workflow_job as it did before the lane; any other value refuses the
+	// start.
+	CILane bool
 }
 
 // SlackWebhook holds Slack-specific webhook configuration.
@@ -167,6 +175,14 @@ func loadGitHub(cfg *WebhookConfig) error {
 	if mergeBotAppID != "" && !contracts.IsGithubAppID(mergeBotAppID) {
 		return fmt.Errorf("%s %q is not a GitHub App id: a whole number above 0, with no leading zero", MergeBotAppEnvVar, mergeBotAppID)
 	}
+	var ciLane bool
+	switch value := strings.TrimSpace(os.Getenv(CILaneEnvVar)); value {
+	case "":
+	case "on":
+		ciLane = true
+	default:
+		return fmt.Errorf("%s %q is neither on nor unset", CILaneEnvVar, value)
+	}
 	cfg.GitHub = &GitHubWebhook{
 		Secret:            strings.TrimSpace(os.Getenv("ENVOY_GITHUB_WEBHOOK_SECRET")),
 		MentionTrigger:    trigger,
@@ -174,6 +190,7 @@ func loadGitHub(cfg *WebhookConfig) error {
 		MergeWindowAppID:  mergeWindowAppID,
 		MergeBotAppID:     mergeBotAppID,
 		RepositoryRenames: renames,
+		CILane:            ciLane,
 	}
 	return nil
 }
