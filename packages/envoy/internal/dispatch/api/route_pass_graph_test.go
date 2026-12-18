@@ -13,6 +13,8 @@ import (
 	"go/constant"
 	"go/token"
 	"go/types"
+	"maps"
+	"net/http"
 	"os"
 	"path/filepath"
 	"reflect"

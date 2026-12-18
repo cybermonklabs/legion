@@ -37,7 +37,7 @@ pattern	reads	checked	leak
 /api/v1/delivery/runs/{id}	G	no	
 /api/v1/deploys	G	no	
 /api/v1/events/log	P	no	
-/api/v1/github/app-installation/{owner}/{repo}	G	yes	
+/api/v1/github/app-installation/{owner}/{repo}	D	yes	
 /api/v1/going/capability	D	yes	
 /api/v1/going/catalogue	D	yes	
 /api/v1/going/requests/{id}/stream	P	no	
@@ -88,7 +88,7 @@ pattern	reads	checked	leak
 /api/v1/messages/{id}/history	P	yes	
 /api/v1/near-copy-checks	P	no	
 /api/v1/near-copy-checks/{id}	P	no	
-/api/v1/people	S	yes	
+/api/v1/people	D	yes	
 /api/v1/people/{login}/nodes	P	no	
 /api/v1/priorities	P	no	
 /api/v1/priorities/{id}/history	P	no	
@@ -118,7 +118,7 @@ pattern	reads	checked	leak
 /api/v1/settings/new-issue	D	yes	
 /api/v1/settings/project-default-assignees	P	no	
 /api/v1/signins	D	yes	
-/api/v1/users	S	yes	
+/api/v1/users	D	yes	
 /api/v1/whoami	D	yes	
 /api/v2	D	yes	
 /api/v2/access/projects/{key}/repositories	P	no	
@@ -128,8 +128,8 @@ pattern	reads	checked	leak
 /api/v2/agents/{session_id}/answers	P	no	
 /api/v2/agents/{session_id}/artifacts	S	no	
 /api/v2/agents/{session_id}/messages	P	no	
-/api/v1/agents/{session_id}/stream/history	S	yes	
-/api/v2/agents/{session_id}/stream/history	S	yes	
+/api/v1/agents/{session_id}/stream/history	S	yes	the named session's earlier conversation frames are relayed from the live session over NATS (source.History, api/agent_stream_history.go:48) and written to the caller unread, with no check of the caller against the session's project; the route is sightUntilPrivate, whose declaration (api/sight.go) says no statement holds its rows to the caller's viewer yet
+/api/v2/agents/{session_id}/stream/history	S	yes	the named session's earlier conversation frames are relayed from the live session over NATS (source.History, api/agent_stream_history.go:48) and written to the caller unread, with no check of the caller against the session's project; the route is sightUntilPrivate, whose declaration (api/sight.go) says no statement holds its rows to the caller's viewer yet
 /api/v2/artifacts/{id}	P	yes	
 /api/v2/artifacts/{id}/asks	P	yes	each ask's referenced_by_count counts citing items of every project: refs.QueueBacklinkCounts takes the author alone (refs/backlink_counts.go:71)
 /api/v2/artifacts/{id}/blocks/{block_id}	P	yes	
@@ -247,8 +247,8 @@ pattern	reads	checked	leak
 /api/v2/reference-targets	P	yes	only a document or a block of one of an unread project is answered gone (hiddenDocumentRefs); refs.Node takes the author alone (refs/graph.go:752), so an issue, comment, ask, message, item block, result or lens of an unread project answers its name, status and author
 /api/v2/references	P	yes	refs.Node, refs.Edges and refs.StoredExcerpts take the author alone (refs/graph.go:455,752; refs/excerpts.go:446): an issue, comment, ask or message node of an unread project and every edge with its excerpt
 /api/v2/related-check-stats	P	no	
-/api/v2/repositories/{owner}/{repo}/app-installation	G	yes	
-/api/v2/repositories/{owner}/{repo}/forward-merge	G	yes	
+/api/v2/repositories/{owner}/{repo}/app-installation	D	yes	
+/api/v2/repositories/{owner}/{repo}/forward-merge	D	yes	
 /api/v1/repositories/{owner}/{repo}/snippet	P	yes	
 /api/v2/repositories/{owner}/{repo}/snippet	P	yes	
 /api/v2/search-coverage	P	yes	
@@ -263,6 +263,6 @@ pattern	reads	checked	leak
 /api/v2/settings/new-issue	D	yes	
 /api/v2/settings/text-model	D	yes	
 /api/v2/source-maps/{file}	D	yes	
-/api/v2/users	S	yes	
+/api/v2/users	D	yes	
 /api/v1/words	P	no	
 /api/v2/words	P	no	

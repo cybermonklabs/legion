@@ -33,7 +33,10 @@ const routePassHeader = "pattern\treads\tchecked\tleak"
 
 // routePassReads are the classes a ledger row's reads may name: a project's rows (P), a session's
 // or a person's own rows (S), a repository's (G), the rows of other routes a read of several
-// records runs (M), and no project data (D).
+// records runs (M), and no project data (D). A route the pass calls checked only because it reads
+// no table of a class other than N (or only tables that have their live policy) is held by no
+// statement of its own, so its row names D or the leak its answer carries, and the test fails any
+// other pair: the two columns cannot drift apart.
 var routePassReads = []string{"P", "S", "G", "M", "D"}
 
 // TestTheRoutePassPairIsTheLedgers computes, for each GET route, whether it is checked: its
@@ -130,6 +133,10 @@ func TestTheRoutePassPairIsTheLedgers(t *testing.T) {
 		if row.checked && row.vacuous && len(row.unresolved) > 0 {
 			t.Errorf("GET %s %s, and its walk leaves %d call(s) it cannot resolve, any of which may read a project's rows: %s",
 				row.pattern, row.why, len(row.unresolved), strings.Join(row.unresolved, "; "))
+		}
+		if row.checked && row.vacuous && held.reads != "D" && held.leak == "" {
+			t.Errorf("GET %s %s, so its answer is held by no statement of its own, and the ledger says it reads %s rows and names no leak: give it reads D with its reason, or the leak its answer carries",
+				row.pattern, row.why, held.reads)
 		}
 		if row.checked && held.leak == "" {
 			for _, name := range row.composes {
