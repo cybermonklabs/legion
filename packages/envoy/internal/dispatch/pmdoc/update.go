@@ -65,7 +65,9 @@ func UpdateDocument(txn *crdt.Transaction, frag *crdt.YXmlFragment, want ValidDo
 // change the runs do not describe - runs of another document's blocks, or a want holding other
 // blocks than they count - is refused, rather than written as a document no caller asked for.
 // It refuses an element this build may not create yet, over the blocks it writes, as Update
-// does.
+// does, and judges a `minutes` value by its block's place in the whole document it stores
+// (heldMinutes): where a written block holds such an element or such a value, it reads the held
+// document once (heldInFragment), and otherwise reads no block it does not write.
 func UpdateDocumentBlocks(txn *crdt.Transaction, frag *crdt.YXmlFragment, want ValidDocument, runs []BlockRun) error {
 	if err := updateShape(txn, frag, want.doc); err != nil {
 		return err

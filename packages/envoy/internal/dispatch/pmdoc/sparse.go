@@ -170,6 +170,26 @@ func standInWithin(doc *Node, r Range) error {
 	return nil
 }
 
+// standInMarked is the refusal of a mark over a sparse document whose range covers any part of an
+// unfilled stand-in (MarkTreeRange): the mark would fall on text of a block no edit read, and the
+// tree the write leaves would hold that block's stand-in unmarked. A range that only touches a
+// stand-in's edges covers none of it.
+func standInMarked(doc *Node, r Range) error {
+	if !holdsStandIn(doc) {
+		return nil
+	}
+	pos := 0
+	for _, child := range doc.Children {
+		end := pos + nodeSize(child)
+		if child.Unfilled() && pos < r.To && end > r.From {
+			index, _ := child.LiveIndex()
+			return fmt.Errorf("%w: the mark covers block %d, which this edit did not read", ErrStandIn, index)
+		}
+		pos = end
+	}
+	return nil
+}
+
 // standInAmong is the refusal of a write of blocks holding an unfilled stand-in: a stand-in holds
 // none of its block's content, so writing it would empty that block. A change that moves a block
 // of a sparse document moves the stand-in itself (SparseRuns reads a moved block as a deletion and

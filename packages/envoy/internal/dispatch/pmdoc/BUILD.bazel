@@ -301,6 +301,7 @@ go_test(
         "sparse_test.go",
         "stream_marks_test.go",
         "stream_spelling_test.go",
+        "stream_standin_test.go",
         "strikethrough_test.go",
         "strip_anchor_marks_test.go",
         "sublist_opening_with_a_block_test.go",

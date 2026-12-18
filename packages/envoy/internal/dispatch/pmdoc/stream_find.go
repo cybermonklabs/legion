@@ -87,10 +87,12 @@ func (f *LiveFinder) WholeReads() int {
 // included: the first holder in document order, which an operation takes, or with last the last
 // holder in pre-order, which a precondition takes (two blocks can carry one id until the write's
 // stamp repairs it). It answers false where no node carries the id, and for the empty id, which
-// no node carries: a node with no block id holds none, as StreamBlockToken answers it.
-func (f *LiveFinder) BlockIndex(id string, last bool) (int, bool) {
+// no node carries: a node with no block id holds none, as StreamBlockToken answers it. It answers
+// the walk's refusal where the walk cannot read the document, such as ErrStandIn for a change that
+// brings a block no edit read, rather than answering that no node carries the id.
+func (f *LiveFinder) BlockIndex(id string, last bool) (int, bool, error) {
 	if id == "" {
-		return 0, false
+		return 0, false, nil
 	}
 	found, top, depth, current := -1, 0, 0, 0
 	walk := f.walk()
@@ -125,12 +127,12 @@ func (f *LiveFinder) BlockIndex(id string, last bool) (int, bool) {
 		return nil
 	}
 	if err := walk.run(); err != nil {
-		return 0, false
+		return 0, false, err
 	}
 	if found < 0 {
-		return 0, false
+		return 0, false, nil
 	}
-	return found, true
+	return found, true, nil
 }
 
 // BlockIndexes is ValidDocument.BlockIndexes over the document the finder answers over: the

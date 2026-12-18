@@ -241,6 +241,12 @@ func (w *blockWalk) substitute(block *Node) error {
 	if block == nil {
 		return fmt.Errorf("%w: the change holds no block where its runs name one", ErrSchema)
 	}
+	if block.Unfilled() {
+		// A stand-in holds none of its block's content, so the walk cannot count its block's
+		// positions or read its text: the change brings a block the edit did not read.
+		index, _ := block.LiveIndex()
+		return fmt.Errorf("%w: the change brings block %d, which this edit did not read", ErrStandIn, index)
+	}
 	end, err := w.node(block, w.live.pos)
 	if err != nil {
 		return err

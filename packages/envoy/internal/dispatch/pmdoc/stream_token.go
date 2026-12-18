@@ -122,6 +122,13 @@ func streamDocument(txn *crdt.Transaction, fragment *crdt.YXmlFragment, touched 
 	if len(touched) != len(blocks) {
 		return fmt.Errorf("%d touched indexes, %d blocks", len(touched), len(blocks))
 	}
+	// A touched block is hashed from its node, and a stand-in holds none of its block's content.
+	for _, block := range blocks {
+		if block.Unfilled() {
+			index, _ := block.LiveIndex()
+			return fmt.Errorf("%w: the streamed token hashes block %d, which this edit did not read", ErrStandIn, index)
+		}
+	}
 	walk := &liveWalk{intoLeaves: true}
 	// inText says the walk is inside a top-level text, whose runs are top-level nodes of their
 	// own: a touched index names one of them, which no caller can replace.
