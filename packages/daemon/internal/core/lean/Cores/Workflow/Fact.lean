@@ -146,6 +146,33 @@ def Readmitted (s s' : State) : Prop :=
                     pullMergedIntoIssueBase := t'.pullMergedIntoIssueBase }) ∧
     s' = { s with generation := s'.generation, runs := [], tasks := s'.tasks }
 
+/-- A re-admission that is not an orphan's (`admit/admit.go:2234-2420` sends the issue back to admitted; its first step
+copies the plan to the new generation with `carried=false`, `workflow/plan.go:185`, `record/plan.go:1536-1600`): every
+task waits at no act with its runtime state cleared (`record.TaskWaiting`), which the loader reads as running at place
+0 waiting for nothing (`corerun/workflowcore/line.go:191-224`, `place` 78-90): each task `Unstarted`, its id, line and
+needs kept. The runs of the old generation are not the new one's; every other field is the old state's. The engine
+starts each task whose needs are done (`startReady`, M9). -/
+def ReadmittedFresh (s s' : State) : Prop :=
+  s'.generation ≠ s.generation ∧ s'.runs = [] ∧ s'.tasks.length = s.tasks.length ∧
+    (∀ k, k < s.tasks.length →
+      let t := s.tasks.getD k default
+      let t' := s'.tasks.getD k default
+      t'.id = t.id ∧ t'.line = t.line ∧ t'.needs = t.needs ∧ Unstarted t' ∧ t'.agentHeldByChildren = false) ∧
+    s' = { s with generation := s'.generation, runs := [], tasks := s'.tasks }
+
+/-- The engine's ancestry read, which the loader reads with each task at every load: `passedHeadOnMain`, whether the
+task's last passed head is an ancestor of the head of the issue's base branch (LEGION 2026-12-18 00:51Z; the loader's
+line in `local/on-main-for-go.md` §3, `corerun/workflowcore/load.go:217-223` at daemon-cutover 8ddf85a2). A person's
+merge outside Legion's merge sets it; the base branch only moves forward, so a head on main stays on main. Nothing else
+of a task changes. -/
+def AncestryWrite (s : State) (tasks : List Task) : Prop :=
+  tasks.length = s.tasks.length ∧
+    ∀ k, k < tasks.length →
+      let t := s.tasks.getD k default
+      let t' := tasks.getD k default
+      t' = { t with passedHeadOnMain := t'.passedHeadOnMain } ∧
+        (t.passedHeadOnMain = true → t'.passedHeadOnMain = true)
+
 /-- One write of the engine between two core events of an issue. Go loads the State from the record for every event
 (`corerun/apply.go:215`, `corerun/workflowcore/load.go:40`) and saves only some of the core's changes
 (`corerun/workflowcore/save.go:35-101`: rows, tasks, evidence, marks, receipts, linked decisions, `MergerOwed`, `MovedAt`;
@@ -204,6 +231,11 @@ inductive EngineWrite : State → State → List (String × Int64) → List (Str
   `CarryPlan`), which leaves the fact to give the core each carried running task's start (LEGION 2026-12-17 22:45Z,
   item (b)). -/
   | readmit (s s' : State) : Readmitted s s' → EngineWrite s s' (handOffs s') []
+  /-- A re-admission that is not an orphan's (`ReadmittedFresh`): every task waits for its needs at place 0; no start is
+  owed to the fact. -/
+  | readmitFresh (s s' : State) : ReadmittedFresh s s' → EngineWrite s s' [] []
+  /-- The engine's ancestry read (`AncestryWrite`). -/
+  | ancestry (s : State) (tasks : List Task) : AncestryWrite s tasks → EngineWrite s { s with tasks } [] []
   /-- The engine's own move of a task: to finished (the take of a merge into verifying, `workflow/pullrequest.go:1498-1535`
   `closeMerged`/`takeMerge`), which gives the start the merge left owed at its place (`mergeTakes`), or to a step where
   it runs, its start given in the same fact (the sign-off of an acceptance, `workflow/engine_acceptance.go:285-321`; the

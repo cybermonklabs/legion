@@ -178,8 +178,11 @@ inductive NoticeOwed (s : State) (t : Task) : Notice → Prop
   | closeHeld : Idle t → phaseAt t = Merging → s.pullRequest.state = PullRequestMerged →
       s.pullRequest.mergedIntoIssueBase = false → s.closeHeld = true →
       NoticeOwed s t { (default : Notice) with to := s.owner, kind := NoticePhaseFinished, task := t.id, place := t.«at» }
-  /-- R13, R34: the reviewer's completion left the round at the reviewing step: the owner is told the round is stuck
-  (`settleRound`, `Step.lean:423-448`). -/
+  /-- R13, R34: the reviewer's completion left the round at the reviewing step. The core opens the round
+  (`openRound`, `Review.lean`, LEGION 2026-12-17 23:07Z): it emits the round effect to the reviewer where the task runs,
+  waits for nothing and is owed to no one, and the composed route opens its `round` obligation, which tells the issue's
+  owner at its work point (`Cores/Daemon/Workflow.lean`); a stuck round also tells the owner the review is stuck
+  (`stuckRound`, `Step.lean`). The notice named is the owner's. -/
   | reviewRound : Idle t → phaseAt t = Reviewing → ReportTaken s t →
       NoticeOwed s t { (default : Notice) with to := s.owner, kind := NoticeReviewStuck, task := t.id, place := t.«at» }
 
