@@ -23,9 +23,12 @@ import (
 //     owner/repo#n; the related reads refuse it as exclude_issue (GET and POST) and in
 //     exclude_issues (POST) 400 EXCLUDE_ISSUE_INPUT for its shape exactly where it is no key, and
 //     as no issue of the project where it is one; DISPATCH_SPEC_ROOTS (parseSpecRoots) takes it
-//     as a root exactly where it is a key; and the near-copy gate leaves out of its scored terms
+//     as a root exactly where it is a key; the near-copy gate leaves out of its scored terms
 //     (nearCopyScoreTerms) the lexeme of an input written without a lowercase letter exactly where
-//     the input is a key, a lexeme being the key lower-cased;
+//     the input is a key, a lexeme being the key lower-cased; and GET /api/v1 and /api/v2
+//     ci-verification, with every other parameter valid and a broker token's caller
+//     (TestCIVerificationRefusesAnIncompleteOrInvalidHeadQuery's), refuse the input as issue
+//     400 INVALID_QUERY exactly where it is no key, and read it as a key otherwise;
 //   - project_key: GET /api/v1/related-checks?project= refuses it 400 INVALID_PROJECT exactly
 //     where it is no project key;
 //   - as_word: the near-copy gate's title rule (duplicateTitleKeyPattern, in Postgres) finds in a
@@ -60,6 +63,10 @@ func TestEveryRouteThatReadsAKeyReadsTheKeyCasesByOneRule(t *testing.T) {
 	                 from regexp_matches($1::text, '` + duplicateTitleKeyPattern + `', 'g') with ordinality r(m, n)), '{}'),
 	              ` + duplicateNamesAnotherIssue("$1::text") + `
 	         from (select 'ZZ-9 is another issue'::text as title, 'ZZ-9'::text as key) i`
+	verification := newBrokerTokenRig(t)
+	verifier := newBrokerCaller(t)
+	const verifierToken = "key-cases-ci-verification-reader"
+	verification.broker.Says(verifierToken, readOnlyToken(verifier.jkt))
 
 	for _, c := range cases {
 		t.Run(c.Input, func(t *testing.T) {
@@ -100,6 +107,15 @@ func TestEveryRouteThatReadsAKeyReadsTheKeyCasesByOneRule(t *testing.T) {
 
 			if roots, err := parseSpecRoots(c.Input); c.IssueKey && (err != nil || !slices.Equal(roots, []string{c.Input})) || !c.IssueKey && err == nil {
 				t.Errorf("parseSpecRoots(%q) = %q, %v, want it taken as the one root exactly where issue_key is %t", c.Input, roots, err, c.IssueKey)
+			}
+
+			for _, version := range []string{"v1", "v2"} {
+				path := "/api/" + version + "/ci-verification?" + ciVerificationQueryValues(c.Input, ciVerificationHead()).Encode()
+				response := verification.serve(verifier.presenting(t, http.MethodGet, path, verifierToken, nil))
+				if refused(response, "INVALID_QUERY") == c.IssueKey {
+					t.Errorf("GET %s: status=%d body=%s, want 400 INVALID_QUERY exactly where the issue is no key, issue_key being %t",
+						path, response.Code, response.Body.String(), c.IssueKey)
+				}
 			}
 
 			checks := dispatchRequest(t, handler, http.MethodGet, "/api/v1/related-checks?"+url.Values{"project": {c.Input}}.Encode(), nil, "alice")
