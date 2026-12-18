@@ -250,7 +250,7 @@ export function PinnedBar({
               No turn this session can send holds the call that started {opened.title}.
             </p>
             <button
-              className={`min-h-8 shrink-0 text-xs ${textSecondaryOnCanvas}`}
+              className={`h-7 shrink-0 text-xs ${textSecondaryOnCanvas}`}
               onClick={onCloseTranscript}
               type="button"
             >

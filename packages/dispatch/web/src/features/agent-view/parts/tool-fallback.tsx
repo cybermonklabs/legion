@@ -73,7 +73,7 @@ export const TOOL_STATUS_WORDS: Readonly<Record<AgentStreamToolStatus, string>> 
   pending: "pending",
 };
 
-export const textBoxClasses = `max-h-64 overflow-auto rounded-md p-2 text-xs whitespace-pre-wrap ${surfaceMutedBg} ${textMutedOnSurfaceMuted}`;
+export const textBoxClasses = `max-h-(--container-3xs) overflow-auto rounded-md p-2 text-xs whitespace-pre-wrap ${surfaceMutedBg} ${textMutedOnSurfaceMuted}`;
 
 /** The box one call draws in, which the thread's hooks find by its call's id. */
 function ToolFallbackRoot({

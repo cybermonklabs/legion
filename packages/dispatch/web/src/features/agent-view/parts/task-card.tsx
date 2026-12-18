@@ -94,7 +94,7 @@ export function TaskCard({ subagent }: { subagent: AgentStreamSubagent }): React
         </span>{" "}
         {agent === undefined ? null : (
           <>
-            <span className={`max-w-24 shrink-0 truncate text-xs ${textMutedOnCanvas}`}>
+            <span className={`max-w-1/3 shrink-0 truncate text-xs ${textMutedOnCanvas}`}>
               {agent}
             </span>{" "}
           </>

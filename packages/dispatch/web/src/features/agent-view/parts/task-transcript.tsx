@@ -125,14 +125,14 @@ export function SubagentTranscript({
   }
   return (
     <div
-      className="flex max-h-96 flex-col gap-2 overflow-y-auto py-1 text-xs"
+      className="flex max-h-(--container-sm) flex-col gap-2 overflow-y-auto py-1 text-xs"
       data-slot="task-transcript"
       data-testid="agent-subagent-transcript"
       ref={box}
     >
       {pages.hasNextPage ? (
         <button
-          className={`min-h-8 self-start rounded-md border px-3 ${secondaryButtonBorder} ${secondaryButtonHoverBorder} ${secondaryButtonText} disabled:opacity-50`}
+          className={`h-7 self-start rounded-md border px-3 ${secondaryButtonBorder} ${secondaryButtonHoverBorder} ${secondaryButtonText} disabled:opacity-50`}
           disabled={pages.isFetchingNextPage}
           onClick={() => void pages.fetchNextPage()}
           type="button"

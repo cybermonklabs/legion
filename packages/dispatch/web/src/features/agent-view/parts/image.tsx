@@ -72,7 +72,7 @@ function ImageMark({ crossed = false }: { crossed?: boolean }): ReactNode {
 function ImageRoot({ children }: { children: ReactNode }): ReactNode {
   return (
     <div
-      className={`relative max-w-96 overflow-hidden rounded-lg border ${borderDefault}`}
+      className={`relative max-w-sm overflow-hidden rounded-lg border ${borderDefault}`}
       data-slot="image-root"
       data-testid="agent-image"
     >
@@ -98,7 +98,7 @@ function ImagePreview({ alt, src }: { alt: string; src: string }): ReactNode {
   // The frame holds a box for the mark only until the picture loads; then it takes the picture's
   // own size, so a small picture leaves no empty band below it.
   return (
-    <div className={`relative ${loaded ? "" : "min-h-32 min-w-32"}`} data-slot="image-preview">
+    <div className={`relative ${loaded ? "" : "min-h-11 min-w-11"}`} data-slot="image-preview">
       {!loaded && !error ? (
         <div
           className={`absolute inset-0 flex items-center justify-center ${surfaceMutedBg}`}
@@ -109,7 +109,7 @@ function ImagePreview({ alt, src }: { alt: string; src: string }): ReactNode {
       ) : null}
       {error ? (
         <div
-          className={`flex min-h-32 items-center justify-center p-4 ${surfaceMutedBg}`}
+          className={`flex items-center justify-center p-4 ${surfaceMutedBg}`}
           data-slot="image-preview-error"
         >
           <ImageMark crossed />
@@ -131,7 +131,7 @@ function ImagePreview({ alt, src }: { alt: string; src: string }): ReactNode {
 function ImageGenerating({ failed }: { failed: boolean }): ReactNode {
   return (
     <div
-      className={`flex min-h-32 flex-col items-center justify-center gap-1 p-4 ${surfaceMutedBg}`}
+      className={`flex flex-col items-center justify-center gap-1 p-4 ${surfaceMutedBg}`}
       data-slot="image-generating"
     >
       <ImageMark crossed={failed} />
@@ -147,7 +147,7 @@ function ImageGenerating({ failed }: { failed: boolean }): ReactNode {
 function ImageFilename({ children }: { children: ReactNode }): ReactNode {
   return (
     <span
-      className={`block truncate px-2 py-1.5 text-xs ${textMutedOnCanvas}`}
+      className={`block truncate px-2 py-1 text-xs ${textMutedOnCanvas}`}
       data-slot="image-filename"
     >
       {children}

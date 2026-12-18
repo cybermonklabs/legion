@@ -113,7 +113,7 @@ function QuestionWords({ question }: { question: AgentStreamQuestion }): ReactNo
     <>
       <p className="whitespace-pre-wrap [overflow-wrap:anywhere]">{question.question}</p>
       {question.choices.length === 0 ? null : (
-        <ul className="list-disc pl-5">
+        <ul className="list-disc pl-6">
           {question.choices.map((choice, index) => (
             <li key={index}>{choice}</li>
           ))}

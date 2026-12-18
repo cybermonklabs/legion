@@ -204,7 +204,7 @@ function AnsiLine({ line }: { line: string }): ReactNode {
     <span
       className={[
         segment.color === undefined ? "" : (ANSI_TONES[segment.color] ?? ""),
-        segment.bold ? "font-bold" : "",
+        segment.bold ? "font-semibold" : "",
         segment.dim ? "opacity-60" : "",
       ].join(" ")}
       key={index}
