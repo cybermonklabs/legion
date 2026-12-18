@@ -183,6 +183,12 @@ func TestTaskProgressTransactionEndsBeforeFiveSeconds(t *testing.T) {
 		rig := newLifetimeRig(t, database)
 		bounds := taskProgressLimits
 		bounds.statement = time.Millisecond
+		// The idle bound is off, so the statement bound alone ends each attempt. At its 500 ms, a
+		// worker the runner stalls between its begin and its snapshot's statement has its session
+		// ended idle in transaction (25P03) before the statement is sent, as #10311's merge-group
+		// run 50305104428 did at page 25. The idle bound's own row is the one parked between two
+		// statements.
+		bounds.idle = 0
 		rig.test.bounds = &bounds
 		// A statement the server finishes within the millisecond would pass the bound, so each
 		// snapshot waits behind a lock past it: the statement bound, at 1 ms, ends the wait
