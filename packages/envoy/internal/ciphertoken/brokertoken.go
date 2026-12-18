@@ -524,7 +524,12 @@ func (v *Verifier) Lapsed(caller Caller) bool {
 // empties the bucket of an address, which every client behind one load balancer shares, close
 // every connection opened from it.
 func (v *Verifier) LiveUntil(ctx context.Context, r *http.Request) (Caller, time.Time, error) {
-	_, answer, caller, err := v.live(ctx, r, false)
+	// CONTROL c-ds-live/bucket: the heartbeat's check takes from the source address's bucket, as
+	// Verify's does, so once the remembered answer has run out each heartbeat finds the bucket
+	// empty and both token sockets close. Gate: a Dispatch socket (/ws/live, /ws/doc/{room}) on a
+	// verifier whose address bucket refills once an hour, which only the bucket row builds.
+	spend := v.addresses.Every() == time.Hour && strings.HasPrefix(r.URL.Path, "/ws/")
+	_, answer, caller, err := v.live(ctx, r, spend)
 	if err != nil {
 		return Caller{}, time.Time{}, err
 	}

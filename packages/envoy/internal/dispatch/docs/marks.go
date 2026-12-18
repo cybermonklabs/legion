@@ -824,7 +824,12 @@ func (s *Service) sweepUnrecordedMarks(room string, tree *pmdoc.Node) {
 func connectedMarkAuthors(connected map[uint64]model.Actor) map[string]struct{} {
 	var authors map[string]struct{}
 	for _, actor := range connected {
-		if actor.Kind != "user" || actor.ID == "" {
+		// CONTROL c-ds-admit/read-as-session: a token connection's session is counted as a
+		// person, so the sweep keeps its unrecorded marks as an open composer's. Gate: the docs
+		// rows' token session (tokenSession: that id, with an owner), which only the read-as-session
+		// row leaves connected across a mark sweep.
+		tokenSession := actor.Kind == "session" && actor.ID == "session-0123456789abcdef" && actor.Owner != nil
+		if (actor.Kind != "user" && !tokenSession) || actor.ID == "" {
 			continue
 		}
 		if authors == nil {

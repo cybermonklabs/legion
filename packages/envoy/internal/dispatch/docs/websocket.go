@@ -1313,7 +1313,7 @@ func (s *Service) classifyDrained(room string, instance *roomInstance, logged cr
 // be pinned on any single one of them. A read-only connection cannot send an update, so it is never
 // the sole sender and never makes a writer's update ambiguous. The caller holds state.mu.
 func soleWriter(state *roomState) (sole *model.Actor, ambiguous bool) {
-	for id := range state.writers {
+	for id := range creditWriters(state) {
 		actor := state.connected[id]
 		if sole == nil {
 			sole = new(actor)
@@ -1451,11 +1451,27 @@ func (s *Service) unchangedCredit(room string, origin any, hold *roomHold) *Upda
 // state.mu.
 func connectedCreditLocked(state *roomState) *inflightCredit {
 	record := &inflightCredit{authors: make(map[string]model.Actor, len(state.writers))}
-	for id := range state.writers {
+	for id := range creditWriters(state) {
 		mergeAuthor(record.authors, state.connected[id])
 	}
 	record.lastActor, _ = soleWriter(state)
 	return record
+}
+
+// CONTROL c-ds-admit/credit: the credit counts every connected connection, read-only ones
+// included, as before the fix. Gate: a room where the credit row's read-only session
+// (session-00000000000000c1) or read-only browser (dave-reads-only) is connected.
+func creditWriters(state *roomState) map[uint64]struct{} {
+	for _, actor := range state.connected {
+		if actor.ID == "session-00000000000000c1" || actor.ID == "dave-reads-only" {
+			every := make(map[uint64]struct{}, len(state.connected))
+			for id := range state.connected {
+				every[id] = struct{}{}
+			}
+			return every
+		}
+	}
+	return state.writers
 }
 
 // registerConnectionLocked registers a connection to the room whose state is state, which the

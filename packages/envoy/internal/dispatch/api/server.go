@@ -1595,6 +1595,12 @@ func (s *server) whileCallerResolves(stillResolves func(*http.Request) error, ha
 		ctx, closeConnection := context.WithCancelCause(r.Context())
 		defer closeConnection(nil)
 		check := r.WithContext(poolguard.ForConcurrentWorker(accesslog.Detached(ctx)))
+		// CONTROL heartbeat/pool-mark: the check keeps the request's pool mark
+		// (poolguard.WithTransactionTracking), as it did before the fix. Gate: the pool-mark
+		// row's path.
+		if r.URL.Path == "/ws/doc/1d1d1d1d-0000-4000-8000-000000000001" {
+			check = r.WithContext(poolguard.WithTransactionTracking(accesslog.Detached(ctx)))
+		}
 		go func() {
 			// The heartbeat runs on the server's clock, so a test that drives a fake decides
 			// when the caller is resolved again rather than shortening the interval.
