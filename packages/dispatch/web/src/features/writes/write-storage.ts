@@ -411,7 +411,8 @@ export class WriteStorage {
   /** Removes the record under `key` where a reload would take a write up from it (`holds`) and
    *  read another `carried` from it than `carried`: after a keep the browser refused, such a
    *  record would come back as a write whose request never went out, and be made again under a
-   *  key Dispatch may have forgotten, while the request that did go out may have landed. */
+   *  key Dispatch may have forgotten, while the request that did go out may have landed. The
+   *  write stays tracked, so leaving the page still asks first: it is still in flight. */
   forgetMisread(
     key: string,
     carried: WriteMethod | null,

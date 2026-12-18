@@ -2102,8 +2102,7 @@ export class Writes {
     const kind = kinds.get(write.kind);
     const fileOut = entry.unkept || entry.keeping?.key === key;
     const takenUp = takenUpFrom !== undefined && takenUpFrom.detail === write.detail;
-    const resumable =
-      !fileOut && !takenUp && (entry.request !== null || kind?.resume !== undefined);
+    const resumable = !fileOut && !takenUp && (entry.request !== null || resumes(write.kind));
     const stands = takenUp || (!resumable && this.#standsFor(entry));
     let refused = false;
     if (resumable || (!fileOut && !stands)) {
