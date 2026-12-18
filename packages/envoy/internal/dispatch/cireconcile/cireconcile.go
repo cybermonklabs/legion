@@ -392,10 +392,11 @@ func (r *Reconciler) limited(ctx context.Context, under ...string) *stop {
 
 // stopAt is the stop a GitHub error ends the pass at, and nil for every other error.
 // githubapp.Client.recordRESTLimit records GitHub's own limit in the shared ledger, so the pass
-// records nothing here; scope is what the request was budgeted under, which a limit GitHub
-// answered with rather than one already held does not carry. The stop ends the limit's wait after
-// the Reconciler's clock (clock), the clock a test sets, so the end the pass line names is a
-// moment of the test's own.
+// records nothing here. The stop's scope is the one the error carries, the window's where GitHub's
+// primary refusal named its window (githubapp.WindowScope); scope, what the request was budgeted
+// under, stands for an error that carries none. The stop ends the limit's wait after the
+// Reconciler's clock (clock), the clock a test sets, so the end the pass line names is a moment of
+// the test's own.
 func (r *Reconciler) stopAt(err error, scope string) *stop {
 	limited, ok := githubapp.AsRateLimit(err)
 	if !ok {

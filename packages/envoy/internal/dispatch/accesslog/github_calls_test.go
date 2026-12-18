@@ -198,6 +198,16 @@ func (appHeld) Wait(_ context.Context, scope string) (time.Duration, time.Time, 
 	return 0, time.Time{}, nil
 }
 
+// Held answers a limit on the App's scope with Wait's wait, the REST transport's read (githubapp's
+// heldLimit), and none on any other scope. Its Recorded is zero: a Limit's record time is the
+// store's alone to set.
+func (appHeld) Held(_ context.Context, scope string) ([]ratelimit.Limit, error) {
+	if scope == githubapp.AppScope {
+		return []ratelimit.Limit{{Scope: scope, Until: time.Now().Add(time.Hour), Wait: time.Hour}}, nil
+	}
+	return nil, nil
+}
+
 func (appHeld) Record(context.Context, string, time.Duration) error { return nil }
 
 func (appHeld) Strike(context.Context, string, time.Duration) (ratelimit.Limit, error) {

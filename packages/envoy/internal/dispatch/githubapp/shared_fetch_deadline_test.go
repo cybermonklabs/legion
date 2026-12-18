@@ -45,6 +45,13 @@ func (l *stalledLimits) Wait(ctx context.Context, scope string) (time.Duration, 
 	}
 }
 
+// Held is Wait's read for the REST transport (heldLimit): the first read of scope stalls as Wait's
+// does, and every other read finds no limit.
+func (l *stalledLimits) Held(ctx context.Context, scope string) ([]ratelimit.Limit, error) {
+	_, _, err := l.Wait(ctx, scope)
+	return nil, err
+}
+
 func (l *stalledLimits) Record(context.Context, string, time.Duration) error { return nil }
 
 func (l *stalledLimits) Strike(_ context.Context, scope string, wait time.Duration) (ratelimit.Limit, error) {

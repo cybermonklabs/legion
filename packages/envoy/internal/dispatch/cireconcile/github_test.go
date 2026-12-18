@@ -102,9 +102,13 @@ type fakeGitHub struct {
 	// answerCodes is the status one path is answered with in place of its route's answer, which
 	// is how a test makes GitHub give up on or refuse that one read (answerStatus).
 	answerCodes map[string]int
-	// countable makes every answer a route gives name GitHub's core counter and its reset, as
-	// GitHub's own answers do, so a client's rate counter counts the call (githubrate.Counter).
+	// countable makes every answer a route gives name GitHub's core counter and its reset, an
+	// hour on, as GitHub's own answers do, so a client's rate counter counts the call
+	// (githubrate.Counter); its refusal (rateLimitNext) then names the same reset, the one window
+	// its answers name, as GitHub's does. used, where above 0, is the X-RateLimit-Used each such
+	// answer names, which makes it the window its route last answered on (Counter.LastWindow).
 	countable  bool
+	used       int
 	unmintable map[string]unmintableInstallation
 	// arrived is what runs when the next request to one path arrives, before it is answered
 	// (onRequest): a test's step taken while a read of GitHub is in flight.
@@ -526,7 +530,7 @@ func (f *fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
 		queried = f.queried
 	}
 	status := f.answerCodes[r.URL.Path]
-	countable := f.countable
+	countable, used := f.countable, f.used
 	arrived := f.arrived[r.URL.Path]
 	delete(f.arrived, r.URL.Path)
 	beforeAnswer := f.beforeAnswer
@@ -542,7 +546,10 @@ func (f *fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
 	}
 	if countable {
 		w.Header().Set("X-RateLimit-Resource", "core")
-		w.Header().Set("X-RateLimit-Reset", strconv.FormatInt(f.clock.Now().Add(time.Hour).Unix(), 10))
+		w.Header().Set("X-RateLimit-Reset", strconv.FormatInt(f.coreReset().Unix(), 10))
+		if used > 0 {
+			w.Header().Set("X-RateLimit-Used", strconv.Itoa(used))
+		}
 	}
 	if stall {
 		if stalled != nil {
@@ -555,9 +562,12 @@ func (f *fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if limited {
-		// GitHub's own answer to an exhausted rate limit.
+		// GitHub's own answer to an exhausted rate limit: a countable answer's refusal names the
+		// window its answers name, and any other a reset 90 s on.
 		w.Header().Set("X-RateLimit-Remaining", "0")
-		w.Header().Set("X-RateLimit-Reset", strconv.FormatInt(f.clock.Now().Add(90*time.Second).Unix(), 10))
+		if !countable {
+			w.Header().Set("X-RateLimit-Reset", strconv.FormatInt(f.clock.Now().Add(90*time.Second).Unix(), 10))
+		}
 		w.WriteHeader(http.StatusForbidden)
 		fmt.Fprint(w, `{"message":"API rate limit exceeded"}`)
 		return
@@ -575,6 +585,12 @@ func (f *fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	f.mux.ServeHTTP(w, r)
+}
+
+// coreReset is the reset a countable answer names, its refusal's too: an hour after the stand-in's
+// clock, which no test moves, so every countable answer names one window.
+func (f *fakeGitHub) coreReset() time.Time {
+	return f.clock.Now().Add(time.Hour)
 }
 
 // answer writes one JSON answer with the ETag of its body, or 304 and no body when the request
