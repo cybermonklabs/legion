@@ -35,14 +35,16 @@ func pipeHolding(t *testing.T, written string) (answers, helper *os.File) {
 }
 
 // endedPipe is a pipe like pipeHolding's with the helper's end closed: the output of a helper that
-// wrote written and exited. The caller closes it. A clone copies every descriptor of this process
-// into its child, which holds them until its exec closes the close-on-exec ones or until it exits,
-// so a clone between the pipe's making and the close, which this package's rows of Host make
-// beside these rows, would hold the helper's end open past the close. A start of a process makes
-// its child under syscall.ForkLock's write side, so the read side, held from the pipe's making to
-// the close, keeps that child from getting the end. The one clone that takes no lock is the os
-// package's check, at the process's first start, that pidfds work (os.checkPidfd), and every start
-// waits for that check to end, so it has ended once firstStart has.
+// wrote written and exited. The caller closes it: the forking row makes one per read, and a
+// cleanup per pipe would keep every one of them open until the row ends. A clone copies every
+// descriptor of this process into its child, which holds them until its exec closes the
+// close-on-exec ones or until it exits, so a clone between the pipe's making and the close, which
+// this package's rows of Host make beside these rows, would hold the helper's end open past the
+// close. A start of a process makes its child under syscall.ForkLock's write side, so the read
+// side, held from the pipe's making to the close, keeps that child from getting the end. The one
+// clone that takes no lock is the os package's check, at the process's first start, that pidfds
+// work (os.checkPidfd), and every start waits for that check to end, so it has ended once
+// firstStart has.
 //
 // The pipe is made here (syscall.Pipe, then the close-on-exec flag), not by os.Pipe: where there
 // is no pipe2, as on darwin, os.Pipe takes the read side itself, and a read lock taken twice waits
@@ -63,13 +65,8 @@ func endedPipe(t *testing.T, written string) *os.File {
 	// A descriptor that is non-blocking goes to Go's poller (os.NewFile), which deadlines need.
 	nonblock := syscall.SetNonblock(ends[0], true)
 	answers, helper := os.NewFile(uintptr(ends[0]), "|0"), os.NewFile(uintptr(ends[1]), "|1")
-	_, err := helper.WriteString(written)
-	if closeErr := helper.Close(); err == nil {
-		err = closeErr
-	}
-	if err == nil {
-		err = nonblock
-	}
+	_, wrote := helper.WriteString(written)
+	err := errors.Join(nonblock, wrote, helper.Close())
 	if err == nil {
 		err = answers.SetReadDeadline(time.Now().Add(-time.Second))
 	}
@@ -154,7 +151,8 @@ func TestAReadPastItsDeadlineAnswersTheEndOfTheOutputWhileThisProcessForks(t *te
 	}
 }
 
-// forksBeside is how many processes the forking row starts beside its reads.
+// forksBeside is how many processes the forking row starts beside its reads: several times as
+// many as a run without endedPipe's fork lock starts before it fails.
 const forksBeside = 100
 
 // A deadline the daemon sets after a read found its deadline passed — the stop's, or the one set
