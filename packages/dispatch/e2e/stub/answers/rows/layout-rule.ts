@@ -49,13 +49,21 @@ const SHELL_PAGES: readonly (readonly [string, readonly string[]])[] = [
   ["machines", []],
   ["machine", []],
   ["credentials-machine", ["layout-rule-capabilities", "layout-rule-machine-logins"]],
-  // The table question's chips read the questions that cite the spec and the table ask.
+  // The table question's chips read the questions that cite the spec and the table ask. Done
+  // opens its answered ask, whose thread comes in the read of several records, and reads its
+  // issue, that issue's empty spec, the reader's Agree marks and the replies she dismissed.
   [
-    "answers",
+    "done",
     [
       "layout-rule-answered",
       "layout-stress-issue-spec-questions",
       "layout-stress-issue-table-questions",
+      "layout-rule-done-ask",
+      "layout-rule-done-reads",
+      "layout-rule-thread-issue-core-6221",
+      "layout-rule-done-spec-text",
+      "layout-rule-done-agreements",
+      "layout-rule-done-dismissed-replies",
     ],
   ],
   // The page names comments whose words cite `INFRA-5206`, whose chip reads a summary Dispatch

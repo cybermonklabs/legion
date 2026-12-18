@@ -30,6 +30,7 @@ export const LAYOUT_STRESS_EVERY_PAGE: readonly string[] = [
   "layout-stress-agent-states-9",
   "layout-stress-agent-states-10",
   "layout-stress-agent-states-11",
+  "layout-stress-agent-states-12",
 ];
 
 /** What the issue page reads on its Conversation, with the shell around it. The margin's card of

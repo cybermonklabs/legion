@@ -1,5 +1,5 @@
-/** Builders for asks: one ask with its thread, an issue's asks, the reader's ask counts, and ask
- *  writes. */
+/** Builders for asks: one ask with its thread, an issue's asks, the reader's answers, Agree marks
+ *  and ask counts, and ask writes. */
 import { defineBuilder, defineTextBuilder } from "../answer";
 import { textWithTree } from "../trees";
 
@@ -74,6 +74,18 @@ export const myAnswers = defineTextBuilder(
     limit: 50,
     offset: 0,
   }
+);
+
+/** `GET /api/v1/me/agreements`: the reader's own Agree marks on the asks its `ask` names, newest
+ *  mark first; none by default, in one page of the route's largest, which Done reads. */
+export const myAgreements = defineBuilder(
+  {
+    name: "myAgreements",
+    route: "/api/v1/me/agreements",
+    method: "GET",
+    status: 200,
+  },
+  { rows: [], total: 0, limit: 200, offset: 0 }
 );
 
 /** `GET /api/v1/me/asks/waiting-count`: how many open asks wait on the reader, the asks part of

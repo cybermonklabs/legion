@@ -1,4 +1,4 @@
-/** The layout sweep's pages that read the shell and a few short lists: Answers, a person's page,
+/** The layout sweep's pages that read the shell and a few short lists: Done, a person's page,
  *  Settings and the machine sign-in page. Each answer is what the state writes: the review
  *  corpus's and the stress layer's asks and comments (`e2e/workspace-texts.ts`,
  *  `e2e/layout-seed-texts.ts`), the delivery fixture's settings (`e2e/delivery-fixture.ts`), and the
@@ -6,13 +6,15 @@
 import { DELIVERY_SETTINGS, PIPELINE_JOB_NAMES, SEED_ACTOR } from "../../../delivery-fixture";
 import { ANSWERS_TITLE, STRESS_TITLE } from "../../../layout-seed-texts";
 import { WORKSPACE_TITLES } from "../../../workspace-texts";
-import { myAnswers } from "../builders/asks";
+import { askThread, myAgreements, myAnswers } from "../builders/asks";
+import { artifactText } from "../builders/artifacts";
 import {
   agentTokens,
   credentialCapabilities,
   credentialGrants,
   machineLogins,
 } from "../builders/credentials";
+import { meReplies } from "../builders/inbox";
 import {
   deliverySettings,
   legionDaemon,
@@ -21,18 +23,29 @@ import {
 } from "../builders/projects";
 import { personNodes, signins } from "../builders/users";
 import { apiWhoami } from "../builders/whoami";
-import { defineGetEntry } from "../get-entry";
+import { defineGetEntry, READS_ASKS } from "../get-entry";
+import { deriveReferenceReads } from "../reference-reads";
 import { layoutStressState } from "../states/layout-stress";
 import { type StubTreeName, textWithTree } from "../trees";
 import type { IdMap, InventoryEntry } from "../types";
 import { DELIVERY_FRESHNESS } from "./layout-rule-delivery";
-import { at, each, FIXED, places, projectsAnswer, trees } from "./layout-stress";
+import {
+  agentStatesEntry,
+  at,
+  each,
+  FIXED,
+  places,
+  projectsAnswer,
+  sessionAuthor,
+  stress,
+  trees,
+} from "./layout-stress";
 import { architectureAnswer } from "./layout-stress-issue";
 
 /** The project keys the shell lists, in its order: Settings reads each one's Legion daemon. */
 const PROJECT_KEYS = projectsAnswer().body.map((project) => project.key);
 
-// --- Answers --------------------------------------------------------------------------------
+// --- Done -----------------------------------------------------------------------------------
 
 /** One answered ask of the reader's, as `me/answers` lists it. */
 const answerRow = (input: {
@@ -65,6 +78,11 @@ const answerRow = (input: {
   };
 };
 
+/** When the stress layer's second session asked the question of 160-character options, and when
+ *  the reader answered it. */
+const DONE_ASKED = at("17:56:30.431616");
+const DONE_ANSWERED = at("17:56:30.456815");
+
 /** The reader's three answers, newest first: the stress layer's 160-character option, its table
  *  question, and the review corpus's ship question. */
 const answersAnswer = (ids: IdMap) =>
@@ -76,7 +94,7 @@ const answersAnswer = (ids: IdMap) =>
         title: ANSWERS_TITLE,
         question: "layout-rule-answers-question",
         option: "layout-rule-answers-option-2",
-        at: at("17:56:30.456815"),
+        at: DONE_ANSWERED,
       }),
       answerRow({
         askId: ids.tableAskCore1,
@@ -117,6 +135,139 @@ const answered = defineGetEntry(layoutStressState, {
   ],
   path: "/api/v1/me/answers",
   query: { limit: "50", offset: "0" },
+});
+
+/** The question's three options, which `e2e/layout-seed.ts` writes from `ANSWERS_OPTIONS`. */
+const DONE_OPTIONS = [
+  "layout-rule-answers-option-1",
+  "layout-rule-answers-option-2",
+  "layout-rule-answers-option-3",
+] as const satisfies readonly StubTreeName[];
+
+/** The reader's answer: the second option. */
+const doneAnswer = () => {
+  const { option: selected, option_tree: tree } = textWithTree("option", DONE_OPTIONS[1]);
+  return {
+    user: "alice",
+    selected: [selected],
+    text: null,
+    at: DONE_ANSWERED,
+    selected_trees: [tree],
+  };
+};
+
+/** The answered ask Done opens (`doneAnswered`) with its thread: the second stress session asked
+ *  it, which follows it, and the reader's one answer is its only act. */
+const doneThreadAnswer = (ids: IdMap) =>
+  askThread({
+    ask: {
+      id: ids.askCore6221,
+      issue_key: "CORE-6221",
+      artifact_id: null,
+      block_id: null,
+      author: sessionAuthor(stress(1)),
+      kind: "question",
+      ...textWithTree("question", "layout-rule-answers-question"),
+      multiple: false,
+      urgency: "med",
+      anchor: null,
+      state: "answered",
+      opened_event_id: 166,
+      created_at: DONE_ASKED,
+      referenced_by_count: 0,
+      revision: 2,
+      edited_at: null,
+      asked_of: null,
+      asked_of_by: null,
+      asked_of_at: null,
+      waiting_on_person: "alice",
+      options: DONE_OPTIONS.map((name, index) => ({
+        id: `b${index + 2}`,
+        ...textWithTree("label", name),
+      })),
+      answer: { id: "b5", ...doneAnswer() },
+    },
+    answers: [doneAnswer()],
+    followers: [{ session_id: stress(1).session_id, since: DONE_ASKED }],
+  });
+
+const doneAsk = defineGetEntry(layoutStressState, {
+  id: "layout-rule-done-ask",
+  answer: doneThreadAnswer,
+  compare: [
+    { kind: "value", pointer: "/ask/state" },
+    { kind: "value", pointer: "/ask/author" },
+    { kind: "length", pointer: "/ask/options" },
+    { kind: "value", pointer: "/ask/answer/selected" },
+    { kind: "length", pointer: "/answers" },
+    { kind: "value", pointer: "/followers/0/session_id" },
+    { kind: "value", pointer: "/claimant" },
+    { kind: "value", pointer: "/route" },
+    ...trees(doneThreadAnswer(FIXED).body),
+  ],
+  minted: [
+    "/ask/created_at",
+    "/ask/opened_event_id",
+    "/ask/answer/at",
+    "/answers/0/at",
+    "/followers/0/since",
+  ],
+  path: (ids) => `/api/v1/asks/${ids.askCore6221}`,
+});
+
+/** Done reads the thread of the ask it opens through the page's read of several records
+ *  (`useAskThreadRead`), alone in its batch. */
+const doneReads = deriveReferenceReads(layoutStressState, "layout-rule-done-reads", [doneAsk]);
+
+/** The ask's issue holds one document, an empty spec, which the opened record reads. */
+const doneSpecText = defineGetEntry(layoutStressState, {
+  id: "layout-rule-done-spec-text",
+  answer: () => artifactText({ delete_count: 0 }),
+  compare: [
+    { kind: "value", pointer: "/markdown" },
+    { kind: "value", pointer: "/version" },
+    { kind: "value", pointer: "/token" },
+    { kind: "value", pointer: "/delete_count" },
+  ],
+  path: (ids) => `/api/v1/artifacts/${ids.specCore6221}/text`,
+  headers: READS_ASKS,
+});
+
+/** The agent states read of Done, which names the session that asked the opened question. */
+const doneAgentStates = agentStatesEntry("layout-stress-agent-states-12", [stress(1).session_id]);
+
+/** The reader's Agree marks on the asks the answers read lists, which Done names by their ids in
+ *  sorted order (`useInboxThreadRows`): she set none. */
+const doneAgreements = defineGetEntry(layoutStressState, {
+  id: "layout-rule-done-agreements",
+  answer: () => myAgreements(),
+  compare: [
+    { kind: "length", pointer: "/rows" },
+    { kind: "value", pointer: "/total" },
+    { kind: "value", pointer: "/limit" },
+    { kind: "value", pointer: "/offset" },
+  ],
+  path: "/api/v1/me/agreements",
+  query: (ids) => ({
+    ask: [ids.askCore6221, ids.tableAskCore1, ids.shipAsk].sort().join(","),
+    limit: "200",
+    offset: "0",
+  }),
+});
+
+/** The replies the reader dismissed, which Done lists beside her answers: none. `as_of` is the
+ *  moment of the read. */
+const doneDismissedReplies = defineGetEntry(layoutStressState, {
+  id: "layout-rule-done-dismissed-replies",
+  answer: () => meReplies({ limit: 200, as_of: at("17:56:31.141602") }),
+  compare: [
+    { kind: "length", pointer: "/rows" },
+    { kind: "value", pointer: "/total" },
+    { kind: "value", pointer: "/limit" },
+  ],
+  minted: ["/as_of"],
+  path: "/api/v1/me/replies",
+  query: { kind: "reply,agent", state: "dismissed" },
 });
 
 // --- A person's page ------------------------------------------------------------------------
@@ -304,6 +455,12 @@ const delivery = defineGetEntry(layoutStressState, {
 
 export const layoutRuleShellPagesInventory: readonly InventoryEntry[] = [
   answered,
+  doneAsk,
+  doneReads,
+  doneSpecText,
+  doneAgentStates,
+  doneAgreements,
+  doneDismissedReplies,
   personNodesEntry,
   capabilities,
   machineLoginsEntry,

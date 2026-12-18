@@ -275,8 +275,8 @@ const TOKENS: Readonly<Record<string, string>> = {
   verificationCore1Block2: "452c3408ae2962dbad5d9c8745bdffcb691036ef7cc62f9b0ce76c000130949a",
   "c-ready": "0062943a3dab236d4b71a379db57f57ebef0b131f4ba4a1e493d0132495ac574",
   verificationCore1Block4: "8098f4a578bc954e44c247d2a1e2bcc46263bf5bd6693fcb4db7ed2aa3049fc3",
-  "c-long-path": "b622dcf578582b4b380a31dc90888b22269e0315af9ea198fa61aa380eab98b2",
-  verificationCore1Block6: "6944cf168102e0d7f5105085948963501dc357e679ee1b79e81b5577f8d6b858",
+  "c-long-path": "de1e27df1cd401924072d140869f5b220e7f423da070c3cef973fb2b559bb6fb",
+  verificationCore1Block6: "fa914934d28d3221bf1d95e45ee91932d6732ab4f98867d6501172cfec966445",
 };
 
 export const blocksOf = (ids: IdMap, slug: keyof typeof BLOCKS): Block[] =>
@@ -330,7 +330,7 @@ export const textOf = (ids: IdMap) => ({
   }),
   verification: artifactText({
     ...textWithTree("markdown", "issue-header-layout-verification-text"),
-    token: "sha256:cef25d2a88e123f814b07bff1c5408aabdfb9d94977b9b4cae63b17181dddcac",
+    token: "sha256:e331c5dc5539eb149ff2b2eae1bd6683fd137dff8656338eeb93c75fe8cce255",
     unsettled: false,
     version: 2,
   }),
