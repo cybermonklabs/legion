@@ -35,6 +35,9 @@ sh_binary(
         "scripts/row-lists.ts",
         "tsconfig.json",
         "//:bazel_pins",
+        # The browser image's recipe and pins, as Dispatch's browser groups hold them, so a change
+        # to the browsers this target runs selects it.
+        "//:dispatch_browser_runtime_inputs",
     ],
     tags = ["manual"],
 )
