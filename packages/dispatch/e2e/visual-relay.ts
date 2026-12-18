@@ -75,10 +75,7 @@ function listen(server: Server, address: number | string): Promise<void> {
 }
 
 /** The host half: a socket under `directory` for each port, carried to 127.0.0.1:<port>. */
-async function relayPortsToSockets(
-  directory: string,
-  ports: readonly number[]
-): Promise<Server[]> {
+async function relayPortsToSockets(directory: string, ports: readonly number[]): Promise<Server[]> {
   const servers = ports.map((port) =>
     relayServer(() => createConnection({ allowHalfOpen: true, host: "127.0.0.1", port }))
   );
