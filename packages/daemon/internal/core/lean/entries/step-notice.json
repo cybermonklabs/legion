@@ -220,6 +220,16 @@
       "test": "TestLean_ExpiryRows_dead_letter_while_awaiting"
     },
     {
+      "name": "Notice.ExpiryRows.holder_receipt_ends",
+      "module": "Cores.Notice.ExpiryRows",
+      "test": "TestLean_ExpiryRows_holder_receipt_ends"
+    },
+    {
+      "name": "Notice.ExpiryRows.holder_dead_letter_escalates",
+      "module": "Cores.Notice.ExpiryRows",
+      "test": "TestLean_ExpiryRows_holder_dead_letter_escalates"
+    },
+    {
       "name": "Notice.ExactlyOne.two_clock_case",
       "module": "Cores.Notice.ExactlyOne",
       "test": "TestLean_ExactlyOne_two_clock_case"
@@ -555,6 +565,26 @@
       "test": "TestLean_Faults_A1MoveWhileAwaiting_refutes",
       "valid": "Notice.Faults.A1MoveWhileAwaiting.control",
       "valid_test": "TestLean_Faults_A1MoveWhileAwaiting_control"
+    },
+    {
+      "id": "h1-holder-reached",
+      "kind": "lean",
+      "module": "Cores.Notice.Faults.H1HolderReached",
+      "refutes": "Notice.no_notice_dropped",
+      "witness": "Notice.Faults.H1HolderReached.refutes",
+      "test": "TestLean_Faults_H1HolderReached_refutes",
+      "valid": "Notice.Faults.H1HolderReached.control",
+      "valid_test": "TestLean_Faults_H1HolderReached_control"
+    },
+    {
+      "id": "h1-holder-reached-reach",
+      "kind": "lean",
+      "module": "Cores.Notice.Faults.H1HolderReached",
+      "refutes": "Notice.notice_reaches_someone",
+      "witness": "Notice.Faults.H1HolderReached.refutes_reach",
+      "test": "TestLean_Faults_H1HolderReached_refutes_reach",
+      "valid": "Notice.Faults.H1HolderReached.control_reach",
+      "valid_test": "TestLean_Faults_H1HolderReached_control_reach"
     }
   ]
 }

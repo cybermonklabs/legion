@@ -233,7 +233,7 @@ theorem keeps_settle (l : Limits) (s : State) (x : Notice) : Keeps x (settle l s
 theorem keeps_onResult (l : Limits) (s : State) (x : Notice) (o : Outcome) :
     Keeps x (onResult l s x o) := by
   cases o with
-  | reached => exact ⟨fun y hy => by simp [onResult] at hy, by simp [onResult]⟩
+  | stored => exact ⟨fun y hy => by simp [onResult] at hy; subst hy; simp [answered], by simp [onResult]⟩
   | held => exact ⟨fun y hy => by simp [onResult] at hy; subst hy; simp [answered], by simp [onResult]⟩
   | refused _ => exact keeps_moveOn l s x
   | failed =>
@@ -322,7 +322,7 @@ theorem effOk_settle (l : Limits) (σ : State) (x : Notice) : ∀ g ∈ (settle 
 theorem effOk_onResult (l : Limits) (σ : State) (x : Notice) (o : Outcome) :
     ∀ g ∈ (onResult l σ x o).2, EffOk σ g := by
   cases o with
-  | reached => simp [onResult]
+  | stored => simp [onResult]
   | held => simp [onResult]
   | refused _ => exact effOk_moveOn l σ x
   | failed =>

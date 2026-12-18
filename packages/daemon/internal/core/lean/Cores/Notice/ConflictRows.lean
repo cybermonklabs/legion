@@ -9,7 +9,8 @@ against the publisher's and the listener's answers (`smAnswers`,
 table names one answer, the core input it becomes, and the core's answer. Each theorem below is one
 of those rows, checked by `decide` over the copy:
 
-- `live_reached`: a live session takes the publish: Envoy's `reached`; the notice ends.
+- `live_reached`: a live session takes the publish: Envoy's 200 `holder` (`stored`) holds the notice,
+  and Envoy's receipt, once the session acknowledged the frame, ends it.
 - `not_delivered_publishes_again`: `receipt_timeout` and `delivery_failed`: Envoy's `failed`; the
   notice is published again under its first keep.
 - `holder_refusal_to_controller`: the holder refuses the delivery mode: `refused mode`; the
@@ -66,12 +67,16 @@ def ctlPaused : Event := .holder .controller ⟨.running, false⟩ 2
 def rolePaused : Event := .holder r1 ⟨.running, false⟩ 2
 
 /-- #9473's "live session" (`smLive`): the role's session takes the forward. Core input: Envoy's
-answer `reached` to the publish to the running holder. The core publishes at the raise and removes
-the notice at the answer, with no other effect. -/
+answer 200 `holder` to the publish to the running holder (`stored`: the stream stored it on the
+holder's agent subject), then Envoy's receipt once the holder's session acknowledged the frame
+(`taken`; LEGION for #10420, 2026-12-18 15:35Z and 15:58Z). The core publishes at the raise, holds
+the notice at the answer, and removes it at the receipt, with no other effect. -/
 theorem live_reached :
     lastEffects raised = [.deliver 1 1 1] ∧
-    lastEffects (raised ++ [.result 1 1 .reached 1]) = [] ∧
-    waiting (raised ++ [.result 1 1 .reached 1]) = [] := by
+    lastEffects (raised ++ [.result 1 1 .stored 1]) = [] ∧
+    waiting (raised ++ [.result 1 1 .stored 1]) = [(1, r1)] ∧
+    lastEffects (raised ++ [.result 1 1 .stored 1, .taken 1 r1 2]) = [] ∧
+    waiting (raised ++ [.result 1 1 .stored 1, .taken 1 r1 2]) = [] := by
   decide
 
 /--

@@ -134,9 +134,15 @@ example : (step ⟨0, 0⟩ (runOf step ⟨0, 0⟩ State.init [ctlUp, role1 up]) 
 
 /-! ## Envoy's answers -/
 
-/-- A session took the notice: it leaves the core with no effect. -/
-example : lastEffects [ctlUp, role1 up, .raise 1 r1 .plain 0, .result 1 1 .reached 1] = [] ∧
-    (after [ctlUp, role1 up, .raise 1 r1 .plain 0, .result 1 1 .reached 1]).notices = [] := by
+/-- The stream stored the publish on the holder's agent subject (200 `holder`): the notice waits
+there, its receipt owed; Envoy's receipt, sent once the holder's session acknowledged the frame,
+ends it with no effect (LEGION for #10420, 2026-12-18 15:35Z and 15:58Z). -/
+example : lastEffects [ctlUp, role1 up, .raise 1 r1 .plain 0, .result 1 1 .stored 1] = [] ∧
+    ((after [ctlUp, role1 up, .raise 1 r1 .plain 0, .result 1 1 .stored 1]).notices.map
+      (·.id)) = [1] ∧
+    lastEffects [ctlUp, role1 up, .raise 1 r1 .plain 0, .result 1 1 .stored 1, .taken 1 r1 2] = [] ∧
+    (after [ctlUp, role1 up, .raise 1 r1 .plain 0, .result 1 1 .stored 1, .taken 1 r1 2]).notices =
+      [] := by
   decide
 
 /-- Envoy keeps it and no session took it yet: it waits (F11). -/
@@ -164,9 +170,9 @@ example : lastEffects [ctlUp, role1 up, .raise 1 r1 .plain 0, .result 1 1 .faile
 
 /-- An answer to an earlier publish changes nothing. -/
 example : lastEffects [ctlUp, role1 up, .raise 1 r1 .plain 0, .result 1 1 .failed 1,
-    .result 1 1 .reached 2] = [] ∧
+    .result 1 1 .stored 2] = [] ∧
     ((after [ctlUp, role1 up, .raise 1 r1 .plain 0, .result 1 1 .failed 1,
-      .result 1 1 .reached 2]).notices.map (·.id)) = [1] := by decide
+      .result 1 1 .stored 2]).notices.map (·.id)) = [1] := by decide
 
 /-! ## The holder changes -/
 

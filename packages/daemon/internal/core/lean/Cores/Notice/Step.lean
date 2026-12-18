@@ -13,15 +13,18 @@ the list by `sweep`). Five rules decide each notice, and a planted fault replace
   startable; otherwise move it on at once (`moveOn`). Each publish leaves the notice awaiting its
   answer.
 - `onResult`, at Envoy's answer to the notice's current publish, which ends its wait for the answer:
-  `reached` ends it; `held` keeps it; `refused` moves it on at once; `failed` publishes it again
-  under the same keep, or moves it on where it must move (`mustMove`).
+  `stored` (200 `holder`) and `held` keep it, its receipt owed; `refused` moves it on at once;
+  `failed` publishes it again under the same keep, or moves it on where it must move (`mustMove`).
+  No answer ends it (LEGION for #10420, 2026-12-18 15:35Z and 15:58Z).
 - `expire`, at Envoy's dead letter of the copy it kept for one of the notice's targets: a notice at
   that target that awaits no answer moves on, from its recipient to the controller or the outage
   item, from the controller to the outage item; a dead letter of a copy for a target the notice has
   left, or a second one, changes nothing (LEGION, 2026-12-18 04:39Z for the recipient, 08:25Z for
-  the controller).
-- `takeCopy`, at Envoy's receipt that a session took the notice's kept copy: the notice ends, as at
-  `reached`, so no bound sends it on afterwards (LEGION, 2026-12-18 08:25Z).
+  the controller). A publish answered `stored` has such a dead letter when the holder loses the role
+  before its session acknowledges the frame, and the takeover's copy on the kept lane expires.
+- `takeCopy`, at Envoy's receipt that a session took the notice, which Envoy sends once the
+  session's consumer acknowledged the frame: the notice ends, so no bound sends it on afterwards.
+  It is the one rule that ends a notice as taken.
 - `settle`, after every event: a notice that awaits no answer, and whose target no longer takes it
   or whose bound at that target ended (`Limits.bound`: Envoy's keep plus its longest expiry lag, for
   when no dead letter comes), moves on (`mustMove`).
@@ -98,8 +101,8 @@ publish. A dead letter of a copy for a target `x` has left, which came late, cha
 def expire (l : Limits) (s : State) (x : Notice) (t : Target) : Option Notice × List Effect :=
   if x.target = t ∧ x.awaiting = false then moveOn l s x else (some x, [])
 
-/-- Envoy's receipt that a session took `x`'s kept copy: `x` is taken, as at `reached`, and leaves
-the core with no effect, so no bound sends it on afterwards (LEGION, 2026-12-18 08:25Z). -/
+/-- Envoy's receipt that a session took `x`: `x` leaves the core with no effect, so no bound sends it
+on afterwards (LEGION, 2026-12-18 08:25Z; for #10420, 15:35Z and 15:58Z). -/
 def takeCopy (_l : Limits) (_s : State) (_x : Notice) : Option Notice × List Effect := (none, [])
 
 /-- `x` must leave its current target: it awaits no answer, and the target does not take it or its
@@ -111,9 +114,10 @@ def mustMove (l : Limits) (s : State) (x : Notice) : Bool :=
 def settle (l : Limits) (s : State) (x : Notice) : Option Notice × List Effect :=
   if mustMove l s x then moveOn l s x else (some x, [])
 
-/-- Envoy's answer to `x`'s current publish, which ends its wait for that answer. -/
+/-- Envoy's answer to `x`'s current publish, which ends its wait for that answer. A stored or kept
+publish leaves `x` held, its receipt owed. -/
 def onResult (l : Limits) (s : State) (x : Notice) : Outcome → Option Notice × List Effect
-  | .reached => (none, [])
+  | .stored => (some (answered x), [])
   | .held => (some (answered x), [])
   | .refused _ => moveOn l s x
   | .failed => if mustMove l s (answered x) then moveOn l s x else publish l s x

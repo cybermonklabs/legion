@@ -122,7 +122,8 @@ var expiryRows = leanlink.NewTheorems(project, "Cores.Notice.ExpiryRows",
 	"Notice.ExpiryRows.dead_letter_in_time", "Notice.ExpiryRows.dead_letter_by_existing_rules",
 	"Notice.ExpiryRows.envoy_down_bound", "Notice.ExpiryRows.late_dead_letter_no_change",
 	"Notice.ExpiryRows.taken_before_expiry", "Notice.ExpiryRows.controller_dead_letter",
-	"Notice.ExpiryRows.taken_at_controller", "Notice.ExpiryRows.dead_letter_while_awaiting")
+	"Notice.ExpiryRows.taken_at_controller", "Notice.ExpiryRows.dead_letter_while_awaiting",
+	"Notice.ExpiryRows.holder_receipt_ends", "Notice.ExpiryRows.holder_dead_letter_escalates")
 
 func TestLean_ExpiryRows_dead_letter_in_time(t *testing.T) {
 	expiryRows.Check(t, "Notice.ExpiryRows.dead_letter_in_time")
@@ -154,6 +155,14 @@ func TestLean_ExpiryRows_taken_at_controller(t *testing.T) {
 
 func TestLean_ExpiryRows_dead_letter_while_awaiting(t *testing.T) {
 	expiryRows.Check(t, "Notice.ExpiryRows.dead_letter_while_awaiting")
+}
+
+func TestLean_ExpiryRows_holder_receipt_ends(t *testing.T) {
+	expiryRows.Check(t, "Notice.ExpiryRows.holder_receipt_ends")
+}
+
+func TestLean_ExpiryRows_holder_dead_letter_escalates(t *testing.T) {
+	expiryRows.Check(t, "Notice.ExpiryRows.holder_dead_letter_escalates")
 }
 
 var exactlyOne = leanlink.NewTheorems(project, "Cores.Notice.ExactlyOne",
@@ -211,6 +220,7 @@ var (
 	e4ControllerKeepClock     = fault("E4ControllerKeepClock")
 	t1TakeIgnored             = fault("T1TakeIgnored")
 	a1MoveWhileAwaiting       = fault("A1MoveWhileAwaiting")
+	h1HolderReached           = fault("H1HolderReached", "refutes_reach", "control_reach")
 )
 
 func TestLean_Faults_F1UnheldWaits_refutes(t *testing.T) {
@@ -462,4 +472,20 @@ func TestLean_Faults_A1MoveWhileAwaiting_refutes(t *testing.T) {
 
 func TestLean_Faults_A1MoveWhileAwaiting_control(t *testing.T) {
 	a1MoveWhileAwaiting.Check(t, "Notice.Faults.A1MoveWhileAwaiting.control")
+}
+
+func TestLean_Faults_H1HolderReached_refutes(t *testing.T) {
+	h1HolderReached.Check(t, "Notice.Faults.H1HolderReached.refutes")
+}
+
+func TestLean_Faults_H1HolderReached_control(t *testing.T) {
+	h1HolderReached.Check(t, "Notice.Faults.H1HolderReached.control")
+}
+
+func TestLean_Faults_H1HolderReached_refutes_reach(t *testing.T) {
+	h1HolderReached.Check(t, "Notice.Faults.H1HolderReached.refutes_reach")
+}
+
+func TestLean_Faults_H1HolderReached_control_reach(t *testing.T) {
+	h1HolderReached.Check(t, "Notice.Faults.H1HolderReached.control_reach")
 }

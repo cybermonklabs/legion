@@ -452,6 +452,7 @@ MODULES = {
         "Cores.Notice.Faults.F7ModeDropped",
         "Cores.Notice.Faults.F8DeniedDropped",
         "Cores.Notice.Faults.F9RefusedDropped",
+        "Cores.Notice.Faults.H1HolderReached",
         "Cores.Notice.Faults.ObligationControllerPoint",
         "Cores.Notice.Faults.R1ReleasedDropped",
         "Cores.Notice.Faults.R2KeptOnIssue",
@@ -556,6 +557,9 @@ MODULES = {
         "Cores.Notice.Cases",
     ],
     "Cores.Notice.Faults.F9RefusedDropped": [
+        "Cores.Notice.Cases",
+    ],
+    "Cores.Notice.Faults.H1HolderReached": [
         "Cores.Notice.Cases",
     ],
     "Cores.Notice.Faults.ObligationControllerPoint": [

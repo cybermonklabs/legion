@@ -100,10 +100,12 @@ theorem dec_settle (l : Limits) (σ : State) (x : Notice) : Dec σ x (settle l �
     · intro hn; simp at hn
   · rw [settle_of_move h]; exact dec_moveOn l σ x
 
-theorem dec_onResult (l : Limits) (σ : State) (x : Notice) (o : Outcome) (ho : o ≠ .reached) :
+theorem dec_onResult (l : Limits) (σ : State) (x : Notice) (o : Outcome) :
     Dec σ x (onResult l σ x o) := by
   cases o with
-  | reached => exact absurd rfl ho
+  | stored =>
+    refine ⟨keeps_onResult l σ x .stored, ?_, ?_, ?_, ?_, ?_⟩ <;> simp [onResult]
+    exact Or.inl ⟨rfl, rfl, rfl⟩
   | held =>
     refine ⟨keeps_onResult l σ x .held, ?_, ?_, ?_, ?_, ?_⟩ <;> simp [onResult]
     exact Or.inl ⟨rfl, rfl, rfl⟩
@@ -150,9 +152,7 @@ theorem dec_evolve (l : Limits) (s : State) (e : Event) (x : Notice) (hr : ¬ Re
   · rw [he]
     refine ⟨⟨fun y hy => by simp at hy; subst hy; simp, by simp⟩, ?_, ?_, ?_, ?_, ?_⟩ <;> simp
   · rw [he]
-    refine dec_onResult l _ x o ?_
-    rintro rfl
-    exact hr ⟨rfl, rfl⟩
+    exact dec_onResult l _ x o
   · rw [he]; exact dec_moveOn l _ x
   · exact absurd rfl hr
 
@@ -160,9 +160,6 @@ theorem evolve_reached {l : Limits} {s : State} {e : Event} {x : Notice} (hr : R
     evolve l s e x = (none, []) := by
   unfold ReachedBy at hr
   split at hr
-  · rename_i n a tm
-    obtain ⟨rfl, rfl⟩ := hr
-    simp [evolve, onResult]
   · rename_i n t tm
     subst hr
     simp [evolve, takeCopy]

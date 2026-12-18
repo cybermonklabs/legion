@@ -7,10 +7,12 @@ A daemon's kept copy that no session takes goes back to the daemon as a dead let
 `keep_for`), which the daemon gives the core as `expired`, naming the copy's target. The core sends a
 notice on from that target on the dead letter, by the existing rules, and at its own bound, Envoy's
 keep plus its longest expiry lag, only where no dead letter comes (LEGION, 2026-12-18 04:39Z for the
-recipient, 08:25Z for the controller). Envoy's receipt that a session took a kept copy (`taken`)
-ends the notice, as `reached` does (LEGION, 2026-12-18 08:25Z). Each theorem below is one row of the
-Go core's table, checked by `decide` over the copy, under the keep of 10 ms and the lag of 5 ms of
-`Cases`:
+recipient, 08:25Z for the controller). Envoy's receipt that a session took the notice (`taken`),
+sent once the holder's session acknowledged the frame, is the one input that ends it as taken
+(LEGION, 2026-12-18 08:25Z; for #10420, 15:35Z and 15:58Z). A publish answered 200 `holder`
+(`stored`) holds the notice until that receipt, a dead letter or the bound. Each theorem below is one
+row of the Go core's table, checked by `decide` over the copy, under the keep of 10 ms and the lag of
+5 ms of `Cases`:
 
 - `dead_letter_in_time`: the recipient's dead letter at 12, before the bound at 15: the controller
   then, and the bound changes nothing.
@@ -20,9 +22,13 @@ Go core's table, checked by `decide` over the copy, under the keep of 10 ms and 
 - `envoy_down_bound`: no dead letter: the bound at 15, not the keep at 10.
 - `late_dead_letter_no_change`: a dead letter of the recipient's copy after the bound's move, and a
   second dead letter, change nothing.
-- `taken_before_expiry`: a session of the recipient takes the publish before Envoy's expiry, by
-  Envoy's answer or its receipt: the notice ends, with no publish to the controller and no outage
-  write.
+- `taken_before_expiry`: Envoy's receipt that a session of the recipient took the notice, before
+  Envoy's expiry: the notice ends, with no publish to the controller and no outage write.
+- `holder_receipt_ends`: a publish answered 200 `holder`, then the receipt once the holder's session
+  acknowledged it: the notice waits for the receipt, which ends it.
+- `holder_dead_letter_escalates`: a publish answered 200 `holder` whose holder lost the role before
+  it acknowledged the frame, so the takeover's copy on the kept lane expires: its dead letter sends
+  the notice to the controller.
 - `controller_dead_letter`: the controller's dead letter writes the notice into the outage item,
   and the bound there does so where no dead letter comes.
 - `taken_at_controller`: Envoy's receipt that a controller session took the controller's copy ends
@@ -108,14 +114,10 @@ info: 'Notice.ExpiryRows.late_dead_letter_no_change' does not depend on any axio
 -/
 #guard_msgs in #print axioms late_dead_letter_no_change
 
-/-- A session of the recipient takes the publish at 5, before Envoy's expiry: by Envoy's answer
-`reached`, or by Envoy's receipt that a later holder took the kept copy. The notice ends with no
-effect, and no event of the run publishes it to the controller or writes it into the outage item,
-the bound at 15 included. -/
+/-- Envoy's receipt at 5, before Envoy's expiry, that a later holder of role 1 took the kept copy:
+the notice ends with no effect, and no event of the run publishes it to the controller or writes it
+into the outage item, the bound at 15 included. -/
 theorem taken_before_expiry :
-    lastEffects (kept ++ [.result 1 1 .reached 5]) = [] ∧
-    waiting (kept ++ [.result 1 1 .reached 5]) = [] ∧
-    lastEffects (kept ++ [.result 1 1 .reached 5, .tick 15]) = [] ∧
     lastEffects (kept ++ [.taken 1 r1 5]) = [] ∧
     waiting (kept ++ [.taken 1 r1 5]) = [] ∧
     lastEffects (kept ++ [.taken 1 r1 5, .tick 15]) = [] ∧
@@ -127,6 +129,43 @@ theorem taken_before_expiry :
 info: 'Notice.ExpiryRows.taken_before_expiry' depends on axioms: [propext]
 -/
 #guard_msgs in #print axioms taken_before_expiry
+
+/-- Notice 1 raised to role 1, whose session runs, and stored by the stream on the holder's agent
+subject at 1 (200 `holder`): its receipt owed. -/
+def atHolder : List Event := [ctlUp, role1 up, .raise 1 r1 .plain 0, .result 1 1 .stored 1]
+
+/-- A publish answered 200 `holder` (LEGION for #10420, 2026-12-18 15:35Z and 15:58Z): the notice
+waits at role 1, its receipt owed; the receipt at 5, once the holder's session acknowledged the
+frame, ends it with no effect, and the bound at 15 then writes nothing. -/
+theorem holder_receipt_ends :
+    lastEffects atHolder = [] ∧
+    waiting atHolder = [(1, r1)] ∧
+    lastEffects (atHolder ++ [.tick 14]) = [] ∧
+    lastEffects (atHolder ++ [.taken 1 r1 5]) = [] ∧
+    waiting (atHolder ++ [.taken 1 r1 5]) = [] ∧
+    lastEffects (atHolder ++ [.taken 1 r1 5, .tick 15]) = [] := by
+  decide
+
+/--
+info: 'Notice.ExpiryRows.holder_receipt_ends' does not depend on any axioms
+-/
+#guard_msgs in #print axioms holder_receipt_ends
+
+/-- A publish answered 200 `holder` whose holder lost the role before its session acknowledged the
+frame: Envoy's takeover copied the frame onto role 1's kept lane, and that copy expired with no
+session taking it. Its dead letter at 12 sends the notice to the controller (attempt 2), and the
+bound at 15 then changes nothing. Where no dead letter comes, the bound at 15 does so. -/
+theorem holder_dead_letter_escalates :
+    lastEffects (atHolder ++ [.expired 1 r1 12]) = [.escalate 1 2] ∧
+    waiting (atHolder ++ [.expired 1 r1 12]) = [(1, .controller)] ∧
+    lastEffects (atHolder ++ [.expired 1 r1 12, .tick 15]) = [] ∧
+    lastEffects (atHolder ++ [.tick 15]) = [.escalate 1 2] := by
+  decide
+
+/--
+info: 'Notice.ExpiryRows.holder_dead_letter_escalates' does not depend on any axioms
+-/
+#guard_msgs in #print axioms holder_dead_letter_escalates
 
 /-- At the controller, sent there at 12: Envoy's dead letter of the controller's copy at 25 writes
 the notice into the outage item; where none comes, the bound at 27, the publish's time plus the keep

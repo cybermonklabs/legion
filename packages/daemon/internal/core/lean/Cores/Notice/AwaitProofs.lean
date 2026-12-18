@@ -29,7 +29,7 @@ theorem evolve_not_awaiting {l : Limits} {s : State} {e : Event} {x z : Notice}
   · rw [he]
   · rw [he] at hz ⊢
     cases o with
-    | reached => simp [onResult] at hz
+    | stored => rfl
     | held => rfl
     | refused w =>
       obtain ⟨rfl, -⟩ := moveOn_some (l := l) hz

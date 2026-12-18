@@ -48,7 +48,7 @@ theorem evolve_at_controller {l : Limits} {s : State} {e : Event} {y : Notice}
   · rw [he]; exact ⟨(fun z hz => by simp at hz; subst hz; exact ht), by simp⟩
   · rw [he]
     cases o with
-    | reached => exact ⟨(fun z hz => by simp [onResult] at hz), by simp [onResult]⟩
+    | stored => exact ⟨(fun z hz => by simp [onResult] at hz; subst hz; exact ht), by simp [onResult]⟩
     | held => exact ⟨(fun z hz => by simp [onResult] at hz; subst hz; exact ht), by simp [onResult]⟩
     | refused w =>
       obtain ⟨hn, hesc⟩ := moveOn_at_controller (l := l)
@@ -206,7 +206,7 @@ theorem countP_escalates_evolve (l : Limits) (s : State) (e : Event) (x : Notice
   rcases evolve_cases l s e x with he | ⟨o, tm, -, he⟩ | ⟨tm, -, -, he⟩ | ⟨t, tm, -, he⟩ <;> rw [he]
   · simp
   · cases o with
-    | reached => simp [onResult]
+    | stored => simp [onResult]
     | held => simp [onResult]
     | refused _ => exact countP_escalates_moveOn l _ x n
     | failed =>
