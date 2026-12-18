@@ -216,9 +216,12 @@ func (l *listenerSender) send(t testing.TB, s *telemetrytest.Store, publish tele
 		sent.Stored += int(after[subject] - before[subject])
 		// A repository's workflow_job deliveries share one subject, so the CI lane's copy is the
 		// one at the sequence its line names: for a duplicate, the copy the stream already held.
-		held, err := s.JS.GetLastMsg(streamOf(subject), subject)
+		var held *natsgo.RawStreamMsg
+		var err error
 		if sequence != 0 {
 			held, err = s.JS.GetMsg(streamOf(subject), sequence)
+		} else {
+			held, err = s.JS.GetLastMsg(streamOf(subject), subject)
 		}
 		if err != nil {
 			t.Fatalf("%s: read back the message on %s (sequence %d, 0 for the last): %v", record.path, subject, sequence, err)
