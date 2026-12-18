@@ -70,8 +70,9 @@ import (
 // after the previous read that answered (closeReadStreaks): a read whose route recovered then reads
 // again at once rather than at the end of its hour's backoff, while a read that kept failing as
 // others answered, as one issue's route can, keeps its hour. A read that fails after another read
-// of the project answered since its own attempt began retries on the short backoff
-// (answeredMeanwhile): the sweep that answer made could not move a row whose attempt was in flight.
+// of the project answered during its attempt retries on the short backoff where that answer would
+// have made it due (answeredMeanwhile, closeReadStreaks.failedSoon): its sweep could not move a row
+// whose attempt was in flight.
 //
 // It logs its start, with the row, the issue and the attempt, and its end, by its outcome: no
 // Dispatch client, a record it could not read, no record (the row finishes), a read nothing uses
