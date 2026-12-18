@@ -584,9 +584,9 @@ func (r *router) browserPrincipal(req *http.Request) (string, auth.Principal, bo
 	return email, principal, found, nil
 }
 
-// sourceGeneration is the session generation of req's session cookie, which a cookie identity has
-// just held to the person's current one (identity.CookieIdentity.Login), and nil under any other
-// identity, whose person is no session: an IAP assertion is judged afresh on every request.
+// sourceGeneration is the session generation of req's session cookie under a cookie identity, and
+// nil under any other identity, whose person is no session: an IAP assertion is judged afresh on
+// every request.
 func (r *router) sourceGeneration(req *http.Request) *int64 {
 	if _, cookie := r.ctx.Identity.(identity.CookieIdentity); !cookie {
 		return nil
