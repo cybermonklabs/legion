@@ -127,7 +127,17 @@
 #             or any other answer failing the leg by name, recorded with those tests in
 #             leg/dispatch-modules-mode, one `DISPATCH_MODULES_MODE=<mode> <label>...` line, which
 #             every later subcommand exports as it exports leg/images, so the ordinary run passes
-#             the mode to the tests that inherit it, in their keys;
+#             the mode to the tests that inherit it, in their keys; where a test of the part
+#             inherits DISPATCH_NEWEST_RELEASE_COMMIT (the same query), the newest release it runs
+#             beside: `dispatch-build-prepare.sh resolve previous` in this checkout, the commit
+#             TWO_BUILDS_PREVIOUS names or else the newest legion-envoy-v* tag in the history of
+#             the merge base of HEAD and origin/main, a failure or an answer other than a full sha
+#             failing the leg by name, written to runtime.bazelrc.d/newest-release.bazelrc as
+#             `test:ci --repo_env=DISPATCH_NEWEST_RELEASE_COMMIT=<sha>`, which the service step adds
+#             to runtime.bazelrc, so @dispatch_build_pins fetches and builds that release
+#             (bazel/dispatch_pins.bzl), and recorded with those tests in leg/newest-release, one
+#             `DISPATCH_NEWEST_RELEASE_COMMIT=<sha> <label>...` line, which every later subcommand
+#             exports as it exports leg/images;
 #             and, where a target of the part, or the inner test of a wrapper it holds, links the
 #             daemon API's contract order (x_defs naming STABLE_DAEMON_CONTRACT_ORDER, a bazel
 #             query), the stamp daemon-go's merge-order unit gave
@@ -220,10 +230,10 @@
 #
 # Every subcommand but evidence validates the manifest first, so each acts on the same validated
 # entry, and none acts on a manifest validate refused; on a validated empty part, prepare,
-# service, ordinary and daily do nothing. Then each exports the variables leg/images, leg/omp and
-# leg/dispatch-modules-mode record (export_prepared), which a subcommand before prepare finds none
-# of. Bazel records its client's environment in its build events, so the script unsets the
-# token-request variables before any Bazel command.
+# service, ordinary and daily do nothing. Then each exports the variables leg/images, leg/omp,
+# leg/dispatch-modules-mode and leg/newest-release record (export_prepared), which a subcommand
+# before prepare finds none of. Bazel records its client's environment in its build events, so the
+# script unsets the token-request variables before any Bazel command.
 #
 # Exit codes: 0 done, 1 a failure (each reason a GitHub error annotation on stderr), 2 a usage
 # error.
@@ -497,6 +507,14 @@ cmd_prepare() {
   if [ -n "$modes" ]; then
     dispatch_modules_mode "$modes"
   fi
+  # The newest release the newest-release scenario runs beside: it holds that release as a Bazel
+  # output, whose commit only the checkout's history and the release tags decide, which the
+  # action's sandbox does not hold, so it is resolved here and passed in --repo_env.
+  local newest
+  newest=$(inheritors DISPATCH_NEWEST_RELEASE_COMMIT)
+  if [ -n "$newest" ]; then
+    newest_release "$newest"
+  fi
   # The targets whose stamp's status command runs scripts/daemon-contract-order.sh, which refuses
   # a shallow clone and reads main's first-parent line from origin/main: those that link the
   # daemon API's contract order (x_defs naming STABLE_DAEMON_CONTRACT_ORDER), a test of the part
@@ -671,12 +689,37 @@ dispatch_modules_mode() {
   printf 'DISPATCH_MODULES_MODE=%s %s\n' "$mode" "$named" > "$legdir/dispatch-modules-mode"
 }
 
-# export_prepared: exports each variable leg/images, leg/omp and leg/dispatch-modules-mode record,
-# so this subcommand's Bazel commands pass what prepare readied, an image's tag, Oh My Pi's path or
-# the boundary check's mode, to the tests that inherit its variable.
+# newest_release <labels, one a line>: the newest release the labels run beside, resolved in this
+# checkout by dispatch-build-prepare.sh resolve previous (the commit TWO_BUILDS_PREVIOUS names, or
+# else the newest legion-envoy-v* tag in the history of the merge base of HEAD and origin/main, from
+# the history the leg's step "Fetch HEAD's and main's history, without their files" fetched). It
+# fails the leg by name when the script fails or answers anything but a full sha, writes
+# runtime.bazelrc.d/newest-release.bazelrc, which the service step adds to runtime.bazelrc, so the
+# test runs pass the commit to @dispatch_build_pins (bazel/dispatch_pins.bzl), and records the
+# variable with the labels in leg/newest-release, from which each later subcommand exports it
+# (export_prepared).
+newest_release() {
+  local readers=$1 named commit
+  named=$(paste -sd ' ' - <<<"$readers")
+  commit=$(packages/envoy/scripts/dispatch-build-prepare.sh resolve previous) ||
+    fail "resolving the newest release failed, so $named cannot run beside it (dispatch-build-prepare.sh's reason is above)"
+  [[ $commit =~ ^[0-9a-f]{40}$ ]] ||
+    fail "dispatch-build-prepare.sh resolve previous printed \"$commit\", not the full sha of a commit, for $named"
+  echo "ci-leg: $job leg $leg: DISPATCH_NEWEST_RELEASE_COMMIT=$commit, for:"
+  sed 's/^/  /' <<<"$readers"
+  export "DISPATCH_NEWEST_RELEASE_COMMIT=$commit"
+  mkdir -p "$rc_lines" "$legdir"
+  printf 'test:ci --repo_env=DISPATCH_NEWEST_RELEASE_COMMIT=%s\n' "$commit" > "$rc_lines/newest-release.bazelrc"
+  printf 'DISPATCH_NEWEST_RELEASE_COMMIT=%s %s\n' "$commit" "$named" > "$legdir/newest-release"
+}
+
+# export_prepared: exports each variable leg/images, leg/omp, leg/dispatch-modules-mode and
+# leg/newest-release record, so this subcommand's Bazel commands pass what prepare readied, an
+# image's tag, Oh My Pi's path, the boundary check's mode or the newest release's commit, to the
+# tests that inherit its variable.
 export_prepared() {
   local record assignment
-  for record in "$legdir/images" "$legdir/omp" "$legdir/dispatch-modules-mode"; do
+  for record in "$legdir/images" "$legdir/omp" "$legdir/dispatch-modules-mode" "$legdir/newest-release"; do
     [ -f "$record" ] || continue
     while read -r assignment _; do
       export "${assignment?}"

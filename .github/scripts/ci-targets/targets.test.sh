@@ -199,7 +199,7 @@ GRAPH = {
     "//packages/dispatch:e2e_inputs": {"kind": "filegroup"},
     # The two-build tests: the work main's dispatch-two-builds jobs ran in the merge group, a placement.
     # The cacheable previous scenario holds its pinned release; the newest-release scenario, which
-    # builds the release a release dispatch names, is the release comparison and leaves merge groups.
+    # runs beside the release a release dispatch names, is the release comparison and leaves merge groups.
     "//packages/envoy/cmd/dispatch:dispatch_twobuild_previous_test": {
         "kind": "sh_test", "tags": ["x86_64", "merge-group-placement"]},
     "//packages/envoy/cmd/dispatch:dispatch_twobuild_newest_release_test": {
