@@ -106,14 +106,14 @@ func inlineCandidates(block *Node, path []int, blockID string, prefix int, lossy
 		candidates = append(candidates, fallbackCandidate{path: path, from: from, to: to, writer: writer, shape: shape, blockID: blockID, upper: upper, fallback: fallback})
 	}
 	for index, node := range children {
-		switch {
-		case node.Type == "image":
+		switch node.Type {
+		case "image":
 			image := attrsOf[ImageAttrs](node.Attrs.Core)
 			title, linkTitle := image.Title.Value(), image.LinkTitle.Value()
 			if holdsLineFeed(title) || holdsLineFeed(linkTitle) {
 				add(index, index+1, WriterTitle, "line-break", titleUpper(title)+titleUpper(linkTitle), imageTitleFallback)
 			}
-		case node.Type == "html":
+		case "html":
 			if lossy[node] {
 				value := attrsOf[HTMLAttrs](node.Attrs.Core).Value.Value()
 				add(index, index+1, WriterHTML, "paragraph-text", 5*len(value)+(prefix+2)*strings.Count(value, "\n"), htmlFallback)

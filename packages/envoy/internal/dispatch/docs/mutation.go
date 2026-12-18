@@ -559,7 +559,7 @@ func (s *Service) applyLiveOperationIn(ctx context.Context, artifactID string, a
 	// each loss the rendering writes that no spelling staged names a writer that did not spell
 	// (TestEveryWriteOfALiveTreeSpellsIt). It is logged, and stored as rendered, in its nearest
 	// spelling; nothing is refused.
-	if contentChanged && !(took && write.spelled != nil) {
+	if contentChanged && (!took || write.spelled == nil) {
 		s.logUnspelledLosses(artifactID, tree.Node(), write.spelled)
 	}
 	if err := refuseGrowth(growth{before: beforeMarkdown, after: markdown, unchanged: unchanged, margin: margin, anchors: anchorWatch{before: weighedFrom, after: tree.Node()}, serverState: func() bool {

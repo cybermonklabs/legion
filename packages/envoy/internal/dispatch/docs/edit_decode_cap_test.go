@@ -76,7 +76,6 @@ func TestAnEditNearTheDecodeCapIsTakenWhereTheBaseTakesIt(t *testing.T) {
 	writer, tree = nil, nil
 	appendUpdates(t, NewPgVersioned(service.store), pictures, stored)
 	appendUpdates(t, NewPgVersioned(service.store), linked, stored)
-	stored = nil
 	seedServiceText(t, service, below, "Below the cap.\n")
 
 	picturesOf := func(count int) string { return strings.Repeat("![](i)", count) }

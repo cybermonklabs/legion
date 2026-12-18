@@ -730,8 +730,8 @@ func paragraphLineOpens(before, line string, inContainer bool) bool {
 // digits and a `.` or `)`, followed by whitespace or the line's end.
 func opensListItem(line string) bool {
 	marker := 0
-	switch {
-	case line[0] == '-' || line[0] == '+' || line[0] == '*':
+	switch line[0] {
+	case '-', '+', '*':
 		marker = 1
 	default:
 		for marker < len(line) && marker < 9 && line[marker] >= '0' && line[marker] <= '9' {
