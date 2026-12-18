@@ -1,5 +1,6 @@
 /** `bun e2e/stub/static-server.ts`: the one server the stubbed layer runs, which
- *  e2e/playwright.config.ts starts as the `stub` project's `webServer`.
+ *  e2e/playwright.config.ts starts as the `stub` projects' `webServer`. It binds port 0 and prints
+ *  the address it got in the line `stubListening` (e2e/stub/origin.ts) reads.
  *
  *  It serves this tree's web dist (`webDistOf("a")`, e2e/harness-processes.ts) - the build under
  *  test, built fresh by Bazel (`//packages/dispatch:web_dist`) or by the command that runs the
@@ -21,7 +22,7 @@ import { existsSync, statSync } from "node:fs";
 import { basename, extname, join, normalize } from "node:path";
 
 import { webDistOf } from "../harness-processes";
-import { stubPort } from "./origin";
+import { stubListening } from "./origin";
 
 const dist = webDistOf("a");
 
@@ -90,7 +91,7 @@ const recordedRoutes = /^\/(api|auth)(\/|$)/;
 
 const server = Bun.serve({
   hostname: "127.0.0.1",
-  port: stubPort(),
+  port: 0,
   fetch(request) {
     const path = new URL(request.url).pathname;
     if (recordedRoutes.test(path)) {
@@ -129,4 +130,12 @@ const server = Bun.serve({
   },
 });
 
-console.log(`dispatch stub static server: listening ${server.url} over ${dist}`);
+const listening = `dispatch stub static server: listening ${server.url} over ${dist}`;
+// The config waits for this line; one it does not match would leave the stub projects no origin.
+if (!stubListening.test(listening)) throw new Error(`stubListening does not match: ${listening}`);
+console.log(listening);
+
+// Playwright starts this server in a session of its own, with a pipe as its stdin. A runner killed
+// by a signal never stops the server, but the kernel closes the runner's end of that pipe, so the
+// server stops when its stdin ends instead of serving on, unseen, after each killed run.
+void Bun.stdin.text().then(() => process.exit(0));

@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 import { rowLimit, runBounded } from "./bounded-subprocess";
 
 test(
-  "the browser target gets nine distinct ports and avoids an occupied listener",
+  "the browser target gets eight distinct ports and avoids an occupied listener",
   async () => {
     const occupied = createServer();
     const started = Promise.withResolvers<void>();
@@ -22,8 +22,8 @@ test(
       });
       expect(result.code, result.stderr).toBe(0);
       const ports = result.stdout.trim().split(/\s+/).map(Number);
-      expect(ports).toHaveLength(9);
-      expect(new Set(ports).size).toBe(9);
+      expect(ports).toHaveLength(8);
+      expect(new Set(ports).size).toBe(8);
       expect(ports).not.toContain(address.port);
       expect(ports.every((port) => Number.isInteger(port) && port > 0 && port <= 65535)).toBe(true);
     } finally {

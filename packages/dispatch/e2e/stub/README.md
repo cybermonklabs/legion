@@ -63,14 +63,14 @@ The four
 tables of `page-structure.ts`, and code in `page-words.ts`, stay shared. A key that two files give
 fails `page-words.test.ts`, which names the key and both files.
 
-The stubbed layer reads three variables of its own, and a run that is not recording needs none
+The stubbed layer reads two variables of its own, and a run that is not recording needs neither
 of them. `DISPATCH_E2E_STUB_RECORD=1` makes the stubbed rows meet the real harness and write
-what they fetched (`bun run e2e:stub:record`). `DISPATCH_E2E_STUB_PORT` moves the static file
-server off 4319, which is what a second checkout on one machine needs, since the server refuses
-to reuse one already listening rather than serve another checkout's build. And
+what they fetched (`bun run e2e:stub:record`). And
 `DISPATCH_E2E_STUB_RECORDINGS` points a run at a set of recordings other than the committed
 one, which the nightly's re-record job uses so that it can see a committed recording no row
-writes any more. A fourth, `DISPATCH_E2E_STUB_ONLY=1`, is how the config carries "this run is
+writes any more. The static file server binds port 0; Playwright sets `DISPATCH_E2E_STUB_PORT`
+to the port it got (e2e/stub/origin.ts), so nobody sets that one by hand.
+A third, `DISPATCH_E2E_STUB_ONLY=1`, is how the config carries "this run is
 the stubbed layer alone" to the rest of the run; set by hand it tells `globalSetup` to start no
 stack at all, for the whole run and real-stack projects included, which then find no server to
 address.
