@@ -492,7 +492,7 @@ func (s *server) runTestHook(ctx context.Context, call testHookCall) (int, []byt
 			return answer.status, answer.body.Bytes()
 		}
 		// Every browser reset waits for this hook before clearing the test database.
-		if memory, ok := s.deps.AgentStream.(*agentstream.Memory); ok {
+		if memory, ok := hookAgentStream(s.deps.AgentStream); ok {
 			memory.ResetAnswers()
 		}
 	case hookPublishFrame:

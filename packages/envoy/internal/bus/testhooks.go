@@ -60,17 +60,13 @@ func AfterSeverResetForTest(reset func()) (restore func()) {
 	return func() { severResetHook.Store(previous) }
 }
 
-type streamReadStep uint8
-
-const (
-	beforeStreamJS streamReadStep = iota
-	beforeStreamAnswerWait
-	beforeStreamAnswerSent
-	streamAnswered
-	afterStreamReport
-	beforeConnectionChanged
-	beforeConnected
-)
+// streamReadStepForTest runs streamReadStepHook, when a test has set it, at step of the stream
+// read and the connection wait.
+func (c *Client) streamReadStepForTest(step streamReadStep) {
+	if hook := streamReadStepHook.Load(); hook != nil {
+		(*hook)(c, step)
+	}
+}
 
 // streamReadStepHook runs at the steps of the stream read and the connection wait (streamReadStep):
 // before the stream read and the connection wait take a lock, so a test can end a live context at

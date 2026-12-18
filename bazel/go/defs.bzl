@@ -305,6 +305,10 @@ def _go_test_or_wrapper(name, data, tags, deadline, check, tagged, tools, cachea
         )
     attrs["env"] = env
     attrs["env_inherit"] = env_inherit
+    if native.package_name().startswith("packages/envoy/") and "testhooks" not in attrs.get("gotags", []):
+        # The envoy module's test hooks build only under testhooks, so every test of the module
+        # compiles with it; the production build of each binary passes no tag.
+        attrs["gotags"] = attrs.get("gotags", []) + ["testhooks"]
     if deadline == None and check == None and tagged == None and not tools and not services and not images:
         if not keep_inner_args:
             fail("%s: shared_inner keeps the args off a wrapper's inner, and this go_test has no wrapper: give it a deadline" % name)

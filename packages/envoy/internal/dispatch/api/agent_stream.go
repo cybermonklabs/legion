@@ -191,6 +191,8 @@ type agentStreamHook interface {
 	SetReplay(sessionID string, frame agentstream.Frame)
 	SetResponder(sessionID string, responding bool)
 	Drop(sessionID string)
+	SetHistory(sessionID, before string, frame agentstream.Frame)
+	ResetAnswers()
 }
 
 // publishAgentStreamFrame injects one frame into a session's viewers on every process. Mounted
