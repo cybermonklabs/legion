@@ -878,7 +878,7 @@ const lostMergesQuery = `
 	where fact.merged_at = any($1::timestamptz[]) and fact.merged_at is not null
 	  and not exists (
 		select 1 from delivery_pull_requests request
-		where request.issue_key = fact.issue_key and request.merged_at = fact.merged_at
+		where request.issue_key || '' = fact.issue_key and request.merged_at + interval '0 seconds' = fact.merged_at
 		  and request.unfetchable_at is null)`
 
 // feedCursors is where the three feeds stand, the rows of issue_facts_cursor: the id of the last
