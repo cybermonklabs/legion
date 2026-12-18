@@ -125,6 +125,13 @@ job then reads the repository secret of the same name while one exists. So the E
 their policies and their secrets come first, and the repository secrets are deleted last, once
 main's runs read the Environment copies.
 
+The list holds the names no committed rule can spell, the deployment's Dispatch host, its build
+bucket and the deployment repository's owner/name among them (check-private-names.sh's rule 5).
+The same list is kept in the `release` Environment and in the secrets broker, and a new term goes
+into all three. A term goes in only once main holds none of it: this workflow scans each head's
+whole tree, so a term main still holds fails every pull request's head, and a head made before
+main dropped it fails until it merges main.
+
 ## The four steps, and why the head's files are only read
 
 1. main's commit at trusted/ (the event's `GITHUB_SHA`), whose two scripts run;

@@ -62,7 +62,10 @@
 #      dotless i or a capital I with a dot for an i, a Kelvin sign for a k, a long s for an s, and
 #      so on). A full case folding that turns one character into two (a sharp s into "ss") is not
 #      applied. The allowed hosts of rules 3 and 4 are exceptions to those rules alone, never to a
-#      term.
+#      term. The list holds, among its terms, the three names no committed rule can spell: the
+#      host the deployment's Dispatch answers on (so a link to it is refused, while a
+#      `dispatch://` link passes), the bucket the deployment's builds write to (in a `gs://` path
+#      or a storage URL alike), and the deployment repository as owner/name.
 #
 # One matching engine reads everything: GNU grep, in the run's locale. The repository's contents
 # and a named path's are read by the same grep over the same file list, a file's path by grep -z,
@@ -606,8 +609,10 @@ if [ -s "$hits" ]; then
   echo "    an unbraced shell variable glued right before the literal, is refused too: brace the"
   echo "    variable or build the suffix separately;"
   echo "  - for a term of PRIVATE_NAME_TERMS, the deployment's own list, write the neutral form above"
-  echo "    that fits it (\"the deployment repository\", \"the company\", a placeholder id). The list"
-  echo "    is an Actions secret, so this log never prints the term: read the reported line;"
+  echo "    that fits it (\"the deployment repository\" or <deployment repo> for an owner/name,"
+  echo "    \"the company\", a dispatch:// link for a link to the deployment's Dispatch,"
+  echo "    gs://<build-io bucket>/<path> for the build bucket, a placeholder id). The list is an"
+  echo "    Actions secret, so this log never prints the term: read the reported line;"
   echo "  - for a file or directory whose path is reported with <name> in it, rename it."
   exit 1
 fi
