@@ -12,8 +12,8 @@ import {
  * draft into a hidden textarea and lays it out twice on every change, which on a draft near the
  * box's 32,000-character limit costs more than the 200 ms a key press may take. This one reads its
  * height off itself. Where characters were only added at the end of the text, at the same width,
- * every row before them stays as it was, so the text can only have grown and `scrollHeight` as the
- * box stands is enough; past the cap it is the layout the browser makes for the edit anyway.
+ * the breaks they allow can only add rows, so `scrollHeight` as the box stands is enough; past the
+ * cap it is the layout the browser makes for the edit anyway.
  * Characters put in anywhere else can open a break that lets a wrapped word move up a row, so any
  * other change of the text, of the box's width, of the window or of the font drops its height to
  * `auto` to read it, keeping where the box was scrolled. Each reading but the one past the cap is
@@ -56,8 +56,11 @@ export function FittedTextarea({ ref, ...textarea }: ComponentPropsWithRef<"text
       box.scrollTop = top;
       if (cell !== null) cell.style.minHeight = held;
     } else if (box.scrollHeight > box.clientHeight) {
-      // A text past the cap that only grew stays past it, so the box's own reading is enough.
-      height = box.offsetHeight < height ? box.scrollHeight + border : measured();
+      // Its CSS `max-height` holds the box below the height last written once the text runs past
+      // the cap, and a text past the cap that only grew stays past it, so the box's own reading is
+      // enough there.
+      const capped = box.offsetHeight < last.height;
+      height = capped ? box.scrollHeight + border : measured();
       box.style.height = `${height}px`;
     }
     read.current = { height, text, width };

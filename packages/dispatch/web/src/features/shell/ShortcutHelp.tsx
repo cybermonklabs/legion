@@ -63,6 +63,11 @@ export const SHORTCUT_LIST = "Shortcut list";
 /** A line of `?`: what it does, the keys that do it, and whether they apply right now. */
 type ShortcutRow = Pick<KeyBindingDescription, "enabled" | "id" | "keys" | "label">;
 
+/** The marks that open the reference picker's `door`. */
+function pickerKeys(door: RefPickerDoor): string[] {
+  return REF_PICKER_TRIGGERS.filter((trigger) => trigger.door === door).map(({ chars }) => chars);
+}
+
 /**
  * The keys that writing boxes and editors take for themselves, which `?` lists after the scopes,
  * under "Writing". Each row of Enter or Shift+Enter names the boxes it holds for, since Enter
@@ -78,7 +83,7 @@ const WRITING_KEYS: readonly ShortcutRow[] = [
     id: "send",
     keys: ["$mod+Enter"],
     label:
-      "Send. In an ask's option label, add the next option; in its option description and in a decision's Your change box on the issue page, nothing",
+      "Send. In an ask's option label, add the next option, and in its option description, nothing",
   },
   {
     enabled: true,
@@ -114,33 +119,26 @@ const WRITING_KEYS: readonly ShortcutRow[] = [
     label:
       "At the start of a Send or Aside in the live view's box, run the rest of the line as a shell command, if the session supports shell input",
   },
-  ...(
-    [
-      {
-        door: "parties",
-        id: "pick-party",
-        label:
-          "At the start of a word, in any box but a Threads message box, pick an agent, a role or a person to link to",
-      },
-      {
-        door: "issues",
-        id: "pick-issue",
-        label:
-          "At the start of a word, in any box but a Threads message box, pick an issue to link to",
-      },
-      {
-        door: "all",
-        id: "pick-anything",
-        label:
-          "At the start of a word, in any box but a Threads message box, pick any issue, document, ask, comment, message, component, agent, role or person to link to",
-      },
-    ] as const satisfies readonly { door: RefPickerDoor; id: string; label: string }[]
-  ).map(({ door, id, label }) => ({
+  {
     enabled: true,
-    id,
-    keys: REF_PICKER_TRIGGERS.filter((trigger) => trigger.door === door).map(({ chars }) => chars),
-    label,
-  })),
+    id: "pick-party",
+    keys: pickerKeys("parties"),
+    label:
+      "At the start of a word, in any box but a Threads message box, pick an agent, a role or a person to link to",
+  },
+  {
+    enabled: true,
+    id: "pick-issue",
+    keys: pickerKeys("issues"),
+    label: "At the start of a word, in any box but a Threads message box, pick an issue to link to",
+  },
+  {
+    enabled: true,
+    id: "pick-anything",
+    keys: pickerKeys("all"),
+    label:
+      "At the start of a word, in any box but a Threads message box, pick any issue, document, ask, comment, message, component, agent, role or person to link to",
+  },
   {
     enabled: true,
     id: "next-item",

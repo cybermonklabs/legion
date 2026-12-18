@@ -305,39 +305,31 @@ test("agent live composer: a space typed inside a wrapped word, which lets its f
   const { field } = await openBox(page, world, "agent live composer");
   // The fewest letters after `x ` that run onto a third row at the box's width: the word starts a
   // row of its own and breaks, and once a space follows its first letters those go up to the first
-  // row, and the rest fits in one row below it.
-  const letters = await field.evaluate((box) => {
-    if (!(box instanceof HTMLTextAreaElement)) throw new Error("Not a textarea");
-    const probe = document.createElement("textarea");
-    probe.className = box.className;
-    probe.rows = box.rows;
-    probe.tabIndex = -1;
-    Object.assign(probe.style, {
-      height: "auto",
-      left: "0",
-      overflowY: "hidden",
-      position: "absolute",
-      top: "0",
-      visibility: "hidden",
-      width: `${box.getBoundingClientRect().width}px`,
-    });
-    box.after(probe);
-    const height = (text: string) => {
-      probe.value = text;
-      return probe.scrollHeight;
-    };
-    const threeRows = height("x\nb\nb");
-    let count = 1;
-    while (count < 2000 && height(`x ${"b".repeat(count)}`) < threeRows) count += 1;
-    probe.remove();
-    return count;
-  });
+  // row, and the rest fits in one row below it. Each count is read as the box's text height.
+  const most = 2000;
+  const natural = async (text: string) => {
+    await load(field, text);
+    return (await readBox(field)).natural;
+  };
+  const draft = (letters: number) => `x ${"b".repeat(letters)}`;
+  const threeRows = await natural("x\nb\nb");
+  expect(
+    await natural(draft(most)),
+    `${most} letters after "x " run onto a third row at the box's width`
+  ).toBeGreaterThanOrEqual(threeRows);
+  let fewer = 0;
+  let letters = most;
+  while (letters - fewer > 1) {
+    const middle = Math.floor((fewer + letters) / 2);
+    if ((await natural(draft(middle))) >= threeRows) letters = middle;
+    else fewer = middle;
+  }
   const lead = 5;
-  await load(field, `x ${"b".repeat(letters)}`);
+  await load(field, draft(letters));
   const wrapped = await expectBox(
     field,
     `"x " and ${letters} letters, which wrap onto a third row, fit in the box`,
-    (at) => ({ underCap: at.natural < at.max })
+    (at) => ({ threeRows: near(at.natural, threeRows), underCap: at.natural < at.max })
   );
   await caret(field, `x ${"b".repeat(lead)}`.length);
   await page.keyboard.type(" ");
@@ -345,7 +337,11 @@ test("agent live composer: a space typed inside a wrapped word, which lets its f
   await expectBox(
     field,
     `a space after the word's first ${lead} letters takes them up to the first row, and the box is a row shorter`,
-    (at) => ({ shorter: at.natural < wrapped.natural && at.height < wrapped.height })
+    (at) => ({
+      oneRowShorter:
+        near(wrapped.natural - at.natural, at.lineHeight) &&
+        near(wrapped.height - at.height, at.lineHeight),
+    })
   );
 });
 

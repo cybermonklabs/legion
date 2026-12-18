@@ -228,16 +228,14 @@ Two boxes send on `Enter`: the live view's message box, as at the agent's termin
 the bottom of the new issue page, where `Enter` also saves a comment being edited.
 **New issue page**, under **Preview** in Settings, turns that page on. In those two boxes,
 `Shift+Enter` starts a new line. It also does what the two `Enter` rows for a list item say.
-`Ctrl+Enter` sends there, as in every box but an ask's option label, its option description and a
-decision's **Your change** box on the issue page.
+`Ctrl+Enter` sends there, as in every box but an ask's option label and its option description.
 
 Every other box starts a new line on `Enter`. That includes each box of the default issue page,
 such as the box at the foot of its Conversation tab. In every other box, `Shift+Enter` starts a
 plain new line, in a list item too.
 
 An ask's option label is one line: `Enter`, `Shift+Enter` and `Ctrl+Enter` add the next option
-there. `Ctrl+Enter` in an option's description does nothing, and neither does it in a decision's
-**Your change** box on the issue page, which its **Send change** button sends.
+there. `Ctrl+Enter` in an option's description does nothing.
 
 To open the reference picker, type `@`, `#` or `[[` at the start of a word: at the start of the
 text, or after a space, a tab, a line break, an opening bracket or a quote mark. The message boxes
@@ -246,7 +244,7 @@ The `@` of an email address and the `#` of `issue#5` open nothing.
 
 | Keys | Action |
 | --- | --- |
-| `Ctrl+Enter` | Send, add the next option in an ask's option label, or nothing in an option's description or a decision's **Your change** box on the issue page |
+| `Ctrl+Enter` | Send, add the next option in an ask's option label, or nothing in an option's description |
 | `Enter` in every other box, including each box of the default issue page | New line, or the next option in an ask's option label |
 | `Enter` in the live view's message box or the box at the bottom of the new issue page | Send, or save an edited comment |
 | `Shift+Enter` in the live view's message box or the box at the bottom of the new issue page | New line |
