@@ -128,7 +128,7 @@ func TestACallKeepsTheFirstPieceOfItsFirstTry(t *testing.T) {
 	)
 	// The draft callback gets the zero Text as each try starts, on the call's own goroutine.
 	var starts []time.Time
-	rewritten, err := Rewrite(t.Context(), anthropicModel(stand.URL, "rewriter"), []RuleSet{RuleNoslop}, askRecord(), Answer{}, func(text Text) {
+	rewritten, err := Rewrite(t.Context(), anthropicModel(stand.URL, "rewriter"), []RuleSet{RuleNoslop}, askRecord(), Answer{}, "", func(text Text) {
 		if reflect.ValueOf(text).IsZero() {
 			starts = append(starts, time.Now())
 		}
