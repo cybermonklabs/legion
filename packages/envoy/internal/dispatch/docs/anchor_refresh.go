@@ -244,17 +244,20 @@ func blockStillStanding(held *string, ids map[string]struct{}) *string {
 }
 
 // blockKeptWhile is the block id an anchor keeps while a block of the tree carries standing: the
-// id the row holds, and none where no block carries that one. The id the anchor keeps and the id
-// that decides are the same where the tree holds no mark of the row, and differ where a write of
-// this transaction took the mark out of the tree: the block that held the mark then decides, and
-// the row keeps the id it holds while that block stands. An empty id names no block (pmdoc's
-// storedBlockID), so such a row keeps what it holds either way: there is nothing to take off it,
-// and it stays a candidate for the one-time block-id backfill.
+// id the row holds, while a block of the tree carries that id too, and none otherwise. The id the
+// anchor keeps and the id that decides are the same where the tree holds no mark of the row, and
+// differ where a write of this transaction took the mark out of the tree: the block that held the
+// mark then decides, and the row keeps the id it holds while that block stands. Either way a row
+// keeps no id that no block carries, which a block written later under that id would take. An
+// empty id names no block (pmdoc's storedBlockID), so such a row keeps what it holds either way:
+// there is nothing to take off it, and it stays a candidate for the one-time block-id backfill.
 func blockKeptWhile(held *string, standing string, ids map[string]struct{}) *string {
 	if held == nil || *held == "" {
 		return held
 	}
-	if _, stands := ids[standing]; stands {
+	_, carried := ids[*held]
+	_, stands := ids[standing]
+	if carried && stands {
 		return held
 	}
 	return nil
@@ -294,8 +297,8 @@ func anchoredMarkSet(tree *pmdoc.Node) map[pmdoc.MarkRef]struct{} {
 // A mark already recorded keeps its first record: the operation that took it out of the tree is
 // the one that says where it stood, and an operation after it in the same write never held it.
 // The record is what a refresh reads for an anchor whose mark this write removed: the row keeps
-// the block id it carries while that block stands, and loses it where the write took the block
-// away, whatever block carries that id now (blockKeptWhile).
+// the block id it carries while that block stands and a block carries that id, and loses it where
+// the write took the block away, whatever block carries that id now (blockKeptWhile).
 func recordRemovedMarkBlocks(
 	removed map[pmdoc.MarkRef]string,
 	before *pmdoc.Node,
@@ -387,9 +390,9 @@ type refreshedAnchors struct {
 // writes the id that stamp or repair leaves. Where the mark lies across top-level blocks, which
 // no block holds, and where the refresh finds no mark at all, the row keeps its block id while a
 // block of the tree carries it and loses it, with the clear's record, where none does. A write of
-// this transaction that took the mark out of the tree decides by where the mark stood when it did
-// (liveWrite.removedMarkBlocks) and not by the id the row carries, which a peer's split can have
-// left on a block the mark had already left.
+// this transaction that took the mark out of the tree decides also by where the mark stood when it
+// did (liveWrite.removedMarkBlocks): the row keeps its id only while that block stands too, since
+// a peer's split can have left the id on a block the mark had already left.
 //
 // The clear writes the id it took off under the row's own anchor key cleared_block_id, which the
 // one-time block-id backfill and the reads at a cut take and no answer serves, and the row's
@@ -467,8 +470,8 @@ func (s *Service) refreshAnchors(ctx context.Context, tx pgx.Tx, artifactID stri
 			}
 			if stood, byThisWrite := removed[mark.markRef()]; byThisWrite {
 				// A write of this transaction took the mark out of the tree, so the block that
-				// held the mark when it did decides, and not the id the row carries, which a
-				// peer's unsettled split can have left on a block the mark had already left.
+				// held the mark when it did decides beside the id the row carries, which a peer's
+				// unsettled split can have left on a block the mark had already left.
 				refreshed.BlockID = blockKeptWhile(mark.anchor.BlockID, stood, held)
 			} else {
 				refreshed.BlockID = blockStillStanding(mark.anchor.BlockID, held)

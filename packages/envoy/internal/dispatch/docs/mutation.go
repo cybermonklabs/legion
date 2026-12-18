@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"math"
 	"runtime/debug"
 	"slices"
 	"sort"
@@ -1210,11 +1211,11 @@ type uploadAnchors struct {
 // one occurrence of the mark's text in it, where the live block and the stand-in hold that text
 // once each. The text searched for is the text the live mark covers and not the row's stored
 // quote, which a peer's update can have changed before the settlement. A mark across textblocks
-// is written again only where every block it covers has a stand-in, those stand-ins stand next
-// to each other as the blocks did, and the occurrence across them stands for it by the same
-// rule. Where no block stands in, or no occurrence does, the row is left with no mark and loses
-// its block id, whatever block of the upload holds that id now: the upload's carry can give it
-// to a block that stands for another.
+// is written again only where every textblock it covers has a stand-in, those stand-ins are
+// consecutive textblocks of the upload in the same order, under whatever parents, and the
+// occurrence across them stands for it by the same rule. Where no block stands in, or no
+// occurrence does, the row is left with no mark and loses its block id, whatever block of the
+// upload holds that id now: the upload's carry can give it to a block that stands for another.
 //
 // A row the live document holds no mark of - one a peer's update took the mark of before the
 // settlement, and every closed row, which an upload marks again in no case - keeps its block id
@@ -1250,6 +1251,7 @@ func (u uploadAnchors) decide(rows []anchoredMark, marks map[pmdoc.MarkRef]pmdoc
 		}
 	}
 	spans := pmdoc.BlockSpansOf(u.target, wanted)
+	order := textblockOrder(u.target, blocks)
 	places := make(map[pmdoc.MarkRef]pmdoc.Range, len(rows))
 	for _, row := range rows {
 		ref := row.markRef()
@@ -1260,7 +1262,7 @@ func (u uploadAnchors) decide(rows []anchoredMark, marks map[pmdoc.MarkRef]pmdoc
 		if _, placed := places[ref]; placed {
 			continue
 		}
-		place, placed, err := u.placeOf(blocks[at[ref]], stands, spans, found)
+		place, placed, err := u.placeOf(blocks[at[ref]], stands, spans, order, found)
 		if err != nil {
 			return nil, nil, reanchorError(row, err)
 		}
@@ -1291,9 +1293,10 @@ func (u uploadAnchors) decide(rows []anchoredMark, marks map[pmdoc.MarkRef]pmdoc
 }
 
 // placeOf is where the upload writes one mark again: the range the occurrence standing for the
-// marked one covers in the uploaded tree, and whether the upload leaves one at all.
+// marked one covers in the uploaded tree, and whether the upload leaves one at all. order is
+// where each textblock of the upload stands among its textblocks (textblockOrder).
 func (u uploadAnchors) placeOf(lies []pmdoc.BlockSpan, stands map[*pmdoc.Node]*pmdoc.Node,
-	spans map[*pmdoc.Node]pmdoc.BlockSpan, found pmdoc.MarkFound,
+	spans map[*pmdoc.Node]pmdoc.BlockSpan, order map[*pmdoc.Node]int, found pmdoc.MarkFound,
 ) (pmdoc.Range, bool, error) {
 	if len(lies) == 0 {
 		return pmdoc.Range{}, false, nil
@@ -1309,35 +1312,61 @@ func (u uploadAnchors) placeOf(lies []pmdoc.BlockSpan, stands map[*pmdoc.Node]*p
 		if !placed {
 			return pmdoc.Range{}, false, nil
 		}
-		// The blocks a mark covers stand next to each other, and so must their stand-ins: text
-		// between two of them is text the mark never covered.
-		if index > 0 && (lies[index-1].Whole.To != block.Whole.From || standing[index-1].Whole.To != span.Whole.From) {
+		// The textblocks a mark covers follow one another, whatever parents hold them - two items
+		// of a list, two cells of a table - and so must their stand-ins: a textblock between two
+		// of them holds text the mark never covered.
+		if index > 0 && !followsIn(order, standing[index-1].Node, stand) {
 			return pmdoc.Range{}, false, nil
 		}
 		unchanged = unchanged && pmdoc.UnchangedUploadedBlock(stand, block.Node)
 		standing = append(standing, span)
 	}
-	lay := pmdoc.Range{From: lies[0].Content.From, To: lies[len(lies)-1].Content.To}
-	stand := pmdoc.Range{From: standing[0].Content.From, To: standing[len(standing)-1].Content.To}
+	last := len(lies) - 1
 	if unchanged {
-		// Unchanged content holds the marked text at the offset it held it at, whatever else it
-		// holds: the occurrence there is the marked one.
+		// Each unchanged textblock holds its text at the offsets it held it at, whatever stands
+		// between the textblocks: the mark starts where it started in the first one's content and
+		// ends where it ended in the last one's.
 		return pmdoc.Range{
-			From: found.Range.From - lay.From + stand.From,
-			To:   found.Range.To - lay.From + stand.From,
+			From: found.Range.From - lies[0].Content.From + standing[0].Content.From,
+			To:   found.Range.To - lies[last].Content.From + standing[last].Content.From,
 		}, true, nil
 	}
 	// The content changed, so only a text standing once on each side pairs one occurrence with
 	// one: where either side holds it twice, no occurrence stands for the marked one.
+	lay := pmdoc.Range{From: lies[0].Content.From, To: lies[last].Content.To}
 	live, err := quoteMatchesIn(u.liveQuotes, found.Quote, lay)
 	if err != nil || len(live) != 1 {
 		return pmdoc.Range{}, false, err
 	}
+	stand := pmdoc.Range{From: standing[0].Content.From, To: standing[last].Content.To}
 	uploaded, err := quoteMatchesIn(u.uploaded, found.Quote, stand)
 	if err != nil || len(uploaded) != 1 {
 		return pmdoc.Range{}, false, err
 	}
 	return uploaded[0], true, nil
+}
+
+// textblockOrder is where each textblock of tree stands among tree's textblocks, in document
+// order, read only where a mark of blocks lies across textblocks: nil where none does.
+func textblockOrder(tree *pmdoc.Node, blocks [][]pmdoc.BlockSpan) map[*pmdoc.Node]int {
+	if !slices.ContainsFunc(blocks, func(lies []pmdoc.BlockSpan) bool { return len(lies) > 1 }) {
+		return nil
+	}
+	// A range over the whole of tree covers each of its textblocks.
+	every := pmdoc.TextblocksForRanges(tree, []pmdoc.Range{{From: 0, To: math.MaxInt}})[0]
+	order := make(map[*pmdoc.Node]int, len(every))
+	for index, block := range every {
+		order[block.Node] = index
+	}
+	return order
+}
+
+// followsIn is whether next is the textblock right after previous in the document whose
+// textblocks order places; a block that is no textblock follows none.
+func followsIn(order map[*pmdoc.Node]int, previous, next *pmdoc.Node) bool {
+	before, textblock := order[previous]
+	at, after := order[next]
+	return textblock && after && at == before+1
 }
 
 // keptBlock is the block whose standing decides the block id of one row the upload leaves the

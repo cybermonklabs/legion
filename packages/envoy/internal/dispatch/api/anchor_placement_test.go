@@ -1294,6 +1294,31 @@ func TestAnAnchoredCommentStaysOnItsTextOrIsOrphaned(t *testing.T) {
 		rig.requireOrphanStaysPut(t, comment.ID, stood)
 	})
 
+	t.Run("one batch that splits, deletes the first half and the marked words, then a callout under the first half's id", func(t *testing.T) {
+		// No settlement runs between the two writes: a settlement's refresh would clear the id on
+		// its own, and the batch's refresh is the one that must.
+		rig := newAnchorRig(t, testServerOptions{settle: time.Hour}, "Intro.\n\nAlpha beta gamma delta.\n\nOutro.\n")
+		comment := rig.comment(t, "On gamma.", "gamma", nil)
+		held := *comment.Anchor.BlockID
+
+		rig.edit(t, "split the paragraph, then delete its first half and the marked words, in one batch",
+			map[string]any{"op": "replace", "find": "beta", "with": "beta\n\nExtra."},
+			map[string]any{"op": "delete", "block": held},
+			map[string]any{"op": "delete", "find": "gamma "})
+
+		// The later half the marked words stood in still stands, and no block holds the row's
+		// own id any more.
+		stood := placement{quote: "gamma", orphaned: true}
+		rig.requireComment(t, "after one batch split the paragraph and deleted its first half and the marked words",
+			comment.ID, stood)
+		rig.requireCleared(t, "after one batch split the paragraph and deleted its first half and the marked words",
+			"comments", comment.ID, held)
+
+		rig.edit(t, "write a callout under the deleted first half's id",
+			map[string]any{"op": "insert", "markdown": calloutHolding(held, "gamma"), "after": "end"})
+		rig.requireComment(t, "after a callout was written under the deleted first half's id", comment.ID, stood)
+	})
+
 	t.Run("a peer's rewrite under a new id, with the markdown unchanged", func(t *testing.T) {
 		rig := newPeerAnchorRig(t, seedShort)
 		comment := rig.comment(t, "On beta.", "beta", nil)
@@ -1507,6 +1532,62 @@ func TestAnAnchoredCommentStaysOnItsTextOrIsOrphaned(t *testing.T) {
 		rig.requireCleared(t, "after an upload swapped the two list items", "comments", comment.ID, "")
 	})
 
+	for _, across := range []struct {
+		name, blocks string
+		// holder is the block holding both textblocks the quote crosses: the list of the two
+		// items, the table row of the two cells.
+		holder func(t *testing.T, rig *anchorRig) string
+	}{
+		{name: "two list items", blocks: "- Alpha one\n- Bravo two\n", holder: func(t *testing.T, rig *anchorRig) string {
+			return rig.blockID(t, "- Alpha one")
+		}},
+		{name: "two table cells", blocks: "| Key | Value |\n| --- | --- |\n| Alpha one | Bravo two |\n", holder: func(t *testing.T, rig *anchorRig) string {
+			for _, block := range *rig.blocks(t).Blocks {
+				if block.Table == nil {
+					continue
+				}
+				for _, row := range block.Table.Rows {
+					if len(row.Cells) > 0 && row.Cells[0].Text == "Alpha one" {
+						return row.ID
+					}
+				}
+			}
+			t.Fatalf("no table row of the document opens with the cell Alpha one")
+			return ""
+		}},
+	} {
+		t.Run("upload, a quote across "+across.name, func(t *testing.T) {
+			rig := newAnchorRig(t, testServerOptions{}, "Intro.\n\n"+across.blocks+"\nOutro.\n")
+			comment := rig.comment(t, "On one Bravo.", "one Bravo", nil)
+			holder := across.holder(t, rig)
+			if held := *comment.Anchor.BlockID; held != holder {
+				t.Fatalf("the create pinned the comment to the block %q, want the block %q holding both textblocks", held, holder)
+			}
+
+			rig.upload(t, "Intro, changed.\n\n"+across.blocks+"\nOutro.\n")
+
+			// The upload's own refresh orphans a row whose mark it finds nowhere, so a row it
+			// leaves standing is one whose mark the upload wrote again.
+			rig.requireComment(t, "after an upload that changed only another paragraph", comment.ID,
+				placement{quote: "one Bravo", block: new(holder), anchorBlock: holder})
+		})
+	}
+
+	t.Run("upload, a list item between the two a quote crosses", func(t *testing.T) {
+		rig := newAnchorRig(t, testServerOptions{}, "Intro.\n\n- Alpha one\n- Bravo two\n\nOutro.\n")
+		comment := rig.comment(t, "On one Bravo.", "one Bravo", nil)
+		list := *comment.Anchor.BlockID
+
+		rig.upload(t, "Intro.\n\n- Alpha one\n- Between\n- Bravo two\n\nOutro.\n")
+
+		// Each item keeps its stand-in, but the item between them holds text the mark never
+		// covered, so no occurrence stands for the marked one.
+		rig.requireComment(t, "after an upload put an item between the two the quote crosses", comment.ID,
+			placement{quote: "one Bravo", orphaned: true})
+		rig.requireCleared(t, "after an upload put an item between the two the quote crosses",
+			"comments", comment.ID, list)
+	})
+
 	t.Run("upload, Q then Q", func(t *testing.T) {
 		rig := newAnchorRig(t, testServerOptions{}, "Q then Q\n")
 		comment := rig.comment(t, "On the first Q.", "Q", new(0))
@@ -1533,13 +1614,14 @@ func TestAnAnchoredCommentStaysOnItsTextOrIsOrphaned(t *testing.T) {
 	t.Run("upload, another typed block's id", func(t *testing.T) {
 		rig := newAnchorRig(t, testServerOptions{}, calloutHolding("old", "Q")+"\n")
 		comment := rig.comment(t, "On Q.", "Q", nil)
+		paragraph := *comment.Anchor.BlockID
 
 		rig.upload(t, calloutHolding("new", "Q")+"\n")
 
-		stood := placement{quote: "Q", orphaned: true}
+		// The callout under another id is another block, and its paragraph, unique in both texts,
+		// keeps its id under it and stands for its live block, so the comment stays on Q.
 		rig.requireComment(t, "after an upload wrote a callout under another typed block's id",
-			comment.ID, stood)
-		rig.requireOrphanStaysPut(t, comment.ID, stood)
+			comment.ID, placement{quote: "Q", block: new(paragraph), anchorBlock: paragraph})
 	})
 
 	t.Run("upload, two changed and one added", func(t *testing.T) {
