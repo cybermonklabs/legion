@@ -13,8 +13,8 @@ load("//bazel/seaweedfs:collection.bzl", "FILER_COLLECTION")
 _POSTGRES_URL = "postgres://postgres:ci@127.0.0.1:$${@@%s}/postgres?sslmode=disable"
 
 # The itest_services of //bazel/nats's nats_jetstream_pool group, one server each, which
-# bazel/nats/BUILD.bazel defines from this list: as many as the daemon's test binaries run pool
-# tests at once (-test.parallel=8, packages/daemon/internal/daemon's daemon_test).
+# bazel/nats/BUILD.bazel defines from this list: at least as many as the daemon's test binaries run
+# pool tests at once (four, the -test.parallel internal/daemon's and internal/intake's TestMain set).
 NATS_JETSTREAM_POOL = ["server_jetstream_%d" % i for i in range(1, 9)]
 
 def _nats_urls(servers):
@@ -83,8 +83,8 @@ SERVICES = {
         data = [],
     ),
     # The same pool of eight such servers (NATS_JETSTREAM_POOL), for a target whose tests hold
-    # servers at once: each test still holds one server alone, and eight run together, as
-    # daemon_test and its group parts run them (-test.parallel=8).
+    # servers at once: each test still holds one server alone, and as many run together as the
+    # target's TestMain runs tests at once (four in internal/daemon and internal/intake).
     "nats_jetstream_pool": struct(
         label = "//bazel/nats:server_jetstream_pool",
         env = _nats_urls(NATS_JETSTREAM_POOL),
