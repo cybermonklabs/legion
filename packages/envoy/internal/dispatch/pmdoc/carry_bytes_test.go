@@ -1,0 +1,153 @@
+package pmdoc
+
+import "unsafe"
+
+// AddedBytesForTest is the block count of l and the bytes its measured carry records hold, under
+// "carry inputs" (the carry units, their nodes, variants, escapes and structural records) and "ask
+// wording digests" (the wording records of the asks they hold), each byte counted once.
+func (l *Layout) AddedBytesForTest() (int, map[string]int) {
+	parts := map[string]int{}
+	units, _ := l.carryUnits()
+	seen := map[*Node]bool{}
+	parts["carry inputs"] = sliceBytesForTest(units)
+	for _, block := range units {
+		unit := block.unit
+		parts["carry inputs"] += int(unsafe.Sizeof(*unit)) + sliceBytesForTest(unit.Nodes) +
+			stringSliceBytesForTest(unit.Defs) + stringSliceBytesForTest(unit.Refs) +
+			sliceBytesForTest(unit.Flip) + carryEscapesBytesForTest(unit.Escapes) +
+			carryRecordBytesForTest(unit.Record)
+		if variant := unit.leading; variant != nil {
+			parts["carry inputs"] += int(unsafe.Sizeof(*variant)) + sliceBytesForTest(variant.text) +
+				carryEscapesBytesForTest(variant.escapes)
+		}
+		for _, node := range unit.Nodes {
+			parts["carry inputs"] += len(node.ID) + len(node.Type) +
+				stringSliceBytesForTest(node.DropIDs) + stringSliceBytesForTest(node.ReadingIDs) +
+				stringSliceBytesForTest(node.AdmittedReadings) + stringSliceBytesForTest(node.Defs)
+			if node.Ask != nil {
+				parts["ask wording digests"] += int(unsafe.Sizeof(node.Wording))
+				parts["carry inputs"] -= int(unsafe.Sizeof(node.Wording))
+				if wording := node.Wording; wording != nil {
+					parts["ask wording digests"] += int(unsafe.Sizeof(*wording)) +
+						len(wording.Question) + len(wording.Urgency) + sliceBytesForTest(wording.Options)
+					for _, option := range wording.Options {
+						parts["ask wording digests"] += len(option.ID) + len(option.Label) + len(option.Description)
+					}
+				}
+				// The ask's wording facts share the fact's cloned attributes (carryAskFacts).
+				parts["carry inputs"] += nodeBytesForTest(node.Ask, seen)
+			} else {
+				parts["carry inputs"] += blockValuesBytesForTest(node.Attrs.Block)
+			}
+		}
+		for slot, variant := range unit.V {
+			parts["carry inputs"] += cap(variant)
+			if slot > 0 {
+				parts["carry inputs"] += carryEscapesBytesForTest(unit.VEscapes[slot])
+			}
+		}
+	}
+	return len(l.ends), parts
+}
+
+func nodeBytesForTest(node *Node, seen map[*Node]bool) int {
+	if node == nil || seen[node] {
+		return 0
+	}
+	seen[node] = true
+	bytes := int(unsafe.Sizeof(*node)) + len(node.Text) + sliceBytesForTest(node.Marks) +
+		sliceBytesForTest(node.Children) + blockValuesBytesForTest(node.Attrs.Block)
+	for _, child := range node.Children {
+		bytes += nodeBytesForTest(child, seen)
+	}
+	return bytes
+}
+
+func blockValuesBytesForTest(values BlockValues) int {
+	bytes := 0
+	for name, value := range values {
+		bytes += len(name) + int(unsafe.Sizeof(value))
+		switch value := value.(type) {
+		case string:
+			bytes += len(value)
+		case []string:
+			bytes += stringSliceBytesForTest(value)
+		}
+	}
+	return bytes
+}
+
+func sliceBytesForTest[T any](values []T) int {
+	var value T
+	return cap(values) * int(unsafe.Sizeof(value))
+}
+
+func stringSliceBytesForTest(values []string) int {
+	bytes := sliceBytesForTest(values)
+	for _, value := range values {
+		bytes += len(value)
+	}
+	return bytes
+}
+
+func carryEscapesBytesForTest(escapes []carryEscape) int {
+	total := sliceBytesForTest(escapes)
+	for _, escape := range escapes {
+		total += len(escape.label)
+	}
+	return total
+}
+
+func carryRecordBytesForTest(r *carryRecord) int {
+	if r == nil {
+		return 0
+	}
+	total := int(unsafe.Sizeof(*r)) + len(r.typ) + len(r.checkbox) + len(r.definition) +
+		sliceBytesForTest(r.children) + sliceBytesForTest(r.leaves)
+	// A slot no case changes holds the opening as written, the string of slot 0, and an ask's
+	// two attributes slots hold one string: each string is counted once.
+	var attrsPtr [len(r.attrs)]*byte
+	for slot, attrs := range r.attrs {
+		ptr := unsafe.StringData(attrs)
+		dup := false
+		for _, seen := range attrsPtr[:slot] {
+			if seen == ptr {
+				dup = true
+				break
+			}
+		}
+		attrsPtr[slot] = ptr
+		if !dup {
+			total += len(attrs)
+		}
+	}
+	if r.codeColons != nil {
+		total += int(unsafe.Sizeof(*r.codeColons))
+	}
+	for _, leaf := range r.leaves {
+		total += len(leaf.head.line) + len(leaf.head.footnote)
+		var seenPtr [4]*byte
+		seenCount := 0
+		for _, lit := range leaf.literals {
+			ptr := unsafe.StringData(lit.text)
+			dup := false
+			for i := range seenCount {
+				if seenPtr[i] == ptr {
+					dup = true
+					break
+				}
+			}
+			if !dup {
+				seenPtr[seenCount] = ptr
+				seenCount++
+				total += len(lit.text) + carryEscapesBytesForTest(lit.escapes)
+			}
+		}
+	}
+	for _, child := range r.children {
+		if child != &carryEmptyRecord {
+			total += carryRecordBytesForTest(child)
+		}
+	}
+	return total
+}

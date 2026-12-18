@@ -372,6 +372,7 @@ func (l *Layout) splice(markdown string, offsets []BlockOffset, runs []BlockRun,
 	next.spanCells = l.spanCells
 	next.footnotes = footnotes
 	next.emptyRootAttrs = l.emptyRootAttrs
+	next.carryBareEmptyCode = l.carryBareEmptyCode
 	// Where the change leaves every definition alone and moves no block's index, the new
 	// document defines the labels the old one defines, each under the block that defines it
 	// there: the new layout takes the old one's records as they stand and the splice appends
@@ -399,15 +400,22 @@ func (l *Layout) splice(markdown string, offsets []BlockOffset, runs []BlockRun,
 	// keystrokes pay nothing for them.
 	oldRecords := l.measuredRecords()
 	var records *blockRecords
-	keptStored := false
+	keptStored, keptCarryUnits := false, false
 	if oldRecords != nil {
-		records = &blockRecords{blocks: make([]blockRecord, 0, blocks)}
+		records = &blockRecords{blocks: make([]blockRecord, 0, blocks), carryCause: oldRecords.carryCause}
 		keptStored = keepIndexes && len(oldRecords.stored) > 0 && !runsTouchSorted(runs, oldRecords.stored, func(r blockStored) int32 { return r.block })
 		switch {
 		case keptStored:
 			records.stored = oldRecords.stored
 		case len(oldRecords.stored) > 0:
 			records.stored = make([]blockStored, 0, len(oldRecords.stored))
+		}
+		keptCarryUnits = keepIndexes && len(oldRecords.carryUnits) > 0 && !runsTouchSorted(runs, oldRecords.carryUnits, func(r blockCarryUnit) int32 { return r.block })
+		switch {
+		case keptCarryUnits:
+			records.carryUnits = oldRecords.carryUnits
+		case len(oldRecords.carryUnits) > 0:
+			records.carryUnits = make([]blockCarryUnit, 0, len(oldRecords.carryUnits))
 		}
 	}
 	s := &splicer{
@@ -425,7 +433,8 @@ func (l *Layout) splice(markdown string, offsets []BlockOffset, runs []BlockRun,
 		footnotes:   footnotes,
 		keptLabels:  keptLabels,
 		keptSources: keepIndexes,
-		keptStored:  keptStored,
+		keptStored:     keptStored,
+		keptCarryUnits: keptCarryUnits,
 		pending:     -1,
 	}
 	slack := min(len(markdown)/16, max(2048, len(change.touched)*2048))
@@ -497,6 +506,9 @@ func (l *Layout) splice(markdown string, offsets []BlockOffset, runs []BlockRun,
 		if len(records.stored) == 0 {
 			records.stored = nil
 		}
+		if len(records.carryUnits) == 0 {
+			records.carryUnits = nil
+		}
 		next.records = heldRecords(records)
 	} else {
 		next.records = &layoutRecords{}
@@ -514,7 +526,7 @@ func (l *Layout) splice(markdown string, offsets []BlockOffset, runs []BlockRun,
 	// the renderer is this splice's own (made above, in the splicer, and pooled nowhere), this is
 	// the splice's last use of it, and no value the splice answers holds the renderer, the splicer
 	// or a slice of the buffer - every record the splice made of its bytes (measure, carry,
-	// recordCarryUnit, declinesAt) compared them or copied them out. A change that keeps the
+	// declinesAt) compared them or copied them out. A change that keeps the
 	// renderer past this line, writes its buffer after it or pools it must take the copy back.
 	written = s.r.b.Bytes()
 	return &splicedRendering{markdown: unsafe.String(unsafe.SliceData(written), len(written)), offsets: answered, layout: s.next, rendered: s.rendered}, nil

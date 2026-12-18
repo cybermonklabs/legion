@@ -93,6 +93,13 @@ type Layout struct {
 	// holding a block flagged blockVerbatimText, or whose first block opens front matter its own
 	// bytes leave open, reads none so (readRenderingBlock).
 	measuredBlocks bool
+	// carryWholeCause names why no carry is composed from this layout's records (Layout.CarryStream):
+	// the render wrote an empty code block with a line between its fences, or its spans ran past
+	// the budget. A layout it is set on is not incremental, so no splice answers one.
+	carryWholeCause string
+	// carryBareEmptyCode says the render wrote empty code blocks with their fences alone
+	// (emptyCodeWrittenBare), which the carry writes its changed blocks with too. A splice keeps it.
+	carryBareEmptyCode bool
 }
 
 // blockCharge is the empty cells one top-level block's tables' spans added to their rows
@@ -123,6 +130,8 @@ const (
 	// the block as written or changes how that block reads (the narrowed rule, pairDeclines), so
 	// no block of the document it stands in reads as its own bytes alone.
 	blockVerbatimText
+	// blockBrowserDrops is a top-level container hidden by an unclosed front-matter opener.
+	blockBrowserDrops
 )
 
 // blockMarkerClass is the flags otherListMarkers reads of a block: whether it is an empty
@@ -164,6 +173,9 @@ func onlyAnEmptyParagraphLayout() *Layout {
 
 func (l *Layout) record(r *renderer, written *Node, otherMarker bool, spans int) {
 	flags := markerClass(written)
+	if carryBrowserDrops(written) {
+		flags |= blockBrowserDrops
+	}
 	if otherMarker {
 		flags |= blockOtherListMarker
 	}
@@ -215,6 +227,13 @@ func (l *Layout) appendRendered(flags blockFlags, end, charged int) {
 // so its layout always is a fresh render's.
 func (l *Layout) finish(written *Node, spanCells int, r *renderer, blankEmptyCode bool) {
 	l.spanCells = spanCells - r.spanBudget
+	l.carryBareEmptyCode = r.bareEmptyCode
+	if blankEmptyCode {
+		l.carryWholeCause = causeBlankEmptyCode
+	}
+	if r.spansCutShort {
+		l.carryWholeCause = causeSpansPastTheBudget
+	}
 	l.incremental = l.incremental && len(written.Children) >= 2 && written.Children[0].Type != "hr" &&
 		!blankEmptyCode && spanCells == maxSpanCells && !r.spansCutShort
 	for index, block := range written.Children {

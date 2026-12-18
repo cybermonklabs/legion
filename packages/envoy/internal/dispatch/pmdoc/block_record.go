@@ -57,6 +57,13 @@ type blockRecords struct {
 	// checkMarks records marked check block ids by top-level block (Layout.MarkedCheckIDs),
 	// in document order. Almost every document holds none.
 	checkMarks []checkBlockMarks
+	// carryUnits is the carry unit of each top-level block the approval carry reads something of
+	// (CarryUnit), in document order, which Layout.CarryStream composes from. Most blocks of a
+	// document hold none.
+	carryUnits []blockCarryUnit
+	// carryCause names why the carry cannot compose from carryUnits (causeCarryBlockAlone), and
+	// is empty where it can.
+	carryCause string
 }
 
 // layoutRecords is where a layout keeps its blockRecords once they are measured: none until then.
@@ -129,7 +136,7 @@ func (l *Layout) MeasureBlocks(markdown string, read func(index int) (*Node, err
 	if l.records.measured.Load() != nil {
 		return nil
 	}
-	written := make([]*Node, len(l.ends))
+	written, sources := make([]*Node, len(l.ends)), make([]*Node, len(l.ends))
 	for index := range written {
 		block, err := read(index)
 		if err != nil {
@@ -138,9 +145,9 @@ func (l *Layout) MeasureBlocks(markdown string, read func(index int) (*Node, err
 		if block == nil {
 			return fmt.Errorf("%w: the reader answers no block %d of %d", ErrSchema, index, len(l.ends))
 		}
-		written[index] = asWritten(block)
+		written[index], sources[index] = asWritten(block), block
 	}
-	l.records.measured.Store(l.measureRecords(written, markdown))
+	l.records.measured.Store(l.measureRecords(written, sources, markdown))
 	return nil
 }
 
@@ -290,38 +297,53 @@ func (l *Layout) recordStructure(written *Node, markdown []byte, escaped footnot
 }
 
 // measureRecords is the records of the bytes of each top-level block of markdown, the rendering
-// l was recorded with, written[index] being that block as the render wrote it (asWritten): the
-// counts of each block's bytes and the cells the parser pads reading its own rendering, read
-// with the stand-ins of the labels it calls (footnoteKeys), its uncreatable elements, its
-// approval readings, the question blocks it declares and the state the readers of the
-// document's text carry into it (recordCarry), which the blocks before it decide.
-func (l *Layout) measureRecords(written []*Node, markdown string) *blockRecords {
+// l was recorded with, written[index] being that block as the render wrote it (asWritten) and
+// sources[index] as the tree given to the render held it: the counts of each block's bytes and
+// the cells the parser pads reading its own rendering, read with the stand-ins of the labels it
+// calls (footnoteKeys), its uncreatable elements, its approval readings, the question blocks it
+// declares, the state the readers of the document's text carry into it (recordCarry), which the
+// blocks before it decide, and its carry unit (measureCarryUnit).
+func (l *Layout) measureRecords(written, sources []*Node, markdown string) *blockRecords {
 	records := &blockRecords{blocks: make([]blockRecord, 0, len(written)), since: make([]int32, 0, len(written))}
-	keys := l.footnoteKeys()
 	carry := blockCarry{}
 	for index, block := range written {
 		var stored blockStored
-		stored, carry = records.appendMeasured(index, block, markdown[l.start(index):l.ends[index]], keys, carry)
+		var unit *CarryUnit
+		stored, unit, carry = records.appendMeasured(l, index, block, sources[index], markdown[l.start(index):l.ends[index]], carry)
 		records.appendStored(index, stored)
+		if unit != nil {
+			records.carryUnits = append(records.carryUnits, blockCarryUnit{block: int32(index), unit: unit})
+		}
 	}
 	return records
 }
 
-// appendMeasured appends to records what MeasureBlocks measures of top-level block index, block
-// being the block as written and own the bytes the render wrote for it, keys the keys of the
-// document's footnote labels and carry the state the readers of the document's text carry into
-// it: its record (measureBlock) and the schema version it needs, which records holds for every
-// block before it, and its uncreatable elements, approval readings and carried state, which
-// records holds for the blocks that have them. It answers the block's stored readings, which the
-// caller files (appendStored, or a splice's shared slice: splicer.measure), and the state carried
-// past the block. MeasureBlocks and a splice install each measured fact of a block here alone.
-func (records *blockRecords) appendMeasured(index int, block *Node, own string, keys FootnoteLabelKeys, carry blockCarry) (blockStored, blockCarry) {
-	record, stored := measureBlock(block, own, index == 0, keys)
+// appendMeasured appends to records what MeasureBlocks measures of top-level block index of the
+// document l records, l holding the block's flags and the document's footnote labels, block
+// being the block as written, source as the tree held it and own the bytes the render wrote for
+// it, and carry the state the readers of the document's text carry into it: its record
+// (measureBlock) and the schema version it needs, which records holds for every block before it,
+// and its uncreatable elements, approval readings and carried state, which records holds for the
+// blocks that have them. It answers the block's stored readings and its carry unit
+// (measureCarryUnit), which the caller files (appendStored and records.carryUnits, or a splice's
+// shared slices: splicer.measure), and the state carried past the block. A block the carry cannot
+// read alone sets records.carryCause, and answers no unit. MeasureBlocks and a splice install each
+// measured fact of a block here alone.
+func (records *blockRecords) appendMeasured(l *Layout, index int, block, source *Node, own string, carry blockCarry) (blockStored, *CarryUnit, blockCarry) {
+	record, stored := measureBlock(block, own, index == 0, l.footnoteKeys())
 	records.blocks = append(records.blocks, record)
 	records.since = append(records.since, int32(DocumentSince(block)))
 	records.recordUncreatable(index, block)
 	records.recordApproval(index, block)
-	return stored, records.recordCarry(index, carry, own)
+	carry = records.recordCarry(index, carry, own)
+	if records.carryCause != "" {
+		return stored, nil, carry
+	}
+	unit, alone := l.measureCarryUnit(index, block, source, own)
+	if !alone {
+		records.carryUnits, records.carryCause = nil, causeCarryBlockAlone
+	}
+	return stored, unit, carry
 }
 
 // holdsFlaggedBlock reports whether a block of l holds text the renderer writes as it stands that

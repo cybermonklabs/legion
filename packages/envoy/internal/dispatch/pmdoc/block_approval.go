@@ -1,6 +1,8 @@
 package pmdoc
 
 import (
+	"crypto/sha256"
+	"encoding/binary"
 	"slices"
 )
 
@@ -66,6 +68,16 @@ func CheckMarksOf(node *Node) CheckMarks {
 		marks |= CheckProgramMark
 	}
 	return marks
+}
+
+// withoutCheckMarks takes marks off the check block attributes view reads, which the caller owns.
+func withoutCheckMarks(view CheckView, marks CheckMarks) {
+	if marks&CheckSubjectMark != 0 {
+		view.ClearSubject()
+	}
+	if marks&CheckProgramMark != 0 {
+		view.ClearProgram()
+	}
 }
 
 // recordApproval records what the carry reads of top-level block block, at index: the declared
@@ -202,4 +214,61 @@ func (l *Layout) MarkedCheckIDs(index int) (ids []string, ok bool) {
 		}
 	}
 	return nil, true
+}
+
+// AskWording is the canonical wording extracted while rendering an ask. Its fields and Options
+// are immutable. A digest mismatch rejects equality; a hit still compares every field.
+type AskWording struct {
+	Question string
+	Options  []AskWordingOption
+	Multiple bool
+	Urgency  string
+	Digest   [sha256.Size]byte
+}
+
+type AskWordingOption struct {
+	ID, Label, Description string
+}
+
+// NewAskWording takes ownership of options and normalises text as an ask's wording reader does.
+// Option ids and urgency are identifiers, not text, and keep their bytes.
+func NewAskWording(question string, options []AskWordingOption, multiple bool, urgency string) *AskWording {
+	wording := &AskWording{Question: LineFeeds(question), Options: options, Multiple: multiple, Urgency: urgency}
+	for index := range options {
+		options[index].Label = LineFeeds(options[index].Label)
+		options[index].Description = LineFeeds(options[index].Description)
+	}
+	hash := sha256.New()
+	var header [9]byte
+	write := func(tag byte, value string) {
+		header[0] = tag
+		binary.BigEndian.PutUint64(header[1:], uint64(len(value)))
+		hash.Write(header[:])
+		hash.Write([]byte(value))
+	}
+	write('q', wording.Question)
+	header[0] = 'n'
+	binary.BigEndian.PutUint64(header[1:], uint64(len(options)))
+	hash.Write(header[:])
+	for _, option := range options {
+		write('i', option.ID)
+		write('l', option.Label)
+		write('d', option.Description)
+	}
+	many := "0"
+	if multiple {
+		many = "1"
+	}
+	write('m', many)
+	write('u', urgency)
+	hash.Sum(wording.Digest[:0])
+	return wording
+}
+
+// Equal reports whether wording and other are the same wording: a digest mismatch answers false,
+// and a digest hit still compares every field.
+func (wording *AskWording) Equal(other *AskWording) bool {
+	return wording != nil && other != nil && wording.Digest == other.Digest &&
+		wording.Question == other.Question && wording.Multiple == other.Multiple &&
+		wording.Urgency == other.Urgency && slices.Equal(wording.Options, other.Options)
 }
