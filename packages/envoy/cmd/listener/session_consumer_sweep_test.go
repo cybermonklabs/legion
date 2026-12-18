@@ -285,7 +285,7 @@ func (rig *sweepRig) awaitTermList(t *testing.T) {
 	testwait.Eventually(t, "the relays to hand the sweep the list of the term that started", func() bool {
 		rig.sweep.mu.Lock()
 		defer rig.sweep.mu.Unlock()
-		return !rig.sweep.owed && rig.sweep.bound != nil
+		return !rig.sweep.owed && rig.sweep.termList != nil
 	})
 }
 
@@ -1339,10 +1339,10 @@ func checkSweepFromNoCause(t *testing.T) {
 			loop.intervals(t, 2)
 			settled := wire.through(rig.deps.consumers, rig.inbox)
 			rig.sweep.mu.Lock()
-			pending, bound := rig.sweep.pendingLocked(), rig.sweep.bound != nil
+			pending, held := rig.sweep.pendingLocked(), rig.sweep.termList != nil
 			rig.sweep.mu.Unlock()
-			if settled.lists != 1 || pending || bound {
-				t.Fatalf("precondition: lists %s, pending %v, binding list held %v; want one list and no cause or binding list", settled, pending, bound)
+			if settled.lists != 1 || pending || held {
+				t.Fatalf("precondition: lists %s, pending %v, term list held %v; want one list and no cause or term list", settled, pending, held)
 			}
 			// A delivered delete reports no lapse and deletes no consumer here, so only the
 			// untrusted pass below can arm the cleanup.

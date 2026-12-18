@@ -351,7 +351,7 @@ const (
 // session the frame was sent to (bus.SessionReplySubject).
 //
 // Among the tasks of one machine id, only the one serving the machine's receive term relays
-// (setOwned), so a rolling deploy's second task relays nothing until the first lets go. The relay
+// (setOwned), so a standby relays nothing until a receive term of its own begins. The relay
 // set follows the watched session cache (session.SessionRegistry.OnChange), so a session that
 // moves to another machine id stops being relayed here at once, and a listener that starts relays
 // every session the cache holds for it with no registration. A relay cancelled that way returns
@@ -521,8 +521,8 @@ type sessionRelays struct {
 	// is the relay's to see. An entry the session naked ends with one line (logRefusedFrameEnd):
 	// when a later frame of the message is answered done (onReply), when the relay ends the message
 	// itself (endRefusal), or when the session leaves this listener's relay, moved, gone, the
-	// binding lost or the listener stopping (settleRefusals, endReturnedRefusals). An entry that
-	// holds only a class, with no nak after it, ends with no line: the relay saw no refusal of it.
+	// receive term ended or the listener stopping (settleRefusals, endReturnedRefusals). An entry
+	// that holds only a class, with no nak after it, ends with no line: the relay saw no refusal of it.
 	// A pause, a restart at the ack floor and a new epoch keep the session and end nothing: the
 	// message is still pending, and comes back to the same session. An entry a restart finds its
 	// consumer no longer holds unacknowledged ends with no line (pruneRefusals). So it holds only
@@ -1530,7 +1530,11 @@ func (m *sessionRelays) loop() {
 			m.listedAt = m.delivery.mark()
 			var complete bool
 			m.listed, complete = m.listConsumers()
-			m.sweep.termListed(m.listed, complete)
+			if complete {
+				m.sweep.termListed(m.listed)
+			} else {
+				m.sweep.termListFailed()
+			}
 		}
 		for sessionID, notice := range events {
 			m.apply(sessionID, notice)
