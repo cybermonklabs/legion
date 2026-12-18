@@ -3,6 +3,7 @@
 package daemon
 
 import (
+	"encoding/json"
 	"fmt"
 	"slices"
 	"strconv"
@@ -28,6 +29,10 @@ import (
 //     the listener settles #c and #d, each settlement naming H4 (both-settled), and Dispatch's row of
 //     acme-unit at H4 moves to the rerun's success, written by a settlement of #c or #d
 //     (row-moves-to-rerun).
+//   - suite-reaches-both: a completed check_suite of GitHub Actions at H4 whose pull_requests is
+//     empty and whose head_branch is #c's branch goes onto both records too: each holds the suite,
+//     completed, success, listing no pull request (both-suites), and the listener settles #c and
+//     #d again, each settlement naming H4 (suite-settled).
 //
 // The counts come from the rig's own reads: the bucket's keys and records, the settlements the
 // driver read off the broker, and psql's read of ci_merged_head_runs.
@@ -70,6 +75,7 @@ func (r *statesProof) heldTwoPulls() {
 	r.row("two-records", func() { r.heldTwoRecords(m) })
 	r.row("both-merged", func() { r.heldBothMerged(m) })
 	r.row("rerun-reaches-both", func() { r.heldRerunReachesBoth(m) })
+	r.row("suite-reaches-both", func() { r.heldSuiteReachesBoth(m) })
 	if len(r.failed) > failed {
 		fmt.Printf("FAIL %s: the rows %s failed\n", statesHeldTwoPullsCase, strings.Join(r.failed[failed:], ", "))
 		return
@@ -190,6 +196,78 @@ func (r *statesProof) heldRerunReachesBoth(m *heldTwoPullsRun) {
 		}
 		time.Sleep(500 * time.Millisecond)
 	}
+}
+
+// heldSuiteReachesBoth is the row suite-reaches-both (the case's comment).
+func (r *statesProof) heldSuiteReachesBoth(m *heldTwoPullsRun) {
+	statesRunIDs++
+	suite := strconv.FormatInt(statesRunIDs+2_000_000, 10)
+	body := map[string]any{
+		"action": "completed",
+		"check_suite": map[string]any{
+			"id": statesRunIDs + 2_000_000, "head_sha": m.head, "head_branch": m.c.branch,
+			"status": "completed", "conclusion": "success", "updated_at": time.Now().UTC().Format(time.RFC3339),
+			"app":           map[string]any{"id": 15368, "slug": "github-actions"},
+			"pull_requests": []any{},
+		},
+		"repository": statesRepositoryHook(),
+		"sender":     map[string]any{"login": "github-actions[bot]", "type": "Bot"},
+	}
+	terminal := time.Now()
+	r.listener.post("check_suite", body)
+	r.note("posted a completed check_suite %s of GitHub Actions at H4 after both merges, as GitHub sends it: pull_requests [], head_branch %s", suite, m.c.branch)
+	deadline := time.Now().Add(statesWait)
+	for {
+		held := map[string]heldSuite{}
+		keys := r.recordKeysAt(m.head)
+		for _, key := range keys {
+			held[key] = r.suiteAt(key, suite)
+		}
+		numbers := settlementNumbers(r.bus.settlementsAt(m.head, terminal))
+		reached := len(keys) == 2
+		for _, s := range held {
+			reached = reached && s.Status == "completed" && s.Conclusion == "success" && s.NoPullRequest
+		}
+		settled := slices.Contains(numbers, m.c.number) && slices.Contains(numbers, m.d.number)
+		if reached && settled {
+			if !heldTwoKeys(keys, m) {
+				r.fail("both-suites", "the CI record's bucket holds %v at H4 after the suite, want exactly #%d's and #%d's records", keys, m.c.number, m.d.number)
+			}
+			r.note("read back: both records of H4 hold the suite %s (%+v); settlements naming H4 since the suite: %v", suite, held, numbers)
+			return
+		}
+		if time.Now().After(deadline) {
+			assertion := "suite-settled"
+			if !reached {
+				assertion = "both-suites"
+			}
+			r.fail(assertion, "%s after the suite's delivery the records at H4 hold %+v (keys %v); settlements naming H4 since the suite: %v",
+				statesWait, held, keys, numbers)
+		}
+		time.Sleep(500 * time.Millisecond)
+	}
+}
+
+// heldSuite is one check suite of a CI record as the listener wrote it.
+type heldSuite struct {
+	Status        string `json:"status"`
+	Conclusion    string `json:"conclusion"`
+	NoPullRequest bool   `json:"no_pull_request"`
+}
+
+// suiteAt is the suite id the CI record under key holds, the zero suite where it holds none.
+func (r *statesProof) suiteAt(key, id string) heldSuite {
+	entry, err := r.ciRecords.Get(key)
+	if err != nil {
+		return heldSuite{}
+	}
+	var record struct {
+		Suites map[string]heldSuite `json:"suites"`
+	}
+	if err := json.Unmarshal(entry.Value(), &record); err != nil {
+		r.t.Fatalf("decode the CI record %s: %v", key, err)
+	}
+	return record.Suites[id]
 }
 
 // heldTwoKeys is whether keys is exactly #c's record at H4 under liveRepo and #d's under
