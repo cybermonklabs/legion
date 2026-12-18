@@ -50,8 +50,9 @@ const (
 	// after its create's commit. Each insert locks every table its foreign keys name (asks,
 	// artifacts, issues; projects), so a migration's ACCESS EXCLUSIVE lock on one of them holds
 	// it up - just when the check, held up by the same lock, ran out of time and is the one the
-	// records exist to count. Thirty seconds is well past the five a migration waits for a lock
-	// (pgmigrate.LockTimeout), and the retry runs in the background, so no write waits on it.
+	// records exist to count. Thirty seconds is well past the half second a migration waits for
+	// each lock (store.MigrationLockTimeout), and the retry runs in the background, so no write
+	// waits on it.
 	relatedRecordRetryTimeout = 30 * time.Second
 	// relatedRecordRetryLimit is the most record retries that run at once, of both kinds. Each
 	// holds, or waits for, a connection of the shared pool for up to relatedRecordRetryTimeout,

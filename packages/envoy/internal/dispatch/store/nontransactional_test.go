@@ -130,7 +130,7 @@ func TestMigrateConcurrentIndexHoldsMigrationLockAndRetriesAnUnrecordedBuild(t *
 		create event trigger require_migration_lock on ddl_command_start when tag in ('CREATE INDEX') execute function require_migration_lock();
 		create function refuse_index_version() returns trigger language plpgsql as $$
 		begin
-			if current_setting('lock_timeout') <> '5s' then
+			if current_setting('lock_timeout') <> '500ms' then
 				raise exception 'version record lost its lock_timeout';
 			end if;
 			raise exception 'version record deliberately failed';
@@ -615,7 +615,7 @@ func TestWindowOwnerMigrationBuildsAValidPartialIndex(t *testing.T) {
 // behind the writer within this test, where pgmigrate.IndexBuildLockTimeout's five minutes would
 // wait the writer out.
 //
-// The store runs under production's Timeout, 5 s, and an IndexBuildTimeout of the same 5 s, on a
+// The store runs under a Timeout of pgmigrate.LockTimeout, 5 s, and an IndexBuildTimeout of the same 5 s, on a
 // fake clock. Under a shorter IndexBuildTimeout a runner whose build gives up sooner passes - one
 // that sets a shorter lock_timeout after its pin, builds NOWAIT, or bounds the wait by anything
 // else short of 5 s - and no assertion that ends sooner fails on each of those. So the test waits
@@ -639,7 +639,7 @@ func TestMigrateRecordsTheVersionAfterATimedOutConcurrentBuild(t *testing.T) {
 	ctx := context.Background()
 	store, _ := migratedToOne(t)
 	store.locking.IndexBuildTimeout = pgmigrate.LockTimeout
-	fake := underLocking(store, 0)
+	fake := underLocking(store, pgmigrate.LockTimeout)
 	logs := captureLogs(t)
 	set := fstest.MapFS{
 		"migrations/0001_things.up.sql": thingsBase["migrations/0001_things.up.sql"],

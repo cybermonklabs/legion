@@ -18,8 +18,8 @@ const graphProjectionsVersion = 20261109022248
 // with it - acceptComment reads comments first (api/comment_actions.go's lockedComment) and writes
 // document_blocks through AcceptSuggestion's version. The migration gives up first, applying
 // nothing, before Postgres's deadlock check runs on either side: the write commits, and the
-// runner's next attempt applies the migration. Under the runner's five-second bound that cycle
-// aborts one side with 40P01, which the runner does not retry.
+// runner's next attempt applies the migration. Under pgmigrate.LockTimeout's five seconds that
+// cycle aborts one side with 40P01, which the runner does not retry.
 //
 // The store runs under production's Timeout on a fake clock: 20261109022248 sets its own 500 ms,
 // and the runner's pause before its next attempt runs on the store's clock, which the test moves

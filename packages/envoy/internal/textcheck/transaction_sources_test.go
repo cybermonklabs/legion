@@ -133,7 +133,10 @@ var transactionWays = map[string]transactionWay{
 	"a read at a cut (pool_cut.go, pgx's pool)":     {opener: "execAtACut", bound: callerTransactionBound},
 	"a transaction the migration runner opens, left": {
 		opener: "beginUnderTheMigrationRunner",
-		bound:  transactionBound{text: "none", why: "the migration runner is excluded; migrations may take longer than 5 s and bound their own statements and lock waits"},
+		bound: transactionBound{text: "none", why: "the migration runner is excluded; migrations may take longer than 5 s and bound their own statements; " +
+			"each lock wait of a transactional migration and of the runner's own statements is bounded at store.MigrationLockTimeout (500 ms), " +
+			"so a request queued behind a migration's lock request waits at most that, then for the migration's hold; the first lock waits " +
+			"pgmigrate.FirstLockTimeout (2 s) and a concurrent build pgmigrate.IndexBuildLockTimeout, and neither queues a plain read or write"},
 	},
 	"a concurrent index build (the search index build's and rebuild's and the meaning-vector index build's), left out": {
 		opener: "buildIndexConcurrently",

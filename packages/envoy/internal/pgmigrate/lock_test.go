@@ -34,7 +34,8 @@ var lockTimeoutSetting = Locking{}.timeoutSetting()
 // IndexBuildLockTimeout, five minutes (300000ms), the retries' budget at LockTimeoutRetryBudget,
 // three minutes, the runner's timers on the wall clock, and the lock watch reading every 200 ms, a
 // 25th of LockTimeout, and every 12 s on a build, a 25th of IndexBuildLockTimeout, a ratio a
-// Locking of its own keeps (20 ms at 500 ms). A Locking's own Timeout leaves the build's bound at
+// Locking of its own keeps (20 ms at 500 ms). A Locking's own Timeout leaves the first lock's bound
+// at FirstLockTimeout (TestAFirstLockWaitsItsOwnBoundUnderAShorterTimeout), the build's at
 // IndexBuildLockTimeout and its budget at LockTimeoutRetryBudget, its own IndexBuildTimeout leaves
 // its Timeout, and its own RetryBudget is the budget it retries within. The pauses between
 // attempts are the same for every Locking: 2 s after the first, doubling up to 10 s. A run's
@@ -50,11 +51,8 @@ func TestAZeroLockingIsProductionsDiscipline(t *testing.T) {
 	if got := zero.timeoutSetting(); got != "5000ms" {
 		t.Errorf("the zero Locking's lock_timeout setting is %q, want 5000ms", got)
 	}
-	if got := zero.firstLockTimeout(); got != FirstLockTimeout || FirstLockTimeout != 2*time.Second {
-		t.Errorf("the zero Locking's first-lock timeout is %v and FirstLockTimeout is %v, want both 2s", got, FirstLockTimeout)
-	}
-	if got := zero.firstLockTimeoutSetting(); got != "2000ms" {
-		t.Errorf("the zero Locking's first-lock lock_timeout setting is %q, want 2000ms", got)
+	if FirstLockTimeout != 2*time.Second || millisecondsSetting(FirstLockTimeout) != "2000ms" {
+		t.Errorf("FirstLockTimeout is %v, set as %q, want 2s, set as 2000ms", FirstLockTimeout, millisecondsSetting(FirstLockTimeout))
 	}
 	if got := zero.indexBuildTimeout(); got != IndexBuildLockTimeout || IndexBuildLockTimeout != 5*time.Minute {
 		t.Errorf("the zero Locking's index build timeout is %v and IndexBuildLockTimeout is %v, want both 5m0s", got, IndexBuildLockTimeout)
@@ -78,9 +76,6 @@ func TestAZeroLockingIsProductionsDiscipline(t *testing.T) {
 	own := Locking{Timeout: 500 * time.Millisecond, Clock: fake}
 	if got := own.timeoutSetting(); got != "500ms" {
 		t.Errorf("a Locking of 500ms has the lock_timeout setting %q, want 500ms", got)
-	}
-	if got := own.firstLockTimeout(); got != 500*time.Millisecond || own.firstLockTimeoutSetting() != "500ms" {
-		t.Errorf("a Locking of 500ms has first-lock timeout %v (%q), want 500ms", got, own.firstLockTimeoutSetting())
 	}
 	if got := own.indexBuildTimeoutSetting(); got != "300000ms" {
 		t.Errorf("a Locking of 500ms has the index build lock_timeout setting %q, want 300000ms: its Timeout does not shorten the build's", got)
@@ -1723,6 +1718,85 @@ func TestAFirstLockThatOutlastsEveryAttemptFailsNamingTableHolderAndTimeout(t *t
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("error %q lacks %q", err, want)
 		}
+	}
+}
+
+// A Locking whose Timeout is shorter than FirstLockTimeout, as Dispatch's runner's 500 ms is,
+// still gives its first lock FirstLockTimeout, and its migration's own statements its Timeout. A
+// holder in SHARE UPDATE EXCLUSIVE, the lock a routine autovacuum takes, keeps one Exec in its first
+// lock on held until Postgres ends that wait: read on the database's clock from the moment
+// pg_locks gives as the wait's start to Exec's return, the wait lasts at least FirstLockTimeout,
+// and the *LockTimeoutError names the first lock and that bound. Once the holder has gone, a
+// second Exec first-locks held again and records the lock_timeout its statements ran under,
+// 500ms. The Locking's fake clock is never moved, so the lock watch never reads.
+//
+// The control is the first lock bounded by min(Timeout, FirstLockTimeout): its wait gives up at
+// 500 ms, and the test fails on the wait it reads and on the error's bound.
+func TestAFirstLockWaitsItsOwnBoundUnderAShorterTimeout(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	url := testpg.URL(t)
+	runner := connect(t, ctx, url)
+	observer := connect(t, ctx, url)
+	if _, err := runner.Exec(ctx, "create table held (id integer)"); err != nil {
+		t.Fatal(err)
+	}
+	holder, err := connect(t, ctx, url).Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = holder.Rollback(context.Background()) })
+	if _, err := holder.Exec(ctx, "lock table held in share update exclusive mode"); err != nil {
+		t.Fatal(err)
+	}
+	locking := Locking{Timeout: 500 * time.Millisecond, Clock: clocktest.New(time.Unix(0, 0).UTC())}
+	migration := Migration{Version: 1, Name: "0001_held_note.up.sql", SQL: "create table seen as select current_setting('lock_timeout') as lock_timeout; alter table held add column note text"}
+	exec := func() <-chan error {
+		done := make(chan error, 1)
+		go func() {
+			done <- pgx.BeginFunc(ctx, runner, func(tx pgx.Tx) error { return locking.Exec(ctx, tx, migration, nil) })
+		}()
+		return done
+	}
+	runnerPID := runner.PgConn().PID()
+	done := exec()
+	began := testwait.Until(t, "the runner's first lock to wait for the holder, with the moment its wait began", func() (time.Time, bool) {
+		var waitStart *time.Time
+		if err := observer.QueryRow(ctx, `select min(waitstart) from pg_locks where pid = $1 and not granted and relation = 'held'::regclass`, runnerPID).Scan(&waitStart); err != nil {
+			t.Fatal(err)
+		}
+		if waitStart != nil {
+			return *waitStart, true
+		}
+		if len(done) > 0 {
+			t.Fatalf("Exec returned %v before pg_locks showed its first lock waiting for the holder", <-done)
+		}
+		return time.Time{}, false
+	})
+	err = testwait.Receive(t, "Exec to give up its first lock", done)
+	var waited time.Duration
+	if err := observer.QueryRow(ctx, "select clock_timestamp() - $1::timestamptz", began).Scan(&waited); err != nil {
+		t.Fatal(err)
+	}
+	if waited < FirstLockTimeout {
+		t.Errorf("the first lock gave up %s after its wait began, on the database's clock, under a Timeout of %s; want at least FirstLockTimeout (%s)", waited.Round(time.Millisecond), locking.Timeout, FirstLockTimeout)
+	}
+	var timedOut *LockTimeoutError
+	if !errors.As(err, &timedOut) || !timedOut.FirstLock || timedOut.Timeout != FirstLockTimeout {
+		t.Errorf("Exec = %v, want a *LockTimeoutError of the first lock under FirstLockTimeout (%s)", err, FirstLockTimeout)
+	}
+	if err := holder.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := testwait.Receive(t, "Exec to apply the migration once the holder has gone", exec()); err != nil {
+		t.Fatalf("Exec once the holder has gone: %v", err)
+	}
+	var seen string
+	if err := observer.QueryRow(ctx, "select lock_timeout from seen").Scan(&seen); err != nil {
+		t.Fatal(err)
+	}
+	if seen != "500ms" {
+		t.Errorf("the migration's statements ran under lock_timeout %q after the first lock, want the Locking's Timeout, 500ms", seen)
 	}
 }
 
