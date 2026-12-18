@@ -66,6 +66,13 @@ if (!ciPostgres || !ciDatabaseURL) throw new Error("could not read ci.yaml's Pos
 const ciPostgresImage = ciPostgres[1].replace("ghcr.io:443/", "ghcr.io/");
 const ciPostgresPassword = ciPostgres[2];
 const ciDatabase = ciDatabaseURL[1];
+// The SCRAM iterations //bazel/postgres:server's initdb stores the password verifier at: the
+// default of postgres_server's scram_iterations, which the Job's sidecars are held to.
+const bazelScram = /def postgres_server\([^)]*scram_iterations = (\d+)/.exec(
+  readFileSync(join(root, "bazel/postgres/defs.bzl"), "utf8")
+);
+if (!bazelScram) throw new Error("could not read postgres_server's scram_iterations default");
+const bazelScramIterations = bazelScram[1];
 // CI's pg_stat server, //bazel/postgres:server_pg_stat: the service's settings, then the -c
 // arguments its target adds, a later setting of a name replacing the earlier.
 const pgStatTarget = /postgres_server\(\s*name = "server_pg_stat",\s*args = \[([^\]]*)\]/.exec(
@@ -1297,6 +1304,10 @@ test("dry-run carries steps, environment and race into its Job", () => {
     expect(server?.restartPolicy).toBe("Always");
     expect(server?.args).toEqual([...args]);
     expect(server?.env).toContainEqual({ name: "POSTGRES_PASSWORD", value: ciPostgresPassword });
+    expect(server?.env).toContainEqual({
+      name: "POSTGRES_INITDB_ARGS",
+      value: `-c scram_iterations=${bazelScramIterations}`,
+    });
     expect(server?.securityContext).toEqual(pod.containers[0]?.securityContext);
     const shm = server?.volumeMounts.find((mount) => mount.mountPath === "/dev/shm");
     expect(pod.volumes.find((volume) => volume.name === shm?.name)?.emptyDir).toEqual({
@@ -1354,6 +1365,51 @@ test("the client refuses a step whose server it cannot tell", () => {
   expect(result.exitCode).toBe(2);
   expect(result.stderr.toString()).toContain("cannot read the tests of admit_pg_stat_test");
   expect(result.stderr.toString()).toContain("cannot tell which server CI runs");
+});
+
+test("a package named with a trailing slash or as . routes its pg_stat tests, and a pattern is refused", () => {
+  const dir = scratch();
+  const repo = checkout(dir, {
+    "packages/daemon/BUILD.bazel": pgStatBuild,
+    "packages/daemon/internal/admit/BUILD.bazel": pgStatBuild,
+  });
+  const bin = join(dir, "bin");
+  mkdirSync(bin);
+  writeFileSync(join(bin, "kubectl"), "#!/bin/sh\nprintf kueue.x-k8s.io/multikueue\n", {
+    mode: 0o755,
+  });
+  const settings = validSettings(dir);
+  const dryRun = (packages: string, out: string) =>
+    client(
+      repo,
+      [
+        "--ref",
+        "HEAD",
+        "--step",
+        `packages/daemon:${packages}:TestFirst,TestSecond`,
+        "--session",
+        "abc",
+        "--dry-run",
+        "--out",
+        out,
+      ],
+      { LEGION_BUILD_JOB_SETTINGS: settings, PATH: `${bin}:${process.env.PATH}` }
+    );
+  for (const packages of ["./internal/admit/", "."]) {
+    const out = join(dir, `out-${packages.replaceAll("/", "_")}`);
+    const result = dryRun(packages, out);
+    expect(result.stderr.toString()).toBe("");
+    expect(result.exitCode).toBe(0);
+    expect(JSON.parse(readFileSync(join(out, "config.json"), "utf8")).steps).toEqual([
+      { dir: "packages/daemon", packages: [packages], tests: ["TestFirst"] },
+      { dir: "packages/daemon", packages: [packages], tests: ["TestSecond"], database: "pg_stat" },
+    ]);
+  }
+  for (const packages of ["./...", "./internal/..."]) {
+    const result = dryRun(packages, join(dir, `out-${packages.replaceAll("/", "_")}`));
+    expect(result.exitCode).toBe(2);
+    expect(result.stderr.toString()).toContain(`${packages} is a pattern`);
+  }
 });
 
 test("a step the client splits in two reaches a verdict, with both steps' logs", () => {

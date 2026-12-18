@@ -2,10 +2,13 @@
 
 Run named Go tests in a build Job on a checkout of a commit.
 The Job starts PostgreSQL 18 and, unless `--no-nats` is set, a NATS server with JetStream.
-The PostgreSQL server is the one CI's jobs test against, `services.postgres` in `.github/workflows/ci.yaml`.
-It runs in a container beside the tests, with the same image, password and 1 GiB `/dev/shm`.
-The image makes the database with the `en_US.utf8` locale, as CI's service does.
-The server runs the settings that `.github/scripts/postgres-service-settings.sh --command` prints, the command line of every CI Postgres service.
+CI's Bazel targets with `services = ["postgres"]`, which hold these packages' tests, run on `//bazel/postgres:server`: `bazel/postgres/pg_server.sh` on the Bazel-pinned PostgreSQL 18.7.
+The Job runs `.github/workflows/ci.yaml`'s Postgres service image beside the tests instead, with that server's settings: the command line that `.github/scripts/postgres-service-settings.sh --command` prints, the `en_US.utf8` locale the image makes its database with, and the password verifier at one SCRAM iteration.
+It also has the service's password and a 1 GiB `/dev/shm`.
+Two differences remain:
+- the image is PostgreSQL 18.6, not 18.7;
+- the sidecars keep dynamic shared memory in `/dev/shm` (`posix`), where `pg_server.sh` sets `dynamic_shared_memory_type=mmap`.
+
 Before the first step, the Job reads each setting back and checks that the role is a superuser.
 A setting with another value stops the Job before any verdict.
 The Job records the settings and the database's locale in `run.json`.

@@ -406,6 +406,8 @@ exports_files(
         "//packages/envoy:__pkg__",
         # TestMergeBotStagingRuntime's GitHub stand-in admits only the dispatch inputs ci.yaml declares.
         "//packages/envoy/cmd/dispatch:__pkg__",
+        # daemon-go-job.test.ts holds the Job's Postgres sidecar to ci.yaml's service.
+        "//scripts/e2e/lib:__pkg__",
     ],
 )
 

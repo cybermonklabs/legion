@@ -82,9 +82,16 @@ for step in "${steps[@]}"; do
   # of its package's BUILD.bazel runs it on server_pg_stat, which also preloads pg_stat_statements
   # (daemon_go_pg_stat_tests). The Job runs both (daemon-go-job.yaml), and each step on the server
   # CI runs its tests on: a step that names tests of both is split in two, the pg_stat tests
-  # second, since one test binary reads one server.
+  # second, since one test binary reads one server. A package is read by its directory, with or
+  # without a trailing slash, `.` being the module's own; a pattern names no one BUILD.bazel to read.
+  for name in "${package_list[@]}"; do
+    [[ $name != *...* ]] || refuse "invalid package in $step: $name is a pattern, so no BUILD.bazel says which server CI runs its tests on; name the packages"
+  done
   pg_stat_tests=$(for name in "${package_list[@]}"; do
-    git -C "$root" show "$ref:$dir/${name#./}/BUILD.bazel" 2>/dev/null || true
+    build=$dir/${name#./}
+    build=${build%/}
+    [ "$name" != . ] || build=$dir
+    git -C "$root" show "$ref:$build/BUILD.bazel" 2>/dev/null || true
   done | daemon_go_pg_stat_tests) || refuse "cannot tell which server CI runs $step on"
   pg_stat_tests=$(jq -Rsc '[splits("\n") | select(length > 0)]' <<<"$pg_stat_tests")
   # Linux caps one argument or environment string at 128 KiB (MAX_ARG_STRLEN), and the step list

@@ -77,6 +77,9 @@ spec:
               type: RuntimeDefault
           env:
             - {name: POSTGRES_PASSWORD, value: ci}
+            # The password verifier at one SCRAM iteration, as //bazel/postgres:server's initdb
+            # stores it (bazel/postgres/defs.bzl, scram_iterations).
+            - {name: POSTGRES_INITDB_ARGS, value: "-c scram_iterations=1"}
             - {name: PGDATA, value: /scratch/postgres}
           volumeMounts:
             - {name: scratch, mountPath: /scratch}
@@ -111,6 +114,7 @@ spec:
               type: RuntimeDefault
           env:
             - {name: POSTGRES_PASSWORD, value: ci}
+            - {name: POSTGRES_INITDB_ARGS, value: "-c scram_iterations=1"}
             - {name: PGDATA, value: /scratch/postgres-pg-stat}
           volumeMounts:
             - {name: scratch, mountPath: /scratch}
