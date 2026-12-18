@@ -281,24 +281,25 @@ export async function servingBuild(
 }
 
 /** The worker's one headless reader (`markdown-tree.ts`, run with bun), with the reads it owes by
- *  request id; undefined until the first read, and again once the reader has exited. */
-let reader:
-  | {
-      readonly child: ChildProcessWithoutNullStreams;
-      readonly owed: Map<number, { resolve(tree: DocumentJSON): void; reject(error: Error): void }>;
-      next: number;
-    }
-  | undefined;
+ *  request id. */
+interface HeadlessReader {
+  readonly child: ChildProcessWithoutNullStreams;
+  readonly owed: Map<number, { resolve(tree: DocumentJSON): void; reject(error: Error): void }>;
+  next: number;
+}
+
+/** The worker's reader: undefined until the first read, and again once the reader has exited. */
+let reader: HeadlessReader | undefined;
 
 /** Each Markdown this worker has read, with its tree: a fixture's Markdown is read once for every
  *  row of its case, and the engine answers one Markdown one way. */
 const trees = new Map<string, Promise<DocumentJSON>>();
 
-function headlessReader(): NonNullable<typeof reader> {
+function headlessReader(): HeadlessReader {
   if (reader !== undefined) return reader;
   const script = fileURLToPath(new URL("./markdown-tree.ts", import.meta.url));
   const child = spawn("bun", [script], { stdio: ["pipe", "pipe", "pipe"] });
-  const started: NonNullable<typeof reader> = { child, next: 0, owed: new Map() };
+  const started: HeadlessReader = { child, next: 0, owed: new Map() };
   let errors = "";
   const fail = (error: Error) => {
     if (reader === started) reader = undefined;
