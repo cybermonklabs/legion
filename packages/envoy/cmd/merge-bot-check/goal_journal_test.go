@@ -140,7 +140,9 @@ func TestGoalLinksEachLandedCommitThroughTheJournal(t *testing.T) {
 
 // The report names a group that landed in part as partial, with the staging run it is judged on and
 // its merged members, and names a person's merge that matches no receipt as outside the failed-test
-// rule. A merge the receipts bind is judged whatever merged_by reads.
+// rule. A merge the receipts bind is judged whatever merged_by reads. Where the week's failed-test
+// rule is UNKNOWN for want of readable evidence, the waits, the floor, the backlog and the
+// cancellation rule are still computed and reported.
 func TestGoalReportsPartialGroupsAndOtherIdentities(t *testing.T) {
 	t.Parallel()
 	const staging = "019b0234-1234-7000-8000-000000000001"
@@ -156,6 +158,12 @@ func TestGoalReportsPartialGroupsAndOtherIdentities(t *testing.T) {
 		{"a person's merge that matches no receipt", "admin-merge",
 			[]string{"merged into main by another identity, outside the failed-test rule: #5 by sjawhar"}, nil},
 		{"a receipt whose merge a person made", "found-done-by-person", nil, []string{"by another identity"}},
+		{"a week whose failed-test rule is UNKNOWN", "partial-group-run-unreadable", []string{
+			"top-ranked 10%: 1 of 3 ready pull requests; median wait 1h0m0s",
+			"merges a day: 0.29; the week before's: 0.29",
+			"ready and not merged: 0 at the start, 0 at the end",
+			"group runs cancelled: 0 of 2",
+		}, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
