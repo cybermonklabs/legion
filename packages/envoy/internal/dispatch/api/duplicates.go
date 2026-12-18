@@ -16,6 +16,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 // duplicateTitleWordsSQL is the lateral, words, that reads a candidate's title as the issues
@@ -96,7 +97,7 @@ const (
 
 // duplicateIssueKeyLexeme matches a lexeme that is a Dispatch issue key (text.IssueKeyShape),
 // lower-cased as a vector holds it.
-var duplicateIssueKeyLexeme = regexp.MustCompile(`^[a-z][a-z0-9]{1,9}-[1-9][0-9]*$`)
+var duplicateIssueKeyLexeme = regexp.MustCompile(`^` + strings.ToLower(text.IssueKeyShape) + `$`)
 
 // duplicateTitleKeyPattern is an issue key as a title writes it, `ACME-431`, in Postgres's
 // regular expression syntax: the server's issue key shape (issueKeyShape) between word bounds.
