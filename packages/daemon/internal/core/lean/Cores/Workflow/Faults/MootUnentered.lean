@@ -221,6 +221,8 @@ def settleSource : Task :=
     state := TaskRunning
     joinedHead := "h2"
     joinedInputs := [{ key := "head:a", head := "h2" }]
+    -- The read of `h2` compared the inputs `a` needs now: none (main's `read:a`, 22fa0ba1).
+    readComparedKnown := true
     line := [{ (default : LineStep) with phase := Planning, role := Planner, claim := "p" }] }
 
 def settleWaiting : Task :=
@@ -232,6 +234,8 @@ def settleWaiting : Task :=
     passedHead := "h2"
     joinedHead := "h2"
     joinedInputs := [{ key := "head:b", head := "h2" }]
+    -- The read of `h2` compared the inputs `b` needs now: none (main's `read:b`, 22fa0ba1).
+    readComparedKnown := true
     line := [{ (default : LineStep) with phase := StepPhase, role := "auditor", claim := "x" },
              { (default : LineStep) with phase := Merging, role := Merger, claim := "m" }] }
 

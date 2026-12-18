@@ -92,6 +92,15 @@ import Cores.Workflow.UnreadRules
 import Cores.Workflow.Faults.UnreadWaits
 import Cores.Workflow.Faults.GateUnreadWaits
 import Cores.Workflow.Faults.AttesterUnreadWaits
+import Cores.Workflow.Witnesses.Main9982
+import Cores.Workflow.Main9982Rules
+import Cores.Workflow.Faults.ReadAnswersUncompared
+import Cores.Workflow.Faults.ReadDigestStale
+import Cores.Workflow.Faults.GateAttesterUnreadWaits
+import Cores.Workflow.Faults.UnreadJoinUnready
+import Cores.Workflow.Faults.LackingNamesNothing
+import Cores.Workflow.Faults.MergedGateReads
+import Cores.Workflow.Faults.MergedInputTold
 import Cores.Workflow.EntryZeroRuns
 import Cores.Workflow.Witnesses.EntryZeroRuns
 import Cores.Workflow.Witnesses.StationaryMove
