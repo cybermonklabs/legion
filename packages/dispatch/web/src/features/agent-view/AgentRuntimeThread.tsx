@@ -15,8 +15,17 @@ import {
   SHELL_COMMAND_REPORT_SEPARATOR,
   shellCommandFrom,
 } from "@legion/contracts/agent-stream";
-import { type ReactNode, useCallback, useLayoutEffect, useMemo, useRef } from "react";
+import {
+  type ReactNode,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 
+import { REQUEST_DEADLINE_MS } from "../../api/client";
 import type { Message } from "../../api/types";
 import {
   DISPATCH_TURN_PREFIX,
@@ -33,6 +42,7 @@ import { postDeletion } from "../refs/post-marks";
 import { AgentThread, type SendAgainControl, type StopPresentation } from "./AgentThread";
 import {
   type AgentConversation,
+  callTurns,
   type DispatchTurn,
   dispatchTurns,
   matchTurnBody,
@@ -48,6 +58,7 @@ import {
   messageKey,
 } from "./dispatch-marks";
 import { type LivePlace, useLiveViews } from "./live-views";
+import { shellOutputPart, shellReportOf } from "./parts/shell-output";
 import { type SendTake, sendTakes } from "./send-takes";
 import { storedMessages } from "./stored-messages";
 import {
@@ -78,9 +89,9 @@ function correctionMarks(message: Message): DispatchMarks {
   return { deleted: postDeletion(message) ?? undefined, edited: message.edited_at ?? undefined };
 }
 
-/** An exact takeover uses the original Markdown part, with shell output in a separate part.
- *  When the stream represents part of the body differently (e.g. pictures as placeholders),
- *  leave that content as the stream supplied it. */
+/** An exact takeover uses the original Markdown part, with the shell report in a terminal part of
+ *  its own (`shellOutputPart`). When the stream represents part of the body differently (e.g.
+ *  pictures as placeholders), leave that content as the stream supplied it. */
 function localSendContent(
   content: KeyedMessage["content"],
   body: string,
@@ -89,7 +100,7 @@ function localSendContent(
 ): KeyedMessage["content"] {
   if (report === undefined && !exact) return content;
   const original = { text: body, type: "text" as const };
-  return report === undefined ? [original] : [original, { text: report, type: "text" }];
+  return report === undefined ? [original] : [original, shellOutputPart(report)];
 }
 
 /** Whether this session answered its accepted attempt of `source` with the reply it posts when its
@@ -160,35 +171,66 @@ interface StoredShellReports {
   readonly replies: ReadonlySet<string>;
 }
 
-/** Reuse the parts that are already drawn, including a replay's single full report part. */
+type ContentPart = Exclude<KeyedMessage["content"], string>[number];
+
+/** Whether two parts of a row draw the same: one text, or one shell report. */
+function samePart(before: ContentPart, part: ContentPart): boolean {
+  if (before.type === "text" && part.type === "text") return before.text === part.text;
+  const report = shellReportOf(part);
+  return report !== undefined && shellReportOf(before) === report;
+}
+
+/** The person's line, then each report of it as a terminal part (`shellOutputPart`). Reuse the
+ *  parts that are already drawn. */
 function shellContent(
   body: string,
   outputs: Iterable<string>,
   previous: KeyedMessage["content"] | undefined
 ): KeyedMessage["content"] {
-  const content = [{ text: body, type: "text" as const }];
-  for (const text of outputs) content.push({ text, type: "text" });
+  const reports = [...outputs];
+  const content: ContentPart[] = [{ text: body, type: "text" }, ...reports.map(shellOutputPart)];
   if (previous === undefined || typeof previous === "string") return content;
-  const priorReport = previous[0];
-  const output = content.length === 2 ? content[1]?.text : undefined;
-  if (previous.length === 1 && priorReport?.type === "text" && output !== undefined) {
-    const outputAt = body.length + SHELL_COMMAND_REPORT_SEPARATOR.length;
-    if (
-      priorReport.text.length === outputAt + output.length &&
-      priorReport.text.startsWith(body) &&
-      priorReport.text.startsWith(SHELL_COMMAND_REPORT_SEPARATOR, body.length) &&
-      priorReport.text.startsWith(output, outputAt)
-    ) {
-      return previous;
-    }
-  }
   let unchanged = previous.length === content.length;
   for (const [index, part] of content.entries()) {
     const before = previous[index];
-    if (before?.type === "text" && before.text === part.text) content[index] = before;
+    if (before !== undefined && samePart(before, part)) content[index] = before;
     else unchanged = false;
   }
   return unchanged ? previous : content;
+}
+
+/** Each tagged turn that is a person's `!command` report, as their line and the report in a
+ *  terminal part: the parts the stored command draws in (`shellContent`), so the row has that
+ *  form before any stored read names the command. The session writes the line, the separator and
+ *  the report (`shellCommandReport`); a line can hold a separator of its own, so the line ends at
+ *  the first separator after which a completed report stands. */
+function withShellReports(
+  stream: StreamMessage[],
+  turns: ReadonlyMap<string, DispatchTurn>
+): StreamMessage[] {
+  for (const [index, message] of stream.entries()) {
+    const { content } = message;
+    if (typeof content === "string" || content.length !== 1) continue;
+    const [part] = content;
+    if (part?.type !== "text" || !part.text.startsWith("!")) continue;
+    if (turns.get(message.id)?.via !== "turn") continue;
+    const { text } = part;
+    for (
+      let end = text.indexOf(SHELL_COMMAND_REPORT_SEPARATOR);
+      end !== -1;
+      end = text.indexOf(SHELL_COMMAND_REPORT_SEPARATOR, end + 1)
+    ) {
+      const line = text.slice(0, end);
+      const report = completedShellOutput(text, line);
+      if (report === undefined) continue;
+      stream[index] = {
+        ...message,
+        content: [{ text: line, type: "text" }, shellOutputPart(report)],
+      };
+      break;
+    }
+  }
+  return stream;
 }
 
 interface ShellEcho {
@@ -289,13 +331,25 @@ function borrowStreamIds(
   }
 }
 
+/** What a merge does with a card whose stored message no read holds, while the view has no
+ *  stored read yet: `hold` keeps it back, so it is drawn once, in the form that read gives it;
+ *  `keep` draws it under its sender once the wait for that read has passed its bound or failed,
+ *  and the card keeps that form when its stored message comes later (`kept`); `draw` draws it
+ *  under its sender, as any card that no read accounts for. */
+interface CardHold {
+  readonly mode: "hold" | "keep" | "draw";
+  /** The cards, by raw frame id, drawn under their sender in `keep`. */
+  readonly kept: ReadonlySet<string>;
+}
+
 /** Match stored user messages with the streamed turns that reproduce their text or report
  *  their shell output. A tag alone is not enough: any bus client can publish one.
  *
  *  `holders` names the row each frame is drawn in, by the frame's raw id: the frame's own row,
  *  or the row that shows it in its stead - the Send row that holds it back or took its message,
  *  or the stored command whose report it repeats. History names turns by raw id, so a gap's line
- *  and a fetched turn's mark find their row here, whichever row that is. */
+ *  and a fetched turn's mark find their row here, whichever row that is. A held card is drawn in
+ *  no row (`CardHold`). */
 function mergeTranscript(
   stream: readonly StreamMessage[],
   turns: ReadonlyMap<string, DispatchTurn>,
@@ -304,6 +358,7 @@ function mergeTranscript(
   previous: readonly TranscriptMessage[] | undefined,
   shellReports: StoredShellReports,
   rows: ReconciledRows,
+  cards: CardHold,
   sessionId: string,
   viewer: string | undefined
 ) {
@@ -315,6 +370,8 @@ function mergeTranscript(
   const priorRows = indexDrawnRows(previous);
   const holders = new Map<string, string>();
   const observedTakes = new Map<string, StreamPosition>();
+  let heldCard = false;
+  const keptCards: string[] = [];
 
   let streamIds: Set<string> | undefined;
   function hasStreamRow(id: string): boolean {
@@ -451,6 +508,14 @@ function mergeTranscript(
       storedById.get(turn.dispatchMessageId) ??
       (slot?.kind === "posted" ? slot.message : undefined);
     const match = source === undefined ? undefined : matchTurnBody(turn, source.body);
+    if (source === undefined && turn.via === "card" && cards.mode !== "draw") {
+      if (cards.mode === "hold") {
+        holders.delete(frame.id);
+        heldCard = true;
+        continue;
+      }
+      keptCards.push(frame.id);
+    }
     if (source === undefined || match === undefined) {
       // Any bus client can tag any words with a message id, so only words that say the stored
       // message take its place and its author. Any other tagged turn, and one no read names yet,
@@ -460,6 +525,12 @@ function mergeTranscript(
       continue;
     }
     if (!observedTakes.has(source.id)) observedTakes.set(source.id, frame.stream);
+    if (slot === undefined && cards.kept.has(frame.id)) {
+      // It says its message, so it stands for the stored copy, in the form it was first drawn.
+      timeline.push(message);
+      taken.add(source.id);
+      continue;
+    }
     const report = match === true ? undefined : match;
     const outputs = shellReports.byCommand.get(source.id)?.outputs;
     if (
@@ -558,7 +629,7 @@ function mergeTranscript(
     }
     if (row !== undefined) sends.set(row.message.id, row);
   }
-  return { holders, observedTakes, sends, timeline };
+  return { heldCard, holders, keptCards, observedTakes, sends, timeline };
 }
 
 /**
@@ -571,6 +642,7 @@ function mergeTranscript(
  * component does catch it, and the page's own render never touches a frame.
  */
 export function AgentRuntimeThread({
+  announceAs,
   commands,
   conversation,
   empty,
@@ -596,6 +668,9 @@ export function AgentRuntimeThread({
   streamStatus,
   viewer,
 }: {
+  /** The name the live region's announcements begin with, where the page shows more than one
+   *  live view (`AgentThread`). */
+  announceAs?: string | undefined;
   /** The slash commands the composer completes, or undefined to offer none. */
   commands: readonly AgentStreamCommand[] | undefined;
   conversation: AgentConversation;
@@ -638,13 +713,17 @@ export function AgentRuntimeThread({
    *  author. */
   viewer: string | undefined;
 }): ReactNode {
-  const { messages: streamedMessages, results } = conversation;
+  const { messages: streamedMessages, plan, results, subagents, turn } = conversation;
   const storedRows = useMemo(() => (stored === undefined ? [] : storedMessages(stored)), [stored]);
-  const stream = useMemo(
-    () => toThreadMessages({ messages: streamedMessages, results }),
-    [results, streamedMessages]
-  );
   const turns = useMemo(() => dispatchTurns({ messages: streamedMessages }), [streamedMessages]);
+  const stream = useMemo(
+    () =>
+      withShellReports(
+        toThreadMessages({ messages: streamedMessages, results, subagents, turn }),
+        turns
+      ),
+    [results, streamedMessages, subagents, turn, turns]
+  );
   const previous = useRef<SendRowsCommit | null>(null);
   const rows = useSendRows(previous, sends.pending, storedRows, turns, sessionId, viewer);
   const shellReports = useMemo(
@@ -652,6 +731,10 @@ export function AgentRuntimeThread({
     [rows.storedById, sessionId, storedRows]
   );
   const takes = useMemo(() => sendTakes(sessionId, viewer), [sessionId, viewer]);
+  const [cardBoundPassed, setCardBoundPassed] = useState(false);
+  const [keptCards] = useState(() => new Set<string>());
+  const cardMode: CardHold["mode"] =
+    stored !== undefined ? "draw" : storedPending && !cardBoundPassed ? "hold" : "keep";
   const merged = useMemo(
     () =>
       mergeTranscript(
@@ -662,10 +745,11 @@ export function AgentRuntimeThread({
         previous.current?.transcript.messages,
         shellReports,
         rows,
+        { kept: keptCards, mode: cardMode },
         sessionId,
         viewer
       ),
-    [rows, sessionId, shellReports, storedRows, stream, takes, turns, viewer]
+    [cardMode, keptCards, rows, sessionId, shellReports, storedRows, stream, takes, turns, viewer]
   );
   const initialReady = stored !== undefined && (replayCount > 0 || streamStatus === "unavailable");
   const transcript = useMemo(
@@ -682,9 +766,20 @@ export function AgentRuntimeThread({
   useLayoutEffect(() => {
     previous.current = { rows, transcript };
     takes.remember(merged.observedTakes);
-  }, [merged.observedTakes, rows, takes, transcript]);
+    for (const id of merged.keptCards) keptCards.add(id);
+  }, [keptCards, merged.keptCards, merged.observedTakes, rows, takes, transcript]);
+  // A card waits for the first stored read no longer than the request deadline, the bound the app
+  // puts on every wait for a read (`readWithinBound`): a read out that long may be paused offline
+  // or failing, and until it lands every row it brings is missing as well.
+  const { heldCard } = merged;
+  useEffect(() => {
+    if (!heldCard) return;
+    const bound = window.setTimeout(() => setCardBoundPassed(true), REQUEST_DEADLINE_MS);
+    return () => window.clearTimeout(bound);
+  }, [heldCard]);
   const { slots } = rows;
   const { messages } = transcript;
+  const calls = useMemo(() => callTurns(messages), [messages]);
 
   // `MountedLiveViews` keys each view by its session, so this component never outlives a move to
   // another session - the shell mounts one of it per session - and a view that sleeps is
@@ -804,6 +899,8 @@ export function AgentRuntimeThread({
   return (
     <AssistantRuntimeProvider runtime={runtime}>
       <AgentThread
+        announceAs={announceAs}
+        callTurns={calls}
         commands={commands}
         composer={runtime.thread.composer}
         contentIds={contentIds}
@@ -822,6 +919,7 @@ export function AgentRuntimeThread({
         onPlace={onPlace}
         ownSendCount={ownSendCount}
         placeholder={placeholder}
+        plan={plan?.plan}
         replayCount={replayCount}
         resetKey={resetKey}
         sendAgain={sendAgain}
@@ -829,7 +927,9 @@ export function AgentRuntimeThread({
         sessionId={sessionId}
         stop={stop}
         storedPending={storedPending}
+        subagents={subagents?.subagents}
         submittedAt={submittedAt}
+        turn={turn}
       />
     </AssistantRuntimeProvider>
   );

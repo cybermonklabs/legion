@@ -21,6 +21,7 @@ import {
   formatAgentStreamDeliveredMessage,
   MOVED_ACCEPTED_SEND_REPLY,
 } from "@legion/contracts/agent-stream";
+import { AGENT_STREAM_STATE_FRAMES } from "@legion/contracts/agent-stream-tools";
 import {
   IDEMPOTENCY_KEY_TTL_MS,
   LIVE_SOCKET_MAX_AGE_CLOSE,
@@ -67,6 +68,7 @@ import {
   api,
   createApiClient,
   NetworkError,
+  REQUEST_DEADLINE_MS,
 } from "../../api/client";
 import { useEventFeed } from "../../api/event-feed";
 import { liveSocketFor } from "../../api/live-socket";
@@ -1792,7 +1794,10 @@ test("a shell command's report takes over the person's own message rather than d
   expect(within(thread).queryAllByTestId("agent-message-assistant")).toHaveLength(0);
 });
 
-test("a shell report replayed before the first stored read keeps its frame's row and position", async () => {
+// Before any stored read names the command, the frame alone draws the person's line and the
+// report as a terminal block, the form the stored command draws in, so the row keeps its form
+// as well as its element and place once the read comes.
+test("a shell report replayed before the first stored read is a terminal block that keeps its frame's row and position", async () => {
   const command = "!cat missing.txt";
   const output = "cat: missing.txt: No such file or directory";
   const at = Date.parse("2026-09-27T21:16:18Z");
@@ -1814,6 +1819,9 @@ test("a shell report replayed before the first stored read keeps its frame's row
   const [earlier, row, later] = thread.getAllByTestId("agent-message-user");
   expect(row).toHaveAttribute("data-message-id", frame.message.id);
   const printed = within(row).getByText(output);
+  const terminal = within(row).getByTestId("agent-terminal");
+  expect(terminal).toContainElement(printed);
+  expect(terminal).not.toContainElement(within(row).getByText(command));
   const followUp = "Try again from the project directory.";
   // This reply is earlier than the frame, but later than Dispatch's copy of the command.
   await act(async () => {
@@ -1842,6 +1850,7 @@ test("a shell report replayed before the first stored read keeps its frame's row
   expect(users[2]).toBe(later);
   expect(row).toHaveAttribute("data-message-id", "dispatch:command");
   expect(within(row).getByText(output)).toBe(printed);
+  expect(within(row).getByTestId("agent-terminal")).toBe(terminal);
 });
 
 test("a stored shell command keeps its row through a live report and then the stored reply", async () => {
@@ -3062,6 +3071,89 @@ test("a card whose message no read holds yet is an event row under its sender un
   expect(screen.queryByTestId("agent-message-event")).toBeNull();
 });
 
+// After a reload the replay can come before the first stored read. A card that delivers a
+// Dispatch message waits for that read, so a person's Send the session took as a card after its
+// relay closed is drawn once, as their stored message at the card, and never first as an event
+// row under their name.
+test("a person's Send taken as a card is drawn once after a reload, as their stored message", async () => {
+  const at = Date.parse("2026-09-27T21:16:15Z");
+  const id = "reloaded-card";
+  const body = "The relay closed but this message became a card";
+  const firstRead = Promise.withResolvers<AgentConversationRead[]>();
+  const before = assistantFrame(1, at + 100, "A tool's result before the card");
+  const card = deliveredCard(2, at + 600, id, { cardId: true, sender: "sami", words: body });
+  const reply = assistantFrame(3, at + 700, "The answer to the card");
+  renderLiveView({
+    agentState: {},
+    messages: firstRead.promise,
+    putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+    replay: [before, card, reply],
+  });
+  await screen.findByText("The answer to the card");
+  expect(drawnTurns()).toEqual([before.message.id, reply.message.id]);
+  expect(screen.queryByText(body)).toBeNull();
+
+  await act(async () => firstRead.resolve([answeredRead(id, body, MOVED_ACCEPTED_SEND_REPLY)]));
+  await waitFor(() =>
+    expect(drawnTurns()).toEqual([
+      before.message.id,
+      `dispatch:${id}`,
+      reply.message.id,
+      `dispatch:reply-${id}`,
+    ])
+  );
+  expect(screen.getByText(body).closest("[data-message-id]")).toHaveAttribute(
+    "data-testid",
+    "agent-message-user"
+  );
+  expect(screen.queryByTestId("agent-message-event")).toBeNull();
+});
+
+// A first stored read slower than the bound holds the card no longer: it is drawn under its
+// sender, and once the read brings its message it keeps that form and stands for the stored copy.
+test("a card whose first stored read outlasts the bound is drawn under its sender and keeps that form", async () => {
+  const at = Date.parse("2026-09-27T21:16:15Z");
+  const id = "slow-read-card";
+  const body = "The relay closed but this message became a card";
+  const firstRead = Promise.withResolvers<AgentConversationRead[]>();
+  renderLiveView({
+    agentState: {},
+    messages: firstRead.promise,
+    putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+  });
+  const socket = sockets.latest();
+  act(() => socket.open());
+  const before = assistantFrame(1, at + 100, "A tool's result before the card");
+  const card = deliveredCard(2, at + 600, id, { cardId: true, sender: "sami", words: body });
+  const reply = assistantFrame(3, at + 700, "The answer to the card");
+  await onFakeClock(async () => {
+    answer(socket, [before, card, reply]);
+    // The replay's rows draw in this round, inside `act`, on the clock that times the hold.
+    await tick(0);
+    expect(screen.getByText("The answer to the card")).toBeInTheDocument();
+    await jump(REQUEST_DEADLINE_MS - 1_000);
+    expect(screen.queryByTestId("agent-message-event")).toBeNull();
+    await jump(1_000);
+  });
+  const event = screen.getByTestId("agent-message-event");
+  expect(event).toHaveAttribute("data-message-id", card.message.id);
+  expect(within(event).getByTestId("agent-event-source").textContent).toBe(
+    "Envoy message from sami:"
+  );
+
+  await act(async () => firstRead.resolve([answeredRead(id, body, MOVED_ACCEPTED_SEND_REPLY)]));
+  await screen.findByTestId("agent-dispatch-reply");
+  expect(screen.getByTestId("agent-message-event")).toBe(event);
+  expect(drawnTurns()).toEqual([
+    before.message.id,
+    card.message.id,
+    reply.message.id,
+    `dispatch:reply-${id}`,
+  ]);
+  expect(screen.getAllByText(body)).toHaveLength(1);
+  expect(screen.queryByTestId("agent-message-user")).toBeNull();
+});
+
 // Where the session could not read in full a body its event carried in part, its card holds the
 // server's cut of the body, with Dispatch's note as a part of its own. Words that are that cut
 // exactly are the stored message's, and the view draws the whole stored message at the card.
@@ -4239,7 +4331,11 @@ test("the live view connects, goes live on the session's answer, and reconnects 
   // An open socket is not yet an answer: the view goes live on its first frame.
   const first = sockets.latest();
   act(() => first.open());
-  expect(first.subscribed("agent").view).toEqual({ kind: "agent", session_id: SESSION });
+  expect(first.subscribed("agent").view).toEqual({
+    frames: AGENT_STREAM_STATE_FRAMES,
+    kind: "agent",
+    session_id: SESSION,
+  });
   expect(connectionStatus()).toEqual(["Connecting to the session"]);
   answer(first, [assistantFrame(1, Date.parse("2026-09-27T21:16:16Z"), "Before the restart.")]);
   await within(screen.getByTestId("agent-thread")).findByText("Before the restart.");
@@ -4570,8 +4666,8 @@ test("two agent views share the tab's socket", async () => {
   const socket = sockets.latest();
   act(() => socket.open());
   expect(socket.subscribes().map((frame) => frame.view)).toEqual([
-    { kind: "agent", session_id: SESSION },
-    { kind: "agent", session_id: REVIEWER },
+    { frames: AGENT_STREAM_STATE_FRAMES, kind: "agent", session_id: SESSION },
+    { frames: AGENT_STREAM_STATE_FRAMES, kind: "agent", session_id: REVIEWER },
   ]);
   expect(agentSubscription(socket, SESSION)).not.toBe(agentSubscription(socket, REVIEWER));
 

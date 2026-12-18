@@ -1,4 +1,6 @@
-import { AGENT_STREAM_LIMITS } from "@legion/contracts";
+import { AGENT_STREAM_LIMITS, type AgentStreamQuestion } from "@legion/contracts";
+
+import type { AgentToolArtifact } from "./conversation";
 
 const NON_ANSWER_INPUTS: Record<string, true> = {
   button: true,
@@ -171,4 +173,21 @@ export function readNativeQuestion(argsText: string): string | undefined {
   readChildren(false, false);
   flush(false);
   return hasField && blocks.length > 0 ? blocks.join("\n") : undefined;
+}
+
+/**
+ * The question a call puts to the person: its `question` view, or, for an older Oh My Pi
+ * plugin's `ask` call, which sends no kind, the words its terminal draws of the form in its
+ * arguments (`readNativeQuestion`), whose choices are among those words.
+ */
+export function callQuestion(call: {
+  readonly argsText: string;
+  readonly artifact: Pick<AgentToolArtifact, "kind" | "view">;
+  readonly toolName: string;
+}): AgentStreamQuestion | undefined {
+  const { artifact } = call;
+  if (artifact.view?.kind === "question") return artifact.view.question;
+  if (artifact.kind !== undefined || call.toolName !== "ask") return undefined;
+  const words = readNativeQuestion(call.argsText);
+  return words === undefined ? undefined : { choices: [], question: words };
 }

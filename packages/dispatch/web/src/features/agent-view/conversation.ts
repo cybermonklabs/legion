@@ -2,10 +2,16 @@ import type { ThreadMessageLike } from "@assistant-ui/react";
 import type {
   AgentStreamCommand,
   AgentStreamFrame,
+  AgentStreamImage,
   AgentStreamMessage,
   AgentStreamSettings,
   AgentStreamSettingsReported,
+  AgentStreamSubagent,
+  AgentStreamToolCallView,
+  AgentStreamToolKind,
   AgentStreamToolResult,
+  AgentStreamToolResultView,
+  AgentStreamToolStatus,
   AgentStreamTurnFrame,
 } from "@legion/contracts";
 import {
@@ -25,12 +31,16 @@ import {
   pictureSyntax,
   trimmedLines,
 } from "@legion/contracts/dispatch-text-rules";
-import { dispatchMetadata, type KeyedMessage } from "./dispatch-marks";
-import { isRenderableFrame } from "./renderable-frame";
+import { dispatchMetadata, type KeyedMessage, messageKey } from "./dispatch-marks";
+import { type RenderableFrame, readRenderableFrame } from "./renderable-frame";
 
 /** The `context` frame as the contract carries it: the two figures, with the share they make
  *  left to the viewer (`contextShare` in `components/ContextRing.tsx`). */
 export type AgentStreamContextFrame = Extract<AgentStreamFrame, { kind: "context" }>;
+
+export type AgentStreamPlanFrame = Extract<AgentStreamFrame, { kind: "plan" }>;
+
+export type AgentStreamSubagentsFrame = Extract<AgentStreamFrame, { kind: "subagents" }>;
 
 type TranscriptFrame = Extract<AgentStreamFrame, { kind: "message" | "tool-result" }>;
 
@@ -66,6 +76,11 @@ export interface AgentConversation {
   readonly context?: AgentStreamContextFrame;
   /** The session's newest report of whether a turn runs and can be stopped. */
   readonly turn?: AgentStreamTurnFrame;
+  /** The session's newest to-do list, from its newest `plan` frame; absent until one arrives,
+   *  which a session whose runtime keeps no list, or a plugin older than the frame, never sends. */
+  readonly plan?: AgentStreamPlanFrame;
+  /** The subagents the session started, from its newest `subagents` frame. */
+  readonly subagents?: AgentStreamSubagentsFrame;
   /** The highest `seq` applied per message id, per tool call id, and to each of the command,
    *  settings and context slots. `context` and `context-cleared` share one slot. */
   readonly applied: Readonly<Record<string, number>>;
@@ -125,25 +140,24 @@ export function compareMessages(left: StreamOrderKey, right: StreamOrderKey): nu
 
 /** The frame the view applies once its active chain began at `afterSeq`: one that checks out, and
  *  not a message or tool result queued from the chain it replaced, which has a lower sequence. */
-export function liveFrame(
-  frame: unknown,
-  afterSeq = 0
-): Exclude<AgentStreamFrame, { kind: "conversation" }> | undefined {
-  if (!isRenderableFrame(frame)) return undefined;
-  if ((frame.kind === "message" || frame.kind === "tool-result") && frame.seq <= afterSeq) {
+export function liveFrame(frame: unknown, afterSeq = 0): RenderableFrame | undefined {
+  const read = readRenderableFrame(frame);
+  if (read === undefined) return undefined;
+  if ((read.kind === "message" || read.kind === "tool-result") && read.seq <= afterSeq) {
     return undefined;
   }
-  return frame;
+  return read;
 }
 
 export function applyFrame(state: AgentConversation, frame: unknown): AgentConversation {
-  return isRenderableFrame(frame) ? applyRenderableFrame(state, frame) : state;
+  const read = readRenderableFrame(frame);
+  return read === undefined ? state : applyRenderableFrame(state, read);
 }
 
-/** Applies a frame that already passed `isRenderableFrame` at the input boundary. */
+/** Applies a frame that `readRenderableFrame` already read at the input boundary. */
 export function applyRenderableFrame(
   previous: AgentConversation,
-  frame: Exclude<AgentStreamFrame, { kind: "conversation" }>
+  frame: RenderableFrame
 ): AgentConversation {
   if (frame.kind === "conversation-cleared") return clearConversation(previous, frame.seq);
   const state =
@@ -186,6 +200,14 @@ export function applyRenderableFrame(
     if (state.turn !== undefined && state.turn.seq >= frame.seq) return state;
     return { ...state, turn: frame };
   }
+  if (frame.kind === "plan" || frame.kind === "subagents") {
+    // One slot each per session, last-writer-wins by `seq` as the settings are.
+    if ((state.applied[frame.kind] ?? 0) >= frame.seq) return state;
+    const applied = { ...state.applied, [frame.kind]: frame.seq };
+    return frame.kind === "plan"
+      ? { ...state, applied, plan: frame }
+      : { ...state, applied, subagents: frame };
+  }
   if (frame.kind === "context" || frame.kind === "context-cleared") {
     // One slot per session, last-writer-wins by `seq` as the settings and the list are: a reading
     // fills it and a clearing frame empties it, whichever of the two carries the higher `seq`.
@@ -225,8 +247,8 @@ export function applyFrames(
 ): AgentConversation {
   let conversation = state;
   for (const frame of frames) {
-    if (!isRenderableFrame(frame)) continue;
-    conversation = applyRenderableFrame(conversation, frame);
+    const read = readRenderableFrame(frame);
+    if (read !== undefined) conversation = applyRenderableFrame(conversation, read);
   }
   return conversation;
 }
@@ -268,6 +290,8 @@ export function mergeReplay(
   const context = accept("context") ? replay.context : state.context;
   const commands = accept("commands") ? replay.commands : state.commands;
   const settings = accept("settings") ? replay.settings : state.settings;
+  const plan = accept("plan") ? replay.plan : state.plan;
+  const subagents = accept("subagents") ? replay.subagents : state.subagents;
   const turn =
     replay.turn !== undefined && (state.turn === undefined || replay.turn.seq > state.turn.seq)
       ? replay.turn
@@ -275,7 +299,7 @@ export function mergeReplay(
   if (applied === undefined) {
     return turn === undefined || turn === state.turn ? state : { ...state, turn };
   }
-  const { context: _context, ...previous } = state;
+  const { context: _context, plan: _plan, subagents: _subagents, ...previous } = state;
   return {
     ...previous,
     applied,
@@ -291,6 +315,8 @@ export function mergeReplay(
     ...(context === undefined ? {} : { context }),
     ...(settings === undefined ? {} : { settings }),
     ...(turn === undefined ? {} : { turn }),
+    ...(plan === undefined ? {} : { plan }),
+    ...(subagents === undefined ? {} : { subagents }),
   };
 }
 
@@ -305,12 +331,12 @@ export function mergeHistory(
   const known = new Set(state.messages.map((message) => message.id));
   let older = EMPTY_CONVERSATION;
   for (const frame of frames) {
+    const read = readRenderableFrame(frame);
     if (
-      isRenderableFrame(frame) &&
-      ((frame.kind === "message" && !known.has(frame.message.id)) ||
-        (frame.kind === "tool-result" && !Object.hasOwn(state.results, frame.result.toolCallId)))
+      (read?.kind === "message" && !known.has(read.message.id)) ||
+      (read?.kind === "tool-result" && !Object.hasOwn(state.results, read.result.toolCallId))
     ) {
-      older = applyRenderableFrame(older, frame);
+      older = applyRenderableFrame(older, read);
     }
   }
   if (older === EMPTY_CONVERSATION) return state;
@@ -350,12 +376,102 @@ export type StreamMessage = KeyedMessage & { readonly stream: StreamPosition };
 /** The name of the data part a runtime event or an Envoy card becomes (`AgentEventData`). */
 export const AGENT_EVENT_PART = "agent-event";
 
-/** A runtime event or an Envoy card, read once from its frame: the sender heading, the body
- *  under it, and whether that body is a card's fenced block, which draws as code. */
+/** What an event row draws: a message delivered to the agent (an Envoy card, a delivered Dispatch
+ *  message), a runtime notice, or a compaction, whose body is the summary the runtime kept. */
+export type AgentEventKind = "delivered" | "notice" | "compaction";
+
+/** A runtime event or an Envoy card, read once from its frame: what kind of row it draws as, the
+ *  sender heading, the body under it, and whether that body is a card's fenced block, which draws
+ *  as code. */
 export interface AgentEventData {
+  readonly kind: AgentEventKind;
   readonly source: string;
   readonly body: string;
   readonly code: boolean;
+}
+
+/** The name of the data part a message's images become (`AgentImagesData`), after its other
+ *  parts: the bytes of each come through the history request for its cursor. */
+export const AGENT_IMAGES_PART = "agent-images";
+
+export interface AgentImagesData {
+  readonly images: readonly AgentStreamImage[];
+}
+
+/** What a tool call's renderers read, from its part, its result and the conversation's slots: the
+ *  library gets the call with empty `args`, so nothing ever parses its `argsText`. */
+export interface AgentToolArtifact {
+  readonly kind?: AgentStreamToolKind;
+  readonly title?: string;
+  /** The call's status as the view draws it (`callStatus`). */
+  readonly status: AgentStreamToolStatus;
+  readonly startedAt?: number;
+  readonly endedAt?: number;
+  readonly view?: AgentStreamToolCallView;
+  readonly resultView?: AgentStreamToolResultView;
+  /** The result's output; absent until a result arrives. */
+  readonly output?: string;
+  readonly isError: boolean;
+  readonly images?: readonly AgentStreamImage[];
+  /** The subagents the call started, from the conversation's `subagents` slot: those that name
+   *  the call, then those its result lists that name another. */
+  readonly subagents?: readonly AgentStreamSubagent[];
+}
+
+/** The `args` every tool call goes to the library with: assistant-ui parses `argsText` into
+ *  `args` only for a part that has none. */
+const NO_ARGS: Readonly<Record<string, never>> = Object.freeze({});
+
+type ToolCallPart = Extract<AgentStreamMessage["parts"][number], { type: "tool-call" }>;
+
+/** A call's status: its result's, else what its result's error flag says, else `incomplete` once
+ *  its turn ended with no result, else what its part last said, else `pending`. */
+function callStatus(
+  part: ToolCallPart,
+  result: AgentStreamToolResult | undefined,
+  turnEnded: boolean
+): AgentStreamToolStatus {
+  if (result !== undefined) return result.status ?? (result.isError ? "failed" : "completed");
+  if (turnEnded) return "incomplete";
+  return part.status ?? "pending";
+}
+
+function toolArtifact(
+  part: ToolCallPart,
+  result: AgentStreamToolResult | undefined,
+  turnEnded: boolean,
+  subagents: readonly AgentStreamSubagent[] | undefined
+): AgentToolArtifact {
+  return {
+    isError: result?.isError ?? false,
+    status: callStatus(part, result, turnEnded),
+    ...(part.kind === undefined ? {} : { kind: part.kind }),
+    ...(part.title === undefined ? {} : { title: part.title }),
+    ...(part.startedAt === undefined ? {} : { startedAt: part.startedAt }),
+    ...(part.view === undefined ? {} : { view: part.view }),
+    ...(result === undefined ? {} : { output: result.output }),
+    ...(result?.endedAt === undefined ? {} : { endedAt: result.endedAt }),
+    ...(result?.view === undefined ? {} : { resultView: result.view }),
+    ...(result?.images === undefined ? {} : { images: result.images }),
+    ...(subagents === undefined || subagents.length === 0 ? {} : { subagents }),
+  };
+}
+
+/** The subagents of the call `toolCallId`: those that name it, then those `result` lists by id
+ *  that name another call. */
+function callSubagents(
+  toolCallId: string,
+  result: AgentStreamToolResult | undefined,
+  slot: readonly AgentStreamSubagent[] | undefined
+): readonly AgentStreamSubagent[] | undefined {
+  if (slot === undefined) return undefined;
+  const listed = result?.view?.kind === "subagent" ? new Set(result.view.children) : undefined;
+  const own = slot.filter((child) => child.toolCallId === toolCallId);
+  const others =
+    listed === undefined
+      ? []
+      : slot.filter((child) => child.toolCallId !== toolCallId && listed.has(child.id));
+  return others.length === 0 ? own : [...own, ...others];
 }
 
 /** Only a complete backtick fence is presentation on a Pi card. Its contents stay literal. */
@@ -405,6 +521,7 @@ function eventParts(message: AgentStreamMessage): ThreadPart[] | undefined {
     data = {
       body: words.join("\n"),
       code: false,
+      kind: "delivered",
       source: agentStreamDeliveredHeading(message.sender),
     };
   } else {
@@ -413,19 +530,43 @@ function eventParts(message: AgentStreamMessage): ThreadPart[] | undefined {
       const { body, heading } = splitAgentStreamPiCardText(first);
       const fenced = fencedCardWords(body);
       const words = body === "" ? rest : [fenced ?? body, ...rest];
-      data = { body: words.join("\n"), code: fenced !== undefined, source: heading };
+      data = {
+        body: words.join("\n"),
+        code: fenced !== undefined,
+        kind: "delivered",
+        source: heading,
+      };
     } else {
-      data = { body: rest.join("\n"), code: false, source: first || "Conversation event:" };
+      data = {
+        body: rest.join("\n"),
+        code: false,
+        kind: message.eventKind === "compaction" ? "compaction" : "notice",
+        source: first || "Conversation event:",
+      };
     }
   }
   return [{ data, name: AGENT_EVENT_PART, type: "data" }];
 }
 
+/** Whether a person's turn stands after each message: a user message that is no runtime event
+ *  ends the turn before it, so a call there with no result never gets one. */
+function laterTurns(messages: readonly AgentStreamMessage[]): boolean[] {
+  const later = new Array<boolean>(messages.length);
+  let seen = false;
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    later[index] = seen;
+    const message = messages[index];
+    if (message?.role === "user" && !isAgentStreamEventId(message.id)) seen = true;
+  }
+  return later;
+}
+
 /**
- * The conversation as assistant-ui renders it: a tool call carries its own result, and a runtime
- * event or an Envoy card is one `agent-event` data part (`AgentEventData`).
+ * The conversation as assistant-ui renders it: a tool call carries what its renderers read in its
+ * `artifact` (`AgentToolArtifact`), a runtime event or an Envoy card is one `agent-event` data
+ * part (`AgentEventData`), and a message's images are one `agent-images` data part after the rest.
  *
- * A user message emits text or that data part and nothing else. assistant-ui throws on any other
+ * A user message emits text and those data parts and nothing else. assistant-ui throws on any other
  * part type there ("Unsupported user message part type: reasoning"), and that throw happens where
  * the runtime is built — above the thread, so no boundary around the thread can catch it and the
  * composer goes with the transcript. `isRenderableFrame` already drops such a frame; this is the
@@ -433,27 +574,41 @@ function eventParts(message: AgentStreamMessage): ThreadPart[] | undefined {
  * through a frame this build did not know to refuse.
  */
 export function toThreadMessages(
-  state: Pick<AgentConversation, "messages" | "results">
+  state: Pick<AgentConversation, "messages" | "results" | "subagents" | "turn">
 ): StreamMessage[] {
-  return state.messages.map((message) => ({
-    content:
-      eventParts(message) ??
-      message.parts.flatMap<ThreadPart>((part) => {
-        if (part.type === "text") return [{ text: part.text, type: "text" as const }];
-        if (message.role !== "assistant") return [];
-        if (part.type === "reasoning") return [{ text: part.text, type: "reasoning" as const }];
-        const result = state.results[part.toolCallId];
-        return [
-          {
-            argsText: part.argsText,
-            isError: result?.isError ?? false,
-            result: result?.output,
-            toolCallId: part.toolCallId,
-            toolName: part.toolName,
-            type: "tool-call" as const,
-          },
-        ];
-      }),
+  const noTurnRuns = state.turn?.running === false;
+  const later = laterTurns(state.messages);
+  const slot = state.subagents?.subagents;
+  return state.messages.map((message, index) => ({
+    content: [
+      ...(eventParts(message) ??
+        message.parts.flatMap<ThreadPart>((part) => {
+          if (part.type === "text") return [{ text: part.text, type: "text" as const }];
+          if (message.role !== "assistant") return [];
+          if (part.type === "reasoning") return [{ text: part.text, type: "reasoning" as const }];
+          const result = state.results[part.toolCallId];
+          const children = callSubagents(part.toolCallId, result, slot);
+          return [
+            {
+              args: NO_ARGS,
+              argsText: part.argsText,
+              artifact: toolArtifact(part, result, noTurnRuns || later[index] === true, children),
+              toolCallId: part.toolCallId,
+              toolName: part.toolName,
+              type: "tool-call" as const,
+            },
+          ];
+        })),
+      ...(message.images === undefined || message.images.length === 0
+        ? []
+        : [
+            {
+              data: { images: message.images } satisfies AgentImagesData,
+              name: AGENT_IMAGES_PART,
+              type: "data" as const,
+            },
+          ]),
+    ],
     createdAt: new Date(message.at),
     id: message.id,
     role: message.role,
@@ -473,6 +628,21 @@ export function toThreadMessages(
       ? { metadata: dispatchMetadata({ model: message.model }) }
       : {}),
   }));
+}
+
+/** The turn each tool call stands in, by call id: the key (`messageKey`) of the message whose
+ *  part it is. What the pinned bar asks whether a subagent's starting call is loaded. */
+export function callTurns(messages: readonly KeyedMessage[]): ReadonlyMap<string, string> {
+  const turns = new Map<string, string>();
+  for (const message of messages) {
+    if (typeof message.content === "string") continue;
+    for (const part of message.content) {
+      if (part.type === "tool-call" && part.toolCallId !== undefined) {
+        turns.set(part.toolCallId, messageKey(message));
+      }
+    }
+  }
+  return turns;
 }
 
 /**

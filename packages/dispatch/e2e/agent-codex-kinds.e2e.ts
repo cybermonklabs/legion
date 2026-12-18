@@ -16,7 +16,9 @@ import {
   type AgentStreamFrame,
   type AgentStreamMessage,
   type AgentStreamPart,
+  type AgentStreamToolKind,
   type AgentStreamToolResult,
+  type AgentStreamToolStatus,
   DELIVERY_CAPABILITIES,
 } from "@legion/contracts";
 import type { LiveClientFrame, LiveServerFrame } from "../web/src/api/types";
@@ -43,19 +45,53 @@ const FRAMES: readonly AgentStreamFrame[] = JSON.parse(FRAMES_BYTES.toString("ut
  *  negative control runs this file in a checkout of main, whose contracts lack the constant. */
 const EVENT_ID_PREFIX = "e:";
 
-/** What a tool call's card says, word for word: `ToolCall` in
- *  `web/src/features/agent-view/AgentThread.tsx`. */
-const TOOL_DONE = "done";
-const TOOL_RUNNING = "running…";
-const TOOL_FAILED = "failed";
+/** What a tool call's header says, word for word: what each kind of call is called (`KIND_WORDS`
+ *  in `web/src/features/agent-view/parts/tool-parts.tsx`) and each status (`TOOL_STATUS_WORDS` in
+ *  `parts/tool-fallback.tsx`), and what its raw arguments box says of none. */
+const KIND_WORDS: Readonly<Record<AgentStreamToolKind, string>> = {
+  edit: "Edit",
+  execute: "Run",
+  fetch: "Fetch",
+  other: "Tool",
+  plan: "To-do list",
+  question: "Question from the agent",
+  read: "Read",
+  search: "Search",
+  subagent: "Subagents",
+};
+const STATUS_WORDS: Readonly<Record<AgentStreamToolStatus, string>> = {
+  completed: "completed",
+  failed: "failed",
+  in_progress: "in progress",
+  incomplete: "incomplete",
+  pending: "pending",
+};
 const NO_ARGUMENTS = "(no arguments)";
 
-/** A tool call's card, opened: its header (the tool's name and how the call stands), the
- *  arguments it shows, and the output of the result that names the call. */
+/** How long a call ran, as its header prints it: `formatDuration` in
+ *  `web/src/features/agent-view/parts/duration.ts`. */
+function ranFor(durationMs: number): string {
+  const duration = Math.floor(Math.max(durationMs, 0));
+  if (duration < 1000) return `${duration}ms`;
+  if (duration < 60_000) {
+    const seconds = Math.min(Math.round(duration / 100), 599) / 10;
+    return `${Number.isInteger(seconds) ? seconds : seconds.toFixed(1)}s`;
+  }
+  const pad = (value: number) => String(value).padStart(2, "0");
+  const minutes = Math.floor(duration / 60_000);
+  if (minutes < 60) return `${minutes}m ${pad(Math.floor((duration % 60_000) / 1000))}s`;
+  return `${Math.floor(minutes / 60)}h ${pad(minutes % 60)}m`;
+}
+
+/** A tool call, opened: its header (what kind of call it is, its title, its status in words and,
+ *  once it ended, how long it ran), the raw arguments its toggle shows, the output of the result
+ *  that names the call where its result box draws it, and what an execute call printed, which its
+ *  terminal draws instead. */
 interface ToolCard {
   readonly args: string | null;
   readonly header: string;
   readonly output: string | null;
+  readonly printed: string | null;
 }
 
 /** A row of the thread, by the component that draws it (its `data-testid`). An event shows its
@@ -65,6 +101,8 @@ interface ToolCard {
 type Row =
   | {
       readonly body: string | null;
+      /** How the row draws the event (`data-event-kind`): a notice, or a compaction's divider. */
+      readonly eventKind: string | null;
       readonly id: string;
       readonly kind: "agent-message-event";
       readonly source: string;
@@ -96,28 +134,80 @@ function texts(parts: readonly AgentStreamPart[]): string[] {
   return parts.flatMap((part) => (part.type === "text" ? [part.text] : []));
 }
 
+type ToolCallPart = Extract<AgentStreamPart, { type: "tool-call" }>;
+
+/** A call's status as the view reads it: its result's, else what its result's error flag says,
+ *  else `incomplete` once its turn ended with no result, else what its part last said. */
+function callStatus(
+  call: ToolCallPart,
+  result: AgentStreamToolResult | undefined,
+  turnEnded: boolean
+): AgentStreamToolStatus {
+  if (result !== undefined) return result.status ?? (result.isError ? "failed" : "completed");
+  if (turnEnded) return "incomplete";
+  return call.status ?? "pending";
+}
+
+/** Whether the opened call draws its kind's own view where its result box would be: an execute
+ *  call's terminal, an edit's diff unless the edit failed, a to-do list's entries. */
+function drawsOwnView(call: ToolCallPart, result: AgentStreamToolResult | undefined): boolean {
+  switch (call.kind) {
+    case "execute":
+      return true;
+    case "edit":
+      return (
+        result?.isError !== true &&
+        (result?.view?.kind === "edit" ||
+          (call.view?.kind === "edit" && call.view.diff !== undefined))
+      );
+    case "plan":
+      return (
+        result?.view?.kind === "plan" ||
+        (call.view?.kind === "plan" && call.view.plan !== undefined)
+      );
+    default:
+      return false;
+  }
+}
+
 function toolCard(
-  call: Extract<AgentStreamPart, { type: "tool-call" }>,
-  result: AgentStreamToolResult | undefined
+  call: ToolCallPart,
+  result: AgentStreamToolResult | undefined,
+  turnEnded: boolean
 ): ToolCard {
-  const failed = result?.isError === true ? [TOOL_FAILED] : [];
-  const outcome = result === undefined ? TOOL_RUNNING : TOOL_DONE;
+  const status = STATUS_WORDS[callStatus(call, result, turnEnded)];
+  const ran =
+    call.startedAt === undefined || result?.endedAt === undefined
+      ? []
+      : [ranFor(result.endedAt - call.startedAt)];
+  const output = result === undefined || result.output === "" ? null : result.output;
   return {
     args: call.argsText === "" ? NO_ARGUMENTS : call.argsText,
-    header: [call.toolName, ...failed, outcome].join(" "),
-    output: result === undefined || result.output === "" ? null : result.output,
+    header: collapse(
+      [
+        call.kind === undefined ? call.toolName : KIND_WORDS[call.kind],
+        call.title ?? "",
+        status,
+        ...ran,
+      ].join(" ")
+    ),
+    output: drawsOwnView(call, result) ? null : output,
+    // The terminal draws each line of the output, and no empty line after its last newline.
+    printed: call.kind === "execute" && output !== null ? output.replace(/\n$/, "") : null,
   };
 }
 
-/** The row one message must draw as: the model's turn for an assistant message; for a user
- *  message, a runtime event (an `e:` id) under the source heading its first text part carries,
- *  with its later text parts as the body, or else a person's turn. A turn tagged with the
- *  Dispatch message it delivered is a person's turn too: this row stores no Dispatch message, and
- *  cannot, since the host's tags name messages this Dispatch never made, so the page has nothing
- *  to attribute the turn to and draws the streamed turn as it is. Its label names the tag. */
+/** The row one message must draw as: the model's turn for an assistant message, each call as it
+ *  stands once `turnEnded` says whether its turn has ended; for a user message, a runtime event
+ *  (an `e:` id) under the source heading its first text part carries, with its later text parts
+ *  as the body, or else a person's turn. A turn tagged with the Dispatch message it delivered is a
+ *  person's turn too: this row stores no Dispatch message, and cannot, since the host's tags name
+ *  messages this Dispatch never made, so the page has nothing to attribute the turn to and draws
+ *  the streamed turn as it is. Its label names the tag. */
 function expectedOf(
   message: AgentStreamMessage,
-  results: ReadonlyMap<string, AgentStreamToolResult>
+  results: ReadonlyMap<string, AgentStreamToolResult>,
+  turnEnded: boolean
 ): Expected {
   if (message.role === "assistant") {
     const calls = message.parts.flatMap((part) => (part.type === "tool-call" ? [part] : []));
@@ -135,7 +225,7 @@ function expectedOf(
         kind: "agent-message-assistant",
         model: message.model ?? null,
         reasoning,
-        tools: calls.map((call) => toolCard(call, results.get(call.toolCallId))),
+        tools: calls.map((call) => toolCard(call, results.get(call.toolCallId), turnEnded)),
         words: collapse(texts(message.parts).join("\n")),
       },
     };
@@ -150,6 +240,7 @@ function expectedOf(
       label: `${message.id} (an event from ${heading.text})`,
       row: {
         body: body === "" ? null : body,
+        eventKind: message.eventKind === "compaction" ? "compaction" : "notice",
         id: message.id,
         kind: "agent-message-event",
         source: heading.text,
@@ -171,15 +262,27 @@ function expectedOf(
 }
 
 /** The rows the thread must hold once `frames` are in, in order: one per message, where its
- *  first frame put it and as its last frame says, each tool call with the result naming it. */
+ *  first frame put it and as its last frame says, each tool call with the result naming it. A
+ *  person's turn after a message ends the turn that message is in, and the session's report that
+ *  no turn runs ends every one. */
 function expectedRows(frames: readonly AgentStreamFrame[]): Expected[] {
   const messages = new Map<string, AgentStreamMessage>();
   const results = new Map<string, AgentStreamToolResult>();
+  let turnRuns = true;
   for (const frame of frames) {
     if (frame.kind === "message") messages.set(frame.message.id, frame.message);
     if (frame.kind === "tool-result") results.set(frame.result.toolCallId, frame.result);
+    if (frame.kind === "turn") turnRuns = frame.running;
   }
-  return [...messages.values()].map((message) => expectedOf(message, results));
+  const ordered = [...messages.values()];
+  const ended = new Array<boolean>(ordered.length);
+  let personAfter = false;
+  for (let index = ordered.length - 1; index >= 0; index -= 1) {
+    ended[index] = !turnRuns || personAfter;
+    const message = ordered[index];
+    if (message?.role === "user" && !message.id.startsWith(EVENT_ID_PREFIX)) personAfter = true;
+  }
+  return ordered.map((message, index) => expectedOf(message, results, ended[index] === true));
 }
 
 /** The id of the row `frame` changes: its message, or the turn holding the call its result
@@ -215,14 +318,21 @@ function readRows(rows: Locator): Promise<ShownRow[]> {
       if (kind === "agent-message-event") {
         return {
           body: part("agent-event-body")?.textContent ?? null,
+          eventKind: row.dataset.eventKind ?? null,
           id,
           kind,
           source: part("agent-event-source")?.textContent ?? "",
         };
       }
       if (kind === "agent-message-assistant") {
-        // The turn's text parts are the row's children that are none of its marked parts.
-        const words = [...row.children].filter((child) => !child.hasAttribute("data-testid"));
+        // The turn's text parts are the row's children that are none of its marked parts and
+        // hold none of its calls: a call of a kind that runs together with others sits in its
+        // run's box, which is marked only while it holds more than one.
+        const words = [...row.children].filter(
+          (child) =>
+            !child.hasAttribute("data-testid") &&
+            child.querySelector('[data-testid="agent-tool-call"]') === null
+        );
         return {
           id,
           kind,
@@ -232,9 +342,12 @@ function readRows(rows: Locator): Promise<ShownRow[]> {
             collapse(reasoning.querySelector<HTMLElement>(".dispatch-markdown")?.innerText ?? "")
           ),
           tools: parts("agent-tool-call").map((card) => ({
-            args: card.querySelector("pre:not([data-testid])")?.textContent ?? null,
-            header: collapse(card.querySelector("button")?.innerText ?? ""),
+            args: card.querySelector('[data-slot="tool-fallback-args"] pre')?.textContent ?? null,
+            header: collapse(
+              card.querySelector<HTMLElement>('[data-testid="agent-tool-header"]')?.innerText ?? ""
+            ),
             output: card.querySelector('[data-testid="agent-tool-result"]')?.textContent ?? null,
+            printed: card.querySelector('[data-testid="agent-terminal"] pre')?.textContent ?? null,
           })),
           words: collapse(words.map((child) => (child as HTMLElement).innerText).join("\n")),
         };
@@ -251,14 +364,26 @@ function rowIds(rows: Locator): Promise<string[]> {
   );
 }
 
-/** Opens what the rows in `rows` fold away, as a reader does: an event's body past its preview,
- *  a settled turn's reasoning and each tool call's arguments and result. Called once the rows are
- *  drawn, since a row draws its controls in the render that draws it, and counted once two reads
- *  agree. `what` names the rows, for the failure. */
+/** The most folds one inside another that a row holds: a run of calls, a call, and its raw
+ *  arguments or its terminal's lines past the first twenty. */
+const FOLD_DEPTH = 3;
+
+/** Opens what the rows in `rows` fold away, as a reader does: an event's body past its preview, a
+ *  compaction's summary, a settled turn's reasoning, each run of calls and each call, and what an
+ *  opened call folds in turn, its raw arguments and its terminal's lines. Called once the rows are
+ *  drawn, since a row draws its controls in the render that draws it. Each pass presses the folds
+ *  closed once two reads agree on how many there are, and the next pass presses those an opened
+ *  fold drew. `what` names the rows, for the failure. */
 async function openFolds(rows: Locator, what: string): Promise<void> {
   const closed = rows.locator('button[aria-expanded="false"]');
-  const folds = await settledValue(`${what}: its closed folds`, () => closed.count());
-  for (let left = folds; left > 0; left -= 1) await closed.first().click();
+  for (let pass = 0; ; pass += 1) {
+    const folds = await settledValue(`${what}: its closed folds`, () => closed.count());
+    if (folds === 0) return;
+    if (pass === FOLD_DEPTH) {
+      throw new Error(`${what}: ${folds} folds are still closed after ${pass} passes`);
+    }
+    for (let left = folds; left > 0; left -= 1) await closed.first().click();
+  }
 }
 
 const softly = expect.configure({ soft: true });

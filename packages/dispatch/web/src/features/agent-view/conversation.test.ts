@@ -268,9 +268,9 @@ describe("the live conversation", () => {
       const state = applyFrames(EMPTY_CONVERSATION, frames);
       expect(toThreadMessages(state)[0]?.content).toEqual([
         {
+          args: {},
           argsText: "{}",
-          isError: true,
-          result: "nope",
+          artifact: { isError: true, output: "nope", status: "failed" },
           toolCallId: "c1",
           toolName: "bash",
           type: "tool-call",
@@ -315,7 +315,7 @@ describe("a settled message in the thread", () => {
 });
 
 describe("a frame this build cannot render", () => {
-  test("is dropped rather than taken to assistant-ui", () => {
+  test("is dropped rather than taken to assistant-ui, and a part it cannot render is dropped alone", () => {
     // Every one of these throws inside assistant-ui's own conversion, which takes the whole
     // page to the route's error screen — on every load, because the session's replay serves
     // the same frame again.
@@ -329,24 +329,6 @@ describe("a frame this build cannot render", () => {
       },
       {
         kind: "message",
-        message: {
-          at: 20,
-          id: "u20",
-          parts: [{ argsText: "{}", toolCallId: "c", toolName: "bash", type: "tool-call" }],
-          role: "user",
-          streaming: false,
-        },
-        seq: 3,
-        v: 1,
-      },
-      {
-        kind: "message",
-        message: { at: 30, id: "a30", parts: [{ type: "video" }], role: "assistant" },
-        seq: 4,
-        v: 1,
-      },
-      {
-        kind: "message",
         message: { at: 40, id: "a40", parts: [], role: "assistant" },
         seq: 5,
         v: 2,
@@ -355,6 +337,43 @@ describe("a frame this build cannot render", () => {
     const state = applyFrames(EMPTY_CONVERSATION, bad);
     expect(state.messages).toEqual([]);
     expect(() => toThreadMessages(state)).not.toThrow();
+
+    // A tool call on a user message and a part of a type this build does not know are dropped,
+    // and each message keeps the rest.
+    const parts = applyFrames(state, [
+      {
+        kind: "message",
+        message: {
+          at: 20,
+          id: "u20",
+          parts: [
+            { argsText: "{}", toolCallId: "c", toolName: "bash", type: "tool-call" },
+            { text: "run it", type: "text" },
+          ],
+          role: "user",
+          streaming: false,
+        },
+        seq: 3,
+        v: 1,
+      },
+      {
+        kind: "message",
+        message: {
+          at: 30,
+          id: "a30",
+          parts: [{ type: "video" }],
+          role: "assistant",
+          streaming: false,
+        },
+        seq: 4,
+        v: 1,
+      },
+    ]);
+    expect(parts.messages.map((message) => [message.id, message.parts])).toEqual([
+      ["u20", [{ text: "run it", type: "text" }]],
+      ["a30", []],
+    ]);
+    expect(() => toThreadMessages(parts)).not.toThrow();
 
     // A good frame still applies after them.
     const good = applyFrames(state, [message(9, "a90", 90, "fine", false)]);
@@ -393,7 +412,12 @@ describe("a runtime event or an Envoy card in the thread", () => {
     expect(row?.role).toBe("user");
     expect(row?.content).toEqual([
       {
-        data: { body: "First line\nSecond line", code: false, source: "Oh My Pi hook:" },
+        data: {
+          body: "First line\nSecond line",
+          code: false,
+          kind: "notice",
+          source: "Oh My Pi hook:",
+        },
         name: "agent-event",
         type: "data",
       },
@@ -406,7 +430,12 @@ describe("a runtime event or an Envoy card in the thread", () => {
     ]);
     expect(toThreadMessages(state)[0]?.content).toEqual([
       {
-        data: { body: "from: Planner", code: true, source: "Envoy message from Planner:" },
+        data: {
+          body: "from: Planner",
+          code: true,
+          kind: "delivered",
+          source: "Envoy message from Planner:",
+        },
         name: "agent-event",
         type: "data",
       },
@@ -417,7 +446,7 @@ describe("a runtime event or an Envoy card in the thread", () => {
     const state = applyFrames(EMPTY_CONVERSATION, [userMessage(1, "e:omp:quiet", "", "Body")]);
     expect(toThreadMessages(state)[0]?.content).toEqual([
       {
-        data: { body: "Body", code: false, source: "Conversation event:" },
+        data: { body: "Body", code: false, kind: "notice", source: "Conversation event:" },
         name: "agent-event",
         type: "data",
       },
@@ -541,7 +570,12 @@ describe("a user message a Dispatch message became", () => {
         const [row] = toThreadMessages(state);
         expect(row?.content).toEqual([
           {
-            data: { body: `${body}\n${note}\n[image]`, code: false, source: heading },
+            data: {
+              body: `${body}\n${note}\n[image]`,
+              code: false,
+              kind: "delivered",
+              source: heading,
+            },
             name: "agent-event",
             type: "data",
           },
@@ -561,7 +595,12 @@ describe("a user message a Dispatch message became", () => {
     });
     expect(toThreadMessages(state)[0]?.content).toEqual([
       {
-        data: { body: "note: n", code: false, source: "Envoy message from bob:" },
+        data: {
+          body: "note: n",
+          code: false,
+          kind: "delivered",
+          source: "Envoy message from bob:",
+        },
         name: "agent-event",
         type: "data",
       },
@@ -577,7 +616,12 @@ describe("a user message a Dispatch message became", () => {
     expect(dispatchTurns(state).size).toBe(0);
     expect(toThreadMessages(state)[0]?.content).toEqual([
       {
-        data: { body: "Ship it.\nnote: n", code: false, source: "Envoy message from bob:" },
+        data: {
+          body: "Ship it.\nnote: n",
+          code: false,
+          kind: "delivered",
+          source: "Envoy message from bob:",
+        },
         name: "agent-event",
         type: "data",
       },
@@ -612,7 +656,11 @@ describe("a user message a Dispatch message became", () => {
     expect(matchTurnBody(turn, words)).toBe(true);
     expect(matchTurnBody({ ...turn, text: "x".repeat(DISPATCH_EVENT_BODY_MAX) }, words)).toBe(true);
     expect(toThreadMessages(state)[0]?.content).toEqual([
-      { data: { body: words, code: false, source: heading }, name: "agent-event", type: "data" },
+      {
+        data: { body: words, code: false, kind: "delivered", source: heading },
+        name: "agent-event",
+        type: "data",
+      },
     ]);
     expect(performance.now() - started).toBeLessThan(1_000);
   });
@@ -1310,5 +1358,291 @@ describe("what the header shows of the session's settings", () => {
       thinkingPicker: true,
     });
     expect(currentModel(state)).toBe("anthropic/old-model");
+  });
+});
+
+// A publisher newer than this build can add a part type, a tool kind or a view shape: the build
+// keeps the message and everything it knows of it.
+describe("what a newer publisher sends", () => {
+  const call = (fields: Record<string, unknown>) => ({
+    kind: "message",
+    message: {
+      at: 10,
+      id: "a10",
+      parts: [
+        { text: "Reading it now.", type: "text" },
+        {
+          argsText: '{"path":"a.txt"}',
+          toolCallId: "c1",
+          toolName: "read",
+          type: "tool-call",
+          ...fields,
+        },
+      ],
+      role: "assistant",
+      streaming: false,
+    },
+    seq: 2,
+    v: 1,
+  });
+
+  test("a part of a type this build does not know is dropped and the message kept", () => {
+    const frame = call({});
+    frame.message.parts.push({ type: "hologram" } as never);
+    const state = applyFrames(EMPTY_CONVERSATION, [frame]);
+    expect(state.messages.map((message) => message.parts.map((part) => part.type))).toEqual([
+      ["text", "tool-call"],
+    ]);
+  });
+
+  test("a call's optional field that does not check out is dropped alone", () => {
+    const state = applyFrames(EMPTY_CONVERSATION, [
+      call({
+        kind: "teleport",
+        status: "in_progress",
+        title: "Reading a.txt",
+        view: { kind: "read", path: 7 },
+      }),
+    ]);
+    const part = state.messages[0]?.parts[1];
+    expect(part).toEqual({
+      argsText: '{"path":"a.txt"}',
+      status: "in_progress",
+      title: "Reading a.txt",
+      toolCallId: "c1",
+      toolName: "read",
+      type: "tool-call",
+    });
+  });
+
+  test("the newest plan and subagents frames fill their slots, and a malformed one is dropped", () => {
+    const plan = (seq: number, content: string): unknown => ({
+      kind: "plan",
+      plan: { entries: [{ content, status: "in_progress" }] },
+      seq,
+      v: 1,
+    });
+    const subagents = (seq: number, state: string): unknown => ({
+      kind: "subagents",
+      seq,
+      subagents: [{ id: "ChronicPerch", state, title: "Print the date", toolCallId: "t1" }],
+      v: 1,
+    });
+    let state = applyFrames(EMPTY_CONVERSATION, [plan(3, "read a.txt"), subagents(4, "running")]);
+    state = applyFrames(state, [plan(2, "older"), subagents(5, "lost")]);
+    expect(state.plan?.plan.entries.map((entry) => entry.content)).toEqual(["read a.txt"]);
+    expect(state.subagents?.subagents.map((child) => child.state)).toEqual(["running"]);
+    const replayed = mergeReplay(EMPTY_CONVERSATION, [
+      plan(6, "report"),
+      subagents(7, "completed"),
+    ]);
+    expect(replayed.plan?.seq).toBe(6);
+    expect(replayed.subagents?.subagents[0]?.state).toBe("completed");
+  });
+});
+
+// A call goes to assistant-ui with empty arguments, so the library never parses its `argsText`,
+// and with what its renderers read in its `artifact`: its frames' structured fields, and the
+// status the view draws.
+describe("a tool call as the thread hands it to its renderers", () => {
+  const call = (seq: number, id: string, at: number, fields: Record<string, unknown> = {}) =>
+    ({
+      kind: "message",
+      message: {
+        at,
+        id,
+        parts: [
+          {
+            argsText: '{\n  "path": "a.txt"\n}',
+            toolCallId: `${id}-call`,
+            toolName: "read",
+            type: "tool-call",
+            ...fields,
+          },
+        ],
+        role: "assistant",
+        streaming: false,
+      },
+      seq,
+      v: 1,
+    }) as AgentStreamFrame;
+  const person = (seq: number, id: string, at: number): AgentStreamFrame => ({
+    kind: "message",
+    message: { at, id, parts: [{ text: "Stop.", type: "text" }], role: "user", streaming: false },
+    seq,
+    v: 1,
+  });
+  const artifactOf = (state: Parameters<typeof toThreadMessages>[0], id: string) => {
+    for (const message of toThreadMessages(state)) {
+      if (typeof message.content === "string") continue;
+      for (const part of message.content) {
+        if (part.type === "tool-call" && part.toolCallId === id) return part.artifact;
+      }
+    }
+    return undefined;
+  };
+
+  test("its args are one frozen empty object, and its artifact holds the part's and the result's fields", () => {
+    const view = { kind: "read", path: "a.txt" } as const;
+    const state = applyFrames(EMPTY_CONVERSATION, [
+      call(1, "a10", 10, {
+        kind: "read",
+        startedAt: 5,
+        status: "in_progress",
+        title: "Reading",
+        view,
+      }),
+      {
+        kind: "tool-result",
+        result: {
+          at: 20,
+          endedAt: 9,
+          isError: false,
+          output: "hello",
+          status: "completed",
+          toolCallId: "a10-call",
+          toolName: "read",
+        },
+        seq: 2,
+        v: 1,
+      },
+    ]);
+    const [message] = toThreadMessages(state);
+    const part = typeof message?.content === "string" ? undefined : message?.content[0];
+    if (part?.type !== "tool-call") throw new Error("the turn holds no tool call");
+    expect(part.args).toEqual({});
+    expect(Object.isFrozen(part.args)).toBe(true);
+    expect(part.artifact).toEqual({
+      endedAt: 9,
+      isError: false,
+      kind: "read",
+      output: "hello",
+      startedAt: 5,
+      status: "completed",
+      title: "Reading",
+      view,
+    });
+  });
+
+  test("a call with no result is incomplete once its turn ended, and otherwise as its part says", () => {
+    const frames = [
+      call(1, "a10", 10, { status: "in_progress" }),
+      person(2, "u20", 20),
+      call(3, "a30", 30, { status: "in_progress" }),
+      call(4, "a40", 40),
+    ];
+    const running = applyFrames(EMPTY_CONVERSATION, frames);
+    expect(artifactOf(running, "a10-call")).toMatchObject({ status: "incomplete" });
+    expect(artifactOf(running, "a30-call")).toMatchObject({ status: "in_progress" });
+    expect(artifactOf(running, "a40-call")).toMatchObject({ status: "pending" });
+
+    const ended = applyFrames(running, [
+      {
+        kind: "turn",
+        reason: "No turn is running.",
+        running: false,
+        seq: 5,
+        stoppable: false,
+        v: 1,
+      },
+    ]);
+    for (const id of ["a10-call", "a30-call", "a40-call"]) {
+      expect(artifactOf(ended, id)).toMatchObject({ status: "incomplete" });
+    }
+  });
+
+  test("a runtime event after a call does not end its turn", () => {
+    const state = applyFrames(EMPTY_CONVERSATION, [
+      call(1, "a10", 10, { status: "in_progress" }),
+      userMessage(2, "e:omp:hook", "Oh My Pi hook:", "Formatted."),
+    ]);
+    expect(artifactOf(state, "a10-call")).toMatchObject({ status: "in_progress" });
+  });
+
+  test("a result's status wins, and with none its error flag says completed or failed", () => {
+    const result = (seq: number, id: string, fields: Record<string, unknown>) => ({
+      kind: "tool-result",
+      result: { at: 50, isError: false, output: "", toolCallId: id, toolName: "read", ...fields },
+      seq,
+      v: 1,
+    });
+    const state = applyFrames(EMPTY_CONVERSATION, [
+      call(1, "a10", 10),
+      call(2, "a20", 20),
+      call(3, "a30", 30),
+      result(4, "a10-call", { isError: true }),
+      result(5, "a20-call", {}),
+      result(6, "a30-call", { status: "incomplete" }),
+    ]);
+    expect(artifactOf(state, "a10-call")).toMatchObject({ isError: true, status: "failed" });
+    expect(artifactOf(state, "a20-call")).toMatchObject({ status: "completed" });
+    expect(artifactOf(state, "a30-call")).toMatchObject({ status: "incomplete" });
+  });
+
+  test("a call's subagents are those the slot names for it, then those its result lists", () => {
+    const child = (id: string, toolCallId: string) => ({
+      id,
+      state: "running",
+      title: id,
+      toolCallId,
+    });
+    const state = applyFrames(EMPTY_CONVERSATION, [
+      call(1, "a10", 10, { kind: "subagent" }),
+      call(2, "a20", 20, { kind: "subagent" }),
+      {
+        kind: "tool-result",
+        result: {
+          at: 30,
+          isError: false,
+          output: "Spawned",
+          toolCallId: "a10-call",
+          toolName: "task",
+          view: { children: ["listed"], kind: "subagent" },
+        },
+        seq: 3,
+        v: 1,
+      },
+      {
+        kind: "subagents",
+        seq: 4,
+        subagents: [child("own", "a10-call"), child("other", "a20-call"), child("listed", "gone")],
+        v: 1,
+      },
+    ]);
+    const ids = (id: string): string[] | undefined =>
+      artifactOf(state, id)?.subagents?.map((subagent: { id: string }) => subagent.id);
+    expect(ids("a10-call")).toEqual(["own", "listed"]);
+    expect(ids("a20-call")).toEqual(["other"]);
+  });
+
+  test("a runtime event of the compaction kind is a compaction row, and every other one a notice", () => {
+    const compaction = {
+      ...userMessage(1, "e:omp:compaction", "Oh My Pi compaction summary:", "Ten letters."),
+    };
+    const state = applyFrames(EMPTY_CONVERSATION, [
+      { ...compaction, message: { ...compaction.message, eventKind: "compaction" } },
+      userMessage(2, "e:omp:notice", "Oh My Pi hook:", "Formatted."),
+    ]);
+    expect(toThreadMessages(state).map((message) => message.content)).toEqual([
+      [
+        {
+          data: {
+            body: "Ten letters.",
+            code: false,
+            kind: "compaction",
+            source: "Oh My Pi compaction summary:",
+          },
+          name: "agent-event",
+          type: "data",
+        },
+      ],
+      [
+        {
+          data: { body: "Formatted.", code: false, kind: "notice", source: "Oh My Pi hook:" },
+          name: "agent-event",
+          type: "data",
+        },
+      ],
+    ]);
   });
 });

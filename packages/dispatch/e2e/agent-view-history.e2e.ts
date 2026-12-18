@@ -136,7 +136,7 @@ test("earlier turns load one page at a time and stay on screen after a smaller r
     const load = thread.getByRole("button", { name: "Load earlier turns" });
     const line = thread.getByText("Earlier turns are available.");
     const jump = view.getByTestId("jump-to-latest");
-    const tool = thread.getByTestId("agent-tool-call").getByRole("button");
+    const tool = thread.getByTestId("agent-tool-call").getByTestId("agent-tool-header");
     await expect(line).toBeVisible();
     await expect(turns).toHaveCount(2);
     await tool.click();
@@ -458,7 +458,7 @@ test("a live branch notice replaces the transcript and its cursor without losing
     await expect(oldTurn).toBeVisible();
     await load.click();
     await expect(oldPage).toBeVisible();
-    const tool = thread.getByTestId("agent-tool-call").getByRole("button");
+    const tool = thread.getByTestId("agent-tool-call").getByTestId("agent-tool-header");
     await tool.click();
     await expect(thread.getByTestId("agent-tool-result")).toHaveText("The live tool result.");
 

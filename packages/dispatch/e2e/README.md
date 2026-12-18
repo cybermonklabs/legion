@@ -2258,8 +2258,10 @@ tolerance are as before.
 
 `visualProjects`:
 The containerised visual review: one row per page of `e2e/review-routes.ts`'s shot set, each
-comparing that page against a committed baseline in light and in dark, and the pages a phone
-width rearranges once more in that viewport (e2e/visual.e2e.ts).
+comparing that page against a committed baseline in light and in dark, the pages a phone width
+rearranges once more in that viewport, and the live view's parts page, a session's replay that
+holds every part (`e2e/agent-view-parts.frames.ts`), shot in each state of its last turn in a
+390 px pane and on a phone (e2e/visual.e2e.ts).
 Both projects run that one spec and split its rows by the ` @phone` tag its phone rows carry,
 the tag the suite already selects phone rows by (`phoneTagged` in `e2e/playwright.config.ts`): `visual-phone` greps
 it and `visual` inverts it, so every row runs under exactly one project and reads the

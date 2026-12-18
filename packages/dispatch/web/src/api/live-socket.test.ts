@@ -1,6 +1,7 @@
 import * as bunTest from "bun:test";
 import { afterEach, beforeEach, expect, jest, spyOn, test } from "bun:test";
 import type { AgentStreamFrame } from "@legion/contracts";
+import { AGENT_STREAM_STATE_FRAMES } from "@legion/contracts/agent-stream-tools";
 import { LIVE_SOCKET_MAX_AGE_CLOSE } from "@legion/contracts/dispatch-api-constants";
 import { LIVE_SOCKET_BUILD_RETIRED_CLOSE } from "@legion/contracts/dispatch-api-limits";
 import { QueryClient, QueryClientProvider, QueryObserver } from "@tanstack/react-query";
@@ -143,6 +144,12 @@ function merged(sub: string, seq = "41"): DeliveryLiveDelta {
 
 const SESSION_A = "11111111-1111-4111-8111-111111111111";
 const SESSION_B = "22222222-2222-4222-8222-222222222222";
+// What the page sends for an agent view: the session and the state frames it reads.
+const subscribedAgentView = (session_id: string) => ({
+  frames: AGENT_STREAM_STATE_FRAMES,
+  kind: "agent" as const,
+  session_id,
+});
 
 let sockets: FakeLiveSockets;
 let queryClient: QueryClient;
@@ -901,7 +908,7 @@ test("a 4001 reopens at once, keeps state open and resubscribes every kind", asy
     expect(again.subscribed("agent")).toEqual({
       type: "subscribe",
       sub: agentSub,
-      view: { kind: "agent", session_id: SESSION_A },
+      view: subscribedAgentView(SESSION_A),
     });
     expect(again.subscribes()).toHaveLength(3);
     startFeed(again, "7");
@@ -1153,7 +1160,7 @@ test("an ended frame resubscribes only its subscription", async () => {
 
     socket.receive({ type: "ended", sub: agentSub, reason: "dropped" });
     expect(socket.subscribes().slice(before + 1)).toEqual([
-      { type: "subscribe", sub: agentSub, view: { kind: "agent", session_id: SESSION_A } },
+      { type: "subscribe", sub: agentSub, view: subscribedAgentView(SESSION_A) },
     ]);
     // The socket itself stays: nothing reconnected, and no other subscription was sent again.
     expect(sockets.sockets).toHaveLength(1);
@@ -1191,9 +1198,9 @@ test("an agent view's ended frame calls onEnded before its subscribe is sent aga
       ["dropped", 2],
     ]);
     expect(socket.subscribes().filter((frame) => frame.view.kind === "agent")).toEqual([
-      { type: "subscribe", sub: agentSub, view: { kind: "agent", session_id: SESSION_A } },
-      { type: "subscribe", sub: agentSub, view: { kind: "agent", session_id: SESSION_A } },
-      { type: "subscribe", sub: agentSub, view: { kind: "agent", session_id: SESSION_A } },
+      { type: "subscribe", sub: agentSub, view: subscribedAgentView(SESSION_A) },
+      { type: "subscribe", sub: agentSub, view: subscribedAgentView(SESSION_A) },
+      { type: "subscribe", sub: agentSub, view: subscribedAgentView(SESSION_A) },
     ]);
   } finally {
     stopAgent();
@@ -1325,8 +1332,8 @@ test("one socket carries a delivery view, the event feed and two agent views", a
       expect.arrayContaining([
         view,
         { kind: "events" },
-        { kind: "agent", session_id: SESSION_A },
-        { kind: "agent", session_id: SESSION_B },
+        subscribedAgentView(SESSION_A),
+        subscribedAgentView(SESSION_B),
       ])
     );
     expect(new Set(frames.map((frame) => frame.sub)).size).toBe(4);

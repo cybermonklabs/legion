@@ -4,6 +4,11 @@ import {
   type AgentStreamConversationFrame,
   type AgentStreamReplayNeededFrame,
 } from "@legion/contracts/agent-stream";
+import {
+  AGENT_STREAM_IMAGE_SHOWN_MAX_BYTES,
+  type AgentStreamImage,
+  type AgentStreamImagePiece,
+} from "@legion/contracts/agent-stream-tools";
 import { useQueryClient } from "@tanstack/react-query";
 import {
   useCallback,
@@ -42,7 +47,7 @@ import {
   liveFrame,
   resetStreamedTurns,
 } from "./conversation";
-import { isRenderableFrame } from "./renderable-frame";
+import { readRenderableFrame } from "./renderable-frame";
 
 /** Where the view's connection to the session stands. `not-answering` is the relay saying nobody
  *  answers on the session's control subject (`responding === false`). */
@@ -272,10 +277,11 @@ export function useAgentStream(sessionID: string): AgentStreamState {
           // The IDs this replay's own frames supply, not the frames that arrive with it.
           const replayedIds = new Set<string>();
           for (const frame of frames) {
-            if (!isRenderableFrame(frame)) continue;
+            const read = readRenderableFrame(frame);
+            if (read === undefined) continue;
             // Timing sees every valid snapshot, even when the reducer keeps a different one.
-            observeReplay?.(frame);
-            if (frame.kind === "message") replayedIds.add(frame.message.id);
+            observeReplay?.(read);
+            if (read.kind === "message") replayedIds.add(read.message.id);
           }
           const boundary = next !== undefined && observeConversation(next) ? next.seq : undefined;
           let freshRecovery = false;
@@ -593,4 +599,80 @@ export function useAgentStream(sessionID: string): AgentStreamState {
     responding: heard.responding,
     status,
   };
+}
+
+function isImagePiece(value: unknown, sessionID: string): value is AgentStreamImagePiece {
+  if (typeof value !== "object" || value === null) return false;
+  const piece = value as Partial<AgentStreamImagePiece>;
+  return (
+    piece.v === AGENT_STREAM_PROTOCOL &&
+    piece.kind === "image" &&
+    piece.session_id === sessionID &&
+    typeof piece.data === "string" &&
+    (piece.next === undefined || (typeof piece.next === "string" && piece.next !== ""))
+  );
+}
+
+function base64Bytes(data: string): Uint8Array<ArrayBuffer> {
+  const binary = atob(data);
+  const bytes = new Uint8Array(binary.length);
+  for (let index = 0; index < binary.length; index += 1) bytes[index] = binary.charCodeAt(index);
+  return bytes;
+}
+
+/**
+ * The bytes of an image a message or a result holds, joined from the pieces the session answers
+ * on the history request for the image's cursor, each naming the cursor of the next. The bytes
+ * stay off the stream, so this is the one read of them. It refuses a piece of another session or
+ * shape, a cursor given twice, and bytes past what the view shows.
+ */
+export async function readAgentStreamImage(
+  sessionID: string,
+  image: AgentStreamImage,
+  signal: AbortSignal
+): Promise<Blob> {
+  const pieces: Uint8Array<ArrayBuffer>[] = [];
+  const read = new Set<string>();
+  let size = 0;
+  let cursor: string | undefined = image.cursor;
+  while (cursor !== undefined) {
+    if (read.has(cursor)) throw new Error("An image's pieces name a cursor twice");
+    read.add(cursor);
+    const piece: unknown = await api.getAgentStreamHistory(sessionID, cursor, signal);
+    if (!isImagePiece(piece, sessionID)) throw new Error("Invalid agent image piece");
+    const bytes = base64Bytes(piece.data);
+    size += bytes.length;
+    if (size > AGENT_STREAM_IMAGE_SHOWN_MAX_BYTES) throw new Error("An image past its shown size");
+    pieces.push(bytes);
+    cursor = piece.next;
+  }
+  return new Blob(pieces, { type: image.mimeType });
+}
+
+/** One page of a subagent's own rows, oldest first, and the cursor of the page before it. */
+export interface AgentTranscriptPage {
+  readonly frames: readonly unknown[];
+  readonly earlier: string | undefined;
+}
+
+/** A page of a subagent's transcript, read with the history request for a cursor its entry
+ *  (`AgentStreamSubagent.transcript`) or an earlier page gave: the session answers with the
+ *  child's rows from its runtime's record of the child, and Dispatch keeps none of them. */
+export async function readAgentStreamTranscriptPage(
+  sessionID: string,
+  cursor: string,
+  signal: AbortSignal
+): Promise<AgentTranscriptPage> {
+  const page: unknown = await api.getAgentStreamHistory(sessionID, cursor, signal);
+  if (typeof page !== "object" || page === null) throw new Error("Invalid agent history page");
+  const { earlier, frames, kind, session_id, v } = page as Record<string, unknown>;
+  if (
+    v !== AGENT_STREAM_PROTOCOL ||
+    kind !== "history" ||
+    session_id !== sessionID ||
+    !Array.isArray(frames)
+  ) {
+    throw new Error("Invalid agent history page");
+  }
+  return { earlier: readHistoryCursor(earlier) ?? undefined, frames };
 }

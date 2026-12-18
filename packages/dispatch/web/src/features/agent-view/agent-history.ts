@@ -8,7 +8,7 @@ import {
   resetStreamedTurns,
   transcriptKey,
 } from "./conversation";
-import { isRenderableFrame } from "./renderable-frame";
+import { readRenderableFrame } from "./renderable-frame";
 
 interface GapBounds {
   readonly older: AgentStreamMessage;
@@ -308,8 +308,9 @@ function recordCoverage(
   let newest: AgentStreamMessage | undefined;
   let ids: Set<string> | undefined;
   let lastResultAt: number | undefined;
-  for (const frame of frames) {
-    if (!isRenderableFrame(frame)) {
+  for (const value of frames) {
+    const frame = readRenderableFrame(value);
+    if (frame === undefined) {
       // Do not infer an edge across an unreadable record.
       complete = false;
       previous = undefined;
