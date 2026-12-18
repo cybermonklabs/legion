@@ -766,8 +766,8 @@ func wtobOnRoutes(c *identifierWToBCase, routes []identifierWToBRouteKey) bool {
 // (api/write_recipients.go:265-293): per event, its routed sessions (the agent subjects of its
 // published_destinations, outbox/write_recipients.go:102), its recorded attempts, then its person
 // inbox. It names the captured pattern the value is. extended admits the routed-session,
-// person-inbox, attempted-session and fresh unknown-audience patterns, which extend only WB-1,
-// WB-6f and the private recipients header of a kept 204 that W refused.
+// person-inbox, attempted-session, attempted-role and fresh unknown-audience patterns, which
+// extend only WB-1, WB-6f and the private recipients header of a kept 204 that W refused.
 func wtobContractWant(c *identifierWToBCase, extended bool) (expectedWriteRecipients, string, error) {
 	if want, ok := wtobFixtureRecipients(c); ok {
 		pattern, err := wtobContractPattern(c, want, extended)
@@ -969,14 +969,41 @@ func wtobDirectMessage(want expectedWriteRecipients) bool {
 		a.State == "sent" && !a.Kept && a.Attempt == 1 && a.Delivery == "steer"
 }
 
+// wtobRoleRetryAnswers are the R4 answers that recorded the attempted-role pattern, each a fresh
+// Retry (POST /api/v2/messages/{id}/deliveries) of a role message whose aged attempt it settled.
+var wtobRoleRetryAnswers = []string{"aged_retry", "rnk_bare_retry", "rnk_pref_retry"}
+
+// wtobAttemptedRole is the attempted-role pattern, which only the answers wtobRoleRetryAnswers
+// names carry; every other role item is outside the contract. B builds a message's item from its
+// delivery row (messages m join message_deliveries d, api/write_recipients.go:367-405 at B): the
+// role from the attempt's role: target and the item's session from the attempt (:393-396), item_id
+// the message, which is the one the Retry's path names, and kept exactly when the attempt is
+// queued. The recorded shape is one failed aside attempt 1 held by the role's session, beside the
+// Retry's one event.
+func wtobAttemptedRole(c *identifierWToBCase, want expectedWriteRecipients) bool {
+	if !slices.Contains(wtobRoleRetryAnswers, c.Answer) || !identifierWToBRoute(c, http.MethodPost, "/api/v2/messages/{id}/deliveries") ||
+		!want.Known || len(want.Items) != 1 || len(want.EventIDs) != 1 {
+		return false
+	}
+	item := want.Items[0]
+	if item.Kind != "role" || item.State != "attempted" || item.SessionID == nil || len(item.Attempts) != 1 {
+		return false
+	}
+	a := item.Attempts[0]
+	role, isRole := strings.CutPrefix(a.Target, "role:")
+	return isRole && role == item.ID && a.ItemID != "" && a.ItemID == wtobPathSegment(c, 1) &&
+		a.SessionID != nil && *a.SessionID == *item.SessionID &&
+		a.State == "failed" && !a.Kept && a.Attempt == 1 && a.Delivery == "aside"
+}
+
 // wtobContractPattern is the captured pattern of the positive value contract that want is, or an
 // error: a value outside them does not pass because it fits the schema. Without extended only the
 // empty audience, the known event, the subscriber and the direct message count. The extended
 // patterns are the ones list v2 permits: one routed session, one person inbox, one attempted
-// session, or a routed session then one person inbox; a fresh write's unknown audience without
-// events, or an ask rewrite's with its one event and one person inbox. Values B's source gives
-// beyond them, several person inboxes or attempted sessions and other unknown audiences, are gaps
-// (errWtobGap).
+// session, or a routed session then one person inbox; one attempted role on the Retry answers that
+// recorded it (wtobAttemptedRole); a fresh write's unknown audience without events, or an ask
+// rewrite's with its one event and one person inbox. Values B's source gives beyond them, several
+// person inboxes or attempted sessions and other unknown audiences, are gaps (errWtobGap).
 func wtobContractPattern(c *identifierWToBCase, want expectedWriteRecipients, extended bool) (string, error) {
 	items := want.Items
 	if !want.Known {
@@ -1009,6 +1036,8 @@ func wtobContractPattern(c *identifierWToBCase, want expectedWriteRecipients, ex
 		return "person inbox", nil
 	case len(items) == 1 && wtobAttemptedItem(items[0]):
 		return "attempted session", nil
+	case wtobAttemptedRole(c, want):
+		return "attempted role", nil
 	case len(items) == 2 && wtobRoutedItem(items[0]) && wtobPersonItem(items[1]):
 		return "routed session and person inbox", nil
 	case every(items, wtobPersonItem), every(items, wtobAttemptedItem), wtobRoutedItem(items[0]) && every(items[1:], wtobPersonItem):
@@ -1564,8 +1593,31 @@ func wtobWB5Observation(c *identifierWToBObservationCase, out *identifierWToBRul
 
 var wtobBroadcastPatterns = []string{"/api/v1/broadcasts", "/api/v2/broadcasts"}
 
-// wtobWB6aAnswer gives no rule: list v2 permits no difference for WB-6a at this B.
+// wtobWB6aAnswer permits WB-6a only where list v2 records it at this B: the window of
+// r4/refusal/structured-exceptions' repeat of its keyed status change under the same key. The
+// status-change route resumes (api/request_keys.go:239-241 at B), so a repeat beside a stored
+// success and its recovery point is answered from the point by replayRecovered
+// (:1042-1043,1292-1309), which reads the interests of each topic subject of the stored event
+// (api/write_recipients.go:269-274): two at this B, where WB-10a adds the project-keyed subject.
+// Exactly those reads are taken out; any other read on the replay stays a difference, and every
+// other clause of WB-6a is a gap.
 func wtobWB6aAnswer(c *identifierWToBCase, out *identifierWToBRules) error {
+	if !strings.HasPrefix(c.CaseID, "r4/refusal/structured-exceptions") || c.Answer != "window:replay" || c.W.Status != 0 || c.B.Status != 0 ||
+		c.Shape != wtobShapeRecovered || c.Origin != wtobReplayBCreated || c.Request.IdempotencyKey == "" ||
+		!identifierWToBRoute(c, http.MethodPost, "/api/v1/issues/{key}/status-change") {
+		return nil
+	}
+	stored, ok := wtobFixtureRecipients(c)
+	if !ok || len(stored.EventIDs) != 1 {
+		return errors.New("WB-6a: the replay reads the topic subjects of the one stored status event, which the case's fixture recipients must name")
+	}
+	subjects, missing := wtobOwnerSubjects(c, stored.EventIDs)
+	if len(missing) != 0 {
+		return fmt.Errorf("WB-6a: the case's fixture records no topic subjects for stored event %d", missing[0])
+	}
+	if takeOut, ok := wtobInterestReads("WB-6a", "interests-read", c.B.RequestEffects, subjects); ok {
+		out.TakeOuts = append(out.TakeOuts, takeOut)
+	}
 	return nil
 }
 
