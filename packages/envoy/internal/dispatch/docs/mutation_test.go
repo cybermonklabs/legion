@@ -291,7 +291,7 @@ func TestTransactionalApplySchedulesSettlementAfterCommit(t *testing.T) {
 		t.Fatalf("commit transactional edit: %v", err)
 	}
 	service.ScheduleSettlement(artifactID)
-	ledger.publish()
+	ledger.publish(context.Background())
 	version := waitForDocumentVersion(t, service.store, artifactID, 2)
 	if len(version.Authors) != 1 || version.Authors[0].ID != "session-0123456789abcdef" {
 		t.Fatalf("settled transactional version authors = %#v", version.Authors)
@@ -341,7 +341,7 @@ func TestTransactionalApplyRefreshesAnchoredComment(t *testing.T) {
 	if err := ledger.commit(context.Background()); err != nil {
 		t.Fatalf("commit transactional edit: %v", err)
 	}
-	ledger.publish()
+	ledger.publish(context.Background())
 
 	var stored []byte
 	if err := service.store.Pool.QueryRow(context.Background(), `select anchor from comments where id = $1`, commentID).Scan(&stored); err != nil {

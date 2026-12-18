@@ -44,8 +44,8 @@ function runNamed(name: string): ReportRun {
   return run;
 }
 
-/** The deliberate-delete action the receiver kept in the azb row of a witness Job, whole. */
-const capturedAzb = {
+/** The deliberate-delete action the receiver kept in the end-of-text row of a witness Job, whole. */
+const captured = {
   _dd: {
     configuration: {
       profiling_sample_rate: 0,
@@ -53,47 +53,47 @@ const capturedAzb = {
       session_sample_rate: 100,
       trace_sample_rate: 100,
     },
-    drift: 0,
+    drift: -1,
     format_version: 2,
     sdk_name: "rum-slim",
   },
   action: {
     frustration: { type: [] },
-    id: "bfa5a8b4-6951-44d3-9abe-749e02eb85e2",
+    id: "2455adc0-7bfe-48fa-ac65-52274bfbc607",
     target: { name: "dispatch.editor.deliberate-delete" },
     type: "custom",
   },
-  application: { id: "458ef182-6a35-4f73-92e9-253364bb4793" },
+  application: { id: "27193656-bf5f-4945-aea9-8e25addddefe" },
   connectivity: { effective_type: "4g", status: "connected" },
-  context: { case: "fresh-character", web_build: "/assets/index-CHwX9Ava.js" },
-  date: 1797383903437,
+  context: { case: "fresh-character", web_build: "/assets/index-WBDjetZW.js" },
+  date: 1797578865881,
   ddtags:
-    "sdk_version:7.19.0,env:rolling-release-e2e,service:458ef182-6a35-4f73-92e9-253364bb4793,version:/assets/index-chwx9ava.js",
+    "sdk_version:7.19.0,env:rolling-release-e2e,service:27193656-bf5f-4945-aea9-8e25addddefe,version:/assets/index-wbdjetzw.js",
   display: { viewport: { height: 720, width: 1280 } },
-  service: "458ef182-6a35-4f73-92e9-253364bb4793",
-  session: { id: "36d70e12-69c7-409e-9cfa-d92175a649c6", type: "user" },
+  service: "27193656-bf5f-4945-aea9-8e25addddefe",
+  session: { id: "8bc292d4-959c-45e7-9d40-5867091a1b4c", type: "user" },
   source: "browser",
-  tab: { id: "3f1cc5eb-7346-4696-8984-586900d82d85" },
+  tab: { id: "c08fd607-6744-4f22-9fca-dec72d458aba" },
   type: "action",
   usr: { id: "bob" },
-  version: "/assets/index-chwx9ava.js",
+  version: "/assets/index-wbdjetzw.js",
   view: {
-    id: "d6a628da-327a-4f2f-921f-fe04c22cb46e",
+    id: "637d332f-6db7-41b7-a5af-29439e52db6f",
     in_foreground: true,
     name: "/issues/:key/*",
     referrer: "",
-    url: "http://127.0.0.1:21375/issues/WIT-1/spec",
+    url: "http://127.0.0.1:27514/issues/WIT-1/spec",
   },
 };
 /** What that row read of its run: the azb item's block id and the Yjs clients its frames named. */
-const azbBlockId = "03ef4007-0801-4588-ad3f-e39264869961";
-const azbClients = [2163414404, 4179307389];
-/** What the row wants of `capturedAzb`, with `fields` and the case of `run` in place of its own. */
+const capturedBlockId = "643ee180-131d-4e74-b841-976a71185455";
+const capturedClients = [318005627, 1196649490];
+/** What the row wants of `captured`, with `fields` and the case of `run` in place of its own. */
 function capturedWanted(run: ReportRun, fields: ActionsWanted["fields"]): ActionsWanted {
-  const tree = { attrs: { blockId: azbBlockId }, type: "list_item" };
+  const tree = { attrs: { blockId: capturedBlockId }, type: "list_item" };
   return {
-    build: capturedAzb.context.web_build,
-    clients: azbClients,
+    build: captured.context.web_build,
+    clients: capturedClients,
     count: 1,
     fields,
     forbidden: caseText(run.case, [tree]),
@@ -153,7 +153,10 @@ test("fallback evidence requires the case and the whole element and target lengt
 
 test("the case text no event may hold is every word, deleted character and typed text of the case, and its block ids, whatever their length", () => {
   const tree = { attrs: { blockId: "item-id" }, content: [{ type: "paragraph" }], type: "doc" };
-  expect(caseText(runNamed("fresh-character").case, [tree, null])).toEqual(
+  expect(caseText(runNamed("fresh-character-at-end").case, [tree, null])).toEqual(
+    expect.arrayContaining(["item-id", "Intro", "RFIRST", "azb", "az", "b"])
+  );
+  expect(caseText(runNamed("no-report-fresh-inside").case, [tree, null])).toEqual(
     expect.arrayContaining(["item-id", "Intro", "RFIRST", "azb", "ab", "z"])
   );
   expect(caseText(runNamed("paste-row").case, [])).toEqual(
@@ -165,62 +168,62 @@ test("the case text no event may hold is every word, deleted character and typed
   expect(caseText(runNamed("paste-list-item").case, [])).not.toContain("");
 });
 
-test("the no-content check passes on the azb row's captured action and fails on a context holding the deleted z, or another short word of the case", () => {
-  const azb = capturedWanted(runNamed("fresh-character"), { case: "fresh-character" });
-  expect(actionFailures([capturedAzb], azb)).toEqual([]);
-  for (const word of ["z", "ab", "azb"]) {
-    const leaked = { ...capturedAzb, context: { ...capturedAzb.context, text: word } };
-    expect(actionFailures([leaked], azb)).toEqual([
+test("the no-content check passes on the end row's captured action and fails on a context holding the deleted b, or another short word of the case", () => {
+  const end = capturedWanted(runNamed("fresh-character-at-end"), { case: "fresh-character" });
+  expect(actionFailures([captured], end)).toEqual([]);
+  for (const word of ["b", "az", "azb"]) {
+    const leaked = { ...captured, context: { ...captured.context, text: word } };
+    expect(actionFailures([leaked], end)).toEqual([
       ...contextOnly,
-      `the action of 1797383903437 holds the document's ${word}`,
+      `the action of ${captured.date} holds the document's ${word}`,
     ]);
   }
-  const sentence = { ...capturedAzb, context: { ...capturedAzb.context, text: "deleted z" } };
-  expect(actionFailures([sentence], azb)).toContain(
-    "the action of 1797383903437 holds the document's z"
+  const sentence = { ...captured, context: { ...captured.context, text: "deleted b" } };
+  expect(actionFailures([sentence], end)).toContain(
+    `the action of ${captured.date} holds the document's b`
   );
 });
 
 test("the no-content check holds the table's two-character words and the fallback's typed K, and finds none inside the event's own ids and names", () => {
   const table = capturedWanted(runNamed("paste-row"), { case: "paste" });
-  const paste = { ...capturedAzb, context: { case: "paste", web_build: table.build } };
+  const paste = { ...captured, context: { case: "paste", web_build: table.build } };
   expect(actionFailures([paste], table)).toEqual([]);
   const cell = { ...paste, context: { ...paste.context, cell: "B1" } };
   expect(actionFailures([cell], table)).toContain(
-    "the action of 1797383903437 holds the document's B1"
+    `the action of ${captured.date} holds the document's B1`
   );
   const glued = { ...paste, context: { ...paste.context, id: "xB1y" } };
   expect(actionFailures([glued], table)).toEqual(contextOnly);
 
   const fields = { case: "alignment-fallback", element_length: 1_000, target_length: 2_001 };
   const fallback = capturedWanted(runNamed("alignment-fallback"), fields);
-  const reported = { ...capturedAzb, context: { ...fields, web_build: fallback.build } };
+  const reported = { ...captured, context: { ...fields, web_build: fallback.build } };
   expect(actionFailures([reported], fallback)).toEqual([]);
   const typed = { ...reported, context: { ...reported.context, text: "K" } };
   expect(actionFailures([typed], fallback)).toContain(
-    "the action of 1797383903437 holds the document's K"
+    `the action of ${captured.date} holds the document's K`
   );
   const element = { ...reported, context: { ...reported.context, text: `K${"a".repeat(999)}` } };
   expect(actionFailures([element], fallback)).toContain(
-    `the action of 1797383903437 holds the document's ${"a".repeat(999)}`
+    `the action of ${captured.date} holds the document's ${"a".repeat(999)}`
   );
 });
 
 test("the item-id check fails on an event holding a room client as client:clock, as {client, clock} or alone, and not on a number that only holds its digits", () => {
-  const azb = capturedWanted(runNamed("fresh-character"), { case: "fresh-character" });
-  const [client] = azbClients;
+  const end = capturedWanted(runNamed("fresh-character-at-end"), { case: "fresh-character" });
+  const [client] = capturedClients;
   for (const item of [`${client}:13`, { client, clock: 13 }, client]) {
-    const leaked = { ...capturedAzb, context: { ...capturedAzb.context, item } };
-    expect(actionFailures([leaked], azb)).toEqual([
+    const leaked = { ...captured, context: { ...captured.context, item } };
+    expect(actionFailures([leaked], end)).toEqual([
       ...contextOnly,
-      `the action of 1797383903437 holds the Yjs client ${client} of the room's items`,
+      `the action of ${captured.date} holds the Yjs client ${client} of the room's items`,
     ]);
   }
   const digits = {
-    ...capturedAzb,
-    context: { ...capturedAzb.context, count: Number(`1${client}`) },
+    ...captured,
+    context: { ...captured.context, count: Number(`1${client}`) },
   };
-  expect(actionFailures([digits], azb)).toEqual(contextOnly);
+  expect(actionFailures([digits], end)).toEqual(contextOnly);
 });
 
 test("the room's clients are the client of every struct and every delete of the frames' updates", () => {

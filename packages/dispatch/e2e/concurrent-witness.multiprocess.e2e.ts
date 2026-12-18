@@ -104,12 +104,13 @@ for (const { case: witnessCase, order } of caseRuns) {
 // The deliberate-delete report check (e2e/witness/report-rows.ts). Outside witness mode this file
 // runs two of its rows with tracking on (`reportCiRuns`); witness mode runs every run, and each
 // that reports twice more with tracking off: with the SDK's consent taken away, and with no
-// signed-in user (`reportTrackings`). A run the harness serves no RUM fixture to skips each row,
-// naming why (`reportRestriction`).
+// signed-in user (`reportTrackings`). A run whose page keeps the fresh character sends nothing with
+// tracking on, so it runs with tracking on alone. A run the harness serves no RUM fixture to skips
+// each row, naming why (`reportRestriction`).
 const runs = witnessMode ? reportRuns : reportCiRuns;
 for (const run of crossBuildRun ? [] : runs) {
   const trackings: readonly Tracking[] =
-    witnessMode && run.report !== undefined ? reportTrackings : ["on"];
+    witnessMode && run.report !== undefined && run.report.kept !== true ? reportTrackings : ["on"];
   for (const tracking of trackings) {
     const title = `witness c-report:${run.name}${trackingTitles[tracking]}`;
     // SLOW(>=2s): a witness run on two processes, then the receiver read once the proxy is quiet.

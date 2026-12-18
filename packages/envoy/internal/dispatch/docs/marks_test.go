@@ -1094,7 +1094,7 @@ func TestProjectMarkRearmsPendingSettlement(t *testing.T) {
 	if err := ledger.commit(context.Background()); err != nil {
 		t.Fatalf("commit projection transaction: %v", err)
 	}
-	ledger.publish()
+	ledger.publish(context.Background())
 	// The version comes from the settlement the mark's publish re-armed, which queues behind the
 	// room's appends: the wait ends on that version, bounded by the test binary's deadline alone.
 	testwait.Until(t, `the re-armed settlement to version the document as "after\n"`, func() (string, bool) {
@@ -1139,7 +1139,7 @@ func TestTransactionalMarkWritesSettleWithoutAVersion(t *testing.T) {
 	if err := ledger.commit(context.Background()); err != nil {
 		t.Fatalf("commit comment transaction: %v", err)
 	}
-	ledger.publish()
+	ledger.publish(context.Background())
 	settleCurrentGeneration(t, service, artifactID)
 	assertTableCellPipeVersionAndEventCounts(t, service.store, artifactID, 1, 0)
 }

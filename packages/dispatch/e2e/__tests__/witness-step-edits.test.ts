@@ -608,19 +608,30 @@ test("an Undo of an item delete qualifies only when the absent item is back once
 });
 
 test("a deliberate character delete keeps every block and removes only the named character", () => {
-  const entry = reportRuns.find(({ name }) => name === "fresh-character");
-  const step = entry?.case.before?.[0];
-  if (entry === undefined || step === undefined) throw new Error("no fresh-character run");
-  const before = fixture(entry.case.seed).pm_json;
-  const after = rewrite(before, (node) =>
-    node.type === "text" && node.text === "azb" ? { ...node, text: "ab" } : node
-  );
-  expect(editShown(step, before, after)).toBeUndefined();
-  expect(editShown(step, before, before)).toBeDefined();
-  const wrong = rewrite(after, (node) =>
-    node.type === "paragraph" && textOf(node) === "ab" ? { ...node, type: "heading" } : node
-  );
-  expect(editShown(step, before, wrong)).toContain("changed the tree's blocks");
+  for (const [name, left] of [
+    ["no-report-fresh-inside", "ab"],
+    ["fresh-character-at-end", "az"],
+  ] as const) {
+    const entry = reportRuns.find((run) => run.name === name);
+    const step = entry?.case.before?.[0];
+    if (entry === undefined || step === undefined) throw new Error(`no ${name} run`);
+    const before = fixture(entry.case.seed).pm_json;
+    const after = rewrite(before, (node) =>
+      node.type === "text" && node.text === "azb" ? { ...node, text: left } : node
+    );
+    expect(editShown(step, before, after), name).toBeUndefined();
+    expect(editShown(step, before, before), name).toBeDefined();
+    const other = rewrite(before, (node) =>
+      node.type === "text" && node.text === "azb"
+        ? { ...node, text: left === "ab" ? "az" : "ab" }
+        : node
+    );
+    expect(editShown(step, before, other), name).toContain(`the tree holds no ${left}`);
+    const wrong = rewrite(after, (node) =>
+      node.type === "paragraph" && textOf(node) === left ? { ...node, type: "heading" } : node
+    );
+    expect(editShown(step, before, wrong), name).toContain("changed the tree's blocks");
+  }
 });
 
 /** `tree`, Intro and a two-item list, with the second item nested in the first, as Tab nests it. */
@@ -636,20 +647,25 @@ function nestedSecond(tree: DocumentJSON): DocumentJSON {
 }
 
 test("a Tab followed by fresh typing needs both the deeper item and the exact typed text", () => {
-  const entry = reportRuns.find(({ name }) => name === "fresh-character");
-  const step = entry?.case.steps[0];
-  if (entry === undefined || step === undefined) throw new Error("no fresh-character run");
-  const seed = fixture(entry.case.seed).pm_json;
-  const before = rewrite(seed, (node) =>
-    node.type === "text" && node.text === "azb" ? { ...node, text: "ab" } : node
-  );
-  const sunk = nestedSecond(before);
-  const typed = rewrite(sunk, (node) =>
-    node.type === "text" && node.text === "ab" ? { ...node, text: "azb" } : node
-  );
-  expect(editShown(step, before, typed)).toBeUndefined();
-  expect(editShown(step, before, seed)).toContain("items above");
-  expect(editShown(step, before, sunk)).toBeDefined();
+  for (const [name, left, typedAt, misplaced] of [
+    ["no-report-fresh-inside", "ab", "azb", "abz"],
+    ["fresh-character-at-end", "az", "azb", "abz"],
+  ] as const) {
+    const entry = reportRuns.find((run) => run.name === name);
+    const step = entry?.case.steps[0];
+    if (entry === undefined || step === undefined) throw new Error(`no ${name} run`);
+    const seed = fixture(entry.case.seed).pm_json;
+    const retext = (tree: DocumentJSON, from: string, to: string) =>
+      rewrite(tree, (node) =>
+        node.type === "text" && node.text === from ? { ...node, text: to } : node
+      );
+    const before = retext(seed, "azb", left);
+    const sunk = nestedSecond(before);
+    expect(editShown(step, before, retext(sunk, left, typedAt)), name).toBeUndefined();
+    expect(editShown(step, before, seed), name).toContain("items above");
+    expect(editShown(step, before, sunk), name).toBeDefined();
+    expect(editShown(step, before, retext(sunk, left, misplaced)), name).toBeDefined();
+  }
 });
 
 test("the fallback's one-transaction step needs the q's appended in the item nested under RFIRST", () => {

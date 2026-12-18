@@ -541,7 +541,7 @@ func (sh *renderShadow) writeThenLoad(t *testing.T, ops ...func(ctx context.Cont
 	if err := sh.service.warmLiveDocument(ctx, sh.artifactID); err != nil {
 		t.Fatalf("load the room: %v", err)
 	}
-	ledger.publish()
+	ledger.publish(context.Background())
 	return write
 }
 
@@ -1057,7 +1057,7 @@ func TestRenderReuseAReloadedRoomNeverTakesTheWritesRendering(t *testing.T) {
 			if afterCommit && roomRender.position(live) != rendering.seq {
 				t.Fatalf("the reloaded room's commit position is %d, the fork read's %d", roomRender.position(live), rendering.seq)
 			}
-			ledger.publish()
+			ledger.publish(context.Background())
 			sh.check(t)
 			m.expect(t, renderPaths{beforeFromRoom: 1, noteIncremental: 1})
 			sh.versions(t, write)
@@ -1208,7 +1208,7 @@ func TestRenderReuseAColdWriteAppendedDuringALoadIsRendered(t *testing.T) {
 	if instance == nil || instance.hold.snapshot().through >= int64(write.versions[0]) {
 		t.Fatalf("the room's load holds the write's version %d (loaded head %+v)", write.versions[0], instance)
 	}
-	ledger.publish()
+	ledger.publish(context.Background())
 	sh.check(t)
 	m.expect(t, renderPaths{beforeRendered: 1, noteIncremental: 1})
 	sh.versions(t, write)
@@ -1309,7 +1309,9 @@ func TestRenderReuseACommittedWriteKeepsNoRendering(t *testing.T) {
 // E14. A room resident but behind the durable head (another process appended) makes the write
 // fork cold, from the store, and the publish goes into that room: a cold fork carries no
 // rendering, and the version is above the room's loaded head, so the update, which deletes text
-// in one paragraph, is measured, and spliced in.
+// in one paragraph, is measured, and spliced in. The publish first catches the room up to the
+// write's base (catchUpBeforePublish), and the other process's paragraph that batch brings is
+// measured and spliced in too: two incremental notes.
 func TestRenderReuseARoomBehindTheHeadRendersThePublish(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -1340,7 +1342,7 @@ func TestRenderReuseARoomBehindTheHeadRendersThePublish(t *testing.T) {
 		t.Fatal("the write forked the room behind the head, so nothing here is tested")
 	}
 	sh.check(t)
-	m.expect(t, renderPaths{beforeRendered: 1, noteIncremental: 1})
+	m.expect(t, renderPaths{beforeRendered: 1, noteIncremental: 2})
 	sh.versions(t, write)
 }
 

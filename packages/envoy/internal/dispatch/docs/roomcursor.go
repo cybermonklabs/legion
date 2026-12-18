@@ -2,6 +2,7 @@ package docs
 
 import (
 	"context"
+	"math"
 	"runtime"
 	"slices"
 	"sync"
@@ -22,9 +23,11 @@ import (
 //
 // catchUp is held by the one catch-up of this instance that may run at a time (catchUpRoom): it
 // reads the cursor, reads the stored rows past it and applies them, and two of those side by side
-// would apply one row twice. Lock order: the document's advisory lock (only a caller that already
-// holds it, a settlement), then catchUp, then the room's state.mu; the catch-up itself never takes
-// the advisory lock.
+// would apply one row twice. A committed live write's publish holds it for the catch-up it runs
+// first (catchUpBeforePublish), so a catch-up still broadcasting finishes before the write is
+// broadcast; the publish waits for it no longer than its own bound (catchUpLock.lockBefore).
+// Lock order: the document's advisory lock (only a caller that already holds it, a settlement),
+// then catchUp, then the room's state.mu; the catch-up itself never takes the advisory lock.
 //
 // unstored is every update made in this instance that only the room holds - a browser's, or a
 // service repair the room's persistence stores - from the moment the room's update observer
@@ -34,7 +37,7 @@ import (
 type roomInstance struct {
 	hold    roomHold
 	cursor  roomCursor
-	catchUp sync.Mutex
+	catchUp catchUpLock
 	// resident is the token of the load this instance stands for, which the bytes of every update
 	// the instance commits count against (classifyDrained, queueUpdateClass), so the unload that
 	// ends the token takes them back (residentLoad). Set once, where the instance is kept
@@ -82,6 +85,32 @@ type roomInstance struct {
 	unstored   []*queuedClass
 }
 
+// catchUpLock is roomInstance.catchUp: a mutex whose holder a caller can wait for under a deadline
+// (lockBefore), which sync.Mutex has no way to do. Its zero value is unlocked.
+type catchUpLock struct {
+	once sync.Once
+	held chan struct{}
+}
+
+func (l *catchUpLock) slot() chan struct{} {
+	l.once.Do(func() { l.held = make(chan struct{}, 1) })
+	return l.held
+}
+
+func (l *catchUpLock) Lock() { l.slot() <- struct{}{} }
+
+func (l *catchUpLock) Unlock() { <-l.slot() }
+
+// lockBefore takes the lock, or gives up with ctx's error once ctx is done.
+func (l *catchUpLock) lockBefore(ctx context.Context) error {
+	select {
+	case l.slot() <- struct{}{}:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
 // roomLoad is one room load's record of the durable history behind the room it loads, kept from
 // before the load reads the store (servicePersistenceAdapter.LoadDoc) until the instance that
 // load leaves behind stands in its place (keepInstance, which onLoadDocument calls on the same
@@ -102,9 +131,12 @@ type roomLoad struct {
 	// guarded is restored only in OnRoomReady, after persistence and relay observers exist.
 	guarded []byte
 	// appended are the versions took recorded before the instance existed, folded into its cursor
-	// when it does (start). instance is that instance, which took advances directly from then on.
-	appended []int64
-	instance *roomInstance
+	// when it does (start), and unpublished those of them fence recorded as a live write's not yet
+	// published, handed to its cursor with them. instance is that instance, which took, fence and
+	// unfence reach directly from then on.
+	appended    []int64
+	unpublished []int64
+	instance    *roomInstance
 	// size is the encoded bytes of the history the load read, which the room counts as resident
 	// once it loads (onLoadDocument). rendered is what a document socket's admission made of the
 	// state the load took (takePreload, admissionRendering): the tree it read from it and what it
@@ -193,10 +225,11 @@ func (load *roomLoad) took(version persistence.Version) {
 
 // start is the instance this load leaves behind: it stands at the head the load read, with every
 // version took recorded since folded in, in order and only where each follows the one before, as
-// every advance of a cursor is (advanceRoomCursor), and it records deletes, the document's count
-// of deletes as the load read it from a live row (readLiveDeletes), which the gate holds every
-// run of the instance to (roomCursor.outlivedDelete). The load holds it from here, so a version
-// appended before ygo publishes the loaded room still reaches it.
+// every advance of a cursor is (advanceRoomCursor), and the versions fence recorded still
+// unpublished, and it records deletes, the document's count of deletes as the load read it from a
+// live row (readLiveDeletes), which the gate holds every run of the instance to
+// (roomCursor.outlivedDelete). The load holds it from here, so a version appended before ygo
+// publishes the loaded room still reaches it.
 func (load *roomLoad) start(deletes int64) *roomInstance {
 	load.mu.Lock()
 	defer load.mu.Unlock()
@@ -204,8 +237,33 @@ func (load *roomLoad) start(deletes int64) *roomInstance {
 	for _, version := range load.appended {
 		advanceRoomCursor(&load.instance.cursor, persistence.Version(version))
 	}
-	load.appended = nil
+	load.instance.cursor.unpublished = load.unpublished
+	load.appended, load.unpublished = nil, nil
 	return load.instance
+}
+
+// fence is roomCursor.fence for the instance this load leaves behind: on the load until the
+// instance exists, and on its cursor after.
+func (load *roomLoad) fence(versions []persistence.Version) {
+	load.mu.Lock()
+	defer load.mu.Unlock()
+	if load.instance != nil {
+		load.instance.cursor.fence(versions)
+		return
+	}
+	load.unpublished = withVersions(load.unpublished, versions)
+}
+
+// unfence is roomCursor.unfence for the instance this load leaves behind. Before the instance
+// exists no catch-up of it has run, so none has left a row for it.
+func (load *roomLoad) unfence(versions []persistence.Version) bool {
+	load.mu.Lock()
+	defer load.mu.Unlock()
+	if load.instance != nil {
+		return load.instance.cursor.unfence(versions)
+	}
+	load.unpublished = withoutVersions(load.unpublished, versions)
+	return false
 }
 
 // tookResidentVersion records version, which this process has just made durable for room outside
@@ -309,6 +367,14 @@ type roomCursor struct {
 	mu      sync.Mutex
 	through int64
 	above   []int64
+	// unpublished is every version a committed live write of this process recorded on the cursor
+	// before its commit (Ledger.takeRoomCursors) and has not yet sent the room's peers: until its
+	// publish ends (unfence), no catch-up applies a stored row above the lowest of them
+	// (belowFence), since the room would send that row first. deferred is set by a catch-up that
+	// read such a row and left it (leftAboveFence), so the unfence that lifts the last of them asks
+	// for the catch-up that takes it in.
+	unpublished []int64
+	deferred    bool
 	// replaced is set once the gate admitted a browser's append from the instance on a stored
 	// history replaced under it (storedHistoryHolds, markReplaced): no stored row at or below
 	// through remains, so no catch-up fills the gap above it and the instance never stands at the
@@ -470,6 +536,76 @@ func (cursor *roomCursor) held() (through int64, above []int64) {
 	cursor.mu.Lock()
 	defer cursor.mu.Unlock()
 	return cursor.through, slices.Clone(cursor.above)
+}
+
+// fence records versions as unpublished (roomCursor.unpublished). A nil cursor holds nothing.
+func (cursor *roomCursor) fence(versions []persistence.Version) {
+	if cursor == nil {
+		return
+	}
+	cursor.mu.Lock()
+	defer cursor.mu.Unlock()
+	cursor.unpublished = withVersions(cursor.unpublished, versions)
+}
+
+// unfence takes versions out of the unpublished ones, and reports whether a catch-up left a row
+// above them that no fence now holds back: the caller asks for the catch-up that takes it in.
+func (cursor *roomCursor) unfence(versions []persistence.Version) bool {
+	if cursor == nil {
+		return false
+	}
+	cursor.mu.Lock()
+	defer cursor.mu.Unlock()
+	cursor.unpublished = withoutVersions(cursor.unpublished, versions)
+	if len(cursor.unpublished) > 0 || !cursor.deferred {
+		return false
+	}
+	cursor.deferred = false
+	return true
+}
+
+// belowFence is the highest version a catch-up may apply: one below the lowest unpublished
+// version, or math.MaxInt64 with none.
+func (cursor *roomCursor) belowFence() int64 {
+	cursor.mu.Lock()
+	defer cursor.mu.Unlock()
+	if len(cursor.unpublished) == 0 {
+		return math.MaxInt64
+	}
+	return cursor.unpublished[0] - 1
+}
+
+// leftAboveFence records that a catch-up left a row above the fence, for the unfence that lifts it
+// to ask for it, and reports whether the fence is already gone: then nothing will ask, and the
+// catch-up asks itself.
+func (cursor *roomCursor) leftAboveFence() (lifted bool) {
+	cursor.mu.Lock()
+	defer cursor.mu.Unlock()
+	if len(cursor.unpublished) == 0 {
+		return true
+	}
+	cursor.deferred = true
+	return false
+}
+
+// withVersions is sorted, a sorted set of versions, with versions added.
+func withVersions(sorted []int64, versions []persistence.Version) []int64 {
+	for _, version := range versions {
+		if index, found := slices.BinarySearch(sorted, int64(version)); !found {
+			sorted = slices.Insert(sorted, index, int64(version))
+		}
+	}
+	return sorted
+}
+
+// withoutVersions is sorted, a sorted set of versions, with versions taken out.
+func withoutVersions(sorted []int64, versions []persistence.Version) []int64 {
+	for _, version := range versions {
+		if index, found := slices.BinarySearch(sorted, int64(version)); found {
+			sorted = slices.Delete(sorted, index, index+1)
+		}
+	}
+	return sorted
 }
 
 func (cursor *roomCursor) markReplaced() {

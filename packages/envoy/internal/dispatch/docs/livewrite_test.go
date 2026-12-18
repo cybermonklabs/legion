@@ -84,7 +84,7 @@ func TestSettlementBetweenCommitAndPublishWaitsForTheWrite(t *testing.T) {
 	case <-time.After(10 * time.Second):
 		t.Fatal("paused settlement did not finish")
 	}
-	ledger.publish()
+	ledger.publish(context.Background())
 	settleCurrentGeneration(t, service, artifactID)
 
 	var markdown string
@@ -202,7 +202,7 @@ func TestAJoinedWritesVersionNamesItsWriterNotAConnectedBrowser(t *testing.T) {
 	if err := ledger.commit(ctx); err != nil {
 		t.Fatalf("commit edit transaction: %v", err)
 	}
-	ledger.publish()
+	ledger.publish(context.Background())
 	if want := []model.Actor{writer}; !reflect.DeepEqual(snapshot.Version.Authors, want) {
 		t.Fatalf("joined edit's version authors = %#v, want only the writer %v (browser %v only watched)", snapshot.Version.Authors, want, browser)
 	}

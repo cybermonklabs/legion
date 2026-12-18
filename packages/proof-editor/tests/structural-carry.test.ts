@@ -81,6 +81,7 @@ const NO_LOG: DeletionLog = {
   restored: () => false,
   size: 0,
   units: () => [],
+  writtenLook: () => undefined,
 };
 
 const NO_PENDING: PendingMoves = { hasBlockId: () => false, record: () => undefined, size: 0 };

@@ -238,7 +238,7 @@ func TestAnEditThatSurvivesAConcurrentChangeStillReportsSuccess(t *testing.T) {
 			if err := edit.ledger.commit(context.Background()); err != nil {
 				t.Fatalf("commit a surviving edit: %v", err)
 			}
-			edit.ledger.publish()
+			edit.ledger.publish(context.Background())
 			lost, known := edit.ledger.LostOps(artifactID)
 			if !known || len(lost) != 0 {
 				t.Fatalf("published verdict = %v (known %t), want no operation lost", lost, known)
@@ -270,7 +270,7 @@ func TestADeletingOperationIsNeverReportedLost(t *testing.T) {
 	if err := edit.ledger.commit(context.Background()); err != nil {
 		t.Fatalf("commit: %v", err)
 	}
-	edit.ledger.publish()
+	edit.ledger.publish(context.Background())
 	if lost, known := edit.ledger.LostOps(artifactID); known && len(lost) > 0 {
 		t.Fatalf("published verdict = %v, want a removal never reported lost", lost)
 	}
@@ -297,7 +297,7 @@ func TestAnEditReportsTextTheRoomLostBetweenTheVersionAndThePublish(t *testing.T
 		t.Fatalf("commit the edit: %v", err)
 	}
 	edit.browserWrites(t, withoutTopLevelBlock("Alpha paragraph."))
-	edit.ledger.publish()
+	edit.ledger.publish(context.Background())
 
 	lost, known := edit.ledger.LostOps(artifactID)
 	if !known {
@@ -329,7 +329,7 @@ func TestAnUncontendedEditPublishesAnEmptyLossVerdict(t *testing.T) {
 	if err := edit.ledger.commit(context.Background()); err != nil {
 		t.Fatalf("commit: %v", err)
 	}
-	edit.ledger.publish()
+	edit.ledger.publish(context.Background())
 	lost, known := edit.ledger.LostOps(artifactID)
 	if !known || len(lost) != 0 {
 		t.Fatalf("published verdict = %v (known %t), want an empty verdict", lost, known)
@@ -399,7 +399,7 @@ func TestAnAcceptedSuggestionIsRefusedWhenAConcurrentChangeRemovesItsText(t *tes
 				t.Fatalf("commit: %v", err)
 			}
 			deleteTheParagraph()
-			ledger.publish()
+			ledger.publish(context.Background())
 			lost, known := ledger.LostOps(artifactID)
 			if !known || len(lost) == 0 {
 				t.Fatalf("published verdict = %v (known %t), want the accept reported lost", lost, known)
@@ -563,7 +563,7 @@ func TestAnEditThatInsertsNothingStillReachesAVerdict(t *testing.T) {
 			if err := edit.ledger.commit(context.Background()); err != nil {
 				t.Fatalf("commit: %v", err)
 			}
-			edit.ledger.publish()
+			edit.ledger.publish(context.Background())
 			lost, known := edit.ledger.LostOps(artifactID)
 			if !known {
 				t.Fatalf("no verdict for %s, want the empty one: it inserted nothing to lose", test.name)

@@ -199,6 +199,11 @@ export interface DeletionLog {
    * while it held a logged character, by item as `client:clock`.
    */
   removedFormats(unitBlockId: string): ReadonlyMap<string, RemovedFormat>;
+  /**
+   * The look, as `marksKey` writes it, that the page's own transaction wrote character `id` with,
+   * where it wrote it into a textblock that held a logged character.
+   */
+  writtenLook(id: ItemId): string | undefined;
 }
 
 /** A format item the page removed: its key and the value it set. */
@@ -242,15 +247,25 @@ export interface PendingMoves {
 }
 
 /**
+ * A letter of the page's own that `lostRuns` left out because the update held a spare copy of it,
+ * by item, and the pool that copy came from: `spare`, the replacer's letters no token matched, or
+ * `unlike`, hers that the alignment matched to another writer's letter in other marks.
+ */
+export interface SparedLetter extends ItemId {
+  readonly pool: "spare" | "unlike";
+}
+
+/**
  * The work `planCarry` has done since `resetCarryWork`, for tests: the transactions that passed
  * its fast path, the items of the document it walked, the structs a transaction added that it
  * scanned for block ids, and the elements it aligned, by their whole table or a band, leaving out
- * each one that took the fallback; the page's own authored letters it left out because the update
- * held a spare copy of them, and the logged characters that `explainLogged` explained, and the
- * placed ones it refused, each by item; and the work of the log of deliberate deletes
- * (./structural-carry-log.ts): the structs of a delete set it scanned, and the textblocks it read.
- * The lists are kept only after a `resetCarryWork`, so a page that never resets them, as a page
- * in use does not, holds no list that grows with its edits.
+ * each one that took the fallback; the page's own letters it left out because the update held a
+ * spare copy of them, each with the pool the copy came from: every authored letter, and a letter
+ * its Undo put back where the copy came from `unlike`; the logged characters that `explainLogged`
+ * explained, and the placed ones it refused, each by item; and the work of the log of deliberate
+ * deletes (./structural-carry-log.ts): the structs of a delete set it scanned, and the textblocks
+ * it read. The lists are kept only after a `resetCarryWork`, so a page that never resets them, as
+ * a page in use does not, holds no list that grows with its edits.
  */
 export const carryWork = {
   alignments: 0,
@@ -260,7 +275,7 @@ export const carryWork = {
   passed: 0,
   refused: undefined as Refusal[] | undefined,
   scanned: 0,
-  spared: undefined as ItemId[] | undefined,
+  spared: undefined as SparedLetter[] | undefined,
   walked: 0,
 };
 
@@ -819,7 +834,11 @@ class Carry {
     if (target === undefined) return undefined;
     const logged = this.log.characters(targetBlockId);
     const order: OrderReading = { children: [], hidden: [], origins: [] };
-    const tokens = this.unitTokens(element, logged.length > 0 ? order : undefined);
+    const tokens = this.unitTokens(
+      element,
+      this.log.removedFormats(targetBlockId),
+      logged.length > 0 ? order : undefined
+    );
     if (tokens === undefined || (!tokens.some(({ own }) => own) && logged.length === 0)) return;
     return this.input(element, undefined, targetBlockId, tokens, target, logged, order);
   }
@@ -864,7 +883,8 @@ class Carry {
    * as evidence. Its copy's clock is then the replacer's own clocks on the target, its evidence
    * what needs no table, the origins of the replacer's items and the other units' matches, and
    * `lostRuns` carries the page's own characters above that boundary at the target's start, where
-   * a character the copy also holds reads twice.
+   * a character the copy also holds reads twice, unless its marks name its author and the copy
+   * holds a letter of its look beyond those the unit's letters account for (`keepSurplus`).
    */
   private align(input: AlignmentInput): MatchedUnit {
     const { replacer, target, targetTokens, tokens } = input;
@@ -1020,13 +1040,14 @@ class Carry {
    * Appends `text`'s characters to `members`, live and deleted alike, each with its look from the
    * format items before it: one visible before the transaction, inserted by it, or removed by the
    * page and still in `formats`. A format item's key is certain only where it is the replacer's
-   * and stood there before the transaction, or the page removed it: she had it when she copied.
-   * The page's own, which it may have set unseen, any other writer's, one the transaction
-   * inserted, which her own later edit may have removed before she copied, and one deleted earlier
-   * that `formats` does not name leave that key uncertain. A collected item takes its content from
-   * the log: a format item from `formats`, a character from its entry; any other is a character
-   * wildcard, after which, since it may have been a format item, every key of the text is
-   * uncertain. Answers false for other content.
+   * and stood there before the transaction, or the page removed it, and this transaction did not
+   * delete it: she had it when she copied. The page's own, which it may have set unseen, any other
+   * writer's, one the transaction inserted, which her own later edit may have removed before she
+   * copied, one the transaction deleted, which her own edit before the copy may have removed in
+   * the same frame, and one deleted earlier that `formats` does not name leave that key
+   * uncertain. A collected item takes its content from the log: a format item from `formats`, a
+   * character from its entry; any other is a character wildcard, after which, since it may have
+   * been a format item, every key of the text is uncertain. Answers false for other content.
    */
   private textMembers(
     text: Y.XmlText,
@@ -1059,7 +1080,9 @@ class Carry {
       const { content } = item;
       const { client, clock } = item.id;
       if (content instanceof Y.ContentFormat) {
-        const counted = this.visibleBefore(item) || formats.has(`${client}:${clock}`);
+        const counted =
+          (this.visibleBefore(item) || formats.has(`${client}:${clock}`)) &&
+          !Y.isDeleted(this.transaction.deleteSet, item.id);
         set(content.key, content.value, counted && client === replacer);
       } else if (content instanceof Y.ContentString) {
         const earlier = !this.fresh(item) && !this.visibleBefore(item);
@@ -1081,7 +1104,8 @@ class Carry {
           const format = formats.get(`${client}:${at}`);
           const entry = entries.get(`${client}:${at}`);
           if (format !== undefined) {
-            set(format.key, format.value, client === replacer);
+            const removedNow = Y.isDeleted(this.transaction.deleteSet, Y.createID(client, at));
+            set(format.key, format.value, client === replacer && !removedNow);
           } else if (entry !== undefined) {
             members.push({ client, clock: at, key: entry.content, ...lookHere() });
           } else {
@@ -1120,7 +1144,11 @@ class Carry {
     const containerBlockId = container === undefined ? undefined : this.blockIdBefore(container);
     const logged = this.log.characters(unitBlockId).length > 0;
     const order: OrderReading = { children: [], hidden: [], origins: [] };
-    const tokens = this.unitTokens(element, logged ? order : undefined);
+    const tokens = this.unitTokens(
+      element,
+      this.log.removedFormats(unitBlockId),
+      logged ? order : undefined
+    );
     if (containerBlockId === undefined || tokens === undefined) return undefined;
     if (!tokens.some(({ own }) => own) && !logged) return;
     const attributes: RecordedAttribute[] = [];
@@ -1305,8 +1333,16 @@ class Carry {
    * `order`, each run of characters of a text visible before the transaction that was not goes
    * there with the count of tokens read before it, each token's origins, index for index, and the
    * place of each of `element`'s children, deleted ones included, that each child's origins name.
+   * A character of another client than the page's has its look as its writer wrote it, read with
+   * the format items the page removed, `formats`, standing where they stood. The page's own keep
+   * their live look: its own rewrite wrote them with it, and the items it removed beside them may
+   * be those of the text the rewrite replaced.
    */
-  private unitTokens(element: Y.XmlElement, order?: OrderReading): UnitCharacter[] | undefined {
+  private unitTokens(
+    element: Y.XmlElement,
+    formats: ReadonlyMap<string, RemovedFormat>,
+    order?: OrderReading
+  ): UnitCharacter[] | undefined {
     const tokens: UnitCharacter[] = [];
     const places = new Map<Y.Item, number>();
     if (order !== undefined) {
@@ -1341,12 +1377,18 @@ class Carry {
     // `textBefore` hands every character of a run the run's one marks object.
     let runMarks: Marks | undefined;
     let runKey = "";
+    let runWrote: Marks | undefined;
+    let wroteKey = "";
     const read = this.contentBefore(
       element,
-      (text, client, clock, marks, item) => {
+      (text, client, clock, marks, item, wrote) => {
         if (marks !== runMarks) {
           runMarks = marks;
           runKey = marksKey(marks);
+        }
+        if (wrote !== runWrote) {
+          runWrote = wrote;
+          wroteKey = wrote === marks ? runKey : marksKey(wrote);
         }
         tokens.push({
           client,
@@ -1356,6 +1398,7 @@ class Carry {
           marks: runKey,
           node: { kind: "text", marks, text },
           own: this.own.has(client),
+          ...(wroteKey === runKey || this.own.has(client) ? {} : { wroteMarks: wroteKey }),
         });
         order?.origins.push({
           child: childOf(item),
@@ -1385,7 +1428,8 @@ class Carry {
         });
         return true;
       },
-      skip
+      skip,
+      formats
     );
     return read ? tokens : undefined;
   }
@@ -1400,11 +1444,12 @@ class Carry {
     element: Y.XmlElement,
     text: TextVisit,
     inline: (type: Y.XmlElement, item: Y.Item) => boolean,
-    skip?: Skip
+    skip?: Skip,
+    formats?: ReadonlyMap<string, RemovedFormat>
   ): boolean {
     for (let child = element._start; child !== null; child = child.right) {
       const type = this.typeBefore(child);
-      if (type instanceof Y.XmlText) this.textBefore(type, text, skip);
+      if (type instanceof Y.XmlText) this.textBefore(type, text, skip, formats);
       else if (type instanceof Y.XmlElement && !inline(type, child)) return false;
     }
     return true;
@@ -1421,18 +1466,43 @@ class Carry {
    * Hands `visit` each character of `text` that was visible before the transaction and that no
    * compensating delete the page has not written yet names, a code point at a time (Yjs never
    * keeps half of a surrogate pair in an item), with the marks the format items visible before it
-   * gave it, read as `YText.toDelta` reads formatting, and the item that holds it, and `skip`
-   * each run of characters that is not one of those.
+   * gave it, read as `YText.toDelta` reads formatting, the item that holds it, and its look as
+   * its writer wrote it: read with each format item of `formats`, which the page removed, standing
+   * where it stood, and the same marks object where there is none. `skip` takes each run of
+   * characters that is not one of those.
    */
-  private textBefore(text: Y.XmlText, visit: TextVisit, skip?: Skip): void {
+  private textBefore(
+    text: Y.XmlText,
+    visit: TextVisit,
+    skip?: Skip,
+    formats?: ReadonlyMap<string, RemovedFormat>
+  ): void {
     const current = new Map<string, unknown>();
     let marks: Marks = {};
+    // The writer's look follows `current` until the first format item the page removed.
+    let wrote: Map<string, unknown> | undefined;
+    let wroteMarks: Marks = marks;
+    const setWrote = (key: string, value: unknown) => {
+      wrote ??= new Map(current);
+      if (value === null) wrote.delete(key);
+      else wrote.set(key, value);
+      wroteMarks = Object.fromEntries(wrote);
+    };
     for (let item = text._start; item !== null; item = item.right) {
       carryWork.walked += 1;
       const content = item.content;
+      const { client, clock } = item.id;
       if (!this.visibleBefore(item)) {
-        if (!(content instanceof Y.ContentFormat))
-          skip?.(item.id.client, item.id.clock, item.length, item);
+        if (formats !== undefined && content instanceof Y.ContentFormat) {
+          const format = formats.get(`${client}:${clock}`);
+          if (format !== undefined) setWrote(format.key, format.value);
+        } else if (formats !== undefined && content instanceof Y.ContentDeleted) {
+          for (let at = clock; at < clock + content.len; at++) {
+            const format = formats.get(`${client}:${at}`);
+            if (format !== undefined) setWrote(format.key, format.value);
+          }
+        }
+        if (!(content instanceof Y.ContentFormat)) skip?.(client, clock, item.length, item);
         continue;
       }
       if (content instanceof Y.ContentFormat) {
@@ -1440,14 +1510,15 @@ class Carry {
         if (value === null) current.delete(content.key);
         else current.set(content.key, value);
         marks = Object.fromEntries(current);
+        if (wrote === undefined) wroteMarks = marks;
+        else setWrote(content.key, value);
       } else if (content instanceof Y.ContentString) {
-        const { client, clock } = item.id;
         let offset = 0;
         for (const character of content.str) {
           if (this.unwritten.has(client, clock + offset)) {
             skip?.(client, clock + offset, character.length, item);
           } else {
-            visit(character, client, clock + offset, marks, item);
+            visit(character, client, clock + offset, marks, item, wroteMarks);
           }
           offset += character.length;
         }
@@ -1513,8 +1584,10 @@ class Carry {
    * later, readable even where a later edit deleted them, so a format item written later, or one
    * of another writer than `replacer`, which sets marks by place, never stands for the copy's.
    * After one of the replacer's fresh items that came in collected, which may have been her
-   * format item of any key, a key no readable format item of hers sets again takes its live value:
-   * her later edit wrote it there in place of the one that came collected.
+   * format item of any key, only the keys a readable format item of hers sets again are known: the
+   * live value of any other may be her later edit's, another writer's, or the absence of hers that
+   * another writer deleted. A token whose live look a format item of another writer than
+   * `replacer` sets, one this transaction added or one that stood before it, is `foreign`.
    */
   private targetText(
     text: Y.XmlText,
@@ -1526,17 +1599,21 @@ class Carry {
     const current = new Map<string, unknown>();
     let marks = marksKey({});
     const own = new Map<string, unknown>();
-    let readable: Set<string> | undefined;
-    let copyMarks: string | undefined;
-    const copyLook = (): string => {
-      if (copyMarks !== undefined) return copyMarks;
+    let known: Set<string> | undefined;
+    // The keys whose live value a format item of another writer than `replacer` set.
+    const foreign = new Set<string>();
+    let copyLook: Pick<TargetToken, "copyMarks" | "known"> | undefined;
+    const lookOfCopy = (): Pick<TargetToken, "copyMarks" | "known"> => {
+      if (copyLook !== undefined) return copyLook;
       const values: Record<string, unknown> = {};
-      for (const key of new Set([...own.keys(), ...current.keys()])) {
-        const value = readable === undefined || readable.has(key) ? own.get(key) : current.get(key);
-        if (value !== undefined && value !== null) values[key] = value;
+      for (const [key, value] of own) {
+        if ((known === undefined || known.has(key)) && value !== null) values[key] = value;
       }
-      copyMarks = marksKey(values);
-      return copyMarks;
+      copyLook = {
+        copyMarks: marksKey(values),
+        ...(known === undefined ? {} : { known: [...known] }),
+      };
+      return copyLook;
     };
     for (let item = text._start; item !== null; item = item.right) {
       carryWork.walked += 1;
@@ -1545,20 +1622,22 @@ class Carry {
       const live = !item.deleted;
       if (!live && !fresh) continue;
       const { client, clock } = item.id;
-      const copied = !fresh || (client === replacer && !writtenLater(item));
+      const copied = !fresh || (client === replacer && !writtenLater(this.transaction, item));
       if (content instanceof Y.ContentFormat) {
         const value: unknown = content.value;
         if (copied) {
           own.set(content.key, value);
-          readable?.add(content.key);
+          known?.add(content.key);
         }
-        copyMarks = undefined;
+        copyLook = undefined;
         if (!live) continue;
         if (value === null) current.delete(content.key);
         else current.set(content.key, value);
+        if (client !== replacer) foreign.add(content.key);
+        else foreign.delete(content.key);
         marks = marksKey(Object.fromEntries(current));
       } else if (content instanceof Y.ContentString) {
-        const later = writtenLater(item);
+        const later = writtenLater(this.transaction, item);
         let at = 0;
         for (const character of content.str) {
           tokens.push({
@@ -1571,15 +1650,16 @@ class Carry {
             live,
             marks,
             offset,
-            ...(copied ? { copyMarks: copyLook() } : {}),
+            ...(copied ? lookOfCopy() : {}),
+            ...(foreign.size > 0 ? { foreign: true } : {}),
           });
           at += character.length;
           if (live) offset += character.length;
         }
       } else if (content instanceof Y.ContentDeleted) {
         if (fresh && client === replacer) {
-          readable = new Set();
-          copyMarks = undefined;
+          known = new Set();
+          copyLook = undefined;
         }
         for (let at = 0; at < content.len; at++) {
           tokens.push({ client, clock: clock + at, fresh, key: WILDCARD, length: 1, live, offset });
@@ -1700,69 +1780,163 @@ class Carry {
    * The page's own characters and inline nodes of `unit` above the boundary that the alignment
    * left unmatched, each run placed after the counterpart of the nearest matched one to its left.
    * A character the page's Undo put back where it had deleted a logged one is not carried where
-   * the update holds a spare equal one, in content and marks, that no token matched and no
-   * delete takes: the replacer's copy of the one it puts back, which the Undo placed elsewhere.
+   * the update holds a spare equal one, in content and marks, that no token matched, no delete
+   * takes and the replacer did not write after its copy (`later`): the replacer's copy of the one
+   * it puts back, which the Undo placed elsewhere. A letter written after the copy is no copy,
+   * though y-prosemirror's diff can give it the copied letter's look.
    * Nor is a character whose marks name its author, where such a spare stands anywhere in the
    * update: the replacer copied it, and the alignment paired the letters around it otherwise.
    * Without an authorship mark, a spare equal to it can be another writer's letter, so it is
-   * carried. A character of the replacer's that the alignment matched to another writer's in
+   * carried. A character the page's own transaction wrote is read in the look that transaction
+   * wrote it with (`DeletionLog.writtenLook`): a Yjs format cleanup the page runs after another
+   * writer's edit can drop the format items that named its author since.
+   * A character of the replacer's that the alignment matched to another writer's in
    * other marks counts as a spare too: the alignment ranks another writer's match above equal
    * marks, so that writer's equal letter beside the page's takes the replacer's copy of the
-   * page's.
+   * page's, wherever the page's letters stand after its edits wrote them again. A letter the
+   * page typed again, written after a deliberate delete in the textblock where it holds or deleted
+   * another of the same content, takes such a copy only from beside it, from the other writer's
+   * letter with no matched one between them: one matched elsewhere copies that other letter, or
+   * her paste of it, not the one the page typed again.
+   * In a unit that took the fallback, which matches nothing, the spares of a look are
+   * only the copy's letters beyond those the unit's letters of that look account for
+   * (`keepSurplus`).
    */
   private lostRuns(unit: AlignedUnit): CarryRun[] {
     const runs: { offset: number; content: CarriedNode[] }[] = [];
     const sources = carryRecord.carried === undefined ? undefined : ([] as ItemId[][]);
     let anchor = 0;
-    let spare: Set<number> | undefined;
-    let unlike: Set<number> | undefined;
-    const take = (pool: Set<number>, token: UnitCharacter): boolean => {
-      for (const at of pool) {
-        const { key, marks } = unit.targetTokens[at];
-        if (key !== token.key || marks !== token.marks) continue;
-        pool.delete(at);
+    const boundaries = new Map<number, number>();
+    const boundary = (client: number): number => {
+      let known = boundaries.get(client);
+      if (known === undefined) {
+        const store = this.own.has(client) ? this.evidence : this.otherEvidence;
+        known = this.boundary(unit.replacer, unit.copyClock, client, store);
+        boundaries.set(client, known);
+      }
+      return known;
+    };
+    let spare: LookCounts | undefined;
+    // The replacer's letters the alignment matched to another writer's in other marks, each by
+    // the place of that writer's letter in the unit, and those places by look.
+    let unlike: Map<number, number> | undefined;
+    let unlikeByLook: Map<string, number[]> | undefined;
+    let nextMatched: Int32Array | undefined;
+    let lastMatched = -1;
+    const takeUnlike = (token: UnitCharacter, look: string, at: number, anywhere: boolean) => {
+      if (unlike === undefined || unlikeByLook === undefined) {
+        unlike = new Map();
+        unlikeByLook = new Map();
+        for (let place = 0; place < unit.matches.length; place++) {
+          const index = unit.matches[place];
+          const matched = index < 0 ? undefined : unit.targetTokens[index];
+          const { marks, own } = unit.tokens[place];
+          if (matched === undefined || own || marks === matched.marks) continue;
+          if (!matched.live || !matched.fresh || matched.client !== unit.replacer) continue;
+          unlike.set(place, index);
+          const looked = `${matched.marks}\u0000${matched.key}`;
+          const places = unlikeByLook.get(looked);
+          if (places === undefined) unlikeByLook.set(looked, [place]);
+          else places.push(place);
+        }
+      }
+      if (unlike.size === 0) return false;
+      if (anywhere) {
+        const places = unlikeByLook.get(`${look}\u0000${token.key}`) ?? [];
+        for (let place = places.pop(); place !== undefined; place = places.pop()) {
+          if (unlike.delete(place)) return true;
+        }
+        return false;
+      }
+      if (nextMatched === undefined) {
+        nextMatched = new Int32Array(unit.matches.length);
+        let next = -1;
+        for (let place = unit.matches.length - 1; place >= 0; place--) {
+          nextMatched[place] = next;
+          if (unit.matches[place] >= 0) next = place;
+        }
+      }
+      // Beside it: the nearest matched letter on either side, with none matched between.
+      for (const place of [lastMatched, nextMatched[at]]) {
+        const index = place < 0 ? undefined : unlike.get(place);
+        if (index === undefined) continue;
+        const { key, marks } = unit.targetTokens[index];
+        if (key !== token.key || marks !== look) continue;
+        unlike.delete(place);
         return true;
       }
       return false;
     };
-    const takeSpare = (token: UnitCharacter): boolean => {
-      if (spare === undefined) {
-        const taken = new Set(unit.matches);
-        const deleted = new Set(unit.deletes.map(({ id }) => `${id.client}:${id.clock}`));
-        spare = new Set();
-        for (const [at, { client, clock, fresh, live }] of unit.targetTokens.entries()) {
-          if (taken.has(at) || !live || !fresh || client !== unit.replacer) continue;
-          if (!deleted.has(`${client}:${clock}`)) spare.add(at);
+    // How many letters of each content the page holds of its own, visible before the transaction
+    // or deleted by it deliberately, whatever their looks: y-prosemirror's diff moves looks by
+    // place.
+    let ownLetters: Map<string, number> | undefined;
+    const anotherOfIts = (token: UnitCharacter): boolean => {
+      if (ownLetters === undefined) {
+        const letters = new Map<string, number>();
+        for (const { key, node, own } of unit.tokens) {
+          if (own && node.kind === "text") letters.set(key, (letters.get(key) ?? 0) + 1);
         }
+        for (const { content, id } of unit.logged) {
+          if (this.own.has(id.client)) letters.set(content, (letters.get(content) ?? 0) + 1);
+        }
+        ownLetters = letters;
       }
-      if (take(spare, token)) return true;
-      if (unlike === undefined) {
-        const pool = new Set<number>();
-        unit.matches.forEach((index, at) => {
-          const matched = index < 0 ? undefined : unit.targetTokens[index];
-          const { marks, own } = unit.tokens[at];
-          if (matched === undefined || own || marks === matched.marks) return;
-          if (matched.live && matched.fresh && matched.client === unit.replacer) pool.add(index);
-        });
-        unlike = pool;
+      return (ownLetters.get(token.key) ?? 0) > 1;
+    };
+    const takeSpare = (
+      token: UnitCharacter,
+      look: string,
+      at: number,
+      afterDelete: boolean
+    ): SparedLetter["pool"] | undefined => {
+      if (spare === undefined) {
+        const { matches, replacer, targetTokens } = unit;
+        const taken = new Uint8Array(targetTokens.length);
+        for (const index of matches) {
+          if (index >= 0) taken[index] = 1;
+        }
+        const deleted = new Set(unit.deletes.map(({ id }) => `${id.client}:${id.clock}`));
+        const pool = new LookCounts();
+        for (let place = 0; place < targetTokens.length; place++) {
+          const { client, clock, fresh, key, later, live, marks } = targetTokens[place];
+          if (taken[place] === 1 || !live || !fresh || client !== replacer || later === true) {
+            continue;
+          }
+          if (deleted.size === 0 || !deleted.has(`${client}:${clock}`)) pool.add(key, marks);
+        }
+        if (unit.fallback !== undefined) this.keepSurplus(unit, pool, boundary);
+        spare = pool;
       }
-      return take(unlike, token);
+      if (spare.take(token.key, look)) return "spare";
+      // A letter the page wrote after a deliberate delete in the textblock, where it has another of
+      // its content, was typed again: it takes only the copy beside it.
+      const anywhere = !afterDelete || !anotherOfIts(token);
+      return takeUnlike(token, look, at, anywhere) ? "unlike" : undefined;
     };
     unit.tokens.forEach((token, at) => {
       const index = unit.matches[at];
       if (index >= 0) {
         const matched = unit.targetTokens[index];
         anchor = matched.live ? matched.offset + matched.length : matched.offset;
+        lastMatched = at;
         return;
       }
-      if (!token.own || token.clock <= this.boundary(unit.replacer, unit.copyClock, token.client)) {
-        return;
-      }
+      if (!token.own || token.clock <= boundary(token.client)) return;
       const { node } = token;
       const restored = node.kind === "text" && this.log.restored(token);
-      const copied = restored || (node.kind === "text" && authored(node.marks));
-      if (copied && takeSpare(token)) {
-        if (!restored) carryWork.spared?.push({ client: token.client, clock: token.clock });
+      const written = node.kind === "text" ? this.log.writtenLook(token) : undefined;
+      const copied =
+        restored ||
+        (node.kind === "text" &&
+          authored(written === undefined ? node.marks : (JSON.parse(written) as Marks)));
+      const look = written ?? token.marks ?? marksKey({});
+      const afterDelete = !restored && written !== undefined;
+      const pool = copied ? takeSpare(token, look, at, afterDelete) : undefined;
+      if (pool !== undefined) {
+        if (!restored || pool === "unlike") {
+          carryWork.spared?.push({ client: token.client, clock: token.clock, pool });
+        }
         return;
       }
       let run = runs.at(-1);
@@ -1777,6 +1951,90 @@ class Carry {
     });
     if (sources !== undefined) carryRecord.carried?.push(...sources);
     return runs;
+  }
+
+  /**
+   * Takes out of `spare`, the spare letters of a unit that took the fallback, one for each letter
+   * of the unit's element that her copy may hold: every one visible before the transaction but
+   * the page's own above its boundary, which are the letters a spare would stand for, and every
+   * one deleted before it, from the page's log or kept by Yjs in its look, or, where Yjs collected
+   * it and the log does not name it, one of every look. A child of the element Yjs collected whole
+   * may have held any number of letters, so it leaves no spare at all. A boundary shows what she
+   * had, never what she lacked, and a delete the log does not hold may be another writer's that
+   * she never saw. With no match, every letter of the copy would read as a spare, and the page's
+   * unseen letters equal to ones she copied would be left out.
+   */
+  private keepSurplus(
+    unit: AlignedUnit,
+    spare: LookCounts,
+    boundary: (client: number) => number
+  ): void {
+    if (spare.size === 0) return;
+    // The count leans to carrying: a letter counted that she never held can make one of the
+    // page's letters read twice, but one left out that she held would lose a typed letter.
+    for (const { client, clock, key, marks, own } of unit.tokens) {
+      if (!own || clock <= boundary(client)) spare.take(key, marks);
+    }
+    for (const { content, marks } of unit.logged) spare.take(content, marks);
+    if (unit.element === undefined) return;
+    const logged = new Set(unit.logged.map(({ id }) => `${id.client}:${id.clock}`));
+    const formats = this.log.removedFormats(unit.targetBlockId);
+    for (let child = unit.element._start; child !== null; child = child.right) {
+      carryWork.walked += 1;
+      const { content } = child;
+      if (content instanceof Y.ContentType && content.type instanceof Y.XmlText) {
+        this.takeDeleted(content.type, logged, formats, spare);
+      } else if (content instanceof Y.ContentDeleted && !this.fresh(child)) {
+        spare.takeFromEvery(Number.POSITIVE_INFINITY);
+        return;
+      }
+    }
+  }
+
+  /**
+   * Takes out of `spare` one letter for each of `text`'s letters deleted before the transaction,
+   * or by a compensating delete the page has not written yet, whose item `logged` does not name:
+   * where Yjs kept its content, in the look the format items Yjs kept before it give it, and where
+   * Yjs collected it, one of every look, but for a format item the page removed (`formats`).
+   */
+  private takeDeleted(
+    text: Y.XmlText,
+    logged: ReadonlySet<string>,
+    formats: ReadonlyMap<string, RemovedFormat>,
+    spare: LookCounts
+  ): void {
+    const current = new Map<string, unknown>();
+    let marks = marksKey({});
+    for (let item = text._start; item !== null; item = item.right) {
+      carryWork.walked += 1;
+      const { content } = item;
+      if (this.fresh(item)) continue;
+      const { client, clock } = item.id;
+      if (content instanceof Y.ContentFormat) {
+        const value: unknown = content.value;
+        if (value === null) current.delete(content.key);
+        else current.set(content.key, value);
+        marks = marksKey(Object.fromEntries(current));
+      } else if (content instanceof Y.ContentString) {
+        const visible = this.visibleBefore(item);
+        let offset = 0;
+        for (const character of content.str) {
+          const at = clock + offset;
+          offset += character.length;
+          if (visible && !this.unwritten.has(client, at)) continue;
+          if (!logged.has(`${client}:${at}`)) spare.take(character, marks);
+        }
+      } else if (content instanceof Y.ContentDeleted) {
+        if (logged.size === 0 && formats.size === 0) {
+          spare.takeFromEvery(content.len);
+          continue;
+        }
+        for (let at = clock; at < clock + content.len; at++) {
+          const id = `${client}:${at}`;
+          if (!logged.has(id) && !formats.has(id)) spare.takeFromEvery(1);
+        }
+      }
+    }
   }
 
   /**
@@ -1878,14 +2136,59 @@ class Carry {
 /** Takes a run of a unit's characters that were not visible before a transaction, and its item. */
 type Skip = (client: number, clock: number, length: number, item: Y.Item) => void;
 
-/** Takes a character of a unit's text, with its id, its marks and the item that holds it. */
+/**
+ * Takes a character of a unit's text, with its id, its marks, the item that holds it, and its
+ * look as its writer wrote it (`marks` itself where the page removed no format item before it).
+ */
 type TextVisit = (
   character: string,
   client: number,
   clock: number,
   marks: Marks,
-  item: Y.Item
+  item: Y.Item,
+  wrote: Marks
 ) => void;
+
+/**
+ * How many characters or inline nodes of each look a pool holds, by marks and then content: the
+ * carry asks only whether one of a look is left, so a take costs no walk of the pool. A take from
+ * every look at once (`takeFromEvery`) leaves one of a look only where its count passes them all.
+ */
+class LookCounts {
+  private readonly counts = new Map<string | undefined, Map<string, number>>();
+  private total = 0;
+  private everyLook = 0;
+
+  /** How many the pool holds, before the takes from every look. */
+  get size(): number {
+    return this.total;
+  }
+
+  add(key: string, marks: string | undefined): void {
+    let keys = this.counts.get(marks);
+    if (keys === undefined) {
+      keys = new Map();
+      this.counts.set(marks, keys);
+    }
+    keys.set(key, (keys.get(key) ?? 0) + 1);
+    this.total += 1;
+  }
+
+  /** Takes one of `key` in `marks` out of the pool, answering whether one was left. */
+  take(key: string, marks: string | undefined): boolean {
+    const keys = this.counts.get(marks);
+    const left = keys?.get(key) ?? 0;
+    if (keys === undefined || left <= this.everyLook) return false;
+    keys.set(key, left - 1);
+    this.total -= 1;
+    return true;
+  }
+
+  /** Takes `count` of every look out of the pool, where so many are left. */
+  takeFromEvery(count: number): void {
+    this.everyLook += count;
+  }
+}
 
 /**
  * The nearest live token of `target` from `from` on in `step`'s direction that `deleted` does not
@@ -1983,11 +2286,17 @@ function pastFormats(doc: Y.Doc, id: Y.ID | null, step: -1 | 1): ItemId | null {
 }
 
 /**
- * Whether `item`'s writer wrote it before an item of its own already there, its right origin
- * naming one of a lower clock: after its copy, where the replacer typed into the copy it wrote.
+ * Whether `item`'s writer wrote it before an item already there that it did not write with it,
+ * after its copy, where the replacer typed into the copy it wrote: its right origin names one of
+ * its own of a lower clock, or another client's that `transaction` brought, which came into that
+ * copy only after it. Another client's item that stood there before `transaction` stood there
+ * before the copy too: a copy written into an existing element, as a promotion writes the header
+ * row, keeps that element's own items, and the letters it writes stand before them.
  */
-function writtenLater({ id, rightOrigin }: Y.Item): boolean {
-  return rightOrigin !== null && rightOrigin.client === id.client && rightOrigin.clock < id.clock;
+function writtenLater(transaction: Y.Transaction, { id, rightOrigin }: Y.Item): boolean {
+  if (rightOrigin === null) return false;
+  if (rightOrigin.client === id.client) return rightOrigin.clock < id.clock;
+  return rightOrigin.clock >= (transaction.beforeState.get(rightOrigin.client) ?? 0);
 }
 
 /**

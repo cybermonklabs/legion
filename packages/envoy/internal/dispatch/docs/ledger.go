@@ -1283,10 +1283,13 @@ func (l *Ledger) Commit(ctx context.Context) error {
 // askReadBack). A read that fails ends the transaction as a failed statement of the write phase
 // does, and CommitReading returns its error unchanged. A nil read is Commit.
 func (l *Ledger) CommitReading(ctx context.Context, read func(context.Context, pgx.Tx) error) error {
+	// However this ends, a panic included, no write's fence outlives it: one left standing would
+	// stop its room's catch-ups for good (Service.unfence). A publish lifts its own first.
+	defer l.unfenceWrites()
 	if err := l.commitReading(ctx, read); err != nil {
 		return err
 	}
-	l.publish()
+	l.publish(ctx)
 	l.publishEvents()
 	events.ObserveCommitted(ctx, l.events...)
 	l.storeVersionTrees(ctx)
@@ -1294,6 +1297,13 @@ func (l *Ledger) CommitReading(ctx context.Context, read func(context.Context, p
 		l.service.scheduleSettle(room)
 	}
 	return nil
+}
+
+// unfenceWrites lifts the fence of each of the transaction's live writes that still holds one.
+func (l *Ledger) unfenceWrites() {
+	for _, artifactID := range l.order {
+		l.service.unfence(l.live[artifactID])
+	}
 }
 
 // publishEvents publishes the events this ledger's document operations appended, in the order
@@ -1394,8 +1404,10 @@ func (l *Ledger) commitReading(ctx context.Context, read func(context.Context, p
 	// left in its room's cursor. Nothing can read a cursor standing at a version this commit has
 	// not yet made durable and write durable state from it: every durable writer of the document
 	// takes that lock first, and catch-up, which reads the cursor without it, only skips the rows
-	// such a cursor already names (catchUpRoom). A commit that fails fails these rooms (fail), so
-	// the instance holding such a cursor is dropped with them.
+	// such a cursor already names (catchUpRoom), and applies none above a live write's versions
+	// until that write's publish ends, since the room would send it first (takeRoomCursors, the
+	// fence). A commit that fails fails these rooms (fail), so the instance holding such a cursor
+	// is dropped with them.
 	l.takeRoomCursors()
 	err = l.service.commitConsuming(ctx, l.tx, captures, func(error) {
 		// The transaction has ended whichever way the commit went, so a rebuild's room reads the
@@ -1493,10 +1505,18 @@ func (l *Ledger) noteAppended() {
 // write is is decided in one place, the loop over the writes below: a flush of that write's
 // document made on the instance it wrote takes the write's versions in with its own, and a
 // flush no write of this transaction shares an instance with takes in its own alone.
+//
+// Each instance that takes a write's versions in here holds them unpublished until the write's
+// publish ends (Service.fenceWrite): the instance's cursor names them from here, so a catch-up
+// skips their rows and, without the fence, would apply and send the rows stored after them ahead
+// of the write.
 func (l *Ledger) takeRoomCursors() {
 	taken := make(map[*RoomFlush]bool, len(l.flushes))
 	for _, artifactID := range l.order {
 		write := l.live[artifactID]
+		if !write.finished {
+			l.service.fenceWrite(write)
+		}
 		if flush := l.flushFor(artifactID); flush != nil && flush.cursor == write.point.cursor {
 			taken[flush] = true
 			advanceRoomCursorThrough(flush.cursor, flush.appended(write.versions))
@@ -1942,11 +1962,12 @@ func (l *Ledger) ReadBackOf(artifactID, markdown string) *pmdoc.Node {
 
 // publish applies the committed transaction's live writes to their rooms and broadcasts them.
 // Each update is already durable, so the room's own persistence of it is suppressed. A room that
-// cannot take its update is failed, and reloads the durable document on its next access.
-func (l *Ledger) publish() {
+// cannot take its update is failed, and reloads the durable document on its next access. ctx is
+// the request's, whose end bounds the catch-up a publish runs first (catchUpBeforePublish).
+func (l *Ledger) publish(ctx context.Context) {
 	for _, artifactID := range l.order {
 		if write := l.live[artifactID]; !write.finished {
-			l.service.publishLiveWrite(write)
+			l.service.publishLiveWrite(ctx, write)
 		}
 	}
 }

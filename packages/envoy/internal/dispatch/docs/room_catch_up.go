@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"slices"
 	"sync"
 	"time"
@@ -204,10 +205,24 @@ func (s *Service) catchUpRoom(ctx context.Context, q store.Queryer, room string,
 	}
 	instance.catchUp.Lock()
 	defer instance.catchUp.Unlock()
+	return s.catchUpLocked(ctx, q, room, live, instance, math.MaxInt64)
+}
+
+// catchUpLocked is catchUpRoom for a caller that holds instance.catchUp, live's, and applies the
+// stored rows at or below upTo alone: a committed live write's publish catches its room up to the
+// rows its write was built on and no further (catchUpBeforePublish), so a row stored after the
+// write still reaches the room's peers after it. Nor does any catch-up apply a row above a version
+// this process's own committed write has not published yet (roomCursor.belowFence): the room would
+// send it ahead of that write. A row it leaves for that fence is asked for again once the fence
+// lifts (leftAboveFence, Service.unfence); one it leaves for upTo is the next catch-up's, which
+// the notification of that row's append asks for.
+func (s *Service) catchUpLocked(ctx context.Context, q store.Queryer, room string, live *crdt.Doc, instance *roomInstance, upTo int64) (catchUpOutcome, error) {
 	if s.srv.GetDoc(room) != live {
 		return catchUpGone, nil
 	}
 	through, above := instance.cursor.held()
+	fence := instance.cursor.belowFence()
+	upTo = min(upTo, fence)
 	low, high, rows, err := readCatchUp(ctx, q, room, through)
 	if s.catchUps.afterRead != nil {
 		s.catchUps.afterRead(room)
@@ -222,7 +237,12 @@ func (s *Service) catchUpRoom(ctx context.Context, q store.Queryer, room string,
 	updates := make([][]byte, 0, len(rows))
 	var guardedParts [][]byte
 	var guarded []byte
+	left := false
 	for _, row := range rows {
+		if row.version > upTo {
+			left = true
+			break
+		}
 		if _, held := slices.BinarySearch(above, row.version); held {
 			continue
 		}
@@ -238,6 +258,9 @@ func (s *Service) catchUpRoom(ctx context.Context, q store.Queryer, room string,
 			guardedParts = append(guardedParts, cut)
 		}
 	}
+	if left && upTo == fence && instance.cursor.leftAboveFence() {
+		s.catchUps.request(room, catchUpAsked)
+	}
 	if len(updates) == 0 {
 		return catchUpCurrent, nil
 	}
@@ -250,12 +273,13 @@ func (s *Service) catchUpRoom(ctx context.Context, q store.Queryer, room string,
 		s.failRoom(room, err)
 		return 0, err
 	}
-	applied, open, err := s.applyRemoteBatch(room, live, batch, guarded)
+	open, err := s.applyRemoteBatch(room, live, batch, guarded, func(applied []byte) error {
+		return s.sendCaughtUp(ctx, room, applied)
+	})
 	if !open {
 		return catchUpGone, nil
 	}
 	if err != nil {
-		err = fmt.Errorf("apply the stored updates a catch-up read: %w", err)
 		s.failRoom(room, err)
 		return 0, err
 	}
@@ -268,35 +292,40 @@ func (s *Service) catchUpRoom(ctx context.Context, q store.Queryer, room string,
 		s.log().Error("dispatch: a document room holds updates it cannot place after catching up to the stored head",
 			"room", room, "versions", versions, "pending_items", pending.Items, "pending_delete_ranges", pending.DeleteRanges)
 	}
-	if applied == nil {
-		return catchUpApplied, nil
-	}
-	if err := s.srv.BroadcastUpdate(withOwnerVerified(WithoutRecoveryWait(ctx)), room, applied); err != nil &&
-		!errors.Is(err, websocket.ErrRoomNotFound) && !errors.Is(err, websocket.ErrServerShutdown) && !errors.Is(err, ErrServiceUnavailable) {
-		// The room holds what its browsers did not receive; failing it closes them, and they sync
-		// the stored document when they reconnect.
-		err = fmt.Errorf("broadcast the stored updates a catch-up applied: %w", err)
-		s.failRoom(room, err)
-		return 0, err
-	}
 	return catchUpApplied, nil
 }
 
+// sendCaughtUp broadcasts applied, what a catch-up's batch changed in the room, to the room's peers.
+// A room gone or shutting down has none left to tell. Any other failure leaves the room holding
+// what its browsers did not receive, so the caller fails it: that closes them, and they sync the
+// stored document when they reconnect.
+func (s *Service) sendCaughtUp(ctx context.Context, room string, applied []byte) error {
+	err := s.srv.BroadcastUpdate(withOwnerVerified(WithoutRecoveryWait(ctx)), room, applied)
+	if err == nil || errors.Is(err, websocket.ErrRoomNotFound) || errors.Is(err, websocket.ErrServerShutdown) || errors.Is(err, ErrServiceUnavailable) {
+		return nil
+	}
+	return fmt.Errorf("broadcast the stored updates a catch-up applied: %w", err)
+}
+
 // applyRemoteBatch applies batch to live under a suppression slot of its own, holding the room
-// open (holdOpen) so no close retires its persistence worker under the commit. It returns what the
-// room recorded for the batch's transaction - nil when the batch changed nothing, whose slot it
-// cancels, since a slot left queued holds the worker at the room's next update - and whether the
-// room still held live; a room that does not writes nothing.
-// The guarded part is restored after the batch commits, under the same open hold. Its landing is
-// a commit of its own, outside the batch's suppression slot, so this room stores and relays it.
-func (s *Service) applyRemoteBatch(room string, live *crdt.Doc, batch, guarded []byte) (applied []byte, open bool, err error) {
+// open (holdOpen) so no close retires its persistence worker under the commit, and hands send what
+// the room recorded for the batch's transaction, unless the batch changed nothing, whose slot it
+// cancels, since a slot left queued holds the worker at the room's next update. It reports whether
+// the room still held live; a room that does not writes nothing.
+//
+// The guarded part is restored after send returns, under the same open hold. Its landing is a
+// commit of its own, outside the batch's suppression slot, so this room stores it, and ygo sends it
+// to the room's peers as it commits (observeGuardedLandings): sent before the batch, it would reach
+// them ahead of the rows it was cut from, which hold what its structs name.
+func (s *Service) applyRemoteBatch(room string, live *crdt.Doc, batch, guarded []byte, send func(applied []byte) error) (open bool, err error) {
 	release, open := s.srv.holdOpen(room, live)
 	if !open {
-		return nil, false, nil
+		return false, nil
 	}
 	defer release()
 	slot := s.prepareSuppressedPersistence(room)
 	origin := &remoteUpdateOrigin{slot: slot}
+	var applied []byte
 	unsubscribe := live.OnUpdate(func(update []byte, updateOrigin any) {
 		if updateOrigin == origin {
 			applied = append([]byte(nil), update...)
@@ -307,10 +336,20 @@ func (s *Service) applyRemoteBatch(room string, live *crdt.Doc, batch, guarded [
 	if applied == nil {
 		s.cancelSuppressedPersistence(room, slot)
 	}
-	if err == nil && len(guarded) > 0 {
-		err = live.ApplyGuardedUpdateV1(guarded)
+	if err != nil {
+		return true, fmt.Errorf("apply the stored updates a catch-up read: %w", err)
 	}
-	return applied, true, err
+	if applied != nil {
+		if err := send(applied); err != nil {
+			return true, err
+		}
+	}
+	if len(guarded) > 0 {
+		if err := live.ApplyGuardedUpdateV1(guarded); err != nil {
+			return true, fmt.Errorf("apply the stored updates a catch-up read: %w", err)
+		}
+	}
+	return true, nil
 }
 
 // historyReplacedUnderLock reads, under the document's advisory lock, whether room's stored history

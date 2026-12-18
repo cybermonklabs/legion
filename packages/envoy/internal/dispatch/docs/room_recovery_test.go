@@ -168,7 +168,8 @@ func TestARoomThatFailsWhileItIsLoadingRecovers(t *testing.T) {
 // committed. Failing the replacement refused every write to the document until it too recovered.
 // A publish loads no room of its own (publishLiveWrite); here a browser opens the document
 // between the write's commit and its publish, so the publish finds the room loading and waits for
-// that load (Server.Apply), which meets the failure.
+// that load (Server.Apply, in the catch-up it runs first, catchUpBeforePublish), which meets the
+// failure.
 func TestAPublishRefusedByAFailedRoomLeavesTheReplacementAlone(t *testing.T) {
 	// Not parallel: it reads every goroutine's stack in the process (goroutinetest.Traces, in
 	// publishWaitsForALoadingRoom) for a publish parked on a loading room, where another test's
@@ -237,7 +238,7 @@ func TestAPublishRefusedByAFailedRoomLeavesTheReplacementAlone(t *testing.T) {
 	published := make(chan struct{})
 	go func() {
 		defer close(published)
-		ledger.publish()
+		ledger.publish(ctx)
 	}()
 	waitFor(t, recoveryBound, "the publish to reach the loading room", publishWaitsForALoadingRoom)
 	release()
@@ -269,16 +270,18 @@ func TestAPublishRefusedByAFailedRoomLeavesTheReplacementAlone(t *testing.T) {
 // barrier of a room that is still loading: past the room's inject check, which ygo runs before it
 // looks the room up, and inside that lookup's wait, where the publish meets whatever the load
 // answers (sjawhar/ygo v1.55.1-sami.2, provider/websocket/inject.go:319-331 and
-// provider/websocket/server.go:1770-1783). Neither the service nor ygo reports that a caller has
-// reached that wait, which is what the goroutine dump is read for (goroutinetest).
+// provider/websocket/server.go:1770-1783). The publish waits there in the catch-up it runs first
+// (catchUpBeforePublish), or in its own Apply. Neither the service nor ygo reports that a caller
+// has reached that wait, which is what the goroutine dump is read for (goroutinetest).
 func publishWaitsForALoadingRoom() bool {
 	for _, goroutine := range goroutinetest.Traces() {
 		header, _, _ := strings.Cut(goroutine, "\n")
 		if !strings.Contains(header, "[select") {
 			continue
 		}
-		if strings.Contains(goroutine, "(*Service).publishLiveUpdate(") &&
-			strings.Contains(goroutine, "(*Server).getOrCreateRoom(") {
+		publishing := strings.Contains(goroutine, "(*Service).publishLiveUpdate(") ||
+			strings.Contains(goroutine, "(*Service).catchUpBeforePublish(")
+		if publishing && strings.Contains(goroutine, "(*Server).getOrCreateRoom(") {
 			return true
 		}
 	}
@@ -651,7 +654,7 @@ func TestAWriterWaitingForTheSlotFinishesWhenTheRoomFails(t *testing.T) {
 	awaitOwnerLockTaken(t, ctx, database, returned)
 	service.failRoom(artifactID, errors.New("injected room failure"))
 
-	testwait.Returns(t, "the first write's publish to finish once its room could recover", firstLedger.publish)
+	testwait.Returns(t, "the first write's publish to finish once its room could recover", func() { firstLedger.publish(ctx) })
 	secondErr := testwait.Receive(t, "the second write to return from the slot whose room failed", returned)
 	switch {
 	case secondErr == nil:

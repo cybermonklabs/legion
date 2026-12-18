@@ -159,7 +159,7 @@ func TestConditionalDocumentEditDoesNotOverwriteWriterDuringTableAnchorCheck(t *
 				if err := ledger.commit(context.Background()); err != nil {
 					t.Fatalf("commit unconditional edit: %v", err)
 				}
-				ledger.publish()
+				ledger.publish(context.Background())
 			}
 			if err := service.Evict(context.Background(), artifactID); err != nil {
 				t.Fatalf("evict resident document: %v", err)

@@ -9,11 +9,15 @@
  */
 
 import * as Y from "yjs";
-import { type CarryPlan, planCarry } from "../src/structural-carry";
+import type { ItemId } from "../src/item-ranges";
+import { type CarryPlan, marksKey, planCarry } from "../src/structural-carry";
 import {
   ALIGNMENT_BOUND,
   alignTokens,
   alignTokensBanded,
+  explainLogged,
+  type LoggedPlace,
+  type Member,
   type TargetToken,
   type UnitToken,
 } from "../src/structural-carry-alignment";
@@ -154,70 +158,228 @@ function firstList(doc: Y.Doc): Y.XmlElement {
   return list;
 }
 
+/** The text of `item`, a list item as `serverItem` writes one. */
+function itemText(item: unknown): Y.XmlText {
+  const paragraph = item instanceof Y.XmlElement ? item.get(0) : undefined;
+  const content = paragraph instanceof Y.XmlElement ? paragraph.get(0) : undefined;
+  if (!(content instanceof Y.XmlText)) throw new Error("the item holds no text");
+  return content;
+}
+
+/** The item id of the character at `index` of `text`'s visible content. */
+function characterId(text: Y.XmlText, index: number): ItemId {
+  let at = index;
+  for (let item = text._start; item !== null; item = item.right) {
+    if (item.deleted || !(item.content instanceof Y.ContentString)) continue;
+    if (at < item.length) return { client: item.id.client, clock: item.id.clock + at };
+    at -= item.length;
+  }
+  throw new Error(`the text holds no character at ${index}`);
+}
+
+/** One replacement as `replaced` answers it. */
+interface Replacement {
+  readonly plan: CarryPlan | undefined;
+  readonly elapsed: number;
+  /** The replacing writer's text of its copy. */
+  readonly copy: Y.XmlText;
+}
+
+/**
+ * One replacement, its documents built anew: a server writes a list whose item reads `text`; the
+ * page makes `edit` on its copy of the item's text in one local transaction, which its log of
+ * deliberate deletes reads as the page's carry has it read; and another writer that never saw the
+ * edit replaces the item with one that reads `copy`. Answers the one `planCarry` the
+ * replacement's apply runs on the page, and its time.
+ */
+function replaced(text: string, copy: string, edit: (content: Y.XmlText) => void): Replacement {
+  const server = new Y.Doc();
+  server.clientID = 3;
+  const list = new Y.XmlElement("bullet_list");
+  list.setAttribute("blockId", "L");
+  list.insert(0, [serverItem(text)]);
+  server.getXmlFragment("prosemirror").insert(0, [list]);
+  const seeded = Y.encodeStateAsUpdate(server);
+  const page = new Y.Doc();
+  page.clientID = 1;
+  Y.applyUpdate(page, seeded);
+  const peer = new Y.Doc();
+  peer.clientID = 2;
+  Y.applyUpdate(peer, seeded);
+  const log = new DeliberateDeleteLog(() => Date.now());
+  const pending = new PendingMoveStore(() => Date.now());
+  const record = (transaction: Y.Transaction) => log.record(transaction, [], []);
+  page.on("afterTransaction", record);
+  page.transact(() => edit(itemText(firstList(page).get(0))));
+  page.off("afterTransaction", record);
+  const peerList = firstList(peer);
+  peer.transact(() => {
+    peerList.delete(0, 1);
+    peerList.insert(0, [serverItem(copy)]);
+  });
+  const own = new Set([page.clientID]);
+  let plan: CarryPlan | undefined;
+  let elapsed: number | undefined;
+  const listen = (transaction: Y.Transaction) => {
+    if (transaction.local) return;
+    const start = performance.now();
+    plan = planCarry(transaction, own, log, pending);
+    elapsed = performance.now() - start;
+  };
+  page.on("afterTransaction", listen);
+  Y.applyUpdate(page, Y.encodeStateAsUpdate(peer, Y.encodeStateVector(page)));
+  page.off("afterTransaction", listen);
+  if (elapsed === undefined) throw new Error("the replacement's apply ran no planCarry");
+  return { copy: itemText(peerList.get(0)), elapsed, plan };
+}
+
+/**
+ * `count` letters of one random text with a `z` beside an equal one at its middle, and the index
+ * of the second `z`, the one the page deletes. The equal `z` before it leaves its place among the
+ * copy's letters to their order alone, so only `explainLogged`'s unique embedding of the copy into
+ * the item's members, deleted letters included, explains the copy's second `z`.
+ */
+function twinned(count: number): { readonly text: readonly string[]; readonly deleted: number } {
+  if ((count + 1) * (count + 1) > ALIGNMENT_BOUND) {
+    throw new Error(`${count} by ${count} members is above the bound, where no embedding runs`);
+  }
+  const text = Array.from({ length: count }, letters(13));
+  const deleted = Math.floor(count / 2);
+  text[deleted - 1] = "z";
+  text[deleted] = "z";
+  return { deleted, text };
+}
+
+/**
+ * `explainLogged` alone on an item of `count` letters (`twinned`) whose second `z` the page
+ * deleted deliberately, against a copy of the item from a writer that never saw the delete, as
+ * the planner reads them: `count - 1` unit tokens, `count` target tokens and `count` members, the
+ * deleted `z` among them, so the embedding's table holds (count + 1)² entries. Timed as `full`
+ * times the whole table, after the alignment's matches are read once. Throws unless it explains
+ * the copy's second `z` alone, and explains nothing without the members.
+ */
+function embedding(count: number, runs: number): number[] {
+  const { deleted, text } = twinned(count);
+  const look = marksKey({});
+  const members: Member[] = text.map((key, clock) => ({
+    client: UNIT_CLIENT,
+    clock,
+    key,
+    marks: look,
+  }));
+  const unit: UnitToken[] = members
+    .filter(({ clock }) => clock !== deleted)
+    .map(({ client, clock, key }) => ({ client, clock, key, length: 1, marks: look, own: false }));
+  const target: TargetToken[] = text.map((key, clock) => ({
+    client: REPLACER,
+    clock,
+    copyMarks: look,
+    fresh: true,
+    key,
+    later: false,
+    length: 1,
+    live: true,
+    marks: look,
+    offset: clock,
+  }));
+  const id = (clock: number): ItemId => ({ client: UNIT_CLIENT, clock });
+  const logged: LoggedPlace[] = [
+    { after: id(deleted + 1), before: id(deleted - 1), content: "z", id: id(deleted), marks: look },
+  ];
+  const order = { children: [], hidden: [], origins: [] };
+  const matches = alignTokens(unit, target, REPLACER);
+  const explain = (known: readonly Member[] | undefined) =>
+    explainLogged(unit, target, matches, REPLACER, logged, order, known, () => -1);
+  const without = explain(undefined).map(({ at }) => at);
+  if (without.length > 0) throw new Error(`without the members it explained [${without}]`);
+  const { answer, times } = timed(runs, () => explain(members));
+  const explained = answer.map(({ at }) => at);
+  if (explained.length !== 1 || explained[0] !== deleted) {
+    throw new Error(`it explained [${explained}], not the copy's second z at ${deleted}`);
+  }
+  return times;
+}
+
+/**
+ * The whole `planCarry` on an item of `count` letters (`twinned`) whose second `z` the page
+ * deleted deliberately, replaced by another writer that never saw the delete with a copy of the
+ * item as it stood before it: the planner aligns the item by its whole table, (count) by
+ * (count + 1) entries, and its evidence path places the deleted `z` by the embedding, (count + 1)²
+ * entries. Each run builds the documents anew and times the one `planCarry` the replacement's
+ * apply runs; no run goes untimed. Throws unless the plan took no fallback and deleted the copy's
+ * second `z` alone.
+ */
+function evidence(count: number, runs: number): number[] {
+  const { deleted, text } = twinned(count);
+  const joined = text.join("");
+  const times: number[] = [];
+  for (let run = 0; run < runs; run++) {
+    const { copy, elapsed, plan } = replaced(joined, joined, (content) =>
+      content.delete(deleted, 1)
+    );
+    const fallbacks = plan?.fallbacks ?? [];
+    if (fallbacks.length > 0) throw new Error(`run ${run}: the plan took the fallback`);
+    const deletes = plan?.deletes ?? [];
+    const want = characterId(copy, deleted);
+    const [only] = deletes;
+    if (
+      deletes.length !== 1 ||
+      only.kind !== "fresh-character" ||
+      only.length !== 1 ||
+      only.id.client !== want.client ||
+      only.id.clock !== want.clock
+    ) {
+      throw new Error(`run ${run}: the plan deleted ${JSON.stringify(deletes)}, not the second z`);
+    }
+    times.push(elapsed);
+  }
+  return times;
+}
+
+/** The authorship mark the editor writes on what its person types, as Yjs holds its text. */
+const AUTHORED = { proofAuthored: { by: "human:page", id: null } };
+
 /**
  * The fallback's whole `planCarry` on an item of `characters` letters: the page types KEPT in its
- * middle, and another writer that never saw it replaces the item with a copy whose first and last
- * characters differ, so the band's first width already takes more cells than `ALIGNMENT_BOUND`.
- * Each run builds the documents anew and times the one `planCarry` the replacement's apply runs;
- * no run goes untimed. Answers the unit's and the target's tokens and each run's time, and throws
- * unless the plan took the fallback once and carried KEPT.
+ * middle, or, given `authored`, that many letters under the authorship mark, each of which the
+ * plan looks for among the update's spare characters before it carries it; another writer that
+ * never saw them replaces the item with a copy whose first and last characters differ, so the
+ * band's first width already takes more cells than `ALIGNMENT_BOUND`. Each run builds the
+ * documents anew and times the one `planCarry` the replacement's apply runs; no run goes untimed.
+ * Answers the unit's and the target's tokens and each run's time, and throws unless the plan took
+ * the fallback once and carried what the page typed, an authored letter with its mark.
  */
 function fallback(
   characters: number,
-  runs: number
+  runs: number,
+  authored?: number
 ): { readonly tokens: readonly [number, number]; readonly times: number[] } {
   const text = Array.from({ length: characters }, letters(11)).join("");
   const copy = `#${text.slice(1, characters - 1)}#`;
+  const typed =
+    authored === undefined ? "KEPT" : Array.from({ length: authored }, letters(17)).join("");
+  const marks = authored === undefined ? undefined : AUTHORED;
   let tokens: readonly [number, number] = [0, 0];
   const times: number[] = [];
   for (let run = 0; run < runs; run++) {
-    const server = new Y.Doc();
-    server.clientID = 3;
-    const list = new Y.XmlElement("bullet_list");
-    list.setAttribute("blockId", "L");
-    list.insert(0, [serverItem(text)]);
-    server.getXmlFragment("prosemirror").insert(0, [list]);
-    const seeded = Y.encodeStateAsUpdate(server);
-    const page = new Y.Doc();
-    page.clientID = 1;
-    Y.applyUpdate(page, seeded);
-    const peer = new Y.Doc();
-    peer.clientID = 2;
-    Y.applyUpdate(peer, seeded);
-    const typed = firstList(page).get(0);
-    const paragraph = typed instanceof Y.XmlElement ? typed.get(0) : undefined;
-    const content = paragraph instanceof Y.XmlElement ? paragraph.get(0) : undefined;
-    if (!(content instanceof Y.XmlText)) throw new Error("the page's item holds no text");
-    content.insert(Math.floor(characters / 2), "KEPT");
-    const peerList = firstList(peer);
-    peer.transact(() => {
-      peerList.delete(0, 1);
-      peerList.insert(0, [serverItem(copy)]);
-    });
-    const own = new Set([page.clientID]);
-    const log = new DeliberateDeleteLog(() => Date.now());
-    const pending = new PendingMoveStore(() => Date.now());
-    let plan: CarryPlan | undefined;
-    let elapsed: number | undefined;
-    const listen = (transaction: Y.Transaction) => {
-      if (transaction.local) return;
-      const start = performance.now();
-      plan = planCarry(transaction, own, log, pending);
-      elapsed = performance.now() - start;
-    };
-    page.on("afterTransaction", listen);
-    Y.applyUpdate(page, Y.encodeStateAsUpdate(peer, Y.encodeStateVector(page)));
-    page.off("afterTransaction", listen);
+    const { elapsed, plan } = replaced(text, copy, (content) =>
+      content.insert(Math.floor(characters / 2), typed, marks)
+    );
     const fallbacks = plan?.fallbacks ?? [];
-    if (elapsed === undefined || fallbacks.length !== 1) {
+    if (fallbacks.length !== 1) {
       throw new Error(`run ${run}: the plan took the fallback ${fallbacks.length} times, not once`);
     }
-    const carried = (plan?.units ?? [])
+    const nodes = (plan?.units ?? [])
       .flatMap((unit) => unit.runs)
-      .flatMap((placed) => placed.content)
+      .flatMap((placed) => placed.content);
+    const carried = nodes
       .map((node) => (node.kind === "text" ? node.text : `<${node.nodeName}>`))
       .join("");
-    if (carried !== "KEPT") throw new Error(`run ${run}: the plan carried "${carried}", not KEPT`);
+    if (carried !== typed) throw new Error(`run ${run}: the plan carried "${carried}"`);
+    const unmarked = nodes.some((node) => node.kind !== "text" || !("proofAuthored" in node.marks));
+    if (authored !== undefined && unmarked) {
+      throw new Error(`run ${run}: the plan carried a letter without the authorship mark`);
+    }
     tokens = fallbacks[0];
     times.push(elapsed);
   }
@@ -228,10 +390,12 @@ function fallback(
 export interface CarryTimingPage {
   readonly carryTiming: {
     readonly band: typeof band;
+    readonly embedding: typeof embedding;
+    readonly evidence: typeof evidence;
     readonly fallback: typeof fallback;
     readonly full: typeof full;
   };
 }
 
-const page: CarryTimingPage = { carryTiming: { band, fallback, full } };
+const page: CarryTimingPage = { carryTiming: { band, embedding, evidence, fallback, full } };
 Object.assign(globalThis, page);
