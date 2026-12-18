@@ -1108,6 +1108,29 @@ export function startPendingSync({
     }
   };
 
+  // Forgets what a refusal took apart, once it kept it: the recorded edits `dropped` names with
+  // their rows' seqs, the held updates and the restored rows it took, and every frame of the
+  // socket that closed. No frame still waiting for its answer can be acknowledged, so no clear
+  // reaches a row of this client that parked.
+  const forgetRefused = async (
+    dropped: (entry: RecordedUpdate) => boolean,
+    droppedHeld: ReadonlySet<(typeof derived)[number]>,
+    gone: ReadonlySet<string>
+  ): Promise<void> => {
+    for (const entry of recorded) {
+      if (dropped(entry)) {
+        persistedSeqByOrdinal.delete(entry.ordinal);
+      }
+    }
+    recorded = recorded.filter((entry) => !dropped(entry));
+    derived = derived.filter((entry) => !droppedHeld.has(entry));
+    restoredRows = restoredRows.filter((row) => !gone.has(keyText(row.key)));
+    sent = [];
+    lastRefused = undefined;
+    seed = undefined;
+    await report();
+  };
+
   // A refusal on a store that cannot be read: a connection the browser closed refuses its reads
   // as well as its writes, and the browser may have deleted its rows with the site's data. The
   // rows this page restored and still holds stand for the store's rows, since the page holds their
@@ -1161,17 +1184,7 @@ export function startPendingSync({
     ) {
       keepRecoveryInMemory(artifactId, recovery, deleteCount, writer);
     }
-    recorded = recorded.filter((entry) => !droppedRecorded.has(entry));
-    for (const entry of droppedRecorded) {
-      persistedSeqByOrdinal.delete(entry.ordinal);
-    }
-    derived = derived.filter((entry) => !droppedHeld.has(entry));
-    restoredRows = restoredRows.filter((row) => !gone.has(keyText(row.key)));
-    // This socket has closed; no frame still waiting for its answer can be acknowledged.
-    sent = [];
-    lastRefused = undefined;
-    seed = undefined;
-    await report();
+    await forgetRefused((entry) => droppedRecorded.has(entry), droppedHeld, gone);
     const dropped = droppedRestored.length + droppedRecorded.size;
     return {
       changed: dropped > 0 || droppedHeld.size > 0 || recoveryParks.length > 0,
@@ -1410,23 +1423,12 @@ export function startPendingSync({
         const parkedSeqs = new Set(
           parkedRows.filter((row) => row.key[1] === doc.clientID).map((row) => row.key[2])
         );
-        recorded = recorded.filter(
+        await forgetRefused(
           (entry) =>
-            !droppedUnstored.has(entry) && (entry.seq === undefined || !parkedSeqs.has(entry.seq))
+            droppedUnstored.has(entry) || (entry.seq !== undefined && parkedSeqs.has(entry.seq)),
+          droppedHeld,
+          gone
         );
-        for (const [ordinal, seq] of persistedSeqByOrdinal) {
-          if (parkedSeqs.has(seq)) {
-            persistedSeqByOrdinal.delete(ordinal);
-          }
-        }
-        derived = derived.filter((entry) => !droppedHeld.has(entry));
-        restoredRows = restoredRows.filter((row) => !gone.has(keyText(row.key)));
-        // This socket has closed; no frame still waiting for its answer can be acknowledged, so
-        // no clear reaches a row of this client that parked.
-        sent = [];
-        lastRefused = undefined;
-        seed = undefined;
-        await report();
         return {
           changed: gone.size > 0 || droppedUnstored.size > 0 || droppedHeld.size > 0,
           dropped: parkedRows.length + droppedUnstored.size,
