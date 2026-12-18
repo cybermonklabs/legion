@@ -622,9 +622,12 @@ func (pass *routePass) reachValue(node *routePassNode, at ssa.Instruction, value
 // generic type of the module may implement has implementations the pass does not read.
 //
 // A computation that meets a method whose own answer is still being computed reads it as nothing
-// and marks the answer assumed; the outermost call then recomputes every answer until none
-// changes, so no answer rests on an assumption. An answer only ever moves from nothing to a
-// reason, so the recomputation settles.
+// and marks the answers assumed. The outermost call then recomputes every answer that reads
+// nothing, pass after pass, and stops after a pass that changes none: an answer only ever moves
+// from nothing to a reason, so that takes at most as many passes as there are methods, and once a
+// pass changes nothing, every assumption it made of a method's answer is that answer. A method whose
+// own implementation calls it (refs.taggedQueryer.Query calls store.Queryer.Query) marks an
+// assumption on every pass, which is why the passes stop on no change, not on no assumption.
 func (pass *routePass) dataFree(method *types.Func) string {
 	if pass.dataFreeBusy[method] {
 		pass.dataFreeAssumed = true
@@ -634,20 +637,24 @@ func (pass *routePass) dataFree(method *types.Func) string {
 		return why
 	}
 	outermost := len(pass.dataFreeBusy) == 0
-	why := pass.readDataFree(method)
-	for outermost && pass.dataFreeAssumed {
-		pass.dataFreeAssumed = false
-		for _, other := range slices.SortedFunc(maps.Keys(pass.dataFreeOf), func(a, b *types.Func) int {
-			return strings.Compare(a.FullName(), b.FullName())
-		}) {
-			if pass.dataFreeOf[other] == "" {
-				delete(pass.dataFreeOf, other)
-				pass.readDataFree(other)
+	pass.readDataFree(method)
+	if outermost && pass.dataFreeAssumed {
+		for changed := true; changed; {
+			changed = false
+			for _, other := range slices.SortedFunc(maps.Keys(pass.dataFreeOf), func(a, b *types.Func) int {
+				return strings.Compare(a.FullName(), b.FullName())
+			}) {
+				if pass.dataFreeOf[other] == "" {
+					delete(pass.dataFreeOf, other)
+					if pass.readDataFree(other) != "" {
+						changed = true
+					}
+				}
 			}
 		}
-		why = pass.dataFreeOf[method]
+		pass.dataFreeAssumed = false
 	}
-	return why
+	return pass.dataFreeOf[method]
 }
 
 // readDataFree computes and records dataFree's answer for method.
