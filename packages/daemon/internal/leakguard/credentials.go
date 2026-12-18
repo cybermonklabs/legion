@@ -7,7 +7,6 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"fmt"
-	"maps"
 	"slices"
 	"strings"
 
@@ -101,7 +100,6 @@ func credentialCanaries() []credentialCanary {
 	}
 }
 
-// refuseCredentialCanaries is an error naming the first of credentialCanaries that r passes.
 func (r *RuleSet) refuseCredentialCanaries() error {
 	for _, canary := range credentialCanaries() {
 		found, err := r.Credentials(context.Background(), canary.text+"\n")
@@ -138,7 +136,6 @@ keywords = ["dsp_"]
 // true, holds false or ends with null.
 const globalBooleanValue = `(?i)^true|false|null$`
 
-// wholeBooleanValue allows true, false or null only as the whole secret.
 var wholeBooleanValue = regexp.MustCompile(`(?i)^(?:true|false|null)$`)
 
 // releaseGlobalRegexes are the regexes of the global allowlist of the release packages/daemon/go.mod
@@ -160,8 +157,6 @@ var releaseGlobalRegexes = []string{
 	`^/(?:bin|etc|home|opt|tmp|usr|var)/[\w ./-]+$`,
 }
 
-// releaseCurlAuthUserRegexes are the regexes of the allowlists of the release's curl-auth-user, as
-// it writes them, every one of which CredentialRules anchors.
 func releaseCurlAuthUserRegexes() []string {
 	regexes := []string{curlPlaceholderPassword, curlVariablePassword}
 	for _, pair := range curlPlaceholderPairs {
@@ -210,7 +205,8 @@ func allowlistDigest(allowlists []*config.Allowlist) string {
 		for _, re := range regexes {
 			each = append(each, re.String())
 		}
-		return slices.Sorted(slices.Values(each))
+		slices.Sort(each)
+		return each
 	}
 	var each []string
 	for _, allowlist := range allowlists {
@@ -224,8 +220,6 @@ func allowlistDigest(allowlists []*config.Allowlist) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// heldAllowlistDigests is the allowlistDigest of cfg's global allowlists, under "", and of the
-// allowlists of each of its rules that has any, under its id.
 func heldAllowlistDigests(cfg config.Config) map[string]string {
 	held := map[string]string{}
 	if len(cfg.Allowlists) > 0 {
@@ -239,18 +233,15 @@ func heldAllowlistDigests(cfg config.Config) map[string]string {
 	return held
 }
 
-// pinAllowlistDigests is an error naming every rule, and the global allowlists, whose allowlists
-// in cfg are not the ones releaseAllowlistDigests pins, with the digest each holds beside the one
-// pinned: after a gitleaks upgrade, the held digest is the new pin once what changed is read.
 func pinAllowlistDigests(cfg config.Config) error {
 	held := heldAllowlistDigests(cfg)
 	var changed []string
-	for id := range maps.Keys(held) {
+	for id := range held {
 		if held[id] != releaseAllowlistDigests[id] {
 			changed = append(changed, id)
 		}
 	}
-	for id := range maps.Keys(releaseAllowlistDigests) {
+	for id := range releaseAllowlistDigests {
 		if _, ok := held[id]; !ok {
 			changed = append(changed, id)
 		}
@@ -273,8 +264,6 @@ func pinAllowlistDigests(cfg config.Config) error {
 		"for the linked release, in releaseAllowlistDigests", strings.Join(names, ", "), strings.Join(digests, "; "))
 }
 
-// pinRegexes is an error naming the regexes allowlists hold beside want, those of want they do not
-// hold, and those they hold more than once, where they hold other than each of want once.
 func pinRegexes(what string, allowlists []*config.Allowlist, want []string) error {
 	var held []string
 	for _, allowlist := range allowlists {
