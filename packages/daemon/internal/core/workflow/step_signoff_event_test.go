@@ -131,6 +131,8 @@ func TestStepSignOffEventRefusals(t *testing.T) {
 		s.Runs, s.Rows = nil, nil
 	})
 	shortLine := []LineStep{signOffLine()[0], signOffLine()[2], signOffLine()[3], signOffLine()[4]}
+	todaysLine := []LineStep{signOffLine()[0], {Phase: Testing, Role: Tester, Claim: cTester}, signOffLine()[1], signOffLine()[2],
+		signOffLine()[3], signOffLine()[4]}
 	child := OpenChild{Key: "LEG-8", Status: "todo"}
 	for _, c := range []struct {
 		name, task, code string
@@ -165,6 +167,14 @@ func TestStepSignOffEventRefusals(t *testing.T) {
 			}),
 			func(w string) bool {
 				return strings.Contains(w, "goes back by itself to the start it held; otherwise sign off again. ")
+			}},
+		{"an open Dispatch child on today's line, the held acceptance going back as testing", "", signOffChildOpen,
+			with(accepting(), func(s *State) {
+				s.OpenChildren = []OpenChild{child}
+				s.Tasks[0].Line, s.Tasks[0].At = todaysLine, 4
+			}),
+			func(w string) bool {
+				return strings.Contains(w, "the start it held, a held acceptance as testing; otherwise sign off again. ")
 			}},
 		{"the issue waits in awaiting_children on an open child", "", waitingOnChildren,
 			with(accepting(), func(s *State) {
