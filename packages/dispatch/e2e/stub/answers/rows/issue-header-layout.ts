@@ -32,7 +32,9 @@ export const LAYOUT_STRESS_EVERY_PAGE: readonly string[] = [
   "layout-stress-agent-states-11",
 ];
 
-/** What the issue page reads on its Conversation, with the shell around it. */
+/** What the issue page reads on its Conversation, with the shell around it. The margin's card of
+ *  the spec's open question reads that ask through the read of several records, and Plan and
+ *  Verification their link titles' issue with it (`layout-stress-issue-reads`). */
 export const LAYOUT_STRESS_ISSUE_PAGE: readonly string[] = [
   "smoke-whoami",
   "smoke-credential-requests",
@@ -51,6 +53,7 @@ export const LAYOUT_STRESS_ISSUE_PAGE: readonly string[] = [
   "layout-stress-issue-ask",
   "layout-stress-issue-asks",
   "layout-stress-issue-ask-threads",
+  "layout-stress-issue-reads",
   "layout-stress-issue-spec-questions",
   "layout-stress-issue-spec-text-with-blocks",
   "layout-stress-issue-table-questions",

@@ -254,13 +254,9 @@ const SHELL_PAGES: readonly (readonly [string, readonly string[]])[] = [
   ["pipeline", ["layout-rule-pipeline"]],
 ];
 
-// Every issue tab reads the margin's ask card, and Plan and Verification their link titles'
-// issue with it, through one read of several records (`layout-stress-issue-reads`).
-const ISSUE_READS = [
-  ...LAYOUT_STRESS_ISSUE_PAGE,
-  ...LAYOUT_STRESS_ISSUE_TABS,
-  "layout-stress-issue-reads",
-];
+// Every issue tab reads what the header family's two rows read, the read of several records
+// (`layout-stress-issue-reads`) among them.
+const ISSUE_READS = [...LAYOUT_STRESS_ISSUE_PAGE, ...LAYOUT_STRESS_ISSUE_TABS];
 
 const ISSUE_ROUTES = [
   "issue-activity",

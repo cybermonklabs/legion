@@ -253,7 +253,10 @@ const BLOCKS: Readonly<Record<"spec" | "plan" | "verification", readonly BlockRo
   ],
 };
 
-/** The hash of each block's text the server keeps (`token`), by the block's name. */
+/** Each block's token, by the block's name: the SHA-256 of the block's span of one token encoding
+ *  of its document (`pmdoc.EncodeTokenJSON`, `docs.spanTokens`), which the server derives from the
+ *  text alone, so the value test compares it. A text's own token is the hash of the whole
+ *  encoding. */
 const TOKENS: Readonly<Record<string, string>> = {
   specCore1Block0: "b99bf8ef8bf8fedbe003ca5bf9603f27de8be5ad51caf9469a17e0b1d20082e9",
   specCore1Block1: "b81098b4bcabc878bd4824eb451d4facf80977851f63271fe2573e651790c8fa",
@@ -299,6 +302,7 @@ function blocksEntry(slug: "spec" | "plan" | "verification", idName: string) {
       ...each(fixed, "/*/type", "value"),
       ...each(fixed, "/*/from", "value"),
       ...each(fixed, "/*/to", "value"),
+      ...each(fixed, "/*/token", "value"),
     ],
     path: (ids) => `/api/v1/artifacts/${ids[idName]}/blocks`,
   });
@@ -340,9 +344,9 @@ function textEntry(slug: "spec" | "plan" | "verification", idName: string) {
       { kind: "value", pointer: "/markdown" },
       { kind: "value", pointer: "/markdown_tree" },
       { kind: "value", pointer: "/version" },
+      { kind: "value", pointer: "/token" },
       ...(slug === "spec" ? [{ kind: "value", pointer: "/asks" } as const] : []),
     ],
-    minted: ["/token"],
     path: (ids) => `/api/v1/artifacts/${ids[idName]}/text`,
     headers: READS_ASKS,
   });

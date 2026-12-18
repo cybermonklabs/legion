@@ -75,7 +75,7 @@ const answersAnswer = (ids: IdMap) =>
         issue: "CORE-6221",
         title: ANSWERS_TITLE,
         question: "layout-rule-answers-question",
-        option: "layout-rule-answers-option",
+        option: "layout-rule-answers-option-2",
         at: at("17:56:30.456815"),
       }),
       answerRow({

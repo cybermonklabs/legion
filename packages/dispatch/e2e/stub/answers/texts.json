@@ -1407,8 +1407,18 @@
     "reading": "DisplayLatest"
   },
   {
-    "name": "layout-rule-answers-option",
+    "name": "layout-rule-answers-option-1",
+    "markdown": "Keep the first group on the first line and move every other property into Details - measured on production at every width from 360 to 1920 pixels, where a row o",
+    "reading": "DisplayLatest"
+  },
+  {
+    "name": "layout-rule-answers-option-2",
     "markdown": "Keep the second group on the first line and move every other property into Details - measured on production at every width from 360 to 1920 pixels, where a row",
+    "reading": "DisplayLatest"
+  },
+  {
+    "name": "layout-rule-answers-option-3",
+    "markdown": "Keep the third group on the first line and move every other property into Details - measured on production at every width from 360 to 1920 pixels, where a row o",
     "reading": "DisplayLatest"
   },
   {
