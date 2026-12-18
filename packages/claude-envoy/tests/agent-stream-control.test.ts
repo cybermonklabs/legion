@@ -1,4 +1,4 @@
-import { describe, expect, jest, test } from "bun:test"
+import { describe, expect, jest, spyOn, test } from "bun:test"
 import { appendFile, mkdir, readFile, writeFile } from "node:fs/promises"
 import { dirname, join } from "node:path"
 import {
@@ -21,7 +21,7 @@ import { turnsUntil } from "@legion/test-fixtures/fake-clock"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import type { ModContentBlock, ModEvent } from "../hooks/mod-protocol"
 import { sessionAdmission } from "../src/channel-connection"
-import { AGENT_STREAM_SEEN_ROWS_MAX } from "../src/claude-placement"
+import { AGENT_STREAM_SEEN_ROWS_MAX, ClaudePlacement } from "../src/claude-placement"
 import type { ClaudeStop, ClaudeStopOutcome } from "../src/claude-stop"
 import { readClaudeTranscriptEvent, SLOTS_PER_MS } from "../src/claude-transcript-events"
 import { createChannelDelivery } from "../src/envoy-channel-server"
@@ -4796,6 +4796,11 @@ test("the restore cut is the follower's place in the transcript, not the clock",
         type: "user",
       }),
   )
+  // The follower goes live when its first read of the transcript ends and hands its rows over
+  // (`backfill`), which can come after it has placed them: a line written before then is one it
+  // reads first, and a restore before then cuts at no place. So the test writes the live row only
+  // after that call.
+  const wentLive = spyOn(ClaudePlacement.prototype, "backfill")
   const live = running(undefined, SESSION, {
     now: () => 10_000,
     transcript: { configDir, sessionId: SESSION },
@@ -4805,8 +4810,9 @@ test("the restore cut is the follower's place in the transcript, not the clock",
     // The row's identity keeps its place once the follower has read the transcript's rows.
     await waitFor(
       async () => (await readFile(identities, "utf8").catch(() => "")).includes('"place":50001'),
-      "the follower to read the transcript before going live",
+      "the signal row's identity to keep its place, 50001",
     )
+    await waitFor(async () => wentLive.mock.calls.length > 0, "the follower to go live")
     await appendFile(path, responseLine("written-live", "signal", 1_000, "A response."))
     await live.control(SESSION, watchRequest)
     expect(idsAndPlaces((await replayOf(live, "_INBOX.cut")).frames)).toEqual([
@@ -4814,6 +4820,7 @@ test("the restore cut is the follower's place in the transcript, not the clock",
       { at: 50_001, id: "u:signal" },
     ])
   } finally {
+    wentLive.mockRestore()
     live.runner.stop()
     live.mod.close()
   }
