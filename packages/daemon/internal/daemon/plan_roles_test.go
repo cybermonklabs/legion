@@ -87,7 +87,10 @@ func newPlanRolesRig(t *testing.T, proof liveProof, dispatch *scratchDispatch, i
 // servingRoleFile has the rig's GitHub hold text's answer as liveRepo's role file for role at every
 // commit, read at each request, and GitHub's 404 for a file the commit does not hold where text
 // answers "", in front of the walk's stand-in (newStepRecordsGitHub), which answers every other
-// request. The daemon reads GitHub at the stand-in's url as it stands when the daemon boots.
+// request. It lists the directory `.legion/roles` as GitHub does, the one file with its size while
+// text answers one, and 404 for the directory while it answers "" (register_plan's read lists the
+// directory before it reads a file). The daemon reads GitHub at the stand-in's url as it stands
+// when the daemon boots.
 func servingRoleFile(role claim.Role, text func() string) func(*ownerStepsRig) {
 	return func(r *ownerStepsRig) {
 		behind, err := url.Parse(r.github.url)
@@ -95,18 +98,23 @@ func servingRoleFile(role claim.Role, text func() string) func(*ownerStepsRig) {
 			r.t.Fatalf("parse the GitHub stand-in's address: %v", err)
 		}
 		proxy := httputil.NewSingleHostReverseProxy(behind)
+		dir := "/repos/" + liveRepo + "/contents/" + repositoryRolesDir
 		path := "/repos/" + liveRepo + "/contents/" + repositoryRolePath(role)
 		r.github.url = githubtest.Server(r.t, githubtest.Spec{Handle: func(w http.ResponseWriter, request *http.Request) {
-			if request.Method == http.MethodGet && request.URL.Path == path {
-				served := text()
-				if served == "" {
-					w.WriteHeader(http.StatusNotFound)
-					served = `{"message":"Not Found"}`
-				}
-				_, _ = io.WriteString(w, served)
+			if request.Method != http.MethodGet || (request.URL.Path != path && request.URL.Path != dir) {
+				proxy.ServeHTTP(w, request)
 				return
 			}
-			proxy.ServeHTTP(w, request)
+			served := text()
+			switch {
+			case served == "":
+				w.WriteHeader(http.StatusNotFound)
+				_, _ = io.WriteString(w, `{"message":"Not Found"}`)
+			case request.URL.Path == dir:
+				_, _ = fmt.Fprintf(w, `[{"name":%q,"type":"file","size":%d}]`, string(role)+".md", len(served))
+			default:
+				_, _ = io.WriteString(w, served)
+			}
 		}})
 	}
 }
