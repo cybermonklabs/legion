@@ -6,6 +6,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/githubrate"
@@ -91,6 +92,9 @@ type startupState struct {
 	outboxPublisher   *outbox.Outbox
 	outboxStopped     chan struct{}
 	postSystemMessage atomic.Pointer[func(context.Context, model.Actor, model.SystemMessage) (string, error)]
+	// relayIntent is the API server's delivery intent relay (api.Background.RelayIntent), which
+	// the outbox reads once prepareServer has registered the server (startOutbox).
+	relayIntent atomic.Pointer[func(context.Context, model.DeliveryIntent, func(context.Context, pgx.Tx) error) (model.IntentOutcome, error)]
 
 	listenerHub *pglisten.Hub
 	wakes       startupWakes

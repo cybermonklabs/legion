@@ -59,6 +59,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/oidc"
+	"github.com/sjawhar/envoy/internal/pglisten"
 	"github.com/sjawhar/envoy/poolguard"
 )
 
@@ -242,6 +243,21 @@ type Deps struct {
 	// row either way (files.BackfillRows moves them).
 	Files            files.Store
 	TestHooksEnabled bool
+	// BeforeDeliveryCommit is what a test process runs inside the transaction of every write
+	// that makes a delivery, after its write batch and before its commit, with the kind and the
+	// id of the post it writes; its error rolls that write back. nil, which every deployment
+	// leaves it, runs nothing; only a test process sets it (cmd/dispatch:
+	// DISPATCH_TEST_DELIVERY_COMMIT, under the test hooks), so an end-to-end run can hold a
+	// write open at that point and kill the process there, or end it in a rollback. register
+	// wires it into the server's own seam (server.beforeDeliveryCommit), which a test of this
+	// package sets directly and with the transaction beside it.
+	BeforeDeliveryCommit func(ctx context.Context, postKind, postID string) error
+	// Notices is the process's one shared LISTEN connection (the pglisten.Hub cmd/dispatch
+	// builds), the one a message create's and a Retry's wait for the relay's outcome hears on: the
+	// relay's settle notice (dispatch_delivery_settled) for the attempt it waits on, and the hub's
+	// redial, after which a notice sent while it had no connection is read again. Its handlers are
+	// registered before the hub runs. Nil is a server that hears none.
+	Notices *pglisten.Hub
 	// StreamHeartbeat is how often a document socket and a live socket resolve their caller again
 	// (whileCallerResolves), each closing once the caller no longer resolves, and a live socket
 	// pings its page and sends it a heartbeat frame.
@@ -322,15 +338,6 @@ type Deps struct {
 	// row), so a test that changes the listener's sessions sees the change at its next read. A
 	// deployment leaves it false.
 	ListenerRosterUncached bool
-	// OutboxPublishes is that an outbox publishes this deployment's events: cmd/dispatch sets it
-	// unless NATS is disabled (DISPATCH_NATS_DISABLED=1). A mention's send then goes only once no
-	// earlier event of its comment's owner still owes a send its recipient may take
-	// (model.MentionCopyHolderSQL, deliverResolvedCommentMention), the order the outbox keeps for its
-	// own sends; the recipient is the session the send goes to, or, for a send to a role no live
-	// session holds, the role it is published for (mentionCopyRecipientOf). With no outbox no event
-	// is ever sent, so there is no order to keep with them and the wait would never end: the send
-	// goes at once, as it does in every test of this package that runs no outbox.
-	OutboxPublishes bool
 	// CIRecords is the read interface of the listener's CI record bucket the check states settler
 	// reads each head's CI from (checkStatesCIAt): a cistore.Reader opened WithSettlerLookup, and
 	// nil where the process runs with no NATS, where each check CI proves reads unknown for
@@ -341,8 +348,8 @@ type Deps struct {
 	// settler then wakes itself when the record of a current head leaves the bucket, as it does for
 	// a former head (recordCIExpiry).
 	CheckStatesCurrentHeadExpiry bool
-	// Metrics is the process's registry, which register adds the gauges of the mention sends held
-	// behind an earlier event to (registerHeldGauges); nil adds none, as this package's tests run.
+	// Metrics is the process's registry, which register adds the API's own gauges and counters
+	// to; nil adds none, as this package's tests run.
 	Metrics *metrics.Registry
 	// AnswersLatency times each answers read this process serves, GET
 	// /api/v1/agents/{session_id}/answers and GET /api/v2/agents/{session_id}/answers alike
@@ -375,13 +382,12 @@ type Deps struct {
 	// resolves its caller again (whileCallerResolves), a live socket's age (serveLiveSocket), the
 	// delivery hub's moments and its one timer, which wakes its worker for a view's recompute, a
 	// window's expiry or the freshness verdict's crossing (register's hubClockOf), the bound on
-	// each listener lookup of a comment's route and mentions (resolveMentionTarget's
-	// mentionLookupTimeout), the read of a role's holder (roleHolderMayBe), the bound on
-	// listRouteRoster's read of the listener's session list (routeRosterTimeout, or
+	// each listener lookup of a comment's route and mentions (resolveMentionTarget's timeout), the
+	// bound on listRouteRoster's read of the listener's session list (routeRosterTimeout, or
 	// rosterCache.timeout where a test sets one), the budget of a broadcast's resolution of its
 	// recipients (resolveBroadcastSessions, broadcastResolveAllowance), the listener client's
-	// window, the take-over's tries (takeoverRetry), the related-item check's allowance
-	// (relatedBounds), an agent view's wait for its replay (agentStreamReplayTimeout), its re-arm
+	// window, the related-item check's allowance (relatedBounds), an agent view's wait for its
+	// replay (agentStreamReplayTimeout), its re-arm
 	// of the session (agentStreamWatchInterval) and its retry after a failed relay call
 	// (agentStreamRetry), a going run's window and its stream's deadline (startGoingRun,
 	// streamGoingAnswer), the since read's wait (sinceHorizon), the bounded closure read's start,
@@ -550,6 +556,14 @@ type DepsInput struct {
 	// Files is the uploaded-file store; nil keeps files in Postgres. See Deps.Files.
 	Files            files.Store
 	TestHooksEnabled bool
+	// BeforeDeliveryCommit is for test processes only (cmd/dispatch:
+	// DISPATCH_TEST_DELIVERY_COMMIT); see Deps.BeforeDeliveryCommit.
+	BeforeDeliveryCommit func(ctx context.Context, postKind, postID string) error
+	// Notices is the process's one shared LISTEN hub, on which register registers the relay's
+	// settle notices a waiting request reads (delivery_intent_wait.go); see Deps.Notices. Its
+	// caller runs the hub after it builds the server, since a hub takes no registration once it
+	// runs (pglisten.Hub).
+	Notices *pglisten.Hub
 	// StreamHeartbeat replaces the heartbeat of the document and live sockets
 	// (Deps.StreamHeartbeat). Zero keeps fifteen seconds; a test proving a connection closes
 	// sets a short one.
@@ -569,9 +583,6 @@ type DepsInput struct {
 	// ListenerRosterUncached is for end-to-end test processes only; see
 	// Deps.ListenerRosterUncached.
 	ListenerRosterUncached bool
-	// OutboxPublishes is that an outbox publishes this deployment's events; see
-	// Deps.OutboxPublishes.
-	OutboxPublishes bool
 	// CIRecords is the settler's reader of the listener's CI record; see Deps.CIRecords.
 	CIRecords delivery.CIRecords
 	// CheckStatesCurrentHeadExpiry; see Deps.CheckStatesCurrentHeadExpiry.
@@ -705,6 +716,8 @@ func NewDeps(input DepsInput) (Deps, error) {
 		SearchItemsWorkerRuns:    input.SearchItemsWorkerRuns,
 		Files:                    input.Files,
 		TestHooksEnabled:         input.TestHooksEnabled,
+		BeforeDeliveryCommit:     input.BeforeDeliveryCommit,
+		Notices:                  input.Notices,
 		StreamHeartbeat:          heartbeat,
 		RouteRosterTTL:           input.RouteRosterTTL,
 		ListenerTakeoverWindow:   input.ListenerTakeoverWindow,
@@ -712,7 +725,6 @@ func NewDeps(input DepsInput) (Deps, error) {
 		HorizonStallAfter:        input.HorizonStallAfter,
 		HorizonWarnEvery:         input.HorizonWarnEvery,
 		ListenerRosterUncached:   input.ListenerRosterUncached,
-		OutboxPublishes:          input.OutboxPublishes,
 		CIRecords:                input.CIRecords,
 		Metrics:                  input.Metrics,
 		AnswersLatency:           input.AnswersLatency,
@@ -890,6 +902,7 @@ func (s *server) background() Background {
 		EventHorizon:              s.horizon,
 		RunCheckStates:            s.runCheckStates,
 		PostSystemMessage:         s.postSystemMessage,
+		RelayIntent:               s.relayIntent,
 		RunGitHubSnippetEvictions: s.runGitHubSnippetEvictions,
 		PrepareOpenAPI:            s.openAPI.load,
 		WarmCommentLists: func() {
@@ -933,6 +946,12 @@ type Background struct {
 	// says a role-routed event was recorded undelivered with it (internal/dispatch/outbox,
 	// postUndeliveredNotes).
 	PostSystemMessage func(ctx context.Context, actor model.Actor, message model.SystemMessage) (string, error)
+	// RelayIntent relays one delivery intent (model.DeliveryIntent) that a write of this API
+	// committed: it sends the intent's post to its addressee through the Envoy listener, and
+	// settles the intent and its attempt on the answer in a transaction that calls fence, the
+	// outbox's lock of its publisher hold, as the last statement before its commit. The outbox
+	// calls it for each intent it relays (outbox.Deps.Intents, through outbox.IntentRelayFunc).
+	RelayIntent func(ctx context.Context, intent model.DeliveryIntent, fence func(context.Context, pgx.Tx) error) (model.IntentOutcome, error)
 	// RunGitHubSnippetEvictions removes the GitHub snippet route's hot copies of each repository
 	// whose durable invalidation generation moved, on each signal of wake, until ctx ends
 	// (runGitHubSnippetEvictions). cmd/dispatch gives it the shared listener's wake on
@@ -962,7 +981,6 @@ func (s *server) waitBackground() {
 	}
 	s.deliveryHub.wait()
 	s.eventRelay.wait()
-	s.mentions.wait()
 	if s.testHooks != nil {
 		s.testHooks.wait()
 	}
@@ -1179,8 +1197,26 @@ func register(mux RouteMux, lifetime context.Context, deps Deps) *server {
 	}
 	s.eventRelay = newEventStreamRelay(s, lifetime)
 	s.takeBootMark()
-	s.mentions = s.startMentionSender()
-	s.registerHeldGauges(deps.Metrics)
+	// The relay's settle notices the waiting requests of this process read (R5,
+	// delivery_intent_wait.go): one handler for the channel the relay's settle notifies and one
+	// callback for each new connection of the hub, registered here, before cmd/dispatch runs the
+	// hub - a registration made after Run panics (pglisten.Hub). Neither blocks: each signals the
+	// waiters it names and returns.
+	if deps.Notices != nil {
+		s.settleNotices = newSettleNotices()
+		deps.Notices.Handle(model.DeliverySettledChannel, s.settleNotices.settled)
+		deps.Notices.OnConnected(s.settleNotices.connected)
+	}
+	// A test process's hold or rollback of every delivery write (Deps.BeforeDeliveryCommit) is
+	// the server's own seam, with the write's transaction dropped: the setting that sets it names
+	// the post alone, and the seam's other callers are this package's tests, which read the
+	// transaction.
+	if deps.BeforeDeliveryCommit != nil {
+		hook := deps.BeforeDeliveryCommit
+		s.beforeDeliveryCommit = func(ctx context.Context, _ pgx.Tx, write deliveryWrite) error {
+			return hook(ctx, write.PostKind, write.PostID)
+		}
+	}
 	s.unguardedReplacements = registerUnguardedReplacements(deps.Metrics)
 	s.unguardedFileReplacements = registerUnguardedFileReplacements(deps.Metrics)
 	s.resultRolesNamed = registerResultRolesNamed(deps.Metrics)

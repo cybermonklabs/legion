@@ -15,7 +15,7 @@ import (
 
 // The order model (TestTheMentionCopyOrderModel) restates model.MentionCopyHolderSQL as
 // moRuleOwedSeq, so this runs both on the same rows, the SQL through copyrule.Holder, the one read
-// of the rule both roads of a copy make (mentionCopyHolderFor in internal/dispatch/api, copyHolder
+// of the rule both roads of a copy make (relayIntentLane and copyHolder
 // here; TestOnlyHolderReadsTheCopyRule). Each first-event configuration gets its own issue (T-1
 // through T-36) with two earlier events, a comment that mentions s1, and a later unrecorded event.
 // The earlier events cover every pairing of published or not, every owed_keys shape (null,

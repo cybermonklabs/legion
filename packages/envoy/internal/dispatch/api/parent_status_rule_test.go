@@ -214,7 +214,9 @@ type ruleRig struct {
 
 func newRuleRig(t *testing.T, on bool) ruleRig {
 	t.Helper()
-	handler, database, deps := newTestServer(t, testServerOptions{parentStatusRule: on, documentClock: clocktest.Held()})
+	// No outbox beside this server: the rig reads which events a write left unpublished for the
+	// outbox, and an outbox running beside it would publish them (dispatch://INFRA-7343).
+	handler, database, deps := newTestServer(t, testServerOptions{parentStatusRule: on, documentClock: clocktest.Held(), noRelay: true})
 	createTestProject(t, handler, ruleProject)
 	return ruleRig{handler: handler, database: database, deps: deps}
 }

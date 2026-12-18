@@ -52,6 +52,14 @@ func (state *startupState) prepareServer() {
 		os.Exit(1)
 	}
 	postSystemMessage.Store(&background.PostSystemMessage)
+	state.relayIntent.Store(&background.RelayIntent)
+	// Every registration on the process's one LISTEN hub has been made now - the loops' wakes,
+	// the document rooms' room sync and, in routes.New above, the API's handler for the relay's
+	// settle notices - so the hub dials and LISTENs on all of them here. A registration after
+	// this line panics (pglisten.Hub). Nothing waits for its first connection: each subscriber
+	// runs its own boot pass, and the hub signals every wake and every OnConnected callback
+	// after each successful LISTEN, so a notice sent before this line costs a pass, never work.
+	go state.listenerHub.Run(ctx)
 	// The keyword fill (textversions.Run) writes search_text_versions, the keyword table of each
 	// past version of the searchable text, from the event log. It is a held duty, not a loop woken
 	// per pass: one process holds its duty.Hold (search-text-versions-fill) for as long as it

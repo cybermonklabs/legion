@@ -721,13 +721,82 @@ func (s *server) hydrateCommentSideTables(ctx context.Context, q queryer, who mo
 	return comments, nil
 }
 
+// hydrateCommentDeliveriesAndReplies is hydrateCommentSideTables for a writer that holds the
+// comments' mentions already: the edit, whose own write decides them (editCommentAs,
+// allMentions), so the mentions the side tables' read answers - what that write is about to
+// change - are read in the same statement and dropped, and each comment keeps its own.
+func (s *server) hydrateCommentDeliveriesAndReplies(
+	ctx context.Context, q queryer, who model.Actor, comments []model.Comment,
+) ([]model.Comment, error) {
+	held := make([][]model.Mention, len(comments))
+	for index := range comments {
+		held[index] = comments[index].Mentions
+	}
+	hydrated, err := s.hydrateCommentSideTables(ctx, q, who, comments)
+	if err != nil {
+		return nil, err
+	}
+	for index := range hydrated {
+		hydrated[index].Mentions = held[index]
+	}
+	return hydrated, nil
+}
+
+// loadCommentMentions reads the mentions of each of commentIDs, by comment, each comment's in
+// target order and an empty list for a comment with none. At a cut (asof.WithCut) a mention an
+// edit added after the cut is left out (mentionAtCut).
+func (s *server) loadCommentMentions(ctx context.Context, q queryer, commentIDs []string) (map[string][]model.Mention, error) {
+	mentions := make(map[string][]model.Mention, len(commentIDs))
+	for _, id := range commentIDs {
+		mentions[id] = []model.Mention{}
+	}
+	if len(commentIDs) == 0 {
+		return mentions, nil
+	}
+	rows, err := q.Query(ctx, `
+		select comment_id::text, target, delivery, resolved_session_id
+		from comment_mentions
+		where comment_id = any($1::uuid[]) and `+mentionAtCut+`
+		order by comment_id, target
+	`, commentIDs, mentionCut(ctx))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var commentID string
+		var mention model.Mention
+		if err := rows.Scan(&commentID, &mention.Target, &mention.Delivery, &mention.SessionID); err != nil {
+			return nil, err
+		}
+		mentions[commentID] = append(mentions[commentID], mention)
+	}
+	return mentions, rows.Err()
+}
+
+// mentionAtCut holds for a comment_mentions row a read at the cut $2 sees: every row off a cut
+// ($2 null), a mention written with its comment (added_at null, which the comment's own row
+// decides), and a mention an edit added at or before the cut. Each reader binds $2 with
+// mentionCut.
+const mentionAtCut = `($2::timestamptz is null or added_at is null or added_at <= $2)`
+
+// mentionCut is ctx's cut as mentionAtCut binds it: its time at a cut, and nil off one.
+func mentionCut(ctx context.Context) *time.Time {
+	cut, atCut := asof.CutFrom(ctx)
+	if !atCut {
+		return nil
+	}
+	at := cut.Time()
+	return &at
+}
+
 // hydrateCommentSides sets each comment's mentions and delivery attempts, read in one statement.
 func hydrateCommentSides(ctx context.Context, q queryer, comments []model.Comment) error {
 	ids := make([]string, len(comments))
 	for index := range comments {
 		ids[index] = comments[index].ID
 	}
-	rows, err := q.Query(ctx, commentSideTablesQuery, ids)
+	rows, err := q.Query(ctx, commentSideTablesQuery, ids, mentionCut(ctx))
 	if err != nil {
 		return err
 	}
@@ -831,11 +900,11 @@ func (s *server) rereadDeletedComment(w http.ResponseWriter, r *http.Request, id
 }
 
 // commentSideTablesQuery reads the mentions and the delivery attempts of the comments $1 names, in
-// one statement. Both tables can have rows without a match in the other. Keep them separate so an
-// attempt neither duplicates a mention nor needs one to be returned: an attempt's row selects
-// commentDeliveryColumns and a mention's commentMentionColumns, and each ends with its kind, the
-// column named mention, false for an attempt and true for a mention, which scanCommentSideTables
-// finds by that name.
+// one statement, the mentions as a read at the cut $2 sees them (mentionAtCut). Both tables can
+// have rows without a match in the other. Keep them separate so an attempt neither duplicates a
+// mention nor needs one to be returned: an attempt's row selects commentDeliveryColumns and a
+// mention's commentMentionColumns, and each ends with its kind, the column named mention, false
+// for an attempt and true for a mention, which scanCommentSideTables finds by that name.
 const commentSideTablesQuery = `
 	select ` + commentDeliveryColumns + `, false as mention
 	from comment_deliveries
@@ -843,7 +912,7 @@ const commentSideTablesQuery = `
 	union all
 	select ` + commentMentionColumns + `, true
 	from comment_mentions
-	where comment_id = any($1::uuid[])
+	where comment_id = any($1::uuid[]) and ` + mentionAtCut + `
 	order by comment_id, target, attempt
 `
 

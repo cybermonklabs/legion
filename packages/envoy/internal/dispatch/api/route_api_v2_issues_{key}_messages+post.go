@@ -12,9 +12,9 @@ var _ = declareRow(func(s *server) routeRow {
 			"one block of it in in_reply_to_block; target (role:<name> or session:<id>) with delivery (btw, aside or " +
 			"steer) delivers it, and a person's reply that names no target is delivered as its thread was; urgency is " +
 			"low, med, high or blocking. A closed issue takes it; a reply to a deleted message is 409 POST_DELETED, a " +
-			"withdrawn post taking no new text. Answers 201 the message once a targeted one's first " +
-			"attempt has settled, with advice beside it; a repeat under its Idempotency-Key answers the message as it " +
-			"stands, its owed attempt sent first. 400 INVALID_MESSAGE or MESSAGE_INPUT for a message it refuses, 404 " +
+			"withdrawn post taking no new text. Answers 201 the message with a targeted one's first " +
+			"attempt as the relay settled it within a second, or pending, with advice beside it; a repeat under its " +
+			"Idempotency-Key answers the message as it stands. 400 INVALID_MESSAGE or MESSAGE_INPUT for a message it refuses, 404 " +
 			"ISSUE_NOT_FOUND. " + replyQuoteDescription("in_reply_to_block", "INVALID_MESSAGE"),
 		Handler:  s.createIssueMessageV2,
 		Resource: "messages", Kind: kindCollection, Key: "{id}",
