@@ -77,6 +77,10 @@ func TestOutboxPayloadsRoundTripThroughPostgres(t *testing.T) {
 		// The wake of a tree root's architect its own exit suspended (workflow's listenerWakeExited).
 		SuperviseRequest{Op: "start", Tree: "LEGION-208", Role: claim.RoleArchitect, Generation: 3, Task: "Your session ended on its own.",
 			WakeKind: pods.WakeRoleMessage, WakeDetail: "legion.legion.LEGION-208.architect", ExitWake: true},
+		// The same wake with no task: accepted, as long as it is not also marked as a first message's
+		// start (TestNewOutboxRowRefusesInvalidPayloads, "an exit wake marked as a first message's start").
+		SuperviseRequest{Op: "start", Tree: "LEGION-208", Role: claim.RoleArchitect, Generation: 3,
+			WakeKind: pods.WakeRoleMessage, WakeDetail: "legion.legion.LEGION-208.architect", ExitWake: true},
 		GateSeed{ArtifactID: "artifact-208", Version: 4},
 		PendingBasisSeed{Step: DesignStepSpec, ArtifactID: "artifact-208", BasisArtifactID: "artifact-100", BasisVersion: 3, Ask: "ask-100",
 			Generation: 2, RegisteredAt: now.Add(-time.Hour + 123*time.Microsecond)},
@@ -857,6 +861,7 @@ func TestNewOutboxRowRefusesInvalidPayloads(t *testing.T) {
 		{name: "an exit wake on a start of a phase", payload: SuperviseRequest{Op: "start", Tree: "LEGION-208", Role: claim.RoleArchitect, Generation: 3, Phase: phase.Implementing, Task: "Your session ended.", WakeKind: pods.WakeRoleMessage, ExitWake: true}, reason: "a supervise exit wake names a start"},
 		{name: "an exit wake of a retro's finding", payload: SuperviseRequest{Op: "start", Tree: "LEGION-208", Role: claim.RoleArchitect, Generation: 3, Task: "A finding waits.", WakeKind: pods.WakeRoleMessage, RetroWake: true, ExitWake: true}, reason: "a supervise exit wake names a start"},
 		{name: "an exit wake on a suspend", payload: SuperviseRequest{Op: "suspend", Tree: "LEGION-208", Role: claim.RoleArchitect, Generation: 3, ExitWake: true}, reason: "a supervise exit wake names a start"},
+		{name: "an exit wake marked as a first message's start", payload: SuperviseRequest{Op: "start", Tree: "LEGION-208", Role: claim.RoleArchitect, Generation: 3, WakeKind: pods.WakeRoleMessage, WakeDetail: "legion.legion.LEGION-208.architect", ExitWake: true, FirstMessage: true}, reason: "a supervise exit wake names a start"},
 		{name: "a release resume on a suspend", payload: SuperviseRequest{Op: "suspend", Tree: "LEGION-208", Role: claim.RoleImplementer, Generation: 3, ReleaseResume: true}, reason: "a supervise release resume names a start"},
 		{name: "a release resume on a start of a phase", payload: SuperviseRequest{Op: "start", Tree: "LEGION-208", Role: claim.RoleImplementer, Generation: 3, Phase: phase.Implementing, Task: "Continue.", ReleaseResume: true}, reason: "a supervise release resume names a start"},
 		{name: "a release resume on a start that carries an entry", payload: SuperviseRequest{Op: "start", Tree: "LEGION-208", Role: claim.RoleImplementer, Generation: 3, Task: "Continue.", Entry: 4, ReleaseResume: true}, reason: "a supervise release resume names a start"},

@@ -313,8 +313,8 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		if value.RetroWake && !plainArchitectWake(value) {
 			return fmt.Errorf("a supervise retro wake names a start of the architect with a wake kind and no phase, no entry, no look and no retro run, for neither news nor a slot")
 		}
-		if value.ExitWake && (!plainArchitectWake(value) || value.RetroRun != 0 || value.RetroWake) {
-			return fmt.Errorf("a supervise exit wake names a start of the architect with a wake kind and no phase, no entry, no look and no retro run, for neither news nor a slot nor a retro's finding")
+		if value.ExitWake && (!plainArchitectWake(value) || value.RetroRun != 0 || value.RetroWake || value.FirstMessage) {
+			return fmt.Errorf("a supervise exit wake names a start of the architect with a wake kind and no phase, no entry, no look and no retro run, for neither news nor a slot nor a retro's finding nor a first message's start")
 		}
 		if value.Awaiting != nil && (value.Op != "start" || value.Role != claim.RoleArchitect || value.Task != "" || value.Phase != "" || value.Kept != nil) {
 			return fmt.Errorf("a supervise start that carries an answered wait is an architect's start with no task, no phase and no kept decisions")

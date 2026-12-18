@@ -378,7 +378,8 @@ type SuperviseRequest struct {
 	// suspended by its exit: another start or the daemon's exitWake resumed it, or another holder
 	// took it over, and those words would then be false. It is a start of the architect with a wake
 	// kind and no phase, no entry, no look and no retro run, for neither news nor a slot nor a
-	// retro's finding (RetroWake), and the validation refuses any other row that carries it. The
+	// retro's finding (RetroWake) nor a first message's start (FirstMessage), and the validation
+	// refuses any other row that carries it. The
 	// field is decoded strictly, as every field is (DecodeOutboxPayload), so a daemon of an earlier
 	// release refuses a row this one wrote and retries it on its backoff until this release runs
 	// again; a rollback deletes such rows first
