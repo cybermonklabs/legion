@@ -368,9 +368,11 @@ def Carried (s : State) (t : Task) : Prop :=
     (t.state = TaskRunning → t.wait = WaitAgent → ∃ i, HeldStart s t i)
 
 /-- Every task carries what it must, but a running task at a step whose start the fact still owes the core (`P`, task
-and place): the engine hands it later in the same fact. -/
+and place): the engine hands it later in the same fact. A passed task stands at its line's end whether or not its
+start is owed (an owed start is a running task's, and a running task passes only at its line's end, `moveOn`). -/
 def Ledger (P : List (String × Int64)) (s : State) : Prop :=
-  ∀ t ∈ s.tasks, (t.id, t.«at») ∉ P → Carried s t
+  ∀ t ∈ s.tasks, (t.state = TaskPassed → Int64.ofNat t.line.length < t.«at» + 1 ∧ 0 < t.line.length) ∧
+    ((t.id, t.«at») ∉ P → Carried s t)
 
 /-- Each occupant of the running steps names a task of the state that runs at its step and waits for nothing, or for a
 join the core asked after it ran (`rejoinAttester`, `Attest.lean:805-820`, leaves the occupant): the record's running
