@@ -559,32 +559,8 @@ func (s *server) planStatusChangeUnderLocks(
 		writes.steps = append(writes.steps, step.issueWriteStep)
 	}
 	steps = planned
-	if change.unlinkChildren && detachNeedsController(writer) {
-		// A detach belongs to the child, not the issue the status change names.
-		projects := []string{}
-		for _, step := range steps {
-			if step.reparent && !slices.Contains(projects, step.project) {
-				projects = append(projects, step.project)
-			}
-		}
-		if len(projects) == 0 {
-			projects = append(projects, named.Project)
-		}
-		authorized, err := detachAuthorized(ctx, tx, writer, controllerP0Select, projects...)
-		if err != nil {
-			return statusChangePlan{}, nil, err
-		}
-		if !authorized {
-			return statusChangePlan{}, nil, detachRefusal(fmt.Sprintf("the status change of %s with unlink_children was not made", key))
-		}
-	}
-	// Each step's status is judged here, before the first step writes and for a dry run as well, so
-	// a call one of whose steps its writer has no right to writes no step; each step's writeIssue
-	// judges it again under its own locks.
-	for _, step := range writes.steps {
-		if err := s.refuseStatusWriteWithoutRight(ctx, tx, writer, step, false); err != nil {
-			return statusChangePlan{}, nil, err
-		}
+	if err := s.refuseStatusChangeWithoutRight(ctx, tx, writer, key, named.Project, change.unlinkChildren, writes); err != nil {
+		return statusChangePlan{}, nil, err
 	}
 	conflict, err := parentStatusConflictOf(ctx, tx, writes, writer.callerProject)
 	if err != nil {

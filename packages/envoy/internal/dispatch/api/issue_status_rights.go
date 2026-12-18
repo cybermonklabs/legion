@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
@@ -13,36 +14,54 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// writesAsIssueDaemon reports whether writer is the Legion daemon that writes key's records, key
-// an issue of project, by the rule isIssueDaemon reads from a request, read here from the writer
-// the request resolved (requestWriter): the session legion-daemon:<project of key> on its own
-// broker token, which holds legion-status and proves that session, or on a credential that acts
-// for no person and names that session in the body, while project's proven-sessions setting is
-// off, as the role-holder publication takes it (putIssueRoleHoldersFrom); or another project's
-// daemon, legion-daemon:<P>, on a broker token that holds legion-status, names P and proves that
-// session. A credential that holds person is no daemon's.
+// writesAsIssueDaemon reports whether writer is the Legion daemon that writes key's records, key an
+// issue of project (issueDaemonOf). A credential that proves no session writes as the daemon only
+// while project's proven-sessions setting is off, which this reads in q's transaction, as the
+// role-holder publication reads it in its own (putIssueRoleHoldersFrom).
 func writesAsIssueDaemon(ctx context.Context, q queryer, writer issueWriter, key, project string) (bool, error) {
-	actor, credential := writer.actor, writer.credential
-	if actor.Kind != "session" || credential.Holds(model.ScopePerson) {
-		return false, nil
+	daemon, named := issueDaemonOf(writer, key)
+	if !named {
+		return daemon, nil
 	}
-	proved := credential != nil && credential.Session != ""
-	if actor.ID == legionDaemonSessionOf(key) {
-		if proved {
-			return credential.Session == actor.ID && credential.Holds(model.ScopeLegionStatus), nil
-		}
-		if actor.Owner != nil {
-			return false, nil
-		}
-		var provenSessions bool
-		if err := q.QueryRow(ctx, `select proven_sessions from projects where key = $1`, project).Scan(&provenSessions); err != nil {
-			return false, fmt.Errorf("read the proven-sessions setting of %s: %w", project, err)
-		}
-		return !provenSessions, nil
+	var provenSessions bool
+	if err := q.QueryRow(ctx, `select proven_sessions from projects where key = $1`, project).Scan(&provenSessions); err != nil {
+		return false, fmt.Errorf("read the proven-sessions setting of %s: %w", project, err)
 	}
-	other, daemon := strings.CutPrefix(actor.ID, legionDaemonSessionPrefix)
-	return daemon && proved && credential.Session == actor.ID && writer.callerProject == other &&
-		credential.Holds(model.ScopeLegionStatus), nil
+	return !provenSessions, nil
+}
+
+// refuseStatusChangeWithoutRight judges the writer rights of a status change (POST
+// /api/v1/issues/{key}/status-change) whose plan is writes, before its first step writes and for a
+// dry run as well, so a call one of whose steps its writer has no right to writes no step:
+// unlink_children's detach, which belongs to each child it moves and not to the issue key the call
+// names, so it takes the controller of each project a step moves a child out of (project, the named
+// issue's own, where no step does); and each step's status (refuseStatusWriteWithoutRight). Each
+// step's writeIssue judges it again under its own locks.
+func (s *server) refuseStatusChangeWithoutRight(ctx context.Context, tx pgx.Tx, writer issueWriter, key, project string, unlinkChildren bool, writes issueWritePlan) error {
+	if unlinkChildren && detachNeedsController(writer) {
+		projects := []string{}
+		for _, step := range writes.steps {
+			if step.reparent && !slices.Contains(projects, step.project) {
+				projects = append(projects, step.project)
+			}
+		}
+		if len(projects) == 0 {
+			projects = append(projects, project)
+		}
+		authorized, err := detachAuthorized(ctx, tx, writer, controllerP0Select, projects...)
+		if err != nil {
+			return err
+		}
+		if !authorized {
+			return detachRefusal(fmt.Sprintf("the status change of %s with unlink_children was not made", key))
+		}
+	}
+	for _, step := range writes.steps {
+		if err := s.refuseStatusWriteWithoutRight(ctx, tx, writer, step, false); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // refuseStatusWriteWithoutRight refuses step, a write of one issue, where it moves a child to a
