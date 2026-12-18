@@ -293,7 +293,7 @@ func (h *Helper) Gone(t *testing.T) {
 	if !ok {
 		t.Fatal("the stand-in helper never ran: it wrote no pid")
 	}
-	testwait.Until(t, fmt.Sprintf("the stand-in helper, pid %d, to go after its act answered (the last read is its state)", pid), func() (string, bool) {
+	testwait.Until(t, fmt.Sprintf("the stand-in helper, pid %d, to go after its act answered (the last read is its stat after its name: its state first)", pid), func() (string, bool) {
 		state, running := Running(pid)
 		return state, !running
 	})
@@ -316,7 +316,7 @@ func ReapedAt(t *testing.T, what, pids string) {
 	if !ok {
 		t.Fatalf("%s never ran: it wrote no pid to %s", what, pids)
 	}
-	testwait.Until(t, fmt.Sprintf("%s, pid %d, to be ended and reaped after its act answered (the last read is its state)", what, pid), func() (string, bool) {
+	testwait.Until(t, fmt.Sprintf("%s, pid %d, to be ended and reaped after its act answered (the last read is its stat after its name: its state first)", what, pid), func() (string, bool) {
 		stat, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
 		if err != nil {
 			return "gone", true

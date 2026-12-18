@@ -175,12 +175,9 @@ func TestALaunchsRunOfTheGateEndsAtItsOwnBound(t *testing.T) {
 				timeout: paneusertest.RowBound / 2, retry: bootprobe.Daemon, log: quietLogger(), pane: pane,
 			}
 			bound := gate.launchProbeBound()
-			done := make(chan error, 1)
-			go func() { done <- gate.verifyBeforeLaunch(context.Background()) }()
-
 			// A run that waits on the helper past its own bound waits the gate op's hour, past the
-			// test binary's deadline, which catches it.
-			err = testwait.Receive(t, "the launch's run of the gate", done)
+			// test binary's deadline, which catches it (Ended).
+			err = paneusertest.Ended(t, paneuser.OpGate, func() error { return gate.verifyBeforeLaunch(context.Background()) })
 
 			var ended *paneuser.BoundError
 			switch {

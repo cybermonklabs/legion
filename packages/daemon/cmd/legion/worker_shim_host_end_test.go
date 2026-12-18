@@ -74,8 +74,7 @@ func TestTheRealSwitchEndsAHelperThatWillNotStop(t *testing.T) {
 			go func() {
 				done <- host.Host(context.Background(), paneuser.OpRun, paneuser.RunRequest{Argv: argv, Dir: where}, func([]byte) error { return nil })
 			}()
-			testwait.WithinPolling(t, testwait.Bounded(t, 30*time.Second, time.Minute), testwait.Poll,
-				"the run's child to write the helper's pid and its own", func() bool { return len(pidsIn(t, pids)) >= 2 })
+			testwait.Eventually(t, "the run's child to write the helper's pid and its own", func() bool { return len(pidsIn(t, pids)) >= 2 })
 			// A run that waits on a helper of the pane user's past the op's bound waits for ever,
 			// which the test binary's deadline catches; how long its end took is the machine's.
 			err := testwait.Receive(t, "the run's answer", done)
@@ -174,8 +173,7 @@ func TestTheRealSwitchReapsItsOwnSudoWhereTheEndFails(t *testing.T) {
 	go func() {
 		done <- host.Host(context.Background(), paneuser.OpRun, paneuser.RunRequest{Argv: argv, Dir: where}, func([]byte) error { return nil })
 	}()
-	testwait.WithinPolling(t, testwait.Bounded(t, 30*time.Second, time.Minute), testwait.Poll,
-		"the run's child to write the helper's pid, its own and the stopper's", func() bool { return len(pidsIn(t, pids)) >= 3 })
+	testwait.Eventually(t, "the run's child to write the helper's pid, its own and the stopper's", func() bool { return len(pidsIn(t, pids)) >= 3 })
 	// A run that waits on a helper of the pane user's, or on the daemon's own sudo, past the op's
 	// bound waits for ever, which the test binary's deadline catches.
 	err = testwait.Receive(t, "the run's answer", done)

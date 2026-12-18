@@ -439,8 +439,7 @@ func TestWorkerShimHostEndsItsGroupWhenItsInputCloses(t *testing.T) {
 	h.ask(paneuser.Request{Op: paneuser.OpRun, Path: tools + string(filepath.ListSeparator) + os.Getenv("PATH"),
 		Body: body(t, paneuser.RunRequest{Argv: []string{"sleeps-in-its-group", pids}, Dir: where})})
 
-	testwait.WithinPolling(t, testwait.Bounded(t, 30*time.Second, time.Minute), testwait.Poll,
-		"the run's child and its own child to write their pids", func() bool { return len(pidsIn(t, pids)) == 2 })
+	testwait.Eventually(t, "the run's child and its own child to write their pids", func() bool { return len(pidsIn(t, pids)) == 2 })
 	group := pidsIn(t, pids)
 
 	if err := h.input.Close(); err != nil {
@@ -705,8 +704,7 @@ func TestTheRealSwitchRoundTripsEachOpWithTheHost(t *testing.T) {
 		go func() {
 			done <- host.Host(ctx, paneuser.OpRun, paneuser.RunRequest{Argv: []string{"sleeps-in-its-group", pids}, Dir: where}, lines(&got))
 		}()
-		testwait.WithinPolling(t, testwait.Bounded(t, 30*time.Second, time.Minute), testwait.Poll,
-			"the run's child and its own child to write their pids", func() bool { return len(pidsIn(t, pids)) == 2 })
+		testwait.Eventually(t, "the run's child and its own child to write their pids", func() bool { return len(pidsIn(t, pids)) == 2 })
 		group := pidsIn(t, pids)
 
 		if err := testwait.Receive(t, "the run to end at its deadline", done); err != nil {
