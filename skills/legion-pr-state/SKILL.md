@@ -27,33 +27,30 @@ Read in one GraphQL query: `state`, `headRefOid`, `baseRefName`, `mergeable`, `m
 
 ## 2. Read the required checks and reviews
 
+When GitHub refuses a read of this part, what it reads is unknown: tell the architect.
+
 1. **Read what the base requires,** from both sources, because a repository can use either or both:
    - every page of the rulesets, `repos/<o>/<r>/rules/branches/<base>`: each entry of type `required_status_checks`, `workflows` or `code_scanning`
-   - the branch protection, `repos/<o>/<r>/branches/<base>`: `protection.required_status_checks.checks`
+   - the classic branch protection, `repos/<o>/<r>/branches/<base>`: `protection.enabled` and `protection.required_status_checks.checks`
 
-   URL-encode each part of the base name between its slashes. When GitHub refuses either read, the required set is unknown: tell the architect.
-2. **Read what the head has:** every page of its check runs and commit statuses. The newest run of a name decides. Read the list, not the combined `state`, which reads `pending` for a head with no status at all. A skipped check ran nothing.
+   URL-encode each part of the base name between its slashes.
+   Never read `repos/<o>/<r>/branches/<base>/protection` or a path under it, nor GraphQL `branchProtectionRule` or `branchProtectionRules`: GitHub serves them only to a token with `administration` read, which no Legion role token holds. Other tokens get 403 or `FORBIDDEN`, or `null` from `Ref.branchProtectionRule` where the base has no classic rule.
+2. **Read what the head has.** A CI settlement wake's task, and the CI message to a role not woken, list each check's newest run with its word and App, each failed or cancelled check's run id, and each commit status's last ended state the daemon recorded, never a pending one: read each required status from GitHub.
 
-   For `merge-window`, select the newest run in this order:
-   1. Read every page of `repos/<o>/<r>/commits/<headRefOid>/check-runs?check_name=merge-window&filter=all&per_page=100`.
-   2. Keep runs whose `.app.id` matches a required `merge-window` `integration_id` in the base's `required_status_checks` rules. Without a required App, keep all Apps.
-   3. Select the greatest check-run id (`max_by(.id)`) across the retained runs from all pages. Read its `status`, `conclusion` and `.output.title`. Read `skill://legion-pr-state/references/person-order.md` on a hold.
+   Read `skill://legion-pr-state/references/head-checks-from-github.md` only when that list does not answer:
+   - it names another head than `headRefOid`, or none reached you
+   - a required check or commit status is in neither list, or names an App (`integration_id`) its listed entry does not
+   - you need a run's log or `.output` (`merge-window`'s title)
 
 3. **A run that has not concluded** (`queued`, `requested`, `waiting`, `pending` or `in_progress`) decides nothing yet. Legion wakes you when CI settles. A run that waits for an environment's approval does not settle: tell the architect.
-   While any head check still runs, push no merge of the base for a required check with no pass: its push would cancel that run.
-4. **A required check with no run:** take the first row that fits.
-
-   | What you read | Why no run starts | Do |
-   | --- | --- | --- |
-   | `DIRTY` | No pull-request run on a conflicting head. | Confirm the conflict, then merge the base. |
-   | Runs of a fork's head stand `action_required` | A maintainer must approve them. | Tell the architect. |
-   | Only a commit status, or a workflow of another repository, reports the check | Nothing in this repository starts it. | Tell the architect. |
-   | A required workflow whose path filter skips each changed file | No push starts it. | Tell the architect, with the filter. |
-   | A passed run while another pull request's check suites are on the head commit | Those suites hold the check. | Tell the architect: a new commit of the same tree clears it. |
-   | `BLOCKED`, with no fork and nothing `action_required`. Its workflow is `on: pull_request`, with `types` absent or holding `reopened` | The pull-request event started no run. | Close the pull request and reopen it at the same head, once for each head. First wait as long as the repository's docs say, or one minute. |
-   | Anything else | | Tell the architect, with each read. |
+   No list names a running check, so before a push of a base merge read the head's runs on GitHub, and push none while a required check with no pass runs.
+4. **A required check with no run:** read `skill://legion-pr-state/references/check-with-no-run.md`, and take its first row that fits.
 
 5. **Reviews.** `reviewDecision` reads `REVIEW_REQUIRED` or `CHANGES_REQUESTED` when a required review is missing. A base that sets `require_last_push_approval` needs an approval after the last push. A code owner's rule needs that owner's review.
+   The base's review rules are the `pull_request` entries of the rulesets read in step 1: `required_approving_review_count`, `require_code_owner_review`, `require_last_push_approval`, `dismiss_stale_reviews_on_push`, `required_reviewers` and `required_review_thread_resolution`.
+   For classic protection, read in GraphQL `repository(owner: $owner, name: $repo) { ref(qualifiedName: "refs/heads/<base>") { refUpdateRule { requiredApprovingReviewCount requiresCodeOwnerReviews requiresConversationResolution requiresLinearHistory } } }`.
+   A `null` `refUpdateRule` means the base has no classic rule.
+   `requiresLinearHistory` is the classic form of `required_linear_history`, which the architect's merge-method rule reads.
 
 ## 3. A refused merge or a queue entry
 

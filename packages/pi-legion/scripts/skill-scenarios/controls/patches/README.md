@@ -34,8 +34,11 @@ A successful construction is usable only when it removes the corresponding rule 
 ### Retained drop inputs
 
 Every cut of `forward-take-back.txt` and `forward-lane.txt` uses bytes that occur once in its target at `605c67fb7612b3a945ad2430da92443a65069e6e`.
-Every cut of `forward-accept-return.txt` uses bytes that occur once in its target at `f7705423a455c87742034d80b5b62f0f02a56b96`, the first `main` commit after the role rebuild deleted `go/architect-common.md` and `skills/legion-architect`.
-Every target keeps those bytes in this checkout too, so each manifest builds here.
+Every cut of `forward-accept-return.txt` but one uses bytes that occur once in its target at `f7705423a455c87742034d80b5b62f0f02a56b96`, the first `main` commit after the role rebuild deleted `go/architect-common.md` and `skills/legion-architect`.
+That one, `forward-accept-tool-move.txt`, holds the backward-move tool's sentences as `packages/pi-shared/src/legion-phase-ops.ts` words them since contract entry `20261214162916`, under which the daemon refuses an architect's move that names no task where two or more tasks have a step open.
+Every target of `forward-accept-return.txt` keeps those bytes in this checkout too, so that manifest builds here.
+The targets of `forward-take-back.txt` and `forward-lane.txt` do not: the role rebuild (`ba3eaa4467a0`, #7574) deleted `go/architect-common.md`, `skills/legion-architect/SKILL.md` and `skills/legion-worker/references/ci-checks.md`, and rewrote `roles/core/implementer.md` without the sentence `forward-lane-implementer.txt` cuts.
+So those two manifests build at a label checkout of `605c67fb` alone, and `rig.sh label-tree` refuses them at this checkout, naming the first cut that does not apply.
 Each input contains the exact bytes to remove once from the manifest's target.
 Inline cuts preserve their boundary spaces.
 Line cuts include their newline where needed.
@@ -162,17 +165,17 @@ The merger keeps the head's required-check rule and its instruction to name the 
 Using the earlier merger text would change that reporting instruction as well as removing the decision exception.
 Every other text stays the head's.
 
-The architect control is `architect.md` at `b5d250267c3126086841c5cf2901874bfeb7a212`; only the person's-order exception differs from the head.
-For `SKILL.md` and `person-order.md`, the patch is their diff from `2a5eadb3a7f3ad2ebe366222dd3cd577d55c2e9b` to the head.
+The architect control is `architect.md` at `70d2847fd6d92bc0b93432e9c403bd136dbba113`; only the person's-order exception differs from the head.
+For `references/head-checks-from-github.md` and `person-order.md`, the patch is their diff from `70d2847fd6d92bc0b93432e9c403bd136dbba113` to the head.
 The merger control instead starts from the head's `merger.md` and removes the decision lookup, its exception to the queue-cap hold and its permission to jump the queue.
 The required-check limit and holder-reporting instruction remain.
 The patch's full blob IDs bind both sides, including that constructed merger control.
 
-- `git apply --numstat` reads `2 2` for `architect.md`, `3 3` for `merger.md`, `1 1` for `SKILL.md` and `15 0` for `person-order.md`.
-  Its sha256 is `48cf7cef022ed5cf4548e800864a3d5e8645deb716652772416664e0373246d9`.
+- `git apply --numstat` reads `2 2` for `architect.md`, `3 3` for `merger.md`, `1 1` for `head-checks-from-github.md` and `15 0` for `person-order.md`.
+  Its sha256 is `4856ed3d8964b1d642005b67fd9bfe583483f45059255819ecdcd723d2552458`.
 - `git apply -R --check` passes at the head.
-  In file order, the head's blobs are `cea14a4f07cf7e417aaec8498e120d194b9be515`, `7c39e5c0e3cb24dce66127f379d0e1ce8fd6da44`, `d6927c54948f16cf4bd42ad155749ac3ba2c53cd` and `39909fbce7e8525d55f7965d5df4ff203d7e242a`.
-  Reversing the patch gives `0cfc217fc7ae35b3db6a40b288f119bdb93a0c45`, `bddf83e6e19266b54cde5479074d3fa1e473147c` and `8d5e7b4dbaad5b29300953a38cd02432b57ba6c7`, and deletes `person-order.md`.
+  In file order, the head's blobs are `939b74222654cc171a3f9927d6c3543b2d7b850f`, `7c39e5c0e3cb24dce66127f379d0e1ce8fd6da44`, `09710047cf265d20cf15af6d014c9c60f3de0094` and `39909fbce7e8525d55f7965d5df4ff203d7e242a`.
+  Reversing the patch gives `214006bf82806810d3976e323dfcbaee32aa4d45`, `bddf83e6e19266b54cde5479074d3fa1e473147c` and `121dfc5c6889e7c203be3a92d41d8e3e2f43e0cd`, and deletes `person-order.md`.
 
 A later change of any of the four files that touches the patch's lines or the lines around them
 stops the control's tree until the patch is made again: `rig.sh label-tree` applies an `unpatch`

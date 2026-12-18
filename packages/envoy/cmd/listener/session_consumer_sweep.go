@@ -297,6 +297,12 @@ func (s *sessionConsumerSweep) bindingListed(listed map[string]*jetstream.Consum
 //
 // One line a pass names what it found, and a pass that judges no consumer at all writes none: a
 // box whose listener holds no session costs no log line.
+//
+// A list whose connection was lost (bus.ErrRequestLostWithConnection) is made again once the
+// connection is back, inside the list's budget (bus.Reconnected); the pass holds nothing while it
+// waits. The session consumers' client answers a request made while its connection is down,
+// reconnecting or closed, with that error at once, so without this a pass made during a reconnect,
+// or before a closed connection's replacement, would be skipped.
 func (s *sessionConsumerSweep) pass(ctx context.Context) {
 	trusted := s.trusted()
 	if !trusted || s.delivery.grantRefused() {
@@ -333,6 +339,9 @@ func (s *sessionConsumerSweep) pass(ctx context.Context) {
 		listCtx, cancel := clock.WithShownTimeout(s.delivery.clk(), ctx, sessionConsumerCallTimeout)
 		var err error
 		sets, err = s.delivery.consumers.SessionConsumerSets(listCtx)
+		for bus.Reconnected(listCtx, err) {
+			sets, err = s.delivery.consumers.SessionConsumerSets(listCtx)
+		}
 		cancel()
 		if err != nil {
 			if ctx.Err() == nil && !s.delivery.grantRefusal("list the session consumers", "", err) {
