@@ -440,27 +440,40 @@ def ownOnMainFailure (t : Task) (row : Row) (r : Report) : Bool :=
   onMain t && returnsTask t row r
 
 /-- The current report `r` is the completion of `t`'s implementation while `t`'s own pull request, as the state holds
-it, is closed without merging (`PullRequestClosed`: a merged pull request's state is merged). Such a completion is
-refused, with its reason, and the issue stays in implementing (LEGION's ruling of 2026-12-18 09:36Z on its progress
-decision of 2026-12-17 23:07Z, INFRA-3570; the completion route refuses it as HANDOFF_NO_PULL_REQUEST too). A
-completion with no pull request known yet, or one merged into another issue's branch, is not refused: it is taken and
-held, as on main, where the implementer's row records it, `t` stays in implementing, and the pull request event that
-brings a pull request to the commit it reports moves `t` on (`report`, `pullRequestEvent`). -/
-def implementsOnClosedPullRequest (s : State) (t : Task) : Bool :=
-  standing t == Implementing && s.pullRequest.state == PullRequestClosed
+it, can change no more and does not hold the commit `r` reports: it is closed without merging (`PullRequestClosed`),
+or merged, into any branch, at another head than `r`'s commit. Such a completion is refused, with its reason, and the
+issue stays in implementing (LEGION's rulings of 2026-12-18 09:36Z and 15:40Z on its progress decision of 2026-12-17
+23:07Z, INFRA-3570). A completion is held only while its pull request can still change: with no pull request known
+yet, the implementer's row records it, `t` stays in implementing, and the pull request event that brings a pull
+request to the commit it reports moves `t` on (`report`, `pullRequestEvent`). A completion at a merged pull request's
+head applies (`appliesImplementation`). -/
+def implementsOnSettledPullRequest (s : State) (t : Task) (r : Report) : Bool :=
+  standing t == Implementing &&
+    (s.pullRequest.state == PullRequestClosed ||
+      s.pullRequest.state == PullRequestMerged && s.pullRequest.head != r.commit)
 
-/-- The words of `implementsOnClosedPullRequest`'s refusal of `task`'s completion, `pr` the closed pull request as the
-state holds it: the route's words, with the reason. -/
+/-- The words of the refusal of `task`'s completion on a pull request closed without merging, `pr` the closed pull
+request as the state holds it: the route's words, with the reason. -/
 def closedPullRequestWords (task : String) (pr : PullRequest) : String :=
   s!"pull request {pr.repo}#{pr.number} of task {task} is closed without merging, so this completion cannot move the task; nothing was recorded. " ++
     "Your architect was told of the close and decides this issue's phase. Open a pull request of the task's branch to its base and complete again."
+
+/-- The words of the refusal of `task`'s completion at `commit` on a pull request merged at another head, `pr` the
+merged pull request as the state holds it: they name the merged head. -/
+def mergedAtAnotherHeadWords (task commit : String) (pr : PullRequest) : String :=
+  s!"pull request {pr.repo}#{pr.number} of task {task} is merged at head {pr.head}, not at this completion's commit {commit}, so this completion cannot move the task; nothing was recorded. " ++
+    s!"If {pr.head} holds your work, complete again with a report whose head is {pr.head}; otherwise your architect decides this issue's phase."
+
+/-- The words of `implementsOnSettledPullRequest`'s refusal of `task`'s completion at `commit`. -/
+def settledPullRequestWords (task commit : String) (pr : PullRequest) : String :=
+  if pr.state == PullRequestClosed then closedPullRequestWords task pr else mergedAtAnotherHeadWords task commit pr
 
 def attestationOf (s : State) (t : Task) (row : Row) (entry : Run) (r : Report) (current late : Bool) :
     List Attestation × String × String := Id.run do
   if current && ownOnMainFailure t row r then
     return ([], "FAILED_INPUTS_ON_MAIN", ownOnMainWords t.id)
-  if current && implementsOnClosedPullRequest s t then
-    return ([], "HANDOFF_NO_PULL_REQUEST", closedPullRequestWords t.id s.pullRequest)
+  if current && implementsOnSettledPullRequest s t r then
+    return ([], "HANDOFF_NO_PULL_REQUEST", settledPullRequestWords t.id r.commit s.pullRequest)
   if !current || !s.attests || !isStepPlace t t.«at» then
     if r.failedTasks.length > 0 then
       return ([], "FAILED_TASKS_UNEXPECTED", failedTasksUnexpectedWords)
