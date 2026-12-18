@@ -1,5 +1,6 @@
 import Cores.Workflow.ProgressRelease2
 import Cores.Workflow.ReportRuleSettle
+import Cores.Workflow.C5Queue
 
 /-!
 # The release lemmas: each next move is a move
@@ -17,8 +18,13 @@ it, and what it leaves of the task:
   outside `Inv`, where an occupant held for its children breaks the release.
 - M3 `report_releases`: the worker's report of the open run, where rule 17 takes it (`Taken`), is what the core's step
   answers (`report_afterTaken`, `report_taken`), its answer meets R9 read from doc.go
-  (`valid_report_advances_rule_settle`), and the row rule 17 writes for it is completed at the report's time.
-- M4 `read_releases`: the read's answer that covers the task's own head (`EngineWrite.readAnswer`) ends the read's case.
+  (`valid_report_advances_rule_settle`), and the row rule 17 writes for it is completed at the report's time, or at 1
+  where that time is not above 0 (`ratedRow`'s `max at 1`), so never at 0.
+- M4 `read_releases`: the read's answer the engine's guard takes (`EngineWrite.readAnswer`, `ReadAnswerOK`), written
+  over the task's joined inputs (`answered`), that covers the task's own head ends the read's case;
+  `read_releases_ownHead`: the answer holding the task's own head at its joined head (`ownHeadAnswer`) is one the guard
+  takes (`ownHead_admitted`) wherever it takes any, and covers the own head over joined inputs sorted by key
+  (`ownHead_covers`, `headOf_putInput`).
 - M5 `join_releases`: the join's answer (`EngineWrite.joinAnswer`) ends the wait, and the engine's start of the step
   (`EngineWrite.startRun`) opens its run: idle, its run open (M3). Both writes' premises come from the invariant.
 - M6 `waitsOn_releases`: once the task waited for is finished, no wait on it stands; `needsWait_releases`: once the
@@ -103,28 +109,47 @@ theorem owed_releases (s : State) (o : Owed) (t : Task) («at» : Core.Time) (ht
 theorem step_report (s : State) («at» : Core.Time) (r : Report) : step s (NewReport «at» r) = report s «at» r := by
   simp [step, NewReport, EventReport]
 
-/-- The row rule 17 writes for a report is completed at the report's time, at the report's role. -/
+/-- The row rule 17 writes for a report is completed at the report's time, or at 1 where that time is not above 0
+(`ratedRow`, as Go's `max(at, 1)`), so never at 0, at the report's role. -/
 theorem completedRow_completed (s : State) («at» : Core.Time) (r : Report) :
-    (completedRow s «at» r).completed = «at» ∧ (completedRow s «at» r).role = r.role := by
+    (completedRow s «at» r).completed = max «at» 1 ∧ (completedRow s «at» r).completed ≠ 0 ∧
+      (completedRow s «at» r).role = r.role := by
   have hrole : (Case.row s r).role = r.role := by
     unfold Case.row
     split
     · exact (rowAt_key _ _ _ _).2.2
     · exact (rowAt_key _ _ _ _).2.2
-  unfold completedRow ratedRow
-  split <;> split <;> exact ⟨rfl, hrole⟩
+  have hc : (completedRow s «at» r).completed = max «at» 1 := by
+    unfold completedRow ratedRow
+    split <;> split <;> rfl
+  refine ⟨hc, ?_, ?_⟩
+  · rw [hc]
+    intro h0
+    have h1 : (1 : Int64) ≤ max «at» 1 := by
+      rw [Int64.max_def]
+      split
+      · exact Int64.le_iff_toInt_le.2 (Int.le_refl _)
+      · rename_i hle
+        have h1t : (1 : Int64).toInt = 1 := by decide
+        rw [Int64.le_iff_toInt_le] at hle ⊢
+        omega
+    rw [h0, Int64.le_iff_toInt_le] at h1
+    exact absurd h1 (by decide)
+  · unfold completedRow ratedRow
+    split <;> split <;> exact hrole
 
 /-- **M3**: the worker's report of the open run, where rule 17 takes it (`Taken`), is the core's answer from rule 17 on
 (`report_afterTaken`: `afterTaken` starts from `takenSt`, which writes `completedRow` into the rows and closes the run's
 owe as advanced), some stepping rule 17 reaches (`report_taken`), and meets R9 read from doc.go, the settle read
-through `settle_moves` (`valid_report_advances_rule_settle`); the row it writes is completed at the report's time,
-which a report at a time above 0 makes not 0. -/
+through `settle_moves` (`valid_report_advances_rule_settle`); the row it writes is completed at the report's time, or
+at 1 where that time is not above 0, so never at 0. -/
 theorem report_releases (s : State) (t : Task) («at» : Core.Time) (r : Report) (_hown : ReportOwed s t)
     (hT : Taken s r) :
     step s (NewReport «at» r) = report.settleStep (afterTaken s «at» r) ∧
       Finishes s «at» r (step s (NewReport «at» r)) ∧
       ValidReportAdvancesRuleSettleOn (step s (NewReport «at» r)) s «at» r ∧
-      (completedRow s «at» r).completed = «at» ∧ (completedRow s «at» r).role = r.role := by
+      (completedRow s «at» r).completed = max «at» 1 ∧ (completedRow s «at» r).completed ≠ 0 ∧
+      (completedRow s «at» r).role = r.role := by
   rw [step_report]
   exact ⟨report_afterTaken hT, report_taken hT, by
     have := valid_report_advances_rule_settle.at s «at» r
@@ -133,15 +158,129 @@ theorem report_releases (s : State) (t : Task) («at» : Core.Time) (r : Report)
 
 /-! ## M4 -/
 
-/-- **M4**: the read's answer that covers the task's own head ends the read's case: no read of it is due. -/
-theorem read_releases (t : Task) (inputs : List Input) (hj : t.joinedHead ≠ "")
-    (hc : headOf inputs ("head:" ++ t.id) = t.joinedHead) (s : State) :
-    ¬ ReadDue s { t with joinedInputs := inputs } := by
-  intro h
-  have : ownHeadCovered { t with joinedInputs := inputs } = true := by
-    simp [ownHeadCovered, hj, hc]
+/-- **M4**: the read's answer that covers the task's own head ends the read's case. The engine takes the answer its
+guard admits (`EngineWrite.readAnswer`, `PullHeadRules.ReadAnswerOK`) and writes it over the task's joined inputs
+(`PullHeadRules.answered`); where those then hold the task's own head at its joined head, no read of the task it
+writes is due. -/
+theorem read_releases (s : State) (i : Nat) (inputs : List Input) (hi : i < s.tasks.length)
+    (hA : Attesting (s.tasks.getD i default)) (hD : ReadDue s (s.tasks.getD i default))
+    (hok : PullHeadRules.ReadAnswerOK s i inputs)
+    (hc : headOf (PullHeadRules.answered (s.tasks.getD i default) inputs) ("head:" ++ (s.tasks.getD i default).id) =
+      (s.tasks.getD i default).joinedHead) (s' : State) :
+    let t := s.tasks.getD i default
+    let t' := { t with joinedInputs := PullHeadRules.answered t inputs }
+    EngineWrite s (withTask s i t') [] [] ∧ ¬ ReadDue s' t' := by
+  intro t t'
+  refine ⟨EngineWrite.readAnswer s i inputs hi hA hD hok, fun h => ?_⟩
+  have hj : t.joinedHead ≠ "" := hok.1
+  have : ownHeadCovered t' = true := by
+    have hc' : headOf t'.joinedInputs ("head:" ++ t'.id) = t'.joinedHead := hc
+    simp only [ownHeadCovered, hc', beq_self_eq_true, Bool.and_true, bne_iff_ne, ne_eq]
+    exact hj
   rw [h.2.1] at this
   exact Bool.false_ne_true this
+
+/-- The answer of the read of a task's head that holds its own head at its joined head (`head:<task>`, the input
+`attestationJoined` records first, `workflow/attestation.go:531-542`). -/
+def ownHeadAnswer (t : Task) : List Input := [{ key := OwnHeadRead.ownKey t, head := t.joinedHead }]
+
+/-- The engine's guard admits the own-head answer of the task at `i` wherever it admits any answer: the task's joined
+head is not empty, its join is ready, and its pull request, where it has one, stands at its joined head. -/
+theorem ownHead_admitted (s : State) (i : Nat) (hj : (s.tasks.getD i default).joinedHead ≠ "")
+    (hready : (joinInputs s.tasks (s.tasks.getD i default)).2 = true)
+    (hp : (s.tasks.getD i default).pullState = "" ∨
+      (s.tasks.getD i default).pullHead = (s.tasks.getD i default).joinedHead) :
+    PullHeadRules.ReadAnswerOK s i (ownHeadAnswer (s.tasks.getD i default)) := by
+  refine ⟨hj, hready, fun x hx => Or.inl ?_, hp⟩
+  simp only [ownHeadAnswer, List.mem_singleton] at hx
+  subst hx
+  exact ⟨rfl, rfl⟩
+
+/-- Over a list of inputs sorted by key (the order the copy's `putInput` keeps, `C5Queue.put_pairwise`), the input
+`putInput` writes is the one `headOf` finds at its key. -/
+theorem headOf_putInput {l : List Input} (hl : l.Pairwise (fun a b => a.key < b.key)) (x : Input) :
+    headOf (putInput l x) x.key = x.head := by
+  have hlt : ∀ a b : Input, compare a.key b.key = .lt ↔ a.key < b.key := fun a b => string_compare_lt _ _
+  have hsorted : (putInput l x).Pairwise (fun a b => a.key < b.key) := by
+    refine put_pairwise (R := fun a b : Input => a.key < b.key) hlt (fun a b c => String.lt_trans) ?_ ?_ hl x
+    · intro a b h1 h2
+      have hne : compare a.key b.key ≠ .lt ∧ compare a.key b.key ≠ .eq := ⟨h1, h2⟩
+      cases hc : compare a.key b.key with
+      | lt => exact absurd hc hne.1
+      | eq => exact absurd hc hne.2
+      | gt => exact (string_compare_gt _ _).1 hc
+    · intro a b h c
+      have hab : a.key = b.key := Std.LawfulEqOrd.eq_of_compare h
+      exact ⟨fun h' => hab ▸ h', fun h' => hab ▸ h'⟩
+  generalize hL : putInput l x = L at hsorted
+  have hmem : x ∈ L := by rw [← hL]; exact mem_put_self l x _
+  have hget : ∀ q (h : q < L.length), L.getD q default = L[q] := fun q h => by
+    rw [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem h, Option.getD_some]
+  have hR : ∀ q r (hq : q < L.length) (hr : r < L.length), q < r → L[q].key < L[r].key :=
+    fun q r hq hr hqr => List.pairwise_iff_getElem.1 hsorted q r hq hr hqr
+  have hmono : ∀ q r, q ≤ r → r < L.length → compare (L.getD r default).key x.key = .lt →
+      compare (L.getD q default).key x.key = .lt := by
+    intro q r hqr hr h
+    rcases Nat.lt_or_eq_of_le hqr with hqr | rfl
+    · rw [hget q (by omega)]
+      rw [hget r hr] at h
+      exact (string_compare_lt _ _).2 (String.lt_trans (hR q r (by omega) hr hqr) ((string_compare_lt _ _).1 h))
+    · exact h
+  obtain ⟨-, hlo, hhi, hfound⟩ := Queue.spec L x.key (fun a k => compare a.key k) hmono
+  obtain ⟨p, hp, hpx⟩ := List.getElem_of_mem hmem
+  generalize hb : binarySearchFunc L x.key (fun a k => compare a.key k) = res at hlo hhi hfound
+  obtain ⟨j, found⟩ := res
+  dsimp only at hlo hhi hfound
+  have hpj : j ≤ p := by
+    refine Nat.le_of_not_lt fun hjp => ?_
+    have := hlo p hjp
+    rw [hget p hp, hpx] at this
+    exact absurd ((string_compare_lt _ _).1 this) (String.lt_irrefl _)
+  have hjp : p ≤ j := by
+    refine Nat.le_of_not_lt fun hpj' => ?_
+    have h1 := hhi j (Nat.le_refl j) (by omega)
+    rw [hget j (by omega)] at h1
+    have h2 := hR j p (by omega) hp hpj'
+    rw [hpx] at h2
+    exact h1 ((string_compare_lt _ _).2 h2)
+  have hjeq : j = p := Nat.le_antisymm hpj hjp
+  subst hjeq
+  have hf : found = true := by
+    rw [hfound, hget j hp, hpx]
+    simp [hp]
+  unfold headOf
+  simp only [hb, hf, ↓reduceIte, hget j hp, hpx]
+
+/-- The sort premise of `headOf_putInput` is needed: over a list not sorted by key, the binary search `headOf` runs can
+find an older input of the key `putInput` wrote, here at index 3 of six. -/
+theorem headOf_putInput_unsorted :
+    headOf (putInput [⟨"0", "o"⟩, ⟨"0", "o"⟩, ⟨"0", "o"⟩, ⟨"1", "o"⟩, ⟨"0", "o"⟩] ⟨"1", "N"⟩) "1" = "o" := by
+  decide +kernel
+
+/-- info: 'Workflow.Progress.headOf_putInput_unsorted' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms headOf_putInput_unsorted
+
+/-- Written over joined inputs sorted by key, the own-head answer covers the task's own head. -/
+theorem ownHead_covers (t : Task) (hs : t.joinedInputs.Pairwise (fun a b => a.key < b.key)) :
+    headOf (PullHeadRules.answered t (ownHeadAnswer t)) ("head:" ++ t.id) = t.joinedHead := by
+  simp only [PullHeadRules.answered, ownHeadAnswer, List.foldl_cons, List.foldl_nil]
+  exact headOf_putInput hs { key := OwnHeadRead.ownKey t, head := t.joinedHead }
+
+/-- **M4, the own head**: where the engine's guard admits an answer of the task's read at all (its joined head not
+empty, its join ready, its pull request, where it has one, at its joined head) and its joined inputs are sorted by key,
+the answer holding its own head at its joined head is a write the engine makes, and ends the read's case. -/
+theorem read_releases_ownHead (s : State) (i : Nat) (hi : i < s.tasks.length)
+    (hA : Attesting (s.tasks.getD i default)) (hD : ReadDue s (s.tasks.getD i default))
+    (hj : (s.tasks.getD i default).joinedHead ≠ "")
+    (hready : (joinInputs s.tasks (s.tasks.getD i default)).2 = true)
+    (hp : (s.tasks.getD i default).pullState = "" ∨
+      (s.tasks.getD i default).pullHead = (s.tasks.getD i default).joinedHead)
+    (hs : (s.tasks.getD i default).joinedInputs.Pairwise (fun a b => a.key < b.key)) (s' : State) :
+    let t := s.tasks.getD i default
+    let t' := { t with joinedInputs := PullHeadRules.answered t (ownHeadAnswer t) }
+    PullHeadRules.ReadAnswerOK s i (ownHeadAnswer t) ∧ EngineWrite s (withTask s i t') [] [] ∧ ¬ ReadDue s' t' :=
+  ⟨ownHead_admitted s i hj hready hp,
+    read_releases s i _ hi hA hD (ownHead_admitted s i hj hready hp) (ownHead_covers _ hs) s'⟩
 
 /-! ## M5 -/
 
@@ -446,6 +585,14 @@ info: 'Workflow.Progress.report_releases' depends on axioms: [propext, Classical
 info: 'Workflow.Progress.read_releases' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/
 #guard_msgs in #print axioms read_releases
+/--
+info: 'Workflow.Progress.headOf_putInput' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs in #print axioms headOf_putInput
+/--
+info: 'Workflow.Progress.read_releases_ownHead' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs in #print axioms read_releases_ownHead
 /--
 info: 'Workflow.Progress.join_releases' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/

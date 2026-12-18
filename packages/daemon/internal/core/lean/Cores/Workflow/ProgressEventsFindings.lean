@@ -85,7 +85,7 @@ theorem apart_readmitted : Readmitted apart0 apart1 := by kdecide
 
 /-- Every contract of the fact holds but `OwesApart` after the re-admission. -/
 theorem apart_fact_iff : FactActs step 101 [] apart0 [] apartActs ↔ OwesApart apart1 := by
-  simp only [apartActs, FactActs, ActsOK, CloseOK, true_and]
+  simp only [apartActs, FactActs, ActsOK, Progress.CloseOK, true_and]
   constructor
   · rintro ⟨Q, R, -, hc, -⟩
     exact hc.2.2.2.2.2.2.1
