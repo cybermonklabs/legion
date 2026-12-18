@@ -366,8 +366,9 @@ func TestTheBackgroundWaitWaitsForWorkStartedWhileItWaits(t *testing.T) {
 }
 
 // The slow-write test hook delays every keyed run of the method and path it was armed for, on the
-// handler's own context and the server's clock. It is mounted only under test hooks. A run
-// whose context ends during the delay never reaches its handler.
+// handler's own context and the server's clock, until the delay runs out or the route is disarmed.
+// It is mounted only under test hooks. A run whose context ends during the delay never reaches its
+// handler.
 func TestTheSlowWriteHookDelaysEveryKeyedRunOfItsPath(t *testing.T) {
 	t.Parallel()
 	fake := clocktest.New(fakeClockEpoch)
@@ -418,7 +419,7 @@ func TestTheSlowWriteHookDelaysEveryKeyedRunOfItsPath(t *testing.T) {
 	// Cancel the handler context after the direct hook has entered its delay.
 	cutClock := clocktest.New(fakeClockEpoch)
 	direct := directServer(Deps{TestHooksEnabled: true, Clock: cutClock})
-	direct.slowWrites.Store(http.MethodPost+" /cut", time.Minute)
+	direct.slowWrites.Store(http.MethodPost+" /cut", &slowWriteArm{delay: time.Minute, released: make(chan struct{})})
 	reached := false
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -443,7 +444,24 @@ func TestTheSlowWriteHookDelaysEveryKeyedRunOfItsPath(t *testing.T) {
 		t.Fatalf("the hook delayed %d runs of %s, waiting %v altogether, want the two armed runs",
 			armedRuns, route, armedWaited)
 	}
+	// A run held on a delay that has not run out goes on to its handler once its route is
+	// disarmed, with the fake clock where it was: a disarm ends the waits it held.
+	const held = 5 * time.Minute
+	arm(int(held.Milliseconds()))
+	heldDue := fake.Now().Add(held)
+	releasedRun := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		releasedRun <- keyedRequest(t, handler, http.MethodPost, path, map[string]any{"body": "held"}, "alice", "held")
+	}()
+	fake.AwaitArmedAt(t, "the held run's slow-write delay", heldDue)
 	arm(0)
+	if created := testwait.Receive(t, "the held run to finish once its route is disarmed", releasedRun); created.Code != http.StatusCreated {
+		t.Fatalf("a held run once disarmed: status=%d body=%s, want 201", created.Code, created.Body.String())
+	}
+	armedRuns, armedWaited = served.slowWriteRunsOn(route)
+	if armedRuns != 3 {
+		t.Fatalf("the hook delayed %d runs of %s, want the two armed runs and the released one", armedRuns, route)
+	}
 	if delay, stillArmed := served.slowWrites.Load(route); stillArmed {
 		t.Fatalf("%s is still armed for %v after delay_ms 0, want it disarmed", route, delay)
 	}
@@ -459,8 +477,8 @@ func TestTheSlowWriteHookDelaysEveryKeyedRunOfItsPath(t *testing.T) {
 	if err := database.Pool.QueryRow(context.Background(), `select count(*) from comments where issue_key = $1`, issue).Scan(&comments); err != nil {
 		t.Fatal(err)
 	}
-	if comments != 3 {
-		t.Fatalf("the issue holds %d comments, want the three keyed runs'", comments)
+	if comments != 4 {
+		t.Fatalf("the issue holds %d comments, want the four keyed runs'", comments)
 	}
 
 	// Keep a fully configured server, but reuse this test's database for the route absence check.

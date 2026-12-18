@@ -55,11 +55,12 @@ func openedCommand(f *fakeServerRuntime) string {
 // A claim that records its session and no file of it is resumed from a folder of the pane's own
 // sessions directory (Launcher.SessionsDir), where Oh My Pi keeps the sessions of every working
 // directory: the newest regular file `*_<id>.jsonl` one folder down, which the pane's command
-// resumes as it resumes a recorded file. A directory of that name, a session whose id shares the
-// first 30 characters, a subagent's file and a file two folders down are none of it. With no such
-// file the Resume answers runtime.ErrSessionFileMissing, naming the id and the directory, and
-// opens no pane.
+// resumes as it resumes a recorded file, logged as the file found by its id. A directory of that
+// name, a session whose id shares the first 30 characters, a subagent's file and a file two
+// folders down are none of it. With no such file the Resume answers runtime.ErrSessionFileMissing,
+// naming the id and the directory, and opens no pane.
 func TestAResumeOfASessionNamedByItsIDAloneFindsItsFile(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	written := time.Date(2026, 11, 19, 22, 12, 27, 829_000_000, time.UTC)
 	byID := func(t *testing.T, f *fakeServerRuntime) runtime.SpawnSpec {
@@ -80,7 +81,8 @@ func TestAResumeOfASessionNamedByItsIDAloneFindsItsFile(t *testing.T) {
 	}
 
 	t.Run("the newest of its files one folder down", func(t *testing.T) {
-		f := homed(t)
+		var logs strings.Builder
+		f := homedLogging(t, slog.New(slog.NewTextHandler(&logs, nil)))
 		sessions := paneSessions(f)
 		older := filepath.Join(sessions, resumeFolder, "2026-11-19T22-12-27-829Z_"+resumeSessionID+".jsonl")
 		newest := filepath.Join(sessions, "--state-workspaces-acme-widgets-legion-43--", "2026-11-19T23-12-27-829Z_"+resumeSessionID+".jsonl")
@@ -105,6 +107,10 @@ func TestAResumeOfASessionNamedByItsIDAloneFindsItsFile(t *testing.T) {
 		if command := openedCommand(f); !strings.Contains(command, "--resume="+newest) || strings.Contains(command, "--resume="+resumeSessionID) {
 			t.Errorf("the pane's command = %q, want it to resume %s", command, newest)
 		}
+		resumed := logLines(logs.String(), "tmux runtime: resuming a OMP session the claim recorded no file of, from the file found by its id")
+		if len(resumed) != 1 || !strings.Contains(resumed[0], "sessionFile="+newest) {
+			t.Errorf("the resume logged %q, want one line naming the file found by its id, %s; log: %s", resumed, newest, logs.String())
+		}
 	})
 
 	t.Run("a file two folders down", func(t *testing.T) {
@@ -124,17 +130,102 @@ func TestAResumeOfASessionNamedByItsIDAloneFindsItsFile(t *testing.T) {
 // sessions directory whose path holds glob characters is searched as it is, and finds the session
 // by its id, and an id holding `*` finds no other session's file.
 func TestTheLookupByIDMatchesTheSessionsDirectoryAndTheIDAsWritten(t *testing.T) {
+	t.Parallel()
 	sessions := filepath.Join(t.TempDir(), "home*[legion?", ".omp", "agent", "sessions")
 	file := filepath.Join(sessions, resumeFolder, "2026-11-19T22-12-27-829Z_"+resumeSessionID+".jsonl")
 	writeSession(t, file, time.Now())
-	if got, _, err := sessionFileByID(sessions, resumeSessionID); err != nil || got != file {
+	if got, _, err := sessionFileByID(paneDirs(sessions), resumeSessionID); err != nil || got != file {
 		t.Errorf("sessionFileByID in %s of session %s = %q, %v; want %s", sessions, resumeSessionID, got, err, file)
 	}
 	for _, id := range []string{resumeSessionID[:9] + "*", "*"} {
-		if got, _, err := sessionFileByID(sessions, id); err != nil || got != "" {
+		if got, _, err := sessionFileByID(paneDirs(sessions), id); err != nil || got != "" {
 			t.Errorf("sessionFileByID of the id %s, beside the file of session %s = %q, %v; want nothing", id, resumeSessionID, got, err)
 		}
 	}
+}
+
+// legacySessions is the Oh My Pi sessions directory under `<state_dir>/home/.local/share/omp`
+// (legacySessionsDir): the one a pane whose XDG_DATA_HOME is `<state_dir>/home/.local/share`
+// keeps its sessions in, as a homed runtime's panes did while the runtime set that variable
+// itself. A launch searches it only once it holds a session: with no `omp` directory under that
+// data home, Oh My Pi roots the profile at the config root instead, which is the pane's own
+// directory.
+func legacySessions(f *fakeServerRuntime) string {
+	return filepath.Join(f.stateDir, "home", ".local", "share", "omp", "sessions")
+}
+
+// A claim that records only a session id resumes a session this daemon's panes left in the
+// sessions directory under `<state_dir>/home/.local/share/omp`, which a launch searches after the
+// pane's own: the pane resumes the file where it is, and the launch warns once, naming that
+// directory. The pane's own directory comes first, so a copy there is resumed though the
+// directory under `<state_dir>/home` holds a newer one, and nothing is warned of it. A session in
+// neither directory is runtime.ErrSessionFileMissing naming both, and opens no pane.
+func TestAResumeByIDFindsASessionInTheDirectoryPanesUsedBefore(t *testing.T) {
+	t.Parallel()
+	const warning = "tmux runtime: the session is in the sessions directory under <state_dir>/home/.local/share/omp; resuming it there"
+	name := "2026-11-19T22-12-27-829Z_" + resumeSessionID + ".jsonl"
+	resume := func(t *testing.T, f *fakeServerRuntime) error {
+		t.Helper()
+		spec := f.spec(t, claim.RoleTester)
+		spec.ResumeSession = resumeSessionID
+		_, err := f.Resume(context.Background(), nil, spec)
+		return err
+	}
+	warned := func(t *testing.T, logs string) []string {
+		t.Helper()
+		return logLines(logs, warning)
+	}
+
+	t.Run("the session the panes left there", func(t *testing.T) {
+		var logs strings.Builder
+		f := homedLogging(t, slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelWarn})))
+		older := filepath.Join(legacySessions(f), resumeFolder, name)
+		writeSession(t, older, time.Now())
+
+		if err := resume(t, f); err != nil {
+			t.Fatalf("Resume of session %s = %v, want it resumed from %s", resumeSessionID, err, older)
+		}
+		if command := openedCommand(f); !strings.Contains(command, "--resume="+older) {
+			t.Errorf("the pane's command = %q, want it to resume %s", command, older)
+		}
+		if lines := warned(t, logs.String()); len(lines) != 1 || !strings.Contains(lines[0], legacySessions(f)) {
+			t.Errorf("the launch warned %q, want one line naming %s; log: %s", lines, legacySessions(f), logs.String())
+		}
+	})
+
+	t.Run("the pane's own directory first", func(t *testing.T) {
+		var logs strings.Builder
+		f := homedLogging(t, slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelWarn})))
+		writeSession(t, filepath.Join(legacySessions(f), resumeFolder, name), time.Now())
+		own := filepath.Join(paneSessions(f), resumeFolder, name)
+		writeSession(t, own, time.Now().Add(-time.Hour))
+
+		if err := resume(t, f); err != nil {
+			t.Fatalf("Resume of session %s = %v, want it resumed from %s", resumeSessionID, err, own)
+		}
+		if command := openedCommand(f); !strings.Contains(command, "--resume="+own) {
+			t.Errorf("the pane's command = %q, want it to resume %s", command, own)
+		}
+		if lines := warned(t, logs.String()); len(lines) != 0 {
+			t.Errorf("the launch warned %q of a session in the pane's own directory, want no such line", lines)
+		}
+	})
+
+	t.Run("a session in neither", func(t *testing.T) {
+		f := homed(t)
+		// Another session's file, so the directory under <state_dir>/home is there to be searched
+		// and named.
+		writeSession(t, filepath.Join(legacySessions(f), resumeFolder, "2026-11-19T22-12-27-829Z_"+resumeSessionID[:30]+"28aa01.jsonl"), time.Now())
+
+		err := resume(t, f)
+
+		if !errors.Is(err, runtime.ErrSessionFileMissing) || !strings.Contains(err.Error(), paneSessions(f)) || !strings.Contains(err.Error(), legacySessions(f)) {
+			t.Errorf("Resume of session %s = %v, want runtime.ErrSessionFileMissing naming %s and %s", resumeSessionID, err, paneSessions(f), legacySessions(f))
+		}
+		if opened(f.argvs) {
+			t.Error("a resume of a session found nowhere opened a pane")
+		}
+	})
 }
 
 // A pane sessions directory the daemon cannot read may hold the session, so a resume by the id
@@ -142,6 +233,7 @@ func TestTheLookupByIDMatchesTheSessionsDirectoryAndTheIDAsWritten(t *testing.T)
 // no runtime.ErrSessionFileMissing, which the claim's machine would answer by forgetting the
 // session, and it opens no pane. The machine charges it as a launch failure and tries again.
 func TestAResumeByIDThatCannotReadThePanesSessionsDirectoryIsNoMissingSession(t *testing.T) {
+	t.Parallel()
 	f := homed(t)
 	sessions := paneSessions(f)
 	writeSession(t, filepath.Join(sessions, resumeFolder, "2026-11-19T22-12-27-829Z_"+resumeSessionID+".jsonl"), time.Now())
@@ -166,6 +258,7 @@ func TestAResumeByIDThatCannotReadThePanesSessionsDirectoryIsNoMissingSession(t 
 // with the session nowhere else, answers runtime.ErrSessionFileMissing and opens no pane. Either
 // way it logs one warning naming the claim and the folder it skipped, with why.
 func TestAResumeWhoseSearchSkipsAFolderItCannotReadNamesItInAWarning(t *testing.T) {
+	t.Parallel()
 	name := "2026-11-19T22-12-27-829Z_" + resumeSessionID + ".jsonl"
 	for by, set := range map[string]func(t *testing.T, spec *runtime.SpawnSpec){
 		"by its id": func(_ *testing.T, spec *runtime.SpawnSpec) { spec.ResumeSession = resumeSessionID },
@@ -216,6 +309,7 @@ func TestAResumeWhoseSearchSkipsAFolderItCannotReadNamesItInAWarning(t *testing.
 // A fresh agent names no session: a Spawn naming one by its id, or asking the agent's own command
 // to resolve one, is refused as one naming a session file is, and opens no pane.
 func TestTmuxSpawnRefusesAResumeSession(t *testing.T) {
+	t.Parallel()
 	for name, change := range map[string]func(*runtime.SpawnSpec){
 		"naming a session by its id":                 func(s *runtime.SpawnSpec) { s.ResumeSession = resumeSessionID },
 		"asking the agent to resolve a session's id": func(s *runtime.SpawnSpec) { s.ResumeByAgent = true },
@@ -239,6 +333,7 @@ func TestTmuxSpawnRefusesAResumeSession(t *testing.T) {
 // for that (ResumeByAgent) is refused, whether it names the session by its id or by its file, and
 // opens no pane, though the session's file is there to resume.
 func TestTmuxResumeRefusesAResumeByAgent(t *testing.T) {
+	t.Parallel()
 	for name, change := range map[string]func(spec *runtime.SpawnSpec, file string){
 		"naming the session by its id": func(s *runtime.SpawnSpec, _ string) { s.ResumeSession = resumeSessionID },
 		"naming the session's file":    func(s *runtime.SpawnSpec, file string) { s.ResumeSessionFile = file },

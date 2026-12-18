@@ -1,7 +1,5 @@
 package processes
 
-//ci:reads packages/envoy/scripts/excerpt-writes.sh TestExcerptWritesRegistrationCheckScript runs bash ../../../scripts/excerpt-writes.sh --registration-check against fresh head, both upgraded-from-main (8684184e, 8e961beb), pre-owed and original-owed-migration test databases, and TestExcerptWritesRegistrationCheckRefusesUnreachableDatabase against a socket directory no server listens in
-
 import (
 	"context"
 	"errors"
@@ -85,6 +83,33 @@ func registrationSchemaCases() []registrationSchemaCase {
 				return storetest.OpenBuilt(t, upgradedFromMain8e961bebTemplate)
 			},
 		},
+	}
+}
+
+// The upgraded templates serve present-time search as a small-table boot does.
+func TestUpgradedMainFixturesHaveSearchIndexes(t *testing.T) {
+	t.Parallel()
+	for _, sc := range registrationSchemaCases() {
+		if !sc.upgraded {
+			continue
+		}
+		t.Run(sc.name, func(t *testing.T) {
+			t.Parallel()
+			control := sc.open(t)
+			if _, err := control.Pool.Exec(t.Context(), "drop index search_items_bm25_issue"); err != nil {
+				t.Fatalf("remove an index from the control: %v", err)
+			}
+			ready, err := control.SearchIndexesReady(t.Context())
+			if err != nil || ready {
+				t.Fatalf("the control with a missing index is ready=%t, err=%v; want false and no error", ready, err)
+			}
+
+			database := sc.open(t)
+			ready, err = database.SearchIndexesReady(t.Context())
+			if err != nil || !ready {
+				t.Fatalf("the upgraded fixture is ready=%t, err=%v; want true and no error", ready, err)
+			}
+		})
 	}
 }
 

@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"slices"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -17,9 +18,9 @@ import (
 
 // The laterals and resolution rules below freeze main's SQL rather than reading the package's
 // constants: building the oracle from those would make both sides agree however the rule changed.
-// The listing projection independently includes the creator, the creation time and the closing
-// time now required by the summary contract; the inherited joins, filters and ordering stay
-// unchanged.
+// The listing projection independently includes the creator, the creation time, the closing
+// time and the delivery-rank revision (0 for an issue with no revision row) now required by the
+// summary contract; the inherited joins, filters and ordering stay unchanged.
 // parentDepthCap is written as the 32 main spliced into them for the same reason.
 const mainIssueComponentsLateral = `
 	left join lateral (
@@ -46,10 +47,11 @@ const mainIssueComponentsLateral = `
 		from owner o
 	) comp on true`
 
-// mainIssueRepoLateral is main's repository lateral but for the one read this change moved: the
-// project's default, which main read from the repo_projects row marked is_default, and which is
-// now the project's own default_repo column (migration 20261119000230 copied each such row
-// there).
+// mainIssueRepoLateral is main's repository lateral, except for the one read that migration
+// 20261119000230 moved: where main read the project's default from the repository mapping's row
+// marked is_default, this copy reads it from projects.default_repo. So the comparison proves that
+// each read resolves an issue's repository as main's lateral does, and that an issue whose chain
+// names no repository resolves to its project's default_repo.
 const mainIssueRepoLateral = `
 	left join lateral (
 		with recursive chain as (
@@ -92,7 +94,9 @@ const mainIssueStatusCase = `case i.status
 const mainIssueSummaryHead = `
 	select i.key, i.title, i.status, i.priority, i.rank, i.labels, i.parent_key,
 	       coalesce((select array_agg(l.target_key order by l.target_key) from issue_links l where l.issue_key = i.key and l.kind = 'blocked_by'), '{}'),
-	       i.assignee, i.route, i.updated_at, i.last_seq, i.created_by, i.created_at,
+	       i.assignee, i.route, i.updated_at, i.last_seq,
+	       coalesce((select r.revision from delivery_rank_issue_revisions r where r.issue_key = i.key), 0),
+	       i.created_by, i.created_at,
 	       coalesce((select a.id::text from artifacts a where a.issue_key = i.key and a.is_primary), ''),
 	       i.claimed_by, i.claimed_at,
 	       count(a.id) filter (where i.closed_at is null),
@@ -222,10 +226,11 @@ func TestTheIssueListAnswersWhatMainsStatementDid(t *testing.T) {
 
 // The four listing statements as main wrote them at 8d354c25, the commit the byte order of the
 // listing's component terms (issueComponentsTermsWith) is built on, with the due_date column
-// (to_char(i.due_date, 'YYYY-MM-DD'), over i.due_date in the unpaged forms' filtered rows) added:
+// (to_char(i.due_date, 'YYYY-MM-DD'), over i.due_date in the unpaged forms' filtered rows) and the
+// delivery-rank revision after last_seq (store.IssueRankRevisionOf("i.key")'s text) added:
 // the unpaged walking text (listingTextsV1.walk.unpaged), the paged one (.paged) and the pinned
 // forms of both (.pinned, .pinnedPaged), each frozen in testdata (sha256
-// debfd635…, c1f77132…, 662851a8… and a818bf46…) so no change to the package moves them. They take
+// 00b11757…, 1a1fdd01…, e6e61b1f… and 1f2381a8…) so no change to the package moves them. They take
 // the arguments today's texts take: $1 to $17, the pinned forms' login at $18, and the paged texts'
 // page after them.
 //
@@ -241,12 +246,10 @@ var main8d354c25PinnedListing string
 //go:embed testdata/listing-main-8d354c25-pinned-paged.sql
 var main8d354c25PinnedPagedListing string
 
-// mainListing is main's text at 8d354c25 of sent, one of the listing statements (the four /api/v1
-// texts, walked, stored or resolved, or a page of one priority's issues read from an offset), with
-// the arguments that text takes for the request sent answers: the oracle the listing's comparisons
-// hold its answers to (compareWithMergeBase). A listing text takes sent's own arguments; a page of
-// one priority's issues answers what the paged text answers for the same request
-// (priorityPageQuery), which takes the listing's arguments of it (priorityPageListingArguments).
+// mainListing is main's text at 8d354c25 of sent, one of the /api/v1 listing statements or an
+// indexed single-priority listing, with the arguments that text takes for the same request:
+// the oracle the comparisons hold its answers to (compareWithMergeBase). A general listing
+// takes sent's own arguments; an indexed listing takes priorityPageListingArguments.
 // A page read from a cursor has no offset main's text could start from, and stops the test.
 func mainListing(t *testing.T, sent speedStatement) speedStatement {
 	t.Helper()
@@ -263,29 +266,71 @@ func mainListing(t *testing.T, sent speedStatement) speedStatement {
 		}
 	}
 	for _, shapes := range []priorityPageShapes{priorityPageTexts.stored, priorityPageTexts.resolved} {
+		if sent.sql == shapes.unpaged {
+			return speedStatement{sql: main8d354c25Listing, arguments: priorityPageListingArguments(t, sent.arguments)}
+		}
 		if sent.sql == shapes.atOffset {
 			return speedStatement{sql: main8d354c25PagedListing, arguments: priorityPageListingArguments(t, sent.arguments)}
 		}
 	}
-	t.Fatalf("the listing sent a statement that is none of its twelve /api/v1 texts and no page of one priority's issues read from an offset")
+	t.Fatalf("the listing sent a statement that is none of its twelve /api/v1 texts and no indexed single-priority listing read whole or from an offset")
 	return speedStatement{}
 }
 
-// priorityPageListingArguments are the arguments the listing's paged text takes for the request a
-// page of one priority's issues read from an offset answers, given that page's own: the priority,
-// whether it lists open issues alone, the limit and the offset (priorityPageStatement). They are
-// what listIssues writes for a request that names one `advances` id and no other filter: every
-// filter empty, the id the one `advances` value, and the page last.
+// priorityPageListingArguments are the general listing's arguments for a complete indexed
+// listing or a page read from an offset: every other filter empty, the one priority, open,
+// and the page last where present. Cursor arguments cannot be translated to an offset.
 func priorityPageListingArguments(t *testing.T, page []any) []any {
 	t.Helper()
+	if len(page) != 2 && len(page) != 4 {
+		t.Fatalf("an indexed single-priority listing sent arguments %v, want the priority and open, with a limit and offset for a page", page)
+	}
 	priority, named := page[0].(string)
 	open, opened := page[1].(bool)
-	if len(page) != 4 || !named || !opened {
-		t.Fatalf("a page of one priority's issues read from an offset sent arguments %v, want the priority, open, the limit and the offset", page)
+	if !named || !opened {
+		t.Fatalf("an indexed single-priority listing sent arguments %v, want the priority and open first", page)
 	}
 	var none *time.Time
-	return []any{"", []string{}, "", none, []string{}, open, []int16{}, false, none, none,
-		[]string{priority}, false, false, false, false, "", "", page[2], page[3]}
+	arguments := []any{"", []string{}, "", none, []string{}, open, []int16{}, false, none, none,
+		[]string{priority}, false, false, false, false, "", ""}
+	return append(arguments, page[2:]...)
+}
+
+// listingWithPerRowResolution uses the general unpaged shape and per-row shared-resolution joins
+// for the work comparison below. Indexed pages keep their existing shape. This is not the answer
+// oracle: mainListing's independently frozen texts still decide byte equality.
+func listingWithPerRowResolution(t *testing.T, sent speedStatement) speedStatement {
+	t.Helper()
+	for _, source := range []issueListingSource{listingStored, listingResolved} {
+		if sent.sql == priorityPageTexts.of(source).unpaged {
+			sent = speedStatement{sql: listingTextsV1.selectText(false, false, source), arguments: priorityPageListingArguments(t, sent.arguments)}
+			break
+		}
+	}
+	const components = `comp_owner as (
+		select r.issue_key as key, r.component_owner as owner_key, ic.mode, ic.reason
+		from issue_resolved r
+		join issue_components ic on ic.issue_key = r.component_owner
+		where r.issue_key in (select key from subjects)
+	)` + issueComponentsMembersByOwner
+	replacements := []string{
+		issueResolvedTerms + `, ` + issueComponentsTermsResolved, components,
+		issueResolvedJoin, strings.Replace(issueResolvedJoin, "listed_resolved", "issue_resolved", 1),
+		issueSummaryPrimaryArtifactJoin, strings.Replace(issueSummaryPrimaryArtifactJoin, "a.is_primary",
+			"a.is_primary and a.issue_key in (select key from subjects)", 1),
+	}
+	if strings.Contains(sent.sql, "listed_resolved") {
+		for index := 0; index < len(replacements); index += 2 {
+			if !strings.Contains(sent.sql, replacements[index]) {
+				t.Fatalf("the resolved listing has no replacement key for its per-row shared-resolution joins: %q", replacements[index])
+			}
+		}
+	}
+	perRow := strings.NewReplacer(replacements...).Replace(sent.sql)
+	if perRow == sent.sql {
+		t.Fatal("the per-row shared-resolution joins leave the listing statement unchanged")
+	}
+	return speedStatement{sql: perRow, arguments: sent.arguments}
 }
 
 // No shape of the listing reads more than main's text of the same request, or answers other bytes:
@@ -301,6 +346,11 @@ func priorityPageListingArguments(t *testing.T, page []any) []any {
 // shapes are the dashboard's pages (every issue, the open ones, one project's), the unpaged list of
 // open issues, and the three a priority's page sends, the page of 50 by its own statement
 // (priorityPageQuery) against main's paged text of the same request.
+//
+// The same connection also counts each request with per-row shared-resolution joins
+// (listingWithPerRowResolution). No shape may read more shared buffers than that text either;
+// the priority's whole and open lists must read strictly fewer on both plans. Both comparisons
+// use the same database with its component attachments, not separate seeds.
 func TestNoListingShapeReadsMoreThanMainsText(t *testing.T) {
 	t.Parallel()
 	corpus := seedListCorpus(t)
@@ -315,17 +365,21 @@ func TestNoListingShapeReadsMoreThanMainsText(t *testing.T) {
 	}
 	defer connection.Release()
 	largest := corpus.priorities[0]
-	for _, shape := range []struct{ name, target string }{
-		{"an unfiltered page of 50", "/api/v1/issues?limit=50"},
-		{"the open issues' page of 50", "/api/v1/issues?open=true&limit=50"},
-		{"a project's page of 50", "/api/v1/issues?project=PRD02&limit=50"},
-		{"the open issues, unpaged", "/api/v1/issues?open=true"},
-		{"a priority's list", "/api/v1/issues?advances=" + largest},
-		{"a priority's open list", "/api/v1/issues?advances=" + largest + "&open=true"},
-		{"a priority's page of 50", "/api/v1/issues?advances=" + largest + "&limit=50"},
+	for _, shape := range []struct {
+		name, target string
+		cheaper      bool
+	}{
+		{"an unfiltered page of 50", "/api/v1/issues?limit=50", false},
+		{"the open issues' page of 50", "/api/v1/issues?open=true&limit=50", false},
+		{"a project's page of 50", "/api/v1/issues?project=PRD02&limit=50", false},
+		{"the open issues, unpaged", "/api/v1/issues?open=true", false},
+		{"a priority's list", "/api/v1/issues?advances=" + largest, true},
+		{"a priority's open list", "/api/v1/issues?advances=" + largest + "&open=true", true},
+		{"a priority's page of 50", "/api/v1/issues?advances=" + largest + "&limit=50", false},
 	} {
 		_, listing := compareWithMergeBase(t, handler, trace, custom, genericPlan, shape.target)
 		main := mainListing(t, listing)
+		perRow := listingWithPerRowResolution(t, listing)
 		for _, generic := range []bool{false, true} {
 			plan := "the plan made for its arguments"
 			if generic {
@@ -338,6 +392,17 @@ func TestNoListingShapeReadsMoreThanMainsText(t *testing.T) {
 			if today.buffers > then.buffers {
 				t.Errorf("%s (%s) under %s reads %.0f shared buffers against %.0f in main's text (%.2fx), want no more",
 					shape.name, shape.target, plan, today.buffers, then.buffers, today.buffers/then.buffers)
+			}
+			previous := countSpeedStatement(t, connection.Conn(), shape.name+" with per-row shared-resolution joins under "+plan, perRow.sql, perRow.arguments, generic)
+			t.Logf("%s (%s) under %s reads %.0f shared buffers against %.0f with per-row shared-resolution joins, %.2fx",
+				shape.name, shape.target, plan, today.buffers, previous.buffers, today.buffers/previous.buffers)
+			if today.buffers > previous.buffers || (shape.cheaper && today.buffers == previous.buffers) {
+				want := "no more"
+				if shape.cheaper {
+					want = "strictly fewer"
+				}
+				t.Errorf("%s (%s) under %s reads %.0f shared buffers against %.0f with per-row shared-resolution joins, want %s",
+					shape.name, shape.target, plan, today.buffers, previous.buffers, want)
 			}
 		}
 	}
