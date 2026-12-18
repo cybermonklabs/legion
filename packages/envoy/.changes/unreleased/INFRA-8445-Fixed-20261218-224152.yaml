@@ -11,6 +11,10 @@ body: |-
   deletes and stream reads on the bus client's request wait; and the leader-refresh test's bucket
   reads wait on the registry's request wait and its leader reads on the client's leader-read guard.
   Each of those waits is set to the time left to the test's shared give-up, not its 10 s default.
+  The reaper's stored-count tests register a millisecond from a stamp the stream gave, once after
+  the last earlier message and once before the first later one, rather than between two 10 ms
+  pauses, and the registry's race test ends its concurrent phase once it has seen the expiry
+  callback remove a row, not after 300 ms.
 time: 2026-12-18T22:41:52Z
 custom:
     Issue: INFRA-8445
