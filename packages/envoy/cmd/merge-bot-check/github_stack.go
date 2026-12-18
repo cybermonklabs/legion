@@ -20,18 +20,28 @@ import (
 // githubStackBound bounds the wait for a merge-async request to read merged or failed.
 const githubStackBound = 5 * time.Minute
 
-// reviewTokenEnv names the environment variable that holds the reviewer App's installation token.
-// The run reads it from the environment alone, never from a flag, so it stays out of argv and of
-// the record.
-const reviewTokenEnv = "GH_REVIEW_TOKEN"
+// The run acts as three identities, as production's common case does, and reads the approver's and
+// the author's tokens from the environment alone, never from a flag, so they stay out of argv and of
+// the record. reviewTokenEnv holds App 5341240's token from its reviewer profile
+// (GITHUB_LEGION_REVIEWER in agent-infra's broker), which approves each pull request; authorTokenEnv
+// holds an agent profile's token (such as GITHUB_APP_SJAWHAR_AGENT), which opens them; GH_TOKEN holds
+// App 5341240's installation token, which posts merge-bot and merges. GitHub refuses an author's
+// approval of its own pull request, and the approver's counts because App 5341240 is not the author.
+const (
+	reviewTokenEnv = "GH_REVIEW_TOKEN"
+	authorTokenEnv = "GH_AUTHOR_TOKEN"
+)
 
 func collectGithubStack(ctx context.Context, c *apiClient, o options, r *githubStackRecord) error {
 	if c.githubToken == "" {
 		return fmt.Errorf("GH_TOKEN is required for scratch repository writes")
 	}
-	reviewToken := os.Getenv(reviewTokenEnv)
+	reviewToken, authorToken := os.Getenv(reviewTokenEnv), os.Getenv(authorTokenEnv)
 	if reviewToken == "" {
-		return fmt.Errorf("%s is required: the reviewer App's installation token approves each pull request at its tested head before its merge-bot post", reviewTokenEnv)
+		return fmt.Errorf("%s is required: App 5341240's reviewer token approves each pull request at its tested head before its merge-bot post", reviewTokenEnv)
+	}
+	if authorToken == "" {
+		return fmt.Errorf("%s is required: an agent profile's token opens each pull request, since App 5341240 cannot approve its own", authorTokenEnv)
 	}
 	r.Repo, r.Layers = o.repo, o.layers
 	if err := c.guardScratchRepository(ctx, o.repo); err != nil {
@@ -42,6 +52,9 @@ func collectGithubStack(ctx context.Context, c *apiClient, o options, r *githubS
 		transport = http.DefaultTransport
 	}
 	c.http.Transport = &writeRecorder{base: transport, writes: &r.Writes}
+	// author shares the run's HTTP client, so the record holds its writes too.
+	author := *c
+	author.githubToken = authorToken
 	rules, err := pageList[stackRule](ctx, c, "/repos/"+o.repo+"/rules/branches/main", "")
 	if err != nil {
 		return err
@@ -65,12 +78,12 @@ func collectGithubStack(ctx context.Context, c *apiClient, o options, r *githubS
 	}
 	prefix := "merge-bot-stack-" + hex.EncodeToString(nonce[:])
 	r.Group = &stackGroup{}
-	if err := c.landGroup(ctx, o, prefix+"/group", required, reviewToken, r); err != nil {
+	if err := c.landGroup(ctx, &author, o, prefix+"/group", required, reviewToken, r); err != nil {
 		return err
 	}
 	for _, name := range negativeCases {
 		r.Negatives = append(r.Negatives, negativeCase{Name: name})
-		if err := c.runNegative(ctx, o.repo, prefix+"/"+name, required, reviewToken, &r.Negatives[len(r.Negatives)-1]); err != nil {
+		if err := c.runNegative(ctx, &author, o.repo, prefix+"/"+name, required, reviewToken, &r.Negatives[len(r.Negatives)-1]); err != nil {
 			return err
 		}
 	}
@@ -106,9 +119,10 @@ func requiredRuleset(rules []stackRule) (ruleset, error) {
 	return out, err
 }
 
-// landGroup opens the group, stages it, then merges it as the route does: the plain pull request
-// with PUT .../merge, then the stack with one squash merge-async call on its top layer.
-func (c *apiClient) landGroup(ctx context.Context, o options, prefix string, required ruleset, reviewToken string, r *githubStackRecord) error {
+// landGroup opens the group with the author's client, stages it, then merges it as the route does:
+// the plain pull request with PUT .../merge, then the stack with one squash merge-async call on its
+// top layer.
+func (c *apiClient) landGroup(ctx context.Context, author *apiClient, o options, prefix string, required ruleset, reviewToken string, r *githubStackRecord) error {
 	repo, g := o.repo, r.Group
 	base, baseTree, err := c.mainHead(ctx, repo)
 	if err != nil {
@@ -117,12 +131,12 @@ func (c *apiClient) landGroup(ctx context.Context, o options, prefix string, req
 	g.TestedMain = base
 	g.MainReads = append(g.MainReads, mainRead{At: time.Now().UTC(), SHA: base})
 	plainChange := stackBlob(prefix+"/plain.txt", "the measured group's plain pull request\n")
-	plain, _, err := c.openStackPull(ctx, repo, prefix+"/plain", base, baseTree, "main", "test: the measured group's plain pull request", plainChange)
+	plain, _, err := author.openStackPull(ctx, repo, prefix+"/plain", base, baseTree, "main", "test: the measured group's plain pull request", plainChange)
 	if err != nil {
 		return err
 	}
-	g.Plain = &stackPull{pullRequest: plain}
-	stack, number, changes, err := c.openStack(ctx, repo, prefix, base, baseTree, o.layers)
+	g.Plain = &plain
+	stack, number, changes, err := author.openStack(ctx, repo, prefix, base, baseTree, o.layers)
 	g.Stack, g.StackNumber = stack, number
 	if err != nil {
 		return err
@@ -130,11 +144,11 @@ func (c *apiClient) landGroup(ctx context.Context, o options, prefix string, req
 	if g.Staging, err = c.stage(ctx, repo, prefix+"/staging", base, baseTree, append([]any{plainChange}, changes...)); err != nil {
 		return err
 	}
-	if err := c.awaitRequiredChecks(ctx, repo, required, append([]pullRequest{plain}, testedPulls(g.Stack)...)); err != nil {
+	if err := c.awaitRequiredChecks(ctx, repo, required, append([]pullRequest{plain.pullRequest}, testedPulls(g.Stack)...)); err != nil {
 		return err
 	}
 	g.Reviews = []stackReview{}
-	for _, pr := range append([]pullRequest{plain}, testedPulls(g.Stack)...) {
+	for _, pr := range append([]pullRequest{plain.pullRequest}, testedPulls(g.Stack)...) {
 		if err := c.approve(ctx, repo, reviewToken, pr.Number, pr.Head, &g.Reviews); err != nil {
 			return err
 		}
@@ -180,16 +194,16 @@ func (c *apiClient) landGroup(ctx context.Context, o options, prefix string, req
 	return c.readGroupEnd(ctx, repo, g)
 }
 
-// runNegative runs one negative case on a fresh two-layer stack on main: the route's posts and call
-// with the one change the case names.
-func (c *apiClient) runNegative(ctx context.Context, repo, prefix string, required ruleset, reviewToken string, n *negativeCase) error {
+// runNegative runs one negative case on a fresh two-layer stack on main, opened with the author's
+// client: the route's approvals, posts and call with the one change the case names.
+func (c *apiClient) runNegative(ctx context.Context, author *apiClient, repo, prefix string, required ruleset, reviewToken string, n *negativeCase) error {
 	base, baseTree, err := c.mainHead(ctx, repo)
 	if err != nil {
 		return err
 	}
 	n.TestedMain = base
 	n.MainReads = append(n.MainReads, mainRead{At: time.Now().UTC(), SHA: base})
-	stack, number, _, err := c.openStack(ctx, repo, prefix, base, baseTree, 2)
+	stack, number, _, err := author.openStack(ctx, repo, prefix, base, baseTree, 2)
 	n.Stack, n.StackNumber = stack, number
 	if err != nil {
 		return err
@@ -206,7 +220,7 @@ func (c *apiClient) runNegative(ctx context.Context, repo, prefix string, requir
 	lower, top := n.Stack[0], n.Stack[1]
 	heads := []string{lower.Head, top.Head}
 	if n.Name == caseMovedHead {
-		if n.MovedHead, err = c.moveHead(ctx, repo, prefix+"/layer-2", top.Head, prefix+"/moved.txt"); err != nil {
+		if n.MovedHead, err = author.moveHead(ctx, repo, prefix+"/layer-2", top.Head, prefix+"/moved.txt"); err != nil {
 			return err
 		}
 		heads[1] = n.MovedHead
@@ -341,7 +355,7 @@ func (c *apiClient) openStack(ctx context.Context, repo, prefix, base, baseTree 
 		if err != nil {
 			return stack, 0, changes, err
 		}
-		stack = append(stack, stackPull{pullRequest: pr})
+		stack = append(stack, pr)
 		changes = append(changes, change)
 		numbers = append(numbers, pr.Number)
 		parent, parentTree, baseRef = pr.Head, tree, branch
@@ -366,28 +380,29 @@ func (c *apiClient) openStack(ctx context.Context, repo, prefix, base, baseTree 
 }
 
 // openStackPull commits change on parent, pushes it to branch and opens a pull request of it
-// against base. It answers the pull request and its commit's tree.
-func (c *apiClient) openStackPull(ctx context.Context, repo, branch, parent, parentTree, base, title string, change map[string]any) (pullRequest, string, error) {
+// against base. It answers the pull request, with its author as GitHub reads it, and its commit's
+// tree.
+func (c *apiClient) openStackPull(ctx context.Context, repo, branch, parent, parentTree, base, title string, change map[string]any) (stackPull, string, error) {
 	tree, err := c.newTree(ctx, repo, parentTree, []any{change})
 	if err != nil {
-		return pullRequest{}, "", err
+		return stackPull{}, "", err
 	}
 	commit, err := c.newCommit(ctx, repo, title, tree, parent)
 	if err != nil {
-		return pullRequest{}, "", err
+		return stackPull{}, "", err
 	}
 	if err := c.send(ctx, http.MethodPost, "/repos/"+repo+"/git/refs", map[string]any{"ref": "refs/heads/" + branch, "sha": commit}, nil); err != nil {
-		return pullRequest{}, "", err
+		return stackPull{}, "", err
 	}
 	var opened struct {
 		Number int `json:"number"`
 	}
 	if err := c.send(ctx, http.MethodPost, "/repos/"+repo+"/pulls", map[string]any{"title": title, "head": branch, "base": base, "body": "One-file pull request for the stack measurement."}, &opened); err != nil {
-		return pullRequest{}, "", err
+		return stackPull{}, "", err
 	}
-	pr, err := c.pullRequest(ctx, repo, opened.Number)
+	pr, err := c.stackPull(ctx, repo, opened.Number)
 	if err != nil {
-		return pullRequest{}, "", err
+		return stackPull{}, "", err
 	}
 	if pr.Head != commit {
 		return pr, tree, fmt.Errorf("#%d's head %s is not the commit %s the run created", pr.Number, pr.Head, commit)
@@ -635,10 +650,13 @@ func (c *apiClient) stackPull(ctx context.Context, repo string, number int) (sta
 		MergedBy *struct {
 			Login string `json:"login"`
 		} `json:"merged_by"`
+		User struct {
+			Login string `json:"login"`
+		} `json:"user"`
 		Stack *pullRequestStack `json:"stack"`
 	}
 	err := c.get(ctx, fmt.Sprintf("/repos/%s/pulls/%d", repo, number), &raw)
-	out := stackPull{pullRequest: pullRequest{Number: raw.Number, NodeID: raw.NodeID, Head: raw.Head.SHA, CreatedAt: raw.CreatedAt, MergedAt: raw.MergedAt, MergeCommitSHA: raw.MergeCommitSHA}, Stack: raw.Stack}
+	out := stackPull{pullRequest: pullRequest{Number: raw.Number, NodeID: raw.NodeID, Head: raw.Head.SHA, CreatedAt: raw.CreatedAt, MergedAt: raw.MergedAt, MergeCommitSHA: raw.MergeCommitSHA}, Author: raw.User.Login, Stack: raw.Stack}
 	if raw.MergedBy != nil {
 		out.MergedBy = raw.MergedBy.Login
 	}
@@ -654,6 +672,7 @@ func (c *apiClient) readPullsEnd(ctx context.Context, repo string, pulls []stack
 			return err
 		}
 		pulls[i].MergedAt, pulls[i].MergedBy, pulls[i].MergeCommitSHA = read.MergedAt, read.MergedBy, ""
+		pulls[i].Author = cmp.Or(pulls[i].Author, read.Author)
 		// An open pull request's merge_commit_sha is GitHub's test merge, not a merge.
 		if read.MergedAt == nil || read.MergeCommitSHA == "" {
 			continue

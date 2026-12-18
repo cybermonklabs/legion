@@ -26,10 +26,11 @@ type pullRequestStack struct {
 	} `json:"base"`
 }
 
-// stackPull is one of the run's pull requests: the head it was tested at, its stack object when it
-// is a layer, and its merge as GitHub answered it at the end.
+// stackPull is one of the run's pull requests: its author, the head it was tested at, its stack
+// object when it is a layer, and its merge as GitHub answered it at the end.
 type stackPull struct {
 	pullRequest
+	Author   string            `json:"author"`
 	MergedBy string            `json:"merged_by"`
 	Stack    *pullRequestStack `json:"stack,omitempty"`
 }
@@ -41,6 +42,8 @@ type stackRule struct {
 	Parameters struct {
 		RequiredChecks      []requiredCheck `json:"required_status_checks,omitempty"`
 		AllowedMergeMethods []string        `json:"allowed_merge_methods,omitempty"`
+		// StrictRequiredStatusChecksPolicy is whether a branch must be up to date with main to merge.
+		StrictRequiredStatusChecksPolicy bool `json:"strict_required_status_checks_policy,omitempty"`
 	} `json:"parameters"`
 }
 
@@ -104,8 +107,12 @@ func (call *mergeAsyncCall) accepted() bool {
 
 func (call *mergeAsyncCall) ended() bool { return call.Result == "merged" || call.Result == "failed" }
 
-// judged is whether GitHub's answer speaks to the stack.
-func (call *mergeAsyncCall) judged() bool { return judgedStatus(call.HTTPStatus) }
+// judged is whether GitHub's answer speaks to the stack. GitHub answers merge-async 400 after only
+// its basic pull request checks, with no rule run, and 409 when another request is already pending
+// (REST "Merge a pull request asynchronously"), so neither speaks to the stack either.
+func (call *mergeAsyncCall) judged() bool {
+	return judgedStatus(call.HTTPStatus) && call.HTTPStatus != http.StatusBadRequest && call.HTTPStatus != http.StatusConflict
+}
 
 // judgedStatus is whether an answer of HTTP status s speaks to the request it answers. No answer, a
 // refused token or permission, a pull request GitHub did not find, a rate limit or a server error
