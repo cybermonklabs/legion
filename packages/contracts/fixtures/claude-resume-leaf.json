@@ -941,6 +941,40 @@
       "chain": ["question", "answer"]
     },
     {
+      "name": "no last-prompt row and the file's last row's uuid written before at the newest time: Claude Code ranks each line, so that row is the newest and the last, and from it",
+      "measured_on": ["2.1.310", "2.1.311"],
+      "rows": [
+        {
+          "type": "user",
+          "uuid": "question",
+          "parentUuid": null,
+          "timestamp": "2026-01-01T00:00:00.000Z"
+        },
+        {
+          "type": "assistant",
+          "uuid": "answer",
+          "parentUuid": "question",
+          "timestamp": "2026-01-01T00:00:09.000Z"
+        },
+        {
+          "type": "user",
+          "uuid": "lost-send",
+          "parentUuid": "answer",
+          "timestamp": "2026-01-01T00:00:05.000Z",
+          "legion": { "parent": "observed", "repair": "lost_row", "row": "echo" }
+        },
+        {
+          "type": "assistant",
+          "uuid": "answer",
+          "parentUuid": "question",
+          "timestamp": "2026-01-01T00:00:00.100Z"
+        }
+      ],
+      "outcome": "resumes",
+      "leaf": "answer",
+      "chain": ["question", "answer"]
+    },
+    {
       "name": "a parent with no time on the chain: the walk takes it, with no step past it",
       "measured_on": ["2.1.310", "2.1.311"],
       "rows": [
