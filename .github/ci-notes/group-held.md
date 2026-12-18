@@ -103,6 +103,9 @@ A job that starts always gets a check run, and a job's own exit can only end it 
 `failure`; a skipped required check counts as passing, so a skipped ci-ok is no withheld verdict. A
 force-cancel refused, or a run still going 300 s after GitHub accepted one, fails ci-ok, which
 posts no pass either way.
+An attempt of the train that another actor started already fails at ci-ok's refusal step, which
+posts no pass, so the withhold step skips there: a force-cancel would turn that failure into
+`cancelled` once the train's branch moved.
 
 The check and the judge are two steps, so a group the queue lets go in the seconds between them
 still gets its verdict. That verdict is on its own head, which no group of the queue holds then.

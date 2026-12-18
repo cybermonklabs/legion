@@ -1003,7 +1003,8 @@ jobs:
           echo "::error::ci-ok is failure on attempt $RUN_ATTEMPT of this merge-group run, whatever the jobs of it did: a merge group, the queue's or the merge bot's, is tested once, the queue builds a new group rather than re-running one, the bot reads attempt 1, and this attempt judges a tree neither is waiting on."
           exit 1
       # A re-run of failed jobs runs no targets, whose route step refuses this attempt.
-      - name: Refuse an attempt of the train that another actor started
+      - id: train-refused
+        name: Refuse an attempt of the train that another actor started
         if: ${{ startsWith(github.ref, 'refs/heads/force-march/') && github.triggering_actor != 'sjawhar' && github.triggering_actor != 'sjawhar-agent[bot]' }}
         run: |
           echo "::error::ci-ok fails: $GITHUB_TRIGGERING_ACTOR started this attempt of $GITHUB_ACTOR's train, which only sjawhar and sjawhar-agent[bot] start"
@@ -1032,7 +1033,7 @@ jobs:
           cache-r2-secret-access-key: ${{ secrets.LEGION_CACHE_R2_SECRET_ACCESS_KEY }}
       # why: .github/ci-notes/group-held.md#the-withheld-verdict
       - name: Withhold the verdict of a group the queue no longer holds
-        if: always()
+        if: always() && steps.train-refused.outcome != 'failure'
         env:
           GH_TOKEN: ${{ github.token }}
         run: .github/scripts/group-held.sh --withhold
