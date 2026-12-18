@@ -38,7 +38,7 @@
  *  directory and starts every server with it preloaded, at the same path, so a row can make the
  *  disk stop answering (e2e/disk-stall.ts). */
 import { execFile } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
@@ -712,6 +712,10 @@ export interface DatabaseCopies {
   /** Copies the database as it stands to a new database `template`, then starts the copy of it
    *  that the next `restore` takes. */
   freeze(template: string): Promise<void>;
+  /** Copies the database as it stands to a new database `database` of the run's: `dispose` leaves
+   *  it, and no copy of it is started. Each import of a block state into this stack starts from it
+   *  (`importBlockTemplate`). */
+  snapshot(database: string): Promise<void>;
   /** Puts the copy of `template` made since the last step in place of the database. Every
    *  sequence then stands where it stood before, if that is past where the template left it: the
    *  server keeps the ids it has seen in memory - the event log's relay and horizon read only above
@@ -773,18 +777,23 @@ export function databaseCopies(url: string): DatabaseCopies {
       );
     }
   };
+  // The database as it stands, copied to `database` with every server backend on it ended.
+  const copyTo = async (database: string): Promise<void> => {
+    await making;
+    await connect("postgres");
+    await inSession(
+      endServerBackends(name),
+      `create database ${harnessDatabase(database)} template ${name} strategy file_copy`
+    );
+    await connect(name);
+  };
   return {
     async freeze(template) {
-      await making;
       templates.add(harnessDatabase(template));
-      await connect("postgres");
-      await inSession(
-        endServerBackends(name),
-        `create database ${template} template ${name} strategy file_copy`
-      );
-      await connect(name);
+      await copyTo(template);
       makeBeside(copyOf(template));
     },
+    snapshot: copyTo,
     async restore(template) {
       await making;
       await inSession(endServerBackends(name));
@@ -831,7 +840,7 @@ export function databaseCopies(url: string): DatabaseCopies {
 }
 
 // A block's seeded state once in a run (e2e/run-block-states.ts): the stack that seeded it dumps
-// its template, and each other stack's Postgres restores the dump as a template of its own. Each
+// its template, and each other stack's Postgres loads the dump as a template of its own. Each
 // stack keeps its own server, and a dump is the cheaper of the two ways to move one between
 // servers on the runner (INFRA-8839 B0's measure, run bj-20261218t170836-ce3530e7-14a7: a dump
 // of the 40 MB stack database 0.66 s uncompressed and a parallel restore 1.5 s, against a clean
@@ -842,8 +851,24 @@ export function databaseCopies(url: string): DatabaseCopies {
 // the stack's server-process rows too: its registration, its leases and the builds it published
 // at boot (`processTables`, e2e/reset.ts). Another stack's server reads its own rows, and a copy
 // that held only the seeding server's would leave it unregistered at its next heartbeat, its leases
-// gone, from its first restore on. So each import puts the importing stack's own rows of those
-// tables in place of the dump's, as they stand on its live database, before any row runs.
+// gone, from its first restore on. So each import starts from a copy of the importing stack's own
+// database, taken before any row (`DatabaseCopies.snapshot`), which holds that stack's rows of
+// those tables, and loads the dump's rows of every other table in place of the copy's.
+//
+// Only rows move: the schema is the same migrations' in every stack. A whole restore made the
+// schema again in each import, and then put the importing stack's rows of `processTables`, the web
+// build's assets among them, in place of the dump's: 2.2 to 4.9 s an import, 1.1 to 3.0 s of it
+// the restore and 0.8 to 1.6 s the rows, which put foot-sweep's first row 29 to 37 s after its
+// target started, against 11 to 13 s at the base (INFRA-8839 B0's runs
+// bj-20261218t201745-3c3c032b-eb77, bj-20261218t201753-3c3c032b-cd8c,
+// bj-20261218t201806-3c3c032b-3751, bj-20261218t201822-3c3c032b-9b81 and
+// bj-20261218t201826-3c3c032b-31f1).
+//
+// The rows go in with no trigger run on them (`session_replication_role = replica`), as a
+// restore's data goes in before its triggers exist. A trigger that fires in that role too
+// (`ENABLE ALWAYS`, the comment lists' marks and guards of migration 20261213074229) is disabled
+// for the load and enabled in its own mode after it: one would mark each comment loaded, and its
+// guards refuse the delete of the copy's marks.
 
 /** The `pg_dump`, `pg_restore` and `psql` of the stacks' Postgres: `DISPATCH_E2E_PG_BIN`'s, of the
  *  same version as the servers, or undefined where the run names none, which has no binaries of
@@ -874,80 +899,104 @@ export async function dumpBlockTemplate(
   ]);
 }
 
-/** Writes the rows of `processTables` that the server `url` names holds now to `file`, for each
- *  import into that stack (`importBlockTemplate`). The rows are the stack's own server's, and
- *  they stand as each reset keeps them (`kept`, e2e/reset.ts), so one dump of them serves every
- *  template the stack imports. */
-export async function dumpProcessRows(
+/** A template's rows as `importBlockTemplate` loads them (`writeTemplateData`): `file`, a SQL
+ *  script of the dump's rows of every table but `processTables`, its sequences and its
+ *  materialized views, and `tables`, the tables whose rows it holds, each quoted with its schema. */
+export interface TemplateData {
+  readonly file: string;
+  readonly tables: readonly string[];
+}
+
+/** Writes `dump`'s (`dumpBlockTemplate`) rows of every table but `processTables` to `file` as the
+ *  SQL script `importBlockTemplate` loads, once for every stack that imports the template. */
+export async function writeTemplateData(
   bin: string,
-  url: string,
+  dump: string,
   processTables: readonly string[],
   file: string
-): Promise<void> {
-  await execFileAsync(join(bin, "pg_dump"), [
+): Promise<TemplateData> {
+  const { stdout } = await execFileAsync(join(bin, "pg_restore"), ["--list", dump], {
+    maxBuffer: 64 * 1024 * 1024,
+  });
+  const quoted = (name: string): string => `"${name.replaceAll('"', '""')}"`;
+  const tables: string[] = [];
+  // A line of the list that starts with `;` is one pg_restore leaves out.
+  const list = stdout.split("\n").map((line) => {
+    const data = /^\d+; \d+ \d+ TABLE DATA (\S+) (\S+) /u.exec(line);
+    if (data === null) return line;
+    const [, schema = "", table = ""] = data;
+    if (schema === "public" && processTables.includes(table)) return `;${line}`;
+    tables.push(`${quoted(schema)}.${quoted(table)}`);
+    return line;
+  });
+  if (tables.length === 0) throw new Error(`${dump} lists no table's rows to load`);
+  const listed = `${file}.list`;
+  writeFileSync(listed, list.join("\n"));
+  await execFileAsync(join(bin, "pg_restore"), [
     "--data-only",
-    ...processTables.map((table) => `--table=public.${table}`),
+    `--use-list=${listed}`,
     `--file=${file}`,
-    url,
+    dump,
   ]);
+  return { file, tables };
 }
 
 /** The milliseconds each step of one `importBlockTemplate` took. */
 export interface ImportSteps {
-  /** The empty database made for the template. */
-  readonly create: number;
-  /** `pg_restore` of the dump into it. */
-  readonly restore: number;
-  /** The stack's own rows of `processTables` put in place of the dump's. */
-  readonly rows: number;
-  /** The copy of the template that the stack's first restore takes. */
+  /** The copy of the stack's base made for the template. */
   readonly copy: number;
+  /** The base's rows of the template's tables deleted, and the template's loaded. */
+  readonly load: number;
+  /** The copy of the template that the stack's first restore takes. */
+  readonly next: number;
 }
 
-/** Restores `file` (`dumpBlockTemplate`) as the template `template` of the server `url` names, puts
- *  that stack's own rows of `processTables` in place of the dump's, and starts the copy of it the
- *  stack's first restore takes (`DatabaseCopies.adopt`). `rows` is that stack's file of those rows
- *  (`dumpProcessRows`), never another stack's: every stack's database has the same name, and
- *  imports into three stacks that shared one file put one stack's rows in another's template,
- *  whose server then found a live process of another signing key set at its first restore and
- *  exited (INFRA-8839 B0's run bj-20261218t184954-2aecf4ae-7777). */
+/** Makes the template `template` of the server `url` names: a copy of that stack's own database
+ *  `base` (`DatabaseCopies.snapshot`) with `data`'s rows (`writeTemplateData`) in place of its own
+ *  rows of those tables, and starts the copy of it the stack's first restore takes
+ *  (`DatabaseCopies.adopt`). */
 export async function importBlockTemplate(options: {
   readonly bin: string;
   readonly url: string;
   readonly template: string;
-  readonly file: string;
-  readonly processTables: readonly string[];
-  readonly rows: string;
+  readonly base: string;
+  readonly data: TemplateData;
 }): Promise<ImportSteps> {
-  const { bin, url, template, processTables, rows } = options;
+  const { bin, url, template, base, data } = options;
   const { admin } = databaseAt(url);
-  const target = databaseOn(url, template);
   let at = Date.now();
   const lap = (): number => {
     const before = at;
     at = Date.now();
     return at - before;
   };
-  await sqlAt(admin, [`create database ${harnessDatabase(template)} template template0`]);
-  const create = lap();
-  await execFileAsync(join(bin, "pg_restore"), ["--jobs=4", `--dbname=${target}`, options.file]);
-  const restore = lap();
-  // The rows go in as they stand, with no trigger run on them: a boot trigger of these tables
-  // writes owner_lock_legacy_mark, which is one of them.
+  await sqlAt(admin, [
+    `create database ${harnessDatabase(template)} template ${harnessDatabase(base)} strategy file_copy`,
+  ]);
+  const copy = lap();
+  // One session: the role, the triggers it disables and its temporary table hold for the load
+  // that follows. The script sets its search path empty, so the last step names the table's schema.
   await execFileAsync(join(bin, "psql"), [
     "-X",
     "-q",
     "-v",
     "ON_ERROR_STOP=1",
     "-c",
-    `set session_replication_role = replica; ${processTables.map((table) => `delete from public.${table};`).join(" ")}`,
+    [
+      "set session_replication_role = replica",
+      "create temporary table held_triggers as select format('%I.%I', n.nspname, c.relname) as rel, t.tgname, t.tgenabled from pg_catalog.pg_trigger t join pg_catalog.pg_class c on c.oid = t.tgrelid join pg_catalog.pg_namespace n on n.oid = c.relnamespace where not t.tgisinternal and t.tgenabled in ('A', 'R')",
+      "do $$ declare held record; begin for held in select * from pg_temp.held_triggers loop execute format('alter table %s disable trigger %I', held.rel, held.tgname); end loop; end $$",
+      ...data.tables.map((table) => `delete from ${table}`),
+    ].join("; "),
     "-f",
-    rows,
-    target,
+    data.file,
+    "-c",
+    "do $$ declare held record; begin for held in select * from pg_temp.held_triggers loop execute format('alter table %s enable %s trigger %I', held.rel, case held.tgenabled when 'A' then 'always' else 'replica' end, held.tgname); end loop; end $$",
+    databaseOn(url, template),
   ]);
-  const rowsTook = lap();
+  const load = lap();
   await sqlAt(admin, [
     `create database ${harnessDatabase(`${template}_next`)} template ${harnessDatabase(template)} strategy file_copy`,
   ]);
-  return { copy: lap(), create, restore, rows: rowsTook };
+  return { copy, load, next: lap() };
 }
