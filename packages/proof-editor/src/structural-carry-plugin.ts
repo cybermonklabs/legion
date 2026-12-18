@@ -329,9 +329,6 @@ export class StructuralCarry {
       console.warn(
         `structural carry: matched no character of an element of ${element} characters with its target's ${target}: its band needed more than ${ALIGNMENT_BOUND} cells, or the page could not allocate its table or band, so the page's own characters of the element that the writer is not shown to have seen go at the start of its target`
       );
-      if (this.reporter?.enabled() === true) {
-        this.reporter.report("alignment-fallback", [element, target]);
-      }
     }
     const work = workOf(plan, caret, this.view.state.schema);
     this.pendingMoves.settle(plan);
@@ -383,8 +380,6 @@ export class StructuralCarry {
         );
       }, ySyncPluginKey);
     });
-    if (made === undefined || reporter === undefined) return;
-    for (const each of deletes) if (made.has(each)) reporter.report(each.kind);
   }
 
   /**

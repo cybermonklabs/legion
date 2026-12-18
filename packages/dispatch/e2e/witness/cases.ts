@@ -2816,6 +2816,24 @@ export const reportRuns: readonly ReportRun[] = [
     }
   ),
   reportRun(
+    "fresh-character-at-end-kept",
+    { case: "fresh-character", element: "azb", kept: true, writer: "B" },
+    {
+      before: [deleteTheB],
+      id: "R-fresh-character-at-end-kept",
+      line: 5,
+      order: "b-offline",
+      placement: {
+        deleted: ["azb"],
+        item: "az",
+        list: nestedUnderFirst("az"),
+        words: [placed("az")],
+      },
+      seed: azbSeed,
+      steps: [tabThenTypeBAtTheEnd],
+    }
+  ),
+  reportRun(
     "paste-list-item",
     { case: "paste", element: "KTARGET", writer: "B" },
     {
