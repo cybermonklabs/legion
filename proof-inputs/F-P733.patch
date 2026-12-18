@@ -1,0 +1,44 @@
+--- a/internal/session/registry.go
++++ b/internal/session/registry.go
+@@ -7,6 +7,7 @@
+ 	"errors"
+ 	"fmt"
+ 	"log/slog"
++	"os"
+ 	"reflect"
+ 	"slices"
+ 	"sync"
+@@ -30,6 +31,12 @@
+ // a write behind spends one of them at most: a write reads the leader after it lost one
+ // (readLatest).
+ const entryWriteLosses = 32
++
++// F-P733 counts only ses_q2_victim's registry Update callbacks, per registry.
++var (
++	forcingWriteMu      sync.Mutex
++	forcingWriteUpdates = map[*SessionRegistry]int{}
++)
+ 
+ // ErrWriteConflict is a write of a session's entry whose compare-and-set lost to another writer on
+ // each of its entryWriteLosses attempts: every time it wrote, the stored revision had moved since
+@@ -1146,7 +1153,19 @@
+ 	if err != nil {
+ 		return 0, false, err
+ 	}
+-	written, _, err = bus.BoundedOn(ctx, kv, func() (uint64, error) { return kv.Update(sessionID, buf, revision) })
++	written, _, err = bus.BoundedOn(ctx, kv, func() (uint64, error) {
++		if sessionID == "ses_q2_victim" {
++			forcingWriteMu.Lock()
++			forcingWriteUpdates[r]++
++			selected := forcingWriteUpdates[r] == 2
++			forcingWriteMu.Unlock()
++			if selected {
++				fmt.Fprintln(os.Stderr, "FORCING FIRED: F-P733")
++				time.Sleep(16 * time.Second)
++			}
++		}
++		return kv.Update(sessionID, buf, revision)
++	})
+ 	if err != nil {
+ 		if bus.IsCASConflict(err) {
+ 			return 0, true, nil
