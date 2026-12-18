@@ -915,6 +915,64 @@ func TestExecNonTransactionalLeavesAnIndexOfAnotherNameAlone(t *testing.T) {
 	}
 }
 
+// The statement IndexBuild writes is one concurrentIndex admits, and concurrentIndex reads from it
+// the index and the table the build hands the runner without parsing: so a build drops the
+// leftover and checks the relation of the name its statement builds. The names include ones that
+// need quoting, which Postgres would otherwise fold to lower case or refuse.
+func TestAnIndexBuildsStatementNamesWhatItsBuildHolds(t *testing.T) {
+	t.Parallel()
+	for _, build := range []IndexBuild{
+		{Name: "plain", Schema: "public", Table: "things", Index: "things_kind", Definition: "(kind)"},
+		{Name: "no schema", Table: "things", Index: "things_kind", Definition: "using btree (kind) where kind <> ''"},
+		{Name: "quoted", Schema: "Odd Schema", Table: `Th"ings`, Index: "Things Kind", Definition: "using hnsw ((subvector(embedding, 1, 1024)::halfvec(1024)) halfvec_cosine_ops)\n\t\twith (m = 48, ef_construction = 400)"},
+	} {
+		t.Run(build.Name, func(t *testing.T) {
+			t.Parallel()
+			migration, held := build.migration()
+			if migration.Name != build.Name || !migration.NonTransactional {
+				t.Fatalf("migration = %+v, want one named %q and marked non-transactional", migration, build.Name)
+			}
+			parsed, err := concurrentIndex(migration.SQL)
+			if err != nil {
+				t.Fatalf("concurrentIndex(%q) = %v, want the build admitted", migration.SQL, err)
+			}
+			if parsed != held {
+				t.Fatalf("concurrentIndex(%q) = %+v, want %+v, what the build hands the runner", migration.SQL, parsed, held)
+			}
+		})
+	}
+}
+
+// ExecIndexBuildOutlivingCancel drops the INVALID leftover of its own index, builds the index, and
+// skips it on a second run, as ExecNonTransactional does for the migration that holds the same
+// statement.
+func TestExecIndexBuildDropsItsLeftoverAndBuilds(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	conn := connect(t, ctx, testpg.URL(t))
+	if _, err := conn.Exec(ctx, "create table things (kind text); insert into things values ('same'), ('same')"); err != nil {
+		t.Fatal(err)
+	}
+	leftover := leaveInvalidIndex(t, ctx, conn, "things_kind", "things", "kind")
+	build := IndexBuild{Name: "things_kind build", Schema: "public", Table: "things", Index: "things_kind", Definition: "(kind)"}
+	sent := 0
+	for range 2 {
+		if err := (Locking{}).ExecIndexBuildOutlivingCancel(ctx, conn, build, nil, func() { sent++ }); err != nil {
+			t.Fatalf("ExecIndexBuildOutlivingCancel = %v, want nil", err)
+		}
+	}
+	got := indexState(t, ctx, conn, "things_kind")
+	if want := (relation{OID: got.OID, Index: true, Valid: true, Table: "things"}); got != want {
+		t.Fatalf("things_kind = %+v, want %+v", got, want)
+	}
+	if got.OID == leftover.OID {
+		t.Fatalf("things_kind oid %d is the leftover's: it was revalidated, not rebuilt", got.OID)
+	}
+	if sent != 2 {
+		t.Fatalf("sent was called %d times, want 2, once before each run's statement", sent)
+	}
+}
+
 // The DROP of the runner's own leftover takes locks too. One that outlasts lock_timeout must come
 // back as a *LockTimeoutError, which is what RetryLockTimeouts finds with errors.As and retries,
 // and it must be the drop's own: the error carries the wrapping only the drop adds. The drop waits

@@ -15,5 +15,6 @@ go_test(
     name = "apihealth_test",
     srcs = ["health_test.go"],
     embed = [":apihealth"],
+    race = "on",  # keep
     deps = ["//packages/daemon/internal/claim"],
 )

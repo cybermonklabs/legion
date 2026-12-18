@@ -4,6 +4,7 @@ import (
 	"debug/buildinfo"
 	"fmt"
 	"os"
+	"runtime/debug"
 	"testing"
 )
 
@@ -82,6 +83,12 @@ func checkPinnedProgram(path, mainPackage string) error {
 	if info.Path != mainPackage {
 		return fmt.Errorf("%s is %s, not %s built from %s", path, info.Path, mainPackage, PinnedRevision)
 	}
+	return checkPinnedBuildInfo(path, info)
+}
+
+// checkPinnedBuildInfo refuses build information that does not name PinnedRevision with an
+// unmodified tree.
+func checkPinnedBuildInfo(path string, info *debug.BuildInfo) error {
 	settings := map[string]string{}
 	for _, setting := range info.Settings {
 		settings[setting.Key] = setting.Value
