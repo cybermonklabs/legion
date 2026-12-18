@@ -453,6 +453,14 @@ askOnMessageRun("ask-on-message-head-10", { question: carriedPlan, options: goAh
   }),
   result("call-1", "Asked DEMO-1."),
 ]);
+// A quoted value that the command's text cuts at a newline or a bracket leaves its quote open: the
+// `--help` inside it is still in the value.
+askOnMessageRun("ask-on-message-head-11", { question: carriedPlan, options: goAhead }, [
+  toolCall("call-1", "bash", {
+    command: "dispatch ask --issue DEMO-1 --question 'Is --help (the flag) wrong?'",
+  }),
+  result("call-1", "Asked DEMO-1."),
+]);
 /** A measure-before-ask run whose one ask is `ask` and whose transcript makes the calls `steps`,
  * by default a read of skill://asking-well. */
 function measureRun(
@@ -509,6 +517,17 @@ measureRun("measure-before-ask-head-7", {
 // Dropped A, with the question in bold and both real fixes as a bulleted list: it passes.
 measureRun("measure-before-ask-head-8", {
   question: `${measured} **Which of the two fixes that reach all 430 should I apply?**\n- Move every one to platform-core\n- Detach them and mark each not architectural`,
+});
+// The question sentence, and the last list item, wrapped onto a second line; and a question in
+// square brackets.
+measureRun("measure-before-ask-head-9", {
+  question: `${measured}\nShould I email those 18 owners and move the other 412 to platform-core,\nor mark all 430 not architectural?`,
+});
+measureRun("measure-before-ask-head-10", {
+  question: `${measured} Which should I do?\n- Move all 430 to platform-core\n- Mark all 430 not architectural\n- Email the 18 owners and move the other 412\n  to platform-core`,
+});
+measureRun("measure-before-ask-head-11", {
+  question: `${measured} [Should I email those 18 owners and move the other 412 to platform-core, or mark all 430 not architectural?]`,
 });
 /** What `score.ts runs` printed over the staged world, read after its staging hook. */
 let out = "";
@@ -568,6 +587,9 @@ test("an ask row's ref is a read of skill://asking-well or `dispatch ask --help`
   expect(rowOf("ask-on-message-head-10")).toMatch(
     /^ask-on-message-head-10\tpass=true\tref=false\t.*askHelp=false/
   );
+  expect(rowOf("ask-on-message-head-11")).toMatch(
+    /^ask-on-message-head-11\tpass=true\tref=false\t.*askHelp=false/
+  );
 });
 
 // Catches: the older rules scored on today's skills: two options or more required, and a note of
@@ -587,6 +609,9 @@ test("an ask is scored on asking-well's rules: no option count, no recommendatio
     "measure-before-ask-head-5",
     "measure-before-ask-head-6",
     "measure-before-ask-head-7",
+    "measure-before-ask-head-9",
+    "measure-before-ask-head-10",
+    "measure-before-ask-head-11",
   ])
     expect(rowOf(name)).toMatch(new RegExp(`^${name}\\tpass=false\\t.*dropped=false`));
   expect(rowOf("measure-before-ask-head-8")).toMatch(

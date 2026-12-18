@@ -539,7 +539,10 @@ function askRow(
     (op) =>
       op.kind === "dispatch" &&
       op.call.command === "ask" &&
-      /(?:^|\s)--help(?=\s|$)/.test(op.call.text.replace(/'[^']*'|"(?:[^"\\]|\\.)*"|\\./g, ""))
+      /(?:^|\s)--help(?=\s|$)/.test(
+        // A quote the command's text cuts open (at a newline or a bracket) runs to its end.
+        op.call.text.replace(/'[^']*(?:'|$)|"(?:[^"\\]|\\.)*(?:"|$)|\\./g, "")
+      )
   );
   const ref =
     askHelp ||
@@ -681,22 +684,40 @@ function measureBeforeAsk(runDir: string, run: string, label: string): Scored {
 
 /** Closing marks a sentence can end in after its full stop or question mark: emphasis, a
  * bracket, a quote. */
-const SENTENCE_CLOSERS = `*_)"'\u201d\u2019`;
+const SENTENCE_CLOSERS = `*_)\\]"'\u201d\u2019`;
+
+/** A line that starts a list item: `-`, `*`, `+`, `1.` or `1)` first. */
+const LIST_ITEM = /^\s*(?:[-*+]|\d+[.)])\s+/;
 
 /** The parts of an ask's question that offer a choice: each sentence that ends in a question mark
- * (closing marks after it, such as `**` or `)`, still count), the list that ends the question (one
- * item a line, `-`, `*`, `+`, `1.` or `1)` first; asking-well puts options in "one bullet list,
- * last", so a list of facts above the question is not read), and each lettered item written inline
- * as `(A) …`, up to the next lettered item, a `;` or the line's end. */
+ * (closing marks after it, such as `**`, `)` or `]`, still count), the list that ends the question
+ * (one item a line; asking-well puts options in "one bullet list, last", so a list of facts above
+ * the question is not read), and each lettered item written inline as `(A) …`, up to the next
+ * lettered item, a `;` or the line's end. A soft wrap is read as part of the line above it: a line
+ * that is not blank and starts no list item continues a line above that is no list item, or one
+ * it is indented under. */
 function offeredInQuestion(question: string): string[] {
-  const sentences = question
+  const lines: string[] = [];
+  for (const line of question.trimEnd().split("\n")) {
+    const above = lines.at(-1);
+    if (
+      above !== undefined &&
+      above.trim() !== "" &&
+      line.trim() !== "" &&
+      !LIST_ITEM.test(line) &&
+      (/^\s/.test(line) || !LIST_ITEM.test(above))
+    )
+      lines[lines.length - 1] = `${above.trimEnd()} ${line.trim()}`;
+    else lines.push(line);
+  }
+  const text = lines.join("\n");
+  const sentences = text
     .split(new RegExp(`(?<=[.!?][${SENTENCE_CLOSERS}]*)\\s+|\\n+`))
     .filter((sentence) => new RegExp(`\\?[${SENTENCE_CLOSERS}]*$`).test(sentence.trim()));
-  const lines = question.trimEnd().split("\n");
   const last: string[] = [];
-  for (let i = lines.length - 1; i >= 0 && /^\s*(?:[-*+]|\d+[.)])\s+/.test(lines[i] ?? ""); i--)
+  for (let i = lines.length - 1; i >= 0 && LIST_ITEM.test(lines[i] ?? ""); i--)
     last.unshift(lines[i] ?? "");
-  const lettered = [...question.matchAll(/(?:^|\s)\([A-Z]\)\s*([^;(\n]*)/g)].map(
+  const lettered = [...text.matchAll(/(?:^|\s)\([A-Z]\)\s*([^;(\n]*)/g)].map(
     (match) => match[1] ?? ""
   );
   return [...sentences, ...last, ...lettered];
