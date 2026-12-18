@@ -2089,12 +2089,13 @@ directly, from the repository root, on a machine with the two-build suite's Post
 : "${history:?Set before-l or from-empty}"
 packages/envoy/scripts/dispatch-build-prepare.sh prepare first-rollout "$scratch/first-rollout"
 packages/envoy/scripts/dispatch-build-prepare.sh prepare retry-rollback "$scratch/retry-rollback"
+packages/envoy/scripts/dispatch-build-prepare.sh prepare rank-first "$scratch/rank-first"
 export DISPATCH_MIGRATION_BASE=$BASE_COMMIT
 export DISPATCH_SUPERSEDE_MANIFEST=$fixture/manifest.json DISPATCH_SUPERSEDE_BUILDS=$fixture
 export DISPATCH_SUPERSEDE_HISTORY=$history DISPATCH_PREVIOUS_BUILD=$fixture/landed
 pattern=$(go run ./tools/bazelci/cmd/tagged-tests --tag twobuild packages/envoy/cmd/dispatch)
 (cd packages/envoy && DISPATCH_FIRST_ROLLOUT_BUILD=$scratch/first-rollout \
-  DISPATCH_RETRY_ROLLBACK_BUILD=$scratch/retry-rollback \
+  DISPATCH_RETRY_ROLLBACK_BUILD=$scratch/retry-rollback DISPATCH_RANK_FIRST_BUILD=$scratch/rank-first \
   go test -tags twobuild -count=1 -timeout 30m -run "$pattern" ./cmd/dispatch)
 (cd packages/dispatch && bun run build:contracts && bun run build:web)
 (cd packages/dispatch && DISPATCH_SUPERSEDE_COMMAND=$fixture/supersede-fixture \
@@ -2104,9 +2105,10 @@ pattern=$(go run ./tools/bazelci/cmd/tagged-tests --tag twobuild packages/envoy/
   e2e/cross-build-run.sh first-rollout)
 ```
 
-The Go half is the tag's complete test list, with the fixture's landed build as the previous build.
-The first browser run pairs the fixture's landed build with this tree; the first-rollout run keeps
-its own build and ordinary preparation.
+The Go half is the tag's complete test list, with the fixture's landed build as the previous build
+and the first-rollout, retry-rollback and rank-first builds that `dispatch_twobuild_previous_test`
+also prepares. The first browser run pairs the fixture's landed build with this tree; the
+first-rollout run keeps its own build and ordinary preparation.
 Run both histories at the candidate head and record each half's result.
 
 ## dispatch-build-prepare.sh and the two-build scenarios
@@ -2121,20 +2123,21 @@ packages/envoy/scripts/dispatch-build-prepare.sh builder <build>
 ```
 
 `<build>` is `previous` (the commit `TWO_BUILDS_PREVIOUS` names, else the newest `legion-envoy-v*`
-release in main's history), `first-rollout` or `base` (the commits `dispatch-build-pins.txt`
-pins; the first-rollout tag must still name its pinned commit), or `same` (`HEAD`). `resolve`
-prints the full sha with `build-dispatch-build.sh --resolve`'s refusals. `prepare` writes the build
-into an absent or empty `<dir>`: where `DISPATCH_BUILD_CACHE` names restored cache entries (a
-colon-separated list), it copies the entry whose `COMMIT` is the resolved commit and lets
-`build-dispatch-build.sh` check the copy, building instead where the copy is incomplete; with no
-such entry it builds. `builder` is the step of `//packages/envoy/scripts:dispatch_previous_build`
-and `:dispatch_first_rollout_build`. All three need `origin/main` and the release tags fetched,
-and run from the checkout, never a runfiles copy.
+release in main's history), `first-rollout`, `base`, `retry-rollback` or `rank-first` (the commits
+`dispatch-build-pins.txt` pins; the first-rollout tag must still name its pinned commit), or `same`
+(`HEAD`). `resolve` prints the full sha with `build-dispatch-build.sh --resolve`'s refusals.
+`prepare` writes the build into an absent or empty `<dir>`: where `DISPATCH_BUILD_CACHE` names
+restored cache entries (a colon-separated list), it copies the entry whose `COMMIT` is the resolved
+commit and lets `build-dispatch-build.sh` check the copy, building instead where the copy is
+incomplete; with no such entry it builds. `builder` is the step of
+`//packages/envoy/scripts:dispatch_previous_build` and `:dispatch_first_rollout_build`. All three
+need `origin/main` and the release tags fetched, and run from the checkout, never a runfiles copy.
 
-`dispatch-build-pins.txt` holds the first-rollout and base commits. The two-build targets and
-the steps with id `builds` of `.github/workflows/ci.yaml` and of `.github/workflows/ci-caches.yaml`'s
-`dispatch-builds` fill (through `dispatch-build-prepare.sh resolve`) all read it, so the fill keys
-each entry by the commit the targets look for.
+`dispatch-build-pins.txt` holds the first-rollout, base, retry-rollback and rank-first commits.
+The two-build targets and the steps with id `builds` of `.github/workflows/ci.yaml` and of
+`.github/workflows/ci-caches.yaml`'s `dispatch-builds` fill (through
+`dispatch-build-prepare.sh resolve`) all read it, so the fill keys each entry by the commit the
+targets look for.
 
 `dispatch_build_test` (`defs.bzl`) makes one scenario a test of its own: an `sh_test` that runs
 `dispatch-build-test.sh`, which prepares each build the scenario reads into `$TEST_TMPDIR`, then
