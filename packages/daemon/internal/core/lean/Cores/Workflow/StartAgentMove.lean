@@ -598,7 +598,7 @@ theorem moveOn_keeps (st : Stepping) (ti : Nat) (carried : Handoff) (ended : Not
 namespace StartAgentMove
 
 /-- The input `id` as `returnInput` writes it: at `place`, running, its wait left, its count of returns raised, its owed
-reruns left behind (S3, 17:1xZ). -/
+reruns left behind (S3, Q2). -/
 def returnedTask (st : Stepping) (id : String) (place : Int64) : Task :=
   { st.s.tasks.getD (taskIndex st.s.tasks id).1 default with
     «at» := place, state := TaskRunning, wait := "",

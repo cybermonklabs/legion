@@ -344,9 +344,12 @@ def afterTaken (s : State) («at» : Core.Time) (r : Report) : Stepping := Id.ru
     if r.verdict == VerdictPass then
       st := if Case.rerun s r then rerunPassed st ti (Case.place s r) worked else moveOn st ti carried ended worked
     else if r.verdict == VerdictFail then
-      if Case.rerun s r then
-        st := clearReruns st ti
-      st := returnWork st ti r.returnTo carried "" ended worked
+      if Case.rerun s r && onMain t then
+        st := rerunPassed st ti (Case.place s r) worked
+      else
+        if Case.rerun s r then
+          st := clearReruns st ti
+        st := returnWork st ti r.returnTo carried "" ended worked
   else if phase == Reviewing then
     st := settleRound st ti row byCompletion «at» carried ended worked
     st := waitOnGitHub st ti
@@ -1674,7 +1677,7 @@ theorem afterTaken_testing (hc : Case.current s r = true)
   simp only [hc, hl, hp, hi, ht, hr, hnv, Bool.not_true, Bool.false_eq_true, ↓reduceIte, Bool.true_and, Id.run_pure,
     Bool.and_false]
   by_cases hp1 : (r.verdict == VerdictPass) = true <;> by_cases hf1 : (r.verdict == VerdictFail) = true <;>
-    simp only [hp1, hf1, ↓reduceIte, Bool.false_eq_true, Id.run_pure]
+    simp only [hp1, hf1, ↓reduceIte, Bool.false_eq_true, Id.run_pure, Bool.false_and]
 
 theorem afterTaken_reviewing (hc : Case.current s r = true)
     (hl : lateReviewReport s (Case.task s r) (Case.row s r) (Case.entry s r) r = false)
@@ -1706,7 +1709,8 @@ theorem rerun_stands (hr : Case.rerun s r = true) : Case.stands s r = Merging :=
   exact hr.1.1.1.1.1
 
 /-- The step after rule 17 of the report of a test or step that runs again in place at its task's merge: a pass is
-`rerunPassed`; a fail leaves the merge's reruns (`clearReruns`) and returns the task (R5). -/
+`rerunPassed`; a fail on work on main is that run's pass too (LEGION 2026-12-18 15:32Z (b)), and on other work leaves
+the merge's reruns (`clearReruns`) and returns the task (R5). -/
 theorem afterTaken_rerun_test (hl : lateReviewReport s (Case.task s r) (Case.row s r) (Case.entry s r) r = false)
     (hr : Case.rerun s r = true)
     (hp : (phaseOf s r == Planning || phaseOf s r == Retro) = false) (hi : (phaseOf s r == Implementing) = false)
@@ -1715,8 +1719,11 @@ theorem afterTaken_rerun_test (hl : lateReviewReport s (Case.task s r) (Case.row
       if (r.verdict == VerdictPass) = true then
         rerunPassed (rerunTaken s t r) (Case.index s r) (Case.place s r) (worked s t r)
       else if (r.verdict == VerdictFail) = true then
-        returnWork (clearReruns (rerunTaken s t r) (Case.index s r)) (Case.index s r) r.returnTo (carried s t r) ""
-          (ended s t r) (worked s t r)
+        if onMain (Case.task s r) = true then
+          rerunPassed (rerunTaken s t r) (Case.index s r) (Case.place s r) (worked s t r)
+        else
+          returnWork (clearReruns (rerunTaken s t r) (Case.index s r)) (Case.index s r) r.returnTo (carried s t r) ""
+            (ended s t r) (worked s t r)
       else rerunTaken s t r := by
   have hc := rerun_current hr
   have hst : (Case.stands s r == Retro) = false := by rw [rerun_stands hr]; decide
@@ -1724,7 +1731,8 @@ theorem afterTaken_rerun_test (hl : lateReviewReport s (Case.task s r) (Case.row
   simp only [hc, hl, hp, hi, ht, hr, hst, Bool.not_true, Bool.false_eq_true, ↓reduceIte, Bool.true_and, Id.run_pure,
     Bool.and_false, Bool.false_and]
   by_cases hp1 : (r.verdict == VerdictPass) = true <;> by_cases hf1 : (r.verdict == VerdictFail) = true <;>
-    simp only [hp1, hf1, ↓reduceIte, Bool.false_eq_true, Id.run_pure]
+    by_cases hm : onMain (Case.task s r) = true <;>
+    simp only [hp1, hf1, hm, ↓reduceIte, Bool.false_eq_true, Id.run_pure]
 
 /-- The step after rule 17 of a reviewer's completion at its review step that runs again in place at its task's merge:
 its round settles there, then the round's wait on GitHub (R5, R3). -/
@@ -7949,7 +7957,7 @@ The return of the failed input `id` from the stepping `B`, for the attesting tas
 (doc.go "To return"): an input that is not revocable (its steps did not pass, or its work is on main by its own pull
 request, `revocable`) or has no implementing place stays as it is. Else it moves to its last implementing place,
 running, its wait cleared and its pass count raised, and its owed reruns left behind (S3: a return out of the merge
-leaves them, Q2; the copy's `returnInput`, 17:1xZ), and that place is entered moved back with no notice told
+leaves them, Q2; the copy's `returnInput`, as LEGION's 16:54Z rule for the rejoin), and that place is entered moved back with no notice told
 (`Entry`, whose cases are the owe, the agent wait, the children wait, the retro hold and the merge). Of that entry's
 effects only the last `owe_task` or `await_agent` of the input changes, to carry why it failed (`FailureMark`). The
 allocator and the agent waits are left to the effects.
@@ -9049,8 +9057,10 @@ def RerunReturns (i : Nat) (pre : Stepping) : Prop := (pre.s.tasks.getD i defaul
 once it passed again; LEGION's Q2: "that return leaves the merge"; 2026-12-18 15:32Z: at a rerun on work on main a
 request for changes passes the run): the report of such a step (`Case.rerun`), on either kind of plan, before the
 attestations settle, from rule 17's taken step (`takenSt`, with the read head kept at a step's phase, `rerunTaken`).
-A pass of a test or step leaves its place from the task's reruns and ends its run passed (`RerunPassesFrom`); a fail
-returns the task out of the merge owing no rerun (`RerunReturns`). Since S3Sheet's copy change of 2026-12-18 (LEGION
+A pass of a test or step leaves its place from the task's reruns and ends its run passed (`RerunPassesFrom`); so does a
+fail on work on main (LEGION 2026-12-18 15:32Z (b): "its step passes" at a rerun means that run passes; the copy's fix of
+2026-12-18, Main's decision on `S3Sheet.MergedWalk`'s finding); a fail on other work returns the task out of the merge
+owing no rerun (`RerunReturns`). Since S3Sheet's copy change of 2026-12-18 (LEGION
 2026-12-17 23:31Z, point 2: "a pass records and moves nothing"), the report of a planning, retro or implementing step
 that runs again is its pass too (`RerunPassesFrom`), the implementing one after the tell of the pull request's other
 head, which moves no task. A reviewer's round at its review step's rerun
@@ -9062,7 +9072,9 @@ def RerunOutcomeWith (S : Stepping → State × List Effect → Prop) (s : State
   ∃ pre : Stepping, S pre out ∧
     ((phaseOf s r = Testing ∨ phaseOf s r = StepPhase) → r.verdict = VerdictPass →
       RerunPassesFrom (rerunTaken s t r) (Case.index s r) (Case.place s r) (worked s t r) pre) ∧
-    ((phaseOf s r = Testing ∨ phaseOf s r = StepPhase) → r.verdict = VerdictFail →
+    ((phaseOf s r = Testing ∨ phaseOf s r = StepPhase) → r.verdict = VerdictFail → onMain (Case.task s r) = true →
+      RerunPassesFrom (rerunTaken s t r) (Case.index s r) (Case.place s r) (worked s t r) pre) ∧
+    ((phaseOf s r = Testing ∨ phaseOf s r = StepPhase) → r.verdict = VerdictFail → onMain (Case.task s r) = false →
       (s.tasks.map (·.id)).Nodup → RerunReturns (Case.index s r) pre) ∧
     ((phaseOf s r = Planning ∨ phaseOf s r = Retro) →
       RerunPassesFrom (rerunTaken s t r) (Case.index s r) (Case.place s r) (worked s t r) pre) ∧
@@ -9152,8 +9164,8 @@ theorem clause_rerun (hv : Valid s r) (hnl : ¬ LateReviewed s r) (hr : Case.rer
     rw [this]; exact hlt
   have hN' : ∀ (X : Stepping), X.s.tasks = (takenSt s t r).s.tasks → (s.tasks.map (·.id)).Nodup →
       (X.s.tasks.map (·.id)).Nodup := fun X hX hN => by rw [hX, hids]; exact hN
-  refine ⟨afterTaken s t r, by rw [report_afterTaken hv.1]; rfl, fun hT hp => ?_, fun hT hf hN => ?_, fun hT => ?_,
-    fun hI hg => ?_, fun hI hg => ?_, fun hR => ?_⟩
+  refine ⟨afterTaken s t r, by rw [report_afterTaken hv.1]; rfl, fun hT hp => ?_, fun hT hf hm => ?_,
+    fun hT hf hm hN => ?_, fun hT => ?_, fun hI hg => ?_, fun hI hg => ?_, fun hR => ?_⟩
   · have h1 : (phaseOf s r == Planning || phaseOf s r == Retro) = false := by
       rcases hT with h | h <;> rw [h] <;> decide
     have h2 : (phaseOf s r == Implementing) = false := by rcases hT with h | h <;> rw [h] <;> decide
@@ -9169,7 +9181,16 @@ theorem clause_rerun (hv : Valid s r) (hnl : ¬ LateReviewed s r) (hr : Case.rer
       rcases hT with h | h <;> rw [h] <;> decide
     have hnp : (VerdictFail == VerdictPass) = false := by decide
     rw [afterTaken_rerun_test hl hr h1 h2 h3]
-    simp only [hf, hnp, beq_self_eq_true, Bool.false_eq_true, ↓reduceIte]
+    simp only [hf, hm, hnp, beq_self_eq_true, Bool.false_eq_true, ↓reduceIte]
+    exact rerunPassed_passes rfl (List.prefix_refl _)
+  · have h1 : (phaseOf s r == Planning || phaseOf s r == Retro) = false := by
+      rcases hT with h | h <;> rw [h] <;> decide
+    have h2 : (phaseOf s r == Implementing) = false := by rcases hT with h | h <;> rw [h] <;> decide
+    have h3 : (phaseOf s r == Testing || phaseOf s r == StepPhase) = true := by
+      rcases hT with h | h <;> rw [h] <;> decide
+    have hnp : (VerdictFail == VerdictPass) = false := by decide
+    rw [afterTaken_rerun_test hl hr h1 h2 h3]
+    simp only [hf, hm, hnp, beq_self_eq_true, Bool.false_eq_true, ↓reduceIte]
     exact MergeKept.returnWork_cleared _ _ _ _ _ _ _ (hN' _ rerunTaken_tasks hN) (by rw [rerunTaken_tasks]; exact hlen)
   · have h1 : (phaseOf s r == Planning || phaseOf s r == Retro) = true := by
       rcases hT with h | h <;> rw [h] <;> decide

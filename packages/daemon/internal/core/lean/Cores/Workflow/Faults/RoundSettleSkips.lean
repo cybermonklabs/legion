@@ -5,7 +5,7 @@ import Cores.Workflow.Witnesses.Round
 /-!
 # RoundSettleSkips: the attestations' settle moves a task off its merge while a rerun is owed
 
-The loop of `settleAttestations` before Main's change of 2026-12-18 17:0xZ: a task that waits for its attestation at its
+The loop of `settleAttestations` before Main's change of 2026-12-18 that applies LEGION's 16:27Z rule: a task that waits for its attestation at its
 merge, its merger's work standing, moves on (`moveOn`) with its stale steps still owed. Task `a` at its merge (3), its
 review step (2) owed again, waiting for attestation, its merger's row completed (probe `scratch/pd/W2.lean`): the
 planted loop body moves it on to done with the rerun of place 2 still owed, so the stale step never runs again and the
@@ -30,7 +30,7 @@ def BodyKeepsMerge (step : State → Task → Stepping → Stepping) : Prop :=
     (stepAt t t.«at»).1.phase = Merging → t.reruns ≠ [] →
     (step settled t st).s.tasks.getD ti default = t ∨ ((step settled t st).s.tasks.getD ti default).reruns = []
 
-/-- The copy's loop body before 17:0xZ: no hold at the merge, every other line as the copy's (`settleBody`). -/
+/-- The copy's loop body before that change: no hold at the merge, every other line as the copy's (`settleBody`). -/
 def settleBody (settled : State) (t : Task) (st : Stepping) : Id (ForInStep Stepping) := do
   let (ti, _) := taskIndex st.s.tasks t.id
   let (_, ready) := joinInputs settled.tasks t

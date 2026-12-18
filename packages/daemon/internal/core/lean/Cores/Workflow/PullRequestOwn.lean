@@ -12,10 +12,15 @@ branch and state take no part. The configured renames are the loader's obligatio
 and `State.PullRequest` under one spelling of the repository wherever the renames name them one repository, as the
 engine's `samePullRequest` compares them today.
 
-`OwnOnly stepFn`: a pull request event moves or tells only for the task's own pull request; at every state, an event
-whose pull request is not the task's own changes nothing, the state and the effects alike. `own_only` proves that the
-copy meets it, at every state and every pull request event, from `pull_request_event_rule`; `changes_only_own` is its
-contrapositive. `Faults.PullRequestTrustsOwn` plants today's trust of the flag and is refuted by it.
+`OwnOnly stepFn`: a pull request event of a pull request that is not the task's own changes nothing, the state and the
+effects alike, but what the decided rules of S3 make of it, each named: on S1's own domain, the implementing gate's own
+event (no `cause`), it changes nothing, as S1 stated; a change of a linked pull request (a `cause` other than `review`
+and `forward`) writes only `Linked` (`linkedAfter`, N5), then the round settles (`roundAfter`, INFRA-3570 spec v109,
+R27: "a pull request of task T changed as the round reads it"), and changes nothing at all while the task stands at
+implementing; a review or a comparison's answer is the round's review and forward causes (`roundEvent`'s `reviewOn`
+and `forwardOn`, LEGION's Q5 and Q4), whose guarantees `Round.lean` states. `own_only` proves that the copy meets it,
+at every state and every pull request event; `changes_only_own` is its contrapositive on S1's domain.
+`Faults.PullRequestTrustsOwn` plants today's trust of the flag and is refuted by it.
 
 The table cases are the Go note's (`one-decider-s1-for-go.md`), each kernel-checked on `ownHeld`: task `a` held in
 implementing with its implementer's completion at `h9`, its own pull request `acme/widgets#7` open at `h2`.
@@ -25,21 +30,91 @@ namespace Workflow.PullRequestOwn
 
 open PullRequestRules
 
-/-- A pull request event moves or tells only for the task's own pull request: at every state `s` and every pull request
-event `e` whose pull request is not the task's own (`PullRequestRules.Own`), the step changes nothing. -/
+/-- N5 (LEGION, 2026-12-17 23:05Z; INFRA-3570 spec v109, R27, "Linked pull requests"): a change of a linked pull
+request takes its place among `Linked`, its decision and the reviews the core consumed kept, and its decision taken back
+where it no longer stands at the head; a pull request `Linked` does not hold changes nothing. -/
+def linkedAfter (linked : List PullRequest) (pr : PullRequest) : List PullRequest :=
+  let (li, found) := linkedIndex linked pr.repo pr.number
+  if !found then linked
+  else
+    let old := linked.getD li default
+    let pr := { pr with decision := old.decision, seenAt := old.seenAt, seenId := old.seenId }
+    let pr := if pr.decision.state != "" && !approvalStands pr pr.decision.head then
+      { pr with decision := takenBack pr.decision } else pr
+    linked.set li pr
+
+/-- The round of the task at `ti` settles after the fact `by_`, from the stepping `st` (`roundAfter`), except for a
+passed task whose work is on main, which nothing moves (S1's guard, LEGION 2026-12-17 22:52Z). -/
+def settled (st : Stepping) (ti : Nat) (by_ : String) : State × List Effect :=
+  let t := st.s.tasks.getD ti default
+  let st := if onMain t && stepsPassed t then st else roundAfter st ti by_
+  (st.s, st.effects)
+
+/-- A pull request event of a pull request that is not the task's own (`¬ PullRequestRules.Own`) changes nothing but
+what S3's decided rules make of it:
+- S1's rule on its own domain, the implementing gate's own event (`cause = ""`): nothing changes (S1, unchanged);
+- a change of another pull request (a `cause` other than `review` and `forward`): nothing changes where the task is
+  not found or stands at implementing (S1's gate); else the state's one write is `Linked` (`linkedAfter`, N5), and
+  then the round settles (`settled`, R27), except for a passed task whose work is on main (S1's guard);
+- a review (`cause = review`) or a comparison's answer (`cause = forward`): the round's review and forward causes
+  (`roundEvent`, whose `reviewOn` and `forwardOn` LEGION's Q5 and Q4 decide). -/
 def OwnOnly (stepFn : State → Event → State × List Effect) : Prop :=
-  ∀ (s : State) (e : Event), e.kind = EventPullRequest → ¬ Own s e.pullRequest → stepFn s e = (s, [])
+  ∀ (s : State) (e : Event), e.kind = EventPullRequest → ¬ Own s e.pullRequest →
+    (e.pullRequest.cause = "" → stepFn s e = (s, [])) ∧
+    (e.pullRequest.cause ≠ "" → e.pullRequest.cause ≠ CauseReview → e.pullRequest.cause ≠ CauseForward →
+      stepFn s e =
+        if !(taskIndex s.tasks e.pullRequest.task).2 ||
+            standing (s.tasks.getD (taskIndex s.tasks e.pullRequest.task).1 default) == Implementing then (s, [])
+        else settled { s := { s with linked := linkedAfter s.linked e.pullRequest.pullRequest }, effects := [],
+                       «at» := e.«at» } (taskIndex s.tasks e.pullRequest.task).1 e.pullRequest.cause) ∧
+    ((e.pullRequest.cause = CauseReview ∨ e.pullRequest.cause = CauseForward) →
+      stepFn s e = roundEvent s e.«at» e.pullRequest)
+
+/-- `changeOn` on a pull request that is not the task's own writes only `Linked` (N5). -/
+theorem changeOn_foreign (st : Stepping) (ti : Nat) (p : PullRequestEvent)
+    (hn : ownPullRequest st.s p.pullRequest = false) :
+    changeOn st ti p = { st with s := { st.s with linked := linkedAfter st.s.linked p.pullRequest } } := by
+  unfold changeOn linkedAfter
+  simp only [hn, Id.run_bind, Id.run_pure, Bool.false_eq_true, ↓reduceIte]
+  cases linkedIndex st.s.linked p.pullRequest.repo p.pullRequest.number with
+  | mk li found => cases found <;> rfl
 
 /-- The copy meets `OwnOnly`. -/
 theorem own_only : OwnOnly step := fun s e hk hn => by
-  rw [pull_request_event_rule s e hk]
-  unfold outcome
-  simp only [hn, not_false_eq_true, ↓reduceIte]
+  have hb : ownPullRequest s e.pullRequest.pullRequest = false := by
+    simpa [PullRequestRules.own_iff] using hn
+  refine ⟨fun hc => ?_, fun hc hr hf => ?_, fun hrf => ?_⟩
+  · rw [pull_request_event_rule s e hk hc]
+    unfold outcome
+    simp only [hn, not_false_eq_true, ↓reduceIte]
+  · rw [pull_request_round_event s e hk hc]
+    unfold roundEvent settled
+    have hrb : (e.pullRequest.cause == CauseReview) = false := by simpa using hr
+    have hfb : (e.pullRequest.cause == CauseForward) = false := by simpa using hf
+    simp only [Id.run_bind, Id.run_pure, hrb, hfb, bne_iff_ne, ne_eq, Bool.false_eq_true, ↓reduceIte,
+      Bool.not_false, Bool.and_true, Bool.true_and]
+    cases ht : (taskIndex s.tasks e.pullRequest.task) with
+    | mk ti found =>
+      cases found
+      · rfl
+      · simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte, Bool.false_or]
+        by_cases hi : (standing (s.tasks.getD ti default) == Implementing) = true
+        · simp only [hi, bne, hrb, hfb, Bool.not_false, Bool.and_true, Bool.true_and, ↓reduceIte, Id.run_pure]
+          try rw [PullRequestRules.pullRequestEvent_eq]
+          try unfold outcome
+          try simp only [hn, not_false_eq_true, ↓reduceIte]
+        · simp only [hi, bne, hrb, hfb, Bool.not_false, Bool.and_true, Bool.false_and, Bool.false_eq_true,
+            ↓reduceIte, Id.run_pure]
+          rw [changeOn_foreign _ _ _ hb]
+  · have hc : e.pullRequest.cause ≠ "" := by
+      rcases hrf with h | h <;> rw [h] <;> decide
+    exact pull_request_round_event s e hk hc
 
-/-- A pull request event that changes anything, the state or the effects, is of the task's own pull request. -/
-theorem changes_only_own (s : State) (e : Event) (hk : e.kind = EventPullRequest) (hc : step s e ≠ (s, [])) :
-    Own s e.pullRequest :=
-  if h : Own s e.pullRequest then h else absurd (own_only s e hk h) hc
+/-- An implementing gate's own pull request event (no `cause`) that changes anything, the state or the effects, is of
+the task's own pull request. -/
+theorem changes_only_own (s : State) (e : Event) (hk : e.kind = EventPullRequest) (hc0 : e.pullRequest.cause = "")
+    (hc : step s e ≠ (s, [])) : Own s e.pullRequest :=
+  if h : Own s e.pullRequest then h else absurd ((own_only s e hk h).1 hc0) hc
 
 /-! ## The table: the Go note's cases -/
 
@@ -116,6 +191,8 @@ theorem case_none_recorded :
       ({ ownHeld with pullRequest := default }, []) := by
   decide +kernel
 
+/-- info: 'Workflow.PullRequestOwn.changeOn_foreign' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms changeOn_foreign
 /-- info: 'Workflow.PullRequestOwn.own_only' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms own_only
 /-- info: 'Workflow.PullRequestOwn.changes_only_own' depends on axioms: [propext, Classical.choice, Quot.sound] -/

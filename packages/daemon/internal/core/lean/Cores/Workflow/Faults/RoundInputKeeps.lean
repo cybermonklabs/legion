@@ -4,7 +4,7 @@ import Cores.Workflow.Witnesses.Round
 /-!
 # RoundInputKeeps: a returned input keeps the reruns it owed at its merge
 
-The return of an input before S3Sheet's change of 2026-12-18 17:1xZ (`returnInput`): the input goes back to its last
+The return of an input before S3Sheet's change of 2026-12-18 that applies Q2 (`returnInput`): the input goes back to its last
 implementing place with its `reruns` kept. A task at its merge (3), its review step (2) owed again, returned as an input
 (the settle's `returnLacking`, probe `scratch/pd/W3.lean`): the planted return sends it to its implementing step (1)
 still owing the rerun of place 2, a stale step of a merge it has left. Every return out of the merge leaves the owed
@@ -25,7 +25,7 @@ def InputReturnClears (ret : Stepping → String → Int64 → FailedInput → H
     (st.s.tasks.getD k default).id = id → (stepAt (st.s.tasks.getD k default) place).1.phase = Implementing →
     ((ret st id place why carried).s.tasks.getD k default).reruns = []
 
-/-- The copy's `returnInput` before 17:1xZ: the input's reruns kept, every other line as the copy. -/
+/-- The copy's `returnInput` before that change: the input's reruns kept, every other line as the copy. -/
 def returnInput (st : Stepping) (id : String) (place : Int64) (why : FailedInput) (carried : Handoff) :
     Stepping := Id.run do
   let mut st := st

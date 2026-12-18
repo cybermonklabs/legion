@@ -3814,6 +3814,8 @@ theorem reviewOn_ids (st : Stepping) (ti : Nat) (rv : Review) (hN : (st.s.tasks.
          | ((rw [startApproval_frame, (decideEach_frame _ _ _ _ _ _ _ _).1]) <;>
              first | rfl | (simp only [Rows.ite_s_tasks, ite_self]; done) | (split <;> rfl))
          | ((rw [(decideEach_frame _ _ _ _ _ _ _ _).1]) <;>
+             first | rfl | (simp only [Rows.ite_s_tasks, ite_self]; done) | (split <;> rfl))
+         | ((rw [tellRejection_tasks]) <;>
              first | rfl | (simp only [Rows.ite_s_tasks, ite_self]; done) | (split <;> rfl)))
 
 set_option maxHeartbeats 2000000 in
@@ -3831,7 +3833,7 @@ theorem Ok.roundAfter {st : Stepping} {ti : Nat} {by_ : String} (h : Ok s e A st
        · exact hr.settlesAt h.settings.1)
 
 /-- S3: the widened `pull_request` event: the gate's own at implementing, else the review event, the comparison's answer
-or the change, then the round. -/
+or the change, then the round, which a passed task on main skips (`roundEvent`'s guard, LEGION 2026-12-17 22:52Z). -/
 theorem good_roundEvent {t : Core.Time} (he : e.kind = EventPullRequest) (hc : e.pullRequest.cause ≠ "") :
     Good s e (roundEvent s t e.pullRequest).2 := by
   unfold roundEvent
@@ -3851,7 +3853,14 @@ theorem good_roundEvent {t : Core.Time} (he : e.kind = EventPullRequest) (hc : e
           Ok s e s.applied { s, effects := [], «at» := t } := fun h1 =>
         ⟨rfl, rfl, rfl, good_nil, fun _ ho => Or.inl ho, C5Frames.lines_refl s,
           by rcases h1 with h1 | h1 <;> simp [PullAs, EventPull, h1], waiters_init s [], rfl, ⟨rfl, rfl⟩⟩
-      refine (Ok.roundAfter (A := s.applied) ?_ ?_ he).good
+      have hguard : ∀ {X : Stepping} {c : Prop} [Decidable c] {by_ : String}, Ok s e s.applied X →
+          RoundIds s e X (taskIndex s.tasks e.pullRequest.task).1 →
+          Ok s e s.applied (if c then X else roundAfter X (taskIndex s.tasks e.pullRequest.task).1 by_) :=
+        fun hX hR => by
+          split
+          · exact hX
+          · exact Ok.roundAfter hX hR he
+      refine (hguard ?_ ?_).good
       · split
         · rename_i hcr
           exact Ok.reviewOn (hpr (Or.inl (by simpa using hcr))) he (Or.inr rfl) hr0 (Or.inr (Or.inl he))

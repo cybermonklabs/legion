@@ -733,18 +733,23 @@ theorem pullRequestEvent_runsKept (s : State) (t : Core.Time) (p : PullRequestEv
          | exact rf_of_fields (by with_reducible rfl) (by with_reducible rfl)
          | rf_step))
 
-/-- S3's widened pull request event: the review, the comparison's answer or the change, then the round after it. -/
+/-- S3's widened pull request event: the review, the comparison's answer or the change, then the round after it, which a
+passed task on main skips (`roundEvent`'s guard, LEGION 2026-12-17 22:52Z). -/
 theorem roundEvent_runsKept (s : State) (t : Core.Time) (p : PullRequestEvent) : RunsKept s (roundEvent s t p) := by
   have h0 : Rf s.openRuns s.generation { s, effects := [], «at» := t } := rf_init s t
   unfold roundEvent
   simp only [id_pure, id_run]
   repeat' split
   all_goals first
-    | exact runsKept_same s
-    | exact pullRequestEvent_runsKept s t p
-    | exact runsKept_of (Rf.roundAfter (Rf.reviewOn h0))
-    | exact runsKept_of (Rf.roundAfter (Rf.forwardOn h0))
-    | exact runsKept_of (Rf.roundAfter (Rf.changeOn h0))
+    | with_reducible exact runsKept_same s
+    | with_reducible exact pullRequestEvent_runsKept s t p
+    | with_reducible exact runsKept_of (Rf.reviewOn h0)
+    | with_reducible exact runsKept_of (Rf.forwardOn h0)
+    | with_reducible exact runsKept_of (Rf.changeOn h0)
+    | with_reducible exact runsKept_of (Rf.roundAfter (Rf.reviewOn h0))
+    | with_reducible exact runsKept_of (Rf.roundAfter (Rf.forwardOn h0))
+    | with_reducible exact runsKept_of (Rf.roundAfter (Rf.changeOn h0))
+    | exact runsKept_of (rf_ite (Rf.reviewOn h0) (rf_ite (Rf.forwardOn h0) (Rf.changeOn h0)))
     | exact runsKept_of (Rf.roundAfter (rf_ite (Rf.reviewOn h0) (rf_ite (Rf.forwardOn h0) (Rf.changeOn h0))))
 
 /-- Go's `Step` at a `pull_request` event: the gate's own event, or S3's widened one. -/

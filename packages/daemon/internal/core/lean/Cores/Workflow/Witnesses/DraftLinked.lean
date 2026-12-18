@@ -18,8 +18,9 @@ request o/r#7 open at `h2` and clean, and o/r#9 linked, open at `l1`, no review 
   every field of the state but `linked`, which keeps o/r#9 as it was.
 - `ready_linked_stuck`: o/r#9 not a draft, as today's loader gives every linked pull request (its `pullRequestOf` sets
   no draft): it merges in the round, no review decides it, so the round is stuck undecided, `a` stays at place 4, and
-  the owner is told the run's review-stuck notice. This is the run before the ruling; with the draft carried, the
-  same pull request is `draft_linked_moves`.
+  the owner is told the run's review-stuck notice; the round, which answers nothing, then emits its round effect
+  (`openRound`, LEGION 2026-12-17 23:07Z, site ii). This is the run before the ruling; with the draft carried, the same
+  pull request is `draft_linked_moves`.
 -/
 
 namespace Workflow.Witnesses.DraftLinked
@@ -63,7 +64,8 @@ theorem draft_linked_moves :
 
 theorem ready_linked_stuck :
     ((completion (withLinked false)).1.tasks.getD 0 default).«at» = 4 ∧
-      (completion (withLinked false)).2.map (fun f => (f.kind, f.notice.kind)) = [(EffectNotice, NoticeReviewStuck)] ∧
+      (completion (withLinked false)).2.map (fun f => (f.kind, f.notice.kind)) =
+        [(EffectNotice, NoticeReviewStuck), (EffectRound, "")] ∧
       ((completion (withLinked false)).2.getD 0 default).notice.why.startsWith
         "the reviewer completed its round on pull request o/r#9 with no review that decides it: only an APPROVE of head l1"
         = true := by

@@ -68,8 +68,10 @@
       "Cores.Workflow.Faults.RerunWithdrawsOwe",
       "Cores.Workflow.MergedNeverBackStep",
       "Cores.Workflow.Faults.MergedSentBack",
+      "Cores.Workflow.Faults.MergedSentBackS3",
       "Cores.Workflow.Round",
       "Cores.Workflow.Witnesses.Round",
+      "Cores.Workflow.Witnesses.LinkedOldHead",
       "Cores.Workflow.Faults.RoundEarlierRun",
       "Cores.Workflow.Faults.RoundMergeUnapproved",
       "Cores.Workflow.Faults.RoundToldTwice",
@@ -2348,6 +2350,11 @@
       "name": "Workflow.PullRequestRules.own_iff",
       "module": "Cores.Workflow.PullRequestRules",
       "test": "TestLean_PullRequestRules_own_iff"
+    },
+    {
+      "name": "Workflow.PullRequestOwn.changeOn_foreign",
+      "module": "Cores.Workflow.PullRequestOwn",
+      "test": "TestLean_PullRequestOwn_changeOn_foreign"
     },
     {
       "name": "Workflow.PullRequestOwn.own_only",
@@ -5505,6 +5512,56 @@
       "test": "TestLean_Faults_MergedSentBack_copy_refuses_main"
     },
     {
+      "name": "Workflow.Faults.MergedSentBackS3.twin_review",
+      "module": "Cores.Workflow.Faults.MergedSentBackS3",
+      "test": "TestLean_Faults_MergedSentBackS3_twin_review"
+    },
+    {
+      "name": "Workflow.Faults.MergedSentBackS3.review_fires",
+      "module": "Cores.Workflow.Faults.MergedSentBackS3",
+      "test": "TestLean_Faults_MergedSentBackS3_review_fires"
+    },
+    {
+      "name": "Workflow.Faults.MergedSentBackS3.copy_review",
+      "module": "Cores.Workflow.Faults.MergedSentBackS3",
+      "test": "TestLean_Faults_MergedSentBackS3_copy_review"
+    },
+    {
+      "name": "Workflow.Faults.MergedSentBackS3.twin_rerun",
+      "module": "Cores.Workflow.Faults.MergedSentBackS3",
+      "test": "TestLean_Faults_MergedSentBackS3_twin_rerun"
+    },
+    {
+      "name": "Workflow.Faults.MergedSentBackS3.rerun_fires",
+      "module": "Cores.Workflow.Faults.MergedSentBackS3",
+      "test": "TestLean_Faults_MergedSentBackS3_rerun_fires"
+    },
+    {
+      "name": "Workflow.Faults.MergedSentBackS3.copy_rerun",
+      "module": "Cores.Workflow.Faults.MergedSentBackS3",
+      "test": "TestLean_Faults_MergedSentBackS3_copy_rerun"
+    },
+    {
+      "name": "Workflow.Faults.MergedSentBackS3.twin_round",
+      "module": "Cores.Workflow.Faults.MergedSentBackS3",
+      "test": "TestLean_Faults_MergedSentBackS3_twin_round"
+    },
+    {
+      "name": "Workflow.Faults.MergedSentBackS3.round_fires",
+      "module": "Cores.Workflow.Faults.MergedSentBackS3",
+      "test": "TestLean_Faults_MergedSentBackS3_round_fires"
+    },
+    {
+      "name": "Workflow.Faults.MergedSentBackS3.copy_round",
+      "module": "Cores.Workflow.Faults.MergedSentBackS3",
+      "test": "TestLean_Faults_MergedSentBackS3_copy_round"
+    },
+    {
+      "name": "Workflow.Witnesses.LinkedOldHead.keeps_marks",
+      "module": "Cores.Workflow.Witnesses.LinkedOldHead",
+      "test": "TestLean_Witnesses_LinkedOldHead_keeps_marks"
+    },
+    {
       "name": "Workflow.Faults.SilentRound.openRoundRule",
       "module": "Cores.Workflow.Faults.SilentRound",
       "test": "TestLean_Faults_SilentRound_openRoundRule"
@@ -8647,6 +8704,36 @@
       "test": "TestLean_Faults_MergedSentBack_drops_refuted",
       "valid": "Workflow.Faults.MergedSentBack.control",
       "valid_test": "TestLean_Faults_MergedSentBack_control"
+    },
+    {
+      "id": "review-returns-merged",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.MergedSentBackS3",
+      "refutes": "Workflow.MergedNeverBack.StepMergedNeverBack",
+      "witness": "Workflow.Faults.MergedSentBackS3.review_refuted",
+      "test": "TestLean_Faults_MergedSentBackS3_review_refuted",
+      "valid": "Workflow.Faults.MergedSentBackS3.control",
+      "valid_test": "TestLean_Faults_MergedSentBackS3_control"
+    },
+    {
+      "id": "rerun-returns-merged",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.MergedSentBackS3",
+      "refutes": "Workflow.MergedNeverBack.StepMergedNeverBack",
+      "witness": "Workflow.Faults.MergedSentBackS3.rerun_refuted",
+      "test": "TestLean_Faults_MergedSentBackS3_rerun_refuted",
+      "valid": "Workflow.Faults.MergedSentBackS3.control",
+      "valid_test": "TestLean_Faults_MergedSentBackS3_control"
+    },
+    {
+      "id": "round-moves-merged-passed",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.MergedSentBackS3",
+      "refutes": "Workflow.MergedNeverBack.StepMergedNeverBack",
+      "witness": "Workflow.Faults.MergedSentBackS3.round_refuted",
+      "test": "TestLean_Faults_MergedSentBackS3_round_refuted",
+      "valid": "Workflow.Faults.MergedSentBackS3.control",
+      "valid_test": "TestLean_Faults_MergedSentBackS3_control"
     },
     {
       "id": "review-round-answers-nothing-silent",

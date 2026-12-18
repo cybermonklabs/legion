@@ -139,7 +139,10 @@ theorem differs :
 /-- `broken` does not meet doc.go:667-674 (`PullRequestEventRule`): `e0` is not task `a`'s own and has no cause, so
 the rule asks that it change nothing, and `broken` emits a moot and a join at it. -/
 theorem refutes : ¬ PullRequestEventRule broken := fun h => by
-  have h1 : broken s0 e0 = (s0, []) := (h s0 e0 rfl rfl).trans (by simp [PullRequestRules.outcome, e0, NewPullRequest])
+  have hn : ¬ PullRequestRules.Own s0 e0.pullRequest := by decide
+  have h1 : broken s0 e0 = (s0, []) := (h s0 e0 rfl rfl).trans (by
+    unfold PullRequestRules.outcome
+    simp only [hn, not_false_eq_true, ↓reduceIte])
   rw [planted] at h1
   exact List.cons_ne_nil _ _ (congrArg Prod.snd h1)
 

@@ -61,12 +61,15 @@ def reviewOn (st : Stepping) (ti : Nat) (rv : Review) : Stepping := Id.run do
         if row.decision.state == "" then
           return { st with s.rows := putRow st.s.rows { row with decision.refused := why } }
       else if pr.decision.state == "" then
-        return { st with s.linked := st.s.linked.set li { pr with decision.refused := why } }
+        let cur := st.s.linked.getD li default
+        return { st with s.linked := st.s.linked.set li { cur with decision.refused := why } }
       return st
   else if !rv.canWrite then return st
   if !roundStands t then
     if own && rv.state == DecisionChangesRequested && standing t == Merging && st.s.pullRequest.approval.head != "" &&
         st.s.pullRequest.approval.state != ApprovalEnded then
+      if onMain t then
+        return tellRejection st t (rowAt st.s.rows t.id place Reviewer) 0
       let st := startApproval st default rv
       let (merger, _) := entryRun st.s.runs t.id t.«at» Merger
       let st := clearReruns st ti

@@ -58,14 +58,15 @@ theorem control :
     trusting ownHeld foreignNumber ≠ step ownHeld foreignNumber := by
   decide +kernel
 
-/-- `trusting` does not meet `OwnOnly`: `foreignNumber` is not task `a`'s own, and `trusting` changes the state. -/
+/-- `trusting` does not meet `OwnOnly`: `foreignNumber`, an implementing gate's own event (no `cause`, S1's domain),
+is not task `a`'s own, and `trusting` changes the state. -/
 theorem refutes : ¬ OwnOnly trusting := fun h =>
-  control.2.2.2.2 ((h ownHeld foreignNumber rfl control.1).trans control.2.1.symm)
+  control.2.2.2.2 (((h ownHeld foreignNumber rfl control.1).1 rfl).trans control.2.1.symm)
 
 /-- `trusting` does not meet `PullRequestEventRule`: the copy meets it, the rule fixes the whole output, and the two
 differ at `foreignNumber`. -/
 theorem refutes_rule : ¬ PullRequestEventRule trusting := fun h =>
-  control.2.2.2.2 (rule_determines h pull_request_event_rule ownHeld foreignNumber rfl)
+  control.2.2.2.2 (rule_determines h pull_request_event_rule ownHeld foreignNumber rfl rfl)
 
 /-- info: 'Workflow.Faults.PullRequestTrustsOwn.trusting_other' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms trusting_other

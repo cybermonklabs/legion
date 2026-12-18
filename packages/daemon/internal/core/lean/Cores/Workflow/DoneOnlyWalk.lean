@@ -975,8 +975,16 @@ theorem KeepsDone.changeOn {a x : Stepping} {ti : Nat} {p : PullRequestEvent} (h
   ok_unfold [Workflow.changeOn]
   repeat' kd_step
 
+/-- The tell of a rejection on work on main writes no task, no evidence and not the plan (`tellRejection_shape`). -/
+theorem KeepsDone.tellRejection {a x : Stepping} {t : Task} {row : Row} {other : Nat} (h : KeepsDone a x) :
+    KeepsDone a (tellRejection x t row other) := by
+  obtain ⟨⟨told, last, hs⟩, -, -⟩ := tellRejection_shape x t row other
+  exact ⟨h.1, by rw [hs]; exact h.2.1, by rw [hs]; exact h.2.2.1, by rw [hs]; exact h.2.2.2.1,
+    fun i => by rw [hs]; exact h.task i⟩
+
 set_option maxHeartbeats 4000000 in
-/-- The review event: its return out of the merge (`clearReruns`, `returnWork`) reads the task at `ti`, which stands. -/
+/-- The review event: its return out of the merge (`clearReruns`, `returnWork`) reads the task at `ti`, which stands;
+on work on main it tells the reviewer instead (`tellRejection`). -/
 theorem KeepsDone.reviewOn {a x : Stepping} {ti : Nat} {rv : Review} (h : KeepsDone a x)
     (hti : ti < x.s.tasks.length) : KeepsDone a (reviewOn x ti rv) := by
   ok_unfold [Workflow.reviewOn]

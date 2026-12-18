@@ -301,10 +301,10 @@ approver's own commit; with `testing`, Q9: "A non-forward commit at the merge re
 
 They are exactly the steps whose current pass at the head the merge waits for, so the two rules cannot drift (LEGION
 2026-12-18 18:37Z: "exactly those whose current pass at the head the merge's gate waits for"; 18:41Z: keep the plan
-reviews the gate counts; S3Sheet and Main, 18:5xZ, one definition):
+reviews the gate counts; Main applied both, as one definition):
 - on a plan whose tasks attest (`s.attests`), the approval's own step and the gate's own places (`gateStalePlaces`).
   The merge waits for both: the approval (A8; without the reviewer's run again it never stands again, a stall that
-  `S3Sheet.GateTie` found at 19:1xZ, where the reviewer's step reads no attested inputs, being before the last
+  `S3Sheet.GateTie` found, where the reviewer's step reads no attested inputs, being before the last
   implementation step or of another type) and the gate. A planner-role review the gate counts is among them: R24 says a
   step of type testing or review attests, and a plan step runs at its role's phase (Go `plan/plan.go:664-668`), so a
   planner-role review attests (Go `record/attestations.go:18-19`; `attestedInputs`, `Attest.lean:118-125`), and the gate
@@ -941,14 +941,22 @@ def reviewOn (st : Stepping) (ti : Nat) (rv : Review) : Stepping := Id.run do
         if row.decision.state == "" then
           return { st with s.rows := putRow st.s.rows { row with decision.refused := why } }
       else if pr.decision.state == "" then
-        return { st with s.linked := st.s.linked.set li { pr with decision.refused := why } }
+        -- The refusal is written on the linked pull request as the consumption just left it, so the newest deciding
+        -- review it consumed stays marked (`seenAt`, `seenId`; INFRA-3570 spec v109, R27: "Of two reviews that decide
+        -- one run, the later one decides, in GitHub's order"), as the task's own pull request keeps its marks here.
+        let cur := st.s.linked.getD li default
+        return { st with s.linked := st.s.linked.set li { cur with decision.refused := why } }
       return st
   else if !rv.canWrite then return st
   -- After the round, at the merge: a request for changes ends the approval and returns the task as R24 says (A5(d);
-  -- Q2: "that return leaves the merge, and the open retro keeps running"); any other review decides nothing (N8).
+  -- Q2: "that return leaves the merge, and the open retro keeps running"); any other review decides nothing (N8). On
+  -- work already on main it returns nothing: the failure is main's, and the reviewer is told so once (`tellRejection`;
+  -- LEGION 2026-12-18 07:39Z, S3 rule 1: a request for changes on work already on main passes the step; 15:32Z).
   if !roundStands t then
     if own && rv.state == DecisionChangesRequested && standing t == Merging && st.s.pullRequest.approval.head != "" &&
         st.s.pullRequest.approval.state != ApprovalEnded then
+      if onMain t then
+        return tellRejection st t (rowAt st.s.rows t.id place Reviewer) 0
       let st := startApproval st default rv
       let (merger, _) := entryRun st.s.runs t.id t.«at» Merger
       let st := clearReruns st ti
@@ -1022,7 +1030,9 @@ def roundAfter (st : Stepping) (ti : Nat) (by_ : String) : Stepping := Id.run do
 
 /-- The widened `pull_request` event (S3). At implementing, a change of the task's own pull request is the implementing
 gate's, as before (`pullRequestEvent`). Elsewhere the review event, the comparison's answer or the change applies, then
-the round settles (`roundAfter`). -/
+the round settles (`roundAfter`), except for a passed task whose work is on main: as S1's `pullRequestEvent` does, the
+event writes the round's own record and moves nothing, so the pass is kept (LEGION 2026-12-17 22:52Z: no step changes
+such a task except to close it). -/
 def roundEvent (s : State) («at» : Core.Time) (p : PullRequestEvent) : State × List Effect := Id.run do
   let (ti, found) := taskIndex s.tasks p.task
   if !found then return (s, [])
@@ -1040,7 +1050,7 @@ def roundEvent (s : State) («at» : Core.Time) (p : PullRequestEvent) : State �
     else changeOn st ti p
   let by_ := if p.cause == CauseReview then (if answered then byAnswer else byOtherReview)
     else if p.cause == CauseForward then byComparison else p.cause
-  let st := roundAfter st ti by_
+  let st := if onMain t && stepsPassed t then st else roundAfter st ti by_
   return (st.s, st.effects)
 
 /-- Go's `Step` at a `pull_request` event: the implementing gate's own event, or the widened one (S3). -/
@@ -1215,11 +1225,16 @@ def report (s : State) («at» : Core.Time) (r : Report) : State × List Effect 
     if r.verdict == VerdictPass then
       st := if rerun then rerunPassed st ti place worked else moveOn st ti carried ended worked
     else if r.verdict == VerdictFail then
-      if rerun then
-        -- A fail of a step that runs again at the merge returns the task as R24 says (point 2); the return leaves the
-        -- merge (Q2), and the approval stays ended.
-        st := clearReruns st ti
-      st := returnWork st ti r.returnTo carried "" ended worked
+      if rerun && onMain t then
+        -- At a rerun in place at the merge, on work already on main, R7's "its step passes" means that run passes
+        -- (LEGION 2026-12-18 15:32Z (b)): the failure is main's, nothing returns, and the next stale step runs.
+        st := rerunPassed st ti place worked
+      else
+        if rerun then
+          -- A fail of a step that runs again at the merge returns the task as R24 says (point 2); the return leaves
+          -- the merge (Q2), and the approval stays ended.
+          st := clearReruns st ti
+        st := returnWork st ti r.returnTo carried "" ended worked
   else if phase == Reviewing then
     st := settleRound st ti row byCompletion «at» carried ended worked
     st := waitOnGitHub st ti
