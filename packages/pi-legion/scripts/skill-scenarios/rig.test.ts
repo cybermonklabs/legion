@@ -3703,7 +3703,11 @@ controller_session "$3" "$R/fixed"
       const env = {
         ...process.env,
         HOME: operatorHome,
-        MISE_DATA_DIR: childEnv.MISE_DATA_DIR,
+        // rig.sh's pinned_bun starts the first `bun` on PATH under this HOME, where a mise shim
+        // finds the caller's installs and config only through the variables useRigChildren names.
+        ...Object.fromEntries(
+          Object.entries(childEnv).filter(([name]) => name.startsWith("MISE_"))
+        ),
         BASH_ENV: undefined,
         ENV: undefined,
         OMP_CONFIG_ROOT: undefined,
