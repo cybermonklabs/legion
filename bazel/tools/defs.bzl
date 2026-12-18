@@ -53,6 +53,10 @@ TOOLS = {
     "docker_compose_2_12_2": struct(files = {"DOCKER_COMPOSE_2_12_2": "//bazel/tools:docker_compose_2_12_2"}),
     "claude": struct(path = ["//bazel/tools:claude"], files = {"LEGION_TEST_CLAUDE": "//bazel/tools:claude"}),
     "codex": struct(path = ["//bazel/tools:codex"], files = {"LEGION_TEST_CODEX": "//bazel/tools:codex"}),
+    # The gh the worker image ships, pinned by its Dockerfile's ARG GH_TOOL and ARG GH_SHA256
+    # (.github/ci-tools.yaml's gh row), which the stand-in GitHub's tests and the answer proof run:
+    # on PATH and in LEGION_TEST_GH, the variable those tests read it from (testbin.GH).
+    "gh": struct(path = ["//bazel/tools:gh"], files = {"LEGION_TEST_GH": "//bazel/tools:gh"}),
     "go": struct(
         path = ["//bazel/tools:go"],
         files = {"LEGION_GO_PROXY": "@go_module_proxy//:proxy"},
