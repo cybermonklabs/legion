@@ -490,34 +490,38 @@ func TestTheInboxFieldsAreWrittenOnlyOnAPersonsSuccessfulRequestThatSetThem(t *t
 		status         int
 		note           func(context.Context)
 		panics, closed bool
-		// before are fields the line carries ahead of the Inbox fields, and want is the run of
-		// Inbox fields the line ends with; an empty want is none of the five.
-		before []string
-		want   string
+		// before are members the line carries beside the Inbox members, with their values, and want
+		// is the Inbox members it carries; an empty want is none of the five. requestID is whether
+		// it carries a request_id, whose value is fresh.
+		before    []string
+		requestID bool
+		want      string
 	}{
 		{name: "a person's 200, every field set with zero counts", kind: KindUser, status: http.StatusOK,
 			note: func(ctx context.Context) { optional(ctx); every(ctx) },
-			before: []string{" roster_wait_ms=0 ", " message_id=message-1 ", " envoy_envelope_id=envelope-1 ",
-				" search_key=0123456789abcdef ", " search_shape=keyword ", " search_fallback=keyword-degraded ",
-				" cut=as_of ", " web_build=" + build + " ", " request_id="},
-			want: " inbox_dismissed=0 inbox_state=unread inbox_page=first inbox_gated=0 inbox_quoted=0"},
+			before: []string{"roster_wait_ms=0", "message_id=message-1", "envoy_envelope_id=envelope-1",
+				"search_key=0123456789abcdef", "search_shape=keyword", "search_fallback=keyword-degraded",
+				"cut=as_of", "web_build=" + build},
+			requestID: true,
+			want:      "inbox_dismissed=0 inbox_state=unread inbox_page=first inbox_gated=0 inbox_quoted=0"},
 		{name: "a person's 201, the dismissed count alone", kind: KindUser, status: http.StatusCreated,
 			note: func(ctx context.Context) {
 				NoteFilePickerUpload(ctx, "artifact-1", 2)
 				NoteDirectMessage(ctx, "message-2", true)
 				NoteInboxDismissed(ctx, 3)
 			},
-			before: []string{" roster_wait_ms=0 ", " web_build=" + build + " ", " request_id=",
-				" upload_source=" + contracts.DispatchFilePickerUploadSource + " artifact_id=artifact-1 artifact_version=2 ",
-				" dispatch_message_id=message-2 message_source=" + contracts.DispatchLiveViewMessageSource + " "},
-			want: " inbox_dismissed=3"},
+			before: []string{"roster_wait_ms=0", "web_build=" + build,
+				"upload_source=" + contracts.DispatchFilePickerUploadSource, "artifact_id=artifact-1", "artifact_version=2",
+				"dispatch_message_id=message-2", "message_source=" + contracts.DispatchLiveViewMessageSource},
+			requestID: true,
+			want:      "inbox_dismissed=3"},
 		{name: "a person's 204, the state and the page alone", kind: KindUser, status: http.StatusNoContent,
 			note: func(ctx context.Context) {
 				NoteInboxState(ctx, InboxStateInbox)
 				NoteInboxPage(ctx, InboxPageNext)
 			},
-			before: []string{" roster_wait_ms=0 "},
-			want:   " inbox_state=inbox inbox_page=next"},
+			before: []string{"roster_wait_ms=0"},
+			want:   "inbox_state=inbox inbox_page=next"},
 		{name: "a person's 200, each setter called twice", kind: KindUser, status: http.StatusOK,
 			note: func(ctx context.Context) {
 				NoteInboxDismissed(ctx, 4)
@@ -531,7 +535,7 @@ func TestTheInboxFieldsAreWrittenOnlyOnAPersonsSuccessfulRequestThatSetThem(t *t
 				NoteInboxGated(ctx, 1)
 				NoteInboxQuoted(ctx, 0)
 			},
-			want: " inbox_dismissed=2 inbox_state=dismissed inbox_page=next inbox_gated=1 inbox_quoted=0"},
+			want: "inbox_dismissed=2 inbox_state=dismissed inbox_page=next inbox_gated=1 inbox_quoted=0"},
 		{name: "a person's 200, nothing set", kind: KindUser, status: http.StatusOK, note: func(context.Context) {}},
 		{name: "a session's 200", kind: KindSession, status: http.StatusOK, note: every},
 		{name: "a personal token's 200", kind: KindToken, status: http.StatusOK, note: every},
@@ -577,22 +581,21 @@ func TestTheInboxFieldsAreWrittenOnlyOnAPersonsSuccessfulRequestThatSetThem(t *t
 			if row.closed {
 				status = StatusClientClosed
 			}
-			carries(t, got, fmt.Sprintf(" status=%d ", status))
+			carries(t, got, fmt.Sprintf("status=%d", status))
 			if row.panics {
-				carries(t, got, " aborted=true")
+				carries(t, got, "aborted=true")
 			}
 			carries(t, got, row.before...)
-			for _, name := range []string{"inbox_dismissed", "inbox_state", "inbox_page", "inbox_gated", "inbox_quoted"} {
-				want := 0
-				if strings.Contains(row.want, " "+name+"=") {
-					want = 1
-				}
-				if count := strings.Count(got, " "+name+"="); count != want {
-					t.Errorf("access-log line %q names %s %d times, want %d", got, name, count, want)
-				}
+			if row.requestID && accesslogtest.Field(got, "request_id") == "" {
+				t.Errorf("access-log line %q carries no request_id", got)
 			}
-			if row.want != "" && !strings.HasSuffix(got, row.want) {
-				t.Errorf("access-log line %q does not end with the Inbox fields %q", got, row.want)
+			wanted := strings.Fields(row.want)
+			carries(t, got, wanted...)
+			for _, name := range []string{"inbox_dismissed", "inbox_state", "inbox_page", "inbox_gated", "inbox_quoted"} {
+				named := slices.ContainsFunc(wanted, func(w string) bool { return strings.HasPrefix(w, name+"=") })
+				if present := accesslogtest.Field(got, name) != ""; present != named {
+					t.Errorf("access-log line %q carries %s: %t, want %t", got, name, present, named)
+				}
 			}
 		})
 	}
@@ -674,7 +677,7 @@ func TestBrowserTimingIDJoinsOnlyEligiblePersonRequests(t *testing.T) {
 			}
 			ids := result.Header.Values(contracts.DispatchTimingIDHeader)
 			if !tt.want {
-				if len(ids) != 0 || strings.Contains(got, " request_id=") {
+				if len(ids) != 0 || accesslogtest.Field(got, "request_id") != "" {
 					t.Fatalf("nonjoining request returned %q or logged a timing ID: %s", ids, got)
 				}
 				return
@@ -697,10 +700,10 @@ func requireBrowserTimingID(t *testing.T, ids []string, logged string) string {
 	if err != nil || id.Version() != 4 || id.String() != ids[0] {
 		t.Fatalf("response timing ID %q is not a canonical v4 UUID", ids[0])
 	}
-	if strings.Count(logged, " request_id=") != 1 {
+	if strings.Count(logged, "request_id") != 1 {
 		t.Fatalf("want one timing ID in the request log: %s", logged)
 	}
-	carries(t, logged, " request_id="+ids[0])
+	carries(t, logged, "request_id="+ids[0])
 	return ids[0]
 }
 
@@ -790,14 +793,14 @@ func TestBrowserTimingIDFollowsTheFinalResponse(t *testing.T) {
 				t.Errorf("response = %d %v, want %d with Link", result.StatusCode, result.Header, tt.status)
 			}
 			got := line(t, logged)
-			carries(t, got, fmt.Sprintf(" status=%d ", tt.status))
+			carries(t, got, fmt.Sprintf("status=%d", tt.status))
 			ids := result.Header.Values(contracts.DispatchTimingIDHeader)
 			if (tt.published && len(ids) != 1) || (!tt.published && len(ids) != 0) {
 				t.Errorf("response timing IDs = %q, want header: %v", ids, tt.published)
 			}
 			if tt.joined {
 				requireBrowserTimingID(t, ids, got)
-			} else if strings.Contains(got, " request_id=") {
+			} else if accesslogtest.Field(got, "request_id") != "" {
 				t.Fatalf("nonjoining request logged a timing ID: %s", got)
 			}
 		})
@@ -966,11 +969,12 @@ func TestTheLineIsOneJSONObjectOfTheCloudHandler(t *testing.T) {
 }
 
 // Each member the line writes, with its JSON type: a number for the status, the time it took, the
-// bytes, the four timings, the plugin's receipt time, the artifact version and the Inbox counts,
-// true for aborted, and text for the rest. A request that notes nothing writes the 16 fields of
-// every line and no other member, in the order of the table; each request that notes what it can
-// writes the members a line may leave out after them, in the order of the table too. An aborted
-// request leaves out what only a person's answered request carries, so two requests cover them.
+// bytes, the four timings, the GitHub calls, the plugin's receipt time, the artifact version and
+// the Inbox counts, true for aborted, and text for the rest. A request that notes nothing writes
+// the 17 fields of every line and no other member, in the order of the table; each request that
+// notes what it can writes the members a line may leave out after them, in the order of the table
+// too. An aborted request leaves out what only a person's answered request carries, so two
+// requests cover them.
 func TestEveryFieldOfTheLineIsAMember(t *testing.T) {
 	const number, text, truth = "number", "text", "true"
 	type member struct{ key, kind string }
@@ -978,7 +982,7 @@ func TestEveryFieldOfTheLineIsAMember(t *testing.T) {
 		{"method", text}, {"route", text}, {"path", text}, {"caller_kind", text}, {"caller", text},
 		{"host", text}, {"address", text}, {"peer", text}, {"user_agent", text},
 		{"status", number}, {"elapsed_ms", number}, {"bytes", number}, {"db_ms", number},
-		{"db_calls", number}, {"db_wait_ms", number}, {"roster_wait_ms", number},
+		{"db_calls", number}, {"db_wait_ms", number}, {"roster_wait_ms", number}, {"github_calls", number},
 	}
 	aborted := append(slices.Clip(every),
 		member{"credential", text}, member{"message_id", text}, member{"envoy_envelope_id", text},
