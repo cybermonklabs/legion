@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  An install of a newer `@sjawhar/codex-envoy` no longer removes the version a running Codex session runs its hooks from. Codex's install removes every other version of a plugin, so a session started before it lost its `PostToolUse` hook, and got its Envoy messages only when a turn ended, hours late, while Dispatch showed them delivered. The `SessionStart` hook and the plugin's MCP server now hold that version until their codex process ends, by taking the write bits off its directories, which Codex cannot then remove; the next session start or server sweep after it ends gives them back and removes the version where Codex runs a newer one. A held version that a second install of the installed version moves aside goes back within 15 s while the plugin is installed. While a session holds a version, Codex 0.171.0's `codex plugin remove` stops with `Permission denied`; a codex run as root still removes a held version. A session that started on a release before this one is not held: restore its version from npm.
+time: 2026-12-18T07:52:23Z
+custom:
+    Issue: codex-keep-running-version

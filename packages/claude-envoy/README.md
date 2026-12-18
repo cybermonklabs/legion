@@ -398,7 +398,8 @@ that changes them; an untrusted hook does not run). The session reads the same e
 other session on the machine: the file `ENVOY_CONFIG_FILE` names, else
 `${XDG_CONFIG_HOME:-~/.config}/legion/envoy.json`. Under the Codex home (`CODEX_HOME`, else
 `~/.codex`) the plugin reads the session's transcript, writes only to the state directory Codex
-gives each plugin (`plugins/data/`), and adds to Codex's message queue through `codex queue`;
+gives each plugin (`plugins/data/`), changes only its own installed versions under
+`plugins/cache/` (the version hold below), and adds to Codex's message queue through `codex queue`;
 it never touches Codex's configuration.
 
 Envoy supports Codex sessions in the shared app server, including plain `codex` and
@@ -482,6 +483,21 @@ and does not register.
   request; one no tool call took is queued when the turn ends (`src/codex/codex-delivery.ts`).
   A person's Send or Aside is accepted on Dispatch and arrives as their own words; a `/` message
   is answered that it was not run.
+- A session runs its hooks, and its MCP server the `dispatch` command, from the plugin version it
+  started on, which an install of a newer version removes with every other version (Codex's
+  `remove_old_plugin_versions`). So the `SessionStart` hook and the MCP server hold that version
+  while their codex process lives (`src/codex/codex-version-hold.ts`): they record a hold under
+  `plugins/data/<plugin>-<marketplace>/version-holds/` and take the write bits off each directory
+  of the version. Codex then cannot remove it, and installs the newer version beside it. Once no
+  live codex process holds a version, the next session start or server sweep gives the owner back
+  the write bit, and removes the version where Codex runs a newer one.
+  A second install of the installed version moves the plugin's directory aside, a held version
+  with it: each server's sweep, every 15 s, moves the held version back while the plugin is still
+  installed, and removes it once no session holds it.
+  While a session holds a version, Codex 0.171.0's `codex plugin remove` stops with
+  `Permission denied`, and a person who removes the plugin cache by hand runs `chmod -R u+w` on it
+  first. File modes do not stop root: a codex process run as root still removes a held version,
+  and the hook and the server say so.
 - A BTW is answered by a separate `codex app-server` that forks the session's conversation
   ephemerally with plugins and hooks off, a read-only sandbox and no approvals
   (`src/codex/codex-cli.ts`); the session's own conversation is left as it was.

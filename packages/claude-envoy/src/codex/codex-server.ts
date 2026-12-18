@@ -110,6 +110,7 @@ import { threadIdShape } from "./codex-thread-id"
 import { callSharedCodexTool, serveSharedCodexTools } from "./codex-tool-link"
 import { findTranscript, latestTurnCwd, type TranscriptFollower } from "./codex-transcript"
 import { createCodexUserTurnRouter } from "./codex-user-turns"
+import { holdCodexPluginVersion, sweepCodexPluginVersions } from "./codex-version-hold"
 
 /**
  * The Envoy plugin's MCP server under the Codex CLI: `codex/.codex-plugin/plugin.json`
@@ -176,6 +177,10 @@ const STANDBY_NOTE =
 
 /** How often the owning server checks it still owns the session. */
 const OWNER_RECHECK_MS = 5_000
+
+/** How often each server sweeps the plugin version holds (`./codex-version-hold`): a held version
+ *  that Codex moved aside with the plugin's directory goes back within one period. */
+const VERSION_SWEEP_MS = 15_000
 
 /** What a Dispatch request of this server names it as: the program and its own package's
  *  release (`codex/package.json`), as claude-envoy's channel server names itself. */
@@ -817,6 +822,35 @@ export async function runCodexEnvoyServer(): Promise<void> {
   process.stdin.once("end", stop)
   for (const signal of signals) process.once(signal, stop)
 
+  // This server and its codex process's hooks run from `pluginRoot` until that process ends: hold
+  // it, so an install of a newer version leaves it in place, and sweep the holds while this runs,
+  // one hold or sweep at a time.
+  let versionWork = false
+  const onVersions = (work: () => Promise<void>, failure: string): void => {
+    if (versionWork) return
+    versionWork = true
+    void work()
+      .catch((error: unknown) => warn(`${failure}: ${messageFor(error)}`))
+      .finally(() => {
+        versionWork = false
+      })
+  }
+  const codexStarted = processStarted(codexPid)
+  if (codexStarted !== undefined) {
+    const holder = { pid: codexPid, started: codexStarted }
+    onVersions(
+      () => holdCodexPluginVersion(pluginRoot, stateDirectory, holder, warn),
+      "could not hold the plugin version this session runs, which an install of a newer one may remove",
+    )
+  }
+  const versionSweep = setInterval(() => {
+    onVersions(
+      () => sweepCodexPluginVersions(stateDirectory),
+      "could not sweep the plugin version holds",
+    )
+  }, VERSION_SWEEP_MS)
+  versionSweep.unref?.()
+
   try {
     await server.connect(new StdioServerTransport())
     // One server per codex process owns its Envoy session (`./codex-owner`): Codex starts one per
@@ -868,6 +902,7 @@ export async function runCodexEnvoyServer(): Promise<void> {
     }
   } finally {
     clearInterval(recheck)
+    clearInterval(versionSweep)
     process.stdin.off("end", stop)
     for (const signal of signals) process.off(signal, stop)
     if (self !== undefined) await unregisterServer(serversDirectory, self).catch(() => undefined)

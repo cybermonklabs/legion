@@ -16,9 +16,9 @@
 
 import { afterAll, afterEach, beforeAll, describe, expect, onTestFinished, test } from "bun:test"
 import { randomUUID } from "node:crypto"
-import { cpSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
+import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs"
 import { readFile } from "node:fs/promises"
-import { join, resolve } from "node:path"
+import { dirname, join, resolve } from "node:path"
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
 import { loopbackHost } from "@legion/test-fixtures/loopback-host"
 import { readStandinBody } from "@legion/test-fixtures/standin-body"
@@ -1446,4 +1446,108 @@ describe.skipIf(skipped)("the Codex plugin on the real Codex binary", () => {
       },
     )
   })
+
+  // The file's last rows: each installs a newer version of the plugin over the one installed,
+  // which a row after them would run instead. The second installs it twice: Codex moves the
+  // plugin's directory aside to install a version it has installed, the held version with it, and
+  // the session's MCP server moves that one back within its sweep period.
+  test.each([
+    ["an install of a newer version", 1],
+    [
+      "an install of a newer version, then a second one, which moves the plugin's directory aside,",
+      2,
+    ],
+  ] as const)(
+    "%s while a session runs keeps the version its hooks run from, until the session ends",
+    async (_change, installs) => {
+      const base = join(codexHome, "plugins", "cache", "legion-test", "codex-envoy")
+      const source = join(root, "market", "plugins", "codex-envoy")
+      const manifests = [join(source, ".codex-plugin", "plugin.json"), join(source, "package.json")]
+      const running = String(JSON.parse(readFileSync(manifests[0] ?? "", "utf8")).version)
+      const next = `${Number(running.split(".")[0]) + 1}.0.0`
+      const old = join(base, running)
+      const oldHook = join(old, "dist", "codex-tool-hook.js")
+      expect(existsSync(oldHook)).toBe(true)
+      const before = requests.length
+      const publication = Promise.withResolvers<void>()
+      published = publication.promise
+      const exec = Bun.spawn(
+        [
+          binary(),
+          "exec",
+          "--skip-git-repo-check",
+          "--dangerously-bypass-hook-trust",
+          "RUN: echo kept",
+        ],
+        { cwd: work, env: environment(), stderr: "pipe", stdout: "pipe" },
+      )
+      onTestFinished(() => {
+        published = undefined
+        publication.resolve()
+        exec.kill()
+      })
+      const record = await until("the SessionStart hook's session record", async () => {
+        const ended = exec.exitCode ?? exec.signalCode
+        const written = await processRecord(exec.pid)
+        if (written === undefined && ended !== null)
+          throw new Error(`codex exec ended (${ended}) before SessionStart recorded the session`)
+        return written
+      })
+      await until("the plugin's answer that Envoy is off", () => {
+        const ended = exec.exitCode ?? exec.signalCode
+        if (ended !== null)
+          throw new Error(`codex exec ended (${ended}) before the plugin said Envoy is off`)
+        return requests.slice(before).some((request) => envoyOffAnswered(request.input ?? []))
+      })
+      // The turn waits for the stand-in's call of its command. Meanwhile a person installs the
+      // next release, as `codex plugin add` installs every release after the first.
+      for (const manifest of manifests) {
+        const definition = JSON.parse(readFileSync(manifest, "utf8"))
+        definition.version = next
+        writeFileSync(manifest, JSON.stringify(definition))
+      }
+      for (let install = 1; install <= installs; install++) {
+        const added = Bun.spawnSync([binary(), "plugin", "add", "codex-envoy@legion-test"], {
+          env: environment(),
+          stderr: "pipe",
+        })
+        expect(added.exitCode, added.stderr.toString()).toBe(0)
+        expect(existsSync(join(base, next, "dist", "codex-tool-hook.js"))).toBe(true)
+        // The session runs its hooks from the version it started on, which Codex's install of a
+        // newer one removes with every other older version unless the plugin holds it.
+        if (install === 1) expect(existsSync(oldHook)).toBe(true)
+      }
+      if (installs > 1) {
+        await until("the held version back where the session runs its hooks from", () =>
+          existsSync(oldHook),
+        )
+      }
+      const inbox = codexInboxDirectory(pluginData, record.session_id)
+      const name = await putInbox(inbox, { content: "INBOX LINE AFTER AN INSTALL" })
+      publication.resolve()
+      expect(await exec.exited).toBe(0)
+      expect(await takenBy(inbox, name)).toBe("hook")
+      const carried = requests
+        .slice(before)
+        .findIndex((request) =>
+          JSON.stringify(request.input).includes("INBOX LINE AFTER AN INSTALL"),
+        )
+      expect(carried).toBeGreaterThan(0)
+      // Once no session runs the older version, the next session's start lets it go, as Codex's
+      // install meant it to go.
+      const after = Bun.spawn(
+        [binary(), "exec", "--skip-git-repo-check", "--dangerously-bypass-hook-trust", "hello"],
+        { cwd: work, env: environment(), stderr: "pipe", stdout: "pipe" },
+      )
+      onTestFinished(() => {
+        after.kill()
+      })
+      expect(await after.exited).toBe(0)
+      expect(existsSync(old)).toBe(false)
+      expect(existsSync(join(base, next, "dist", "codex-tool-hook.js"))).toBe(true)
+      // Nothing is left of where Codex moved the plugin's directory aside.
+      expect(readdirSync(dirname(base)).sort()).toEqual(["codex-envoy"])
+    },
+    WAIT_MS * 2,
+  )
 })
