@@ -57,8 +57,10 @@ on:
 # killing the old one, so neither night's report is lost. The group holds the event and the ref,
 # and a dispatch's also its run: GitHub cancels a waiting run when a newer run joins its group, so a
 # shared group would let a dispatch cancel a waiting scheduled run, which is the only run of its job
-# that day, or another dispatch's waiting run, and GitHub compares group names without regard to
-# case, so a group of the ref alone would put a dispatch of a branch named `Main` in main's.
+# that day, or another dispatch's waiting run. A ref compare cannot keep main's dispatches together
+# here: GitHub compares strings, in an expression and in a group name, without regard to case, so a
+# dispatch of a branch named `Main` would join them. The dispatch-browser job's own group queues
+# a second full lane of main behind the first.
 concurrency:
   group: dispatch-browser-nightly-${{ github.event_name }}-${{ github.ref }}${{ github.event_name == 'workflow_dispatch' && format('-{0}', github.run_id) || '' }}
   cancel-in-progress: false
@@ -108,6 +110,12 @@ jobs:
     # The 02:17 cron and every dispatch of main, as main-only's own `if:` and output say: the
     # 13:41 cron is the re-record job's.
     if: needs.main-only.outputs.is_main == 'true'
+    # Only a run whose shell compare found exactly main gets here, so this group holds main's full
+    # lanes alone: a second dispatch of main waits for the first one's, and the scheduled lane keeps
+    # a group of its own. A job its `if:` skips joins no job-level group.
+    concurrency:
+      group: dispatch-browser-nightly-full-lane-${{ github.event_name }}
+      cancel-in-progress: false
     permissions:
       contents: read
       actions: read
