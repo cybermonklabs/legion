@@ -786,7 +786,6 @@ const CONTROLS: Record<string, string[]> = {
   "no-handoff-record": ["gone-undecided"],
   "handoff-before-queue": ["gone-never-handed"],
   "handoff-held-on-no-route": ["handoff-main-dispatch"],
-  "unwritten-offers-retry": ["undecided-live", "gone-undecided"],
   "layout-waiting-beside": ["undecided-live"],
   "idless-rejected": ["answer-idless"],
   "idless-new-identity": ["answer-idless"],
