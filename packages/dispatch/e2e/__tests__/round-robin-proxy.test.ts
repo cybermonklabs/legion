@@ -1,5 +1,6 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import type { IncomingMessage } from "node:http";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -10,6 +11,7 @@ import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories"
 import type { Server, Subprocess } from "bun";
 
 import { type DispatchProcess, responseAttributionHeader } from "../harness-processes";
+import { openUpstream } from "../http-relay";
 import type { CapturedAnswers, ProxiedRequest, ProxiedSocket } from "../round-robin-proxy";
 import { eventually, rowLimit, runBounded } from "./bounded-subprocess";
 
@@ -25,6 +27,12 @@ const { WebSocket: WsClient } = require("ws") as {
     close(code?: number): void;
     on(event: "close", listener: (code: number) => void): void;
     on(event: "message", listener: (data: Buffer) => void): void;
+    on(event: "open", listener: () => void): void;
+    on(event: "error", listener: (error: Error) => void): void;
+    on(
+      event: "unexpected-response",
+      listener: (request: unknown, response: IncomingMessage) => void
+    ): void;
     send(data: string): void;
   };
 };
@@ -56,7 +64,9 @@ const compressedComments = Array.from({ length: 200 }, (_, index) => ({
 /** A Bun server standing in for one Dispatch process: it records every request it is sent and
  *  answers with its own name; a test hook answers the status the test sets, `/events` is an event
  *  stream the test writes to, ends or breaks off, `/moved` a redirect with a body, `/empty` a 204,
- *  and `/socket` a websocket that names the process, echoes, and closes with 1012 when asked to. */
+ *  `/socket` a websocket that names the process, echoes, and closes with the code a `close <code>`
+ *  message names, and `/refuse` an upgrade refused 409 with a text body, as Dispatch refuses an
+ *  earlier page's document socket. */
 function startUpstream(name: DispatchProcess) {
   const encoder = new TextEncoder();
   const upstream = {
@@ -87,6 +97,12 @@ function startUpstream(name: DispatchProcess) {
         return server.upgrade(request, { data: undefined })
           ? undefined
           : new Response("no upgrade", { status: 400 });
+      }
+      if (url.pathname === "/refuse") {
+        return new Response(`EARLIER_PAGE_REFUSED: refused by ${name}`, {
+          headers: { "Content-Type": "text/plain; charset=utf-8" },
+          status: 409,
+        });
       }
       if (url.pathname.includes("/_test/")) {
         return new Response(`hook on ${name}`, { status: upstream.hookStatus });
@@ -127,7 +143,8 @@ function startUpstream(name: DispatchProcess) {
     },
     websocket: {
       message(ws, message) {
-        if (message === "close 1012") ws.close(1012, "restarting");
+        const close = /^close (\d+)$/.exec(String(message));
+        if (close !== null) ws.close(Number(close[1]), `closed ${close[1]} by ${name}`);
         else ws.send(`${name} echoes ${String(message)}`);
       },
       open(ws) {
@@ -209,7 +226,33 @@ function openSocket(headers: Record<string, string>) {
       if (messages.length >= count) resolve(messages);
       else waiters.push({ count, resolve: () => resolve(messages) });
     });
-  return { closed, received, socket };
+  return { closed, messages, received, socket };
+}
+
+/** How the proxy answered a websocket upgrade of `path`: `opened` where the handshake succeeded,
+ *  or the status and body of the HTTP answer the client got in place of the 101. */
+function upgradeAnswer(
+  path: string,
+  headers: Record<string, string>
+): Promise<{ readonly opened: true } | { readonly status: number; readonly body: string }> {
+  const { promise, resolve, reject } = Promise.withResolvers<
+    { readonly opened: true } | { readonly status: number; readonly body: string }
+  >();
+  const socket = new WsClient(`ws://127.0.0.1:${proxyPort}${path}`, { headers });
+  socket.on("open", () => {
+    socket.close();
+    resolve({ opened: true });
+  });
+  socket.on("unexpected-response", (_request, response) => {
+    let body = "";
+    response.setEncoding("utf8");
+    response.on("data", (chunk: string) => {
+      body += chunk;
+    });
+    response.on("end", () => resolve({ body, status: response.statusCode ?? 0 }));
+  });
+  socket.on("error", reject);
+  return promise;
 }
 
 describe("round-robin proxy", () => {
@@ -744,6 +787,114 @@ describe("round-robin proxy", () => {
     expect(await answeredBy("/who", { "X-Dispatch-E2E-Process": "a" })).toBe("b");
     expect(await answeredBy("/who")).toBe("b");
     expect(a.seen).toEqual([]);
+  });
+
+  test("with the passthrough handshake, an upgrade the upstream refuses fails at the client with the upstream's status and body, and is listed", async () => {
+    expect((await post("/_proxy/handshake/passthrough")).status).toBe(204);
+    const answer = await upgradeAnswer("/refuse", { "X-Dispatch-E2E-Process": "a" });
+    expect(answer, "the client's answer to its upgrade").toEqual({
+      body: "EARLIER_PAGE_REFUSED: refused by a",
+      status: 409,
+    });
+    expect(await (await get("/_proxy/refused-upgrades")).json()).toEqual([
+      {
+        at: expect.any(Number),
+        body: "EARLIER_PAGE_REFUSED: refused by a",
+        path: "/refuse",
+        status: 409,
+        upstream: "a",
+      },
+    ]);
+    expect(await proxySockets(), "the sockets the proxy relayed").toEqual([]);
+  });
+
+  test(
+    "with the passthrough handshake, the frame the upstream sends as it opens reaches the client, and frames go both ways",
+    async () => {
+      expect((await post("/_proxy/handshake/passthrough")).status).toBe(204);
+      const pinned = openSocket({ "X-Dispatch-E2E-Process": "b" });
+      await eventually("the frame the upstream sent as it opened", () =>
+        pinned.messages.includes("opened on b")
+      );
+      pinned.socket.send("hello");
+      expect(await pinned.received(2)).toEqual(["opened on b", "b echoes hello"]);
+      pinned.socket.close();
+      await pinned.closed;
+    },
+    rowLimit("short")
+  );
+
+  test("an upstream's close is the socket's closed record, with its code and reason", async () => {
+    const pinned = openSocket({ "X-Dispatch-E2E-Process": "a" });
+    expect(await pinned.received(1)).toEqual(["opened on a"]);
+    pinned.socket.send("close 4412");
+    expect(await pinned.closed).toBe(4412);
+    expect(await proxySockets()).toEqual([
+      {
+        closed: { code: 4412, reason: "closed 4412 by a" },
+        id: expect.any(Number),
+        open: false,
+        openedAt: expect.any(Number),
+        path: "/socket",
+        upstream: "a",
+      },
+    ]);
+  });
+
+  test("/_proxy/reset empties the refused upgrades and puts the eager handshake back", async () => {
+    expect((await post("/_proxy/handshake/passthrough")).status).toBe(204);
+    expect(await upgradeAnswer("/refuse", { "X-Dispatch-E2E-Process": "a" })).toEqual({
+      body: "EARLIER_PAGE_REFUSED: refused by a",
+      status: 409,
+    });
+    expect((await post("/_proxy/reset")).status).toBe(204);
+    expect(await (await get("/_proxy/refused-upgrades")).json()).toEqual([]);
+    // Eager, the proxy takes the client's upgrade before it opens the upstream, so the client's
+    // handshake succeeds although the upstream refuses its own.
+    expect(await upgradeAnswer("/refuse", { "X-Dispatch-E2E-Process": "a" })).toEqual({
+      opened: true,
+    });
+    expect(await (await get("/_proxy/refused-upgrades")).json()).toEqual([]);
+  });
+});
+
+describe("openUpstream", () => {
+  // The proxy adopts the upstream it opened only once the browser's side opens, and a Dispatch
+  // socket can speak first, so what the upstream sends between the two must wait for the adopt.
+  // The row adopts only after it has seen the upstream's first frame arrive, so that frame is one
+  // the adopt itself must hand on.
+  test(
+    "hands what the upstream sent before the adopt to the adopter, in order",
+    async () => {
+      const answer = await openUpstream(`ws://127.0.0.1:${a.server.port}/socket`, {});
+      if (!("opened" in answer)) throw new Error(`the upstream refused: ${answer.refused.status}`);
+      const arrived: string[] = [];
+      answer.opened.socket.addEventListener("message", (event) => arrived.push(String(event.data)));
+      await eventually("the upstream's first frame, before the adopt", () =>
+        arrived.includes("opened on a")
+      );
+      const adopted: string[] = [];
+      answer.opened.adopt({
+        closed: () => {},
+        failed: () => {},
+        message: (data) => adopted.push(String(data)),
+      });
+      answer.opened.socket.send("after");
+      await eventually("the echo after the adopt", () => arrived.includes("a echoes after"));
+      expect(adopted, "what the adopter was handed").toEqual(["opened on a", "a echoes after"]);
+      answer.opened.socket.close();
+    },
+    rowLimit("short", "short")
+  );
+
+  test("answers an upgrade the upstream refuses with its status, type and body", async () => {
+    expect(await openUpstream(`ws://127.0.0.1:${b.server.port}/refuse`, {})).toEqual({
+      refused: {
+        body: "EARLIER_PAGE_REFUSED: refused by b",
+        contentType: "text/plain; charset=utf-8",
+        status: 409,
+      },
+    });
   });
 });
 

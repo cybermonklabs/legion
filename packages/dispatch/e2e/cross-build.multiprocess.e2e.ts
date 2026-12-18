@@ -3736,7 +3736,7 @@ async function returningTab(browser: Browser, restored: boolean): Promise<void> 
     const olderRows = await typedRows(older, document.id, typed.b);
 
     // A page of A, at count 0 too, the restore's other case: its queued edit names count 0.
-    let newer: { page: Page; key: string; release: () => Promise<void> } | undefined;
+    let newer: { page: Page; key: string; release: () => Promise<number> } | undefined;
     let newerRows: StoredEditRow[] = [];
     let newerDown: { end: () => void } | undefined;
     let newerEdits: KeyedAnswer[] = [];
@@ -3769,18 +3769,31 @@ async function returningTab(browser: Browser, restored: boolean): Promise<void> 
     const returnedAt = Date.now();
     olderDown.end();
     await contexts.b.setOffline(false);
-    await olderTransport.release();
+    const heldSockets = await olderTransport.release();
     await older.evaluate(() => {
       window.document.dispatchEvent(new Event("visibilitychange"));
       window.dispatchEvent(new Event("focus"));
     });
 
-    await expect
-      .poll(() => refusedDocumentUpgrades(document.id), {
-        message: `${builds.b}'s socket upgrade, refused as a failed handshake`,
-        timeout: 60_000,
-      })
-      .toContain("409 EARLIER_PAGE_REFUSED");
+    if (restored) {
+      // Playwright opened each held reconnect to the page before any server answered it, so its
+      // refusal reached the page as an open socket that closed. Only a reconnect the page made
+      // after the release meets the refusal as production's failed handshake. The deleted-document
+      // case judges no socket: the check asks nothing of it there, and a page of these builds makes
+      // no reconnect after its held one, so its one refusal would be the held socket's.
+      await expect
+        .poll(
+          async () =>
+            (await refusedDocumentUpgrades(document.id)).filter(
+              (refused) => refused === "409 EARLIER_PAGE_REFUSED"
+            ).length,
+          {
+            message: `${builds.b}'s socket upgrade, refused as a failed handshake`,
+            timeout: 60_000,
+          }
+        )
+        .toBeGreaterThan(heldSockets);
+    }
     // The page's own read of the text once it came back online: its open editor reads it again on
     // the focus above. A page of these builds reads a document's text by its id only from an open
     // editor once its lists no longer name the document.
@@ -3799,9 +3812,10 @@ async function returningTab(browser: Browser, restored: boolean): Promise<void> 
       })
       .toContain(editRefusal);
     if (!restored) {
-      expect(answered(olderReads).slice(1), `${builds.b}'s text read on its return`).toContain(
-        "410 ARTIFACT_DELETED"
-      );
+      expect(
+        answered(olderReads).slice(1),
+        `${builds.b}'s page on its return: its text read gets 410 ARTIFACT_DELETED`
+      ).toContain("410 ARTIFACT_DELETED");
     }
 
     if (newer !== undefined && contexts.a !== undefined && newerDown !== undefined) {
