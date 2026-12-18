@@ -247,19 +247,25 @@ func TestStatementTimings(t *testing.T) {
 	// and then its statement, which takes the read's answer as arguments. So its side of each pair
 	// is that series (PairSeries), the read first and the statement after it, the statement bound
 	// to the read's answer on this database, read once here (bm25ReadAnswered). The read runs under
-	// searchBM25ReadPlanSettings, which beginSearchRead applies before a present search, and the
-	// page after searchBM25ReadPlanReset, which readBM25 sends after the read.
+	// what searchParameters.readScan adds for this scoped search of the present - the BM25 read's
+	// plan settings and searchCountWorkMem - and the page after searchBM25ReadPlanReset, which
+	// readBM25 sends after the read and which leaves work_mem as it is. The before side runs at the
+	// same work_mem (countWorkMem), so each pair compares two statements under one setting.
 	database := benchtime.OpenStore(t, os.Getenv(benchtime.DatabaseURLEnv))
 	present := searchKinds(0).statements()
 	engine, err := readSearchEngine(context.Background(), database.Pool, afterParameters.text)
 	if err != nil {
 		t.Fatalf("read %q: %v", afterParameters.text, err)
 	}
+	if !afterParameters.namesProjects() {
+		t.Fatalf("the pairs measure a scoped search of the present, but afterParameters names no project")
+	}
+	countWorkMem := []string{searchCountWorkMem}
 	read := benchtime.Statement{SQL: present.bm25Read, Args: searchBM25ReadArguments(afterParameters, engine, present.bm25ReadNames),
-		Setup: []string{searchBM25ReadPlanSettings}}
+		Setup: afterParameters.readScan(nil)}
 	readReset := []string{searchBM25ReadPlanReset}
 	runner.PairSeries(t, "searchQuery, keywords only",
-		benchtime.Statement{SQL: mainSearchQuery, Args: searchArguments},
+		benchtime.Statement{SQL: mainSearchQuery, Args: searchArguments, Setup: countWorkMem},
 		[]benchtime.Statement{read, {SQL: present.keyword, Setup: readReset,
 			Args: bm25ReadAnswered(t, context.Background(), database, afterParameters, afterSearchArguments)}})
 	// The before side is main's meaning statement at 497581c7 (mainAt4975SearchQueryMeaningScoped),
@@ -273,13 +279,14 @@ func TestStatementTimings(t *testing.T) {
 	//
 	// Both sides are the scoped shape: afterSearchMeaningArguments binds the subject's project,
 	// and that is the statement search sends for one (runMeaningSearch, meaningProjectScope). Both
-	// run under meaningSetup, as every meaning statement does; the after side also applies the BM25
-	// plan settings before the read, as beginSearchRead does for a present search.
+	// run under meaningSetup, as every meaning statement does, and at countWorkMem; the after side
+	// takes both from searchParameters.readScan, as beginMeaningRead does for a scoped search of
+	// the present.
 	meaningRead := read
-	meaningRead.Setup = slices.Concat(meaningSetup, read.Setup)
+	meaningRead.Setup = afterParameters.readScan(meaningSetup)
 	runner.PairSeries(t, "searchQueryMeaning, main's at 497581c7",
 		benchtime.Statement{SQL: mainAt4975SearchQueryMeaningScoped, Args: mainAt4975Arguments(afterSearchMeaningArguments, true),
-			Setup: meaningSetup},
+			Setup: slices.Concat(meaningSetup, countWorkMem)},
 		[]benchtime.Statement{meaningRead, {SQL: present.meaningScoped, Setup: readReset,
 			Args: bm25ReadAnswered(t, context.Background(), database, afterParameters, afterSearchMeaningArguments)}})
 	// relatedKeywordQuery and relatedMeaningQuery are gated on the document arm they share

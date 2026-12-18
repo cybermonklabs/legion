@@ -49,14 +49,15 @@ _LANE_DATA = glob(
 ) + _LANE_LABELS
 
 # The web lanes' data, the same for both: what every target reads, every test file of web/ (the
-# files a lane does not run stay in its copy), and the base script with its fetch helper, which
-# web/src/__tests__/clone-gate.test.ts copies into its merge-group row's repository.
+# files a lane does not run stay in its copy), the base script, which
+# web/src/__tests__/clone-gate.test.ts copies into its merge-group rows' repositories, and the
+# history step's script, which its pull request row runs in the checkout it makes as CI does.
 _WEB_DATA = _LANE_DATA + glob([
     "web/**/*.test.ts",
     "web/**/*.test.tsx",
 ]) + [
     "//.github/scripts:edited-migrations-base.sh",
-    "//.github/scripts:fetch-depth-if-shallow.sh",
+    "//.github/scripts:fetch-main-history.sh",
     "//packages/contracts:api_documents",
     "//packages/contracts:reads_dispatch_web",
     "//packages/envoy/internal/dispatch/api:reads_dispatch",
@@ -127,9 +128,15 @@ _BLACKHOLE_TESTS = [
     "e2e/__tests__/outside-path-reach-blackhole.test.ts",
 ]
 
+# The lane's deadline, by the rule of e2e/__tests__/bounded-subprocess.ts's bounds (at least three
+# times the largest reading): the lane read 529.1 s and 342.7 s in its two test-arm64 legs of
+# 2026-12-16 (jobs 153313494678 and 153271400618), and three times 529.1 s, rounded up to the
+# minute, is 1 620 s. That also holds one leg of the outside agent's acceptance hung to its 540 s
+# `tailnetLeg` bound, about 1 070 s, which `long` (900 s) does not. deadline.sh stops the run at
+# it, naming it, and targets.py raises the leg's limit to cover it. The module's header holds the
+# same reading.
 bun_test(
     name = "bun_test_harness_cached",
-    timeout = "long",
     srcs = glob(
         ["e2e/**/*.test.ts"],
         exclude = _BLACKHOLE_TESTS,
@@ -159,6 +166,7 @@ bun_test(
         "//:biome_config",
         "//packages/envoy/internal/dispatch/pmdoc/gen:tsconfig.json",
     ],
+    deadline = 1620,
     git_index = True,
     script = "test:harness",
     tags = ["cpu:8"],
@@ -228,6 +236,15 @@ _TYPECHECK_DATA = _LANE_DATA + glob([
 ]
 
 _TYPECHECK_WEB_DATA = [path for path in _TYPECHECK_DATA if not path.startswith("e2e/")]
+
+# The files the app program's typecheck reads, for the control tests of issue-create-clients.sh
+# that type-check a mutant of the dashboard or of what it imports (//scripts:control_*,
+# scripts/e2e/docs/control-patches.md).
+filegroup(
+    name = "typecheck_web_files",
+    srcs = _TYPECHECK_WEB_DATA,
+    visibility = ["//scripts:__pkg__"],
+)
 
 bun_build(
     name = "typecheck_declarations",
@@ -1434,6 +1451,14 @@ exports_files(
         "scripts/shell-quote.ts",
     ],
     visibility = ["//scripts/dispatch:__pkg__"],
+)
+
+# A file of CI's reach that .github/scripts/check-ci-images.sh reads image references out of, for
+# that check's package mode and its tests (//.github/scripts, families/images.bzl).
+# keep
+exports_files(
+    ["e2e/visual-run.sh"],
+    visibility = ["//.github/scripts:__pkg__"],
 )
 
 # After every target: loading fails when a target that takes :e2e_harness_data does not declare a
