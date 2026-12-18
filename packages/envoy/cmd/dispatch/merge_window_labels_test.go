@@ -83,7 +83,7 @@ func labelRig(t *testing.T) (*accountsessiontest.Rig, *labelStand, brokertokens.
 // token of GITHUB_MERGE_WINDOW_LABEL, answers the labels GitHub holds after each write, and answers
 // a removal of a label the pull request does not hold as mergewindow.ErrHeldLabelAbsent.
 func TestMergeWindowLabelsWriteThroughTheLabelProfile(t *testing.T) {
-	t.Parallel()
+	// Not parallel: accountsessiontest.NewRig points the metadata host at its stand with t.Setenv.
 	_, stand, broker := labelRig(t)
 	labels, err := newMergeWindowLabels(t.Context(), broker, "https://api.github.test", []string{"acme/widgets"})
 	if err != nil {
@@ -111,7 +111,7 @@ func TestMergeWindowLabelsWriteThroughTheLabelProfile(t *testing.T) {
 // GITHUB_MERGE_WINDOW_LABEL, stop the start naming what is missing; a broker that serves it does
 // not.
 func TestMergeWindowLabelsNeedTheLabelProfileAtStart(t *testing.T) {
-	t.Parallel()
+	// Not parallel: accountsessiontest.NewRig points the metadata host at its stand with t.Setenv.
 	if _, err := newMergeWindowLabels(t.Context(), brokertokens.Config{}, "https://api.github.test", []string{"acme/widgets"}); err == nil ||
 		!strings.Contains(err.Error(), "DISPATCH_BROKER_URL") {
 		t.Fatalf("a gate with no broker = %v; want a refusal naming DISPATCH_BROKER_URL", err)
