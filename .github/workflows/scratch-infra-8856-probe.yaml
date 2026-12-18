@@ -1,0 +1,82 @@
+name: scratch INFRA-8856 c-declared probe
+on:
+  push:
+    branches: ["scratch/infra-8856-*"]
+permissions:
+  contents: read
+jobs:
+  probe-host:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up Bazel
+        uses: ./.github/actions/setup-bazel
+        with:
+          cache-r2-endpoint: ${{ secrets.LEGION_CACHE_R2_ENDPOINT }}
+          cache-r2-bucket: ${{ secrets.LEGION_CACHE_R2_BUCKET }}
+          cache-r2-access-key-id: ${{ secrets.LEGION_CACHE_R2_ACCESS_KEY_ID }}
+          cache-r2-secret-access-key: ${{ secrets.LEGION_CACHE_R2_SECRET_ACCESS_KEY }}
+      - name: The probe outside the target
+        run: node scratch/probe.mjs
+      - name: Build the data
+        run: bazel build --config=ci //packages/dispatch:e2e_harness_data
+      - name: The probe inside the target
+        env:
+          LEGION_BROWSER_IDENTITY_FILE: ${{ runner.temp }}/run-identity.env
+        run: >-
+          bazel test --config=ci --nocache_test_results --nozip_undeclared_test_outputs
+          --test_env=LC_ALL --test_env=LANG --test_output=errors //packages/dispatch:e2e_embedder
+      - name: Read the probe's lines
+        if: always()
+        run: |
+          log=$(bazel info --config=ci bazel-testlogs)/packages/dispatch/e2e_embedder/test.log
+          grep -E 'SCRATCH-PROBE|scratch probe' "$log" || echo "no probe line in $log"
+          mkdir -p "$RUNNER_TEMP/probe" && cp "$log" "$RUNNER_TEMP/probe/test-e2e_embedder.log"
+          node scratch/probe.mjs | tee "$RUNNER_TEMP/probe/outside.txt" || true
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: always()
+        with:
+          name: scratch-probe-host-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/probe
+  probe-browser:
+    runs-on: ubuntu-24.04
+    container:
+      image: ghcr.io:443/cybermonklabs/legion/ci@sha256:00afad01cb4d021602e558d1bc83bdfd3565a2289014e4adbb01333df01a67e4
+      options: --user 1001 --ipc=host --init --security-opt seccomp=unconfined --security-opt apparmor=linux-sandbox --security-opt systempaths=unconfined
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up Bazel
+        uses: ./.github/actions/setup-bazel
+        with:
+          cache-r2-endpoint: ${{ secrets.LEGION_CACHE_R2_ENDPOINT }}
+          cache-r2-bucket: ${{ secrets.LEGION_CACHE_R2_BUCKET }}
+          cache-r2-access-key-id: ${{ secrets.LEGION_CACHE_R2_ACCESS_KEY_ID }}
+          cache-r2-secret-access-key: ${{ secrets.LEGION_CACHE_R2_SECRET_ACCESS_KEY }}
+      - name: The probe outside the target
+        run: node scratch/probe.mjs
+      - name: Build the data
+        run: bazel build --config=ci //packages/dispatch:e2e_harness_data
+      - name: The probe inside the target
+        env:
+          LEGION_BROWSER_IDENTITY_FILE: ${{ runner.temp }}/run-identity.env
+        run: >-
+          bazel test --config=ci --nocache_test_results --nozip_undeclared_test_outputs
+          --test_env=LC_ALL --test_env=LANG --test_output=errors //packages/dispatch:e2e_chromium_bus
+      - name: Read the probe's lines
+        if: always()
+        run: |
+          log=$(bazel info --config=ci bazel-testlogs)/packages/dispatch/e2e_chromium_bus/test.log
+          grep -E 'SCRATCH-PROBE|scratch probe' "$log" || echo "no probe line in $log"
+          mkdir -p "$RUNNER_TEMP/probe" && cp "$log" "$RUNNER_TEMP/probe/test-e2e_chromium_bus.log"
+          node scratch/probe.mjs | tee "$RUNNER_TEMP/probe/outside.txt" || true
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: always()
+        with:
+          name: scratch-probe-browser-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/probe
