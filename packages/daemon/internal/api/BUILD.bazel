@@ -102,6 +102,7 @@ go_library(
         "contract_20261215183020_declared-wait-line.go",
         "contract_20261215183021_review-submission.go",
         "contract_20261215183023_wait-id-without-slash.go",
+        "contract_20261215201949_stable-delivery-id.go",
         "contract_20261216082509_completion-core-answers.go",
         "contract_20261216082510_pause-without-pacing.go",
         "contract_20261216082511_lazy-plugin-relaunch.go",
