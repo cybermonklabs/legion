@@ -661,7 +661,7 @@ func (s *Store) SearchIndexesBuilt(ctx context.Context, names ...string) (bool, 
 		from unnest($1::text[], $2::text[]) as wanted(name, on_table)
 		join pg_class c on c.relname = wanted.name
 		join pg_index i on i.indexrelid = c.oid
-		where i.indrelid = to_regclass(wanted.on_table) and `+searchIndexReadable, names, tables).Scan(&built); err != nil {
+		where i.indrelid = to_regclass(wanted.on_table)`, names, tables).Scan(&built); err != nil {
 		return false, fmt.Errorf("read whether the search indexes %s are built: %w", strings.Join(names, ", "), err)
 	}
 	return built == len(names), nil
