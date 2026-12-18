@@ -603,6 +603,15 @@ playwright_browsers(
             "https://playwright.download.prss.microsoft.com/dbazure/download/playwright/builds/ffmpeg/1013/ffmpeg-linux.zip",
         ],
     },
+    # The libraries Chrome and its headless shell open with dlopen, which ldd does not list: libva
+    # and libva-drm, which the GPU process loads to probe for video decoding, and
+    # libwayland-client and libxcb-shm, which the bundled SwiftShader loads for its surfaces.
+    opened = [
+        "libva-drm.so.2",
+        "libva.so.2",
+        "libwayland-client.so.0",
+        "libxcb-shm.so.0",
+    ],
     programs = [
         "chromium-1248/chrome-linux64/chrome",
         "chromium_headless_shell-1248/chrome-headless-shell-linux64/chrome-headless-shell",
@@ -662,4 +671,20 @@ deb_package(
     name = "tmux",
     executables = {"tmux": "usr/bin/tmux"},
     package = "tmux",
+)
+
+# Ubuntu 24.04's ip, with the libbpf, libelf, libmnl and libcap it links, and its unshare, without a
+# host apt install: the two programs packages/dispatch/e2e/own-network.sh runs to give a browser
+# run a network namespace of its own (bazel/tools/defs.bzl's own_network tool). The browser image
+# installs no iproute2.
+deb_package(
+    name = "iproute2",
+    executables = {"ip": "bin/ip"},
+    package = "iproute2",
+)
+
+deb_package(
+    name = "util_linux",
+    executables = {"unshare": "usr/bin/unshare"},
+    package = "util-linux",
 )

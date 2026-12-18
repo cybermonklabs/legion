@@ -673,14 +673,15 @@ _CI_IDENTITY = ["LEGION_BROWSER_IDENTITY_FILE"]
 # holds: the API documents the install's postinstall would assemble (GEN_API) and contracts' dist/
 # (the harness lane's `before`). _HOST_BROWSER_TOOLS are what the stacks run beside the built
 # programs, each a declared input (bazel/tools/defs.bzl): Playwright's Chromium as its install lays
-# it out, and the PostgreSQL 18 tree, with pgvector and pg_textsearch, each stack's Postgres starts
-# from.
+# it out, the unshare and ip e2e/own-network.sh runs, and the PostgreSQL 18 tree, with pgvector and
+# pg_textsearch, each stack's Postgres starts from.
 # The tree's PGBIN is what each target's script hands the harness as DISPATCH_E2E_PG_BIN
 # (e2e/harness-postgres.ts's binaries provider), and its psql is first on PATH. So such a target
 # reads no job service, no Docker image, no browser a leg installs and no network.
 _HOST_BROWSER_BEFORE = GEN_API + "\ncd packages/dispatch && bun run build:contracts\n"
 
 _HOST_BROWSER_TOOLS = [
+    "own_network",
     "playwright_chromium",
     "postgresql_server",
 ]
@@ -1062,8 +1063,8 @@ test_suite(
 # from the leg: before the leg's tests, .github/scripts/dispatch-e2e-prepare.sh installs this
 # package's Chromium and pulls the pinned Postgres image (DISPATCH_E2E_PG_IMAGE) for it (the leg's
 # dispatch_host fact, which .github/scripts/ci-targets/targets.py reads from the tag). The host
-# browser targets (_HOST_BROWSER_TOOLS: :e2e_verified_github and :e2e_multiprocess_witness) declare
-# both and carry no such tag.
+# browser targets (_HOST_BROWSER_TOOLS: :e2e_verified_github, :e2e_multiprocess_witness,
+# :e2e_embedder and :e2e_ask_card) declare both and carry no such tag.
 step_test(
     name = "e2e_multiprocess",
     timeout = "long",
@@ -1243,18 +1244,27 @@ bun_script_test(
     tools = _HOST_BROWSER_TOOLS,
 )
 
-# The embedder job (the full and pull-request lanes): "Browser-test the bar's two tiers against a
-# counting embedder", against the harness's Postgres in Docker.
-step_test(
+# Job test-x86_64, and the embedder job of the nightly's dispatch-browser.yaml, which runs it by
+# name: the bar's two tiers against a counting embedder, the search-tiers rows in the chromium
+# project (e2e/embedder-run.sh). It runs as a host browser target (_HOST_BROWSER_BEFORE,
+# _HOST_BROWSER_TOOLS): its stack's Postgres starts from the declared tree, Chromium is the
+# declared one and its run goes through e2e/own-network.sh, so it runs in the sandbox and a run
+# whose inputs did not change takes its result from the cache. The command writes the built-inputs
+# options out word by word, as :e2e_verified_github's does, since web/scripts/census/bazel-steps.ts
+# reads a bun_script_test's command only as a literal.
+bun_script_test(
     name = "e2e_embedder",
     timeout = "moderate",
-    command = [_RUN_IDENTITY] + _BUILT + [
-        "bun",
-        "run",
-        "e2e:embedder:run",
+    before = _HOST_BROWSER_BEFORE,
+    command = [
+        "../../.github/scripts/dispatch-browser-run-identity.sh",
+        "../../.github/scripts/dispatch-browser-built-inputs.sh",
+        "--web-dist",
+        "$(rlocationpath :web_dist)",
+        "--binaries",
+        "$(rlocationpath //packages/envoy:dispatch_e2e_binaries)",
         "--",
-        "--output",
-        "e2e/test-results/e2e_embedder",
+        "e2e/embedder-run.sh",
     ],
     data = _BUILT_DATA + [
         _RUN_IDENTITY_DATA,
@@ -1263,34 +1273,32 @@ step_test(
     ],
     directory = "packages/dispatch",
     env_inherit = _CI_IDENTITY + [
-        "DISPATCH_E2E_PG_CONNECTIONS",
-        "DISPATCH_E2E_PG_IMAGE",
-        "HOME",
         "LANG",
         "LC_ALL",
     ],
     tags = [
         "exclusive",
-        "leg-prepare:dispatch-host",
-        "no-sandbox",
-        "requires-network",
         "x86_64",
     ],
+    tools = _HOST_BROWSER_TOOLS,
 )
 
-# Job test-x86_64: the ask-card suite. Its run writes under
-# e2e/test-results/e2e_ask_card (--output), and exclusive runs it alone in its leg.
-# merge-group-excluded: it runs on pull requests and on the schedule, never in a merge group.
-step_test(
+# Job test-x86_64: the ask-card suite, its Rewrite, Define, menu and Quote reply specs in Chromium
+# and the iPhone project (e2e/ask-card-run.sh), as a host browser target, as :e2e_embedder is.
+# exclusive runs it alone in its leg. merge-group-excluded: it runs on pull requests and on the
+# schedule, never in a merge group.
+bun_script_test(
     name = "e2e_ask_card",
     timeout = "moderate",
-    command = _BUILT + [
-        "bun",
-        "run",
-        "e2e:ask-card:run",
+    before = _HOST_BROWSER_BEFORE,
+    command = [
+        "../../.github/scripts/dispatch-browser-built-inputs.sh",
+        "--web-dist",
+        "$(rlocationpath :web_dist)",
+        "--binaries",
+        "$(rlocationpath //packages/envoy:dispatch_e2e_binaries)",
         "--",
-        "--output",
-        "e2e/test-results/e2e_ask_card",
+        "e2e/ask-card-run.sh",
     ],
     data = _BUILT_DATA + [":e2e_harness_data"] + [
         "e2e/ask-card-define.e2e.ts",
@@ -1299,19 +1307,12 @@ step_test(
         "e2e/ask-card-rewrite.e2e.ts",
     ],
     directory = "packages/dispatch",
-    env_inherit = [
-        "DISPATCH_E2E_PG_CONNECTIONS",
-        "DISPATCH_E2E_PG_IMAGE",
-        "HOME",
-    ],
     tags = [
         "exclusive",
-        "leg-prepare:dispatch-host",
         "merge-group-excluded",
-        "no-sandbox",
-        "requires-network",
         "x86_64",
     ],
+    tools = _HOST_BROWSER_TOOLS,
 )
 
 # The visual job (the full lane): "Browser-test dispatch dashboard against its baselines", with

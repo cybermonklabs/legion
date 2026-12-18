@@ -121,6 +121,8 @@ DISPATCH_E2E_EMBEDDER=fake bun run e2e -- --project=chromium --project=iphone se
 
 The package script `bun run e2e:embedder` builds `@legion/contracts` and the SPA, and then runs `bun run e2e:embedder:run`.
 `e2e:embedder:run` sets `DISPATCH_E2E_EMBEDDER=fake` and runs the `search-tiers` rows in the `chromium` project.
+`//packages/dispatch:e2e_embedder` runs it in a copy of its declared files (`bazel/bun/runner.sh`), as the verified GitHub target does ("The verified GitHub profile"): `e2e/embedder-run.sh` starts its stack's Postgres from the declared PostgreSQL 18 tree (`DISPATCH_E2E_PG_BIN`), sets `TZ=UTC` and runs the rows through `e2e/own-network.sh` with the declared Chromium, and the run's traces and `playwright-report.json` go to the target's undeclared outputs.
+On Linux x86_64 it needs no install, contracts build, browser download or Postgres of the machine's: `bazel test //packages/dispatch:e2e_embedder`.
 
 `CODEX_BROWSER_HOST_FRAMES`, the absolute path of the evidence a run of `packages/claude-envoy/tests/codex-conversation-kinds.test.ts` wrote with `CODEX_KIND_FRAME_EVIDENCE` (`packages/claude-envoy/README.md`, "Codex conversation frames"), runs the row of `e2e/agent-codex-kinds.e2e.ts` on that host's own frames instead of the committed ones.
 The row publishes the evidence's `live` frames one at a time, then answers the reloaded view's replay with its `replay.frames`, each as the host sent it.
@@ -281,6 +283,7 @@ of the stubbed layer alone needs no stack at all, since it addresses none:
 
 `bun run e2e:ask-card` builds the contracts and the web app, then runs the Rewrite, Define,
 menu and Quote reply specs in Chromium and the iPhone project against the real stack.
+`//packages/dispatch:e2e_ask_card` runs `e2e:ask-card:run` as `//packages/dispatch:e2e_embedder` runs its rows (`e2e/ask-card-run.sh`): `bazel test //packages/dispatch:e2e_ask_card`.
 `e2e/ask-card-badge.e2e.ts` checks each surface of `SURFACES` and `ISSUE_PAGE_SURFACES` (`e2e/ask-card.ts`) at 1440 px and on the iPhone project's own screen.
 It also runs the reading-pane sequence at exactly 32rem of ask body and the Dashboard sequence at that width with a long stamped asker name inside `NoTooltips`.
 On the iPhone project, three more rows run the reading-pane sequence at a 700 px viewport, one each with a 12 px, a 16 px and a 20 px default font.

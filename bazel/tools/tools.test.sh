@@ -22,6 +22,8 @@
 # - for gofmt: gofmt is the declared runfile, lists a file it would change and leaves a formatted
 #   one unlisted;
 # - for nats_servers: each TESTNATS_SERVER_<version> is a runfile that prints that version;
+# - for own_network: `unshare --version` and `ip -V` each name a release, and in the network
+#   namespace the pinned unshare makes, the pinned ip lists the loopback alone;
 # - for quint: QUINT_HOME holds the evaluator its second row file pins, and a simulation on the
 #   Rust backend runs on it;
 # - for tmux: `tmux -V` names a release, and a server it starts holds a detached session whose pane
@@ -154,6 +156,22 @@ case $tool in
     ;;
   shellcheck) declared shellcheck >/dev/null && prints "$release" shellcheck --version ;;
   squawk) declared squawk >/dev/null && prints "$release" squawk --version ;;
+  own_network)
+    declared unshare >/dev/null && declared ip >/dev/null
+    out=$(unshare --version 2>&1) || fail "unshare --version failed: $out"
+    [[ $out =~ util-linux\ [0-9]+\.[0-9]+ ]] || fail "unshare --version printed '$out', which names no release"
+    echo "tools.test.sh $tool: unshare --version printed: $out"
+    out=$(ip -V 2>&1) || fail "ip -V failed: $out"
+    [[ $out =~ iproute2-[0-9]+\.[0-9]+ ]] || fail "ip -V printed '$out', which names no release"
+    echo "tools.test.sh $tool: ip -V printed: $out"
+    # The namespace e2e/own-network.sh of packages/dispatch makes, with its loopback up: the pinned
+    # ip, run inside it, sees that one link and none of the test's.
+    links=$(unshare --user --map-root-user --net -- sh -c 'ip link set lo up && ip -o link show' 2>&1) ||
+      fail "the pinned unshare and ip could not make and read a network namespace: $links"
+    names=$(printf '%s\n' "$links" | awk -F': ' '{print $2}')
+    [ "$names" = lo ] || fail "the new namespace's links are '$names', not the loopback alone: $links"
+    echo "tools.test.sh $tool: the namespace the pinned unshare made holds the loopback alone"
+    ;;
   tmux)
     declared tmux >/dev/null
     out=$(tmux -V 2>&1) || fail "tmux -V failed: $out"
