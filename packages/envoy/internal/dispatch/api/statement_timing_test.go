@@ -41,9 +41,9 @@ const (
 // Which protocol each statement is under, and why:
 //
 //   - Protocol 1 pairs, whose two sides one schema runs: the issue list unpaged and paged, the
-//     project list, agentLastActivity, the issue's children, the five statements of search's
-//     document arm - searchQuery, searchQueryMeaning, relatedKeywordQuery, relatedMeaningQuery
-//     and relatedProbeSQL - the newest event under each priority, which the priorities read's
+//     project list, agentLastActivity, the issue's children, the four statements of search's
+//     document arm (searchQuery, searchQueryMeaning, relatedKeywordQuery and relatedMeaningQuery),
+//     the newest event under each priority, which the priorities read's
 //     walking statement (priorityReadWalkQuery) reads among its parts, with a report of the
 //     newest event alone with its walk keyed (priorityNewestEventKeyedWalkQuery) and one of
 //     main's text with its walk keyed (keyedWalkOverMainsNewestEventQuery), and the move into
@@ -192,23 +192,8 @@ func TestStatementTimings(t *testing.T) {
 	// branch bind none.
 	relatedKeywordExcludingArguments := slices.Concat(relatedKeywordArguments, excludedOwners, documentSearchSeen())
 	relatedMeaningExcludingArguments := slices.Concat(relatedMeaningArguments, excludedOwners, documentSearchSeen())
-	// The probe is measured on a subject of its own, subjects.ProbeLexemes, the project's twenty
-	// rarest words rather than the three the other statements are measured on. Twenty is the
-	// list a question of a paragraph or two hands the picker, and rare is what it hands it: of
-	// the text's words the picker probes live only those its statistics do not hold, the noise
-	// and the too-common already dropped (pickRelatedTerms). On three words, and on the
-	// project's commonest, every arm matches its first row at once, both texts read tens of
-	// milliseconds whatever their plans are, and a committed "lower after" there decides
-	// nothing. On twenty rare words the document arm is the statement's whole cost, which is
-	// where the two texts differ: six runs of the pair on the 15 GB database spanned 8.8 s to
-	// 10.4 s before and 19 ms to 31 ms after.
-	//
-	// Every write that runs the check excludes its own owner (relatedExclusion), so the probe is
-	// measured with the subject issue excluded: with nothing excluded each arm's exists stops at
-	// the first row it meets, which is not the statement production runs.
-	probeArguments := []any{subjects.Project, subjects.ProbeLexemes, subjects.Issue, (*string)(nil)}
 
-	// The five statements of search's document arm are measured as pairs on a database at this
+	// The four statements of search's document arm are measured as pairs on a database at this
 	// release's schema: this release's text of the arm reads document_search, the release
 	// before's reads a lateral over artifact_versions, and that schema holds both, so the two
 	// texts run alternately on one connection and the runner fails a pair whose after median is
@@ -237,8 +222,6 @@ func TestStatementTimings(t *testing.T) {
 			Args:  relatedMeaningArguments,
 			Setup: meaningSetup,
 		})
-		runner.Before(t, "relatedProbeSQL",
-			benchtime.Statement{SQL: mainRelatedProbeSQL, Args: probeArguments})
 		return
 	}
 
@@ -333,10 +316,6 @@ func TestStatementTimings(t *testing.T) {
 		benchtime.Statement{SQL: mainAt4975RelatedMeaningScopedQuery, Args: withoutViewer(searchArgumentsWithoutOrigins(slices.Concat(relatedMeaningArguments, documentSearchSeen()))),
 			Setup: meaningSetup},
 		benchtime.Statement{SQL: relatedMeaningScopedExcludingQuery, Args: relatedMeaningExcludingArguments, Setup: meaningSetup})
-
-	runner.Pair(t, "relatedProbeSQL",
-		benchtime.Statement{SQL: mainRelatedProbeSQL, Args: probeArguments},
-		benchtime.Statement{SQL: relatedProbeSQL, Args: probeArguments})
 
 	// The newest event, the backlog move and the walk all read the priorities read's live
 	// priorities and their relations, read once here through the pool on the measurement database.

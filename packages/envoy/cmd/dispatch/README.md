@@ -5146,6 +5146,9 @@ A process of the older build that still runs its fill during a roll stops that f
 The `text_config` reloption and the index builder are unchanged: the builder sets the reloption to the configuration used to build the index, and changing the reloption alone does not change the metapage.
 Do not change it to another configuration, reindex, and then restore the original reloption: the reloption would no longer describe the metapage.
 
+Migration `20261218183802_search_items_queue_kind_item_id` builds `search_items_queue_kind_item_id` on `search_items_queue (kind, item_id)`, for the near-copy gate, which asks of each issue and primary document it reads whether a queue row names the item (`duplicateQueuedSQL`, `api/duplicates.go`), `concurrently` and recovered from a failed build as `20261117100010` is; its `.down.sql` drops it `concurrently`.
+The queue is small while the worker keeps up, so the build is short; it is built `concurrently` because every write of a searchable item inserts into the queue inside the person's transaction.
+
 Migration `20261101182508_search_term_queue` creates `search_term_queue`, the items whose search text has changed since each project's word counts were last written.
 The related-terms refresh counted every issue, document, comment, ask and message of every project every ten minutes, 1,882 s of database time in the 24 hours to 2026-10-30;
 with this table it applies what changed and counts a project again only where no pass of this build has counted it.
@@ -7267,8 +7270,9 @@ A numeric character reference that names a private-use character can make the sn
 Native issue creation rejects a near copy of an open issue of the same project with `409 POSSIBLE_DUPLICATE` and up to five candidates;
 `force` bypasses that refusal, and external references skip the check.
 An issue title is at most 1,000 characters (`contracts.IssueTitleMax`, UTF-16 units after trimming), on creation and on a retitle, and a longer one is `400 CAP_EXCEEDED` before the near-copy check runs.
-The check scores the project's issues whose status is not `done`, less the new issue's ancestors (its parent and every issue above it), on the share of the new text's rarest words that a candidate's title vector and its primary document's latest vector hold together:
-the terms are the related-item check's own (`pickRelatedTerms`, `api/related_terms.go`), and the statement drives from them into `issues.search` and `document_search`, so each term is one probe of a GIN index and no candidate's spec vector is read more than once per term.
+The check scores the project's issues whose status is not `done`, less the new issue's ancestors (its parent and every issue above it), and less every issue the creator may not read (its project by the creator's projects, and an issue or a primary document reserved for another author), on the share of the new text's rarest words that a candidate's vector and its primary document's latest vector hold together:
+the terms are the related-item check's own (`pickRelatedTerms`, `api/related_terms.go`), counted for the creator, and the statement drives from them into `search_items` for each issue and primary document the search items worker has taken, and into `issues.search` and `document_search` for one a row of `search_items_queue` still names or while the table's fill is not done, so the check reads every issue committed before it also while the worker lags or is stopped;
+each term is one probe of a GIN index in each arm and no candidate's spec vector is read more than once per term.
 Every lexeme an issue key contributes is dropped from those terms, so a spec that cites the nearest issue it ruled out is not refused for citing it.
 Because no key is scored, titles filed from one template, one for each issue they concern, would score as copies of each other;
 so the scoring statement leaves a candidate out when both titles name issue keys (`[A-Z][A-Z0-9]{1,9}-[0-9]+`, which also reads a word such as `SHA-256`) and the new title names neither the candidate's own key nor any key the candidate's title names (`duplicateNamesAnotherIssue`, a condition inside the statement, before its limit of five candidates).
@@ -7276,7 +7280,7 @@ A key in a spec does not count.
 A text whose picked terms number fewer than `duplicateMinTerms` (3), or that holds no more than three lexemes of its own, is not scored at all:
 a share of one or two terms is 1.0 against any issue that holds them.
 Such a text is judged by equality instead (`duplicateEqualLexemesQuery`):
-the gate refuses an open issue of the project, outside the new issue's ancestors, whose title lexemes and whose primary document's lexemes are exactly the new title's and the new spec's as Dispatch would store it, and it names nothing else.
+the gate refuses an open issue of the project, outside the new issue's ancestors, that the creator may read, whose title lexemes (`title_lexemes` of each title) and whose primary document's lexemes are exactly the new title's and the new spec's as Dispatch would store it, and it names nothing else.
 A candidate at or above `duplicateRefuseScore` refuses the create once the refusal's row in `near_copy_checks` is known to be written;
 when that row cannot be written, the create goes in unchecked and its `201` names the candidate in `advice.suggestions.near_copy_check` (below);
 the closest one at or above `duplicateNudgeScore` and below the refusal is named to the filer as `advice.suggestions.likely_duplicate`, which refuses nothing.
@@ -7290,6 +7294,9 @@ one bound, because with two, a read that ends between the two deadlines would re
 A create whose check does not answer is written either way, forced or not, and the `201` says so in `advice.suggestions.near_copy_check`:
 the create went in without the near-copy check an unforced create otherwise meets.
 A forced one also records `forced` with an empty `past` on its `issue.created` event, which is how the weekly audit tells it from an override.
+The create's request line names how long it waited on each of its two searches, `near_copy_step` and `near_copy_ms` for the gate and `related_check_step` and `related_check_ms` for the related-item check, its `related_checks` row's write included:
+a step is `ran`, the gate `bound` or `failed` where its read did not answer, `near_copy_step=external` for an import, which no gate reads, and `related_check_step=refused` for a create answered before its commit, the gate's `409` among them;
+a step that did not run names no time.
 
 Each answer the gate gives a create is one row of `near_copy_checks` (`api/near_copy_checks.go`), read through `GET /api/v1/near-copy-checks` and `GET /api/v1/near-copy-checks/{id}`:
 `refused`, `forced`, `nudged`, `passed` or `not_made`, with the reason a check was not made (`bound`, `failed` or `unrecorded`), the candidates it read with their scores, and, for a refused create alone, the spec it refused.
@@ -7306,10 +7313,10 @@ an edit's blocks are checked together under that one bound, the first five of th
 It searches the write's own project in two stages started together:
 
 - Stage 1 picks the text's rarest words and runs the check's own keyword statement over them.
-  Each lexeme is scored by its count in the text times its idf, BM25's `ln(1 + (N − df + 0.5)/(df + 0.5))`, where df is how many of the project's searchable items hold it and N how many items the project has.
+  Each lexeme is scored by its count in the text times its idf, BM25's `ln(1 + (N − df + 0.5)/(df + 0.5))`, where df is how many rows of `search_items` of the project the check may offer hold it, read as nobody under the caller's projects, with no deleted item and no row reserved for an author, and N how many such rows there are, both counted live by each check.
   At most 25 are kept, highest score first;
   a lexeme no other item holds, one held by more than a tenth of the project's items and more than 10, a number and a hash are dropped, and a word whose df would take the chosen words' summed df past 3,000 is skipped for the next by score, which bounds how many rows the OR of them matches and so its time.
-  The query's keyword arms read each item's own search vector (`issues.search`, `document_search` and the others), not `search_items`, and rank by idf-weighted coordination, the sum of the idf of the chosen words an item holds plus a thousandth of `ts_rank_cd` to order items holding the same words (`relatedCoordinationRank`), so an item holding three of the text's rare words outranks one repeating one of them.
+  The query's keyword arms read `search_items`, under the access, owner and visibility tests a search of the present applies to it, and rank by idf-weighted coordination, the sum of the idf of the chosen words an item holds plus a thousandth of `ts_rank_cd` to order items holding the same words (`relatedCoordinationRank`), so an item holding three of the text's rare words outranks one repeating one of them.
   The check keeps each kind's best `contracts.SearchKindDepth` (100) of each list, as search does, and fuses its lists by reciprocal rank (`relatedFusedSQL`).
 
 - Stage 2, when an embedder is configured, embeds the text and runs the check's meaning statement, which fuses the same keyword arms with the nearest vectors.
@@ -7319,7 +7326,7 @@ It searches the write's own project in two stages started together:
   if the request that ran it ends first (its client leaving, for a write sent without an `Idempotency-Key`;
   for a keyed write, which no client's leaving ends, the keyed run's own 10-minute bound), it was not made, cancelled (reason `cancelled`), which says nothing of the search's time.
 
-df and N come from `search_term_stats` and `search_term_totals` (`0139`), which the term-statistics refresh (`api.RunSearchTermStatsRefresh`, lease `search-term-stats`) keeps up to date for every project at boot and every 10 minutes; the check only reads them.
+`search_term_stats` and `search_term_totals` (`0139`) are the release before's df and N, which the term-statistics refresh (`api.RunSearchTermStatsRefresh`, lease `search-term-stats`) keeps up to date for every project at boot and every 10 minutes; this build's check and gate read neither.
 Each pass applies what changed: the triggers of `20261101182522` queue every item whose search text a write changed, with the vector it held before, and a pass subtracts that vector, adds what the item holds now, and moves the item count by the items that appeared less those that were there
 — the counts a rebuild from every item would write, for a fraction of its work.
 A pass counts a project from its items again where no pass of this build has counted it:
@@ -7327,7 +7334,6 @@ a project created since the last pass, a project whose row another writer touche
 A pass drains a project's whole queue, every row its own snapshot sees, before it moves `refreshed_at`;
 a change committed after that snapshot waits for the next pass, so no change is applied twice and none is lost.
 Each project a pass changes is logged on a line of its own, with `mode=step` or `mode=full` and how many items it applied.
-A word written since the last pass is counted live, at most 50 per check, and a project with no statistics yet starts a refresh of its own in the background and has every word counted live meanwhile.
 
 The result, under `advice.suggestions` (for an ask block, in `advice.decision_block_checks`, one `{block_id, question, suggestions}` per block in document order), always says what the check did.
 `outcome` is `found`, `none` or `not_made`;

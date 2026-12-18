@@ -1,6 +1,11 @@
 package api
 
-import "fmt"
+import (
+	"fmt"
+
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+)
 
 // This file holds the related-item check's own SQL: the eight statements it runs
 // (relatedKeywordQuery and relatedKeywordExcludingQuery, relatedMeaningQuery and
@@ -12,6 +17,14 @@ import "fmt"
 // (related_excluded_owners.go). They sit here together, apart from the Go of the check that
 // runs them (suggestions.go), so that each can be read, measured and compared with search's own
 // statements (search.go) on its own.
+//
+// The keyword side of each statement is the check's own: its legs (relatedKeywordLegs) read
+// search_items through one match of it (relatedKeywordMatches), ranked by the check's own rank
+// (relatedCoordinationRank) and scored by its own fused CTE (relatedFusedSQL), so the keyword list
+// search ranks its own page by can change and leave the check's score as it is. What the
+// statements share with search is the bodies around those legs (searchQueryBody,
+// searchQueryMeaningBody): the kinds CTE that binds the reader's visibility and the check's
+// exclusion, the meaning arms, the totals and the page.
 
 const (
 	relatedKeywordSeen          = 11
@@ -21,19 +34,16 @@ const (
 )
 
 var (
-	// relatedKeywordLegs is search's keyword legs (searchKeywordLegs) ranked by the chosen
-	// lexemes' weights (relatedCoordinationRank).
-	relatedKeywordLegs = searchKeywordLegs(relatedCoordinationRank)
 	// relatedKeywordQuery is the check's stage 1: search's keyword query (searchQueryBody) over the
 	// chosen lexemes, with relatedKeywordLegs and relatedFusedSQL. Parameters: searchQueryBody's
 	// $1-$8, then $9 the lexemes, $10 their idf, $11 the acting credential (refs.VisibilityArg),
 	// $12 the caller's viewer (q.viewer, access.VisibilityArgument), and searchOriginLateral's two
 	// at $13 and $14.
-	relatedKeywordQuery = relatedQOpener(relatedKeywordSeen) + relatedTermWeights(9) + searchQueryBody(relatedKeywordLegs, relatedFusedSQL, "", relatedKeywordSeen)
+	relatedKeywordQuery = relatedOpener(9, relatedKeywordSeen) + searchQueryBody(relatedKeywordLegs, relatedFusedSQL, "", relatedKeywordSeen)
 	// relatedKeywordExcludingQuery is relatedKeywordQuery with the exclusion filter over one more
 	// parameter, $11 the owners the check leaves out (relatedExcludedOwners), which moves the
 	// acting credential to $12, the viewer to $13 and searchOriginLateral's two to $14 and $15.
-	relatedKeywordExcludingQuery = relatedQOpener(relatedKeywordExcludingSeen) + relatedTermWeights(9) +
+	relatedKeywordExcludingQuery = relatedOpener(9, relatedKeywordExcludingSeen) +
 		searchQueryBody(relatedKeywordLegs, relatedFusedSQL, relatedExcludedOwners(11), relatedKeywordExcludingSeen)
 	// relatedMeaningQuery is the check's stage 2: search's meaning query, which fuses the same
 	// keyword legs with the meaning arms, over the same lexemes and the text's embedding.
@@ -42,20 +52,20 @@ var (
 	// $17. It is composed three times, as search's own is: scoped on the candidate row's own
 	// `e.project_key = $2`, scoped on the owner each meaning arm joins, and unscoped, with no
 	// project predicate in any arm (meaningProjectScope).
-	relatedMeaningQuery = relatedQOpener(relatedMeaningSeen) + relatedTermWeights(12) +
+	relatedMeaningQuery = relatedOpener(12, relatedMeaningSeen) +
 		searchQueryMeaningBody(relatedKeywordLegs, relatedFusedSQL, "", relatedMeaningSeen, meaningEveryProject)
-	relatedMeaningScopedQuery = relatedQOpener(relatedMeaningSeen) + relatedTermWeights(12) +
+	relatedMeaningScopedQuery = relatedOpener(12, relatedMeaningSeen) +
 		searchQueryMeaningBody(relatedKeywordLegs, relatedFusedSQL, "", relatedMeaningSeen, meaningOneProject)
-	relatedMeaningJoinedQuery = relatedQOpener(relatedMeaningSeen) + relatedTermWeights(12) +
+	relatedMeaningJoinedQuery = relatedOpener(12, relatedMeaningSeen) +
 		searchQueryMeaningBody(relatedKeywordLegs, relatedFusedSQL, "", relatedMeaningSeen, meaningOneProjectJoined)
 	// relatedMeaningExcludingQuery is relatedMeaningQuery with the same filter, here over $14,
 	// which moves the acting credential to $15, the viewer to $16 and searchOriginLateral's two to
 	// $17 and $18, and its two scoped counterparts.
-	relatedMeaningExcludingQuery = relatedQOpener(relatedMeaningExcludingSeen) + relatedTermWeights(12) +
+	relatedMeaningExcludingQuery = relatedOpener(12, relatedMeaningExcludingSeen) +
 		searchQueryMeaningBody(relatedKeywordLegs, relatedFusedSQL, relatedExcludedOwners(14), relatedMeaningExcludingSeen, meaningEveryProject)
-	relatedMeaningScopedExcludingQuery = relatedQOpener(relatedMeaningExcludingSeen) + relatedTermWeights(12) +
+	relatedMeaningScopedExcludingQuery = relatedOpener(12, relatedMeaningExcludingSeen) +
 		searchQueryMeaningBody(relatedKeywordLegs, relatedFusedSQL, relatedExcludedOwners(14), relatedMeaningExcludingSeen, meaningOneProject)
-	relatedMeaningJoinedExcludingQuery = relatedQOpener(relatedMeaningExcludingSeen) + relatedTermWeights(12) +
+	relatedMeaningJoinedExcludingQuery = relatedOpener(12, relatedMeaningExcludingSeen) +
 		searchQueryMeaningBody(relatedKeywordLegs, relatedFusedSQL, relatedExcludedOwners(14), relatedMeaningExcludingSeen, meaningOneProjectJoined)
 	// relatedKeywordStatement and relatedMeaningStatement are what relatedSearch runs; a check
 	// that names a project runs relatedMeaningScopedStatement in place of the second once the
@@ -66,6 +76,106 @@ var (
 	relatedMeaningScopedStatement = relatedStatement{plain: relatedMeaningScopedQuery, excluding: relatedMeaningScopedExcludingQuery}
 	relatedMeaningJoinedStatement = relatedStatement{plain: relatedMeaningJoinedQuery, excluding: relatedMeaningJoinedExcludingQuery}
 )
+
+// relatedOpener is what each of the check's statements opens with: its q (relatedQOpener), the
+// chosen lexemes' weights at $lexemes and $lexemes+1 (relatedTermWeights), and the rows of
+// search_items those lexemes match (relatedKeywordMatches), for a statement that binds the acting
+// credential at seen and the caller's viewer after it.
+func relatedOpener(lexemes, seen int) string {
+	return relatedQOpener(seen) + relatedTermWeights(lexemes) + relatedKeywordMatches(seen)
+}
+
+// relatedKeywordMatches is the keyword_matches CTE the check's keyword legs read
+// (relatedKeywordLegs): every row of search_items whose vector holds a chosen lexeme, with the
+// check's rank of it (relatedCoordinationRank), kept by the tests a search of the present makes
+// of each row it reads before a limit or a count: the row's own project label, of the project $2
+// names (searchBM25Label), the live item and owner the caller may read (searchBM25OwnerFilter,
+// over q's viewer), and the visibility of its node to the acting credential bound at seen, which
+// the check binds as a reader who proves no author (relatedSearch). q.tsq is the chosen lexemes
+// ORed (relatedTerms.TSQuery), so the match is one scan of the table's GIN index
+// (searchBM25CountIndex) for all five kinds. It is materialized, so a row's rank is computed once,
+// over the vector the scan has in hand.
+//
+// The search items worker writes the row after the write's commit (RunSearchItemsWorker), so the
+// check finds by keyword only a write the worker has taken. It reads no table's own `search`
+// column, no document_search vector and no term statistics: the weights are bound
+// (relatedTermWeights).
+func relatedKeywordMatches(seen int) string {
+	return `keyword_matches as materialized (
+  select s.kind, s.id, s.written_at, ` + relatedCoordinationRank("s.search") + ` as r
+    from search_items s, q
+   where ` + searchBM25Label(searchOneProject) + ` and s.search @@ q.tsq
+     and ` + searchBM25OwnerFilter(searchOneProject, searchViewer) + `
+     and ` + refs.VisibleEnd(searchRowKinds, "s.node_kind", "s.node_id", true, searchParam(seen)) + `
+),
+`
+}
+
+// relatedKeywordLegs is the check's keyword legs: one arm for each of the five kinds, in the
+// column shape search's keyword and meaning arms answer (searchKeywordLegs lists it), which the
+// bodies the check shares with search read. Each arm takes its kind's rows of keyword_matches and
+// joins the item and its owner live, by primary key, for everything the row does not hold: the
+// issue's title, status and updated_at, the owning document's project, slug and name, and an ask's
+// document and block, so a status change, a retitle and a rename reach the check's answer with no
+// write to search_items. A document of no issue is dated by its row's written time, the time its
+// latest version with markdown was written (store's searchItemSources).
+//
+// No arm carries q's three filters or an arm for an issue the text names by key: no check narrows
+// by status, author or date or names an issue (relatedQOpener binds them empty), so own is false
+// in every arm.
+var relatedKeywordLegs = `
+  select 'issue' as kind, 'keyword' as list, i.key as issue_key, null::uuid as owner_artifact_id, null::uuid as artifact_id, i.key as id, null::text as block_id,
+         null::text as window_id, null::text[] as covers,
+         i.title as issue_title, i.status as issue_status,
+         null::text as owner_project, null::text as owner_slug, null::text as owner_name, i.updated_at,
+         false as own, s.r
+    from keyword_matches s
+    join issues i on i.key = s.id
+   where s.kind = 'issue'
+  union all
+  select 'document', 'keyword', a.issue_key, case when a.issue_key is null then a.id else null::uuid end, a.id, a.id::text, null::text,
+         null::text, null::text[],
+         i.title, i.status, p.key, a.slug, a.name,
+         coalesce(i.updated_at, s.written_at),
+         false, s.r
+    from keyword_matches s
+    join artifacts a on a.id = ` + store.CastableUUID("s.id") + `
+    left join issues i on i.key = a.issue_key
+    join projects p on p.key = a.project_key
+   where s.kind = 'document' and a.kind = 'doc'
+  union all
+  select 'comment', 'keyword', c.issue_key, c.artifact_id, coalesce(c.artifact_id, (c.anchor->>'artifact_id')::uuid), c.id::text, null::text,
+         null::text, null::text[],
+         i.title, i.status, p.key, a.slug, a.name,
+         coalesce(i.updated_at, c.created_at),
+         false, s.r
+    from keyword_matches s
+    join comments c on c.id = ` + store.CastableUUID("s.id") + `
+    left join issues i on i.key = c.issue_key
+    left join artifacts a on a.id = c.artifact_id
+    left join projects p on p.key = a.project_key
+   where s.kind = 'comment'
+  union all
+  select 'ask', 'keyword', k.issue_key, case when k.issue_key is null then coalesce(k.artifact_id, k.block_artifact_id) else null::uuid end,
+         coalesce(k.artifact_id, k.block_artifact_id, ` + store.CastableUUID(`k.anchor->>'artifact_id'`) + `), k.id::text, ` + askBlockNodeSQL + `,
+         null::text, null::text[],
+         i.title, i.status, p.key, a.slug, a.name, coalesce(i.updated_at, k.created_at),
+         false, s.r
+    from keyword_matches s
+    join asks k on k.id = ` + store.CastableUUID("s.id") + `
+    left join issues i on i.key = k.issue_key
+    left join artifacts a on a.id = coalesce(k.artifact_id, k.block_artifact_id)
+    left join projects p on p.key = a.project_key
+   where s.kind = 'ask'
+  union all
+  select 'message', 'keyword', m.issue_key, null::uuid, null::uuid, m.id::text, null::text,
+         null::text, null::text[],
+         i.title, i.status, null::text, null::text, null::text, i.updated_at,
+         false, s.r
+    from keyword_matches s
+    join messages m on m.id = ` + store.CastableUUID("s.id") + `
+    join issues i on i.key = m.issue_key
+   where s.kind = 'message'`
 
 // relatedStatement is one of the check's two searches in both its shapes: the statement itself,
 // and the same statement with the exclusion filter over one further parameter. A check that

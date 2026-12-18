@@ -7,7 +7,6 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"golang.org/x/sync/singleflight"
 
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
@@ -139,9 +138,6 @@ type serverSearchState struct {
 	// statement and keyword fallback (searchBoundsAtACut); zero keeps statementBound().
 	// Only a test sets it, independently of the regular searchBound.
 	cutStatementBound time.Duration
-	// termStats is the per-project term-statistics refreshes a related-item check started
-	// (ensureSearchTermStats), keyed by project, so a project's many checks start one.
-	termStats singleflight.Group
 	// readWorkers is an optional test barrier for read stages that can outlive their request.
 	// A nil barrier leaves their scheduling and the production path unchanged.
 	readWorkers *duty.Work

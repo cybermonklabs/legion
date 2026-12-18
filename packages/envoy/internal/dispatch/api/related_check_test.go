@@ -609,7 +609,7 @@ func TestRelatedCheckBoundsCompletesBehindAOneSecondLock(t *testing.T) {
 	handler, database, deps := newTestServer(t, testServerOptions{clock: clocktest.Held()})
 	createSuggestionProject(t, handler, "SLOW")
 	key := seedRelatedTitles(t, database, "SLOW", []string{"Quarterly zymurgy ledger drifts"})[0]
-	refreshTermStats(t, database, "SLOW")
+	drainSearchItems(t, context.Background(), database)
 	clk := clocktest.New(fakeClockEpoch)
 	deps.Clock = clk
 	srv := directServer(deps)
@@ -619,8 +619,8 @@ func TestRelatedCheckBoundsCompletesBehindAOneSecondLock(t *testing.T) {
 		t.Fatalf("begin lock tx: %v", err)
 	}
 	testcleanup.Add(t, func() { _ = lockTx.Rollback(context.Background()) })
-	if _, err := lockTx.Exec(context.Background(), "lock table search_term_stats in access exclusive mode"); err != nil {
-		t.Fatalf("lock search_term_stats: %v", err)
+	if _, err := lockTx.Exec(context.Background(), "lock table search_items in access exclusive mode"); err != nil {
+		t.Fatalf("lock search_items: %v", err)
 	}
 	answered := checkOnTheSide(srv, t.Context(), relatedInput{project: "SLOW", text: "Zymurgy ledger totals drift", viewer: fixedRelatedViewer(everyProjectViewer)})
 	waitForDatabaseLocks(t, lockTx, 1)
@@ -643,14 +643,13 @@ func TestRelatedCheckBoundsCompletesBehindAOneSecondLock(t *testing.T) {
 // check is recorded so.
 func TestRelatedCheckBoundsPastTheAllowanceIsNotMadeAndRecorded(t *testing.T) {
 	t.Parallel()
-	handler, database, deps, served := newRegisteredTestServer(t, testServerOptions{clock: clocktest.Held()})
+	handler, database, deps, _ := newRegisteredTestServer(t, testServerOptions{clock: clocktest.Held()})
 	createSuggestionProject(t, handler, "STUCK")
 	createSearchIssue(t, handler, "STUCK", "Quarterly zymurgy ledger drifts", "")
 	source := createSearchIssue(t, handler, "STUCK", "Zymurgy ledger totals drift", "")
-	// The creates' own checks may have started a refresh of the statistics; wait it out and
-	// refresh them here, so the check below starts none behind the lock.
-	awaitTermStatsRefresh(t, served, "STUCK")
-	refreshTermStats(t, database, "STUCK")
+	// The worker's work is done here, so the check below drains nothing and its pick waits on
+	// the lock below.
+	drainSearchItems(t, context.Background(), database)
 	srv := directServer(deps)
 	srv.suggestionTimeout = 500 * time.Millisecond
 	clk := clocktest.New(fakeClockEpoch)
@@ -661,8 +660,8 @@ func TestRelatedCheckBoundsPastTheAllowanceIsNotMadeAndRecorded(t *testing.T) {
 		t.Fatalf("begin lock tx: %v", err)
 	}
 	testcleanup.Add(t, func() { _ = lockTx.Rollback(context.Background()) })
-	if _, err := lockTx.Exec(context.Background(), "lock table search_term_stats in access exclusive mode"); err != nil {
-		t.Fatalf("lock search_term_stats: %v", err)
+	if _, err := lockTx.Exec(context.Background(), "lock table search_items in access exclusive mode"); err != nil {
+		t.Fatalf("lock search_items: %v", err)
 	}
 	answered := checkOnTheSide(srv, t.Context(), relatedInput{
 		project: "STUCK", text: "Zymurgy ledger totals drift", viewer: fixedRelatedViewer(everyProjectViewer),
@@ -695,14 +694,13 @@ func TestRelatedCheckBoundsPastTheAllowanceIsNotMadeAndRecorded(t *testing.T) {
 // time, so the records route must not count it as skipped for time.
 func TestRelatedCheckBoundsARequestThatEndsFirstIsRecordedCancelled(t *testing.T) {
 	t.Parallel()
-	handler, database, deps, served := newRegisteredTestServer(t, testServerOptions{clock: clocktest.Held()})
+	handler, database, deps, _ := newRegisteredTestServer(t, testServerOptions{clock: clocktest.Held()})
 	createSuggestionProject(t, handler, "GONE")
 	createSearchIssue(t, handler, "GONE", "Quarterly zymurgy ledger drifts", "")
 	source := createSearchIssue(t, handler, "GONE", "Zymurgy ledger totals drift", "")
-	// The creates' own checks may have started a refresh of the statistics; wait it out and
-	// refresh them here, so the check below starts none and its pick is the one waiter on the lock.
-	awaitTermStatsRefresh(t, served, "GONE")
-	refreshTermStats(t, database, "GONE")
+	// The worker's work is done here, so the check below drains nothing and its pick is the one
+	// waiter on the lock.
+	drainSearchItems(t, context.Background(), database)
 	srv := directServer(deps)
 
 	lockTx, err := database.Pool.Begin(context.Background())
@@ -710,8 +708,8 @@ func TestRelatedCheckBoundsARequestThatEndsFirstIsRecordedCancelled(t *testing.T
 		t.Fatalf("begin lock tx: %v", err)
 	}
 	testcleanup.Add(t, func() { _ = lockTx.Rollback(context.Background()) })
-	if _, err := lockTx.Exec(context.Background(), "lock table search_term_stats in access exclusive mode"); err != nil {
-		t.Fatalf("lock search_term_stats: %v", err)
+	if _, err := lockTx.Exec(context.Background(), "lock table search_items in access exclusive mode"); err != nil {
+		t.Fatalf("lock search_items: %v", err)
 	}
 	request, endRequest := context.WithCancel(context.Background())
 	defer endRequest()
@@ -803,15 +801,14 @@ func TestDecisionBlockViewerTimeoutIsSharedAndRecorded(t *testing.T) {
 // and record cancelled, which the records route does not count as skipped for time.
 func TestRelatedCheckBoundsDecisionBlocksPastTheAllowanceAreRecordedTimeout(t *testing.T) {
 	t.Parallel()
-	handler, database, deps, served := newRegisteredTestServer(t, testServerOptions{clock: clocktest.Held()})
+	handler, database, deps, _ := newRegisteredTestServer(t, testServerOptions{clock: clocktest.Held()})
 	createSuggestionProject(t, handler, "DBTO")
 	createSearchIssue(t, handler, "DBTO", "Quarterly zymurgy ledger drifts", "")
 	spec := "# Spec\n\nPlanning notes.\n"
 	issue := createAdviceIssue(t, handler, "DBTO", "Quarterly planning", &spec)
-	// The creates' own checks may have started a refresh of the statistics; wait it out and
-	// refresh them here, so the blocks' checks start none behind the lock below.
-	awaitTermStatsRefresh(t, served, "DBTO")
-	refreshTermStats(t, database, "DBTO")
+	// The worker's work is done here, so the blocks' checks drain nothing and their picks wait on
+	// the lock below.
+	drainSearchItems(t, context.Background(), database)
 	srv := directServer(deps)
 	srv.suggestionTimeout = 500 * time.Millisecond
 	clk := clocktest.New(fakeClockEpoch)
@@ -822,8 +819,8 @@ func TestRelatedCheckBoundsDecisionBlocksPastTheAllowanceAreRecordedTimeout(t *t
 		t.Fatalf("begin lock tx: %v", err)
 	}
 	testcleanup.Add(t, func() { _ = lockTx.Rollback(context.Background()) })
-	if _, err := lockTx.Exec(context.Background(), "lock table search_term_stats in access exclusive mode"); err != nil {
-		t.Fatalf("lock search_term_stats: %v", err)
+	if _, err := lockTx.Exec(context.Background(), "lock table search_items in access exclusive mode"); err != nil {
+		t.Fatalf("lock search_items: %v", err)
 	}
 	blocks := []docs.AddedAskBlock{
 		{ID: "rounding", Question: "Should zymurgy ledger totals round down?"},

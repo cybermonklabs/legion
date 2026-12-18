@@ -57,18 +57,20 @@ import (
 //     commits a recovery point answers what it made, read now (keyedReplays), except the status
 //     change, which answers what its steps stored, each issue as its step's write answered it
 //     (replayStatusChange); a route whose answer is one comment or issue message answers that
-//     post, read now (keyedRereads); any other answers its stored status and body - unless that
-//     answer is a success holding a comment or a message that is deleted now, or a document
-//     version a delete renamed (answerEndedByDelete), whenever the delete began, and is then
-//     never replayed: a delete is timed from before it waited for the lock a keyed write may
-//     hold, so no time says which of the two read the post first. A repeat that arrives while its
-//     first request still runs is never spooled (requestKeyInFlight): its body is read off the
-//     connection and discarded, and the repeat is judged by its digest once that body has
-//     arrived, by what the key holds then (answerDrainedRepeat). A refusal the layer answers
-//     itself takes its route's shape (keyedRoute.refuse): the status change's carries changed,
-//     the entries of the request's recovery point for a KEY_IN_FLIGHT - the holder's, answered
-//     while it runs, and an abandoned run's for a freed key - and for an ANSWER_NOT_KEPT, and []
-//     for every other (refuseStatusChangeKey).
+//     post, read now (keyedRereads); any other answers its stored status and body - less each
+//     item it names that the caller may not read now, an offer of a related-item check or a near
+//     copy the near-copy gate named (heldLessUnreadableNames), and unless that answer is a success
+//     holding a comment or a message that is deleted now, or a document version a delete renamed
+//     (answerEndedByDelete), whenever the delete began, and is then never replayed: a delete is
+//     timed from before it waited for the lock a keyed write may hold, so no time says which of
+//     the two read the post first. A repeat that arrives while its first request still runs is
+//     never spooled (requestKeyInFlight): its body is read off the connection and discarded, and
+//     the repeat is judged by its digest once that body has arrived, by what the key holds then
+//     (answerDrainedRepeat). A refusal the layer answers itself takes its route's shape
+//     (keyedRoute.refuse): the status change's carries changed, the entries of the request's
+//     recovery point for a KEY_IN_FLIGHT - the holder's, answered while it runs, and an abandoned
+//     run's for a freed key - and for an ANSWER_NOT_KEPT, and [] for every other
+//     (refuseStatusChangeKey).
 //   - The handler finishes whatever its client does: it runs on the request's context with the
 //     client's cancellation taken off, bounded by IdempotencyRunLimit and counted in the server's
 //     background wait, so a client that gives up and asks again waits on the first run rather than
@@ -185,7 +187,8 @@ var errRequestKeyTakenOver = errorf(apicode.KeyInFlight,
 // Google AIP-155's words, never a second write. The status change's replay answers what its steps
 // stored instead, each issue as its step's write answered it (replayStatusChange). held is the
 // key's row, including its recovery point and the metadata needed to replay a kept answer
-// (replayKeptOrRecovered). stored is the first answer's body, or nil in five cases: when the first
+// (replayKeptOrRecovered), its kept answer less each item it names that the caller may not read
+// now (heldLessUnreadableNames). stored is that answer's body, or nil in five cases: when the first
 // request never answered, when it answered a refusal, when it answered more than a key keeps
 // (storedSuccess), when a delete ended the success it answered (answerEndedByDelete), and on a
 // route that resumes (answerHeldKey).
@@ -1276,8 +1279,9 @@ func (s *server) readHeldRequestKey(ctx context.Context, login, key string) (hel
 // A recovery replay answers what the write made as it stands now and keeps beside it the
 // replayKeptMembers of the stored answer (writeRefreshed), or, for an upload, the stored answer
 // whole. An answer a delete ended (answerEndedByDelete) is not passed to the replay, as when
-// the first request never answered. The status change's replay, on the one route that resumes,
-// answers what its steps stored instead, each issue as its step's write answered it
+// the first request never answered, and any other is passed less each item it names that the
+// caller may not read now (heldLessUnreadableNames). The status change's replay, on the one route
+// that resumes, answers what its steps stored instead, each issue as its step's write answered it
 // (replayStatusChange), and takes from the stored answer only the event ids its recipients were
 // named from and whether it called that audience known (replayRecovered), so it names the first
 // answer's audience.
@@ -1304,6 +1308,12 @@ func (s *server) answerHeldKey(
 			}
 			if ended {
 				stored = nil
+			} else {
+				if held, err = s.heldLessUnreadableNames(r, held); err != nil {
+					s.refuseKeyed(w, r, route, err, nil)
+					return true
+				}
+				stored = held.storedSuccess()
 			}
 		}
 		w.Header().Set(contracts.IdempotencyReplayedHeader, "?1")
@@ -1492,7 +1502,8 @@ func (s *server) writeKeyCommitted(w http.ResponseWriter, r *http.Request, route
 
 // replayAnswer answers a repeat whose key holds its first request's answer (keyAnswered). A kept
 // success that is a post is answered by the route's reread, as the post stands now, with the
-// original status and successor values. Otherwise the kept answer is used unless a delete ended it.
+// original status and successor values. Otherwise the kept answer is used unless a delete ended it,
+// less each item it names that the caller may not read now (heldLessUnreadableNames).
 func (s *server) replayAnswer(w http.ResponseWriter, r *http.Request, route keyedRoute, held heldRequestKey) {
 	if route.reread != nil {
 		if id := keyedAnswerPost(held.storedSuccess()); id != "" {
@@ -1507,6 +1518,12 @@ func (s *server) replayAnswer(w http.ResponseWriter, r *http.Request, route keye
 	if err != nil {
 		s.refuseKeyed(w, r, route, err, nil)
 		return
+	}
+	if !ended {
+		if held, err = s.heldLessUnreadableNames(r, held); err != nil {
+			s.refuseKeyed(w, r, route, err, nil)
+			return
+		}
 	}
 	s.replayStoredAnswer(w, r, route, held, ended)
 }

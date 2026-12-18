@@ -945,33 +945,27 @@ func planString(t *testing.T, planJSON []byte) string {
 	return string(pretty)
 }
 
-// issuesSearchIndex is the GIN index over issues.search that the issue arm of the keyword legs
-// the related-item check ranks reads (0010, and 20261108015800 takes its pending list off).
-const issuesSearchIndex = "issues_search"
-
-// The issue arm's vector match is an index condition of its own, which is what lets the planner
-// read issues_search for it. Before INFRA-1042 the arm made one predicate do two jobs -
-// `(i.search @@ q.tsq or i.key = any(q.own_keys))` - and the plan carried that OR whole, as a
-// join filter over a sequential scan of issues or at best as the recheck of a BitmapOr, which
-// re-tested every candidate row's vector on the heap. Split, the match stands alone and the
-// index answers it; the issues the query names by key are a second arm, read through the
-// primary key.
+// The related-item check's keyword legs match every kind through one match of search_items'
+// vector (relatedKeywordMatches), which is an index condition of its own, so the planner reads
+// search_items' GIN index (searchBM25CountIndex) for it. Before INFRA-1042 the issue arm of the
+// keyword legs made one predicate do two jobs - `(i.search @@ q.tsq or i.key = any(q.own_keys))` -
+// and the plan carried that OR whole, as a join filter over a sequential scan of issues or at best
+// as the recheck of a BitmapOr, which re-tested every candidate row's vector on the heap. The
+// check's legs carry no arm of the issues a query names by key, and the search of the present
+// reads them in an arm of its own, through the primary key, beside the issues its bm25 read
+// ranks.
 //
-// A search of the present matches no issue through issues_search: its
-// bm25 read ranks search_items, and its issue arm joins the read's answer to issues, beside the
-// second arm of the issues the query names by key. The arm buildSearchKeywordLegs writes, split as
-// above, is the related-item check's keyword statement's (relatedKeywordQuery). So three things
-// are held. That statement's vector match is read from issues_search under a condition naming
-// nothing but the match. The search of the present reads search_items through its bm25 read's
-// ordered scans and its statement's count alone (requirePresentSearchReads). And in neither plan
-// does a condition test the vector and the key together, which is the shape that cost the arm its
-// index.
+// So three things are held. The check's keyword statement reads search_items_search under a
+// condition naming nothing but the match. The search of the present reads search_items through
+// its bm25 read's ordered scans and its statement's count alone (requirePresentSearchReads). And
+// in neither plan does a condition test the vector and the key together, which is the shape that
+// cost the arm its index.
 //
 // Sequential scans are off for the plan, as every plan test in this package runs: a fixture of a
 // handful of rows is read fastest whole whatever indexes exist, so this says the arm's shape
 // permits the index scan, which is the claim under test. What a corpus of production's size
 // makes the planner choose is scripts/search-measure's to measure.
-func TestTheIssueKeywordArmMatchesItsVectorThroughIssuesSearch(t *testing.T) {
+func TestTheKeywordStatementsMatchTheirVectorsThroughAnIndex(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
 	createInteractionIssue(t, handler, "SRCH", "Navigation instruments", "The astrolabe measures altitude.\n")
@@ -984,17 +978,17 @@ func TestTheIssueKeywordArmMatchesItsVectorThroughIssuesSearch(t *testing.T) {
 	related := planWithoutSeqScans(t, database, relatedKeywordQuery, relatedArguments...)
 	matched := false
 	for _, scan := range explaintest.IndexScans(t, related) {
-		if scan.Index != issuesSearchIndex {
+		if scan.Index != searchBM25CountIndex {
 			continue
 		}
 		matched = true
 		if !strings.Contains(scan.Cond, "@@") {
-			t.Errorf("%s is read under %q, want the tsquery match as its condition:\n%s", issuesSearchIndex, scan.Cond, related)
+			t.Errorf("%s is read under %q, want the tsquery match as its condition:\n%s", searchBM25CountIndex, scan.Cond, related)
 		}
 	}
 	if !matched {
-		t.Fatalf("no scan of the related-item check's keyword plan reads %s, so the issue arm's vector match is no index condition:\n%s",
-			issuesSearchIndex, related)
+		t.Fatalf("no scan of the related-item check's keyword plan reads %s, so its vector match is no index condition:\n%s",
+			searchBM25CountIndex, related)
 	}
 
 	parameters := searchParameters{text: "astrolabe", limit: searchDefaultLimit, viewer: everyProjectViewer}

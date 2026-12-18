@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -321,6 +322,11 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 	// row could not be confirmed (nearCopyOutcome.unrecorded): its row is written in the create's
 	// transaction, under the id the refusal used, rather than after the commit.
 	recordInTx := false
+	// nearCopyStep is the gate's step as the create's access-log line names it, an import's until
+	// the gate answers; relatedRefused is the related-item check's on every answer before the
+	// commit, which no check follows (accesslog.NoteCreateSteps).
+	nearCopyStep := accesslog.CreateStep{Step: accesslog.CreateStepExternal}
+	relatedRefused := accesslog.CreateStep{Step: accesslog.CreateStepRefused}
 	if input.External == "" {
 		ancestors := []string{}
 		if parentKey != "" {
@@ -335,15 +341,23 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 		if input.Spec != nil {
 			spec = *input.Spec
 		}
-		outcome = s.runNearCopyGate(r.Context(), input.Project, input.Title, spec, ancestors, input.Force)
+		// The projects the creator may read, which the gate scores its candidates in.
+		viewer, err := s.callerViewer(r)
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		outcome = s.runNearCopyGate(r.Context(), actor, viewer, input.Project, input.Title, spec, ancestors, input.Force)
+		nearCopyStep = outcome.Step
 		nearCopyRecord = newNearCopyCheckRow(s.newNearCopyRowID(), input.Project, actor, input.Title, spec, parentKey, outcome.Check)
 		if len(outcome.Refuse) > 0 {
 			if s.recordNearCopyRefusal(r.Context(), nearCopyRecord, outcome.Check) {
+				accesslog.NoteCreateSteps(r.Context(), nearCopyStep, relatedRefused)
 				code, status := refusalPair(r, apicode.PossibleDuplicate)
 				WriteJSON(w, status, issueDuplicateError{
 					Candidates: outcome.Refuse,
 					Code:       code,
-					Error:      fmt.Sprintf("possible duplicate of %s: %s", outcome.Refuse[0].Key, outcome.Refuse[0].Title),
+					Error:      possibleDuplicateText(outcome.Refuse[0]),
 				})
 				return
 			}
@@ -356,6 +370,7 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 			recordInTx = true
 		}
 	}
+	accesslog.NoteCreateSteps(r.Context(), nearCopyStep, relatedRefused)
 
 	tx, err := s.begin(r.Context())
 	if err != nil {
@@ -704,7 +719,9 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 		advice.documentBlocks = documentBlocksFor(documentReadBack, markdown)
 	}
 	// The check runs after the write commits, for the caller's own access (relatedCheckOf). Its
-	// result rides the advice even if the advice read fails.
+	// result rides the advice even if the advice read fails. The access-log line names how long
+	// the create waited on it, its related_checks row's write included.
+	checkStarted := s.clock().Now()
 	suggestions := s.relatedCheckOf(r, relatedInput{
 		project: input.Project,
 		text:    input.Title + "\n" + markdown,
@@ -712,6 +729,8 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 		source:  suggestionSource{kind: "issue", issueKey: key, actor: actor},
 		record:  true,
 	})
+	accesslog.NoteCreateSteps(r.Context(), nearCopyStep,
+		accesslog.CreateStep{Step: accesslog.CreateStepRan, MS: milliseconds(s.clock().Now().Sub(checkStarted))})
 	suggestions.TitleMatches = outcome.TitleMatches
 	suggestions.LikelyDuplicate = outcome.LikelyDuplicate
 	suggestions.NearCopyCheck = outcome.NearCopyCheck
@@ -796,26 +815,30 @@ type nearCopyOutcome struct {
 	// Check is the gate's answer as its near_copy_checks row records it (recordNearCopyCheck),
 	// nil for a create the gate never ran for.
 	Check *nearCopyCheck
+	// Step is the gate's step as the create's access-log line names it (duplicateGateResult.step),
+	// the zero value for a create the gate never ran for.
+	Step accesslog.CreateStep
 }
 
-// runNearCopyGate runs the gate for a create and settles every record of it at once. Only a
-// create the gate covers reaches it: createIssue leaves the zero outcome for an external create,
-// whose gate never runs.
+// runNearCopyGate runs the gate for a create by who, the creator, from the projects viewer, the
+// creator's, may read, and settles every record of it at once. Only a create the gate covers
+// reaches it: createIssue leaves the zero outcome for an external create, whose gate never runs.
 //
 // The four states are the gate's own: it did not answer, it found nothing to say, it found a
 // refusal the create forced past, or it found one the create is refused with. Each sets what
 // that state records and leaves the rest zero, so no site downstream reads `force` or `external`
 // again and no record can disagree with another.
 func (s *server) runNearCopyGate(
-	ctx context.Context, project, title, spec string, ancestors []string, force bool,
+	ctx context.Context, who model.Actor, viewer model.Viewer, project, title, spec string, ancestors []string, force bool,
 ) nearCopyOutcome {
-	gate := s.duplicateGate(ctx, project, title, spec, ancestors)
+	gate := s.duplicateGate(ctx, who, viewer, project, title, spec, ancestors)
 	refusals := gate.refusals()
 	check := &nearCopyCheck{force: force, candidates: gate.Candidates, readMS: gate.ReadMS, readStage: gate.ReadStage}
+	step := gate.step()
 	switch {
 	case !gate.answered():
 		check.outcome, check.reason = nearCopyNotMade, gate.NotMade
-		outcome := nearCopyOutcome{NearCopyCheck: s.nearCopyNotMadeNote(gate.NotMade), Check: check}
+		outcome := nearCopyOutcome{NearCopyCheck: s.nearCopyNotMadeNote(gate.NotMade), Check: check, Step: step}
 		if force {
 			outcome.Forced = &model.ForcedCreate{Past: []string{}}
 		}
@@ -823,23 +846,23 @@ func (s *server) runNearCopyGate(
 	case len(refusals) == 0:
 		check.outcome = nearCopyPassed
 		if force {
-			return nearCopyOutcome{Check: check}
+			return nearCopyOutcome{Check: check, Step: step}
 		}
 		nudge := gate.nudge()
 		if nudge != nil {
 			check.outcome = nearCopyNudged
 		}
-		return nearCopyOutcome{LikelyDuplicate: nudge, Check: check}
+		return nearCopyOutcome{LikelyDuplicate: nudge, Check: check, Step: step}
 	case !force:
 		check.outcome = nearCopyRefused
-		return nearCopyOutcome{Refuse: refusals, Check: check}
+		return nearCopyOutcome{Refuse: refusals, Check: check, Step: step}
 	}
 	check.outcome = nearCopyForced
 	past := make([]string, 0, len(refusals))
 	for _, candidate := range refusals {
 		past = append(past, candidate.Key)
 	}
-	return nearCopyOutcome{Forced: &model.ForcedCreate{Past: past}, TitleMatches: refusals, Check: check}
+	return nearCopyOutcome{Forced: &model.ForcedCreate{Past: past}, TitleMatches: refusals, Check: check, Step: step}
 }
 
 // unrecorded is the outcome of a refusal whose near_copy_checks row could not be written: a

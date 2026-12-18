@@ -480,10 +480,9 @@ func TestDecisionBlockChecksLeaveASlotForSearch(t *testing.T) {
 	// Not parallel: each check's meaning allowance runs from its start, and the steps below must
 	// finish inside it.
 	e := newHeldSearchEmbedder()
-	handler, database, _, srv := newRegisteredTestServer(t, testServerOptions{embedder: e})
+	handler, _, _, srv := newRegisteredTestServer(t, testServerOptions{embedder: e})
 	createSuggestionProject(t, handler, "FANO")
 	document := createProjectDocument(t, handler, "FANO", "plan.md", "# Plan\n\nLedger notes for the quarter.\n")
-	refreshTermStats(t, database, "FANO")
 	releaseAll := sync.OnceFunc(func() { close(e.release) })
 	blocks := []docs.AddedAskBlock{
 		{ID: "rounding", Question: "Should ledger totals round down?"},
@@ -551,7 +550,6 @@ func TestDecisionBlockChecksLeaveASlotForSearch(t *testing.T) {
 				check.BlockID, check.Suggestions)
 		}
 	}
-	awaitTermStatsRefresh(t, srv, "FANO")
 }
 
 // relatedLegQuestion is the question whose cross-project leg the two cases below follow.

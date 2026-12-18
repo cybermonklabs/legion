@@ -208,6 +208,9 @@ func loadRecallCorpus(t *testing.T, corpus recallCorpus) (*server, *store.Store,
 			}
 		}
 	}
+	// The check's keyword statement reads search_items, which no worker fills on a test server
+	// (recallNewSearch runs that statement with no drain of its own).
+	drainSearchItems(t, ctx, database)
 
 	started := time.Now()
 	refresh, err := refreshSearchTermStats(ctx, database.Pool, corpus.project)
@@ -355,7 +358,7 @@ func TestRecallOldSearchReadsWhatTheRouteWroteBeforeIt(t *testing.T) {
 
 // recallPick is the check's term selection (runRelatedCheck's stage 1): the text's rarest words.
 func recallPick(ctx context.Context, srv *server, project, text, title, exclude string) (relatedTerms, error) {
-	return srv.pickRelatedTerms(ctx, srv.deps.Store.Pool, project, text, title, relatedExclusion{issueKey: exclude}, probeUnknownTerms)
+	return srv.pickRelatedTerms(ctx, srv.deps.Store.Pool, project, text, title, relatedExclusion{issueKey: exclude}, model.Actor{}, everyProjectViewer, dropUnheldTerms)
 }
 
 // recallNewSearch runs the check's keyword statement (relatedKeywordQuery) over the picked

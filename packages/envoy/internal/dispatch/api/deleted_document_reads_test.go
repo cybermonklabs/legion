@@ -207,9 +207,6 @@ func newDeletedFixture(t *testing.T, key string) *deletedFixture {
 		subject.linkRef = "dispatch://" + refOwner + "/artifact/" + link.Slug
 		awaitLinked(t, handler, subject.ref, link.ID)
 	}
-	// The related-item checks read the project's term statistics, which no write refreshes: one
-	// pass counts every document above, so those checks list each before the delete.
-	refreshTermStatsPass(t, database, key)
 	return f
 }
 
@@ -645,8 +642,7 @@ func decisionsListed(body []byte, s deletedSubject) bool {
 }
 
 // deletedListings is how each answerListed route of deletedDocumentAnswers lists a subject, and
-// whether the fixture's subject is listed before the delete: every route lists it, the
-// related-item checks once the fixture has refreshed the term statistics they read.
+// whether the fixture's subject is listed before the delete: every route lists it.
 var deletedListings = map[string]struct {
 	listed listing
 	before bool

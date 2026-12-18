@@ -31,15 +31,12 @@ const (
 	// documentSearchWord is in the latest version of two of the project's documents, and in its
 	// issue, a comment, an ask and a message, so every arm of the keyword union answers it.
 	documentSearchWord = "zebra"
-	// documentSearchDocumentWord is in documents alone, so a probe that answers it answered from
-	// the document arm and no other.
-	documentSearchDocumentWord = "plateau"
 	// documentSearchOldWord is in one document's first version and nowhere else. Search reads
 	// only the latest version of a document, so no statement may answer it.
 	documentSearchOldWord = "quagga"
 )
 
-// documentSearchStatement is one of R1's five statements: the package's own text, the oracle it
+// documentSearchStatement is one of R1's statements: the package's own text, the oracle it
 // is held against (document_search_oracle_test.go, search_oracle_test.go), and the arguments
 // each is run with. sorted says the statement declares no order of its own, so its rows are
 // compared as a set; holds and lacks are what the rows must and must not name, which is what
@@ -47,7 +44,8 @@ const (
 // plan assertion alone reads (excludingStatements) carries no oracle and no holds: the equality
 // test runs the statements that have one. present is the search of a statement of the present,
 // which takes its keyword candidates from the bm25 read of that search (readBM25), and nil for the
-// related-item check's and the probe's.
+// related-item check's and the probe's. searchItems says the statement is the related-item check's,
+// whose keyword legs match search_items (relatedKeywordMatches) and no document_search vector.
 type documentSearchStatement struct {
 	name      string
 	statement string
@@ -59,6 +57,7 @@ type documentSearchStatement struct {
 	// sides answer over the same subject. Empty for a statement whose oracle takes its own.
 	oracleArguments []any
 	present         *searchParameters
+	searchItems     bool
 	sorted          bool
 	holds           []string
 	lacks           []string
@@ -183,16 +182,14 @@ func newDocumentSearchFixture(t *testing.T) documentSearchFixture {
 	}
 }
 
-// statements is R1's five, each with the arguments its caller passes: search's two of the present
-// with runKeywordSearch's and runMeaningSearch's, the bm25 read's answer among them
-// (presentSearchArguments), the related-item check's two with relatedSearch's, and the
-// related-terms probe with probeRelatedCandidates'. The check's two are the shape a check leaving
-// nothing out runs; the shape every write runs is excludingStatements below, which the plan
-// assertion reads beside these.
+// statements is R1's statements, each with the arguments its caller passes: search's two of the
+// present with runKeywordSearch's and runMeaningSearch's, the bm25 read's answer among them
+// (presentSearchArguments), and the related-item check's two with relatedSearch's. The check's two
+// are the shape a check leaving nothing out runs; the shape every write runs is
+// excludingStatements below, which the plan assertion reads beside these.
 func (f documentSearchFixture) statements(t *testing.T) []documentSearchStatement {
 	t.Helper()
 	word := documentSearchWord
-	probeLexemes := []string{word, documentSearchDocumentWord, documentSearchOldWord}
 	mainSearchArguments := []any{word, f.project, searchDefaultLimit, firstTerm(word), headlineOptions,
 		0, contracts.SearchKindDepth, searchFusionK}
 	// Search's own two statements bind the search bar's filters and the issues a query names by
@@ -237,6 +234,7 @@ func (f documentSearchFixture) statements(t *testing.T) []documentSearchStatemen
 			oracle:          mainRelatedKeywordQuery,
 			arguments:       slices.Concat(relatedKeyword, documentSearchSeen()),
 			oracleArguments: relatedKeyword,
+			searchItems:     true,
 			holds:           documents,
 		},
 		{
@@ -245,19 +243,8 @@ func (f documentSearchFixture) statements(t *testing.T) []documentSearchStatemen
 			oracle:          mainAt4975RelatedMeaningScopedQuery,
 			arguments:       slices.Concat(relatedMeaning, documentSearchSeen()),
 			oracleArguments: withoutViewer(searchArgumentsWithoutOrigins(slices.Concat(relatedMeaning, documentSearchSeen()))),
+			searchItems:     true,
 			holds:           documents,
-		},
-		{
-			name:      "the related-terms probe",
-			statement: relatedProbeSQL,
-			oracle:    mainRelatedProbeSQL,
-			arguments: []any{f.project, probeLexemes, "", (*string)(nil)},
-			// The probe declares no order, so its answer is a set.
-			sorted: true,
-			// Only documents hold documentSearchDocumentWord, so answering it is the document
-			// arm's own work; documentSearchOldWord is in an old version alone.
-			holds: []string{documentSearchWord, documentSearchDocumentWord},
-			lacks: []string{documentSearchOldWord},
 		},
 	}
 }
@@ -304,16 +291,18 @@ func (f documentSearchFixture) excludingStatements() []documentSearchStatement {
 	owners := []any{[]string{"issue:" + f.issueKey}}
 	return []documentSearchStatement{
 		{
-			name:      "the related-item check's keyword stage, excluding its own issue",
-			statement: relatedKeywordExcludingQuery,
-			arguments: slices.Concat(keyword, owners, documentSearchSeen()),
+			name:        "the related-item check's keyword stage, excluding its own issue",
+			statement:   relatedKeywordExcludingQuery,
+			arguments:   slices.Concat(keyword, owners, documentSearchSeen()),
+			searchItems: true,
 		},
 		{
 			// The scoped shape, as the plain pair above is: these arguments bind the fixture's
 			// project (relatedMeaningStatementFor).
-			name:      "the related-item check's meaning stage, excluding its own issue",
-			statement: relatedMeaningScopedExcludingQuery,
-			arguments: slices.Concat(meaning, owners, documentSearchSeen()),
+			name:        "the related-item check's meaning stage, excluding its own issue",
+			statement:   relatedMeaningScopedExcludingQuery,
+			arguments:   slices.Concat(meaning, owners, documentSearchSeen()),
+			searchItems: true,
 		},
 	}
 }
@@ -334,10 +323,13 @@ func (f documentSearchFixture) excludingStatements() []documentSearchStatement {
 // of its bm25 indexes, the capped count through search_items_search alone, and the statement reads
 // no search_items row but by key or word, and tests no tsquery against artifact_versions.
 //
-// The related-item check's two statements are read in both shapes, since both are statements
-// production runs: the plain pair, and the pair whose kinds CTE filters the owners the check
-// leaves out (excludingStatements), which is what every write runs. The filter wraps the arms
-// in a derived table, so it is the shape whose plan could stop reaching the index.
+// The related-item check's two statements match search_items too, through one match of its
+// vector (relatedKeywordMatches), so they are held to search_items' GIN index
+// (searchBM25CountIndex) under the same first-key condition, in place of document_search's. Each
+// is read in both shapes, since both are statements production runs: the plain pair, and the
+// pair whose kinds CTE filters the owners the check leaves out (excludingStatements), which is
+// what every write runs. The filter wraps the arms in a derived table, so it is the shape whose
+// plan could stop reaching the index.
 func TestEveryDocumentArmSearchesTheDocumentSearchIndex(t *testing.T) {
 	t.Parallel()
 	fixture := newDocumentSearchFixture(t)
@@ -345,10 +337,13 @@ func TestEveryDocumentArmSearchesTheDocumentSearchIndex(t *testing.T) {
 	for _, statement := range slices.Concat(fixture.statements(t), fixture.excludingStatements()) {
 		t.Run(statement.name, func(t *testing.T) {
 			plan := planWithoutSeqScans(t, fixture.database, statement.statement, statement.arguments...)
-			if statement.present != nil {
+			switch {
+			case statement.present != nil:
 				requirePresentSearchReads(t, context.Background(), fixture.database, statement.name, *statement.present, plan,
 					"set local enable_seqscan = off")
-			} else {
+			case statement.searchItems:
+				firstKeys.RequireIndexKeyed(t, plan, searchBM25CountIndex, statement.name, explaintest.CondRequired)
+			default:
 				firstKeys.RequireIndexKeyed(t, plan, documentSearchIndex, statement.name, explaintest.CondRequired)
 			}
 			if matched := artifactVersionsTestingATSQuery(t, plan); len(matched) > 0 {
