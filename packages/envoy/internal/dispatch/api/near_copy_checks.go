@@ -219,7 +219,11 @@ func (s *server) writeNearCopyCheck(ctx context.Context, q queryer, row nearCopy
 // its issue: that COMMIT makes the request's attempt durable, though its transaction carries no
 // attempt. A write that failed before its COMMIT landed nothing, and the attempt may run again.
 func (s *server) writeNearCopyCheckApart(ctx context.Context, row nearCopyCheckRow, check *nearCopyCheck) error {
-	tx, err := s.deps.Store.Pool.Begin(store.WithoutAttempt(ctx))
+	pool := s.deps.Store.Pool
+	if s.nearCopyRecordPool != nil {
+		pool = s.nearCopyRecordPool
+	}
+	tx, err := pool.Begin(store.WithoutAttempt(ctx))
 	if err != nil {
 		return fmt.Errorf("begin the near_copy_checks row %s: %w", row.id, err)
 	}

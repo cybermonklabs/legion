@@ -234,9 +234,7 @@ func TestAConflictRunsAgainOnlyWhileNothingIsDurable(t *testing.T) {
 		})
 	}
 	// A refusal's row whose write timed out before its COMMIT landed nothing, so the create's own
-	// conflict runs it again, and the second attempt's refusal is the one row the gate keeps. The
-	// row's COMMIT without an answer, which makes the attempt durable, is
-	// TestNearCopyChecksARefusalRowWhoseCommitHadNoAnswerMakesTheAttemptDurable's.
+	// conflict runs it again, and the second attempt's refusal is the one row the gate keeps.
 	t.Run("near-copy refusal record that failed before its commit", func(t *testing.T) {
 		fake := clocktest.New(fakeClockEpoch)
 		handler, database, _, served := newRegisteredTestServer(t, testServerOptions{testHooks: true, clock: fake, duplicateBound: nearCopyVerdictBound(t)})
@@ -278,6 +276,26 @@ func TestAConflictRunsAgainOnlyWhileNothingIsDurable(t *testing.T) {
 		}
 		if refused != 1 {
 			t.Fatalf("near_copy_checks holds %d refused rows, want the second attempt's one", refused)
+		}
+	})
+	// A refusal's row whose COMMIT got no answer may have landed, so the create's own conflict
+	// ends the request: one attempt, durable for that COMMIT, answered with the handler's error.
+	t.Run("near-copy refusal record whose commit had no answer", func(t *testing.T) {
+		handler, database, _, served := newRegisteredTestServer(t, testServerOptions{testHooks: true, duplicateBound: nearCopyVerdictBound(t)})
+		served.writeAttemptDelay = func() time.Duration { return 0 }
+		createDuplicateTestProject(t, handler, "TEST")
+		body := map[string]any{"project": "TEST", "title": "Astrolabe calibration drifts after a reseat", "spec": duplicateSpecAstrolabe}
+		requireCreatedIssue(t, createIssueRequest(t, handler, body))
+		served.nearCopyRecordPool = storetest.CutAfterCommit(t, database)
+		const path = "/api/v1/issues"
+		before := len(readTestAttempts(t, handler, http.MethodPost, path))
+		id := armTestConflict(t, handler, http.MethodPost, path, "40001", 1, store.BeforeFirstWrite, 1, "")
+		response := createIssueRequest(t, handler, body)
+		trace := readTestAttempts(t, handler, http.MethodPost, path)[before:]
+		if response.Code != http.StatusInternalServerError || len(trace) != 1 || trace[0].CaseID != id || trace[0].SQLState != "40001" ||
+			!slices.ContainsFunc(trace[0].DurableReasons, func(reason string) bool { return strings.Contains(reason, "COMMIT had no answer") }) {
+			t.Fatalf("a refusal record whose COMMIT had no answer must stop the retry: %d %s, trace %+v",
+				response.Code, response.Body.String(), trace)
 		}
 	})
 }
