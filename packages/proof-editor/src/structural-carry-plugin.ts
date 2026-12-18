@@ -691,7 +691,7 @@ function anchorAt(target: Y.XmlElement, offset: number): Anchor | undefined {
     if (child.deleted || !(child.content instanceof Y.ContentType)) continue;
     const type = child.content.type;
     if (type instanceof Y.XmlText) {
-      if (left < type.length) return characterAt(type, left);
+      if (left < type.length) return textAnchorAt(type, left);
       left -= type.length;
     } else if (type instanceof Y.XmlElement) {
       if (left === 0) return { client: child.id.client, clock: child.id.clock };
@@ -702,7 +702,7 @@ function anchorAt(target: Y.XmlElement, offset: number): Anchor | undefined {
 }
 
 /** The id of the visible character `index` UTF-16 code units into `text`. */
-function characterAt(text: Y.XmlText, index: number): Anchor | undefined {
+function textAnchorAt(text: Y.XmlText, index: number): Anchor | undefined {
   let left = index;
   for (let item = text._start; item !== null; item = item.right) {
     if (item.deleted || !item.countable) continue;
