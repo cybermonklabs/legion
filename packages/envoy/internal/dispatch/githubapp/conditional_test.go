@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"log/slog"
 	"maps"
 	"net/http"
 	"slices"
@@ -17,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/githubtest"
+	"github.com/sjawhar/envoy/internal/logtest"
 )
 
 // etagGitHub is a GitHub that mints a token for any installation, and answers every other GET with
@@ -32,6 +34,9 @@ type etagGitHub struct {
 	noETag bool
 	// padding is how many bytes each answer is padded with, so a test can size what is kept.
 	padding int
+	// version, where above 0, is named in each answer's body, so a test changes GitHub's answer,
+	// and with it the answer's ETag, by changing it.
+	version int
 	// remaining, where above 0, is the core budget the next answer names in its X-RateLimit-*
 	// headers, 304s included, as GitHub names it: one fewer at each answer, under reset.
 	remaining int
@@ -80,15 +85,22 @@ func installationOfToken(r *http.Request) string {
 }
 
 // answer answers body under its ETag, which hashes the installation that asked beside the body.
+// Its 304 carries what GitHub's carries (ETag, Cache-Control, Date, Last-Modified, Vary and the
+// X-RateLimit-* fields where it names them) and no Link, which only its 200 carries.
 func (f *etagGitHub) answer(w http.ResponseWriter, r *http.Request, body string) {
 	installation := installationOfToken(r)
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.version > 0 {
+		body = fmt.Sprintf(`{"version":%d,"answer":%s}`, f.version, body)
+	}
 	body += strings.Repeat(" ", f.padding)
 	digest := sha256.Sum256([]byte(installation + "\n" + body))
 	etag := `"` + hex.EncodeToString(digest[:8]) + `"`
 	request := etagRequest{ifNoneMatch: r.Header.Get("If-None-Match"), status: http.StatusOK}
-	w.Header().Set("Link", `<`+r.URL.RequestURI()+`&page=2>; rel="next"`)
+	w.Header().Set("Cache-Control", "private, max-age=60, s-maxage=60")
+	w.Header().Set("Last-Modified", "Mon, 30 Nov 2026 00:00:00 GMT")
+	w.Header().Set("Vary", "Accept, Authorization, Cookie, X-GitHub-OTP")
 	if f.remaining > 0 {
 		w.Header().Set("X-RateLimit-Resource", "core")
 		w.Header().Set("X-RateLimit-Limit", "5000")
@@ -109,6 +121,7 @@ func (f *etagGitHub) answer(w http.ResponseWriter, r *http.Request, body string)
 		w.WriteHeader(http.StatusNotModified)
 		return
 	}
+	w.Header().Set("Link", `<`+r.URL.RequestURI()+`&page=2>; rel="next"`)
 	_, _ = fmt.Fprint(w, body)
 }
 
@@ -182,8 +195,43 @@ func TestARepeatedGetSendsTheETagOfItsLastAnswer(t *testing.T) {
 	}
 }
 
+// A 200 to a conditional read replaces the answer kept before it. GitHub's answer changes between
+// the first read and the second, so the second sends the first's ETag and is answered 200 under a
+// new ETag with a new body; the third sends that new ETag, not the first's, is answered 304, and
+// gives the second's body.
+func TestAChangedAnswerReplacesTheKeptOne(t *testing.T) {
+	t.Parallel()
+	const path = "/repos/acme/widgets/pulls/7"
+	client, github := newETagGitHub(t)
+	answerVersion := func(version int) {
+		github.mu.Lock()
+		github.version = version
+		github.mu.Unlock()
+	}
+	answerVersion(1)
+	first, _ := read(t, client, 1, path)
+	answerVersion(2)
+	second, _ := read(t, client, 1, path)
+	third, _ := read(t, client, 1, path)
+	seen := github.requests()
+	if len(seen) != 3 {
+		t.Fatalf("GitHub was sent %d reads, want 3: %+v", len(seen), seen)
+	}
+	if seen[0].ifNoneMatch != "" || seen[1].ifNoneMatch != seen[0].etag || seen[1].status != http.StatusOK || seen[1].etag == seen[0].etag {
+		t.Fatalf("GitHub was sent %+v, want the first read with no If-None-Match and the second with the first's ETag, answered 200 under a new ETag", seen)
+	}
+	if seen[2].ifNoneMatch != seen[1].etag || seen[2].status != http.StatusNotModified {
+		t.Fatalf("the third read sent If-None-Match %q and was answered %d, want the second answer's ETag %s, not the first's %s, answered 304",
+			seen[2].ifNoneMatch, seen[2].status, seen[1].etag, seen[0].etag)
+	}
+	if string(second) == string(first) || string(third) != string(second) {
+		t.Fatalf("the reads gave %q, %q and %q, want the third to give the second's body, which is not the first's", first, second, third)
+	}
+}
+
 // A 304 gives the caller the answer kept from the last 200, as that 200 was: status 200, its body
-// and its headers.
+// and its headers. GitHub's 304 carries no Link and no Content-Type, so both come back from the
+// kept answer.
 func TestANotModifiedAnswerGivesTheKeptAnswer(t *testing.T) {
 	t.Parallel()
 	client, github := newETagGitHub(t)
@@ -220,10 +268,14 @@ func TestAnAnswerWithNoETagIsNotKept(t *testing.T) {
 }
 
 // The architecture import's branch read (Ref) of a branch that has not moved is answered 304 the
-// second time, and answers the head both times.
+// second time, and answers the head both times, and the client logs that 304 in its count of
+// them (`github conditional reads`, not_modified). Not parallel: it replaces the process's
+// default logger to read that line.
 func TestAnUnchangedBranchReadIsANotModified(t *testing.T) {
-	t.Parallel()
-	client, github := newETagGitHub(t)
+	var logs logtest.Buffer
+	logtest.SetDefault(t, slog.NewJSONHandler(&logs, nil))
+	reads := newConditionalReads(conditionalReadsBytes)
+	client, github := newETagGitHub(t, WithConditionalReads(reads))
 	token, err := client.Token(context.Background(), 1)
 	if err != nil {
 		t.Fatalf("mint a token: %v", err)
@@ -233,11 +285,25 @@ func TestAnUnchangedBranchReadIsANotModified(t *testing.T) {
 		if err != nil || sha != mainCommit {
 			t.Fatalf("branch read %d answered %q, %v; want %q", i+1, sha, err, mainCommit)
 		}
+		// The store logs at most once a minute (note): its last line is moved back by that minute,
+		// as if it had passed between the two reads, so the line the 304 changes is written at once.
+		reads.mu.Lock()
+		reads.logged = reads.logged.Add(-conditionalReadsLogEvery)
+		reads.mu.Unlock()
 	}
-	ok, notModified := answers(github.requests())
-	t.Logf("GitHub's answers to two reads of an unchanged branch: %d 200, %d 304", ok, notModified)
-	if ok != 1 || notModified != 1 {
-		t.Fatalf("GitHub answered two reads of an unchanged branch %d times 200 and %d times 304, want once each", ok, notModified)
+	notModified := -1.0
+	for _, line := range logtest.JSONLines(t, logs.String()) {
+		if line["msg"] == "github conditional reads" {
+			notModified, _ = line["not_modified"].(float64)
+		}
+	}
+	ok, answered := answers(github.requests())
+	t.Logf("GitHub's answers to two reads of an unchanged branch: %d 200, %d 304; the client's last line logged not_modified=%v", ok, answered, notModified)
+	if ok != 1 || answered != 1 {
+		t.Fatalf("GitHub answered two reads of an unchanged branch %d times 200 and %d times 304, want once each", ok, answered)
+	}
+	if notModified != 1 {
+		t.Fatalf("the client's last `github conditional reads` line logged not_modified=%v, want 1: %s", notModified, logs.Lines("github conditional reads"))
 	}
 }
 

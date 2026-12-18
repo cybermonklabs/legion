@@ -3,13 +3,16 @@ package delivery
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"net/http"
+	"slices"
 	"strconv"
 	"sync"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/logtest"
 )
 
 // storedJobsGitHub answers a deploy workflow whose run listing holds runs, and the jobs listing of
@@ -177,24 +180,60 @@ func requireStoredJob(t *testing.T, ctx context.Context, pool *store.Pool, run i
 
 // A pass reads no jobs of a completed run whose jobs it stored after the run ended: the first pass
 // reads the jobs of each of three completed runs, finished every one, and the next pass, whose
-// listing holds the same three runs, reads none of them again.
+// listing holds the same three runs, reads none of them again. Each pass's jobs line counts the
+// runs it read and the runs it skipped.
 func TestAPassReadsNoJobsOfACompletedRunWhoseJobsAreStored(t *testing.T) {
-	t.Parallel()
+	// Not parallel: it reads the pass's jobs line through the default logger (logtest.SetDefault),
+	// which the reconcile logs to.
 	pool, ctx := deliveryTestPool(t)
 	seedDeliverySettings(t, ctx, pool)
 	github := newStoredJobsGitHub(t, 940, 941, 942)
 	reconcile := NewReconcile(pool, github.fake.newTestClient(), events.NewBroker(), NewAttributor())
+	var records logtest.Recorder
+	logtest.SetDefault(t, &records)
 
 	reconcile.runOnce(ctx)
 	if got := github.requests(); got != 3 {
 		t.Fatalf("the first pass read jobs %d times, want once for each of the 3 completed runs", got)
 	}
+	requireJobsLines(t, &records, jobsLine{read: 3, skipped: 0})
 	before := github.requests()
 	reconcile.runOnce(ctx)
 	read := github.requests() - before
 	t.Logf("jobs requests of one pass over 3 completed runs whose jobs are stored: %d", read)
 	if read != 0 {
 		t.Fatalf("the pass after the jobs were stored read jobs %d times, want none", read)
+	}
+	requireJobsLines(t, &records, jobsLine{read: 3, skipped: 0}, jobsLine{read: 0, skipped: 3})
+}
+
+// jobsLine is one pass's jobs line: its jobs_read and jobs_skipped.
+type jobsLine struct {
+	read, skipped int64
+}
+
+// requireJobsLines fails t unless the jobs lines records holds are want, one a pass, in order.
+func requireJobsLines(t *testing.T, records *logtest.Recorder, want ...jobsLine) {
+	t.Helper()
+	var got []jobsLine
+	for _, record := range records.Records() {
+		if record.Message != "dispatch delivery: reconcile workflow run jobs" {
+			continue
+		}
+		var line jobsLine
+		record.Attrs(func(attr slog.Attr) bool {
+			switch attr.Key {
+			case "jobs_read":
+				line.read = attr.Value.Int64()
+			case "jobs_skipped":
+				line.skipped = attr.Value.Int64()
+			}
+			return true
+		})
+		got = append(got, line)
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("the passes' jobs lines (jobs_read, jobs_skipped) = %v, want %v", got, want)
 	}
 }
 
