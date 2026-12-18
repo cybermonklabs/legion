@@ -341,7 +341,7 @@ func TestARestrictedMembersReadsNameNoSessionThatHoldsAPrivateProjectsRole(t *te
 	}
 	states := func(reader string) []string {
 		t.Helper()
-		return decodeBody[statesAnswer](t, read("/api/v2/agents/states?id=priv-held-session&id=test-held-session", reader)).sessionIDs()
+		return decodeBody[statesAnswer](t, read("/api/v2/agents/states?role=legion-priv-priv-1-reviewer&id=test-held-session", reader)).sessionIDs()
 	}
 	reach := func(reader string) model.IssueRouteReach {
 		t.Helper()
