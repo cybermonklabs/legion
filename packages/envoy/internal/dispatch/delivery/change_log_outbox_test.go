@@ -189,7 +189,7 @@ func intakeWrites() []intakeWrite {
 				}
 			},
 			write: func(ctx context.Context, pool *store.Pool) error {
-				return UpsertRunJobs(ctx, pool, "acme/widgets", 9103, []DeliveryRunJob{{Repo: "acme/widgets", RunID: 9103, Name: "lint", StartedAt: &started}}, false)
+				return UpsertRunJobs(ctx, pool, "acme/widgets", 9103, nil, []DeliveryRunJob{{Repo: "acme/widgets", RunID: 9103, Name: "lint", StartedAt: &started}}, false)
 			},
 			kind: ChangeKindRunJob, repo: "acme/widgets", ref: "9103",
 		},

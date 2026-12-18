@@ -124,7 +124,7 @@ func claimSites() []claimSite {
 				}}
 				return claimSiteCall{
 					run: func(ctx context.Context, pool *store.Pool) error {
-						return UpsertRunJobs(ctx, pool, "acme/widgets", 4103, jobs, true)
+						return UpsertRunJobs(ctx, pool, "acme/widgets", 4103, nil, jobs, true)
 					},
 					wrote: func(t *testing.T) bool {
 						return claimSiteCount(t, pool, `select count(*) from delivery_run_jobs where repo = 'acme/widgets' and run_id = 4103`) == 1
