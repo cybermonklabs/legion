@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -20,7 +21,9 @@ import (
 //   - A rewritten ask's comes from its newest ask.edited, where that edit is a rewrite; an edit
 //     after the rewrite that is no rewrite of its own leaves the wording the agent's again, and
 //     the ask carries no rewrite. Its original is the wording the edit replaced, or, for a refine,
-//     the wording before the run's first rewrite, which the refine's record holds.
+//     the wording before the run's first rewrite, which the refine's record holds. Its
+//     instructions are the edit's reason, and its reason the sentences of the rules it kept
+//     against them (keptSentences).
 //   - A person's Rewrite that runs, or failed after the wording was last written, reads from
 //     ask_rewrites: rewriting until its run stopped (stoppedRun), failed after.
 
@@ -247,6 +250,7 @@ func (row askRewriteRow) textRewrite(bound time.Duration) (*model.TextRewrite, e
 			}
 			rewritten = &model.TextRewrite{
 				State: model.RewriteRewritten, By: record.By, At: row.editedAt.UTC(), Instructions: record.Reason,
+				Reason:   keptSentences(record.Kept),
 				Original: model.TextWording{Body: previous.Question, Options: previous.Options, Multiple: previous.Multiple},
 			}
 			if record.Original != nil {
@@ -273,4 +277,17 @@ func (row askRewriteRow) textRewrite(bound time.Duration) (*model.TextRewrite, e
 		return &run, nil
 	}
 	return rewritten, nil
+}
+
+// keptSentences is the sentence of each rule of what a rewrite keeps that kept names, in its
+// order and joined by a space (reviewer.Keep.Sentence), "" for none; a name of no rule tells
+// nothing.
+func keptSentences(kept []string) string {
+	sentences := make([]string, 0, len(kept))
+	for _, name := range kept {
+		if sentence := reviewer.Keep(name).Sentence(); sentence != "" {
+			sentences = append(sentences, sentence)
+		}
+	}
+	return strings.Join(sentences, " ")
 }

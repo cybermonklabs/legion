@@ -2,8 +2,10 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -216,5 +218,57 @@ func TestAnInstructionToBreakWhatARewriteKeepsFailsWithThatRule(t *testing.T) {
 	}
 	if read := rewriteOf(t, rig.handler, "/api/v1/asks/"+plain, "alice", plain); read == nil || read.Reason != today || read.Instructions != "" {
 		t.Fatalf("the plain ask's read carries rewrite %+v, want today's reason and no instructions", read)
+	}
+}
+
+// keptAgainst is the stand-in's rewrite of rewriteQuestion that keeps what a rewrite keeps and
+// names kept, the rules an instruction asked it to change and it kept.
+func keptAgainst(t *testing.T, kept ...string) string {
+	t.Helper()
+	encoded, err := json.Marshal(map[string]any{
+		"body": rewriteBody, "multiple": false, "kept": kept,
+		"options": []map[string]string{option("Ship it", "Release it today, with the failing test."), option("Do not file", "Wait until the test passes.")},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(encoded)
+}
+
+// A run whose instructions ask for a change a rewrite does not make, and whose rewrite keeps what
+// it keeps and says so, is applied, and its rewrite says which rule it kept: its ask.edited names
+// the rule, and every ask read gives the rule's sentence as the written rewrite's reason, which
+// the card shows after Rewritten. A name of no rule is dropped, and a run with no instructions
+// names no rule whatever its reply says.
+func TestARewriteThatKeptWhatAnInstructionAskedSaysWhichRule(t *testing.T) {
+	t.Parallel()
+	const instructions = "Rename the option Ship it to Ship now."
+	rig := newRewriteRig(t, []string{"steer"},
+		modeltest.Rule{Contains: rewriteMarker, Reply: modeltest.Reply{Text: keptAgainst(t, "option_labels", "no_such_rule")}})
+
+	instructed := rig.ask(rewriteQuestion)
+	if response := rig.rewriteWith(instructed, map[string]any{"instructions": instructions}); response.Code != http.StatusAccepted {
+		t.Fatalf("the Rewrite with instructions: %d %s, want 202", response.Code, response.Body.String())
+	}
+	rig.waitRewrite(instructed, model.RewriteRewritten)
+	if edit := rig.rewriteEdit(instructed); edit.Rewrite == nil || !slices.Equal(edit.Rewrite.Kept, []string{"option_labels"}) {
+		t.Fatalf("the applied rewrite's ask.edited is %+v, want it to name option_labels alone", edit.Rewrite)
+	}
+	if read := rewriteOf(t, rig.handler, "/api/v1/asks/"+instructed, "alice", instructed); read == nil || read.State != model.RewriteRewritten ||
+		read.Reason != reviewer.KeepOptionLabels.Sentence() || read.Instructions != instructions {
+		t.Fatalf("the ask's read carries rewrite %+v, want rewritten with the option_labels rule's sentence as its reason", read)
+	}
+	if labels := rig.options(instructed); len(labels) != 2 || labels[0].Label != "Ship it" {
+		t.Fatalf("the ask's options after the rewrite = %+v, want the label Ship it kept", labels)
+	}
+
+	plain := rig.ask(rewriteQuestion)
+	rig.rewrite(plain)
+	rig.waitRewrite(plain, model.RewriteRewritten)
+	if edit := rig.rewriteEdit(plain); edit.Rewrite == nil || edit.Rewrite.Kept != nil {
+		t.Fatalf("the rewrite with no instructions has ask.edited %+v, want no rule named", edit.Rewrite)
+	}
+	if read := rewriteOf(t, rig.handler, "/api/v1/asks/"+plain, "alice", plain); read == nil || read.Reason != "" {
+		t.Fatalf("the plain ask's read carries rewrite %+v, want no reason", read)
 	}
 }

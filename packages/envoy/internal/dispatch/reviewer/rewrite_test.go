@@ -186,8 +186,8 @@ func TestARewriteOfEachKindRunsUnderTheStrictSubset(t *testing.T) {
 					t.Fatal(err)
 				}
 				format := body.ResponseFormat.JSONSchema
-				if format.Strict == nil || !*format.Strict || !jsonEqual(t, format.Schema, rewriteSchema(kind)) {
-					t.Errorf("the request's response format is strict %v with %s, want strict true with %s", format.Strict, format.Schema, rewriteSchema(kind))
+				if format.Strict == nil || !*format.Strict || !jsonEqual(t, format.Schema, rewriteSchema(kind, false)) {
+					t.Errorf("the request's response format is strict %v with %s, want strict true with %s", format.Strict, format.Schema, rewriteSchema(kind, false))
 				}
 			})
 		}
