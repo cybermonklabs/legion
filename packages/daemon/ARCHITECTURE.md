@@ -74,7 +74,7 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
   Dispatch judges every status write on a child (`DISPATCH_PARENT_STATUS_RULE`): it takes from an agent session only the managing architect's `todo` from triage, so the daemon acts on each write on a child it hears.
   A person's move or the daemon's own status write takes effect, and can take a running tree out of the workflow.
   Enable `DISPATCH_PARENT_STATUS_RULE` before moving a project to this engine: without it, closing a parent can leave open children unable to start.
-  Dispatch's one-time boot repair unlinks each open issue from its `done` parent and moves each not-started ancestor of an issue in work to `in_progress`.
+  Enable it only with the Dispatch release that replaces the rule's boot repair (#9762): the repair this release carries unlinks each open issue from its `done` parent, and this engine admits each child it unlinks as a root of its own.
 
 - When a tree root leaves the workflow, `treerule.RootLeave` decides whether the leave suspends the tree and queues its close (`internal/treerule/leave.go`).
 

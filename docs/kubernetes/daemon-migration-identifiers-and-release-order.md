@@ -19,5 +19,5 @@ the way back of `0058_catch_up_cursor`, the last paragraph of its header, sets t
 
 Before a project moves to the release that deletes linger and child promotion, its Dispatch must serve with `DISPATCH_PARENT_STATUS_RULE=on`.
 Without that rule, a closed root can leave open children under it that never run, and Dispatch does not judge an agent's status write on a child.
-Enable the rule in the project-wide deployment change.
-Its one-time boot repair unlinks each open issue from its `done` parent and moves each not-started ancestor of an issue in work to `in_progress`, so no open child waits under a closed parent.
+Enable the rule in the project-wide deployment change, and only once the Dispatch release that replaces the rule's boot repair ([#9762](https://github.com/cybermonklabs/legion/pull/9762)) is deployed.
+The boot repair this release still carries unlinks each open issue from its `done` parent and moves each not-started ancestor of an issue in work to `in_progress`: each child it unlinks stands as a root of its own, which this engine admits as one, so the repair promotes the children it unlinks, which R41 forbids.
