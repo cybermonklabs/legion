@@ -129,6 +129,17 @@ func TestWindowReconcilePassReadsEachUnreadFactAgain(t *testing.T) {
 			func(fake *windowTestGitHub, _ *windowTestCI) {
 				fake.nodeRefused = map[int]string{19: "mergeable"}
 			}), failing: []int{19}},
+		// GitHub refuses #19 at its alias, as a whole and with no NOT_FOUND: a failed read, not an
+		// answer that no such pull request exists.
+		row{windowUnreadWay: beside(21, "a direct read's pull request beside one in its batch GitHub refuses whole",
+			func(t *testing.T, r *WindowReconcile, fake *windowTestGitHub, _ *windowTestCI) {
+				seedWindowHead(t, t.Context(), r.pool, "acme/widgets", 19, "main")
+				recordWindowApproval(t, r, "bob", 19, 19)
+				fake.direct[19] = windowTestPull(19, "main")
+			},
+			func(fake *windowTestGitHub, _ *windowTestCI) {
+				fake.nodeRefused = map[int]string{19: "."}
+			}), failing: []int{19}},
 		// #121 is the second batch's: the twenty retained pull requests before it fill the first.
 		row{windowUnreadWay: beside(121, "a direct read's pull request in the batch after one GitHub refuses whole",
 			func(t *testing.T, r *WindowReconcile, fake *windowTestGitHub, _ *windowTestCI) {

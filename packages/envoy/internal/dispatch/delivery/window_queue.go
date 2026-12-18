@@ -213,7 +213,8 @@ func (r *WindowReconcile) readQueue(ctx context.Context, repo windowRepo, cost *
 	}
 	// The rows no entry names: out of the queue when every entry named its pull request, each move
 	// recorded before the read answered; when one entry did not, each row held as queued has its
-	// queue place unread, with that answer as its cause, and every move stays unanswered.
+	// queue place unread, with that answer as its cause, but for a row whose move waits for a later
+	// read, which names no cause, and every move stays unanswered.
 	others, args := `update pull_request_window_facts set queued = false, queue_head = '',
 			queue_request = null, queue_retry_at = null, `+unreadSet("'{}'", "$3", "null")+`
 		where repo = $1 and not (number = any($2::integer[]))
@@ -223,9 +224,10 @@ func (r *WindowReconcile) readQueue(ctx context.Context, repo windowRepo, cost *
 	if !everyPull {
 		others, args = `update pull_request_window_facts set `+unreadSet("$3", "'{}'", "$4")+`
 			where repo = $1 and not (number = any($2::integer[])) and queued
+				and (queue_request is null or queue_request <= $7)
 				and (not (unread && $3::text[]) or unread_causes->>$5 is distinct from $6)`,
 			[]any{repo.full, numbers, windowNames(mergewindow.UnreadQueue), windowCauses(windowQueueEntryUnnamed, mergewindow.UnreadQueue),
-				mergewindow.UnreadQueue, windowQueueEntryUnnamed}
+				mergewindow.UnreadQueue, windowQueueEntryUnnamed, answered}
 	}
 	if _, err := tx.Exec(ctx, others, args...); err != nil {
 		return read, err
@@ -240,7 +242,8 @@ func (r *WindowReconcile) readQueue(ctx context.Context, repo windowRepo, cost *
 		}
 	} else {
 		rows, err := tx.Query(ctx, `
-			select number from pull_request_window_facts where repo = $1 and not (number = any($2::integer[])) and queued`, repo.full, numbers)
+			select number from pull_request_window_facts where repo = $1 and not (number = any($2::integer[])) and queued
+				and (queue_request is null or queue_request <= $3)`, repo.full, numbers, answered)
 		if err != nil {
 			return read, err
 		}

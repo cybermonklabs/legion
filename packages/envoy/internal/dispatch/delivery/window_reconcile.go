@@ -1768,14 +1768,13 @@ func (r *WindowReconcile) writePull(ctx context.Context, repo windowRepo, p wind
 // head other than this read's leaves the row and the facts apart, which the window reads as a
 // state it has not read whole, never as a verdict.
 func (r *WindowReconcile) headRow(ctx context.Context, repo windowRepo, p windowGitHubPull, open, wrote bool, cost *windowPassCost) error {
-	var differs, linkOwed, stateUnread bool
+	var differs, linkOwed bool
 	err := r.pool.QueryRow(ctx, `
 		select h.head_sha <> $3 or h.head_ref <> $4 or h.base_ref <> $5,
-			exists (select from pull_request_link_reads l where l.repo = lower($1) and l.number = $2),
-			exists (select from pull_request_window_facts f where f.repo = $1 and f.number = $2 and $6 = any(f.unread))
+			exists (select from pull_request_link_reads l where l.repo = lower($1) and l.number = $2)
 		from pull_request_heads h
 		where lower(h.repo) = lower($1) and h.number = $2 and h.state = 'open'
-		limit 1`, repo.full, p.Number, p.Head, p.HeadRef, p.BaseRef, mergewindow.UnreadState).Scan(&differs, &linkOwed, &stateUnread)
+		limit 1`, repo.full, p.Number, p.Head, p.HeadRef, p.BaseRef).Scan(&differs, &linkOwed)
 	// An open row is stored: past the switch below, this read disagrees with it, so the read of
 	// the pull request that follows repairs it rather than writing the pull request's first row.
 	stored := err == nil
@@ -1788,12 +1787,7 @@ func (r *WindowReconcile) headRow(ctx context.Context, repo windowRepo, p window
 		return err
 	case !wrote || linkOwed:
 		return nil
-	case open && (p.Head == "" || p.HeadRef == "" || p.BaseRef == ""):
-		return nil
-	case open && !differs:
-		if stateUnread {
-			return r.answerState(ctx, repo, p.Number)
-		}
+	case open && (!differs || p.Head == "" || p.HeadRef == "" || p.BaseRef == ""):
 		return nil
 	}
 	started, err := r.windowClock(ctx)
@@ -1872,10 +1866,9 @@ func (r *WindowReconcile) headRow(ctx context.Context, repo windowRepo, p window
 }
 
 // answerState takes the state of #number's facts, and its reason, from unread, where a read of
-// it wrote its facts and its open head row agrees with that read or was repaired since: no failed
-// repair keeps the state unread then (writePull leaves the state to headRow while no open head
-// row holds the read's head). It leaves updated_at as it is: the write is no read of the pull
-// request.
+// it wrote its facts and a repair of its open head row succeeded since: no failed repair keeps the
+// state unread then (writePull leaves the state to headRow while no open head row holds the read's
+// head). It leaves updated_at as it is: the write is no read of the pull request.
 func (r *WindowReconcile) answerState(ctx context.Context, repo windowRepo, number int) error {
 	_, err := r.pool.Exec(ctx, `
 		update pull_request_window_facts set `+unreadSet("'{}'", "$3", "null")+`
@@ -2283,9 +2276,10 @@ func nextWindowCursor(cursor *string, page windowPage) (*string, error) {
 // a pull request of the list, at any depth, a node GitHub answered null for it included, keeps
 // GitHub's answer as the node's Refused, and readOpen takes the node as no read of it. A direct
 // read's null pull request stays nil, with GitHub's answer for it kept, and readDirect marks it
-// unread; so does one GitHub refused any other part of, at any depth, whose refusal is also kept
-// as a failure of the read. Any other error, one that names no pull request of the read, refuses
-// the read.
+// unread, with the refusal kept as a failure of the read unless GitHub answered that no such pull
+// request exists (NOT_FOUND); so does one GitHub refused any other part of, at any depth, whose
+// refusal is always a failure of the read. Any other error, one that names no pull request of the
+// read, refuses the read.
 func acceptWindowErrors(dest any, errs []windowGraphQLError) error {
 	for _, e := range errs {
 		// part is the field the path names at i, "" where it names none.
@@ -2331,7 +2325,13 @@ func acceptWindowErrors(dest any, errs []windowGraphQLError) error {
 				continue
 			case pull != nil && (refused == "stack" || refused == "approvalCheck"):
 			case len(e.Path) == 2 && pull == nil:
-				data.Repository.refuse(alias, e.answer(), nil)
+				// GitHub's answer that no such pull request exists is an answer; any other
+				// refusal of the whole pull request is a failure of the read.
+				var failure error
+				if e.Type != "NOT_FOUND" {
+					failure = windowGraphQLRefusal(e)
+				}
+				data.Repository.refuse(alias, e.answer(), failure)
 				continue
 			case named:
 				data.Repository.refuse(alias, e.answer(), windowGraphQLRefusal(e))

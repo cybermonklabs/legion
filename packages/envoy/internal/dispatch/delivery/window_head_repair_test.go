@@ -699,8 +699,12 @@ func testWindowHeadRepairReasons(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if versions.RowsAffected() == 0 {
+		switch n := versions.RowsAffected(); {
+		case n == 0:
 			t.Fatal("the second pass committed no version of #44's facts, so the row saw none")
+		case n > 1:
+			// The pass's own write keeps the reason; the same refusal again writes nothing more.
+			t.Errorf("the second pass committed %d versions of #44's facts, want one: the same refusal wrote its mark again", n)
 		}
 	})
 	t.Run("a refused head repair's reason stands while an issue link owes the row a read", func(t *testing.T) {

@@ -451,58 +451,82 @@ func TestWindowReconcileRecordsAndLogsEachUnreadCause(t *testing.T) {
 			t.Errorf("readiness at the pushed head = %+v, names head-7's read reason", ready)
 		}
 	})
-	t.Run("a push takes out the approval check's reason of the head it leaves", func(t *testing.T) {
-		t.Parallel()
-		way := windowApprovalCheckElsewhereWay()
-		r, _, _, _ := way.start(t)
-		way.leave(t, r)
-		if cause := storedUnreadCause(t, r, 7, mergewindow.UnreadApprovalCheck); cause == nil {
-			t.Fatal("#7's approval check holds no reason before the push")
-		}
-		recordWindowPayload(t, t.Context(), r.pool, map[string]any{
-			"kind": "pr", "action": "synchronize", "number": "7", "head_sha": "head-7b", "base_ref": "main",
-		})
-		if err := UpsertPullRequestHead(t.Context(), r.pool, nil, PullRequestHead{
-			Repo: "acme/widgets", Number: 7, HeadSHA: "head-7b", HeadRef: "branch-7", BaseRef: "main", State: "open",
-		}); err != nil {
-			t.Fatal(err)
-		}
-		if cause := storedUnreadCause(t, r, 7, mergewindow.UnreadApprovalCheck); cause != nil {
-			t.Errorf("the push kept the reason of head-7's approval check: %q", *cause)
-		}
-		if facts := windowOpenFactsOf(t, r, 7); !slices.Contains(facts.Unread, mergewindow.UnreadApprovalCheck) || facts.UnreadCauses[mergewindow.UnreadApprovalCheck] != "" {
-			t.Errorf("#7 at head-7b = %+v, want its approval check unread with no reason", facts)
-		}
-	})
-	t.Run("a queue move a later read leaves waiting names no earlier failure", func(t *testing.T) {
-		t.Parallel()
-		way := windowQueueRefusedWay()
-		r, fake, _, _ := way.start(t)
-		way.leave(t, r)
-		if cause := storedUnreadCause(t, r, 25, mergewindow.UnreadQueue); cause == nil {
-			t.Fatal("#25's queue place holds no reason after the refused read")
-		}
-		fake.mu.Lock()
-		fake.queueRefused = false
-		// A move an event records once the read has begun waits for the next read.
-		fake.beforeQueue = sync.OnceFunc(func() {
-			if _, err := RecordWindowEnvelope(context.Background(), r.pool, []string{"acme/widgets"},
-				`{"kind":"pr","action":"dequeued","repo":"acme/widgets","number":"25","head_sha":"head-25","base_ref":"main"}`); err != nil {
-				t.Error(err)
+	for _, moved := range []struct {
+		way  windowUnreadWay
+		fact string
+	}{
+		{windowApprovalCheckElsewhereWay(), mergewindow.UnreadApprovalCheck},
+		{windowStackRefusedWay(), mergewindow.UnreadStack},
+	} {
+		t.Run("a push takes out the "+moved.fact+" reason of the head it leaves, and an event at that head keeps it", func(t *testing.T) {
+			t.Parallel()
+			r, _, _, _ := moved.way.start(t)
+			moved.way.leave(t, r)
+			n := moved.way.number
+			before := storedUnreadCause(t, r, n, moved.fact)
+			if before == nil {
+				t.Fatalf("#%d's %s holds no reason before the push", n, moved.fact)
+			}
+			recordWindowPayload(t, t.Context(), r.pool, map[string]any{
+				"kind": "pr", "action": "labeled", "number": strconv.Itoa(n), "head_sha": fmt.Sprintf("head-%d", n), "base_ref": "main",
+			})
+			if cause := storedUnreadCause(t, r, n, moved.fact); cause == nil || *cause != *before {
+				t.Errorf("an event at #%d's head left its %s reason %v, want %q", n, moved.fact, windowValue(cause), *before)
+			}
+			pushed := fmt.Sprintf("head-%db", n)
+			recordWindowPayload(t, t.Context(), r.pool, map[string]any{
+				"kind": "pr", "action": "synchronize", "number": strconv.Itoa(n), "head_sha": pushed, "base_ref": "main",
+			})
+			if err := UpsertPullRequestHead(t.Context(), r.pool, nil, PullRequestHead{
+				Repo: "acme/widgets", Number: n, HeadSHA: pushed, HeadRef: fmt.Sprintf("branch-%d", n), BaseRef: "main", State: "open",
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if cause := storedUnreadCause(t, r, n, moved.fact); cause != nil {
+				t.Errorf("the push kept the %s reason of #%d's earlier head: %q", moved.fact, n, *cause)
+			}
+			if facts := windowOpenFactsOf(t, r, n); !slices.Contains(facts.Unread, moved.fact) || facts.UnreadCauses[moved.fact] != "" {
+				t.Errorf("#%d at %s = %+v, want its %s unread with no reason", n, pushed, facts, moved.fact)
 			}
 		})
-		fake.mu.Unlock()
-		if err := r.Pass(t.Context()); err != nil {
-			t.Fatal(err)
-		}
-		facts := windowOpenFactsOf(t, r, 25)
-		if !slices.Contains(facts.Unread, mergewindow.UnreadQueue) {
-			t.Fatalf("#25 after the read = %+v, want its queue place waiting for the move recorded during it", facts)
-		}
-		if cause := storedUnreadCause(t, r, 25, mergewindow.UnreadQueue); cause != nil || facts.UnreadCauses[mergewindow.UnreadQueue] != "" {
-			t.Errorf("#25's queue place, waiting for a read, names %v (stored %v); want no reason", facts.UnreadCauses, windowValue(cause))
-		}
-	})
+	}
+	for _, queue := range []struct {
+		name    string
+		entries []any
+	}{
+		{"names #25", []any{queueEntryOf(25, "group-25")}},
+		{"has an entry that names no pull request", []any{queueEntryOf(0, "group-unnamed")}},
+	} {
+		t.Run("a queue move a later read that "+queue.name+" leaves waiting names no earlier failure", func(t *testing.T) {
+			t.Parallel()
+			way := windowQueueRefusedWay()
+			r, fake, _, _ := way.start(t)
+			way.leave(t, r)
+			if cause := storedUnreadCause(t, r, 25, mergewindow.UnreadQueue); cause == nil {
+				t.Fatal("#25's queue place holds no reason after the refused read")
+			}
+			fake.mu.Lock()
+			fake.queueRefused, fake.queue = false, queue.entries
+			// A move an event records once the read has begun waits for the next read.
+			fake.beforeQueue = sync.OnceFunc(func() {
+				if _, err := RecordWindowEnvelope(context.Background(), r.pool, []string{"acme/widgets"},
+					`{"kind":"pr","action":"dequeued","repo":"acme/widgets","number":"25","head_sha":"head-25","base_ref":"main"}`); err != nil {
+					t.Error(err)
+				}
+			})
+			fake.mu.Unlock()
+			if err := r.Pass(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			facts := windowOpenFactsOf(t, r, 25)
+			if !slices.Contains(facts.Unread, mergewindow.UnreadQueue) {
+				t.Fatalf("#25 after the read = %+v, want its queue place waiting for the move recorded during it", facts)
+			}
+			if cause := storedUnreadCause(t, r, 25, mergewindow.UnreadQueue); cause != nil || facts.UnreadCauses[mergewindow.UnreadQueue] != "" {
+				t.Errorf("#25's queue place, waiting for a read, names %v (stored %v); want no reason", facts.UnreadCauses, windowValue(cause))
+			}
+		})
+	}
 	t.Run("a read an event fences off keeps and logs only the facts it marked", func(t *testing.T) {
 		t.Parallel()
 		// In check mode, #19's direct read leaves its approval check unread too (no last commit is
@@ -560,6 +584,10 @@ func TestWindowReconcileRecordsAndLogsEachUnreadCause(t *testing.T) {
 				Source: &net.TCPAddr{IP: net.IPv4(10, 4, 0, 7), Port: port}, Addr: &net.TCPAddr{IP: net.IPv4(140, 82, 112, 6), Port: 443},
 				Err: &os.SyscallError{Syscall: "read", Err: syscall.ECONNRESET}}}
 		}
+		dial := func(ip net.IP) error {
+			return &url.Error{Op: "Post", URL: "https://api.github.com/graphql", Err: &net.OpError{Op: "dial", Net: "tcp",
+				Addr: &net.TCPAddr{IP: ip, Port: 443}, Err: &os.SyscallError{Syscall: "connect", Err: syscall.ETIMEDOUT}}}
+		}
 		for _, row := range []struct {
 			name    string
 			answers [2]error
@@ -579,7 +607,10 @@ func TestWindowReconcileRecordsAndLogsEachUnreadCause(t *testing.T) {
 				"the read of the merge queue failed: window GraphQL: rate-limited by GitHub (status 200): X-RateLimit-Remaining: 0"},
 			{"a connection's local port",
 				[2]error{reset(54321), reset(60412)},
-				`the read of the merge queue failed: Post "https://api.github.com/graphql": read tcp 140.82.112.6:443: read: connection reset by peer`},
+				`the read of the merge queue failed: Post "https://api.github.com/graphql": read tcp: read: connection reset by peer`},
+			{"a connection's remote address",
+				[2]error{dial(net.IPv4(140, 82, 112, 6)), dial(net.IPv4(140, 82, 113, 5))},
+				`the read of the merge queue failed: Post "https://api.github.com/graphql": dial tcp: connect: connection timed out`},
 		} {
 			for i, answer := range row.answers {
 				if got := windowStoredCause(fmt.Sprintf("the read of the merge queue failed: %v", answer)); got != row.want {

@@ -122,13 +122,13 @@ type windowTestGitHub struct {
 	// approvalCheckRefused refuses the approval check fields of the list's first node.
 	approvalCheckRefused bool
 	// refuseInternal has the refusal of a page of reviews (reviewsRefused), of a stack
-	// (stackRefused) and of an approval check (approvalCheckRefused) answer INTERNAL, with
-	// internal's message, in place of FORBIDDEN.
+	// (stackRefused), of an approval check (approvalCheckRefused) and of a pull request
+	// (nodeRefused) answer INTERNAL, with internal's message, in place of FORBIDDEN.
 	refuseInternal bool
-	// nodeRefused is, by number, the field of that pull request GitHub refuses, INTERNAL with
-	// internal's message, in its node of the list and in its alias of a direct read. GitHub nulls
-	// the nearest field its schema lets be null: a field held non-null, such as mergeable, nulls the
-	// pull request, and latestOpinionatedReviews nulls itself alone.
+	// nodeRefused is, by number, the field of that pull request GitHub refuses (refusal), in its
+	// node of the list and in its alias of a direct read, or "." for the pull request itself. GitHub
+	// nulls the nearest field its schema lets be null: a field held non-null, such as mergeable,
+	// nulls the pull request, and latestOpinionatedReviews nulls itself alone.
 	nodeRefused  map[int]string
 	omitDirect   map[int]bool // omit the alias entirely, without a GraphQL error
 	beforeQuery  func()
@@ -197,10 +197,13 @@ func (g *windowTestGitHub) refusal(path ...any) map[string]any {
 }
 
 // refuseNode answers pull, a node of a read at path, as GitHub answers it where it refuses field
-// of it (nodeRefused): null where the schema holds field non-null, else pull with field null, and
-// the error. The caller holds mu.
+// of it (nodeRefused): null where field is "." or one the schema holds non-null, else pull with
+// field null, and the error (refusal). The caller holds mu.
 func (g *windowTestGitHub) refuseNode(pull map[string]any, field string, path ...any) (any, map[string]any) {
-	refusal := map[string]any{"type": "INTERNAL", "message": g.internal(), "path": append(path, field)}
+	if field != "." {
+		path = append(path, field)
+	}
+	refusal := g.refusal(path...)
 	if field != "latestOpinionatedReviews" {
 		return nil, refusal
 	}

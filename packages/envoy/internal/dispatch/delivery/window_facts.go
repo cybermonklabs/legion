@@ -218,14 +218,15 @@ func windowCauses(cause string, facts ...string) map[string]string {
 // failure: the request id GitHub's GraphQL asks to be quoted when reporting an error; the request
 // id and the time a secondary rate limit asks to be quoted to GitHub's support; the wait and the
 // recorded time of a rate limit (githubapp.RateLimitError), and the reset time a limit GitHub names
-// by its headers carries; and the local address and port of a connection that failed.
+// by its headers carries; and the addresses and ports of a connection that failed, the local one
+// a new port each time and the remote one any of GitHub's addresses.
 var windowVolatile = regexp.MustCompile(strings.Join([]string{
 	"\\s*Please include `[^`]*` when reporting this issue\\.?",
 	`(?i:\s*(?:If you reach out to GitHub Support for help, )?please include the request ID [0-9A-F:]+(?: and timestamp [0-9-]+ [0-9:]+ UTC)?\.?)`,
 	`, next request in [^:;]+`,
 	` recorded at \S+`,
 	`(?:; )?X-RateLimit-Reset: \d+`,
-	`(?:\[[^\]\s]+\]|(?:\d{1,3}\.){3}\d{1,3}):\d+->`,
+	` (?:\S+->)?(?:\[[^\]\s]+\]|(?:\d{1,3}\.){3}\d{1,3}):\d+`,
 }, "|"))
 
 // windowStoredCause is cause as a facts row keeps it and a status names it: without its
@@ -335,8 +336,8 @@ func writeWindowFacts(ctx context.Context, pool *store.Pool, repo string, number
 // listener's, which leaves the stack as it was). Each pr envelope carries the head, the draft
 // flag, the fork flag and the stack whole, so an envelope older than the newest event or read
 // applied (event_at, GitHub's updated_at) writes none of them. Equal times apply, and an envelope
-// with no time applies. One that moves the head takes out the reasons of the state and of the
-// approval check, which a read of the head it leaves gave (unread_causes): a mark stays, but no
+// with no time applies. One that moves the head takes out the reasons of the state, the stack and
+// the approval check, which a read of the head it leaves gave (unread_causes): a mark stays, but no
 // earlier head's reason shows beside it.
 //
 // A queue move, enqueued or dequeued, says nothing of the queue the window can keep: GitHub leaves
@@ -437,7 +438,7 @@ func recordWindowPullRequestEvent(ctx context.Context, pool *store.Pool, e windo
 			from stamp
 			where f.repo = $1 and f.number = $2 and ($10::timestamptz is null or f.event_at is null or $10 >= f.event_at)`,
 			e.repo, number, head, draft, cross, stackRead, base, stack, trunk, eventAt, clear, e.p["state"] == "open",
-			windowNames(mergewindow.UnreadState, mergewindow.UnreadApprovalCheck))
+			windowNames(mergewindow.UnreadState, mergewindow.UnreadApprovalCheck, mergewindow.UnreadStack))
 		if err != nil {
 			return false, err
 		}

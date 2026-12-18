@@ -108,11 +108,11 @@ func windowApprovalCheckPull(commit string, run int64, conclusion string) map[st
 	return pull
 }
 
-// windowNodeRefusedAgain has GitHub refuse the mergeable field of #number in every read, which
-// nulls the pull request, quoting id: its state and reviews are left unread for that answer.
-func windowNodeRefusedAgain(number int) func(*testing.T, *WindowReconcile, *windowTestGitHub, *windowTestCI, string) map[string]string {
+// windowNodeRefusedAgain has GitHub refuse field of #number INTERNAL in every read, quoting id:
+// its state and reviews are left unread for that answer.
+func windowNodeRefusedAgain(number int, field string) func(*testing.T, *WindowReconcile, *windowTestGitHub, *windowTestCI, string) map[string]string {
 	return func(_ *testing.T, _ *WindowReconcile, fake *windowTestGitHub, _ *windowTestCI, id string) map[string]string {
-		fake.nodeRefused, fake.requestID = map[int]string{number: "mergeable"}, id
+		fake.nodeRefused, fake.refuseInternal, fake.requestID = map[int]string{number: field}, true, id
 		answer := "GitHub answered INTERNAL: " + windowInternalAnswer(id)
 		return map[string]string{mergewindow.UnreadState: answer, mergewindow.UnreadReviews: answer}
 	}
@@ -122,6 +122,46 @@ func windowNodeRefusedAgain(number int) func(*testing.T, *WindowReconcile, *wind
 var windowNodeRefusedStored = map[string]string{
 	mergewindow.UnreadState:   "GitHub answered INTERNAL: " + windowInternalStored,
 	mergewindow.UnreadReviews: "GitHub answered INTERNAL: " + windowInternalStored,
+}
+
+// windowListNodeRefusedWay is the way the list leaves #26's state and reviews unread where GitHub
+// refuses a part of its node, its reviews, and names its number: #26 is listed approved, and a
+// pass before the way's read records it.
+func windowListNodeRefusedWay() windowUnreadWay {
+	const refused = "GitHub answered FORBIDDEN: Resource not accessible by integration"
+	return windowUnreadWay{name: "a node of the list GitHub refuses a part of", number: 26,
+		prepare: func(t *testing.T, r *WindowReconcile, fake *windowTestGitHub, _ *windowTestCI) {
+			seedWindowHead(t, t.Context(), r.pool, "acme/widgets", 26, "main")
+			fake.pulls = append(fake.pulls, windowTestPull(26, "main"))
+			fake.mu.Unlock()
+			err := r.Pass(t.Context())
+			fake.mu.Lock()
+			if err != nil {
+				t.Fatalf("the pass that reads #26: %v", err)
+			}
+			fake.nodeRefused = map[int]string{26: "latestOpinionatedReviews"}
+		},
+		facts:       map[string]string{mergewindow.UnreadState: refused, mergewindow.UnreadReviews: refused},
+		again:       windowNodeRefusedAgain(26, "latestOpinionatedReviews"),
+		againStored: windowNodeRefusedStored,
+		answer:      func(fake *windowTestGitHub, _ *windowTestCI) { fake.nodeRefused = nil }}
+}
+
+// windowStackRefusedWay is the way the list leaves #22's stack unread where GitHub refuses its
+// stack fields.
+func windowStackRefusedWay() windowUnreadWay {
+	return windowUnreadWay{name: "a stack GitHub refuses", number: 22,
+		prepare: func(t *testing.T, r *WindowReconcile, fake *windowTestGitHub, _ *windowTestCI) {
+			seedWindowHead(t, t.Context(), r.pool, "acme/widgets", 22, "main")
+			fake.pulls, fake.stackRefused = []map[string]any{windowTestPull(22, "main"), windowTestPull(7, "main")}, true
+		},
+		facts: map[string]string{mergewindow.UnreadStack: "GitHub answered FORBIDDEN: Resource not accessible by integration"},
+		again: func(_ *testing.T, _ *WindowReconcile, fake *windowTestGitHub, _ *windowTestCI, id string) map[string]string {
+			fake.refuseInternal, fake.requestID = true, id
+			return map[string]string{mergewindow.UnreadStack: "GitHub answered INTERNAL: " + windowInternalAnswer(id)}
+		},
+		againStored: map[string]string{mergewindow.UnreadStack: "GitHub answered INTERNAL: " + windowInternalStored},
+		answer:      func(fake *windowTestGitHub, _ *windowTestCI) { fake.stackRefused = false }}
 }
 
 // windowDirectNotFoundWay is the way a direct read leaves #number's state and reviews unread
@@ -134,7 +174,7 @@ func windowDirectNotFoundWay(number int) windowUnreadWay {
 			recordWindowApproval(t, r, "bob", number, number)
 		},
 		facts:       map[string]string{mergewindow.UnreadState: notFound, mergewindow.UnreadReviews: notFound},
-		again:       windowNodeRefusedAgain(number),
+		again:       windowNodeRefusedAgain(number, "mergeable"),
 		againStored: windowNodeRefusedStored,
 		answer: func(fake *windowTestGitHub, _ *windowTestCI) {
 			fake.direct[number], fake.nodeRefused = windowTestPull(number, "main"), nil
@@ -214,7 +254,7 @@ func windowAskedAgain() func(*testing.T, *WindowReconcile, *windowTestGitHub, *w
 		run++
 		recordApprovalSettlement(t, t.Context(), r.pool, 7, "head-7", run, "failure")
 		fake.directRefused = false
-		facts := windowNodeRefusedAgain(7)(t, r, fake, ci, id)
+		facts := windowNodeRefusedAgain(7, "mergeable")(t, r, fake, ci, id)
 		facts[mergewindow.UnreadApprovalCheck] = "the read of it failed: " + facts[mergewindow.UnreadReviews]
 		return facts
 	}
@@ -350,6 +390,7 @@ func windowUnreadWays() []windowUnreadWay {
 			facts:   map[string]string{mergewindow.UnreadReviews: "GitHub answered page 1 of its reviews: a page cursor did not advance"},
 			again:   pageRefused, againStored: pageRefusedStored, answer: answered},
 		windowDirectNotFoundWay(21),
+		windowListNodeRefusedWay(),
 		{name: "a direct read GitHub answers null for with no error", number: 23,
 			prepare: func(t *testing.T, r *WindowReconcile, fake *windowTestGitHub, _ *windowTestCI) {
 				seedWindowHead(t, t.Context(), r.pool, "acme/widgets", 23, "main")
@@ -360,22 +401,11 @@ func windowUnreadWays() []windowUnreadWay {
 				mergewindow.UnreadState:   "GitHub answered no pull request",
 				mergewindow.UnreadReviews: "GitHub answered no pull request",
 			},
-			again: windowNodeRefusedAgain(23), againStored: windowNodeRefusedStored,
+			again: windowNodeRefusedAgain(23, "mergeable"), againStored: windowNodeRefusedStored,
 			answer: func(fake *windowTestGitHub, _ *windowTestCI) {
 				fake.direct[23], fake.nodeRefused = windowTestPull(23, "main"), nil
 			}},
-		{name: "a stack GitHub refuses", number: 22,
-			prepare: func(t *testing.T, r *WindowReconcile, fake *windowTestGitHub, _ *windowTestCI) {
-				seedWindowHead(t, t.Context(), r.pool, "acme/widgets", 22, "main")
-				fake.pulls, fake.stackRefused = []map[string]any{windowTestPull(22, "main"), windowTestPull(7, "main")}, true
-			},
-			facts: map[string]string{mergewindow.UnreadStack: "GitHub answered FORBIDDEN: Resource not accessible by integration"},
-			again: func(_ *testing.T, _ *WindowReconcile, fake *windowTestGitHub, _ *windowTestCI, id string) map[string]string {
-				fake.refuseInternal, fake.requestID = true, id
-				return map[string]string{mergewindow.UnreadStack: "GitHub answered INTERNAL: " + windowInternalAnswer(id)}
-			},
-			againStored: map[string]string{mergewindow.UnreadStack: "GitHub answered INTERNAL: " + windowInternalStored},
-			answer:      func(fake *windowTestGitHub, _ *windowTestCI) { fake.stackRefused = false }},
+		windowStackRefusedWay(),
 		{name: "a stack with no trunk", number: 22,
 			prepare: func(t *testing.T, r *WindowReconcile, fake *windowTestGitHub, _ *windowTestCI) {
 				seedWindowHead(t, t.Context(), r.pool, "acme/widgets", 22, "main")
