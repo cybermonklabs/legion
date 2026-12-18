@@ -153,7 +153,12 @@ func (s *Service) storeParkedEntry(room string, entry parkedBytes) {
 		s.appendFailed(room, entry.instance, fmt.Errorf("store the parked bytes of a document update: %w", err))
 		return
 	}
-	if version > 0 {
+	// A guarded entry whose every struct belongs to a refused client's suffix stores nothing and
+	// answers version 0 (cutRefusedGuards, under the document's lock): those bytes are refused and
+	// never stored, so no store is owed for them, and the entry counts as settled, as #8370 answers
+	// such a suffix 1 ("parks for good"). An instance the append found marked also answers 0, and
+	// is failed instead (droppedRefusal).
+	if version > 0 || (entry.guarded && !entry.instance.cursor.droppedRefusal() && !s.roomFailed(room)) {
 		entry.instance.storedParked(entry.seq)
 	}
 }
