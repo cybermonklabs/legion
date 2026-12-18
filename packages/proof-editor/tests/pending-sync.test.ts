@@ -1343,6 +1343,57 @@ test("a refusal parks a row of v36.7.0's form built on the refused update and mo
   expect(parked).toHaveLength(2);
 });
 
+// A refusal whose transaction aborts keeps a v36.7.0 tab's row built on the refused update in this
+// tab's memory under its own key, of the old form. The next admission in this tab parks the stored
+// row, which moves it to this build's form, so the two copies name one edit under keys of two
+// forms: the edit is listed once, counted as kept, never sent, and one Discard removes both.
+test("a v36.7.0 row a refusal could not park lists and counts as one kept edit before and after the next admission moves it to this build's form, and one Discard removes both copies", async () => {
+  const artifact = artifactId();
+  const server = serverWith("shared", 100);
+  const logged = quietConsoleError();
+  try {
+    const page = await scripted(artifact, Y.encodeStateAsUpdate(server), abortingReplace);
+    await admit(page.sync, false);
+    const client = page.doc.clientID;
+    const refusedAt = Y.getState(page.doc.store, client);
+    changeOf(page.doc, (doc) => appendParagraph(doc, "refused"));
+    const [old] = await savedOldFormChanges(artifact, page.doc, (browser) => {
+      const text = blockText(browser, 1);
+      text.insert(text.length, " old");
+    });
+    if (old === undefined) {
+      throw new Error("one change saves one row");
+    }
+    await eventually("the page's row stored", async () =>
+      expect(await rowsOf(artifact)).toHaveLength(2)
+    );
+    const oldEdit = async () =>
+      (await readKeptRows(artifact, undefined)).filter((row) => row.clientId === old.key[1]);
+
+    expect(await refuse(page.sync, [[client, refusedAt]])).toEqual(outcome(2, true, 2, 2));
+    expect((await oldEdit()).map((row) => [row.key, row.parked])).toEqual([[old.key, true]]);
+    expect(await (await storeFor(artifact, -1)).tally()).toMatchObject({ count: 0, kept: 2 });
+    page.sync.destroy();
+
+    const next = await scripted(artifact, Y.encodeStateAsUpdate(server));
+    await admit(next.sync, false);
+
+    expect(next.sent.some((update) => carries(update, old.key[1]))).toBe(false);
+    const moved = newFormKey(artifact, old.key[1], old.key[2]);
+    expect((await oldEdit()).map((row) => [row.key, row.parked])).toEqual([[moved, true]]);
+    expect(await (await storeFor(artifact, -1)).tally()).toMatchObject({ count: 0, kept: 2 });
+
+    await discardPendingEdits([moved]);
+
+    expect(await oldEdit()).toEqual([]);
+    const after = await scripted(artifact, Y.encodeStateAsUpdate(server));
+    await admit(after.sync, false);
+    expect(after.sent.some((update) => carries(update, old.key[1]))).toBe(false);
+  } finally {
+    logged.mockRestore();
+  }
+});
+
 test("a refusal keeps, in its recovery row, the content a relay brought that the refused update deleted, and the next restore applies that row before the row typed after the relay", async () => {
   const artifact = artifactId();
   const server = serverWith("shared", 100);
