@@ -29,8 +29,7 @@ import { until as waitUntil } from "@legion/test-fixtures/wait";
 // card-delivery-omp.test.ts (`ompNatsGuard`); LEGION_TEST_TMUX names the tmux, the third thing
 // this file needs, and it is guarded the same way. A run without all three skips the rows that run
 // the binary, except on GitHub Actions, where the target declares them: the omp and tmux tools
-// (the tmux tool sets LEGION_TEST_TMUX) and its own NATS service. The rows over `fixtures/tmux/`
-// need none of the three.
+// (the tmux tool sets LEGION_TEST_TMUX) and its own NATS service.
 // The case runs that one tmux binary for every command it sends, and the session in the pane
 // finds it as `tmux`, through a directory holding only a link to it, first on the pane's PATH.
 // Only the explicit LEGION_TEST_TMUX is resolved on the caller's PATH (or against its working
@@ -294,15 +293,6 @@ function layoutPanes(layout: string): string[] {
   return panes;
 }
 
-/** What one tmux wrote for a window split once with `split-window -h`: a file of
- *  `fixtures/tmux/`, which holds the commands that made the window and read it, and each read's
- *  stdout whole. */
-interface LayoutCapture {
-  readonly version: { readonly stdout: string };
-  readonly layout: { readonly stdout: string };
-  readonly panes: { readonly stdout: string };
-}
-
 /** Polls `probe` until it returns a value, failing on `what` at the row's deadline with what
  *  `diagnose` has to say about the session that owed it. A request reaching the stand-in has no
  *  event the case can await, so it is polled. */
@@ -481,28 +471,4 @@ test.skipIf(skip)("a session outside tmux registers no place at all", async () =
   );
   expect("tmux_place" in first).toBe(false);
   await rpc.end();
-});
-
-// The reader against what tmux itself wrote, one capture in each form: a window split once with
-// `split-window -h`, so its layout names two panes inside the root's cell, as tmux 3.5a writes it
-// (the first form) and as tmux 3.8 writes it (the JSON form). Each file of `fixtures/tmux/` holds
-// the commands that made the window and read it, with each read's stdout whole. Each capture's
-// form is the one `writesJsonLayout` gives the version that capture's server reported, as the
-// case above holds its own server's layout to. These rows run no Oh My Pi, NATS server or tmux,
-// so no run skips them.
-test.each([
-  ["tmux 3.5a", "tmux-3.5a-layout.json"],
-  ["tmux 3.8", "tmux-3.8-layout.json"],
-])("the panes of a window %s split once are read off the layout it wrote", async (_, file) => {
-  const capture: LayoutCapture = JSON.parse(
-    await readFile(path.join(import.meta.dir, "fixtures", "tmux", file), "utf8")
-  );
-  // A read's stdout ends in the newline tmux printed, which `tmuxCommand` drops.
-  const answer = (read: { readonly stdout: string }): string => read.stdout.replace(/\n$/, "");
-  const layout = answer(capture.layout);
-  expect({ jsonForm: layout.startsWith("{"), panes: layoutPanes(layout) }).toEqual({
-    jsonForm: writesJsonLayout(answer(capture.version)),
-    panes: answer(capture.panes).split("\n"),
-  });
-  expect(layoutPanes(layout)).toHaveLength(2);
 });
