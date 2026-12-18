@@ -452,10 +452,10 @@ func TestAFailedFillKeepsServingAndRefusesUntilAFillEnds(t *testing.T) {
 	requireCoverageIsMains(t, coverageServer{dispatchProcess: process}, database)
 }
 
-// TestAFillPastItsTimeoutIsAFailedFill holds R7n for a fill held until its 1 s timeout.
-// The server keeps serving, logs the failure at ERROR as a timeout, and answers 503
-// SEARCH_COVERAGE_NOT_FILLED until a later fill ends. The route then answers the kept counts,
-// equal to main's statements.
+// TestAFillPastItsTimeoutIsAFailedFill holds R7n for a fill held until its 1 s timeout, which
+// DISPATCH_TEST_COVERAGE_FILL_TIMEOUT sets for the first attempt alone. The server keeps serving,
+// logs the failure at ERROR as a timeout, and answers 503 SEARCH_COVERAGE_NOT_FILLED until a later
+// fill ends. The route then answers the kept counts, equal to main's statements.
 func TestAFillPastItsTimeoutIsAFailedFill(t *testing.T) {
 	t.Parallel()
 	database := coverageDatabase(t)

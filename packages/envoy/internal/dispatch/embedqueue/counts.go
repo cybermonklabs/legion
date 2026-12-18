@@ -87,12 +87,19 @@ const (
 	countsLockTimeoutSetting = `set local lock_timeout = '1s'`
 )
 
+// coverageFillTimeout bounds the whole fill (CountsDeps.fill); a fill that reaches it fails.
+const coverageFillTimeout = coverageRecountTimeout
+
 var (
-	// coverageFillTimeout bounds the whole fill (CountsDeps.fill); a fill that reaches it fails. It
-	// is a var for one writer, ShortenCoverageFillTimeoutForTest, which cmd/dispatch calls under a
-	// test's hook in a server process of its own, before the counts loop starts. No test of this
-	// package writes it.
-	coverageFillTimeout = coverageRecountTimeout
+	// coverageFirstFillTimeout, when above 0, bounds the first attempt of the counts loop's fill
+	// (fillUnlessFilled) in place of coverageFillTimeout, and the attempts after it keep
+	// coverageFillTimeout. A test holds that first attempt past its bound and then reads a later
+	// attempt end, which repairs every part the held one did not reach, up to 6,208 transactions:
+	// a bound of a second cuts them into many attempts on a loaded machine, and the backoff between
+	// attempts doubles up to 10 minutes. It is a var for one writer,
+	// ShortenCoverageFillTimeoutForTest, which cmd/dispatch calls under a test's hook in a server
+	// process of its own, before the counts loop starts. No test of this package writes it.
+	coverageFirstFillTimeout time.Duration
 	// coverageFirstBackoff is the first bound of the wait after a failed fill or recount, the
 	// backoff's base (CountsDeps.backoff), CoverageFirstBackoff unless a test shortened it. It is a
 	// var for one writer, ShortenCoverageBackoffForTest, which cmd/dispatch calls under a test's
@@ -1185,9 +1192,10 @@ type CountsDeps struct {
 	// default logger and runs beside the package's other tests.
 	Logger *slog.Logger
 	// fillBound and recountBound, when above 0, bound the fill and the recount in place of
-	// coverageFillTimeout and coverageRecountTimeout. TestCoverageStatementScale alone sets them,
-	// to a bound past any run it times, so what it reads is each one's whole length; a field
-	// rather than a package variable, so no test beside it runs under that bound. 0 in
+	// coverageFillTimeout and coverageRecountTimeout. TestCoverageStatementScale sets them, to a
+	// bound past any run it times, so what it reads is each one's whole length; a field rather
+	// than a package variable, so no test beside it runs under that bound. fillUnlessFilled sets
+	// fillBound to coverageFirstFillTimeout on the copy its first attempt runs on. 0 in
 	// production.
 	fillBound, recountBound time.Duration
 	// foldRandom, recountRandom and backoffRandom are the random sources of the fold's jitter
@@ -1333,12 +1341,13 @@ func RunCounts(ctx context.Context, deps CountsDeps) {
 
 // fillUnlessFilled is the counts loop's first run where no fill has ended: the fill, run again
 // after its backoff until one ends, each attempt leaving out the parts the attempts before it
-// repaired (fillRepaired, which it sets on its own copy of d). It answers when the fill that ended
-// started, on d's clock, the zero time when the counts were filled already, and false once ctx has
-// ended.
+// repaired (fillRepaired, which it sets on its own copy of d). Its first attempt runs under
+// coverageFirstFillTimeout where a test set it. It answers when the fill that ended started, on
+// d's clock, the zero time when the counts were filled already, and false once ctx has ended.
 func (d CountsDeps) fillUnlessFilled(ctx context.Context) (filledAt time.Time, ok bool) {
 	c, backoff := d.clock(), d.backoff()
 	d.fillRepaired = repairedParts{}
+	first := coverageFirstFillTimeout > 0
 	for failures := 0; ; {
 		started := c.Now()
 		var filled bool
@@ -1347,7 +1356,11 @@ func (d CountsDeps) fillUnlessFilled(ctx context.Context) (filledAt time.Time, o
 		case err == nil && filled:
 			return time.Time{}, true
 		case err == nil:
-			err = d.fill(ctx)
+			attempt := d
+			if first {
+				attempt.fillBound, first = coverageFirstFillTimeout, false
+			}
+			err = attempt.fill(ctx)
 		default:
 			err = fmt.Errorf("read whether the coverage counts are filled: %w", err)
 		}
