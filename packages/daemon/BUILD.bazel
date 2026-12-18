@@ -655,7 +655,8 @@ filegroup(
 )
 
 # The module's go.mod, which a host go reads, for //:go_work (bazel/go/srcs.bzl), and for the
-# harnesses that run the Go a test leg installs from it (.github/scripts, scripts).
+# harnesses that run the Go a test leg installs from it (.github/scripts, scripts, and
+# repository-cache-burst-job.sh's go directive, which scripts/e2e/lib's tests render).
 # keep
 exports_files(
     ["go.mod"],
@@ -663,6 +664,7 @@ exports_files(
         "//:__pkg__",
         "//.github/scripts:__pkg__",
         "//scripts:__pkg__",
+        "//scripts/e2e/lib:__pkg__",
     ],
 )
 

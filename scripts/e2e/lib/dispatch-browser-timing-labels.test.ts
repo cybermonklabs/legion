@@ -15,7 +15,7 @@ import { gitBinary } from "@legion/test-fixtures/version-control-tools";
 
 const root = join(import.meta.dir, "../../..");
 const scratch = temporaryDirectories("browser-timing-labels");
-const tools = ["bash", "git", "jq", "curl", "tar", "sha256sum", "node"];
+const tools = ["bash", "git", "jq", "curl", "tar", "sha256sum", "node", "python3"];
 const { test } = hostGate({ programs: tools });
 const programs = Object.fromEntries(tools.map((name) => [name, hostTool(name)]));
 
@@ -45,6 +45,13 @@ async function fixture() {
   writeFileSync(
     join(repo, ".github/workflows/dispatch-browser.yaml"),
     `jobs:\n  alone:\n    container:\n      image: ghcr.io/cybermonklabs/legion/ci@sha256:${"0".repeat(64)}\n`
+  );
+  // drive.sh reads the alone job's image through ci_images.canonical_reference, from the
+  // .github/scripts directory three levels above its own.
+  mkdirSync(join(repo, ".github/scripts"), { recursive: true });
+  copyFileSync(
+    join(root, ".github/scripts/ci_images.py"),
+    join(repo, ".github/scripts/ci_images.py")
   );
   const git = await gitBinary(dir);
   for (const name of ["bash", "jq", "tar", "sha256sum", "node"]) {

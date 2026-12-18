@@ -273,7 +273,7 @@ func TestCancellationDuringManifestLoad(t *testing.T) {
 			case "select":
 				args = append(args, "--depth", "ci", "--all")
 			case "job":
-				args = append(args, "lock", "--depth", "ci", "--stage", "exhaustive", "--image", "example-image")
+				args = append(args, "lock", "--depth", "ci", "--stage", "exhaustive", "--image", "example-image", "--label", "owner=alice", "--label", "project=acme")
 			}
 			ctx, stop := signal.NotifyContext(t.Context(), syscall.SIGUSR1)
 			defer stop()
