@@ -3,6 +3,7 @@ package main
 import (
 	"archive/zip"
 	"bytes"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -58,6 +59,13 @@ func TestLiveEmptyEnumerationsAreUnknown(t *testing.T) {
 					} else {
 						_ = json.NewEncoder(w).Encode(writer.Ruleset)
 					}
+				case strings.Contains(r.URL.Path, "/contents/"):
+					_, _ = fmt.Fprintf(w, `{"path":".github/workflows/ci.yaml","sha":"ba154fdda5941261502365df99bc12b9557332ab","encoding":"base64","content":%q}`, base64.StdEncoding.EncodeToString([]byte("on: pull_request\njobs: {}\n")))
+				case strings.HasSuffix(r.URL.Path, "/rules/branches/main"):
+					_, _ = fmt.Fprint(w, `[]`)
+				case strings.HasSuffix(r.URL.Path, "/branches/main/protection"):
+					w.WriteHeader(http.StatusNotFound)
+					_, _ = fmt.Fprint(w, `{"message":"Branch not protected","status":"404"}`)
 				case strings.HasSuffix(r.URL.Path, "/attempts/1/jobs"):
 					_, _ = fmt.Fprint(w, `{"jobs":[]}`)
 				case strings.HasSuffix(r.URL.Path, "/attempts/1"):
@@ -87,6 +95,9 @@ func TestLiveEmptyEnumerationsAreUnknown(t *testing.T) {
 			var stdout, stderr bytes.Buffer
 			if code := run(t.Context(), args, &stdout, &stderr); code != 3 || strings.Contains(stdout.String(), "PASS") {
 				t.Fatalf("exit=%d stdout=%s stderr=%s", code, &stdout, &stderr)
+			}
+			if sub == "required-set" && !strings.Contains(stderr.String(), "enumerated no rules") {
+				t.Fatalf("an empty ruleset is not reported as such: %s", &stderr)
 			}
 		})
 	}

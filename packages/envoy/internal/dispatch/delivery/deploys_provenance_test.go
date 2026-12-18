@@ -105,7 +105,8 @@ func listingBody(t *testing.T, id int64, attempt int, jobs ...githubJob) []byte 
 	return body
 }
 
-// listing stores GitHub's jobs listing of attempt of run id as the intake stores it.
+// listing stores GitHub's jobs listing of attempt of run id as the intake stores it, as of attempt
+// (storeListedJobs).
 func (r provenanceRig) listing(id int64, attempt int, jobs ...githubJob) {
 	r.t.Helper()
 	fetched, _, err := DecodeJobsPage(listingBody(r.t, id, attempt, jobs...))
@@ -113,9 +114,7 @@ func (r provenanceRig) listing(id int64, attempt int, jobs ...githubJob) {
 		r.t.Fatal(err)
 	}
 	rows := RunJobs("acme/widgets", id, fetched, r.settings.Production())
-	if err := UpsertRunJobs(r.ctx, r.pool, "acme/widgets", id, rows, JobsComplete(rows)); err != nil {
-		r.t.Fatalf("store attempt %d's listing of run %d: %v", attempt, id, err)
-	}
+	storeListedJobs(r.t, r.ctx, r.pool, id, &attempt, rows, JobsComplete(rows))
 }
 
 // record runs RecordProductionDeploys and answers how many deploys it wrote.
@@ -590,9 +589,7 @@ func TestAJobListedWithoutItsAttemptOrStartIsReadAgainWithEveryAttempt(t *testin
 				t.Fatal(err)
 			}
 			rows := RunJobs("acme/widgets", 100, fetched, rig.settings.Production())
-			if err := UpsertRunJobs(rig.ctx, rig.pool, "acme/widgets", 100, rows, JobsComplete(rows)); err != nil {
-				t.Fatal(err)
-			}
+			storeListedJobs(t, rig.ctx, rig.pool, 100, new(2), rows, JobsComplete(rows))
 			if written := rig.record(); written != 0 {
 				t.Fatalf("the pass after the listing with %s wrote %d deploys, want none", test.name, written)
 			}
@@ -1052,12 +1049,10 @@ func TestAListingThatNamesNoApplyStepRefusesTheJob(t *testing.T) {
 	rig := deployAttemptRig{t: t, ctx: ctx, pool: pool, settings: settings}
 	rig.record(0)
 	storeDeployRunAttempt(t, ctx, pool, 200, 1, started.Add(-5*time.Minute), started.Add(-5*time.Minute), &completed, "success")
-	if err := UpsertRunJobs(ctx, pool, "acme/widgets", 200, []DeliveryRunJob{{
+	storeListedJobs(t, ctx, pool, 200, new(1), []DeliveryRunJob{{
 		Repo: "acme/widgets", RunID: 200, Name: settings.ProductionJobNames[0], RunAttempt: new(1), StartedAt: &started,
 		CompletedAt: &completed, Conclusion: new(DeliveryJobConclusionSuccess),
-	}}, true); err != nil {
-		t.Fatal(err)
-	}
+	}}, true)
 	rig.record(1)
 	rig.deploy(200, 1, completed, completed)
 }
@@ -1077,17 +1072,13 @@ func TestAJobsFactsAndStepsStayAsAListingFirstFoundThem(t *testing.T) {
 		t.Fatal(err)
 	}
 	rows := RunJobs("acme/widgets", 100, fetched, Production{JobNames: settings.ProductionJobNames})
-	if err := UpsertRunJobs(ctx, pool, "acme/widgets", 100, rows, JobsComplete(rows)); err != nil {
-		t.Fatal(err)
-	}
+	storeListedJobs(t, ctx, pool, 100, new(1), rows, JobsComplete(rows))
 	started := time.Date(2026, 12, 15, 12, 5, 0, 0, time.UTC)
 	for _, minute := range []int{10, 11} {
-		if err := UpsertRunJobs(ctx, pool, "acme/widgets", 100, []DeliveryRunJob{{
+		storeListedJobs(t, ctx, pool, 100, new(1), []DeliveryRunJob{{
 			Repo: "acme/widgets", RunID: 100, Name: name, JobID: 1001, RunAttempt: new(1), StartedAt: &started,
 			CompletedAt: new(time.Date(2026, 12, 15, 12, minute, 0, 0, time.UTC)), Conclusion: new(DeliveryJobConclusionSuccess),
-		}}, true); err != nil {
-			t.Fatal(err)
-		}
+		}}, true)
 	}
 	deployAttemptRig{t: t, ctx: ctx, pool: pool, settings: settings}.record(0)
 	var completed time.Time

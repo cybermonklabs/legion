@@ -150,7 +150,7 @@ test("below 1280 px the page lists short rows, and a row the reader opens is rea
     expect(address()).toBe("/?item=ask-b");
     expect(within(view).getByTestId("ask-ask-b")).toBeTruthy();
     // In place of the list and the header line's search box, which stay mounted, hidden; the
-    // title and Answered by you stay drawn.
+    // title and the Done control stay drawn.
     expect(list.closest("[hidden]")).not.toBeNull();
     expect(
       screen.getByRole("searchbox", { hidden: true, name: "Search asks" }).closest("[hidden]")
@@ -159,7 +159,7 @@ test("below 1280 px the page lists short rows, and a row the reader opens is rea
       screen.getByRole("heading", { hidden: true, level: 1, name: "Inbox" }).closest("[hidden]")
     ).toBeNull();
     expect(
-      screen.getByRole("link", { hidden: true, name: "Answered by you" }).closest("[hidden]")
+      screen.getByRole("button", { hidden: true, name: "Done" }).closest("[hidden]")
     ).toBeNull();
     // The row the reader picked went with the list, so the view takes the focus.
     expect(screen.getByTestId("inbox-pane-scroller")).toHaveFocus();
@@ -1112,23 +1112,23 @@ test("at 390 px a refused Dismiss of the open row ends its name at the refusal: 
   const width = movableReadingPaneWidth(390);
   const threads = serveHeldDismiss();
   const { unmount } = renderInbox("/?group=none");
+  let moving: number | undefined;
   try {
     const mark = await markTwoThreads(user);
+    // The pointer keeps travelling over the hidden list, a move every 100 ms, so the hold never
+    // finds it still for the 400 ms that would let it adopt the read it holds back.
     travel();
+    moving = window.setInterval(travel, 100);
     await user.click(screen.getByRole("button", { name: "Dismiss selected threads" }));
-    travel();
     await waitFor(() => expect(placeOf(document.activeElement)).toBe(placeOf(mark)));
-    travel();
 
     await threads.refuse();
-    travel();
     await screen.findByText(/^Could not dismiss 2 threads: /);
-    travel();
     await afterFrameAndTasks();
-    travel();
     expect(viewRow()).toBe("reply:c2");
     expect(placeOf(document.activeElement)).toBe(placeOf(mark));
     // The pointer rests, and the read the list adopts holds every row again.
+    window.clearInterval(moving);
     rest();
     await waitFor(() => expect(rowIds()).toEqual(["reply:c1", "reply:c2", "reply:c3"]));
     expect(viewRow()).toBe("reply:c2");
@@ -1142,6 +1142,7 @@ test("at 390 px a refused Dismiss of the open row ends its name at the refusal: 
     expect(placeOf(document.activeElement)).toBe("the body");
     expect(viewRow()).toBe("reply:c2");
   } finally {
+    window.clearInterval(moving);
     unmount();
     width.restore();
     threads.restore();

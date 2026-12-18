@@ -16,7 +16,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
-	"github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotgithub"
 	"github.com/sjawhar/envoy/internal/githubtest"
@@ -36,7 +35,7 @@ func stagingAPI(t *testing.T, handle http.HandlerFunc) (mergebotgithub.Reads, *g
 			handle(w, r)
 		}
 	}})
-	_, pem := githubapptest.Key(t)
+	_, pem := githubtest.Key(t)
 	client, err := githubapp.New(&auth.AppConfig{ClientID: "Iv1.staging", PEM: pem}, base)
 	if err != nil {
 		t.Fatal(err)
@@ -432,7 +431,7 @@ func TestExecutedTargetsReadsTheRecordedStagingDrill(t *testing.T) {
 
 func TestRecordedDrillReplayUsesArtifactRedirects(t *testing.T) {
 	dir := t.TempDir()
-	failed := stagingZip(t, "failed-targets.json", []byte(`{"version":1,"complete":true,"targets":[{"label":"//pkg:x_test","status":"FAILED","inputs":["pkg/x.go"]}]}`))
+	failed := stagingZip(t, "failed-targets.json", []byte(`{"version":2,"complete":true,"targets":[{"label":"//pkg:x_test","status":"FAILED","inputs":["pkg/x.go"]}]}`))
 	executed := stagingZip(t, "executed-targets.json", []byte(`{"version":1,"complete":true,"targets":[{"label":"//pkg:x_test","status":"PASSED","spawns":[{"key":"`+strings.Repeat("a", 64)+`","cache_hit":false}]}]}`))
 	otherExecuted := stagingZip(t, "executed-targets.json", []byte(`{"version":1,"complete":true,"targets":[{"label":"//pkg:y_test","status":"PASSED","spawns":[{"key":"`+strings.Repeat("b", 64)+`","cache_hit":true}]}]}`))
 	jobs := []byte(`{"total_count":2,"jobs":[{"name":"test-arm64 (1)","check_run_url":"https://api.github.com/repos/acme/widgets/check-runs/501","status":"completed","conclusion":"failure","steps":[{"name":"Judge this leg","status":"completed","conclusion":"failure"}]},{"name":"test-x86_64 (2)","check_run_url":"https://api.github.com/repos/acme/widgets/check-runs/502","status":"completed","conclusion":"success","steps":[{"name":"Judge this leg","status":"completed","conclusion":"success"}]}]}`)

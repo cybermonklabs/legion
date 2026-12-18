@@ -91,6 +91,7 @@ func resolveBootFeatures(env settingValues, boot bootConfig) (bootConfig, error)
 		{"DISPATCH_TEST_HOLD_DECISIONS_STEP", &boot.HoldDecisionsStep},
 		{"DISPATCH_TEST_ARCHITECTURE_IMPORT_AT_START", &boot.ArchitectureImportAtStart},
 		{"DISPATCH_TEST_CI_RECONCILE_AT_START", &boot.CIReconcileAtStart},
+		{"DISPATCH_TEST_MERGE_BOT_FAST", &boot.MergeBotFast},
 	} {
 		if err := testHookBool(env, setting.name, boot.TestHooksEnabled, setting.target); err != nil {
 			return bootConfig{}, err
@@ -166,6 +167,9 @@ func resolveBootFeatures(env settingValues, boot bootConfig) (bootConfig, error)
 		"DISPATCH_OIDC_ISSUER", "DISPATCH_OIDC_AUDIENCE")
 	if err != nil {
 		return bootConfig{}, err
+	}
+	if readers := strings.Fields(env.get("DISPATCH_PROJECT_REPOSITORY_READERS")); len(readers) > 0 {
+		boot.ProjectRepositoryReaders = readers
 	}
 
 	agentSecretsURL := strings.TrimSuffix(strings.TrimSpace(env.get("DISPATCH_AGENT_SECRETS_URL")), "/")

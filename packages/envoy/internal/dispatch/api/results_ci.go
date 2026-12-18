@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/google/go-github/v93/github"
 	"golang.org/x/sync/errgroup"
 
 	"github.com/sjawhar/envoy/cievidence"
@@ -59,8 +60,7 @@ func (s *server) ciReadBound(ctx context.Context) (context.Context, context.Canc
 const ciHeadReadConcurrency = 8
 
 // ciCheckRunPages bounds the pages of one head's check runs, a hundred runs a page, as
-// cireconcile bounds its own reads of the same listing: a listing GitHub keeps reporting full
-// past it is a failed read rather than a loop.
+// cireconcile bounds its own reads of the same listing. A next link past it fails the read.
 const ciCheckRunPages = 100
 
 // ciResultRole is the role a derived result names: the producer, never a role that recorded it.
@@ -91,6 +91,10 @@ const (
 	ciCaseAbsent       = "absent"
 	ciCaseNoHead       = "no_head"
 	ciCaseUnreadable   = "github_unreadable"
+	// ciCaseJobRecorded is a run that passed or failed at a head where the check's CI job
+	// recorded a result of its own for the check: no_result, since the run's conclusion is the
+	// whole job's.
+	ciCaseJobRecorded = "job_recorded"
 	// ciCaseNotDerivedAt is the no_result answer when a named commit does not match any of
 	// the heads read for the check. A run at another head is no answer at that commit.
 	ciCaseNotDerivedAt = "not_derived_at"
@@ -236,7 +240,7 @@ func (s *server) deriveCIResults(ctx context.Context, reader *comparisonReader, 
 					ciUnreadDetail(head, read.err), words)
 				continue
 			}
-			answer, result := ciAnswerOf(*p.check, p.name, head, read.runs[p.name], words)
+			answer, result := ciAnswerOf(*p.check, p.name, head, read.runs[p.name], false, words)
 			atHead[key] = answer
 			if result != nil {
 				p.check.Results = append(p.check.Results, *result)
@@ -555,36 +559,31 @@ func (s *server) readCIRuns(ctx context.Context, head delivery.NewestHead, names
 	return runs, err
 }
 
-// readCIRunPages is readCIRuns's own read, pages 1..N until the first page that is not full, as
-// cireconcile reads the same listing.
 func (s *server) readCIRunPages(ctx context.Context, owner, repo, sha string, names map[string]struct{}) (map[string]*ciRun, error) {
 	token, err := s.deps.GitHub.RepositoryToken(ctx, owner, repo)
 	if err != nil {
 		return nil, fmt.Errorf("mint an installation token: %w", err)
 	}
-	newest := map[string]*ciRun{}
-	for number := 1; number <= ciCheckRunPages; number++ {
-		page, err := s.deps.GitHub.CommitCheckRuns(ctx, token, owner, repo, sha, number, "")
-		if err != nil {
-			return nil, err
-		}
-		for _, object := range page.Objects {
-			name, _ := object["name"].(string)
+	newest := make(map[string]*ciRun)
+	err = s.deps.GitHub.ScanCommitCheckRuns(ctx, token, owner, repo, sha, ciCheckRunPages, func(runs []github.CheckRun) {
+		for i := range runs {
+			run := &runs[i]
+			name := run.GetName()
 			if _, wanted := names[name]; !wanted {
 				continue
 			}
-			// encoding/json decodes a number into float64, which holds a check run's id exactly:
-			// GitHub's ids are far below 2^53.
-			id, _ := object["id"].(float64)
-			if held, ok := newest[name]; !ok || int64(id) > held.id {
-				newest[name] = ciRunOf(int64(id), name, object)
+			if held := newest[name]; held == nil || run.GetID() > held.id {
+				newest[name] = ciRunOf(run)
 			}
 		}
-		if !page.Full {
-			return newest, nil
-		}
+	})
+	if errors.Is(err, githubapp.PageLimitError(ciCheckRunPages)) {
+		return nil, fmt.Errorf("the check runs did not end within %d pages", ciCheckRunPages)
 	}
-	return nil, fmt.Errorf("the check runs did not end within %d pages", ciCheckRunPages)
+	if err != nil {
+		return nil, err
+	}
+	return newest, nil
 }
 
 // ciUnreadDetail is the detail of a check whose runs at head GitHub could not be read for, err
@@ -650,32 +649,26 @@ func withGitHubMessage(reason, body, message string) string {
 	return kept + ": " + message
 }
 
-// ciRunOf reads the check run id named name out of the object GitHub listed. A field GitHub
-// left null or out reads as its zero value: a run not completed carries no conclusion and no
-// completion time, and GitHub Actions fills no output for its own jobs.
-func ciRunOf(id int64, name string, object map[string]any) *ciRun {
-	run := &ciRun{id: id, name: name}
-	run.status, _ = object["status"].(string)
-	run.conclusion, _ = object["conclusion"].(string)
-	run.htmlURL, _ = object["html_url"].(string)
-	if completed, ok := object["completed_at"].(string); ok {
-		run.completedAt, _ = time.Parse(time.RFC3339, completed)
+// ciRunOf keeps the parts of a typed GitHub check run a result uses. An
+// unfinished run may have no conclusion or completion time.
+func ciRunOf(object *github.CheckRun) *ciRun {
+	return &ciRun{
+		id: object.GetID(), name: object.GetName(), status: object.GetStatus(),
+		conclusion: object.GetConclusion(), htmlURL: object.GetHTMLURL(),
+		completedAt: object.GetCompletedAt().Time,
+		title:       object.Output.GetTitle(), summary: object.Output.GetSummary(),
+		appSlug: object.App.GetSlug(),
 	}
-	if output, ok := object["output"].(map[string]any); ok {
-		run.title, _ = output["title"].(string)
-		run.summary, _ = output["summary"].(string)
-	}
-	if app, ok := object["app"].(map[string]any); ok {
-		run.appSlug, _ = app["slug"].(string)
-	}
-	return run
 }
 
 // ciAnswerOf decides one check CI proves from run, the run named name at head, nil where head
 // carries none: the `ci` member, which names head and, for a pass or a fail, the id of the result
-// derived from run, and that derived result, nil for every other case. words controls how the
-// pull-request body line displays the run's name and the check's words.
-func ciAnswerOf(check displaymodel.CheckBlock, name string, head delivery.NewestHead, run *ciRun, words lineWords) (*model.CheckCI, *displaymodel.CheckResult) {
+// derived from run, and that derived result, nil for every other case. recorded says that the
+// check's CI job recorded a result of its own for the check at head: a run that passed or failed
+// there is then the case job_recorded and derives nothing, since its conclusion is the whole
+// job's. words controls how the pull-request body line displays the run's name and the check's
+// words.
+func ciAnswerOf(check displaymodel.CheckBlock, name string, head delivery.NewestHead, run *ciRun, recorded bool, words lineWords) (*model.CheckCI, *displaymodel.CheckResult) {
 	at := fmt.Sprintf("%s, the head of %s#%d", head.HeadSHA, head.Repo, head.Number)
 	switch {
 	case run == nil:
@@ -693,6 +686,11 @@ func ciAnswerOf(check displaymodel.CheckBlock, name string, head delivery.Newest
 	case proof.Verdict == "":
 		return ciUnconcluded(check, name, &head, model.CIStateNoResult, proof.Case,
 			fmt.Sprintf("CI run %s concluded %s at %s, which proves nothing.", run.name, run.conclusion, at), words), nil
+	}
+	if recorded {
+		return ciUnconcluded(check, name, &head, model.CIStateNoResult, ciCaseJobRecorded,
+			fmt.Sprintf("CI run %s concluded %s at %s, and its job recorded its own result of %s there: the conclusion of the whole job decides no check its job records.",
+				run.name, run.conclusion, at, check.BlockID), words), nil
 	}
 	verdict := proof.Verdict
 	result := displaymodel.CheckResult{

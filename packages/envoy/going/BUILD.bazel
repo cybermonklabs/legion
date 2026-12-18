@@ -22,6 +22,7 @@ go_library(
 go_test(
     name = "going_test",
     srcs = [
+        "answerer_charge_test.go",
         "answerer_test.go",
         "chat_test.go",
         "events_test.go",
@@ -30,9 +31,9 @@ go_test(
     ],
     data = glob(["testdata/**"]),
     embed = [":going"],
-    tags = ["native-envoy-go"],
     deps = [
         "//packages/envoy/going/goingtest",
+        "//packages/envoy/internal/clock/clocktest",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/modelpace",
         "//packages/envoy/internal/logtest",

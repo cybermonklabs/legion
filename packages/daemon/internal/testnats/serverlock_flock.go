@@ -76,8 +76,13 @@ func plainFile(f *os.File, path string) error {
 
 // makeLockFile puts a file of mode 0644 at path, so another user can open it to lock it whatever
 // this user's umask. It makes the file under a name of its own and moves it to path only once its
-// mode is set, so no open finds it with the mode the umask gave it, and the move takes path only
-// where nothing is there (rolefile.RenameNoReplace).
+// mode is set, so no open finds it with the mode the umask gave it. The move answers EEXIST where
+// something is at path (rolefile.RenameNoReplace), except in the window a stat-then-rename leaves,
+// where it replaces a file another maker moved there in between, and both makers then lock files
+// of their own. On darwin, where the lock is taken in /tmp, APFS has the flag that closes the
+// window, and on Linux only tests take this lock, each in a directory of its own. On any other
+// system, such as freebsd, RenameNoReplace is the stat-then-rename and the window stays open in
+// /tmp; nothing of this repository builds or tests on such a system.
 func makeLockFile(path string) error {
 	f, err := os.CreateTemp(filepath.Dir(path), filepath.Base(path)+".*")
 	if err != nil {

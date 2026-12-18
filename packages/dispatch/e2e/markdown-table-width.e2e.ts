@@ -16,10 +16,11 @@ import { inboxPane, selectRow } from "./inbox-pane";
 import { asSession, replyRowId } from "./inbox-threads";
 import { pinFontFaces } from "./layout-check";
 import {
+  type BlockPlaceGroup,
   POST_TABLE,
-  SPEC_TABLE_PLACE,
-  type TablePlaceGroup,
-  visitTablePlaces,
+  SPEC_PLACE,
+  tableIn,
+  visitBlockPlaces,
 } from "./markdown-table-places";
 import { engineTables } from "./read-back";
 import { isPhone, READING_PANE_WIDTH } from "./reading-pane";
@@ -1001,7 +1002,7 @@ async function readPlaceTable(
 /** Each group is one row, which visits its places one after another. A group holds few enough
  *  places that desktop WebKit, about four times as slow over them as Chromium, ends the row well
  *  inside the test timeout. */
-const placeGroups: Record<TablePlaceGroup, string> = {
+const placeGroups: Record<BlockPlaceGroup, string> = {
   agents: "Agents rows, live turns, and broadcasts",
   asks: "Inbox ask cards and a document footer's ask thread",
   conversation: "Activity, Conversation, and Pinned turns and handoffs",
@@ -1020,15 +1021,15 @@ test.describe("a Markdown table takes its frame's width before it scrolls, in ea
       // At this desktop width the Inbox draws its split pane and wider hosts still overflow.
       if (!isPhone(page)) await page.setViewportSize({ ...DESKTOP, width: READING_PANE_WIDTH });
       let specLook: Record<string, string> | undefined;
-      await visitTablePlaces(
+      await visitBlockPlaces(
         browser,
         page,
         testInfo.project.name,
-        group as TablePlaceGroup,
+        group as BlockPlaceGroup,
         placeTable,
-        async (place, table) => {
-          const look = await readPlaceTable(place, table, testInfo);
-          if (place === SPEC_TABLE_PLACE) {
+        async (place, scope, mount) => {
+          const look = await readPlaceTable(place, tableIn(scope, mount), testInfo);
+          if (place === SPEC_PLACE) {
             specLook = look;
             return;
           }

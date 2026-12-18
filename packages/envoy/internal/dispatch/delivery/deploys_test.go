@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -154,7 +155,7 @@ func TestAWorkflowRunKeepsItsKnownOrUnknownAttempt(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := UpsertRunJobs(ctx, pool, "acme/widgets", 700, RunJobs("acme/widgets", 700, fetched, settings.Production()), true); err != nil {
+			if err := UpsertRunJobs(ctx, pool, "acme/widgets", 700, test.wantRun, RunJobs("acme/widgets", 700, fetched, settings.Production()), true); err != nil {
 				t.Fatal(err)
 			}
 			if _, err := RecordProductionDeploys(ctx, pool, settings); err != nil {
@@ -406,9 +407,7 @@ func TestADeployNamesTheAttemptWhoseProductionJobPassed(t *testing.T) {
 			if err != nil {
 				r.t.Fatal(err)
 			}
-			if err := UpsertRunJobs(r.ctx, r.pool, "acme/widgets", 1700, RunJobs("acme/widgets", 1700, fetched, r.settings.Production()), true); err != nil {
-				r.t.Fatal(err)
-			}
+			storeListedJobs(r.t, r.ctx, r.pool, 1700, new(1), RunJobs("acme/widgets", 1700, fetched, r.settings.Production()), true)
 			r.record(1)
 			r.deployOf(1700, 1600, new(1), otherDone, firstDone)
 		}},
@@ -489,9 +488,7 @@ func (r deployAttemptRig) skipped(id int64, attempt int) {
 		r.t.Fatal(err)
 	}
 	jobs := RunJobs("acme/widgets", id, fetched, r.settings.Production())
-	if err := UpsertRunJobs(r.ctx, r.pool, "acme/widgets", id, jobs, JobsComplete(jobs)); err != nil {
-		r.t.Fatalf("store attempt %d's skipped production job of run %d: %v", attempt, id, err)
-	}
+	storeListedJobs(r.t, r.ctx, r.pool, id, &attempt, jobs, JobsComplete(jobs))
 }
 
 // record runs RecordProductionDeploys and requires it to write want deploys.
@@ -565,8 +562,27 @@ func storeProductionJobListing(t *testing.T, ctx context.Context, pool *store.Po
 		t.Fatal(err)
 	}
 	jobs := RunJobs("acme/widgets", id, fetched, settings.Production())
-	if err := UpsertRunJobs(ctx, pool, "acme/widgets", id, jobs, JobsComplete(jobs)); err != nil {
-		t.Fatalf("store attempt %d's production job of run %d: %v", attempt, id, err)
+	storeListedJobs(t, ctx, pool, id, &attempt, jobs, JobsComplete(jobs))
+}
+
+// storeListedJobs stores rows, a GitHub jobs listing of run id of acme/widgets, as the intake stores
+// it: as of attempt, the attempt of the run its caller read with the listing (UpsertRunJobs). Where
+// the run's row names another attempt by then, the write stores no job and answers
+// ErrRunAttemptMoved, and the listing's observations land all the same; any other failure, or that
+// answer where the row names attempt, fails t.
+func storeListedJobs(t *testing.T, ctx context.Context, pool *store.Pool, id int64, attempt *int, rows []DeliveryRunJob, complete bool) {
+	t.Helper()
+	stored, err := StoredRunAttempt(ctx, pool, "acme/widgets", id)
+	if err != nil {
+		t.Fatalf("read the attempt run %d's row names: %v", id, err)
+	}
+	err = UpsertRunJobs(ctx, pool, "acme/widgets", id, attempt, rows, complete)
+	switch {
+	case sameAttempt(stored, attempt) && err != nil:
+		t.Fatalf("store attempt %s's listing of run %d: %v", deployAttemptText(attempt), id, err)
+	case !sameAttempt(stored, attempt) && !errors.Is(err, ErrRunAttemptMoved):
+		t.Fatalf("store attempt %s's listing of run %d, whose row names attempt %s: %v; want ErrRunAttemptMoved",
+			deployAttemptText(attempt), id, deployAttemptText(stored), err)
 	}
 }
 
@@ -637,9 +653,7 @@ func TestADeployOfTwoProductionJobsKeepsTheFirstToPass(t *testing.T) {
 			t.Fatal(err)
 		}
 		rows := RunJobs("acme/widgets", id, fetched, settings.Production())
-		if err := UpsertRunJobs(ctx, pool, "acme/widgets", id, rows, JobsComplete(rows)); err != nil {
-			t.Fatalf("store the jobs of run %d: %v", id, err)
-		}
+		storeListedJobs(t, ctx, pool, id, new(1), rows, JobsComplete(rows))
 	}
 	record := func(want int) {
 		t.Helper()
@@ -721,9 +735,7 @@ func TestAListingReadUnderAnOlderRuleDoesNotDeployWhatTheCurrentRuleRefuses(t *t
 	}
 	for _, rule := range []Production{older, settings.Production()} {
 		rows := RunJobs("acme/widgets", 100, fetched, rule)
-		if err := UpsertRunJobs(ctx, pool, "acme/widgets", 100, rows, JobsComplete(rows)); err != nil {
-			t.Fatal(err)
-		}
+		storeListedJobs(t, ctx, pool, 100, new(1), rows, JobsComplete(rows))
 	}
 	if _, err := RecordProductionDeploys(ctx, pool, settings); err != nil {
 		t.Fatal(err)
@@ -734,6 +746,47 @@ func TestAListingReadUnderAnOlderRuleDoesNotDeployWhatTheCurrentRuleRefuses(t *t
 	}
 	if deploys != 0 {
 		t.Errorf("run 100 has %d deploys, want none: under the current rule its production job's apply step was skipped", deploys)
+	}
+}
+
+// TestAListingTheAttemptGuardRefusesStillProvesItsAttempt: run 100's attempt 1 passes its
+// production job, and a reader of attempt 1 lists it; before the listing's write lands, a re-run's
+// request moves the run's row to attempt 2. The write stores no job and answers
+// ErrRunAttemptMoved, as every jobs write whose attempt moved does, and keeps the listing's
+// observation, which names attempt 1, so the deploy names attempt 1. It holds for a write a
+// delivery applies, whose transaction the refusal rolls back, as for a write on the pool. A write
+// that kept no observation of a refused listing would record no deploy.
+func TestAListingTheAttemptGuardRefusesStillProvesItsAttempt(t *testing.T) {
+	t.Parallel()
+	created := time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)
+	done, rerun := created.Add(10*time.Minute), created.Add(time.Hour)
+	for _, test := range []struct{ name, delivery string }{
+		{"a write on the pool", ""},
+		{"a write a delivery applies", "a-delivery-guid"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			pool, ctx := deliveryTestPool(t)
+			settings := seedDeliverySettings(t, ctx, pool)
+			storeDeployRunAttempt(t, ctx, pool, 100, 1, created, created, &done, "success")
+			fetched, _, err := DecodeJobsPage(fmt.Appendf(nil, `{"total_count":1,"jobs":[{"id":1001,"name":%q,"run_attempt":1,"head_sha":"%040d",
+				"status":"completed","conclusion":"success","started_at":%q,"completed_at":%q,"steps":[]}]}`,
+				settings.Production().JobNames[0], 100, created.Format(time.RFC3339), done.Format(time.RFC3339)))
+			if err != nil {
+				t.Fatal(err)
+			}
+			storeDeployRunAttempt(t, ctx, pool, 100, 2, created, rerun, nil, "queued")
+			rows := RunJobs("acme/widgets", 100, fetched, settings.Production())
+			if err := UpsertRunJobs(withDeliveryID(ctx, test.delivery), pool, "acme/widgets", 100, new(1), rows, true); !errors.Is(err, ErrRunAttemptMoved) {
+				t.Fatalf("attempt 1's late listing answered %v; want ErrRunAttemptMoved", err)
+			}
+			if stored, err := ListRunJobs(ctx, pool, "acme/widgets", 100); err != nil || len(stored) != 0 {
+				t.Fatalf("run 100's jobs = %+v, %v; want none from a listing of an attempt its row no longer names", stored, err)
+			}
+			rig := deployAttemptRig{t: t, ctx: ctx, pool: pool, settings: settings, created: created}
+			rig.record(1)
+			rig.deploy(100, 1, done, done)
+		})
 	}
 }
 
@@ -1140,7 +1193,5 @@ func storeRunListing(t *testing.T, ctx context.Context, pool *store.Pool, rule P
 		t.Fatal(err)
 	}
 	rows := RunJobs("acme/widgets", id, fetched, rule)
-	if err := UpsertRunJobs(ctx, pool, "acme/widgets", id, rows, JobsComplete(rows)); err != nil {
-		t.Fatalf("store attempt %d's listing of run %d: %v", attempt, id, err)
-	}
+	storeListedJobs(t, ctx, pool, id, &attempt, rows, JobsComplete(rows))
 }

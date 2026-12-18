@@ -132,38 +132,45 @@ const observationMerge = `
 		or o.started_at is null or o.listing_attempt is null`
 
 // observationWrites is the WITH entries that write a listing's observations (jobObservations, its
-// arguments the parameters from $p on) of the run the entry locked holds (repo, run_id, kind), where
+// arguments the parameters from $p on) of the run the entry source holds (repo, run_id, kind), where
 // that run is a deploy run: those GitHub numbered keyed by their id, the others by their listing
 // attempt, name and start.
-func observationWrites(p int) string {
+func observationWrites(source string, p int) string {
 	jobs := fmt.Sprintf(`unnest($%d::bigint[], $%d::text[], $%d::integer[], $%d::text[], $%d::timestamptz[], $%d::timestamptz[], $%d::text[], $%d::text[], $%d::boolean[])
 			as job (id, name, attempt, sha, started_at, completed_at, conclusion, steps, listed)`, p, p+1, p+2, p+3, p+4, p+5, p+6, p+7, p+8)
 	insert := `insert into delivery_job_observations as o
 			(repo, run_id, github_job_id, name, listing_attempt, head_sha, started_at, completed_at, conclusion, steps, steps_listed)
-			select locked.repo, locked.run_id, job.id, job.name, job.attempt, job.sha, job.started_at, job.completed_at, job.conclusion,
+			select ` + source + `.repo, ` + source + `.run_id, job.id, job.name, job.attempt, job.sha, job.started_at, job.completed_at, job.conclusion,
 				job.steps::jsonb, job.listed
-			from locked cross join ` + jobs
+			from ` + source + ` cross join ` + jobs
 	return `numbered as (
 			` + insert + `
-			where locked.kind = 'deploy' and job.id is not null
+			where ` + source + `.kind = 'deploy' and job.id is not null
 			on conflict (repo, run_id, name, github_job_id) do update set` + observationMerge + `
 		), unnumbered as (
 			` + insert + `
-			where locked.kind = 'deploy' and job.id is null
+			where ` + source + `.kind = 'deploy' and job.id is null
 			on conflict (repo, run_id, name, listing_attempt, started_at) where github_job_id is null do update set` + observationMerge + `
 		)`
 }
 
 // observeRunJobs writes the observations of jobs, a listing of every attempt's jobs of run runID
 // (ListWorkflowRunJobsOfEveryAttempt), and records the listing as read for each job row of relisted
-// (delivery_run_relists), as it stood when it was listed due. It writes no job row: the listing
-// holds earlier attempts' jobs, which the run's job rows, the latest of each name, do not. It
-// answers ErrRunGone where the run is not stored.
+// (delivery_run_relists), as it stood when it was listed due (writeObservations).
 func observeRunJobs(ctx context.Context, pool *store.Pool, repo string, runID int64, jobs []DeliveryRunJob, relisted relistedRows) error {
 	observed, err := observationsOf(jobs)
 	if err != nil {
 		return fmt.Errorf("observe the jobs of run %d: %w", runID, err)
 	}
+	return writeObservations(ctx, pool, repo, runID, observed, relisted)
+}
+
+// writeObservations writes observed, of run runID, and records the listing as read for each job
+// row of relisted. It writes no job row: a listing of every attempt holds earlier attempts' jobs,
+// which the run's job rows, the latest of each name, do not, and a listing whose attempt the run's
+// row no longer names is no job row's (UpsertRunJobs). It answers ErrRunGone where the run is not
+// stored.
+func writeObservations(ctx context.Context, pool *store.Pool, repo string, runID int64, observed jobObservations, relisted relistedRows) error {
 	var found bool
 	if err := pool.QueryRow(ctx, `
 		with locked as materialized (
@@ -173,7 +180,7 @@ func observeRunJobs(ctx context.Context, pool *store.Pool, repo string, runID in
 			select locked.repo, locked.run_id, listed.name, listed.started_at, listed.completed_at
 			from locked cross join unnest($3::text[], $4::timestamptz[], $5::timestamptz[]) as listed (name, started_at, completed_at)
 			on conflict (repo, run_id, name, started_at, completed_at) do nothing
-		), `+observationWrites(6)+`
+		), `+observationWrites("locked", 6)+`
 		select exists (select 1 from locked)
 	`, append([]any{repo, runID, relisted.names, relisted.started, relisted.completed}, observed.arguments()...)...).Scan(&found); err != nil {
 		return fmt.Errorf("observe the jobs of run %d: %w", runID, err)

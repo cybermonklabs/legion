@@ -10,9 +10,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// deliveryProvenanceBase is the newest migration main had when the deploy provenance tables were
-// written: a database through it holds the delivery schema the release before them writes.
-const deliveryProvenanceBase = "20261215080501"
+// deliveryProvenanceBase is the newest migration of the release before the deploy provenance
+// tables: a database through it holds the delivery schema that release writes.
+const deliveryProvenanceBase = "20261217112821"
 
 // deliveryProvenanceBaseKey is the key of the template OpenBeforeDeliveryProvenance clones.
 const deliveryProvenanceBaseKey = "this tree's runner through " + deliveryProvenanceBase + " (storetest.OpenBeforeDeliveryProvenance)"

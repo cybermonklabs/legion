@@ -2,11 +2,7 @@ package redeliver_test
 
 import (
 	"context"
-	"crypto/rand"
-	"crypto/rsa"
-	"crypto/x509"
 	"encoding/json"
-	"encoding/pem"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -28,12 +24,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
-	"github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit/ratelimittest"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 	"github.com/sjawhar/envoy/internal/dispatch/redeliver"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -71,10 +68,10 @@ func (b *lockedBuffer) count(msg string, attrs ...string) int {
 // and the sweeper both obey. Its clock supplies the sweep's times, the fake GitHub's timestamps
 // and the moment against which the client reads a rate-limit reset. Client timers stay real.
 // Postgres judges recorded limits on its own clock, so tests stage their ends with
-// githubapptest.PassLimits or HoldLimits rather than advancing the fake clock to pass them.
+// ratelimittest.PassLimits or HoldLimits rather than advancing the fake clock to pass them.
 type harness struct {
 	t        *testing.T
-	webhook  *githubapptest.Webhook
+	webhook  *githubtest.Webhook
 	pemText  string
 	client   *githubapp.Client
 	state    bus.KeyValue
@@ -101,37 +98,13 @@ func newHarnessWithoutClient(t *testing.T) *harness {
 	t.Helper()
 	database := storetest.Open(t)
 	state := openState(t)
-	key, err := appKey()
-	if err != nil {
-		t.Fatalf("generate App key: %v", err)
-	}
-	webhook := githubapptest.NewWebhook(t, key.public, clientID, nil)
+	key, pemText := githubtest.Key(t)
+	webhook := githubtest.NewWebhook(t, &key.PublicKey, clientID, nil)
 	fake := clocktest.New(time.Now().UTC().Truncate(time.Second))
 	webhook.SetClock(fake.Now)
 	limits := ratelimit.New(database.Pool)
-	return &harness{t: t, webhook: webhook, pemText: key.pemText, state: state, database: database, limits: limits, logs: &lockedBuffer{}, clock: fake}
+	return &harness{t: t, webhook: webhook, pemText: pemText, state: state, database: database, limits: limits, logs: &lockedBuffer{}, clock: fake}
 }
-
-// appKeyMaterial is what a harness takes of the App key: the public key its fake GitHub checks
-// each App JWT against, and the PEM its client signs those JWTs with.
-type appKeyMaterial struct {
-	public  *rsa.PublicKey
-	pemText string
-}
-
-// appKey supplies immutable signing material once per test binary, before the tests run
-// (TestMain), instead of generating it for every harness.
-// Each fake still verifies its client's JWTs against the public key. Each client parses the PEM
-// into its own private key, and every harness keeps its own mutable server, caches, database,
-// bucket and clock. A cached generation error fails each harness through its own test handle.
-var appKey = sync.OnceValues(func() (appKeyMaterial, error) {
-	key, err := rsa.GenerateKey(rand.Reader, 2048)
-	if err != nil {
-		return appKeyMaterial{}, err
-	}
-	encoded := pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)})
-	return appKeyMaterial{public: &key.PublicKey, pemText: string(encoded)}, nil
-})
 
 // openState opens the sweep's state bucket on the package's shared NATS server, in a JetStream
 // account no other test holds (testnats.URL): the bucket's name is the production one for every
@@ -169,8 +142,8 @@ func (h *harness) sweeper() *redeliver.Sweeper {
 const stagedAhead = 24 * time.Hour
 
 // fail records an attempt GitHub made that the receiver answered with code, ago before now.
-func (h *harness) fail(guid string, code int, ago time.Duration) githubapptest.Delivery {
-	return h.webhook.Record(githubapptest.Attempt{GUID: guid, Event: "pull_request_review", Payload: []byte(`{}`)}, "submitted", 7, code, h.clock.Now().Add(-ago))
+func (h *harness) fail(guid string, code int, ago time.Duration) githubtest.Delivery {
+	return h.webhook.Record(githubtest.Attempt{GUID: guid, Event: "pull_request_review", Payload: []byte(`{}`)}, "submitted", 7, code, h.clock.Now().Add(-ago))
 }
 
 func (h *harness) sweep(opts redeliver.Options) redeliver.Report {
@@ -321,7 +294,7 @@ func TestSweepAsksAgainForEveryFailedDeliveryUntilGitHubRecordsItOK(t *testing.T
 		http.StatusBadRequest, http.StatusServiceUnavailable, http.StatusUnprocessableEntity, http.StatusOK,
 	}
 	var redeliveries atomic.Int64
-	h.webhook.SetRedeliver(func(githubapptest.Attempt) int {
+	h.webhook.SetRedeliver(func(githubtest.Attempt) int {
 		return answers[min(int(redeliveries.Add(1)), len(answers))-1]
 	})
 	h.fail("guid-refused", http.StatusUnauthorized, 0)
@@ -433,7 +406,7 @@ func TestADeliveryRecoveredDuringTheLongestBackoffIsDeliveredAndAskedForNoMore(t
 func TestSweepExpiresADeliveryStillFailingAfter72Hours(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
-	h.webhook.SetRedeliver(func(githubapptest.Attempt) int { return http.StatusServiceUnavailable })
+	h.webhook.SetRedeliver(func(githubtest.Attempt) int { return http.StatusServiceUnavailable })
 	const guid = "guid-down"
 	// Seed what the 70th hourly request wrote. The record names the failed attempt that request
 	// targeted, one hour older than the request itself.
@@ -519,12 +492,12 @@ func TestSweepAsksAgainForALegacyTerminalOrExhaustedRecord(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
 		status int
-		record func(failed githubapptest.Delivery, lastRequest time.Time) string
+		record func(failed githubtest.Delivery, lastRequest time.Time) string
 	}{
-		{"terminal", http.StatusBadRequest, func(githubapptest.Delivery, time.Time) string {
+		{"terminal", http.StatusBadRequest, func(githubtest.Delivery, time.Time) string {
 			return `{"attempts":0,"refusals":0,"terminal":true,"delivery":{"id":0,"guid":"","delivered_at":"0001-01-01T00:00:00Z","redelivery":false,"status":"","status_code":0,"event":"","action":"","repository_id":0}}`
 		}},
-		{"exhausted", http.StatusServiceUnavailable, func(failed githubapptest.Delivery, lastRequest time.Time) string {
+		{"exhausted", http.StatusServiceUnavailable, func(failed githubtest.Delivery, lastRequest time.Time) string {
 			return fmt.Sprintf(`{"attempts":5,"refusals":0,"last_attempt_at":%q,"answered":[%d],"exhausted":true,`+
 				`"delivery":{"id":%d,"guid":"guid-legacy","delivered_at":%q,"redelivery":false,"status":%q,"status_code":503,"event":"pull_request_review","action":"submitted","repository_id":7}}`,
 				lastRequest.Format(time.RFC3339), failed.ID, failed.ID, failed.DeliveredAt.Format(time.RFC3339), failed.Status)
@@ -878,7 +851,7 @@ func TestADeliveryThatGotNoAnswerIsRedelivered(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
 	h.fail("guid-no-answer", 0, time.Minute)
-	h.webhook.SetRedeliver(func(githubapptest.Attempt) int { return 0 })
+	h.webhook.SetRedeliver(func(githubtest.Attempt) int { return 0 })
 
 	if got := outcome(h.sweep(redeliver.Options{}), "guid-no-answer"); got != redeliver.Redelivered {
 		t.Fatalf("first sweep: outcome %q, want %q", got, redeliver.Redelivered)
@@ -995,12 +968,12 @@ func TestARateLimitStopsTheSweepUntilGitHubsRetryTime(t *testing.T) {
 
 			// GitHub would answer now, but the sweep does not ask before the time GitHub gave.
 			for _, scope := range []string{"redelivery", githubapp.AppScope} {
-				if got := githubapptest.RecordedWait(t, h.database, scope); got != tc.wait {
+				if got := ratelimittest.RecordedWait(t, h.database, scope); got != tc.wait {
 					t.Fatalf("the %s limit was recorded for %s, want GitHub's %s", scope, got, tc.wait)
 				}
 			}
 			// Stage both limits past the test run so the next sweep cannot outlast them.
-			githubapptest.HoldLimits(t, h.database, stagedAhead, "redelivery", githubapp.AppScope)
+			ratelimittest.HoldLimits(t, h.database, stagedAhead, "redelivery", githubapp.AppScope)
 			h.webhook.Limit(tc.method, 0, nil)
 			listings := h.webhook.Listings()
 			h.sweep(redeliver.Options{})
@@ -1008,7 +981,7 @@ func TestARateLimitStopsTheSweepUntilGitHubsRetryTime(t *testing.T) {
 				t.Fatalf("a sweep before the retry time called GitHub: %d requests (want %d), %d listings (want %d)", got, wantSent, h.webhook.Listings(), listings)
 			}
 
-			githubapptest.PassLimits(t, h.database)
+			ratelimittest.PassLimits(t, h.database)
 			report := h.sweep(redeliver.Options{})
 			for i := range 3 {
 				if got := outcome(report, fmt.Sprintf("guid-%d", i)); got != redeliver.Redelivered {
@@ -1045,7 +1018,7 @@ func TestASweepClearsOnlyTheRateLimitItRead(t *testing.T) {
 	h.fail("guid-limited", http.StatusServiceUnavailable, time.Minute)
 	h.webhook.Limit(http.MethodPost, http.StatusTooManyRequests, http.Header{"Retry-After": {"3600"}})
 	h.sweep(redeliver.Options{})
-	githubapptest.PassLimits(t, h.database) // the limit has passed, and its row is still there
+	ratelimittest.PassLimits(t, h.database) // the limit has passed, and its row is still there
 
 	paused := pausedListing{GitHub: h.client, entered: make(chan struct{}), release: make(chan struct{})}
 	release := sync.OnceFunc(func() { close(paused.release) })
@@ -1138,7 +1111,7 @@ func TestASweepPausedBeforeItsRequestSendsNothingUnderANewLimit(t *testing.T) {
 	// Its claim was undone: once the limit passes, guid-newer is asked for as its first attempt.
 	h.webhook.Limit(http.MethodPost, 0, nil)
 	h.clock.Advance(2*time.Minute + time.Second)
-	githubapptest.PassLimits(t, h.database)
+	ratelimittest.PassLimits(t, h.database)
 	if got := outcome(h.sweep(redeliver.Options{}), "guid-newer"); got != redeliver.Redelivered {
 		t.Fatalf("after the limit: guid-newer outcome %q, want %q", got, redeliver.Redelivered)
 	}
@@ -1153,19 +1126,19 @@ func TestARedeliveryBackoffHoldsTheSweepAndNotTheApp(t *testing.T) {
 	h.fail("guid-limited", http.StatusServiceUnavailable, time.Minute)
 	h.webhook.Limit(http.MethodPost, http.StatusForbidden, nil) // a secondary limit: GitHub asks for a minute
 	for strike := 1; strike <= 3; strike++ {
-		githubapptest.PassLimits(t, h.database)
+		ratelimittest.PassLimits(t, h.database)
 		if report := h.sweep(redeliver.Options{}); report.RateLimitedUntil.IsZero() {
 			t.Fatalf("sweep %d was not rate-limited: %+v", strike, report)
 		}
 	}
-	if got := githubapptest.RecordedWait(t, h.database, "redelivery"); got != 4*time.Minute {
+	if got := ratelimittest.RecordedWait(t, h.database, "redelivery"); got != 4*time.Minute {
 		t.Fatalf("after three limits the sweep's backoff was recorded for %s, want four minutes", got)
 	}
-	if got := githubapptest.RecordedWait(t, h.database, githubapp.AppScope); got != time.Minute {
+	if got := ratelimittest.RecordedWait(t, h.database, githubapp.AppScope); got != time.Minute {
 		t.Fatalf("after three limits the App's limit was recorded for %s, want GitHub's minute", got)
 	}
-	githubapptest.PassLimits(t, h.database)
-	githubapptest.HoldLimits(t, h.database, stagedAhead, "redelivery")
+	ratelimittest.PassLimits(t, h.database)
+	ratelimittest.HoldLimits(t, h.database, stagedAhead, "redelivery")
 	listings := h.webhook.Listings()
 	if _, err := h.client.DeliveryPage(context.Background(), ""); err != nil {
 		t.Fatalf("the App's listing past GitHub's minute: %v", err)
@@ -1398,7 +1371,7 @@ func TestALiveClaimantsDeliveryIsClaimedElsewhereInsideTheDeadline(t *testing.T)
 	t.Parallel()
 	h := newHarness(t)
 	failed := h.fail("guid-in-flight", http.StatusServiceUnavailable, time.Minute)
-	h.webhook.SetRedeliver(func(githubapptest.Attempt) int { return http.StatusServiceUnavailable })
+	h.webhook.SetRedeliver(func(githubtest.Attempt) int { return http.StatusServiceUnavailable })
 	held := heldRedeliver{GitHub: h.client, entered: make(chan struct{}), release: make(chan struct{})}
 	release := sync.OnceFunc(func() { close(held.release) })
 	defer release()
@@ -2035,7 +2008,7 @@ func TestARecordWithNoIndexEntryIsBackfilledOnTheFirstSweep(t *testing.T) {
 // writes it: the JSON carries no `pending` field at all, since that build's record has none. It
 // is written out as the other build's own JSON rather than taken from a record this build
 // encodes, so what the test holds is the shape a rolling deploy really leaves behind.
-func recordWithoutPending(tb testing.TB, now time.Time, failed githubapptest.Delivery) []byte {
+func recordWithoutPending(tb testing.TB, now time.Time, failed githubtest.Delivery) []byte {
 	tb.Helper()
 	stored, err := json.Marshal(map[string]any{
 		"attempts": 1, "refusals": 0, "last_attempt_at": now.Add(-2 * time.Hour),
@@ -2677,7 +2650,7 @@ func TestANextRequestIsDueABackoffAfterItsOwnRequest(t *testing.T) {
 	h := newHarness(t)
 	h.fail("guid-second", http.StatusServiceUnavailable, 2*time.Minute)
 	h.fail("guid-first", http.StatusServiceUnavailable, time.Minute)
-	h.webhook.SetRedeliver(func(githubapptest.Attempt) int {
+	h.webhook.SetRedeliver(func(githubtest.Attempt) int {
 		h.clock.Advance(time.Minute)
 		return http.StatusOK
 	})

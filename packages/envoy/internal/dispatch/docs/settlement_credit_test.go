@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // An ask block a session writes just before its issue closes - inside the settle delay, so no
@@ -250,7 +251,7 @@ func TestClosingAnIssueOnATrackedContextPersistsEveryDocumentsCredit(t *testing.
 				t.Fatalf("close the documents' issue: %v", err)
 			}
 			// What the room-sync lane hands it (roomSync.register).
-			service.issueOpenChanged(store.WithTransactionTracking(ctx), "DOC-1")
+			service.issueOpenChanged(poolguard.WithTransactionTracking(ctx), "DOC-1")
 
 			var persisted int
 			if err := database.Pool.QueryRow(ctx, `
@@ -405,9 +406,8 @@ func TestABrowserEditQueuedBehindAnOpenVersionIsNotCreditedAgainAfterAReopen(t *
 	agent := model.Actor{Kind: "session", ID: "agent-session"}
 	delta := model.Actor{Kind: "session", ID: "delta-session"}
 
-	// Carol connects before the transaction takes the document's locks: a socket's token step reads
-	// the document's count of deletes under its advisory lock, so a page that connects while a
-	// transaction holds it waits for that transaction.
+	// Carol connects before the transaction takes the document's locks, so the one thing of hers
+	// the locks hold back is the durable append of her edit below.
 	carol := connectBrowser(t, httpServer.URL, artifactID, "carol")
 
 	// Hold the document's locks, in their order, for the whole agent transaction, from before
@@ -611,9 +611,8 @@ func TestATwoPeerBrowserEditQueuedBehindAnOpenVersionIsNotCreditedAgainAfterAReo
 
 	carol := connectBrowser(t, httpServer.URL, artifactID, "carol")
 	editAsBrowser(t, service, artifactID, carol, "# Decision\n\nContext.\n\nCarol's paragraph.\n")
-	// Dave connects before the transaction takes the document's lock: a socket's token step reads the
-	// document's count of deletes under that lock, so a page that connects while a transaction holds
-	// it waits for that transaction.
+	// Dave connects before the transaction takes the document's lock, so the one thing of his the
+	// lock holds back is the durable append of his edit below.
 	daveBrowser := connectBrowser(t, httpServer.URL, artifactID, "dave")
 
 	// Hold the document's advisory lock for the whole agent transaction, as ApplyOps does for a

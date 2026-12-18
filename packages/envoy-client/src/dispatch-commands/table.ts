@@ -115,11 +115,10 @@ export type DispatchDryRunStep = (context: DryRunContext) => Promise<DryRunVerdi
  * `documentPathField` is the command's field whose value names a local file it uploads, when it
  * has one: `runDispatchCli` reads such a file once where Dispatch stores it as a Markdown
  * document, refuses it as the upload does (`documentFileRead`), and hands the bytes it read to the
- * dry run's step, which does not read the file again, and to the call. Where AskGate reviews the
- * call, AskGate's check reads the file a second time for its digest, and the call checks and sends
- * the bytes that read took in place of these. A file it cannot read it leaves to the dry run's step
- * and the call, which read it and answer with the read's own error; a FIFO, a device or a socket it
- * does not read, nor does the dry run's step, and the call uploads it unchecked. Both checks run
+ * dry run's step, which does not read the file again, and to the call. A file it cannot read it
+ * leaves to the dry run's step and the call, which read it and answer with the read's own error;
+ * a FIFO, a device or a socket it does not read, nor does the dry run's step, and the call uploads
+ * it unchecked. Both checks run
  * once the flags are read, before the arguments are checked and before anything that needs
  * Dispatch, in the call and its dry run alike.
  */
