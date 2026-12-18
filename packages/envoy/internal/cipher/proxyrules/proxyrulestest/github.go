@@ -432,7 +432,7 @@ func (g *GitHubStand) answerRoute(w http.ResponseWriter, r *http.Request, seen R
 		}
 		_ = json.NewEncoder(w).Encode(map[string]string{"slug": GitHubAppSlug, "name": GitHubAppSlug})
 	case "user":
-		if _, minted := g.scopeOf(githubCredential(seen)); !minted {
+		if _, live := g.liveScope(githubCredential(seen)); !live {
 			w.WriteHeader(http.StatusUnauthorized)
 			_ = json.NewEncoder(w).Encode(map[string]string{"message": "Bad credentials"})
 			break
@@ -510,11 +510,11 @@ func (g *GitHubStand) answerInstallation(w http.ResponseWriter, seen Request, ow
 }
 
 // answerRoot is GitHub's answer to GET /, the API's root, where `gh auth status` reads a token's
-// OAuth scopes (X-OAuth-Scopes) before it shows the token: 200 to a token this stand-in minted,
-// with no scopes header, as GitHub answers an installation token, which has none, and 401 to
-// every other credential.
+// OAuth scopes (X-OAuth-Scopes) before it shows the token: 200 to a live token this stand-in
+// minted, with no scopes header, as GitHub answers an installation token, which has none, and 401
+// to every other credential, one past its expires_at among them.
 func (g *GitHubStand) answerRoot(w http.ResponseWriter, credential string) {
-	if _, minted := g.scopeOf(credential); !minted {
+	if _, live := g.liveScope(credential); !live {
 		w.WriteHeader(http.StatusUnauthorized)
 		_ = json.NewEncoder(w).Encode(map[string]string{"message": "Bad credentials"})
 		return
@@ -524,13 +524,13 @@ func (g *GitHubStand) answerRoot(w http.ResponseWriter, credential string) {
 
 // answerGraphQL is GitHub's answer to the one GraphQL query gh makes of a repository before it
 // clones it (gh repo clone's RepositoryInfo, repository(owner: $owner, name: $name)): the
-// repository's id, names, default branch main and no parent, to a token this stand-in minted whose
-// scope reaches it; data.repository null and a NOT_FOUND error to one whose scope does not, as
-// GitHub answers a repository a token cannot see; 401 to a credential it never minted; and 400 to
-// any other query, which no route of this stand-in answers.
+// repository's id, names, default branch main and no parent, to a live token this stand-in minted
+// whose scope reaches it; data.repository null and a NOT_FOUND error to one whose scope does not,
+// as GitHub answers a repository a token cannot see; 401 to a credential it never minted and to
+// one past its expires_at; and 400 to any other query, which no route of this stand-in answers.
 func (g *GitHubStand) answerGraphQL(w http.ResponseWriter, seen Request) {
-	scope, minted := g.scopeOf(githubCredential(seen))
-	if !minted {
+	scope, live := g.liveScope(githubCredential(seen))
+	if !live {
 		w.WriteHeader(http.StatusUnauthorized)
 		_ = json.NewEncoder(w).Encode(map[string]string{"message": "Bad credentials"})
 		return
