@@ -1,0 +1,1 @@
+head-w29-outcome-own	HEAD	pass	cp ../../.controls/w29-outcome.e2e.ts e2e/ && W29_READ=own bunx playwright test --config e2e/playwright.config.ts --project=chromium --workers=1 --retries=0 e2e/w29-outcome.e2e.ts
