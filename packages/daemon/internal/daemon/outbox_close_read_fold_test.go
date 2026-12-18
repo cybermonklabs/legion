@@ -292,3 +292,82 @@ func TestAFoldKeepsTheEarlierRunOfFailures(t *testing.T) {
 		t.Fatalf("the second answer's sweep chose %v, want none: row %d runs the read that has failed since %s, before the first answer", due, newer.ID, t0)
 	}
 }
+
+// remembered answers whether the runner's memory of its failing reads (closeReadStreaks) holds row
+// id, as failing or as chosen by an answer's sweep.
+func (r *closeReadLeftRig) remembered(id int64) bool {
+	r.runner.closeReads.mu.Lock()
+	defer r.runner.closeReads.mu.Unlock()
+	_, failing := r.runner.closeReads.failing[id]
+	_, chosen := r.runner.closeReads.chosen[id]
+	return failing || chosen
+}
+
+// A read the outbox remembers as failing (closeReadStreaks) that another daemon folds into a read
+// of its own, once this daemon's lease of it lapsed mid-run, is forgotten at the outbox's next
+// sweep. The attempt that ends after the fold notes its failure and then finds the row gone, so no
+// attempt of this daemon ends the row, and the memory would otherwise keep it until a restart.
+func TestTheOutboxForgetsAFailingReadAnotherDaemonFolded(t *testing.T) {
+	t.Parallel()
+	r := newCloseReadLeftRig(t, time.Now)
+	r.seed(r.waiting(closeReadLeftIssue))
+	running := r.queue(closeReadLeftIssue, time.Now())
+	r.set(running, 3, time.Now())
+	r.board.resultsErr = closeReadLeftTimeout(closeReadLeftIssue)
+	var other int64
+	r.duringRead = func() {
+		if other != 0 {
+			return
+		}
+		other = r.queue(closeReadLeftIssue, time.Now())
+		r.lease(other, "other-daemon", "1 hour")
+		if _, err := r.pool.Exec(r.ctx, "update outbox set lease_until = now() - interval '1 second' where id = $1", running); err != nil {
+			t.Errorf("lapse the lease of row %d: %v", running, err)
+			return
+		}
+		if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+			folded, err := r.records.FoldCloseReads(ctx, tx, record.OutboxRow{ID: other, Kind: record.OutboxKindCloseRead, Issue: closeReadLeftIssue, LeaseToken: "other-daemon"})
+			if err == nil && (len(folded) != 1 || folded[0].ID != running) {
+				err = fmt.Errorf("folded %+v, want row %d", folded, running)
+			}
+			return err
+		}); err != nil {
+			t.Errorf("fold row %d into the other daemon's row %d: %v", running, other, err)
+		}
+	}
+	r.run()
+	if rows := r.readRows(closeReadLeftIssue); other == 0 || !slices.Equal(rows, []int64{other}) || !r.remembered(running) {
+		t.Fatalf("after row %d's read failed, the close_read rows = %s, and the outbox remembers row %d: %v; want the other daemon's row %d alone, and row %d remembered: its attempt noted the failure",
+			running, r.describe(rows), running, r.remembered(running), other, running)
+	}
+
+	r.runner.sweep(r.ctx)
+	if r.remembered(running) {
+		t.Fatalf("the outbox still remembers row %d after its next sweep, want it forgotten: another daemon folded it", running)
+	}
+}
+
+// A read the outbox remembers as failing (closeReadStreaks) that its issue's leave drops while it
+// waits to run (workflow's dropUnreadRows) is forgotten at the outbox's next sweep: nothing runs
+// that row again, and the memory would otherwise keep it until a restart.
+func TestTheOutboxForgetsAFailingReadItsIssuesLeaveDropped(t *testing.T) {
+	t.Parallel()
+	r := newCloseReadLeftRig(t, time.Now)
+	r.seed(r.waiting(closeReadLeftIssue))
+	failing := r.queue(closeReadLeftIssue, time.Now())
+	r.board.resultsErr = closeReadLeftTimeout(closeReadLeftIssue)
+	r.run()
+	if rows := r.readRows(closeReadLeftIssue); !slices.Equal(rows, []int64{failing}) || !r.remembered(failing) {
+		t.Fatalf("after row %d's read failed, the close_read rows = %s, and the outbox remembers it: %v; want that row waiting, remembered",
+			failing, r.describe(rows), r.remembered(failing))
+	}
+
+	r.backlog(closeReadLeftIssue)
+	if rows := r.readRows(closeReadLeftIssue); len(rows) != 0 {
+		t.Fatalf("the close_read rows after the leave = %s, want none: nothing reads the checks of an issue out of the workflow", r.describe(rows))
+	}
+	r.runner.sweep(r.ctx)
+	if r.remembered(failing) {
+		t.Fatalf("the outbox still remembers row %d after its next sweep, want it forgotten: its issue's leave dropped it", failing)
+	}
+}
