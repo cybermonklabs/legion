@@ -5,9 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
-	"reflect"
 	"slices"
-	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -294,23 +292,44 @@ func TestConcurrentEnsuresOfOneVersionMakeOnePartition(t *testing.T) {
 	}
 }
 
-// An ensure of a version only a partition whose detach is pending covers refuses, naming it, and
-// makes no partition: an insert into a pending partition fails, and an attach over its range would
-// overlap it. Retention's FINALIZE of it comes first.
-func TestAnEnsureWhileAPartitionsDetachIsPendingNamesItAndMakesNone(t *testing.T) {
+// An ensure of a version only a partition whose detach is pending covers - a newer build's retention
+// was interrupted detaching it, and a rollback brought back a build at that version - finishes the
+// detach with FINALIZE and attaches the same table again for its bound, with its rows. FINALIZE
+// leaves a CHECK constraint matching the bound, so the attach reads none of them. An ensure that
+// refused instead would leave the rolled-back build unable to store at its version, and its fill,
+// which stores through the ensure, unable to reach the retention that would attach it.
+func TestAnEnsureOfAVersionOnlyAPendingPartitionCoversAttachesTheSameTableAgain(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	store := openTestStore(t)
 	ensure(t, store, 12)
-	leaveDetachPending(t, store, "text_trees_v12")
-	before := readPartitions(t, store)
-
-	err := EnsureTextTreePartition(ctx, store.Pool, 12)
-	if err == nil || !strings.Contains(err.Error(), "text_trees_v12") {
-		t.Errorf("an ensure of version 12 while text_trees_v12's detach is pending answered %v, want an error naming text_trees_v12", err)
+	insertTextTrees(t, store, 12, 5, "seed")
+	var before uint32
+	if err := store.Pool.QueryRow(ctx, `select 'public.text_trees_v12'::regclass::oid`).Scan(&before); err != nil {
+		t.Fatal(err)
 	}
-	if after := readPartitions(t, store); !reflect.DeepEqual(after, before) {
-		t.Errorf("the refused ensure changed the partitions from %+v to %+v", before, after)
+	leaveDetachPending(t, store, "text_trees_v12")
+	reads := readTableReads(t, store.Pool, before)
+
+	if err := EnsureTextTreePartition(ctx, store.Pool, 12); err != nil {
+		t.Fatalf("an ensure of version 12 while text_trees_v12's detach is pending: %v", err)
+	}
+	flushTableStats(t, store.Pool)
+	if after := readTableReads(t, store.Pool, before); after.SeqScans != reads.SeqScans || after.HeapBlocks != reads.HeapBlocks {
+		t.Errorf("text_trees_v12's counters moved across the ensure, from %+v to %+v: its attach read its rows", reads, after)
+	}
+	if p := partitionNamed(t, store, "text_trees_v12"); p.DetachPending || p.From != 12 || p.To != 13 {
+		t.Errorf("text_trees_v12 is %+v after the ensure, want it attached from 12 to 13", p)
+	}
+	var after uint32
+	if err := store.Pool.QueryRow(ctx, `select 'public.text_trees_v12'::regclass::oid`).Scan(&after); err != nil {
+		t.Fatal(err)
+	}
+	if after != before {
+		t.Errorf("the ensure attached table %d, want the pending table %d again", after, before)
+	}
+	if got := countAtVersion(t, store, 12); got != 5 {
+		t.Errorf("a read at version 12 answers %d rows after the ensure, want the 5 the pending partition held", got)
 	}
 }
 
@@ -761,7 +780,8 @@ func TestRetentionDropsThePartitionsBelowItsBoundAndReadsNoRowOfThem(t *testing.
 // UPDATE EXCLUSIVE on it, and Postgres cancels a routine one only after deadlock_timeout (1 s), the
 // guard's lock timeout on the table itself. LOCK TABLE refuses a TOAST relation, so here another
 // session holds it with a read of it in a transaction it keeps open for 2 s; the drop waits for it
-// and drops the table.
+// and drops the table. The drop runs on a goroutine of its own, on the store's pool; the holder's
+// connection stays on the test goroutine, which rolls it back and then reads the drop's result.
 func TestAGuardedDropWaitsOutAMaintenanceLockOnItsTablesTOAST(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -784,30 +804,28 @@ func TestAGuardedDropWaitsOutAMaintenanceLockOnItsTablesTOAST(t *testing.T) {
 	if _, err := maintenance.Exec(ctx, `select count(*) from `+toast); err != nil {
 		t.Fatalf("hold %s: %v", toast, err)
 	}
-	// The rollback runs on the timer's goroutine while the drop waits. The drop returns once the
-	// server has the ROLLBACK, possibly before the goroutine has read its reply, so the test waits
-	// for the goroutine before connectForTest's cleanup closes the connection: two goroutines on one
-	// pgx connection race, and pgconn panics.
-	rolledBack := make(chan struct{})
-	timer := time.AfterFunc(held, func() {
-		defer close(rolledBack)
-		_ = maintenance.Rollback(context.Background())
-	})
-	t.Cleanup(func() {
-		if timer.Stop() {
-			close(rolledBack)
-		}
-		<-rolledBack
-	})
 
-	began := time.Now()
-	dropped, err := guardedDropTextTreePartition(ctx, store.Pool, "text_trees_v12")
-	took := time.Since(began)
-	if err != nil || !dropped {
-		t.Fatalf("the guarded drop beside a %s hold on its TOAST answered dropped=%t, %v; want it dropped", held, dropped, err)
+	type dropResult struct {
+		dropped bool
+		err     error
+		took    time.Duration
 	}
-	if took < held {
-		t.Errorf("the guarded drop returned after %s, before the hold on its TOAST ended at %s", took, held)
+	result := make(chan dropResult, 1)
+	began := time.Now()
+	go func() {
+		dropped, err := guardedDropTextTreePartition(ctx, store.Pool, "text_trees_v12")
+		result <- dropResult{dropped, err, time.Since(began)}
+	}()
+	time.Sleep(held)
+	if err := maintenance.Rollback(ctx); err != nil {
+		t.Errorf("end the hold on %s: %v", toast, err)
+	}
+	drop := <-result
+	if drop.err != nil || !drop.dropped {
+		t.Fatalf("the guarded drop beside a %s hold on its TOAST answered dropped=%t, %v; want it dropped", held, drop.dropped, drop.err)
+	}
+	if drop.took < held {
+		t.Errorf("the guarded drop returned after %s, before the hold on its TOAST ended at %s", drop.took, held)
 	}
 	if tableExists(t, store, "text_trees_v12") {
 		t.Errorf("text_trees_v12 is still on disk after the drop")

@@ -2,6 +2,7 @@ package texttreefill
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io/fs"
 	"path"
@@ -13,6 +14,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -548,5 +550,127 @@ func TestRetentionKeepsTheUnknownBuildAfterAStalledRollIsUndone(t *testing.T) {
 	}
 	if got, want := cursorVersions(t, database), []int{8, 9}; !slices.Equal(got, want) {
 		t.Errorf("after a stalled roll is undone the cursors left are %v, want %v", got, want)
+	}
+}
+
+// leavePending starts a concurrent detach of the partition name and ends it while the detach waits
+// for a transaction that holds a lock on text_trees, after its first step committed: the partition
+// is left pending, as a newer build's retention leaves it when its detach runs past its statement
+// timeout or its pod stops.
+func leavePending(t *testing.T, database *store.Store, name string) {
+	t.Helper()
+	ctx := context.Background()
+	connect := func() *pgx.Conn {
+		t.Helper()
+		conn, err := pgx.ConnectConfig(ctx, database.Pool.Config().ConnConfig)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = conn.Close(context.Background()) })
+		return conn
+	}
+	holder, detacher := connect(), connect()
+	held, err := holder.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := held.Exec(ctx, `select from public.text_trees limit 0`); err != nil {
+		t.Fatalf("hold a lock on text_trees: %v", err)
+	}
+	if _, err := detacher.Exec(ctx, `set statement_timeout = '1s'`); err != nil {
+		t.Fatal(err)
+	}
+	_, err = detacher.Exec(ctx, `alter table public.text_trees detach partition `+pgx.Identifier{"public", name}.Sanitize()+` concurrently`)
+	var pgErr *pgconn.PgError
+	if !errors.As(err, &pgErr) || pgErr.Code != "57014" {
+		t.Fatalf("the detach of %s beside a holder of text_trees answered %v, want its statement timeout 57014", name, err)
+	}
+	if err := held.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if p, found := partitionCalled(t, database, name); !found || !p.DetachPending {
+		t.Fatalf("control: %s is %+v (found %t) after the interrupted detach, want its detach pending", name, p, found)
+	}
+}
+
+// partitionCalled is the partition of text_trees named name, and whether there is one.
+func partitionCalled(t *testing.T, database *store.Store, name string) (store.TextTreePartition, bool) {
+	t.Helper()
+	partitions, err := store.TextTreePartitions(context.Background(), database.Pool)
+	if err != nil {
+		t.Fatalf("read the partitions of text_trees: %v", err)
+	}
+	for _, p := range partitions {
+		if p.Name == name {
+			return p, true
+		}
+	}
+	return store.TextTreePartition{}, false
+}
+
+// A newer build at version N+1 was retiring version N when its detach stopped partway, leaving
+// text_trees_v<N> pending, and a rollback brought back a build at N. That build's first pass stores
+// at N - its fill's ensure finishes the pending detach and attaches the same table again - and the
+// rows the partition held stay. Were the ensure to refuse, every pass's fill would fail at its first
+// store and never reach the retention, the only other step that attaches the partition again.
+func TestARollbackToAVersionANewerBuildLeftPendingStoresAtItOnItsFirstPass(t *testing.T) {
+	ctx := context.Background()
+	database, fill := openFill(t)
+	now := pmdoc.DisplayTreeVersionNow()
+	for _, version := range []int{now, now + 1} {
+		if err := store.EnsureTextTreePartition(ctx, database.Pool, version); err != nil {
+			t.Fatalf("make the partition of version %d: %v", version, err)
+		}
+	}
+	seed(t, database, fmt.Sprintf(`insert into text_trees (sum, mode, version, tree)
+		select sha256(convert_to('kept/' || n, 'UTF8')), 0, %d, '\x7b7d'::bytea from generate_series(1, 5) n`, now))
+	bootBuild(t, database, "newer", time.Hour)
+	seed(t, database, fmt.Sprintf(`update text_tree_builds set version = %d where build_commit = 'newer'`, now+1))
+	bodies := seedBroadcasts(t, database, 3)
+	partition := fmt.Sprintf("text_trees_v%d", now)
+	leavePending(t, database, partition)
+
+	pass(ctx, database.Pool, unpaced(), "current")
+	if p, found := partitionCalled(t, database, partition); !found || p.DetachPending || p.From != now || p.To != now+1 {
+		t.Fatalf("%s is %+v (found %t) after the first pass, want it attached from %d to %d", partition, p, found, now, now+1)
+	}
+	if got := versionCounts(t, database)[now]; got != 5+len(bodies) {
+		t.Errorf("text_trees holds %d rows at version %d after the first pass, want the 5 it held and a tree of each of the %d texts", got, now, len(bodies))
+	}
+	for _, body := range bodies {
+		if _, held := storedTreeOf(t, fill, pmdoc.DisplayBody, body); !held {
+			t.Errorf("no tree of %q at version %d after the first pass", body, now)
+		}
+	}
+}
+
+// The retention bound's fallback, the two newest versions text_trees holds, reads through the
+// parent, which a partition whose detach is pending is no longer part of: with rows at 9, 10 and 11
+// and no other build recorded, a build at 11 keeps from 10, and from 9 once text_trees_v11 is
+// pending.
+func TestTheRetentionBoundsFallbackLeavesOutAPartitionWhoseDetachIsPending(t *testing.T) {
+	ctx := context.Background()
+	database, fill := openFill(t)
+	for _, version := range []int{9, 10, 11} {
+		if err := store.EnsureTextTreePartition(ctx, database.Pool, version); err != nil {
+			t.Fatalf("make the partition of version %d: %v", version, err)
+		}
+		seed(t, database, fmt.Sprintf(`insert into text_trees (sum, mode, version, tree)
+			select sha256(convert_to('%d/' || n, 'UTF8')), 0, %d, '\x7b7d'::bytea from generate_series(1, 2) n`, version, version))
+	}
+	bound := func() int {
+		t.Helper()
+		var keptFrom int
+		if err := fill.QueryRow(ctx, retainBoundQuery, 11, "current", store.OwnerLockLegacyWindow.Seconds()).Scan(&keptFrom); err != nil {
+			t.Fatalf("read the retention bound: %v", err)
+		}
+		return keptFrom
+	}
+	if got := bound(); got != 10 {
+		t.Errorf("with rows at 9, 10 and 11 the bound of a build at 11 is %d, want 10", got)
+	}
+	leavePending(t, database, "text_trees_v11")
+	if got := bound(); got != 9 {
+		t.Errorf("with text_trees_v11 pending the bound of a build at 11 is %d, want 9", got)
 	}
 }

@@ -392,21 +392,31 @@ func partitionOf(t *testing.T, database *store.Store, text string, mode pmdoc.Di
 
 // Two databases of one test process both store at one version, and both stores land: the set of
 // versions known to have a partition is each pool's, so the second database's first store makes its
-// own partition rather than trusting the first database's. Each test database is cloned from a
-// template migrated from empty, whose legacy partition covers no version, so every database needs
-// its own.
+// own partition before its insert rather than trusting the first database's. Each test database is
+// cloned from a template migrated from empty, whose legacy partition covers no version, so every
+// database needs its own. The second database's statements are traced: an insert that Postgres
+// refuses for want of a partition (23514) would mean the store trusted a set it does not own and
+// landed only through the retry after the refusal.
 func TestTwoDatabasesOfOneProcessBothStoreAtOneVersion(t *testing.T) {
 	ctx := context.Background()
 	first, second := storetest.Open(t), storetest.Open(t)
+	refused := &noPartitionInserts{}
+	tracedSecond := storetest.Traced(t, second.Pool, refused, nil)
 	const text = "Stored in *two* databases at one version."
-	for index, database := range []*store.Store{first, second} {
-		if err := texttrees.New(database.Pool).Store(ctx, pmdoc.DisplayLatest, text); err != nil {
+	for index, database := range []struct {
+		store *store.Store
+		pool  *store.Pool
+	}{{first, first.Pool}, {second, tracedSecond}} {
+		if err := texttrees.New(database.pool).Store(ctx, pmdoc.DisplayLatest, text); err != nil {
 			t.Fatalf("store in database %d: %v", index+1, err)
 		}
-		table, held := partitionOf(t, database, text, pmdoc.DisplayLatest, pmdoc.DisplayTreeVersionNow())
+		table, held := partitionOf(t, database.store, text, pmdoc.DisplayLatest, pmdoc.DisplayTreeVersionNow())
 		if want := fmt.Sprintf("text_trees_v%d", pmdoc.DisplayTreeVersionNow()); !held || table != want {
 			t.Errorf("database %d holds the row in %q (held %t), want %s", index+1, table, held, want)
 		}
+	}
+	if refused.count != 0 {
+		t.Errorf("Postgres refused %d of the second database's inserts for want of a partition, want none: its store must make its own partition first", refused.count)
 	}
 }
 

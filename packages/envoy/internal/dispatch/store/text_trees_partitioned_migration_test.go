@@ -568,3 +568,99 @@ func TestTheSwapsRollbackChangesNothingOnAPlainTextTrees(t *testing.T) {
 		t.Errorf("the second rollback changed text_trees from\n  %s\nto\n  %s", strings.Join(shape, "\n  "), strings.Join(got, "\n  "))
 	}
 }
+
+// M3's .down.sql over each state a retention pass can leave beside an attached partition of version
+// 12: text_trees_legacy detached and not yet dropped, whose index still holds the name
+// text_trees_version that the remade table's index takes; a standalone text_trees_v10 left the same
+// way; and text_trees_legacy left detach-pending. In each, text_trees is afterwards the plain table
+// as 20261105121325 made it, and no other text_trees_ table is left.
+func TestTheSwapsRollbackTakesBackEveryStateARetentionPassLeaves(t *testing.T) {
+	t.Parallel()
+	original := textTreesShape(t, openMigratedTestStore(t, textTreesLegacyCheckVersion-1))
+	for _, state := range []struct {
+		name  string
+		leave func(t *testing.T, store *Store)
+	}{
+		{"the legacy partition detached and not dropped", func(t *testing.T, store *Store) {
+			if err := detachTextTreePartition(context.Background(), store.Pool, "text_trees_legacy", detachConcurrently); err != nil {
+				t.Fatalf("detach text_trees_legacy: %v", err)
+			}
+		}},
+		{"a standalone text_trees_v10 left", func(t *testing.T, store *Store) {
+			ensure(t, store, 10)
+			if err := detachTextTreePartition(context.Background(), store.Pool, "text_trees_v10", detachConcurrently); err != nil {
+				t.Fatalf("detach text_trees_v10: %v", err)
+			}
+		}},
+		{"the legacy partition left detach-pending", func(t *testing.T, store *Store) {
+			leaveDetachPending(t, store, "text_trees_legacy")
+		}},
+	} {
+		t.Run(state.name, func(t *testing.T) {
+			t.Parallel()
+			store := openTestStore(t)
+			ensure(t, store, 12)
+			insertTextTrees(t, store, 12, 2, "seed")
+			state.leave(t, store)
+
+			if err := runTextTreesDown(t, store); err != nil {
+				t.Fatalf("run M3's rollback: %v", err)
+			}
+			if got := textTreesShape(t, store); !slices.Equal(got, original) {
+				t.Errorf("after the rollback text_trees is\n  %s\nwant it as 20261105121325 made it:\n  %s", strings.Join(got, "\n  "), strings.Join(original, "\n  "))
+			}
+			if others := textTreeTablesBesides(t, store); len(others) != 0 {
+				t.Errorf("after the rollback the tables %v are left, want none", others)
+			}
+		})
+	}
+}
+
+// M1 committed and M2 or M3 failed, so text_trees is still the plain table and carries the CHECK
+// M1 added. M3's .down.sql run by hand drops that CHECK and touches nothing else - the table keeps
+// its oid, its rows and its shape from before M1 - so a store at a version at or above M1's bound
+// lands, and the next boot runs M1 again rather than failing on the CHECK's name (42710).
+func TestTheSwapsRollbackDropsM1sCheckFromAPlainTextTrees(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store := openMigratedTestStore(t, textTreesLegacyCheckVersion-1)
+	original := textTreesShape(t, store)
+	insertTextTrees(t, store, 10, 3, "the old build's cache")
+	if err := store.migrate(ctx, migrationsThrough(t, textTreesLegacyCheckVersion)); err != nil {
+		t.Fatalf("migrate through %d: %v", textTreesLegacyCheckVersion, err)
+	}
+	const atEleven = `insert into text_trees (sum, mode, version, tree) values (sha256('eleven'), 0, 11, '\x7b7d')`
+	if _, err := store.Pool.Exec(ctx, atEleven); !isSQLState(err, "23514") {
+		t.Fatalf("control: a store at version 11 after %d answered %v, want M1's CHECK to refuse it (23514)", textTreesLegacyCheckVersion, err)
+	}
+	var before uint32
+	if err := store.Pool.QueryRow(ctx, `select 'public.text_trees'::regclass::oid`).Scan(&before); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := runTextTreesDownByHand(t, store); err != nil {
+		t.Fatalf("run M3's rollback by hand: %v", err)
+	}
+	var after uint32
+	if err := store.Pool.QueryRow(ctx, `select 'public.text_trees'::regclass::oid`).Scan(&after); err != nil {
+		t.Fatal(err)
+	}
+	if after != before {
+		t.Errorf("the rollback replaced text_trees (oid %d, then %d)", before, after)
+	}
+	if got := textTreesShape(t, store); !slices.Equal(got, original) {
+		t.Errorf("after the rollback text_trees is\n  %s\nwant it as before %d:\n  %s", strings.Join(got, "\n  "), textTreesLegacyCheckVersion, strings.Join(original, "\n  "))
+	}
+	if got := countAtVersion(t, store, 10); got != 3 {
+		t.Errorf("a read at version 10 after the rollback answers %d rows, want the 3 it held", got)
+	}
+	if _, err := store.Pool.Exec(ctx, atEleven); err != nil {
+		t.Errorf("a store at version 11 after the rollback failed: %v", err)
+	}
+	if err := store.Migrate(ctx); err != nil {
+		t.Fatalf("migrate after the rollback: %v", err)
+	}
+	if kind := textTreesKind(t, store); kind != "p" {
+		t.Errorf("text_trees is of kind %q after the next boot's migrations, want the partitioned parent p", kind)
+	}
+}

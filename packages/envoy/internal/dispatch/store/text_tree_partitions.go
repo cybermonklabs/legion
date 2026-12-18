@@ -145,26 +145,17 @@ func isNoTextTreePartition(err error) bool {
 	return errors.As(err, &pgErr) && pgErr.Code == "23514" && pgErr.TableName == "text_trees" && pgErr.ConstraintName == ""
 }
 
-// textTreesPartitioningVersions are the versions of the three migrations that partition text_trees
-// (20261217203929_text_trees_legacy_check, 20261217203930_text_trees_legacy_validate and
-// 20261217203931_text_trees_partitioned), and textTreesPartitioningVersionList the same versions
-// written out, comma-separated, for the delete and the boot's refusal.
-var (
-	textTreesPartitioningVersions    = []int64{20261217203929, 20261217203930, 20261217203931}
-	textTreesPartitioningVersionList = func() string {
-		written := make([]string, 0, len(textTreesPartitioningVersions))
-		for _, version := range textTreesPartitioningVersions {
-			written = append(written, strconv.FormatInt(version, 10))
-		}
-		return strings.Join(written, ", ")
-	}()
-)
+// textTreesPartitioningVersionList is the versions of the three migrations that partition
+// text_trees (20261217203929_text_trees_legacy_check, 20261217203930_text_trees_legacy_validate and
+// 20261217203931_text_trees_partitioned), written out as SQL lists them: the delete, the boot
+// check's query and its refusal are built from it.
+const textTreesPartitioningVersionList = "20261217203929, 20261217203930, 20261217203931"
 
 // TextTreesRollbackVersionsDelete deletes the versions of the three migrations that partition
 // text_trees, so that the next boot of a build that holds them runs them again. M3's .down.sql never
 // runs it: its header gives it in the by-hand command, and CheckTextTreesPartitioned names it as the
 // remedy.
-var TextTreesRollbackVersionsDelete = "delete from public.schema_migrations where version in (" + textTreesPartitioningVersionList + ");"
+const TextTreesRollbackVersionsDelete = "delete from public.schema_migrations where version in (" + textTreesPartitioningVersionList + ");"
 
 // CheckTextTreesPartitioned refuses the state a revert of INFRA-9244 leaves: text_trees a plain
 // table while schema_migrations records the migrations that partition it. In that state this
@@ -177,16 +168,16 @@ func CheckTextTreesPartitioned(ctx context.Context, q Queryer) error {
 	var kind string
 	var recorded int
 	if err := q.QueryRow(ctx, `select coalesce((select relkind::text from pg_class where oid = to_regclass('public.text_trees')), ''),
-		(select count(*)::int from public.schema_migrations where version = any($1))`, textTreesPartitioningVersions).Scan(&kind, &recorded); err != nil {
+		(select count(*)::int from public.schema_migrations where version in (`+textTreesPartitioningVersionList+`))`).Scan(&kind, &recorded); err != nil {
 		return fmt.Errorf("read whether text_trees is partitioned: %w", err)
 	}
 	if kind == "p" || recorded == 0 {
 		return nil
 	}
-	return fmt.Errorf("text_trees is not partitioned (relkind %q) although schema_migrations records %d of the %d migrations that partition it (%s): "+
+	return fmt.Errorf("text_trees is not partitioned (relkind %q) although schema_migrations records %d of the 3 migrations that partition it (%s): "+
 		"a revert of INFRA-9244 ran 20261217203931_text_trees_partitioned.down.sql, and this build stores display trees only in a partitioned text_trees. "+
 		"To serve this build, run %s on its database and restart it: its next boot partitions text_trees again",
-		kind, recorded, len(textTreesPartitioningVersions), textTreesPartitioningVersionList, TextTreesRollbackVersionsDelete)
+		kind, recorded, textTreesPartitioningVersionList, TextTreesRollbackVersionsDelete)
 }
 
 // ensuredVersions is the set of display-tree versions one database is known to have a partition of
@@ -249,16 +240,29 @@ func ensureTextTreePartitionOnce(ctx context.Context, pool *Pool, version int) e
 // the partition it would make.
 var errTextTreeNameHeld = errors.New("a standalone table holds the partition's name")
 
+// textTreePendingError rolls an ensure's transaction back when the only partition that covers the
+// ensure's version is partition, whose detach is pending.
+type textTreePendingError struct{ partition TextTreePartition }
+
+func (e textTreePendingError) Error() string {
+	return "only " + e.partition.Name + " covers it, and its detach is pending"
+}
+
 // EnsureTextTreePartition makes text_trees_v<version>, attached for version to version+1, unless an
 // attached partition covers version already, and records version in pool's set of ensured versions.
-// It refuses a version only a partition whose detach is pending covers, naming it: retention's
-// FINALIZE of it comes first.
 //
 // It runs under textTreePartitionLockKey (withTextTreePartitionKey) and makes the table with
 // `create table ... (like public.text_trees including all)` and attaches it, which takes SHARE
 // UPDATE EXCLUSIVE on text_trees - no plain read or write conflicts with it - and ACCESS EXCLUSIVE
 // on the new, empty table. CREATE TABLE ... PARTITION OF is not used: it takes ACCESS EXCLUSIVE on
 // text_trees.
+//
+// Where only a partition whose detach is pending covers version - a newer build's retention was
+// interrupted detaching it, and a rollback brought back a build at that version - the ensure rolls
+// its transaction back, finishes the detach and attaches the same table again with its rows
+// (attachPendingTextTreePartitionAgain, retention's own step for a pending partition its bound
+// keeps), and starts again. Without it the rolled-back build could store nothing at its version,
+// and its fill, which stores through the ensure, would never reach the retention.
 //
 // A standalone table of the partition's name - retention detached it and its pass ended before the
 // DROP, and a rollback needs the version again - holds rows that are a cache: the ensure rolls its
@@ -268,18 +272,24 @@ func EnsureTextTreePartition(ctx context.Context, pool *Pool, version int) error
 	name := textTreePartitionName(version)
 	for range 3 {
 		err := ensureTextTreePartitionInTx(ctx, pool, version, name)
-		if err == nil {
+		var pending textTreePendingError
+		switch {
+		case err == nil:
 			pool.textTreeVersions().add(version)
 			return nil
-		}
-		if !errors.Is(err, errTextTreeNameHeld) {
+		case errors.As(err, &pending):
+			if err := attachPendingTextTreePartitionAgain(ctx, pool, pending.partition); err != nil {
+				return fmt.Errorf("make the partition of display tree version %d: %s covers it, and its detach is pending: %w", version, pending.partition.Name, err)
+			}
+		case errors.Is(err, errTextTreeNameHeld):
+			if _, err := guardedDropTextTreePartition(ctx, pool, name); err != nil {
+				return fmt.Errorf("make the partition of display tree version %d: drop the standalone table %s that holds its name: %w", version, name, err)
+			}
+		default:
 			return fmt.Errorf("make the partition of display tree version %d: %w", version, err)
 		}
-		if _, err := guardedDropTextTreePartition(ctx, pool, name); err != nil {
-			return fmt.Errorf("make the partition of display tree version %d: drop the standalone table %s that holds its name: %w", version, name, err)
-		}
 	}
-	return fmt.Errorf("make the partition of display tree version %d: a standalone table %s still holds its name after three tries, each dropping it", version, name)
+	return fmt.Errorf("make the partition of display tree version %d: no attached partition covers it after three tries", version)
 }
 
 // withTextTreePartitionKey runs inTx in one transaction of pool under a lock_timeout of
@@ -315,11 +325,12 @@ func attachTextTreePartition(ctx context.Context, tx pgx.Tx, name string, from, 
 	return err
 }
 
-// ensureTextTreePartitionInTx is one try of EnsureTextTreePartition: errTextTreeNameHeld where a
-// standalone table holds name.
+// ensureTextTreePartitionInTx is one try of EnsureTextTreePartition: a textTreePendingError where
+// only a pending partition covers version, and errTextTreeNameHeld where a standalone table holds
+// name.
 func ensureTextTreePartitionInTx(ctx context.Context, pool *Pool, version int, name string) error {
 	return withTextTreePartitionKey(ctx, pool, func(tx pgx.Tx, partitions []TextTreePartition) error {
-		pending := ""
+		var pending *TextTreePartition
 		for _, p := range partitions {
 			if !p.covers(version) {
 				continue
@@ -327,10 +338,10 @@ func ensureTextTreePartitionInTx(ctx context.Context, pool *Pool, version int, n
 			if !p.DetachPending {
 				return nil
 			}
-			pending = p.Name
+			pending = &p
 		}
-		if pending != "" {
-			return fmt.Errorf("only %s covers it, and its detach is pending: retention's FINALIZE of it comes first", pending)
+		if pending != nil {
+			return textTreePendingError{partition: *pending}
 		}
 		var held bool
 		if err := tx.QueryRow(ctx, `select exists(select from pg_class c join pg_namespace n on n.oid = c.relnamespace
@@ -350,14 +361,29 @@ func ensureTextTreePartitionInTx(ctx context.Context, pool *Pool, version int, n
 	})
 }
 
-// reattachTextTreePartition attaches p again for its bound, a partition whose detach retention has
-// just finished with FINALIZE, under the partition key (withTextTreePartitionKey). FINALIZE, like a
+// attachPendingTextTreePartitionAgain finishes the pending detach of p with FINALIZE, on one
+// connection under the detach's statement_timeout (detachTextTreePartition), and attaches the same
+// table again for its bound (reattachTextTreePartition), so its version keeps its trees. Retention
+// runs it for a pending partition its bound keeps, and the ensure for a version only a pending
+// partition covers.
+func attachPendingTextTreePartitionAgain(ctx context.Context, pool *Pool, p TextTreePartition) error {
+	if err := detachTextTreePartition(ctx, pool, p.Name, detachFinalize); err != nil {
+		return err
+	}
+	if err := reattachTextTreePartition(ctx, pool, p); err != nil {
+		return fmt.Errorf("attach %s again: %w", p.Name, err)
+	}
+	return nil
+}
+
+// reattachTextTreePartition attaches p again for its bound, a partition whose detach has just been
+// finished with FINALIZE, under the partition key (withTextTreePartitionKey). FINALIZE, like a
 // finished DETACH ... CONCURRENTLY, leaves on the table a CHECK constraint matching its bound
 // (checked on PostgreSQL 18.6), so the ATTACH reads no row and the version keeps its trees. Where a
 // partition now covers any of p's range - a store at the version found none, and its ensure dropped
 // the table and made a new one - or the table is gone or attached, it does nothing. A re-attach that
-// fails ends the pass; the table stays standalone, and the next ensure of its version drops it and
-// makes the partition afresh.
+// fails ends the pass or the ensure; the table stays standalone, and the next ensure of its version
+// drops it and makes the partition afresh.
 func reattachTextTreePartition(ctx context.Context, pool *Pool, p TextTreePartition) error {
 	return withTextTreePartitionKey(ctx, pool, func(tx pgx.Tx, partitions []TextTreePartition) error {
 		for _, other := range partitions {
@@ -567,14 +593,14 @@ func DropTextTreePartitionsBelow(ctx context.Context, pool *Pool, bound int) (dr
 		if !p.DetachPending {
 			continue
 		}
-		if err := detachTextTreePartition(ctx, pool, p.Name, detachFinalize); err != nil {
-			return dropped, skipped, err
-		}
 		if p.To > bound {
-			if err := reattachTextTreePartition(ctx, pool, p); err != nil {
-				return dropped, skipped, fmt.Errorf("attach %s again: %w", p.Name, err)
+			if err := attachPendingTextTreePartitionAgain(ctx, pool, p); err != nil {
+				return dropped, skipped, err
 			}
 			continue
+		}
+		if err := detachTextTreePartition(ctx, pool, p.Name, detachFinalize); err != nil {
+			return dropped, skipped, err
 		}
 		if err := drop(p.Name); err != nil {
 			return dropped, skipped, err

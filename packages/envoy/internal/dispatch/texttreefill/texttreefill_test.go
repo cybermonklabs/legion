@@ -854,6 +854,9 @@ func TestTheFillGetsThroughTheCorpusWellWithinADayAtTwoWorkers(t *testing.T) {
 	if rows != texts {
 		t.Errorf("the table holds %d trees, want one for each of the %d texts", rows, texts)
 	}
+	if total == 0 || relation == 0 {
+		t.Errorf("text_trees holds %d rows on %d bytes in all and %d bytes of table, want a size above 0: its rows live in its partitions", rows, total, relation)
+	}
 	t.Logf("seeded %d texts, %d bytes of markdown; the pass stored them in %s with %d workers in %d batches",
 		texts, bytes, elapsed.Round(time.Millisecond), fillWorkers, done.batches)
 	t.Logf("measured rate: %.1f texts a second, %.2f MB of markdown a second",
@@ -969,13 +972,15 @@ func markdownOfSize(random *rand.Rand, size int) string {
 }
 
 // tableSize is what text_trees holds and what it costs: its rows, the bytes of tree in them
-// before Postgres compresses any of it, everything the table owns on disk with its TOAST and its
-// index, and the table's own heap.
+// before Postgres compresses any of it, everything its partitions own on disk with their TOAST and
+// their indexes, and their own heaps. The partitioned parent holds no rows and has no storage of its
+// own, so the sizes are summed over pg_partition_tree.
 func tableSize(t *testing.T, database *store.Store) (rows int, trees, total, relation int64) {
 	t.Helper()
 	if err := database.Pool.QueryRow(context.Background(), `
 		select count(*)::int, coalesce(sum(octet_length(tree)), 0),
-		       pg_total_relation_size('text_trees'), pg_table_size('text_trees')
+		       (select coalesce(sum(pg_total_relation_size(relid)), 0)::bigint from pg_partition_tree('text_trees')),
+		       (select coalesce(sum(pg_table_size(relid)), 0)::bigint from pg_partition_tree('text_trees'))
 		  from text_trees
 	`).Scan(&rows, &trees, &total, &relation); err != nil {
 		t.Fatalf("read the table's size: %v", err)

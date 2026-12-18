@@ -29,12 +29,10 @@ func textTreePartitionOf(t *testing.T, database *store.Store, version int) bool 
 }
 
 // holdTextTreesParent holds SHARE UPDATE EXCLUSIVE on text_trees itself, not its partitions, as a
-// retention's detach or FINALIZE in another process does, for delay - its rollback runs on a timer's
-// goroutine then - or, with a delay of 0, until t ends. An ensure's ATTACH waits for it. The test's
-// cleanup waits for a rollback in flight before it closes the holder's connection: the ensure
-// returns once the server has the ROLLBACK, possibly before the timer's goroutine has read its
-// reply, and two goroutines on one pgx connection race.
-func holdTextTreesParent(t *testing.T, database *store.Store, delay time.Duration) {
+// retention's detach or FINALIZE in another process does, until release is called or t ends. An
+// ensure's ATTACH waits for it. The caller calls release on the test goroutine, the only one that
+// uses the holder's connection.
+func holdTextTreesParent(t *testing.T, database *store.Store) (release func()) {
 	t.Helper()
 	ctx := context.Background()
 	holder, err := pgx.ConnectConfig(ctx, database.Pool.Config().ConnConfig)
@@ -49,41 +47,46 @@ func holdTextTreesParent(t *testing.T, database *store.Store, delay time.Duratio
 	if _, err := held.Exec(ctx, `lock table only public.text_trees in share update exclusive mode`); err != nil {
 		t.Fatalf("hold text_trees: %v", err)
 	}
-	if delay == 0 {
-		t.Cleanup(func() { _ = held.Rollback(context.Background()) })
-		return
-	}
-	released := make(chan struct{})
-	timer := time.AfterFunc(delay, func() {
-		defer close(released)
-		_ = held.Rollback(context.Background())
-	})
-	t.Cleanup(func() {
-		if timer.Stop() {
-			close(released)
+	released := false
+	release = func() {
+		if !released {
+			released = true
+			_ = held.Rollback(context.Background())
 		}
-		<-released
-	})
+	}
+	t.Cleanup(release)
+	return release
 }
 
 // The boot makes the partition of this build's display-tree version, trying again after a lock
 // timeout: a lock on text_trees that ends a second and a half into the boot's window holds it back
-// that long, and then it makes the partition.
+// that long, and then it makes the partition. The boot's ensure runs on a goroutine of its own; the
+// lock's holder stays on the test goroutine, which releases it and then reads the ensure's result.
 func TestTheBootMakesThisVersionsPartitionOnceALockOnTextTreesEnds(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	version := pmdoc.DisplayTreeVersionNow()
 	const held = 1500 * time.Millisecond
-	holdTextTreesParent(t, database, held)
+	release := holdTextTreesParent(t, database)
 
-	began := time.Now()
-	err := ensureTextTreePartitionAtBoot(context.Background(), database.Pool, version, textTreePartitionBootWindow)
-	took := time.Since(began)
-	if err != nil {
-		t.Fatalf("the boot's ensure under a lock released after %s answered %v, want it to make the partition", held, err)
+	type ensureResult struct {
+		err  error
+		took time.Duration
 	}
-	if took < held {
-		t.Errorf("the boot's ensure returned after %s, before the lock on text_trees was released at %s", took, held)
+	result := make(chan ensureResult, 1)
+	began := time.Now()
+	go func() {
+		err := ensureTextTreePartitionAtBoot(context.Background(), database.Pool, version, textTreePartitionBootWindow)
+		result <- ensureResult{err, time.Since(began)}
+	}()
+	time.Sleep(held)
+	release()
+	ensured := <-result
+	if ensured.err != nil {
+		t.Fatalf("the boot's ensure under a lock released after %s answered %v, want it to make the partition", held, ensured.err)
+	}
+	if ensured.took < held {
+		t.Errorf("the boot's ensure returned after %s, before the lock on text_trees was released at %s", ensured.took, held)
 	}
 	if !textTreePartitionOf(t, database, version) {
 		t.Errorf("text_trees has no partition of version %d after the boot's ensure", version)
@@ -96,7 +99,7 @@ func TestTheBootsEnsureEndsWithTheLockTimeoutAtTheEndOfItsWindow(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	version := pmdoc.DisplayTreeVersionNow()
-	holdTextTreesParent(t, database, 0)
+	holdTextTreesParent(t, database)
 	const window = 1500 * time.Millisecond
 
 	began := time.Now()
