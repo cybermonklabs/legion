@@ -1,0 +1,15 @@
+diff --git a/packages/daemon/internal/daemon/outbox.go b/packages/daemon/internal/daemon/outbox.go
+index 5b59bd9a14..69778e2571 100644
+--- a/packages/daemon/internal/daemon/outbox.go
++++ b/packages/daemon/internal/daemon/outbox.go
+@@ -3834,6 +3834,10 @@ func (r *outbox) controllerNotice(ctx context.Context, row record.OutboxRow, pay
+ 			}
+ 		}
+ 		if err := r.alerts.Deliver(ctx, alert); err != nil {
++			// Mutant l4m5-alert-dropped: a refresh-held-alert the route does not take ends with its row.
++			if payload.Kind == record.RefreshHeldAlertNotice {
++				return nil
++			}
+ 			return fmt.Errorf("deliver the %s alert for %s: %w", payload.Kind, row.Issue, err)
+ 		}
+ 		return nil
