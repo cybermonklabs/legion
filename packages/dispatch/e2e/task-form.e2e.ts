@@ -85,8 +85,8 @@ function readingsRow(entry: Entry, pages: () => TaskFormPages): void {
       : entry.name;
   // SLOW(>=2s): each fixture is read through storage, the API, a live paste and setMarkdown;
   // form rows also post three bodies, draw a version and exercise five published write paths.
-  // biome-ignore lint/correctness/noEmptyPattern: the row's browser is its group's pages.
-  test(`task-form readings:${title}`, async ({}, info) => {
+  // The row binds the browser its group's pages (`openTaskFormPages`) run in.
+  test(`task-form readings:${title}`, async ({ browser: _groupBrowser }, info) => {
     const record = recordFor(entry);
     try {
       const targets = await makePointerTargets(entry.markdown);
@@ -459,8 +459,10 @@ if ((controlRows.at(-1)?.length ?? 0) < CONTROLS_PER_ROW && controlRows.length >
 /** One row of controls: each loads a near fixture that is not a form with setMarkdown, from the
  *  text the priority was made with, and the form assertion must reject its reading. */
 function controlRow(row: readonly (typeof controls)[number][], pages: () => TaskFormPages): void {
-  // biome-ignore lint/correctness/noEmptyPattern: the row's browser is its group's pages.
-  test(`task-form control:near:${row.map(({ entry }) => entry.name).join("+")}`, async ({}, info) => {
+  // The row binds the browser its group's pages (`openTaskFormPages`) run in.
+  test(`task-form control:near:${row.map(({ entry }) => entry.name).join("+")}`, async ({
+    browser: _groupBrowser,
+  }, info) => {
     for (const { entry, form } of row) {
       await test.step(entry.name, async () => {
         const record = recordFor(entry);
