@@ -2096,6 +2096,7 @@ pattern=$(go run ./tools/bazelci/cmd/tagged-tests --tag twobuild packages/envoy/
 (cd packages/envoy && DISPATCH_FIRST_ROLLOUT_BUILD=$scratch/first-rollout \
   DISPATCH_RETRY_ROLLBACK_BUILD=$scratch/retry-rollback \
   go test -tags twobuild -count=1 -timeout 30m -run "$pattern" ./cmd/dispatch)
+(cd packages/dispatch && bun run build:contracts && bun run build:web)
 (cd packages/dispatch && DISPATCH_SUPERSEDE_COMMAND=$fixture/supersede-fixture \
   e2e/cross-build-run.sh previous)
 (cd packages/dispatch && env -u DISPATCH_SUPERSEDE_MANIFEST -u DISPATCH_SUPERSEDE_BUILDS \
