@@ -1,7 +1,10 @@
 package main
 
 import (
+	"context"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/legionfacts"
 )
 
@@ -50,16 +53,30 @@ func (state *startupState) startLateBackgroundLoops() {
 		Deliveries:   factsChangesWake,
 		Workflow:     factsWorkflow,
 	})
-	// The Idempotency-Keys past their 24 hours and the deliveries a process that died
-	// left owed, once a minute across the processes under the suggestion-outcomes lease. It is a
-	// timer and not a woken loop because no commit announces either, and it starts here because
-	// it resumes those deliveries through the API server prepareServer builds (routes.New) just
-	// before this stage.
+	// The Idempotency-Keys past their 24 hours, the deliveries a process that died left owed and,
+	// under the Google rule, the membership pass, once a minute across the processes under the
+	// suggestion-outcomes lease. It is a timer and not a woken loop because no commit announces
+	// any of them, and it starts here because it resumes those deliveries through the API server
+	// prepareServer builds (routes.New) just before this stage.
 	maintenanceInterval := api.MaintenanceSweepInterval
 	if boot.MaintenanceSweepInterval > 0 {
 		maintenanceInterval = boot.MaintenanceSweepInterval
 	}
-	go api.RunMaintenanceSweep(ctx, database.Pool, maintenanceInterval, maintenanceSweepLeases, background.ResumeDeliveries)
+	go api.RunMaintenanceSweep(ctx, database.Pool, maintenanceInterval, maintenanceSweepLeases, background.ResumeDeliveries, state.membershipPass())
 	// Shutdown joins the warm-up before closing the pool it reads.
 	background.WarmCommentLists()
+}
+
+// membershipPass is one run of the membership pass (identity.MembershipPass) over the process's
+// people store, through the membership its requests confirm with and the question its sign-out
+// asks (api.OutlivingAsk, on the API's own database and broker client); nil under every rule but
+// the Google rule, which alone holds people and keeps refresh tokens for them.
+func (state *startupState) membershipPass() func(context.Context) {
+	cookie, ok := state.requestIdentity.(identity.CookieIdentity)
+	if !ok || cookie.Membership == nil || !cookie.Membership.Holds() {
+		return nil
+	}
+	deps := state.appCtx.APIDeps()
+	pass := identity.MembershipPass{People: state.people, Membership: cookie.Membership, Outliving: api.OutlivingAsk(&deps)}
+	return func(ctx context.Context) { pass.Run(ctx) }
 }

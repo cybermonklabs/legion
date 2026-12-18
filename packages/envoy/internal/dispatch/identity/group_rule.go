@@ -66,7 +66,8 @@ func (r GroupRule) ConfirmSubject(claims oidc.Claims, stored string) (string, er
 }
 
 // End ends email's sessions and forgets their refresh token (auth.SessionStore.RevokeSessions,
-// auth.PeopleStore.End) whatever mode says: the pool's group rule holds nobody and keeps no token.
+// auth.PeopleStore.End) whatever mode says, and answers ErrEndedForgot: the pool's group rule holds
+// nobody and keeps no token.
 func (r GroupRule) End(ctx context.Context, people auth.PeopleStore, sessions auth.SessionStore, email, subject, tokenRead string, mode auth.EndMode, reason string) error {
 	slog.Warn("dispatch: sign-in ended: the sign-in pool did not confirm the person's membership", "email", email, "reason", reason)
 	if err := sessions.RevokeSessions(ctx, email); err != nil {
@@ -75,7 +76,7 @@ func (r GroupRule) End(ctx context.Context, people auth.PeopleStore, sessions au
 	if err := people.End(ctx, email); err != nil {
 		return err
 	}
-	return ErrNoIdentity
+	return ErrEndedForgot
 }
 
 // ConfirmCookie never refuses under a group: Dispatch records no subject for a pool sign-in, so
