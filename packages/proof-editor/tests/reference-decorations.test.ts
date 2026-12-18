@@ -3,6 +3,7 @@ import { DOMSerializer, type Mark, type Node as ProseMirrorNode } from "@milkdow
 import { type EditorState, TextSelection, type Transaction } from "@milkdown/kit/prose/state";
 import { canJoin, canSplit } from "@milkdown/kit/prose/transform";
 import type { DecorationSet, EditorView } from "@milkdown/kit/prose/view";
+import type { RenderSpecWithAttrs } from "../src/display-decorations";
 import type {
   EditorReferences,
   OfferedReference,
@@ -10,7 +11,6 @@ import type {
   ReferenceCandidate,
   ReferenceTarget,
 } from "../src/lib";
-import type { RenderSpecWithAttrs } from "../src/display-decorations";
 import { referenceDecorationsPlugin } from "../src/reference-decorations";
 import { drawReferenceTitle, serializeWithTitles } from "../src/reference-titles";
 import { withMarksEditor } from "./marks-editor";
@@ -813,7 +813,19 @@ for (const seed of SEEDS) {
 
 /** The elements a text's formatting draws (its marks' tags), and the blocks it opens. */
 const MARK_TAGS = new Set(["a", "code", "del", "em", "s", "strong"]);
-const BLOCK_TAGS = new Set(["blockquote", "h1", "h2", "h3", "h4", "h5", "h6", "li", "ol", "p", "ul"]);
+const BLOCK_TAGS = new Set([
+  "blockquote",
+  "h1",
+  "h2",
+  "h3",
+  "h4",
+  "h5",
+  "h6",
+  "li",
+  "ol",
+  "p",
+  "ul",
+]);
 
 /** What a reader sees of the text `root` draws, in order: each block it opens, each run of words
  *  with the formatting it stands in, and each title as its element is drawn, with the formatting
@@ -909,7 +921,9 @@ test("a text drawn with its titles before its editor is built reads as the edito
     // The heading's issue, the issue and the ask in bold, the document and the person: five
     // titles, so the comparison below compares titles, and CORE-2 stays its words.
     expect(editor.filter((part) => part.includes("|title "))).toHaveLength(5);
-    expect(editor).toContain(`strong|title ${drawReferenceTitle(document, Q2, statusMark).outerHTML}`);
+    expect(editor).toContain(
+      `strong|title ${drawReferenceTitle(document, Q2, statusMark).outerHTML}`
+    );
     expect(seenText(drawn)).toEqual(editor);
     // The same stored words are hidden under the titles.
     expect(

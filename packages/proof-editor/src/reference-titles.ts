@@ -404,10 +404,14 @@ export function serializeWithTitles(
       parent.appendChild(outer);
       return;
     }
-    node.forEach((child) => append(content, child));
+    node.forEach((child) => {
+      append(content, child);
+    });
     parent.appendChild(outer);
   };
   const fragment = document.createDocumentFragment();
-  doc.forEach((child) => append(fragment, child));
+  doc.forEach((child) => {
+    append(fragment, child);
+  });
   return fragment;
 }
