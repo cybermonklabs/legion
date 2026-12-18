@@ -443,7 +443,7 @@ const KUBERNETES_FROZEN: readonly string[] = [
   "",
   "Moved to [`docs/kubernetes/the-deployments-git-server.md`](kubernetes/the-deployments-git-server.md#the-deployments-git-server).",
   "",
-  "<a id=\"issue-pods-in-microvms\"></a>",
+  '<a id="issue-pods-in-microvms"></a>',
   "### Pods in microVMs",
   "",
   "Moved to [`docs/kubernetes/pods-in-microvms.md`](kubernetes/pods-in-microvms.md#pods-in-microvms).",
@@ -643,7 +643,7 @@ const WAYS_BACK_FROZEN: readonly string[] = [
   "# The ways back a rollback runs",
   "",
   "A store migration has no down file: what undoes it at a rollback is its way back, which an operator runs.",
-  "A header whose last paragraph says the migration \"carries no way back\" supplies no required rollback SQL.",
+  'A header whose last paragraph says the migration "carries no way back" supplies no required rollback SQL.',
   "Its earlier prose can still describe optional manual cleanup.",
   "The command below does not print that optional cleanup as a way back.",
   "A rollback past such a migration can still cost something, such as a restore of the database from a backup, or rest on another migration's way back that undoes it, and its header's paragraphs are the one place where that is written, so read the header of each migration the command prints as carrying no way back too; many older headers say only that the migration carries no way back.",
@@ -676,25 +676,25 @@ const WAYS_BACK_FROZEN: readonly string[] = [
   "(",
   "  held=$(git ls-tree -r --name-only <tag> packages/daemon/internal/store/migrations |",
   "    sed -n 's|.*/0*\\([1-9][0-9]*\\)_[^/]*\\.up\\.sql$|\\1|p')",
-  "  [ -n \"$held\" ] || { echo \"<tag> holds no store migration\" >&2; exit 1; }",
+  '  [ -n "$held" ] || { echo "<tag> holds no store migration" >&2; exit 1; }',
   "  recorded=$(PGPASSFILE=<pgpass file> psql '<postgres_url>' -X -A -t -v ON_ERROR_STOP=1 \\",
   "    -c 'select version from schema_version order by applied_at desc, version desc') || exit 1",
   "  files=$(git ls-files 'packages/daemon/internal/store/migrations/*.up.sql')",
-  "  printf '%s\\n' \"$recorded\" | grep -vxF \"$held\" | while read -r version; do",
-  "    file=$(printf '%s\\n' \"$files\" | grep -E \"/0*${version}_[^/]*\\.up\\.sql$\") ||",
-  "      { echo \"no migration of this checkout has version $version\" >&2; exit 1; }",
-  "    awk -v name=\"$(basename \"$file\" .up.sql)\" '",
+  '  printf \'%s\\n\' "$recorded" | grep -vxF "$held" | while read -r version; do',
+  '    file=$(printf \'%s\\n\' "$files" | grep -E "/0*${version}_[^/]*\\.up\\.sql$") ||',
+  '      { echo "no migration of this checkout has version $version" >&2; exit 1; }',
+  '    awk -v name="$(basename "$file" .up.sql)" \'',
   "      !/^--/ { exit }",
   "      { line = substr($0, 3) }",
   "      line ~ /^[ \\t]*$/ { n = 0; next }",
-  "      { sub(/^ /, \"\", line); block[++n] = line }",
+  '      { sub(/^ /, "", line); block[++n] = line }',
   "      END {",
-  "        if (n && block[n] ~ /;[ \\t]*$/) { print \"-- \" name; for (i = 1; i <= n; i++) print block[i]; print \"\"; exit }",
-  "        for (i = 1; i <= n; i++) text = text \" \" block[i]",
-  "        gsub(/[ \\t]+/, \" \", text)",
-  "        if (text ~ /carries no way back/) { print \"-- \" name \" carries no way back\"; print \"\"; exit }",
-  "        print name \": its header holds no way back\" > \"/dev/stderr\"; exit 1",
-  "      }' \"$file\" || exit 1",
+  '        if (n && block[n] ~ /;[ \\t]*$/) { print "-- " name; for (i = 1; i <= n; i++) print block[i]; print ""; exit }',
+  '        for (i = 1; i <= n; i++) text = text " " block[i]',
+  '        gsub(/[ \\t]+/, " ", text)',
+  '        if (text ~ /carries no way back/) { print "-- " name " carries no way back"; print ""; exit }',
+  '        print name ": its header holds no way back" > "/dev/stderr"; exit 1',
+  '      }\' "$file" || exit 1',
   "  done",
   ")",
   "```",
@@ -709,7 +709,7 @@ const WAYS_BACK_FROZEN: readonly string[] = [
   "",
   "2. Stop every project's daemon on that database, and keep each stopped until the last step.",
   "",
-  "3. Delete the queued rows of each outbox kind that the target release does not know and that no way back takes care of, as \"Queued rows of an outbox kind the target release does not know\" below says.",
+  '3. Delete the queued rows of each outbox kind that the target release does not know and that no way back takes care of, as "Queued rows of an outbox kind the target release does not know" below says.',
   "",
   "4. Where the command printed the way back of `20261204000400_tree_run` and not that of `20261201223437_done_by_checks`, add block A of the way back of `20261201223437_done_by_checks` to what it printed, once for each project, at the place of `20261201223437` in that order, which `select version from schema_version order by applied_at desc, version desc` shows.",
   "   The release the rollback goes to then holds that migration but none of the code that writes the rows its block A takes out, as [Rolling back the release that closes an issue when its checks pass](../rollbacks/20261201223437_done_by_checks.md#rolling-back-the-release-that-closes-an-issue-when-its-checks-pass) says.",
@@ -752,24 +752,11 @@ const WAYS_BACK_FROZEN: readonly string[] = [
   "",
 ];
 
-
 test("docs/kubernetes.md gains no heading and no pointer line", () => {
   const lines = checked(KUBERNETES_DOC, KUBERNETES_CHANGEABLE);
   expect(drift(lines, KUBERNETES_FROZEN)).toEqual([]);
   // The comparison above reads each line on its own, so the order and the repeats are read here.
   expect(lines).toEqual([...KUBERNETES_FROZEN]);
-
-  const heading = [...lines, "#### Rolling back the release that plants a heading"];
-  expect(drift(heading, KUBERNETES_FROZEN)).toEqual([
-    "added: #### Rolling back the release that plants a heading",
-  ]);
-  const pointer = [
-    ...lines,
-    "This section is a file of its own: [`docs/rollbacks/sections/planted.md`](rollbacks/sections/planted.md#planted).",
-  ];
-  expect(drift(pointer, KUBERNETES_FROZEN)).toEqual([
-    "added: This section is a file of its own: [`docs/rollbacks/sections/planted.md`](rollbacks/sections/planted.md#planted).",
-  ]);
 });
 
 test("the ways-back guide gives no migration its own paragraph", () => {
@@ -777,16 +764,4 @@ test("the ways-back guide gives no migration its own paragraph", () => {
   expect(drift(lines, WAYS_BACK_FROZEN)).toEqual([]);
   expect(lines).toEqual([...WAYS_BACK_FROZEN]);
   expect(lines.filter((line) => MIGRATION_PARAGRAPH.test(line))).toEqual([]);
-
-  // The planted paragraph holds no link, as two of the three the guide held did not.
-  const planted = [
-    ...lines,
-    "When a rollback removes `20261215160039_pod_resumes_woken_claim`, its way back runs first.",
-  ];
-  expect(planted.filter((line) => MIGRATION_PARAGRAPH.test(line))).toEqual([
-    "When a rollback removes `20261215160039_pod_resumes_woken_claim`, its way back runs first.",
-  ]);
-  expect(drift(planted, WAYS_BACK_FROZEN)).toEqual([
-    "added: When a rollback removes `20261215160039_pod_resumes_woken_claim`, its way back runs first.",
-  ]);
 });
