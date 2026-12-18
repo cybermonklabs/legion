@@ -4,9 +4,9 @@ import Cores.Notice.Frame
 # One notice through one step
 
 With one notice of each id, a step does to held notice `x` what `evolve` says (a result of its
-current publish, else nothing), then settles what is left; a raise of a new id does `publish` to the
-new notice, then settles it. Every effect that names a notice comes from these, or is a holder
-event's start.
+current publish, or Envoy's dead letter of it, else nothing), then settles what is left; a raise of
+a new id does `publish` to the new notice, then settles it. Every effect that names a notice comes
+from these, or is a holder event's start.
 -/
 
 namespace Notice
@@ -15,6 +15,7 @@ namespace Notice
 def evolve (l : Limits) (s : State) (e : Event) (x : Notice) : Option Notice × List Effect :=
   match e with
   | .result n a o _ => if n = x.id ∧ x.attempts = a then onResult l (clocked s e) x o else (some x, [])
+  | .expired n _ => if n = x.id then expire l (clocked s e) x else (some x, [])
   | _ => (some x, [])
 
 theorem keeps_evolve (l : Limits) (s : State) (e : Event) (x : Notice) : Keeps x (evolve l s e x) := by
@@ -22,6 +23,9 @@ theorem keeps_evolve (l : Limits) (s : State) (e : Event) (x : Notice) : Keeps x
   split
   · split
     · exact keeps_onResult l _ x _
+    · exact ⟨fun y hy => by simp at hy; subst hy; simp, by simp⟩
+  · split
+    · exact keeps_expire l _ x
     · exact ⟨fun y hy => by simp at hy; subst hy; simp, by simp⟩
   · exact ⟨fun y hy => by simp at hy; subst hy; simp, by simp⟩
 
@@ -149,10 +153,12 @@ theorem sweepEffects_named_none {f : Notice → Option Notice × List Effect} {x
 
 theorem mid_unique (l : Limits) (s : State) (e : Event) (hu : Unique s) : Unique (mid l s e).1 := by
   rcases mid_cases l s e with ⟨n, t, k, tm, rfl, hf, hm⟩ | ⟨n, a, o, tm, x, rfl, hf, -, hm⟩ |
-      ⟨t, h, tm, rfl, hm⟩ | ⟨-, hm⟩ <;> rw [hm]
+      ⟨n, tm, x, rfl, hf, hm⟩ | ⟨t, h, tm, rfl, hm⟩ | ⟨-, hm⟩ <;> rw [hm]
   · exact nodup_append_new hu hf (fun y hy => (keeps_publish l _ _).1 y hy |>.1)
   · exact (update_nodup hu (fun y hy =>
       ((keeps_onResult l _ x o).1 y hy).1.trans (find_some hf).2)).1
+  · exact (update_nodup hu (fun y hy =>
+      ((keeps_expire l _ x).1 y hy).1.trans (find_some hf).2)).1
   · show ((setHolder (clocked s _) t h).notices.map Notice.id).Nodup
     rw [setHolder_notices]; exact hu
   · exact hu
@@ -173,9 +179,11 @@ theorem runOf_unique (l : Limits) (s : State) (evs : List Event) (hu : Unique s)
 theorem idsUnique : IdsUnique step := fun l evs => runOf_unique l State.init evs List.nodup_nil
 
 theorem evolve_of_not_result {l : Limits} {s : State} {e : Event} {x : Notice}
-    (he : ∀ n a o tm, e ≠ .result n a o tm) : evolve l s e x = (some x, []) := by
+    (he : ∀ n a o tm, e ≠ .result n a o tm) (hd : ∀ n tm, e ≠ .expired n tm) :
+    evolve l s e x = (some x, []) := by
   cases e with
   | result n a o tm => exact absurd rfl (he n a o tm)
+  | expired n tm => exact absurd rfl (hd n tm)
   | _ => rfl
 
 /-- The event's own change to held notice `x`. -/
@@ -251,6 +259,40 @@ theorem mid_held {l : Limits} {s : State} {e : Event} {n : Id} {x : Notice} (hu 
           · rfl
         rw [hm, hev]
         exact ⟨hx, by simp, by simp⟩
+  | expired m tm =>
+    cases hf : find m s.notices with
+    | none =>
+      have hm : mid l s (.expired m tm) = (clocked s (.expired m tm), []) := by
+        simp [mid, Rules.apply, find_clocked, hf]
+      have hmx : m ≠ x.id := by
+        rintro rfl; rw [hxn] at hf; rw [hf] at hx; cases hx
+      have hev : evolve l s (.expired m tm) x = (some x, []) := by simp [evolve, hmx]
+      rw [hm, hev]
+      exact ⟨hx, by simp, by simp⟩
+    | some y =>
+      have hym := (find_some hf).2
+      have hm : mid l s (.expired m tm) =
+          ({ clocked s (.expired m tm) with
+              notices := update m (expire l (clocked s (.expired m tm)) y).1 s.notices },
+            (expire l (clocked s (.expired m tm)) y).2) := by
+        simp [mid, Rules.apply, find_clocked, hf]; exact ⟨rfl, rfl⟩
+      rw [hm]
+      have hky := keeps_expire l (clocked s (.expired m tm)) y
+      have hoid : ∀ z, (expire l (clocked s (.expired m tm)) y).1 = some z → z.id = m :=
+        fun z hz => (hky.1 z hz).1.trans hym
+      by_cases hmn : m = n
+      · subst hmn
+        have hyx : y = x := Option.some.inj (hf.symm.trans hx)
+        subst hyx
+        have hev : evolve l s (.expired m tm) y = expire l (clocked s (.expired m tm)) y := by
+          simp [evolve, hym]
+        rw [hev]
+        exact ⟨find_update_of_unique hu hf hoid, fun g hg => hg, fun g hg _ => Or.inl hg⟩
+      · have hmx : m ≠ x.id := fun h => hmn (h.trans hxn)
+        have hev : evolve l s (.expired m tm) x = (some x, []) := by simp [evolve, hmx]
+        rw [hev]
+        refine ⟨(find_update_ne (Ne.symm hmn) hoid).trans hx, by simp, fun g hg hgn => ?_⟩
+        exact absurd ((hky.2 g hg).symm.trans hgn) (fun h => hmn (hym.symm.trans h))
   | holder t h tm =>
     refine ⟨?_, by simp [evolve], fun g hg hgn => Or.inr ?_⟩
     · show find n (setHolder (clocked s _) t h).notices = _

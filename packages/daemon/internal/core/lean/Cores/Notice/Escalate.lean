@@ -40,6 +40,12 @@ theorem sent_onResult {l : Limits} {σ : State} {x y : Notice} {o : Outcome}
   | refused _ => exact Or.inr (sent_moveOn h)
   | failed => exact sent_publish h
 
+theorem sent_expire {l : Limits} {σ : State} {x y : Notice} (h : (expire l σ x).1 = some y) :
+    y.sent = x.sent ∨ y.sent = σ.now := by
+  rcases expire_cases l σ x with ⟨-, he⟩ | ⟨-, he⟩ <;> rw [he] at h
+  · exact Or.inr (sent_moveOn h)
+  · simp at h; subst h; exact Or.inl rfl
+
 /-- No held notice's keep starts after the clock. -/
 def SentLe (s : State) : Prop := ∀ x ∈ s.notices, x.sent ≤ s.now
 
@@ -48,7 +54,7 @@ theorem mid_sentLe (l : Limits) (s : State) (e : Event) (h : SentLe s) :
   have hs : ∀ x ∈ s.notices, x.sent ≤ max s.now e.time :=
     fun x hx => Nat.le_trans (h x hx) (Nat.le_max_left _ _)
   rcases mid_cases l s e with ⟨n, t, k, tm, rfl, -, hm⟩ | ⟨n, a, o, tm, x, rfl, hf, -, hm⟩ |
-      ⟨t, h', tm, rfl, hm⟩ | ⟨-, hm⟩ <;> rw [hm] <;> intro z hz
+      ⟨n, tm, x, rfl, hf, hm⟩ | ⟨t, h', tm, rfl, hm⟩ | ⟨-, hm⟩ <;> rw [hm] <;> intro z hz
   · rcases List.mem_append.mp hz with hz | hz
     · exact hs z hz
     · have hz' := Option.mem_toList.mp hz
@@ -56,6 +62,11 @@ theorem mid_sentLe (l : Limits) (s : State) (e : Event) (h : SentLe s) :
   · rcases mem_update hz with hz | hz
     · exact hs z hz
     · rcases sent_onResult hz with h1 | h1
+      · rw [h1]; exact hs x (find_some hf).1
+      · rw [h1]; exact Nat.le_refl _
+  · rcases mem_update hz with hz | hz
+    · exact hs z hz
+    · rcases sent_expire hz with h1 | h1
       · rw [h1]; exact hs x (find_some hf).1
       · rw [h1]; exact Nat.le_refl _
   · have hz' : z ∈ (setHolder (clocked s _) t h').notices := hz
@@ -113,13 +124,14 @@ theorem escOk_settle (l : Limits) (σ : State) (x : Notice) : EscOk x (settle l 
   · rw [settle_of_move hm]; exact escOk_moveOn l σ x
 
 theorem escOk_evolve (l : Limits) (s : State) (e : Event) (x : Notice) : EscOk x (evolve l s e x) := by
-  rcases evolve_cases l s e x with he | ⟨o, tm, -, he⟩ <;> rw [he]
+  rcases evolve_cases l s e x with he | ⟨o, tm, -, he⟩ | ⟨tm, -, -, he⟩ <;> rw [he]
   · intro a ha; simp at ha
   · cases o with
     | reached => intro a ha; simp [onResult] at ha
     | held => intro a ha; simp [onResult] at ha
     | refused _ => exact escOk_moveOn _ _ x
     | failed => exact escOk_publish _ _ x
+  · exact escOk_moveOn _ _ x
 
 /-- A publish to the controller leaves the notice held there, plain, under a keep that started at or
 before the step's time, or writes it into the outage item in the same step. -/
@@ -238,9 +250,9 @@ theorem settle_after_toController {l : Limits} {s : State} {e : Event} {w : Noti
     · have hn : (mid l s e).1.now = (clocked s e).now := mid_now l s e
       have hsent : (toController (clocked s e) w).sent = (clocked s e).now := rfl
       unfold mustMove at hm
-      rw [hcs, hsent, hn] at hm
-      simp only [Bool.not_true, Bool.false_or, decide_eq_true_eq] at hm
-      exact keep_zero hm
+      rw [hcs, hsent, hn, toController_target] at hm
+      simp only [Limits.bound, Bool.not_true, Bool.false_or] at hm
+      exact keep_zero (of_decide_eq_true hm)
 
 /-- The first publish to the controller of a notice held at its recipient: the notice is held at the
 controller under a keep that starts at the step's time, or the keep is 0 and the notice ends. -/
@@ -283,12 +295,13 @@ theorem role_escalate {l : Limits} {s : State} {e : Event} {n : Id} {x : Notice}
           (by simpa [toController] using hk) with hst | hst
       · rw [hst] at h'; simp at h'
       · rw [hst] at h'; simp at h'
-  rcases evolve_class l s e x hr with he | ⟨hne, ⟨-, he⟩ | ⟨-, he⟩ | ⟨-, he⟩⟩
+  rcases evolve_class l s e x hr with he | ⟨hne, ⟨-, he⟩ | ⟨-, -, he⟩ | ⟨-, he⟩ | ⟨-, he⟩⟩
   · rw [he] at hsrc
     rcases hsrc with h' | ⟨z, hz, h'⟩
     · simp at h'
     · exact atRole z (by rw [he]; exact hz) (by simp at hz; rw [← hz]; exact ht)
         (by simp at hz; rw [← hz]; exact hxn) h'
+  · exact viaMove hne he
   · exact viaMove hne he
   · rcases hsrc with h' | ⟨z, hz, h'⟩
     · rw [he] at h'

@@ -73,6 +73,13 @@ theorem refusedAt_of {l : Limits} {evs : List Event} {m : Nat} {e : Event} {n : 
     | _ => exact hr.elim
   | _ => exact hr.elim
 
+theorem expiredAt_of {evs : List Event} {m : Nat} {e : Event} {n : Id} {x : Notice}
+    (h : evs[m]? = some e) (hxn : x.id = n) (hd : ExpiredBy e x) : ExpiredAt evs m n := by
+  unfold ExpiredAt; rw [h]
+  cases e with
+  | expired n' tm => exact (show n' = x.id from hd).trans hxn
+  | _ => exact hd.elim
+
 /-- A notice held at target `T` under keep start `S` stays so until an event takes it or moves it on
 from `T`. -/
 theorem held_until {l : Limits} {evs : List Event} {p : Nat} {n : Id} {T : Target} {S : Time}
@@ -100,21 +107,23 @@ theorem held_until {l : Limits} {evs : List Event} {p : Nat} {n : Id} {T : Targe
       rw [show p + 1 + (d + 1) = (p + 1 + d) + 1 by omega, heldAt_succ he]
       exact hy'
 
-/-- The act at the first event at or past a held notice's keep. -/
+/-- The act at the first event at or past a held notice's bound. -/
 theorem act_at_keep {l : Limits} {evs : List Event} {j : Nat} {ev : Event} {n : Id} {y : Notice}
     (hj : evs[j]? = some ev) (hy : heldAt step l evs j n = some y)
-    (hk : y.sent + l.keep ≤ ev.time) :
+    (hk : y.sent + l.bound y.target ≤ ev.time) :
     ReachedAt step l evs j n ∨ MovesOn n y.target y.kind (effectsAt step l evs j) := by
-  rcases step_track (l := l) (e := ev) (stateAt_unique l evs j) hy with hr | hmv | ⟨y', -, -, hys', -, hfr⟩
+  rcases step_track (l := l) (e := ev) (stateAt_unique l evs j) hy with hr | hmv |
+      ⟨y', -, hyt', hys', -, hfr⟩
   · exact Or.inl (reachedAt_of hj hy hr)
   · exact Or.inr (by rw [effectsAt_of hj]; exact hmv)
-  · exact absurd (Nat.le_trans (by rw [hys']; exact hk) (Nat.le_max_right _ _)) hfr
+  · rw [hys', hyt'] at hfr
+    exact absurd (Nat.le_trans hk (Nat.le_max_right _ _)) hfr
 
-/-- `notice_reaches_someone` clause 6: within the keep at its recipient. -/
+/-- `notice_reaches_someone` clause 6: within the bound at its recipient. -/
 theorem clause_recipient_keep (l : Limits) (evs : List Event) (i : Nat) (n : Id) (t : Target)
     (k : Kind) (tm : Time) (j : Nat) (ev : Event) (hm : Monotone evs)
     (hi : evs[i]? = some (.raise n t k tm)) (hn : heldAt step l evs i n = none) (hij : i ≤ j)
-    (hj : evs[j]? = some ev) (hk : tm + l.keep ≤ ev.time) :
+    (hj : evs[j]? = some ev) (hk : tm + l.bound t ≤ ev.time) :
     ∃ m, i ≤ m ∧ m ≤ j ∧ (ReachedAt step l evs m n ∨ MovesOn n t k (effectsAt step l evs m)) := by
   have hck : max (stateAt step l evs i).now tm = tm := clock_eq hm hi
   rcases step_track_new (l := l) (t := t) (k := k) (tm := tm) (stateAt_unique l evs i) hn with hmv |
@@ -127,14 +136,14 @@ theorem clause_recipient_keep (l : Limits) (evs : List Event) (i : Nat) (n : Id)
   have hji : i < j := by
     rcases Nat.lt_or_eq_of_le hij with h | rfl
     · exact h
-    · rw [hi] at hj; cases hj; rw [hys] at hfr; exact absurd hk hfr
+    · rw [hi] at hj; cases hj; rw [hys, hyt] at hfr; exact absurd hk hfr
   have hjl : j < evs.length := (List.getElem?_eq_some_iff.mp hj).1
   obtain ⟨y', hy', hyt', hys', hyk'⟩ := held_until (l := l) (evs := evs) (p := i) (T := t) (S := tm) (K := k)
     ⟨y, by rw [heldAt_succ hi]; exact hy, hyt, hys, hyk⟩ j hji (Nat.le_of_lt hjl)
     (fun m h1 h2 => by
       refine ⟨fun h => hact ⟨m, h1, h2, Or.inl h⟩, fun h => hact ⟨m, h1, h2, Or.inr h⟩⟩)
   refine ⟨j, hij, Nat.le_refl _, ?_⟩
-  have := act_at_keep hj hy' (by rw [hys']; exact hk)
+  have := act_at_keep hj hy' (by rw [hys', hyt']; exact hk)
   rwa [hyt', hyk'] at this
 
 /-- `notice_reaches_someone` clause 7: within the keep at the controller. -/
@@ -151,7 +160,8 @@ theorem clause_controller_keep (l : Limits) (evs : List Event) (k : Nat) (n : Id
   rw [hck] at hys
   have hfr : ¬ y.sent + l.keep ≤ ek.time := by
     have := step_kept_fresh l (stateAt step l evs k) ek y (find_some hy).1
-    rwa [step_now, hck] at this
+    rw [step_now, hck, hyt] at this
+    exact this
   by_cases hact : ∃ m, k < m ∧ m < j ∧ (ReachedAt step l evs m n ∨ Effect.outage n ∈ effectsAt step l evs m)
   · obtain ⟨m, h1, h2, h3⟩ := hact
     exact ⟨m, Nat.le_of_lt h1, Nat.le_of_lt h2, h3⟩
@@ -167,7 +177,10 @@ theorem clause_controller_keep (l : Limits) (evs : List Event) (k : Nat) (n : Id
       refine ⟨fun h => hact ⟨m, h1, h2, Or.inl h⟩, fun h => hact ⟨m, h1, h2, Or.inr ?_⟩⟩
       exact movesOn_controller_iff.mp h)
   refine ⟨j, hkj, Nat.le_refl _, ?_⟩
-  have := act_at_keep hj hy' (by rw [hys']; exact Nat.le_trans (Nat.add_le_add_right hys _) hkeep)
+  have := act_at_keep hj hy' (by
+    rw [hys', hyt']
+    show y.sent + l.keep ≤ ev.time
+    exact Nat.le_trans (Nat.add_le_add_right hys _) hkeep)
   rw [hyt', hyk'] at this
   exact this.imp id movesOn_controller_iff.mp
 
@@ -178,7 +191,8 @@ theorem when_due_recipient (l : Limits) (evs : List Event) (i : Nat) (n : Id) (t
     (hmv : MovesOn n t k (effectsAt step l evs m))
     (hfirst : ∀ m', i ≤ m' → m' < m →
       ¬ MovesOn n t k (effectsAt step l evs m') ∧ ¬ ReachedAt step l evs m' n) :
-    ¬ MayWait (stateAt step l evs (m + 1)) t k ∨ RefusedAt step l evs m n ∨ tm + l.keep ≤ em.time := by
+    ¬ MayWait (stateAt step l evs (m + 1)) t k ∨ RefusedAt step l evs m n ∨ ExpiredAt evs m n ∨
+      tm + l.bound t ≤ em.time := by
   have hck : max (stateAt step l evs i).now tm = tm := clock_eq hm hi
   rcases Nat.lt_or_eq_of_le him with hlt | rfl
   · have hnoi := hfirst i (Nat.le_refl _) hlt
@@ -192,15 +206,16 @@ theorem when_due_recipient (l : Limits) (evs : List Event) (i : Nat) (n : Id) (t
       (fun m' h1 h2 => (hfirst m' (Nat.le_of_lt h1) h2).symm)
     have hmv' : MovesOn n y'.target y'.kind (step l (stateAt step l evs m) em).2 := by
       rw [hyt', hyk', ← effectsAt_of hmm]; exact hmv
-    rcases step_cause (stateAt_unique l evs m) hy' hmv' with hw | hr | hkk
+    rcases step_cause (stateAt_unique l evs m) hy' hmv' with hw | hr | ⟨hd, -⟩ | hkk
     · left; rw [stateAt_succ hmm]; rwa [hyt', hyk'] at hw
     · exact Or.inr (Or.inl (refusedAt_of hmm hy' hr))
-    · right; right; rw [clock_eq hm hmm, hys'] at hkk; exact hkk
+    · exact Or.inr (Or.inr (Or.inl (expiredAt_of hmm ((find_some hy').2) hd)))
+    · right; right; right; rw [clock_eq hm hmm, hys', hyt'] at hkk; exact hkk
   · rw [hi] at hmm; cases hmm
     rcases step_cause_new (l := l) (stateAt_unique l evs i) hn
         (by rw [← effectsAt_of hi]; exact hmv) with hw | hkk
     · left; rw [stateAt_succ hi]; exact hw
-    · right; right; rw [hck] at hkk; exact hkk
+    · right; right; right; rw [hck] at hkk; exact hkk
 
 theorem not_takes_of_not_mayWait {σ : State} (h : ¬ MayWait σ .controller .plain) : ¬ Takes σ.controller :=
   fun ht => h ⟨ht, by simp⟩
@@ -268,12 +283,13 @@ theorem when_due_controller (l : Limits) (evs : List Event) (i : Nat) (n : Id) (
       exact ⟨this.2, fun h => this.1 (movesOn_controller_iff.mp h)⟩)
   have hmv' : MovesOn n y'.target y'.kind (step l (stateAt step l evs m) em).2 := by
     rw [hyt', hyk', movesOn_controller_iff, ← effectsAt_of hmm]; exact hout
-  rcases step_cause (stateAt_unique l evs m) hy' hmv' with hw | hr | hkk
+  rcases step_cause (stateAt_unique l evs m) hy' hmv' with hw | hr | ⟨-, hct⟩ | hkk
   · left
     rw [hyt', hyk'] at hw
     rw [stateAt_succ hmm]
     exact not_takes_of_not_mayWait hw
   · exact Or.inr (Or.inl (refusedAt_of hmm hy' hr))
-  · right; right; rw [clock_eq hm hmm, hys'] at hkk; exact hkk
+  · exact absurd hyt' hct
+  · right; right; rw [clock_eq hm hmm, hys', hyt'] at hkk; exact hkk
 
 end Notice

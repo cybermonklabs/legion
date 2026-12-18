@@ -77,6 +77,35 @@ theorem mid_split {l : Limits} {s : State} {e : Event} {n : Id} {x : Notice}
             exact absurd (hyx ▸ hxa) ha
           · rfl
         exact ⟨[], by rw [hm, hev]; rfl, by simp⟩
+  | expired m tm =>
+    cases hf : find m s.notices with
+    | none =>
+      have hm : mid l s (.expired m tm) = (clocked s (.expired m tm), []) := by
+        simp [mid, Rules.apply, find_clocked, hf]
+      have hmx : m ≠ x.id := by
+        rintro rfl; rw [hxn] at hf; rw [hf] at hx; cases hx
+      have hev : evolve l s (.expired m tm) x = (some x, []) := by simp [evolve, hmx]
+      exact ⟨[], by rw [hm, hev]; rfl, by simp⟩
+    | some y =>
+      have hym := (find_some hf).2
+      have hm : mid l s (.expired m tm) =
+          ({ clocked s (.expired m tm) with
+              notices := update m (expire l (clocked s (.expired m tm)) y).1 s.notices },
+            (expire l (clocked s (.expired m tm)) y).2) := by
+        simp [mid, Rules.apply, find_clocked, hf]; exact ⟨rfl, rfl⟩
+      by_cases hmn : m = n
+      · subst hmn
+        have hyx : y = x := Option.some.inj (hf.symm.trans hx)
+        subst hyx
+        have hev : evolve l s (.expired m tm) y = expire l (clocked s (.expired m tm)) y := by
+          simp [evolve, hym]
+        exact ⟨[], by rw [hm, hev]; simp, by simp⟩
+      · have hmx : m ≠ x.id := fun h => hmn (h.trans hxn)
+        have hev : evolve l s (.expired m tm) x = (some x, []) := by simp [evolve, hmx]
+        have hky := keeps_expire l (clocked s (.expired m tm)) y
+        refine ⟨(expire l (clocked s (.expired m tm)) y).2, by rw [hm, hev]; rfl, ?_⟩
+        intro g hg hgn
+        exact absurd (hym.symm.trans ((hky.2 g hg).symm.trans hgn)) hmn
   | holder t h tm =>
     refine ⟨holderStarts s.notices t h, rfl, fun g hg hgn => ?_⟩
     obtain ⟨-, z, -, -, rfl⟩ := mem_holderStarts hg

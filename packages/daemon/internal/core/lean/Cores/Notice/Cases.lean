@@ -3,17 +3,19 @@ import Cores.Notice.Spec
 /-!
 # The notice core's cases: what the step does with each holder, result and keep
 
-Each example runs the step from the empty state under a keep of 10 ms (`l`), and is checked by
-`decide`, so the Go core's table test can copy the events and the expected effects from here. Role
-1 is the recipient. `up` is a running, eligible holder; `ctlUp` tells the core the controller runs.
-The planted faults (`Cores/Notice/Faults`) take their witnesses from these states.
+Each example runs the step from the empty state under a keep of 10 ms and an Envoy expiry lag of
+5 ms (`l`), so the bound at a role is 15 ms and at the controller 10 ms, and is checked by `decide`,
+so the Go core's table test can copy the events and the expected effects from here. Role 1 is the
+recipient. `up` is a running, eligible holder; `ctlUp` tells the core the controller runs. The
+planted faults (`Cores/Notice/Faults`) take their witnesses from these states, and
+`Cores/Notice/ExpiryRows` holds the cases of Envoy's dead letter.
 -/
 
 namespace Notice.Cases
 
 open Notice
 
-def l : Limits := ⟨10⟩
+def l : Limits := ⟨10, 5⟩
 
 def up : Holder := ⟨.running, true⟩
 def startable : Holder := ⟨.startable, true⟩
@@ -87,26 +89,28 @@ example : lastEffects [ctlUp, role1 (held .notStartable), .raise 1 r1 .upgrade 0
 /-- A raise of an id the core holds changes nothing. -/
 example : lastEffects [ctlUp, role1 up, .raise 1 r1 .plain 0, .raise 1 r1 .plain 1] = [] := by decide
 
-/-! ## The keep -/
+/-! ## The bound -/
 
-/-- The notice reached no session of its recipient in the keep: it goes to the controller at the
-first event at or past it (R2), and into the outage item at the first event at or past the
-controller's keep (C2). An upgrade notice goes onto its issue at its recipient's keep. -/
-example : lastEffects [ctlUp, role1 up, .raise 1 r1 .plain 0, .tick 9] = [] ∧
-    lastEffects [ctlUp, role1 up, .raise 1 r1 .plain 0, .tick 10] = [.escalate 1 2] ∧
-    lastEffects [ctlUp, role1 up, .raise 1 r1 .plain 0, .tick 10, .tick 19] = [] ∧
-    lastEffects [ctlUp, role1 up, .raise 1 r1 .plain 0, .tick 10, .tick 20] = [.outage 1] ∧
-    lastEffects [ctlUp, role1 up, .raise 1 r1 .upgrade 0, .tick 10] = [.issue 1, .alert 1] := by
+/-- The notice reached no session of its recipient and no dead letter came (Envoy down): it goes to
+the controller at the first event at or past the keep plus the lag (R2), and into the outage item
+at the first event at or past the controller's keep from there (C2). An upgrade notice goes onto
+its issue at its recipient's bound. -/
+example : lastEffects [ctlUp, role1 up, .raise 1 r1 .plain 0, .tick 14] = [] ∧
+    lastEffects [ctlUp, role1 up, .raise 1 r1 .plain 0, .tick 15] = [.escalate 1 2] ∧
+    lastEffects [ctlUp, role1 up, .raise 1 r1 .plain 0, .tick 15, .tick 24] = [] ∧
+    lastEffects [ctlUp, role1 up, .raise 1 r1 .plain 0, .tick 15, .tick 25] = [.outage 1] ∧
+    lastEffects [ctlUp, role1 up, .raise 1 r1 .upgrade 0, .tick 15] = [.issue 1, .alert 1] := by
   decide
 
-/-- A later notice to the same recipient is delivered at once and has its own keep: no fence (F2). -/
+/-- A later notice to the same recipient is delivered at once and has its own bound: no fence (F2). -/
 example : lastEffects [ctlUp, role1 up, .raise 1 r1 .plain 0, .raise 2 r1 .plain 1] =
       [.deliver 2 1 1] ∧
-    lastEffects [ctlUp, role1 up, .raise 1 r1 .plain 0, .raise 2 r1 .plain 1, .tick 10, .tick 11] =
+    lastEffects [ctlUp, role1 up, .raise 1 r1 .plain 0, .raise 2 r1 .plain 1, .tick 15, .tick 16] =
       [.escalate 2 2] := by decide
 
-/-- A keep of 0: the notice moves through the controller into the outage item in its own step. -/
-example : (step ⟨0⟩ (runOf step ⟨0⟩ State.init [ctlUp, role1 up]) (.raise 1 r1 .plain 0)).2 =
+/-- A keep of 0 and a lag of 0: the notice moves through the controller into the outage item in its
+own step. -/
+example : (step ⟨0, 0⟩ (runOf step ⟨0, 0⟩ State.init [ctlUp, role1 up]) (.raise 1 r1 .plain 0)).2 =
     [.deliver 1 1 1, .escalate 1 2, .outage 1] := by decide
 
 /-! ## Envoy's answers -/
@@ -132,11 +136,11 @@ example : lastEffects [ctlUp, role1 up, .raise 1 r1 .plain 0, .result 1 1 (.refu
     lastEffects [ctlUp, .raise 1 .controller .plain 0, .result 1 1 (.refused .message) 1] =
       [.outage 1] := by decide
 
-/-- A failed publish goes again, as often as it fails, and its keep stays: no copy limit (F10). -/
+/-- A failed publish goes again, as often as it fails, and its bound stays: no copy limit (F10). -/
 example : lastEffects [ctlUp, role1 up, .raise 1 r1 .plain 0, .result 1 1 .failed 1,
       .result 1 2 .failed 2, .result 1 3 .failed 3, .result 1 4 .failed 4] = [.deliver 1 1 5] ∧
     lastEffects [ctlUp, role1 up, .raise 1 r1 .plain 0, .result 1 1 .failed 1,
-      .result 1 2 .failed 2, .tick 10] = [.escalate 1 4] := by decide
+      .result 1 2 .failed 2, .tick 15] = [.escalate 1 4] := by decide
 
 /-- An answer to an earlier publish changes nothing. -/
 example : lastEffects [ctlUp, role1 up, .raise 1 r1 .plain 0, .result 1 1 .failed 1,

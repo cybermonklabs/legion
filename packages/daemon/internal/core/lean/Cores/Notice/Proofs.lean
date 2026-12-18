@@ -1,17 +1,26 @@
-import Cores.Notice.RunProofs
+import Cores.Notice.OnceProofs
+import Cores.Notice.ExpiryProofs
 
 /-!
 # The notice core's guarantees, proved
 
-Each statement of `Cores.Notice.Spec` holds of the model's `step`: over every `Limits` (every keep,
-0 included), every state and every event, or every run from the empty state. Each theorem rests only
-on Lean's standard axioms, which the `#guard_msgs` line after it checks.
+Each statement of `Cores.Notice.Spec` holds of the model's `step`: over every `Limits` (every keep
+and every Envoy expiry lag, 0 included), every state and every event, or every run from the empty
+state. Each theorem rests only on Lean's standard axioms, which the `#guard_msgs` line after it
+checks.
 
 - `notice_reaches_someone`: clauses 1 to 5 per step (`StepProofs`), 6 and 7 over every run
   (`RunProofs`).
 - `controller_only_when_due`: over every run (`RunProofs`).
 - `no_notice_dropped` (`StepProofs`), `upgrade_notice_never_to_controller` (`UpgradeProofs`),
   `no_start_for_ineligible` and `ids_unique` (`Frame`, `Track`).
+- `escalated_at_most_once`: per step and over every run (`OnceProofs`).
+- `exactly_one_on_expiry`: over every run, under Envoy's contract (`ExpiryProofs`).
+
+`RecipientNotAfterController`, the exactly-one pair with no exception, does not hold of this step:
+`Cores.Notice.ExactlyOne.at_once_two_clock` gives the run where R14's at-once move of a published
+notice reaches the controller while Envoy still keeps the recipient's copy, the two-clock case
+LEGION kept on 2026-12-18 07:39Z.
 -/
 
 namespace Notice
@@ -45,6 +54,10 @@ theorem no_start_for_ineligible : NoStartForIneligible step := by
 
 theorem ids_unique : IdsUnique step := idsUnique
 
+theorem escalated_at_most_once : EscalatedAtMostOnce step := escalatedAtMostOnce
+
+theorem exactly_one_on_expiry : ExactlyOneOnExpiry step := exactlyOneOnExpiry
+
 /--
 info: 'Notice.notice_reaches_someone' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/
@@ -69,5 +82,13 @@ info: 'Notice.no_start_for_ineligible' depends on axioms: [propext, Quot.sound]
 info: 'Notice.ids_unique' depends on axioms: [propext, Quot.sound]
 -/
 #guard_msgs in #print axioms ids_unique
+/--
+info: 'Notice.escalated_at_most_once' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs in #print axioms escalated_at_most_once
+/--
+info: 'Notice.exactly_one_on_expiry' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs in #print axioms exactly_one_on_expiry
 
 end Notice

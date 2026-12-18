@@ -3,6 +3,7 @@ import Cores.Notice.Step
 import Cores.Notice.Spec
 import Cores.Notice.Cases
 import Cores.Notice.ConflictRows
+import Cores.Notice.ExpiryRows
 import Cores.Notice.Lemmas
 import Cores.Notice.Frame
 import Cores.Notice.Track
@@ -14,6 +15,9 @@ import Cores.Notice.StepTrack
 import Cores.Notice.Escalate
 import Cores.Notice.RunProofs
 import Cores.Notice.Proofs
+import Cores.Notice.OnceProofs
+import Cores.Notice.ExpiryProofs
+import Cores.Notice.ExactlyOne
 import Cores.Notice.Faults.F1UnheldWaits
 import Cores.Notice.Faults.F2Fence
 import Cores.Notice.Faults.F3ComingWaits
@@ -36,6 +40,9 @@ import Cores.Notice.Faults.U1UpgradeToController
 import Cores.Notice.Faults.ObligationControllerPoint
 import Cores.Notice.Faults.StartIneligible
 import Cores.Notice.Faults.RaiseTwice
+import Cores.Notice.Faults.E1KeepClock
+import Cores.Notice.Faults.E2ShortBound
+import Cores.Notice.Faults.E3ExpiredTwice
 import Cores.Notice.Wire
 import Cores.Notice.Link
 
@@ -43,18 +50,23 @@ import Cores.Notice.Link
 # The notice core's model, its proofs and its planted faults
 
 `lake build Cores.Notice` builds every module of the notice core (INFRA-6532 R14, as LEGION aligned
-it on 2026-12-17 22:36Z; INFRA-3570 R42, spec v107): its state, events and effects
-(`Cores.Notice.State`), its step (`Cores.Notice.Step`), the statements of its guarantees
-(`Cores.Notice.Spec`), their proofs over every step and every run (`Cores.Notice.Proofs`, resting on
-`Lemmas`, `Frame`, `Track`, `PerNotice`, `StepFacts`, `StepProofs`, `UpgradeProofs`, `StepTrack`,
-`Escalate` and `RunProofs`), its cases for the Go core's table test (`Cores.Notice.Cases`), the rows
-of cybermonklabs/legion#9473's conflict-notice delivery replay as cases (`Cores.Notice.ConflictRows`),
-the byte encoding Go's `internal/core/notice/leancopy` shares (`Cores.Notice.Wire`) and the exports
-that Go's comparison links (`Cores.Notice.Link`), and its planted faults, each refuted by a statement
-with a control that the model meets the same instance:
+it on 2026-12-17 22:36Z; INFRA-3570 R42, spec v107; LEGION's rule of 2026-12-18 04:39Z on Envoy's
+dead letter): its state, events and effects (`Cores.Notice.State`), its step
+(`Cores.Notice.Step`), the statements of its guarantees (`Cores.Notice.Spec`), their proofs over
+every step and every run (`Cores.Notice.Proofs`, resting on `Lemmas`, `Frame`, `Track`, `PerNotice`,
+`StepFacts`, `StepProofs`, `UpgradeProofs`, `StepTrack`, `Escalate`, `RunProofs`, `OnceProofs` and
+`ExpiryProofs`), the two-clock case LEGION kept on 2026-12-18 07:39Z (`Cores.Notice.ExactlyOne`),
+its cases for the Go core's table test (`Cores.Notice.Cases`), the rows of
+cybermonklabs/legion#9473's conflict-notice delivery replay as cases (`Cores.Notice.ConflictRows`),
+the rows of Envoy's dead letter (`Cores.Notice.ExpiryRows`), the byte encoding Go's
+`internal/core/notice/leancopy` shares (`Cores.Notice.Wire`) and the exports that Go's comparison
+links (`Cores.Notice.Link`), and its planted faults, each refuted by a statement with a control that
+the model meets the same instance:
 nineteen of today's behaviours on daemon-cutover `8ddf85a2` (F1 to F12, C1 to C3, R1 to R3, U1 of
 `notices-read.md`), one design LEGION decided against, the obligation table's notice row
-(`ObligationControllerPoint`), and two readings the spec forbids, so that every statement is seen to
-fail on some step (`StartIneligible` for `no_start_for_ineligible`, `RaiseTwice` for `ids_unique`).
-It imports nothing of the other cores' copies.
+(`ObligationControllerPoint`), two readings the spec forbids, so that every statement is seen to
+fail on some step (`StartIneligible` for `no_start_for_ineligible`, `RaiseTwice` for `ids_unique`),
+and three against the dead letter's rule: the core's own clock at the keep (`E1KeepClock`), a bound
+short of the keep plus Envoy's expiry lag (`E2ShortBound`) and a dead letter escalated twice
+(`E3ExpiredTwice`). It imports nothing of the other cores' copies.
 -/

@@ -9,10 +9,10 @@ for as long as that start takes; a start that waits in the admission line withou
 wait without end too [INFERENCE in `notices-read.md`].
 
 The plant: a notice to a startable holder is published and a start asked, and it then waits there
-with no keep while the holder stays startable. It breaks `NoticeReachesSomeone` clause 6: at 10, its
-raise's time plus the keep, the plant has not moved it on, where the model sends it to the
-controller. `refutes` proves that the plant breaks clause 6 in this run, and `control` that the
-model meets the same instance of it.
+with no keep while the holder stays startable. It breaks `NoticeReachesSomeone` clause 6: at 15, its
+raise's time plus the bound at its recipient, the plant has not moved it on, where the model sends
+it to the controller. `refutes` proves that the plant breaks clause 6 in this run, and `control`
+that the model meets the same instance of it.
 -/
 
 namespace Notice.Faults.F3ComingWaits
@@ -28,13 +28,13 @@ def rules : Rules :=
 
 def step : StepFn := rules.step
 
-def evs : List Event := [ctlUp, role1 startable, .raise 1 r1 .plain 0, .tick 10]
+def evs : List Event := [ctlUp, role1 startable, .raise 1 r1 .plain 0, .tick 15]
 
-/-- Clause 6 fails for the plant in `evs`: from the raise (event 2, at 0) to event 3 (at 10, the
-raise's time plus the keep), no session takes the notice and the plant does not move it on. -/
+/-- Clause 6 fails for the plant in `evs`: from the raise (event 2, at 0) to event 3 (at 15, the
+raise's time plus the bound), no session takes the notice and the plant does not move it on. -/
 theorem refutes : ¬ NoticeReachesSomeone step := by
   intro h
-  obtain ⟨m, hi, hj, hm⟩ := h.2.2.2.2.2.1 l evs 2 1 r1 .plain 0 3 (.tick 10)
+  obtain ⟨m, hi, hj, hm⟩ := h.2.2.2.2.2.1 l evs 2 1 r1 .plain 0 3 (.tick 15)
     (monotone_of_pairwise (by decide)) (by decide) (by decide) (by decide) (by decide) (by decide)
   obtain rfl | rfl : m = 2 ∨ m = 3 := by omega
   all_goals exact absurd hm (by decide)
@@ -45,7 +45,7 @@ info: 'Notice.Faults.F3ComingWaits.refutes' depends on axioms: [propext, Quot.so
 #guard_msgs in #print axioms refutes
 
 /-- The model meets the same instance of clause 6: it sends the notice to the controller at event 3.
-The plant delivers it and asks a start at its raise, then does nothing at 10. -/
+The plant delivers it and asks a start at its raise, then does nothing at 15. -/
 theorem control : heldAt Notice.step l evs 2 1 = none ∧
     MovesOn 1 r1 .plain (effectsAt Notice.step l evs 3) ∧
     effectsAt step l evs 2 = [.deliver 1 1 1, .start 1 r1] ∧ effectsAt step l evs 3 = [] ∧

@@ -142,7 +142,7 @@ theorem clause_later_at_once (l : Limits) (s : State) (e : Event) (n : Id) (x : 
     have hmov := moveOn_movesOn l (mid l s e).1 x
     rw [← settle_of_move hmm] at hmov
     exact hmov.mono (fun g hg => step_effects_of_settle (hzm x hev) hg)
-  rcases evolve_cases l s e x with hev | ⟨o, tm, rfl, hev⟩
+  rcases evolve_cases l s e x with hev | ⟨o, tm, rfl, hev⟩ | ⟨tm, rfl, -, hev⟩
   · exact kept (by rw [hev])
   · have he := result_not_holder x.id x.attempts o tm
     have fromEvolve : MovesOn x.id x.target x.kind (evolve l s (.result x.id x.attempts o tm) x).2 →
@@ -160,6 +160,8 @@ theorem clause_later_at_once (l : Limits) (s : State) (e : Event) (n : Id) (x : 
       show MovesOn _ _ _ (publish l _ x).2
       rw [publish_of_not hc]
       exact moveOn_movesOn _ _ x
+  · exact (moveOn_movesOn _ _ x).mono
+      (fun g hg => step_effects_of_mid (hge g (by rw [hev]; exact hg)))
 
 /-! ## `no_notice_dropped` -/
 

@@ -150,6 +150,7 @@ instance : Wire Event where
     | .result n a o at_, rest => putCount 1 (Wire.put n (Wire.put a (Wire.put o (Wire.put at_ rest))))
     | .holder t h at_, rest => putCount 2 (Wire.put t (Wire.put h (Wire.put at_ rest)))
     | .tick at_, rest => putCount 3 (Wire.put at_ rest)
+    | .expired n at_, rest => putCount 4 (Wire.put n (Wire.put at_ rest))
   get bs := do
     let (tag, bs) ← getCount bs
     match tag with
@@ -173,6 +174,10 @@ instance : Wire Event where
     | 3 =>
       let (at_, bs) ← Wire.get bs
       pure (.tick at_, bs)
+    | 4 =>
+      let (n, bs) ← Wire.get bs
+      let (at_, bs) ← Wire.get bs
+      pure (.expired n at_, bs)
     | _ => none
   get_put x rest := by cases x <;> simp [bind, Option.bind, getCount_putCount]
 
@@ -213,10 +218,11 @@ instance : Wire Effect where
   get_put x rest := by cases x <;> simp [bind, Option.bind, getCount_putCount]
 
 instance : Wire Limits where
-  put x rest := Wire.put x.keep rest
+  put x rest := Wire.put x.keep <| Wire.put x.lag rest
   get bs := do
     let (keep, bs) ← Wire.get bs
-    pure (⟨keep⟩, bs)
+    let (lag, bs) ← Wire.get bs
+    pure (⟨keep, lag⟩, bs)
   get_put x rest := by simp [bind, Option.bind]
 
 /-- What the notice core's link holds between events: the limits and the state. -/
@@ -273,6 +279,7 @@ instance : Mark Event where
         (Mark.mark (p + 3) o) (Mark.mark (p + 4) at_)
     | .holder t h at_ => .holder (Mark.mark (p + 1) t) (Mark.mark (p + 2) h) (Mark.mark (p + 3) at_)
     | .tick at_ => .tick (Mark.mark (p + 1) at_)
+    | .expired n at_ => .expired (Mark.mark (p + 1) n) (Mark.mark (p + 2) at_)
 
 instance : Mark Effect where
   mark p
@@ -284,7 +291,7 @@ instance : Mark Effect where
     | .outage n => .outage (Mark.mark (p + 1) n)
 
 instance : Mark Limits where
-  mark p x := ⟨Mark.mark (p + 1) x.keep⟩
+  mark p x := ⟨Mark.mark (p + 1) x.keep, Mark.mark (p + 2) x.lag⟩
 
 /-! ## Each instance's law, by name -/
 

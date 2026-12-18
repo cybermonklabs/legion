@@ -111,24 +111,35 @@ theorem dec_onResult (l : Limits) (σ : State) (x : Notice) (o : Outcome) (ho : 
 
 theorem evolve_cases (l : Limits) (s : State) (e : Event) (x : Notice) :
     evolve l s e x = (some x, []) ∨
-    ∃ o tm, e = .result x.id x.attempts o tm ∧ evolve l s e x = onResult l (clocked s e) x o := by
+    (∃ o tm, e = .result x.id x.attempts o tm ∧ evolve l s e x = onResult l (clocked s e) x o) ∨
+    (∃ tm, e = .expired x.id tm ∧ x.target ≠ .controller ∧
+      evolve l s e x = moveOn l (clocked s e) x) := by
   unfold evolve
   split
   · rename_i n a o tm
     split
     · rename_i h
       obtain ⟨rfl, rfl⟩ := h
-      exact Or.inr ⟨o, tm, rfl, rfl⟩
+      exact Or.inr (Or.inl ⟨o, tm, rfl, rfl⟩)
+    · exact Or.inl rfl
+  · rename_i n tm
+    split
+    · rename_i h
+      subst h
+      rcases expire_cases l (clocked s (.expired x.id tm)) x with ⟨ht, he⟩ | ⟨-, he⟩
+      · exact Or.inr (Or.inr ⟨tm, rfl, ht, he⟩)
+      · exact Or.inl he
     · exact Or.inl rfl
   · exact Or.inl rfl
 
 theorem dec_evolve (l : Limits) (s : State) (e : Event) (x : Notice) (hr : ¬ ReachedBy e x) :
     Dec (clocked s e) x (evolve l s e x) := by
-  rcases evolve_cases l s e x with he | ⟨o, tm, rfl, he⟩ <;> rw [he]
+  rcases evolve_cases l s e x with he | ⟨o, tm, rfl, he⟩ | ⟨tm, rfl, -, he⟩ <;> rw [he]
   · refine ⟨⟨fun y hy => by simp at hy; subst hy; simp, by simp⟩, ?_, ?_, ?_, ?_, ?_⟩ <;> simp
   · refine dec_onResult l _ x o ?_
     rintro rfl
     exact hr ⟨rfl, rfl⟩
+  · exact dec_moveOn l _ x
 
 theorem evolve_reached {l : Limits} {s : State} {e : Event} {x : Notice} (hr : ReachedBy e x) :
     evolve l s e x = (none, []) := by

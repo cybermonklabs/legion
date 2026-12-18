@@ -9,8 +9,9 @@ Prod: 8 rows behind BET-661's for 15 hours (`prod-triage.md:162`, `:214`).
 
 The plant: a notice raised while another notice to its target is held waits unpublished; it is
 published, with its keep starting then, once no earlier held notice waits at that target. It breaks
-`NoticeReachesSomeone` clause 6: notice 2, raised at 1 behind notice 1, is published at 11 and has
-not moved on at 11, its raise's time plus the keep, where the model sends it to the controller then.
+`NoticeReachesSomeone` clause 6: notice 2, raised at 1 behind notice 1, is published at 16 and has
+not moved on at 16, its raise's time plus the bound at its recipient, where the model sends it to
+the controller then.
 `refutes` proves that the plant breaks clause 6 in this run, and `control` that the model meets the
 same instance of it.
 -/
@@ -33,13 +34,13 @@ def rules : Rules :=
 
 def step : StepFn := rules.step
 
-def evs : List Event := [ctlUp, role1 up, .raise 1 r1 .plain 0, .raise 2 r1 .plain 1, .tick 10, .tick 11]
+def evs : List Event := [ctlUp, role1 up, .raise 1 r1 .plain 0, .raise 2 r1 .plain 1, .tick 15, .tick 16]
 
 /-- Clause 6 fails for the plant in `evs`: from the raise of notice 2 (event 3, at 1) to event 5 (at
-11, the raise's time plus the keep), no session takes notice 2 and the plant does not move it on. -/
+16, the raise's time plus the bound), no session takes notice 2 and the plant does not move it on. -/
 theorem refutes : ¬ NoticeReachesSomeone step := by
   intro h
-  obtain ⟨m, hi, hj, hm⟩ := h.2.2.2.2.2.1 l evs 3 2 r1 .plain 1 5 (.tick 11)
+  obtain ⟨m, hi, hj, hm⟩ := h.2.2.2.2.2.1 l evs 3 2 r1 .plain 1 5 (.tick 16)
     (monotone_of_pairwise (by decide)) (by decide) (by decide) (by decide) (by decide) (by decide)
   obtain rfl | rfl | rfl : m = 3 ∨ m = 4 ∨ m = 5 := by omega
   all_goals exact absurd hm (by decide)

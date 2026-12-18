@@ -17,7 +17,8 @@ of those rows, checked by `decide` over the copy:
 - `denied_to_controller`: the listener's grant denies the forward: `refused denied`; the controller
   at once.
 - `no_subscriber_kept_then_controller`: the owner's claim is live and its role topic has no
-  subscriber: holder `running`, Envoy keeps the publish (`held`); the controller at the keep's end.
+  subscriber: holder `running`, Envoy keeps the publish (`held`); the controller at the bound's end
+  where no dead letter comes (`ExpiryRows` gives the dead letter).
 - `no_claim_to_controller`: a role with no claim: holder `none`; the controller at once.
 - `released_delivers_and_starts`: the role's claim is released: holder `startable`; delivered, and a
   start asked.
@@ -30,9 +31,9 @@ of those rows, checked by `decide` over the copy:
 
 The conflict notice goes to a role: the phase owner's claim (`conflict_notice.go:19-41` at that
 head), or the architect for a merge forward's checks-red notice of a conflict. That role is role 1
-here, under the keep of 10 ms of `Cases`. An Envoy answer is the result of the publish to a running,
-eligible holder (`raised`). A holder answer is checked both where the core meets it at the raise
-and as a change while the notice waits at its role.
+here, under the keep of 10 ms and the Envoy expiry lag of 5 ms of `Cases`. An Envoy answer is the
+result of the publish to a running, eligible holder (`raised`). A holder answer is checked both
+where the core meets it at the raise and as a change while the notice waits at its role.
 
 "The conflict is no longer owed" (`smRecord.stale`, `stall_model_delivery_test.go:636-649`) is the
 producer's check before the raise. The core has no event that withdraws a notice (`Event`,
@@ -77,15 +78,15 @@ info: 'Notice.ConflictRows.live_reached' does not depend on any axioms
 /-- #9473's "receipt timeout" and "delivery failure" (`smNotDelivered`, `smDeliveryFailed`:
 `notify.ErrNotDelivered` with reason `receipt_timeout` or `delivery_failed`,
 `stall_model_delivery_test.go:747-750`). Core input: Envoy's answer `failed`, for both. The core
-publishes the notice again to the role at once. It still waits there under the keep of its first
-publish (sent at 0), so it goes to the controller at the first event at or past that keep (tick
-10), not at 11, 10 ms after the second publish. -/
+publishes the notice again to the role at once. It still waits there under the bound of its first
+publish (sent at 0), so it goes to the controller at the first event at or past that bound (tick
+15), not at 16, 15 ms after the second publish. -/
 theorem not_delivered_publishes_again :
     lastEffects (raised ++ [.result 1 1 .failed 1]) = [.deliver 1 1 2] ∧
     waiting (raised ++ [.result 1 1 .failed 1]) = [(1, r1)] ∧
-    lastEffects (raised ++ [.result 1 1 .failed 1, .tick 9]) = [] ∧
-    lastEffects (raised ++ [.result 1 1 .failed 1, .tick 9, .tick 10]) = [.escalate 1 3] ∧
-    waiting (raised ++ [.result 1 1 .failed 1, .tick 9, .tick 10]) = [(1, .controller)] := by
+    lastEffects (raised ++ [.result 1 1 .failed 1, .tick 14]) = [] ∧
+    lastEffects (raised ++ [.result 1 1 .failed 1, .tick 14, .tick 15]) = [.escalate 1 3] ∧
+    waiting (raised ++ [.result 1 1 .failed 1, .tick 14, .tick 15]) = [(1, .controller)] := by
   decide
 
 /--
@@ -122,15 +123,15 @@ info: 'Notice.ConflictRows.denied_to_controller' does not depend on any axioms
 /-- #9473's "no session" (`smNoHolder`: a live claim whose role topic has no subscriber, so the
 listener answers `notify.ErrNoHolder`, `stall_model_delivery_test.go:1190-1192`). Core input: the
 holder `running`, since Envoy is between connections, and Envoy's answer `held` to the publish, which
-carries the keep. The core keeps the notice at the role until the keep's end (tick 10), and then
-sends it to the controller. -/
+carries the keep. Where no dead letter comes, the core keeps the notice at the role until the bound's
+end (tick 15, the keep plus Envoy's expiry lag), and then sends it to the controller. -/
 theorem no_subscriber_kept_then_controller :
     lastEffects raised = [.deliver 1 1 1] ∧
     lastEffects (raised ++ [.result 1 1 .held 1]) = [] ∧
     waiting (raised ++ [.result 1 1 .held 1]) = [(1, r1)] ∧
-    lastEffects (raised ++ [.result 1 1 .held 1, .tick 9]) = [] ∧
-    lastEffects (raised ++ [.result 1 1 .held 1, .tick 9, .tick 10]) = [.escalate 1 2] ∧
-    waiting (raised ++ [.result 1 1 .held 1, .tick 9, .tick 10]) = [(1, .controller)] := by
+    lastEffects (raised ++ [.result 1 1 .held 1, .tick 14]) = [] ∧
+    lastEffects (raised ++ [.result 1 1 .held 1, .tick 14, .tick 15]) = [.escalate 1 2] ∧
+    waiting (raised ++ [.result 1 1 .held 1, .tick 14, .tick 15]) = [(1, .controller)] := by
   decide
 
 /--

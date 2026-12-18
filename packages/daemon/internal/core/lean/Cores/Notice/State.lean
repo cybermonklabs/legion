@@ -25,8 +25,12 @@ in Go, so two producers never share one), a role, a time in milliseconds of runn
   person stops the controller by pausing its project").
 - `Notice`: one notice the core holds: published to its current target (`Notice.target`) and not
   yet taken by a session there. `attempts` counts its publishes; `escalated` says it went on to the
-  controller; `sent` is when the publish to its current target went out, so that target's keep ends
-  at `sent` plus the keep.
+  controller; `sent` is when the publish to its current target went out, so that target's bound
+  ends at `sent` plus `Limits.bound` of the target.
+- `expired`: Envoy's dead letter of a notice's kept copy (#10289's `keep_for`: a daemon's kept copy
+  that no session takes goes back to the daemon as a dead letter). LEGION decided at
+  2026-12-18 04:39Z that the core sends a notice on from its recipient on that dead letter, and
+  keeps its own bound only for when no dead letter comes.
 -/
 
 namespace Notice
@@ -137,16 +141,23 @@ inductive Outcome where
 - `raise`: a producer raises notice `n` to `to`, of kind `k`.
 - `result`: Envoy's answer to publish `attempt` of notice `n`.
 - `holder`: the state of `t`'s holder changed to `h` (the controller's too).
-- `tick`: the runner's clock event. -/
+- `tick`: the runner's clock event.
+- `expired`: Envoy's dead letter of notice `n`'s kept copy: Envoy dropped the copy it kept for `n`'s
+  role, and no session took it (`endKeptCopyWithDeadLetter`, `packages/envoy/cmd/listener/
+  role_keep.go:2562-2607` on #10289's head `2d385593`, which writes the drop's claim to the lane's
+  cursor before it publishes the dead letter, `endKeptCopyWithPublish`, `:2654-2680`). The daemon
+  raises it from the dead letter its own session `legion-daemon:<P>` receives; the dead letter
+  names the copy's key, which names the notice. -/
 inductive Event where
   | raise (n : Id) (to : Target) (k : Kind) (at_ : Time)
   | result (n : Id) (attempt : Nat) (o : Outcome) (at_ : Time)
   | holder (t : Target) (h : Holder) (at_ : Time)
   | tick (at_ : Time)
+  | expired (n : Id) (at_ : Time)
   deriving DecidableEq, Repr
 
 def Event.time : Event → Time
-  | .raise _ _ _ t | .result _ _ _ t | .holder _ _ t | .tick t => t
+  | .raise _ _ _ t | .result _ _ _ t | .holder _ _ t | .tick t | .expired _ t => t
 
 /-- The core's outputs.
 
@@ -167,13 +178,44 @@ inductive Effect where
   | outage (n : Id)
   deriving DecidableEq, Repr
 
-/-- The core's one allowance: Envoy's keep, the time a published message waits for a session of
-its role (design row 22: "A message that reaches no session in the hour goes to the controller"). -/
+/-- The core's allowances.
+
+- `keep`: Envoy's keep, the time a published message waits for a session of its role (design row
+  22: "A message that reaches no session in the hour goes to the controller"; `roleKeepWindow`,
+  one hour, `packages/envoy/cmd/listener/role_keep.go:53`, the most a daemon's `keep_for` may ask,
+  `send_role.go:189-204` on #10289's head `2d385593`).
+- `lag`: Envoy's longest lag from a kept copy's keep end to its drop. Envoy keeps a copy from its
+  store time, which is at or after the daemon's publish, until `keptCopyDeadline` (store time plus
+  the keep, `role_keep.go:69-76`), and drops it at the first walk after that end
+  (`keptCopyExpired`, `role_keep.go:78-84`), with its dead letter after the drop's claim
+  (`endKeptCopyWithPublish`, `role_keep.go:2654-2680`). The walk runs at the next claim, keep or
+  registration of the role, or else at the sweep, every `roleWakeInterval` (5 minutes,
+  `wake.go:188`) at a phase of that interval (`startKeptRoleSweep`, `main.go:2528-2529`;
+  `startSweep`, `main.go:2704-2720`). The code sets no hard bound past that: a pass waits for a
+  slot of 16 handovers (`roleKeepSweepHandovers`, `role_keep_sweep.go:36`), a handover runs up to 10
+  minutes (`roleKeepHandoverWindow`, `role_keep.go:229`), a walk scans 200 copies
+  (`roleKeepScanMax`, `role_keep.go:100`), and a listener that is down walks nothing. The one
+  bound the code names is the age it reports at WARN: a copy an hour past its window is "one no
+  handover ends" (`keptCopySweepWarnAge`, `role_keep_sweep.go:38-46`). So `lag` is a parameter:
+  every statement holds for every lag, and `RecipientNotAfterController` assumes of Envoy that it
+  drops each copy by the raise's time plus `keep` plus `lag`.
+
+At a role the core's bound is `keep + lag`: it sends a notice on from its recipient on Envoy's dead
+letter, and at `keep + lag` only where no dead letter came. At the controller it is `keep`. -/
 structure Limits where
   keep : Time
+  lag : Time
   deriving DecidableEq, Repr
 
-def Limits.default : Limits := ⟨3_600_000⟩
+/-- Envoy's one-hour keep, and the hour `keptCopySweepWarnAge` names as Envoy's longest expiry lag
+(`role_keep_sweep.go:38-46`). -/
+def Limits.default : Limits := ⟨3_600_000, 3_600_000⟩
+
+/-- The core's bound at target `t`: Envoy's keep plus its longest expiry lag at a role, where the
+core waits for Envoy's dead letter; the keep at the controller. -/
+def Limits.bound (l : Limits) : Target → Time
+  | .role _ => l.keep + l.lag
+  | .controller => l.keep
 
 /-- The first notice of id `n`. -/
 def find (n : Id) : List Notice → Option Notice

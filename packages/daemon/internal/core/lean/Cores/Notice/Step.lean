@@ -5,7 +5,7 @@ import Cores.Notice.State
 
 `step l s e` applies one event. It first sets the clock to the event's runner time where that is
 later, then applies the event (`Rules.apply`), then settles every notice it holds (`settle`, over
-the list by `sweep`). Three rules decide each notice, and a planted fault replaces one of them
+the list by `sweep`). Four rules decide each notice, and a planted fault replaces one of them
 (`Rules`):
 
 - `publish`, at a raise: send the notice to its target when the target takes it (`canSend`):
@@ -13,8 +13,12 @@ the list by `sweep`). Three rules decide each notice, and a planted fault replac
   startable; otherwise move it on at once (`moveOn`).
 - `onResult`, at Envoy's answer to the notice's current publish: `reached` ends it; `held` keeps it;
   `refused` moves it on at once; `failed` publishes it again under the same keep.
-- `settle`, after every event: a notice whose target no longer takes it, or whose keep at that
-  target ended, moves on (`mustMove`).
+- `expire`, at Envoy's dead letter of the notice's kept copy: a notice at its recipient moves on;
+  a notice at the controller stays, so a late dead letter, or a second one, changes nothing (LEGION,
+  2026-12-18 04:39Z).
+- `settle`, after every event: a notice whose target no longer takes it, or whose bound at that
+  target ended (`Limits.bound`: Envoy's keep plus its longest expiry lag at a role, for when no dead
+  letter comes; the keep at the controller), moves on (`mustMove`).
 
 `moveOn` is R42's and R14's order: a plain notice at its recipient goes to the controller when the
 controller takes it, else into the outage item; a plain notice at the controller goes into the
@@ -77,9 +81,17 @@ def publish (l : Limits) (s : State) (x : Notice) : Option Notice × List Effect
   if canSend s x then (some (bump x), sendTo (bump x) ++ startFor s (bump x))
   else moveOn l s x
 
-/-- `x` must leave its current target: the target does not take it, or its keep there ended. -/
+/-- Envoy's dead letter of `x`'s kept copy: Envoy dropped the copy, so a notice at its recipient
+moves on now; a notice at the controller stays, since the dead letter is of its recipient's copy,
+which came late, or of a copy whose dead letter came before. -/
+def expire (l : Limits) (s : State) (x : Notice) : Option Notice × List Effect :=
+  match x.target with
+  | .role _ => moveOn l s x
+  | .controller => (some x, [])
+
+/-- `x` must leave its current target: the target does not take it, or its bound there ended. -/
 def mustMove (l : Limits) (s : State) (x : Notice) : Bool :=
-  !canSend s x || decide (x.sent + l.keep ≤ s.now)
+  !canSend s x || decide (x.sent + l.bound x.target ≤ s.now)
 
 /-- After every event: `x` moves on when it must, and waits otherwise. -/
 def settle (l : Limits) (s : State) (x : Notice) : Option Notice × List Effect :=
@@ -92,14 +104,16 @@ def onResult (l : Limits) (s : State) (x : Notice) : Outcome → Option Notice �
   | .refused _ => moveOn l s x
   | .failed => publish l s x
 
-/-- The three rules that decide a notice: at its raise (given the new notice with no publish), at a
-result of its current publish, and after every event. A planted fault replaces one. -/
+/-- The four rules that decide a notice: at its raise (given the new notice with no publish), at a
+result of its current publish, at Envoy's dead letter of its kept copy, and after every event. A
+planted fault replaces one. -/
 structure Rules where
   raise : Limits → State → Notice → Option Notice × List Effect
   result : Limits → State → Notice → Outcome → Option Notice × List Effect
+  expire : Limits → State → Notice → Option Notice × List Effect
   settle : Limits → State → Notice → Option Notice × List Effect
 
-def Rules.model : Rules := ⟨publish, onResult, Notice.settle⟩
+def Rules.model : Rules := ⟨publish, onResult, Notice.expire, Notice.settle⟩
 
 /-- `s` with `t`'s holder told as `h`. -/
 def setHolder (s : State) : Target → Holder → State
@@ -129,8 +143,9 @@ def holderStarts (ns : List Notice) (t : Target) (h : Holder) : List Effect :=
 
 /-- The event's own change. A raise of an id the core holds changes nothing; a new notice is
 created now, with no publish, and given to the raise rule. A result answers the notice's current
-publish only; any other result changes nothing. A holder event records the holder, and asks a
-start for each notice that waits at a target made startable. -/
+publish only; any other result changes nothing. A dead letter goes to the expire rule of the notice
+it names, if the core holds it. A holder event records the holder, and asks a start for each notice
+that waits at a target made startable. -/
 def Rules.apply (R : Rules) (l : Limits) (s : State) : Event → State × List Effect
   | .raise n t k _ =>
     if (find n s.notices).isSome then (s, [])
@@ -145,6 +160,10 @@ def Rules.apply (R : Rules) (l : Limits) (s : State) : Event → State × List E
     | none => (s, [])
   | .holder t h _ => (setHolder s t h, holderStarts s.notices t h)
   | .tick _ => (s, [])
+  | .expired n _ =>
+    match find n s.notices with
+    | some x => ({ s with notices := update n (R.expire l s x).1 s.notices }, (R.expire l s x).2)
+    | none => (s, [])
 
 /-- The state the event sees: the clock set to its runner time where that is later. -/
 def clocked (s : State) (e : Event) : State := { s with now := max s.now e.time }

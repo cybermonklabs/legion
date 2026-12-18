@@ -31,7 +31,8 @@ theorem fresh_target (s : State) (n : Id) (t : Target) (k : Kind) : (fresh s n t
 
 theorem mid_now (l : Limits) (s : State) (e : Event) : (mid l s e).1.now = max s.now e.time := by
   rcases mid_cases l s e with ⟨n, t, k, tm, rfl, -, hm⟩ | ⟨n, a, o, tm, x, rfl, -, -, hm⟩ |
-      ⟨t, h, tm, rfl, hm⟩ | ⟨-, hm⟩ <;> rw [hm]
+      ⟨n, tm, x, rfl, -, hm⟩ | ⟨t, h, tm, rfl, hm⟩ | ⟨-, hm⟩ <;> rw [hm]
+  · rfl
   · rfl
   · rfl
   · show (setHolder (clocked s _) t h).now = _; rw [setHolder_now]; rfl
@@ -44,7 +45,8 @@ theorem step_now (l : Limits) (s : State) (e : Event) : (step l s e).1.now = max
 theorem mid_holders (l : Limits) (s : State) (e : Event) (he : ∀ t h tm, e ≠ .holder t h tm) :
     (mid l s e).1.holders = s.holders ∧ (mid l s e).1.controller = s.controller := by
   rcases mid_cases l s e with ⟨n, t, k, tm, rfl, -, hm⟩ | ⟨n, a, o, tm, x, rfl, -, -, hm⟩ |
-      ⟨t, h, tm, rfl, hm⟩ | ⟨-, hm⟩ <;> rw [hm]
+      ⟨n, tm, x, rfl, -, hm⟩ | ⟨t, h, tm, rfl, hm⟩ | ⟨-, hm⟩ <;> rw [hm]
+  · exact ⟨rfl, rfl⟩
   · exact ⟨rfl, rfl⟩
   · exact ⟨rfl, rfl⟩
   · exact absurd rfl (he t h tm)
@@ -115,6 +117,38 @@ theorem mid_held_mem {l : Limits} {s : State} {e : Event} {n : Id} {x : Notice}
           · rfl
         rw [hm, hev]
         exact ⟨fun z hz => by simp at hz; subst hz; exact hxm, by simp⟩
+  | expired m tm =>
+    cases hf : find m s.notices with
+    | none =>
+      have hm : mid l s (.expired m tm) = (clocked s (.expired m tm), []) := by
+        simp [mid, Rules.apply, find_clocked, hf]
+      have hmx : m ≠ x.id := by
+        rintro rfl; rw [hxn] at hf; rw [hf] at hx; cases hx
+      have hev : evolve l s (.expired m tm) x = (some x, []) := by simp [evolve, hmx]
+      rw [hm, hev]
+      exact ⟨fun z hz => by simp at hz; subst hz; exact hxm, by simp⟩
+    | some y =>
+      have hym := (find_some hf).2
+      have hm : mid l s (.expired m tm) =
+          ({ clocked s (.expired m tm) with
+              notices := update m (expire l (clocked s (.expired m tm)) y).1 s.notices },
+            (expire l (clocked s (.expired m tm)) y).2) := by
+        simp [mid, Rules.apply, find_clocked, hf]; exact ⟨rfl, rfl⟩
+      rw [hm]
+      by_cases hmn : m = n
+      · subst hmn
+        have hyx : y = x := Option.some.inj (hf.symm.trans hx)
+        subst hyx
+        have hev : evolve l s (.expired m tm) y = expire l (clocked s (.expired m tm)) y := by
+          simp [evolve, hym]
+        rw [hev]
+        exact ⟨fun z hz => mem_update_new hf hz, fun g hg => hg⟩
+      · have hmx : m ≠ x.id := fun h => hmn (h.trans hxn)
+        have hev : evolve l s (.expired m tm) x = (some x, []) := by simp [evolve, hmx]
+        rw [hev]
+        refine ⟨fun z hz => ?_, by simp⟩
+        simp at hz; subst hz
+        exact mem_update_of_ne hxm (fun h => hmn (h.symm.trans hxn))
   | holder t h tm =>
     refine ⟨fun z hz => ?_, by simp [evolve]⟩
     simp [evolve] at hz; rw [← hz]
@@ -160,7 +194,7 @@ theorem step_absent {l : Limits} {s : State} {e : Event} {n : Id} (hn : find n s
     find n (step l s e).1.notices = none ∧ ∀ g ∈ (step l s e).2, g.id ≠ n := by
   have hmid : find n (mid l s e).1.notices = none ∧ ∀ g ∈ (mid l s e).2, g.id ≠ n := by
     rcases mid_cases l s e with ⟨m, t, k, tm, rfl, hf, hm⟩ | ⟨m, a, o, tm, x, rfl, hf, -, hm⟩ |
-        ⟨t, h, tm, rfl, hm⟩ | ⟨-, hm⟩ <;> rw [hm]
+        ⟨m, tm, x, rfl, hf, hm⟩ | ⟨t, h, tm, rfl, hm⟩ | ⟨-, hm⟩ <;> rw [hm]
     · have hmn : m ≠ n := by rintro rfl; exact he t k tm rfl
       have hkp := keeps_publish l (clocked s (.raise m t k tm)) (fresh (clocked s (.raise m t k tm)) m t k)
       refine ⟨?_, fun g hg hgn => hmn ((hkp.2 g hg).symm.trans hgn)⟩
@@ -174,6 +208,13 @@ theorem step_absent {l : Limits} {s : State} {e : Event} {n : Id} (hn : find n s
     · have hxm := find_some hf
       have hmn : m ≠ n := by rintro rfl; rw [hf] at hn; cases hn
       have hky := keeps_onResult l (clocked s (.result m a o tm)) x o
+      refine ⟨?_, fun g hg hgn => hmn (hxm.2.symm.trans ((hky.2 g hg).symm.trans hgn))⟩
+      show find n (update m _ s.notices) = none
+      rw [find_update_ne (Ne.symm hmn) (fun z hz => ((hky.1 z hz).1).trans hxm.2)]
+      exact hn
+    · have hxm := find_some hf
+      have hmn : m ≠ n := by rintro rfl; rw [hf] at hn; cases hn
+      have hky := keeps_expire l (clocked s (.expired m tm)) x
       refine ⟨?_, fun g hg hgn => hmn (hxm.2.symm.trans ((hky.2 g hg).symm.trans hgn))⟩
       show find n (update m _ s.notices) = none
       rw [find_update_ne (Ne.symm hmn) (fun z hz => ((hky.1 z hz).1).trans hxm.2)]

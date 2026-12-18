@@ -177,7 +177,7 @@ theorem publish_of_not {l : Limits} {s : State} {x : Notice} (h : canSend s x = 
   simp [publish, h]
 
 theorem mustMove_false {l : Limits} {s : State} {x : Notice} :
-    mustMove l s x = false ↔ canSend s x = true ∧ ¬ x.sent + l.keep ≤ s.now := by
+    mustMove l s x = false ↔ canSend s x = true ∧ ¬ x.sent + l.bound x.target ≤ s.now := by
   simp [mustMove]
 
 theorem settle_of_move {l : Limits} {s : State} {x : Notice} (h : mustMove l s x = true) :
@@ -228,6 +228,27 @@ theorem keeps_onResult (l : Limits) (s : State) (x : Notice) (o : Outcome) :
   | held => exact ⟨fun y hy => by simp [onResult] at hy; subst hy; simp, by simp [onResult]⟩
   | refused _ => exact keeps_moveOn l s x
   | failed => exact keeps_publish l s x
+
+theorem expire_role {l : Limits} {s : State} {x : Notice} {r : Role} (ht : x.target = .role r) :
+    expire l s x = moveOn l s x := by
+  simp [expire, ht]
+
+theorem expire_controller {l : Limits} {s : State} {x : Notice} (ht : x.target = .controller) :
+    expire l s x = (some x, []) := by
+  simp [expire, ht]
+
+/-- A dead letter moves a notice at its recipient on, and leaves one at the controller as it is. -/
+theorem expire_cases (l : Limits) (s : State) (x : Notice) :
+    (x.target ≠ .controller ∧ expire l s x = moveOn l s x) ∨
+      (x.target = .controller ∧ expire l s x = (some x, [])) := by
+  cases ht : x.target with
+  | role r => exact Or.inl ⟨by simp, expire_role ht⟩
+  | controller => exact Or.inr ⟨rfl, expire_controller ht⟩
+
+theorem keeps_expire (l : Limits) (s : State) (x : Notice) : Keeps x (expire l s x) := by
+  rcases expire_cases l s x with ⟨-, he⟩ | ⟨-, he⟩ <;> rw [he]
+  · exact keeps_moveOn l s x
+  · exact ⟨fun y hy => by simp at hy; subst hy; simp, by simp⟩
 
 theorem settle_some_canSend {l : Limits} {s : State} {x y : Notice} (h : (settle l s x).1 = some y) :
     canSend s y = true := by
@@ -297,6 +318,12 @@ theorem effOk_onResult (l : Limits) (σ : State) (x : Notice) (o : Outcome) :
   | refused _ => exact effOk_moveOn l σ x
   | failed => exact effOk_publish l σ x
 
+theorem effOk_expire (l : Limits) (σ : State) (x : Notice) :
+    ∀ g ∈ (expire l σ x).2, EffOk σ g := by
+  rcases expire_cases l σ x with ⟨-, he⟩ | ⟨-, he⟩ <;> rw [he]
+  · exact effOk_moveOn l σ x
+  · simp
+
 /-! ## The step's frame -/
 
 /-- The event's own change, on the clocked state, before the settle. -/
@@ -330,6 +357,9 @@ theorem mid_cases (l : Limits) (s : State) (e : Event) :
     (∃ n a o tm x, e = .result n a o tm ∧ find n s.notices = some x ∧ x.attempts = a ∧
       mid l s e = ({ clocked s e with notices := update n (onResult l (clocked s e) x o).1 s.notices },
         (onResult l (clocked s e) x o).2)) ∨
+    (∃ n tm x, e = .expired n tm ∧ find n s.notices = some x ∧
+      mid l s e = ({ clocked s e with notices := update n (expire l (clocked s e) x).1 s.notices },
+        (expire l (clocked s e) x).2)) ∨
     (∃ t h tm, e = .holder t h tm ∧
       mid l s e = (setHolder (clocked s e) t h, holderStarts s.notices t h)) ∨
     ((∀ t h tm, e ≠ .holder t h tm) ∧ mid l s e = (clocked s e, [])) := by
@@ -339,17 +369,25 @@ theorem mid_cases (l : Limits) (s : State) (e : Event) :
     | none =>
       exact Or.inl ⟨n, t, k, tm, rfl, hf, by simp [mid, Rules.apply, find_clocked, hf]; exact ⟨rfl, rfl⟩⟩
     | some x =>
-      exact Or.inr (Or.inr (Or.inr ⟨by simp, by simp [mid, Rules.apply, find_clocked, hf]⟩))
+      exact Or.inr (Or.inr (Or.inr (Or.inr ⟨by simp, by simp [mid, Rules.apply, find_clocked, hf]⟩)))
   | result n a o tm =>
     cases hf : find n s.notices with
     | none =>
-      exact Or.inr (Or.inr (Or.inr ⟨by simp, by simp [mid, Rules.apply, find_clocked, hf]⟩))
+      exact Or.inr (Or.inr (Or.inr (Or.inr ⟨by simp, by simp [mid, Rules.apply, find_clocked, hf]⟩)))
     | some x =>
       by_cases ha : x.attempts = a
       · exact Or.inr (Or.inl ⟨n, a, o, tm, x, rfl, hf, ha,
           by simp [mid, Rules.apply, find_clocked, hf, ha]; exact ⟨rfl, rfl⟩⟩)
-      · exact Or.inr (Or.inr (Or.inr ⟨by simp, by simp [mid, Rules.apply, find_clocked, hf, ha]⟩))
-  | holder t h tm => exact Or.inr (Or.inr (Or.inl ⟨t, h, tm, rfl, rfl⟩))
-  | tick tm => exact Or.inr (Or.inr (Or.inr ⟨by simp, rfl⟩))
+      · exact Or.inr (Or.inr (Or.inr (Or.inr ⟨by simp,
+          by simp [mid, Rules.apply, find_clocked, hf, ha]⟩)))
+  | expired n tm =>
+    cases hf : find n s.notices with
+    | none =>
+      exact Or.inr (Or.inr (Or.inr (Or.inr ⟨by simp, by simp [mid, Rules.apply, find_clocked, hf]⟩)))
+    | some x =>
+      exact Or.inr (Or.inr (Or.inl ⟨n, tm, x, rfl, hf,
+        by simp [mid, Rules.apply, find_clocked, hf]; exact ⟨rfl, rfl⟩⟩))
+  | holder t h tm => exact Or.inr (Or.inr (Or.inr (Or.inl ⟨t, h, tm, rfl, rfl⟩)))
+  | tick tm => exact Or.inr (Or.inr (Or.inr (Or.inr ⟨by simp, rfl⟩)))
 
 end Notice
