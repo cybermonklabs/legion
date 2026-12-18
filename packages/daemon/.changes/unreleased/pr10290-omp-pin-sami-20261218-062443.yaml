@@ -32,22 +32,23 @@ body: |-
 
   `20261218-062443` (`12664cc5`):
 
-  - In a session tree of many subagent transcripts, an `agent://` or `history://` read, a message to
-    a parked or unknown agent and a subagent start no longer wait minutes for the roster rescan that
-    follows each subagent that ends (`3cde59e4`). They still wait for it: the rescan still walks the
-    whole tree, but awaits filesystem calls only for the transcripts it registers and checks after
-    each 16 ms of work whether to yield to the event loop, and an `agent://` lookup or completion
+  - The roster rescan is faster (`3cde59e4`). In a session tree of many subagent transcripts, an
+    `agent://` read, a `history://` read or search, a message to a parked or unknown agent and a
+    subagent start still wait when the roster is stale, as after each subagent that ends. The
+    rescan still walks the whole tree, but skips the awaited tombstone probe for each registered
+    transcript that has not changed, defers the listing of its sidecars until needed, and checks
+    after each 16 ms of work whether to yield to the event loop; an `agent://` lookup or completion
     lists the agents' output directories in place instead of awaiting each in turn, a lookup
     stopping at the first directory that has the output. In a busy process with 2,341 transcripts
     those calls had waited 15 minutes to 2 hours; with 2,400 transcripts and the event loop blocked
-    20 ms a turn, a rescan took about 1.2 s instead of 113 s.
+    20 ms a turn, the fork's measurement put a rescan at about 1.2 s instead of 113 s.
   - Oh My Pi's check of whether a live session holds a transcript (the roster scan, the revive
-    check before a message to a parked agent, the roster latch) queries the transcript's session
-    lease instead of taking and releasing it (`session-storage.ts`'s `sessionJournalLiveness`). The
-    answers are the same; the check no longer creates a lock file in the session-owners directory,
-    and no longer holds the lease for a moment, which could make another process's claim of that
-    session fail. A first scan of 2,400 transcripts took about 2.7 s instead of 90 s. On Windows,
-    and where the lease cannot be queried, the check still takes the lease and releases it.
+    check before a message to a parked agent, the roster latch; `session-storage.ts`'s
+    `sessionJournalLiveness`) queries the transcript's session lease where it can. There the check
+    neither creates a lock file in the session-owners directory nor takes the lease, so it cannot
+    itself make another process's claim of that session fail; a first scan of 2,400 transcripts
+    took about 2.7 s instead of 90 s. On Windows, or where the query is unavailable, the check
+    tries to take the lease and releases it if it took it, as before.
 
   The SQL session store is unchanged from the previous pin (`sql-session-storage.ts` and
   `docs/session.md` are the same at `…034156` and `…062443`; the one changed file under
