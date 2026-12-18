@@ -36,13 +36,15 @@
 import { CARRY_TIMING_PAGE, type CarryTimingPage } from "@legion/proof-editor/testing";
 import { chromium } from "@playwright/test";
 
-/** The alignment cases, each the unit's tokens and the target's. */
-const ALIGNMENTS = [
-  { alignment: "full", m: 999, n: 999 },
-  { alignment: "full", m: 9, n: 99_999 },
-  { alignment: "band", m: 1_000, n: 1_000 },
-  { alignment: "band", m: 600, n: 1_800 },
-] as const;
+/** The alignment cases, each the unit's tokens and the target's, with the name the line gives it. */
+const ALIGNMENTS = (
+  [
+    { alignment: "full", m: 999, n: 999 },
+    { alignment: "full", m: 9, n: 99_999 },
+    { alignment: "band", m: 1_000, n: 1_000 },
+    { alignment: "band", m: 600, n: 1_800 },
+  ] as const
+).map((pair) => ({ ...pair, name: `${pair.alignment} ${pair.m} by ${pair.n}` }));
 /** The timed runs of each alignment and embedding case, each after one run it does not time, and
  *  of each whole `planCarry`, which times every run: odd counts, so the middle run is the median. */
 export const ALIGNMENT_RUNS = 15;
@@ -51,6 +53,8 @@ export const PLAN_RUNS = 7;
 /** The letters of the item at the bound whose deleted letter the evidence path places: its
  *  embedding's (999 + 1)² entries are the alignment's bound. */
 const EVIDENCE_LETTERS = 999;
+const EMBEDDING_NAME = `embedding ${EVIDENCE_LETTERS} by ${EVIDENCE_LETTERS}`;
+const EVIDENCE_NAME = `evidence ${EVIDENCE_LETTERS - 1} by ${EVIDENCE_LETTERS}`;
 
 const FALLBACK_CHARACTERS = 1_048_000;
 /** The fallback cases: the page's KEPT, and its letters under the authorship mark. */
@@ -58,6 +62,16 @@ const FALLBACKS = [
   { authored: undefined, name: "fallback" },
   { authored: 1_000, name: "fallback with 1000 authored letters" },
 ] as const;
+
+/** Every case the tool times, by the name the line gives it, in the order it times them, with the
+ *  gate it is held to: an alignment's, or a whole `planCarry`'s. */
+export const CASES: readonly { readonly name: string; readonly gate: "alignment" | "plan" }[] = [
+  ...ALIGNMENTS.map(({ name }) => ({ gate: "alignment" as const, name })),
+  { gate: "alignment", name: EMBEDDING_NAME },
+  { gate: "plan", name: EVIDENCE_NAME },
+  ...FALLBACKS.map(({ name }) => ({ gate: "plan" as const, name })),
+];
+export const CASE_NAMES: readonly string[] = CASES.map(({ name }) => name);
 
 /** The most a case's median run may take, in milliseconds: the carry's own speed. */
 export const ALIGNMENT_GATE_MS = 50;
@@ -72,19 +86,37 @@ export const BASE_NODE_TYPE = "e2-standard";
 /** The other node type the tool times on, with every gate scaled by `C2D_GATE_SCALE`. */
 export const C2D_NODE_TYPE = "c2d-highcpu";
 
-/** Each case's median on a c2d-highcpu node over its median on an e2-standard node, both measured
- *  with c04d7c22's tool and page in one builds-linux Job of this class each: the gates were set
- *  on e2-standard, which the spot class ranks last of its machine families and so seldom makes. */
-export const C2D_CASE_RATIOS: Readonly<Record<string, number>> = {
-  "full 999 by 999": 12.6 / 21.1,
-  "full 9 by 99999": 21.4 / 38.2,
-  "band 1000 by 1000": 14.7 / 25.3,
+/** `measured`, a ratio for each case, in the order of `CASE_NAMES`; it throws where a case has no
+ *  ratio or a ratio names no case, since the smallest ratio is the scale of every gate and a case
+ *  left out of it could have a gate wider than its own ratio allows. */
+export function caseRatios(measured: Readonly<Record<string, number>>): Record<string, number> {
+  const missing = CASE_NAMES.filter((name) => !Object.hasOwn(measured, name));
+  const unknown = Object.keys(measured).filter((name) => !CASE_NAMES.includes(name));
+  if (missing.length > 0 || unknown.length > 0) {
+    throw new Error(
+      `C2D_CASE_RATIOS: no ratio for ${JSON.stringify(missing)}, no case for ${JSON.stringify(unknown)}`
+    );
+  }
+  return Object.fromEntries(CASE_NAMES.map((name) => [name, measured[name]]));
+}
+
+/** Each case's median on a c2d-highcpu node over its median on an e2-standard node, all measured
+ *  with c04d7c22's pages in builds-linux Jobs of this class: on c2d-highcpu every case in Job
+ *  l3417-bt-ab-c2d-de60-4-hjxzx (3 alternating rounds on one node, 45 runs of each alignment,
+ *  band and embedding case and 21 of each whole `planCarry`); on e2-standard the two fallbacks in
+ *  Job l3417-bt-fallback-ab-s-1-9m9zp (21 alternating runs each on one node) and the other cases
+ *  in Job l3417-bt-c04d-timing-1-2p8xd. The gates were set on e2-standard, which the spot class
+ *  ranks last of its machine families and so seldom makes. */
+export const C2D_CASE_RATIOS: Readonly<Record<string, number>> = caseRatios({
+  "full 999 by 999": 13.3 / 21.1,
+  "full 9 by 99999": 21.5 / 38.2,
+  "band 1000 by 1000": 14.6 / 25.3,
   "band 600 by 1800": 10.1 / 17.1,
   "embedding 999 by 999": 14.1 / 23.1,
-  "evidence 998 by 999": 47.6 / 80.6,
-  fallback: 386.2 / 796.6,
-  "fallback with 1000 authored letters": 465.5 / 883.6,
-};
+  "evidence 998 by 999": 46.8 / 80.6,
+  fallback: 295.4 / 492.0,
+  "fallback with 1000 authored letters": 450.7 / 479.5,
+});
 
 /** The one scale of every gate on c2d-highcpu, medians and slowest runs alike: the smallest case
  *  ratio, so that no case's gate is wider than its own measured ratio makes it. */
@@ -163,6 +195,25 @@ export function caseTiming(
   };
 }
 
+/** One case as the page measured it: its sizes and each timed run. */
+export interface Measured {
+  readonly sizes: Readonly<Record<string, number>>;
+  readonly times: readonly number[];
+}
+
+/** Each case of `CASES`, in order, judged against its gate of `gates`. */
+export function judgeCases(
+  gates: { readonly alignment_gate_ms: number; readonly plan_gate_ms: number },
+  measured: ReadonlyMap<string, Measured>
+): CaseTiming[] {
+  return CASES.map(({ gate, name }) => {
+    const run = measured.get(name);
+    if (run === undefined) throw new Error(`${name}: not measured`);
+    const ms = gate === "alignment" ? gates.alignment_gate_ms : gates.plan_gate_ms;
+    return caseTiming(name, run.sizes, ms, run.times);
+  });
+}
+
 if (import.meta.main) {
   const nodeName = process.env.CARRY_TIMING_NODE ?? "";
   const node = { name: nodeName, type: nodeType(nodeName) ?? null };
@@ -184,11 +235,12 @@ if (import.meta.main) {
   });
   const script = await build.outputs[0].text();
   const browser = await chromium.launch();
-  const cases: CaseTiming[] = [];
+  const measured = new Map<string, Measured>();
+  let cases: readonly CaseTiming[] = [];
   try {
     const page = await browser.newPage();
     await page.addScriptTag({ content: script });
-    for (const { alignment, m, n } of ALIGNMENTS) {
+    for (const { alignment, m, n, name } of ALIGNMENTS) {
       // One answer is the row: the page times every run inside the call and keeps nothing after.
       const times = await page.evaluate(
         (input) => {
@@ -197,8 +249,7 @@ if (import.meta.main) {
         },
         { alignment, m, n, runs: ALIGNMENT_RUNS }
       );
-      const sizes = { entries: (m + 1) * (n + 1), target: n, unit: m };
-      cases.push(caseTiming(`${alignment} ${m} by ${n}`, sizes, gates.alignment_gate_ms, times));
+      measured.set(name, { sizes: { entries: (m + 1) * (n + 1), target: n, unit: m }, times });
     }
     const letters = EVIDENCE_LETTERS;
     const evidenceSizes = {
@@ -215,8 +266,7 @@ if (import.meta.main) {
       },
       { letters, runs: ALIGNMENT_RUNS }
     );
-    const embeddingName = `embedding ${letters} by ${letters}`;
-    cases.push(caseTiming(embeddingName, evidenceSizes, gates.alignment_gate_ms, embedding));
+    measured.set(EMBEDDING_NAME, { sizes: evidenceSizes, times: embedding });
     const evidence = await page.evaluate(
       (input) => {
         const { carryTiming } = globalThis as unknown as CarryTimingPage;
@@ -224,8 +274,7 @@ if (import.meta.main) {
       },
       { letters, runs: PLAN_RUNS }
     );
-    const evidenceName = `evidence ${letters - 1} by ${letters}`;
-    cases.push(caseTiming(evidenceName, evidenceSizes, gates.plan_gate_ms, evidence));
+    measured.set(EVIDENCE_NAME, { sizes: evidenceSizes, times: evidence });
     for (const { authored, name } of FALLBACKS) {
       // One answer is the row: the page times every run inside the call and keeps nothing after.
       const { times, tokens } = await page.evaluate(
@@ -241,8 +290,9 @@ if (import.meta.main) {
         target: tokens[1],
         unit: tokens[0],
       };
-      cases.push(caseTiming(name, sizes, gates.plan_gate_ms, times));
+      measured.set(name, { sizes, times });
     }
+    cases = judgeCases(gates, measured);
     const machine = await page.evaluate(() => ({
       hardwareConcurrency: navigator.hardwareConcurrency,
       userAgent: navigator.userAgent,

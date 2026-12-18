@@ -9,7 +9,11 @@ import {
   C2D_CASE_RATIOS,
   C2D_GATE_SCALE,
   C2D_NODE_TYPE,
+  CASE_NAMES,
+  CASES,
+  caseRatios,
   caseTiming,
+  judgeCases,
   nodeGates,
   nodeType,
   PLAN_GATE_MS,
@@ -25,10 +29,6 @@ const STANDARD_NODE = "gk3-theorem-us-centr-nap-e2-standard--cc3d006f-bdhv";
 const HIGHMEM_NODE = "gk3-theorem-us-centr-nap-e2-highmem-1-b2ec49ea-vhnr";
 const C2D_NODE = "gk3-theorem-us-centr-nap-c2d-highcpu--d2cd9152-wbzj";
 const C2D_HIGHMEM_NODE = "gk3-theorem-us-centr-nap-c2d-highmem--72a84cd3-z84v";
-
-/** The plain fallback's median on c2d-highcpu over its median on e2-standard, both at c04d7c22:
- *  the smallest of the case ratios, so the scale of every gate there. */
-const FALLBACK_RATIO = 386.2 / 796.6;
 
 /** `count` runs that each take `ms`. */
 function runs(count: number, ms: number): number[] {
@@ -61,43 +61,58 @@ test("a node of a node pool GKE made names its machine family and series, e2-sta
   expect(nodeType("")).toBeUndefined();
 });
 
-test("on e2-standard the gates are Verification v38's, on c2d-highcpu each is scaled by the smallest case ratio, and any other type has no gates", () => {
-  expect(nodeGates(BASE_NODE_TYPE)).toEqual({
-    alignment_gate_ms: 50,
+test("on e2-standard the gates are the base gates, on c2d-highcpu each is the base gate times C2D_GATE_SCALE, and any other type has no gates", () => {
+  const gates = (scale: number) => ({
+    alignment_gate_ms: ALIGNMENT_GATE_MS * scale,
     c2d_case_ratios: C2D_CASE_RATIOS,
-    c2d_scale: FALLBACK_RATIO,
-    plan_gate_ms: 1_000,
-    scale: 1,
+    c2d_scale: C2D_GATE_SCALE,
+    plan_gate_ms: PLAN_GATE_MS * scale,
+    scale,
     slowest_per_gate: 1.5,
   });
-  expect(nodeGates(C2D_NODE_TYPE)).toEqual({
-    alignment_gate_ms: 50 * FALLBACK_RATIO,
-    c2d_case_ratios: C2D_CASE_RATIOS,
-    c2d_scale: FALLBACK_RATIO,
-    plan_gate_ms: 1_000 * FALLBACK_RATIO,
-    scale: FALLBACK_RATIO,
-    slowest_per_gate: 1.5,
-  });
+  expect(nodeGates(BASE_NODE_TYPE)).toEqual(gates(1));
+  expect(nodeGates(C2D_NODE_TYPE)).toEqual(gates(C2D_GATE_SCALE));
   for (const type of ["e2-highmem", "c2d-highmem", "c2d-standar", undefined]) {
     expect(nodeGates(type)).toBeUndefined();
   }
 });
 
-test("c2d-highcpu has a ratio for each case the tool times, and the scale is the smallest of them", () => {
-  expect(Object.keys(C2D_CASE_RATIOS).sort()).toEqual(
-    [
-      "band 1000 by 1000",
-      "band 600 by 1800",
-      "embedding 999 by 999",
-      "evidence 998 by 999",
-      "fallback",
-      "fallback with 1000 authored letters",
-      "full 9 by 99999",
-      "full 999 by 999",
-    ].sort()
+test("the ratios are keyed by exactly the cases the tool times, the scale is no larger than any of them, is one of them and is below 1, and a ratio table that misses a case or names none is refused", () => {
+  expect(new Set(CASE_NAMES).size).toBe(CASE_NAMES.length);
+  expect(Object.keys(C2D_CASE_RATIOS)).toEqual([...CASE_NAMES]);
+  for (const ratio of Object.values(C2D_CASE_RATIOS)) {
+    expect(C2D_GATE_SCALE).toBeLessThanOrEqual(ratio);
+  }
+  expect(Object.values(C2D_CASE_RATIOS)).toContain(C2D_GATE_SCALE);
+  expect(C2D_GATE_SCALE).toBeLessThan(1);
+  const missing = Object.fromEntries(Object.entries(C2D_CASE_RATIOS).slice(1));
+  expect(() => caseRatios(missing)).toThrow(`no ratio for ${JSON.stringify([CASE_NAMES[0]])}`);
+  expect(() => caseRatios({ ...C2D_CASE_RATIOS, "no such case": 1 })).toThrow(
+    'no case for ["no such case"]'
   );
-  expect(C2D_GATE_SCALE).toBe(Math.min(...Object.values(C2D_CASE_RATIOS)));
-  expect(C2D_GATE_SCALE).toBe(FALLBACK_RATIO);
+});
+
+test("each case the tool times is judged against its kind of gate on the node: the four alignment and band cases and the embedding the alignment's, the three whole planCarry cases the plan's, each times 1 on e2-standard and C2D_GATE_SCALE on c2d-highcpu", () => {
+  expect(CASES.map(({ gate }) => gate)).toEqual([
+    ...Array(5).fill("alignment"),
+    ...Array(3).fill("plan"),
+  ]);
+  const measured = new Map(CASE_NAMES.map((name) => [name, { sizes: {}, times: [1, 2, 3] }]));
+  for (const [type, scale] of [
+    [BASE_NODE_TYPE, 1],
+    [C2D_NODE_TYPE, C2D_GATE_SCALE],
+  ] as const) {
+    const gates = nodeGates(type);
+    if (gates === undefined) throw new Error(`no gates on ${type}`);
+    const judged = judgeCases(gates, measured);
+    expect(judged.map(({ name }) => name)).toEqual([...CASE_NAMES]);
+    for (const [at, { gate }] of CASES.entries()) {
+      const base = gate === "alignment" ? ALIGNMENT_GATE_MS : PLAN_GATE_MS;
+      expect(judged[at].gate_ms).toBe(base * scale);
+      expect(judged[at].slowest_gate_ms).toBe(base * scale * 1.5);
+    }
+    expect(() => judgeCases(gates, new Map())).toThrow(`${CASE_NAMES[0]}: not measured`);
+  }
 });
 
 test(

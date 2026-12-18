@@ -374,8 +374,8 @@ On a node of a type other than e2-standard or c2d-highcpu, or with no name, it t
 A cluster whose node pools have hashed names (`gk3-<cluster>-nap-<hash>-<suffix>`, with no machine type in it) reads `unknown` for every node, so a Job that MultiKueue places there never times: submit it again until it lands on a node whose name holds its type.
 
 The spot class ranks e2 last of its machine families, so it seldom makes an e2-standard node, and on a c2d-highcpu node the tool scales every gate by one ratio, `C2D_GATE_SCALE`.
-Each case's ratio (`C2D_CASE_RATIOS`) is its median on c2d-highcpu over its median on e2-standard, both measured with c04d7c22's tool and page in one Job of this class each.
-The scale is the smallest of them, the plain fallback's 386.2 ms over 796.6 ms (about 0.485), so no case's gate there is wider than its own ratio would make it; it scales the medians' gates and the slowest runs' alike, since the slowest runs, mostly the first, are noisy.
+Each case's ratio (`C2D_CASE_RATIOS`) is its median on c2d-highcpu over its median on e2-standard, both measured with c04d7c22's pages in builds-linux Jobs of this class, which the constant's comment names.
+The scale is the smallest of them over the cases, so no case's gate there is wider than its own ratio would make it, and the tool refuses to load if a case it times has no ratio or a ratio names no case; it scales the medians' gates and the slowest runs' alike, since the slowest runs, mostly the first, are noisy.
 On e2-standard the scale is 1.
 It prints one line, `CARRY-TIMING <json>`, with each case's sizes, every run's time, the median and the slowest and their gates, the node's name and type, the gates it used (`gates`: the node's scale, `C2D_GATE_SCALE` and `C2D_CASE_RATIOS`, and the scaled gates), the browser and its version, `navigator.hardwareConcurrency` and the user agent.
 It exits 1 naming each case whose median is over its gate, 50 ms for each alignment, band and embedding case and 1,000 ms for each whole `planCarry`, each times the node's scale, or whose slowest run is over 1.5 times its gate, and 0 otherwise; it writes nothing.
