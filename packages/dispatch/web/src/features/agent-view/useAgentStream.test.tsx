@@ -7,6 +7,7 @@ import {
   type AgentStreamReplay,
   type AgentStreamReplayNeededFrame,
 } from "@legion/contracts";
+import { AGENT_STREAM_STATE_FRAMES } from "@legion/contracts/agent-stream-tools";
 import { LIVE_SOCKET_MAX_AGE_CLOSE } from "@legion/contracts/dispatch-api-constants";
 import { DISPATCH_AGENT_HISTORY_PROBE_HEADER } from "@legion/contracts/dispatch-api-limits";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -795,7 +796,11 @@ test("another session id unsubscribes the old view, subscribes the new one, and 
 
   rerender({ id: REVIEWER });
   expect(socket.unsubscribes()).toEqual([{ type: "unsubscribe", sub: planner }]);
-  expect(socket.subscribed("agent").view).toEqual({ kind: "agent", session_id: REVIEWER });
+  expect(socket.subscribed("agent").view).toEqual({
+    frames: AGENT_STREAM_STATE_FRAMES,
+    kind: "agent",
+    session_id: REVIEWER,
+  });
   expect(result.current).toMatchObject({ replays: 0, status: "connecting" });
 
   act(() =>
@@ -806,7 +811,11 @@ test("another session id unsubscribes the old view, subscribes the new one, and 
   expect(result.current.status).toBe("unavailable");
 
   rerender({ id: PLANNER });
-  expect(socket.subscribed("agent").view).toEqual({ kind: "agent", session_id: PLANNER });
+  expect(socket.subscribed("agent").view).toEqual({
+    frames: AGENT_STREAM_STATE_FRAMES,
+    kind: "agent",
+    session_id: PLANNER,
+  });
   expect(result.current).toMatchObject({ replays: 0, status: "connecting" });
 });
 
