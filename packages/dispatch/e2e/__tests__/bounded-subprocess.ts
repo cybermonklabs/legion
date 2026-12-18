@@ -1136,7 +1136,9 @@ async function drain(
  *  The bound covers the whole wait: the child's exit and the end of both pipes, so a process the
  *  child left holding a pipe is stuck as the child itself would be. It holds at any depth, since
  *  a child started inside another bounded child has a bound and a kill of its own, and its
- *  failure is named before its ancestor's bound fires. When the bound passes,
+ *  failure is named before its ancestor's bound fires. A bound passes only for a child that has
+ *  not ended: when its timer fires, one more turn of the loop reads an end that came while this
+ *  process was held. When the bound passes,
  *  `stopTreeYielding` kills the child and every process it started, the pipes get `pipeGrace` to
  *  end and are then cancelled, and this throws a message naming the file that started the child,
  *  the command with its arguments, the environment the caller gave it, the bound and the time
@@ -1178,7 +1180,15 @@ export async function runBounded(options: BoundedOptions): Promise<BoundedRun> {
   // Read once the child and its pipes ended, before its kill; a stuck child throws instead.
   let endedAt = Number.NaN;
   try {
-    const settled = await beforeDeadline(whole, performance.now() + bounds[bound]);
+    let settled = await beforeDeadline(whole, performance.now() + bounds[bound]);
+    if (settled === pastDeadline) {
+      // A runner held past the bound, by a stall of this process or of the machine after the child
+      // ended, finds the timer and the child's end due together, and Bun runs the timer first (49
+      // of 50 runs held 400 ms past a 100 ms timer). One more turn of the loop, a timer of 0 ms
+      // raced with the end, reads an end that had come (49 of those 49); a child still running, or
+      // one whose pipe a process it left still holds, stays stuck.
+      settled = await beforeDeadline(whole, performance.now());
+    }
     endedAt = Date.now();
     if (settled === pastDeadline) {
       stuck = true;
