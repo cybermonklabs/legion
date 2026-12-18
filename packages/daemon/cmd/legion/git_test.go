@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"errors"
-	"fmt"
 	"io"
 	"os"
 	"os/exec"
@@ -119,14 +118,45 @@ func trailerRunLimit(t *testing.T) time.Duration {
 	return testwait.Bounded(t, 1<<60, testBoundMargin)
 }
 
-// fifoWriter is the shell that writes text into the FIFO at path, in the background: the writer
-// holds none of the command's output, and gives up after trailerRunLimit as t has it now, so a
-// run where nothing opens the FIFO leaves no writer behind past the test binary's deadline. A
-// shorter limit fails a slow run that does open it: the writer gives up first, and git then waits
-// on the open until the run's own limit. A run's limit is reckoned when it starts, after this, so
-// the writer outlasts it.
+// fifoWriterScript is the script of the shell each FIFO writer is, run as
+// `sh -c fifoWriterScript <marker> <fifo> <text> <hold>`, so that its marker (fifoWriterMarker) is
+// $0, one whole argument of its command line. Its first act copies that command line, read from
+// /proc/<its pid>/cmdline while it runs, to <marker>.<its pid>, which checkFIFOWriters reads on
+// Linux. It then opens hold for writing, which lets the shell that started it go on (fifoWriter),
+// and writes text into fifo, text being printf's format, so a `\n` in it is a line feed. Last it
+// opens hold for reading, which no process opens for writing again, so it waits there until its
+// shell kills it: a writer that ended once git had read it would be reaped by its shell at once,
+// and its pid could pass to another process before that shell's kill, while a writer that waits
+// is still the shell's live child.
+const fifoWriterScript = `cat "/proc/$$/cmdline" > "$0.$$"; : > "$3"; printf "$2" > "$1"; : < "$3"`
+
+// fifoWriterMarker is the argument that names a FIFO writer as one whose pid the record at record
+// holds (fifoWriter): the writer's $0.
+func fifoWriterMarker(record string) string { return record + ":fifo-writer" }
+
+// fifoWriter is shell text that starts a writer of text into the FIFO at path in the background,
+// for a command that then runs git. path is shell text too, such as $TMPDIR/message, which the
+// shell that runs the command expands. That shell owns the writer (fifoWriterScript): it records
+// the writer's pid, its own child's ($!), in a record of t's, waits until the writer has started,
+// and kills and waits for the writer in its EXIT trap, which keeps the status the shell exits
+// with, git's where git runs last. So a git that never opens the FIFO leaves no writer behind. The
+// writer holds none of the command's output. When t ends, checkFIFOWriters reads each pid the
+// record holds.
 func fifoWriter(t *testing.T, path, text string) string {
-	return fmt.Sprintf(`(timeout %d sh -c 'printf "%s" > "%s"' >/dev/null 2>&1 &)`, int(trailerRunLimit(t).Seconds()), text, path)
+	t.Helper()
+	record := filepath.Join(t.TempDir(), "fifo-writer-pids")
+	marker := fifoWriterMarker(record)
+	t.Cleanup(func() { checkFIFOWriters(t, record, marker) })
+	fifo, hold := `"`+path+`"`, `"`+path+`.hold"`
+	writer := "sh -c " + shellprefix.Literal(fifoWriterScript) + " " + shellprefix.Literal(marker) + " " + fifo + " " + shellprefix.Literal(text) + " " + hold
+	return strings.Join([]string{
+		"mkfifo " + hold,
+		"{ " + writer + " >/dev/null 2>&1 & }",
+		"fifo_writer=$!",
+		`trap 'status=$?; kill "$fifo_writer" 2>/dev/null; wait "$fifo_writer" 2>/dev/null; exit "$status"' EXIT`,
+		`printf '%s\n' "$fifo_writer" >> ` + shellprefix.Literal(record),
+		": < " + hold,
+	}, " && ")
 }
 
 // trailerRepo is a new repository under the test's temporary directory, made by git alone.
