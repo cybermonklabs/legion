@@ -233,14 +233,13 @@ func (o v2Order) name() string {
 // (everyProject: the request names none) or the projects it names, and routed is such a page, and
 // its count, that cuts route_status in SQL (routeStatusPredicate). continued is the key statement
 // of a first page with continuation=true (dispatch://INFRA-7641), in its order, which reads the
-// list's keys once: for the plain set across every
-// project and over one project (ProjectScan), the index form plus each form of the filter terms
-// (terms, v2IssueFilterTermsForms), pinned or not, and for each set with ancestor= or key= each
-// form of the filter terms, pinned or not, each answering the page's keys and the count and
-// keeping the list where more keys stand than the page takes; and with routes its routes form,
-// which reads the keys and routes of a route_status read's candidates and writes nothing
-// (issueContinuedListingV2Query). keptKeys is the statement that keeps the keys a route_status
-// read's roster chose (issueRouteStatusContinuedV2Query).
+// list's keys once: for the plain set across every project and over one project (ProjectScan), the
+// index form plus each form of the filter terms (terms, v2IssueFilterTermsForms), pinned or not,
+// and for each set with ancestor= or key= each form of the filter terms, pinned or not, each
+// answering the page's keys and the count and keeping the list where more keys stand than the page
+// takes; and with routes its routes form, which reads the keys and routes of a route_status read's
+// candidates and writes nothing (issueContinuedListingV2Query). keptKeys is the statement that
+// keeps the keys a route_status read's roster chose (issueRouteStatusContinuedV2Query).
 type v2IssueListTextKey struct {
 	filters      v2IssueFilterSet
 	order        v2Order
@@ -1792,8 +1791,7 @@ func (s *server) enrichIssueListV2(w http.ResponseWriter, r *http.Request, items
 // index key statement binds first (common, issueFilteredListingV2Query's), and what the texts bind
 // after or in place of them (projects and statuses for the index key statement when index is
 // true); and terms, the form of key statement its filters need where it is a first page with
-// continuation=true
-// (v2IssueFilterTermsOf).
+// continuation=true (v2IssueFilterTermsOf).
 type v2IssueListRead struct {
 	filters     v2IssueFilterSet
 	order       v2Order
