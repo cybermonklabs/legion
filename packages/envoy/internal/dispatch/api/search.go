@@ -3218,7 +3218,9 @@ func (s *server) runKeywordSearch(ctx context.Context, parameters searchParamete
 	if err := requireSearchViewer(parameters.viewer); err != nil {
 		return displaymodel.SearchResponse{}, err
 	}
-	bound = min(bound, s.keywordBound())
+	if !parameters.wordsAloneAtACut() || parameters.keywordsOnly {
+		bound = min(bound, s.keywordBound())
+	}
 	started := time.Now()
 	tx, err := s.beginKeywordRead(ctx, parameters, bound)
 	if err != nil {
