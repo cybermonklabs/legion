@@ -274,6 +274,10 @@ const (
 	// end, when the window held it or its tree made it a draft again, or before its queue entry.
 	// The departure's Test names the fact that held it. It holds no head out of a later group.
 	LeftNotReady = "not_ready"
+	// LeftDiscarded is a member of a follower discarded because its group ahead fell. The
+	// departure's Run is the group ahead's latest run and its Test the discard reason. It blames
+	// nothing and holds no head: the member goes into the next selection.
+	LeftDiscarded = "discarded"
 )
 
 // Reasons for a staging push.
