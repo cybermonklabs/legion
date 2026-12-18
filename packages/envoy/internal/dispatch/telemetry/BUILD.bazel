@@ -24,7 +24,9 @@ go_library(
 # (telemetrytest): telemetry_containers_test.
 # keep
 CONTAINERS = [
+    "TestAPrivateProjectsRowsReachNoViewLegionReaderReads",
     "TestOneRecord",
+    "TestTheBusWriterReachesEveryTypedTableThroughBusIn",
     "TestTheMigrationsApplyBeforeTheCIStreamExists",
     "TestTheReaderRolesReadTheStoreUnderTheirLimits",
     "TestTheReferencePageListsEveryColumn",
@@ -50,6 +52,8 @@ go_test(
     embed = [":telemetry"],
     deps = [
         "//packages/envoy/internal/clock",
+        "//packages/envoy/internal/dispatch/model",
+        "//packages/envoy/internal/dispatch/outbox",
         "//packages/envoy/internal/dispatch/telemetry/telemetrytest",
         "//packages/envoy/internal/pgmigrate",
         "//packages/envoy/internal/testwait",
