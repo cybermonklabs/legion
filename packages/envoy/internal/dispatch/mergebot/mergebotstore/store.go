@@ -21,7 +21,6 @@ type Store struct {
 var _ mergebot.Store = (*Store)(nil)
 var _ mergebot.BotStore = (*Store)(nil)
 var _ mergebot.StagingStore = (*Store)(nil)
-var _ mergebot.TreeCheckStore = (*Store)(nil)
 var _ mergebot.PersonOrderStore = (*Store)(nil)
 
 // New returns the Store on pool.

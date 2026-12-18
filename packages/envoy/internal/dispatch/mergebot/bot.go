@@ -10,7 +10,6 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/sjawhar/envoy/internal/clock"
-	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 )
@@ -36,13 +35,16 @@ type GitHubReads interface {
 	Changes(ctx context.Context, repo string, number int, head string) (MemberChange, error)
 }
 
-// PullRequestState is a pull request as GitHub holds it now: its head, and whether it merged and
-// when (MergedAt, zero where it did not).
+// PullRequestState is a pull request as GitHub holds it now: its head and base branch, whether it
+// merged and when (MergedAt, zero where it did not), and the commit its merge made on the base
+// branch (MergeCommit, empty where it did not merge).
 type PullRequestState struct {
-	Head     string
-	Merged   bool
-	Closed   bool
-	MergedAt time.Time
+	Head        string
+	Base        string
+	Merged      bool
+	Closed      bool
+	MergedAt    time.Time
+	MergeCommit string
 }
 
 // RemovalEvent is GitHub's authoritative queue-removal reason and time, and the login of the
@@ -136,8 +138,6 @@ type Bot struct {
 	GitHub        GitHubReads
 	Stagings      StagingStore
 	StagingGitHub StagingReads
-	TreeChecks    TreeCheckStore
-	TreeGitHub    TreeCheckReads
 	Results       func(ctx context.Context, issueKey, head, repo, base string, number int) (IssueResults, error)
 	Log           *slog.Logger
 	Now           func() time.Time
@@ -146,7 +146,9 @@ type Bot struct {
 	Teller        Teller
 	Flaky         FlakyRecord
 	Writes        LandWrites
-	QueueLease    func(context.Context, func(context.Context) error) (bool, error)
+	// WindowLease runs a landing step under the merge window's lease, so no window pass and no
+	// other process's step writes the repository's merges at the same time.
+	WindowLease func(context.Context, func(context.Context) error) (bool, error)
 	// TimeoutClock controls only GitHub read deadlines, not logical ages or
 	// polling. Nil uses the real clock and OutcomeReadTimeout.
 	TimeoutClock clock.Timeouts
@@ -155,10 +157,9 @@ type Bot struct {
 
 	stagingLogs stagingLogState
 
-	once         sync.Once
-	wake         chan struct{}
-	mu           sync.Mutex
-	treeClaimant uuid.UUID
+	once sync.Once
+	wake chan struct{}
+	mu   sync.Mutex
 	// pending keeps every judged evaluation in order until its group record succeeds.
 	pending        map[string][]evaluated
 	passes         map[string]time.Time
@@ -203,11 +204,6 @@ type FlakyRecord interface {
 	// failed attempt and stay unchanged across staging retries. Missing, unreadable, incomplete
 	// or unsupported records answer false and an error.
 	Confirmed(ctx context.Context, repo, target, key string, failureRun int64, failedAt time.Time) (bool, error)
-}
-
-type LandWrites interface {
-	PostCheck(ctx context.Context, repo string, post githubapp.CheckRunPost) (int64, error)
-	CompleteCheck(ctx context.Context, repo string, id int64, conclusion, title, summary string) error
 }
 
 // evaluated is one evaluation the window handed the bot, at the moment it handed it.
@@ -383,14 +379,6 @@ func (b *Bot) Step(ctx context.Context) {
 				b.log().Warn("dispatch: merge bot: claim the staging step", "repo", repo, "error", err)
 			} else if claimed {
 				b.stageStep(ctx, repo)
-			}
-		}
-		if finishesLanding(mode) && b.TreeChecks != nil {
-			claimed, err := b.TreeChecks.ClaimTreeStep(ctx, repo, b.intervals().Step)
-			if err != nil {
-				b.log().Warn("dispatch: merge bot: claim the tree step", "repo", repo, "error", err)
-			} else if claimed {
-				b.treeStep(ctx, repo)
 			}
 		}
 	}

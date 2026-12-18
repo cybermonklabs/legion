@@ -42,9 +42,6 @@ func (s *Store) DiscardStaging(ctx context.Context, repo string, id uuid.UUID, r
 
 // revokeStagingTx is called with the staging row locked for update.
 func revokeStagingTx(ctx context.Context, tx pgx.Tx, repo string, id uuid.UUID, reason string) error {
-	if _, err := tx.Exec(ctx, `update merge_bot_stagings set discarded_at=coalesce(discarded_at,clock_timestamp()),discard_reason=coalesce(discard_reason,$3) where repo=$1 and id=$2`, repo, id, reason); err != nil {
-		return err
-	}
-	_, err := tx.Exec(ctx, `update merge_bot_tree_checks set revoked_at=coalesce(revoked_at,clock_timestamp()),revoked_reason=coalesce(revoked_reason,$3),conclusion='failure',reconcile_active=true,reconciled_at=null where repo=$1 and staging=$2 and verdict in ('head_tested','tested_tree')`, repo, id, reason)
+	_, err := tx.Exec(ctx, `update merge_bot_stagings set discarded_at=coalesce(discarded_at,clock_timestamp()),discard_reason=coalesce(discard_reason,$3) where repo=$1 and id=$2`, repo, id, reason)
 	return err
 }

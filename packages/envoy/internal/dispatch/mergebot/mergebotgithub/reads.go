@@ -1,5 +1,5 @@
-// Package mergebotgithub implements the merge bot's outcome, staging and tree-check
-// read interfaces through Dispatch's GitHub App and delivery's readers.
+// Package mergebotgithub implements the merge bot's outcome, staging and landing GitHub
+// interfaces through Dispatch's GitHub App and delivery's readers.
 package mergebotgithub
 
 import (
@@ -29,8 +29,8 @@ const FailedTargetsLimit = 32 << 20
 // Reads supplies the bot's narrow GitHub read interfaces on the same App client and caches.
 type Reads struct {
 	client *githubapp.Client
-	// pusher is the App client whose Contents: write token pushes the staging commits (and a tree
-	// check's merge group head), so GitHub names its App as those push runs' actor; nil is client.
+	// pusher is the App client whose Contents: write token pushes the staging commits, so GitHub
+	// names its App as those push runs' actor; nil is client.
 	pusher   *githubapp.Client
 	clock    clock.Clock
 	attempts *completedAttempts
@@ -40,7 +40,7 @@ type Reads struct {
 
 var _ mergebot.GitHubReads = Reads{}
 var _ mergebot.StagingReads = Reads{}
-var _ mergebot.TreeCheckReads = Reads{}
+var _ mergebot.LandReads = Reads{}
 
 // New is the reads on client, waiting between a page's tries on the real clock.
 func New(client *githubapp.Client) Reads {
@@ -136,7 +136,7 @@ func (r Reads) PullRequest(ctx context.Context, repo string, number int) (mergeb
 	if err != nil {
 		return mergebot.PullRequestState{}, err
 	}
-	state := mergebot.PullRequestState{Head: end.Head, Merged: end.Merged, Closed: end.Closed}
+	state := mergebot.PullRequestState{Head: end.Head, Base: end.Base, Merged: end.Merged, Closed: end.Closed, MergeCommit: end.MergeCommit}
 	if end.MergedAt != nil {
 		state.MergedAt = end.MergedAt.UTC()
 	}
@@ -415,8 +415,22 @@ func botRepo(ctx context.Context, repo string) (context.Context, string, string,
 	return githubrate.WithCaller(ctx, mergebot.GitHubCaller), owner, name, nil
 }
 
-// CommitTree reads only the root tree of the specified commit.
-func (r Reads) CommitTree(ctx context.Context, repo, sha string) (string, error) {
+// Commit reads the root tree and the parents of the commit sha.
+func (r Reads) Commit(ctx context.Context, repo, sha string) (mergebot.Commit, error) {
+	ctx, owner, name, err := botRepo(ctx, repo)
+	if err != nil {
+		return mergebot.Commit{}, err
+	}
+	token, err := r.client.RepositoryToken(ctx, owner, name)
+	if err != nil {
+		return mergebot.Commit{}, err
+	}
+	commit, err := r.client.GitCommit(ctx, token, owner, name, sha)
+	return mergebot.Commit{Tree: commit.Tree, Parents: commit.Parents}, err
+}
+
+// BranchHead reads the commit branch of repo points at now.
+func (r Reads) BranchHead(ctx context.Context, repo, branch string) (string, error) {
 	ctx, owner, name, err := botRepo(ctx, repo)
 	if err != nil {
 		return "", err
@@ -425,14 +439,14 @@ func (r Reads) CommitTree(ctx context.Context, repo, sha string) (string, error)
 	if err != nil {
 		return "", err
 	}
-	return r.client.CommitTree(ctx, token, owner, name, sha)
+	return r.client.Branch(ctx, token, owner, name, branch)
 }
 
 // EventRuns lists ci.yaml's runs of event at the exact commit that the App pushing the bot's
 // commits started (WithStagingPusher; the reads' own client where none is named), each as its first
-// attempt: a staging's push run (mergebot.StagingRunEvent), or a tree check's. A run another
-// account's push started at the same commit is none of the bot's, whatever its branch. The caller
-// picks the run of its own branch.
+// attempt: a staging's push run (mergebot.StagingRunEvent). A run another account's push started at
+// the same commit is none of the bot's, whatever its branch. The caller picks the run of its own
+// branch.
 func (r Reads) EventRuns(ctx context.Context, repo, sha, event string) ([]mergebot.StagingRun, error) {
 	ctx, owner, name, err := botRepo(ctx, repo)
 	if err != nil {
@@ -468,36 +482,4 @@ func (r Reads) EventRuns(ctx context.Context, repo, sha, event string) ([]mergeb
 		out = append(out, stagingRunOf(run))
 	}
 	return out, nil
-}
-
-func (r Reads) CheckRunsByExternalID(ctx context.Context, repo, sha, externalID string) ([]int64, error) {
-	runs, err := r.TreeCheckRuns(ctx, repo, sha, "merge-bot", externalID)
-	if err != nil {
-		return nil, err
-	}
-	ids := make([]int64, len(runs))
-	for i, run := range runs {
-		ids[i] = run.ID
-	}
-	return ids, nil
-}
-
-func (r Reads) TreeCheckRuns(ctx context.Context, repo, head, name, externalID string) ([]githubapp.CheckRun, error) {
-	ctx, owner, repository, err := botRepo(ctx, repo)
-	if err != nil {
-		return nil, err
-	}
-	appID, _, err := r.client.AppIdentity(ctx)
-	if err != nil {
-		return nil, err
-	}
-	token, err := r.client.RepositoryToken(ctx, owner, repository)
-	if err != nil {
-		return nil, err
-	}
-	runs, err := r.client.CheckRunsAt(ctx, token, owner, repository, head, name)
-	if err != nil {
-		return nil, err
-	}
-	return slices.DeleteFunc(runs, func(run githubapp.CheckRun) bool { return run.AppID != appID || run.ExternalID != externalID }), nil
 }
