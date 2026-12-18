@@ -8,6 +8,7 @@ import { createRoot } from "react-dom/client";
 import { BrowserRouter } from "react-router-dom";
 
 import { oneTaskNotifications } from "./api/notify-scheduler";
+import { exposeQueryActivity } from "./api/query-activity";
 import { APP_QUERY_DEFAULTS, DispatchQueryClient } from "./api/query-client";
 import { App } from "./app";
 import { KeepNewIssuePage } from "./features/issue-page/new-page-parameter";
@@ -21,14 +22,25 @@ import { loadRum, readRumConfig } from "./lib/rum";
 import { preloadRouteAt } from "./route-table";
 import "./styles.css";
 
+/** The build ID Vite defines (`vite.config.ts`): `bazel` in the build the browser targets serve. */
+declare const __DISPATCH_BUILD__: string;
+
 // TanStack Query tells each query's observers in a timer of its own, so each can force a React
 // commit; telling them in one later task lets React batch the updates (`api/notify-scheduler.ts`).
-notifyManager.setScheduler(oneTaskNotifications());
+const notifications = oneTaskNotifications();
+notifyManager.setScheduler(notifications);
 
 // Never two requests in flight for one read: an invalidation during a fetch fetches again once it
 // settles; and a search that ran past the server's bound is sent again only when the reader asks,
 // never on a window focus, a reconnect or a refresh of the live feed (`api/query-client.ts`).
 const queryClient = new DispatchQueryClient({ defaultOptions: { queries: APP_QUERY_DEFAULTS } });
+
+// The browser rows read when a load is done from the page's own activity
+// (`expectQueriesSettled`, `e2e/traffic.ts`). Vite writes the build ID in as a string, so every
+// other build compares two different strings here and drops the branch.
+if (__DISPATCH_BUILD__ === "bazel") {
+  exposeQueryActivity(queryClient, notifications.queued);
+}
 
 const root = document.getElementById("root");
 if (root === null) {

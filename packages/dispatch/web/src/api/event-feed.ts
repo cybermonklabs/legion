@@ -137,6 +137,21 @@ function eventPosition(id: string): bigint | null {
   return /^\d+$/.test(id) ? BigInt(id) : null;
 }
 
+/** Each client's live feeds, each as its count of the refreshes it holds (`useEventFeed`). */
+const feedsOf = new WeakMap<QueryClient, Set<() => number>>();
+
+/**
+ * How many refreshes the live feeds of `queryClient` hold and have not handed to the refresh
+ * scheduler (`api/query-refresh.ts`): a batch of events waiting out its window, and a whole-cache
+ * refresh waiting out its throttle. The test build's activity reading counts them
+ * (`api/query-activity.ts`): each asks for reads with no further event.
+ */
+export function heldEventRefreshes(queryClient: QueryClient): number {
+  let held = 0;
+  for (const holds of feedsOf.get(queryClient) ?? []) held += holds();
+  return held;
+}
+
 /**
  * Keeps the query cache current from the workspace's event feed, one subscription on the page's
  * live socket (`api/live-socket.ts`). `wholeCacheRefreshMs` overrides the whole-cache refresh
@@ -172,6 +187,10 @@ export function useEventFeed({
     // Record when each query's fetches begin from now on, so the scheduler's one-a-second rule
     // holds for the first batch after the page's own loads too.
     trackQueryFetches(queryClient);
+    const holds = () => (flush === undefined ? 0 : 1) + (wholeCacheTrailing === undefined ? 0 : 1);
+    const feeds = feedsOf.get(queryClient) ?? new Set();
+    feedsOf.set(queryClient, feeds);
+    feeds.add(holds);
 
     const scheduleFlush = () => {
       if (flush !== undefined) {
@@ -309,6 +328,7 @@ export function useEventFeed({
       window.clearTimeout(flush);
       window.clearTimeout(wholeCacheTrailing);
       pending = [];
+      feeds.delete(holds);
     };
   }, [queryClient, wholeCacheRefreshMs]);
 }

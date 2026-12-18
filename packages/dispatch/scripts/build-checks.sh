@@ -16,5 +16,16 @@ set -euo pipefail
 bun run build:web -- --manifest
 ls -l web/dist/THIRD_PARTY_NOTICES.txt
 bun web/scripts/today-chunks.ts dist
+# A deployed build carries no test hook: main.tsx puts the page's query activity on the window
+# (web/src/api/query-activity.ts) only where Vite's build ID is `bazel`, the build the browser
+# targets serve, so this build drops it. A build with no chunk to read is no pass.
+if ! compgen -G 'web/dist/assets/*.js' >/dev/null; then
+  echo "build-checks: web/dist/assets holds no .js chunk to read for the test hook" >&2
+  exit 1
+fi
+if grep -l -- __dispatchQueryActivity web/dist/assets/*.js; then
+  echo "build-checks: the chunks above carry the test build's __dispatchQueryActivity" >&2
+  exit 1
+fi
 bun run check:classes
 bun run check:asset-sizes
