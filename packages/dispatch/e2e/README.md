@@ -159,10 +159,14 @@ A missing table whose version is recorded, or whose creator is not unique, still
 Search reads `search_items`, which the server's search items worker fills from the live tables on a one-second tick, so a write becomes searchable within about one tick of its commit, not at once.
 A row that searches for what it has just written waits for each such item first with `searchable` (`e2e/search.ts`), which polls the keyword search for the item for at most 5 s.
 The reset runs before every row by default, as the automatic fixture `freshDatabase`
-(`e2e/test.ts`). One file runs it once instead: `e2e/conversation-large.e2e.ts`, whose three
-rows read one issue whose seed takes about a minute. Its rows are one serial group that
-overrides `freshDatabase` with no reset, and the group's `beforeAll` resets the database once
-and then seeds, before the first row; each row opens a browser context of its own.
+(`e2e/test.ts`). Two kinds of group run it once instead. `e2e/conversation-large.e2e.ts`'s three
+rows read one issue whose seed takes about a minute: they are one serial group that overrides
+`freshDatabase` with no reset, and the group's `beforeAll` resets the database once and then
+seeds, before the first row. A `describe` block whose rows only read one seed calls
+`seedOncePerBlock` (`e2e/block-seed.ts`), which does the same in `default` mode, so a failed row
+skips none after it, and each of its rows fails on a write its page sends to that seed
+(`expectNoSeedWrites`); `e2e/accessibility.e2e.ts`'s rows are one such block. Each row of either
+kind opens a browser context of its own.
 
 Run the local harness with its isolated database available:
 

@@ -231,10 +231,33 @@ function placement(item: Locator) {
   });
 }
 
-/** Bring one of the proven loaded rows into the window before operating on its own controls. */
+/** Each page's loaded Done rows, as its last walk of the whole list read them (`walkDone`). A
+ *  document load forgets them, since the list it draws is drawn anew. */
+const walkedRows = new WeakMap<Page, readonly string[]>();
+
+/** The pages whose loads `walkDone` already listens for. */
+const watchedPages = new WeakSet<Page>();
+
+/** Walks the whole loaded list once (`loadedDoneIds`, which fails on a gap, a duplicate id, a
+ *  changed total or a scroll that cannot reach a row) and keeps its ids for `showDoneRow`. A row
+ *  walks once for each state of the list: after each document load, on its first `showDoneRow`,
+ *  and after each action that changes which rows the list holds, such as a filter. An action
+ *  that changes no row of the list (a pick, a press of Agree, a save the row then holds keeps
+ *  the list's place and order) walks nothing. */
+async function walkDone(page: Page, expected?: number): Promise<string[]> {
+  if (!watchedPages.has(page)) {
+    watchedPages.add(page);
+    page.on("load", () => walkedRows.delete(page));
+  }
+  const ids = await loadedDoneIds(page, expected);
+  walkedRows.set(page, ids);
+  return ids;
+}
+
+/** Bring one of the proven loaded rows into the window before operating on its own controls,
+ *  from the list's last walk (`walkDone`). */
 async function showDoneRow(page: Page, id: string): Promise<void> {
-  const loaded = await loadedDoneIds(page);
-  await showLoadedRow(page, loaded, id);
+  await showLoadedRow(page, walkedRows.get(page) ?? (await walkDone(page)), id);
 }
 
 /** Counts the main frame's navigations away from the Inbox from now on: a Change answer that
@@ -290,7 +313,6 @@ async function doneItems(browser: Browser, size: Size): Promise<void> {
   const at = `done items at ${sizeOf(size)}`;
   const seed: DoneItems = await seedDoneItems();
   const name = (id: string) => seed.names.get(id) ?? "a filler thread";
-  const names = async (page: Page) => (await loadedDoneIds(page)).map(name);
   const { context, page } = await aliceAt(browser, size);
   try {
     await page.goto("/");
@@ -322,7 +344,7 @@ async function doneItems(browser: Browser, size: Size): Promise<void> {
     await pressDone(page, at, "done");
 
     // Done lists every seeded item, even when its window does not draw all of them together.
-    const drawn = await loadedDoneIds(page, 18);
+    const drawn = await walkDone(page, 18);
     for (const [id, what] of seed.names) {
       await showDoneRow(page, id);
       await expect(row(page, id), `${at}: Done lists ${what}`).toBeVisible();
@@ -374,31 +396,32 @@ async function doneItems(browser: Browser, size: Size): Promise<void> {
       `${at}: the token-without-approve answer: its row reads as the reader's own answer`
     ).toHaveText(WORDS.answered);
 
-    // R2: Answered by, An agent, through your token, shows exactly that one row.
-    const choices = await openField(page, "answered by");
-    await choices.getByRole("option", { name: WORDS.agentFilter }).click();
-    await page.keyboard.press("Escape");
-    await expect(choices).toHaveCount(0);
-    await page.keyboard.press("Escape");
-    await expect(page.getByRole("dialog", { name: /^Filters?$/ })).toHaveCount(0);
-    await hidePhoneOptions(page);
-    await expect
-      .poll(() => names(page), {
-        message: `${at}: Answered by: an agent shows exactly the approve-token answer's row`,
-      })
-      .toEqual([seed.names.get(seed.proxy)]);
-    const again = await openField(page, "answered by");
-    await again.getByRole("option", { name: WORDS.agentFilter }).click();
-    await page.keyboard.press("Escape");
-    await expect(again).toHaveCount(0);
-    await page.keyboard.press("Escape");
-    await expect(page.getByRole("dialog", { name: /^Filters?$/ })).toHaveCount(0);
-    await hidePhoneOptions(page);
-    await expect
-      .poll(async () => (await names(page)).length, {
-        message: `${at}: with Answered by cleared, Done lists every row again`,
-      })
-      .toBe(drawn.length);
+    // R2: Answered by, An agent, through your token, shows exactly that one row. Which rows a
+    // filter keeps is the server's to decide, whatever the width, so it is read at 1440 px alone.
+    if (size === WIDE) {
+      const choices = await openField(page, "answered by");
+      await choices.getByRole("option", { name: WORDS.agentFilter }).click();
+      await page.keyboard.press("Escape");
+      await expect(choices).toHaveCount(0);
+      await page.keyboard.press("Escape");
+      await expect(page.getByRole("dialog", { name: /^Filters?$/ })).toHaveCount(0);
+      await hidePhoneOptions(page);
+      expect(
+        (await walkDone(page, 1)).map(name),
+        `${at}: Answered by: an agent shows exactly the approve-token answer's row`
+      ).toEqual([seed.names.get(seed.proxy)]);
+      const again = await openField(page, "answered by");
+      await again.getByRole("option", { name: WORDS.agentFilter }).click();
+      await page.keyboard.press("Escape");
+      await expect(again).toHaveCount(0);
+      await page.keyboard.press("Escape");
+      await expect(page.getByRole("dialog", { name: /^Filters?$/ })).toHaveCount(0);
+      await hidePhoneOptions(page);
+      expect(
+        await walkDone(page, drawn.length),
+        `${at}: with Answered by cleared, Done lists every row again, in its order`
+      ).toEqual(drawn);
+    }
 
     // R4: the rows that can change offer Change answer; the others say main's reason.
     for (const id of [seed.browser, seed.proxy, seed.helper, seed.changed]) {

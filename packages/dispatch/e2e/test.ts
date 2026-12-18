@@ -16,11 +16,11 @@
  *  a row goes without one only where its file overrides the fixture, as one file does (below).
  *  A file whose setup does more than the reset still writes a hook, for that extra work alone.
  *
- *  One file opts out, and only in its own serial group: the three rows of
- *  e2e/conversation-large.e2e.ts read one issue whose seed takes about a minute, so that group
- *  overrides `freshDatabase` with a fixture that resets nothing (`test.use`), and its
- *  `beforeAll` calls `resetDatabase` once before it seeds. Each of those rows still opens a
- *  browser context of its own.
+ *  Two kinds of group opt out. The serial group of e2e/conversation-large.e2e.ts reads one issue
+ *  whose seed takes about a minute, and a block that calls `seedOncePerBlock` (e2e/block-seed.ts)
+ *  holds rows that only read one seed: each overrides `freshDatabase` with a fixture that resets
+ *  nothing (`test.use`), and its `beforeAll` calls `resetDatabase` once before it seeds. Each of
+ *  those rows still opens a browser context of its own.
  *
  *  **The sign-in is the default context's, not the row's.** Most rows of this suite open contexts
  *  of their own - `asUser(browser, "alice")`, `withAlice(browser, ...)` (e2e/users.ts) - and those
@@ -72,8 +72,9 @@ type DispatchOptions = {
 type DispatchFixtures = {
   /** The emptied database a row starts from by default. It is automatic, so no row asks for it,
    *  and it carries no value: what a row takes from it is that it ran. The serial group of
-   *  e2e/conversation-large.e2e.ts overrides it with no reset, since its rows read the one seed
-   *  its `beforeAll` writes after a reset of its own. */
+   *  e2e/conversation-large.e2e.ts and each block of `seedOncePerBlock` (e2e/block-seed.ts)
+   *  override it with no reset, since their rows read the one seed their `beforeAll` writes
+   *  after a reset of its own. */
   freshDatabase: undefined;
 };
 

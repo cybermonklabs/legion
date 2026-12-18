@@ -12,11 +12,13 @@
 import AxeBuilder from "@axe-core/playwright";
 
 import { type AccessibilityExclusion, accessibilityExclusions } from "./accessibility-exclusions";
+import { expectNoSeedWrites, seedOncePerBlock, watchSeedWrites } from "./block-seed";
 import { expectTimeout } from "./expect-timeout";
-import { listedRequests, scannedRoutes, waitForRouteSettled } from "./review-routes";
+import { readOnlyRowRequests, scannedRoutes, waitForRouteSettled } from "./review-routes";
 import { seedReviewRoutes } from "./review-seed";
 import { expect, test } from "./test";
 import { withAlice } from "./users";
+import { isSeededReadMark } from "./visual-guard";
 
 /** WCAG 2.0 and 2.1, levels A and AA: the tags the plan names, and the ones a reviewer of this
  *  dashboard is held to. Axe's best-practice rules are not in it, since a best practice is not a
@@ -36,14 +38,13 @@ type Impact = "critical" | "serious" | "moderate" | "minor";
  *  both: an entry whose route this process scanned, and which nothing matched, is stale, and a
  *  stale entry would hide the regression it once accepted.
  *
- *  The check is a hook and not a final row because no row can see the run. The shard job
- *  (.github/workflows/dispatch-browser.yaml) places this file's rows one by one, as it places
- *  every row of a fully parallel project (e2e/shard-split.ts), so they may land on any of its
- *  machines, and each machine's workers split its rows again: a final row would sit in one
- *  process and judge entries whose routes another process ran. `afterAll` runs once in each
- *  worker, after the rows that worker ran, which is exactly the set it can judge - and judging
- *  only the routes this process scanned is what keeps a worker that ran none of an entry's route
- *  from failing for it. */
+ *  The check is a hook and not a final row because no row can see the run. The rows are one block
+ *  seeded once (below), which the shard job places as one group (e2e/shard-split.ts) and one
+ *  worker runs in order, but a row that fails ends that worker and the rows after it run in a new
+ *  one: a final row would sit in one process and judge entries whose routes another process ran.
+ *  `afterAll` runs once in each worker, after the rows that worker ran, which is exactly the set
+ *  it can judge - and judging only the routes this process scanned is what keeps a worker that
+ *  ran none of an entry's route from failing for it. */
 const scannedHere = new Set<string>();
 const matchedHere = new Set<string>();
 
@@ -63,14 +64,24 @@ function exclusionKey(exclusion: AccessibilityExclusion): string {
  *  own key is in here. */
 const excludedKeys = new Set(accessibilityExclusions.map(exclusionKey));
 
-for (const route of scannedRoutes) {
-  // SLOW(>=2s): a database reset, the review corpus, a sign-in and two axe scans of a drawn page.
+// Every row reads one review corpus, seeded once for the block (`seedOncePerBlock`): the seed
+// writes the read marks its pages write as they draw (`markWhatTheShotPagesRead`), and a row
+// whose page writes anything else fails, by name (`expectNoSeedWrites`), so no row scans another
+// row's write.
+test.describe(() => {
+  // The seed's waits give up at the bound the rows' own assertions use.
+  const corpus = seedOncePerBlock(() => seedReviewRoutes({ boundMs: expectTimeout }));
+
+  for (const route of scannedRoutes) {
+  // SLOW(>=2s): a sign-in and two axe scans of a drawn page.
   test(`${route.name} has no serious or critical accessibility violation in light or dark`, async ({
     browser,
   }, testInfo) => {
-    // The seed's waits give up at the bound this row's own assertions use, inside the row's clock.
-    const seed = await seedReviewRoutes({ boundMs: expectTimeout });
+    const seed = corpus();
     await withAlice(browser, async (page) => {
+      const writes = watchSeedWrites(page, (method, path, body) =>
+        isSeededReadMark(method, path, body, seed.readMarks)
+      );
       await page.goto(route.path(seed));
       // `styles.css` eases `color`, `background-color` and `border-color` over 150ms on every
       // button and link, and axe's `color-contrast` rule reads `getComputedStyle`, so a scan
@@ -95,7 +106,7 @@ for (const route of scannedRoutes) {
         // a 404 or a page still resolving itself: the first two would pass with no findings at
         // all, and the third would report findings about a state no reader sees
         // (`waitForRouteSettled`).
-        await waitForRouteSettled(page, route, listedRequests(page));
+        await waitForRouteSettled(page, route, readOnlyRowRequests(page));
         // Legacy mode runs `axe.run` in this page. By default @axe-core/playwright (4.14.0's
         // `analyze`) runs `axe.runPartial` here, then opens a blank page in the context, loads
         // axe-core into it, hands it the partial results as JSON and runs `axe.finishRun` there:
@@ -151,9 +162,11 @@ for (const route of scannedRoutes) {
         failures,
         "serious or critical axe violations no entry of e2e/accessibility-exclusions.ts covers"
       ).toEqual([]);
+      expectNoSeedWrites(writes);
     });
   });
-}
+  }
+});
 
 test.afterAll(() => {
   const stale = accessibilityExclusions
