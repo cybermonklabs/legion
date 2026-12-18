@@ -1638,7 +1638,7 @@ func measureClaim(t *testing.T, backlog int) claimCost {
 	// readings of 3 runs of the healthy claim on 2026-11-09, and 56 and 113 on both of the mutated
 	// one; 49 on both of each size on 2026-11-26, events having gained indexes since.
 	if indexBlocks != secondIndexBlocks {
-		t.Errorf("the claim fetched %d blocks from the indexes of events in the first measurement and %d in the second, want one figure twice: each figure is the difference across a run that read the same as the run before it, and no claim whose own reads are steady gives two such figures",
+		t.Errorf("the claim fetched %d blocks from the indexes of events in the first measurement and %d in the second, want one figure twice: each figure is the third run of the claim in one call, which no reset of this backend's caches can reach, and no claim whose own reads are steady gives two such figures",
 			indexBlocks, secondIndexBlocks)
 	}
 	if rowsRead == 0 && secondRowsRead == 0 {
