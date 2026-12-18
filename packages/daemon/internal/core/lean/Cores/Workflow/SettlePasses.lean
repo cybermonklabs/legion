@@ -640,8 +640,11 @@ theorem containsAttestationHeads_of_noInputs {s : State} {t : Task} (h : impleme
     induction l with
     | nil => rfl
     | cons _ _ ih => simpa using ih
+  have hh : heldAttestationHeads s t = true := by
+    unfold heldAttestationHeads
+    simp [h, hfold]
   unfold containsAttestationHeads
-  simp [h, hfold]
+  rw [hh, Bool.or_true]
 
 /-- The return pass takes a task whose own current head is read, whose join is current and that reads no
 implementation input neither back nor to a rejoin: its read lacks nothing, and it can be read. Restated at LEGION's

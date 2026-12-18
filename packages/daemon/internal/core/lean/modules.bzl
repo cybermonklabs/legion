@@ -469,6 +469,7 @@ MODULES = {
     ],
     "Cores.Tree.State": [],
     "Cores.Workflow": [
+        "Cores.Workflow.AttestHeadScope",
         "Cores.Workflow.AwaitAgentRepeat",
         "Cores.Workflow.C5",
         "Cores.Workflow.C5Answers",
@@ -555,6 +556,7 @@ MODULES = {
         "Cores.Workflow.Faults.SettleReleaseFirst",
         "Cores.Workflow.Faults.SettleStartOpens",
         "Cores.Workflow.Faults.SettleStartRetro",
+        "Cores.Workflow.Faults.SiblingHeadsWait",
         "Cores.Workflow.Faults.SilentAnswers",
         "Cores.Workflow.Faults.SilentRound",
         "Cores.Workflow.Faults.StaleDropsStarts",
@@ -616,6 +618,7 @@ MODULES = {
         "Cores.Workflow.Witnesses.ReturnSettle",
         "Cores.Workflow.Witnesses.RevokeInputs",
         "Cores.Workflow.Witnesses.SettleAgain",
+        "Cores.Workflow.Witnesses.SiblingTesters",
         "Cores.Workflow.Witnesses.StationaryMove",
         "Cores.Workflow.Witnesses.UnreadReturn",
         "Cores.Workflow.Words",
@@ -627,6 +630,9 @@ MODULES = {
         "Cores.Workflow.GoText",
         "Cores.Workflow.Held",
         "Cores.Workflow.Stepping",
+    ],
+    "Cores.Workflow.AttestHeadScope": [
+        "Cores.Workflow.LackingRules",
     ],
     "Cores.Workflow.AttestRules": [
         "Cores.Workflow.RoundRules",
@@ -955,6 +961,10 @@ MODULES = {
     ],
     "Cores.Workflow.Faults.SettleStartRetro": [
         "Cores.Workflow.SettleRules",
+    ],
+    "Cores.Workflow.Faults.SiblingHeadsWait": [
+        "Cores.Workflow.AttestHeadScope",
+        "Cores.Workflow.Witnesses.SiblingTesters",
     ],
     "Cores.Workflow.Faults.SilentAnswers": [
         "Cores.Workflow.C5Answers",
@@ -1428,6 +1438,9 @@ MODULES = {
     ],
     "Cores.Workflow.Witnesses.SettleAgain": [
         "Cores.Workflow.SettleFixpoint",
+    ],
+    "Cores.Workflow.Witnesses.SiblingTesters": [
+        "Cores.Workflow.Step",
     ],
     "Cores.Workflow.Witnesses.StationaryMove": [
         "Cores.Workflow.SettlePasses",

@@ -148,6 +148,9 @@ import Cores.Workflow.HandOffEndsWait
 import Cores.Workflow.Faults.HandOffKeepsWait
 import Cores.Workflow.Faults.OwedKeepsWait
 import Cores.Workflow.Witnesses.HandOffLegacy
+import Cores.Workflow.Witnesses.SiblingTesters
+import Cores.Workflow.AttestHeadScope
+import Cores.Workflow.Faults.SiblingHeadsWait
 
 /-!
 # The workflow core's copy, its proofs and its planted faults
