@@ -321,51 +321,6 @@ func (s *Service) seedLiveTree(ctx context.Context, artifactID string, tree pmdo
 // name comes back when the transaction ends.
 const SettlementApplicationName = "dispatch-settlement"
 
-// documentRenders is the record a test installs over every rendering of a document tree this
-// package makes, in place of a hook field on Service: the renders are made by the package's
-// render helpers (countDocumentRender), which hold no service. A render loads it and, outside a
-// test, finds it nil and does nothing else, so no production path changes. One test at a time
-// holds it, as the hook fields on Service are held, and clears it in a cleanup (testcleanup.Add).
-var documentRenders atomic.Pointer[renderRecord]
-
-// renderRecord is what the renderings a test watches produced: the markdown of each, in the
-// order the renders finished. It is the markdown and not a count alone because what a write
-// costs is which documents it rendered and not only how many times it rendered one: a write
-// that renders the text it was given twice costs the same count as one that renders the
-// document it replaces and then that text. A document's writes render on the request's
-// goroutine and its room renders on the room's, so the lock is held for every record.
-type renderRecord struct {
-	mu       sync.Mutex
-	markdown []string
-}
-
-func (r *renderRecord) record(markdown string) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.markdown = append(r.markdown, markdown)
-}
-
-// rendered is the markdown of every rendering recorded so far, a copy the caller may read while
-// later renders are recorded.
-func (r *renderRecord) rendered() []string {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	return slices.Clone(r.markdown)
-}
-
-// countDocumentRender records one rendering of a document tree, and the markdown that rendering
-// produced, on the record a test installed. It runs after the render, so what it records is what
-// the render answered - the empty string for a render that failed, which is a rendering made all
-// the same. Every rendering of a whole document goes through one of its callers, so what a read
-// or a write costs in renderings is what it records. A rendering of a tree derived from a
-// document - the versions an approval carry compares with their ask attributes taken off
-// (carryVerdict), a single block (renderBlock) - is not one of them.
-func countDocumentRender(markdown string) {
-	if record := documentRenders.Load(); record != nil {
-		record.record(markdown)
-	}
-}
-
 // IdleForTest waits until the service runs no document work a caller could measure a request
 // beside: no resident room's record counts an update its persistence has not taken or an append
 // that has not landed, no forced eviction is in flight, and no settlement runs or is armed to run
@@ -525,6 +480,12 @@ func DocumentReadWeightForTest(markdown string) (int64, error) {
 	return read.weight, nil
 }
 
+// ResidentReadBuildsForTest counts the room-generation builds started by resident reads,
+// including builds that reuse a rendering or refuse the tree.
+func (s *Service) ResidentReadBuildsForTest() int64 {
+	return int64(s.renderPaths.residentReadBuilds.Load())
+}
+
 // OnCommitNoteForTest sets the hook every room's commit note runs once the note is complete,
 // still under the document's write lock, with the note's JSON (commitNote.MarshalJSON). While a
 // hook is set every note of every room is also recorded for CommitNotesForTest, a room's list
@@ -576,6 +537,16 @@ func (s *Service) OnClassQueuedForTest(hook func(room string, cursor *roomCursor
 	s.commitHooks.afterClassQueued.Store(&hook)
 }
 
+// OnForkPointPositionForTest sets the hook forkPoint runs inside the live-document read, after it
+// has read the commit position and before it copies the document. nil clears it.
+func (s *Service) OnForkPointPositionForTest(hook func(room string)) {
+	if hook == nil {
+		s.commitHooks.afterForkPointPosition.Store(nil)
+		return
+	}
+	s.commitHooks.afterForkPointPosition.Store(&hook)
+}
+
 // ResidentEntryHoldsTreeForTest reports whether artifactID's resident room's cached read entry
 // keeps a document tree, and whether that entry records holdsAsk.
 func (s *Service) ResidentEntryHoldsTreeForTest(artifactID string) (holdsTree, holdsAsk bool) {
@@ -610,25 +581,54 @@ func (s *Service) RoomLogHoldsBaseForTest(artifactID string) (bool, error) {
 	return hasBase, nil
 }
 
+// documentRenders is the record a test installs over every rendering of a document tree this
+// package makes, in place of a hook field on Service: the renders are made by the package's
+// render helpers (countDocumentRender), which hold no service. A render loads it and, outside a
+// test, finds it nil and does nothing else, so no production path changes. One test at a time
+// holds it, as the hook fields on Service are held, and clears it in a cleanup (testcleanup.Add).
+var documentRenders atomic.Pointer[renderRecord]
+
+// renderRecord is what the renderings a test watches produced: the markdown of each, in the
+// order the renders finished. It is the markdown and not a count alone because what a write
+// costs is which documents it rendered and not only how many times it rendered one: a write
+// that renders the text it was given twice costs the same count as one that renders the
+// document it replaces and then that text. A document's writes render on the request's
+// goroutine and its room renders on the room's, so the lock is held for every record.
+type renderRecord struct {
+	mu       sync.Mutex
+	markdown []string
+}
+
+func (r *renderRecord) record(markdown string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.markdown = append(r.markdown, markdown)
+}
+
+// rendered is the markdown of every rendering recorded so far, a copy the caller may read while
+// later renders are recorded.
+func (r *renderRecord) rendered() []string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return slices.Clone(r.markdown)
+}
+
+// countDocumentRender records one rendering of a document tree, and the markdown that rendering
+// produced, on the record a test installed. It runs after the render, so what it records is what
+// the render answered - the empty string for a render that failed, which is a rendering made all
+// the same. Every rendering of a whole document goes through one of its callers, so what a read
+// or a write costs in renderings is what it records. A rendering of a tree derived from a
+// document - the versions an approval carry compares with their ask attributes taken off
+// (carryVerdict), a single block (renderBlock) - is not one of them.
+func countDocumentRender(markdown string) {
+	if record := documentRenders.Load(); record != nil {
+		record.record(markdown)
+	}
+}
+
 // RoomCapsForTest is the service's room and connection caps (reserveRoom, reserveConnection).
 // cmd/dispatch's settings test reads it to see DISPATCH_MAX_LIVE_ROOMS and
 // DISPATCH_MAX_DOC_CONNECTIONS reach the service through Deps.
 func (s *Service) RoomCapsForTest() (rooms, connections int) {
 	return s.roomCap, s.connectionCap
-}
-
-// ResidentReadBuildsForTest counts the room-generation builds started by resident reads,
-// including builds that reuse a rendering or refuse the tree.
-func (s *Service) ResidentReadBuildsForTest() int64 {
-	return int64(s.renderPaths.residentReadBuilds.Load())
-}
-
-// OnForkPointPositionForTest sets the hook forkPoint runs inside the live-document read, after it
-// has read the commit position and before it copies the document. nil clears it.
-func (s *Service) OnForkPointPositionForTest(hook func(room string)) {
-	if hook == nil {
-		s.commitHooks.afterForkPointPosition.Store(nil)
-		return
-	}
-	s.commitHooks.afterForkPointPosition.Store(&hook)
 }

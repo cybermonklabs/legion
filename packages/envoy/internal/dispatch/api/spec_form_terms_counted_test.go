@@ -63,7 +63,8 @@ var countedWalkBuild struct {
 
 // countedWalkBinary is the path of this process's counted test binary: this package's test binary
 // with coverage counters in countedWalkPackages, built by `go test -c` with -covermode=atomic, the
-// one mode a GOFLAGS of -race, which reaches this build, allows. It explicitly selects testhooks.
+// one mode a GOFLAGS of -race, which reaches this build, allows. It passes the tags this binary was
+// built with (testcheckout.Tags: testhooks under the tag, none without it).
 // It reads the environment but not this build's command-line flags, so -race there alone does not
 // enable its race detector. It reads the packages it counts from their files on disk, through no
 // -overlay (pmdoc's heavy_bodies_test.go found that a coverage build applies none to the packages

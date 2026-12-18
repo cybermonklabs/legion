@@ -20,7 +20,9 @@ var (
 )
 
 // TaggedFilter preserves the native tagged-only invocation: only tests of files constrained by
-// the exact bare tag contribute, and unfamiliar constraints that mention it are refused.
+// the exact bare tag contribute, or by the tag and testhooks (`<tag> && testhooks`, a test of the
+// tag that uses a test hook, which Bazel compiles with testhooks beside the tag in the envoy
+// module), and unfamiliar constraints that mention it are refused.
 func TaggedFilter(root, tag string, inputs []string) (string, error) {
 	var dirs, parts []string
 	for _, input := range inputs {
@@ -69,7 +71,7 @@ func taggedNames(dir, tag string) ([]string, bool, error) {
 		if err != nil {
 			return nil, true, err
 		}
-		if constraint != tag {
+		if constraint != tag && constraint != tag+" && testhooks" {
 			if slices.Contains(strings.Fields(notTagChar.ReplaceAllString(constraint, " ")), tag) {
 				return nil, true, fmt.Errorf("%s: //go:build %s mentions %s in an unsupported shape", path, constraint, tag)
 			}
@@ -83,7 +85,7 @@ func taggedNames(dir, tag string) ([]string, bool, error) {
 		names = append(names, found...)
 	}
 	if hasTests && (!hasTagged || len(names) == 0) {
-		return nil, true, fmt.Errorf("%s: no tests constrained by //go:build %s alone", dir, tag)
+		return nil, true, fmt.Errorf("%s: no tests constrained by //go:build %s alone or with testhooks", dir, tag)
 	}
 	slices.Sort(names)
 	return slices.Compact(names), hasTests, nil

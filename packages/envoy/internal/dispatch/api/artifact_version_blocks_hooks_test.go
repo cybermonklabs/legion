@@ -19,8 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
-//ci:reads packages/contracts/fixtures/dispatch-version-blocks/* TestAVersionsBlocksCarryTheParentOfATaskBlock and TestAVersionsBlocksCarryTheOwnerOfATaskBlock
-
 // A version written by a build that creates merges lists the attribute when this build reads it.
 func TestAVersionReadListsATaskThatMerges(t *testing.T) {
 	// Not parallel: the writer installs a process-wide manifest at the version that creates merges.

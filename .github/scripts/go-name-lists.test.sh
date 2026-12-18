@@ -508,4 +508,14 @@ out=$(cd "$root" && BAZEL="$work/bazel" STUB_LOG="$work/failed.log" STUB_QUERY="
 check "exits 1" "$(is "$status" 1)"
 check "names the query and Bazel's error" "$(contains "$out" "^go_name_lists.py: bazel query //... failed: ERROR: no such package")"
 
+echo "case: a race-free file that also uses a test hook is read as !race, and another form still fails"
+race_free() {
+  printf '//go:build %s\n\npackage daemon\n\nimport "testing"\n\nfunc TestHooked(t *testing.T) {}\n' "$1" > "$work/hooked_test.go"
+  (cd "$root" && PYTHONDONTWRITEBYTECODE=1 python3 -c 'import sys; from pathlib import Path; sys.path.insert(0, ".github/scripts"); import go_name_lists; print(sorted(go_name_lists.race_impossible_tests_of(Path(sys.argv[1]))))' "$work/hooked_test.go" 2>&1)
+}
+check "!race && testhooks: its test runs only in a plain build" "$(is "$(race_free '!race && testhooks')" "['TestHooked']")"
+check "linux && !race && testhooks: the same" "$(is "$(race_free 'linux && !race && testhooks')" "['TestHooked']")"
+check "the control: race && testhooks is a form the check does not read" \
+  "$(contains "$(race_free 'race && testhooks' || true)" "names race in a form this check does not read")"
+
 summary "go_name_lists.py reads each wrapper as its inner and holds the name lists through it"

@@ -6,8 +6,7 @@ package session
 // leader read (SetStoredByWriterSeamForTest is the testhooks build's alone).
 type storedByWriterSeam struct{}
 
-// lookup finds no override: the zero entry, not written, no error, and false, so StoredByWriter
-// and readForClear answer the leader read.
-func (*storedByWriterSeam) lookup(string) (entry SessionEntry, written bool, err error, ok bool) {
-	return SessionEntry{}, false, nil, false
+// lookup finds no override, so StoredByWriter and readForClear answer the leader read.
+func (*storedByWriterSeam) lookup(string) (storedByWriterResult, bool) {
+	return storedByWriterResult{}, false
 }

@@ -492,6 +492,14 @@ type SessionRegistry struct {
 	leaderSeam storedByWriterSeam
 }
 
+// storedByWriterResult is one session id's seamed answer: the (entry, written, error) triple
+// StoredByWriter returns for that id without reading the bucket.
+type storedByWriterResult struct {
+	entry   SessionEntry
+	written bool
+	err     error
+}
+
 // OnChange registers changed to be called with a session's id after each change to the session's
 // cached entry: a write (Put, Refresh, or the watcher delivering another listener's write), a delete
 // or purge, an eviction of a malformed value, a completed read removing a row it found no evidence
@@ -1470,8 +1478,8 @@ func readEntryFromLeader(ctx context.Context, kv bus.KeyValue, sessionID string)
 // the write still fences on the bucket and a lost compare-and-swap still reads a fresh revision.
 func (r *SessionRegistry) readForClear(ctx context.Context, kv bus.KeyValue, sessionID string) (SessionEntry, uint64, bool, error) {
 	stored, revision, found, err := readEntryFromLeader(ctx, kv, sessionID)
-	if seamed, written, seamErr, ok := r.leaderSeam.lookup(sessionID); ok {
-		return seamed, revision, written, seamErr
+	if res, ok := r.leaderSeam.lookup(sessionID); ok {
+		return res.entry, revision, res.written, res.err
 	}
 	return stored, revision, found, err
 }
@@ -1664,8 +1672,8 @@ func (r *SessionRegistry) RefreshFromLeader(ctx context.Context, sessionID strin
 // the same read itself, with the revision it writes at (PutClearingGap, readForClear). Every other
 // reader has no use for its cost, a read the leader alone answers.
 func (r *SessionRegistry) StoredByWriter(ctx context.Context, sessionID string) (SessionEntry, bool, error) {
-	if entry, written, err, ok := r.leaderSeam.lookup(sessionID); ok {
-		return entry, written, err
+	if res, ok := r.leaderSeam.lookup(sessionID); ok {
+		return res.entry, res.written, res.err
 	}
 	kv, _ := r.watcher.Handle()
 	entry, _, found, err := readEntryFromLeader(ctx, kv, sessionID)

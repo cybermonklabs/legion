@@ -269,7 +269,6 @@ go_test(
         "schema_test.go",
         "search_origins_test.go",
         "span_escape_test.go",
-        "staged_nohooks_test.go",
         "strikethrough_test.go",
         "strip_anchor_marks_test.go",
         "sublist_opening_with_a_block_test.go",

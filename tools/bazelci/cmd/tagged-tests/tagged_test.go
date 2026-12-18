@@ -50,6 +50,32 @@ func TestTaggedFilterSelectsBareTagTestsAcrossDirectories(t *testing.T) {
 	}
 }
 
+func TestTaggedFilterReadsTheTagWithTesthooksAsTheTag(t *testing.T) {
+	root := t.TempDir()
+	writeTaggedFile(t, filepath.Join(root, "pkg", "edge", "edge_test.go"), "natslive",
+		"func TestBare(t *testing.T) {}")
+	writeTaggedFile(t, filepath.Join(root, "pkg", "edge", "edge_hooks_test.go"), "natslive && testhooks",
+		"func TestHooked(t *testing.T) {}")
+	writeTaggedFile(t, filepath.Join(root, "pkg", "edge", "hooks_test.go"), "testhooks",
+		"func TestOnlyHooks(t *testing.T) {}")
+	writeTaggedFile(t, filepath.Join(root, "pkg", "hooksonly", "only_hooks_test.go"), "natslive && testhooks",
+		"func TestOnlyTwin(t *testing.T) {}")
+
+	got, err := TaggedFilter(root, "natslive", []string{"//pkg/edge:edge_test", "//pkg/hooksonly:hooksonly_test"})
+	if err != nil {
+		t.Fatalf("TaggedFilter failed: %v", err)
+	}
+	if want := "^(TestBare|TestHooked)$,^(TestOnlyTwin)$"; got != want {
+		t.Fatalf("TaggedFilter = %q, want %q", got, want)
+	}
+
+	writeTaggedFile(t, filepath.Join(root, "pkg", "other", "other_test.go"), "natslive && linux && testhooks",
+		"func TestOther(t *testing.T) {}")
+	if _, err := TaggedFilter(root, "natslive", []string{"//pkg/other:other_test"}); err == nil || !strings.Contains(err.Error(), "natslive && linux && testhooks") {
+		t.Fatalf("another conjunction with testhooks = %v, want refusal naming the constraint", err)
+	}
+}
+
 func TestTaggedFilterRefusesCompoundConstraintsAndUnsupportedPatterns(t *testing.T) {
 	root := t.TempDir()
 	writeTaggedFile(t, filepath.Join(root, "pkg", "compound", "ok_test.go"), "multiprocess", "func TestOK(t *testing.T) {}")

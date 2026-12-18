@@ -946,6 +946,7 @@ def query_rules(text):
                    for entry in attributes.get("env", {}).get("stringDictValue", [])}
             rules[rule["name"]] = {"kind": rule.get("ruleClass"),
                                    **{k: attributes.get(k, {}).get("stringListValue", []) for k in lists},
+                                   "gotags": list(bazel_patterns.built_gotags(attributes.get("gotags", {}).get("stringListValue", []))),
                                    "race": attributes.get("race", {}).get("stringValue", ""),
                                    "wrapped": env.get("LEGION_WRAPPED_TEST", "")}
     except bazel_patterns.QueryFailed as error:

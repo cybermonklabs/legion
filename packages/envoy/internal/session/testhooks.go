@@ -14,23 +14,14 @@ type storedByWriterSeam struct {
 	overrides atomic.Pointer[map[string]storedByWriterResult]
 }
 
-// storedByWriterResult is one session id's seamed answer: the (entry, written, error) triple
-// StoredByWriter returns for that id without reading the bucket.
-type storedByWriterResult struct {
-	entry   SessionEntry
-	written bool
-	err     error
-}
-
-// lookup answers sessionID's installed override, the (entry, written, error) StoredByWriter
-// answers for it, and whether one is installed.
-func (s *storedByWriterSeam) lookup(sessionID string) (entry SessionEntry, written bool, err error, ok bool) {
+// lookup answers sessionID's installed override and whether one is installed.
+func (s *storedByWriterSeam) lookup(sessionID string) (storedByWriterResult, bool) {
 	installed := s.overrides.Load()
 	if installed == nil {
-		return SessionEntry{}, false, nil, false
+		return storedByWriterResult{}, false
 	}
 	res, ok := (*installed)[sessionID]
-	return res.entry, res.written, res.err, ok
+	return res, ok
 }
 
 // set installs res for sessionID, or removes sessionID's override when res is nil, leaving every
