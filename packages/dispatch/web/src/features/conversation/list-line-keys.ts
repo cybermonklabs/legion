@@ -141,11 +141,12 @@ function readLine(text: string, start: number): Line {
 /** The newline key with the selection `start`..`end`. With the caret on a list item line with
  *  words, from the start of its words on: a new line below with the line's quote markers and
  *  indent, its outer list markers written as spaces of their width, and its last marker repeated,
- *  a number counted on with its width kept and a task box written empty. With the caret on a list
- *  item line that holds only its markers: the line emptied but for its quote markers, and the
- *  caret on a new line below that starts with them, so that words typed there are a paragraph
- *  after the list. Undefined, the browser's own newline, for a selection, on any other line, with
- *  the caret in the line's indent or markers, and where counting on passes nine digits. */
+ *  a number counted on and padded with zeros to at least its old number of digits, and a task box
+ *  written empty. With the caret on a list item line that holds only its markers: the line
+ *  emptied but for its quote markers, and the caret on a new line below that starts with them, so
+ *  that words typed there are a paragraph after the list. Undefined, the browser's own newline,
+ *  for a selection, on any other line, with the caret in the line's indent or markers, and where
+ *  counting on passes nine digits. */
 export function listLineNewline(text: string, start: number, end: number): NewlineEdit | undefined {
   if (start !== end) return undefined;
   const caret = start;
