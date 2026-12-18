@@ -3813,6 +3813,7 @@ A partition of `meaning_vectors` that Dispatch makes at run time gets row securi
 Postgres refuses `alter table … alter column … type` on a column a policy's expression names (`cannot alter type of a column used in a policy definition`, SQLSTATE `0A000`), so each column a table's `viewer` or `limited_reader` passes to its wrapper, the columns `store.RowSecurityClasses` names for the table, is held to its type while the policy stands.
 The migration makes the policy again word for word as the table's row-security migration made it, and its locks are the change's own, since the column change takes `ACCESS EXCLUSIVE` on the table already.
 A test that changes such a column for its own set-up does the same (`api.TestAdvancesListEachPriorityOnceHoweverTheDatabaseCollatesTheIDs`, which puts `priority_tuples.to_id` under a deployment's collation).
+Such a migration, and one that drops such a column, takes a version later than every `*_row_security_*.up.sql` migration: one numbered below them applies after the policies on a database that already ran them, where Postgres refuses it, while a fresh database applies it before the policies exist and CI passes (the rule on concurrent pull requests below).
 
 **A migration that makes a `security definer` function, or alters a function into one, revokes `EXECUTE` on it from `PUBLIC` and grants it to `dispatch_app`.**
 Such a function runs as its owner, past every policy, so a role that may run it reads what it returns, and `PUBLIC`, which the read login is part of, holds `EXECUTE` on every new function by default.
