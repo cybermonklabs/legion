@@ -920,6 +920,32 @@ test("a failed read the scheduler did not send leaves the debt both of the sched
   }
 });
 
+// The same where the reader's read fails after the scheduler's first: it takes the place of
+// neither, so the scheduler still sends its one more read, a second after the reader's began.
+test("a reader's failed read after the scheduler's first failed read leaves the scheduler its one more read", async () => {
+  const queryClient = newClient();
+  const read = servedQuery(queryClient, INBOX, 50, (fetch) =>
+    fetch === 2 || fetch === 3 ? Promise.reject(new Error("refused")) : fetch
+  );
+  try {
+    await advance(MIN_REFETCH_INTERVAL_MS);
+    refreshQueries(queryClient, [{ queryKey: INBOX }]);
+    await advance(100);
+    void queryOf(queryClient, INBOX)
+      .fetch(undefined, { cancelRefetch: false })
+      .catch(() => undefined);
+    await advance(4 * MIN_REFETCH_INTERVAL_MS);
+    expect(read.starts).toEqual([
+      0,
+      MIN_REFETCH_INTERVAL_MS,
+      MIN_REFETCH_INTERVAL_MS + 100,
+      2 * MIN_REFETCH_INTERVAL_MS + 100,
+    ]);
+  } finally {
+    read.stop();
+  }
+});
+
 // An answer the app treats as final pays the refresh as an answer does: a 404 says the record does
 // not exist, which only the event that creates it changes (`answeredNotFound`), and a 401, as each
 // outcome no read retries (`isRetryableQueryError`), answers the same again at once. The
