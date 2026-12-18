@@ -380,12 +380,13 @@ type heldBridgeRun struct {
 // accepted that nothing settled, which an earlier bridge withdrew and Dispatch never heard of, so
 // at its journal's open the bridge posts that withdrawal's reply (the mirror gap,
 // claudebridge's replyWithdrawals). Then a waiting line announces another Send undecided, so the
-// bridge reports its attempt held and its session's count, until the line's connection closes, and
-// the bridge is hung up. Each post the bridge made reaches the proxy under run.scheme. Taken, the
-// held reports are answered 200 and the live view shows the session line and the attempt's held
-// line while the Send is announced; refused, each is answered 403 HELD_NOT_PROVEN, and nothing is
-// stored or shown. The withdrawal reply settles its attempt failed with the reply's text either
-// way. It answers every post the run made.
+// bridge reports its attempt held and its session's count, until the line's connection closes;
+// once Dispatch has answered the bridge's clear of the attempt, the bridge is hung up. Each post
+// the bridge made reaches the proxy under run.scheme. Taken, the held reports are answered 200
+// and the live view shows the session line and the attempt's held line while the Send is
+// announced; refused, each is answered 403 HELD_NOT_PROVEN, and nothing is stored or shown. The
+// withdrawal reply settles its attempt failed with the reply's text either way. It answers every
+// post the run made.
 func (w *heldWorld) runBridge(run heldBridgeRun) []proxyRecord {
 	t, r := w.t, w.r
 	t.Helper()
@@ -426,6 +427,13 @@ func (w *heldWorld) runBridge(run heldBridgeRun) []proxyRecord {
 		})
 	}
 	end()
+	// The clear goes on the attempt's own chain, which the hang-up cancels (claudebridge's
+	// heldReports.Close), and a clear cut in flight is recorded as the proxy's own 502.
+	testwait.Until(t, run.name+": Dispatch's answer to the attempt's clear", func() (int, bool) {
+		bridge.alive("its clear of the attempt answered")
+		posts := len(heldReportsTo(r.proxy.since(mark), attemptRoute))
+		return posts, posts >= 2
+	})
 	if run.taken {
 		testwait.Until(t, run.name+": the held lines cleared", func() (string, bool) {
 			bridge.alive("its clear shown")
@@ -627,10 +635,20 @@ func TestAnExpiredOrAnotherSessionsBrokerTokenChangesNoHoldLive(t *testing.T) {
 			t.Errorf("another session's token on %s changed the hold: %s, want %s", route, after, before)
 		}
 	}
-	testwait.Until(t, "the session's token to expire at the broker", func() (string, bool) {
+	// Each introspection spends the broker's bucket for this address, one each 20 ms past a burst
+	// of 200 (DefaultAccountLimit, internal/cipher/api), which Dispatch's own introspections spend
+	// too, so the broker is asked only once the token's expiry has passed, and then once a second.
+	last := "its expiry not passed"
+	if !testwait.Holds(testwait.Bounded(t, time.Until(token.Expiry)+time.Minute, 30*time.Second), time.Second, func() bool {
+		if !time.Now().After(token.Expiry) {
+			return false
+		}
 		active := r.broker.Introspect(t, token.AccessToken).Active
-		return fmt.Sprintf("expiry %s, active %t", token.Expiry.UTC().Format(time.RFC3339), active), time.Now().After(token.Expiry) && !active
-	})
+		last = fmt.Sprintf("active %t", active)
+		return !active
+	}) {
+		t.Fatalf("the session's token, expiry %s, was not inactive at the broker when the wait ended: %s", token.Expiry.UTC().Format(time.RFC3339), last)
+	}
 	for _, route := range []string{attemptRoute, sessionRoute} {
 		var body any = heldAttemptBody{Actor: w.actor, Held: false}
 		if route == sessionRoute {
