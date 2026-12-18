@@ -587,6 +587,7 @@ test.each(["ordinary", "check", "retro"] as const)(
     const record = {
       ...JSON.parse(daemonFixture("issue-record.json")),
       phase: branch === "retro" ? "done" : "testing",
+      ...(branch === "retro" ? { completionRetroReport: true } : {}),
     };
     const posted: Record<string, unknown>[] = [];
     let grants = 0;
@@ -649,15 +650,7 @@ test.each(["ordinary", "check", "retro"] as const)(
             planReason: "Fit the work.",
           }
         : branch === "retro"
-          ? {
-              summary: "Report.",
-              verdict: "",
-              planRating: 4,
-              planReason: "Fit the work.",
-              commit: COMMIT,
-              handoffId: HANDOFF_ID,
-              handoffVersion: 1,
-            }
+          ? { summary: "Report.", verdict: "", planRating: 4, planReason: "Fit the work." }
           : {
               summary: "Report.",
               verdict: "fail",
