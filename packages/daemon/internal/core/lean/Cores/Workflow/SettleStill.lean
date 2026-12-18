@@ -868,7 +868,7 @@ theorem claim_step {x c c' : Stepping} {k : Nat} (hk : k < x.s.tasks.length) (hm
         · rcases hr.2.2.2.2 with hp | ⟨hp, -⟩ <;> (unfold isDone; rw [hp]; decide)
         · unfold isDone; rw [hr.2.2.1.1]; decide
       refine ⟨⟨by simp [rejoinedFrom, hlen], fun j hj => ?_, finished_rejoin hF hkc hi hd,
-        hK.trans ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩⟩, fun h => absurd h hnm⟩
+        hK.trans ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩⟩, fun h => absurd h hnm⟩
       by_cases hjk : j = k
       · subst hjk
         have h1 : (rejoinedFrom c j).s.tasks.getD j default = Rejoined (c.s.tasks.getD j default) := by
