@@ -70,8 +70,17 @@ class FixtureWalkTest(unittest.TestCase):
         previous = signal.getsignal(signal.SIGTERM)
         self.addCleanup(signal.signal, signal.SIGTERM, previous)
 
-    def run_over(self, statuses: list[str], limit_kb: int) -> tuple[int, str]:
-        with mock.patch.object(race_memory, "tree_statuses", return_value=statuses):
+    def run_over(
+        self, statuses: list[str], limit_kb: int, later: list[str] | None = None
+    ) -> tuple[int, str]:
+        """run() whose first walk returns statuses, and each later walk later (statuses again
+        when later is None)."""
+        walks = iter([statuses])
+
+        def walk(*_: object) -> list[str]:
+            return next(walks, statuses if later is None else later)
+
+        with mock.patch.object(race_memory, "tree_statuses", side_effect=walk):
             return run_sampler(["sh", "-c", "sleep 0.3"], limit_kb)
 
     def test_a_vmhwm_over_the_limit_fails_while_every_sampled_vmrss_is_under(self) -> None:
@@ -85,6 +94,17 @@ class FixtureWalkTest(unittest.TestCase):
         self.assertEqual(status, 1, out)
         self.assertIn("the peak was 600 kB (VmRSS), the limit 512 kB", out)
 
+    def test_a_peak_of_an_early_walk_stays_the_peak_when_later_walks_are_lower(self) -> None:
+        for field, high, low in (
+            ("VmHWM", status_text("docs.test", 100, 900), status_text("docs.test", 100, 100)),
+            ("VmRSS", status_text("docs.test", 600, None), status_text("docs.test", 100, None)),
+        ):
+            with self.subTest(field=field):
+                status, out = self.run_over([high], 512, later=[low])
+                self.assertEqual(status, 1, out)
+                peak = 900 if field == "VmHWM" else 600
+                self.assertIn(f"the peak was {peak} kB ({field}), the limit 512 kB", out)
+
     def test_a_peak_at_the_limit_passes_and_one_kb_over_fails(self) -> None:
         at, out = self.run_over([status_text("docs.test", 100, 512)], 512)
         self.assertEqual(at, 0, out)
@@ -94,19 +114,24 @@ class FixtureWalkTest(unittest.TestCase):
 
 class PgrepTest(unittest.TestCase):
     """pgrep_children, the walk where the kernel lists no children, over a stand-in pgrep first on
-    PATH: its failure and its timeout each fail the walk rather than read as no children."""
+    PATH: its failure, its timeout and its absence each fail the walk rather than read as no
+    children."""
 
-    def pgrep(self, script: str) -> list[int]:
+    def pgrep(self, script: str | None, seconds: float = race_memory.PGREP_SECONDS) -> list[int]:
+        """pgrep_children with a stand-in pgrep running script, or with no pgrep on PATH at all
+        (script None), under a timeout of seconds."""
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
-        stand_in = os.path.join(directory.name, "pgrep")
-        with open(stand_in, "w") as file:
-            file.write("#!/bin/sh\n" + script)
-        os.chmod(stand_in, 0o755)
-        path = directory.name + os.pathsep + os.environ.get("PATH", "")
+        path = directory.name
+        if script is not None:
+            stand_in = os.path.join(directory.name, "pgrep")
+            with open(stand_in, "w") as file:
+                file.write("#!/bin/sh\n" + script)
+            os.chmod(stand_in, 0o755)
+            path += os.pathsep + os.environ.get("PATH", "")
         with (
             mock.patch.dict(os.environ, {"PATH": path}),
-            mock.patch.object(race_memory, "PGREP_SECONDS", 0.2),
+            mock.patch.object(race_memory, "PGREP_SECONDS", seconds),
         ):
             return race_memory.pgrep_children(4242)
 
@@ -122,7 +147,11 @@ class PgrepTest(unittest.TestCase):
 
     def test_a_pgrep_that_does_not_end_fails_the_walk(self) -> None:
         with self.assertRaisesRegex(race_memory.ChildrenUnread, "did not end"):
-            self.pgrep("exec sleep 5\n")
+            self.pgrep("exec sleep 5\n", seconds=0.2)
+
+    def test_no_pgrep_to_run_fails_the_walk(self) -> None:
+        with self.assertRaisesRegex(race_memory.ChildrenUnread, "could not run"):
+            self.pgrep(None)
 
 
 class ReadingTest(unittest.TestCase):
