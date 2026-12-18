@@ -771,12 +771,15 @@ def agentAvailable (s : State) (at_ : Core.Time) (generation : Int64)
 /-- Go's `awaitAgent` (`agent_wait.go`), the core's answer to a start the engine hands it (its `Start`
 door), free or busy. Its guard is unchanged: the start's task runs at its place and the step there is
 the start's Role, Phase and Claim; where a valid core-owned wait of that task, place and Generation
-stands, nothing changes. Where the core already owes a start of that task at that place and role on
-that claim, nothing changes either: that owe is the live start, and judging it again would send the
-same work twice. Otherwise the core decides as a move's entry decides (`enter`): where no claim of
-the agent holds it and no earlier waiter does (`agentBusy`), it owes the start at once, as the
-release of its wait owes it (`agentAvailable`: `enterReady` with `fromAgentWait`); else it waits for
-the agent as before. -/
+stands, nothing changes. Otherwise the core decides as a move's entry decides (`enter`): where no claim of
+the agent holds it and no earlier waiter does (`agentBusy`), it ends the task's wait, as the release of its wait
+does (`agentAvailable`), and owes the start at once (`enterReady` with `fromAgentWait`), but where the core already
+owes a start of that task at that place and role on that claim: that owe is the live start, and judging it again
+would send the same work twice; else it waits for the agent as before. Ending the wait in the free branch is LEGION's
+rule of 2026-12-18 08:34Z for #10082, applied to the whole branch (the coordinator's decision of the same morning):
+where the task waits for its agent with no held start of the generation (the hand-off the progress proof's
+`HandOffNotStale` excluded), the start owed, now or before, leaves it waiting for nothing, so its start is its next
+move. -/
 def awaitAgent (s : State) (at_ : Core.Time) (start : Owe) : State × List Effect := Id.run do
   let (ti, ok) := taskIndex s.tasks start.task
   if !ok then return (s, [])
@@ -795,8 +798,10 @@ def awaitAgent (s : State) (at_ : Core.Time) (start : Owe) : State × List Effec
       since := w.since
   let mut st : Stepping := { s, effects := [], «at» := at_ }
   if !startBusy s t step start.claim then
+    let t := { t with wait := "" }
+    st := { st with s.tasks := putTask st.s.tasks ti t }
     if s.owed.any (fun o => o.task == t.id && o.place == t.«at» && o.role == step.role && o.claim == start.claim) then
-      return (s, [])
+      return (st.s, st.effects)
     st := enterReady st t step start.claim start.movedBack start.report start.reason default true start.failed
     return (st.s, st.effects)
   st := mootOwed st (fun o => o.task == t.id && o.place == t.«at» && o.role == step.role) Core.EntrySuperseded

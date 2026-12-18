@@ -120,8 +120,8 @@ no claim of its agent and no earlier waiter hold it (`startBusy` false), and the
 that place and role on that claim, the step owes the start at once, as the release of its wait would owe it: one
 `owe_task` of that task, place, role, claim and phase, carrying the start's move back, report, reason and failed
 input and marked `FromAgentWait`, and exactly one `Open`, that `owe_task`'s step obligation (kind `step`, its
-episode the `owe_task`'s id) for the issue's owner with the deliver bound, with the task owed in `Owed` by that
-effect. It opens no wait: the held starts and the tasks are the input's. -/
+effect. It opens no wait: the held starts are the input's, and so are the tasks, but that the task waits for nothing
+(LEGION's rule of 2026-12-18 08:34Z, #10082: the free branch ends the task's wait). -/
 def AwaitAgentOwesFreeStart (stepFn : State → Event → State × List Effect) : Prop :=
   ∀ (s : State) (e : Event), e.kind = EventAwaitAgent → C5Frames.DistinctTasks s →
     ∀ t ∈ s.tasks, t.id = e.agentStart.task → t.«at» = e.agentStart.place → t.state = TaskRunning →
@@ -135,7 +135,7 @@ def AwaitAgentOwesFreeStart (stepFn : State → Event → State × List Effect) 
         o.claim = e.agentStart.claim)) →
       ((stepFn s e).2.filter (·.kind == EffectOpen)).length = 1 ∧
       (stepFn s e).1.agentWaiters = s.agentWaiters ∧
-      (stepFn s e).1.tasks = s.tasks ∧
+      (stepFn s e).1.tasks = s.tasks.set (taskIndex s.tasks t.id).1 { t with wait := "" } ∧
       ∃ g ∈ (stepFn s e).2, ∃ f ∈ (stepFn s e).2, ∃ o ∈ (stepFn s e).1.owed,
         g.kind = EffectOweTask ∧ g.owe.task = t.id ∧ g.owe.place = t.«at» ∧ g.owe.role = e.agentStart.role ∧
         g.owe.claim = e.agentStart.claim ∧ g.owe.phase = e.agentStart.phase ∧
@@ -398,7 +398,8 @@ theorem await_agent_owes_free_start : AwaitAgentOwesFreeStart step := by
   rw [AwaitAgentRepeat.awaitAgent_owes s e.«at» e.agentStart n (stepAt t t.«at»).1 hT hF hO hwaits]
   have hm' : ((stepAt t t.«at»).1.phase == Merging) = false := by simpa using hmerge
   refine ⟨?_, ?_, ?_, ?_⟩
-  · have h := Rows.opens_enterReady_eq { s, effects := [], «at» := e.«at» } (s.tasks.getD n default)
+  · have h := Rows.opens_enterReady_eq { s := AwaitAgentRepeat.endWait s n, effects := [], «at» := e.«at» }
+      { s.tasks.getD n default with wait := "" }
       (stepAt t t.«at»).1 e.agentStart.claim e.agentStart.movedBack e.agentStart.report e.agentStart.reason
       default true e.agentStart.failed hmerge
     simp only [Rows.opens, Rows.count] at h
@@ -408,9 +409,14 @@ theorem await_agent_owes_free_start : AwaitAgentOwesFreeStart step := by
   · unfold AwaitAgentRepeat.owes
     exact enterReady_agentWaiters _ _ _ _ _ _ _ _ _
   · unfold AwaitAgentRepeat.owes
-    exact Rows.enterReady_tasks_eq _ _ _ _ _ _ _ _ _ _ hmerge
+    rw [Rows.enterReady_tasks_eq _ _ _ _ _ _ _ _ _ _ hmerge]
+    have hti' : taskIndex s.tasks t.id = (n, true) := by rw [hid]; exact hti
+    show putTask s.tasks n { s.tasks.getD n default with wait := "" } = _
+    rw [hgetD, hti']
+    rfl
   · unfold AwaitAgentRepeat.owes
-    rw [hgetD, enterReady_agent_owe { s, effects := [], «at» := e.«at» } t (stepAt t t.«at»).1 e.agentStart.claim
+    rw [hgetD, enterReady_agent_owe { s := AwaitAgentRepeat.endWait s n, effects := [], «at» := e.«at» }
+      { t with wait := "" } (stepAt t t.«at»).1 e.agentStart.claim
       e.agentStart.movedBack e.agentStart.report e.agentStart.reason default e.agentStart.failed
       (by rw [hm']; rfl) (by rw [hm']; rfl)]
     simp only [hm', Bool.false_and, Bool.false_eq_true, ↓reduceIte]
@@ -424,7 +430,8 @@ theorem await_agent_owes_free_start : AwaitAgentOwesFreeStart step := by
         (rememberRunningAgent x u st' c).s.owed = x.s.owed := by
       intro x u st' c; unfold rememberRunningAgent; split <;> exact ⟨rfl, rfl⟩
     rw [hte]
-    rw [(hre _ t (stepAt t t.«at»).1 e.agentStart.claim).1, (hre _ t (stepAt t t.«at»).1 e.agentStart.claim).2]
+    rw [(hre _ { t with wait := "" } (stepAt t t.«at»).1 e.agentStart.claim).1,
+      (hre _ { t with wait := "" } (stepAt t t.«at»).1 e.agentStart.claim).2]
     simp only [owedEffects, List.nil_append, List.mem_append, List.mem_cons, List.not_mem_nil, or_false]
     exact ⟨_, Or.inr (Or.inl rfl), _, Or.inr (Or.inr rfl), _, Or.inr rfl, by simp [hrole, hphase]⟩
 

@@ -499,6 +499,7 @@ MODULES = {
         "Cores.Workflow.Faults.GateReadAfterOthers",
         "Cores.Workflow.Faults.GateUnreadWaits",
         "Cores.Workflow.Faults.GateWaits",
+        "Cores.Workflow.Faults.HandOffKeepsWait",
         "Cores.Workflow.Faults.HandOffOpensRun",
         "Cores.Workflow.Faults.L15",
         "Cores.Workflow.Faults.LackingWaits",
@@ -517,6 +518,7 @@ MODULES = {
         "Cores.Workflow.Faults.OpenOnResend",
         "Cores.Workflow.Faults.OpenTwice",
         "Cores.Workflow.Faults.OweAgain",
+        "Cores.Workflow.Faults.OwedKeepsWait",
         "Cores.Workflow.Faults.PullRequestIgnored",
         "Cores.Workflow.Faults.QueueReversed",
         "Cores.Workflow.Faults.RefusalReceipt",
@@ -556,6 +558,7 @@ MODULES = {
         "Cores.Workflow.Faults.UnreadWaits",
         "Cores.Workflow.Faults.WorkPointCloses",
         "Cores.Workflow.GateRules",
+        "Cores.Workflow.HandOffEndsWait",
         "Cores.Workflow.LackingOnce",
         "Cores.Workflow.LackingRules",
         "Cores.Workflow.Link",
@@ -594,6 +597,7 @@ MODULES = {
         "Cores.Workflow.UnreadRules",
         "Cores.Workflow.Witnesses.DoneInputs",
         "Cores.Workflow.Witnesses.EntryZeroRuns",
+        "Cores.Workflow.Witnesses.HandOffLegacy",
         "Cores.Workflow.Witnesses.MergedForwardReview",
         "Cores.Workflow.Witnesses.MergedGate",
         "Cores.Workflow.Witnesses.NoFailedInputs",
@@ -771,6 +775,9 @@ MODULES = {
     "Cores.Workflow.Faults.GateWaits": [
         "Cores.Workflow.LackingRules",
     ],
+    "Cores.Workflow.Faults.HandOffKeepsWait": [
+        "Cores.Workflow.HandOffEndsWait",
+    ],
     "Cores.Workflow.Faults.HandOffOpensRun": [
         "Cores.Workflow.StartRunOnce",
     ],
@@ -830,6 +837,9 @@ MODULES = {
     ],
     "Cores.Workflow.Faults.OweAgain": [
         "Cores.Workflow.C5",
+    ],
+    "Cores.Workflow.Faults.OwedKeepsWait": [
+        "Cores.Workflow.HandOffEndsWait",
     ],
     "Cores.Workflow.Faults.PullRequestIgnored": [
         "Cores.Workflow.PullRequestRules",
@@ -959,6 +969,11 @@ MODULES = {
     ],
     "Cores.Workflow.GoText": [
         "Cores.Workflow.Types",
+    ],
+    "Cores.Workflow.HandOffEndsWait": [
+        "Cores.Workflow.C5Answers",
+        "Cores.Workflow.StartAgentExclusive",
+        "Cores.Workflow.StartOneDecider",
     ],
     "Cores.Workflow.Held": [
         "Cores.Workflow.Stepping",
@@ -1197,6 +1212,9 @@ MODULES = {
         "Cores.Workflow.Proofs",
         "Cores.Workflow.StartAgentStep",
         "Cores.Workflow.Witnesses.UnreadReturn",
+    ],
+    "Cores.Workflow.Witnesses.HandOffLegacy": [
+        "Cores.Workflow.HandOffEndsWait",
     ],
     "Cores.Workflow.Witnesses.MergedForwardReview": [
         "Cores.Workflow.Proofs",
