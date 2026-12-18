@@ -105,7 +105,9 @@ export interface JsonReport {
 
 function refuseSeparator(name: string, value: string): void {
   if (value.includes(IDENTITY_SEPARATOR)) {
-    throw new Error(`a row's ${name} may not hold "${IDENTITY_SEPARATOR}": ${JSON.stringify(value)}`);
+    throw new Error(
+      `a row's ${name} may not hold "${IDENTITY_SEPARATOR}": ${JSON.stringify(value)}`
+    );
   }
 }
 
