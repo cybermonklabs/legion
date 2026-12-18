@@ -583,10 +583,29 @@ func (h Harness) caseH(ctx context.Context) (err error) {
 	if err != nil {
 		return err
 	}
+	// A REINDEX CONCURRENTLY holds old snapshots through its build and its validation, and a vacuum
+	// removes and freezes nothing a snapshot still sees, so the freeze cannot advance any relation
+	// while the cycle's next rebuild of h_t runs. The cycle is paused before the snapshot goes, and
+	// the rebuild that the cancel left running is waited out, so the only snapshots left are the
+	// freeze's own.
+	if err = h.SetPaused(ctx, true); err != nil {
+		return err
+	}
 	if err = release(); err != nil {
 		return err
 	}
 	if err = h.waitNoLeftover(ctx, p, mark, name, t.hnswNames(), atEnd); err != nil {
+		return err
+	}
+	quietCtx, cancelQuiet := bounded(ctx, 2*time.Minute)
+	err = h.wait(quietCtx, "no rebuild on "+name, func() (bool, error) {
+		var running bool
+		err := h.DB.Pool.QueryRow(quietCtx, `select exists (select from pg_catalog.pg_stat_activity
+			where application_name = $1 and state = 'active' and query like '%' || $2 || '%')`, storeReindex, t.name).Scan(&running)
+		return !running, err
+	})
+	cancelQuiet()
+	if err != nil {
 		return err
 	}
 	var frozenAfter string
