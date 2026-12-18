@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/hnswfreeze"
 	"github.com/sjawhar/envoy/internal/dispatch/indexupkeep/namedtables"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // catalogTable is a table a pass reads from the catalog: its option, its counters, whether it is a
@@ -78,12 +79,12 @@ func leftoverOf(name string) string {
 	return ""
 }
 
-// readCatalog reads the tables a pass decides on: each table that holds an HNSW index and the
-// setting names, and each table the record names, by its schema-qualified name. A graph is a
-// valid HNSW index that the retired list does not name and that is no leftover of another graph of
+// readCatalog reads, through q, the tables a pass decides on: each table that holds an HNSW index
+// and the setting names, and each table the record names, by its schema-qualified name. A graph is
+// a valid HNSW index that the retired list does not name and that is no leftover of another graph of
 // its table, as a _ccold that a cancelled swap left valid would be.
-func (u *Upkeep) readCatalog(ctx context.Context, recorded []string) (map[string]*catalogTable, error) {
-	rows, err := u.store.Pool.Query(ctx, catalogTables, recorded)
+func (u *Upkeep) readCatalog(ctx context.Context, q store.Queryer, recorded []string) (map[string]*catalogTable, error) {
+	rows, err := q.Query(ctx, catalogTables, recorded)
 	if err != nil {
 		return nil, fmt.Errorf("read the named tables: %w", err)
 	}
@@ -109,7 +110,7 @@ func (u *Upkeep) readCatalog(ctx context.Context, recorded []string) (map[string
 	if len(oids) == 0 {
 		return tables, nil
 	}
-	rows, err = u.store.Pool.Query(ctx, catalogGraphs, oids)
+	rows, err = q.Query(ctx, catalogGraphs, oids)
 	if err != nil {
 		return nil, fmt.Errorf("read the named tables' graphs: %w", err)
 	}

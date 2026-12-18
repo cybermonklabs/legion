@@ -128,7 +128,7 @@ func (u *Upkeep) pass(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	catalog, err := u.readCatalog(ctx, recorded)
+	catalog, err := u.readCatalog(ctx, u.store.Pool, recorded)
 	if err != nil {
 		return err
 	}

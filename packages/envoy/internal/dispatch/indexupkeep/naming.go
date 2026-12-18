@@ -45,7 +45,7 @@ func (u *Upkeep) stamp(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("read the upkeep's tables: %w", err)
 	}
-	catalog, err := u.readCatalog(ctx, recorded)
+	catalog, err := u.readCatalog(ctx, u.store.Pool, recorded)
 	if err != nil {
 		return err
 	}
