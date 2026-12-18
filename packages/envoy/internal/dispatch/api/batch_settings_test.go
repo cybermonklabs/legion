@@ -24,10 +24,9 @@ import (
 func TestASettingQueuedForABatchHoldsForItsStatementsAndIsGoneAfterWithNoWarning(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	_, database, _ := newTestServer(t, testServerOptions{})
 	var mu sync.Mutex
 	var notices []string
-	one := storetest.Reopened(t, database, func(config *pgxpool.Config) {
+	one := storetest.Reopened(t, storetest.Open(t), func(config *pgxpool.Config) {
 		config.MaxConns, config.MinConns, config.MinIdleConns = 1, 0, 0
 		config.ConnConfig.OnNotice = func(_ *pgconn.PgConn, notice *pgconn.Notice) {
 			mu.Lock()
@@ -57,13 +56,12 @@ func TestASettingQueuedForABatchHoldsForItsStatementsAndIsGoneAfterWithNoWarning
 	for _, tc := range []struct {
 		name       string
 		queue      func(batch *pgx.Batch)
-		held       bool
 		warns      bool
 		afterIsSet bool
 	}{
-		{"queueLocalSetting", func(batch *pgx.Batch) { queueLocalSetting(batch, "work_mem", "8MB") }, true, false, false},
-		{"control: set local", func(batch *pgx.Batch) { batch.Queue(`set local work_mem = '8MB'`) }, true, true, false},
-		{"control: a session setting", func(batch *pgx.Batch) { batch.Queue(`select set_config('work_mem', '8MB', false)`) }, true, false, true},
+		{"queueLocalSetting", func(batch *pgx.Batch) { queueLocalSetting(batch, "work_mem", "8MB") }, false, false},
+		{"control: set local", func(batch *pgx.Batch) { batch.Queue(`set local work_mem = '8MB'`) }, true, false},
+		{"control: a session setting", func(batch *pgx.Batch) { batch.Queue(`select set_config('work_mem', '8MB', false)`) }, false, true},
 	} {
 		takeNotices()
 		batch := &pgx.Batch{}
@@ -76,8 +74,8 @@ func TestASettingQueuedForABatchHoldsForItsStatementsAndIsGoneAfterWithNoWarning
 		after := setting()
 		warned := slices.ContainsFunc(takeNotices(), func(message string) bool { return strings.Contains(message, "SET LOCAL") })
 		switch {
-		case (during == "8MB") != tc.held:
-			t.Errorf("%s: the batch's statement read work_mem %s, want 8MB held=%v", tc.name, during, tc.held)
+		case during != "8MB":
+			t.Errorf("%s: the batch's statement read work_mem %s, want 8MB", tc.name, during)
 		case (after == "8MB") != tc.afterIsSet:
 			t.Errorf("%s: the next statement read work_mem %s, want 8MB still set=%v (default %s)", tc.name, after, tc.afterIsSet, initial)
 		case warned != tc.warns:

@@ -423,13 +423,15 @@ func countedGet(t *testing.T, handler http.Handler, target string) *httptest.Res
 
 // roundTrips counts what a traced pool sends to Postgres for a counted request: one for each
 // statement run on its own and one for each batch, whatever that batch holds. It also keeps each
-// batched statement's SQL and counts the settings a batch executed as pgx reads the results: a SET
-// command tag, or a statement that calls set_config, as queueLocalSetting queues one.
+// batched statement's SQL and counts, apart, the settings a batch executed as pgx reads the
+// results: queueLocalSetting's statement (localSettingSQL), and a SET command tag, the `set local`
+// the helper replaced, which no batch on the pool should send.
 type roundTrips struct {
-	mu         sync.Mutex
-	statements []string
-	batched    []string
-	settings   int
+	mu            sync.Mutex
+	statements    []string
+	batched       []string
+	localSettings int
+	setTags       int
 }
 
 // take returns the statements counted since the last take, a batch as one "batch" entry.
@@ -448,13 +450,14 @@ func (r *roundTrips) takeBatched() (trips, batched []string) {
 	return trips, batched
 }
 
-// takeSettings returns the number of settings batches executed since its last call.
-func (r *roundTrips) takeSettings() int {
+// takeSettings returns the number of queueLocalSetting statements and of SET command tags batches
+// executed since its last call.
+func (r *roundTrips) takeSettings() (local, set int) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	count := r.settings
-	r.settings = 0
-	return count
+	local, set = r.localSettings, r.setTags
+	r.localSettings, r.setTags = 0, 0
+	return local, set
 }
 
 func (r *roundTrips) record(ctx context.Context, statement string) {
@@ -487,8 +490,12 @@ func (r *roundTrips) TraceBatchQuery(ctx context.Context, _ *pgx.Conn, data pgx.
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.batched = append(r.batched, data.SQL)
-	if data.Err == nil && (data.CommandTag.String() == "SET" || strings.HasPrefix(data.SQL, "select set_config(")) {
-		r.settings++
+	switch {
+	case data.Err != nil:
+	case data.SQL == localSettingSQL:
+		r.localSettings++
+	case data.CommandTag.String() == "SET":
+		r.setTags++
 	}
 }
 
