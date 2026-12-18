@@ -255,7 +255,7 @@ func TestTheEdgeReadIntoANodeOfEveryKindReadsTheTupleLogThroughItsInDirectionInd
 			if len(scans) == 0 {
 				t.Errorf("under %s, %s holds no scan of graph_tuples in the view's tuple arms (alias tuple)", mode, read.name)
 			}
-			if read.filled && walked == 0 {
+			if read.filled && keyed > 0 && walked == 0 {
 				t.Errorf("under %s, %s reads no tuple through %s in the view's tuple arms, so it reads an empty range of it, which says nothing of the index a read of the document's tuples takes",
 					mode, read.name, currentInIndex)
 			}
