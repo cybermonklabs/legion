@@ -807,11 +807,12 @@ func ServiceMachineID(id string) bool {
 	return MachineIDToken(id) && !strings.ContainsAny(id, "/=") && id != "-"
 }
 
-// Daemon is the NATS grant of one Legion daemon. Its three durable consumers inspect and create
+// Daemon is the NATS grant of one Legion daemon. Its four durable consumers inspect and create
 // consumers in Envoy's notification stream, fetch their messages, and acknowledge them; the
 // consumer subjects end in `>`, so the grant reaches every consumer of the stream, not only those
-// three. Its state read gets stored messages of the stream one at a time (`STREAM.MSG.GET`): the
-// oldest message each consumer has not acknowledged, whose time is the consumer's lag. The get
+// four, the one on the project's report subject included. Its state read gets stored messages of
+// the stream one at a time (`STREAM.MSG.GET`): the oldest message each consumer has not
+// acknowledged, whose time is the consumer's lag. The get
 // only reads: it can create, change or delete nothing. It also receives role-lane delivery
 // exceptions and JetStream API replies. Those replies arrive on `_INBOX.>`, so the daemon's user
 // receives every reply any client on the server gets, key-value reads and watch updates included,

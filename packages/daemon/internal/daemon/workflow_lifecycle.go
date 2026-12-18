@@ -116,15 +116,17 @@ func (w *workflowRuntime) connect(ctx context.Context, cfg config.Config, nc nat
 }
 
 // consumerHandlers are the handlers the intake consumers apply each fact they deliver with: the
-// workflow's own, or, under a test's dropConsumedEvent, one handler that asks it once of each fact
-// and runs the workflow's own unless it drops the fact. A dropped fact is still applied as a fact —
-// acknowledged, and its processed_events row written in its transaction — with no handler acting
-// on it, which is how a test reads what the daemon does with an event it missed.
+// workflow's own and the notice core's reader of Envoy's reports (noticeReports), or, under a test's
+// dropConsumedEvent, one handler that asks it once of each fact and runs those unless it drops the
+// fact. A dropped fact is still applied as a fact — acknowledged, and its processed_events row
+// written in its transaction — with no handler acting on it, which is how a test reads what the
+// daemon does with an event it missed.
 func (w *workflowRuntime) consumerHandlers() []intake.Handler {
+	handlers := append(w.handlers[:len(w.handlers):len(w.handlers)], noticeReports{r: w.outbox})
 	if w.dropConsumedEvent == nil {
-		return w.handlers
+		return handlers
 	}
-	return []intake.Handler{droppingHandlers{handlers: w.handlers, drop: w.dropConsumedEvent}}
+	return []intake.Handler{droppingHandlers{handlers: handlers, drop: w.dropConsumedEvent}}
 }
 
 // droppingHandlers runs handlers on each fact drop does not drop, in order, and combines their

@@ -3119,6 +3119,31 @@ const (
 	ListenerWakeReady    = "listener_ready"
 )
 
+// NoticeReport is Envoy's report of a notice the daemon published under its own session, on the
+// project's report subject (notifications.legion.<project>.reports, which the notice-report
+// consumer reads): Envoy's dead letter of the copy it kept for Role, which no session took
+// (NoticeReportExpired), or its receipt that a session of Role took the notice
+// (NoticeReportTaken). Key is the key the daemon published the notice under, which the report
+// carries in its source_dedupe_key and the notice core's reader maps to its notice by
+// (record.NoticeRowOfKey). Role is the claim token of the role the copy was kept or forwarded for,
+// the recipient's or the controller's. At is the report's own time, bounded to the daemon's clock.
+// Report is Envoy's id for it, which makes a redelivered report the same one.
+type NoticeReport struct {
+	Kind   string
+	Role   string
+	Key    string
+	At     time.Time
+	Report string
+}
+
+func (NoticeReport) namedIssue() (string, bool) { return "", false }
+
+// The kinds a NoticeReport carries.
+const (
+	NoticeReportExpired = "dead_letter"
+	NoticeReportTaken   = "receipt"
+)
+
 // PodBackstopDue is one armed backstop of a released pod coming due (the pod_wake_backstops row
 // at its due_at): the phase worker it names is woken whatever else did or did not happen since
 // the release. It is never decoded from an event — the daemon's own pass reads the due rows and
