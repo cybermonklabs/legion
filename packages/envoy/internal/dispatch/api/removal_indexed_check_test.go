@@ -133,10 +133,11 @@ func removalIndexedKeyName(t *testing.T, ctx context.Context, database *store.St
 }
 
 // requireRemovalIndexMigrations reads the migration set through pgmigrate.Load, which admits a
-// migration marked non-transactional only as one idempotent, non-unique CREATE INDEX
-// CONCURRENTLY (concurrentIndex), and fails unless each column of removalIndexedColumns has a
-// migration of its own, <version>_issue_tree_<table>_<column>_index.up.sql, marked
-// non-transactional, whose one statement builds a plain index of the table on that column alone,
+// migration marked non-transactional only as one idempotent CREATE [UNIQUE] INDEX CONCURRENTLY or
+// DROP INDEX CONCURRENTLY (concurrentIndex), and fails unless each column of
+// removalIndexedColumns has a migration of its own,
+// <version>_issue_tree_<table>_<column>_index.up.sql, marked non-transactional, whose one
+// statement builds a plain index of the table on that column alone,
 // concurrently: no partial index, no expression and no second column. A build of the same index
 // inside a transaction, or the four builds in one file, leaves the plans below as they are and
 // fails here.

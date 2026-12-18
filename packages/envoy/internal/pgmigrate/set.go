@@ -41,7 +41,7 @@ type Migration struct {
 	Replaces []Identity
 	// NonTransactional says the file's first line is -- pgmigrate:non-transactional, which selects
 	// execution outside a transaction. Load and ExecNonTransactional check that the statement is a
-	// single idempotent concurrent index statement, a non-unique CREATE INDEX CONCURRENTLY IF NOT
+	// single idempotent concurrent index statement, a CREATE [UNIQUE] INDEX CONCURRENTLY IF NOT
 	// EXISTS or a DROP INDEX CONCURRENTLY IF EXISTS of one index (concurrentIndex); LoadBuilt
 	// reads the marker alone. Runners without that execution mode must refuse it before applying
 	// anything.
@@ -62,7 +62,7 @@ type Migration struct {
 //   - an entry is named any other way: a runner reading only *.up.sql would never see it, while
 //     whoever wrote it believes it runs;
 //   - a -- pgmigrate:non-transactional first-line marker does not hold exactly one statement,
-//     a non-unique CREATE INDEX CONCURRENTLY IF NOT EXISTS or a DROP INDEX CONCURRENTLY IF EXISTS
+//     a CREATE [UNIQUE] INDEX CONCURRENTLY IF NOT EXISTS or a DROP INDEX CONCURRENTLY IF EXISTS
 //     of one index with RESTRICT (concurrentIndex), or the marker stands, as a comment of its
 //     own, on any other line (misplacedMarker);
 //   - a rollback script has no forward migration of its name;
