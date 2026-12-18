@@ -315,6 +315,12 @@ const acceptedAtDispatch = new Set<string>()
  *  a release before write receipts accepted each Send, keeping no reservation of it. */
 const acceptedWithoutReceiptAtDispatch = new Set<string>()
 
+/** The scratch directories whose Send's attempt Dispatch holds accepted as no user turn, with no
+ *  write receipt: such an acceptance keeps the Send's card (`handledTurn`), and its thread does not
+ *  show the attempt accepted as a user turn with no write receipt, so the card gets no cannot-tell
+ *  reply. */
+const acceptedAsNoUserTurnAtDispatch = new Set<string>()
+
 /** The scratch directories whose Send's attempt Dispatch holds written, which its answer to a
  *  recovery of the attempt then says. */
 const writtenAtDispatch = new Set<string>()
@@ -425,6 +431,10 @@ async function pane(
         const { write_receipt: _receipt, ...legacy } = accepted(id)
         return { ...legacy, accepted_as: "user_turn" }
       }
+      if (acceptedAsNoUserTurnAtDispatch.has(directory)) {
+        const { write_receipt: _receipt, ...legacy } = accepted(id)
+        return { ...legacy, accepted_as: null }
+      }
       return writtenAtDispatch.has(directory)
         ? { ...accepted(id), write_receipt: "written" }
         : accepted(id)
@@ -480,6 +490,7 @@ async function pane(
     return {
       message: {
         id,
+        created_at: "2026-12-14T23:59:00Z",
         deliveries: [
           {
             attempt: 1,
@@ -487,14 +498,18 @@ async function pane(
             error: failedAtDispatch.get(directory) ?? null,
             reply_id: null,
             accepted_at:
-              acceptedAtDispatch.has(directory) || acceptedWithoutReceiptAtDispatch.has(directory)
+              acceptedAtDispatch.has(directory) ||
+              acceptedWithoutReceiptAtDispatch.has(directory) ||
+              acceptedAsNoUserTurnAtDispatch.has(directory)
                 ? "2026-12-15T00:00:00Z"
                 : null,
             ...(acceptedAtDispatch.has(directory)
               ? { accepted_as: "user_turn", write_receipt: "pending" }
               : acceptedWithoutReceiptAtDispatch.has(directory)
                 ? { accepted_as: "user_turn" }
-                : {}),
+                : acceptedAsNoUserTurnAtDispatch.has(directory)
+                  ? { accepted_as: null }
+                  : {}),
             ...(reasonAtDispatch.has(directory)
               ? { reply_reason: reasonAtDispatch.get(directory) }
               : {}),
@@ -3086,19 +3101,20 @@ test("a Send the bridge held back legacy_unknown is answered nak past the third 
 })
 
 // The give-up of a card of a Send the bridge holds back legacy_unknown: this session's record holds
-// the attempt handled with no reservation, as a turn file an earlier release wrote does, so the
-// frame is a card of the attempt, which the bridge holds back as it does a card whose row no read
-// finds. Dispatch's thread shows the attempt accepted, as that release's accept left it, so no
-// cannot-tell reply answers the card and the relay gives the frame up. The frame's summary is the
-// Send's own words, so its notice never carries them into the session: where the transcript holds a
-// row of the Send, under its message's tag as that release wrote it, the session has the Send, so
-// no notice is written and the frame is settled as shown; where it holds none, the notice names the
-// Send's message and attempt and not its words.
+// the attempt handled with no reservation, as a turn file an earlier release wrote does, and
+// Dispatch records the attempt's acceptance as no user turn, so the frame is a card of the attempt,
+// which the bridge holds back as it does a card whose row no read finds. Dispatch's thread shows
+// the attempt accepted, and not as a user turn with no write receipt, so no cannot-tell reply
+// answers the card and the relay gives the frame up. The frame's summary is the Send's own words,
+// so its notice never carries them into the session: where the transcript holds a row of the Send,
+// under its message's tag as that release wrote it, the session has the Send, so no notice is
+// written and the frame is settled as shown; where it holds none, the notice names the Send's
+// message and attempt and not its words.
 for (const transcript of ["holds the Send's row", "holds no row of the Send"] as const) {
   test(`the give-up of a card of a Send the bridge held back legacy_unknown writes none of the Send's words into the session where the transcript ${transcript}`, async () => {
     const directory = scratch()
     await handledWithNoReservation(directory, "before receipts")
-    acceptedAtDispatch.add(directory)
+    acceptedAsNoUserTurnAtDispatch.add(directory)
     const inbox = await bridge(join(directory, "inbox.sock"), "ok", undefined, "legacy_unknown")
     const held = transcript === "holds the Send's row"
     const session = await pane(directory, new Set(held ? [inboxUserUUID(MESSAGE)] : []))
@@ -3136,7 +3152,7 @@ for (const transcript of ["holds the Send's row", "holds no row of the Send"] as
 test("the give-up of a card of a Send whose words the first-start rule matched writes none of the Send's words into the session", async () => {
   const directory = scratch()
   await handledWithNoReservation(directory, "before receipts")
-  acceptedAtDispatch.add(directory)
+  acceptedAsNoUserTurnAtDispatch.add(directory)
   const inbox = await bridge(join(directory, "inbox.sock"), "ok", undefined, "transcript_unread")
   const session = await pane(directory, new Set<string>())
   try {
