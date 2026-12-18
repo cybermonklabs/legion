@@ -750,8 +750,10 @@ test("accept (4b): deleted and unreadable references send and draw no title the 
   const priority = await createPriority({ description, owner: "alice", title: "Cites the vault" });
   await addWork(priority.id, 3);
   // PRIV is alice's and private, so bob does not see it (as github-line-snippets.e2e.ts's VAULT).
-  const hidden = await sql("update projects set visibility = 'private' where key = 'PRIV' returning visibility");
-  expect(hidden, "PRIV made private").toBe("private");
+  await sql("update projects set visibility = 'private' where key = 'PRIV'");
+  expect(await sql("select visibility from projects where key = 'PRIV'"), "PRIV made private").toBe(
+    "private"
+  );
   const secrets = ["Quokka migration ledger", "Quokka brief of the vault"];
   const privRefs = [
     `dispatch://${secret.key}`,
