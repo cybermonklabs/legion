@@ -15,6 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/cmdtest"
+	"github.com/sjawhar/envoy/internal/dispatch/hnswfreeze"
 	"github.com/sjawhar/envoy/internal/dispatch/indexupkeep"
 	"github.com/sjawhar/envoy/internal/dispatch/indexupkeep/upkeeptest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -215,6 +216,42 @@ func TestIndexUpkeepGivesWayToAReleaseAndTheServersOwnIndexBuilds(t *testing.T) 
 func TestIndexUpkeepCancelsARebuildNearTheFreezeLimit(t *testing.T) {
 	// Not parallel: the fixture advances the server-wide transaction-ID counter.
 	upkeepScenario(t, "h")
+}
+
+// Case (h) holds on a database whose oldest relation is already more than 10000 transaction IDs old
+// when the case starts, as a fresh database is after the server it lives on has assigned that many
+// since template1 was frozen: cf-rebuild's earlier cases do so before case h in one run. The case
+// sets its near-limit bound and freeze threshold 20000 above that age and assigns 30000 under its
+// held snapshot; the freeze's vacuum under that snapshot leaves each relation about 30000 old, so
+// after the release a starting age above 10000 leaves nothing past the threshold to freeze again.
+func TestIndexUpkeepCancelsARebuildNearTheFreezeLimitWhateverTheDatabasesStartingAge(t *testing.T) {
+	// Not parallel: the fixture advances the server-wide transaction-ID counter.
+	h := upkeepHarness(t, 1)
+	ctx := testwait.Context(t)
+	const startingAge = 12000
+	oldest, err := hnswfreeze.Oldest(ctx, h.DB.Pool)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if need := startingAge - oldest.Age; need > 0 {
+		if _, err = h.DB.Pool.Exec(ctx, `create table public.start_age_xids (id bigint) with (autovacuum_enabled = false)`); err != nil {
+			t.Fatal(err)
+		}
+		if _, err = h.DB.Pool.Exec(ctx, fmt.Sprintf(`do $$ begin for i in 1..%d loop begin insert into public.start_age_xids values (i);
+			raise exception 'xid fixture'; exception when raise_exception then null; end; end loop; end $$`, need)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if oldest, err = hnswfreeze.Oldest(ctx, h.DB.Pool); err != nil {
+		t.Fatal(err)
+	}
+	if oldest.Age < startingAge {
+		t.Fatalf("the oldest relation %s is %d transaction IDs old, below the starting age %d the test needs", oldest.Name, oldest.Age, startingAge)
+	}
+	t.Logf("case h starts with %s %d transaction IDs old", oldest.Name, oldest.Age)
+	if err = h.Rebuild(ctx, "h"); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func TestIndexUpkeepEndsARebuildPastItsWaitAsAFailureAndTriesAgain(t *testing.T) {
