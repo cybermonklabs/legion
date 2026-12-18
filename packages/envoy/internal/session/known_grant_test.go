@@ -82,7 +82,10 @@ func TestAKnownBucketOpenWhileNATSReconnectsFailsByName(t *testing.T) {
 // raw NATS connection, so the denied request times out instead of returning a permission refusal
 // immediately as a bus client's connection would.
 //
-// The row counts the bucket lookup once and keeps the real refusal and grant recovery.
+// That the open made one attempt is read from the lookups the server refused, on a second store
+// whose retry is an hour away: the store below retries every 100 ms, and its retry's lookups would
+// race the count. The store's one log line is no count either, since a start writes it once
+// however many attempts it makes.
 func TestAKnownSessionStoreOpensItsDeniedBucketOnceTheGrantArrives(t *testing.T) {
 	t.Parallel()
 	seed, public := testnats.User(t)
@@ -146,11 +149,14 @@ func TestAKnownSessionStoreOpensItsDeniedBucketOnceTheGrantArrives(t *testing.T)
 	t.Cleanup(known.StopWatch)
 
 	// The gate waits for nothing: under a context already over, a gate that waited would answer
-	// the context's end.
+	// the context's end. It answers while the bucket is still not open, since no grant has come.
 	over, end := context.WithCancel(context.Background())
 	end()
 	if err := known.WaitForCacheReady(over); err != nil {
 		t.Fatalf("WaitForCacheReady over a bucket that is not open, under a context already over: %v, want nil: the gate waited rather than answering at once", err)
+	}
+	if known.Opened() {
+		t.Fatal("the store reports its bucket open once WaitForCacheReady answered, before any grant carried the bucket")
 	}
 
 	const denied = "ses_denied_bucket"
