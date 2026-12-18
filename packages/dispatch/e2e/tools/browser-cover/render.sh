@@ -24,7 +24,10 @@ dns_name='^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$'
   || { echo "render.sh: BS_NAMESPACE, BS_STORAGE_CLASS or BS_LABEL_DOMAIN is not of the shape the manifest takes" >&2; exit 2; }
 session=${OMP_SESSION_ID:-${DISPATCH_SESSION_ID:-${PI_SESSION_ID:-}}}
 title="legion Dispatch browser lane coverage per row (BrowserSelect)"
-plants=$(tar -C "$here/plant" -czf - $(cd "$here/plant" && ls) | base64 -w0)
+# The plants are kept as <name>.plant, so this repository's TypeScript program and Go census read
+# none of them here: their imports resolve only in the checkout the pod copies them into. The
+# pod receives each under its own name.
+plants=$(tar -C "$here/plant" --transform 's/\.plant$//' -czf - $(cd "$here/plant" && ls) | base64 -w0)
 BS_S1=$sha BS_S2=$stack BS_S3=$shard BS_S4=$shards BS_D=$deadline BS_F=$filter BS_RT=$run_timeout BS_SE=$session \
 BS_TI=${title//\'/\'\'} BS_PL=$plants BS_C=$cpu BS_M=$mem BS_NS=$namespace BS_SC=$storage_class BS_LD=$label_domain \
   awk -v pod="$here/pod.sh" '

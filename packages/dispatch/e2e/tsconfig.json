@@ -9,12 +9,10 @@
     "outDir": "../.tsbuild/e2e"
   },
   // A composite program refuses an imported source or JSON file it does not list (TS6307), so
-  // the JSON fixtures the rows import are root files. The `exclude` names node_modules itself,
-  // which the install of the e2e workspace writes and tsc's default exclude would have left out,
-  // and the coverage Job's plant, whose modules resolve their imports in the checkout the Job
-  // copies them into and not here.
+  // the JSON fixtures the rows import are root files. No `exclude`: tsc's default one leaves out
+  // e2e/node_modules, which the install of the e2e workspace writes, and an `exclude` written
+  // here would replace that default, so it would have to name node_modules itself.
   "include": ["**/*.ts", "**/*.tsx", "__tests__/fixtures/**/*.json"],
-  "exclude": ["node_modules", "tools/browser-cover/plant"],
   "references": [
     { "path": "../web/tsconfig.app.json" },
     { "path": "../web/tsconfig.test.json" },

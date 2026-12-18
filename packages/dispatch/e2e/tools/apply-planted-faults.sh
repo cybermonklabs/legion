@@ -1,21 +1,24 @@
 #!/usr/bin/env bash
-# apply-planted-faults.sh <patch>...: every planted fault of packages/dispatch applies to this tree
-# and leaves a tree the dashboard's app program type-checks, which is what
+# apply-planted-faults.sh <directory>: every planted fault under <directory> (each `*.patch` beneath
+# it) applies to this tree and leaves a tree the dashboard's app program type-checks, which is what
 # e2e/tools/planted-fault.ts needs of it before it runs the row the fault is to fail. Run from the
-# repository's root, with each patch's path from that root; //packages/dispatch:e2e_planted_faults_apply
-# runs it in its own copy of the tree.
+# repository's root, with the directory's path from that root;
+# //packages/dispatch:e2e_planted_faults_apply runs it in its own copy of the tree.
 #
 # Each patch applies with `patch --batch --forward --fuzz=0 -p1`, as the live proofs' controls do
 # (scripts/e2e/docs/control-patches.md): no fuzz, and no reversal of a patch the tree already
 # holds. The patch is reversed before the next one applies, so the faults are read one at a time,
 # as a run applies them.
 #
-# It names the patch that does not apply, or whose tree does not compile, and exits 1. With no
-# patch it exits 2: a check that applied nothing has shown nothing.
+# It names the patch that does not apply, does not compile or does not reverse, and exits 1. A
+# directory that holds no patch exits 2: a check that applied nothing has shown nothing.
 set -euo pipefail
 
-if [ "$#" -eq 0 ]; then
-  echo "apply-planted-faults.sh: no planted fault was given, so this check applied nothing: run it with each patch of packages/dispatch/e2e/planted-faults" >&2
+[ "$#" -eq 1 ] || { echo "usage: apply-planted-faults.sh <directory of planted faults>" >&2; exit 2; }
+directory=$1
+mapfile -t faults < <(find "$directory" -name '*.patch' -type f 2>/dev/null | LC_ALL=C sort)
+if [ "${#faults[@]}" -eq 0 ]; then
+  echo "apply-planted-faults.sh: $directory holds no planted fault (*.patch), so this check applied nothing: UNKNOWN, not a pass" >&2
   exit 2
 fi
 
@@ -26,7 +29,7 @@ typecheck() {
   (cd packages/dispatch && bun x --bun tsc -p web/tsconfig.app.json --noEmit)
 }
 
-for patch_file in "$@"; do
+for patch_file in "${faults[@]}"; do
   patch --batch --forward --fuzz=0 -p1 < "$patch_file" ||
     { echo "planted fault $patch_file does not apply to this tree: rewrite the patch against the code it mutates" >&2; exit 1; }
   if ! typecheck; then
@@ -38,4 +41,4 @@ for patch_file in "$@"; do
     { echo "planted fault $patch_file applied and does not reverse, so the faults cannot be read one at a time" >&2; exit 1; }
 done
 
-echo "apply-planted-faults.sh: $# planted fault(s) apply and type-check"
+echo "apply-planted-faults.sh: ${#faults[@]} planted fault(s) under $directory apply, type-check and reverse"
