@@ -34,10 +34,10 @@ func TestMain(m *testing.M) {
 // reads also use the default transport: go-oidc uses http.DefaultClient for discovery, and
 // Keys.HTTPClient has no transport of its own. A nil client in projectaccess.New uses
 // http.DefaultClient through dispatchread.New (held_test.go, k3_dispatch_states_test.go,
-// broker_refused_test.go, and project_access_failures_test.go). The library's
-// internal.DefaultClient checks for a clonableTransport at call time and falls back to using
-// the guarded transport directly; these tests do not call it. TestMain's testtransport.Install
-// is what keeps the connection open.
+// broker_refused_test.go, and project_access_failures_test.go). cloud.google.com/go/auth's
+// internal.DefaultClient checks for a clonableTransport at call time and falls back to using the
+// guarded transport directly; these tests do not call it. TestMain's testtransport.Install is what
+// keeps the connection open.
 func TestAnotherServersCloseLeavesTheDefaultTransportsConnectionOpen(t *testing.T) {
 	t.Parallel()
 	testtransport.RequireCloseLeavesConnectionOpen(t)

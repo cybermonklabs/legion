@@ -1048,8 +1048,9 @@ func blockersGitHub(t *testing.T) string {
 }
 
 // scratchDispatchClient sends each request of the test to the scratch Dispatch server, under
-// replyContext's bound.
-var scratchDispatchClient = http.DefaultClient
+// replyContext's bound. It is a client of its own: the daemons this binary boots send on
+// http.DefaultClient, so a field set here reaches none of them.
+var scratchDispatchClient = &http.Client{}
 
 // dispatchCall sends one request to the scratch Dispatch server as the person `smoke` — the
 // trusted identity header the harness starts the server with — and decodes its answer into `into`

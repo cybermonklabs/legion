@@ -2889,16 +2889,7 @@ test("drops a malformed targeted frame that has no reply address", async () => {
   expect(replies).toEqual([])
 })
 
-/** The variables a pod's broker trade reads beside DISPATCH_URL, which `isolatePaneEnvironment`
- *  leaves alone: each test that sets one restores the process's own value after it. They are
- *  cipher-client's own list, less the home directories every process keeps. */
-const brokerVariables = [
-  "DISPATCH_TOKEN_BROKER",
-  ...BROKER_VARIABLES.filter((name) => name !== "HOME" && name !== "XDG_STATE_HOME"),
-]
-
 test("the user-turn router's Dispatch client trades under the session's id", async () => {
-  const original = brokerVariables.map((name) => [name, process.env[name]] as const)
   const servers: Server<undefined>[] = []
   try {
     const trades: string[] = []
@@ -2936,7 +2927,6 @@ test("the user-turn router's Dispatch client trades under the session's id", asy
     const home = temporaryHome("router-dispatch")
     const projected = join(home, "token")
     await writeFile(projected, "projected.service.account.token\n")
-    for (const name of brokerVariables) delete process.env[name]
     process.env["DISPATCH_URL"] = `http://127.0.0.1:${dispatch?.port}`
     process.env["DISPATCH_TOKEN_BROKER"] = "1"
     process.env["AGENT_SECRETS_URL"] = `http://127.0.0.1:${broker?.port}`
@@ -2958,10 +2948,6 @@ test("the user-turn router's Dispatch client trades under the session's id", asy
   } finally {
     forgetBrokerClients()
     for (const server of servers) server.stop(true)
-    for (const [name, value] of original) {
-      if (value === undefined) delete process.env[name]
-      else process.env[name] = value
-    }
   }
 })
 
