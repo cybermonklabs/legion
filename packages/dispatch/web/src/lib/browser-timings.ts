@@ -453,9 +453,16 @@ function armBound(press: NamedPress, reached: () => void): () => void {
   const onVisibilityChange = () => {
     if (document.hidden) end();
   };
-  const timeout = setTimeout(() => {
-    if (end()) reached();
-  }, untilBound(press.started));
+  let timeout: ReturnType<typeof setTimeout>;
+  // The clock can read a timer's firing a fraction of a millisecond short of its delay: the bound
+  // then waits again for what is left.
+  const wait = () => {
+    timeout = setTimeout(() => {
+      if (untilBound(press.started) > 0) wait();
+      else if (end()) reached();
+    }, untilBound(press.started));
+  };
+  wait();
   document.addEventListener("visibilitychange", onVisibilityChange);
   pressBounds.add(end);
   press.cancelBound = end;
@@ -486,6 +493,12 @@ export function armInboxOpenBound(
     });
   }
   press.markOverBound = () => {
+    // A watch's own timer at the bound can fire a fraction of a millisecond short of it.
+    const left = untilBound(press.started);
+    if (left > 0) {
+      setTimeout(() => press.markOverBound?.(), left);
+      return;
+    }
     releaseInboxPaints(press);
     if (press.marked || !isCurrent() || !stillHere(press.visit)) return;
     press.marked = true;

@@ -1296,7 +1296,8 @@ async function withNativeInboxOpen(
     to: (at: number) => void;
     frame: (at: number) => void;
   }) => void | Promise<void>,
-  support: { readonly entries: unknown } = { entries: ["element"] }
+  support: { readonly entries: unknown } = { entries: ["element"] },
+  armedAt = 100
 ) {
   // Each case needs its own page-lifetime observer and visit.
   const timings: typeof BrowserTimings = await import(
@@ -1333,7 +1334,7 @@ async function withNativeInboxOpen(
       value: support.entries,
     });
     timings.startBrowserVisit("/", "/", "inbox", undefined);
-    to(100);
+    to(armedAt);
     const press = timings.beginNamedPress("dispatch.inbox.open", {
       isTrusted: true,
       target: result,
@@ -2046,6 +2047,24 @@ test("an Inbox open whose result is still incomplete at its bound ends over its 
     expect(context).not.toHaveProperty("render_source");
     expect(context).not.toHaveProperty("missed_paint");
   });
+});
+
+// A timer drops its delay's fraction of a millisecond, so an open whose bound is armed a fraction
+// after its press would end over its bound before the bound.
+test("an Inbox open whose bound is armed a fraction of a millisecond after its press ends over its bound no earlier than the bound", async () => {
+  await withNativeInboxOpen(
+    async ({ screen, to }) => {
+      to(15_099.5);
+      expect(screen.mark).not.toHaveBeenCalled();
+      to(15_101);
+      expect(screen.mark).toHaveBeenCalledTimes(1);
+      const context = screen.mark.mock.calls[0]?.[1];
+      expect(context).toMatchObject({ over_bound_ms: 15_000 });
+      expect(Number(context?.press_to_mark_ms)).toBeGreaterThanOrEqual(15_000);
+    },
+    undefined,
+    100.3
+  );
 });
 
 // The press's own bound is cancelled once a watch takes its frame bound, so a watch armed again

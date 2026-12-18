@@ -624,9 +624,10 @@ function twoFrameBound(since: number) {
 }
 
 /** The time left, on the performance clock, until a step that started at `started` reaches
- *  `PRESS_LIMIT_MS`: none once it has. */
+ *  `PRESS_LIMIT_MS`, in whole milliseconds rounded up: none once it has. A timer drops its delay's
+ *  fraction of a millisecond, so a fractional wait would fire it just before the bound. */
 export function untilBound(started: number): number {
-  return Math.max(0, started + PRESS_LIMIT_MS - performance.now());
+  return Math.max(0, Math.ceil(started + PRESS_LIMIT_MS - performance.now()));
 }
 
 /** Runs each step, keeping every failure, and throws them together once all have run: a watch's
