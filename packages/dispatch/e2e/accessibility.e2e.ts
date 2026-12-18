@@ -14,7 +14,14 @@ import AxeBuilder from "@axe-core/playwright";
 import { type AccessibilityExclusion, accessibilityExclusions } from "./accessibility-exclusions";
 import { expectNoSeedWrites, seedOncePerBlock, watchSeedWrites } from "./block-seed";
 import { expectTimeout } from "./expect-timeout";
-import { readOnlyRowRequests, scannedRoutes, waitForRouteSettled } from "./review-routes";
+import {
+  listedRequests,
+  type ReviewedRoute,
+  type ReviewSeed,
+  readOnlyRowRequests,
+  scannedRoutes,
+  waitForRouteSettled,
+} from "./review-routes";
 import { seedReviewRoutes } from "./review-seed";
 import { expect, test } from "./test";
 import { withAlice } from "./users";
@@ -64,109 +71,131 @@ function exclusionKey(exclusion: AccessibilityExclusion): string {
  *  own key is in here. */
 const excludedKeys = new Set(accessibilityExclusions.map(exclusionKey));
 
-// Every row reads one review corpus, seeded once for the block (`seedOncePerBlock`): the seed
-// writes the read marks its pages write as they draw (`markWhatTheShotPagesRead`), and a row
+/** The scanned routes whose page writes to the corpus as it is read, a write the seed does not
+ *  hold: the Conversation tab moves the reader's read mark of the issue as it is read
+ *  (`ConversationTab.tsx`), which the block's write check caught. Each such row seeds a corpus of
+ *  its own and reads its Inbox number by the quiet window, as every row did before the block. */
+const WRITING_ROUTES: Record<string, true> = { "issue-conversation": true };
+
+/** One route's row: on `corpus`, the block's one seed, where the route only reads it, else on a
+ *  seed of the row's own. */
+function scanRow(route: ReviewedRoute, corpus: (() => ReviewSeed) | undefined): void {
+  // SLOW(>=2s): a sign-in and two axe scans of a drawn page, and in a row of its own a database
+  // reset and the review corpus.
+  test(`${route.name} has no serious or critical accessibility violation in light or dark`, async ({
+    browser,
+  }, testInfo) => {
+    // The seed's waits give up at the bound the rows' own assertions use.
+    const seed = corpus?.() ?? (await seedReviewRoutes({ boundMs: expectTimeout }));
+    await withAlice(browser, async (page) => {
+      const writes =
+        corpus === undefined
+          ? []
+          : watchSeedWrites(page, (method, path, body) =>
+              isSeededReadMark(method, path, body, seed.readMarks)
+            );
+      await page.goto(route.path(seed));
+      // `styles.css` eases `color`, `background-color` and `border-color` over 150ms on every
+      // button and link, and axe's `color-contrast` rule reads `getComputedStyle`, so a scan
+      // that starts right after the scheme switch below reads colours part-way through the
+      // ease: a real dark-mode contrast regression passes on one run and a false serious
+      // finding appears on the next. Measured on `issue-spec`, the page's colours keep moving
+      // for ~150ms after the switch while `waitForRouteSettled` returns in 60-140ms, so the
+      // scan lands inside the ease; with this sheet the first frame after a switch already
+      // holds the settled colours. It is the same answer the visual layer gets from
+      // `toHaveScreenshot`'s own `animations: "disabled"` (`e2e/visual.e2e.ts`). Waiting for
+      // `document.getAnimations()` to empty was the other way, and is not this one: it pays
+      // the full ease on every scheme of every route, and it never empties on a page holding
+      // an `animate-pulse` skeleton, which runs forever. `e2e/theme.stub.e2e.ts` polls the one
+      // colour it asserts, which a scan of every colour on the page cannot do.
+      await page.addStyleTag({
+        content: "*, *::before, *::after { transition: none !important; }",
+      });
+      const failures: string[] = [];
+      for (const colorScheme of SCHEMES) {
+        await page.emulateMedia({ colorScheme });
+        // Before the scan, so axe reads the page a reader reads and never a loading skeleton,
+        // a 404 or a page still resolving itself: the first two would pass with no findings at
+        // all, and the third would report findings about a state no reader sees
+        // (`waitForRouteSettled`).
+        await waitForRouteSettled(
+          page,
+          route,
+          corpus === undefined ? listedRequests(page) : readOnlyRowRequests(page)
+        );
+        // Legacy mode runs `axe.run` in this page. By default @axe-core/playwright (4.14.0's
+        // `analyze`) runs `axe.runPartial` here, then opens a blank page in the context, loads
+        // axe-core into it, hands it the partial results as JSON and runs `axe.finishRun` there:
+        // a page opened and closed for every scan, two to a row. The two ways differ only on a
+        // cross-origin frame, which legacy mode does not read, and the dashboard's pages hold no
+        // frame (below). A route whose page gains a cross-origin frame drops legacy mode, or axe
+        // reads nothing inside that frame.
+        const results = await new AxeBuilder({ page })
+          .withTags(AXE_TAGS)
+          .setLegacyMode(true)
+          .analyze();
+        await testInfo.attach(`axe ${route.name} ${colorScheme}.json`, {
+          body: JSON.stringify(results, null, 2),
+          contentType: "application/json",
+        });
+
+        // One count per impact, counted by node and not by rule: a rule that fires in twelve
+        // places is twelve things to fix, and a regression that adds one place moves the number.
+        const counts: Record<Impact, number> = { critical: 0, minor: 0, moderate: 0, serious: 0 };
+        for (const violation of results.violations) {
+          for (const node of violation.nodes) {
+            // A node's own impact where axe gave it one, else its rule's. Axe leaves both unset
+            // only where it cannot judge the node, and such a node is counted minor rather than
+            // gated on: this layer refuses a pull request, so a finding whose impact axe does
+            // not name is reported, never enforced.
+            const impact = node.impact ?? violation.impact ?? "minor";
+            counts[impact] += 1;
+            if (impact !== "serious" && impact !== "critical") continue;
+            // `target` is one selector per frame, outermost first; the dashboard's pages hold no
+            // frame, so this is one selector in practice and a nested one reads as its path.
+            const selector = node.target
+              .map((part) => (Array.isArray(part) ? part.join(" ") : String(part)))
+              .join(" ");
+            const key = keyOf(violation.id, route.name, selector);
+            if (excludedKeys.has(key)) {
+              matchedHere.add(key);
+            } else {
+              failures.push(
+                `${violation.id} (${impact}) on ${route.name} in ${colorScheme} at ${selector}`
+              );
+            }
+          }
+        }
+        console.log(
+          `A11Y route=${route.name} scheme=${colorScheme} critical=${counts.critical} ` +
+            `serious=${counts.serious} moderate=${counts.moderate} minor=${counts.minor}`
+        );
+      }
+      // After both scans, so an entry is judged stale only against a route this process really
+      // read, and a row that failed before it scanned leaves nothing behind to judge.
+      scannedHere.add(route.name);
+      expect(
+        failures,
+        "serious or critical axe violations no entry of e2e/accessibility-exclusions.ts covers"
+      ).toEqual([]);
+      expectNoSeedWrites(writes);
+    });
+  });
+}
+
+// Every other row reads one review corpus, seeded once for the block (`seedOncePerBlock`): the
+// seed writes the read marks its pages write as they draw (`markWhatTheShotPagesRead`), and a row
 // whose page writes anything else fails, by name (`expectNoSeedWrites`), so no row scans another
 // row's write.
 test.describe(() => {
-  // The seed's waits give up at the bound the rows' own assertions use.
   const corpus = seedOncePerBlock(() => seedReviewRoutes({ boundMs: expectTimeout }));
-
   for (const route of scannedRoutes) {
-    // SLOW(>=2s): a sign-in and two axe scans of a drawn page.
-    test(`${route.name} has no serious or critical accessibility violation in light or dark`, async ({
-      browser,
-    }, testInfo) => {
-      const seed = corpus();
-      await withAlice(browser, async (page) => {
-        const writes = watchSeedWrites(page, (method, path, body) =>
-          isSeededReadMark(method, path, body, seed.readMarks)
-        );
-        await page.goto(route.path(seed));
-        // `styles.css` eases `color`, `background-color` and `border-color` over 150ms on every
-        // button and link, and axe's `color-contrast` rule reads `getComputedStyle`, so a scan
-        // that starts right after the scheme switch below reads colours part-way through the
-        // ease: a real dark-mode contrast regression passes on one run and a false serious
-        // finding appears on the next. Measured on `issue-spec`, the page's colours keep moving
-        // for ~150ms after the switch while `waitForRouteSettled` returns in 60-140ms, so the
-        // scan lands inside the ease; with this sheet the first frame after a switch already
-        // holds the settled colours. It is the same answer the visual layer gets from
-        // `toHaveScreenshot`'s own `animations: "disabled"` (`e2e/visual.e2e.ts`). Waiting for
-        // `document.getAnimations()` to empty was the other way, and is not this one: it pays
-        // the full ease on every scheme of every route, and it never empties on a page holding
-        // an `animate-pulse` skeleton, which runs forever. `e2e/theme.stub.e2e.ts` polls the one
-        // colour it asserts, which a scan of every colour on the page cannot do.
-        await page.addStyleTag({
-          content: "*, *::before, *::after { transition: none !important; }",
-        });
-        const failures: string[] = [];
-        for (const colorScheme of SCHEMES) {
-          await page.emulateMedia({ colorScheme });
-          // Before the scan, so axe reads the page a reader reads and never a loading skeleton,
-          // a 404 or a page still resolving itself: the first two would pass with no findings at
-          // all, and the third would report findings about a state no reader sees
-          // (`waitForRouteSettled`).
-          await waitForRouteSettled(page, route, readOnlyRowRequests(page));
-          // Legacy mode runs `axe.run` in this page. By default @axe-core/playwright (4.14.0's
-          // `analyze`) runs `axe.runPartial` here, then opens a blank page in the context, loads
-          // axe-core into it, hands it the partial results as JSON and runs `axe.finishRun` there:
-          // a page opened and closed for every scan, two to a row. The two ways differ only on a
-          // cross-origin frame, which legacy mode does not read, and the dashboard's pages hold no
-          // frame (below). A route whose page gains a cross-origin frame drops legacy mode, or axe
-          // reads nothing inside that frame.
-          const results = await new AxeBuilder({ page })
-            .withTags(AXE_TAGS)
-            .setLegacyMode(true)
-            .analyze();
-          await testInfo.attach(`axe ${route.name} ${colorScheme}.json`, {
-            body: JSON.stringify(results, null, 2),
-            contentType: "application/json",
-          });
-
-          // One count per impact, counted by node and not by rule: a rule that fires in twelve
-          // places is twelve things to fix, and a regression that adds one place moves the number.
-          const counts: Record<Impact, number> = { critical: 0, minor: 0, moderate: 0, serious: 0 };
-          for (const violation of results.violations) {
-            for (const node of violation.nodes) {
-              // A node's own impact where axe gave it one, else its rule's. Axe leaves both unset
-              // only where it cannot judge the node, and such a node is counted minor rather than
-              // gated on: this layer refuses a pull request, so a finding whose impact axe does
-              // not name is reported, never enforced.
-              const impact = node.impact ?? violation.impact ?? "minor";
-              counts[impact] += 1;
-              if (impact !== "serious" && impact !== "critical") continue;
-              // `target` is one selector per frame, outermost first; the dashboard's pages hold no
-              // frame, so this is one selector in practice and a nested one reads as its path.
-              const selector = node.target
-                .map((part) => (Array.isArray(part) ? part.join(" ") : String(part)))
-                .join(" ");
-              const key = keyOf(violation.id, route.name, selector);
-              if (excludedKeys.has(key)) {
-                matchedHere.add(key);
-              } else {
-                failures.push(
-                  `${violation.id} (${impact}) on ${route.name} in ${colorScheme} at ${selector}`
-                );
-              }
-            }
-          }
-          console.log(
-            `A11Y route=${route.name} scheme=${colorScheme} critical=${counts.critical} ` +
-              `serious=${counts.serious} moderate=${counts.moderate} minor=${counts.minor}`
-          );
-        }
-        // After both scans, so an entry is judged stale only against a route this process really
-        // read, and a row that failed before it scanned leaves nothing behind to judge.
-        scannedHere.add(route.name);
-        expect(
-          failures,
-          "serious or critical axe violations no entry of e2e/accessibility-exclusions.ts covers"
-        ).toEqual([]);
-        expectNoSeedWrites(writes);
-      });
-    });
+    if (WRITING_ROUTES[route.name] !== true) scanRow(route, corpus);
   }
 });
+for (const route of scannedRoutes) {
+  if (WRITING_ROUTES[route.name] === true) scanRow(route, undefined);
+}
 
 test.afterAll(() => {
   const stale = accessibilityExclusions
