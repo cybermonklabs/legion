@@ -354,7 +354,8 @@ export async function seedReferencedBy(): Promise<ReferencedBySeed> {
      select kind, id, 'visibility', 'value', 'author', now(), made_by, 0, null, true
      from graph_nodes where kind = 'block' and id in ${reservedBlocks}`,
     // The private project as the server's Go tests make one: alice owns it, it is private, and
-    // its access list names her alone, so bob may read neither its issue nor that issue's comment.
+    // its access list names her alone, so the access rule gives bob neither its issue nor that
+    // issue's comment as a source of the list.
     `update projects set owner = 'alice', visibility = 'private' where key = ${sqlLiteral(PRIVATE_PROJECT)}`,
     `insert into project_access (project_key, principal_kind, principal, added_by)
      values (${sqlLiteral(PRIVATE_PROJECT)}, 'person', 'alice', '{"kind":"user","id":"alice"}')`
@@ -368,13 +369,13 @@ export async function seedReferencedBy(): Promise<ReferencedBySeed> {
     );
   }
   const seeded = { citing: citing.key, hidden: hidden.key, issue: issue.key, reference };
-  await expectSeedRead(seeded);
+  await expectSeedRead(seeded, hidden.primary_artifact_id);
   return seeded;
 }
 
-/** The status `GET /api/v1/issues/<key>` answers `login`. */
-async function issueStatus(key: string, login: string): Promise<number> {
-  const response = await fetch(new URL(`/api/v1/issues/${encodeURIComponent(key)}`, baseUrl), {
+/** The status `GET /api/v1/artifacts/<id>` answers `login`. */
+async function documentStatus(id: string, login: string): Promise<number> {
+  const response = await fetch(new URL(`/api/v1/artifacts/${encodeURIComponent(id)}`, baseUrl), {
     headers: await userHeaders(login),
   });
   await response.body?.cancel();
@@ -382,22 +383,25 @@ async function issueStatus(key: string, login: string): Promise<number> {
 }
 
 /** Refuses a seed whose list, read back as each reader, is not the one the rows read: of the kinds
- *  the page draws, the reserved row alice's alone, the private project's issue readable by alice
- *  alone and its two rows each its source's only one, three pages on every surface, a source on
- *  both sides of the first page's end with two of its rows on the first page, two sources at one
- *  instant, an ask's two parts at one instant, and a source whose rows stand on both sides of
- *  another's. */
-async function expectSeedRead(seeded: ReferencedBySeed): Promise<void> {
+ *  the page draws, the reserved row alice's alone, the private project readable by alice alone and
+ *  its two rows each its source's only one, three pages on every surface, a source on both sides
+ *  of the first page's end with two of its rows on the first page, two sources at one instant, an
+ *  ask's two parts at one instant, and a source whose rows stand on both sides of another's.
+ *  `hiddenDocument` is the private issue's spec, by which the project's privacy is read: the server
+ *  holds a document to the projects its reader reads (`withinSeenDocument`,
+ *  api/document_project.go), with the projects `access.Resolve` reads, which the paged read's rule
+ *  reads too, where an issue read by its key reads alike for every person. */
+async function expectSeedRead(seeded: ReferencedBySeed, hiddenDocument: string): Promise<void> {
   const refuse = (what: string): never => {
     throw new Error(`the seed of ${seeded.issue}'s Referenced by: ${what}`);
   };
   const statuses = {
-    alice: await issueStatus(seeded.hidden, "alice"),
-    bob: await issueStatus(seeded.hidden, "bob"),
+    alice: await documentStatus(hiddenDocument, "alice"),
+    bob: await documentStatus(hiddenDocument, "bob"),
   };
   if (statuses.alice !== 200 || statuses.bob !== 404) {
     refuse(
-      `GET of the private issue ${seeded.hidden} answers alice ${statuses.alice} and bob ${statuses.bob}, where alice alone reads it`
+      `GET of the private issue ${seeded.hidden}'s spec answers alice ${statuses.alice} and bob ${statuses.bob}, where alice alone reads it`
     );
   }
   const whole = {

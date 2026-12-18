@@ -11,8 +11,10 @@
  * `--production-token` the token of this pod, read from the file `DISPATCH_TOKEN_FILE` names and
  * sent only to `DISPATCH_URL`, whose origin `<address>` must be; the token is never printed. Each
  * `--withheld-project` names a project the reader may not read: the rows of its sources are no
- * rows of the reader's list, whether today's whole read answers them or not, and a row of one of
- * its issues is read once as the reader, which must answer 404. After
+ * rows of the reader's list, whether today's whole read answers them or not, and the count of the
+ * list of one of its issues is read once as the reader, which must answer 404, as the paged reads
+ * answer an issue of a project their reader may not read (an issue read by its key answers alike
+ * for every person). After
  * `--` comes the command that prints the server's access log, which the script starts before its
  * first read and stops after its last once every read's line has come or `--log-wait` seconds
  * (60) have passed: on a preview `kubectl -n <namespace> logs pod/<the preview's pod>`, on
@@ -913,15 +915,13 @@ async function main(argv: readonly string[]): Promise<number> {
   await log.stop();
 
   let failed = false;
-  // Each withheld project the whole answer held a row of: the reader may not read its issue, or
-  // the rows left out of the reader's list are rows the reader reads.
+  // Each withheld project the whole answer held a row of: the reader may not read its issue's list,
+  // or the rows left out of the reader's list are rows the reader reads.
   const probed = new Map(issues.flatMap(({ whole }) => [...whole.withheldIssues]));
   for (const [project, issue] of probed) {
     const response = await fetch(
-      new URL(`/api/v1/issues/${encodeURIComponent(issue)}`, options.base),
-      {
-        headers: credential,
-      }
+      new URL(`/api/v1/reference-row-count?${listParams(issue, "details", false)}`, options.base),
+      { headers: credential }
     );
     await response.body?.cancel();
     if (response.status !== 404) {

@@ -5,6 +5,7 @@ import {
   churnUntil,
   compareCounts,
   countsUnder,
+  createdSpec,
   ensureProjects,
   linkCounts,
   linkSources,
@@ -192,7 +193,13 @@ beforeAll(() => {
         return Response.json([{ key: "ACME", name: "Stand-in ACME" }]);
       }
       if (request.method === "POST" && url.pathname === "/api/v1/issues") {
-        return Response.json({ key: `${String(body?.project)}-${made}` }, { status: 201 });
+        return Response.json(
+          {
+            key: `${String(body?.project)}-${made}`,
+            primary_artifact_id: `00000000-0000-4000-8000-${String(made).padStart(12, "0")}`,
+          },
+          { status: 201 }
+        );
       }
       if (request.method === "POST" && url.pathname.endsWith("/artifacts")) {
         return Response.json(
@@ -275,7 +282,7 @@ describe("the seeder's writes to a stand-in preview", () => {
     expect(JSON.stringify(seen)).not.toMatch(/PRODA|PRODB/u);
   });
 
-  test("waits until the reader is refused the private stand-in project's issue, and says so when it never is", async () => {
+  test("waits until the reader is refused the private stand-in project's first spec, and says so when it never is", async () => {
     const answers = [200, 200, 404];
     let clock = 0;
     const slept: number[] = [];
@@ -306,15 +313,23 @@ describe("the seeder's writes to a stand-in preview", () => {
     ).rejects.toThrow(
       `answered 200, not 404, for 300 s: the preview Job makes ${PRIVATE_STAND_IN} private`
     );
-    // The probe the seeder sends is the reader's own read of the issue.
+    // The probe the seeder sends is the reader's own read of the private issue's spec, by the id
+    // the issue's create answered: a document is held to the projects its reader reads, an issue
+    // read by its key is not.
+    const made = await stand().send("POST", "issues", {
+      project: PRIVATE_STAND_IN,
+      title: "first",
+    });
+    const spec = createdSpec(made);
     expect(
-      await new Preview(new URL(preview.url.origin), "dsession=reader").status("issues/ACMEPRIV-1")
+      await new Preview(new URL(preview.url.origin), "dsession=reader").status(`artifacts/${spec}`)
     ).toBe(404);
     expect(seen.at(-1)).toMatchObject({
       cookie: "dsession=reader",
       method: "GET",
-      path: "/api/v1/issues/ACMEPRIV-1",
+      path: `/api/v1/artifacts/${spec}`,
     });
+    expect(() => createdSpec({ key: "ACMEPRIV-1" })).toThrow("the create's answer names no spec");
   });
 });
 

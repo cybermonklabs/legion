@@ -21,7 +21,9 @@
  * the project with the most links after it `ACMEPRIV`, and each other project, by its count of
  * links, `BETA`, `GAMMA` and on. `ACMEPRIV` is the private stand-in: the preview's Job makes it
  * private, owned by the seeder's person and listing it alone, and the seeder waits, before it
- * writes any link, until the person `--reader` names (`reader`) is refused its first issue. Where
+ * writes any link, until the person `--reader` names (`reader`) is refused the spec of its first
+ * issue: the server holds a document to the projects its reader reads, and an issue read by its
+ * key alike for every person. Where
  * production's links come from one project, `ACMEPRIV` holds one blocker of each stand-in, so the
  * reader's list still withholds a row. It makes one stand-in issue in `ACME` for each production
  * key, or, with `--seeded`, reuses those a previous run's `PREVIEW-LINKS-SEEDED` line names, by
@@ -463,6 +465,15 @@ function createdKey(answer: unknown): string {
     if (typeof key === "string") return key;
   }
   throw new Error("the create's answer names no key");
+}
+
+/** The id of the spec a create of an issue answered with. */
+export function createdSpec(answer: unknown): string {
+  if (typeof answer === "object" && answer !== null && "primary_artifact_id" in answer) {
+    const { primary_artifact_id: id } = answer;
+    if (typeof id === "string" && id !== "") return id;
+  }
+  throw new Error("the create's answer names no spec");
 }
 
 /** The id of the document an upload answered with (`{artifact, version}`). */
@@ -973,20 +984,20 @@ async function main(argv: readonly string[]): Promise<number> {
     await ensureProjects(preview, standInsOfProjects);
 
     // The private stand-in project, made private by the preview's Job, before any link is
-    // written: its first issue, which the reader is refused once it is private.
-    const privateIssue = createdKey(
-      await preview.send("POST", "issues", {
-        force: true,
-        project: PRIVATE_STAND_IN,
-        title: "The first issue of the private stand-in project",
-      })
-    );
+    // written: its first issue, whose spec the reader is refused once it is private.
+    const privateAnswer = await preview.send("POST", "issues", {
+      force: true,
+      project: PRIVATE_STAND_IN,
+      title: "The first issue of the private stand-in project",
+    });
+    const privateIssue = createdKey(privateAnswer);
+    const privateSpec = createdSpec(privateAnswer);
     console.error(`preview-links-seed: waiting for ${PRIVATE_STAND_IN} to be private`);
     await waitUntilPrivate({
       intervalMs: PRIVATE_INTERVAL_MS,
-      status: () => reader.status(`issues/${privateIssue}`),
+      status: () => reader.status(`artifacts/${privateSpec}`),
       timeoutMs: PRIVATE_TIMEOUT_MS,
-      what: `GET /api/v1/issues/${privateIssue} as ${options.reader}`,
+      what: `GET /api/v1/artifacts/${privateSpec} (${privateIssue}'s spec) as ${options.reader}`,
     });
 
     const sourceIssues = new Map<string, string>([[PRIVATE_STAND_IN, privateIssue]]);
