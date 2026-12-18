@@ -654,11 +654,13 @@ var eventKindsOfTheDeployment = []string{
 	"user_agent_state.updated",
 }
 
-// TestOnlyTheNamedKindsOfNoOwnerFallToTheDeployment: of every kind of event Dispatch writes
-// (contracts.DispatchEventTypes), and one no release writes, an event of no owner whose payload
-// names nothing is the deployment's for exactly the kinds of eventKindsOfTheDeployment, and holds
-// neither key nor owner for every other kind, so a kind of no owner a later release adds is left
-// unkeyed, where the key census names it, rather than readable to every full member unseen.
+// TestOnlyTheNamedKindsOfNoOwnerFallToTheDeployment: of every kind of event the contracts list
+// (contracts.DispatchEventTypes), each kind eventKindsOfTheDeployment names (the list lacks
+// access_group.changed, which access.Store writes), and one no release writes, an event of no owner
+// whose payload names nothing is the deployment's for exactly the kinds of
+// eventKindsOfTheDeployment, and holds neither key nor owner for every other kind, so a kind of no
+// owner a later release adds is left unkeyed, where the key census names it, rather than readable to
+// every full member unseen.
 //
 // Control: user_state.updated added to the function's list of kinds that fall to the deployment
 // fails it at the comparison of the two lists.
@@ -667,7 +669,9 @@ func TestOnlyTheNamedKindsOfNoOwnerFallToTheDeployment(t *testing.T) {
 	ctx := context.Background()
 	database := openMigratedTestStore(t, latestVersion)
 	var deployment []string
-	for _, kind := range append(slices.Clone(contracts.DispatchEventTypes), "kind.no_release_writes") {
+	kinds := slices.Concat(contracts.DispatchEventTypes, eventKindsOfTheDeployment, []string{"kind.no_release_writes"})
+	slices.Sort(kinds)
+	for _, kind := range slices.Compact(kinds) {
 		var project, owner *string
 		if err := database.Pool.QueryRow(ctx, `select s.subject_project, s.subject_owner
 			from public.dispatch_subject_of_event(null, null, null, $1, '{}'::jsonb) s`, kind).Scan(&project, &owner); err != nil {
