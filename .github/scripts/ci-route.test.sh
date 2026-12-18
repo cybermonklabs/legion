@@ -1486,9 +1486,10 @@ class Verdict(unittest.TestCase):
 
     def test_a_failed_private_names_fails_the_verdict_wherever_it_ran(self):
         # main's ruleset requires ci-ok, not the scan's own check run, so ci-ok fails wherever the scan
-        # ran and failed: on a merge group's first attempt, on the scheduled run and on the bot's dispatch.
+        # ran and failed, whatever the event: a merge group's first attempt, the scheduled run, a push
+        # (the merge bot's staging run can come as one) and the bot's dispatch.
         every = {name: "success" for name in EVERY_JOB - {"ci-ok"}} | {"private-names": "success"}
-        ran_on = (("merge_group", ""), ("schedule", ""), ("workflow_dispatch", "true"))
+        ran_on = (("merge_group", ""), ("schedule", ""), ("push", ""), ("workflow_dispatch", "true"))
         for event, staging in ran_on:
             self.assertEqual(self.verdict(every, event=event, staging=staging).returncode, 0, event)
             for result in ("failure", "cancelled"):
@@ -1502,7 +1503,7 @@ class Verdict(unittest.TestCase):
         # whose scan failed but a staging dispatch's.
         broken = self.broken("'.targets.result as $targets | to_entries[]\n",
                              "'.targets.result as $targets | to_entries[] | select(.key != \"private-names\")\n")
-        for event, staging in ran_on[:2]:
+        for event, staging in [(event, staging) for event, staging in ran_on if not staging]:
             self.assertEqual(self.verdict({**every, "private-names": "failure"}, broken, event=event,
                                           staging=staging).returncode, 0, event)
 
