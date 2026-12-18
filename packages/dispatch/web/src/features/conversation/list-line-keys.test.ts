@@ -30,8 +30,15 @@ function mark(text: string, start: number, end: number): string {
 /** Texts that a reader of other lines would read the row's line by otherwise: a fenced code block
  *  left open, a paragraph that a list starting at 2 cannot interrupt, indented code, and a list
  *  whose numbers are not the row's. The key reads the caret's line alone, so each row gives the
- *  same edit under each of them. */
+ *  same edit under each of them (`AROUND`). */
 const ABOVE = ["", "```\n", "Words\n", "    code\n\n", "7. x\n8. y\n"] as const;
+
+/** A numbered list below the row's line, whose numbers follow it: the key neither reads nor
+ *  renumbers it, so it stays as it was. */
+const BELOW = ["", "\n2. x\n3. y"] as const;
+
+/** Each text above and below a row, which the key's edit leaves as it was. */
+const AROUND = ABOVE.flatMap((above) => BELOW.map((below) => [above, below] as const));
 
 /** The newline key's result in the row's notation, or `undefined` where the browser keeps it. */
 function newline(before: string): string | undefined {
@@ -85,8 +92,10 @@ const CONTINUES: readonly (readonly [string, string])[] = [
 ];
 
 for (const [before, after] of CONTINUES) {
-  test(`the newline key continues ${JSON.stringify(before)} under any text`, () => {
-    for (const above of ABOVE) expect(newline(above + before)).toBe(above + after);
+  test(`the newline key continues ${JSON.stringify(before)} under any text around it`, () => {
+    for (const [above, below] of AROUND) {
+      expect(newline(above + before + below)).toBe(above + after + below);
+    }
   });
 }
 
@@ -110,8 +119,10 @@ const ENDS: readonly (readonly [string, string])[] = [
 ];
 
 for (const [before, after] of ENDS) {
-  test(`the newline key ends the list on ${JSON.stringify(before)} under any text`, () => {
-    for (const above of ABOVE) expect(newline(above + before)).toBe(above + after);
+  test(`the newline key ends the list on ${JSON.stringify(before)} under any text around it`, () => {
+    for (const [above, below] of AROUND) {
+      expect(newline(above + before + below)).toBe(above + after + below);
+    }
   });
 }
 
@@ -136,6 +147,7 @@ const LEFT_TO_THE_BROWSER: readonly string[] = [
   "***|",
   "> * * *|",
   "> - - -|",
+  "    * * *|",
   "    code|",
   "    > - One|",
   "-|   One",
@@ -144,8 +156,8 @@ const LEFT_TO_THE_BROWSER: readonly string[] = [
 ];
 
 for (const before of LEFT_TO_THE_BROWSER) {
-  test(`the newline key is the browser's on ${JSON.stringify(before)} under any text`, () => {
-    for (const above of ABOVE) expect(newline(above + before)).toBeUndefined();
+  test(`the newline key is the browser's on ${JSON.stringify(before)} under any text around it`, () => {
+    for (const [above, below] of AROUND) expect(newline(above + before + below)).toBeUndefined();
   });
 }
 
