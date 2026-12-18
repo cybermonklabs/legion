@@ -65,8 +65,14 @@ test.skipIf(!existsSync("/proc/self/stat"))(
     const names = [String(process.pid), String(process.pid), String(process.pid)];
     const yielding = await processTableYielding(async () => names);
     const synchronous = processTable(() => names);
-    expect(yielding?.map(({ pid }) => pid), "processTableYielding").toEqual([process.pid]);
-    expect(synchronous?.map(({ pid }) => pid), "processTable").toEqual([process.pid]);
+    expect(
+      yielding?.map(({ pid }) => pid),
+      "processTableYielding"
+    ).toEqual([process.pid]);
+    expect(
+      synchronous?.map(({ pid }) => pid),
+      "processTable"
+    ).toEqual([process.pid]);
   }
 );
 
