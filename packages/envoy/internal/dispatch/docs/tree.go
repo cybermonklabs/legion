@@ -172,6 +172,8 @@ var roomFailureClasses = [...]struct {
 	{"panic", pmdoc.ErrPanic},
 	{"room_behind_head", ErrRoomBehindHead},
 	{"room_reloading", errRoomReloading},
+	{"store_late", errStoreLate},
+	{"store_dropped", errStoreDropped},
 	{"service_unavailable", ErrServiceUnavailable},
 	{"document_unloadable", ErrDocumentUnloadable},
 	{"document_too_large", ErrDocumentTooLarge},

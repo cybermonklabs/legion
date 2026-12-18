@@ -330,7 +330,9 @@ func TestAFailedRoomsReplacementSettlesWithoutAnotherEdit(t *testing.T) {
 // refusal of the failed room wraps, and that refusal has a class of its own, whatever the cause's:
 // a load the failed room refuses failed nothing itself (onLoadDocument). Each row fails a
 // document's room of its own with a cause that quotes the marker: one the classifier cannot
-// identify, a known server fault, a recovered panic, a database answer and a document refusal.
+// identify, a known server fault, a recovered panic, a database answer, a document refusal, and
+// the store hold's two causes, a store that did not hold the room's edits within the delivery
+// limit (errStoreLate) and one that never will (errStoreDropped).
 func TestARoomFailureIsLoggedWithItsCauseClassAlone(t *testing.T) {
 	t.Parallel()
 	const marker = "synthetic-document-text synthetic-credential-token-5f2a"
@@ -345,6 +347,8 @@ func TestARoomFailureIsLoggedWithItsCauseClassAlone(t *testing.T) {
 		{"a recovered panic", "panic", fmt.Errorf("%w: %s", errLoadPanic, marker)},
 		{"a database answer", "postgres sqlstate=57014", fmt.Errorf("read the document: %w", &pgconn.PgError{Code: "57014", Message: "canceling statement due to statement timeout: " + marker})},
 		{"a document refusal", `"document is outside the Proof schema"`, fmt.Errorf("%w: %s", ErrDocSchema, marker)},
+		{"a store that did not hold the room's edits within the delivery limit", "store_late", fmt.Errorf("%w: %s", errStoreLate, marker)},
+		{"a store that will never hold an edit the room took", "store_dropped", fmt.Errorf("%w: %s", errStoreDropped, marker)},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			artifactID := createDocument(t, service.store, "# First")

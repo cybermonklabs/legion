@@ -7,8 +7,10 @@ body: |-
   broadcast, and a settlement's or the block-id backfill's repair, which waits for its
   transaction's commit. Awareness still goes out at once. A room whose store fails, or does not
   hold such an edit within 10 s, closes its sockets with 4412, so no page reads an edit the store
-  never held; the page reconnects and reads the stored document. A socket that stops reading is
-  closed at its write bound, which held messages count against, and delays no other socket.
+  never held; the page reconnects and reads the stored document. The room's failure warning
+  (`dispatch: a document room failed`) classes these two causes `store_dropped` and `store_late`.
+  A socket that stops reading is closed at its write bound, which held messages count against,
+  and delays no other socket.
   `/debug/vars` `dispatch_rooms.hold_ms` gives the store wait's parts as histograms: the wait for
   the room's appender, for the append's connection and lock, for its commit, and the hold's own
   lag from commit to release.
