@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"log/slog"
 	"math/rand/v2"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -1623,18 +1624,14 @@ func (s *Store) heldHeads(owner, repo, sha string) []contracts.CIHead {
 		}
 		heads = append(heads, row.CIHead)
 	}
-	sort.Slice(heads, func(i, j int) bool { return headOrder(heads[i], heads[j]) < 0 })
+	slices.SortFunc(heads, headOrder)
 	return heads
 }
 
-// headOrder orders two heads of one commit by pull request number, as a number where both are
-// numbers so #9 comes before #10, then by owner and repository.
 func headOrder(a, b contracts.CIHead) int {
 	return cmp.Or(numberOrder(a.Number, b.Number), strings.Compare(a.Owner, b.Owner), strings.Compare(a.Repo, b.Repo))
 }
 
-// numberOrder orders two pull request numbers: as numbers where both read as one, and as text
-// otherwise.
 func numberOrder(a, b string) int {
 	an, aErr := strconv.ParseUint(a, 10, 64)
 	bn, bErr := strconv.ParseUint(b, 10, 64)

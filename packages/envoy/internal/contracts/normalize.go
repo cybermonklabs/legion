@@ -266,7 +266,7 @@ func GithubCIObservations(event string, body map[string]any, verdictAppID string
 		}
 		numbers = []string{number}
 	}
-	obs, ok := githubCIObservationOf(event, body, verdictAppID, strings.Join(numbers, ","))
+	obs, ok := githubCIObservationOf(event, body, verdictAppID, numbers)
 	if !ok {
 		return nil
 	}
@@ -291,14 +291,10 @@ func GithubCIUnattributed(event string, body map[string]any, verdictAppID string
 	if len(githubCIPullRequests(event, body)) > 0 || githubCIHeadBranchPullRequest(event, body) != "" {
 		return CIObservation{}, false
 	}
-	return githubCIObservationOf(event, body, verdictAppID, "")
+	return githubCIObservationOf(event, body, verdictAppID, nil)
 }
 
-// githubCIObservationOf maps one check_run or check_suite delivery to its observation, with
-// Number "", and applies the rules GithubCIObservations documents. pulls is the pull requests the
-// delivery names, joined, which only its log lines carry; it is empty for an unattributed
-// delivery.
-func githubCIObservationOf(event string, body map[string]any, verdictAppID, pulls string) (CIObservation, bool) {
+func githubCIObservationOf(event string, body map[string]any, verdictAppID string, numbers []string) (CIObservation, bool) {
 	owner, repo := githubRepo(body)
 	// The CI event name is also the key of its object in the body.
 	object := mapValue(body[event])
@@ -308,7 +304,7 @@ func githubCIObservationOf(event string, body map[string]any, verdictAppID, pull
 	}
 	if VerdictAppsOwnSuite(obs, verdictAppID) {
 		log.Printf("ci: left out the verdict App's own check suite suite=%s app_id=%s action=%s repo=%s/%s sha=%s pr=%s",
-			obs.SuiteID, obs.AppID, stringValue(body["action"]), owner, repo, obs.SHA, pulls)
+			obs.SuiteID, obs.AppID, stringValue(body["action"]), owner, repo, obs.SHA, strings.Join(numbers, ","))
 		return CIObservation{}, false
 	}
 	if event == "check_suite" {
@@ -318,7 +314,7 @@ func githubCIObservationOf(event string, body map[string]any, verdictAppID, pull
 		}
 		if !GithubSuiteCanHold(obs.AppID) {
 			log.Printf("ci: left out a check suite whose App cannot hold a head suite=%s app_id=%s action=%s repo=%s/%s sha=%s pr=%s",
-				obs.SuiteID, obs.AppID, stringValue(body["action"]), owner, repo, obs.SHA, pulls)
+				obs.SuiteID, obs.AppID, stringValue(body["action"]), owner, repo, obs.SHA, strings.Join(numbers, ","))
 			return CIObservation{}, false
 		}
 	}
