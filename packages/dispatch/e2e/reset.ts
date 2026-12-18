@@ -996,6 +996,8 @@ export function blockStates(harness: BlockStateHarness): BlockStates {
           const ids = plainCopy(seed, await seed.run(harness.api, seed.params));
           await swapped(() => freezeDatabase(url, template));
           seeded.set(template, ids);
+          // The fakes as every row of the block reads them, after the copy as after a restore.
+          await seed.fakes?.(ids);
         });
         return plainCopy(seed, seeded.get(template) as Ids);
       }
