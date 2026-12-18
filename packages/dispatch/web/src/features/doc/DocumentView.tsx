@@ -43,6 +43,7 @@ import {
 } from "../refs/reference-reads-together";
 import { RecordIssue } from "../refs/role-holders";
 import type { DocumentOwner } from "../refs/routes";
+import { WHOLE_TEXT } from "../refs/task-comments";
 import { textSourceOf } from "../refs/text-references";
 import {
   ATTACH_BATCH,
@@ -685,6 +686,8 @@ function DrawnDocument({
       paintInSlices,
       prepared,
       references,
+      // A document's drawn tree is its text whole (`task-comments.ts`).
+      taskComments: WHOLE_TEXT,
       tracksDrawnReferences: true,
       onBeforePaint() {
         if (root.current !== null) focus.current = saveFocus(root.current) ?? focus.current;

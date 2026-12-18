@@ -744,7 +744,6 @@ export async function documentTransport(
     readonly answers: Map<DocumentFrame, string | Buffer>;
   }
   const connects: (() => void)[] = [];
-  const heldClientFrames: { message: string | Buffer; server: WebSocketRoute }[] = [];
   const heldServerFrames: { message: string | Buffer; route: WebSocketRoute }[] = [];
   const heldClientFrames: { frame: DocumentFrame; socket: Socket }[] = [];
   const clientFrames: DocumentFrame[] = [];
@@ -906,9 +905,6 @@ export async function documentTransport(
     hold: () => {
       releasing = false;
     },
-    holdClientFrames: () => {
-      holdingClientFrames = true;
-    },
     holdServerFrames: () => {
       holdingServerFrames = true;
     },
@@ -916,12 +912,6 @@ export async function documentTransport(
       releasing = true;
       for (const connectHeld of connects.splice(0)) {
         connectHeld();
-      }
-    },
-    releaseClientFrames: async () => {
-      holdingClientFrames = false;
-      for (const { message, server } of heldClientFrames.splice(0)) {
-        server.send(message);
       }
     },
     releaseServerFrames: async () => {
