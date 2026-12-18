@@ -18,7 +18,7 @@ import (
 // many pages, all of one project, moves and attaches under it cold
 // (TestAnAttachOfADefaultPartitionAtTheDrainSizeKeepsItsBoundCold), where 35,916 pages of one
 // project, as the recipe's meaning smoke staged, took the scan alone about 24.7 s at 0.687 ms a page.
-const meaningVectorsDefaultDrainPages = 32
+const meaningVectorsDefaultDrainPages = 4096
 
 // meaningVectorsDefaultDrainRows is how many rows of the default partition one batch of the drain
 // walks by its primary key: each row's heap page on its own at worst, 0.69 s at 0.687 ms a page,
