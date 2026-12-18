@@ -9,7 +9,6 @@ import (
 	"os/exec"
 	pathpkg "path"
 	"path/filepath"
-	"runtime/coverage"
 	"slices"
 	"strconv"
 	"strings"
@@ -191,41 +190,50 @@ func countedWalk(t *testing.T, binary, walk string, n int, want string, fixture 
 	return walked.less(built)
 }
 
-// packageNoise is how many statements a package may run past levelTwoWorkGrowth times its count
-// at the smaller size before requireLinearCount fails it: what a package a walk barely touches
-// can differ by between the run that walks and the run that only builds its input.
-const packageNoise = 1000
+// packageNoise is the least work, in statements, a package must do at the smaller size for
+// requireLinearCount to judge it by itself: below it, what a run counts in the package is not the
+// walk's. A counted run counts every goroutine of its process, and the counts of two runs of the
+// same input differ by work of the process beside the walk: a sort of an input in map order varies
+// by tens of statements, and a background read now and then runs bytes.Fields over a few hundred
+// bytes, 2,742 statements of bytes in one of twelve runs measured, so a package the walk never
+// touches can read thousands. Work for each pair of a row's units passes it at every row's smaller
+// size: the fewest units a row has at it is 250, 31,125 pairs.
+const packageNoise = 10_000
 
 // requireLinearCount fails t when the counted work of what, at the larger of two sizes, grows
 // levelTwoWorkGrowth times or more over its work at the smaller, in total and in each counted
-// package the smaller size runs, the latter past packageNoise. Each package is judged by itself
-// so that a quadratic in one package fails however much linear work the others do: regexp holds
-// nearly all of a judgment's statements, and beside it a pair loop of the API grows the total by
-// less than the bound. A package the smaller size never runs is judged in the total alone. A total
-// of none at the smaller size fails, since a growth from nothing says nothing and a counter that
-// sees nothing of the work passes any growth, and so does a larger total below the smaller, which
-// is a counter that wrapped.
+// package that does packageNoise statements or more at the smaller size. Each such package is
+// judged by itself so that a quadratic in one package fails however much linear work the others
+// do: regexp holds nearly all of a judgment's statements, and beside it a pair loop of the API
+// grows the total by less than the bound. A package below packageNoise at the smaller size is
+// judged in the total alone. A total of none at the smaller size fails, since a growth from
+// nothing says nothing and a counter that sees nothing of the work passes any growth, and so does
+// a larger total below the smaller, which is a counter that wrapped.
 func requireLinearCount(t *testing.T, what string, sizes []int, counts []countedWork) {
 	t.Helper()
 	if small, large := counts[0].total(), counts[1].total(); small == 0 || large < small {
 		t.Fatalf("%s of %d units counted %d statements and of %d counted %d, so their growth says nothing",
 			what, sizes[0], small, sizes[1], large)
 	}
-	requireGrowth(t, what, sizes, counts[0].total(), counts[1].total(), 0)
+	requireGrowth(t, what, sizes, counts[0].total(), counts[1].total())
 	for _, pkg := range slices.Sorted(maps.Keys(counts[0])) {
-		requireGrowth(t, what+" in "+pkg, sizes, counts[0][pkg], counts[1][pkg], packageNoise)
+		if small := counts[0][pkg]; small >= packageNoise {
+			requireGrowth(t, what+" in "+pkg, sizes, small, counts[1][pkg])
+		} else {
+			t.Logf("%s in %s: %d statements at %d units, under packageNoise, so judged in the total alone", what, pkg, small, sizes[0])
+		}
 	}
 }
 
 // requireGrowth fails t when the statements of what at the larger size, large, reach
-// levelTwoWorkGrowth times those at the smaller, small, plus noise.
-func requireGrowth(t *testing.T, what string, sizes []int, small, large, noise uint64) {
+// levelTwoWorkGrowth times those at the smaller, small.
+func requireGrowth(t *testing.T, what string, sizes []int, small, large uint64) {
 	t.Helper()
 	grows := float64(large) / float64(small)
 	t.Logf("%s: %d units: %d statements; %d units: %d statements; %.3f times", what, sizes[0], small, sizes[1], large, grows)
-	if large >= levelTwoWorkGrowth*small+noise {
-		t.Errorf("the work of %s grew %.3f times, from %d statements for %d units to %d for %d, want less than %d times (with %d statements of noise)",
-			what, grows, small, sizes[0], large, sizes[1], levelTwoWorkGrowth, noise)
+	if grows >= levelTwoWorkGrowth {
+		t.Errorf("the work of %s grew %.3f times, from %d statements for %d units to %d for %d, want less than %d times",
+			what, grows, small, sizes[0], large, sizes[1], levelTwoWorkGrowth)
 	}
 }
 
@@ -304,15 +312,9 @@ func profileStatements(path string) (countedWork, error) {
 // builds the input of the walk countedWalkEnv names at the n countedWalkSizeEnv names, walks it
 // when countedWalkJudgeEnv is "1", and writes countedWalkMark with what the walk found. With no walk
 // named it skips, as it does in every run of the package's tests but the counted build's
-// (database-skips.sh's EXPECTED_SKIPS names it).
-//
-// The counters count from the moment the input is built (coverage.ClearCounters). Before it, the
-// process does work that is not the walk's and not the same from run to run: the package's
-// TestMain finds or makes Open's template on the test server (storetest.Main), through strings,
-// bytes and slices, which this build counts. Counting from process start, one unplanted run of
-// the unread list's walk counted 8 statements of bytes at 1,000 units and 5,339 at 4,000, none of
-// them the walk's. Cleared here, the run that walks and the run that only builds count the same
-// statements but the walk's.
+// (database-skips.sh's EXPECTED_SKIPS names it). The run that only builds is the one countedWalk
+// subtracts, so what the two count apart is the walk's, and the work of the process beside it
+// (packageNoise).
 func TestCountedWorkOfOneWalkOfTheList(t *testing.T) {
 	t.Parallel()
 	name := os.Getenv(countedWalkEnv)
@@ -356,9 +358,6 @@ func TestCountedWorkOfOneWalkOfTheList(t *testing.T) {
 		}
 		read := walks[index].walk(t, n)
 		walk = func() string { return strconv.Itoa(read()) }
-	}
-	if err := coverage.ClearCounters(); err != nil {
-		t.Fatalf("clear the coverage counters before the walk: %v", err)
 	}
 	judge := os.Getenv(countedWalkJudgeEnv)
 	answer := "built"
