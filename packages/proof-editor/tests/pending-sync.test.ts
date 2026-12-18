@@ -2240,6 +2240,41 @@ test("a refused restored row of an earlier page on a store that cannot be read i
   }
 });
 
+// An earlier page's row that this page restored holds no refused content, and travels in the
+// refused SyncStep2 beside the refused edit, so the server never took it; its stored row then goes
+// with the site's data. The recovery update kept in this tab's memory carries it to the next
+// admission in this tab, which sends it.
+test("an unrefused restored row the server never took is sent by the next admission in this tab after a refusal on a store whose rows were deleted", async () => {
+  const logged = quietConsoleError();
+  try {
+    const artifact = artifactId();
+    const server = serverWith("shared", 100);
+    const restored = changeOf(browserDoc(9671, server), (doc) => typeInto(doc, " restored"));
+    await storedRow(artifact, 9671, restored);
+    const client = 9672;
+    const { close, page } = await closablePage(artifact, client, server);
+    expect(page.sent).toEqual([restored]);
+    close();
+    await deleteStoredRowsOf(artifact);
+    const refusedAt = Y.getState(page.doc.store, client);
+    changeOf(page.doc, (doc) => appendParagraph(doc, "refused"));
+    await refuseStep2(page, server);
+
+    expect(await refuse(page.sync, [[client, refusedAt]])).toEqual(outcome(1, true, 1, 1));
+
+    const next = await writerPage(artifact, 9673, server);
+    const provided = sentByProvider(next.doc);
+    await admit(next.sync, false);
+
+    expect(provided.some((update) => carries(update, 9671))).toBe(true);
+    expect(provided.some((update) => carries(update, client, refusedAt))).toBe(false);
+    expect(shown(next.doc)).toContain("shared restored");
+    expect(shown(next.doc)).not.toContain(">refused<");
+  } finally {
+    logged.mockRestore();
+  }
+});
+
 // An edit that holds no refused content travels in the refused SyncStep2 beside the refused one,
 // so the server never took it, and the store that would hold it cannot be read: its write failed
 // (A2), or its row may have gone with the site's data (A). The recovery update kept in this tab's
