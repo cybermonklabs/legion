@@ -37,6 +37,7 @@
       "ruleset_id": 28951581
     }
   ],
+  "ruleset_bypass": [{ "ruleset_id": 28951581, "current_user_can_bypass": "never" }],
   "app": { "id": 5341240, "slug": "legion-implementer" },
   "group": {
     "tested_main": "9e912699fe48a2cd47264225fed164d082ba2d2b",

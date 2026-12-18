@@ -58,6 +58,10 @@ type stackStandIn struct {
 	codeOwners          map[string]string
 	codeOwnersStatus    int
 	codeOwnersNoContent bool
+	// bypass is current_user_can_bypass by ruleset id, as GitHub answers it to the bot's token; an id
+	// it lacks answers "never". bypassStatus, when set, answers every ruleset read instead.
+	bypass       map[int64]string
+	bypassStatus int
 
 	commits   map[string]standCommit
 	trees     map[string][]string // tree id to its sorted paths
@@ -244,6 +248,16 @@ func (s *stackStandIn) handler() http.HandlerFunc {
 			answer(http.StatusOK, map[string]any{"id": 4242, "full_name": cmp.Or(s.fullName, "acme/spike"), "default_branch": "main"})
 		case path == "/rules/branches/main":
 			answer(http.StatusOK, rules)
+		case strings.HasPrefix(path, "/rulesets/") && r.Method == http.MethodGet:
+			id, _ := strconv.ParseInt(parts[1], 10, 64)
+			if auth != "Bearer "+standToken {
+				t.Errorf("ruleset %d read with another token than GH_TOKEN, so its current_user_can_bypass is not the bot's", id)
+			}
+			if s.bypassStatus != 0 {
+				answer(s.bypassStatus, map[string]string{"message": "Resource not accessible by integration"})
+				return
+			}
+			answer(http.StatusOK, map[string]any{"id": id, "enforcement": "active", "current_user_can_bypass": cmp.Or(s.bypass[id], "never")})
 		case path == "/git/ref/heads/main":
 			answer(http.StatusOK, map[string]any{"ref": "refs/heads/main", "object": map[string]string{"sha": s.main, "type": "commit"}})
 		case path == "/git/trees":
@@ -505,6 +519,9 @@ func TestGithubStackStandIn(t *testing.T) {
 		if code != 0 || replay != 0 || len(s.prs) != 10 {
 			t.Fatalf("live exit %d, replay exit %d, %d pull requests, want 10: %s", code, replay, len(s.prs), out)
 		}
+		if reads, early := s.readsOf("rulesets/"); !early || !slices.Equal(reads, []string{"28951581"}) {
+			t.Errorf("read rulesets %v (before the first write: %v), want 28951581, the one ruleset of main's rules, before it", reads, early)
+		}
 		parent := "base"
 		for n := 1; n <= 4; n++ {
 			pr := s.prs[n]
@@ -746,20 +763,19 @@ func codeOwnerRules(t *testing.T) []any {
 	return rules
 }
 
-// codeOwnersReads answers each place the run read CODEOWNERS from, in order, and whether every
-// read came before the run's first write.
-func (s *stackStandIn) codeOwnersReads() ([]string, bool) {
-	var places []string
-	early := true
-	wrote := false
+// readsOf answers what follows prefix in each read the run sent under it, in order, and whether
+// every one came before the run's first write.
+func (s *stackStandIn) readsOf(prefix string) ([]string, bool) {
+	var reads []string
+	early, wrote := true, false
 	for _, request := range s.requests {
-		if place, ok := strings.CutPrefix(request, "GET /repos/acme/spike/contents/"); ok {
-			places = append(places, place)
+		if read, ok := strings.CutPrefix(request, "GET /repos/acme/spike/"+prefix); ok {
+			reads = append(reads, read)
 			early = early && !wrote
 		}
 		wrote = wrote || !strings.HasPrefix(request, "GET ")
 	}
-	return places, early
+	return reads, early
 }
 
 // When main's rules require a code owner's review, the run reads CODEOWNERS at main's head where
@@ -773,7 +789,7 @@ func TestGithubStackStandInCodeOwners(t *testing.T) {
 		if code != 0 || replay != 0 {
 			t.Fatalf("live exit %d, replay exit %d: %s", code, replay, out)
 		}
-		if reads, early := s.codeOwnersReads(); !early || !slices.Equal(reads, []string{".github/CODEOWNERS", "CODEOWNERS", "docs/CODEOWNERS"}) {
+		if reads, early := s.readsOf("contents/"); !early || !slices.Equal(reads, []string{".github/CODEOWNERS", "CODEOWNERS", "docs/CODEOWNERS"}) {
 			t.Errorf("read CODEOWNERS at %v (before the first write: %v), want .github/, the root and docs/ before it", reads, early)
 		}
 		b, err := os.ReadFile(s.record)
@@ -821,7 +837,7 @@ func TestGithubStackStandInCodeOwners(t *testing.T) {
 			}
 			code, out, replay := runStackAgainst(t, s)
 			writes := slices.DeleteFunc(slices.Clone(s.requests), func(r string) bool { return strings.HasPrefix(r, "GET ") })
-			if reads, _ := s.codeOwnersReads(); code != 3 || replay != 3 || len(writes) != 0 || !slices.Equal(reads, tc.reads) {
+			if reads, _ := s.readsOf("contents/"); code != 3 || replay != 3 || len(writes) != 0 || !slices.Equal(reads, tc.reads) {
 				t.Fatalf("live exit %d, replay exit %d, writes %v, CODEOWNERS read at %v, want %v: %s", code, replay, writes, reads, tc.reads, out)
 			}
 			for _, name := range tc.names {
@@ -851,8 +867,65 @@ func TestGithubStackStandInCodeOwners(t *testing.T) {
 				s.rules = rules
 			}
 			code, out, replay := runStackAgainst(t, s)
-			if reads, early := s.codeOwnersReads(); code != 0 || replay != 0 || !early || !slices.Equal(reads, tc.reads) {
+			if reads, early := s.readsOf("contents/"); code != 0 || replay != 0 || !early || !slices.Equal(reads, tc.reads) {
 				t.Fatalf("live exit %d, replay exit %d, CODEOWNERS read at %v (before the first write: %v), want %v: %s", code, replay, reads, early, tc.reads, out)
+			}
+		})
+	}
+}
+
+// The bot's token must read current_user_can_bypass "never" on each ruleset that applies the route's
+// rules to main, before the run's first write: with a token that may bypass one, the plain pull
+// request's PUT .../merge would pass its rules, and the merge would not show they gated it. The
+// record keeps each read, an unreadable one with no value.
+func TestGithubStackStandInBypass(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		knob     func(*stackStandIn)
+		reads    []string
+		recorded string
+		names    []string
+	}{
+		{"a bot token that can always bypass the ruleset", func(s *stackStandIn) { s.bypass = map[int64]string{28951581: "always"} },
+			[]string{"28951581"}, "[{28951581 always}]", []string{`current_user_can_bypass "always" on ruleset 28951581`}},
+		{"a bot token that can bypass the ruleset through a pull request", func(s *stackStandIn) { s.bypass = map[int64]string{28951581: "pull_requests_only"} },
+			[]string{"28951581"}, "[{28951581 pull_requests_only}]", []string{`current_user_can_bypass "pull_requests_only" on ruleset 28951581`}},
+		{"a ruleset the bot's token cannot read", func(s *stackStandIn) { s.bypassStatus = http.StatusForbidden },
+			[]string{"28951581"}, "[{28951581 }]", []string{"ruleset 28951581", "HTTP 403"}},
+		{"a second ruleset, holding linear history, that the bot's token can always bypass", func(s *stackStandIn) {
+			rules := readFixture[map[string]any](s.t, "github-stack", "pass")["main_rules"].([]any)
+			stackValue(rules, 2).(map[string]any)["ruleset_id"] = 31000001
+			s.rules, s.bypass = rules, map[int64]string{31000001: "always"}
+		}, []string{"28951581", "31000001"}, "[{28951581 never} {31000001 always}]", []string{`current_user_can_bypass "always" on ruleset 31000001`}},
+	} {
+		t.Run(tc.name+" refuses the run before any write", func(t *testing.T) {
+			s := newStackStandIn(t)
+			tc.knob(s)
+			code, out, replay := runStackAgainst(t, s)
+			writes := slices.DeleteFunc(slices.Clone(s.requests), func(r string) bool { return strings.HasPrefix(r, "GET ") })
+			if reads, _ := s.readsOf("rulesets/"); code != 3 || replay != 3 || len(writes) != 0 || !slices.Equal(reads, tc.reads) {
+				t.Fatalf("live exit %d, replay exit %d, writes %v, rulesets read %v, want %v: %s", code, replay, writes, reads, tc.reads, out)
+			}
+			for _, name := range tc.names {
+				if !strings.Contains(out, name) {
+					t.Errorf("output does not name %q: %s", name, out)
+				}
+			}
+			b, err := os.ReadFile(s.record)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var record struct {
+				Bypass []struct {
+					RulesetID int64  `json:"ruleset_id"`
+					Value     string `json:"current_user_can_bypass"`
+				} `json:"ruleset_bypass"`
+			}
+			if err := json.Unmarshal(b, &record); err != nil {
+				t.Fatal(err)
+			}
+			if got := fmt.Sprint(record.Bypass); got != tc.recorded {
+				t.Errorf("the record keeps the bypass reads %s, want %s", got, tc.recorded)
 			}
 		})
 	}

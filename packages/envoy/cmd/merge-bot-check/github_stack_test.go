@@ -194,6 +194,29 @@ func TestGithubStackFromChangedPass(t *testing.T) {
 			checks := stackValue(r, "main_rules", 1, "parameters", "required_status_checks").([]any)
 			stackSet(r, append(checks, map[string]any{"context": "pr-title", "integration_id": 15368}), "main_rules", 1, "parameters", "required_status_checks")
 		}, nil, 0, nil},
+		{"the bot's token can always bypass the rules' ruleset", func(r map[string]any) {
+			stackSet(r, "always", "ruleset_bypass", 0, "current_user_can_bypass")
+		}, nil, 3, []string{`current_user_can_bypass "always" on ruleset 28951581`}},
+		{"the bot's token can bypass the rules' ruleset through a pull request", func(r map[string]any) {
+			stackSet(r, "pull_requests_only", "ruleset_bypass", 0, "current_user_can_bypass")
+		}, nil, 3, []string{`current_user_can_bypass "pull_requests_only" on ruleset 28951581`}},
+		{"a bypass read that GitHub answered with no value", func(r map[string]any) {
+			stackSet(r, "", "ruleset_bypass", 0, "current_user_can_bypass")
+		}, nil, 3, []string{`current_user_can_bypass "" on ruleset 28951581`}},
+		{"a record without the bypass read", func(r map[string]any) { delete(r, "ruleset_bypass") }, nil, 3, []string{"no read of current_user_can_bypass on ruleset 28951581"}},
+		{"a bypass read of a ruleset other than the rules'", func(r map[string]any) {
+			stackSet(r, 12331919, "ruleset_bypass", 0, "ruleset_id")
+		}, nil, 3, []string{"no read of current_user_can_bypass on ruleset 28951581"}},
+		{"linear history from a second ruleset whose bypass is unread", func(r map[string]any) {
+			stackSet(r, 31000001, "main_rules", 2, "ruleset_id")
+		}, nil, 3, []string{"no read of current_user_can_bypass on ruleset 31000001"}},
+		{"linear history from a second ruleset the bot's token cannot bypass", func(r map[string]any) {
+			stackSet(r, 31000001, "main_rules", 2, "ruleset_id")
+			stackSet(r, append(stackValue(r, "ruleset_bypass").([]any), map[string]any{"ruleset_id": 31000001, "current_user_can_bypass": "never"}), "ruleset_bypass")
+		}, nil, 0, nil},
+		{"a ruleset that applies none of the route's rules to main needs no bypass read", func(r map[string]any) {
+			stackSet(r, append(stackValue(r, "main_rules").([]any), map[string]any{"type": "deletion", "ruleset_id": 31000002}), "main_rules")
+		}, nil, 0, nil},
 		{"replayed with --layers 3", func(map[string]any) {}, []string{"--layers", "3"}, 1, []string{"record does not match --layers"}},
 		{"a record that names no repository", func(r map[string]any) { stackSet(r, "", "repo") }, nil, 3, []string{"names no repository"}},
 		{"the App's login unread", func(r map[string]any) { stackSet(r, nil, "app") }, nil, 3, []string{"the App's login is unread"}},
@@ -484,7 +507,7 @@ func TestGithubStackRecordedInputCanBeRecordedAgain(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, key := range []string{`"main_rules"`, `"allowed_merge_methods"`, `"app"`, `"group"`, `"author"`, `"staging"`, `"stack_open"`, `"negatives"`, `"failure_posts"`, `"reviews"`, `"moved_head_read"`, `"writes"`} {
+	for _, key := range []string{`"main_rules"`, `"allowed_merge_methods"`, `"ruleset_bypass"`, `"current_user_can_bypass": "never"`, `"app"`, `"group"`, `"author"`, `"staging"`, `"stack_open"`, `"negatives"`, `"failure_posts"`, `"reviews"`, `"moved_head_read"`, `"writes"`} {
 		if !bytes.Contains(b, []byte(key)) {
 			t.Errorf("recording lacks %s", key)
 		}
@@ -525,6 +548,11 @@ func TestGithubStackHelpDescribesEvidenceBeforeFlags(t *testing.T) {
 		if !strings.Contains(text[:flags], name) {
 			t.Errorf("help does not name %s before its flags: %s", name, text)
 		}
+	}
+	// An operator whose bot token may bypass main's rules gets UNKNOWN before any write, and must
+	// learn from the help which field decides it.
+	if !strings.Contains(text[:flags], "current_user_can_bypass") {
+		t.Errorf("help does not name current_user_can_bypass before its flags: %s", text)
 	}
 }
 
