@@ -2,6 +2,7 @@ package workflow
 
 import (
 	"cmp"
+	"fmt"
 	"slices"
 
 	"github.com/sjawhar/legion/daemon/internal/core"
@@ -158,8 +159,9 @@ func (o mergeOutcome) hold() string {
 
 // reviewRound is what the review round of t comes to at time at, row being its reviewer's: the
 // round of the task's own pull request, and for the task that works the issue's links the round of
-// each open linked pull request. A request for changes on any rejects the round; else a stuck one,
-// the own first, makes it stuck; else an open one keeps it open; else it is approved.
+// each open linked pull request that merges in the round, a draft not (mergesInRound). A request
+// for changes on any rejects the round; else a stuck one, the own first, makes it stuck; else an
+// open one keeps it open; else it is approved.
 func reviewRound(s State, t Task, row Row, at core.Time) round {
 	if standing(t) != Reviewing {
 		return round{}
@@ -175,7 +177,7 @@ func reviewRound(s State, t Task, row Row, at core.Time) round {
 	}
 	for i := range s.Linked {
 		other := s.Linked[i]
-		if other.State != PullRequestOpen {
+		if other.State != PullRequestOpen || !mergesInRound(other, false) {
 			continue
 		}
 		o := pullRound(at, row, other.Decision, &other, false)
@@ -189,6 +191,13 @@ func reviewRound(s State, t Task, row Row, at core.Time) round {
 		}
 	}
 	return r
+}
+
+// mergesInRound says whether pr merges in the review round of its task, the engine's rule
+// (workflow's mergesInRound, LEGION 2026-12-17 23:05Z): a linked draft does not, so it neither
+// blocks nor decides the round; the task's own pull request does, draft or not.
+func mergesInRound(pr PullRequest, own bool) bool {
+	return !pr.Draft || own
 }
 
 // worksLinks says whether t works the pull requests its issue links: the task whose line holds the
@@ -313,24 +322,30 @@ func reviewedConflictingHead(row Row, pr PullRequest) bool {
 
 // settleRound acts on what the review round of the task at ti comes to after its reviewer's
 // completion, row being the reviewer's row as the completion wrote it and before the round as the
-// completion found it; a move it makes tells ended and ends the reviewer's run (worked).
+// completion found it; a move it makes tells ended and ends the reviewer's run (worked). Every exit
+// that moves nothing asks for the round's obligation (openRound): a review round that answers
+// nothing is not silent (LEGION 2026-12-17 23:07Z, INFRA-3570).
 func (st *stepping) settleRound(ti int, row Row, before round, at core.Time, carried Handoff, ended Notice, worked StepRecord) {
 	t := st.s.Tasks[ti]
 	r := reviewRound(st.s, t, row, at)
 	switch r.outcome {
 	case roundRejected:
 		if !st.rejectedAttestation(t, row) {
+			st.tellRejection(t, row, r.other)
+			st.openRound(ti, worked)
 			return
 		}
 		st.returnWork(ti, 0, carried, r.body, ended, worked)
 	case roundApproved:
 		if !st.approveAttestation(t, row) {
+			st.openRound(ti, worked)
 			return
 		}
 		st.moveOn(ti, carried, ended, worked)
 	case roundStuck:
 		if r.cause == stuckMergeState {
 			st.tellStuckMergeState(t, row, r)
+			st.openRound(ti, worked)
 			return
 		}
 		stuck, has := st.s.PullRequest, st.s.PullRequest.State != ""
@@ -340,15 +355,18 @@ func (st *stepping) settleRound(ti int, row Row, before round, at core.Time, car
 		if r.cause == stuckUndecided && has {
 			if row.Decision.Deferred != (DeferredStuck{}) {
 				if deferredFor(row, stuck) {
+					st.openRound(ti, worked)
 					return
 				}
 				st.s.Rows = putRow(st.s.Rows, withoutDeferred(row))
 			}
 			if reviewedConflictingHead(row, stuck) && owedMergeForward(st.s, stuck, Reviewing) {
+				st.openRound(ti, worked)
 				return
 			}
 		}
 		if r.stuckAs(before) {
+			st.openRound(ti, worked)
 			return
 		}
 		topic := ""
@@ -357,7 +375,27 @@ func (st *stepping) settleRound(ti int, row Row, before round, at core.Time, car
 		}
 		st.emit(Effect{Kind: EffectNotice, Notice: Notice{To: st.s.Owner, Kind: NoticeReviewStuck, Task: t.ID, Place: t.At,
 			Summary: byCompletion, Why: r.reason, Topic: topic}})
+		st.openRound(ti, worked)
+	default:
+		st.openRound(ti, worked)
 	}
+}
+
+// openRound asks for the obligation of the review round of the task at ti that the reviewer's
+// completion, worked, left moving nothing: where the task runs, its step waits for nothing, and no
+// task is still owed for it, round names the reviewer's claim and run (Owe) and the words the
+// obligation's work point tells the reviewer (Message); it sends nothing at once. The composed route
+// keys the obligation on the issue, the task, the role and "round", the round effect's id its
+// episode; a later completion of the same open round asks again, and the route closes the open
+// episode answered on that report (LEGION 2026-12-17 23:07Z, INFRA-3570).
+func (st *stepping) openRound(ti int, worked StepRecord) {
+	t := st.s.Tasks[ti]
+	if t.State != TaskRunning || t.Wait != "" || slices.ContainsFunc(st.s.Owed, func(o Owed) bool { return o.Task == t.ID }) {
+		return
+	}
+	st.emit(Effect{Kind: EffectRound,
+		Owe:     Owe{Claim: worked.Claim, Role: Reviewer, Task: t.ID, Place: t.At, Phase: Reviewing, Entry: worked.Entry},
+		Message: Message{To: worked.Claim, Role: Reviewer, Body: roundWords(t.ID, t.At)}})
 }
 
 // approveAttestation records what the approval attests of the work the round's step reads, and says
@@ -398,14 +436,23 @@ func (st *stepping) approveAttestation(t Task, row Row) bool {
 	return true
 }
 
-// rejectedAttestation says whether a request for changes returns the work: a task that implements
-// its own work, or a step that attests nothing, returns as any other. Else the failure must name the
-// inputs it failed — evidence of this entry and join attempt, read at the head the decision was
-// given at and of the input's passed head — or, where the step attests one input alone and the
-// decision read a head that input's work is at, that input is recorded failed. A completion that
-// names no input of a step that attests several is refused before the round (rule 14c), so no
-// completion reaches the engine's ask to name them, which only the review event sends.
+// rejectedAttestation says whether a request for changes returns the work (LEGION's decisions of
+// 2026-12-17 22:48Z and 22:52Z, INFRA-3570). A task whose own pull request merged to main returns
+// nothing: no step changes it except to close it, and its own pull request alone decides that its
+// work is on main, so no rejection returns it, a linked pull request's included. A task that
+// implements its own work, or a step that attests nothing, returns as any other. Else the failure
+// must name the inputs it failed — evidence of this entry and join attempt, read at the head the
+// decision was given at and of the input's passed head — or, where the step attests one input alone
+// and the decision read a head that input's work is at, that input is recorded failed; where every
+// input it fails is on main by its own pull request the failure is main's (onMainFailure), and no
+// fail is written. A completion that names no input of a step that attests several is refused before
+// the round (rule 14c), so no completion reaches the engine's ask to name them, which only the
+// review event sends. It writes only evidence; what a rejection that returns nothing tells the
+// reviewer is rejectionTell's.
 func (st *stepping) rejectedAttestation(t Task, row Row) bool {
+	if onMainByOwnPullRequest(t) {
+		return false
+	}
 	if implements(t) {
 		return true
 	}
@@ -423,7 +470,7 @@ func (st *stepping) rejectedAttestation(t Task, row Row) bool {
 				return false
 			}
 		}
-		return true
+		return !onMainFailure(st.s, failed)
 	}
 	if len(inputs) != 1 || !decided {
 		return false
@@ -433,9 +480,95 @@ func (st *stepping) rejectedAttestation(t Task, row Row) bool {
 	if input.PassedHead == "" || !(head == input.PassedHead || t.JoinedHead == head && headOf(t.JoinedInputs, input.ID) == input.PassedHead) {
 		return false
 	}
+	if onMainFailure(st.s, []string{input.ID}) {
+		return false
+	}
 	st.s.Evidence = putAttestation(st.s.Evidence, Attestation{Task: input.ID, Attester: t.ID, Position: t.At, Entry: entry.Entry,
 		Attempt: t.JoinAttempt, SourceHead: input.PassedHead, ReadHead: head, Verdict: VerdictFail, Report: row.Record})
 	return true
+}
+
+// rejectionTell is what a rejection of t's round that returns nothing tells t's reviewer, other the
+// round's linked pull request (round.other, 0 for t's own): the kind of its told record, the tasks
+// the failure is main's for, and whether it tells at all. LEGION's decisions of 2026-12-17 22:48Z
+// ((i)(b), (iii), (iv)) and 22:52Z: t's own pull request merged to main, or every task the rejection
+// fails is on main by its own pull request, tells that the failure is main's; a linked pull request's
+// rejection where t's own row holds no decision tells that it names no task; anything else tells
+// nothing.
+func rejectionTell(s State, t Task, row Row, other int) (string, []string, bool) {
+	if onMainByOwnPullRequest(t) {
+		return ToldFailureOnMain, []string{t.ID}, true
+	}
+	if implements(t) {
+		return "", nil, false
+	}
+	inputs := attestedInputs(s, t, t.At)
+	if len(inputs) == 0 {
+		return "", nil, false
+	}
+	entry, _ := entryRun(s.Runs, t.ID, rolePlace(t, Reviewer), Reviewer)
+	decided := decisionHeld(row.Decision)
+	failed := failedInputs(s, t, t.At, entry.Entry)
+	switch {
+	case len(failed) > 0 && decided:
+		if onMainFailure(s, failed) {
+			return ToldFailureOnMain, failed, true
+		}
+		return "", nil, false
+	case !decided && other > 0:
+		return ToldLinkedUndecided, nil, true
+	case len(inputs) == 1 && decided && onMainFailure(s, inputs):
+		return ToldFailureOnMain, inputs, true
+	}
+	return "", nil, false
+}
+
+// tellRejection tells t's reviewer once what rejectionTell says of a rejection of t's round that
+// returns nothing (tellReviewerOnce).
+func (st *stepping) tellRejection(t Task, row Row, other int) {
+	kind, failed, tells := rejectionTell(st.s, t, row, other)
+	if !tells {
+		return
+	}
+	st.tellReviewerOnce(t, row, other, kind, func(pull, head string) string {
+		if kind == ToldLinkedUndecided {
+			return linkedUndecidedWords(pull, head, t.ID)
+		}
+		return failureOnMainWords(pull, head, t.ID, failed)
+	})
+}
+
+// tellReviewerOnce tells t's reviewer once what words says of the rejected pull request and head
+// (rejectedPull): the told record of kind is keyed on the issue, its generation, t, the entry of t's
+// reviewer run, t's join attempt, the pull request and the head, and a second rejection with the same
+// key tells nothing. The role message goes where tellStuckMergeState's does: to the reviewer's claim,
+// where the issue's key is an issue key.
+func (st *stepping) tellReviewerOnce(t Task, row Row, other int, kind string, words func(pull, head string) string) {
+	pull, head := rejectedPull(st.s, t, row, other)
+	entry, _ := entryRun(st.s.Runs, t.ID, rolePlace(t, Reviewer), Reviewer)
+	told := Told{Kind: kind, Key: fmt.Sprintf("%s:%d:%s:%d:%d:%s:%s", st.s.Issue, st.s.Generation, t.ID, entry.Entry, t.JoinAttempt, pull, head)}
+	if slices.Contains(st.s.Told, told) {
+		return
+	}
+	st.s.Told = putTold(st.s.Told, told)
+	if reviewer := reviewerClaim(st.s, t); reviewer != "" && isIssueKey(st.s.Issue) {
+		st.emit(Effect{Kind: EffectRoleMessage, Message: Message{To: reviewer, Role: Reviewer, Body: words(pull, head)}})
+	}
+}
+
+// rejectedPull is the pull request a rejected round names and the head of the decision that rejected
+// it: the linked pull request at other (round.other, from 1), at its own decision's head, else at its
+// head; or, where other is 0, t's own, at the head of the reviewer row's decision.
+func rejectedPull(s State, t Task, row Row, other int) (string, string) {
+	if other > 0 {
+		pr := s.Linked[other-1]
+		head := pr.Decision.Head
+		if head == "" {
+			head = pr.Head
+		}
+		return prName(pr.Repo, pr.Number), head
+	}
+	return fmt.Sprintf("task %s's pull request", t.ID), row.Decision.Head
 }
 
 // deferredFor says whether the stuck notice row's decision defers is of pr as it stands and of the

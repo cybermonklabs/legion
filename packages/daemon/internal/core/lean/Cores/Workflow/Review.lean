@@ -192,6 +192,10 @@ def pullRound («at» : Core.Time) (row : Row) (d : ReviewDecision) (pr : Option
                                     reason := setAsideWords d.head pr }
   return default
 
+/-- `workflow.mergesInRound`, the engine's rule (`workflow/review.go`, `mergesInRound`): a linked draft merges in no
+round, and the task's own pull request merges in its round, draft or not (LEGION, 2026-12-17 23:05Z). -/
+def mergesInRound (pr : PullRequest) (own : Bool) : Bool := !pr.draft || own
+
 def reviewRound (s : State) (t : Task) (row : Row) («at» : Core.Time) : Round := Id.run do
   if standing t != Reviewing then
     return default
@@ -203,7 +207,7 @@ def reviewRound (s : State) (t : Task) (row : Row) («at» : Core.Time) : Round 
     return r
   let mut i := 0
   for other in s.linked do
-    if other.state != PullRequestOpen then
+    if other.state != PullRequestOpen || !mergesInRound other false then
       i := i + 1
       continue
     let o := { pullRound «at» row other.decision (some other) false with other := i + 1 }
@@ -383,7 +387,48 @@ def approveAttestation (st : Stepping) (t : Task) (row : Row) : Bool × Stepping
     st := { st with s.evidence := putAttestation st.s.evidence a }
   return (true, st)
 
+/-- The pull request a rejected round names and the head of the decision that rejected it: the linked pull request at
+`other` (`Round.other`, from 1), at its own decision's head, else at its head; or, where `other` is 0, `t`'s own, at the
+head of the reviewer row's decision. -/
+def rejectedPull (s : State) (t : Task) (row : Row) (other : Nat) : String × String :=
+  if other > 0 then
+    let pr := s.linked.getD (other - 1) default
+    (prName pr.repo pr.number, if pr.decision.head != "" then pr.decision.head else pr.head)
+  else (s!"task {t.id}'s pull request", row.decision.head)
+
+/-- Tells `t`'s reviewer once what `words` says of the rejected pull request and head (`rejectedPull`): the told record
+of `kind` is keyed on the issue, its generation, `t`, the entry of `t`'s reviewer run, `t`'s join attempt, the pull
+request and the head, and a second rejection with the same key tells nothing. The role message goes where
+`tellStuckMergeState`'s does: to the reviewer's claim, where the issue's key is an issue key. -/
+def tellReviewerOnce (st : Stepping) (t : Task) (row : Row) (other : Nat) (kind : String)
+    (words : String → String → String) : Stepping := Id.run do
+  let (pull, head) := rejectedPull st.s t row other
+  let (entry, _) := entryRun st.s.runs t.id (rolePlace t Reviewer) Reviewer
+  let told : Told := { kind, key := s!"{st.s.issue}:{st.s.generation}:{t.id}:{entry.entry}:{t.joinAttempt}:{pull}:{head}" }
+  if st.s.told.contains told then
+    return st
+  let mut st := { st with s.told := putTold st.s.told told }
+  let reviewer := reviewerClaim st.s t
+  if reviewer != "" && isIssueKey st.s.issue then
+    st := (emit st { (default : Effect) with
+      kind := EffectRoleMessage
+      message := { «to» := reviewer, role := Reviewer, body := words pull head } }).2
+  return st
+
+/-- Go's `rejectedAttestation`: whether the rejection of `t`'s round returns work. LEGION's decisions of 2026-12-17
+22:48Z and 22:52Z (INFRA-3570):
+
+- `t`'s own pull request merged to main: no step changes `t` except to close it, and its own pull request alone decides
+  that its work is on main, so no rejection returns it, a linked pull request's included.
+- A task that implements is failed by the rejection, and returns.
+- A task that implements nothing fails its inputs, never itself: the inputs its evidence of this entry and join
+  attempt failed at the decision's head, or the one input it attests. Where every one is on main the failure is main's
+  (`onMainFailure`), and no fail is written.
+
+It writes only evidence; what a rejection that returns nothing tells the reviewer is `rejectionTell`. -/
 def rejectedAttestation (st : Stepping) (t : Task) (row : Row) : Bool × Stepping := Id.run do
+  if onMainByOwnPullRequest t then
+    return (false, st)
   if implements t then
     return (true, st)
   let inputs := attestedInputs st.s t t.«at»
@@ -398,7 +443,7 @@ def rejectedAttestation (st : Stepping) (t : Task) (row : Row) : Bool × Steppin
       let (input, _) := taskOf st.s.tasks id
       if a.readHead != row.decision.head || a.sourceHead != input.passedHead then
         return (false, st)
-    return (true, st)
+    return (!onMainFailure st.s failed, st)
   if inputs.length != 1 || !decided then
     return (false, st)
   let (input, _) := taskOf st.s.tasks (inputs.headD "")
@@ -406,9 +451,44 @@ def rejectedAttestation (st : Stepping) (t : Task) (row : Row) : Bool × Steppin
   if input.passedHead == "" ||
       !(head == input.passedHead || t.joinedHead == head && headOf t.joinedInputs input.id == input.passedHead) then
     return (false, st)
+  if onMainFailure st.s [input.id] then
+    return (false, st)
   let failedAt : Attestation := { task := input.id, attester := t.id, position := t.«at», entry := entry.entry,
                                   attempt := t.joinAttempt, sourceHead := input.passedHead, readHead := head,
                                   verdict := VerdictFail, report := row.record }
   return (true, { st with s.evidence := putAttestation st.s.evidence failedAt })
+
+/-- What a rejection of `t`'s round that returns nothing tells `t`'s reviewer, `other` the round's linked pull request
+(`Round.other`, 0 for `t`'s own): the kind of its told record and the tasks the failure is main's for. LEGION's decisions
+of 2026-12-17 22:48Z ((i)(b), (iii), (iv)) and 22:52Z: `t`'s own pull request merged to main, or every task the
+rejection fails is on main by its own pull request, tells that the failure is main's; a linked pull request's
+rejection where `t`'s own row holds no decision tells that it names no task; anything else tells nothing. -/
+def rejectionTell (s : State) (t : Task) (row : Row) (other : Nat) : Option (String × List String) := Id.run do
+  if onMainByOwnPullRequest t then
+    return some (ToldFailureOnMain, [t.id])
+  if implements t then
+    return none
+  let inputs := attestedInputs s t t.«at»
+  if inputs.length == 0 then
+    return none
+  let (entry, _) := entryRun s.runs t.id (rolePlace t Reviewer) Reviewer
+  let decided := decisionHeld row.decision
+  let failed := failedInputs s t t.«at» entry.entry
+  if failed.length > 0 && decided then
+    return if onMainFailure s failed then some (ToldFailureOnMain, failed) else none
+  if !decided && other > 0 then
+    return some (ToldLinkedUndecided, [])
+  if inputs.length == 1 && decided && onMainFailure s inputs then
+    return some (ToldFailureOnMain, inputs)
+  return none
+
+/-- Go's `tellRejection`: a rejection of `t`'s round that returns nothing tells `t`'s reviewer once what
+`rejectionTell` says (`tellReviewerOnce`). -/
+def tellRejection (st : Stepping) (t : Task) (row : Row) (other : Nat) : Stepping :=
+  match rejectionTell st.s t row other with
+  | some (kind, failed) =>
+    tellReviewerOnce st t row other kind fun pull head =>
+      if kind == ToldLinkedUndecided then linkedUndecidedWords pull head t.id else failureOnMainWords pull head t.id failed
+  | none => st
 
 end Workflow

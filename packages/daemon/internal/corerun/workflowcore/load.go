@@ -397,8 +397,10 @@ func (c Core) evidence(ctx context.Context, tx pgx.Tx, issue record.Issue) ([]wo
 	return evidence, nil
 }
 
-// toldKinds are the kinds of what the attestation tells once, each a source of processed_events.
-var toldKinds = []string{workflow.ToldInputHead}
+// toldKinds are the kinds of what the attestation tells once, each a source of processed_events: an
+// input's head told to the tasks that need it, and a rejection that returns nothing told to the
+// reviewer (workflow's tellRejection).
+var toldKinds = []string{workflow.ToldInputHead, workflow.ToldFailureOnMain, workflow.ToldLinkedUndecided}
 
 // told is each mark of what the attestation told on the issue's generation, by kind and key.
 func told(ctx context.Context, tx pgx.Tx, issue record.Issue) ([]workflow.Told, error) {
@@ -642,13 +644,13 @@ func (c Core) pullRequestRow(ctx context.Context, tx pgx.Tx, issue string, store
 	return pr, err
 }
 
-// pullRequestOf is pr as the core reads it: its state and head, its name, task and branch, the
-// working copy a task names for it, whether it merged into another issue's branch, its merge
-// forward, its pushes, GitHub's last reads of its merge state with the evidence beside them, the
-// check runs on its head, and the review decision it holds of its own.
+// pullRequestOf is pr as the core reads it: its state, head and draft flag, its name, task and
+// branch, the working copy a task names for it, whether it merged into another issue's branch, its
+// merge forward, its pushes, GitHub's last reads of its merge state with the evidence beside them,
+// the check runs on its head, and the review decision it holds of its own.
 func (c Core) pullRequestOf(issue record.Issue, pr record.PullRequest) workflow.PullRequest {
-	read := workflow.PullRequest{State: string(pr.State), Head: pr.HeadSHA, Repo: pr.Repo, Number: int64(pr.Number), Task: pr.Task,
-		Branch: pr.Branch, MergedIntoIssueBase: pr.MergedIntoIssueBase, WorkingCopy: c.flow.WorkingCopyArg(issue, pr.Branch),
+	read := workflow.PullRequest{State: string(pr.State), Head: pr.HeadSHA, Draft: pr.Draft, Repo: pr.Repo, Number: int64(pr.Number),
+		Task: pr.Task, Branch: pr.Branch, MergedIntoIssueBase: pr.MergedIntoIssueBase, WorkingCopy: c.flow.WorkingCopyArg(issue, pr.Branch),
 		MergeForward: mergeForwardOf(pr.MergeForward), MergeState: string(pr.MergeState), Mergeability: string(pr.Mergeability),
 		HeadChecks: string(pr.HeadChecks), Checks: c.flow.HeadChecks(pr), NullMergeableReads: int64(pr.NullMergeableReads),
 		NullMergeableSince: TimeOf(pr.NullMergeableSince), StateReadAt: TimeOf(pr.StateReadAt), EvidenceReadAt: TimeOf(pr.EvidenceReadAt),

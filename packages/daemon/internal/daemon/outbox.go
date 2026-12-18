@@ -4236,28 +4236,6 @@ func (r *outbox) waitForMarkedMergerStart(ctx context.Context, row record.Outbox
 	return nil
 }
 
-// owedRowDropped tells the workflow core that the outbox is done with the start payload carries for
-// it (record.SuperviseRequest.OwedEffect, an owe_task's or owe_entry's effect), where the row
-// finishes without acting before it reaches a claim: of an earlier generation, a phase or an entry
-// its role has left, an issue out of the workflow, a stopped task's role, a lingering tree, a stale
-// wait-time, or an issue that left while its claim was stored. Such a start is no longer live, but
-// the core still owes it until the outbox reports it (the core's queue: an owe leaves by delivery,
-// a report or a withdrawal), and a later start of the same task at that place, role and claim (a
-// re-admission's start of a mid-phase member, admit's startMidPhaseMembers) would be answered
-// "already owed" and lost (INFRA-3570 S2). The core has one event by which the outbox closes an owe,
-// delivered, so it is the one sent; a row that reached its claim reports delivery only where the
-// claim has the task (supervise's own report), and none of these rows did. A row that carries no
-// owed effect tells the core nothing.
-func (r *outbox) owedRowDropped(ctx context.Context, issue string, payload record.SuperviseRequest) error {
-	if payload.OwedEffect == 0 || r.owedDelivered == nil {
-		return nil
-	}
-	if err := r.owedDelivered(ctx, issue, core.EffectID(payload.OwedEffect), r.now()); err != nil {
-		return fmt.Errorf("tell the workflow core that the outbox is done with the start of %s's %s it owed: %w", issue, payload.Role, err)
-	}
-	return nil
-}
-
 // awaitFirstMessageTurn holds a first-message start's row (record.SuperviseRequest.FirstMessage),
 // once the start ran, until its message starts a turn of the claim, c's turn after the row was
 // made: until then the claim's starts that carry a phase or a task wait behind the row (store's
@@ -4279,6 +4257,28 @@ func (r *outbox) awaitFirstMessageTurn(row record.OutboxRow, issue string, token
 	r.log.Info("first-message start released: its message's keep has ended and no turn started from it, so the claim's later starts run",
 		"row", row.ID, "issue", issue, "claim", string(token), "state", string(c.State), "queuedAt", row.CreatedAt.UTC(),
 		"bound", firstMessageKeepBound.String())
+	return nil
+}
+
+// owedRowDropped tells the workflow core that the outbox is done with the start payload carries for
+// it (record.SuperviseRequest.OwedEffect, an owe_task's or owe_entry's effect), where the row
+// finishes without acting before it reaches a claim: of an earlier generation, a phase or an entry
+// its role has left, an issue out of the workflow, a stopped task's role, a lingering tree, a stale
+// wait-time, or an issue that left while its claim was stored. Such a start is no longer live, but
+// the core still owes it until the outbox reports it (the core's queue: an owe leaves by delivery,
+// a report or a withdrawal), and a later start of the same task at that place, role and claim (a
+// re-admission's start of a mid-phase member, admit's startMidPhaseMembers) would be answered
+// "already owed" and lost (INFRA-3570 S2). The core has one event by which the outbox closes an owe,
+// delivered, so it is the one sent; a row that reached its claim reports delivery only where the
+// claim has the task (supervise's own report), and none of these rows did. A row that carries no
+// owed effect tells the core nothing.
+func (r *outbox) owedRowDropped(ctx context.Context, issue string, payload record.SuperviseRequest) error {
+	if payload.OwedEffect == 0 || r.owedDelivered == nil {
+		return nil
+	}
+	if err := r.owedDelivered(ctx, issue, core.EffectID(payload.OwedEffect), r.now()); err != nil {
+		return fmt.Errorf("tell the workflow core that the outbox is done with the start of %s's %s it owed: %w", issue, payload.Role, err)
+	}
 	return nil
 }
 

@@ -184,7 +184,8 @@ def passedFrom (X : Stepping) (k : Nat) : Stepping :=
 def settleBody (settled : State) (t : Task) (st : Stepping) : Id (ForInStep Stepping) := do
   let (ti, _) := taskIndex st.s.tasks t.id
   let (_, ready) := joinInputs settled.tasks t
-  if !implements t && ready && (t.state == TaskPassed || t.state == TaskRunning && t.wait == "" && !t.joinBlocked) &&
+  if !implements t && !onMainByOwnPullRequest t && ready &&
+      (t.state == TaskPassed || t.state == TaskRunning && t.wait == "" && !t.joinBlocked) &&
       !joinedCurrent settled.tasks t then
     return .yield (rejoinAttester st ti)
   let (step, ok) := stepAt t t.«at»
@@ -194,9 +195,10 @@ def settleBody (settled : State) (t : Task) (st : Stepping) : Id (ForInStep Step
   if row.completed == 0 && (row.decision.state != DecisionApproved || row.decision.person) then
     return .yield st
   let rejected := row.verdict == VerdictFail || row.decision.state == DecisionChangesRequested
-  if !implements t && (rejected || !joinedCurrent settled.tasks t) then
+  if !implements t && !onMainByOwnPullRequest t && (rejected || !joinedCurrent settled.tasks t) then
     return .yield (rejoinAttester st ti)
-  if step.phase == Reviewing && !(row.decision.state == DecisionApproved && row.decision.head == t.pullHead) then
+  if step.phase == Reviewing && !onMainByOwnPullRequest t &&
+      !(row.decision.state == DecisionApproved && row.decision.head == t.pullHead) then
     return .yield st
   let (word, writer) := handoffOf step.phase
   let word := if writer != row.role then "" else word
@@ -242,15 +244,18 @@ def WorkStandsDoc (s : State) (t : Task) : Prop :=
 def WorkRejected (s : State) (t : Task) : Prop :=
   (stepRow s t).verdict = VerdictFail ∨ (stepRow s t).decision.state = DecisionChangesRequested
 
-/-- doc.go lines 659-660: at reviewing only on an approval of its pull request's head. -/
+/-- doc.go lines 659-660: at reviewing only on an approval of its pull request's head, unless the task's own pull
+request merged to main (LEGION 2026-12-17 22:52Z, INFRA-3570: such a task stands as on main and its gate opens on its
+own merge). -/
 def ReviewLets (s : State) (t : Task) : Prop :=
-  (stepAt t t.«at»).1.phase = Reviewing →
+  (stepAt t t.«at»).1.phase = Reviewing → onMainByOwnPullRequest t = false →
     (stepRow s t).decision.state = DecisionApproved ∧ (stepRow s t).decision.head = t.pullHead
 
-/-- doc.go lines 654-657: a task that implements nothing, its join ready and no longer current, passed or running
+/-- doc.go lines 654-657: a task that implements nothing and whose own pull request did not merge to main (LEGION
+2026-12-17 22:52Z: a stale join does not rejoin a merged task), its join ready and no longer current, passed or running
 with no wait and an unblocked join. -/
 def RejoinsIdle (s : State) (t : Task) : Prop :=
-  implements t = false ∧ JoinReady s t ∧ joinedCurrent s.tasks t = false ∧
+  implements t = false ∧ onMainByOwnPullRequest t = false ∧ JoinReady s t ∧ joinedCurrent s.tasks t = false ∧
     (t.state = TaskPassed ∨ t.state = TaskRunning ∧ t.wait = "" ∧ t.joinBlocked = false)
 
 /-- doc.go lines 652-653 and 657-658: a task running and waiting for attestation at a place of its line whose work
@@ -258,14 +263,18 @@ stands, its join ready. -/
 def WaitsSettled (s : State) (t : Task) : Prop :=
   t.state = TaskRunning ∧ t.wait = WaitAttestation ∧ JoinReady s t ∧ (stepAt t t.«at»).2 = true ∧ WorkStandsDoc s t
 
-/-- doc.go lines 657-658: such a task that implements nothing, its work failed or requested changes or its join no
-longer current. -/
+/-- doc.go lines 657-658: such a task that implements nothing and whose own pull request did not merge to main (LEGION
+2026-12-17 22:52Z), its work failed or requested changes or its join no longer current. -/
 def RejoinsWaiting (s : State) (t : Task) : Prop :=
-  implements t = false ∧ WaitsSettled s t ∧ (WorkRejected s t ∨ joinedCurrent s.tasks t = false)
+  implements t = false ∧ onMainByOwnPullRequest t = false ∧ WaitsSettled s t ∧
+    (WorkRejected s t ∨ joinedCurrent s.tasks t = false)
 
-/-- doc.go lines 658-660: any other such task, at reviewing only on an approval of its pull request's head. -/
+/-- doc.go lines 658-660: any other such task, at reviewing only on an approval of its pull request's head unless its
+own pull request merged to main. -/
 def MovesOn (s : State) (t : Task) : Prop :=
-  WaitsSettled s t ∧ ¬ (implements t = false ∧ (WorkRejected s t ∨ joinedCurrent s.tasks t = false)) ∧ ReviewLets s t
+  WaitsSettled s t ∧
+    ¬ (implements t = false ∧ onMainByOwnPullRequest t = false ∧ (WorkRejected s t ∨ joinedCurrent s.tasks t = false)) ∧
+    ReviewLets s t
 
 instance (s : State) (t : Task) : Decidable (JoinReady s t) := by unfold JoinReady; infer_instance
 instance (s : State) (t : Task) : Decidable (WorkStands s t) := by unfold WorkStands; infer_instance

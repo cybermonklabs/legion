@@ -6,7 +6,8 @@ import Cores.Workflow.Proofs
 Three faulted steps, each `Workflow.step` except on one valid report of an attesting plan, which they take (the key
 spent, `movedAt` the time) and then answer by moving every task one place on, emitting nothing:
 
-- `stillMoves`: an implementer's completion that no pull request lets move (clause 19);
+- `stillMoves`: a tester's report with no verdict (clause 19; an implementer's completion that no pull request lets
+  move is refused HANDOFF_NO_PULL_REQUEST since LEGION's decision of 2026-12-17 23:07Z, so it is no longer still);
 - `stuckMoves`: a reviewer's approval of other code, a stuck round (clause 20);
 - `deferMoves`: a reviewer's completion at the head GitHub reports conflicting, a deferred technical read
   (clause 21).
@@ -26,12 +27,12 @@ def moved (s : State) (r : Report) : State × List Effect :=
       applied := putApplied s.applied { key := r.key, report := r.body }, movedAt := 200,
       tasks := s.tasks.map fun u => { u with «at» := u.«at» + 1 } }, [])
 
-def stillPlan : State := { at_ 2 with attests := true, pullRequest := default }
+def stillPlan : State := { at_ 3 with attests := true }
 def stuckPlan : State := { reviewing { approved with head := "h1" } with attests := true }
 def deferPlan : State := { conflicting with attests := true }
 
 def stillMoves (s : State) (e : Event) : State × List Effect :=
-  if s = stillPlan ∧ e = NewReport 200 implementer then moved s implementer else step s e
+  if s = stillPlan ∧ e = NewReport 200 (tester "") then moved s (tester "") else step s e
 def stuckMoves (s : State) (e : Event) : State × List Effect :=
   if s = stuckPlan ∧ e = NewReport 200 reviewer then moved s reviewer else step s e
 def deferMoves (s : State) (e : Event) : State × List Effect :=
@@ -47,12 +48,12 @@ theorem getD_at_of_noTaskMoves {a b : List Task} (h : NoTaskMoves a b) (i : Nat)
 /-- The cases: valid reports of each clause on a plan whose one task's id is distinct; `moved` moves its task on,
 leaves it running and not waiting, and emits nothing. -/
 theorem cases :
-    (Valid stillPlan implementer ∧ ¬ LateReviewed stillPlan implementer ∧ StillAttest stillPlan 200 implementer ∧
+    (Valid stillPlan (tester "") ∧ ¬ LateReviewed stillPlan (tester "") ∧ StillAttest stillPlan 200 (tester "") ∧
       (stillPlan.tasks.map (·.id)).Nodup ∧
-      ((moved stillPlan implementer).1.tasks.getD 0 default).«at» = (stillPlan.tasks.getD 0 default).«at» + 1 ∧
+      ((moved stillPlan (tester "")).1.tasks.getD 0 default).«at» = (stillPlan.tasks.getD 0 default).«at» + 1 ∧
       (stillPlan.tasks.getD 0 default).«at» + 1 ≠ (stillPlan.tasks.getD 0 default).«at» ∧
-      ((moved stillPlan implementer).1.tasks.getD 0 default).state ≠ TaskDone ∧
-      ((moved stillPlan implementer).1.tasks.getD 0 default).wait ≠ WaitAttestation) ∧
+      ((moved stillPlan (tester "")).1.tasks.getD 0 default).state ≠ TaskDone ∧
+      ((moved stillPlan (tester "")).1.tasks.getD 0 default).wait ≠ WaitAttestation) ∧
     (Valid stuckPlan reviewer ∧ ¬ LateReviewed stuckPlan reviewer ∧ Case.stands stuckPlan reviewer = Reviewing ∧
       (reviewRound (takenSt stuckPlan 200 reviewer).s (reviewTask stuckPlan 200 reviewer)
         (completedRow stuckPlan 200 reviewer) 200).outcome = .roundStuck ∧
@@ -92,9 +93,9 @@ theorem refutes_still : ¬ ValidReportAdvances stillMoves := by
   intro h
   obtain ⟨⟨hv, hnl, hs, hN, hat, hne, hst, hw⟩, -, -⟩ := cases
   obtain ⟨-, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, h19, -⟩ :=
-    h.at stillPlan 200 implementer
+    h.at stillPlan 200 (tester "")
   obtain ⟨pre, -, -, -, -, -, hNT, -, hSF⟩ := h19 hv rfl hnl hs
-  have hout : stillMoves stillPlan (NewReport 200 implementer) = moved stillPlan implementer := by
+  have hout : stillMoves stillPlan (NewReport 200 (tester "")) = moved stillPlan (tester "") := by
     simp only [stillMoves, and_self, ↓reduceIte]
   rw [hout] at hSF
   exact moved_breaks hNT (hSF hN) hat hne hst hw

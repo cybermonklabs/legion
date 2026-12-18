@@ -1,3 +1,5 @@
+//go:build leancopy
+
 package leancopy_test
 
 import (
@@ -28,11 +30,20 @@ const (
 	stepSeedCount        = 1024
 )
 
+// requireLean stops a test that compares with the Lean copy where no copy is linked. This file
+// builds only with the tag leancopy, so an untagged binary holds no such test and reports none;
+// where the run expects the copy (leanlink.Expected: the tag, or entry-test.sh's
+// LEGION_LEAN_EXPECTED) and none is linked, the binary was built without cgo or without its entry's
+// archive, and the test fails rather than report a comparison it never ran.
 func requireLean(tb testing.TB) {
 	tb.Helper()
-	if !leanlink.Available {
-		tb.Skip("built without the tags leancopy and cgo: no Lean copy is linked")
+	if leanlink.Available {
+		return
 	}
+	if leanlink.Expected() {
+		tb.Fatal("no Lean copy is linked, though this run expects one (the tag leancopy or LEGION_LEAN_EXPECTED): build with the tags leancopy and cgo and the entry's archive, as cores.bzl's entry tests do")
+	}
+	tb.Skip("built without the tags leancopy and cgo: no Lean copy is linked")
 }
 
 // goCore is the Go side of a comparison: workflow.Step and workflow.Recorded, or a planted fault
@@ -1221,6 +1232,10 @@ func (g *stepGen) linked() {
 			pr.Decision = workflow.ReviewDecision{State: workflow.DecisionApproved, Head: head}
 			g.holdingMergeState(&pr)
 		}
+		// The second linked pull request of a seed is a draft where open, so the comparison holds both
+		// sides to the round's rule for a linked draft without drawing again from r (a draw here moves
+		// every later value of the seed).
+		pr.Draft = pr.State == workflow.PullRequestOpen && i == 1
 		g.s.Linked = append(g.s.Linked, pr)
 	}
 }
@@ -2962,6 +2977,11 @@ func stepCases() []stepCase {
 	linkedRejects := caseReviewing(workflow.ReviewDecision{State: workflow.DecisionApproved, Head: "h2"}, reviewPull, false)
 	linkedRejects.Linked = []workflow.PullRequest{{State: workflow.PullRequestOpen, Head: "l1", Repo: "o/r", Number: 9,
 		Decision: workflow.ReviewDecision{State: workflow.DecisionChangesRequested, Head: "l1", Body: "fix the linked one"}}}
+	// The same linked request for changes on a draft: the round leaves the draft out (mergesInRound),
+	// so the approval of the own pull request moves the task on to its retro.
+	draftRejects := caseReviewing(workflow.ReviewDecision{State: workflow.DecisionApproved, Head: "h2"}, reviewPull, false)
+	draftRejects.Linked = []workflow.PullRequest{{State: workflow.PullRequestOpen, Head: "l1", Repo: "o/r", Number: 9, Draft: true,
+		Decision: workflow.ReviewDecision{State: workflow.DecisionChangesRequested, Head: "l1", Body: "fix the linked one"}}}
 
 	conflicting := caseReviewing(workflow.ReviewDecision{}, workflow.PullRequest{State: workflow.PullRequestOpen, Head: "h2", Repo: genRepo,
 		Number: 42, ConflictingHead: "h2"}, false)
@@ -3163,14 +3183,29 @@ func stepCases() []stepCase {
 			},
 		},
 		{
+			name:   "review_linked_draft_left_out",
+			start:  draftRejects,
+			events: []workflow.Event{workflow.NewReport(200, caseReviewer())},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				wantKinds(t, "the round a linked draft's request for changes is left out of", effects[0], workflow.EffectOweTask,
+					workflow.EffectOpen, workflow.EffectNotice, workflow.EffectEndStep)
+				if s, owed := states[0], effects[0][0].Owe; owed.Place != 5 || owed.MovedBack || s.Tasks[0].At != 5 ||
+					s.Tasks[0].Pass != draftRejects.Tasks[0].Pass {
+					t.Fatalf("the round with a linked draft owed %+v and left a at %d, Pass %d; want the retro owed at place 5, not moved back, Pass unchanged",
+						owed, s.Tasks[0].At, s.Tasks[0].Pass)
+				}
+			},
+		},
+		{
 			name:   "techread_defers_stuck_notice",
 			start:  conflicting,
 			events: []workflow.Event{workflow.NewReport(200, caseReviewer())},
 			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
-				wantKinds(t, "the undecided completion at the conflicting head", effects[0], workflow.EffectClose, workflow.EffectReadMergeState)
+				wantKinds(t, "the undecided completion at the conflicting head", effects[0], workflow.EffectClose, workflow.EffectRound,
+					workflow.EffectReadMergeState)
 				want := workflow.DeferredStuck{Repo: genRepo, Number: 42, Head: "h2", Record: "rec-review", Version: 1}
-				if got := states[0].Rows[3].Decision.Deferred; got != want || effects[0][1].Read != (workflow.PullRequestKey{Repo: genRepo, Number: 42}) {
-					t.Fatalf("the completion deferred %+v and read %+v; want %+v and %s#42", got, effects[0][1].Read, want, genRepo)
+				if got := states[0].Rows[3].Decision.Deferred; got != want || effects[0][2].Read != (workflow.PullRequestKey{Repo: genRepo, Number: 42}) {
+					t.Fatalf("the completion deferred %+v and read %+v; want %+v and %s#42", got, effects[0][2].Read, want, genRepo)
 				}
 			},
 		},

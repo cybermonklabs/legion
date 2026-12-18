@@ -1,5 +1,6 @@
 import Cores.Workflow.Stepping
 import Cores.Workflow.GoText
+import Cores.Workflow.Held
 
 /-!
 # `Workflow` attestation: `internal/core/workflow/attest.go` and `words_attest.go`
@@ -28,6 +29,10 @@ def EffectReadInputs : EffectKind := "read_attestations"
 def EffectJoin : EffectKind := "join"
 
 def ToldInputHead : String := "attestation-input-told"
+/-- The kind of the told record of a review whose failure is main's (`Review.lean`, `rejectionReturnsWork`). -/
+def ToldFailureOnMain : String := "attestation-failure-on-main"
+/-- The kind of the told record of a linked pull request's rejection that no own decision names a task for. -/
+def ToldLinkedUndecided : String := "linked-rejection-undecided"
 
 def MergeForward.asked (m : MergeForward) : String :=
   if m.role == "" then Implementer else m.role
@@ -246,6 +251,24 @@ def onMainWords (task : String) (failed : List String) : String :=
   s!"task {task} fails only implementation inputs {fmtStrings failed}, and the own pull request of each is merged, so its work is already on main: " ++
     "the failure is main's, and no return can take that work back. Pass this step, and tell the architect what fails on main. Nothing was recorded."
 
+/-- The words of a refused failure that would send back `task`, whose own pull request merged to main (`ownOnMainFailure`,
+LEGION 2026-12-17 22:52Z). -/
+def ownOnMainWords (task : String) : String :=
+  s!"task {task}'s own pull request is merged to main, so its work is already on main: the failure is main's, and no return can take that work back. " ++
+    "Pass this step (a reviewer approves the pull request first, since a review that requests changes fails the step), and tell the architect what fails on main. Nothing was recorded."
+
+/-- The words told the reviewer of `task` where a review of the pull request `pull` at `head` requested changes and every
+task the review fails, `failed`, is on main by its own pull request (LEGION 2026-12-17 22:48Z, (i)(b) and (iii)). -/
+def failureOnMainWords (pull head task : String) (failed : List String) : String :=
+  s!"A review of {pull} at head {head} requested changes in task {task}'s step, and every task that step fails, {fmtStrings failed}, is merged to main as that task's own work, so no return can take that work back: the failure is main's. Nothing was sent back. " ++
+    "Approve the pull request, then pass this step, and tell the architect what fails on main."
+
+/-- The words told the reviewer of `task` where a review of the linked pull request `pull` at `head` requested changes and
+`task`'s own pull request holds no decision of the round, so the request names no task (LEGION 2026-12-17 22:48Z, (iv)). -/
+def linkedUndecidedWords (pull head task : String) : String :=
+  s!"A review of {pull} at head {head} requested changes in task {task}'s step, and task {task}'s own pull request holds no review decision of this round, so the request names no task that step fails. Nothing was recorded. " ++
+    s!"Review task {task}'s own pull request: approve it, or request changes there and name the tasks that fail."
+
 -- The step types of `review.go`. They stand here, before `Review.lean`, because rule 14a's words read
 -- `TypeReview`.
 def TypePlanning : String := "planning"
@@ -375,20 +398,53 @@ def attestationsKept (s : State) (t : Task) (row : Row) (entry : Run) (r : Repor
                        sourceHead := headOf expected id, readHead := r.commit, verdict, report := r.record }]
   return kept
 
-/-- The inputs a failure at `t`'s place fails once the attestations `kept` are kept: its evidence of the run's entry
-`entry` and `t`'s join attempt with verdict fail, as `returnAttested` reads it after the report. -/
-def failedOnceKept (s : State) (t : Task) (entry : Int64) (kept : List Attestation) : List String :=
-  failedInputs { s with evidence := kept.foldl putAttestation s.evidence } t t.«at» entry
+/-- Go's `onMainFailure`: the failure names at least one task (`failed`, the tasks `attestationReport` settles on: the
+tasks the report names, or the one input of a failure that names none) and every task it names is on main by its own
+pull request (`onMainByOwnPullRequest`), an implementing task failed by its own tester or reviewer included. Such a
+failure is main's: no return can take that work back, so the report is refused (FAILED_INPUTS_ON_MAIN), recording
+nothing. LEGION's decision of 2026-12-17 22:48Z (INFRA-3570, (i)(a)): any failure that names only merged work is
+refused, whatever the evidence the report would keep (rows 7 and 8 of the model-coverage report). -/
+def onMainFailure (s : State) (failed : List String) : Bool :=
+  !failed.isEmpty && failed.all fun id => onMainByOwnPullRequest (taskOf s.tasks id).1
 
-/-- Go's `onMainFailure`: `t` implements nothing, its failure fails at least one input once `kept` is kept, and every
-input it fails is on main by its own pull request (`onMainByOwnPullRequest`). Such a failure is main's: no return can
-take that work back, so the report is refused (FAILED_INPUTS_ON_MAIN), recording nothing. -/
-def onMainFailure (s : State) (t : Task) (entry : Int64) (kept : List Attestation) : Bool :=
-  let failed := failedOnceKept s t entry kept
-  !implements t && !failed.isEmpty && failed.all fun id => onMainByOwnPullRequest (taskOf s.tasks id).1
+/-- The current report `r` would send `t` back: a test or step that fails, or, where `t` stands at its review, the
+reviewer's row requests changes on `t`'s own pull request, which rejects the round (`pullRound`). -/
+def returnsTask (t : Task) (row : Row) (r : Report) : Bool :=
+  (standing t == Testing || standing t == StepPhase) && r.verdict == VerdictFail ||
+    standing t == Reviewing && row.decision.state == DecisionChangesRequested
+
+/-- `t`'s own pull request merged to main, and the current report `r` would send it back (`returnsTask`). LEGION's rule
+of 2026-12-17 22:52Z (INFRA-3570): no step changes a task whose own pull request merged to main, except to close it;
+a failure that would send it back is refused, whether or not the plan attests and whatever inputs the failure names.
+LEGION confirmed on 2026-12-18 00:00Z that this holds for an integration task whose failure names inputs not merged:
+their work is on main through the merged task's head, so R7's refusal applies as written. -/
+def ownOnMainFailure (t : Task) (row : Row) (r : Report) : Bool :=
+  onMainByOwnPullRequest t && returnsTask t row r
+
+/-- The current report `r` is the completion of `t`'s implementation while `t`'s pull request, as the state holds it,
+lets no implementation move (`letsImplementationMove`: open, or merged other than into another issue's branch): it is
+missing, closed, or merged into another issue's branch. Taken, it would move nothing and tell no one, so it is refused,
+and the refusal is the implementer's next move (LEGION's progress decision of 2026-12-17 23:07Z, on its 22:48Z ruling
+that a refusal is the agent's next move, INFRA-3570; the completion route already refuses it as
+HANDOFF_NO_PULL_REQUEST, `api/handoff.go:1000-1005`). -/
+def implementsWithNoPullRequest (s : State) (t : Task) : Bool :=
+  standing t == Implementing && !letsImplementationMove s.pullRequest
+
+/-- The words of `implementsWithNoPullRequest`'s refusal of `task`'s completion, the pull request `pr` as the state
+holds it. -/
+def noPullRequestWords (task : String) (pr : PullRequest) : String :=
+  if pr.state == "" then
+    s!"no pull request of task {task}'s branch is recorded, so this completion cannot move the task; nothing was recorded. Open the pull request and complete again."
+  else
+    s!"pull request {pr.repo}#{pr.number} of task {task} is {pr.state}{if pr.mergedIntoIssueBase then " into another issue's branch" else ""}, so this completion cannot move the task; nothing was recorded. " ++
+      "Open a pull request of the task's branch to its base and complete again."
 
 def attestationOf (s : State) (t : Task) (row : Row) (entry : Run) (r : Report) (current late : Bool) :
     List Attestation × String × String := Id.run do
+  if current && ownOnMainFailure t row r then
+    return ([], "FAILED_INPUTS_ON_MAIN", ownOnMainWords t.id)
+  if current && implementsWithNoPullRequest s t then
+    return ([], "HANDOFF_NO_PULL_REQUEST", noPullRequestWords t.id s.pullRequest)
   if !current || !s.attests || !isStepPlace t t.«at» then
     if r.failedTasks.length > 0 then
       return ([], "FAILED_TASKS_UNEXPECTED", failedTasksUnexpectedWords)
@@ -401,6 +457,8 @@ def attestationOf (s : State) (t : Task) (row : Row) (entry : Run) (r : Report) 
     return ([], code, words)
   else if r.role == Reviewer && failed.length > 0 && row.decision.state == DecisionApproved then
     return ([], "FAILED_TASKS_NEED_REJECTION", failedNeedRejectionWords)
+  else if onMainFailure s failed then
+    return ([], "FAILED_INPUTS_ON_MAIN", onMainWords t.id failed)
   else if inputs.length == 0 && !(stepAt t t.«at»).1.implements || late then
     return ([], "", "")
   else if t.wait != "" then
@@ -417,10 +475,7 @@ def attestationOf (s : State) (t : Task) (row : Row) (entry : Run) (r : Report) 
     if r.commit == "" || !(r.commit == «in».head || t.joinedHead == r.commit && headOf t.joinedInputs «in».key == «in».head ||
         proved) then
       return ([], "ATTESTATION_OLD_HEAD", oldHeadWords r.commit «in».key «in».head)
-  let kept := attestationsKept s t row entry r
-  if onMainFailure s t entry.entry kept then
-    return ([], "FAILED_INPUTS_ON_MAIN", onMainWords t.id (failedOnceKept s t entry.entry kept))
-  return (kept, "", "")
+  return (attestationsKept s t row entry r, "", "")
 
 /-- doc.go rule 14b: the late review is judged on "the reviewer's run of T's place" and T's row of that place, so the
 run and the row are T's (`entry.task == t.id`, `row.task == t.id`). Model first: LEGION chose this reading on
@@ -451,7 +506,8 @@ def tellLateReview (st : Stepping) (ti : Nat) (entry : Int64) (carried : Handoff
   for id in failedInputs st.s t t.«at» entry do
     let (input, _) := taskOf st.s.tasks id
     let place := lastImplementation input
-    if place == 0 then
+    -- An input on main by its own pull request was never returned: its worker hears nothing (LEGION 22:48Z, (i)(b)).
+    if place == 0 || onMainByOwnPullRequest input then
       continue
     let role := (stepAt input place).1.role
     let (run, ok) := lastRunOfRole st.s.runs id role

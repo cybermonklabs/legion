@@ -73,6 +73,10 @@ import Cores.Workflow.RevokeRules
 import Cores.Workflow.Witnesses.RevokeInputs
 import Cores.Workflow.Faults.RevokeLoop
 import Cores.Workflow.Faults.RevokeOnMain
+import Cores.Workflow.MergedRejectionRules
+import Cores.Workflow.Faults.MergedReturns
+import Cores.Workflow.Faults.MergedRejection
+import Cores.Workflow.Faults.MergedStands
 import Cores.Workflow.Faults.OnMainRefusalSpends
 import Cores.Workflow.DoneOnly
 import Cores.Workflow.DoneOnlyWalk
@@ -98,6 +102,8 @@ import Cores.Workflow.EntryZeroRuns
 import Cores.Workflow.Witnesses.EntryZeroRuns
 import Cores.Workflow.Witnesses.StationaryMove
 import Cores.Workflow.Faults.RoundStuckOpened
+import Cores.Workflow.Witnesses.DraftLinked
+import Cores.Workflow.Faults.DraftJudged
 import Cores.Workflow.Faults.AttestNamesOnly
 import Cores.Workflow.CaseRules
 import Cores.Workflow.PullRequestRules
@@ -142,6 +148,11 @@ import Cores.Workflow.AcceptedPlace
 import Cores.Workflow.AcceptedOnly
 import Cores.Workflow.AcceptedPlaceCases
 import Cores.Workflow.Faults.AcceptedUnnamed
+import Cores.Workflow.MergedNeverBack
+import Cores.Workflow.MergedNeverBackWalk
+import Cores.Workflow.MergedNeverBackReport
+import Cores.Workflow.MergedNeverBackStep
+import Cores.Workflow.Faults.MergedSentBack
 
 /-!
 # The workflow core's copy, its proofs and its planted faults
