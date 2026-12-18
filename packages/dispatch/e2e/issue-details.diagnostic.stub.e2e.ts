@@ -244,7 +244,7 @@ for (const scenario of [
   });
 }
 
-// The click promise stays pending for `fast`'s completion bound.
+// SLOW(>=2s): The click promise stays pending for `fast`'s completion bound, then its state is read.
 test("Details bounds a click promise that ignores Playwright's deadline @pr", async ({ page }) => {
   await drawDetails(page);
   const button = page.getByRole("button", { exact: true, name: "Details" });
@@ -260,7 +260,7 @@ test("Details bounds a click promise that ignores Playwright's deadline @pr", as
   await expect(page.getByTestId("issue-details")).toBeVisible();
 });
 
-// The real click stays pending past `fast`'s completion bound before its JavaScript probe fails.
+// SLOW(>=2s): The real click stays pending past `fast`'s completion bound before its JavaScript probe fails.
 test("Details reports a failed JavaScript probe without claiming the renderer answers @pr", async ({
   page,
 }) => {
