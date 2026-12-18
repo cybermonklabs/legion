@@ -47,13 +47,30 @@ Both ordinary and fresh execution use this same frozen configuration.
 A dispatch with `fresh: true` adds `--nocache_test_results` without changing selection.
 The script records Bazel's exit status and continues so evidence can be kept and the verdict can judge the BEP.
 
-`evidence`, under `always()`, copies each result's test.log, test.xml and test.outputs beside `ordinary/bep.json` before another invocation can overwrite bazel-testlogs.
+`evidence`, under `!cancelled()`, copies each result's test.log, test.xml and test.outputs beside `ordinary/bep.json` before another invocation can overwrite bazel-testlogs.
 It writes test-results.jsonl with executed, locally reused or remotely reused provenance.
 Each executed result of a Go test becomes test2json events under `ordinary/go-test-events/`, the layout `tools/bazelci/cmd/ci-test-results` reads.
 Before Bazel starts, `ordinary` writes that directory's pre-execution ledger: `bazel/invocations.jsonl`, which names the one invocation `<job>-<leg>`, and in `bazel/<job>-<leg>/` the requested labels as `targets.txt` and an empty `executed.jsonl`, so a missing or cut BEP never reads as a run that held nothing.
 `evidence` adds a copy of the BEP as `bep.json`, each executed result's events file to `executed.jsonl`, and `go-targets.txt`, the Go results the BEP configured, executed or reused.
 A Go result is a `go_test`'s, or a wrapper's whose data holds its ci-inner `go_test`, as a Go `service_test`'s does; a shell `service_test` is not one.
 A leg that runs no `bazel test` writes no ledger, and the daily pair's run from nothing keeps its own under `fresh/go-test-events/`.
+The upload and `verdict` run under `!cancelled()` too ([the evidence upload](#the-evidence-upload)).
+All three run after a failed test step, which is what they are for, but not once the run is cancelled: a run that a newer push replaced keeps nothing anyone reads, and each step it ran would hold the newer run's start (GitHub creates no job of the newer run until the older one ends).
+The daily pair's step, on the runs that owe it, runs under `!cancelled()` for the same reason, and with a limit of its own (`daily-timeouts`, [the targets notes](ci-job-targets.md#graph-selection-and-partitioning)), so a full run from nothing after a cut test step still leaves the upload and the verdict their time inside the job's limit.
+The test step has a limit of its own, the leg's less its setup and `LEG_TAIL_MINUTES`, and on a run that owes the daily pair less the daily step's limit too (`targets`' output `ordinary-timeouts`, [the targets notes](ci-job-targets.md#graph-selection-and-partitioning)), and ci-leg.sh stops Bazel itself a minute before it.
+At the step's limit, and on the run's cancel, GitHub's runner sends the step's shell SIGINT, waits 7.5 s, sends SIGTERM, waits 2.5 s, and then kills that shell alone (`CancelAndKillProcessTree` in actions/runner's `ProcessInvoker.cs`, whose Linux kill is `Process.Kill()` on the one process); it signals no other process, so a Bazel client the shell started would keep its server running the tests, and the verdict's `bazel run` would wait for that server until the job's own limit cut the leg.
+In a job container (test-browser) the runner runs the step as `docker exec` and signals only that client on the host, which passes no signal in, so there the signal reaches no process of the step at all.
+So ci-leg.sh times the cut itself: its leg's entry in `selection.json` carries `step_minutes`, the step's limit, and a timer in ci-leg.sh sends it SIGUSR1 60 s (`CI_LEG_DEADLINE_MARGIN_SECONDS`) before that limit, counted from ci-leg.sh's own start, which is the step's, since the step runs it with `exec`.
+ci-leg.sh runs Bazel in the background and sends the client a SIGINT for each of the first two events, its deadline and the runner's SIGINT and SIGTERM together; each of those only cancels the run, and a third would make the client kill its server hard. The client exits 8, Bazel's interrupted. ci-leg.sh then clears its SIGUSR1 trap, so a deadline still on its way is no cut, and ends and reaps the timer; a kill of the step's shell, on a cancelled run or at the end of the runner's sequence, ends the timer with it.
+ci-leg.sh then writes `ordinary/status` as `8 cut: the leg's deadline, 60 s before the step's limit, and Bazel was interrupted`, or for a signal `8 cut: the step was signalled (SIGINT, then SIGTERM) at the step's limit or the run's cancel, and Bazel was interrupted` (a 130 or 143 is written only with `cut:` beside it), then `ordinary/wall-seconds`, and exits 1, so the step ends `failure` and the evidence, upload and verdict steps after it run, unless the run was cancelled.
+An entry with no `step_minutes` of at least 2 fails the step by name, and `targets` refuses a step limit under 2 minutes.
+A run whose shell is killed before it writes them (a lost runner, or a client still running 10 s after the runner's first signal) leaves neither `ordinary/status` nor `ordinary/wall-seconds`, and nothing needs them: `evidence` reads the BEP alone, keeps every event before a line the kill cut (`leg-evidence.test.sh`'s cut-BEP case), and with no BEP keeps nothing and exits 0; `verdict` judges the BEP, which a cut run leaves incomplete, so the leg fails, and reports the wall as unknown.
+`ci-leg.test.sh` runs the step's `run:` text from ci.yaml as the runner does (`bash -e`): the deadline alone, with no signal from outside; the runner's signals; the deadline then the runner's signals, of which two are forwarded; a plain run that leaves no process behind; and a broken copy for each part (no deadline timer, no `exec`, Bazel in the foreground with no forward, a bare `wait` under `set -e`).
+A client that takes longer than the 60 s margin to end leaves the step to its own limit. On a host leg the runner's signals arrive there, and ci-leg.sh forwards them. In the container they reach no process of the step, so the step ends at its limit with Bazel still running: the evidence and upload steps run and keep what Bazel wrote, and the verdict's `bazel run` then waits for the server until the job's limit cancels the leg. The leg ends `cancelled`, with the artifact its upload already kept. That path is not tested in the container; of the two interrupted runs measured, both clients ended about 0.1 s after their SIGINT (49882239289, 49879009811).
+A leg cut by its job's own `timeout-minutes` is `cancelled`, so it runs no step under `!cancelled()`, keeps no artifact, and its result fails `ci-ok`.
+With the test step's own limit below the job's, that takes ci-leg.sh's setup, or the steps after the test step, running past their measured bounds.
+A test's `deadline:` tag gives its leg a limit of the deadline plus setup, 15 minutes of builds and `LEG_TAIL_MINUTES`, so the test step's own limit is at least the deadline and the builds, and a hung test is ended by its own Bazel deadline, a `TIMEOUT` in the BEP of a leg that still keeps its evidence.
+The step's log holds what Bazel prints up to the cut; under `--test_output=errors` that is the output of tests that finished and failed, never of the test still running.
 
 `verdict` reads `bazel-cache verdict --command test --requested <part>` as JSON, not its exit status alone: PASS, FAIL and INCOMPLETE all return status 0 from that reader.
 Only a complete PASS for every requested label succeeds.
@@ -61,8 +78,8 @@ A FLAKY result or any failed attempt fails the leg.
 
 ## The evidence upload
 
-The upload, also under `always()`, keeps the whole `leg/` directory as `bazel-bep-<job>-<leg>`.
-A rerun replaces that leg's artifact with `overwrite: true`; legs not rerun keep their previous attempt's artifact.
+The upload, under `!cancelled()`, keeps the whole `leg/` directory as `bazel-bep-<job>-<leg>`; on a cancelled run it skips, with the evidence and verdict steps.
+A rerun replaces that leg's artifact with `overwrite: true`; legs not rerun keep their previous attempt's artifact, and so does a rerun leg that uploaded nothing.
 If validation fails before a new leg directory exists, no new artifact is uploaded, but the failed job still fails ci-ok.
 
 On test-arm64 and test-x86_64 a failed upload fails no leg (`continue-on-error: true`), and the step after it prints a warning that names the artifact and how its upload ended, so a missing artifact is never silent.

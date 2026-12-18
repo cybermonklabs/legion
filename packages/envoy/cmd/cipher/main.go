@@ -188,7 +188,7 @@ var commands = []command{
 	{"sign", "agent-secrets sign --method M --url U [--enrollment E]",
 		"Print the proof this session would sign for one broker call, without making the call."},
 	{"", "agent-secrets NAME[=VARIABLE]... [--reason TEXT] [--wait DURATION] [--ttl DURATION] [--target ACCOUNT[/REPOSITORY]]... -- <command> [args...]",
-		"Request secrets, wait up to --wait (default 30m) for a person to decide, and run <command>\nwith each granted secret in its environment; nothing runs unless all are granted. For a\nsecret behind the airlock, its placeholder goes in each variable its kind declares and in\nthe variable of its own name where that name is a shell name; an AWS key pair fills\nAWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY and, with a session slot, AWS_SESSION_TOKEN from\nits slots. An AWS key pair takes no =VARIABLE. NAME=VARIABLE moves a value, or the\nplaceholder of a kind that declares at most one variable, into VARIABLE alone. Inherited\nvalues of granted names, their kinds' variables, an AWS pair's three and any VARIABLE\nare dropped. A form this run cannot carry out — a malformed or repeated name, two secrets\nof one kind, two names claiming or filling one variable, a dotted name of no kind without\n=VARIABLE, =VARIABLE on a kind of more than one variable or an AWS pair, two GitHub names,\nor a variable this run sets or keeps — exits 2 before the request (from the arguments and\nGET /v1/settings) or after the release and before <command> starts. Behind the airlock, git\nalso gets GIT_CONFIG_* pairs after any inherited pairs: the run's proxy for each bound\nhost, and for a GitHub grant a credential helper that answers the run's placeholder. One\nline on stderr names those secrets and the broker and store they came from, never a value.\nA name a person must approve needs --reason; with none the whole request is denied. The\ngrant lasts --ttl, or 15 minutes when any secret is human tier and 12 hours otherwise\n(until this session ends when every secret is tagged default-grant=session). The release\nnames <command>'s first 32 arguments, each cut to 256 bytes, and this call's --reason to the\nbroker, which logs them with the reason of the request the grant came of, each value of 8 bytes\nor more the release hands out and each credential of a known shape replaced by [redacted]. Any\nother secret on the command line, a shorter value among them, is logged as typed: pass secrets\nin the environment, never as arguments.\n--target narrows the one NAME's GitHub profile to ACCOUNT, or to ACCOUNT/REPOSITORY,\ngiven once for each repository of one account, at most 100 times. It never widens the\nprofile; a run of two NAMEs with a target, or targets of two accounts, exits 2 and sends\nnothing. A GitHub profile's NAME holds the JSON object of installations the release\nmakes, or one token where the profile says \"value\": \"token\". GitHub answers 401 to the\nobject sent as a token, so <command> reads one account's token out of it, keyed by the\nlogin as GitHub writes it. For a login the object does not hold, jq -r alone prints\nnull and exits 0, and GitHub answers 401 to that too, so the command stops on jq -e:\n  sh -c 'token=$(printf %s \"$NAME\" | jq -er \".installations[\\\"ACCOUNT\\\"].token\") ||\n    { echo \"no token for ACCOUNT\" >&2; exit 1; }; GH_TOKEN=$token gh ...'\nNever echo $NAME to see its shape: that writes a live token into the caller's logs or\ntranscript. One line on stderr names for each account of a GitHub profile the permissions\nits token leaves out, since the installation does not hold them."},
+		"Request secrets, wait up to --wait (default 30m) for a person to decide, and run <command>\nwith each granted secret in its environment; nothing runs unless all are granted. For a\nsecret behind the airlock, its placeholder goes in each variable its kind declares and in\nthe variable of its own name where that name is a shell name; an AWS key pair fills\nAWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY and, with a session slot, AWS_SESSION_TOKEN from\nits slots. An AWS key pair takes no =VARIABLE. NAME=VARIABLE moves a value, or the\nplaceholder of a kind that declares at most one variable, into VARIABLE alone. Inherited\nvalues of granted names, their kinds' variables, an AWS pair's three and any VARIABLE\nare dropped. A form this run cannot carry out — a malformed or repeated name, two secrets\nof one kind, two names claiming or filling one variable, a dotted name of no kind without\n=VARIABLE, =VARIABLE on a kind of more than one variable or an AWS pair, two GitHub names,\nor a variable this run sets or keeps — exits 2 before the request (from the arguments and\nGET /v1/settings) or after the release and before <command> starts. Behind the airlock, git\nalso gets GIT_CONFIG_* pairs after any inherited pairs: the run's proxy for each bound\nhost, and for a GitHub grant a credential helper that answers the run's placeholder. One\nline on stderr names those secrets and the broker and store they came from, never a value.\nA name a person must approve needs --reason; with none the whole request is denied. The\ngrant lasts --ttl, or 15 minutes when any secret is human tier and 12 hours otherwise\n(until this session ends when every secret is tagged default-grant=session). The release\nnames <command>'s first 32 arguments, each cut to 256 bytes, and this call's --reason to the\nbroker, which logs them with the reason of the request the grant came of, each value of 8 bytes\nor more the release hands out and each credential of a known shape replaced by [redacted]. Any\nother secret on the command line, a shorter value among them, is logged as typed: pass secrets\nin the environment, never as arguments.\nWhile a request for one of the names already waits for a decision, the run asks nothing and\nwaits on it within --wait: its decision is this run's where this sign-in's note of it names\nthe same names and --target, whatever --ttl it asked, and otherwise the run asks once it is\ndecided.\n--target narrows the one NAME's GitHub profile to ACCOUNT, or to ACCOUNT/REPOSITORY,\ngiven once for each repository of one account, at most 100 times. It never widens the\nprofile; a run of two NAMEs with a target, or targets of two accounts, exits 2 and sends\nnothing. A GitHub profile's NAME holds the JSON object of installations the release\nmakes, or one token where the profile says \"value\": \"token\". GitHub answers 401 to the\nobject sent as a token, so <command> reads one account's token out of it, keyed by the\nlogin as GitHub writes it. For a login the object does not hold, jq -r alone prints\nnull and exits 0, and GitHub answers 401 to that too, so the command stops on jq -e:\n  sh -c 'token=$(printf %s \"$NAME\" | jq -er \".installations[\\\"ACCOUNT\\\"].token\") ||\n    { echo \"no token for ACCOUNT\" >&2; exit 1; }; GH_TOKEN=$token gh ...'\nNever echo $NAME to see its shape: that writes a live token into the caller's logs or\ntranscript. One line on stderr names for each account of a GitHub profile the permissions\nits token leaves out, since the installation does not hold them."},
 }
 
 // usageEnvironment is usage's environment table: the variables every form reads, before each
@@ -1130,7 +1130,7 @@ func cmdRequest(args []string, stdout, stderr io.Writer) int {
 	}
 	switch result.State {
 	case "pending":
-		keepPending(signer, result.RequestID, stderr)
+		keepPending(signer, result.RequestID, askedNote(sourceOf(c, signer), names, nil), stderr)
 		return exitPending
 	case "denied":
 		projectHint(stderr, result.Detail)
@@ -1402,79 +1402,18 @@ func cmdExec(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "agent-secrets: %v; nothing was asked\n", err)
 		return exitUsageError
 	}
-	result, _, err := c.CreateRequest(ctx, signer, names, *reason, ttl, requestSessionID(), locations)
-	if err != nil {
-		refuse(stderr, "agent-secrets", src(), err)
+	// The command asks, or joins a request already pending for these names, and waits for its
+	// decision (askAndWait). requestID is the request it ended on, which the polls asked after;
+	// shownID is that id as the lines below print it (idWords); pollErr is the last poll's failure
+	// while the polls failed in a way a retry can cure (awaitDecision).
+	got, end := askAndWait(ctx, c, signer, names, locations, *reason, ttl, *wait, src, stderr)
+	switch end {
+	case askRefused:
 		return 1
+	case askStillWaiting:
+		return exitPending
 	}
-	if err := grantedLifetime(ctx, c, signer, result, ttl); err != nil {
-		fmt.Fprintf(stderr, "agent-secrets: %s; nothing was run\n", refusalText(src(), err))
-		return 1
-	}
-
-	state, grantID, requestID, detail := result.State, result.GrantID, result.RequestID, result.Detail
-	// shownID is the request's id as the lines below print it: the broker's, so as its address
-	// lets its answer print, and beside an address that does not, whole where it has the broker's
-	// id shape (idWords). requestID itself is what the polls ask after.
-	shownID := idWords(c.baseURL, requestID)
-	// pollErr is the last status poll's failure while the polls fail in a way a retry can cure
-	// (retryable), and nil once one reads the request again. Such a poll does not end the wait:
-	// the approver may still decide before --wait runs out, and a grant this command has stopped
-	// waiting for is one nothing collects.
-	var pollErr error
-	if state == "pending" {
-		reportPending(stderr, c.baseURL, shownID, result.Approver, result.ApproveURL, result.JudgeDeciding, *wait, src())
-		keepPending(signer, requestID, stderr)
-		// A renewer killed while the command waits is started again within a second: the
-		// request waits on the enrollment, which nothing else renews while no other command runs.
-		stopWatch := watchRenewer(signer)
-		judging := result.JudgeDeciding
-		deadline := pollNow().Add(*wait)
-		// backoff is the sleep before the next read after one that came back undecided before
-		// the wait it asked had run out. The broker holds a read until the request is decided or
-		// that wait passes, so a pending answer that comes sooner is from a broker before ?wait=,
-		// which answers every read at once; a failed read that comes back sooner gets the same
-		// sleep. Without it the loop would ask such a broker as fast as it answers.
-		backoff := 2 * time.Second
-		for state == "pending" {
-			remaining := deadline.Sub(pollNow())
-			if remaining <= 0 {
-				break
-			}
-			// Each read asks the broker to hold it for what is left of --wait, in whole seconds
-			// rounded up so the last read covers the deadline, at most pollWaitLimit
-			// (record.MaxRequestWaitSeconds): the broker answers within a step of a decision, so
-			// the command learns of it at once rather than at its next poll.
-			asked := min(pollWaitLimit, int((remaining+time.Second-1)/time.Second))
-			sent := pollNow()
-			status, _, err := c.GetRequest(ctx, signer, requestID, asked)
-			switch {
-			case err == nil:
-				pollErr = nil
-				state, grantID, detail = status.State, status.GrantID, status.Detail
-				// The judge held the request and has given it up: it is its person's now, and the
-				// agent is told who that is and where they decide it, once.
-				if judging && !status.JudgeDeciding && state == "pending" {
-					fmt.Fprintf(stderr, "agent-secrets: the model judge could not decide it; %s\n", waitingOn(c.baseURL, status.Approver, status.ApproveURL, false))
-					judging = false
-				}
-			case retryable(err):
-				// Said once per run of failed polls, not once per poll.
-				if pollErr == nil {
-					fmt.Fprintf(stderr, "agent-secrets: %s; still waiting for request %s\n", refusalText(src(), err), shownID)
-				}
-				pollErr = err
-			default:
-				refuse(stderr, "agent-secrets", src(), err)
-				return 1
-			}
-			if state == "pending" && pollNow().Sub(sent) < time.Duration(asked)*time.Second {
-				pollBackoff(min(backoff, deadline.Sub(pollNow())))
-				backoff = nextBackoff(backoff)
-			}
-		}
-		stopWatch()
-	}
+	state, grantID, requestID, detail, shownID, pollErr := got.state, got.grantID, got.requestID, got.detail, got.shownID, got.pollErr
 	switch state {
 	case "granted":
 	case "pending":
@@ -1576,6 +1515,77 @@ func cmdExec(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 	return 0 // unreachable: syscall.Exec replaces this process on success
+}
+
+// waitClock is the use form's --wait: its deadline is set when the command first waits, on its
+// own request or on one already pending it waits behind (waitBehind), so one --wait bounds every
+// wait of the run.
+type waitClock struct {
+	wait time.Duration
+	at   time.Time
+	set  bool
+}
+
+// deadline is the moment the run's waiting ends, set by the first call.
+func (w *waitClock) deadline() time.Time {
+	if !w.set {
+		w.at, w.set = pollNow().Add(w.wait), true
+	}
+	return w.at
+}
+
+// awaitDecision reads request requestID until the broker answers it decided or deadline passes,
+// and answers what it read last: a status whose state is still "pending" where the wait ran out.
+// pollErr is the last read's failure while the reads fail in a way a retry can cure (retryable),
+// and nil once one reads the request again. Such a read does not end the wait: the approver may
+// still decide before --wait runs out, and a grant this command has stopped waiting for is one
+// nothing collects. Any other failure ends the wait as err. judging is whether the model judge
+// held the request when the command found it.
+func awaitDecision(ctx context.Context, c *client, signer Signer, requestID, shownID string, judging bool, deadline time.Time, src func() source, stderr io.Writer) (status RequestStatus, pollErr, err error) {
+	status.State, status.JudgeDeciding = "pending", judging
+	// backoff is the sleep before the next read after one that came back undecided before the
+	// wait it asked had run out. The broker holds a read until the request is decided or that
+	// wait passes, so a pending answer that comes sooner is from a broker before ?wait=, which
+	// answers every read at once; a failed read that comes back sooner gets the same sleep.
+	// Without it the loop would ask such a broker as fast as it answers.
+	backoff := 2 * time.Second
+	for status.State == "pending" {
+		remaining := deadline.Sub(pollNow())
+		if remaining <= 0 {
+			break
+		}
+		// Each read asks the broker to hold it for what is left of --wait, in whole seconds
+		// rounded up so the last read covers the deadline, at most pollWaitLimit
+		// (record.MaxRequestWaitSeconds): the broker answers within a step of a decision, so the
+		// command learns of it at once rather than at its next poll.
+		asked := min(pollWaitLimit, int((remaining+time.Second-1)/time.Second))
+		sent := pollNow()
+		read, _, readErr := c.GetRequest(ctx, signer, requestID, asked)
+		switch {
+		case readErr == nil:
+			pollErr = nil
+			// The judge held the request and has given it up: it is its person's now, and the
+			// agent is told who that is and where they decide it, once.
+			if judging && !read.JudgeDeciding && read.State == "pending" {
+				fmt.Fprintf(stderr, "agent-secrets: the model judge could not decide it; %s\n", waitingOn(c.baseURL, read.Approver, read.ApproveURL, false))
+				judging = false
+			}
+			status = read
+		case retryable(readErr):
+			// Said once per run of failed polls, not once per poll.
+			if pollErr == nil {
+				fmt.Fprintf(stderr, "agent-secrets: %s; still waiting for request %s\n", refusalText(src(), readErr), shownID)
+			}
+			pollErr = readErr
+		default:
+			return status, pollErr, readErr
+		}
+		if status.State == "pending" && pollNow().Sub(sent) < time.Duration(asked)*time.Second {
+			pollBackoff(min(backoff, deadline.Sub(pollNow())))
+			backoff = nextBackoff(backoff)
+		}
+	}
+	return status, pollErr, nil
 }
 
 // kindsRead is how readKinds' read of the broker's kinds ended.
