@@ -127,6 +127,8 @@ const agreeOf = (item: Locator) => item.locator("button[data-done-agree]");
 const changeOf = (item: Locator) => item.locator("button[data-done-change]");
 const reasonOf = (item: Locator) => item.locator("[data-done-unchangeable]");
 const actLineOf = (item: Locator) => item.locator("[data-done-act-line]");
+/** The time a row's head draws: for an answered ask, the reader's newest act on it. */
+const actedOf = (item: Locator) => item.locator("[data-inbox-row-head] > time");
 
 /** The card an answered ask opens in the reading column, or in the reading view below 1280 px. */
 function answerCard(page: Page, askId: string): Locator {
@@ -198,6 +200,35 @@ async function listPlace(page: Page): Promise<{ order: string[]; scroll: number 
     order: await drawnIds(inboxList(page)),
     scroll: Math.round(await listScrollTop(page)),
   };
+}
+
+/** The time the row of `askId` draws as the reader's newest act on it, read before a save. */
+async function actedBefore(page: Page, askId: string, what: string): Promise<string> {
+  const at = await actedOf(row(page, askId)).getAttribute("datetime");
+  if (at === null) throw new Error(`${what}: the row draws no time of the reader's last act`);
+  return at;
+}
+
+/** Holds that a save on `askId` left the list at `before`, its place, scroll position and row
+ *  order, once the list draws the answers read that holds the save: the row's time then moves off
+ *  `acted`. Until then the list draws the read from before the save, which keeps every place
+ *  whatever the save does, so a place read then passes for a save that moves the row. */
+async function expectPlaceKept(
+  page: Page,
+  askId: string,
+  before: { order: string[]; scroll: number },
+  acted: string,
+  what: string
+): Promise<void> {
+  await expect(
+    actedOf(row(page, askId)),
+    `${what}: after a save the list draws the answers read that holds it`
+  ).not.toHaveAttribute("datetime", acted);
+  await expect
+    .poll(() => listPlace(page), {
+      message: `${what}: after a save the list keeps its place, its scroll position and its row order (before: ${JSON.stringify(before)})`,
+    })
+    .toEqual(before);
 }
 
 /** Where a row's act line stands against its line two, read in one pass: under it, starting at
@@ -681,6 +712,7 @@ async function changeAndKeepPlace(
     before.scroll,
     `${what}: the list is scrolled when Change answer is pressed`
   ).toBeGreaterThan(0);
+  const acted = await actedBefore(page, askId, what);
   const left = watchPagesLeft(page);
   await keys.press();
   const card = await expectChangeForm(page, left, askId, what);
@@ -691,11 +723,7 @@ async function changeAndKeepPlace(
     })
     .toEqual([HOLD]);
   await leaveReadingView(page);
-  await expect
-    .poll(() => listPlace(page), {
-      message: `${what}: after a save the list keeps its place, its scroll position and its row order (before: ${JSON.stringify(before)})`,
-    })
-    .toEqual(before);
+  await expectPlaceKept(page, askId, before, acted, what);
   await expect(handledOf(row(page, askId)), `${what}: the row reads Answer changed`).toHaveText(
     WORDS.changed
   );
@@ -748,6 +776,7 @@ async function pointerChange(
     before.scroll,
     `${what}: the list is scrolled when Change answer is pressed`
   ).toBeGreaterThan(0);
+  const acted = await actedBefore(page, askId, what);
   const left = watchPagesLeft(page);
   await changeOf(row(page, askId)).click();
   const card = await expectChangeForm(page, left, askId, what, HOLD);
@@ -758,11 +787,7 @@ async function pointerChange(
     })
     .toEqual([SHIP]);
   await leaveReadingView(page);
-  await expect
-    .poll(() => listPlace(page), {
-      message: `${what}: after a save the list keeps its place, its scroll position and its row order (before: ${JSON.stringify(before)})`,
-    })
-    .toEqual(before);
+  await expectPlaceKept(page, askId, before, acted, what);
 }
 
 // SLOW(>=2s): c-done-items at one width; `doneItems` says what it costs.
