@@ -1129,8 +1129,10 @@ test("c-c-token-layout (1): at 1440 px in an 896 px column each token is a card 
 // desktop picture's width: their table's 949 px fit, so each token is one line of the table, the
 // 40-character name stands whole, the 103-character name is cut with an ellipsis and carries the
 // whole name as its title, which a hover shows, and Edit and Revoke stand in view at the row's
-// end.
-test("c-c-token-layout (2): in a 1,072 px Settings column each token is one line of the table, the 40-character name whole and the 103-character one cut and titled whole, with Edit and Revoke in view at the row's end", async ({
+// end. Then the page again in the 1440 px window with the Settings width main gives and none set
+// by the test: it draws that table, each token one line of it, the 40-character name whole, and
+// Edit and Revoke in view at each row's end.
+test("c-c-token-layout (2): in a 1,072 px Settings column and at the width main gives each token is one line of the table, the 40-character name whole and the 103-character one cut and titled whole, with Edit and Revoke in view at the row's end", async ({
   page,
 }, testInfo) => {
   const minted = await mintSevenNames();
@@ -1186,6 +1188,34 @@ test("c-c-token-layout (2): in a 1,072 px Settings column each token is one line
   await page
     .getByRole("region", { name: "Agent tokens" })
     .screenshot({ path: testInfo.outputPath("c-c-token-layout-2.png") });
+
+  await page.goto("/settings");
+  await expect(table).toBeVisible();
+  await framesPassed(page);
+  const atMain = await nameDrawn(tokenRow(page, NAME_40), forty);
+  expect(
+    { fits: atMain.words <= atMain.box + 0.5, whole: atMain.whole },
+    "the 40-character name stands whole at the width main gives"
+  ).toEqual({ fits: true, whole: true });
+  for (const token of minted) {
+    const each = tokenRow(page, token.name);
+    const lines = await drawnLinesOf(each);
+    expect(lines, `the lines of ${token.name}'s row at the width main gives`).toBe(1);
+    await each.scrollIntoViewIfNeeded();
+    const eachBox = await each.boundingBox();
+    for (const label of [`Edit ${token.name}`, `Revoke ${token.name}`]) {
+      const button = each.getByRole("button", { exact: true, name: label });
+      await expect(button).toBeInViewport({ ratio: 1 });
+      const at = await button.boundingBox();
+      expect(
+        at && eachBox && eachBox.x + eachBox.width - (at.x + at.width),
+        `${label} at the row's end at the width main gives`
+      ).toBeLessThanOrEqual(label.startsWith("Revoke") ? 24 : 96);
+    }
+  }
+  await page
+    .getByRole("region", { name: "Agent tokens" })
+    .screenshot({ path: testInfo.outputPath("c-c-token-layout-2-main-width.png") });
 });
 
 // The Settings column at 1,072 px, as in (2), with tokens whose table is wider than that: three
