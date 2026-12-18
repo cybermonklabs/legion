@@ -115,6 +115,19 @@ func TestARollbackToTheReleaseBeforeKeepsEveryItem(t *testing.T) {
 		select from embedding_queue where kind='document_block' and split_part(id,'#',1)=$1)`, issue.PrimaryArtifactID)
 	waitForNoUpkeepMarks(t, db)
 	stop(t, head)
+	// Leave the issue's document with no window and owed its windows, as a head that stops before its
+	// block index has windowed a document leaves it: the release before's boot block index writes
+	// those windows before its registration turns marking off, so their marks stand while only the
+	// release before runs. A queued window's class follows its queue row, so only a window with no
+	// queue row moves a count when the release before, which writes no queue row, writes it. A
+	// returning head's activation counts those writes from the source rows and deletes the window
+	// and count marks its snapshot sees (upkeep's fillCounts), so each is counted once.
+	upkeepExec(t, db, `delete from embedding_queue where kind = 'document_block' and split_part(id, '#', 1) = $1`, issue.PrimaryArtifactID)
+	if tag, err := db.Pool.Exec(t.Context(), `delete from embeddings
+		where kind = 'document_block' and split_part(id, '#', 1) = $1`, issue.PrimaryArtifactID); err != nil || tag.RowsAffected() == 0 {
+		t.Fatalf("the head left no window of the document to take away: %d rows, %v", tag.RowsAffected(), err)
+	}
+	upkeepExec(t, db, `update document_block_versions set windows_owed_at = now() where artifact_id = $1::uuid`, issue.PrimaryArtifactID)
 
 	var kinds, ids, hashes, projects []string
 	upkeepRequire(t, db.Pool.QueryRow(t.Context(), `select array_agg(kind order by kind,id), array_agg(id order by kind,id),
@@ -124,11 +137,24 @@ func TestARollbackToTheReleaseBeforeKeepsEveryItem(t *testing.T) {
 	// the read actually covers pending text rather than a completed store.
 	upkeepExec(t, db, `update embeddings e set next_attempt_at='infinity'
 		from unnest($1::text[],$2::text[]) k(kind,id) where (e.kind,e.id)=(k.kind,k.id)`, kinds, ids)
-	modelEnv, _ := upkeepModel(t, "")
-	older := b.startPrevious(t, modelEnv)
+	// The setup's own writes above are writes of that window too, and mark; the boot pass's marks are
+	// the ones beyond these.
+	setupMarks := ownUpkeepMarks(t, db)
+	// The windows the boot pass writes are pending rows the hold above does not cover, so the release
+	// before's model holds every document call until the route read: no store lands between the
+	// route's read and the source statement's.
+	model := heldUpkeepModelOf(t, func([]string) bool { return true })
+	older := b.startPrevious(t, model.env)
 	requireEarlierUpkeep(t, db)
+	// The marks of the writes made before the release before registered. They stay until a head
+	// activates again.
+	leftover := ownUpkeepMarks(t, db)
+	if !slices.ContainsFunc(leftover, func(id int64) bool { return !slices.Contains(setupMarks, id) }) {
+		t.Fatalf("the release before's boot block index left no mark before it registered: marks %v, the setup's %v", leftover, setupMarks)
+	}
 	source := readCoverageOracles(t).before
 	assertUpkeepRoutes(t, db, source, older)
+	model.open()
 	upkeepExec(t, db, `update embeddings e set next_attempt_at=now()
 		from unnest($1::text[],$2::text[]) k(kind,id) where (e.kind,e.id)=(k.kind,k.id)`, kinds, ids)
 	upkeepExec(t, db, `select pg_notify('dispatch_embeddings','')`)
@@ -154,7 +180,15 @@ func TestARollbackToTheReleaseBeforeKeepsEveryItem(t *testing.T) {
 		}
 	}
 	upkeepWaitFor(t, db, "the older index to write a comment window", `select exists (select from embeddings where kind='comment_block')`)
-	requireNoUpkeepMarks(t, db)
+	// While only the release before runs, its writes leave no mark: its registration turned marking
+	// off and set activated_at to null, which makes a returning head refill the counts.
+	if !upkeepSQLBool(t, db, `select not marking and activated_at is null from search_upkeep_state where id`) {
+		t.Fatal("search upkeep stayed on while only the release before ran")
+	}
+	if !upkeepSQLBool(t, db, `select not exists (select from search_upkeep_marks
+		where source = any($1) and id <> all($2::bigint[]))`, upkeep.OwnSources, leftover) {
+		t.Fatal("the release before's writes after it registered left marks of the worker's own sources")
+	}
 	stop(t, older)
 	ageOutEarlierUpkeep(t, db)
 	head = b.startCurrent(t, nil)
@@ -634,6 +668,15 @@ func waitForUpkeepGate(t *testing.T, db *store.Store, want bool) {
 	})
 }
 
+// ownUpkeepMarks is the id of each mark of the worker's own sources, in order.
+func ownUpkeepMarks(t *testing.T, db *store.Store) []int64 {
+	t.Helper()
+	var ids []int64
+	upkeepRequire(t, db.Pool.QueryRow(t.Context(), `select coalesce(array_agg(id order by id), '{}')
+		from search_upkeep_marks where source = any($1)`, upkeep.OwnSources).Scan(&ids))
+	return ids
+}
+
 func requireNoUpkeepMarks(t *testing.T, db *store.Store) {
 	t.Helper()
 	if !upkeepSQLBool(t, db, `select not exists(select from search_upkeep_marks where source=any($1))`, upkeep.OwnSources) {
@@ -847,6 +890,14 @@ type heldCall struct {
 
 func heldUpkeepModel(t *testing.T) *heldModel {
 	t.Helper()
+	return heldUpkeepModelOf(t, func(texts []string) bool {
+		return slices.ContainsFunc(texts, func(text string) bool { return strings.Contains(text, heldUpkeepWord) })
+	})
+}
+
+// heldUpkeepModelOf is heldUpkeepModel holding each document call whose texts held selects.
+func heldUpkeepModelOf(t *testing.T, held func(texts []string) bool) *heldModel {
+	t.Helper()
 	m := &heldModel{released: make(chan struct{})}
 	m.open = sync.OnceFunc(func() { close(m.released) })
 	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -859,7 +910,7 @@ func heldUpkeepModel(t *testing.T) *heldModel {
 			http.Error(w, "invalid request", http.StatusBadRequest)
 			return
 		}
-		if request.InputType == embed.InputDocument && slices.ContainsFunc(request.Texts, func(text string) bool { return strings.Contains(text, heldUpkeepWord) }) {
+		if request.InputType == embed.InputDocument && held(request.Texts) {
 			call := &heldCall{texts: request.Texts, done: make(chan struct{})}
 			defer close(call.done)
 			m.mu.Lock()
