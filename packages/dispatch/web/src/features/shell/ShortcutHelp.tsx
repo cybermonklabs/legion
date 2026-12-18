@@ -333,7 +333,7 @@ export function KeyHints({ keys }: { keys: readonly string[] }): ReactNode {
           {keyTokens(chord).map((token, position) => (
             <kbd
               className={kbdClass}
-              // A chord can repeat a key (g g), and its place tells the two apart.
+              // biome-ignore lint/suspicious/noArrayIndexKey: a chord can repeat a key (g g), and its place tells the two apart.
               key={`${position}:${token}`}
             >
               {token}

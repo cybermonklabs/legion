@@ -260,8 +260,8 @@ function ComposerDiscardQuestion({
 
 /** While Send refuses, the line under it says why - on screen, for a reader with no pointer to
  *  hover it. A draft that can go leaves the line empty: how to send is on the help page, not on
- *  the box. The empty line keeps its height, so the box does not grow as a reason comes - the
- *  empty draft's, as a send lands - which would move a page scrolled past the box. */
+ *  the box. The empty line keeps one line's height, so a one-line reason - the empty draft's, as
+ *  a send lands - does not grow the box, which would move a page scrolled past it. */
 function ComposerSendHint({
   footId,
   footTone,
