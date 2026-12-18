@@ -304,10 +304,10 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 	defer cancel()
 	// A try that fails with its pod's gateway-class mark still due (markDue) tells the daemon before
 	// it fails (Options.LaunchMarkRefused), on a bound of its own, since the try's bound or the
-	// caller's end may be what failed it.
+	// caller's end may be what failed it, but where step 3 told it already (markDue.told).
 	fail := func(step string, err error) (runtime.Locator, error) {
 		var due *markDue
-		if errors.As(err, &due) && r.launchMarkRefused != nil {
+		if errors.As(err, &due) && !due.told && r.launchMarkRefused != nil {
 			telling, cancel := call(context.WithoutCancel(ctx))
 			r.launchMarkRefused(telling, due.target)
 			cancel()
@@ -1988,10 +1988,12 @@ func launchTarget(l launch, uid types.UID) runtime.GatewayClassTarget {
 // due: Kubernetes refused a write of the mark the launch made, or its answer was lost, and no later
 // write of the launch landed the mark. relaunch tells the daemon of target
 // (Options.LaunchMarkRefused) before the try fails, so the daemon's row of it writes the mark at
-// its own pace.
+// its own pace, but where told is set: step 3 already told it after a write-back that failed its
+// test (setLaunchRunning).
 type markDue struct {
 	target runtime.GatewayClassTarget
 	err    error
+	told   bool
 }
 
 func (e *markDue) Error() string { return e.err.Error() }
@@ -2001,6 +2003,16 @@ func (e *markDue) Unwrap() error { return e.err }
 // a create that left no Sandbox the launch read).
 func dueMark(l launch, uid types.UID, err error) error {
 	return &markDue{target: launchTarget(l, uid), err: err}
+}
+
+// toldDue is err with its markDue, where it has one, marked told where told is set: the launch
+// already told the daemon of the mark, so relaunch tells it no more.
+func toldDue(err error, told bool) error {
+	var due *markDue
+	if told && errors.As(err, &due) {
+		due.told = true
+	}
+	return err
 }
 
 // dueAfter is err as the error of a try that ends while due, the answer of the launch's last write
@@ -2208,31 +2220,35 @@ func (r *Runtime) settleLaunchMark(ctx context.Context, l launch, s *sandbox) (*
 // is a removal that took the last pass's mark off, so it writes that mark back, fenced as every
 // write of the mark is, logging its line, and tries again. Where the write-back fails its test,
 // the Sandbox may have moved between its read and the write-back, as a controller's status report
-// of the new generation moves it: its line says that a fresh write follows, and the loop reads the
-// Sandbox again at once; where that read finds it unmoved since the write-back's read, the failed
-// test was the write-back's own and the try ends there, with the mark due (markDue), and otherwise
-// the loop goes on from that read as from any other, writing the mark back again where it is
-// still off, up to launchWriteBackTries write-backs in all. Where the write-back
-// is refused otherwise, or its answer is lost, or it failed its test that many times, its line
-// says that a fresh write follows, and the try ends there, before any pod starts, with the mark
-// due. A failed test of the Running patch after which the Sandbox reads unmoved was the patch's
-// own refusal, and any other failure of the Running patch ends the try as it always did. It
-// answers the Sandbox the Running patch left, which the launch's wait for its pod reads
-// (awaitNewPod).
-func (r *Runtime) setLaunchRunning(ctx context.Context, l launch, last *sandbox, want markWant) (*sandbox, error) {
+// of the new generation moves it: its line says that a fresh write follows, and the launch tells
+// the daemon of its target there (Options.LaunchMarkRefused), whose row, a fresh write, reads the
+// Sandbox and the record again and logs what it finds, at its own pace, whatever the launch then
+// comes to; the launch tells it no more for that try (markDue.told). The loop reads the Sandbox
+// again at once; where that read finds it unmoved since the write-back's read, the failed test was
+// the write-back's own and the try ends there, with the mark due (markDue), and otherwise the loop
+// goes on from that read as from any other, writing the last pass's mark back again where it is
+// still off, up to launchWriteBackTries write-backs in all, or setting Running on a newer mark.
+// Where the write-back is refused otherwise, or its answer is lost, or it failed its test that
+// many times, its line says that a fresh write follows, and the try ends there, before any pod
+// starts, with the mark due. A failed test of the Running patch after which the Sandbox reads
+// unmoved was the patch's own refusal, and any other failure of the Running patch ends the try as
+// it always did. It answers the Sandbox the Running patch left, which the launch's wait for its
+// pod reads (awaitNewPod).
+func (r *Runtime) setLaunchRunning(ctx context.Context, l launch, last *sandbox, want markWant) (running *sandbox, err error) {
 	settled, fence := markOf(last), last
 	var due error
-	backs, backFenced := 0, false
+	backs, backFenced, told := 0, false, false
+	defer func() { err = toldDue(err, told) }()
 	for {
 		// After a write-back that failed its test (backFenced) the loop reads the Sandbox again at
 		// once and sends no Running patch first: that patch, fenced to the write-back's read, could
 		// land over a template the write-back never changed where the last pass carried no counter.
 		if !backFenced {
-			running, err := resend(ctx, r, "patch sandboxes "+last.Name, func() (*sandbox, error) {
+			patched, err := resend(ctx, r, "patch sandboxes "+last.Name, func() (*sandbox, error) {
 				return r.sendMark(ctx, fence, runningOps(fence, settled))
 			})
 			if err == nil {
-				return running, nil
+				return patched, nil
 			}
 			if !testFailed(err) {
 				return nil, dueAfter(l, last.UID, due, err)
@@ -2267,6 +2283,12 @@ func (r *Runtime) setLaunchRunning(ctx context.Context, l launch, last *sandbox,
 			case markGoneAtPatch:
 				return nil, err
 			case markFenced:
+				if !told && r.launchMarkRefused != nil {
+					telling, cancel := call(context.WithoutCancel(ctx))
+					r.launchMarkRefused(telling, launchTarget(l, read.UID))
+					cancel()
+					told = true
+				}
 				if backs++; backs < launchWriteBackTries {
 					fence, due, backFenced = read, err, true
 					continue

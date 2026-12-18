@@ -383,11 +383,14 @@ func TestALaunchAndAPriorityChangeEndAtTheRecordsMark(t *testing.T) {
 
 	// In the second form, a write that moves the Sandbox and changes no spec, as a controller's
 	// status report does, lands between step 3's read and its write-back of the mark, so the
-	// write-back fails its test; the launch reads the Sandbox again and writes the mark back once
-	// more (setLaunchRunning, launchWriteBackTries), and the pod starts with it.
-	for name, moved := range map[string]bool{
-		"a removal lands after a template write that changed nothing":                                              false,
-		"a removal lands after a template write that changed nothing, and the Sandbox moves before the write-back": true,
+	// write-back fails its test; the launch tells the daemon of its target once, whose row is a fresh
+	// write, reads the Sandbox again and writes the mark back once more (setLaunchRunning,
+	// launchWriteBackTries), and the pod starts with it. In the third form the write that lands
+	// there is another writer's newer mark (high at counter 5), which the launch sets Running on.
+	for name, moved := range map[string]string{
+		"a removal lands after a template write that changed nothing":                                               "",
+		"a removal lands after a template write that changed nothing, and the Sandbox moves before the write-back":  "status",
+		"a removal lands after a template write that changed nothing, and a newer mark lands before the write-back": "newer",
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -441,11 +444,12 @@ func TestALaunchAndAPriorityChangeEndAtTheRecordsMark(t *testing.T) {
 			}
 			l.awaitSuspendedReport(t)
 			var heldBack *markHold
-			if moved {
+			if moved != "" {
 				heldBack = l.g.holdMarkWrite(l.name, template+3)
 			}
 			l.beforeRunning.letGo()
-			if moved {
+			switch moved {
+			case "status":
 				heldBack.awaitReached(t)
 				object, err := l.g.dyn.Tracker().Get(sandboxGVR, testNamespace, l.name)
 				if err != nil {
@@ -463,13 +467,22 @@ func TestALaunchAndAPriorityChangeEndAtTheRecordsMark(t *testing.T) {
 					t.Fatal(err)
 				}
 				heldBack.letGo()
+			case "newer":
+				heldBack.awaitReached(t)
+				l.g.setTemplateMark(t, l.name, gatewayClassHigh, "5")
+				heldBack.letGo()
 			}
 			l.finish(t)
 			l.wantPod(t, true)
-			l.wantTemplate(t, true, "1")
+			counter := map[string]string{"": "1", "status": "1", "newer": "5"}[moved]
+			l.wantTemplate(t, true, counter)
 			l.wantNoReadAfter(t, reads)
 			lines := markLines(t, l.logs)
-			if last := lines[len(lines)-1]; last.msg() != markWrittenLine || last.str("value") != gatewayClassHigh || last.str("counter") != "1" {
+			last := lines[len(lines)-1]
+			switch {
+			case moved == "newer" && last.msg() != markRefusedLine:
+				t.Errorf("the last line is %v, want the refusal of the write-back the newer mark fenced, after which the launch writes nothing", last)
+			case moved != "newer" && (last.msg() != markWrittenLine || last.str("value") != gatewayClassHigh || last.str("counter") != "1"):
 				t.Errorf("the last line is %v, want the launch's write-back of its last pass's mark", last)
 			}
 			refused := 0
@@ -478,8 +491,14 @@ func TestALaunchAndAPriorityChangeEndAtTheRecordsMark(t *testing.T) {
 					refused++
 				}
 			}
-			if want := map[bool]int{false: 0, true: 1}[moved]; refused != want {
+			if want := map[bool]int{false: 0, true: 1}[moved != ""]; refused != want {
 				t.Errorf("the launch logged %d refused writes of the mark, want %d: %v", refused, want, lines)
+			}
+			calls := l.refused.all()
+			if want := l.target(uid); moved != "" && (len(calls) != 1 || calls[0] != want) {
+				t.Errorf("the refused-mark callback was called with %+v, want once with %+v: the fresh write the refusal line promises", calls, want)
+			} else if moved == "" && len(calls) != 0 {
+				t.Errorf("the refused-mark callback was called with %+v, want no call", calls)
 			}
 		})
 	}

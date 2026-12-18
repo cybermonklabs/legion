@@ -601,6 +601,38 @@ func TestAGatewayClassRowRetriesAtItsOwnPaceUntilItLandsOrTheSandboxIsGone(t *te
 		}
 	})
 
+	t.Run("a landed write whose finish blocks frees the lane within the finish's budget", func(t *testing.T) {
+		t.Parallel()
+		rig := newGatewayRowRig(t)
+		failing := &finishFails{Store: rig.runner.records}
+		rig.runner.records = failing
+		seedMarkRecord(t, rig.pool, p0Record(key, record.P0))
+		api := newMarkAPI(t, markedSandbox(name, "uid-9", key, "", ""))
+		rig.runner.marks = markRuntime(t, api, rig.st, rig.logger())
+		rig.queue(t, record.GatewayClass{Issue: key, SandboxUID: "uid-9"})
+		failing.blocks.Store(1)
+		started := time.Now()
+		done := make(chan error, 1)
+		go func() { done <- rig.runner.RunOnce(context.Background()) }()
+		select {
+		case err := <-done:
+			if err != nil {
+				t.Fatal(err)
+			}
+		case <-time.After(gatewayClassFinishBudget + 5*time.Second):
+			t.Fatalf("the run whose landed write's finish blocked still holds the lane after %s, want it freed within the finish's budget of %s", time.Since(started), gatewayClassFinishBudget)
+		}
+		if label, counter := api.templateMark(name); label != "high" || counter != "1" {
+			t.Fatalf("the write left the template at %q %q, want high at the record's counter 1", label, counter)
+		}
+		if lines := rig.runtimeLines(t, "outbox row finish not recorded; it runs again when its lease expires"); len(lines) != 1 {
+			t.Fatalf("the outbox logged %d lines of a finish not recorded, want one: %v", len(lines), lines)
+		}
+		if again := rig.runtimeLines(t, "outbox row finish not recorded; trying it again, so the row's follow-up is queued"); len(again) != 0 {
+			t.Fatalf("the outbox tried a finish that queues nothing again: %v", again)
+		}
+	})
+
 	t.Run("a row run again after its finish rolled back finds a replaced Sandbox gone", func(t *testing.T) {
 		t.Parallel()
 		rig := newGatewayRowRig(t)
