@@ -431,7 +431,8 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 	// The workflow reads the machines' clock (overrides.clock, the wall clock in production), so a
 	// test clock moves the engine's deadlines and the idle, wake and stuck passes with the
 	// machines.
-	// The workflow and supervision share the reader of the issue's plan roles and their Apps.
+	// The workflow and supervision share the reader of the issue's plan roles and their Apps, whose
+	// types name them to a token_command.
 	planRole := planRoleOf(st)
 	claimApps := roleApps(planRole)
 	workflow, err := openWorkflow(ctx, cfg, st, plan.project, settled.dispatch, plan.hookPrompts, plan.repositories, plan.installed, log, o.workflowTokens, o.githubAPI, wakePacer, o.release, plan.clock.Now, o.experimentSource, o.appCalls, plan.paneActs)

@@ -47,6 +47,11 @@ No new route or label override admits it there.
 
 ## The listener image
 
+The x86_64 class, `test-x86_64`, holds the tests tagged x86_64 and not browser, among them the release route's release-comparison population and the eight Dispatch Playwright targets that run on the host (tagged leg-prepare:dispatch-host).
+Its matrix is the legs `targets` says the selection needs (at most 15, at least one).
+Where the selection holds a test that reads the listener image, its last leg, the image leg, holds every such test and builds that image for them in its prepare step, so no other leg, nor any job, waits for the build.
+A leg whose part is empty skips its setup, as on the arm64 legs.
+
 Where the selection holds a test that inherits `ENVOY_SMOKE_IMAGE` or `ENVOY_SMOKE_HELD_PORT_IMAGE`, every such test runs in the job's last leg, the image leg, and the other x86_64 tests pack into the legs before it (.github/scripts/ci-targets/targets.py), so the image leg exists on every selection that holds a reader.
 In `.github/ci/test-times.json` these readers are `//packages/envoy/internal/smoke:smoke_test` (77.9 s uncached), `//packages/envoy:smoke_image_notices` (1.4 s) and `//packages/envoy/infra/host:host_pulumilive_test` (353.5 s): one leg holds them.
 The image leg's prepare step (.github/scripts/ci-leg.sh) builds the listener image with its image target, `//packages/envoy:smoke_image`, under `--nocache_test_results`, since a cached result loads no image into the runner's Docker, and then the held-port image on it with `//packages/envoy/infra/host/heldportwrapper:heldport_image` where a test reads that.

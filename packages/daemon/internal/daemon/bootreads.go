@@ -83,7 +83,7 @@ type rolePrompt struct {
 // its service token's file, else its own nkey seed, else the pane seed, with their refusals), the
 // instructions file, the owners' plan guidance file, every declared variant's instructions file,
 // the file of every hook that reads its words from one (`hooks[].prompt_file`), the configured
-// role prompt files (`roles.<name>.prompt_file` and `role_prompt_files`), the Dispatch bearer's
+// role prompt files (`role_prompt_files`), the Dispatch bearer's
 // file, or under dispatch_token_broker the transition token's file where the configuration names
 // one, and the runtime's own reads (readTmux, readSandbox).
 // hostOMP is whether boot runs the host's Oh My Pi, false only for a test that replaced the
