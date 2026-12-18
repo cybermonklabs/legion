@@ -5,13 +5,16 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 )
 
 // The guard every check that writes to a scratch repository runs before its first write: the
-// repository is the one it names, not cybermonklabs/legion, with its one merge-queue ruleset active
-// and set as the check needs, and its default branch main. github-groups uses it, and so does every
-// later check that writes to a scratch repository; none keeps its own copy.
+// repository is the one it names, not cybermonklabs/legion, with its default branch main and an
+// active ruleset set as the check needs. scratchMergeQueueRuleset reads a ruleset with a merge queue,
+// for the handover; scratchNoQueueRuleset reads one without, for the no-queue route. github-groups
+// uses the guard, and so does every later check that writes to a scratch repository; none keeps its
+// own copy.
 
 // The production repository, by the name and the id GitHub answers for it.
 const (
@@ -110,6 +113,117 @@ func (c *apiClient) scratchMergeQueueRuleset(ctx context.Context, repo string, c
 		return found, fmt.Errorf("scratch repository has no merge queue ruleset")
 	}
 	return found, nil
+}
+
+// scratchNoQueueRuleset reads the scratch repository's one ruleset that requires merge-bot, refused
+// unless it is active and check passes it, and refuses a merge_queue rule in any of the repository's
+// rulesets, since a queue there would still apply to main. It answers what it found, also with an
+// error, so a record keeps it.
+func (c *apiClient) scratchNoQueueRuleset(ctx context.Context, repo string, check func(ruleset) result) (ruleset, error) {
+	var found ruleset
+	summaries, err := pageList[struct {
+		ID int64 `json:"id"`
+	}](ctx, c, "/repos/"+repo+"/rulesets", "")
+	if err != nil {
+		return found, err
+	}
+	var queues []string
+	for _, summary := range summaries {
+		var rules ruleset
+		if err := c.get(ctx, fmt.Sprintf("/repos/%s/rulesets/%d", repo, summary.ID), &rules); err != nil {
+			return found, err
+		}
+		if requiresMergeBot(rules) {
+			if found.ID != 0 {
+				return found, fmt.Errorf("rulesets %d and %d both require merge-bot", found.ID, rules.ID)
+			}
+			found = rules
+		} else if rulesetHolds(rules, "merge_queue") {
+			queues = append(queues, fmt.Sprintf("ruleset %d holds a merge_queue rule", rules.ID))
+		}
+	}
+	if found.ID == 0 {
+		return found, fmt.Errorf("no ruleset requires merge-bot in %s", repo)
+	}
+	var out result
+	checkScratchEnforcement(found, &out)
+	more := check(found)
+	out.unknown = append(out.unknown, more.unknown...)
+	out.failures = append(out.failures, more.failures...)
+	if problems := append(append(queues, out.unknown...), out.failures...); len(problems) > 0 {
+		return found, fmt.Errorf("scratch ruleset: %s", strings.Join(problems, "; "))
+	}
+	return found, nil
+}
+
+// requiresMergeBot is whether a ruleset requires the merge-bot check from any App.
+func requiresMergeBot(r ruleset) bool {
+	for _, rule := range r.Rules {
+		if slices.ContainsFunc(rule.Parameters.RequiredChecks, func(check requiredCheck) bool { return check.Context == "merge-bot" }) {
+			return true
+		}
+	}
+	return false
+}
+
+// rulesetHolds is whether a ruleset holds a rule of typ.
+func rulesetHolds(r ruleset, typ string) bool {
+	for _, rule := range r.Rules {
+		if rule.Type == typ {
+			return true
+		}
+	}
+	return false
+}
+
+// checkNoQueueRuleset checks a scratch ruleset against the no-queue route's rules (c-github-groups):
+// required_linear_history, squash as the one merge method, no merge_queue rule, and merge-bot
+// required from App 5341240 alone. A merge-method list it cannot read is UNKNOWN.
+func checkNoQueueRuleset(r ruleset) result {
+	var out result
+	if r.ID == 0 || len(r.Rules) == 0 {
+		out.unread("scratch ruleset enumerated no rules")
+		return out
+	}
+	linear, pullRules, mergeBot := false, 0, 0
+	for _, rule := range r.Rules {
+		switch rule.Type {
+		case "merge_queue":
+			out.fail("scratch ruleset %d holds a merge_queue rule", r.ID)
+		case "required_linear_history":
+			linear = true
+		case "pull_request":
+			pullRules++
+			switch methods := rule.Parameters.AllowedMergeMethods; {
+			case len(methods) == 0:
+				out.unread("scratch ruleset %d's pull_request rule records no allowed merge methods", r.ID)
+			case !slices.Equal(methods, []string{"squash"}):
+				out.fail("scratch ruleset %d's allowed merge methods are %v, not squash alone", r.ID, methods)
+			}
+		}
+		for _, check := range rule.Parameters.RequiredChecks {
+			if check.Context != "merge-bot" {
+				continue
+			}
+			mergeBot++
+			switch {
+			case check.IntegrationID == nil:
+				out.fail("scratch ruleset %d: merge-bot is required from any App, not App %d alone", r.ID, queueWriterAppID)
+			case *check.IntegrationID != queueWriterAppID:
+				out.fail("scratch ruleset %d: merge-bot is required from App %d, not App %d", r.ID, *check.IntegrationID, queueWriterAppID)
+			}
+		}
+	}
+	if !linear {
+		out.fail("scratch ruleset %d holds no required_linear_history rule", r.ID)
+	}
+	if pullRules == 0 {
+		out.fail("scratch ruleset %d holds no pull_request rule, so its merge methods are not squash alone", r.ID)
+	}
+	if mergeBot == 0 {
+		out.fail("scratch ruleset %d does not require merge-bot", r.ID)
+	}
+	return out
 }
 
 // checkScratchEnforcement reads a recorded scratch ruleset's enforcement: a disabled or evaluate-only
