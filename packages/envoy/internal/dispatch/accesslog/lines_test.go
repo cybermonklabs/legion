@@ -393,8 +393,9 @@ func TestLinesAllocatesNoBufferPerLine(t *testing.T) {
 
 // A request answers while the log pipe is blocked, and no request's answer waits on it: 1,000
 // requests through Handler, over a Lines of 64 lines on a writer blocked until the test releases
-// it, each answer within 50 ms (a request that waited on the writer would wait until the release,
-// which comes after the last answer, so the span only bounds a slow machine's answer from above).
+// it, each answer within a second (a request that waited on the writer would wait until the
+// release, which comes after the last answer, so the span only bounds a loaded machine's answer
+// from above, as the base's control bounds its first answer).
 // The release then writes the line the writer held and the 64 queued: 65 written and 935 dropped
 // of the 1,000. The base's access logger fails the same requests
 // (testdata/base_blocked_pipe_test.go).
@@ -421,8 +422,8 @@ func TestABlockedLogPipeDelaysNoRequest(t *testing.T) {
 			rig.output.held(t)
 		}
 	}
-	if slowest > 50*time.Millisecond {
-		t.Errorf("the slowest of %d requests took %s with the log pipe blocked, want each within 50ms", requests, slowest)
+	if slowest > time.Second {
+		t.Errorf("the slowest of %d requests took %s with the log pipe blocked, want each within a second", requests, slowest)
 	}
 	rig.want(t, outcomeCounts{dropped: requests - queue - 1})
 	rig.output.open()
