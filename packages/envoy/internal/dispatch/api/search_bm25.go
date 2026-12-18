@@ -624,8 +624,8 @@ const searchBM25ConditionCandidatesName = "condition_candidates"
 // (searchBM25ConditionCandidateTest), to one past limit, of every kind, project and reader. Every
 // kind's condition-first rows read theirs from it by ctid (searchBM25CandidatesOf), so the condition
 // is read through the GIN index once (TestTheKindsReadTheConditionOnce); a first form whose kinds
-// each read it ran a phrase's heap recheck once a kind (searchBM25ConditionCandidateLimit holds the
-// measurement).
+// each read it ran a phrase's heap recheck once a kind (cmd/dispatch/README.md's keyword search
+// section holds that form's measurement).
 //
 // Its count is the read's cost gate (searchBM25ConditionGate). The words' candidates bound every
 // kind's rows the condition meets, and AND, unlike a phrase, needs no heap recheck of a row the GIN
