@@ -201,9 +201,9 @@ test("a /proc listing that names each pid twice reads each process's stat once",
   // this pod's real listing comes twice.
   const realReaddir = fsPromises.readdir;
   const listing = spyOn(fsPromises, "readdir").mockImplementation((async (
-    ...args: Parameters<typeof realReaddir>
+    path: Parameters<typeof realReaddir>[0]
   ) => {
-    const names = (await realReaddir(...args)) as string[];
+    const names = await realReaddir(path);
     return [...names, ...names];
   }) as typeof realReaddir);
   const reads = spyOn(fsPromises, "readFile");
