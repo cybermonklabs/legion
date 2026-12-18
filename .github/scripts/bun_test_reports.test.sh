@@ -1523,6 +1523,25 @@ for bazel_run in ordinary fresh; do
     "$(is "$(row 'c passes'):$(grep '"status"' <<<"$out" | sort | uniq -d | wc -l)" "{\"attempt\": 1, \"file\": \"scripts/bz/c.test.ts\", \"job_id\": 301, \"line\": 2, \"report\": \"bazel-bep-bz-1/$bazel_run //scripts/bz:bun_test\", \"status\": \"pass\"}:0")"
 done
 
+echo "case: a current leg's run is matched to the matrix job its artifact's name names, not to another leg of the matrix that ran then"
+run_store "$work/s-bazel-matrix" ordinary //packages/bz:bun_test=FAILED //scripts/bz:bun_test=PASSED
+"$python" - "$work/s-bazel-matrix/jobs.json" <<'EOF'
+import json, sys
+jobs = json.load(open(sys.argv[1]))
+json.dump(jobs + [{**jobs[0], "id": 303, "name": "bz (2)"}], open(sys.argv[1], "w"))
+EOF
+read_bazel "$work/s-bazel-matrix"
+check "bz (1) and bz (2) ran when the leg started: exits 0 with no unknown line, its six rows job 301's, bz (1)" \
+  "$(is "$status:$(unknowns):$(grep -c '^{"job_id": 301, "job": "bz (1)", "attempt": 1, "report": "bazel-bep-bz-1/ordinary //' <<<"$out" || true):$(grep -c '"status"' <<<"$out" || true)" 0:0:6:6)"
+"$python" - "$work/s-bazel-matrix/jobs.json" <<'EOF'
+import json, sys
+jobs = json.load(open(sys.argv[1]))
+json.dump([job for job in jobs if job["name"] == "bz (2)"], open(sys.argv[1], "w"))
+EOF
+read_bazel "$work/s-bazel-matrix"
+check "bz (2) alone in the job list: exits 1, naming the leg with no job that its name names, and prints its rows with no job" \
+  "$(is "$status:$(unknowns):$(contains "$out" '^{"run": null, "unknown": "the artifact bazel-bep-bz-1 holds a bun_test target in ordinary/bep.json, and no job of the run that it names (bazel-bep-<job>-<leg> names the job <job> (<leg>)) ran when its Bazel command started (2026-11-27T10:01:00.000+00:00), so its tests are printed with no job"}$'):$(grep -c '^{"job_id": null, "job": null, "attempt": null, "report": "bazel-bep-bz-1/ordinary //' <<<"$out" || true)" 1:1:true:6)"
+
 echo "case: negative control: the expected target's test.xml removed is UNKNOWN and fails, not an empty read"
 bazel_store "$work/s-bazel-no-xml" //packages/bz:bun_test=FAILED
 rm "$work/s-bazel-no-xml/$bz_xml"

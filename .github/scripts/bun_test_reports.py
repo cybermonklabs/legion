@@ -54,16 +54,17 @@ run from a checkout whose BUILD files hold the run's bun_test calls. `report` na
 and the target (`bazel-bep-contracts-contracts-1 //packages/contracts:bun_test`), with the run's
 directory for a run directory (`bazel-bep-test-x86_64-3/ordinary //packages/pi-legion:bun_test`),
 then its run, shard and attempt where Bazel ran the target more than once. The artifact names no
-check run: the job it names is the longest caller (a called workflow's job is named
-`<caller> / <job>`) of a job of the run that its name begins with
-(bazel-bep-test-fixtures-test-fixtures-1 names test-fixtures, not test), and its job is the job of
-that caller whose start and end hold the start of the run's Bazel command. A run at the root is
-matched by the older name, which ends with a unit and a leg; a run directory by
-`bazel-bep-<job>-<leg>` too (bazel-bep-test-x86_64-3 names test-x86_64). Where more than one job
-does (a called workflow's jobs or a matrix's legs that ran at once), the job list cannot say which
-ran the leg, which the artifact's name already names, so its tests are printed with a null job_id,
-`job` the caller those jobs share and `attempt` the one they share (else null), and the record is
-not unknown for it. A later
+check run. A run directory's job is the one job its artifact's name names: bazel-bep-<job>-<leg> is
+the artifact of the matrix job named `<job> (<leg>)` (bazel-bep-test-x86_64-3 names
+test-x86_64 (3)), and that job's start and end must hold the start of the run's Bazel command. For
+a run at the root, whose artifact's name ends with a unit and a leg, the job it names is the
+longest caller (a called workflow's job is named `<caller> / <job>`) of a job of the run that its
+name begins with (bazel-bep-test-fixtures-test-fixtures-1 names test-fixtures, not test), and its
+job is the job of that caller whose start and end hold the start of the run's Bazel command. Where
+more than one job does (a called workflow's jobs or a matrix's legs that ran at once), the job list
+cannot say which ran the leg, which the artifact's name already names, so its tests are printed
+with a null job_id, `job` the caller those jobs share and `attempt` the one they share (else null),
+and the record is not unknown for it. A later
 attempt that re-runs a leg replaces its artifact (the leg uploads with overwrite), so a leg's
 tests are read from the last attempt that ran it.
 A result Bazel reused rather than ran (its testResult event's `cachedLocally`, or its
@@ -217,11 +218,12 @@ TARGETS = "targets.txt"
 # ordinary run, and fresh/ for its run from nothing on a run that owes the daily pair. The older
 # layout holds its one run at the artifact's root.
 BAZEL_RUNS = ("ordinary", "fresh")
-# What follows the caller of a leg's job in its artifact's name after BAZEL_PREFIX: the older
-# layout's `-<unit>-<leg>` for a run at the artifact's root; for a run directory, also a current
-# leg's `-<leg>`.
+# What follows the caller of a leg's job in the name of its artifact of the older layout, after
+# BAZEL_PREFIX: `-<unit>-<leg>`.
 ROOT_LEG = r"-.+-[0-9]+"
-RUN_LEG = r"(-.+)?-[0-9]+"
+# The name of a matrix job, `<job> (<leg>)`: .github/scripts/ci-leg.sh uploads a current leg's
+# artifact as bazel-bep-<job>-<leg>, so that name names its job exactly.
+MATRIX_JOB = re.compile(r"(.+) \((.+)\)")
 # A label of the main repository, and the names bazel/bun/defs.bzl gives a bun_test target.
 LABEL = re.compile(r"@{0,2}//([^:]*):(.+)")
 BUN_TARGET = re.compile(r"bun_test(_.+)?")
@@ -715,27 +717,33 @@ def start_date(start):
         return None
 
 
-def leg_jobs(name: str, start, jobs: list, form: str) -> list:
-    """The jobs of the run that can have run a Bazel run of the leg the artifact `name` names: each
-    whose caller (caller()) is the job the artifact names, followed in its name by `form` (ROOT_LEG
-    for a run at the artifact's root, `bazel-bep-<job>-<unit>-<leg>`; RUN_LEG for a run directory,
-    which `bazel-bep-<job>-<leg>` fits too), the longest caller that fits where more than one does
-    (test and test-fixtures both fit bazel-bep-test-fixtures-test-fixtures-1, which names
-    test-fixtures), and whose start and end, which GitHub gives in whole seconds, hold `start`, the
-    start of the run's Bazel command. A start outside the years 1 to 9999 (start_date gives no date
-    for it) matches no job, though a job of a run in progress, which has no end yet, would hold it."""
+def leg_jobs(name: str, start, jobs: list, current: bool) -> list:
+    """The jobs of the run that can have run a Bazel run of the leg the artifact `name` names, and
+    whose start and end, which GitHub gives in whole seconds, hold `start`, the start of the run's
+    Bazel command. For a run directory of a current leg (`current`), the job is the matrix job whose
+    name, `<job> (<leg>)`, gives the artifact's name, bazel-bep-<job>-<leg>. For the older layout's
+    run at the artifact's root, `bazel-bep-<job>-<unit>-<leg>`, it is each job whose caller (caller())
+    is the job the artifact names, followed in its name by ROOT_LEG, the longest caller that fits
+    where more than one does (test and test-fixtures both fit
+    bazel-bep-test-fixtures-test-fixtures-1, which names test-fixtures). A start outside the years 1
+    to 9999 (start_date gives no date for it) matches no job, though a job of a run in progress,
+    which has no end yet, would hold it."""
     if start_date(start) is None:
         return []
     leg = name.removeprefix(BAZEL_PREFIX)
-    fits = [job for job in jobs if job["conclusion"] != "skipped" and job.get("started_at") is not None
-            and re.fullmatch(re.escape(caller(job)) + form, leg)]
-    # Of two callers that fit, one begins the other, and the artifact names the longer.
-    longest = max((len(caller(job)) for job in fits), default=0)
+    ran = [job for job in jobs if job["conclusion"] != "skipped" and job.get("started_at") is not None]
+    if current:
+        fits = [job for job in ran
+                if (matrix := MATRIX_JOB.fullmatch(job["name"])) and f"{matrix[1]}-{matrix[2]}" == leg]
+    else:
+        fits = [job for job in ran if re.fullmatch(re.escape(caller(job)) + ROOT_LEG, leg)]
+        # Of two callers that fit, one begins the other, and the artifact names the longer.
+        longest = max((len(caller(job)) for job in fits), default=0)
+        fits = [job for job in fits if len(caller(job)) == longest]
     found = []
     for job in fits:
         begun, ended = job["started_at"], job.get("completed_at")
-        if len(caller(job)) == longest \
-                and stamp(begun) - 1 <= start <= (math.inf if ended is None else stamp(ended) + 1):
+        if stamp(begun) - 1 <= start <= (math.inf if ended is None else stamp(ended) + 1):
             found.append(job)
     return found
 
@@ -786,14 +794,14 @@ def leg_lines(run, name: str, where: Path, jobs: list, root: Path):
         tested = leg["command"] == "test"
         if not leg["results"] and not (tested and expected):
             return
-        matched = leg_jobs(name, leg["start"], jobs, ROOT_LEG if bazel_run is None else RUN_LEG)
+        matched = leg_jobs(name, leg["start"], jobs, bazel_run is not None)
         if len(matched) == 1:
             head = job_head(matched[0])
         elif matched:
-            # More than one job of the caller the artifact names ran then (a called workflow's jobs,
-            # a matrix's legs): the job list does not say which ran the leg, which the artifact's name
-            # already names, and the record is whole, so its tests are printed with no check run and
-            # the caller they share.
+            # More than one job of the caller the artifact names ran then (at the root, a called
+            # workflow's jobs or a matrix's legs; for a run directory, a job listed twice): the job
+            # list does not say which ran the leg, which the artifact's name already names, and the
+            # record is whole, so its tests are printed with no check run and the caller they share.
             attempts = {job["attempt"] for job in matched}
             head = {"job_id": None, "job": caller(matched[0]),
                     "attempt": attempts.pop() if len(attempts) == 1 else None}
@@ -814,9 +822,10 @@ def leg_lines(run, name: str, where: Path, jobs: list, root: Path):
                     when = f"its {bep} gives no start"
                 else:
                     when = f"{leg['start']} s from the epoch, outside the years 1 to 9999"
-                yield leg_unknown(f"holds a bun_test target{held_in}, and no job of the run whose name begins with "
-                                  f"the job it names ran when its Bazel command started ({when}), so its tests are "
-                                  "printed with no job")
+                named = "whose name begins with the job it names" if bazel_run is None \
+                    else "that it names (bazel-bep-<job>-<leg> names the job <job> (<leg>))"
+                yield leg_unknown(f"holds a bun_test target{held_in}, and no job of the run {named} ran when its "
+                                  f"Bazel command started ({when}), so its tests are printed with no job")
         base = (where / bep).parent
         resulted = set()
         for label, (ran, shard, attempt), status, outputs, provenance in leg["results"]:

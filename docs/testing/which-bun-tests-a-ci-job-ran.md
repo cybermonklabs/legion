@@ -106,10 +106,10 @@ Its wrapper bullets do not describe evidence produced by current `ci.yaml` jobs;
   The reader reads that call from the checkout it runs in, or from the one `--root DIR` names, so read a run from a checkout whose `BUILD.bazel` files hold the run's `bun_test` calls.
   The line's `report` names the artifact and the target, such as `bazel-bep-contracts-contracts-1 //packages/contracts:bun_test`.
   For a run directory it names the run's directory too, such as `bazel-bep-test-x86_64-3/ordinary //packages/pi-legion:bun_test`.
-  The line's job is the job of the run whose name begins with the job the artifact names and whose start and end hold the start of its Bazel run's command.
+  For a run directory, the line's job is the one job the artifact's name names: `bazel-bep-<job>-<leg>` is the artifact of the matrix job named `<job> (<leg>)`, so `bazel-bep-test-x86_64-3` names `test-x86_64 (3)`, and that job's start and end must hold the start of the run's Bazel command.
+  For a run at the root, whose artifact's name ends with a unit and a leg, the line's job is the job of the run whose name begins with the job the artifact names and whose start and end hold the start of the run's Bazel command.
   Where the artifact's name begins with the callers of two jobs (a called workflow's job is named `<caller> / <job>`), it names the longer caller: `bazel-bep-test-fixtures-test-fixtures-1` names `test-fixtures`, not `test`.
-  A run at the root matches a name of the older form, which ends with a unit and a leg; a run directory also matches `bazel-bep-<job>-<leg>`, so `bazel-bep-test-x86_64-3` names `test-x86_64`.
-  Where more than one job matches (two jobs of one called workflow, or two legs of a matrix, that ran at once), the job list cannot say which ran the leg, and the artifact's name already names it.
+  Where more than one job matches a run at the root (two jobs of one called workflow, or two legs of a matrix, that ran at once), the job list cannot say which ran the leg, and the artifact's name already names it.
   The reader then prints the tests with a null `job_id`, `job` set to the caller the jobs share, and no `unknown` line, since the record is whole.
   Where no job matches, it prints the tests with a null job and adds an `unknown` line, as for a wrapper's artifact named for no job.
   A result Bazel reused from its cache (`cachedLocally`, or `executionInfo.cachedRemotely`, in its `testResult` event) keeps the `test.xml` of an earlier run: none of its tests ran in this job.
