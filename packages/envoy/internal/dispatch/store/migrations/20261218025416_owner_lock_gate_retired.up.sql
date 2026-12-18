@@ -14,7 +14,9 @@ lock table public.server_processes, public.dashboard_builds in share row exclusi
 -- A process with a lapsed heartbeat can try to register again and keeps serving even if that
 -- registration fails. Wait out processes still in the registry for the prune age (10 minutes)
 -- plus the old mark window (1 hour). A late prune or deregistration stamps the dashboard build
--- when the row is actually deleted (20261130115613), so wait an hour after that as well.
+-- when the row is actually deleted (20261130115613), so wait an hour after that as well. A build
+-- that has published and not registered yet writes owners under the owner's row alone
+-- (20261115200014), so wait an hour after a publish that no departure has followed.
 do $guard$
 declare
   blockers text;
@@ -32,6 +34,12 @@ begin
         build, last_live_at, last_live_at + interval '1 hour'), last_live_at + interval '1 hour'
     from public.dashboard_builds
     where owner_lock_protocol = 0 and last_live_at > pg_catalog.now() - interval '1 hour'
+    union all
+    select pg_catalog.format('dashboard_builds build %L (last_started_at %s, no departure since): window ends %s',
+        build, last_started_at, last_started_at + interval '1 hour'), last_started_at + interval '1 hour'
+    from public.dashboard_builds
+    where owner_lock_protocol = 0 and last_started_at > pg_catalog.now() - interval '1 hour'
+      and (last_live_at is null or last_live_at < last_started_at)
   ) as blocking;
   if blockers is not null then
     raise exception using

@@ -3,9 +3,11 @@ body: |-
   Dispatch no longer reads the fleet, takes the owner-lock gate or locks the owner's row
   when taking an owner lock in the read phase.
   Before deploying migration `20261218025416_owner_lock_gate_retired`, make sure no process
-  at owner-lock protocol 0 is still running. The migration refuses while a protocol-0 process
-  row has a heartbeat in the last 70 minutes or a protocol-0 build row has a `last_live_at` in
-  the last hour. Its error starts
+  at owner-lock protocol 0 is still running or booting. The migration refuses while a
+  protocol-0 process row has a heartbeat in the last 70 minutes, a protocol-0 build row has a
+  `last_live_at` in the last hour, or a protocol-0 build row has a `last_started_at` in the
+  last hour with no `last_live_at` after it (a build that published and has not registered).
+  Its error starts
   `cannot retire the owner lock gate: builds at owner-lock protocol 0 can still return.`
   It lists the blocking rows and when their windows end. Stop the named processes and boot
   again after the latest window end. A late deregistration or prune starts the build's hour

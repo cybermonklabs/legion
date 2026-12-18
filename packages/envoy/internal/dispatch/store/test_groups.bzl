@@ -26,7 +26,6 @@ GROUPS = [
         "TestATextCutToFitIsIndexedByWholeWords",
         "TestAWriteOfTheIssueAloneOwesNoReadAndKeepsTheMark",
         "TestAWritePhasePastTheSendBoundRunsEveryStatementInOrder",
-
         "TestAnOlderBuildsWriteLeavesTheItemOwed",
         "TestEachBeginRefusalIsKeyedToItsCaller",
         "TestEachCursorFillLogsItsStartItsProgressAndItsFinish",

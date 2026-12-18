@@ -30,8 +30,8 @@ import (
 // publish and its registration, so it cannot serve beside this tree.
 // dispatch_twobuild_previous_test pairs this tree with the newest release, which registers owner
 // lock protocol 1, this tree's, and dispatch_twobuild_same_test pairs it with its own build, at the
-// same protocol. The first row reads the pairing from the protocol the previous build registers
-// (ownerLockPairingOf), never from a target's name, a variable or the build's commit.
+// same protocol. The first row reads the protocol the previous build registers, never a target's
+// name, a variable or the build's commit.
 //
 // The first row runs a process of each build on one database and puts one write of each on one
 // issue at once, the previous build's first: the test holds the issue's owner lock on its own
@@ -43,72 +43,6 @@ import (
 // build (openFirstRolloutBuild), a build at protocol 0, against this tree's schema, and show that
 // the database refuses its publish and its registration, and that this tree's migration waits
 // while such a build's process is live.
-
-// ownerLockPairing is the case the owner lock rows run, by the owner lock protocol the previous
-// build registers (ownerLockPairingOf).
-type ownerLockPairing int
-
-const (
-	// refusedPairing is a build at protocol 0, whose publish and registration this tree's schema
-	// refuses.
-	refusedPairing ownerLockPairing = iota + 1
-	// sameProtocolPairing is a previous build at this tree's protocol (store.OwnerLockProtocol): its
-	// writers take the owner lock first, as this build's do, so neither build takes the owner's row
-	// before its write phase.
-	sameProtocolPairing
-)
-
-func (p ownerLockPairing) String() string {
-	switch p {
-	case refusedPairing:
-		return "a build refused at owner lock protocol 0"
-	case sameProtocolPairing:
-		return "a build at this tree's owner lock protocol"
-	}
-	return fmt.Sprintf("ownerLockPairing(%d)", int(p))
-}
-
-// ownerLockPairingOf is the pairing of a previous build that registers owner lock protocol
-// protocol: 0 is refused (refusedPairing), store.OwnerLockProtocol can serve beside this tree
-// (sameProtocolPairing). No row states a case for any other protocol, so for one it answers an
-// error, which fails the row rather than skipping it.
-func ownerLockPairingOf(protocol int) (ownerLockPairing, error) {
-	switch protocol {
-	case 0:
-		return refusedPairing, nil
-	case store.OwnerLockProtocol:
-		return sameProtocolPairing, nil
-	}
-	return 0, fmt.Errorf("the previous build registers owner lock protocol %d, and the owner lock rows state a case only for 0, a refused build, and %d, this tree's (store.OwnerLockProtocol)",
-		protocol, store.OwnerLockProtocol)
-}
-
-// The owner lock rows decide their case from the protocol the previous build reports as it
-// registers, and from nothing else: a report of 0 is a refused build, a report of this tree's
-// protocol is a build at it, and any other report fails the row that read it. The row runs the
-// decision alone, with no build and no database.
-func TestTheOwnerLockRowsDecideTheirCaseByThePreviousBuildsProtocol(t *testing.T) {
-	t.Parallel()
-	for _, report := range []struct {
-		protocol int
-		pairing  ownerLockPairing
-	}{
-		{protocol: 0, pairing: refusedPairing},
-		{protocol: store.OwnerLockProtocol, pairing: sameProtocolPairing},
-	} {
-		pairing, err := ownerLockPairingOf(report.protocol)
-		if err != nil {
-			t.Errorf("a previous build at owner lock protocol %d fails its row: %v; want %s", report.protocol, err, report.pairing)
-			continue
-		}
-		if pairing != report.pairing {
-			t.Errorf("a previous build at owner lock protocol %d is %s, want %s", report.protocol, pairing, report.pairing)
-		}
-	}
-	if pairing, err := ownerLockPairingOf(store.OwnerLockProtocol + 1); err == nil {
-		t.Errorf("a previous build at owner lock protocol %d, for which no row states a case, is %s; want an error that fails the row", store.OwnerLockProtocol+1, pairing)
-	}
-}
 
 // The application_name each build's connections carry, so the test tells their backends apart
 // in pg_stat_activity.
@@ -275,7 +209,7 @@ func raceAcrossBuilds(t *testing.T, builds *twoBuilds, issue string, first, seco
 // its own transaction, so the lock the test holds would queue that settlement rather than the
 // close.)
 //
-// The row reads the pairing from the protocol the previous build's process registers once it
+// The row reads the protocol the previous build's process registers once it
 // serves, before this build's process starts, while its row is the registry's only one, and fails
 // unless that build can serve beside this tree. Both builds' PATCHes take the issue's owner lock
 // first, so each waits on it, an advisory lock, and neither on a row lock. The newest release,
@@ -286,12 +220,9 @@ func TestTwoBuildsSerialiseOneOwnersWritersBothWays(t *testing.T) {
 	builds := newTwoBuilds(t)
 	dispatchSlots.reserve(t, 2)
 	previous := builds.startNamed(t, true, previousApplication)
-	pairing, err := ownerLockPairingOf(registeredOwnerLockProtocol(t, builds.database, previous, builds.previousName()))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if pairing != sameProtocolPairing {
-		t.Fatalf("the %s is %s; want a build that can serve beside this tree", builds.previousName(), pairing)
+	if protocol := registeredOwnerLockProtocol(t, builds.database, previous, builds.previousName()); protocol != store.OwnerLockProtocol {
+		t.Fatalf("the %s registers owner lock protocol %d; want %d, this tree's, so it can serve beside this tree",
+			builds.previousName(), protocol, store.OwnerLockProtocol)
 	}
 	current := builds.startNamed(t, false, currentApplication)
 	project := uniqueProjectKey(t, "OWN")
@@ -583,8 +514,10 @@ func TestAProtocolZeroProcessLiveBeforeTheMigrationHoldsOffThisBuild(t *testing.
 	stop(t, previous)
 	// This build's refused boot applied the last-live trigger (migration 20261130115613) before it
 	// reached the retirement migration, so the deregistration stamped the dashboard build's last
-	// live time. Age that time past the guard's hour rather than waiting an hour.
-	aged, err := database.Pool.Exec(ctx, `update dashboard_builds set last_live_at = now() - interval '61 minutes'
+	// live time. Age that time, and the build's publish before it, past the guard's hour rather
+	// than waiting an hour.
+	aged, err := database.Pool.Exec(ctx, `update dashboard_builds
+		set last_live_at = now() - interval '61 minutes', last_started_at = now() - interval '62 minutes'
 		where build = $1 and last_live_at is not null`, dashboardBuild)
 	if err != nil || aged.RowsAffected() != 1 {
 		t.Fatalf("age the dashboard build %q stamped by deregistration: updated %d rows, err %v", dashboardBuild, aged.RowsAffected(), err)

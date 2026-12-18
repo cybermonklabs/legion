@@ -20,11 +20,13 @@ func TestTheGateRetirementRefusesToRunWhileABuildAtProtocolZeroCanComeBack(t *te
 	seconds := func(d time.Duration) string { return fmt.Sprintf("%d seconds", int64(d/time.Second)) }
 	for _, row := range []struct {
 		name            string
+		startedAge      string // the build's publish; "" seeds one long past the hour
 		heartbeatAge    string
 		lastLiveAge     string
 		deleteProcess   bool
 		processBlocks   bool
 		dashboardBlocks bool
+		arrivalBlocks   bool
 	}{
 		{name: "live process", heartbeatAge: "0 minutes", processBlocks: true},
 		{name: "lapsed but not pruned", heartbeatAge: "11 minutes", processBlocks: true},
@@ -34,11 +36,22 @@ func TestTheGateRetirementRefusesToRunWhileABuildAtProtocolZeroCanComeBack(t *te
 		{name: "late prune beyond the window", heartbeatAge: "30 minutes", deleteProcess: true, lastLiveAge: "61 minutes"},
 		{name: "build with no process", lastLiveAge: "5 minutes", dashboardBlocks: true},
 		{name: "both rows hold off retirement", heartbeatAge: "11 minutes", lastLiveAge: "5 minutes", processBlocks: true, dashboardBlocks: true},
+		// A build that has published and not registered writes owners under the owner's row
+		// alone, so its publish holds off retirement for an hour unless a departure followed it.
+		{name: "publish within the hour and not registered", startedAge: "5 minutes", arrivalBlocks: true},
+		{name: "publish within the hour after the build's last departure", startedAge: "5 minutes", lastLiveAge: "61 minutes", arrivalBlocks: true},
+		{name: "publish beyond the hour and not registered", startedAge: "61 minutes"},
+		{name: "publish within the hour that a departure followed", startedAge: "50 minutes", lastLiveAge: "40 minutes", dashboardBlocks: true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			ctx := t.Context()
 			database := openMigratedTestStore(t, ownerLockGateRetiredVersion-1)
-			if _, err := database.Pool.Exec(ctx, `insert into dashboard_builds (build, entry, commit) values ($1, '', $2)`, build, commit); err != nil {
+			startedAge := row.startedAge
+			if startedAge == "" {
+				startedAge = "3 hours"
+			}
+			if _, err := database.Pool.Exec(ctx, `insert into dashboard_builds (build, entry, commit, last_started_at) values ($1, '', $2, now() - $3::text::interval)`,
+				build, commit, startedAge); err != nil {
 				t.Fatalf("seed the protocol-0 dashboard: %v", err)
 			}
 			if row.heartbeatAge != "" {
@@ -82,7 +95,7 @@ func TestTheGateRetirementRefusesToRunWhileABuildAtProtocolZeroCanComeBack(t *te
 				t.Fatalf("seed the protocol-1 process: %v", err)
 			}
 
-			// blockingRows counts the protocol-0 rows inside the migration's two guard windows.
+			// blockingRows counts the protocol-0 rows inside the migration's three guard windows.
 			blockingRows := func() int64 {
 				t.Helper()
 				var count int64
@@ -90,7 +103,10 @@ func TestTheGateRetirementRefusesToRunWhileABuildAtProtocolZeroCanComeBack(t *te
 					select (select count(*) from server_processes
 					        where owner_lock_protocol = 0 and heartbeat_at > now() - interval '70 minutes')
 					     + (select count(*) from dashboard_builds
-					        where owner_lock_protocol = 0 and last_live_at > now() - interval '1 hour')`).Scan(&count); err != nil {
+					        where owner_lock_protocol = 0 and last_live_at > now() - interval '1 hour')
+					     + (select count(*) from dashboard_builds
+					        where owner_lock_protocol = 0 and last_started_at > now() - interval '1 hour'
+					          and (last_live_at is null or last_live_at < last_started_at))`).Scan(&count); err != nil {
 					t.Fatalf("count the protocol-0 rows inside the guard windows: %v", err)
 				}
 				return count
@@ -110,6 +126,13 @@ func TestTheGateRetirementRefusesToRunWhileABuildAtProtocolZeroCanComeBack(t *te
 					t.Fatal(err)
 				}
 				blockers = append(blockers, fmt.Sprintf("dashboard_builds build '%s' (last_live_at %s): window ends %s", build, lastLive, end))
+			}
+			if row.arrivalBlocks {
+				var started, end string
+				if err := database.Pool.QueryRow(ctx, `select last_started_at::text, (last_started_at + interval '1 hour')::text from dashboard_builds where build = $1`, build).Scan(&started, &end); err != nil {
+					t.Fatal(err)
+				}
+				blockers = append(blockers, fmt.Sprintf("dashboard_builds build '%s' (last_started_at %s, no departure since): window ends %s", build, started, end))
 			}
 			if got := blockingRows(); got != int64(len(blockers)) {
 				t.Fatalf("the guard windows hold %d protocol-0 rows, want %d", got, len(blockers))

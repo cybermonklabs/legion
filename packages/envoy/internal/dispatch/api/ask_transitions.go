@@ -794,8 +794,8 @@ func (s *server) transitionAskTx(ctx context.Context, tx pgx.Tx, ledger *docs.Le
 // an answer or a resolution of a block ask writes its block, and settles the copies of it its
 // document's owner holds.
 //
-// The batch goes out after requireOpenOwner's has returned, in a round trip of its own, so every
-// read runs under the owner's lock. Its results are read in order up to the first statement that
+// The batch goes out after requireOpenOwner's has returned, so every read runs under the
+// owner's lock. Its results are read in order up to the first statement that
 // fails, whose error is the one answered rather than the aborted transaction's that every
 // statement after it reports; an ask whose row is gone answers pgx.ErrNoRows, as
 // readAskForTransition does.
