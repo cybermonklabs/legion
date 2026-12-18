@@ -10,6 +10,7 @@ package leancodec
 import (
 	"encoding/binary"
 	"fmt"
+	"math"
 	"strconv"
 	"unicode/utf8"
 )
@@ -33,6 +34,12 @@ func (w *Writer) Bool(b bool) {
 
 func (w *Writer) Len(n int) {
 	w.buf = binary.AppendUvarint(w.buf, uint64(n))
+}
+
+// Nat writes v, a value a Lean copy holds as a Nat, as an unsigned varint, the encoding of a count.
+// v is not negative.
+func (w *Writer) Nat(v int64) {
+	w.buf = binary.AppendUvarint(w.buf, uint64(v))
 }
 
 func (w *Writer) String(s string) {
@@ -68,6 +75,12 @@ func (r *Reader) fail(format string, args ...any) {
 	if r.err == nil {
 		r.err = fmt.Errorf(format, args...)
 	}
+}
+
+// Refuse fails r, where no read failed before, for a value its bytes hold and the caller's reader
+// refuses, such as a tag no constructor has.
+func (r *Reader) Refuse(format string, args ...any) {
+	r.fail(format, args...)
 }
 
 func (r *Reader) Int64() int64 {
@@ -117,6 +130,26 @@ func (r *Reader) Len() int {
 		return 0
 	}
 	return int(n)
+}
+
+// Nat reads a value a Lean copy holds as a Nat: an unsigned varint no larger than an int64 holds,
+// since the Go core keeps it in one. Unlike a count it is no length, so it is not held to the bytes
+// that remain.
+func (r *Reader) Nat() int64 {
+	if r.err != nil {
+		return 0
+	}
+	n, size := binary.Uvarint(r.buf)
+	if size <= 0 {
+		r.fail("leancodec: a nat is a varint, and the bytes that remain hold none")
+		return 0
+	}
+	if n > math.MaxInt64 {
+		r.fail("leancodec: a nat of %d is more than an int64 holds", n)
+		return 0
+	}
+	r.buf = r.buf[size:]
+	return int64(n)
 }
 
 // String refuses bytes that are not UTF-8, as the Lean reader does: a Lean String holds only UTF-8.

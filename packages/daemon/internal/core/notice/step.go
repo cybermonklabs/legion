@@ -1,0 +1,212 @@
+package notice
+
+import "slices"
+
+// takes says h takes a notice: its issue is eligible, and its session runs or Legion can start one
+// (Holder.takes).
+func (h Holder) takes() bool { return h.Eligible && (h.State == Running || h.State == Startable) }
+
+// startable says h is an eligible holder Legion can start (Holder.startable).
+func (h Holder) startable() bool { return h.Eligible && h.State == Startable }
+
+// holderOf is what the core was last told of t's holder: the first entry of its role, else the zero
+// Holder (holderOf, lookup).
+func holderOf(s State, t Target) Holder {
+	if t.controller {
+		return s.Controller
+	}
+	for _, p := range s.Holders {
+		if p.Role == t.role {
+			return p.Holder
+		}
+	}
+	return Holder{}
+}
+
+// canSend says x may go to its current target: the target takes it, and an upgrade notice never
+// goes to the controller.
+func canSend(s State, x Notice) bool {
+	return holderOf(s, x.Target()).takes() && !(x.Kind == Upgrade && x.Target().controller)
+}
+
+// sendTo is the publish of x's current attempt to its current target.
+func sendTo(x Notice) []Effect {
+	if t := x.Target(); !t.controller {
+		return []Effect{{Kind: Deliver, ID: x.ID, Role: t.role, Attempt: x.Attempts}}
+	}
+	return []Effect{{Kind: Escalate, ID: x.ID, Attempt: x.Attempts}}
+}
+
+// startFor is a start of x's target for x, where its holder is startable.
+func startFor(s State, x Notice) []Effect {
+	if holderOf(s, x.Target()).startable() {
+		return []Effect{{Kind: Start, ID: x.ID, Target: x.Target()}}
+	}
+	return nil
+}
+
+// moveOn is x leaving its current target: an upgrade notice onto its issue with one alert; a plain
+// notice at the controller into the outage item; a plain notice at its recipient to the controller
+// when the controller takes it, else into the outage item. A notice that goes to the controller
+// starts the controller's keep now; where that keep is 0 it ends at once, into the outage item. The
+// bool says the notice stays held.
+func moveOn(l Limits, s State, x Notice) (Notice, bool, []Effect) {
+	switch {
+	case x.Kind == Upgrade:
+		return Notice{}, false, []Effect{{Kind: Issue, ID: x.ID}, {Kind: Alert, ID: x.ID}}
+	case x.Target().controller, !s.Controller.takes():
+		return Notice{}, false, []Effect{{Kind: Outage, ID: x.ID}}
+	}
+	y := x
+	y.Escalated, y.Attempts, y.Sent = true, x.Attempts+1, s.Now
+	effects := append(sendTo(y), startFor(s, y)...)
+	if s.Now+l.Keep <= s.Now {
+		return Notice{}, false, append(effects, Effect{Kind: Outage, ID: x.ID})
+	}
+	return y, true, effects
+}
+
+// publish is x's next publish to its current target, or its move on where the target does not take
+// it. The keep at that target stays: Sent does not move.
+func publish(l Limits, s State, x Notice) (Notice, bool, []Effect) {
+	if !canSend(s, x) {
+		return moveOn(l, s, x)
+	}
+	y := x
+	y.Attempts++
+	return y, true, append(sendTo(y), startFor(s, y)...)
+}
+
+// mustMove says x must leave its current target: the target does not take it, or its keep there
+// ended.
+func mustMove(l Limits, s State, x Notice) bool { return !canSend(s, x) || x.Sent+l.Keep <= s.Now }
+
+// settle moves x on when it must, after every event, and keeps it otherwise.
+func settle(l Limits, s State, x Notice) (Notice, bool, []Effect) {
+	if mustMove(l, s, x) {
+		return moveOn(l, s, x)
+	}
+	return x, true, nil
+}
+
+// onResult is Envoy's answer o to x's current publish.
+func onResult(l Limits, s State, x Notice, o Outcome) (Notice, bool, []Effect) {
+	switch o.Kind {
+	case Reached:
+		return Notice{}, false, nil
+	case Refused:
+		return moveOn(l, s, x)
+	case Failed:
+		return publish(l, s, x)
+	}
+	return x, true, nil
+}
+
+// find is the first notice of id.
+func find(id string, xs []Notice) (Notice, bool) {
+	for _, x := range xs {
+		if x.ID == id {
+			return x, true
+		}
+	}
+	return Notice{}, false
+}
+
+// update replaces the first notice of id by y, or removes it where !kept.
+func update(id string, y Notice, kept bool, xs []Notice) []Notice {
+	for i, x := range xs {
+		if x.ID != id {
+			continue
+		}
+		out := slices.Clone(xs[:i])
+		if kept {
+			out = append(out, y)
+		}
+		return append(out, xs[i+1:]...)
+	}
+	return xs
+}
+
+// setHolder tells s that t's holder is h: the new entry first, and every older entry of its role
+// removed.
+func setHolder(s State, t Target, h Holder) State {
+	if t.controller {
+		s.Controller = h
+		return s
+	}
+	holders := []RoleHolder{{Role: t.role, Holder: h}}
+	for _, p := range s.Holders {
+		if p.Role != t.role {
+			holders = append(holders, p)
+		}
+	}
+	s.Holders = holders
+	return s
+}
+
+// fresh is the notice a raise creates: now, with no publish.
+func fresh(s State, id string, t Target, k Kind) Notice {
+	return Notice{ID: id, To: t, Kind: k, Created: s.Now, Sent: s.Now}
+}
+
+// holderStarts asks a start for each notice that waits at t, in the order they are held, where the
+// new holder h is startable.
+func holderStarts(ns []Notice, t Target, h Holder) []Effect {
+	if !h.startable() {
+		return nil
+	}
+	var effects []Effect
+	for _, x := range ns {
+		if x.Target() == t {
+			effects = append(effects, Effect{Kind: Start, ID: x.ID, Target: t})
+		}
+	}
+	return effects
+}
+
+// apply is the event's own change. A raise of an id the core holds changes nothing; a new notice is
+// created now and published. A result answers the notice's current publish only; any other result
+// changes nothing. A holder event records the holder and asks a start for each notice that waits at
+// a target made startable.
+func apply(l Limits, s State, e Event) (State, []Effect) {
+	switch e.Kind {
+	case EventRaise:
+		if _, held := find(e.ID, s.Notices); held {
+			return s, nil
+		}
+		y, kept, effects := publish(l, s, fresh(s, e.ID, e.Target, e.NoticeKind))
+		if kept {
+			s.Notices = append(slices.Clone(s.Notices), y)
+		}
+		return s, effects
+	case EventResult:
+		x, held := find(e.ID, s.Notices)
+		if !held || x.Attempts != e.Attempt {
+			return s, nil
+		}
+		y, kept, effects := onResult(l, s, x, e.Outcome)
+		s.Notices = update(e.ID, y, kept, s.Notices)
+		return s, effects
+	case EventHolder:
+		return setHolder(s, e.Target, e.Holder), holderStarts(s.Notices, e.Target, e.Holder)
+	}
+	return s, nil
+}
+
+// Step applies e to s under l: the clock moves to e's time where that is later, then the event, then
+// every notice is settled, in the order they are held, against the state after the event. The
+// event's effects come first, then each notice's.
+func Step(l Limits, s State, e Event) (State, []Effect) {
+	s.Now = max(s.Now, e.At)
+	s, effects := apply(l, s, e)
+	var notices []Notice
+	for _, x := range s.Notices {
+		y, kept, more := settle(l, s, x)
+		if kept {
+			notices = append(notices, y)
+		}
+		effects = append(effects, more...)
+	}
+	s.Notices = notices
+	return s, effects
+}
