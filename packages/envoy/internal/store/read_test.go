@@ -108,8 +108,9 @@ func (c *holdingCache) holdCompletion(t *testing.T, afterSweep func()) *gate {
 // Rewatch there for good, and the test then fails at the give-up naming Rewatch rather than hanging
 // until the test binary's timeout, as these tests did when the watcher's own stream probe re-read
 // a recreated bucket (confirmStream, armReread, reread, watch). The tests that call it turn that
-// probe off (kvwatch.WithStreamProbeInterval), so only Rewatch's read reaches the new bucket, and
-// Rewatch returns before that read's consumer reaches a gate. The cache the registry runs on
+// probe off (kvwatch.WithStreamProbeInterval), so only Rewatch's read reaches the new bucket; that
+// read's watch has installed its watcher and released applyMu before its consumer can reach a
+// gate, so Rewatch can return while that consumer is held there. The cache the registry runs on
 // blocks in no hook (interestCache, roleCache), so a Rewatch there waits on applyMu only while a
 // hook does its in-memory work.
 func rewatchWhileGated(t *testing.T, reg *Registry, conn *natsgo.Conn) {
