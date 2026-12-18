@@ -8,4 +8,4 @@ body: |-
   deployment that defined no role of its own.
 time: 2026-12-17T21:51:04Z
 custom:
-    Issue: deployment-roles-setting
+    Issue: pr10236

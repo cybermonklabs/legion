@@ -5,4 +5,4 @@ body: |-
   the issue's plan defines, since Legion's settings define no roles of their own.
 time: 2026-12-17T19:29:14Z
 custom:
-  Issue: deployment-roles-setting
+  Issue: pr10236

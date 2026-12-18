@@ -14,4 +14,4 @@ body: |-
     `daemon-pane.go` lists Legion's five step roles.
 time: 2026-12-17T17:29:46Z
 custom:
-    Issue: deployment-roles-setting
+    Issue: pr10236
