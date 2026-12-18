@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -24,8 +25,9 @@ const WarmIssue = "LEGIONWARM-0"
 // its `jj workspace add` has made it, and removes once the workspace holds the warm workspace's
 // files, checked out at the issue's start. A workspace that carries it was cut short somewhere in
 // that adoption, so the next provision resets it (prepareCheckoutMarker) and adds the issue's
-// workspace from nothing, as it does a workspace whose checkout was cut short. Its sparse patterns
-// cannot say so: they are the warm workspace's whole tree from the moment its state is copied in.
+// workspace again: from the warm workspace where that is still there, whole and holding files
+// (warmWorkspace), and otherwise by a checkout of every file. Its sparse patterns cannot say it was
+// cut short: they are the warm workspace's whole tree from the moment its state is copied in.
 const adoptMarkerFile = "legion-adopting"
 
 // warmStampFile is the file in the warm workspace's `.jj` that a warm fill writes last
@@ -91,6 +93,13 @@ func warmWorkspace(ctx context.Context, run Runner, stateDir string, workspace W
 	} else if why != "" {
 		return pass(why)
 	}
+	entries, err := os.ReadDir(warm.Dir)
+	if err != nil {
+		return pass(err.Error())
+	}
+	if !slices.ContainsFunc(entries, func(e os.DirEntry) bool { return e.Name() != ".jj" && e.Name() != ".git" }) {
+		return pass("it holds no file: an adoption moved them out and stopped before it forgot the warm workspace")
+	}
 	stamp, err := os.ReadFile(filepath.Join(warm.Dir, ".jj", warmStampFile))
 	if errors.Is(err, fs.ErrNotExist) {
 		return pass("no warm fill stamped it")
@@ -119,8 +128,9 @@ func warmWorkspace(ctx context.Context, run Runner, stateDir string, workspace W
 }
 
 // discardWarmWorkspace removes a warm workspace provisioning does not adopt: its registration in
-// the clone, its git worktree entry, its directory and its bookmark. Each step that fails is logged
-// and the next one runs: what is left costs only room on the volume.
+// the clone, its git worktree entry, its bookmark and then its directory, so a stop leaves no
+// bookmark behind a directory that is gone. Each step that fails is logged and the next one runs:
+// what is left costs only room on the volume.
 func discardWarmWorkspace(ctx context.Context, run Runner, warm Workspace, log func(string)) {
 	if _, err := runCheckedOnClone(ctx, run, warm.Clone, "workspace", "forget", filepath.Base(warm.Dir)); err != nil {
 		log(fmt.Sprintf("Forget the warm workspace %s: %v", warm.Dir, err))
@@ -128,11 +138,11 @@ func discardWarmWorkspace(ctx context.Context, run Runner, warm Workspace, log f
 	if err := removeGitWorktree(warm.Clone, warm.Dir); err != nil {
 		log(fmt.Sprintf("Remove the git worktree entry of the warm workspace %s: %v", warm.Dir, err))
 	}
-	if err := rolefile.RemoveTree(warm.Dir); err != nil {
-		log(fmt.Sprintf("Remove the warm workspace %s: %v", warm.Dir, err))
-	}
 	if err := deleteWarmBookmark(ctx, run, warm); err != nil {
 		log(fmt.Sprintf("Delete the bookmark %s: %v", warm.Bookmark, err))
+	}
+	if err := rolefile.RemoveTree(warm.Dir); err != nil {
+		log(fmt.Sprintf("Remove the warm workspace %s: %v", warm.Dir, err))
 	}
 }
 
@@ -161,10 +171,11 @@ func deleteWarmBookmark(ctx context.Context, run Runner, warm Workspace) error {
 // files move into it, one rename for each entry at its top; jj's record of them (the warm
 // workspace's `.jj/working_copy/tree_state`, its sparse patterns and the state of each file) is
 // copied over the new workspace's, which then reads as base's whole tree, checked out; the warm
-// workspace is forgotten and its directory removed; the working-copy commit moves onto the issue's
-// start without a snapshot (`jj new --ignore-working-copy`), and `jj workspace update-stale` writes
-// the files that differ. A stop anywhere from the add to the end leaves the issue's workspace
-// marked (adoptMarkerFile), which the next provision resets and adds again from nothing.
+// workspace is forgotten, its bookmark deleted and its directory removed, in that order, so a stop
+// leaves no bookmark behind a directory that is gone; the working-copy commit moves onto the
+// issue's start without a snapshot (`jj new --ignore-working-copy`), and `jj workspace
+// update-stale` writes the files that differ. A stop anywhere from the add to the end leaves the
+// issue's workspace marked (adoptMarkerFile), which the next provision resets.
 func adoptWarmWorkspace(ctx context.Context, run Runner, workspace, warm Workspace, base string, bound time.Duration, log func(string)) error {
 	revision, fromBase, err := workspaceStart(ctx, run, workspace, log)
 	if err != nil {
@@ -203,11 +214,11 @@ func adoptWarmWorkspace(ctx context.Context, run Runner, workspace, warm Workspa
 	if err := removeGitWorktree(workspace.Clone, warm.Dir); err != nil {
 		return err
 	}
-	if err := rolefile.RemoveTree(warm.Dir); err != nil {
-		return fmt.Errorf("remove warm workspace %s: %w", warm.Dir, err)
-	}
 	if err := deleteWarmBookmark(ctx, run, warm); err != nil {
 		return err
+	}
+	if err := rolefile.RemoveTree(warm.Dir); err != nil {
+		return fmt.Errorf("remove warm workspace %s: %w", warm.Dir, err)
 	}
 	if _, err := RunCheckedIn(ctx, run, workspace, []string{"jj", "new", byCommitID(revision), "--ignore-working-copy"}); err != nil {
 		return err
