@@ -10,7 +10,6 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
 	"strconv"
 	"strings"
 	"sync"
@@ -91,17 +90,6 @@ func call(t *testing.T, client *http.Client, url, authorization, caller string) 
 	return send(t, client, url, http.Header{"Authorization": {authorization}}, caller)
 }
 
-// apiRoot is the path of the API base URL base, as a client passes it to Transport: for a fake
-// GitHub, the fake's own path (githubtest).
-func apiRoot(t *testing.T, base string) string {
-	t.Helper()
-	parsed, err := url.Parse(base)
-	if err != nil {
-		t.Fatalf("parse the API base %q: %v", base, err)
-	}
-	return strings.TrimSuffix(parsed.Path, "/")
-}
-
 // send is call with every header of header, for a request that carries more than a credential.
 func send(t *testing.T, client *http.Client, url string, header http.Header, caller string) http.Header {
 	t.Helper()
@@ -158,7 +146,7 @@ func TestTransportCountsByInstallationCounterAndCaller(t *testing.T) {
 	counter := NewCounter()
 	counter.Register("ghs_first", "101")
 	counter.Register("ghs_second", "202")
-	client := &http.Client{Transport: counter.Transport(apiRoot(t, server.URL), nil)}
+	client := &http.Client{Transport: counter.Transport(server.URL, nil)}
 
 	call(t, client, server.URL+"/repos/acme/widgets/pulls", "Bearer ghs_first", "outbox")
 	call(t, client, server.URL+"/repos/acme/widgets/pulls/1", "token ghs_first", "outbox")
@@ -188,7 +176,7 @@ func testCountsStartAgainAtANewReset(t *testing.T) {
 	now := first.Add(-30 * time.Minute)
 	counter.now = func() time.Time { return now }
 	counter.Register("ghs_first", "101")
-	client := &http.Client{Transport: counter.Transport(apiRoot(t, server.URL), nil)}
+	client := &http.Client{Transport: counter.Transport(server.URL, nil)}
 
 	for _, row := range []struct {
 		name   string
@@ -319,7 +307,7 @@ func TestIdleAnswersKeepTheEstablishedWindow(t *testing.T) {
 			counter := NewCounter()
 			counter.now = func() time.Time { return now }
 			counter.Register("ghs_first", "101")
-			client := &http.Client{Transport: counter.Transport(apiRoot(t, server.URL), nil)}
+			client := &http.Client{Transport: counter.Transport(server.URL, nil)}
 			path := server.URL + "/repos/acme/widgets/actions/workflows?per_page=1"
 			call(t, client, path, "Bearer ghs_first", "rate_reading")
 			core, _ := counter.Own("101")
@@ -376,7 +364,7 @@ func TestAnUnregisteredTokenIsNotCounted(t *testing.T) {
 	_, server := newLimitServer(t, answering("core", reset))
 	counter := NewCounter()
 	counter.Register("ghs_first", "101")
-	client := &http.Client{Transport: counter.Transport(apiRoot(t, server.URL), nil)}
+	client := &http.Client{Transport: counter.Transport(server.URL, nil)}
 
 	// The App's JWT, a token nobody registered, no credential at all, and a registered token
 	// under a scheme GitHub reads no token from.
@@ -402,7 +390,7 @@ func TestARegistrationLapsesWithNoLaterRegister(t *testing.T) {
 	counter := NewCounter()
 	counter.now = func() time.Time { return registered }
 	counter.Register("ghs_first", "101")
-	client := &http.Client{Transport: counter.Transport(apiRoot(t, server.URL), nil)}
+	client := &http.Client{Transport: counter.Transport(server.URL, nil)}
 
 	counter.now = func() time.Time { return registered.Add(time.Hour) }
 	call(t, client, server.URL+"/repos/acme/widgets", "Bearer ghs_first", "outbox")
@@ -421,7 +409,7 @@ func TestANotModifiedAnswerIsNotCounted(t *testing.T) {
 	_, server := newLimitServer(t, answering("core", time.Now().Add(time.Hour)))
 	counter := NewCounter()
 	counter.Register("ghs_first", "101")
-	client := &http.Client{Transport: counter.Transport(apiRoot(t, server.URL), nil)}
+	client := &http.Client{Transport: counter.Transport(server.URL, nil)}
 
 	call(t, client, server.URL+"/repos/acme/widgets/pulls/1", "Bearer ghs_first", "ci_reconcile")
 	send(t, client, server.URL+"/repos/acme/widgets/pulls/1", http.Header{
@@ -431,19 +419,19 @@ func TestANotModifiedAnswerIsNotCounted(t *testing.T) {
 	wantCounts(t, "a 200 and a 304", core, map[string]int{"ci_reconcile": 1})
 }
 
-// GET /rate_limit costs nothing, at GitHub's API root or at a GitHub Enterprise Server's /api/v3
-// root, so neither is counted by a client at that root. A repository named rate_limit is a
-// repository like any other: a read of it is charged and counted at either root, as is a read of
-// a path under it, and so is the other root's endpoint, which is no endpoint of this client's.
+// GET /rate_limit costs nothing, under GitHub's API base or under a GitHub Enterprise Server's
+// /api/v3 base, written with or without a slash at its end, so it is counted by no client at that
+// base. A repository named rate_limit is a repository like any other: a read of it is charged and
+// counted under either base, as is a read of a path under it, and so is the other base's
+// endpoint, which is no endpoint of this client's.
 func TestOnlyGitHubsRateLimitEndpointIsNotCounted(t *testing.T) {
 	_, server := newLimitServer(t, answering("core", time.Now().Add(time.Hour)))
-	own := apiRoot(t, server.URL)
-	for _, root := range []string{own, own + "/api/v3"} {
-		t.Run("the API root "+strings.TrimPrefix(root, own)+"/", func(t *testing.T) {
+	for _, api := range []string{server.URL, server.URL + "/", server.URL + "/api/v3", server.URL + "/api/v3/"} {
+		t.Run("the API base "+strings.TrimPrefix(api, server.URL), func(t *testing.T) {
 			counter := NewCounter()
 			counter.Register("ghs_first", "101")
-			client := &http.Client{Transport: counter.Transport(root, nil)}
-			enterprise := strings.HasSuffix(root, "/api/v3")
+			client := &http.Client{Transport: counter.Transport(api, nil)}
+			enterprise := strings.Contains(strings.TrimPrefix(api, server.URL), "/api/v3")
 			counted := 0
 			for _, row := range []struct {
 				path    string
@@ -494,7 +482,7 @@ func TestTheCoreAndGraphQLWindowsOfTwoInstallationsRollApart(t *testing.T) {
 	counter.now = func() time.Time { return now }
 	counter.Register("ghs_first", "101")
 	counter.Register("ghs_second", "202")
-	client := &http.Client{Transport: counter.Transport(apiRoot(t, server.URL), nil)}
+	client := &http.Client{Transport: counter.Transport(server.URL, nil)}
 	for _, token := range []string{"Bearer ghs_first", "Bearer ghs_second"} {
 		call(t, client, server.URL+"/repos/acme/widgets", token, "ci_reconcile")
 		call(t, client, server.URL+"/graphql", token, "ci_reconcile")
@@ -523,7 +511,7 @@ func TestCallsCountedAtOnceAddUpExactly(t *testing.T) {
 	counter := NewCounter()
 	counter.Register("ghs_first", "101")
 	counter.Register("ghs_second", "202")
-	client := &http.Client{Transport: counter.Transport(apiRoot(t, server.URL), nil)}
+	client := &http.Client{Transport: counter.Transport(server.URL, nil)}
 	const goroutines, calls = 8, 25
 	var running sync.WaitGroup
 	for worker := range goroutines {
@@ -648,7 +636,7 @@ func TestWriteIsOneJSONRecord(t *testing.T) {
 	_, server := newLimitServer(t, answering("core", reset))
 	counter := NewCounter()
 	counter.Register("ghs_first", "101")
-	client := &http.Client{Transport: counter.Transport(apiRoot(t, server.URL), nil)}
+	client := &http.Client{Transport: counter.Transport(server.URL, nil)}
 	call(t, client, server.URL+"/repos/acme/widgets/pulls", "Bearer ghs_first", "outbox")
 	core, err := CoreBucket(call(t, client, server.URL+"/repos/acme/widgets/actions/workflows?per_page=1", "Bearer ghs_first", "rate_reading"))
 	if err != nil {
@@ -851,7 +839,7 @@ func TestASecondaryLimitIsNotedForItsInstallationFromGitHubsAnswer(t *testing.T)
 			counter := NewCounter()
 			counter.now = func() time.Time { return now }
 			counter.Register("ghs_first", "101")
-			client := &http.Client{Transport: counter.Transport(apiRoot(t, url), nil)}
+			client := &http.Client{Transport: counter.Transport(url, nil)}
 			request, err := http.NewRequest(http.MethodGet, url+"/repos/acme/widgets/actions/workflows?per_page=1", nil)
 			if err != nil {
 				t.Fatal(err)

@@ -71,7 +71,7 @@ func TestAnAppJWTAnswerIsCountedUnderTheApp(t *testing.T) {
 	counter := NewCounter()
 	counter.Register("ghs_first", "101")
 	calls := recording(counter)
-	client := &http.Client{Transport: counter.Transport(apiRoot(t, server.URL), nil)}
+	client := &http.Client{Transport: counter.Transport(server.URL, nil)}
 	app := func(caller string) context.Context {
 		ctx := context.Background()
 		if caller != "" {
@@ -174,7 +174,7 @@ func TestGraphQLPointsAreTheChangeOfTheUsedCount(t *testing.T) {
 	counter := NewCounterWithClock(func() time.Time { return now })
 	counter.Register("ghs_first", "101")
 	calls := recording(counter)
-	client := &http.Client{Transport: counter.Transport(apiRoot(t, server.URL), nil)}
+	client := &http.Client{Transport: counter.Transport(server.URL, nil)}
 	points := func(what string, want ...int) {
 		t.Helper()
 		var got []int
@@ -302,7 +302,7 @@ func TestAnAnswerNamingAnotherResourceIsCountedUnderIt(t *testing.T) {
 	counter := NewCounter()
 	counter.Register("ghs_first", "101")
 	calls := recording(counter)
-	client := &http.Client{Transport: counter.Transport(apiRoot(t, server.URL), nil)}
+	client := &http.Client{Transport: counter.Transport(server.URL, nil)}
 
 	call(t, client, server.URL+"/search/issues?q=is%3Apr", "Bearer ghs_first", "outbox")
 	call(t, client, server.URL+"/meta", "Bearer ghs_first", "outbox")
@@ -316,7 +316,7 @@ func TestAnAnswerNamingAnotherResourceIsCountedUnderIt(t *testing.T) {
 	call(t, client, unavailable+"/repos/acme/widgets", "Bearer ghs_first", "api")
 
 	refused := errors.New("dial tcp: connection refused")
-	broken := &http.Client{Transport: counter.Transport(apiRoot(t, server.URL), roundTripFunc(func(*http.Request) (*http.Response, error) { return nil, refused }))}
+	broken := &http.Client{Transport: counter.Transport(server.URL, roundTripFunc(func(*http.Request) (*http.Response, error) { return nil, refused }))}
 	for _, path := range []string{"/repos/acme/widgets", "/rate_limit"} {
 		request, err := http.NewRequestWithContext(WithCaller(context.Background(), "ci_reconcile"), http.MethodGet, server.URL+path, nil)
 		if err != nil {
