@@ -4,6 +4,7 @@
 // c-legacy-stop-withdrawal's Bound-durable-view, a Stop with no result by its bound followed by a
 // kill once it has given back what it took out, and by a crash before its outcome.
 import { join } from "node:path";
+import { AGENT_STREAM_INTERRUPT_ANSWER_MS } from "../../../packages/contracts/src/agent-stream";
 import { openCard } from "./served-rows-held-kit";
 import { killAndRestart } from "./served-rows-held-stop";
 import type { RowContext } from "./served-rows-run";
@@ -603,6 +604,56 @@ const WITHDRAWN = /Not run|withdrew/;
 const LATE_WITHDRAWAL =
   /^Claude Code did not run this message: the Legion bridge withdrew it \(withdrawn by a stop of turn \S+\)\. Send it again to run it\.$/;
 
+/** The words of the late withdrawal that the view shows on the Send's card. */
+const LATE_WORDS = "the Legion bridge withdrew it";
+
+/** The live view's words for a Stop that Dispatch answered 409 AGENT_NO_ANSWER with a cause other
+ *  than no_responder, and the words that replace them once the view has seen a later turn
+ *  (AgentConversationPage, packages/dispatch/web). */
+const NO_ANSWER_SHOWN = "The session did not answer. The turn may still stop.";
+const TURN_ENDED_SHOWN = "The turn has ended.";
+
+/** The current plugin's reason for a Stop whose socket to the bridge closed before the bridge
+ *  answered (connectInbox, packages/claude-envoy). */
+const SOCKET_CLOSED = /closed before it answered/;
+
+/** How Dispatch answered a Stop whose whole session was killed before the Stop's outcome, and the
+ *  words the view shows for that answer. */
+interface CrashAnswer {
+  by: "route-wait-end" | "socket-close";
+  shown: string;
+}
+
+/**
+ * Dispatch's answer to a Stop whose whole session was killed before the Stop's outcome: the end of
+ * its route wait, 409 AGENT_NO_ANSWER with cause timeout, no sooner than that wait after the press
+ * and within 2 s past it; or cannot_stop with the plugin's reason, where the plugin saw the
+ * bridge's socket close before its own kill. Undefined for any other answer.
+ */
+function crashAnswer(
+  stop: FrozenStop["stop"] | { error: string } | undefined
+): CrashAnswer | undefined {
+  if (stop === undefined || !("status" in stop)) return undefined;
+  const ms = stop.answeredAt - stop.pressedAt;
+  if (
+    stop.status === 409 &&
+    field(stop.body, "code") === "AGENT_NO_ANSWER" &&
+    field(stop.body, "cause") === "timeout" &&
+    ms >= AGENT_STREAM_INTERRUPT_ANSWER_MS - 50 &&
+    ms <= AGENT_STREAM_INTERRUPT_ANSWER_MS + 2_000
+  )
+    return { by: "route-wait-end", shown: NO_ANSWER_SHOWN };
+  const reason = field(stop.body, "reason");
+  if (
+    stop.status === 200 &&
+    field(stop.body, "outcome") === "cannot_stop" &&
+    typeof reason === "string" &&
+    SOCKET_CLOSED.test(reason)
+  )
+    return { by: "socket-close", shown: reason };
+  return undefined;
+}
+
 function names(sends: RowSend[]): string {
   const all = sends.map((send) => send.name);
   return all.length < 2 ? all.join("") : `${all.slice(0, -1).join(", ")} and ${all.at(-1)}`;
@@ -643,6 +694,34 @@ function watchWithdrawn(view: LiveView, sends: RowSend[]): { end: () => Promise<
       open = false;
       await loop;
       return { reads, withdrawn };
+    },
+  };
+}
+
+/** A change of the view's words for the last Stop press, null where it shows none. */
+interface OutcomeRead {
+  at: number;
+  text: string | null;
+}
+
+/** Reads the view's words for the last Stop press every 100 ms until `end`, and keeps the first
+ *  read and each change. */
+function watchStopOutcome(view: LiveView): { end: () => Promise<OutcomeRead[]> } {
+  const reads: OutcomeRead[] = [];
+  let open = true;
+  const loop = (async () => {
+    while (open) {
+      const text = await view.stopOutcome().catch(() => undefined);
+      if (text !== undefined && (reads.length === 0 || reads.at(-1)?.text !== text))
+        reads.push({ at: Date.now(), text });
+      await sleep(100);
+    }
+  })();
+  return {
+    end: async () => {
+      open = false;
+      await loop;
+      return reads;
     },
   };
 }
@@ -912,12 +991,16 @@ async function killOnceReleased(
 /**
  * The crash part of a Bound-durable-view row, from the press on `held`'s frozen Claude Code: once
  * the records of the Stop's turn, its intent for the target among them, are durable in the
- * journal's file and the store's row, and before the Stop's 4 s bound, the whole session is killed
- * and resumed. The Stop's withdrawal stands: the restart withdraws the target for good, the current
- * plugin posts the late withdrawal's reply, and the target's card shows "Failed: Claude Code did not
- * run this message: the Legion bridge withdrew it (…). Send it again to run it." once, never
- * Delivered; the target never runs, and the Sends behind it each run once, in their order. No view
- * of the Stop says the turn stopped.
+ * journal's file and the store's row, and before the Stop's 4 s bound, the whole session is killed,
+ * and it is resumed once the view shows Dispatch's answer. The plugin dies with the bridge, so the
+ * person is told only that the Stop was not confirmed: Dispatch's route wait ends with 409
+ * AGENT_NO_ANSWER, or the plugin answers cannot_stop where it saw the bridge's socket close before
+ * its own kill; the view shows that answer's words, never "The turn stopped.", and once it has seen
+ * a later turn the no-answer words read "The turn has ended.". The Stop's withdrawal stands: the
+ * restart withdraws the target for good, the current plugin posts the late withdrawal's reply, and
+ * the target's card shows "Failed: Claude Code did not run this message: the Legion bridge withdrew
+ * it (…). Send it again to run it." once, never Delivered; the target is not handed over again and
+ * never runs, and the Sends behind it each run once, in their order.
  */
 async function crashBeforeOutcome(
   ctx: RowContext,
@@ -931,77 +1014,95 @@ async function crashBeforeOutcome(
   const target = held.target;
   let frozen: OwnedProcess | undefined = held.claude;
   let restored = false;
-  let stop: unknown;
+  let stop: FrozenStop["stop"] | { error: string } | undefined;
+  let answerShown: string | null = null;
+  const answer = view.stop().catch((error: unknown) => ({ error: String(error) }));
+  const pressedAt = Date.now();
+  const outcomes = watchStopOutcome(view);
+  let shownReads: OutcomeRead[];
   try {
-    const answer = view.stop().then(
-      (given): unknown => given,
-      (error: unknown) => ({ error: String(error) })
-    );
-    const pressedAt = Date.now();
-    const recordedAt = await waitFor(
-      "the Stop's records of its turn durable",
-      () => session.lines(/stop \S+ holds the records of its turn durable/, pressedAt)[0]?.at,
-      3_000,
-      20
-    ).catch(() => undefined);
-    const intentDurable = await waitFor(
-      `the Stop's intent for ${target.name} in the journal's file and the store's row`,
-      async () => {
-        const isIntent = (record: Record<string, unknown>) =>
-          record.kind === "stop_target" && record.message === target.id;
-        return (
-          session.journalFile().some(isIntent) && (await session.journalStore()).some(isIntent)
-        );
-      },
-      1_000,
-      50
-    ).catch(() => false);
-    const crashAt = Date.now();
-    const bridge = {
-      answer: bridgeAnswer(session, pressedAt),
-      gaveBack: session.lines(/stop \S+ did not take: it gives back/, pressedAt)[0]?.line,
-    };
-    Object.assign(facts, { pressedAt, recordedAt, intentDurable, crashAt, bridge });
-    check(held.premise.holds, held.premise.assertion, held.premise.facts);
-    check(
-      recordedAt !== undefined &&
-        intentDurable &&
-        crashAt - pressedAt <= 3_500 &&
-        bridge.answer === undefined &&
-        bridge.gaveBack === undefined,
-      `the crash comes before the Stop's bound, once the records of its turn, its intent for ${target.name} among them, are durable in the journal's file and the store's row, and before any answer of the bridge`,
-      { pressedAt, recordedAt, intentDurable, crashAt, bridge }
-    );
-    held.restore();
-    restored = true;
-    await session.relaunch("crash");
-    frozen = undefined;
-    stop = await answer;
+    try {
+      const recordedAt = await waitFor(
+        "the Stop's records of its turn durable",
+        () => session.lines(/stop \S+ holds the records of its turn durable/, pressedAt)[0]?.at,
+        3_000,
+        20
+      ).catch(() => undefined);
+      const intentDurable = await waitFor(
+        `the Stop's intent for ${target.name} in the journal's file and the store's row`,
+        async () => {
+          const isIntent = (record: Record<string, unknown>) =>
+            record.kind === "stop_target" && record.message === target.id;
+          return (
+            session.journalFile().some(isIntent) && (await session.journalStore()).some(isIntent)
+          );
+        },
+        1_000,
+        50
+      ).catch(() => false);
+      const crashAt = Date.now();
+      const bridge = {
+        answer: bridgeAnswer(session, pressedAt),
+        gaveBack: session.lines(/stop \S+ did not take: it gives back/, pressedAt)[0]?.line,
+      };
+      Object.assign(facts, { pressedAt, recordedAt, intentDurable, crashAt, bridge });
+      check(held.premise.holds, held.premise.assertion, held.premise.facts);
+      check(
+        recordedAt !== undefined &&
+          intentDurable &&
+          crashAt - pressedAt <= 3_500 &&
+          bridge.answer === undefined &&
+          bridge.gaveBack === undefined,
+        `the crash comes before the Stop's bound, once the records of its turn, its intent for ${target.name} among them, are durable in the journal's file and the store's row, and before any answer of the bridge`,
+        { pressedAt, recordedAt, intentDurable, crashAt, bridge }
+      );
+      held.restore();
+      restored = true;
+      await session.crash();
+      frozen = undefined;
+      stop = await answer;
+      answerShown = await view
+        .until("the view to show Dispatch's answer to the Stop", () => view.stopOutcome(), 10_000)
+        .catch(() => null);
+    } finally {
+      if (frozen) session.thaw(frozen);
+      if (!restored) held.restore();
+    }
+    // No session runs until the view shows Dispatch's answer, so a turn of the restarted session
+    // cannot take that answer's place on the view before it is read.
+    const restartedAt = Date.now();
+    facts.restartedAt = restartedAt;
+    session.launch();
+    await session.registered(120_000, restartedAt);
+    await waitFor(
+      `${names(held.behind)} to run after the restart`,
+      () => held.behind.every((send) => session.userRows(send.token).length > 0),
+      180_000,
+      500
+    ).catch(() => {});
+    if (crashAnswer(stop)?.by === "route-wait-end")
+      await view
+        .until(
+          `the view to read "${TURN_ENDED_SHOWN}" once it has seen a later turn`,
+          async () => (await view.stopOutcome()) === TURN_ENDED_SHOWN,
+          30_000
+        )
+        .catch(() => {});
   } finally {
-    if (frozen) session.thaw(frozen);
-    if (!restored) held.restore();
+    shownReads = await outcomes.end();
   }
-  const outcome = await view.stopOutcome();
   await view.shot(`${name}-crashed`);
   await view.reload();
   const lateAt = await view
     .until(
       `${target.name}'s card to show the late withdrawal`,
       async () =>
-        (await view.rowOf(target.id))?.notices.some((notice) =>
-          notice.includes("the Legion bridge withdrew it")
-        )
+        (await view.rowOf(target.id))?.notices.some((notice) => notice.includes(LATE_WORDS))
           ? Date.now()
           : undefined,
       120_000
     )
     .catch(() => undefined);
-  await waitFor(
-    `${names(held.behind)} to run after the restart`,
-    () => held.behind.every((send) => session.userRows(send.token).length > 0),
-    180_000,
-    500
-  ).catch(() => {});
   await sleep(5_000);
   await view.shot(`${name}-after-crash`);
   const withdrawal = session
@@ -1016,30 +1117,53 @@ async function crashBeforeOutcome(
   const shown = (row?.notices ?? []).filter(
     (notice) => error !== "" && notice.includes(`Failed: ${error}`)
   ).length;
+  const lateShown = (await view.rows(target.token)).reduce(
+    (count, each) => count + each.text.split(LATE_WORDS).length - 1,
+    0
+  );
   const ran = {
     requests: ctx.provider.reaching(target.token).length,
     userRows: session.userRows(target.token).length,
+    handovers: session
+      .journalFile()
+      .filter((record) => record.kind === "handover" && record.message === target.id).length,
   };
   const rows = held.behind.map((send) => session.userRows(send.token).length);
   const order = held.behind.map((send) => rowIndex(session, send.token));
+  const crash = crashAnswer(stop);
+  const texts = shownReads
+    .map((read) => read.text)
+    .filter((text): text is string => text !== null)
+    .filter((text, i, all) => i === 0 || text !== all[i - 1]);
+  const expected =
+    crash?.by === "socket-close" ? [crash.shown] : [NO_ANSWER_SHOWN, TURN_ENDED_SHOWN];
   Object.assign(facts, {
     stop,
-    outcome,
+    answeredBy: crash?.by,
+    answerShown,
+    shownReads,
     lateAt,
     withdrawal,
     restart: session.lines(/the restart (withdraws|hands|leaves|keeps) attempt/).map((l) => l.line),
     attempt,
     row,
     shown,
+    lateShown,
     ran,
     rows,
     order,
   });
   check(
-    field(field(stop, "body"), "outcome") !== "stopped" &&
-      !(outcome ?? "").includes("The turn stopped."),
-    "the view never shows the Stop as one that stopped the turn",
-    { stop, outcome }
+    crash !== undefined,
+    `Dispatch answers the Stop as one it could not confirm: 409 AGENT_NO_ANSWER with cause timeout at the end of its ${AGENT_STREAM_INTERRUPT_ANSWER_MS / 1000} s route wait, or cannot_stop where the plugin's rejection on the bridge's socket closing came before its own kill`,
+    { stop }
+  );
+  check(
+    answerShown === crash?.shown &&
+      texts.length === expected.length &&
+      texts.every((text, i) => text === expected[i]),
+    `the view shows Dispatch's answer, "${NO_ANSWER_SHOWN}" or the plugin's reason, never "The turn stopped.", and once it has seen a later turn the no-answer words read "${TURN_ENDED_SHOWN}"`,
+    { answeredBy: crash?.by, answerShown, shownReads }
   );
   check(
     withdrawal !== undefined,
@@ -1050,11 +1174,16 @@ async function crashBeforeOutcome(
     attempt?.state === "failed" &&
       LATE_WITHDRAWAL.test(error) &&
       shown === 1 &&
+      lateShown === 1 &&
       !(row?.text ?? "").includes("Delivered"),
-    `${target.name}'s card shows "Failed: Claude Code did not run this message: the Legion bridge withdrew it (…). Send it again to run it." once and never Delivered, and Dispatch fails its attempt with those words`,
-    { attempt, row }
+    `${target.name}'s card shows "Failed: Claude Code did not run this message: the Legion bridge withdrew it (…). Send it again to run it." once, the view shows those words nowhere else, the card never reads Delivered, and Dispatch fails its attempt with those words`,
+    { attempt, row, lateShown }
   );
-  check(ran.requests === 0 && ran.userRows === 0, `${target.name} never runs`, ran);
+  check(
+    ran.requests === 0 && ran.userRows === 0 && ran.handovers === 1,
+    `${target.name} is not handed over again after the restart and never runs`,
+    ran
+  );
   check(
     rows.every((count) => count === 1) &&
       order.every((at, i) => at >= 0 && (i === 0 || at > (order[i - 1] as number))),
@@ -1067,9 +1196,9 @@ async function crashBeforeOutcome(
  * Bound-durable-view on S6's set-up: F handed over to a frozen Claude
  * Code that reports no state of it, G and H behind it in the bridge's queue (undecidedAhead). The
  * Stop's object is F, through its intent and its cancel; G and H stay plain queued lines that the
- * pending Stop holds back (killOnceReleased), and the same again with a crash before the Stop's
- * outcome (crashBeforeOutcome). A Stop that takes lines saved behind an undecided input out and
- * gives them back is the bridge's unit rows' (SAVED_LINE_ROWS), which the run record names.
+ * pending Stop holds back (killOnceReleased), and the same again with a whole-session crash before
+ * the Stop's outcome (crashBeforeOutcome). A Stop that takes lines saved behind an undecided input
+ * out and gives them back is the bridge's unit rows' (SAVED_LINE_ROWS), which the run record names.
  */
 export async function stopBoundDurable(ctx: RowContext): Promise<void> {
   ctx.facts.savedLineRows = SAVED_LINE_ROWS;
@@ -1103,7 +1232,8 @@ export async function stopBoundDurable(ctx: RowContext): Promise<void> {
  * Bound-durable-view on stop-writable's set-up: G queued in Claude Code behind its Stop hook, H
  * behind G in the bridge's queue, Claude Code frozen at the press (queuedInClaude). The Stop takes G
  * out by its intent and gives it back at its bound, across a kill (killOnceReleased), and the same
- * again with a crash before the Stop's outcome, which withdraws G late (crashBeforeOutcome).
+ * again with a whole-session crash before the Stop's outcome, which withdraws G late
+ * (crashBeforeOutcome).
  */
 export async function stopBoundDurableIntent(ctx: RowContext): Promise<void> {
   const { session, view } = await ctx.anchored({ stopHookSeconds: STOP_HOOK_SECONDS });

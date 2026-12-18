@@ -413,7 +413,7 @@ const ROWS: Row[] = [
     name: "stop-bound-durable",
     check: "c-legacy-stop-withdrawal",
     procedure:
-      "Bound-durable-view on S6's set-up: F undecided, G and H queued behind it, a Stop with no result by its bound; a kill once its released record is durable, and a crash before its outcome (the give-back of lines saved behind an undecided input is the bridge's unit rows')",
+      "Bound-durable-view on S6's set-up: F undecided, G and H queued behind it, a Stop with no result by its bound; a kill once its released record is durable, and a whole-session crash before its outcome, which no view shows as a Stop that took: on the current plugin it shows the session's no-answer words, as the clause's plugin timer is 7.3.0's path, and F is withdrawn late, never run (the give-back of lines saved behind an undecided input is the bridge's unit rows')",
     hooks:
       "no: Claude Code is frozen from before F's handoff to past the Stop's bound, and on to the kill or the crash",
     run: stopBoundDurable,
@@ -422,7 +422,7 @@ const ROWS: Row[] = [
     name: "stop-bound-durable-intent",
     check: "c-legacy-stop-withdrawal",
     procedure:
-      "Bound-durable-view's intent path: G queued in Claude Code, its intent given back at the Stop's bound across a kill, and withdrawn late after a crash before the Stop's outcome",
+      "Bound-durable-view's intent path: G queued in Claude Code, its intent given back at the Stop's bound across a kill, and after a whole-session crash before the Stop's outcome, which the view shows with the session's no-answer words (the clause's plugin timer is 7.3.0's path), withdrawn late and never run",
     hooks:
       "yes, by design: a project Stop hook of 8 s keeps G in Claude Code's own queue, as in stop-writable; Claude Code is then frozen from the press to the kill or the crash",
     run: stopBoundDurableIntent,
@@ -789,6 +789,8 @@ const CONTROLS: Record<string, string[]> = {
     "stop-frozen-restart",
   ],
   "restart-drops-stop-intent": ["stop-bound-durable", "stop-bound-durable-intent"],
+  "no-answer-told-stopped": ["stop-bound-durable", "stop-bound-durable-intent"],
+  "no-answer-never-ends": ["stop-bound-durable", "stop-bound-durable-intent"],
   "behind-line-missing": ["held-undecided-behind", "held-chain"],
   "behind-line-everywhere": ["held-taken-no-line"],
   "relay-counts-unrecorded": ["unrecorded-refused"],

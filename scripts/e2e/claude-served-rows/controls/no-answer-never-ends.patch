@@ -1,0 +1,20 @@
+diff --git a/packages/dispatch/web/src/features/agent-view/AgentConversationPage.tsx b/packages/dispatch/web/src/features/agent-view/AgentConversationPage.tsx
+index 890e870..596a973 100644
+--- a/packages/dispatch/web/src/features/agent-view/AgentConversationPage.tsx
++++ b/packages/dispatch/web/src/features/agent-view/AgentConversationPage.tsx
+@@ -420,15 +420,6 @@ export function AgentConversationPage({
+     ended: boolean;
+     result?: string | null;
+   } | null>(null);
+-  if (
+-    stopPress !== null &&
+-    !stopPress.ended &&
+-    stopPress.result == null &&
+-    turn !== undefined &&
+-    turn.turnId !== stopPress.turnId
+-  ) {
+-    setStopPress({ ...stopPress, ended: true });
+-  }
+   const stopOutcome =
+     stopPress?.result === null
+       ? stopPress.ended
