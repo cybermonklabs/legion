@@ -142,11 +142,13 @@ func (r *newsReconcileRig) inTx(write func(pgx.Tx) error) {
 }
 
 // member records key in the tree in phase at, the tree's root when it is reconcileRoot, the child
-// of parent otherwise.
+// of parent otherwise. The root carries the legion label, as a root the daemon runs does: a root in
+// the workflow without it stops every issue below it (record.Issue.AncestorStopped), and a start of
+// such an issue waits for it to come back.
 func (r *newsReconcileRig) member(key, parent string, at phase.Phase) record.Issue {
 	r.t.Helper()
 	issue := record.Issue{Key: key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION",
-		Tree: reconcileRoot, Title: key, Phase: at, Generation: 1, Status: "in_progress", Rank: key}
+		Tree: reconcileRoot, Title: key, Phase: at, Generation: 1, Status: "in_progress", Rank: key, HandedOver: key == reconcileRoot}
 	if key != reconcileRoot {
 		issue.Parent = &parent
 	}

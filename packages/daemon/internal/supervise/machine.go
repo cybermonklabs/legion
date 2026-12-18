@@ -2284,6 +2284,15 @@ type Machine struct {
 	// startLeftWhileParked read it. It is memory only: a restart restores the claim launching with
 	// no process.
 	bootRelaunchOwed bool
+	// bootReleaseRefused is whether the boot's release of this claim's unfinished launch
+	// (ReleaseUnfinishedLaunch) met a claim write the store refused, so the boot holds the claim
+	// with the place it took for it in the pacing and tries the release again at each orphan
+	// sweep (internal/daemon's launchUnfinished). Until that release stands, the boot alone
+	// launches the claim: a rebuild over its row, which still names a launch no process carries,
+	// arms no relaunch of its own (rebuild), which would launch the claim outside the place the boot
+	// keeps, on a release no restart would find. The release that stands clears it. It is memory
+	// only: a restart restores the claim launching with no process, and the boot takes it up again.
+	bootReleaseRefused bool
 	// cancelStart cancels the start in flight, and is nil between starts; startStopped is whether
 	// an end cancelled one, read once by that end's own row (stoppedAStart). startMu is their own
 	// lock, held only to set, clear or call them, so an end can reach them while the decision
@@ -2993,14 +3002,16 @@ func (m *Machine) ReleaseUnfinishedLaunch(ctx context.Context) (bool, error) {
 	m.claim.State = StateQueued
 	if err := m.persist(ctx); err != nil && writeFailureOf(err) == WriteRefused {
 		m.claim.State = restored
+		m.bootReleaseRefused = true
 		return false, err
 	}
+	m.bootReleaseRefused = false
 	m.bootRelaunchOwed = true
 	return true, nil
 }
 
 // PodUpdateTold marks this claim's open update round as told to the controller, so the daemon's
-// sweep (internal/daemon's reconcilePodUpdates) tells one round once however many ticks find it
+// sweep (internal/daemon's walkPodUpdates) tells one round once however many ticks find it
 // still open. It is no event: the sweep is what decides a round is stalled, and the mark is
 // bookkeeping of that decision, as StartedBy is of the row running against the claim.
 //
@@ -3664,7 +3675,7 @@ func (m *Machine) AwaitsPod() (*runtime.Locator, time.Time) {
 
 // RegisteredPods is the set of pods an agent of the claim registered a session in
 // (Claim.RegisteredPods), as the machine last published it. The daemon's pod-update sweep reads it
-// of every claim it groups (internal/daemon's reconcilePodUpdates), as it reads AwaitsPod, and for
+// of every claim it groups (internal/daemon's podUpdateGroups), as it reads AwaitsPod, and for
 // the same reasons it never waits on the decision in flight and copies the set alone.
 func (m *Machine) RegisteredPods() RegisteredPods {
 	return m.view.Load().RegisteredPods.clone()

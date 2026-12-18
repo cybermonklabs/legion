@@ -202,9 +202,9 @@ func TestAMergersAskWhoseRowEndedOutsideMergingIsToldOnceAtTheMoveBack(t *testin
 // claim store holds at the move. A launch whose ready came while no role owed the merge is told at
 // the move; a launch whose ready comes after the move finds the move's row queued and leaves the
 // ask to it. A row still queued across the move that then ends undelivered sends the ask to the
-// launch at its end. A claim that failed or
-// retired, and a merger the daemon holds no claim of, are told nothing at the move: the ready of
-// their next launch asks.
+// launch at its end. A released merger, queued with its session kept, is told at the move, and its
+// relaunch takes the row's ask. A claim that failed, and a merger the daemon holds no claim of, are
+// told nothing at the move: the ready of their next launch asks.
 func TestTheMoveIntoMergingTellsEachLaunchOfTheMergerOnce(t *testing.T) {
 	t.Parallel()
 	none := []record.MergeForwardMessage{}
@@ -257,8 +257,6 @@ func TestTheMoveIntoMergingTellsEachLaunchOfTheMergerOnce(t *testing.T) {
 		{name: "a released merger", state: supervise.StateQueued, rowEnds: true,
 			atMove: atLaunch(1), after: relaunchedAfterTheMove},
 		{name: "a failed merger claim", state: supervise.StateFailed, rowEnds: true,
-			atMove: none, after: readyAtLaunch2},
-		{name: "a retired merger claim", state: supervise.StateQueued, rowEnds: true,
 			atMove: none, after: readyAtLaunch2},
 		{name: "no merger claim recorded", rowEnds: true,
 			atMove: none, after: func(t *testing.T, pool *pgxpool.Pool) {

@@ -258,7 +258,7 @@ func TestAgentLaunchesReadsEachLaunchSinceAGeneration(t *testing.T) {
 			t.Fatalf("AgentLaunchNow of a claim with no row at its generation = generation %d, live %t; want generation 4, not live", bare.Generation, bare.Live)
 		}
 		assertLaunches(t, "AgentLaunchNow of a claim with no row at its generation", bare.Launches)
-		if _, err := tx.Exec(t.Context(), `update claims set locator = null, state = 'suspended' where token = $1`, string(agent)); err != nil {
+		if _, err := tx.Exec(t.Context(), `update claims set locator = null, state = 'queued' where token = $1`, string(agent)); err != nil {
 			t.Fatalf("let the claim's process go: %v", err)
 		}
 		got, err := store.AgentLaunches(t.Context(), tx, agent, 5)
@@ -370,9 +370,10 @@ func TestANewStartClearsTheStartTotalsOfTheRunBefore(t *testing.T) {
 }
 
 // The agents a fact of an issue can start or end a step of are the issue's own claims and the
-// architect of its tree, which signs a step off and stands in its acceptance, whichever claim of
-// them is not retired. A claim of another issue of the tree, a retired claim and an architect of
-// another tree are none of them. An issue the record does not hold has its own claims alone.
+// architect of its tree, which signs a step off and stands in its acceptance, a queued claim among
+// them: a claim whose session ended still holds its role. A claim of another issue of the tree and
+// an architect of another tree are none of them. An issue the record does not hold has its own
+// claims alone.
 func TestStepAgentClaimsAreTheIssuesClaimsAndItsTreesArchitect(t *testing.T) {
 	st := migratedStore(t)
 	store := NewStore()
@@ -394,7 +395,7 @@ func TestStepAgentClaimsAreTheIssuesClaimsAndItsTreesArchitect(t *testing.T) {
 			putAgentClaim(t, tx, c)
 		}
 		for issue, want := range map[string][]claim.Token{
-			"LEGION-209": {"legion-legion-legion-208-architect", "legion-legion-legion-209-implementer", "legion-legion-legion-209-planner"},
+			"LEGION-209": {"legion-legion-legion-208-architect", "legion-legion-legion-209-implementer", "legion-legion-legion-209-planner", "legion-legion-legion-209-tester"},
 			"LEGION-208": {"legion-legion-legion-208-architect", "legion-legion-legion-208-implementer"},
 			"LEGION-404": {"legion-legion-legion-404-implementer"},
 			"LEGION-405": nil,

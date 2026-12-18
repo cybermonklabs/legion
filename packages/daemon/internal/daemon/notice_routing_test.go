@@ -204,7 +204,9 @@ func mustClaimToken(t *testing.T, issue string, role claim.Role) claim.Token {
 
 // Every notice but a catch-up goes to the architect that owns its issue, by the TypeScript daemon's
 // rule (record.OwningArchitect): the nearest issue at or above it whose architect claim holds its
-// role (not failed or retired; a claim the daemon left queued holds its role), else the tree root;
+// role (not failed; a claim queued before its first launch holds its role, and so does one whose
+// session ended while a start that brings it work is queued, but one whose session ended with no
+// such start holds none), else the tree root;
 // a child's close or status change, and a worker-died or worker-stalled about a child's architect,
 // start at its parent. A child's start is told with a child-status, whose walk starts at its
 // parent, so the architect above the child hears it even while the child's own architect is
@@ -213,8 +215,9 @@ func mustClaimToken(t *testing.T, issue string, role claim.Role) claim.Token {
 // (noticeArchitect). The walk stays inside the issue's tree: admission records a Dispatch
 // re-parent as it comes and leaves the issue's tree as it was, so a parent that is not an issue of
 // that tree — not recorded, or recorded in another tree — ends the walk at the tree's root. The
-// runs are the outbox's own (holdsRole), over the claim's state alone. A case that names no kind
-// is a planner's phase-finished.
+// runs are the outbox's own (ownerRuns: holdsRole by walkHolds), over the claim's state, its
+// session and whether a start of it is coming. A case that names no kind is a planner's
+// phase-finished.
 func TestTheArchitectThatOwnsANotice(t *testing.T) {
 	t.Parallel()
 	root, child, unrecorded, elsewhere := "LEGION-1", "LEGION-2", "LEGION-77", "LEGION-50"
@@ -230,16 +233,22 @@ func TestTheArchitectThatOwnsANotice(t *testing.T) {
 		issue        string
 		kind         record.NoticeKind
 		subArchitect supervise.ClaimState
-		owner        string
+		// session is the session the sub-architect's claim records, and coming whether a start
+		// that brings it work is queued.
+		session string
+		coming  bool
+		owner   string
 	}{
 		{name: "a child's notice with no sub-architect", issue: "LEGION-2", owner: "LEGION-1"},
 		{name: "the root's own notice", issue: "LEGION-1", owner: "LEGION-1"},
 		{name: "a child owned by its sub-architect", issue: "LEGION-2", subArchitect: supervise.StateWorking, owner: "LEGION-2"},
 		{name: "a child whose sub-architect is launching", issue: "LEGION-2", subArchitect: supervise.StateLaunching, owner: "LEGION-2"},
 		{name: "a grandchild under the sub-architect's child", issue: "LEGION-3", subArchitect: supervise.StateWorking, owner: "LEGION-2"},
-		{name: "a child whose sub-architect retired", issue: "LEGION-2", subArchitect: supervise.StateQueued, owner: "LEGION-1"},
+		{name: "a child whose sub-architect's session ended", issue: "LEGION-2", subArchitect: supervise.StateQueued, session: "ses-sub", owner: "LEGION-1"},
+		{name: "a child whose sub-architect's session ended, its start queued", issue: "LEGION-2", subArchitect: supervise.StateQueued, session: "ses-sub",
+			coming: true, owner: "LEGION-2"},
+		{name: "a child whose sub-architect has not launched", issue: "LEGION-2", subArchitect: supervise.StateQueued, owner: "LEGION-2"},
 		{name: "a child whose sub-architect failed", issue: "LEGION-2", subArchitect: supervise.StateFailed, owner: "LEGION-1"},
-		{name: "a child whose sub-architect's session the daemon ended", issue: "LEGION-2", subArchitect: supervise.StateQueued, owner: "LEGION-2"},
 		{name: "a child's close under its running sub-architect", issue: "LEGION-2", kind: "child-closed", subArchitect: supervise.StateWorking, owner: "LEGION-1"},
 		{name: "a child's status change under its running sub-architect", issue: "LEGION-2", kind: "child-status", subArchitect: supervise.StateWorking, owner: "LEGION-1"},
 		{name: "a child's start under its launching sub-architect", issue: "LEGION-2", kind: "child-status", subArchitect: supervise.StateLaunching, owner: "LEGION-1"},
@@ -256,9 +265,10 @@ func TestTheArchitectThatOwnsANotice(t *testing.T) {
 		{name: "an ancestor's resting-root notice with no sub-architect", issue: "LEGION-2", kind: "resting-root", owner: "LEGION-1"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			states := map[claim.Token]supervise.ClaimState{
-				mustClaimToken(t, root, claim.RoleArchitect):  supervise.StateWorking,
-				mustClaimToken(t, child, claim.RoleArchitect): tc.subArchitect,
+			sub := mustClaimToken(t, child, claim.RoleArchitect)
+			held := map[claim.Token]supervise.Claim{
+				mustClaimToken(t, root, claim.RoleArchitect): {State: supervise.StateWorking, Session: "ses-root"},
+				sub: {State: tc.subArchitect, Session: tc.session},
 			}
 			kind, role := tc.kind, claim.Role("")
 			switch kind {
@@ -266,7 +276,8 @@ func TestTheArchitectThatOwnsANotice(t *testing.T) {
 				kind, role = "phase-finished", claim.RolePlanner
 			}
 			got, err := record.OwningArchitect("legion", tree, tree[tc.issue], record.NoticeStartsAtParent(kind, role), func(token claim.Token) bool {
-				return holdsRole(supervise.ClaimView{Claim: supervise.Claim{State: states[token]}})
+				view := supervise.ClaimView{Claim: held[token]}
+				return walkHolds(holdsRole(view), view.State, view.Session, tc.coming && token == sub)
 			})
 			if want := mustClaimToken(t, tc.owner, claim.RoleArchitect); err != nil || got != want {
 				t.Fatalf("owner = %s, %v; want %s", got, err, want)
@@ -495,11 +506,13 @@ func TestANoticeHeldForOneArchitectHoldsNoOtherArchitectsNotice(t *testing.T) {
 	}
 }
 
-// A sub-architect whose session the daemon ended (a person moved its child out of the workflow)
-// still holds its role, so a notice that reaches it waits for its next start: the child's return
-// to the workflow, a todo or an operator's task. The child's close, which starts at the parent,
-// and the root's own notice reach the architect above at once: the fence is per architect, so the
-// held notice holds no other architect's.
+// A sub-architect whose session ended (its own exit, a stop, or the daemon's end of it when a person
+// moved its child out of the workflow) holds its role while a start that brings it work is queued,
+// so a notice that reaches it waits for that start, which brings the architect back. The child's
+// close, which starts at the parent, and the root's own notice reach the architect above at once:
+// the fence is per architect, so the held notice holds no other architect's. The same claim with no
+// start queued holds no role for a notice
+// (TestANoticeOfAChildWhoseArchitectExitedGoesToTheArchitectAbove).
 func TestANoticeForASubArchitectWhoseSessionEndedWaitsForItsNextStart(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -507,13 +520,19 @@ func TestANoticeForASubArchitectWhoseSessionEndedWaitsForItsNextStart(t *testing
 	noticeTree(t, pool, records, false)
 	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
 	architectClaim(t, sup, "LEGION-1", supervise.StateWorking)
-	architectClaim(t, sup, "LEGION-2", supervise.StateQueued)
-	enqueueOutbox(t, pool, records, mustOutboxRow(t, "LEGION-2", record.Notice{Kind: "phase-finished", Role: claim.RolePlanner, Phase: phase.Planning}, time.Now()))
-	enqueueOutbox(t, pool, records, mustOutboxRow(t, "LEGION-2", record.Notice{Kind: "child-closed", Role: claim.RoleArchitect, Reason: "LEGION-2 is done"}, time.Now()))
-	enqueueOutbox(t, pool, records, mustOutboxRow(t, "LEGION-1", record.Notice{Kind: "phase-finished", Role: claim.RoleImplementer, Phase: phase.Implementing}, time.Now()))
+	if _, _, err := sup.Create(context.Background(), supervise.Claim{Token: mustClaimToken(t, "LEGION-2", claim.RoleArchitect), Project: "legion",
+		Tree: "LEGION-1", Issue: "LEGION-2", Role: claim.RoleArchitect, State: supervise.StateQueued, Session: "ses-sub"}, ""); err != nil {
+		t.Fatalf("create the sub-architect's claim: %v", err)
+	}
+	clock := time.Now()
+	child := readIssue(t, pool, "LEGION-2")
+	enqueueOutbox(t, pool, records, mustOutboxRow(t, child.Key, record.SuperviseRequest{Op: "start", Tree: child.Tree, Role: claim.RoleArchitect,
+		Generation: child.GenerationOf("start", claim.RoleArchitect), Task: "plan the child"}, clock.Add(24*time.Hour)))
+	enqueueOutbox(t, pool, records, mustOutboxRow(t, "LEGION-2", record.Notice{Kind: "phase-finished", Role: claim.RolePlanner, Phase: phase.Planning}, clock))
+	enqueueOutbox(t, pool, records, mustOutboxRow(t, "LEGION-2", record.Notice{Kind: "child-closed", Role: claim.RoleArchitect, Reason: "LEGION-2 is done"}, clock))
+	enqueueOutbox(t, pool, records, mustOutboxRow(t, "LEGION-1", record.Notice{Kind: "phase-finished", Role: claim.RoleImplementer, Phase: phase.Implementing}, clock))
 	publisher := &holderPublisher{}
 	publisher.setAbsent(architectTopic(t, "LEGION-2"))
-	clock := time.Now()
 	runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, notices: publisher, supervisor: sup, project: "legion",
 		now: func() time.Time { return clock }}
 
@@ -524,20 +543,118 @@ func TestANoticeForASubArchitectWhoseSessionEndedWaitsForItsNextStart(t *testing
 		clock = clock.Add(2 * time.Minute)
 	}
 	_, delivered := publisher.snapshot()
-	if got := deliveredKinds(t, delivered); fmt.Sprint(got) != "[child-closed to LEGION-1 phase-finished to LEGION-1]" || outboxRows(t, pool) != 1 {
-		t.Fatalf("after 20 ticks over 40 minutes: delivered %v with %d rows left, want the close and the root's notice at the root architect and the sub-architect's notice held", got, outboxRows(t, pool))
+	if got := deliveredKinds(t, delivered); fmt.Sprint(got) != "[child-closed to LEGION-1 phase-finished to LEGION-1]" || outboxRows(t, pool) != 2 {
+		t.Fatalf("after 20 ticks over 40 minutes: delivered %v with %d rows left, want the close and the root's notice at the root architect, "+
+			"and the sub-architect's notice held beside its queued start", got, outboxRows(t, pool))
 	}
 }
 
-// A notice whose owning architect has ended waits on nobody: a claim that retired or failed comes
+// A child's architect whose session ended, here by its own exit, which leaves its claim queued
+// with that session kept and no process, holds no role for its child's notices while no start
+// that brings it work is queued: a worker-stalled of the child goes on up to the architect above,
+// here the tree root's, which is ready. Held for the child's own architect, the notice would wait
+// with no bound (errNoticeWaits), since nothing starts that architect before its child's next
+// phase start, and would hold back every later notice to it (earlierNoticeFor). The controls keep
+// the child's own architect as the addressee where it still is one: a start of it that brings it
+// work is queued, so the notice waits for it; a catch-up of the child goes to the child's own
+// architect alone (noticeArchitect) and waits for it however its claim stands; and a claim that
+// never launched, which records no session, holds its role still.
+func TestANoticeOfAChildWhoseArchitectExitedGoesToTheArchitectAbove(t *testing.T) {
+	t.Parallel()
+	stalled := func(uint64) record.Notice {
+		return record.Notice{Kind: "worker-stalled", Role: claim.RolePlanner, Phase: phase.Planning, Reason: "the planner of LEGION-2 stopped stepping"}
+	}
+	catchUp := func(launch uint64) record.Notice {
+		return record.Notice{Kind: "catch-up", Role: claim.RoleArchitect, Reason: "the child's architect relaunched",
+			CatchUp: &record.CatchUp{Generation: 1, Launch: launch, Issues: []record.CatchUpIssue{}}}
+	}
+	for _, tc := range []struct {
+		name        string
+		exited      bool
+		startQueued bool
+		notice      func(launch uint64) record.Notice
+		// delivered is the issue whose architect the notice is published to, or "" for a notice
+		// that waits for the child's own architect.
+		delivered string
+	}{
+		{name: "an exited architect no start brings back", exited: true, notice: stalled, delivered: "LEGION-1"},
+		{name: "an exited architect whose start is queued", exited: true, startQueued: true, notice: stalled},
+		{name: "a catch-up of the child of an exited architect", exited: true, notice: catchUp},
+		{name: "an architect that never launched", notice: stalled},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			pool := isolatedOutboxPool(t)
+			records := record.NewStore()
+			noticeTree(t, pool, records, false)
+			sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+			architectClaim(t, sup, "LEGION-1", supervise.StateReady)
+			child := architectClaim(t, sup, "LEGION-2", supervise.StateQueued)
+			machine, _ := sup.Machine(child)
+			if tc.exited {
+				sup.deps.Conns.(*fake.Conns).Register(child, fake.NewConn())
+				if err := machine.Handle(ctx, supervise.RequestSpawn{Claim: child}); err != nil {
+					t.Fatalf("spawn the child's architect: %v", err)
+				}
+				generation := machine.Claim().Generation
+				for _, ev := range []supervise.Event{
+					supervise.StreamHello{Claim: child, Generation: generation},
+					supervise.RequestRegister{Claim: child, Generation: generation, Session: "ses-child", SessionFile: "/tmp/child.jsonl"},
+					supervise.RequestReady{Claim: child, Generation: generation, Session: "ses-child"},
+					supervise.RequestExit{Claim: child, Generation: generation, Session: "ses-child", Reason: "its work is done"},
+				} {
+					if err := machine.Handle(ctx, ev); err != nil {
+						t.Fatalf("handle %T: %v", ev, err)
+					}
+				}
+				machine.Wait()
+			}
+			held, wantSession := machine.View(), ""
+			if tc.exited {
+				wantSession = "ses-child"
+			}
+			if held.State != supervise.StateQueued || held.Session != wantSession || held.Locator != nil || held.Stopping {
+				t.Fatalf("premise: the child's architect is %s on session %q with process %+v, stopping %v; want it queued on session %q with no process",
+					held.State, held.Session, held.Locator, held.Stopping, wantSession)
+			}
+			if tc.startQueued {
+				issue := readIssue(t, pool, "LEGION-2")
+				enqueueOutbox(t, pool, records, mustOutboxRow(t, issue.Key, record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: claim.RoleArchitect,
+					Generation: issue.GenerationOf("start", claim.RoleArchitect), Task: "plan the child"}, time.Now().Add(time.Hour)))
+			}
+			publisher := &holderPublisher{}
+			publisher.setAbsent(architectTopic(t, "LEGION-2"))
+			row := leasedOutboxRow(t, pool, records, mustOutboxRow(t, "LEGION-2", tc.notice(held.Generation), time.Now()))
+			runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, notices: publisher, supervisor: sup, project: "legion", now: time.Now}
+
+			err := runner.execute(ctx, row)
+			attempts, delivered := publisher.snapshot()
+			if tc.delivered == "" {
+				if !errors.Is(err, errNoticeWaits) || attempts != 1 || len(delivered) != 0 {
+					t.Fatalf("the notice ran to %v after %d publishes, delivered %+v; want it held for the child's own architect (errNoticeWaits) after one publish to that architect's topic",
+						err, attempts, delivered)
+				}
+				return
+			}
+			if err != nil || len(delivered) != 1 || delivered[0].topic != architectTopic(t, tc.delivered) || delivered[0].key != record.OutboxKey(row.ID) {
+				t.Fatalf("the notice ran to %v, delivered %+v; want it published once to %s under the row's key", err, delivered, architectTopic(t, tc.delivered))
+			}
+		})
+	}
+}
+
+// A notice whose owning architect has ended waits on nobody: a claim that failed comes
 // back only through a new start (an operator's retry, a re-admission, or for a child's architect
 // its child's next phase start), whose ready queues a catch-up of its own, and a lingering tree's
 // architect has its session ended until re-admission, which starts it with the tree's record
 // rather than the notices of its close (stoppedWithTree). Such a row finishes without delivery,
-// with one log line naming the notice kind and the issue. A resting-root notice
+// with one log line naming the notice kind and the issue. A claim whose session ended outside a
+// linger has not ended: its notices wait for its next start
+// (TestANoticeForARootWhoseSessionEndedIsHeldUntilItHoldsItsRoleAgain). A resting-root notice
 // (dispatch://INFRA-3320, R8) is keyed by the
 // ancestor whose approval a root rests on, here LEGION-1, the root of its own tree: with that
-// tree's architect claim absent, retired or failed, it finishes the same way, and the ancestor's
+// tree's architect claim absent or failed, it finishes the same way, and the ancestor's
 // next catch-up names the root instead (workflow's TestRestingRootsHoldTheAncestorSignOff).
 func TestANoticeForAnEndedArchitectFinishesWithoutDelivery(t *testing.T) {
 	t.Parallel()
@@ -553,12 +670,10 @@ func TestANoticeForAnEndedArchitectFinishesWithoutDelivery(t *testing.T) {
 		issue   string
 		notice  record.Notice
 	}{
-		{name: "the architect's claim retired", state: supervise.StateQueued, issue: "LEGION-2", notice: childClosed},
 		{name: "the architect's claim failed", state: supervise.StateFailed, issue: "LEGION-2", notice: childClosed},
 		// The linger's end_session of the architect is an outbox row of its own, which may not have run.
 		{name: "the tree lingers before its architect's end_session ran", state: supervise.StateWorking, lingers: true, issue: "LEGION-2", notice: childClosed},
 		{name: "an ancestor's resting-root notice with no architect claim", issue: "LEGION-1", notice: restingRoot},
-		{name: "an ancestor's resting-root notice, its architect's claim retired", state: supervise.StateQueued, issue: "LEGION-1", notice: restingRoot},
 		{name: "an ancestor's resting-root notice, its architect's claim failed", state: supervise.StateFailed, issue: "LEGION-1", notice: restingRoot},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

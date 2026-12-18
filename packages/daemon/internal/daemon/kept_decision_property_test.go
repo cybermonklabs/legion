@@ -1090,11 +1090,14 @@ func newKeptRun(t *testing.T, seed int64, steps int) *keptRun {
 	records.run = run
 	run.publisher.atPublish = run.rootGeneration
 	parent, childKey := keptRoot, keptChild
+	// The root carries the legion label, as a root the daemon runs does: a root in the workflow
+	// without it stops every issue below it (record.Issue.AncestorStopped), and their starts would
+	// wait for it to come back.
 	run.root = &keptTree{key: keptRoot, token: mustClaimToken(t, keptRoot, claim.RoleArchitect), conn: newKeptConn(),
 		topic: architectTopic(t, keptRoot),
 		issue: record.Issue{Key: keptRoot, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
 			Project: "LEGION", Tree: keptRoot, Title: "Root", Phase: phase.Admitted, Generation: 1, Status: "in_progress",
-			Rank: "A", LastDispatchSeq: 1},
+			Rank: "A", HandedOver: true, LastDispatchSeq: 1},
 	}
 	// The child stands in the root's tree, in a phase of its own, which is what makes it work the
 	// hand-over carries into a tree of its own (record.Issue.CarriesRun) rather than work that

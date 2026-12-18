@@ -108,7 +108,7 @@ func TestPodUpdateBackgroundReadingOfEachClaimOfTheRound(t *testing.T) {
 			unreported: []string{string(claim.RoleImplementer)},
 		},
 		{
-			name: "a retired claim holds nothing, whatever its report says",
+			name: "a queued claim, whose session ended, holds nothing, whatever its report says",
 			group: func(t *testing.T) []supervise.Claim {
 				return []supervise.Claim{
 					roundMember(t, claim.RoleImplementer, podUpdatePod),
