@@ -123,7 +123,9 @@ func readRigGrants(t *testing.T, path string) rigGrants {
 	return grants
 }
 
-// daemonGrant is the daemon's own set, at this head, with its deny lists.
+// daemonGrant is natsgrant.Daemon, with its deny lists: the set an older hub renders for a daemon
+// user, which reaches every consumer of the stream. The rig draws its project after its server
+// starts (testConfig), so it renders no hub's grant of one project (natsgrant.DaemonOfProject).
 func daemonGrant() natsGrant {
 	grant := natsgrant.Daemon()
 	return natsGrant{
@@ -208,7 +210,7 @@ func (n *rigNATS) configuration() string {
 	fmt.Fprintf(&b, "jetstream {\n  store_dir: %q\n}\n", filepath.Join(n.dir, "store"))
 	b.WriteString("authorization {\n  users = [\n")
 	b.WriteString(user("the listener's own user: core.ListenerHostPermissions("+n.grants.Machine+") at "+n.grants.Revision, nkey(n.listenerPublic, n.grants.Listener)))
-	b.WriteString(user("the daemon's own user: natsgrant.Daemon at this head", nkey(n.daemonPublic, daemonGrant())))
+	b.WriteString(user("the daemon's own user: natsgrant.Daemon, an older hub's daemon set", nkey(n.daemonPublic, daemonGrant())))
 	b.WriteString(user("Dispatch's user: core.DispatchPermissions("+n.grants.Machine+") at "+n.grants.Revision,
 		map[string]any{"user": "dispatch", "password": n.dispatchPassword, "permissions": n.grants.Dispatch}))
 	b.WriteString(user("the rig's own reads, which no process under test is handed", nkey(n.adminPublic, everything)))

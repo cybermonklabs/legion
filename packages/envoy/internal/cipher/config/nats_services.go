@@ -75,8 +75,10 @@ type NATSService struct {
 	// Account is the platform account whose token the service presents, with its kind: a
 	// ServiceAccount subject, or a Google account address.
 	Account identity.Account
-	// AllProjects selects an unscoped grant. A held daemon takes its projects from the exchange
-	// entry for Account. An edge listener uses Projects for the broker's HTTP route, not NATS.
+	// AllProjects selects an unscoped grant, an entry written with *. A daemon entry is written
+	// with - and takes its projects from the exchange entry for Account: ParseNATSServices refuses
+	// a daemon entry written with *, and the auth service refuses one a caller builds with
+	// AllProjects. An edge listener uses Projects for the broker's HTTP route, not NATS.
 	AllProjects bool
 	// Projects is the projects an edge listener's entry lists, sorted, each once; nil for every
 	// other kind.
@@ -132,14 +134,18 @@ const (
 // its grant names a consumer of the notification stream, which serves every project, and cannot be
 // held to projects; an operator or probe entry with -, since the writer hold and the buckets
 // command reach no project's messages and no project scope can hold a stream create; a second
-// operator or probe entry, since a deployment has one operator identity and one probe; an edge
-// listener's entry with * or -, or whose projects are no list of at most oauthwire.MaxProjects
-// project keys named once each; an account ParseAccount refuses (a namespace's default account, a
-// Google default or service-agent account); and an account given twice for one CONNECT user
-// (User), since one account connects as one service for each user: two stepdown entries of one
-// account, or two of one account of other kinds, naming both. An account may hold one stepdown
-// entry beside one entry of another kind, the user telling them apart. A deployment may list more
-// than one jsread entry and more than one stepdown entry, each its own account.
+// operator or probe entry, since a deployment has one operator identity and one probe; a daemon
+// entry with *, since a daemon's grant whole reaches every project's consumers, refused once its
+// account is read so that the refusal names the form to write, daemon/-/-=<account>, and the
+// setting whose entry must list the account's projects, the exchange setting of the account's
+// kind (boot.ExchangeAccountsVariable); an edge listener's entry with * or -, or whose projects
+// are no list of at most oauthwire.MaxProjects project keys named once each; an account
+// ParseAccount refuses (a namespace's default account, a Google default or service-agent account);
+// and an account given twice for one CONNECT user (User), since one account connects as one
+// service for each user: two stepdown entries of one account, or two of one account of other
+// kinds, naming both. An account may hold one stepdown entry beside one entry of another kind, the
+// user telling them apart. A deployment may list more than one jsread entry and more than one
+// stepdown entry, each its own account.
 func ParseNATSServices(raw string) ([]NATSService, error) {
 	var services []NATSService
 	type asked struct{ user, account string }
@@ -232,6 +238,9 @@ func parseNATSService(text string) (NATSService, error) {
 		return NATSService{}, err
 	}
 	entry.Account = parsed
+	if entry.Kind == NATSDaemon && entry.AllProjects {
+		return NATSService{}, fmt.Errorf("%s entry %q gives a daemon every project's consumers, and a daemon is held to its own projects: write %s, and list the account's projects in its %s entry", NATSServicesVariable, text, "daemon/-/-="+account, boot.ExchangeAccountsVariable(parsed.Kind))
+	}
 	return entry, nil
 }
 

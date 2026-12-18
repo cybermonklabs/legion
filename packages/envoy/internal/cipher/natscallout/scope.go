@@ -21,7 +21,12 @@ import (
 // An edge listener's entry is refused: no grant serves an edge listener. Its grant kept the
 // listener's consumer calls, which take any filter, so no hold could narrow it.
 //
-// An entry written with "*" takes its grant whole: its kind's answer, held to no project.
+// A daemon entry with AllProjects is refused (daemon_all_projects), naming the form to write,
+// daemon/-/-: the daemon's grant whole reaches every project's consumers. config.ParseNATSServices
+// refuses a daemon entry written with "*", so only a caller that builds an entry in code can give
+// one, and it is refused here before any entry is passed whole.
+//
+// Any other entry written with "*" takes its grant whole: its kind's answer, held to no project.
 //
 // A daemon entry written with "-" is held to the projects the broker's own exchange list gives its
 // account (Deps.Exchange), the one list that also decides the projects of a token minted for that
@@ -55,6 +60,8 @@ func scopeGrant(deps Deps, entry config.NATSService, grant natsgrant.Permissions
 	switch {
 	case entry.Kind == config.NATSEdgeListener:
 		return natsgrant.Permissions{}, refuse(labelEdgeListener, "edge listener refused: no grant serves an edge listener: service "+entry.Name())
+	case entry.Kind == config.NATSDaemon && entry.AllProjects:
+		return natsgrant.Permissions{}, refuse(labelDaemonAllProjects, "daemon of every project refused: a daemon is held to its exchange projects, written daemon/-/-: service "+entry.Name())
 	case entry.AllProjects:
 		return grant, nil
 	case entry.Kind != config.NATSDaemon, deps.Exchange == nil, deps.Access == nil, deps.MemberKind == nil:
@@ -175,7 +182,8 @@ func tooOld(asOf, now time.Time) bool { return now.Sub(asOf) >= projectaccess.Ke
 // services written with "-", each asked for the person its exchange entry acts for, and the member
 // kind of each such person; nil when the broker cannot read them (no exchange list, no Dispatch
 // client) or no entry can name a project and a person. An entry whose exchange entry names no
-// project or no person is refused before any answer is read (scopeGrant), so it asks nothing.
+// project or no person is refused before any answer is read (scopeGrant), so it asks nothing, and
+// neither does a daemon entry with AllProjects, which scopeGrant refuses before reading any answer.
 func newHeldAccess(deps Deps, services []config.NATSService) *heldAccess {
 	if deps.Exchange == nil || deps.Access == nil || deps.MemberKind == nil {
 		return nil

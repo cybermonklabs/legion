@@ -94,7 +94,7 @@ func newRefusedRig(t *testing.T, grants ...natsgrant.Permissions) *refusedRig {
 		seeds = append(seeds, seed)
 		options = append(options, testnatscallout.WithStaticUser(public, grant))
 	}
-	hub := testnatscallout.Start(t, "daemon/-/*="+intake.GrantAccount, func(context.Context, string) (string, bool, time.Time, time.Time, error) {
+	hub := testnatscallout.Start(t, "daemon/-/-="+intake.GrantAccount, func(context.Context, string) (string, bool, time.Time, time.Time, error) {
 		return "", false, time.Time{}, time.Time{}, errors.New("this hub admits its static users alone")
 	}, options...)
 	admin, err := jetstream.New(hub.Admin(t))

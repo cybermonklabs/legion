@@ -40,6 +40,7 @@ go_test(
         "//packages/envoy/internal/testport",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/natsgrant",
+        "//packages/envoy/testnatscallout",
         "@com_github_go_jose_go_jose_v4//:go-jose",
         "@com_github_stretchr_testify//assert",
         "@com_github_stretchr_testify//require",

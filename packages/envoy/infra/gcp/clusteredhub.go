@@ -406,11 +406,12 @@ type clusteredHubTailnet struct {
 
 // clusteredHubSeededInput names the first plain string input of args that holds an nkey seed
 // (bus.HoldsSeed), by its path and never its value. Every one of them reaches a Kubernetes object,
-// the chart's values or a refusal that quotes it, and each user's machine id becomes that user's
-// rules before core sees them, as seededInput says of gcp:NatsHub's; the authCallout's fields are
-// named by the hub's own path, as gcp:NatsHub names them (calloutSeedFields). A user's name, nkey
-// and rule entries, the session user's, and the listener's nkey are core's to refuse, as they are
-// for gcp:NatsHub; kubeconfig and tailnetAuthKey are Inputs, checked once they resolve.
+// the chart's values or a refusal that quotes it, and each user's machine id and daemonProject
+// become that user's rules before core sees them, as seededInput says of gcp:NatsHub's
+// (userSeedFields); the authCallout's fields are named by the hub's own path, as gcp:NatsHub names
+// them (calloutSeedFields). A user's name, nkey and rule entries, the session user's, and the
+// listener's nkey are core's to refuse, as they are for gcp:NatsHub; kubeconfig and tailnetAuthKey
+// are Inputs, checked once they resolve.
 func clusteredHubSeededInput(args *ClusteredNatsHubArgs) (string, bool) {
 	type field struct{ path, value string }
 	fields := []field{
@@ -434,12 +435,8 @@ func clusteredHubSeededInput(args *ClusteredNatsHubArgs) (string, bool) {
 	list("clientNamespaces", args.ClientNamespaces)
 	list("monitorNamespaces", args.MonitorNamespaces)
 	list("metricsNamespaces", args.MetricsNamespaces)
-	for i, u := range args.Users {
-		for _, kind := range userKinds(u) {
-			if kind.id != nil {
-				fields = append(fields, field{fmt.Sprintf("users[%d].%s", i, kind.input), *kind.id})
-			}
-		}
+	for _, f := range userSeedFields(args.Users) {
+		fields = append(fields, f)
 	}
 	if r := args.RouteAuthorization; r != nil {
 		fields = append(fields, field{"routeAuthorization.secretName", r.SecretName},

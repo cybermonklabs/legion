@@ -58,9 +58,11 @@ type Settings struct {
 // are built in and given to the registry), its own configuration as the broker reads one it was
 // told nothing about (zero)
 // and as its package reads the environment (load). parseAccount reads an account of this kind
-// wherever the broker's settings name one, and accountForm is how such an account is written;
-// parseServiceAccount and parsePodAccount are the pod provider's own readings, for the settings
-// outside its package that name the account a service runs as or a pod's own. Every other
+// wherever the broker's settings name one, accountForm is how such an account is written, and
+// exchangeAccounts is the setting whose entries give such an account the person and projects
+// its exchanged token carries; parseServiceAccount and parsePodAccount are the pod provider's
+// own readings, for the settings outside its package that name the account a service runs as or
+// a pod's own. Every other
 // question the broker asks a provider is a method of its configuration (identity.ProviderConfig
 // and the optional interfaces beside it), so no question here names a provider's type.
 type entry struct {
@@ -78,6 +80,7 @@ type entry struct {
 	parsePodAccount     func(setting, text, account string) (string, error)
 	parseServiceAccount func(setting, text, account string) (string, error)
 	accountForm         string
+	exchangeAccounts    string
 }
 
 // entries are the providers of this build, in rank order.
@@ -89,6 +92,9 @@ func register(e entry) {
 	// (Settings.Serves); one that names none is never asked.
 	if _, serves := e.zero().(identity.ServingConfig); e.parseAccount != nil && !serves {
 		panic("identity/boot: the " + string(e.kind) + " provider reads accounts and its configuration answers no Serves (identity.ServingConfig)")
+	}
+	if e.parseAccount != nil && e.exchangeAccounts == "" {
+		panic("identity/boot: the " + string(e.kind) + " provider reads accounts and names no setting that gives one its projects (exchangeAccounts)")
 	}
 	entries = append(entries, e)
 	slices.SortStableFunc(entries, func(a, b entry) int { return a.rank - b.rank })
@@ -287,6 +293,18 @@ func PodAccountForm() string {
 	for _, e := range entries {
 		if e.parsePodAccount != nil {
 			return e.accountForm
+		}
+	}
+	return ""
+}
+
+// ExchangeAccountsVariable is the setting whose entry gives an account of kind its person and
+// projects, the one a held entry of BROKER_NATS_SERVICES needs for that account: its provider's
+// own, and "" for a kind whose settings name no account.
+func ExchangeAccountsVariable(kind identity.Kind) string {
+	for _, e := range entries {
+		if e.kind == kind {
+			return e.exchangeAccounts
 		}
 	}
 	return ""

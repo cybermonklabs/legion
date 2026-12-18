@@ -18,5 +18,6 @@ func init() {
 		parseServiceAccount: kubernetes.ParseServiceAccount,
 		parsePodAccount:     kubernetes.ParsePodAccount,
 		accountForm:         kubernetes.AccountForm,
+		exchangeAccounts:    kubernetes.ExchangeAccountsVariable,
 	})
 }

@@ -24,6 +24,7 @@ go_test(
     srcs = [
         "answers_test.go",
         "connection_reach_live_test.go",
+        "daemon_internal_test.go",
         "daemon_table_test.go",
         "daemon_test.go",
         "expiry_notice_grant_live_test.go",
@@ -39,13 +40,13 @@ go_test(
     data = glob(["testdata/**"]) + [
         "//packages/contracts:fixtures/session-grant.json",  # keep
     ],
+    embed = [":natsgrant"],
     # Under --config=natslive its live tests start NATS containers through testcontainers.
     tags = [
         "no-sandbox",
         "requires-network",
     ],  # keep
     deps = [
-        ":natsgrant",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/cipher/config",
         "//packages/envoy/internal/cipher/identity",

@@ -13,7 +13,8 @@ import (
 // projects' messages needs: the private forms (contracts.PrivateSubject) for the users that see
 // every project, and the private projects bucket (bus.PrivateProjectsBucket) for Dispatch and the
 // listeners alone. The rendered sets stay as they are, since a hub of static users carries no
-// private project. The daemon's answers, WithinProjects and DaemonAnswer, are in daemon.go.
+// private project. The daemon's answer, WithinProjects, is in daemon.go, beside the grant a hub
+// renders for one project's daemon (DaemonOfProject).
 
 // ListenerAnswer is the auth service's answer to a listener entry of machine machineID: Listener
 // with every project's private form added (withPrivateForms) and the read and the watch of the
@@ -62,8 +63,7 @@ func withPrivateForms(grant Permissions, machineID string, bucketCalls []string)
 }
 
 // everyPrivateProject is subject in the private form of every project, private.*.<subject>: an
-// entry of an answer whose holder sees every project (Dispatch, the listeners) or is held to no
-// project (the * daemon, DaemonAnswer).
+// entry of an answer whose holder sees every project (Dispatch, the listeners).
 func everyPrivateProject(subject string) string {
 	return contracts.PrivateSubject("*", subject)
 }
