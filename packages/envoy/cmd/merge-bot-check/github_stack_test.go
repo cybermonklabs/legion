@@ -290,7 +290,7 @@ func TestGithubStackFromChangedPass(t *testing.T) {
 		{"a plain merge answered 500", func(r map[string]any) {
 			stackSetAll(r, map[string]any{"http_status": 500, "merged": false, "merge_sha": "", "message": ""}, "group", "plain_merge")
 		}, nil, 3, []string{"the plain merge of #43 answered HTTP 500", "did not judge"}},
-		{"moved-head refused for a missing merge-bot", func(r map[string]any) { stackSet(r, probeRefusal, "negatives", 3, "merge_async", "result_message") }, nil, 3, []string{"moved-head: GitHub refused it for a missing check, not the pin"}},
+		{"moved-head refused for a missing merge-bot", func(r map[string]any) { stackSet(r, probeRefusal, "negatives", 3, "merge_async", "result_message") }, nil, 3, []string{"moved-head: GitHub refused it for another reason than the pin: " + probeRefusal}},
 		{"moved-head whose head did not move", func(r map[string]any) {
 			const tested = "87d286cd5aed59fbfb922922e1625f04cf186743"
 			stackSet(r, tested, "negatives", 3, "moved_head")
@@ -382,6 +382,67 @@ func TestGithubStackFromChangedPass(t *testing.T) {
 		{"a pull request opened by App 5341240", func(r map[string]any) { stackSet(r, standBot, "group", "plain", "author") }, nil, 1, []string{"plain pull request #43 was opened by legion-implementer[bot], App 5341240's own login"}},
 		{"a layer whose author is unread", func(r map[string]any) { stackSet(r, "", "group", "stack", 1, "author") }, nil, 3, []string{"layer #45's author is unread"}},
 		{"a negative layer opened by App 5341240", func(r map[string]any) { stackSet(r, standBot, "negatives", 2, "stack", 0, "author") }, nil, 1, []string{"merge-queue-action: layer #24 was opened by legion-implementer[bot], App 5341240's own login"}},
+		// A case named xN replays the final review's probe of that name: a record that the rule it
+		// tests must not let PASS.
+		{"x1: moved-head refused for a missing approval", func(r map[string]any) { stackSet(r, approvalRefusal, "negatives", 3, "merge_async", "result_message") }, nil, 3, []string{"moved-head: GitHub refused it for another reason than the pin: " + approvalRefusal}},
+		{"x2: moved-head's call answered HTTP 422 Validation Failed", func(r map[string]any) {
+			stackSetAll(r, map[string]any{"http_status": 422, "status": "", "uuid": "", "message": "Validation Failed", "answered_merge_method": "", "result": "", "result_message": ""}, "negatives", 3, "merge_async")
+		}, nil, 3, []string{"moved-head: GitHub refused it for another reason than the pin: Validation Failed"}},
+		{"moved-head refused with HTTP 409 for its moved head", func(r map[string]any) {
+			stackSetAll(r, map[string]any{"http_status": 409, "status": "", "uuid": "", "message": headModified, "answered_merge_method": "", "result": "", "result_message": ""}, "negatives", 3, "merge_async")
+		}, nil, 0, []string{"moved-head: GitHub refused it for the pin: " + headModified}},
+		{"moved-head refused with HTTP 400 for its moved head", func(r map[string]any) {
+			stackSetAll(r, map[string]any{"http_status": 400, "status": "", "uuid": "", "message": headModified, "answered_merge_method": "", "result": "", "result_message": ""}, "negatives", 3, "merge_async")
+		}, nil, 0, []string{"moved-head: GitHub refused it for the pin: " + headModified}},
+		{"moved-head refused with HTTP 409 as already pending", func(r map[string]any) {
+			stackSetAll(r, map[string]any{"http_status": 409, "status": "", "uuid": "", "message": "A merge request is already pending for this pull request.", "answered_merge_method": "", "result": "", "result_message": ""}, "negatives", 3, "merge_async")
+		}, nil, 3, []string{"moved-head: GitHub refused it for another reason than the pin: A merge request is already pending"}},
+		{"x7: rules that require two approvals", func(r map[string]any) {
+			stackSet(r, 2, "main_rules", 0, "parameters", "required_approving_review_count")
+		}, nil, 3, []string{"required_approving_review_count 2"}},
+		{"rules that require one approval, which the run gives", func(r map[string]any) {
+			stackSet(r, 1, "main_rules", 0, "parameters", "required_approving_review_count")
+		}, nil, 0, nil},
+		{"rules that name required reviewers", func(r map[string]any) {
+			stackSet(r, []any{map[string]any{"minimum_approvals": 1, "file_patterns": []any{"*"}, "reviewer": map[string]any{"id": 3351051, "type": "Team"}}}, "main_rules", 0, "parameters", "required_reviewers")
+		}, nil, 3, []string{"required_reviewers"}},
+		{"rules that pin another check to App 5341240", func(r map[string]any) {
+			checks := stackValue(r, "main_rules", 1, "parameters", "required_status_checks").([]any)
+			stackSet(r, append(checks, map[string]any{"context": "Legion verification", "integration_id": 5341240}), "main_rules", 1, "parameters", "required_status_checks")
+		}, nil, 3, []string{"Legion verification from App 5341240"}},
+		{"x4: the plain pull request's approval submitted after its merge", func(r map[string]any) { stackSet(r, "2026-12-18T03:51:30Z", "group", "reviews", 0, "submitted_at") }, nil, 1, []string{"plain pull request #43 merged with no approval from legion-implementer[bot] at its merged head bae2f672250cab3933c6832ad03a6b5a16989696 by its merge call at 2026-12-18T03:50:52Z", "submitted 2026-12-18T03:51:30Z"}},
+		{"a layer's approval submitted after the group's call", func(r map[string]any) { stackSet(r, "2026-12-18T03:51:03Z", "group", "reviews", 2, "submitted_at") }, nil, 1, []string{"layer #45 merged with no approval from legion-implementer[bot] at its merged head 7b1943c28b86fc1880afacebd1ba6191af4312b6 by its merge call at 2026-12-18T03:51:02Z"}},
+		{"a layer's approval in the same second as the group's call", func(r map[string]any) { stackSet(r, "2026-12-18T03:51:02Z", "group", "reviews", 2, "submitted_at") }, nil, 0, nil},
+		{"a negative approval submitted after its call", func(r map[string]any) {
+			stackSet(r, "2026-12-18T02:27:43Z", "negatives", 2, "reviews", 1, "submitted_at")
+		}, nil, 3, []string{"merge-queue-action did not test what it names", "the top layer #25 has no approval from legion-implementer[bot] at its tested head a6ca2bca"}},
+		{"x5: lower-layer-unchecked's post after its call", func(r map[string]any) { stackSet(r, "2026-12-18T03:49:30Z", "negatives", 1, "posts", 0, "posted_at") }, nil, 3, []string{"lower-layer-unchecked did not test what it names", "was posted at 2026-12-18T03:49:30Z, not before its merge call"}},
+		{"a negative post after a read of another main", func(r map[string]any) {
+			stackSet(r, "36d9d9361030030e44bef9eb82df33f38e53a1f7", "negatives", 0, "main_reads", 1, "sha")
+		}, nil, 3, []string{"no-merge-method did not test what it names", "followed a read of main at 36d9d9361030030e44bef9eb82df33f38e53a1f7, not 07747f89ebc5f206bf567e9b61119bfc70b0cab2"}},
+		{"a negative case with no read of main", func(r map[string]any) { stackSet(r, []any{}, "negatives", 3, "main_reads") }, nil, 3, []string{"moved-head did not test what it names", "no read of main before"}},
+		{"x6: writes to group pull requests and the group's stack outside the route", func(r map[string]any) {
+			stackSet(r, append(stackValue(r, "writes").([]any),
+				map[string]any{"method": "PATCH", "path": "/repos/cybermonklabs/merge-queue-spike/pulls/44", "at": "2026-12-18T03:51:02.500Z", "http_status": 200},
+				map[string]any{"method": "DELETE", "path": "/repos/cybermonklabs/merge-queue-spike/stacks/46", "at": "2026-12-18T03:51:02.600Z", "http_status": 204},
+				map[string]any{"method": "PUT", "path": "/repos/cybermonklabs/merge-queue-spike/pulls/43/merge-async", "at": "2026-12-18T03:50:57Z", "http_status": 200},
+			), "writes")
+		}, nil, 1, []string{"PATCH /repos/cybermonklabs/merge-queue-spike/pulls/44", "DELETE /repos/cybermonklabs/merge-queue-spike/stacks/46", "PUT /repos/cybermonklabs/merge-queue-spike/pulls/43/merge-async"}},
+		{"a second plain merge call", func(r map[string]any) {
+			stackSet(r, append(stackValue(r, "writes").([]any),
+				map[string]any{"method": "PUT", "path": "/repos/cybermonklabs/merge-queue-spike/pulls/43/merge", "at": "2026-12-18T03:50:57Z", "http_status": 405},
+			), "writes")
+		}, nil, 1, []string{"the record holds 2 merge calls on the plain pull request #43, not 1"}},
+		{"a dismissal of a layer's approval", func(r map[string]any) {
+			stackSet(r, append(stackValue(r, "writes").([]any),
+				map[string]any{"method": "PUT", "path": "/repos/cybermonklabs/merge-queue-spike/pulls/44/reviews/6100000002/dismissals", "at": "2026-12-18T03:50:59Z", "http_status": 200},
+			), "writes")
+		}, nil, 1, []string{"PUT /repos/cybermonklabs/merge-queue-spike/pulls/44/reviews/6100000002/dismissals"}},
+		{"a write to a layer through the issues API", func(r map[string]any) {
+			stackSet(r, append(stackValue(r, "writes").([]any),
+				map[string]any{"method": "PATCH", "path": "/repos/cybermonklabs/merge-queue-spike/issues/45", "at": "2026-12-18T03:50:59Z", "http_status": 200},
+			), "writes")
+		}, nil, 1, []string{"PATCH /repos/cybermonklabs/merge-queue-spike/issues/45"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

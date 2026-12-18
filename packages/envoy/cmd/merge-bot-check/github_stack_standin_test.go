@@ -562,6 +562,17 @@ func TestGithubStackStandIn(t *testing.T) {
 			t.Fatalf("live exit %d, writes %v: %s", code, writes, out)
 		}
 	})
+	t.Run("main's rules that need two approvals refuse the run before any write", func(t *testing.T) {
+		s := newStackStandIn(t)
+		rules := readFixture[map[string]any](t, "github-stack", "pass")["main_rules"].([]any)
+		stackValue(rules, 0, "parameters").(map[string]any)["required_approving_review_count"] = 2
+		s.rules = rules
+		code, out, _ := runStackAgainst(t, s)
+		writes := slices.DeleteFunc(slices.Clone(s.requests), func(r string) bool { return strings.HasPrefix(r, "GET ") })
+		if code != 3 || len(writes) != 0 || !strings.Contains(out, "required_approving_review_count 2") {
+			t.Fatalf("live exit %d, writes %v: %s", code, writes, out)
+		}
+	})
 	t.Run("a layer without a stack object stops the run before any post", func(t *testing.T) {
 		s := newStackStandIn(t)
 		s.noStack = 3
