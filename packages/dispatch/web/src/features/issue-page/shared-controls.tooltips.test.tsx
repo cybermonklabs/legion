@@ -1247,10 +1247,12 @@ const claimsAtFixedInstants: Mount = {
 const githubUnread: Mount = {
   name: "GitHubLink, an issue whose read is still out and a pull request Dispatch holds no token for",
   node: () => {
-    // The issue's read is held on purpose, so `settleReads` waits for the other reads alone.
     stubs.githubRest.mockImplementation((path) => {
       if (path === "repos/owner/repository/issues/8") {
-        return heldRead(new Promise<Response>(() => undefined));
+        return heldRead(
+          ["github-link", "https://github.com/owner/repository/issues/8"],
+          new Promise<Response>(() => undefined)
+        );
       }
       if (path === "repos/acme/private/pulls/9") {
         return Promise.reject(

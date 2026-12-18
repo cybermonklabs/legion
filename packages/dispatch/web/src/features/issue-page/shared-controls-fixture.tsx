@@ -1,5 +1,5 @@
 import { turn } from "@legion/test-fixtures/fake-clock";
-import { type QueryClient, useQueryClient } from "@tanstack/react-query";
+import { hashKey, type QueryClient, type QueryKey } from "@tanstack/react-query";
 import { act, type RenderResult } from "@testing-library/react";
 import { type ReactNode, useRef } from "react";
 import { MemoryRouter } from "react-router-dom";
@@ -51,9 +51,9 @@ export type Surface = "inside" | "outside";
 /** The query client of each tree `draw` drew, by the container it is drawn in. */
 const drawnClients = new Map<HTMLElement, QueryClient>();
 
-/** One entry for each call of a read that a case holds on purpose (`heldRead`), kept until the
- *  answer it was given settles. */
-const heldReads = new Set<object>();
+/** The query key, hashed as the query cache hashes it, of each read a case holds on purpose
+ *  (`heldRead`), with how many of its calls are held until the answer each was given settles. */
+const heldReads = new Map<string, number>();
 
 /** The query clients of the drawn trees still on the page. A tree whose container has left it
  *  (`undraw`, or the cleanup after each test) is forgotten. */
@@ -64,32 +64,27 @@ function clientsOnThePage(): QueryClient[] {
   return [...drawnClients.values()];
 }
 
-/** The reads still out in the drawn trees on the page, each by its query key. */
+/** The reads still out in the drawn trees on the page, each by its query key, but the reads a
+ *  case holds on purpose. */
 function readsOut(): string[] {
   return clientsOnThePage().flatMap((client) =>
     client
       .getQueryCache()
       .findAll({ fetchStatus: "fetching" })
-      .map((query) => JSON.stringify(query.queryKey))
+      .map((query) => hashKey(query.queryKey))
+      .filter((key) => !heldReads.has(key))
   );
 }
 
 /** Draws `node` the way a page does: under a router and a query client of its own, inside
  *  `NoTooltips` or outside it. A draw onto a page that holds no earlier draw starts with no read
- *  held, so a read an earlier case held and never answered is not counted for this one. */
+ *  held, so a read an earlier case held and never answered is not left out for this one. */
 export function draw(node: ReactNode, surface: Surface): RenderResult {
   if (clientsOnThePage().length === 0) heldReads.clear();
-  let client: QueryClient | undefined;
-  function ClientOfTheDraw({ children }: { children: ReactNode }): ReactNode {
-    client = useQueryClient();
-    return children;
-  }
   const view = renderWithQueries(
-    <MemoryRouter>{surface === "inside" ? <NoTooltips>{node}</NoTooltips> : node}</MemoryRouter>,
-    { wrapper: ClientOfTheDraw }
+    <MemoryRouter>{surface === "inside" ? <NoTooltips>{node}</NoTooltips> : node}</MemoryRouter>
   );
-  if (client === undefined) throw new Error("the drawn tree rendered no query client");
-  drawnClients.set(view.container, client);
+  drawnClients.set(view.container, view.client);
   return view;
 }
 
@@ -98,39 +93,37 @@ export function draw(node: ReactNode, surface: Surface): RenderResult {
 export function undraw(view: RenderResult): void {
   view.unmount();
   view.container.remove();
-  drawnClients.delete(view.container);
 }
 
-/** Marks `answer`, which a stubbed read answers one call with, as a read the case holds on
- *  purpose: `settleReads` waits for every read but it until `answer` settles. A stub that holds
- *  each of its calls marks the answer of each (`read.mockImplementation(() => heldRead(held))`). */
-export function heldRead<T>(answer: Promise<T>): Promise<T> {
-  const hold = {};
-  heldReads.add(hold);
+/** Marks the read of the query `queryKey` that a stubbed call answers with `answer` as held on
+ *  purpose: `settleReads` leaves that query out until `answer` settles. The stubbed call makes
+ *  the hold (`read.mockImplementation(() => heldRead(key, held))`), so it is made after the draw,
+ *  which forgets every hold when it draws onto a page with no draw left on it. */
+export function heldRead<T>(queryKey: QueryKey, answer: Promise<T>): Promise<T> {
+  const key = hashKey(queryKey);
+  heldReads.set(key, (heldReads.get(key) ?? 0) + 1);
   const settle = (): void => {
-    heldReads.delete(hold);
+    const left = (heldReads.get(key) ?? 1) - 1;
+    if (left > 0) heldReads.set(key, left);
+    else heldReads.delete(key);
   };
   answer.then(settle, settle);
   return answer;
 }
 
 /**
- * Waits until every read the drawn trees started has answered, but those the case holds on
- * purpose (`heldRead`), and every render after an answer has landed. It counts no turns, since
- * how many turns a read's answer takes is the runner's (a loaded one's, or a held answer's): what
- * it waits for is that no query of a drawn tree is fetching beyond the reads held. It first lets
- * the real event loop turn once, inside `act`, so every promise the case's last step chained - a
- * write it answered, a press's handler - has run and started the reads it starts; then it turns
- * the loop inside `act` until the fact holds (`onRealTurns`), so each answer's render lands inside
- * `act` before the fact is read again.
+ * Waits until no query of a drawn tree on the page is fetching, but those a case holds on purpose
+ * (`heldRead`), taking each turn of the real event loop inside `act`, so the render of every
+ * answer has landed when it returns. How many turns an answer takes is the runner's (a loaded
+ * one's, or a held answer's), so it waits for that fact. Its first turn lets a read that the
+ * case's last step starts through promises alone begin before the fact is read; a read that
+ * starts only after a timer can begin after it returns.
  */
 export async function settleReads(): Promise<void> {
   await act(turn);
-  await onRealTurns(
-    () => readsOut().length <= heldReads.size,
-    "every read of the drawn trees answered",
-    { state: () => `out: ${readsOut().join(", ") || "none"}; held on purpose: ${heldReads.size}` }
-  );
+  await onRealTurns(() => readsOut().length === 0, "every read of the drawn trees answered", {
+    state: () => `out: ${readsOut().join(", ")}; held: ${[...heldReads.keys()].join(", ")}`,
+  });
 }
 
 /** The tokens of a class string, for reading whether an element carries each. */
