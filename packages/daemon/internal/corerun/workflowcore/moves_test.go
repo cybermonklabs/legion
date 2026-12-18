@@ -45,6 +45,44 @@ func TestATesterFailCountsItsMoveBackAndFiresTheWorkBackHook(t *testing.T) {
 	}
 }
 
+// countsOf is the counts of returns of the rig's one task at its generation.
+func countsOf(r *rig) record.ReturnCounts {
+	r.t.Helper()
+	var counts record.ReturnCounts
+	r.write(func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		counts, err = record.NewStore().ReturnCounts(ctx, tx, issueKey, 7, "default")
+		return err
+	})
+	return counts
+}
+
+// G5: a move back (the workflow core's backward, INFRA-3570 S6) is counted once, under its pair,
+// as a fail's return is: the tester's own move back from testing to implementing records one pass
+// and one testing-implementing move.
+func TestATestersMoveBackCountsOnePassAndItsPair(t *testing.T) {
+	t.Parallel()
+	r := newRig(t, phase.Testing, nil)
+	report := testerFail(t, r)
+	r.apply("backward:tester", workflow.NewBackward(0, workflow.Backward{Task: "default", Role: string(claim.RoleTester), To: workflow.Implementing,
+		Reason: "two tests fail", By: report.Claim, Entry: 1}))
+	if counts := countsOf(r); counts.Pass != 1 || counts.BackwardMoves[phase.Pair(phase.Testing, phase.Implementing)] != 1 || len(counts.BackwardMoves) != 1 {
+		t.Errorf("the task's counts after the move back = %+v, want one pass and the one testing-implementing move", counts)
+	}
+}
+
+// G5: a return to the place the task stands at is a return all the same (LEGION's Q8 of
+// INFRA-3570 S6): a rise of the task's count of returns at the same place records one pass, under
+// the pair of that place's phase with itself.
+func TestAReturnToTheSamePlaceCountsItsPass(t *testing.T) {
+	t.Parallel()
+	r := newRig(t, phase.Testing, nil)
+	r.carry("same-place", func(s *workflow.State) { s.Tasks[0].Pass++ })
+	if counts := countsOf(r); counts.Pass != 1 || counts.BackwardMoves[phase.Pair(phase.Testing, phase.Testing)] != 1 {
+		t.Errorf("the task's counts after a return to its own place = %+v, want one pass and the one testing-testing move", counts)
+	}
+}
+
 // A tester's pass whose start an open child holds writes the issue once, into its wait on the
 // children, with that wait's status, and tells the tester that its phase ended nothing: the engine
 // wrote the move into awaiting_children as one move.
