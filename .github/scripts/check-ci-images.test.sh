@@ -34,14 +34,16 @@
 # the stand-in for the network never, and the package mode passes a tree the tree mode refuses.
 #
 # THE ROW STEP. The image-row cases extract the real row and decide bodies, their env mappings,
-# and the publication record body from .github/workflows/ci-image-build.yaml. They run under
-# /usr/bin/bash -e, GitHub's shell for a Linux step that names none, with case-owned command
-# files and a controlled crane on PATH. An import-only historical reader and derivatives of a
-# real complete answer must be refused before GITHUB_OUTPUT receives any bytes. The step reads
-# each image's registration from the staged run reader's BUILT_IMAGES, so every registered image
-# is accepted and an answer for another one is not. Other cases distinguish staged run-reader code
-# from built-tree data, exercise first publication and recipe reuse, and check named standalone
-# reader errors separately from consumer refusals.
+# the publication record body, and the ref and path of the step that stages the run revision's
+# reader from .github/workflows/ci-image-build.yaml. They run under /usr/bin/bash -e, GitHub's
+# shell for a Linux step that names none, with case-owned command files and a controlled crane on
+# PATH. An import-only historical reader and derivatives of a real complete answer, a line the
+# runner would read as another output among them, must be refused before GITHUB_OUTPUT receives
+# any bytes. The step reads each image's registration from the staged run reader's BUILT_IMAGES,
+# so every registered image is accepted and an answer for another one is not, and it holds the
+# platforms to those the build job names a runner for. Other cases distinguish staged run-reader
+# code from built-tree data, on a pull request too, exercise first publication and recipe reuse,
+# and check named standalone reader errors separately from consumer refusals.
 #
 # Run from anywhere: .github/scripts/check-ci-images.test.sh
 # CI runs it as the Bazel test //.github/scripts:check_ci_images_test.
@@ -1683,13 +1685,13 @@ check "both modes in one call fails" "$(is "$status" 1)"
 check "naming them" "$(contains "$out" 'this check takes one mode')"
 
 # ---------------------------------------------------------------- the image build's row step
-# THE ROW STEP in this file's header says what these cases run. The workflow under test, the two
-# readers a case stages, and the directory under the workspace where the prepare job stages the
-# run commit's reader:
+# THE ROW STEP in this file's header says what these cases run. The workflow under test and the
+# two readers a case stages. RUN_READER, the directory under the workspace where the prepare job
+# stages the run commit's reader, is read from the workflow's staging step once it is extracted
+# below, so a case stages the reader where that step does and the row step must read it there.
 image_workflow="$script_dir/../workflows/ci-image-build.yaml"
 real_reader="$script_dir/ci_images.py"
 old_reader="$script_dir/testdata/ci-image-row/import-only-ci-images.py"
-RUN_READER=.ci-image-run-reader
 # The registry each run tree names. It is not the built tree's, so an answer that names it was
 # read from the wrong tree.
 RUN_REGISTRY=ghcr.io/example/legion/ci
@@ -1734,6 +1736,9 @@ import workflow_expressions as expressions
 # step, which reports the row's digest when decide published nothing.
 STEPS = (("prepare", "row"), ("prepare", "decide"), ("publish", "record"))
 REFUSED = ("shell", "if", "working-directory", "continue-on-error")
+# The step of the prepare job that checks the run revision's reader out beside the built tree:
+# its checkout names a path, which the workspace's own checkout does not.
+CHECKOUT = "actions/checkout@"
 # The status functions GitHub reads in a job's `if:`. One that calls none holds an implied
 # success(): the job runs only when every job it needs succeeded, which `admission` applies.
 STATUS_FUNCTION = re.compile(r"\b(?:success|always|failure|cancelled)\s*\(", re.IGNORECASE)
@@ -1787,6 +1792,15 @@ def extract(workflow: str, steps: str) -> None:
         Path(steps, f"{job}.{ident}.json").write_text(json.dumps(env))
     outputs = {key: str(value) for key, value in (jobs["prepare"].get("outputs") or {}).items()}
     Path(steps, "prepare.outputs.json").write_text(json.dumps(outputs))
+    staging = [
+        step for step in jobs["prepare"]["steps"]
+        if str(step.get("uses", "")).startswith(CHECKOUT) and "path" in (step.get("with") or {})
+    ]
+    if len(staging) != 1:
+        sys.exit(f"{name}'s prepare job holds {len(staging)} checkouts that name a path, not the "
+                 f"one that stages the run revision's reader")
+    staged = {key: str(staging[0]["with"].get(key, "")) for key in ("ref", "path")}
+    Path(steps, "prepare.stage.json").write_text(json.dumps(staged))
     admission = {
         job: {key: jobs[job][key] for key in ("if", "needs", "strategy") if key in jobs[job]}
         for job in ("build", "publish")
@@ -1867,6 +1881,18 @@ def job_outputs(steps: str, case: str) -> None:
     ))
 
 
+def stage(steps: str, case: str = "") -> None:
+    """The staging step's ref and path, filled from the case's context; with no case, its path
+    alone, which names no context."""
+    spec = json.loads(Path(steps, "prepare.stage.json").read_text())
+    if not case:
+        print(fill(spec["path"], {}))
+        return
+    values = context(case)
+    for key in ("ref", "path"):
+        print(f"stage.{key}\t{fill(spec[key], values)}")
+
+
 def admission(steps: str, case: str, prepare_result: str) -> None:
     """Evaluate actual job conditions and the actual platform matrix from real prepare outputs.
 
@@ -1915,7 +1941,7 @@ def admission(steps: str, case: str, prepare_result: str) -> None:
 
 COMMANDS = {
     "extract": extract, "step": step, "outputs": outputs, "job-outputs": job_outputs,
-    "admission": admission,
+    "stage": stage, "admission": admission,
 }
 command, *arguments = sys.argv[1:]
 try:
@@ -1927,6 +1953,7 @@ workflow_step() {
   PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$script_dir" python3 "$image_row/workflow_step.py" "$@"
 }
 workflow_step extract "$image_workflow" "$steps_dir"
+RUN_READER=$(workflow_step stage "$steps_dir")
 
 cat > "$image_row/bin/crane" <<'SH'
 #!/usr/bin/env bash
@@ -2027,7 +2054,7 @@ run_reader() {
   reader_status=$?
   set -e
   reader_out=$(printf '%s\n' "$reader_stdout" && cat "$image_row/reader.stderr")
-  sed 's/^/    reader| /' <<<"$reader_out"
+  printf '    reader| %s\n' "${reader_out//$'\n'/$'\n    reader| '}"
   echo "    reader exited $reader_status"
 }
 
@@ -2211,10 +2238,11 @@ derive() {
   fi
 }
 
-# answer_with <root> <record>: makes the reader in both places of the tree a stand-in that prints
-# <record> and exits 0, as the captured reader exits 0, so the row step meets an answer whose
-# content alone is wrong. Imported, the stand-in gives the real reader's BUILT_IMAGES, the run
-# revision's registrations the row step checks that answer against.
+# answer_with <root> <record> [platforms]: makes the reader in both places of the tree a stand-in
+# that prints <record> and exits 0, as the captured reader exits 0, so the row step meets an
+# answer whose content alone is wrong. Imported, the stand-in gives the real reader's
+# BUILT_IMAGES, the run revision's registrations the row step checks that answer against; with
+# [platforms], a Python tuple, the browser image's registration names those platforms instead.
 answer_with() {
   local stand_in="$image_row/readers/${2##*/}.py"
   cat > "$stand_in" <<PY
@@ -2225,7 +2253,11 @@ from pathlib import Path
 _spec = importlib.util.spec_from_file_location("real_reader", "$real_reader")
 _real = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(_real)
-BUILT_IMAGES = _real.BUILT_IMAGES
+BUILT_IMAGES = dict(_real.BUILT_IMAGES)
+_platforms = ${3:-None}
+if _platforms is not None:
+    _browser = ".github/docker/browser.Dockerfile"
+    BUILT_IMAGES[_browser] = BUILT_IMAGES[_browser]._replace(platforms=_platforms)
 
 if __name__ == "__main__":
     sys.stdout.write(Path("$2").read_text())
@@ -2336,6 +2368,40 @@ check "the row log holds no traceback" \
 check "and no merge-main advice" \
   "$(is "$(contains "$(cat "$prepare_dir/prepare.row.log")" "$MERGE_MAIN")" false)"
 
+echo "case: the row step meets an answer whose digest line has no ="
+# A bare `digest` in place of its digest= line. Read as a key with no value it would pass as a
+# first push's empty digest; the runner fails its read of GITHUB_OUTPUT on such a line.
+awk 'index($0, "digest=") == 1 { print "digest"; next } { print }' "$records/complete" \
+  > "$records/answer-digest-without-equals"
+answer_with "$root" "$records/answer-digest-without-equals"
+run_prepare answer-digest-without-equals "$root" .github/docker/browser.Dockerfile .github/docker
+row_refused "a digest line with no =" digest
+
+# refuses_added <name> <what> <key> <line>...: the real complete answer with each <line> added
+# after it, which the row step must refuse naming <key>.
+refuses_added() {
+  local name=$1 what=$2 key=$3
+  shift 3
+  echo "case: the row step meets an answer with $what"
+  { cat "$records/complete"; printf '%s\n' "$@"; } > "$records/answer-$name"
+  answer_with "$root" "$records/answer-$name"
+  run_prepare "answer-$name" "$root" .github/docker/browser.Dockerfile .github/docker
+  row_refused "an answer with $what" "$key"
+}
+# A key the build reads no output of, which would add an output, and a name<<delimiter block,
+# which would set the digest a second time.
+refuses_added unknown-key "a key the build reads no output of" colour colour=blue
+refuses_added heredoc-digest "a heredoc block that sets the digest again" digest \
+  'digest<<EOF' "$UNKNOWN" EOF
+
+echo "case: a run revision that registers the browser image for a platform no build runner runs"
+# The answer matches that registration, so only the row step's hold on the platforms the build
+# job names a runner for, linux/amd64 and linux/arm64, refuses it.
+derive answer-registered-s390x platforms '["linux/s390x"]'
+answer_with "$root" "$records/answer-registered-s390x" '("linux/s390x",)'
+run_prepare answer-registered-s390x "$root" .github/docker/browser.Dockerfile .github/docker
+row_refused "platforms no build runner runs" platforms
+
 echo "case: the first push of each registered image, from a tree with no built row"
 # The row step answers digest=, and decide publishes, which the build matrix and the publish job
 # admit: the first push publishes the digest a later push records in a row.
@@ -2431,6 +2497,31 @@ run_prepare two-trees "$root" .github/docker/browser.Dockerfile .github/docker
 check "the row step succeeds" "$(is "$row_status" 0)"
 answers_row "$BROWSER_LABEL" '["linux/amd64"]' browser "$BROWSER" "$built_recipe"
 check "decide succeeds" "$(is "$decide_status" 0)"
+
+echo "case: on a pull request, the prepare job stages the run commit's reader, not the head's"
+# On a pull request the built tree is the head, and github.sha is the merge commit the run tests,
+# another commit. The staging step's ref, read from the workflow and filled from this context,
+# must name the run commit. The head's reader here is the captured one, which answers nothing,
+# so a step that staged the head's reader is refused.
+run_sha=1a2b3c4d5e6f70811a2b3c4d5e6f70811a2b3c4d
+head_sha=9f8e7d6c5b4a30219f8e7d6c5b4a30219f8e7d6c
+root=$(fixture image-row-pull-request)
+browser_row "$root"
+built_recipe=$(recipe "$root")
+place_reader "$root/.github/scripts/ci_images.py" "$old_reader"
+mkdir -p "$image_row/stage/pull-request"
+printf '%s\t%s\n' github.event_name pull_request github.sha "$run_sha" \
+  github.event.pull_request.head.sha "$head_sha" > "$image_row/stage/pull-request/context"
+staged=$(workflow_step stage "$steps_dir" "$image_row/stage/pull-request") || staged=
+staged_ref=$(awk -F'\t' '$1 == "stage.ref" { print $2 }' <<<"$staged")
+check "the staging step checks out the run commit" "$(is "$staged_ref" "$run_sha")"
+case "$staged_ref" in
+  "$run_sha") stage_run_reader "$root" "$real_reader" other ;;
+  "$head_sha") stage_run_reader "$root" "$old_reader" other ;;
+esac
+run_prepare pull-request "$root" .github/docker/browser.Dockerfile .github/docker
+check "the row step succeeds" "$(is "$row_status" 0)"
+answers_row "$BROWSER_LABEL" '["linux/amd64"]' browser "$BROWSER" "$built_recipe"
 
 # A built tree that lacks a file the answer is read from. The run tree holds each of them, so a
 # step that read the run tree's would answer.
