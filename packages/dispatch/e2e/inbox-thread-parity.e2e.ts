@@ -334,6 +334,125 @@ async function failReads(page: Page, path: string, status: 404 | 500): Promise<v
   );
 }
 
+/** How long a held-sync row holds each document socket's frames from the server: far past the
+ *  watch's five settled frames, and under the page's own wait for its first sync
+ *  (`FIRST_SYNC_WAIT_MS`, 2.5 s), after which its editor may never be built. */
+const HELD_SYNC_MS = 800;
+
+/** Holds every frame the server sends on each document socket `page` opens from now on, as a slow
+ *  room would, and hands them over in order at `release`, or `afterMs` after that socket opened.
+ *  `released` says whether a release has come. */
+async function holdDocumentSync(
+  page: Page,
+  afterMs?: number
+): Promise<{ release: () => void; released: () => boolean }> {
+  let released = false;
+  const waiting: (() => void)[] = [];
+  const release = () => {
+    released = true;
+    for (const flush of waiting.splice(0)) flush();
+  };
+  await page.routeWebSocket(/\/ws\/doc\//u, (route) => {
+    const server = route.connectToServer();
+    const held: (string | Buffer)[] = [];
+    let open = released;
+    const flush = () => {
+      open = true;
+      for (const message of held.splice(0)) route.send(message);
+    };
+    if (!open) {
+      waiting.push(flush);
+      if (afterMs !== undefined) setTimeout(flush, afterMs);
+    }
+    server.onMessage((message) => {
+      if (open) route.send(message);
+      else held.push(message);
+    });
+  });
+  return { release, released: () => released };
+}
+
+for (const kind of ["spec-comment", "document-comment"] as const) {
+  // SLOW(>=2s): the thread fixtures are seeded, and the pane holds its undrawn document until the held sync lands.
+  test(`${kind}: an anchor naming a block its drawn document lacks, with the document's first sync held, settles on the fall-back and never on the undrawn document`, async ({
+    page,
+    context,
+  }, info) => {
+    const seed = await seedThreadParity(context, baseUrl);
+    const thread = seed.threads[kind];
+    const records: StagedParityRecord[] = [];
+    try {
+      await anchorToMissingBlock(thread);
+      await holdDocumentSync(page, HELD_SYNC_MS);
+      await holdReadMarks(page);
+      await enableOpenMarks(page);
+      await page.goto("/?assignee=everyone");
+      const placed = await openFailureStage(page, seed, thread);
+      records.push(placedRecord(`${kind}/failed/missing-block-anchor/held-sync`, placed));
+      expectNoCandidateFailures(records);
+      const fallback = placed.surface?.turns.find((turn) => turn.id === "pane:fallback")?.text;
+      expect(["none", undefined], "the pane settled before its fall-back drew").not.toContain(
+        fallback
+      );
+    } finally {
+      await writeParity(info, records);
+    }
+  });
+}
+
+// SLOW(>=2s): the thread fixtures are seeded, and the open waits out the 30 s placement bound with its document's sync never answered.
+test("spec-comment: an anchor naming a block its drawn document lacks, with the document's first sync never answered, never settles its placement", async ({
+  page,
+  context,
+}) => {
+  const seed = await seedThreadParity(context, baseUrl);
+  const thread = seed.threads["spec-comment"];
+  await anchorToMissingBlock(thread);
+  await holdDocumentSync(page);
+  await holdReadMarks(page);
+  await enableOpenMarks(page);
+  await page.goto("/?assignee=everyone");
+  // Neither build's editor is built without that sync, so no outcome is drawn: a base that never
+  // settles fails its recording, and a candidate's answers with its failure.
+  if (PARITY_BUILD === "base")
+    await expect(openFailureStage(page, seed, thread)).rejects.toThrow(
+      "the base's result never settled its placement"
+    );
+  else expect((await openFailureStage(page, seed, thread)).failure?.kind).toBe("no-placement");
+});
+
+// SLOW(>=2s): the thread fixtures are seeded, and the placement waits for the held sync after the candidate's mark.
+test("spec-comment: with the document's first sync held, the open's early stage is recorded at its mark and its placement after the sync", async ({
+  page,
+  context,
+}, info) => {
+  const seed = await seedThreadParity(context, baseUrl);
+  const thread = seed.threads["spec-comment"];
+  const records: StagedParityRecord[] = [];
+  try {
+    // A base has no mark to release the sync at, so its hold ends on the timer.
+    const sync = await holdDocumentSync(page, PARITY_BUILD === "base" ? HELD_SYNC_MS : undefined);
+    await holdReadMarks(page);
+    await enableOpenMarks(page);
+    await page.goto("/?assignee=everyone");
+    let heldAtMark: boolean | undefined;
+    const opened = await openThreadStages(page, seed, thread, undefined, {
+      afterMark: async () => {
+        heldAtMark = !sync.released();
+        sync.release();
+      },
+    });
+    records.push(...pressRecords(`${thread.kind}/held-sync`, opened));
+    expectNoCandidateFailures(records);
+    if (PARITY_BUILD === "candidate") {
+      expect(opened.mark?.surface, "the early stage's view is recorded at the mark").toBeDefined();
+      expect(heldAtMark, "the mark came while the document could not be drawn").toBe(true);
+    }
+  } finally {
+    await writeParity(info, records);
+  }
+});
+
 /** Answers the decision's readiness read, from the page's first load, with `change` made to what
  *  the server answers for `block`, a block its document holds. */
 async function rewriteReadiness(

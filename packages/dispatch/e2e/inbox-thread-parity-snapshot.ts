@@ -191,10 +191,12 @@ function readRumState(page: Page): Promise<PairRumState> {
  * answered whole, and the surface did not change.
  *
  * With `stages.pane`, the press may end on an outcome that draws no result, as a failed read's
- * can: the pane settles once the row is selected, the page has read since the watch, and it
- * draws the result, a fall-back, a document or a body of its own words (a read's refusal), and
- * the surface also holds the fall-back's own words, whether a document is drawn, and the words of
- * a body drawn in place of all three.
+ * can: the pane settles once the row is selected, the page has read since the watch, no document
+ * stands in it whose editor has not drawn it (its room's first sync comes over a socket, which no
+ * read of `/api/` counts, and the document's own marks draw before it), and it draws the result,
+ * a fall-back, a document or a body of its own words (a read's refusal), and the surface also
+ * holds the fall-back's own words, whether a document is drawn, and the words of a body drawn in
+ * place of all three.
  */
 async function watchThreadSurface(
   page: Page,
@@ -418,6 +420,13 @@ async function watchThreadSurface(
                 stages?.pane === true
                   ? "the pane draws no result, fall-back, document or words of its own"
                   : "the selected result is not drawn";
+            else if (
+              stages?.pane === true &&
+              pane.querySelector(
+                "article.dispatch-doc:not([data-document-drawn]):not([hidden])"
+              ) !== null
+            )
+              state.waiting = "the pane's document stands undrawn, its editor not yet built";
             else if (
               (stages?.pane === true ? [pane] : results).some((result) =>
                 result.querySelector("[data-markdown-pending]")
