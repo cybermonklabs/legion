@@ -3774,23 +3774,38 @@ function targetTokensReading(
 function boundaryFirst(run: () => void): boolean {
   const explain = alignment.explainLogged;
   let reached = false;
-  const spy = spyOn(alignment, "explainLogged").mockImplementation((...args) => {
-    const explained = explain(...args);
-    const [unit, , matches, , , , , boundary] = args;
-    const tokens = unit as alignment.UnitToken[];
-    tokens.forEach((token, at) => {
-      if (
-        token.own &&
-        alignment.isInlineKey(token.key) &&
-        matches[at] < 0 &&
-        token.clock <= boundary(token.client)
-      ) {
-        tokens[at] = { ...token, own: false };
-      }
-    });
-    reached = true;
-    return explained;
-  });
+  // The seam leans on how the planner calls `explainLogged`, which no type pins: `explain` hands
+  // it the unit's own tokens array, which `lostRuns` reads next, and `held`, the boundary that
+  // `lostRuns` reads for the same replacer and copy clock; and it calls it only for a unit with
+  // logged deletes, so a unit that logs none never reaches the seam, which `reached` reports.
+  const spy = spyOn(alignment, "explainLogged").mockImplementation(
+    (unit, target, matches, replacer, logged, order, members, held, refused) => {
+      const explained = explain(
+        unit,
+        target,
+        matches,
+        replacer,
+        logged,
+        order,
+        members,
+        held,
+        refused
+      );
+      const tokens = unit as alignment.UnitToken[];
+      tokens.forEach((token, at) => {
+        if (
+          token.own &&
+          alignment.isInlineKey(token.key) &&
+          matches[at] < 0 &&
+          token.clock <= held(token.client)
+        ) {
+          tokens[at] = { ...token, own: false };
+        }
+      });
+      reached = true;
+      return explained;
+    }
+  );
   try {
     run();
   } finally {
@@ -4305,7 +4320,7 @@ describe("an inline node of the page's that the copy cannot hold, below the boun
   });
 });
 
-describe("a delete of the page's break that reaches it in one frame with the copy", () => {
+describe("a delete of the page's break or letter that reaches it in one frame with the copy", () => {
   const afterB = [{ content: [HARD_BREAK], offset: 3 }];
   const back = "a<hardbreak>b<hardbreak>x";
 
@@ -4354,6 +4369,51 @@ describe("a delete of the page's break that reaches it in one frame with the cop
     };
   }
 
+  /**
+   * The same item, where Alice never has Bob's break or his x: Carol gets both and deletes
+   * `token`, and Alice Tabs from the seed's view. Bob, back online, gets Carol's delete and the
+   * Tab in one frame, as a catch-up batch or as the room's SyncStep2 (`delivery`), or, `apart`,
+   * Carol's delete in a frame before the Tab. Nothing Alice wrote names Bob's client, so both his
+   * tokens lie above the boundary of what she saw of his.
+   */
+  function neverHad(
+    token: "break" | "x",
+    delivery: "one catch-up batch" | "one SyncStep2",
+    apart = false
+  ) {
+    const list = seed("- first\n- a\\\n  b\n");
+    const unit = textblockId(list.doc, "a\nb");
+    const { page, watch } = bookedPage(list);
+    const alice = new Writer(ALICE, list);
+    const carol = new Writer(CAROL, list);
+    const room = new Writer(SERVER, list);
+    writeRaw(page, (doc) => {
+      const paragraph = elementById(doc, unit);
+      paragraph.insert(paragraph.length, [rawBreak(), new Y.XmlText("x")]);
+    });
+    const typed = page.flush();
+    carol.receive(typed);
+    room.receive(typed);
+    writeRaw(carol, (doc) => {
+      const paragraph = elementById(doc, unit);
+      const own = paragraph.get(token === "break" ? 3 : 4);
+      if (token === "break" && own instanceof Y.XmlElement) paragraph.delete(3, 1);
+      else if (token === "x" && own instanceof Y.XmlText) own.delete(0, 1);
+      else throw new Error(`Bob's ${token} is not where he typed it`);
+    });
+    const deleted = carol.flush();
+    alice.write(tab(unit));
+    const tabbed = alice.flush();
+    return {
+      deliver: () => {
+        if (apart) page.receiveMerged(deleted).receiveMerged(tabbed);
+        else deliver(page, room, [...deleted, ...tabbed], delivery);
+      },
+      texts: () => textsOf(resultDocs(page, watch, [alice, carol]), unit),
+      watch,
+    };
+  }
+
   for (const deleter of ["Alice", "Carol"] as const) {
     const who =
       deleter === "Alice"
@@ -4380,4 +4440,23 @@ describe("a delete of the page's break that reaches it in one frame with the cop
       expect(row.texts()).toEqual([back, back, back]);
     }
   });
+
+  for (const [token, named, left] of [
+    ["break", "break", "a<hardbreak>bx"],
+    ["x", "letter x", "a<hardbreak>b<hardbreak>"],
+  ] as const) {
+    test(`Carol deletes Bob's ${named}, which Alice never had, and Alice Tabs from the seed's view: with the delete and the Tab in one frame, as a catch-up batch or the room's SyncStep2, his ${named} comes back with the rest of what he typed, and every page reads a, break, b, break, x; with the delete in a frame before the Tab, his ${named} stays deleted`, () => {
+      for (const delivery of ["one catch-up batch", "one SyncStep2"] as const) {
+        const row = neverHad(token, delivery);
+        row.deliver();
+        expect(onlyPlan(row.watch).plan.units.flatMap(({ runs }) => runs)).toEqual([
+          { content: [HARD_BREAK, { kind: "text", marks: {}, text: "x" }], offset: 3 },
+        ]);
+        expect(row.texts()).toEqual([back, back, back]);
+      }
+      const control = neverHad(token, "one catch-up batch", true);
+      control.deliver();
+      expect(control.texts()).toEqual([left, left, left]);
+    });
+  }
 });

@@ -581,13 +581,17 @@ class Carry {
    * (`keepSurplus`).
    * A page's own inline node its copy cannot hold (`MatchedUnit.absent`) goes at the one place the
    * copy's ways into the replaced element leave it, where that place lies between the counterparts
-   * of the matched tokens around it, whatever the boundary: another of the page's tokens she
-   * paired shows that she held its clock, not that she kept it. Where it has no such place, it is
-   * not carried. She may have held it and deleted it: where that delete reaches the page in the
-   * frame of the copy, the page still reads it as its own and live, as it reads a character above
-   * the boundary, so characters or inline nodes of the typist, deleted by the replacing writer or
-   * by another writer in a way she saw, where that delete reaches the page in one frame with the
-   * copy, can come back.
+   * of the matched tokens around it, whatever the boundary: the boundary can rest on a pairing of
+   * another of the page's breaks with a copy break she never had from the page (the fourth case),
+   * which says nothing of this node. Where it has no such place, it is not carried. She may have
+   * held it and deleted it: where that delete reaches the page in the frame of the copy, the page
+   * still reads it as its own and live, as it reads a character above the boundary. So a token of
+   * the typist comes back where its delete reaches the page in one frame with the copy and was
+   * made by the replacing writer, or by another writer, either in a way she saw or of a token she
+   * never had. A replacement delivered before an update it was built on can also carry back a
+   * character or inline node of the page's that, before her copy, the replacing writer deleted, or
+   * another writer deleted in a way she saw or while she never had it, since that late delete
+   * removes the original, not the carried one.
    */
   private lostRuns(unit: AlignedUnit): CarryRun[] {
     const runs: { offset: number; content: CarriedNode[] }[] = [];
