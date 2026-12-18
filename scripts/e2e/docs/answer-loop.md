@@ -37,6 +37,8 @@ Before each retry, it suspends the claim and clears its recorded session.
 The rig then resumes the same claim and sends the task to the new session.
 A10 uses the first session with signed thinking.
 If none of the three sessions has signed thinking, bring-up fails with all three session IDs.
+Each reviewer the rig spawns, the pre-change reviewer and A19's, reviews a pull request that the rig opens on the smoke repository and closes at the end.
+The daemon launches a reviewer only on commits its record holds, so before the reviewer launches, the rig records the reviewer's issue, out of the workflow, and that pull request.
 On the GPT-6.1 leg, the rig checks that the requests carry each stored or earlier-returned reasoning item's encrypted content byte for byte.
 The requests must include the stored id only for reasoning linked to a later `computer_call` with an id in the same response.
 A26 checks each request's tool names and checks that an extra tool prevents a model request and answer.

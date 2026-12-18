@@ -1820,7 +1820,18 @@ architect_state=ready
 expected_task=$(jq -er .agents.pre_change.task "$questions_file")
 write_legion_config() { :; }
 claim_token() { printf '%s-%s\\n' "$1" "$2"; }
-start_daemon() { :; }
+daemon_up=no
+start_daemon() { daemon_up=yes; }
+review_pull_request() {
+  [ "$1" = child ] && [ "$daemon_up" = no ]
+  review_pr_number=41 review_pr_head=headsha
+  printf 'opened %s\\n' "$1" >&2
+}
+record_reviewed_issue() {
+  [ "$daemon_up" = no ]
+  printf 'recorded %s\\n' "$*" >&2
+}
+pg_sql() { :; }
 provision_workspace() { :; }
 write_prompt() { :; }
 spawn_agent() {
@@ -1866,7 +1877,7 @@ until_true() {
   shift 2
   "$@"
 }
-stop_daemon() { :; }
+stop_daemon() { daemon_up=no; }
 carry_pre_change_session() {
   printf '%s\\n' "\${agent[files:pre_change.session]}" "\${agent[files:pre_change.file]}"
 }
@@ -1885,9 +1896,15 @@ produce_pre_change`);
           "claims suspend --claim tree-architect"
         );
       }
-      expect(result.err.split("\n").filter((line) => /^(claims|deliver) /.test(line))).toEqual(
-        events
-      );
+      // The reviewer's issue and its pull request are recorded, with the daemon stopped, before
+      // any claim spawns: the daemon launches a reviewer only on commits its record holds.
+      expect(
+        result.err.split("\n").filter((line) => /^(opened|recorded|claims|deliver) /.test(line))
+      ).toEqual([
+        "opened child",
+        "recorded child tree tree Answer loop proof child: before the change 41 headsha",
+        ...events,
+      ]);
       for (const id of forgotten) {
         expect(result.err).toContain(
           `NOTE the pre-change reviewer's claim forgets session reviewer-${id} `

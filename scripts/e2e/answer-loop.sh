@@ -1567,12 +1567,64 @@ TS
 # record_tree_issue KEY TREE PARENT PHASE TITLE writes one issue row as admission records a member
 # of a tree it admits (admit's promoteHolds): handed to Legion, in_progress at PHASE, generation
 # one, at the Dispatch event sequence the issue has reached (so the boot listing changes nothing)
-# and on the smoke repository. PARENT is empty for the tree's own root. The daemon must be stopped.
+# and on the smoke repository. PARENT is empty for the tree's own root. A row record_reviewed_issue
+# wrote for KEY before is overwritten with this one. The daemon must be stopped.
 record_tree_issue() {
   local key=$1 tree=$2 parent=$3 phase=$4 title=$5 seq
   seq=$(dispatch_events "$key" | jq '[.[].seq] | max // 0')
   pg_sql "$daemon_db" "insert into issues (key, tree, project, title, parent, phase, generation, status, rank, handed_over, last_dispatch_seq, dispatch_status, repo, default_branch, github_repo)
-    values ('$key', '$tree', '$project', '$title', $([ -z "$parent" ] && printf null || printf "'%s'" "$parent"), '$phase', 1, 'in_progress', 'a', true, $seq, 'in_progress', '$repo', 'main', '$repo')" >/dev/null
+    values ('$key', '$tree', '$project', '$title', $([ -z "$parent" ] && printf null || printf "'%s'" "$parent"), '$phase', 1, 'in_progress', 'a', true, $seq, 'in_progress', '$repo', 'main', '$repo')
+    on conflict (key) do update set tree = excluded.tree, project = excluded.project, title = excluded.title, parent = excluded.parent,
+      phase = excluded.phase, generation = excluded.generation, status = excluded.status, rank = excluded.rank,
+      handed_over = excluded.handed_over, last_dispatch_seq = excluded.last_dispatch_seq, dispatch_status = excluded.dispatch_status,
+      repo = excluded.repo, default_branch = excluded.default_branch, github_repo = excluded.github_repo" >/dev/null
+}
+
+# A reviewer's launch reviews only commits the record holds (internal/daemon's reviewCommits,
+# supervise.ErrNoReviewPullRequest): its issue's row, and that issue's open pull request at a head
+# GitHub answers for it (readReviewBase), on every launch, its resumes among them. So each
+# reviewer the rig spawns gets a pull request of the smoke repository on its issue first.
+#
+# record_reviewed_issue KEY TREE PARENT TITLE NUMBER HEAD writes the two rows for a person's issue
+# the workflow does not run. The issue is written as Dispatch holds it, backlog and not handed
+# over: backlog takes it out of the workflow (record.OutOfWorkflowStatuses), so admission holds no
+# slot for it and the engine leaves it, and nothing of the workflow starts or wakes its claims. The
+# pull request NUMBER at HEAD is written as pull_request_row writes it. PARENT is empty for a root.
+# The daemon must be stopped.
+record_reviewed_issue() {
+  local key=$1 tree=$2 parent=$3 title=$4 seq
+  seq=$(dispatch_events "$key" | jq '[.[].seq] | max // 0')
+  pg_sql "$daemon_db" "insert into issues (key, tree, project, title, parent, phase, generation, status, rank, handed_over, last_dispatch_seq, dispatch_status, repo, default_branch, github_repo)
+    values ('$key', '$tree', '$project', '$title', $([ -z "$parent" ] && printf null || printf "'%s'" "$parent"), 'reviewing', 1, 'backlog', 'a', false, $seq, 'backlog', '$repo', 'main', '$repo')" >/dev/null &&
+    pull_request_row "$key" "$5" "$6"
+}
+
+# pull_request_row ISSUE NUMBER HEAD writes the `pull_requests` row of the smoke pull request NUMBER
+# at HEAD, open, for ISSUE. That row is on the issue's own branch, legion/ISSUE (claim.IssueBranch),
+# as the workflow records the pull request of an issue of one task, though the smoke pull request is
+# on legion-e2eal/<issue>: the record keys an issue's pull requests by branch, and the reads that
+# start from the issue (record.Store.MergePullRequestRow, PullRequestRow) read that branch's row
+# alone, the merge state read and the reviewer's launch among them, while a review reaches its row
+# by number and the launch reads GitHub's answer for the number. The daemon must be stopped.
+pull_request_row() {
+  pg_sql "$daemon_db" "insert into pull_requests (issue, repo, number, branch, head_sha, head_updated_at, failing, cancelled, fix_attempts, blocked_attempts, check_runs, generation, snapshot, pushes, head_counted, state)
+    values ('$1', '$repo', $2, 'legion/$1', '$3', now(), '[]', '[]', 0, 0, '[]', 0, '', '[]', '', 'open')" >/dev/null
+}
+
+# review_pull_request ISSUE opens a pull request of the smoke repository from legion-e2eal/<issue>
+# as the implement App (lib/smoke-pull-request.ts), records it for the run's cleanup
+# (github_writes), and sets review_pr_number and review_pr_head to its number and head. It runs in
+# this shell, never in a command substitution, so the cleanup's record stays.
+review_pr_number=
+review_pr_head=
+review_pull_request() {
+  local branch=legion-e2eal/${1,,} pr
+  pr=$(timeout 120 bun "$root/scripts/e2e/lib/smoke-pull-request.ts" open "$work/github-apps.yaml" "$repo" "$branch" \
+    "Answer loop proof $1 (closed by the run)") || return 1
+  review_pr_number=$(jq -r .number <<<"$pr")
+  review_pr_head=$(jq -r .head <<<"$pr")
+  github_writes+=("pr:$review_pr_number:$branch")
+  note "opened $repo pull request #$review_pr_number from $branch at $review_pr_head as the implement App, for $1's reviewer"
 }
 
 # open_tree_lifecycle ROOT opens ROOT's tree lifecycle under the workflow's own authority, the
@@ -1598,17 +1650,26 @@ open_tree_lifecycle() {
 
 # The base daemon runs and suspends a real reviewer before the branch daemon starts.
 # The branch must answer from the base session that held signed thinking, not an imported fixture.
+# The reviewer reviews a pull request of the smoke repository on its issue, recorded with the
+# daemon stopped after its first boot has written the schema (record_reviewed_issue): the base
+# daemon's launch refuses a reviewer whose issue has none, and so does every later launch of it.
 produce_pre_change() {
-  local token architect task attempt old tree=${agent["$store:pre_change.tree"]} base_omp=$omp_bin
+  local token architect task attempt old tree=${agent["$store:pre_change.tree"]} issue=${agent["$store:pre_change.issue"]} base_omp=$omp_bin
   local -a rejected=()
   write_legion_config "$work/base-$store.yaml" base
   architect=$(claim_token "$tree" architect)
   if [ "$store" = postgres ]; then base_omp=$work/base-omp-postgres; fi
+  review_pull_request "$issue" || fail "no pull request could be opened on $repo for the pre-change reviewer of $issue"
+  start_daemon "$work/base/legion" "$work/base-$store.yaml" "$evidence/logs/base-daemon-$store.log" "$base_home" "$base_profile" "$base_omp"
+  stop_daemon
+  record_reviewed_issue "$issue" "$tree" "$tree" "Answer loop proof child: before the change" "$review_pr_number" "$review_pr_head" ||
+    fail "the record of $issue and its pull request #$review_pr_number could not be written"
+  note "recorded $issue out of the workflow with its pull request #$review_pr_number at $review_pr_head: $(pg_sql "$daemon_db" "select i.status, i.phase, p.number, p.head_sha, p.state from issues i join pull_requests p on p.issue = i.key where i.key = '$issue'")"
   start_daemon "$work/base/legion" "$work/base-$store.yaml" "$evidence/logs/base-daemon-$store.log" "$base_home" "$base_profile" "$base_omp"
   provision_workspace "$tree"
   claims_cmd spawn --json --tree "$tree" --issue "$tree" --role architect --prompt-file "$(write_prompt architect "$tree")" >/dev/null
   task=$(jq -r .agents.pre_change.task "$questions_file")
-  spawn_agent pre_change reviewer "$tree" "${agent["$store:pre_change.issue"]}" "$task"
+  spawn_agent pre_change reviewer "$tree" "$issue" "$task"
   token=${agent["$store:pre_change.token"]}
   # Adaptive thinking can skip a turn. A fresh session does not see the earlier reply.
   for attempt in 1 2 3; do
@@ -4478,17 +4539,12 @@ a19_pr_mergeable() {
 # a19_seed_round ISSUE NUMBER HEAD TOKEN writes the review round's two rows as the workflow writes
 # them when a reviewer completes undecided: the reviewer's `phases` row naming its claim TOKEN, its
 # handoff commit HEAD and its completion time, and the `pull_requests` row of the smoke pull request
-# NUMBER at HEAD. That row is on the issue's own branch, legion/ISSUE (claim.IssueBranch), as the
-# workflow records the pull request of an issue of one task, though the smoke pull request is on
-# legion-e2eal/<issue>: the record keys an issue's pull requests by branch, and the reads that start
-# from the issue (record.Store.PullRequest, PullRequestRow) read that branch's row alone, the merge
-# state read among them (the daemon's issueRecord), while a review reaches its row by number.
-# check_a19 writes them once and A19's control writes them again (control_prepare_a19); the issue's
-# own row is the caller's, and the daemon must be stopped.
+# NUMBER at HEAD (pull_request_row). check_a19 writes them once and A19's control writes them again
+# (control_prepare_a19), each after deleting the issue's earlier rows; the issue's own row is the
+# caller's, and the daemon must be stopped.
 a19_seed_round() {
   pg_sql "$daemon_db" "insert into phases (issue, role, claim, handoff_commit, rounds, verdict, completed_at) values ('$1', 'reviewer', '$4', '$3', 1, '', now() - interval '2 minutes')" >/dev/null &&
-    pg_sql "$daemon_db" "insert into pull_requests (issue, repo, number, branch, head_sha, head_updated_at, failing, cancelled, fix_attempts, blocked_attempts, check_runs, generation, snapshot, pushes, head_counted, state)
-      values ('$1', '$repo', $2, 'legion/$1', '$3', now(), '[]', '[]', 0, 0, '[]', 0, '', '[]', '', 'open')" >/dev/null
+    pull_request_row "$1" "$2" "$3"
 }
 
 # check_a19: a review round the daemon's record holds open on a pull request of the smoke
@@ -4525,6 +4581,15 @@ check_a19() {
   github_writes+=("pr:$number:$branch")
   note "opened $repo pull request #$number from $branch at $head as the implement App"
   token=$(claim_token "$issue" reviewer)
+  # The reviewer's launch needs its issue's row and that pull request recorded (record_reviewed_issue),
+  # so they are written before any claim of the issue starts, out of the workflow until the round is.
+  stop_daemon
+  if ! record_reviewed_issue "$issue" "$issue" "" "Answer loop proof: the review round ($store)" "$number" "$head"; then
+    start_daemon "$daemon_bin" "$daemon_config" "$daemon_log" "$daemon_home" "$daemon_profile" "$daemon_omp"
+    record_result A19 FAIL "the record of $issue and its pull request #$number could not be written"
+    return 0
+  fi
+  start_daemon "$daemon_bin" "$daemon_config" "$daemon_log" "$daemon_home" "$daemon_profile" "$daemon_omp"
   provision_workspace "$issue"
   claims_cmd spawn --json --tree "$issue" --issue "$issue" --role architect --prompt-file "$(write_prompt architect "$issue")" >/dev/null
   agent["$store:a19_architect.token"]=$(claim_token "$issue" architect)
@@ -4543,6 +4608,7 @@ check_a19() {
   stop_daemon
   record_tree_issue "$issue" "$issue" "" reviewing "Answer loop proof: the review round ($store)"
   open_tree_lifecycle "$issue"
+  pg_sql "$daemon_db" "delete from pull_requests where issue = '$issue'" >/dev/null
   a19_seed_round "$issue" "$number" "$head" "$token"
   note "recorded $issue's review round open on #$number at $head, the reviewer $token (session $session) completed undecided: $(review_record "$issue")"
   # A review round whose pull request GitHub cannot merge waits on its merge state (the workflow's
