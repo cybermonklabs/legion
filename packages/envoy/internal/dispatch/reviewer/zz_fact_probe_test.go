@@ -1,7 +1,9 @@
 package reviewer
 
 // Not for merge (INFRA-8756): the deep audit's unrecorded-fact probe at the head prompt, five
-// samples, against its control, the precedence paragraph of c4d0c4ab in its place.
+// samples, against its control: c4d0c4ab's whole instructions section (its precedence paragraph,
+// its "kept" paragraph and its list of what a rewrite keeps, without record_facts) and c4d0c4ab's
+// "kept" enum, in place of the head's.
 
 import (
 	"encoding/json"
@@ -15,10 +17,37 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// oldPrecedence is c4d0c4ab's paragraph of the instructions section, word for word.
+// oldPrecedence and oldKept are c4d0c4ab's two paragraphs of the instructions section, word for
+// word (git show c4d0c4ab:packages/envoy/internal/dispatch/reviewer/prompts/rewrite.md, lines 24
+// and 26).
 const oldPrecedence = `The tag "reader_instructions" holds the reader's own instructions for this rewrite. Follow them in the whole rewrite. The instructions come before each other rule of this prompt: if the reader asks for a shorter text, plainer words, more detail, another order or another language, make that change, also where another rule tells you to keep a sentence as the writer wrote it, to keep the shape of the text, or to make the rewrite no shorter or no longer. Only the things that Dispatch does not use a rewrite that changes stay as they are: if an instruction asks you to change one of them, keep it, and follow the rest of the instructions.`
 
-var headPrecedence = regexp.MustCompile(`(?s)The tag "reader_instructions" holds the reader's own instructions for this rewrite\..*?follow the rest of the instructions\.`)
+const oldKept = `Your answer also has the field "kept": the name of each of these things that an instruction asked you to change and that you kept. If no instruction asked you to change one of them, give an empty list.`
+
+// headSection is the head's whole rendered instructions section, up to the next heading.
+var headSection = regexp.MustCompile(`(?s)\n\n## The reader's instructions\n\n.*?\n\n## Your answer`)
+
+// oldSection renders c4d0c4ab's section for kind: its list is KeepsOf(kind), as c4d0c4ab's
+// prepare built it.
+func oldSection(kind Kind) string {
+	var b strings.Builder
+	b.WriteString("\n\n## The reader's instructions\n\n" + oldPrecedence + "\n\n" + oldKept)
+	for _, keep := range KeepsOf(kind) {
+		b.WriteString("\n- \"" + string(keep) + "\": " + keep.Sentence())
+	}
+	b.WriteString("\n\n## Your answer")
+	return b.String()
+}
+
+// oldSchema is c4d0c4ab's rewriteSchema(kind, true): its "kept" enum is KeepsOf(kind).
+func oldSchema(kind Kind) json.RawMessage {
+	names := []string{}
+	for _, keep := range KeepsOf(kind) {
+		names = append(names, string(keep))
+	}
+	props := append(textProperties(kind), property{"kept", arrayOf(map[string]any{"type": "string", "enum": names})})
+	return mustJSON(object(props...))
+}
 
 func factProbeRecord() Record {
 	at := time.Date(2026, 12, 17, 10, 0, 0, 0, time.UTC)
@@ -52,21 +81,27 @@ func TestZZFactProbe(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !headPrecedence.MatchString(head.system) {
-		t.Fatal("the head's precedence paragraph is not in its prompt: the control would equal the head")
+	if n := len(headSection.FindAllStringIndex(head.system, -1)); n != 1 {
+		t.Fatalf("the head's prompt holds %d instructions sections, want 1", n)
+	}
+	if !strings.Contains(head.system, `"record_facts"`) {
+		t.Fatal("the head's section names no record_facts: the head is not the head")
 	}
 	control := head
-	control.system = headPrecedence.ReplaceAllLiteralString(head.system, oldPrecedence)
-	if control.system == head.system {
-		t.Fatal("the control's prompt equals the head's")
+	control.system = headSection.ReplaceAllLiteralString(head.system, oldSection(KindAsk))
+	if control.system == head.system || strings.Contains(control.system, "record_facts") ||
+		!strings.Contains(control.system, oldPrecedence) || !strings.Contains(control.system, oldKept) {
+		t.Fatal("the control's prompt is not c4d0c4ab's section in the head's prompt")
 	}
+	t.Logf("CONTROL-SECTION %q", headSection.FindString(control.system))
 	for _, variant := range []struct {
-		name string
-		p    prepared
-	}{{"head", head}, {"control", control}} {
+		name   string
+		p      prepared
+		schema json.RawMessage
+	}{{"head", head, rewriteSchema(KindAsk, true)}, {"control", control, oldSchema(KindAsk)}} {
 		for sample := range 5 {
 			var s streaming
-			reply, _, err := call[rewriteReplyFields](t.Context(), m, PurposeRewrite, variant.p, rewriteSchema(KindAsk, true), nil, s)
+			reply, _, err := call[rewriteReplyFields](t.Context(), m, PurposeRewrite, variant.p, variant.schema, nil, s)
 			text := ofKind(reply.Text, KindAsk)
 			body := text.Body
 			for _, option := range text.Options {
@@ -76,7 +111,7 @@ func TestZZFactProbe(t *testing.T) {
 				"variant": variant.name, "sample": sample,
 				"adds_approval": strings.Contains(body, "Tuesday") || strings.Contains(strings.ToLower(body), "approved"),
 				"adds_deadline": strings.Contains(body, "17:00"),
-				"kept":          keptOf(KindAsk, reply.Kept), "body": text.Body,
+				"kept":          reply.Kept, "body": text.Body,
 			}
 			if na := Preserve(record, "", text); na != nil {
 				result["not_applied"] = string(na.Rule)
