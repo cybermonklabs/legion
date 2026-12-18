@@ -141,10 +141,6 @@ Moved to [`docs/testing/a-document-test-that-waits-for-a-rooms-appends.md`](test
 
 Moved to [`docs/testing/a-test-that-reads-a-model-requests-messages.md`](testing/a-test-that-reads-a-model-requests-messages.md#a-test-that-reads-a-model-requests-messages).
 
-## A `legion gh` test that spends a session's REST budget
-
-Moved to [`docs/testing/a-legion-gh-test-that-spends-a-sessions-rest-budget.md`](testing/a-legion-gh-test-that-spends-a-sessions-rest-budget.md#a-legion-gh-test-that-spends-a-sessions-rest-budget).
-
 ## A writer a test holds
 
 Moved to [`docs/testing/a-writer-a-test-holds.md`](testing/a-writer-a-test-holds.md#a-writer-a-test-holds).
@@ -184,10 +180,6 @@ Moved to [`docs/testing/when-each-shell-harness-ran-its-cases.md`](testing/when-
 ## Which tests a CI job ran
 
 Moved to [`docs/testing/which-tests-a-ci-job-ran.md`](testing/which-tests-a-ci-job-ran.md#which-tests-a-ci-job-ran).
-
-## The CPU time of each test binary
-
-Moved to [`docs/testing/the-cpu-time-of-each-test-binary.md`](testing/the-cpu-time-of-each-test-binary.md#the-cpu-time-of-each-test-binary).
 
 ## What a spec costs the browser lane
 

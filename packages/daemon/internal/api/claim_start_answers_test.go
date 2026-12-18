@@ -526,13 +526,19 @@ func (s *hungStart) release() { s.once.Do(func() { close(s.gate) }) }
 // answerWithin is ask's answer, or a failure of the test when none comes within one second.
 func answerWithin(t *testing.T, what string, ask func() *httptest.ResponseRecorder) *httptest.ResponseRecorder {
 	t.Helper()
+	return answerWithinTime(t, what, time.Second, ask)
+}
+
+// answerWithinTime is ask's answer, or a failure of the test when none comes within bound.
+func answerWithinTime(t *testing.T, what string, bound time.Duration, ask func() *httptest.ResponseRecorder) *httptest.ResponseRecorder {
+	t.Helper()
 	answered := make(chan *httptest.ResponseRecorder, 1)
 	go func() { answered <- ask() }()
 	select {
 	case recorder := <-answered:
 		return recorder
-	case <-time.After(time.Second):
-		t.Fatalf("%s did not answer within one second while its start hung", what)
+	case <-time.After(bound):
+		t.Fatalf("%s did not answer within %s while its start hung", what, bound)
 		return nil
 	}
 }

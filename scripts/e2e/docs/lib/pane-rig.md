@@ -57,7 +57,7 @@ Each item below names a function, then what it does.
 
 - `pane_rig_services`
 
-  finds the host's nats-server or builds the pinned version with `go run`, starts it on a port of its own and creates the run's own database on the server `LEGION_E2E_PG_DSN` names, so the run writes nothing of the database the caller named
+  finds the host's nats-server or builds the version `packages/envoy` pins, starts it on a port of its own and creates the run's own database on the server `LEGION_E2E_PG_DSN` names, so the run writes nothing of the database the caller named
 
 - `pane_rig_daemon [PANE_USER]`
 

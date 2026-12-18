@@ -564,10 +564,10 @@ function childrenThatLeft(
  * on such an issue alone. A root's design gate registers its basis on an issue of the root's own
  * Dispatch `child_of` chain (the daemon's BASIS_NOT_ON_CHAIN), so such a root was under the issue
  * it rests on when it came to rest, and it rests there for its generation wherever it moves after
- * (record/store.go rests_on). A hand-over carries the rest to a member of that root's tree
- * (Store.GatesRestingOn reads the row a hand-over carried), and an issue joins a tree under its
- * Dispatch parent, an issue of that tree (admit's record under its parent's tree), so that member
- * was once under an issue that was once under the root.
+ * (record/store_design_gates.go rests_on). A hand-over carries the rest to a member of that root's
+ * tree (Store.GatesRestingOn reads the row a hand-over carried), and an issue joins a tree under
+ * its Dispatch parent, an issue of that tree (admit's record under its parent's tree), so that
+ * member was once under an issue that was once under the root.
  *
  * The walk reaches every issue that was under an issue it reaches at any time Dispatch's logs
  * hold: so every issue that was ever under a live owned issue, and every member of such a root's
