@@ -86,6 +86,12 @@ type handoverStandIn struct {
 	// ciAnswer, when set, changes the answer of the nth read of main's ci.yaml; ciReads counts them.
 	ciAnswer func(read int, file map[string]any)
 	ciReads  int
+	// foreignAtPause has another token's pull request enter the queue as the run's pause starts;
+	// foreign is its number.
+	foreignAtPause bool
+	foreign        int
+	// failAfterForeign fails the first queue read after another token's entry, once.
+	failAfterForeign bool
 }
 
 type standInPull struct {
@@ -209,6 +215,21 @@ func (s *handoverStandIn) invalidate(from int) {
 		s.group[n] = ""
 		s.pending[n] = true
 	}
+}
+
+// openForeign opens another token's pull request, apart from the run's own, and enters it in the
+// queue: one file on main's tree, whose mirrored workflows pass.
+func (s *handoverStandIn) openForeign() int {
+	content := "foreign\n"
+	tree, sha := s.next("tree"), s.next("commit")
+	s.trees[tree] = maps.Clone(s.trees[s.commits[s.main]])
+	s.trees[tree]["foreign.txt"] = content
+	s.changes[tree], s.commits[sha] = map[string]*string{"foreign.txt": &content}, tree
+	n := len(s.pulls) + 1
+	s.pulls[n] = &standInPull{number: n, head: sha, base: "main"}
+	s.queue = append(s.queue, n)
+	s.invalidate(len(s.queue) - 1)
+	return n
 }
 
 // apply is files with the changes of each pull request's head.
@@ -550,6 +571,17 @@ func (s *handoverStandIn) graphql(w http.ResponseWriter, by string, body map[str
 			_, _ = fmt.Fprint(w, `{"data":{"repository":{"mergeQueue":null}}}`)
 			return
 		}
+		// failAfterForeign fails the first read after another token's entry, once.
+		if s.foreign != 0 && s.failAfterForeign {
+			s.failAfterForeign = false
+			refuse("Something went wrong while executing your query.")
+			return
+		}
+		// Another token's pull request enters at the first read that shows the run's two queued
+		// entries, which follows the pause.
+		if s.foreignAtPause && s.foreign == 0 && len(s.queue) == 2 {
+			s.foreign = s.openForeign()
+		}
 		nodes := []any{}
 		for i, e := range s.readQueue() {
 			node := map[string]any{"position": i + 1, "pullRequest": map[string]any{"number": e.Number}}
@@ -789,6 +821,49 @@ func TestHandoverRefusesARedirectedWrite(t *testing.T) {
 				t.Fatalf("exit %d after %d redirected requests, want UNKNOWN refusing the redirect: %s", code, s.redirected, live)
 			}
 		})
+	}
+}
+
+// The run reads the queue until it holds no entry before the cutover's write (t-check-handover):
+// another token's pull request that enters the queue as the pause starts, apart from the run's own,
+// merges a few reads later, and the run waits for it and passes. --role-in-flight, where the run
+// waits for its own entries alone, is the fault.
+// Not parallel: runHandoverAgainst sets the tokens.
+func TestHandoverWaitsForAnotherTokensEntry(t *testing.T) {
+	s := newHandoverStandIn(t)
+	s.foreignAtPause = true
+	code, live, replay, replayed, path := runHandoverAgainst(t, s)
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var r handoverRecord
+	if err := json.Unmarshal(b, &r); err != nil {
+		t.Fatal(err)
+	}
+	mergedBy := ""
+	if pr := s.pulls[s.foreign]; pr != nil {
+		mergedBy = pr.mergedBy
+	}
+	if code != 0 || replay != 0 || mergedBy != "queue" {
+		t.Fatalf("live exit %d, replay exit %d, another token's entry #%d merged by %q; want 0, 0 and the queue:\nlive: %s\nreplay: %s", code, replay, s.foreign, mergedBy, live, replayed)
+	}
+	if !slices.ContainsFunc(r.Steps, func(step handoverStep) bool {
+		return step.Kind == "queue" && slices.Contains(numbers(step.Queue), s.foreign)
+	}) {
+		t.Errorf("no queue read of the run shows another token's entry #%d", s.foreign)
+	}
+}
+
+// A run that fails while another token's entry is queued removes its own entries and leaves the
+// other's: cleanup never removes an entry the run did not open.
+// Not parallel: runHandoverAgainst sets the tokens.
+func TestHandoverLeavesAnotherTokensEntryQueued(t *testing.T) {
+	s := newHandoverStandIn(t)
+	s.foreignAtPause, s.failAfterForeign = true, true
+	code, live, _, _, _ := runHandoverAgainst(t, s)
+	if code != 3 || s.foreign == 0 || !slices.Equal(s.queue, []int{s.foreign}) {
+		t.Fatalf("exit %d with %v queued, want UNKNOWN with another token's #%d alone left queued: %s", code, s.queue, s.foreign, live)
 	}
 }
 

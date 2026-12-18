@@ -502,9 +502,9 @@ func (h *handoverRunner) measure(ctx context.Context) error {
 	return nil
 }
 
-// cleanup, on every exit, ends the measured run, removes what the run left queued from the tail, and
-// writes the captured rules back where GitHub holds others. It reads the rules afresh: a write whose
-// read-back failed may still have changed them.
+// cleanup, on every exit, ends the measured run, removes the entries of its own it left queued from
+// the tail, leaving any other's, and writes the captured rules back where GitHub holds others. It
+// reads the rules afresh: a write whose read-back failed may still have changed them.
 func (h *handoverRunner) cleanup(ctx context.Context) error {
 	if h.current == nil {
 		return nil
@@ -521,7 +521,9 @@ func (h *handoverRunner) cleanup(ctx context.Context) error {
 			errs = fmt.Errorf("read queue for cleanup: %w", err)
 		}
 		for i := len(queue) - 1; i >= 0; i-- {
-			errs = errors.Join(errs, h.dequeue(ctx, queue[i].Number))
+			if _, ours := h.pull(queue[i].Number); ours {
+				errs = errors.Join(errs, h.dequeue(ctx, queue[i].Number))
+			}
 		}
 	}
 	if h.captured != nil && (now == nil || len(ruleChanges(h.captured, now)) > 0) {
@@ -629,16 +631,15 @@ func (h *handoverRunner) dequeue(ctx context.Context, number int) error {
 	return nil
 }
 
-// read reads and records the queue, and each merge group it shows with the entries up to it.
+// read reads and records the queue, and each merge group it shows with the entries up to it. An
+// entry the run did not open, a role's, is recorded too: the pause waits for it, and no step of the
+// run removes it.
 func (h *handoverRunner) read(ctx context.Context) ([]queuedEntry, error) {
 	queue, err := h.c.mergeQueueEntries(ctx, h.repo)
 	if err != nil {
 		return nil, err
 	}
 	for i, e := range queue {
-		if _, ok := h.pull(e.Number); !ok {
-			return nil, fmt.Errorf("the scratch queue holds #%d, which the run did not open", e.Number)
-		}
 		if _, ok := h.groups[e.Group]; e.Group != "" && !ok {
 			h.groups[e.Group] = numbers(queue[:i+1])
 		}

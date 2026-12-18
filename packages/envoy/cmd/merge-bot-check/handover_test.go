@@ -658,7 +658,7 @@ func TestHandoverEachConditionFailsItsPlantedFault(t *testing.T) {
 
 // Required checks compare as a set: GitHub may answer them in another order, and only another check
 // is a change.
-func TestRuleChangesReadsRequiredChecksAsASet(t *testing.T) {
+func TestHandoverRuleChangesReadsRequiredChecksAsASet(t *testing.T) {
 	t.Parallel()
 	rules := func(checks string) []rulesetRule {
 		return []rulesetRule{{Type: ruleRequiredChecks, Parameters: map[string]json.RawMessage{ruleRequiredChecks: json.RawMessage(checks)}}}

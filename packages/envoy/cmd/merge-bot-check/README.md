@@ -218,7 +218,8 @@ The measured run, in order:
 2. It opens pull requests: two for the queue, two the bot lands, one for a stopped group, a GitHub
    stack of two layers, and one for after the rollback. They stay open across the writes.
 3. The queue lands the two, each merge group with `ci-ok` and `pr-title`. A `pause` step marks the
-   roles' queue steps stopping. The run then reads the queue until it holds no entry.
+   roles' queue steps stopping. The run then reads the queue until it holds no entry, whoever made
+   it: an entry a role's token made as the pause started is waited for, never removed.
 4. It reads the open pull requests, main's workflows and the queue, then makes the cutover's write.
 5. The route: for each of the two, a read of main, `merge-bot` success on its head, then
    `PUT .../merge` with `squash` and the head pinned. Then `merge-bot` success on the stopped
@@ -276,10 +277,10 @@ control:
 
 An unreadable ruleset or workflow-run listing is UNKNOWN, and so is a record that does not show
 the measured run, or whose main's `ci.yaml` at the start is not the mirror. On every exit the run
-removes what it left queued and writes the captured rules back, after its `end` step. The fixtures
-under `testdata/handover` are the GitHub stand-in's recordings of the run and each order:
-`HANDOVER_RECORD_FIXTURES=1 go test -run TestHandoverStandIn ./cmd/merge-bot-check/` writes them
-again, and Biome formats them.
+removes the entries of its own it left queued, leaving any other's, and writes the captured rules
+back, after its `end` step. The fixtures under `testdata/handover` are the GitHub stand-in's
+recordings of the run and each order: `HANDOVER_RECORD_FIXTURES=1 go test -run TestHandoverStandIn
+./cmd/merge-bot-check/` writes them again, and Biome formats them.
 
 ## Local tests
 
