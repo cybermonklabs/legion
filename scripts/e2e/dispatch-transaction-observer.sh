@@ -33,7 +33,7 @@
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/../.." && pwd)
-# shellcheck source-path=SCRIPTDIR source=lib/dispatch-transaction-proof.sh
+# shellcheck source-path=SCRIPTDIR source=lib/dispatch-transaction-proof.sh disable=SC1091 # followed under shellcheck -x
 . "$root/scripts/e2e/lib/dispatch-transaction-proof.sh"
 dispatch_transaction_proof "$root" TestTransactionObserverLive "${TRANSACTION_OBSERVER_EVIDENCE_DIR:-}" \
   TRANSACTION_OBSERVER_E2E "dispatch transaction observer e2e" dispatch-transaction-observer

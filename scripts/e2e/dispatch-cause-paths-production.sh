@@ -34,7 +34,7 @@
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/../.." && pwd)
-# shellcheck source-path=SCRIPTDIR source=lib/dispatch-transaction-proof.sh
+# shellcheck source-path=SCRIPTDIR source=lib/dispatch-transaction-proof.sh disable=SC1091 # followed under shellcheck -x
 . "$root/scripts/e2e/lib/dispatch-transaction-proof.sh"
 dispatch_transaction_proof "$root" TestCausePathsProductionControls "${CAUSE_PATHS_EVIDENCE_DIR:-}" \
   CAUSE_PATHS_E2E "dispatch cause paths production e2e" dispatch-cause-paths-production

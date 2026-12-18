@@ -34,11 +34,11 @@ dispatch_transaction_proof() {
     echo "FAIL $check: $*" >&2
     exit 1
   }
-  # shellcheck source-path=SCRIPTDIR source=loopback-dsn.sh
+  # shellcheck source-path=SCRIPTDIR source=loopback-dsn.sh disable=SC1091 # followed under shellcheck -x
   . "$proof_root/scripts/e2e/lib/loopback-dsn.sh"
-  # shellcheck source-path=SCRIPTDIR source=go-tests-passed.sh
+  # shellcheck source-path=SCRIPTDIR source=go-tests-passed.sh disable=SC1091 # followed under shellcheck -x
   . "$proof_root/scripts/e2e/lib/go-tests-passed.sh"
-  # shellcheck source-path=SCRIPTDIR source=run-verdict.sh
+  # shellcheck source-path=SCRIPTDIR source=run-verdict.sh disable=SC1091 # followed under shellcheck -x
   . "$proof_root/scripts/e2e/lib/run-verdict.sh"
 
   # Read inputs before the sweep drops every DISPATCH_* variable.
