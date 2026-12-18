@@ -47,13 +47,14 @@ func TestEachOutboxDeferralLogsTheLimitItWaitsBehind(t *testing.T) {
 		budget   string
 		after    time.Duration
 		resource string
-		// window says whether the line names the window's reset: at plus after.
-		window bool
+		// reset is how long after at the line's window resets, 0 for a limit that names no window. A
+		// window's reset other than the limit's wait shows the line names each from its own source.
+		reset time.Duration
 	}{
 		{name: "a primary limit that names its window", limit: func(at time.Time) error {
 			return &githubrest.Answer{Status: 403, RateLimited: true, Budget: "core", RetryAfter: 10 * time.Minute,
-				Limit: githubrest.LimitHeaders{Remaining: "0", Resource: "core", Reset: strconv.FormatInt(at.Add(10*time.Minute).Unix(), 10)}}
-		}, budget: "core", after: 10 * time.Minute, resource: "core", window: true},
+				Limit: githubrest.LimitHeaders{Remaining: "0", Resource: "core", Reset: strconv.FormatInt(at.Add(12*time.Minute).Unix(), 10)}}
+		}, budget: "core", after: 10 * time.Minute, resource: "core", reset: 12 * time.Minute},
 		{name: "a secondary limit", limit: func(time.Time) error {
 			return &githubrest.Answer{Status: 403, RateLimited: true, Budget: "secondary", RetryAfter: 2 * time.Minute,
 				Limit: githubrest.LimitHeaders{RetryAfter: "120"}}
@@ -87,8 +88,8 @@ func TestEachOutboxDeferralLogsTheLimitItWaitsBehind(t *testing.T) {
 			until := at.Add(tc.after).UTC().Format(time.RFC3339)
 			want := deferralLine{Msg: outboxDeferredMsg, Level: "INFO", Row: row, Kind: string(record.OutboxKindIssueBranch), Issue: "LEGION-208",
 				Budget: tc.budget, Until: until, Behind: 41, Resource: tc.resource}
-			if tc.window {
-				want.Reset = until
+			if tc.reset > 0 {
+				want.Reset = at.Add(tc.reset).UTC().Format(time.RFC3339)
 			}
 			if len(lines) != 1 || lines[0] != want {
 				t.Fatalf("the deferral lines = %+v, want one, %+v:\n%s", lines, want, admitted.logs)

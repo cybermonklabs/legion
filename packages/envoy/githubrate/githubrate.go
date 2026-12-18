@@ -569,13 +569,17 @@ func (c *Counter) count(request *http.Request, status int, headers http.Header, 
 		answer.Limit, _ = strconv.Atoi(headers.Get("X-RateLimit-Limit"))
 	}
 	app, _ := ctx.Value(appKey{}).(string)
-	// Hashed before the lock, so a count holds it for the map reads alone.
+	// Hashed before the lock, so a count holds it for the map reads alone. A spent window (no
+	// requests remaining) names its window as a call that used it does, so a refusal that carries no
+	// X-RateLimit-Used still teaches its route the window that refused; only such an answer needs
+	// its route.
 	token, bearing := bearer(request.Header.Get("Authorization"))
+	names := headers != nil && call.Resource != None && !answer.Reset.IsZero() && (answer.Used > 0 || headers.Get("X-RateLimit-Remaining") == "0")
 	var hash [sha256.Size]byte
 	var route string
 	if bearing {
 		hash = sha256.Sum256([]byte(token))
-		if headers != nil {
+		if names {
 			route = Route(request.Method, request.URL.EscapedPath())
 		}
 	}
@@ -588,9 +592,7 @@ func (c *Counter) count(request *http.Request, status int, headers http.Header, 
 		if headers != nil && (call.Resource == Core || call.Resource == GraphQL) {
 			call.Points = c.countWindow(held.installation, call.Resource, call.Caller, answer, now)
 		}
-		// A spent window (no requests remaining) names its window as a call that used it does, so a
-		// refusal that carries no X-RateLimit-Used still teaches its route the window that refused.
-		if headers != nil && call.Resource != None && !answer.Reset.IsZero() && (answer.Used > 0 || headers.Get("X-RateLimit-Remaining") == "0") {
+		if names {
 			c.noteRoute(routeKey{installation: held.installation, route: route}, routeWindow{resource: call.Resource, reset: answer.Reset})
 		}
 	case app != "":

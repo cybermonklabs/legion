@@ -117,12 +117,11 @@ func (c *Client) buildREST() error {
 		if call == nil {
 			return counted.RoundTrip(req)
 		}
-		// The route the Counter notes this call's answer under (githubrate.Counter.LastWindow), and
-		// the one a window's hold is read against.
-		route := githubrate.Route(req.Method, req.URL.EscapedPath())
 		if call.bounded == nil {
 			if !call.pastHold {
-				if held := c.heldLimit(call.caller, call.scope, route); held != nil {
+				// A window's hold is read against the call's route, the key under which the Counter
+				// noted the window its last answer named (githubrate.Counter.LastWindow).
+				if held := c.heldLimit(call.caller, call.scope, githubrate.Route(req.Method, req.URL.EscapedPath())); held != nil {
 					if req.Body != nil {
 						_ = req.Body.Close()
 					}
@@ -143,7 +142,7 @@ func (c *Client) buildREST() error {
 		if call.answer != nil && call.answer.limited != nil {
 			// Note the answer before the ledger write, which can outlive the caller.
 			noteFailure(call.caller, limitNoted(call.request.Method, call.request.URL.String(), call.answer.limited))
-			c.recordRESTLimit(call.caller, call.scope, route, call.answer.header, call.answer.limited)
+			c.recordRESTLimit(call.caller, call.scope, githubrate.Route(req.Method, req.URL.EscapedPath()), call.answer.header, call.answer.limited)
 		}
 		return response, err
 	})
@@ -219,7 +218,7 @@ func followsRedirect(response *http.Response) bool {
 func (c *Client) readRESTAnswer(req *http.Request, response *http.Response, call *restCall) {
 	path := strings.TrimPrefix(req.URL.EscapedPath(), strings.TrimSuffix(c.apiOrigin.EscapedPath(), "/"))
 	limit := call.limit
-	if githubrate.Route(req.Method, path) == githubrate.MintRoute {
+	if req.Method == http.MethodPost && githubrate.Route(req.Method, path) == githubrate.MintRoute {
 		limit = mintResponseLimit
 	}
 	if response.Body == nil {
