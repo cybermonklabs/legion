@@ -60,6 +60,8 @@ export function FittedTextarea({ ref, ...textarea }: ComponentPropsWithRef<"text
       const top = box.scrollTop;
       box.style.height = "auto";
       box.style.height = `${measured()}px`;
+      // The box's own scroll inside itself, put back where the reading at `auto` moved it; the
+      // document's scroll, and the reader's place in it, are the held cell's to keep.
       box.scrollTop = top;
       if (cell !== null) cell.style.minHeight = held;
     } else if (box.scrollHeight > box.clientHeight) {
