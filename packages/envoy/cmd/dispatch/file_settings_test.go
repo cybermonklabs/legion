@@ -9,8 +9,8 @@ import (
 	"syscall"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -122,12 +122,26 @@ func TestEachFileSettingRefusesABlankValueAtStart(t *testing.T) {
 			outOfMode:               signInEnvironment,
 			outOfModeMissingRefusal: "DISPATCH_CHAT_TOKEN_FILE set, but DISPATCH_ANSWERER is unset",
 		},
+		"DISPATCH_REWRITE_DEFINE_MODEL_KEY_FILE": {
+			inMode: func(o map[string]string) map[string]string {
+				return signInEnvironment(withOverrides(mapWithout(anthropicGroup(rewriteDefineModel, nil), rewriteDefineModel+"KEY_FILE"), o))
+			},
+			outOfMode:               signInEnvironment,
+			outOfModeMissingRefusal: "DISPATCH_REWRITE_DEFINE_MODEL_KEY_FILE set, but",
+		},
+		"DISPATCH_TEST_MODELS_ANTHROPIC_KEY_FILE": {
+			inMode: func(o map[string]string) map[string]string {
+				return signInEnvironment(withOverrides(mapWithout(testModelsEnv(nil), "DISPATCH_TEST_MODELS_ANTHROPIC_KEY_FILE"), o))
+			},
+			outOfMode:               signInEnvironment,
+			outOfModeMissingRefusal: "DISPATCH_TEST_MODELS_ANTHROPIC_KEY_FILE set, but DISPATCH_TEST_MODELS names no anthropic model",
+		},
 	}
 
 	// Inventory over the settings table: every File: true or *_FILE row must have a case, and
 	// every case must be such a row.
 	var rows []setting
-	for _, row := range settings {
+	for _, row := range settings() {
 		isFileRow := row.File || strings.HasSuffix(row.Name, "_FILE")
 		if isFileRow {
 			rows = append(rows, row)
@@ -328,8 +342,8 @@ func TestRedeliverWebhooksHandsTheBusTheSeedItRead(t *testing.T) {
 	seed, public := testnats.User(t)
 	natsURL := testnats.StartNkeyAuthorized(t, public)
 	database := storetest.Open(t)
-	key, pemText := githubapptest.Key(t)
-	github := githubapptest.NewWebhook(t, &key.PublicKey, "Iv1.redeliver-seed", nil)
+	key, pemText := githubtest.Key(t)
+	github := githubtest.NewWebhook(t, &key.PublicKey, "Iv1.redeliver-seed", nil)
 
 	baseEnv := func(seedFile string) settingValues {
 		return envGetter(map[string]string{

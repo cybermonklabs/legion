@@ -15,14 +15,16 @@
 # Each case builds a miniature git repository under a temporary directory and copies the real
 # script into it, so the script under test is the file CI runs: it resolves its root from its own
 # path, which the copy puts at the fixture root. It is a copy, not a symbolic link: Biome 2.5.15
-# panics on a file symlink that points outside the project (biomejs/biome#12984,
-# .github/ci-notes/ci.md#why-biome-is-pinned). Every case but the stand-in ones also links in
+# panics on a file symlink that points outside the project (biomejs/biome#12984). Every case but
+# the stand-in ones also links in
 # this repository's node_modules, so it runs the Biome that bun.lock pins. No case runs the check
-# over this repository's own tree: ci.yaml's lint job does (.github/workflows/ci-job-lint.yaml,
-# "Check the whole tree with Biome"), on every change.
+# over this repository's own tree: the test target //.github/scripts:check_biome_tree does, in a
+# leg of a test job of ci.yaml, on every pull request whose change reaches it (its data is //:tree,
+# the whole tree), every merge group and the daily run.
 #
 # Run from anywhere, after `bun install`: .github/scripts/check-biome-tree.test.sh
-# CI runs it in ci.yaml's test job.
+# CI runs it as the test target //.github/scripts:check_biome_tree_test, in a leg of a test job of
+# ci.yaml.
 set -euo pipefail
 shopt -s inherit_errexit
 
@@ -38,8 +40,6 @@ source "$script_dir/test-lib.sh"
 command -v git > /dev/null || { echo "  FAIL: git is required" >&2; exit 1; }
 [ -x "$node_modules/.bin/biome" ] || { echo "  FAIL: $node_modules/.bin/biome is missing; run bun install first" >&2; exit 1; }
 
-# fixture <name> [max size]: a git repository whose biome.json sets files.maxSize (2000 bytes
-# unless given), with one small TypeScript file and this repository's node_modules. Echoes its root.
 fixture() {
   local root="$work/$1"
   if [ -e "$root" ]; then
@@ -63,8 +63,6 @@ JSON
   echo "$root"
 }
 
-# stand_in <root> <script body>: replaces the fixture's node_modules with one whose only Biome is
-# a script of the case's own.
 stand_in() {
   rm "$1/node_modules"
   mkdir -p "$1/node_modules/.bin"
@@ -72,8 +70,6 @@ stand_in() {
   chmod +x "$1/node_modules/.bin/biome"
 }
 
-# ts <file> <bytes>: a formatted TypeScript file of exactly that many bytes (at least 40): export
-# lines, and a comment line that makes up the rest.
 ts() {
   mkdir -p "$(dirname "$1")"
   awk -v n="$2" 'BEGIN {
@@ -91,7 +87,6 @@ ts() {
   }' > "$1"
 }
 
-# run_check <root>: sets `out` to the combined output and `status` to the exit code.
 run_check() {
   set +e
   out=$(cd "$1" && .github/scripts/check-biome-tree.sh 2>&1)
@@ -118,7 +113,7 @@ check "counts the findings" "$(contains "$out" '^check-biome-tree: Biome skipped
 check "names no other file" "$(is "$(grep -c '^::error' <<< "$out")" 1)"
 
 # The runner ends a workflow command's properties at `::` and splits them on `,`, so a file name
-# holding either must reach `file=` escaped, as ci_filter_coverage.py's escape_property writes it,
+# holding either must reach `file=` escaped, as check-workflow-files.sh's escape_property writes it,
 # or the annotation names another file.
 echo "case: a skipped file whose name holds ',' and '::' is annotated with that name escaped"
 root=$(fixture escaped)

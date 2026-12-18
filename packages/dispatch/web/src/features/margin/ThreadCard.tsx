@@ -1,11 +1,11 @@
 import { hashKey, type MutationKey } from "@tanstack/react-query";
-import type { ReactNode } from "react";
+import { type ReactNode, useRef } from "react";
 import { Link } from "react-router-dom";
-
-import type { Suggestion } from "../../api/types";
+import type { Actor, Suggestion } from "../../api/types";
 import { Pill } from "../../components/Pill";
 import { QueryError } from "../../components/QueryError";
 import { useCopyFeedback } from "../../hooks/useCopyFeedback";
+import { useSending } from "../../hooks/useSending";
 import {
   calloutSuccessBorder,
   dangerHoverText,
@@ -33,8 +33,9 @@ import {
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
 import { composerNameOf } from "../conversation/composer-names";
+import { DECIDED_REPLY_WORDS } from "../conversation/composer-words";
 import { useHeldSend, useHeldSends, useHeldSendsUnder } from "../conversation/held-sends";
-import { KeptReplyToDeleted } from "../conversation/KeptDraftOffers";
+import { KeptReplyOffer, KeptReplyToDeleted } from "../conversation/KeptDraftOffers";
 import { KeptReply } from "../conversation/KeptReply";
 import { MentionComposer } from "../conversation/MentionComposer";
 import { passageItem, ReplyQuote } from "../conversation/ReplyQuote";
@@ -50,7 +51,9 @@ import { type PostDeletion, postDeletion } from "../refs/post-marks";
 import { ReferenceHostIs } from "../refs/reference-host";
 import { issueArtifactItemPath, itemRoute } from "../refs/routes";
 import { Timestamp } from "../refs/Timestamp";
+import { EMPTY_CUT, WHOLE_TEXT } from "../refs/task-comments";
 import { textSourceOf } from "../refs/text-references";
+import { quoteInto, useQuoteTarget } from "../threads/quote-reply";
 import { threadLayout } from "../threads/thread-layout";
 import { useThreadOrder } from "../threads/thread-order";
 import { useMarkThreadRead } from "../threads/useMarkThreadRead";
@@ -100,12 +103,18 @@ function SuggestionDiff({
       <del
         className={`block rounded px-2 py-1 ${clampClass} ${suggestionRemovedBg} ${suggestionRemovedText}`}
       >
-        <MarkdownBody markdown={quote} surface="margin-suggestion-diff" variant="inline" />
+        <MarkdownBody
+          markdown={quote}
+          surface="margin-suggestion-diff"
+          taskComments={EMPTY_CUT}
+          variant="inline"
+        />
       </del>
       <ins
         className={`block rounded px-2 py-1 ${clampClass} ${suggestionAddedBg} ${suggestionAddedText}`}
       >
         <MarkdownBody
+          taskComments={WHOLE_TEXT}
           markdown={suggestion.replace_with}
           surface="margin-suggestion-diff"
           variant="inline"
@@ -114,6 +123,9 @@ function SuggestionDiff({
     </ReferenceHostIs>
   );
 }
+
+/** The send name of a card that has no reply composer of its own: no send is ever out under it. */
+const NO_REPLY_SEND: MutationKey = ["thread-card", "no-reply-composer"];
 
 export interface ThreadCardProps {
   actionFailure: CommentActionFailure | undefined;
@@ -135,6 +147,11 @@ export interface ThreadCardProps {
   onRetryAction(): void;
   onSelect?(): void;
   onToggle(): void;
+  /** Quote reply on words selected in the thread (`threads/quote-reply.ts`), where another
+   *  composer than the card's own answers it (the Conversation's), and `null` while that host
+   *  takes no reply (a send of its own is out). By default the card opens its reply composer,
+   *  where it has one, and quotes the words there. */
+  onQuoteReply?: ((blocks: readonly string[]) => void) | null;
   owner: MarginOwner;
   /** This thread's action is saving, or waiting its turn behind another thread's save. The
    *  buttons stay enabled meanwhile - a disabled button drops the focus it holds and turns a
@@ -186,6 +203,7 @@ function CollapsedRootPreview({
   return (
     <span className={`flex min-w-0 items-baseline gap-1 ${className}`}>
       <PostPreview
+        taskComments={WHOLE_TEXT}
         className="min-w-0 flex-1"
         deleted={deleted}
         lines={lines}
@@ -193,6 +211,7 @@ function CollapsedRootPreview({
         source={textSourceOf("comment", comment.id, comment.issue_key)}
         surface="margin-thread-preview"
         tree={comment.body_tree}
+        wholeText
       />
       <EditedMark
         at={comment.edited_at}
@@ -258,11 +277,13 @@ function CommentBody({
       {orphanNotice}
       {suggestion === null ? (
         <PostBody
+          taskComments={WHOLE_TEXT}
           deleted={deleted}
           markdown={comment.body}
           source={textSourceOf("comment", comment.id, comment.issue_key)}
           surface="margin-comment-body"
           tree={comment.body_tree}
+          wholeText
         />
       ) : null}
       {suggestion !== null && anchor !== null ? (
@@ -271,11 +292,13 @@ function CommentBody({
           {comment.body === "Suggested replacement." ? null : (
             <div className={`font-sans ${textSecondaryOnSurface}`}>
               <PostBody
+                taskComments={WHOLE_TEXT}
                 deleted={deleted}
                 markdown={comment.body}
                 source={textSourceOf("comment", comment.id, comment.issue_key)}
                 surface="margin-comment-body"
                 tree={comment.body_tree}
+                wholeText
               />
             </div>
           )}
@@ -356,6 +379,38 @@ function DeletedCommentEdit({ commentId }: { commentId: string }): ReactNode {
   );
 }
 
+/**
+ * A never-sent reply stays visible after its suggestion is accepted or rejected, which leaves its
+ * thread no reply: the card draws it with `KeptReplyOffer`, after words that say the suggestion was
+ * decided (`DECIDED_REPLY_WORDS`). Discard removes it from `unsent-drafts.ts`.
+ * Pending, refused and stopped sends retain their composer instead.
+ */
+function KeptReplyToDecided({
+  accepted,
+  actor,
+  mutationKey,
+}: {
+  accepted: boolean;
+  /** The suggestion's author. */
+  actor: Actor;
+  mutationKey: MutationKey;
+}): ReactNode {
+  return (
+    <KeptReplyOffer
+      lead={
+        <>
+          {DECIDED_REPLY_WORDS.before}
+          <AgentName actor={actor} inline />
+          {DECIDED_REPLY_WORDS.answered}
+          {DECIDED_REPLY_WORDS.decided[accepted ? "accepted" : "rejected"]}
+          {DECIDED_REPLY_WORDS.kept}
+        </>
+      }
+      mutationKey={mutationKey}
+    />
+  );
+}
+
 export function ThreadCard({
   actionFailure,
   artifactSlug,
@@ -371,6 +426,7 @@ export function ThreadCard({
   onRetryAction,
   onSelect,
   onToggle,
+  onQuoteReply,
   owner,
   selected = false,
   showReference = true,
@@ -462,6 +518,14 @@ export function ThreadCard({
         Edit
       </button>
     ) : null;
+  const heldReply = useHeldSend(replyMutationKey);
+  // Whether the reply composer keeps a draft, which only the closed card says (`keptReply`): an
+  // open card reads no name, so the first or last character typed in its own composer does not
+  // draw every reply of the thread again.
+  const unsentReply = useUnsentDrafts().useKept(
+    expanded || replyMutationKey === undefined ? "" : hashKey(replyMutationKey)
+  );
+  const decidedWithNoSend = rootDeleted === null && terminalSuggestion && heldReply === undefined;
   /* Mounted while the card is expanded, under the thread's reply send name, so a reply still
      out or refused - which the held-send store keeps for the thread - is there each time the
      card expands. A closed issue takes a reply as it takes any comment, so the composer shows
@@ -473,11 +537,14 @@ export function ThreadCard({
      byline does (`replyParent`). `contents`, so the composer's own box is the one laid out. It
      sits next to the newest message: under the root in Newest first, at the foot of the thread
      in Oldest first. Its Cancel reply, and Escape in its field, close the thread and keep the
-     draft for it, typed or refused or stopped, which the closed card says (`keptReply`). It
-     answers the card's own comment alone, which leaves the page with the card, so no line of it
-     can outlive the comment it names, and it is handed no `listed`. */
+     draft for it, typed or refused or stopped, which the closed card says (`keptReply`). Once
+     the suggestion is accepted or rejected, the card draws no composer for a reply typed and
+     never sent: it draws that reply's words instead, open or closed, with Discard my draft
+     (`KeptReplyToDecided`). The composer answers the card's own comment alone, which leaves
+     the page with the card, so no line of it can outlive the comment it names, and it is
+     handed no `listed`. */
   const replyComposer =
-    expanded && rootDeleted === null ? (
+    expanded && rootDeleted === null && !decidedWithNoSend ? (
       <div className="contents" hidden={hideReplyComposer}>
         <MentionComposer
           box="margin-thread-reply"
@@ -502,13 +569,14 @@ export function ThreadCard({
   // with it, until the reader opens the thread again: nothing is sent until they press. Under a
   // root its author deleted the card draws no reply composer, so no Reply goes on with the reply:
   // its own words are drawn instead, open or closed, saying the comment was deleted and giving
-  // no word of it, with Discard my draft (`KeptReplyToDeleted`).
-  const heldReply = useHeldSend(replyMutationKey);
-  const unsentReply = useUnsentDrafts().useKept(
-    replyMutationKey === undefined ? "" : hashKey(replyMutationKey)
-  );
+  // no word of it, with Discard my draft (`KeptReplyToDeleted`). Under a suggestion accepted or
+  // rejected, with no send of the reply held, no reply composer remains. Its typed draft is
+  // drawn instead, open or closed, with Discard my draft (`KeptReplyToDecided`).
   const keptReply =
-    rootDeleted === null && !expanded && (heldReply?.status === "refused" || unsentReply) ? (
+    rootDeleted === null &&
+    !expanded &&
+    !decidedWithNoSend &&
+    (heldReply?.status === "refused" || unsentReply) ? (
       <div className="mt-2 flex flex-wrap items-center gap-3">
         <p className={`text-sm ${textMutedOnSurfaceMuted}`} role="status">
           <KeptReply actor={root.author} press={reopenControl ?? "Reply"} />
@@ -528,6 +596,34 @@ export function ThreadCard({
     rootDeleted === null || replyMutationKey === undefined ? null : (
       <KeptReplyToDeleted actor={root.author} mutationKey={replyMutationKey} parentKind="comment" />
     );
+  const keptReplyToDecided =
+    !decidedWithNoSend || replyMutationKey === undefined ? null : (
+      <KeptReplyToDecided
+        accepted={rootSuggestion?.accepted === true}
+        actor={root.author}
+        mutationKey={replyMutationKey}
+      />
+    );
+  // Quote reply on the thread's words: the host's, else the card's own reply composer, which the
+  // press opens on a folded card. None while the thread takes no reply: a decided suggestion's,
+  // one whose root its author deleted, and one whose reply is on its way.
+  const articleRef = useRef<HTMLElement>(null);
+  const { sending: replySending } = useSending(replyMutationKey ?? NO_REPLY_SEND);
+  useQuoteTarget(
+    articleRef,
+    terminalSuggestion || rootDeleted !== null || replySending || onQuoteReply === null
+      ? null
+      : onQuoteReply !== undefined
+        ? { quote: onQuoteReply }
+        : replyMutationKey === undefined
+          ? null
+          : {
+              quote: (blocks) => {
+                if (!expanded) onToggle();
+                quoteInto(replyMutationKey, blocks);
+              },
+            }
+  );
 
   return (
     <>
@@ -541,6 +637,7 @@ export function ThreadCard({
         } ${className ?? ""}`}
         data-hovered={hovered ? "true" : undefined}
         data-anchor-block={thread.anchor?.block_id ?? undefined}
+        ref={articleRef}
         onClickCapture={() => {
           if (
             pulseOrphanBlock &&
@@ -578,6 +675,7 @@ export function ThreadCard({
           onSelect?.();
         }}
         data-margin-item={thread.key}
+        data-issue-comment-result={root.issue_key === null ? undefined : root.id}
         data-testid={`margin-comment-${thread.key}`}
       >
         {rootSuggestion === null ? null : (
@@ -673,6 +771,7 @@ export function ThreadCard({
                       aria-current={reply.id === currentReplyId ? "true" : undefined}
                       className={`rounded-lg p-2 ${card}`}
                       data-reply=""
+                      data-issue-comment-result={reply.issue_key === null ? undefined : reply.id}
                       key={reply.id}
                       ref={reply === newestReply ? markRead : undefined}
                       style={{ marginLeft: "0px" }}
@@ -780,6 +879,7 @@ export function ThreadCard({
         )}
         {keptReply}
         {keptReplyToDeleted}
+        {keptReplyToDecided}
         {composerFirst ? null : replyComposer}
         {expanded ? null : renderDeliveries?.(root)}
         {actionFailure === undefined ? null : (

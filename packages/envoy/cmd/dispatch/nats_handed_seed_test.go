@@ -10,9 +10,11 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testnatsstream"
 )
 
 // Dispatch resolves NATS_NKEY_SEED_FILE once at start through its settings table and hands that
@@ -28,22 +30,24 @@ func TestDispatchConnectsAsTheSeedItReadThroughItsTable(t *testing.T) {
 	seedA, pubA := testnats.User(t)
 	seedB, _ := testnats.User(t)
 	natsURL := testnats.StartNkeyAuthorized(t, pubA)
+	// The listener provisions the notification stream in a deployment; here a fixture connection
+	// as user A, from the bare seed, so no subtest's seed file or FIFO is read by it.
+	bustest.ProvisionStream(t, []string{natsURL}, testnatsstream.Settings{Environment: bootEnvironment(map[string]string{"NATS_NKEY_SEED": seedA}).lookup})
 
 	connectAllThree := func(t *testing.T, env settingValues, boot bootConfig) {
 		t.Helper()
 		urls := []string{natsURL}
 
-		// 1. Publisher (ConnectOwningStream via dispatchStreamOptions).
+		// 1. Publisher (Connect via dispatchPublisherOptions).
 		pubLog := &cmdtest.LockedBuffer{}
-		pubOpts := append(dispatchStreamOptions(boot, env), bus.WithLogger(slog.New(slog.NewJSONHandler(pubLog, nil))))
-		publisher, err := bus.ConnectOwningStream(urls, serverClient(pubOpts...)...)
+		publisher, err := bus.Connect(urls, append(dispatchPublisherOptions(boot, env), bus.WithLogger(slog.New(slog.NewJSONHandler(pubLog, nil))))...)
 		if err != nil {
 			t.Fatalf("connect publisher: %v", err)
 		}
 		t.Cleanup(publisher.Close)
-		testwait.Until(t, "publisher to connect and reconcile the stream as user A", func() (string, bool) {
-			if !publisher.Connected() || publisher.HookedConnectionEvents() < 1 {
-				return fmt.Sprintf("connected=%t hooks=%d log=%s", publisher.Connected(), publisher.HookedConnectionEvents(), pubLog.String()), false
+		testwait.Until(t, "publisher to connect and read the stream as user A", func() (string, bool) {
+			if !publisher.Connected() {
+				return fmt.Sprintf("connected=%t log=%s", publisher.Connected(), pubLog.String()), false
 			}
 			_, err := publisher.JS().StreamInfo(bus.Stream)
 			return fmt.Sprintf("StreamInfo err=%v", err), err == nil
@@ -99,8 +103,7 @@ func TestDispatchConnectsAsTheSeedItReadThroughItsTable(t *testing.T) {
 			t.Fatalf("resolveBootConfig: %v", err)
 		}
 		logged := &cmdtest.LockedBuffer{}
-		opts := append(dispatchStreamOptions(boot, env), bus.WithLogger(slog.New(slog.NewJSONHandler(logged, nil))))
-		publisher, err := bus.ConnectOwningStream([]string{natsURL}, serverClient(opts...)...)
+		publisher, err := bus.Connect([]string{natsURL}, append(dispatchPublisherOptions(boot, env), bus.WithLogger(slog.New(slog.NewJSONHandler(logged, nil))))...)
 		if err != nil {
 			t.Fatalf("connect publisher in background: %v", err)
 		}

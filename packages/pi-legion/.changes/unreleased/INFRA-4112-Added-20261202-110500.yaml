@@ -1,0 +1,7 @@
+kind: Added
+body: |-
+  The Legion tool's description names the daemon's new refusal `HANDOFF_NOT_THE_STEPS_WORKER`:
+  another claim of the role works the step, so the worker ends its turn without completing.
+time: 2026-12-02T11:05:00Z
+custom:
+    Issue: INFRA-4112

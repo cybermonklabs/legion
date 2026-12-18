@@ -1,0 +1,42 @@
+{
+  "properties": {
+    "chains": {
+      "items": {
+        "$ref": "#/components/schemas/LensChain"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "lens": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/LensRead"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "lenses": {
+      "items": {
+        "$ref": "#/components/schemas/LensRead"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "on": {
+      "$ref": "#/components/schemas/ReasoningEnd"
+    }
+  },
+  "required": [
+    "on",
+    "lens",
+    "lenses",
+    "chains"
+  ],
+  "type": "object"
+}

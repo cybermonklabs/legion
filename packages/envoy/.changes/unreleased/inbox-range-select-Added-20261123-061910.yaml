@@ -1,0 +1,12 @@
+kind: Added
+body: |-
+  In the Inbox, shift-click or Shift+X marks or unmarks each row from the anchor to the target.
+  Shift+J and Shift+K move the range. Stepping back to the anchor restores its original mark.
+  A step past the end of the list changes no marks. Dismiss over a range sends one request.
+  If no anchor is drawn, shift-click or Shift+X toggles only that row.
+  If the press marks the row, Clear selection returns focus to its checkbox while it is still listed.
+  Snooze removes each ask it successfully defers from the marks and the range history.
+  If Snooze succeeds for the anchor, it clears the anchor. Refused asks stay marked.
+time: 2026-11-23T06:19:10Z
+custom:
+  Issue: inbox-range-select

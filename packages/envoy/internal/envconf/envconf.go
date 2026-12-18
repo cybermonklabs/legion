@@ -1,9 +1,10 @@
 // Package envconf reads settings an operator may set through the environment, for every Envoy
 // program that takes one: a duration such as the listener's session windows and its two reaper
 // periods, and the same two session windows in Dispatch, which judges a role route's holder by
-// them (roles.Windows, cmd/dispatch's roleHolderWindows); and which of a renamed setting's two
-// names to read (Renamed). Both programs read a setting they share with the same rules, so a
-// deployment that moves a window moves it for both.
+// them (roles.Windows, cmd/dispatch's roleHolderWindows); which of a renamed setting's two names
+// to read (Renamed); and the one grammar of a whole number in a setting (Digits). Both programs
+// read a setting they share with the same rules, so a deployment that moves a window moves it for
+// both.
 //
 // The environment is handed in rather than read here, so each program keeps its own one reader
 // of it: the listener's os.LookupEnv, and Dispatch's settings table, which is the only place
@@ -13,6 +14,7 @@ package envconf
 import (
 	"fmt"
 	"log/slog"
+	"strconv"
 	"strings"
 	"time"
 
@@ -70,6 +72,19 @@ func Renamed(environment func(string) (string, bool), current, former string) st
 		}
 	}
 	return current
+}
+
+// Digits reads value as Dispatch reads each whole number a setting holds: decimal ASCII digits
+// alone, so a sign, a point, an exponent, a base prefix, a space or another script's digits is
+// refused, and leading zeros are read. It answers false for any other value and for a number no
+// int64 holds. The caller trims the value, decides what empty means and holds the number to its
+// own bounds.
+func Digits(value string) (int64, bool) {
+	if value == "" || strings.TrimLeft(value, "0123456789") != "" {
+		return 0, false
+	}
+	n, err := strconv.ParseInt(value, 10, 64)
+	return n, err == nil
 }
 
 // SessionWindows reads the two session windows both programs carry: ENVOY_SESSION_LIVE_WINDOW,

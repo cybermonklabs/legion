@@ -44,33 +44,48 @@
 #    enumerated-fields.json is its `since`; a number of released-contracts.json is itself. An edit
 #    that changes no record (its bytes alone) is refused too, since it names no entry to correct.
 #
-# The base is the commit the change is compared with. For a merge group it is the commit the queue
-# built the group on (the payload's merge_group.base_sha). For a pull request it is the commit
+# The base is the commit the change is compared with. For a merge group it is main's commit under
+# the group, which ci.yaml's targets job finds with .github/scripts/edited-migrations-base.sh and
+# .github/scripts/with-legion-base.sh hands this check as DAEMON_API_CONTRACT_BASE:
+# the queue builds each group on the head of the group ahead of it (the payload's
+# merge_group.base_sha), and against that commit a group would check its own entry alone, while
+# from main it checks every entry ahead of it too, so a group that passes has checked every entry
+# it lands. A merge_group run without DAEMON_API_CONTRACT_BASE is refused, naming
+# where that base comes from. For a pull request it is the commit
 # GitHub built the merge ref this run checked out on: the tip of the base branch when the event
 # fired, the merge ref's first parent. A re-run reuses that merge ref while main moves on under
 # it, so the live tip of the branch holds entries and released fragments the merge ref never saw,
 # which would read as this change deleting them. DAEMON_API_CONTRACT_BASE=<rev>, where set, is the
-# base instead and no event is read: a test, or an author, checks a commit of a scratch
-# repository with it. The head is HEAD, read as committed, not off the disk.
+# base instead and no event is read: a merge group's run sets it, and a test, or an author, checks
+# a commit of a scratch repository with it. The head is HEAD, read as committed, not off the disk.
 #
-# Every read is of git objects. CI's checkout is one commit deep, so where the base commit is
-# absent the check fetches it from origin, one commit deep and without blobs
-# (`git fetch --depth=1 --filter=blob:none`), which carries its trees: the diff of the two trees
-# needs no blob, and a base file's blob is fetched only where its rule reads it (version.go when
-# the change edits it, a frozen file or an entry file when the change edits a fixture or a
-# record). A read that fails refuses the change and names itself: a check that passes when it
-# cannot read proves nothing. So L is read from released-contracts.json at the head, and a head
-# without it, or whose file is not a non-empty JSON array of integers, is refused by name.
+# With the no-base fact CI_COMPARISON_KIND=none, rules 1, 2, 5 and 6, which
+# compare the change with its base, print that they have none and refuse nothing; rules 3 and 4,
+# which read HEAD alone, and the read of L run as ever. The check then exits 0 where HEAD passes
+# them and 1 where it does not.
+#
+# Every read is of git objects, and the checkout holds the history they need: the job runs
+# .github/scripts/fetch-main-history.sh after actions/checkout, which leaves HEAD's whole history
+# in it without the files (a partial clone of origin, `--filter=blob:none`). So the base commit
+# and its trees are there, and the diff of the two trees needs no blob; a base file's blob git
+# fetches from origin as the rule that reads it reads it (version.go when the change edits it, a
+# frozen file or an entry file when the change edits a fixture or a record). A base commit the
+# checkout does not hold is refused by name, naming that step, rather than fetched: this check
+# makes no fetch of its own. A read that fails refuses the change and names itself: a check that
+# passes when it cannot read proves nothing. So L is read from released-contracts.json at the
+# head, and a head without it, or whose file is not a non-empty JSON array of integers, is
+# refused by name.
 #
 # What it does not check: whether a change owes an entry (the shape gate and the review say so),
 # and whether a row of a frozen table names an entry (`TestNoFrozenRowNamesAnEntry` refuses that).
 # .github/scripts/check-fragment-contracts.sh holds each fragment's own number to the numbers the
 # commit that added it gave its entries.
 #
-# Run from anywhere: .github/scripts/check-daemon-api-contract.sh, with GITHUB_EVENT_NAME and
-# GITHUB_EVENT_PATH of a pull request or a merge group, or with DAEMON_API_CONTRACT_BASE=<rev>.
-# CI runs it in ci.yaml's lint job, and its tests (check-daemon-api-contract.test.sh) in ci.yaml's
-# test job.
+# Run from anywhere: .github/scripts/check-daemon-api-contract.sh, with GITHUB_EVENT_NAME of a
+# pull request, with DAEMON_API_CONTRACT_BASE=<rev>, which a merge group's run must set, or with
+# CI_COMPARISON_KIND=none, with no base.
+# CI runs it as //.github/scripts:check_daemon_api_contract, through with-legion-base.sh, and its
+# tests as //.github/scripts:check_daemon_api_contract_test, each in a test leg of ci.yaml.
 set -euo pipefail
 
 cd "$(dirname "$0")/../.."
@@ -83,10 +98,9 @@ import subprocess
 import sys
 from collections import Counter
 from difflib import SequenceMatcher
-from pathlib import Path
 
 VERSION_GO = "packages/daemon/internal/api/version.go"
-WORKFLOW = ".github/workflows/ci-job-lint.yaml"
+WORKFLOW = ".github/workflows/ci.yaml"
 SCRIPT = ".github/scripts/check-daemon-api-contract.sh"
 DAEMON_API = "packages/contracts/fixtures/daemon-api/"
 RELEASED = DAEMON_API + "released-contracts.json"
@@ -119,7 +133,7 @@ CORRECTION = re.compile(r"^//\s+Correction:")
 # range), whatever the case. The one number is also named with the verbs the repository's
 # fragments use, `contract is <n>`, `contract stays <n>` and `contract moves to <n>`, and with up to
 # three words before the verb that say which number it is (`contract fixture is <n>`, `contract
-# this plugin declares is <n>`): a fragment that says its number so names it as surely.
+# this plugin declares is <n>`). Fourteen-digit values are entry ids, not contract numbers.
 # check-fragment-contracts.sh reads fragments with the same pattern.
 NAMED = re.compile(
     r"\bcontract(?:(?:\s+[a-z]+){0,3}?\s+(?:is|stays|moves\s+to))?\s+(\d+)"
@@ -147,8 +161,9 @@ def refuse(path: str, message: str) -> None:
 
 
 def git(args: list[str], what: str, where: str, ok: tuple[int, ...] = (0,)) -> bytes:
-    """git's output, or a refusal naming what could not be read. GIT_TERMINAL_PROMPT=0, so a fetch
-    that needs credentials fails by name rather than waiting on a prompt no one answers."""
+    """git's output, or a refusal naming what could not be read. GIT_TERMINAL_PROMPT=0, so a read
+    whose missing blob git fetches from origin fails by name where the fetch needs credentials,
+    rather than waiting on a prompt no one answers."""
     try:
         done = subprocess.run(
             ["git", *args], capture_output=True, env={**os.environ, "GIT_TERMINAL_PROMPT": "0"}
@@ -180,24 +195,13 @@ def json_at(rev: str, path: str, what: str) -> object:
         fatal(path, f"could not read {what}: it is not JSON ({one_line(error)})")
 
 
-def payload_field(payload: dict, *path: str) -> str:
-    value: object = payload
-    for key in path:
-        if not isinstance(value, dict) or key not in value:
-            fatal(WORKFLOW, f"the event payload has no {'.'.join(path)}")
-        value = value[key]  # type: ignore[index]
-    if not isinstance(value, str) or not value:
-        fatal(WORKFLOW, f"the event payload's {'.'.join(path)} is not a non-empty string")
-    return value
-
-
 def merge_ref_parent() -> str:
     """The commit GitHub built this pull request's merge ref on: HEAD's first parent.
 
-    The checkout is one commit deep, which grafts HEAD's parents away: `git rev-parse HEAD^1`
-    answers as if the merge ref had none. The commit object keeps them, and `git cat-file commit
-    HEAD` prints it as it stands, header lines first. A merge ref is a merge commit, so a HEAD
-    with fewer than two parents is no merge ref, and its first parent says nothing of a base."""
+    The parents are read off the commit object, which `git cat-file commit HEAD` prints as it
+    stands, header lines first, so they are the merge ref's own however the checkout's refs stand.
+    A merge ref is a merge commit, so a HEAD with fewer than two parents is no merge ref, and its
+    first parent says nothing of a base."""
     what = "the commit GitHub built this pull request's merge ref on"
     parents = [
         line.removeprefix("parent ").strip()
@@ -216,33 +220,50 @@ def merge_ref_parent() -> str:
     return parents[0]
 
 
-def present(rev: str) -> bool:
+def in_checkout(sha: str, base_is: str) -> str:
+    """The base commit, which the checkout holds: the job's step that runs
+    .github/scripts/fetch-main-history.sh leaves HEAD's whole history in the checkout, and the
+    merge ref's first parent is one of its commits. The look runs with lazy fetching off, so a
+    partial clone answers with the commits it holds rather than fetching this one from origin."""
     try:
-        return subprocess.run(
-            ["git", "cat-file", "-e", f"{rev}^{{commit}}"], capture_output=True
-        ).returncode == 0
+        done = subprocess.run(
+            ["git", "cat-file", "-e", f"{sha}^{{commit}}"],
+            capture_output=True,
+            env={**os.environ, "GIT_NO_LAZY_FETCH": "1"},
+        )
     except OSError as error:
         fatal(WORKFLOW, f"could not read the base: git could not be run ({one_line(error)})")
-
-
-def fetched(sha: str, base_is: str) -> str:
-    """The base commit, fetched from origin where this checkout lacks it: one commit deep in a
-    shallow checkout, and in any case without blobs, so it carries the base's trees."""
-    if not present(sha):
-        shallow = git(["rev-parse", "--is-shallow-repository"], "whether this checkout is shallow", WORKFLOW)
-        depth = ["--depth=1"] if shallow.strip() == b"true" else []
-        git(
-            ["fetch", "--no-tags", "--filter=blob:none", *depth, "origin", sha],
-            f"the base, {base_is}",
+    if done.returncode != 0:
+        fatal(
             WORKFLOW,
+            f"could not read the base, {base_is}: this checkout holds no such commit, so the step "
+            f"that fetches the history, .github/scripts/fetch-main-history.sh, did not run in it",
         )
-        if not present(sha):
-            fatal(WORKFLOW, f"could not read the base, {base_is}: origin's fetch did not bring the commit")
     return sha
 
 
+comparison = os.environ.get("CI_COMPARISON_KIND")
+if comparison is not None and comparison != "none":
+    fatal(
+        SCRIPT,
+        f"CI_COMPARISON_KIND is {one_line(comparison)!r}: a run with no base passes none, and a run "
+        f"with a base passes no CI_COMPARISON_KIND",
+    )
 override = os.environ.get("DAEMON_API_CONTRACT_BASE", "")
-if override:
+if comparison == "none":
+    if override:
+        fatal(
+            SCRIPT,
+            f"this run names the base DAEMON_API_CONTRACT_BASE ({one_line(override)}) and the no-base "
+            f"fact CI_COMPARISON_KIND=none: a run has its base or none",
+        )
+    base = None
+    base_is = "no base (CI_COMPARISON_KIND=none)"
+    print(
+        f"the daemon API contract check has {base_is}: rules 1, 2, 5 and 6 "
+        "compare a change with its base, so they compare nothing; rules 3 and 4 read HEAD"
+    )
+elif override:
     base_is = f"DAEMON_API_CONTRACT_BASE ({one_line(override)})"
     base = git(
         ["rev-parse", "--verify", "--end-of-options", f"{override}^{{commit}}"],
@@ -251,40 +272,38 @@ if override:
     ).decode().strip()
 else:
     event_name = os.environ.get("GITHUB_EVENT_NAME", "")
-    event_path = os.environ.get("GITHUB_EVENT_PATH", "")
     if event_name not in ("pull_request", "merge_group"):
         fatal(
             WORKFLOW,
-            f"this check runs on a pull request or a merge group, which have a base to compare with, "
-            f"or with DAEMON_API_CONTRACT_BASE=<rev>, and GITHUB_EVENT_NAME is "
-            f"{one_line(event_name) or 'unset'}",
+            f"this check runs on a pull request, whose base it reads from the merge ref, or with "
+            f"DAEMON_API_CONTRACT_BASE=<rev>, which with-legion-base.sh hands a merge group from the base "
+            f"ci.yaml's targets job finds, and GITHUB_EVENT_NAME is {one_line(event_name) or 'unset'}",
         )
     if event_name == "merge_group":
-        try:
-            payload = json.loads(Path(event_path).read_bytes().decode("utf-8"))
-        except OSError as error:
-            fatal(WORKFLOW, f"could not read the event payload at GITHUB_EVENT_PATH: {one_line(error)}")
-        except (UnicodeDecodeError, json.JSONDecodeError) as error:
-            fatal(WORKFLOW, f"the event payload at {event_path} is not JSON: {one_line(error)}")
-        if not isinstance(payload, dict):
-            fatal(WORKFLOW, f"the event payload at {event_path} is not a JSON object")
-        sha = payload_field(payload, "merge_group", "base_sha")
-        base_is = f"the commit the queue built this group on ({sha})"
-    else:
-        sha = merge_ref_parent()
-        base_is = f"the commit GitHub built this pull request's merge ref on ({sha})"
-    base = fetched(sha, base_is)
+        fatal(
+            WORKFLOW,
+            "this merge_group run names no DAEMON_API_CONTRACT_BASE: a merge group's base is main's "
+            "commit under the group, which ci.yaml's targets job finds and with-legion-base.sh hands "
+            "this check, and never the payload's merge_group.base_sha, the head "
+            "of the group ahead, against which the group would check its own entry alone",
+        )
+    sha = merge_ref_parent()
+    base_is = f"the commit GitHub built this pull request's merge ref on ({sha})"
+    base = in_checkout(sha, base_is)
 head = git(["rev-parse", "--verify", "HEAD^{commit}"], "HEAD", SCRIPT).decode().strip()
 
 # What the change does, path by path: the two trees' diff, with no rename read (a rename is a
-# deletion and an addition, which needs no blob), and every path the head holds.
-raw = git(
-    ["diff-tree", "-r", "-z", "--no-renames", "--name-status", base, head],
-    f"the diff of HEAD with the base, {base_is}",
-    SCRIPT,
-)
-fields = raw.decode("utf-8", "surrogateescape").split("\0")
-changed: dict[str, str] = {fields[i + 1]: fields[i][:1] for i in range(0, len(fields) - 1, 2)}
+# deletion and an addition, which needs no blob), and every path the head holds. With no base the
+# change is unknown: no path is changed, so every rule that reads the diff refuses nothing.
+changed: dict[str, str] = {}
+if base is not None:
+    raw = git(
+        ["diff-tree", "-r", "-z", "--no-renames", "--name-status", base, head],
+        f"the diff of HEAD with the base, {base_is}",
+        SCRIPT,
+    )
+    fields = raw.decode("utf-8", "surrogateescape").split("\0")
+    changed = {fields[i + 1]: fields[i][:1] for i in range(0, len(fields) - 1, 2)}
 held = set(
     git(["ls-tree", "-r", "-z", "--name-only", head], "the paths HEAD holds", SCRIPT)
     .decode("utf-8", "surrogateescape")
@@ -505,6 +524,8 @@ def named(text: str) -> list[tuple[int, int, int]]:
     for match in NAMED.finditer(text):
         group = 1 if match.group(1) is not None else 2
         for number in re.finditer(r"\d+", match.group(group)):
+            if len(number.group()) == 14:
+                continue
             at = match.start(group) + number.start()
             found.append((int(number.group()), at, text.count("\n", 0, at) + 1))
     return found
@@ -678,12 +699,19 @@ for name in FROZEN:
 if refusals:
     for path, message in refusals:
         print(f"::error file={path}::{one_line(message)}", file=sys.stderr)
+    compared = f"with {base_is}" if base is None else f"compared with the base, {base_is}"
     print(
-        f"the daemon API contract check refuses this change ({len(refusals)} refusal(s)), "
-        f"compared with the base, {base_is}",
+        f"the daemon API contract check refuses this change ({len(refusals)} refusal(s)), {compared}",
         file=sys.stderr,
     )
     raise SystemExit(1)
+if base is None:
+    print(
+        f"the daemon API contract check passes at HEAD with {base_is}: "
+        f"L = {last}, {len(entries)} entries with their fixtures and no committed number; it "
+        f"compared no change with a base"
+    )
+    raise SystemExit(0)
 print(
     f"the daemon API contract check passes, compared with the base, {base_is}: L = {last}, "
     f"{len(entries)} entries with their fixtures, no numbered entry added or renumbered, and no "

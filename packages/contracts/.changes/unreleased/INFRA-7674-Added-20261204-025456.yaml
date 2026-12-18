@@ -1,0 +1,9 @@
+kind: Added
+body: >-
+    `@legion/contracts/elapsed-text` formats durations given in minutes and ages in four named styles.
+    `@legion/contracts/ids` creates RFC 9562 v4 and v7 UUIDs and reads the mint time from v7 UUIDs.
+    `@legion/contracts/text-cut` cuts text and moves through UTF-16 character boundaries without splitting surrogate pairs, and gives a text's first grapheme whole (`firstGrapheme`).
+    A cut never ends in an unmatched surrogate, also when the text is already within the limit.
+time: 2026-12-04T02:54:56Z
+custom:
+    Issue: INFRA-7674

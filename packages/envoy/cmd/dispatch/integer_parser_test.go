@@ -27,7 +27,7 @@ func TestTheIntegerParserReadsDigitsAlone(t *testing.T) {
 		{"DISPATCH_PPROF_PORT", "00", 0},
 		{"DISPATCH_PORT", "65535", 65535},
 		{"ENVOY_NATS_REPLICAS", "5", 5},
-		{"ENVOY_STREAM_MAX_BYTES", "9223372036854775807", math.MaxInt64},
+		{"DISPATCH_MEANING_FILL_WAL_BYTES_PER_SECOND", "9223372036854775807", math.MaxInt64},
 	}
 	for _, row := range read {
 		got, set, err := integerSetting(envGetter(map[string]string{row.name: row.value}), row.name)
@@ -66,7 +66,7 @@ func TestTheIntegerParserReadsDigitsAlone(t *testing.T) {
 		{"DISPATCH_PPROF_PORT", "65536", `DISPATCH_PPROF_PORT="65536" (expected a port number 1-65535, or 0 for a port the kernel chooses)`},
 		{"ENVOY_NATS_REPLICAS", "6", `ENVOY_NATS_REPLICAS="6" (expected a whole number of copies from 1 to 5)`},
 		{"ENVOY_NATS_REPLICAS", "0", `ENVOY_NATS_REPLICAS="0" (expected a whole number of copies from 1 to 5)`},
-		{"ENVOY_STREAM_MAX_BYTES", "0", `ENVOY_STREAM_MAX_BYTES="0" (expected a positive whole number of bytes, or unset for no limit)`},
+		{"DISPATCH_MEANING_FILL_WAL_BYTES_PER_SECOND", "0", `DISPATCH_MEANING_FILL_WAL_BYTES_PER_SECOND="0" (expected a positive whole number of bytes, such as 2097152)`},
 		{"DISPATCH_LISTEN_FD", "2", `DISPATCH_LISTEN_FD="2" (expected the number of an inherited descriptor, 3 or more)`},
 		{"DISPATCH_LISTEN_FD", "2147483648", `DISPATCH_LISTEN_FD="2147483648" (expected the number of an inherited descriptor, 3 or more)`},
 	}
@@ -76,12 +76,10 @@ func TestTheIntegerParserReadsDigitsAlone(t *testing.T) {
 			t.Errorf("integerSetting(%s=%q) = %d, %t, %v; want refused as %s", row.name, row.value, got, set, err, row.refusal)
 		}
 	}
-	// ENVOY_STREAM_MAX_BYTES unset is no limit, and 0 refuses the start rather than meaning none;
 	// ENVOY_NATS_REPLICAS unset is one copy.
-	if boot := resolveWith(t, nil); boot.StreamMaxBytes != 0 || boot.NATSReplicas != 1 {
-		t.Errorf("unset: StreamMaxBytes = %d, NATSReplicas = %d; want 0, no limit, and 1", boot.StreamMaxBytes, boot.NATSReplicas)
+	if boot := resolveWith(t, nil); boot.NATSReplicas != 1 {
+		t.Errorf("unset: NATSReplicas = %d; want 1", boot.NATSReplicas)
 	}
-	refusedWith(t, map[string]string{"ENVOY_STREAM_MAX_BYTES": "0"}, `ENVOY_STREAM_MAX_BYTES="0" (expected a positive whole number of bytes, or unset for no limit)`)
 	// A reader of a row with no integer kind, or of a name the table does not list, is a bug.
 	for _, name := range []string{"DATABASE_URL", "DISPATCH_NOT_A_SETTING"} {
 		t.Run(name, func(t *testing.T) {

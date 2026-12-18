@@ -27,6 +27,7 @@ import (
 // copy does not hold: a write of the fact would pass every value's sequence and show. After the
 // fact, the row holds every value, every sequence and its dispatch_seq as that reading wrote them.
 func TestADaemonBuiltFactLeavesTheCopy(t *testing.T) {
+	t.Parallel()
 	// Admission's promotion of a root re-enters the child stranded in its tree with the child's
 	// own recorded values (reenterStrandedChildren, Engine.ReenterChild): the setting of
 	// TestPromotingAWaitingRootReentersAChildStrandedWhileItsLabelWasOff, whose events before the
@@ -41,6 +42,9 @@ func TestADaemonBuiltFactLeavesTheCopy(t *testing.T) {
 		parent := root
 		putIssue(t, pool, record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: testProject, Title: root, Tree: root, Phase: phase.Admitted, Generation: 1, Status: "todo", Rank: "B", HandedOver: true, LastDispatchSeq: 1})
 		putIssue(t, pool, record.Issue{Key: child, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: testProject, Title: "child", Tree: root, Parent: &parent, Phase: phase.Done, Generation: 1, Status: "done", Rank: "C", LastDispatchSeq: 1})
+		// The child closed with no merge in its record: a person confirmed that its work never
+		// merged (D17), so its stranded todo re-enters it as today.
+		confirmNeverMerged(t, pool, child)
 		apply(t, pool, admission, "root-unlabeled", intake.DispatchIssue{Key: root, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "todo", Title: root, Rank: "B"}, engine)
 		apply(t, pool, admission, "child-reopened-unlabeled", intake.DispatchIssue{Key: child, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "todo", Title: "child", Parent: root, Rank: "C"}, engine)
 		apply(t, pool, admission, "root-relabeled", intake.DispatchIssue{Key: root, ResolvedRepo: "acme/widgets", Seq: 3, Type: "issue.updated", Status: "todo", Title: root, Rank: "B", HandedOver: handed}, engine)
@@ -49,7 +53,7 @@ func TestADaemonBuiltFactLeavesTheCopy(t *testing.T) {
 		stranded.LastDispatchSeq = 20
 		putIssue(t, pool, stranded)
 
-		if _, err := intake.ApplyFact(context.Background(), pool, "dispatch", "active-done", intake.DispatchIssue{Key: "LEGION-750", ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "done", Title: "LEGION-750", Rank: "A"},
+		if _, err := applyRankedFact(t, context.Background(), pool, "dispatch", "active-done", intake.DispatchIssue{Key: "LEGION-750", ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "done", Title: "LEGION-750", Rank: "A"},
 			blockers.NewMirror(record.NewStore(), testProject), engine, admission); err != nil {
 			t.Fatalf("ApplyFact active-done: %v", err)
 		}
@@ -81,7 +85,7 @@ func TestADaemonBuiltFactLeavesTheCopy(t *testing.T) {
 			Tree: child, Parent: record.ParentOf(child), Phase: phase.Admitted, Generation: 1, Status: "todo", DispatchStatus: "todo", Rank: "C", LastDispatchSeq: 20})
 		want := putCopyRowAt10(t, pool, member)
 
-		if _, err := intake.ApplyFact(context.Background(), pool, "dispatch", "tick", intake.ControllerTick{},
+		if _, err := applyRankedFact(t, context.Background(), pool, "dispatch", "tick", intake.ControllerTick{},
 			blockers.NewMirror(record.NewStore(), testProject), admission.engine, admission); err != nil {
 			t.Fatalf("ApplyFact tick: %v", err)
 		}

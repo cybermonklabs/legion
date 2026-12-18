@@ -18,7 +18,6 @@ import (
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
-	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/kvchunk"
@@ -26,51 +25,56 @@ import (
 	"github.com/sjawhar/envoy/internal/kvwatch"
 )
 
-// historyFailingWatch is the interest bucket's watch handle with every watch of one key failing, as
-// a history read that does not answer fails; the watcher's own watch, of every key, is unaffected.
-type historyFailingWatch struct {
-	jetstream.KeyValue
-	key string
+// newestFailingKeyValue is missingGetKeyValue whose reads of key's newest entry from the stream's
+// leader find nothing at first, as the delete's own read does (bus.KeyValue.DeleteAtRead), and
+// fail after it, as a read-back that does not answer fails (reconcileDeleted). It answers key
+// itself, counting its reads in the missingGetKeyValue it embeds, and leaves every other key to
+// that one.
+type newestFailingKeyValue struct {
+	missingGetKeyValue
 }
 
-func (kv historyFailingWatch) Watch(ctx context.Context, keys string, opts ...jetstream.WatchOpt) (jetstream.KeyWatcher, error) {
-	if keys == kv.key {
-		return nil, context.DeadlineExceeded
+func (kv newestFailingKeyValue) NewestFromLeader(ctx context.Context, key string) (natsgo.KeyValueEntry, error) {
+	if key != kv.key {
+		return kv.missingGetKeyValue.NewestFromLeader(ctx, key)
 	}
-	return kv.KeyValue.Watch(ctx, keys, opts...)
+	if *kv.reads++; *kv.reads == 1 {
+		return nil, natsgo.ErrKeyNotFound
+	}
+	return nil, context.DeadlineExceeded
 }
 
-// A delete that read nothing and so deleted nothing, whose read of the key's history then fails,
-// leaves the cache's row as it is: the delete changed nothing in the bucket, and evicting the row
-// would leave the chunks of a record that still stands to the collection, past which the record is
-// a manifest no listener joins or reaps. The control is the same record after the collection: it
-// still reads whole.
-func TestADeleteThatReadNothingAndCannotReadHistoryKeepsTheRow(t *testing.T) {
+// A delete that read nothing and so deleted nothing, whose read of the key's newest entry then
+// fails, leaves the cache's row as it is: the delete changed nothing in the bucket, and evicting
+// the row would leave the chunks of a record that still stands to the collection, past which the
+// record is a manifest no listener joins or reaps. The control is the same record after the
+// collection: it still reads whole.
+func TestADeleteThatReadNothingAndCannotReadTheNewestEntryKeepsTheRow(t *testing.T) {
+	t.Parallel()
 	conn := kvchunktest.SmallPayloadNATS(t)
-	clock := &manualClock{at: time.Now()}
-	reg, err := Open(t.Context(), conn, WithReplicas(1), WithClock(clock.Now))
-	if err != nil {
-		t.Fatalf("Open: %v", err)
-	}
-	t.Cleanup(reg.StopWatch)
-	waitFor(t, 30*time.Second, reg.watcher.Ready)
+	clock := &manualClock{at: registryClockStart}
+	reg := openRegistry(t, conn, WithClock(clock.Now))
 	topics := kvchunktest.Topics("unread", 400)
 	if _, err := reg.Upsert(Interest{SessionID: "ses_unread", MachineID: "m1"}, topics); err != nil {
 		t.Fatalf("store the record: %v", err)
 	}
 	base := reg.watcher.KV()
 	reg.watcher.Stop()
-	reg.watcher = kvwatch.New("interest registry", bus.NewKeyValue(missingGetKeyValue{KeyValue: base.Legacy(), key: "ses_unread", leader: base},
-		historyFailingWatch{KeyValue: base.WatchHandle(), key: "ses_unread"}, base.Streams()), interestCache{reg})
+	reads := 0
+	reg.watcher = kvwatch.New("interest registry", bus.NewKeyValue(newestFailingKeyValue{missingGetKeyValue{KeyValue: base.Legacy(), key: "ses_unread", leader: base, reads: &reads}},
+		base.WatchHandle(), base.Streams()), interestCache{reg})
 	reg.watcher.Start()
-	waitFor(t, 30*time.Second, reg.watcher.Ready)
+	waitFor(t, reg.watcher.Ready)
 	if err := reg.deleteInterest(t.Context(), "ses_unread"); err != nil {
 		t.Fatalf("the delete whose read found nothing: %v", err)
 	}
-	if _, ok := reg.Cached("ses_unread"); !ok {
-		t.Fatal("after a delete that deleted nothing and could not read the history, the cache holds no row for the record that still stands")
+	if reads < 2 {
+		t.Fatalf("the delete read the key's newest entry %d times, want its own read and the read-back", reads)
 	}
-	clock.Set(time.Now().Add(kvchunk.Grace + time.Minute))
+	if _, ok := reg.Cached("ses_unread"); !ok {
+		t.Fatal("after a delete that deleted nothing and could not read the key's newest entry, the cache holds no row for the record that still stands")
+	}
+	clock.Set(clock.Now().Add(kvchunk.Grace + time.Minute))
 	if collected, err := reg.collectInterestChunks(t.Context()); err != nil || collected != 0 {
 		t.Fatalf("the collection took %d chunks (%v) of a record that still stands, want none", collected, err)
 	}
@@ -83,7 +87,7 @@ func TestADeleteThatReadNothingAndCannotReadHistoryKeepsTheRow(t *testing.T) {
 
 // writingAfterDeleteKeyValue is the interest bucket with after run once a delete of key has landed:
 // another listener's registration storing the record again before the deleting listener reads the
-// key's history back.
+// key's newest entry back.
 type writingAfterDeleteKeyValue struct {
 	natsgo.KeyValue
 	key   string
@@ -105,10 +109,13 @@ func (kv *writingAfterDeleteKeyValue) Delete(key string, opts ...natsgo.DeleteOp
 // delivered yet, which would evict the row as a record it cannot decode and log that it did. The
 // watcher is stopped here, so no chunk of the new record reaches the copy.
 func TestADeleteThatFindsAChunkedRecordStoredSinceLogsNoUndecodableRecord(t *testing.T) {
+	t.Parallel()
 	conn := kvchunktest.SmallPayloadNATS(t)
-	logs := captureRegistryLogs(t)
-	reg := openRegistry(t, conn)
-	other := openRegistry(t, conn)
+	// Both registries log to the test's own logger, so the line this reads for (Registry.logger,
+	// interest_cache.go and interest_writes.go) comes from no other source.
+	logs, logger := ownLogs()
+	reg := openRegistry(t, conn, WithLogger(logger))
+	other := openRegistry(t, conn, WithLogger(logger))
 	if _, err := reg.Upsert(Interest{SessionID: "ses_stored_again", MachineID: "m1"}, kvchunktest.Topics("first", 10)); err != nil {
 		t.Fatalf("store the record: %v", err)
 	}
@@ -148,8 +155,10 @@ var forgedManifests = map[string]string{
 // write replaces it, as a write replaces any record this build cannot decode, and a deregistration
 // of another session holding the same manifest deletes it.
 func TestAForgedManifestIsARecordThisBuildCannotDecodeAndTheNextWriteReplacesIt(t *testing.T) {
+	t.Parallel()
 	for what, manifest := range forgedManifests {
 		t.Run(what, func(t *testing.T) {
+			t.Parallel()
 			// Each forgery is a well-formed manifest whose one fault is its layout, so the store meets
 			// that layout rather than a decode error.
 			if !json.Valid([]byte(manifest)) {
@@ -190,14 +199,17 @@ func TestAForgedManifestIsARecordThisBuildCannotDecodeAndTheNextWriteReplacesIt(
 }
 
 // missingGetKeyValue is the interest bucket as a read of key answers it just before a registration
-// lands: no record at all, from a direct get and from the stream's leader alike (bus.LeaderReads),
-// as the leader read a delete makes (bus.KeyValue.DeleteAtRead) answers when the registration that
-// stores the record lands after it. Every other key, its chunks among them, is read from leader,
-// the bucket's own handle.
+// lands: no record at all, from a direct get and from the first read of the stream's leader
+// (bus.LeaderReads), as the leader read a delete makes (bus.KeyValue.DeleteAtRead) answers when the
+// registration that stores the record lands after it. A later leader read of key is the delete's
+// read-back (reconcileDeleted), which reads the record that stands by then, so it is answered from
+// leader, as every other key is, its chunks among them. reads counts the reads of key, which a test
+// reads to see that the read-back ran.
 type missingGetKeyValue struct {
 	natsgo.KeyValue
 	key    string
 	leader bus.KeyValue
+	reads  *int
 }
 
 func (kv missingGetKeyValue) Get(key string) (natsgo.KeyValueEntry, error) {
@@ -208,7 +220,10 @@ func (kv missingGetKeyValue) Get(key string) (natsgo.KeyValueEntry, error) {
 }
 
 func (kv missingGetKeyValue) NewestFromLeader(ctx context.Context, key string) (natsgo.KeyValueEntry, error) {
-	if key == kv.key {
+	if key != kv.key {
+		return kv.leader.NewestFromLeader(ctx, key)
+	}
+	if *kv.reads++; *kv.reads == 1 {
 		return nil, natsgo.ErrKeyNotFound
 	}
 	return kv.leader.NewestFromLeader(ctx, key)
@@ -218,22 +233,24 @@ func (kv missingGetKeyValue) NewestFromLeader(ctx context.Context, key string) (
 // manifest the cache already holds: the cache keeps that row, since the chunk copy holds its chunks,
 // and so no collection takes the chunks of a record that still stands.
 func TestADeleteThatReadNothingKeepsTheChunkedRowItsCacheHolds(t *testing.T) {
+	t.Parallel()
 	conn := kvchunktest.SmallPayloadNATS(t)
-	clock := &manualClock{at: time.Now()}
-	reg, err := Open(t.Context(), conn, WithReplicas(1), WithClock(clock.Now))
-	if err != nil {
-		t.Fatalf("Open: %v", err)
-	}
-	t.Cleanup(reg.StopWatch)
-	waitFor(t, 30*time.Second, reg.watcher.Ready)
+	clock := &manualClock{at: registryClockStart}
+	reg := openRegistry(t, conn, WithClock(clock.Now))
 	topics := kvchunktest.Topics("kept", 400)
 	if _, err := reg.Upsert(Interest{SessionID: "ses_kept", MachineID: "m1"}, topics); err != nil {
 		t.Fatalf("store the record: %v", err)
 	}
 	legacy := reg.watcher.KV().Legacy()
-	useKV(t, reg, missingGetKeyValue{KeyValue: legacy, key: "ses_kept", leader: reg.watcher.KV()})
+	// The Upsert above reads no leader, but a watcher of another test's making might; the count
+	// starts here, so it holds the delete's own reads alone.
+	reads := 0
+	useKV(t, reg, missingGetKeyValue{KeyValue: legacy, key: "ses_kept", leader: reg.watcher.KV(), reads: &reads})
 	if err := reg.deleteInterest(t.Context(), "ses_kept"); err != nil {
 		t.Fatalf("the delete whose read found nothing: %v", err)
+	}
+	if reads < 2 {
+		t.Fatalf("the delete read the key's newest entry %d times, want its own read and the read-back", reads)
 	}
 	cached, ok := reg.Cached("ses_kept")
 	if !ok {
@@ -241,7 +258,7 @@ func TestADeleteThatReadNothingKeepsTheChunkedRowItsCacheHolds(t *testing.T) {
 	}
 	requireTopics(t, "the row the cache kept", cached, sortedTopics(topics))
 	useKV(t, reg, legacy)
-	clock.Set(time.Now().Add(kvchunk.Grace + time.Minute))
+	clock.Set(clock.Now().Add(kvchunk.Grace + time.Minute))
 	if collected, err := reg.collectInterestChunks(t.Context()); err != nil || collected != 0 {
 		t.Fatalf("the collection took %d chunks (%v) of a record that still stands, want none", collected, err)
 	}
@@ -255,6 +272,7 @@ func TestADeleteThatReadNothingKeepsTheChunkedRowItsCacheHolds(t *testing.T) {
 // A deregistration or an unsubscribe naming a chunk's key as its session is refused, as a write of
 // one is, so no route deletes a chunk a stored manifest names.
 func TestARemovalNamingAChunksKeyIsRefusedAndDeletesNothing(t *testing.T) {
+	t.Parallel()
 	conn := kvchunktest.SmallPayloadNATS(t)
 	reg := openRegistry(t, conn)
 	if _, err := reg.Upsert(Interest{SessionID: "ses_named", MachineID: "m1"}, kvchunktest.Topics("named", 400)); err != nil {
@@ -294,6 +312,7 @@ func TestARemovalNamingAChunksKeyIsRefusedAndDeletesNothing(t *testing.T) {
 // TestACopiedOrBorrowedManifestLeavesTheOwnersChunksAlone's ("a forged SHA-256"), which this test
 // does not repeat.
 func TestAWriteOverADamagedManifestDeletesNoChunkItNames(t *testing.T) {
+	t.Parallel()
 	conn := kvchunktest.SmallPayloadNATS(t)
 	reg := openRegistry(t, conn)
 	kv := rawInterests(t, conn)
@@ -409,6 +428,7 @@ func copiedManifests(t *testing.T, kv natsgo.KeyValue, head []byte, layout kvchu
 // the generation it deleted, which there is none of. The control is the owner's own deregistration,
 // which deletes them.
 func TestACopiedOrBorrowedManifestLeavesTheOwnersChunksAlone(t *testing.T) {
+	t.Parallel()
 	conn := kvchunktest.SmallPayloadNATS(t)
 	reg := openRegistry(t, conn)
 	kv := rawInterests(t, conn)
@@ -480,6 +500,7 @@ func TestACopiedOrBorrowedManifestLeavesTheOwnersChunksAlone(t *testing.T) {
 // owner's record read whole, and every chunk its manifest names in the bucket, before the manifest is
 // written over.
 func TestAWriteOverACopyOfANewerManifestThanTheCacheHoldsLeavesTheOwnerWhole(t *testing.T) {
+	t.Parallel()
 	shapes := map[string]func(t *testing.T, kv natsgo.KeyValue, head []byte, layout kvchunk.Layout) []byte{
 		"an exact copy": func(_ *testing.T, _ natsgo.KeyValue, head []byte, _ kvchunk.Layout) []byte { return head },
 		"the owner's first chunks": func(t *testing.T, kv natsgo.KeyValue, _ []byte, layout kvchunk.Layout) []byte {
@@ -514,6 +535,7 @@ func TestAWriteOverACopyOfANewerManifestThanTheCacheHoldsLeavesTheOwnerWhole(t *
 	for shape, manifestOf := range shapes {
 		for path, do := range paths {
 			t.Run(shape+"/"+path, func(t *testing.T) {
+				t.Parallel()
 				conn := kvchunktest.SmallPayloadNATS(t)
 				writer := openRegistry(t, conn)
 				other := openRegistry(t, conn)
@@ -589,9 +611,11 @@ func requireCopyRow(t *testing.T, reg *Registry, kv natsgo.KeyValue, path string
 // would fence the row out of the cache and leave its chunks to a collection that takes chunks no row
 // names. The watcher is stopped here, so no chunk of the record reaches the chunk copy.
 func TestADeleteThatReadNothingKeepsARowWhoseChunksHaveNotArrived(t *testing.T) {
+	t.Parallel()
 	conn := kvchunktest.SmallPayloadNATS(t)
 	reg := openRegistry(t, conn)
-	useKV(t, reg, missingGetKeyValue{KeyValue: reg.watcher.KV().Legacy(), key: "ses_early", leader: reg.watcher.KV()})
+	reads := 0
+	useKV(t, reg, missingGetKeyValue{KeyValue: reg.watcher.KV().Legacy(), key: "ses_early", leader: reg.watcher.KV(), reads: &reads})
 	reg.watcher.Stop()
 	topics := kvchunktest.Topics("early", 400)
 	if _, err := reg.Upsert(Interest{SessionID: "ses_early", MachineID: "m1"}, topics); err != nil {
@@ -600,8 +624,15 @@ func TestADeleteThatReadNothingKeepsARowWhoseChunksHaveNotArrived(t *testing.T) 
 	if _, ok := reg.Cached("ses_early"); !ok {
 		t.Fatal("the write-through stored no row, so the case has nothing to keep")
 	}
+	// From here the count holds the delete's own reads: the first finds nothing, as the leader
+	// read made just before the registration landed does, and the read-back after it finds the
+	// record that stands.
+	reads = 0
 	if err := reg.deleteInterest(t.Context(), "ses_early"); err != nil {
 		t.Fatalf("the delete whose read found nothing: %v", err)
+	}
+	if reads < 2 {
+		t.Fatalf("the delete read the key's newest entry %d times, want its own read and the read-back", reads)
 	}
 	cached, ok := reg.Cached("ses_early")
 	if !ok {

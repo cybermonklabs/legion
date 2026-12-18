@@ -7,6 +7,11 @@
  * `e2e/parse-counting.ts` installs, which say how that count reaches a built page. The last row
  * is the control: the same pages, served with every tree stripped from their answers, draw the
  * same texts by parsing the markdown themselves, and the counter sees those parses.
+ *
+ * @stack real every row counts what the browser parsed while the page drew a text the live server
+ * stored, which is the whole claim: a recording would answer the trees a recording holds rather
+ * than the trees this server sends, and its first row seeds the texts the rest of the file counts
+ * over, which only a live server does
  */
 import { type BrowserContext, expect, type Locator, type Page, test } from "@playwright/test";
 
@@ -29,6 +34,8 @@ import {
   syncArchitectureSource,
 } from "./api";
 import { seedFakeGithub } from "./fake-github-helpers";
+import { DONE, selectRow } from "./inbox-pane";
+import { modKey } from "./keyboard-palette";
 import {
   countParses,
   type ParseCounts,
@@ -36,7 +43,8 @@ import {
   rewrittenParseCallSites,
 } from "./parse-counting";
 import { sql } from "./psql";
-import { resetDatabase } from "./seed";
+import { resetDatabase } from "./reset";
+import { searchable } from "./search";
 import { serveWithoutDisplayTrees } from "./strip-trees";
 import { asUser } from "./users";
 
@@ -72,6 +80,8 @@ const relatedDraft = "Zeppelin hangar for the blimps over winter";
 
 /** What the pages this spec opens were seeded with. */
 interface Seeded {
+  /** The ask alice answered once, whose answer Done draws in the record of its row. */
+  readonly answeredAskID: string;
   /** The comment beside the reference preview's target, whose id a second comment shares the
    *  first eight characters of, so the address that writes those eight names both. */
   readonly commentID: string;
@@ -137,8 +147,8 @@ async function seedStoredTexts(): Promise<Seeded> {
     "drop table twin_comment"
   );
   await createMessage(issue.key, { body: "A **message** body." }, session);
-  // An open ask, which the Inbox draws, and an answered one, whose answer the Answers page
-  // draws.
+  // An open ask, which the Inbox draws, and an answered one, whose answer Done draws in the
+  // record of its row.
   const openAsk = await createAsk(issue.key, { question: "An **open** question?" }, session);
   const ask = await createAsk(
     issue.key,
@@ -151,11 +161,12 @@ async function seedStoredTexts(): Promise<Seeded> {
     text: "An **answer** of mine.",
   });
   // An ask answered twice, whose options' labels hold markup and a reference, and whose second
-  // answer chose the option holding the palette's word. The Answers page lists both answers with
-  // the labels they chose; the palette's hit for that word says what was chosen; and the ask's
-  // card on the Conversation tab keeps the first answer under "Show 1 earlier answer", drawing
-  // the option it chose from the tree of that label, which the answer carries. The labels name
-  // the issue the ask is on, so no link to the reference preview's target is added to its page.
+  // answer chose the option holding the palette's word. Done's record of the ask lists both
+  // answers with the labels they chose; the palette's hit for that word says what was chosen;
+  // and the ask's card on the Conversation tab keeps the first answer under "Show 1 earlier
+  // answer", drawing the option it chose from the tree of that label, which the answer carries.
+  // The labels name the issue the ask is on, so no link to the reference preview's target is
+  // added to its page.
   const sextant = `The **sextant**, per dispatch://${issue.key}`;
   const astrolabe = `The **${searchTerm}**, as ${issue.key} keeps it`;
   const instrument = await createAsk(
@@ -178,7 +189,7 @@ async function seedStoredTexts(): Promise<Seeded> {
     text: "The **brass** one after all.",
   });
   // A reply alice made to that ask: the Activity tab's line for it quotes the question it
-  // replies to (`replied to “…”`), and the Answers page lists it among her replies.
+  // replies to (`replied to “…”`), and Done's record of the ask lists it among her replies.
   await createComment(issue.key, {
     ask_id: instrument.id,
     body: "Which **mount** does it take?",
@@ -234,12 +245,12 @@ async function seedStoredTexts(): Promise<Seeded> {
     name: "logbook.md",
   });
 
-  // The issue's decisions.md, which the Decisions tab draws block by block: its one decision
-  // holds a paragraph of its own so the tab has a stored text to draw, and it links no spec
-  // block, so the issue page above draws no margin card for it.
+  // A decision of the issue, which the Decisions tab draws block by block: a `decision` block of
+  // a document of its own, holding a paragraph so the tab has a stored text to draw. It shapes
+  // no spec block, so the issue page above draws no margin card for it.
   await createIssueArtifact(issue.key, {
-    content: "## Store the notices\n\nA **decided** thing.\n",
-    name: "decisions.md",
+    content: ":::decision{#d1}\n### Store the notices\n\nA **decided** thing.\n:::\n",
+    name: "choices.md",
   });
 
   // An answered ask on an issue of its own, which the related-item check behind the create
@@ -261,8 +272,13 @@ async function seedStoredTexts(): Promise<Seeded> {
     selected: ["North"],
     text: "The **northern** one, which holds them all winter.",
   });
+  // The palette's hits for the term are the document and the ask that chose it, so each is
+  // searchable before the palette's row types the term.
+  await searchable(searchTerm, "document", document.artifact.id);
+  await searchable(searchTerm, "ask", instrument.id);
 
   return {
+    answeredAskID: ask.id,
     commentID: beside.id,
     documentSlug: document.artifact.slug,
     issueKey: issue.key,
@@ -372,7 +388,7 @@ function surfaces(seeded: Seeded): Surface[] {
         await page.goto("/");
         await expect(page.getByRole("heading", { level: 1, name: "Inbox" })).toBeVisible();
         await page.locator("body").focus();
-        await page.keyboard.press("Control+k");
+        await page.keyboard.press(`${await modKey(page)}+k`);
         const search = page.getByRole("combobox", { name: "Search" });
         await search.fill(searchTerm);
         await expect(
@@ -420,9 +436,12 @@ function surfaces(seeded: Seeded): Surface[] {
       },
     },
     {
-      name: "the Answers page",
+      name: "Done",
       show: async (page) => {
-        await page.goto("/answers");
+        await page.goto(DONE);
+        // The answer is drawn in the record of the ask its row opens, chosen here rather than
+        // left to the column's own first pick, which is the ask answered last.
+        await selectRow(page, seeded.answeredAskID);
         await expect(bold(page, "answer")).toBeVisible();
       },
     },

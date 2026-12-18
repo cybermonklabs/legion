@@ -11,14 +11,16 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/cireconcile"
-	"github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 )
@@ -35,7 +37,7 @@ func TestEachIntegerSettingRefusesALeadingPlus(t *testing.T) {
 	// Not parallel: the DISPATCH_REVIEWER_APP_ID case replaces the process's default logger
 	// (logtest.SetDefault).
 	integerRows := map[string]*integerRule{}
-	for _, row := range settings {
+	for _, row := range settings() {
 		if row.Integer != nil {
 			integerRows[row.Name] = row.Integer
 		}
@@ -87,8 +89,8 @@ func TestEachIntegerSettingRefusesALeadingPlus(t *testing.T) {
 			// server and lists the App's deliveries.
 			database := storetest.Open(t)
 			_, url := testnats.Start(t)
-			key, pemText := githubapptest.Key(t)
-			github := githubapptest.NewWebhook(t, &key.PublicKey, replicasTestClientID, nil)
+			key, pemText := githubtest.Key(t)
+			github := githubtest.NewWebhook(t, &key.PublicKey, replicasTestClientID, nil)
 			redeliver := func(value string) (int, string) {
 				var stdout, stderr bytes.Buffer
 				code := runSubcommand(context.Background(), []string{"redeliver-webhooks", "--since", "1h", "--dry-run"}, envGetter(map[string]string{
@@ -109,8 +111,36 @@ func TestEachIntegerSettingRefusesALeadingPlus(t *testing.T) {
 				t.Errorf("redeliver-webhooks with %s=+1: exit %d, stdout %q; want 1 and a refusal holding %s", bus.ReplicasEnvVar, code, stdout, refusal(bus.ReplicasEnvVar, "+1"))
 			}
 		},
-		"ENVOY_STREAM_MAX_BYTES": func(t *testing.T) {
-			startsThenRefusesThePlus(t, signInEnvironment(nil), bus.StreamMaxBytesEnvVar, "1048576")
+		"DISPATCH_TEST_HNSW_FREEZE_THRESHOLD": func(t *testing.T) {
+			startsThenRefusesThePlus(t, signInEnvironment(map[string]string{"DISPATCH_TEST_HOOKS": "1"}), "DISPATCH_TEST_HNSW_FREEZE_THRESHOLD", "150000000")
+		},
+		"DISPATCH_TEST_POOL_BUDGET": func(t *testing.T) {
+			startsThenRefusesThePlus(t, signInEnvironment(map[string]string{"DISPATCH_TEST_HOOKS": "1"}), "DISPATCH_TEST_POOL_BUDGET", strconv.Itoa(store.MinBudget()))
+		},
+		"DISPATCH_MEANING_FILL_WAL_BYTES_PER_SECOND": func(t *testing.T) {
+			startsThenRefusesThePlus(t, signInEnvironment(nil), "DISPATCH_MEANING_FILL_WAL_BYTES_PER_SECOND", "2097152")
+		},
+		"DISPATCH_REWRITE_DEFINE_MODEL_TOKENS_PER_MINUTE": func(t *testing.T) {
+			startsThenRefusesThePlus(t, signInEnvironment(azureGroup(rewriteDefineModel, nil)), rewriteDefineModel+"TOKENS_PER_MINUTE", "60000")
+		},
+		"DISPATCH_TEST_MODELS_AZURE_TOKENS_PER_MINUTE": func(t *testing.T) {
+			startsThenRefusesThePlus(t, signInEnvironment(testModelsEnv(nil)), "DISPATCH_TEST_MODELS_AZURE_TOKENS_PER_MINUTE", "60000")
+		},
+		"DISPATCH_TEST_MODELS_ANTHROPIC_TOKENS_PER_MINUTE": func(t *testing.T) {
+			startsThenRefusesThePlus(t, signInEnvironment(testModelsEnv(nil)), "DISPATCH_TEST_MODELS_ANTHROPIC_TOKENS_PER_MINUTE", "40000")
+		},
+		"DISPATCH_CANCEL_APP_ID": func(t *testing.T) {
+			// Read where the boot reads the cancel App, from the DISPATCH_CANCEL_APP_* rows.
+			_, pem := githubtest.Key(t)
+			load := func(value string) (*auth.AppConfig, error) {
+				return cancelApp(envGetter(cancelEnvironment(pem, map[string]string{"DISPATCH_CANCEL_APP_ID": value})), nil)
+			}
+			if app, err := load("4242"); err != nil || app == nil || app.ID != 4242 {
+				t.Fatalf("DISPATCH_CANCEL_APP_ID=4242: app %+v, %v; want App 4242, so that the plus below is the one fault", app, err)
+			}
+			if app, err := load("+4242"); err == nil || !strings.Contains(err.Error(), refusal("DISPATCH_CANCEL_APP_ID", "+4242")) {
+				t.Errorf("DISPATCH_CANCEL_APP_ID=+4242: app %+v, %v; want a refusal holding %s", app, err, refusal("DISPATCH_CANCEL_APP_ID", "+4242"))
+			}
 		},
 		"DISPATCH_AZURE_CHAT_TOKENS_PER_MINUTE": func(t *testing.T) {
 			startsThenRefusesThePlus(t, azureChatEnvironment(nil), "DISPATCH_AZURE_CHAT_TOKENS_PER_MINUTE", "200000")
@@ -190,15 +220,15 @@ func reconcilePassRecordsTester(t *testing.T, verdict string) bool {
 	_, natsURL := testnats.Start(t)
 	makeCIStateBucket(t, natsURL)
 	github := startCIReconcileGitHubWithTester(t, "5")
-	_, pemText := githubapptest.Key(t)
+	_, pemText := githubtest.Key(t)
 	requests := newCIVerifyWatch()
-	reconciler, err := ciReconciler(startDispatchStream(t, []string{natsURL}, nil), database,
+	reconciler, err := ciReconciler(connectSettingsBus(t, natsURL), database,
 		&auth.AppConfig{ClientID: "Iv1.reviewer", PEM: pemText}, github.URL, verdict, cireconcile.Interval, &registeredInstance{}, nil, requests)
 	if err != nil || reconciler == nil {
 		t.Fatalf("build the CI reconcile pass with VerdictAppID %q: %+v, %v", verdict, reconciler, err)
 	}
-	// Before the client startDispatchStream made closes, as the shutdown ends it.
-	t.Cleanup(func() { endCIVerifyWatch(requests) })
+	// Before the client connectSettingsBus made closes, as the shutdown ends it.
+	t.Cleanup(func() { endCIVerifyWatch(requests.End, time.Time{}) })
 	reconciler.Pass(t.Context())
 	key := cistore.Key(ciReconcileOwner, ciReconcileName, "7", ciReconcileHeadSHA)
 	entry, err := ciStateBucket(t, natsURL).Get(key)

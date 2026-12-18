@@ -1,3 +1,4 @@
+/** @stack real margin replies in flight with server refusals */
 import { createComment, createIssue, createProject, resolveComment } from "./api";
 import { documentEditor, marginCard, openSpec } from "./editor";
 import {

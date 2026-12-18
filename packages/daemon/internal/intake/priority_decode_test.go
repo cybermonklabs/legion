@@ -36,7 +36,7 @@ func TestADispatchIssueEventCarriesItsOwnPriority(t *testing.T) {
 		{name: "no integer", field: `\"priority\":\"high\",`, want: record.NoPriority, unread: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			decoded, err := decodeMessage(subject, "CAPTURE", capturedRepositories, []byte(strings.Replace(original, anchor, tc.field, 1)))
+			decoded, err := decodeMessage(subject, "CAPTURE", capturedRepositories, nil, []byte(strings.Replace(original, anchor, tc.field, 1)), nil)
 			if err != nil {
 				t.Fatalf("decode: %v, want no poison", err)
 			}
@@ -78,7 +78,7 @@ func TestTheListingAndTheDetailCarryTheIssuesPriorityOntoTheFact(t *testing.T) {
 			if observed := ObservedIssue(detail); observed.Priority != tc.want {
 				t.Fatalf("the detail's fact carries %v, want %v", observed.Priority, tc.want)
 			}
-			if own := OwnStatusWrite(detail); own.Priority != tc.want {
+			if own := OwnStatusWrite(detail, "", ""); own.Priority != tc.want {
 				t.Fatalf("the daemon's own status write carries %v, want %v", own.Priority, tc.want)
 			}
 		})
