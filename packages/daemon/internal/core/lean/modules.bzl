@@ -490,6 +490,7 @@ MODULES = {
         "Cores.Workflow.Faults.DeliveredDiscards",
         "Cores.Workflow.Faults.DoneByPass",
         "Cores.Workflow.Faults.DoneInputsWait",
+        "Cores.Workflow.Faults.DraftJudged",
         "Cores.Workflow.Faults.EmptyFailedStays",
         "Cores.Workflow.Faults.FailReturns",
         "Cores.Workflow.Faults.GateReadAfterOthers",
@@ -582,6 +583,7 @@ MODULES = {
         "Cores.Workflow.Types",
         "Cores.Workflow.UnreadRules",
         "Cores.Workflow.Witnesses.DoneInputs",
+        "Cores.Workflow.Witnesses.DraftLinked",
         "Cores.Workflow.Witnesses.EntryZeroRuns",
         "Cores.Workflow.Witnesses.MergedForwardReview",
         "Cores.Workflow.Witnesses.MergedGate",
@@ -726,6 +728,10 @@ MODULES = {
     "Cores.Workflow.Faults.DoneInputsWait": [
         "Cores.Workflow.RevokeRules",
         "Cores.Workflow.Witnesses.DoneInputs",
+    ],
+    "Cores.Workflow.Faults.DraftJudged": [
+        "Cores.Workflow.RoundRules",
+        "Cores.Workflow.Witnesses.DraftLinked",
     ],
     "Cores.Workflow.Faults.EmptyFailedStays": [
         "Cores.Workflow.SettleAttest",
@@ -1120,6 +1126,9 @@ MODULES = {
         "Cores.Workflow.LackingRules",
     ],
     "Cores.Workflow.Witnesses.DoneInputs": [
+        "Cores.Workflow.Proofs",
+    ],
+    "Cores.Workflow.Witnesses.DraftLinked": [
         "Cores.Workflow.Proofs",
     ],
     "Cores.Workflow.Witnesses.EntryZeroRuns": [

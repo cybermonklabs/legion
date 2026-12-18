@@ -518,6 +518,36 @@
       "test": "TestLean_RoundRules_mergeOutcomeOf_eq"
     },
     {
+      "name": "Workflow.RoundRules.drafts_decide_nothing",
+      "module": "Cores.Workflow.RoundRules",
+      "test": "TestLean_RoundRules_drafts_decide_nothing"
+    },
+    {
+      "name": "Workflow.RoundRules.drafts_alone_judge_nothing",
+      "module": "Cores.Workflow.RoundRules",
+      "test": "TestLean_RoundRules_drafts_alone_judge_nothing"
+    },
+    {
+      "name": "Workflow.RoundRules.round_names_a_member",
+      "module": "Cores.Workflow.RoundRules",
+      "test": "TestLean_RoundRules_round_names_a_member"
+    },
+    {
+      "name": "Workflow.Witnesses.DraftLinked.no_linked_moves",
+      "module": "Cores.Workflow.Witnesses.DraftLinked",
+      "test": "TestLean_Witnesses_DraftLinked_no_linked_moves"
+    },
+    {
+      "name": "Workflow.Witnesses.DraftLinked.draft_linked_moves",
+      "module": "Cores.Workflow.Witnesses.DraftLinked",
+      "test": "TestLean_Witnesses_DraftLinked_draft_linked_moves"
+    },
+    {
+      "name": "Workflow.Witnesses.DraftLinked.ready_linked_stuck",
+      "module": "Cores.Workflow.Witnesses.DraftLinked",
+      "test": "TestLean_Witnesses_DraftLinked_ready_linked_stuck"
+    },
+    {
       "name": "Workflow.AttestRules.attestationOf_code",
       "module": "Cores.Workflow.AttestRules",
       "test": "TestLean_AttestRules_attestationOf_code"
@@ -5813,6 +5843,26 @@
       "test": "TestLean_Faults_RoundStuckOpened_refutes",
       "valid": "Workflow.Faults.RoundStuckOpened.controls",
       "valid_test": "TestLean_Faults_RoundStuckOpened_controls"
+    },
+    {
+      "id": "draft-judged",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.DraftJudged",
+      "refutes": "Workflow.RoundRules.drafts_alone_judge_nothing",
+      "witness": "Workflow.Faults.DraftJudged.refutes",
+      "test": "TestLean_Faults_DraftJudged_refutes",
+      "valid": "Workflow.Faults.DraftJudged.control",
+      "valid_test": "TestLean_Faults_DraftJudged_control"
+    },
+    {
+      "id": "draft-judged-decides",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.DraftJudged",
+      "refutes": "Workflow.RoundRules.drafts_decide_nothing",
+      "witness": "Workflow.Faults.DraftJudged.refutes_decides",
+      "test": "TestLean_Faults_DraftJudged_refutes_decides",
+      "valid": "Workflow.Faults.DraftJudged.control",
+      "valid_test": "TestLean_Faults_DraftJudged_control"
     },
     {
       "id": "c5-owe-again",

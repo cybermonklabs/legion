@@ -118,7 +118,7 @@ instance : Wire ReviewDecision where
   get_put x rest := by simp [bind, Option.bind]
 
 instance : Wire PullRequest where
-  put x rest := Wire.put x.state <| Wire.put x.head <| Wire.put x.repo <| Wire.put x.number <|
+  put x rest := Wire.put x.state <| Wire.put x.head <| Wire.put x.draft <| Wire.put x.repo <| Wire.put x.number <|
     Wire.put x.task <| Wire.put x.branch <| Wire.put x.mergedIntoIssueBase <| Wire.put x.workingCopy <|
     Wire.put x.mergeForward <| Wire.put x.pushes <| Wire.put x.mergeState <| Wire.put x.mergeability <|
     Wire.put x.headChecks <| Wire.put x.checks <| Wire.put x.reviewRequests <|
@@ -128,6 +128,7 @@ instance : Wire PullRequest where
   get bs := do
     let (state, bs) ← Wire.get (α := String) bs
     let (head, bs) ← Wire.get (α := String) bs
+    let (draft, bs) ← Wire.get (α := Bool) bs
     let (repo, bs) ← Wire.get (α := String) bs
     let (number, bs) ← Wire.get (α := Int64) bs
     let (task, bs) ← Wire.get (α := String) bs
@@ -149,7 +150,7 @@ instance : Wire PullRequest where
     let (conflictRead, bs) ← Wire.get (α := String) bs
     let (conflictingHead, bs) ← Wire.get (α := String) bs
     let (decision, bs) ← Wire.get (α := ReviewDecision) bs
-    pure (⟨state, head, repo, number, task, branch, mergedIntoIssueBase, workingCopy, mergeForward,
+    pure (⟨state, head, draft, repo, number, task, branch, mergedIntoIssueBase, workingCopy, mergeForward,
       pushes, mergeState, mergeability, headChecks, checks, reviewRequests, reviewRequestsRead,
       nullMergeableReads, nullMergeableSince, stateReadAt, evidenceReadAt, conflictRead,
       conflictingHead, decision⟩, bs)
@@ -871,16 +872,16 @@ instance : Mark ReviewDecision where
     Mark.mark (p + 7) x.toldHead, Mark.mark (p + 8) x.toldState, Mark.mark (p + 9) x.told⟩
 
 instance : Mark PullRequest where
-  mark p x := ⟨Mark.mark (p + 1) x.state, Mark.mark (p + 2) x.head, Mark.mark (p + 3) x.repo,
-    Mark.mark (p + 4) x.number, Mark.mark (p + 5) x.task, Mark.mark (p + 6) x.branch,
-    Mark.mark (p + 7) x.mergedIntoIssueBase, Mark.mark (p + 8) x.workingCopy,
-    Mark.mark (p + 9) x.mergeForward, Mark.mark (p + 10) x.pushes, Mark.mark (p + 11) x.mergeState,
-    Mark.mark (p + 12) x.mergeability, Mark.mark (p + 13) x.headChecks, Mark.mark (p + 14) x.checks,
-    Mark.mark (p + 15) x.reviewRequests, Mark.mark (p + 16) x.reviewRequestsRead,
-    Mark.mark (p + 17) x.nullMergeableReads, Mark.mark (p + 18) x.nullMergeableSince,
-    Mark.mark (p + 19) x.stateReadAt, Mark.mark (p + 20) x.evidenceReadAt,
-    Mark.mark (p + 21) x.conflictRead, Mark.mark (p + 22) x.conflictingHead,
-    Mark.mark (p + 23) x.decision⟩
+  mark p x := ⟨Mark.mark (p + 1) x.state, Mark.mark (p + 2) x.head, Mark.mark (p + 3) x.draft,
+    Mark.mark (p + 4) x.repo, Mark.mark (p + 5) x.number, Mark.mark (p + 6) x.task, Mark.mark (p + 7) x.branch,
+    Mark.mark (p + 8) x.mergedIntoIssueBase, Mark.mark (p + 9) x.workingCopy,
+    Mark.mark (p + 10) x.mergeForward, Mark.mark (p + 11) x.pushes, Mark.mark (p + 12) x.mergeState,
+    Mark.mark (p + 13) x.mergeability, Mark.mark (p + 14) x.headChecks, Mark.mark (p + 15) x.checks,
+    Mark.mark (p + 16) x.reviewRequests, Mark.mark (p + 17) x.reviewRequestsRead,
+    Mark.mark (p + 18) x.nullMergeableReads, Mark.mark (p + 19) x.nullMergeableSince,
+    Mark.mark (p + 20) x.stateReadAt, Mark.mark (p + 21) x.evidenceReadAt,
+    Mark.mark (p + 22) x.conflictRead, Mark.mark (p + 23) x.conflictingHead,
+    Mark.mark (p + 24) x.decision⟩
 
 instance : Mark ChildrenWait where
   mark p x := ⟨Mark.mark (p + 1) x.owner, Mark.mark (p + 2) x.start, Mark.mark (p + 3) x.reason,
