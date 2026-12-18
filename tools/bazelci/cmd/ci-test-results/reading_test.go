@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -536,6 +537,9 @@ func TestReadingRefusesMergeInventoryBelowItsGraphQLFloor(t *testing.T) {
 		{"reserve crossed", "373", 0, "floor of 374", "2"},
 		{"budget available", "390", 0, "", "3"},
 		{"reading limit during inventory", "block", 3 * time.Second, "time limit", "1"},
+		// The limit's stop is still waiting for the call when the caller's context ends: the reading
+		// still names its own limit, which ended the page first.
+		{"caller context ends during the limit stop", "late", 3 * time.Second, "time limit", "1"},
 		{"failed first half of a split slice", "split", 0, "gh api graphql", "2"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -573,10 +577,17 @@ elif [ "$2" = graphql ]; then
   if [ -f "$WINDOW_PAGES" ]; then page=$(cat "$WINDOW_PAGES"); fi
   page=$((page + 1))
   printf %s "$page" > "$WINDOW_PAGES"
-  if [ "$WINDOW_REMAINING" = block ]; then
+  if [ "$WINDOW_REMAINING" = block ] || [ "$WINDOW_REMAINING" = late ]; then
     # A child of the call, as legion gh's helpers are, blocked on a FIFO nothing writes.
     cat "$WINDOW_FIFO" >/dev/null 2>&1 &
     printf %s "$!" > "$WINDOW_CALL_CHILD"
+    if [ "$WINDOW_REMAINING" = late ]; then
+      # The stop's SIGTERM says so on one FIFO, and the call exits only once the test has ended the
+      # caller's context and opened the other. The trap is set after the fork: a child forked under
+      # it could take the SIGTERM into a copy of the trap, which would answer the test in the
+      # call's place and leave the call's own trap waiting on a FIFO nobody reads.
+      trap 'printf x > "$WINDOW_TERMED"; cat "$WINDOW_RELEASE" >/dev/null; exit 1' TERM
+    fi
     wait
     exit 1
   fi
@@ -602,9 +613,12 @@ fi
 				}
 			}
 			pages, fifo, child := filepath.Join(root, "pages"), filepath.Join(root, "inventory.fifo"), filepath.Join(root, "call-child.pid")
-			// Nothing ever writes the FIFO, so a blocked page ends only when its context is cancelled.
-			if err := syscall.Mkfifo(fifo, 0o600); err != nil {
-				t.Fatal(err)
+			termed, release := filepath.Join(root, "termed.fifo"), filepath.Join(root, "release.fifo")
+			// Nothing ever writes the first FIFO, so a blocked page ends only when its context is cancelled.
+			for _, name := range []string{fifo, termed, release} {
+				if err := syscall.Mkfifo(name, 0o600); err != nil {
+					t.Fatal(err)
+				}
 			}
 			t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 			t.Setenv("GITHUB_WORKSPACE", root)
@@ -612,15 +626,44 @@ fi
 			t.Setenv("WINDOW_REMAINING", c.remaining)
 			t.Setenv("WINDOW_FIFO", fifo)
 			t.Setenv("WINDOW_CALL_CHILD", child)
+			t.Setenv("WINDOW_TERMED", termed)
+			t.Setenv("WINDOW_RELEASE", release)
 			m := &proofManifest{Profile: "ci-reading-v18", Reading: &readingInput{End: "2026-12-02T00:00:00Z", Days: 1}}
 			r := &invocation{output: output}
-			// The backstop ends a page the reading limit fails to cancel.
-			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			// The backstop ends a page the reading limit never cancels. Which context ended the reading
+			// is the cause its error names, not the time it took: a loaded machine slows the stop.
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 			defer cancel()
+			released := make(chan struct{})
+			go func() {
+				defer close(released)
+				if c.remaining != "late" {
+					return
+				}
+				// Opening the first FIFO waits for the call's SIGTERM trap, which this reads to its end
+				// so the trap's write meets a reader; opening the second waits for the trap to read
+				// it, and its close lets the call exit.
+				if f, err := os.OpenFile(termed, os.O_RDONLY, 0); err == nil {
+					_, _ = io.Copy(io.Discard, f)
+					f.Close()
+				}
+				cancel()
+				if f, err := os.OpenFile(release, os.O_WRONLY, 0); err == nil {
+					f.Close()
+				}
+			}()
 			status, err := runReading(ctx, "proof", m, "", "", scratch, readingOptions{limit: c.limit}, r)
-			if ctx.Err() != nil {
-				t.Errorf("the 10-second backstop, not the reading's own limit, ended the reading: %v", err)
+			// A reading that never sent the trap its SIGTERM leaves the goroutine waiting on a FIFO:
+			// these opens never wait, and stand in for the trap.
+			for _, end := range []struct {
+				name string
+				flag int
+			}{{termed, os.O_RDWR}, {release, os.O_RDONLY | syscall.O_NONBLOCK}} {
+				if f, err := os.OpenFile(end.name, end.flag, 0); err == nil {
+					defer f.Close()
+				}
 			}
+			<-released
 			summary := filepath.Join(output, "reading.json")
 			report := filepath.Join(output, "report.txt")
 			if c.want != "" {
@@ -645,7 +688,7 @@ fi
 			if content, err := os.ReadFile(pages); err != nil || string(content) != c.pages {
 				t.Errorf("merge inventory requested %q pages, %v; want %s", content, err, c.pages)
 			}
-			if c.remaining == "block" {
+			if c.remaining == "block" || c.remaining == "late" {
 				raw, err := os.ReadFile(child)
 				if err != nil {
 					t.Fatal(err)
@@ -660,6 +703,96 @@ fi
 				}
 			}
 		})
+	}
+}
+
+// lazyReaperEnv runs this test as the helper of TestStopGroupLeavesAGroupOfZombiesToTheirReaper:
+// it names the directory the helper writes its group's leader and child pids in.
+const lazyReaperEnv = "CI_TEST_RESULTS_LAZY_REAPER"
+
+// prSetChildSubreaper is prctl's PR_SET_CHILD_SUBREAPER (linux/prctl.h).
+const prSetChildSubreaper = 36
+
+// A stopped group whose every member has exited is stopped, even while the members wait for a
+// reaper outside the reading: an orphaned member's parent is then the nearest subreaper, such as
+// systemd --user, and a loaded one reaps it seconds later. The helper here is that reaper, and it
+// never reaps.
+func TestStopGroupLeavesAGroupOfZombiesToTheirReaper(t *testing.T) {
+	if dir := os.Getenv(lazyReaperEnv); dir != "" {
+		if _, _, errno := syscall.RawSyscall(syscall.SYS_PRCTL, prSetChildSubreaper, 1, 0); errno != 0 {
+			t.Fatalf("prctl(PR_SET_CHILD_SUBREAPER): %v", errno)
+		}
+		// A call and its child, as a merge-inventory page and a legion gh helper: the child
+		// blocks on a FIFO nothing writes, and the stop's SIGTERM ends both.
+		cmd := exec.Command("/bin/sh", "-c", `cat "$1" >/dev/null 2>&1 & printf %s "$!" > "$2"; wait`, "sh",
+			filepath.Join(dir, "child.fifo"), filepath.Join(dir, "child.pid.part"))
+		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+		if err := cmd.Start(); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "leader.pid"), []byte(strconv.Itoa(cmd.Process.Pid)), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		// This process reaps nothing: neither the call it started nor the child the call's exit
+		// hands it. The test kills it.
+		time.Sleep(10 * time.Minute)
+		return
+	}
+	// Not parallel: the helper is a process of this test's own binary.
+	dir := t.TempDir()
+	if err := syscall.Mkfifo(filepath.Join(dir, "child.fifo"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	helper := exec.Command(os.Args[0], "-test.run=^TestStopGroupLeavesAGroupOfZombiesToTheirReaper$")
+	// Under Bazel, TESTBRIDGE_TEST_ONLY (--test_filter) would replace the helper's -test.run, and
+	// rules_go would run the helper as a child of a wrapper that writes XML_OUTPUT_FILE, the
+	// outer test's report; GO_TEST_WRAP=0 runs the helper itself.
+	helper.Env = []string{lazyReaperEnv + "=" + dir, "GO_TEST_WRAP=0"}
+	for _, kv := range os.Environ() {
+		if !strings.HasPrefix(kv, "TESTBRIDGE_TEST_ONLY=") && !strings.HasPrefix(kv, "XML_OUTPUT_FILE=") && !strings.HasPrefix(kv, "GO_TEST_WRAP=") {
+			helper.Env = append(helper.Env, kv)
+		}
+	}
+	if err := helper.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		// Its exit hands the zombies to a reaper that reaps.
+		_ = helper.Process.Kill()
+		_ = helper.Wait()
+	})
+	var leader, child int
+	for start := time.Now(); leader == 0 || child == 0; time.Sleep(20 * time.Millisecond) {
+		if time.Since(start) > time.Minute {
+			t.Fatalf("the helper wrote no leader and child pid in a minute")
+		}
+		if raw, err := os.ReadFile(filepath.Join(dir, "leader.pid")); err == nil {
+			leader, _ = strconv.Atoi(string(raw))
+		}
+		// The shell writes the child's pid after it starts the child, so a file there names it whole
+		// once the write has ended: the read takes it only when the shell has gone on to wait.
+		if raw, err := os.ReadFile(filepath.Join(dir, "child.pid.part")); err == nil && len(raw) > 0 {
+			child, _ = strconv.Atoi(string(raw))
+		}
+	}
+	stopped := make(chan error, 1)
+	go func() { stopped <- stopGroup(leader) }()
+	select {
+	case err := <-stopped:
+		if err != nil {
+			t.Errorf("stopGroup = %v, want the SIGTERM's nil", err)
+		}
+	case <-time.After(readingStopGrace / 2):
+		t.Fatalf("stopGroup still waits %v after its SIGTERM, for a group whose members have exited: it waits for their reaper, not for them", readingStopGrace/2)
+	}
+	// The control: the group is still there, held as zombies, so the stop did not wait for a reap.
+	if errors.Is(syscall.Kill(-leader, 0), syscall.ESRCH) {
+		t.Fatalf("group %d is gone, so this row's reaper reaped it and the row proves nothing", leader)
+	}
+	for _, pid := range []int{leader, child} {
+		if processLive(t, pid) {
+			t.Errorf("process %d of the stopped group still runs", pid)
+		}
 	}
 }
 
