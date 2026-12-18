@@ -70,8 +70,8 @@ def _invoke(callback, *, model, deployment, timeout_ms, clock):
         try:
             _http(receipt, error.code)
         except RunRefused:
-            # urllib raises for any status http.client accepts (100 to 999); one outside the
-            # status range is recorded as no status, and the search keeps its fused order.
+            # An HTTPError can carry any status http.client accepts (100 to 999); one outside
+            # 100 to 599 is recorded as no status, so the run goes on.
             _http(receipt, None)
         error.close()
     except Exception as error:

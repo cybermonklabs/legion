@@ -304,8 +304,8 @@ class CandidateMeasurementTest(unittest.TestCase):
             (urllib.error.HTTPError(f"https://example.invalid/{private}", 503, private,
                                     {"Authorization": private}, io.BytesIO(private.encode())),
              "http_error", 503, 125),
-            # urllib raises for any status http.client accepts, up to 999: one outside 100 to 599
-            # is recorded as no status, and the hook still keeps the fused order.
+            # An HTTPError can carry any status http.client accepts, up to 999: one outside 100 to
+            # 599 is recorded as no status, and the capture still answers.
             (urllib.error.HTTPError(f"https://example.invalid/{private}", 999, private,
                                     {"Authorization": private}, io.BytesIO(private.encode())),
              "http_error", None, 125),
