@@ -11,8 +11,13 @@ _PACKAGE = glob(
 
 # What scripts/verify-build.sh and the scripts/build.ts it runs read: every file the published
 # plugin is built from, and
-# .github/scripts/release-push.sh, whose check-built it runs.
+# .github/scripts/release-push.sh, whose check-built it runs. The install's inputs too
+# (//:bun_install_inputs), not only its key: tests/build-inputs.test.ts probes the root manifest,
+# bun.lock, the patches and the manifest of each workspace package a bundle reads, and the packs
+# (`bun pm pack`, tests/pack-check.sh and the packed-plugin tests) resolve each `workspace:`
+# dependency through the manifest of the package it names.
 _BUILD_DATA = _PACKAGE + [
+    "//:bun_install_inputs",
     "//:reads_claude_envoy_build",
     "//.github/scripts:reads_claude_envoy_build",
     "//packages/contracts:daemon_api_fixtures",
@@ -116,9 +121,8 @@ _ALONE = [
 # targets reserve all four CPUs (cpu:4), so Bazel runs neither beside another test on a leg's
 # four-CPU runner.
 # tests/build-inputs.test.ts holds the bundles' reads to paths inside the repository's root: the
-# store is inside the copy (store_in_copy), as in bun_test_build_inputs below, and it probes the
-# install's inputs, which the target holds (//:bun_install_inputs). The runner's Docker daemon is
-# outside the sandbox's mounts, so the target runs outside it.
+# store is inside the copy (store_in_copy), as in bun_test_build_inputs below. The runner's Docker
+# daemon is outside the sandbox's mounts, so the target runs outside it.
 # Every Bun test target of this package fails a run that leaves anything in its TMPDIR
 # (tmpdir_left_empty): a row whose write lands after it removed its directory, or that never
 # removes it, fails where it is, rather than passing while the runner deletes what it left.
@@ -130,7 +134,7 @@ bun_test(
         exclude = _ALONE,
     ),
     before = _SAME_TEST_SCRIPT + _BUILT,
-    data = _TEST_DATA + _ALONE + ["//:bun_install_inputs"],
+    data = _TEST_DATA + _ALONE,
     env = {"LEGION_E2E": "1"},
     script = "test:main",
     store_in_copy = True,
@@ -187,17 +191,12 @@ bun_test(
 # @legion/test-fixtures/version-control-tools gives (packages/test-fixtures' sources are data). The
 # test refuses a read outside the repository's root, and the packages the bundles read are in the
 # install's store, so the store is inside the copy (store_in_copy). Where the sandbox's mounts
-# refuse the store's hard links, the runner copies the store. The check probes the root manifest,
-# bun.lock, the patches and the manifest of each workspace package a bundle reads, so it holds the
-# install's inputs (//:bun_install_inputs), not only its key.
+# refuse the store's hard links, the runner copies the store.
 bun_test(
     name = "bun_test_build_inputs",
     srcs = ["tests/build-inputs.test.ts"],
     bun_args = ["tests/build-inputs.test.ts"],
-    data = _BUILD_DATA + [
-        "//:bun_install_inputs",
-        "//packages/test-fixtures:srcs",
-    ],
+    data = _BUILD_DATA + ["//packages/test-fixtures:srcs"],
     script = None,
     store_in_copy = True,
     tmpdir_left_empty = True,

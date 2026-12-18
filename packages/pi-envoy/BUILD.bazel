@@ -20,6 +20,12 @@ _PACK_DATA = _PACKAGE + [
     "//skills:tree",
 ]
 
+# What a target that packs the plugin reads beside _PACK_DATA: `bun pm pack` (scripts/pack-check.sh,
+# and scripts/e2e/lib/pack-plugin.sh, which scripts/prepack.test.ts runs) resolves each
+# `workspace:` dependency through the manifests of the install's workspaces, which the install's key
+# does not put in the copy.
+_PACKS = ["//:bun_install_inputs"]
+
 # Inputs shared by the package's tests and typecheck: the pack's inputs, the test helpers of
 # pi-shared and envoy-client, contracts' fixtures, the script the prepack test packs with, and
 # the daemon's prompts.
@@ -83,7 +89,7 @@ bun_test(
         exclude = _ANSWERS_OMP + _DELIVERY_OMP,
     ),
     before = _SAME_TEST_SCRIPT + GEN_API,
-    data = _SUITE_DATA + _ANSWERS_OMP + _DELIVERY_OMP,
+    data = _SUITE_DATA + _ANSWERS_OMP + _DELIVERY_OMP + _PACKS,
     env = {"LEGION_E2E": "1"},
     env_inherit = ["LEGION_TEST_OMP"],
     script = "test:main",
@@ -145,7 +151,7 @@ bun_script_test(
         "bash",
         "scripts/pack-check.sh",
     ],
-    data = _PACK_DATA,
+    data = _PACK_DATA + _PACKS,
     tags = ["x86_64"],
 )
 

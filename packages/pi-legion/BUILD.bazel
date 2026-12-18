@@ -27,6 +27,12 @@ _PACK_DATA = _PACKAGE + [
     "//skills:tree",
 ]
 
+# What a target that packs the plugin reads beside _PACK_DATA: `bun pm pack` (scripts/pack-check.sh,
+# and scripts/e2e/lib/pack-plugin.sh, which scripts/prepack.test.ts runs) resolves each
+# `workspace:` dependency through the manifests of the install's workspaces, which the install's key
+# does not put in the copy.
+_PACKS = ["//:bun_install_inputs"]
+
 # What the skills' guard reads beside the skills: the daemon's prompts, whose skill:// links it resolves.
 _GUARD_DATA = [
     "//packages/daemon/internal/prompts:markdown",
@@ -317,7 +323,7 @@ bun_test(
     srcs = _PLUGIN_TESTS,
     before = _LANES_BEFORE + "\n",
     bun_args = ["--update-timings"],
-    data = _PLUGIN_DATA,
+    data = _PLUGIN_DATA + _PACKS,
     deadline = 1800,
     git_index = True,
     output_files = ["test-timings.json"],
@@ -507,7 +513,7 @@ bun_script_test(
         "bash",
         "scripts/pack-check.sh",
     ],
-    data = _PACK_DATA,
+    data = _PACK_DATA + _PACKS,
 )
 
 # The sources pi-shared's daemon-client.test.ts walks, holding the daemon answer reads to the
