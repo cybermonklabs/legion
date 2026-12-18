@@ -191,16 +191,18 @@ func coverageResumeCases() []coverageResumeCase {
 		{"sidechain candidate", []string{"Q", "A", "LOST", "REPAIRED", "LATER", "SEND"}},
 		{"missing child time", nil},
 		{"unreadable child time", nil},
+		{"leaf with no time", nil},
 		{"missing candidate time", []string{"Q", "A", "LOST", "LATER", "SEND"}},
 		{"unreadable candidate time", []string{"Q", "A", "LOST", "LATER", "SEND"}},
 		{"parent with no time", []string{"Q", "A", "LOST", "REPAIRED", "SEND"}},
 		{"already walked parent", []string{"Q", "A", "LOST", "REPAIRED", "LATER", "SEND"}},
 		{"no checkpoint", []string{"Q", "A", "LOST", "REPAIRED", "SEND"}},
 		{"latest descendant", []string{"Q", "A", "LOST", "REPAIRED", "SEND"}},
-		{"unreadable descendant time", []string{"Q", "A", "LOST", "SEND"}},
+		{"unreadable descendant time", nil},
+		{"unreadable time off the chain", []string{"Q", "A", "LOST", "REPAIRED", "SEND"}},
 		{"checkpoint descent", []string{"Q", "A", "LOST", "REPAIRED", "SEND"}},
 		{"explicit checkpoint", []string{"Q", "A", "SEND"}},
-		{"withdrawn checkpoint", []string{"Q", "A", "LOST", "REPAIRED", "SEND"}},
+		{"withdrawn checkpoint", []string{"SEND"}},
 		{"Legion leaf", []string{"Q", "A", "LOST", "REPAIRED", "LATER", "SEND"}},
 		{"Legion gap", []string{"Q", "A", "LOST", "REPAIRED", "LATER", "SEND"}},
 	}
@@ -281,6 +283,10 @@ func coverageResumeTranscript(run *coverageRun, name, prefix string) string {
 		delete(later, "timestamp")
 	case "unreadable child time":
 		later["timestamp"] = "not-a-time"
+	case "leaf with no time":
+		later["parentUuid"] = ids["A"]
+		delete(later, "timestamp")
+		rows = []map[string]any{q, a, later, checkpoint}
 	case "missing candidate time":
 		delete(repaired, "timestamp")
 	case "unreadable candidate time":
@@ -299,6 +305,10 @@ func coverageResumeTranscript(run *coverageRun, name, prefix string) string {
 	case "unreadable descendant time":
 		repaired["timestamp"] = "not-a-time"
 		rows = []map[string]any{q, lost, repaired, a}
+	case "unreadable time off the chain":
+		tie := row("TIE", "A", "assistant", 0)
+		tie["timestamp"] = "not-a-time"
+		rows = []map[string]any{q, a, tie, lost, repaired}
 	case "checkpoint descent":
 		checkpoint["leafUuid"] = ids["A"]
 	case "explicit checkpoint":
@@ -346,7 +356,8 @@ func coverageResume(name, prefix string) coverageCase {
 }
 
 // coverageUnresumable resumes the named transcript and delivers one Send, which Claude Code must
-// exit before taking, with no request carrying it reaching the provider.
+// exit before taking, with no request carrying it reaching the provider. Where Claude Code takes
+// the Send instead, the failure names the markers of the conversation it resumed.
 func coverageUnresumable(t *testing.T, binary string, ca *coverageCA, name string) {
 	t.Helper()
 	prefix := coverageMarker(t, "RESUME") + "_"
@@ -361,7 +372,18 @@ func coverageUnresumable(t *testing.T, binary string, ca *coverageCA, name strin
 		t.Fatalf("the inbox did not answer the Send: %v", err)
 	}
 	var answer InboxAnswer
-	if err := json.Unmarshal(line, &answer); err != nil || answer.ID != id || answer.OK || answer.Error != errClaudeExited.Error() {
+	ours := json.Unmarshal(line, &answer) == nil && answer.ID == id
+	if ours && answer.OK {
+		run.waitWithin("the turn of the Send to end", deadlineWait(t), func() bool {
+			run.mu.Lock()
+			defer run.mu.Unlock()
+			return run.inFlight == 0 && time.Since(run.last) > 3*time.Second &&
+				slices.ContainsFunc(run.requests, func(req *coverageRequest) bool { return strings.Contains(req.text, prefix+"SEND") })
+		})
+		run.end()
+		t.Fatalf("Claude Code took the Send and resumed markers %q; want its exit before it took the Send", coverageMarkers(t, run, prefix, name))
+	}
+	if !ours || answer.Error != errClaudeExited.Error() {
 		t.Fatalf("the inbox answered %s; want Claude Code's exit before it took the Send", line)
 	}
 	run.end()
@@ -380,6 +402,13 @@ func coverageResumedRequest(t *testing.T, binary string, ca *coverageCA, name st
 	run := startCoverageRun(t, binary, ca, coverageResume(name, prefix))
 	run.send(prefix + "SEND")
 	run.end()
+	return coverageMarkers(t, run, prefix, name)
+}
+
+// coverageMarkers is the markers, less prefix, of the resumed request that carries the Send of
+// run, which has ended, in the order its messages hold them.
+func coverageMarkers(t *testing.T, run *coverageRun, prefix, name string) []string {
+	t.Helper()
 	run.mu.Lock()
 	requests := slices.Clone(run.requests)
 	run.mu.Unlock()

@@ -490,14 +490,30 @@ func (c *claudeResume) held(uuid string) (int, bool) {
 	return i, ok
 }
 
-// leaf is the row Claude Code resumes from, as its loader chooses it (kr in 2.1.310, es in 2.1.311):
-// the last last-prompt row's leafUuid, moved on to the file's last main row where that row's
-// parents reach it, unless the last-prompt row is explicit and no main row follows it; with no
-// last-prompt row, the file's last main row, moved on to the newest main row whose parents reach
-// it; then the nearest user or assistant row at or above that. It is "" where a withdrawn
-// checkpoint ends the file, where the climb finds no such row, and where the walk from that row
-// holds nothing (walk).
-func (c *claudeResume) leaf() string {
+// resumeOutcome is what Claude Code 2.1.310 and 2.1.311 do with a transcript they resume.
+type resumeOutcome int
+
+const (
+	// resumesRows is a resume of the conversation that ends at the leaf.
+	resumesRows resumeOutcome = iota
+	// resumesEmpty is a resume of no earlier row: Claude Code takes the next Send in a fresh
+	// conversation, as after a person's own clear.
+	resumesEmpty
+	// resumeExits is no resume at all: Claude Code finds no conversation and exits before it takes
+	// the next Send.
+	resumeExits
+)
+
+// leaf is the row Claude Code resumes from, as its loader chooses it (kr in 2.1.310, es in 2.1.311),
+// and what it does with the transcript: the last last-prompt row's leafUuid, moved on to the file's
+// last main row where that row's parents reach it, unless the last-prompt row is explicit and no
+// main row follows it; with no last-prompt row, the file's last main row, moved on to the newest
+// main row whose parents reach it; then the nearest user or assistant row at or above that. Where
+// the last last-prompt row is explicit and names no row, and no main row follows it, Claude Code
+// resumes no earlier row (resumesEmpty); where the walk from the leaf must step back from a row
+// whose time does not parse (walk), it exits (resumeExits). The leaf is "" in both, and where the
+// climb finds no user or assistant row, which leaves a repair to name the leaf itself.
+func (c *claudeResume) leaf() (string, resumeOutcome) {
 	var last, newest, checkpoint string
 	var newestMs int64
 	var named, explicit, withdrawn bool
@@ -528,7 +544,7 @@ func (c *claudeResume) leaf() string {
 	}
 	prompts(len(c.rows))
 	if withdrawn {
-		return ""
+		return "", resumesEmpty
 	}
 	from := last
 	if !named && from != "" && newest != "" && newest != from {
@@ -544,17 +560,17 @@ func (c *claudeResume) leaf() string {
 	for i, ok := c.held(from); ok; i, ok = c.held(c.rows[i].parent()) {
 		r := c.rows[i]
 		if seen[r.UUID] {
-			return ""
+			return "", resumesRows
 		}
 		seen[r.UUID] = true
 		if r.Type == "user" || r.Type == "assistant" {
 			if c.walk(r.UUID) == nil {
-				return ""
+				return "", resumeExits
 			}
-			return r.UUID
+			return r.UUID, resumesRows
 		}
 	}
-	return ""
+	return "", resumesRows
 }
 
 // reaches is whether the parents of from, from itself first, reach to.

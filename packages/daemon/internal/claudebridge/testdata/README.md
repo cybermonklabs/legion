@@ -8,7 +8,8 @@ With that variable unset, the test is skipped.
 It reads no file of this directory; it is described here because its whole harness lives in the package.
 
 `TestALegionResumeKeepsTheRowsClaudeCodesLoaderWalks` uses the same native launch, bridge and capture to read the next model request after resuming hand-written transcripts.
-Its literal expectations cover the inclusive 0 and 5000 ms fallback edges, 5001 ms and future candidates, file-order ties both ways, sidechains, missing and unreadable times, a parent with no time on the chain, an already-walked parent, no checkpoint, the latest descendant of the last row, checkpoint descent, explicit checkpoints, a withdrawn explicit checkpoint at the file's end, no checkpoint with a row whose time does not parse among the descendants of the last row, and Legion gap and leaf rows.
+Its literal expectations cover the inclusive 0 and 5000 ms fallback edges, 5001 ms and future candidates, file-order ties both ways, sidechains, missing and unreadable times, a leaf with no time whose parent the file holds, a parent with no time on the chain, an already-walked parent, no checkpoint, the latest descendant of the last row, checkpoint descent, explicit checkpoints, a withdrawn explicit checkpoint at the file's end, no checkpoint with a row whose time does not parse among the descendants of the last row or off its chain, and Legion gap and leaf rows.
+A case that expects Claude Code's exit fails, where Claude Code takes the Send instead, naming the markers of the conversation it resumed.
 Each case compares every conversation marker once, in order, in the request's messages.
 The gap-row case also requires the raw request to omit the gap sentence and label, and the request's messages to omit `"legion"`.
 `TestTheResumeCoverageRejectsAParentOnlyLoader` runs a stand-in binary through that same bridge and capture.

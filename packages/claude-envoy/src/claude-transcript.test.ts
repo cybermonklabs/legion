@@ -868,12 +868,16 @@ async function resumedRows(rows: readonly Record<string, unknown>[]): Promise<st
 // parent into Go (claudeResume in packages/daemon/internal/claudebridge/repair.go), and its
 // TestClaudeResumeReadsTheContractsFixture reads the same transcripts: a change to either copy's
 // rules that the other does not follow is red on the side that did not move. The view draws the
-// chain's user and assistant rows, and nothing for a gap row, so what it draws ends at the leaf;
-// where Claude Code resumes nothing, the fixture's leaf is null and the view draws nothing.
-for (const { chain, leaf, name, rows } of resumeFixture.cases) {
+// chain's user and assistant rows, and nothing for a gap row, so what it draws ends at the leaf.
+// It draws nothing where Claude Code resumes no earlier row or exits: only the bridge's repair
+// tells those two apart.
+for (const { chain, leaf, name, outcome, rows } of resumeFixture.cases) {
   test(`the view draws the conversation Claude Code resumes from contracts' fixtures/claude-resume-leaf.json: ${name}`, async () => {
     const types = new Map(rows.map((row) => [row.uuid, row.type]))
-    const drawn = chain.filter((uuid) => ["user", "assistant"].includes(types.get(uuid) ?? ""))
+    const drawn =
+      outcome === "resumes"
+        ? chain.filter((uuid) => ["user", "assistant"].includes(types.get(uuid) ?? ""))
+        : []
     expect(drawn.at(-1)).toBe(leaf ?? undefined)
     expect(await resumedRows(rows)).toEqual(drawn)
   })

@@ -19,10 +19,12 @@ func TestClaudeResumeReadsTheContractsFixture(t *testing.T) {
 			Name       string            `json:"name"`
 			MeasuredOn []string          `json:"measured_on"`
 			Rows       []json.RawMessage `json:"rows"`
+			Outcome    string            `json:"outcome"`
 			Leaf       string            `json:"leaf"`
 			Chain      []string          `json:"chain"`
 		} `json:"cases"`
 	}
+	outcomes := map[resumeOutcome]string{resumesRows: "resumes", resumesEmpty: "empty", resumeExits: "exits"}
 	readContractsFixture(t, "claude-resume-leaf.json", &fixture)
 	if fixture.StepMs != claudeResumeStep {
 		t.Fatalf("claude-resume-leaf.json's step_ms is %d, but claudeResumeStep is %d", fixture.StepMs, claudeResumeStep)
@@ -43,11 +45,11 @@ func TestClaudeResumeReadsTheContractsFixture(t *testing.T) {
 				lines.WriteByte('\n')
 			}
 			resume := resumeOf(t, lines.String())
-			leaf := resume.leaf()
+			leaf, outcome := resume.leaf()
 			chain := resume.walk(leaf)
 			slices.Reverse(chain)
-			if leaf != c.Leaf || !slices.Equal(chain, c.Chain) {
-				t.Fatalf("the bridge resumes from %q holding %q, want %q holding %q", leaf, chain, c.Leaf, c.Chain)
+			if outcomes[outcome] != c.Outcome || leaf != c.Leaf || !slices.Equal(chain, c.Chain) {
+				t.Fatalf("the bridge %s from %q holding %q, want %s from %q holding %q", outcomes[outcome], leaf, chain, c.Outcome, c.Leaf, c.Chain)
 			}
 		})
 	}

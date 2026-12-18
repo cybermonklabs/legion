@@ -259,6 +259,57 @@ func TestTheStartWritesALastPromptRowOnlyWhereClaudeCodeWouldResumeBeforeTheLate
 	}
 }
 
+// claudeWithdrawn is the last-prompt row Claude Code writes that names no row, explicitly: where it
+// ends the file, Claude Code takes the next Send in a fresh conversation, as after a person's clear.
+const claudeWithdrawn = `{"type":"last-prompt","leafUuid":null,"explicit":true,"sessionId":"` + sessionID + `"}` + "\n"
+
+// Where Claude Code's resume of the restored file holds no conversation, the start writes the turn
+// back and leaves that as it is. A file that ends with Claude Code's last-prompt row naming no row
+// starts a fresh conversation, as after a person's own clear: the start writes no gap row and no
+// last-prompt row naming a row, and after the turn, whose rows would end that clear, Legion's
+// last-prompt row naming none. A file whose resume exits, as where the later Send's row names a
+// missing parent and has no time to step back from, gets no row a resume reads: no gap row and no
+// last-prompt row.
+func TestTheStartLeavesAResumeThatHoldsNoConversation(t *testing.T) {
+	for _, row := range []struct {
+		name, restored string
+		restoredRows   int
+		want           resumeOutcome
+	}{
+		{"a fresh conversation", claudeRow(repairParent, "") + claudeWithdrawn, 1, resumesEmpty},
+		{"an exit", claudeRow(repairParent, "") + laterSendRow("") + claudeLastPrompt(laterSend), 2, resumeExits},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			r := lostRig(t, nil, observedSeed(t), func(config string) { writeRestored(t, restoredTranscript(config), row.restored) })
+			startedOn(r)
+			repairedTurn(t, lostRowsAt(t, rigTranscript(r)), row.restoredRows, r.log.String())
+			lines := linesAt(t, rigTranscript(r))
+			if gaps := gapLines(lines); len(gaps) != 0 {
+				t.Fatalf("the start wrote gap rows %+v; the bridge logged:\n%s", gaps, r.log)
+			}
+			leaves := leafLines(lines)
+			switch last := lines[len(lines)-1]; row.want {
+			case resumesEmpty:
+				if len(leaves) != 1 || leaves[0].LeafUUID != "" || !leaves[0].Explicit || last.Type != "last-prompt" || last.Legion == nil {
+					t.Fatalf("the start wrote last-prompt rows %+v, want one of Legion's naming no row, explicitly, as the file's last line; the bridge logged:\n%s", leaves, r.log)
+				}
+			case resumeExits:
+				if len(leaves) != 0 {
+					t.Fatalf("the start wrote last-prompt rows %+v, though Claude Code's resume exits; the bridge logged:\n%s", leaves, r.log)
+				}
+			}
+			data, err := os.ReadFile(rigTranscript(r))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if leaf, got := resumeOf(t, string(data)).leaf(); got != row.want {
+				t.Fatalf("a resume of the repaired file resumes from %q with outcome %d, want %d; the bridge logged:\n%s", leaf, got, row.want, r.log)
+			}
+			requireDone(t, r, dispatchUUID, observedAnswer)
+		})
+	}
+}
+
 // A crash after the start wrote the turn back with its gap row or its last-prompt row, before the
 // repair's record was durable, or within the gap row, leaves the next start to finish the repair
 // from the file: it writes no row the file holds again, writes the gap row cut short whole on a
@@ -442,7 +493,8 @@ func resumeOf(t *testing.T, lines string) *claudeResume {
 // resumedConversation is the user and assistant rows of c's resume, by names, in conversation
 // order: the walk from Claude Code's leaf, reversed.
 func resumedConversation(c *claudeResume, names map[string]string) []string {
-	held := c.walk(c.leaf())
+	leaf, _ := c.leaf()
+	held := c.walk(leaf)
 	var rows []string
 	for i := len(held) - 1; i >= 0; i-- {
 		if r := c.rows[c.at[held[i]]]; r.Type == "user" || r.Type == "assistant" {
@@ -498,7 +550,7 @@ func TestTheResumeRuleHoldsTheConversationClaudeCodeResumed(t *testing.T) {
 // gives REPAIRED, and the newest row whose resume holds the repaired rows is the later Send.
 func TestTheLeafRuleGivesTheRowClaudeCodeResumedFromBehindAStaleLastPromptRow(t *testing.T) {
 	c := resumeOf(t, probeHead(t)+probeLastPrompt(probeAnswer, false, false)+probeLaterAt(t, 9900)+probeLostTurn(t))
-	if got := c.leaf(); got != probeRepaired {
+	if got, _ := c.leaf(); got != probeRepaired {
 		t.Fatalf("the leaf rule resumes from %s, want REPAIRED %s, the row Claude Code resumed from", cmpOr(probeNames[got], got), probeRepaired)
 	}
 	if got := c.rightLeaf(map[string]bool{probeLost: true, probeRepaired: true}); got != probeLater {

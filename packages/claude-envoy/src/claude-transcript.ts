@@ -147,6 +147,9 @@ interface Checkpoint {
   /** That row is explicit, or repeats an explicit row's leaf, and no row of the timeline came
    *  after it. */
   readonly explicit: boolean
+  /** The last `last-prompt` row that names a row or is explicit is an explicit one naming none,
+   *  and no row of the timeline came after it. */
+  readonly withdrawn: boolean
 }
 
 /** A fold of each line `describe` reads into what the index keeps beside its rows (`refreshIndex`):
@@ -792,7 +795,7 @@ function describeNativeRow(
 /** Reads one line into the checkpoint (`Checkpoint`) as Claude Code's loader does: a row of the
  *  timeline ends an explicit row's hold, and a compaction's boundary drops the checkpoint; a
  *  `last-prompt` row naming a row makes it the checkpoint, and an explicit one naming none drops
- *  it. */
+ *  it and holds until a row of the timeline comes. */
 function readCheckpoint(
   checkpoint: Checkpoint | undefined,
   data: JsonObject,
@@ -800,9 +803,11 @@ function readCheckpoint(
 ): Checkpoint | undefined {
   if (row !== undefined) {
     if (row.compact === true) {
-      return { explicit: false, leaf: undefined, read: checkpoint?.read === true }
+      return { explicit: false, leaf: undefined, read: checkpoint?.read === true, withdrawn: false }
     }
-    return checkpoint?.explicit === true ? { ...checkpoint, explicit: false } : checkpoint
+    return checkpoint?.explicit === true || checkpoint?.withdrawn === true
+      ? { ...checkpoint, explicit: false, withdrawn: false }
+      : checkpoint
   }
   if (data["type"] !== "last-prompt" || !Object.hasOwn(data, "leafUuid")) return checkpoint
   const { explicit, leafUuid } = data
@@ -812,12 +817,18 @@ function readCheckpoint(
         explicit === true || (checkpoint?.explicit === true && checkpoint.leaf === leafUuid),
       leaf: leafUuid,
       read: true,
+      withdrawn: false,
     }
   }
   if (leafUuid === null && explicit === true) {
-    return { explicit: false, leaf: undefined, read: true }
+    return { explicit: false, leaf: undefined, read: true, withdrawn: true }
   }
-  return { explicit: checkpoint?.explicit === true, leaf: checkpoint?.leaf, read: true }
+  return {
+    explicit: checkpoint?.explicit === true,
+    leaf: checkpoint?.leaf,
+    read: true,
+    withdrawn: checkpoint?.withdrawn === true,
+  }
 }
 
 /** Whether parent links from `from` reach the row `to`. */
@@ -891,6 +902,9 @@ function nearestTurn(rows: ReadonlyMap<string, NativeRow>, from: NativeRow): Nat
  * The row the active chain ends at, as Claude Code 2.1.310 and 2.1.311 choose where a resume
  * starts (`kr` inside the loader `GMt` in 2.1.310, `es` inside `RAt` in 2.1.311), for a transcript
  * no compaction relinked:
+ * - none where an explicit `last-prompt` row naming no row ends the file (`Checkpoint`'s
+ *   `withdrawn`): Claude Code then takes the next Send in a fresh conversation, as after a
+ *   person's clear;
  * - the checkpoint (`Checkpoint`'s `leaf`), where it names a row of the timeline, but the file's
  *   last row where parent links from it reach the checkpoint and the checkpoint is not explicit;
  * - with no such row, the file's last row, or where no `last-prompt` row was read and the newest
@@ -905,7 +919,7 @@ function nearestTurn(rows: ReadonlyMap<string, NativeRow>, from: NativeRow): Nat
 function resumedLeaf(native: JsonlIndex<NativeRow>): NativeRow | undefined {
   const { checkpoint, rows } = native
   const last = native.leaf === undefined ? undefined : rows.get(native.leaf)
-  if (last === undefined) return undefined
+  if (last === undefined || checkpoint?.withdrawn === true) return undefined
   const named = checkpoint?.leaf === undefined ? undefined : rows.get(checkpoint.leaf)
   let from: NativeRow
   if (named !== undefined) {
