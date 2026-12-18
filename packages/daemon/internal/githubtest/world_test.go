@@ -414,12 +414,17 @@ func scopeWorld(t testing.TB, ignoreRepositories bool) *World {
 // checkTokenScope sends the token scope rows to w and reports, naming the row, each answer that
 // differs from GitHub's: a token the World did not mint; acme's token for widgets on the captured
 // repository, another owner's private one; that token on widgets, and on the other repositories of
-// acme, which it does not name; and a token naming a repository acme does not hold.
+// acme, which it does not name; acme's token naming no repository, which reaches every repository of
+// acme and none of another owner's; and a token naming a repository acme does not hold.
 func checkTokenScope(t *testing.T, report func(string, ...any), w *World) {
 	t.Helper()
 	widgets, err := w.Token("legion-implement", "acme", false, "widgets")
 	if err != nil {
 		t.Fatalf("the World minted no token of legion-implement on acme for widgets: %v", err)
+	}
+	whole, err := w.Token("legion-implement", "acme", false)
+	if err != nil {
+		t.Fatalf("the World minted no token of legion-implement on acme naming no repository: %v", err)
 	}
 	comment := map[string]string{"body": "a comment"}
 	captured := "/repos/" + worldOwner + "/" + worldRepo
@@ -434,6 +439,8 @@ func checkTokenScope(t *testing.T, report func(string, ...any), w *World) {
 		{"the repository the token names", widgets.Token, http.MethodPost, "/repos/acme/widgets/issues/1/comments", comment, http.StatusCreated, ""},
 		{"a private repository the token does not name", widgets.Token, http.MethodGet, "/repos/acme/gadgets", nil, http.StatusNotFound, "Not Found"},
 		{"a write to a public repository the token does not name", widgets.Token, http.MethodPost, "/repos/acme/tools/issues/1/comments", comment, http.StatusForbidden, "Resource not accessible by integration"},
+		{"a token naming no repository on a private one of its owner", whole.Token, http.MethodGet, "/repos/acme/gadgets", nil, http.StatusOK, ""},
+		{"a token naming no repository on another owner's private one", whole.Token, http.MethodGet, captured, nil, http.StatusNotFound, "Not Found"},
 		{"a read of a public repository the token does not name", widgets.Token, http.MethodGet, "/repos/acme/tools", nil, http.StatusOK, ""},
 	}
 	for _, row := range rows {
