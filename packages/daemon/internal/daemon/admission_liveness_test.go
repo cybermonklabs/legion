@@ -406,12 +406,11 @@ type livenessBoard struct {
 	silent  bool
 	noRoute bool
 	// reads and answers count the reads made and answered; answered is the answer of the read
-	// under way, a context the clock ends at the answer's moment, and forever says that read is
-	// never answered.
+	// under way, a context the clock ends at the answer's moment, or one that never ends for a
+	// read made while the board is silent.
 	reads, answers int
 	inRead         bool
 	answered       context.Context
-	forever        bool
 	// afterStart, where set, runs on the reader's goroutine once the board has taken a read and
 	// let its mutex go, before the reader waits for the answer: a test holds the reader there, as
 	// a loaded machine can.
@@ -461,7 +460,7 @@ func (b *livenessBoard) counts() (reads, answers int) {
 func (b *livenessBoard) holding() bool {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	return b.inRead && (b.forever || b.answered.Err() == nil)
+	return b.inRead && b.answered.Err() == nil
 }
 
 func (b *livenessBoard) DeliveryRank(ctx context.Context, project string, returned, starting, holding, waiting []string) (dispatch.DeliveryRankAnswer, error) {
@@ -473,8 +472,8 @@ func (b *livenessBoard) DeliveryRank(ctx context.Context, project string, return
 		answer, err = dispatch.DeliveryRankAnswer{}, fmt.Errorf("%w: 404 page not found", dispatch.ErrNoDeliveryRankRoute)
 	}
 	latency := b.latency()
-	b.inRead, b.forever, b.answered = true, b.silent, nil
-	if !b.forever {
+	b.inRead, b.answered = true, context.Background()
+	if !b.silent {
 		// Armed under the mutex holding reads, and asked by holding whether its moment has come:
 		// the rig moves the clock as soon as holding says the reader waits, so an answer armed
 		// later, or a moment read apart from its arm, could fall past a move the rig already made,
@@ -492,10 +491,7 @@ func (b *livenessBoard) DeliveryRank(ctx context.Context, project string, return
 	if b.afterStart != nil {
 		b.afterStart(ctx)
 	}
-	if b.forever {
-		<-ctx.Done()
-		return dispatch.DeliveryRankAnswer{}, ctx.Err()
-	}
+	// A silent board's answer never ends, and its Done is nil, so only ctx ends the wait.
 	select {
 	case <-b.answered.Done():
 	case <-ctx.Done():
