@@ -2,6 +2,7 @@
 // named test "a gone session preserves an unresolved or taken-but-unsaved handoff without Retry".
 import { loadEarlier } from "./served-rows-answer";
 import { UNDECIDED_LINE } from "./served-rows-held";
+import { heldReports as heldReportsOf } from "./served-rows-held-kit";
 import type { RowContext } from "./served-rows-run";
 import { NOT_YET_KNOWN, TAKEN_UNSAVED } from "./served-rows-seams";
 import { check, field, PERSON, sleep, token, waitFor } from "./served-rows-stack";
@@ -468,16 +469,20 @@ export async function handoffMainDispatch(ctx: RowContext): Promise<void> {
     120_000,
     200
   ).catch(() => false);
-  const ids = new Set(sends.map((sent) => sent.id));
   const exchanges = proxy?.exchanges ?? [];
   const records = exchanges.filter(
     (exchange) => exchange.method === "POST" && HANDOFF_ROUTE.test(exchange.path)
   );
-  const heldReports = exchanges.filter(
-    (exchange) =>
-      /\/held-reports$/.test(exchange.path) &&
-      [...ids].some((id) => exchange.path.includes(`/messages/${id}/`))
-  );
+  const reportsOf = (id: string) =>
+    heldReportsOf(session).filter((exchange) => exchange.path.includes(`/messages/${id}/`));
+  const lastHeld = () => sends.map((sent) => reportsOf(sent.id).at(-1)?.report.held);
+  await waitFor(
+    "the bridge's last held report of each Send",
+    () => lastHeld().every((held) => held !== true),
+    30_000,
+    200
+  ).catch(() => false);
+  const heldReports = sends.flatMap((sent) => reportsOf(sent.id));
   const requests = sends.map((sent) => ctx.provider.carrying(sent.token));
   const fallback = session.pluginLines(HANDOFF_FALLBACK);
   ctx.facts.sends = sends;
@@ -503,7 +508,15 @@ export async function handoffMainDispatch(ctx: RowContext): Promise<void> {
     "the Sends reach Claude Code in the order they were posted",
     order
   );
-  check(heldReports.length === 0, "the bridge reports none of the Sends held", heldReports);
+  // A handed-over Send is held awaiting_take until its durable take's row is synced, on any
+  // Dispatch; a Send held for its handoff record would carry another reason, or stay held.
+  const lastReports = lastHeld();
+  check(
+    heldReports.every(({ report }) => report.held !== true || report.reason === "awaiting_take") &&
+      lastReports.every((held) => held !== true),
+    "the bridge holds no Send for its handoff: each hold it reports awaits the take's row, and each Send's last report clears it",
+    { heldReports, lastReports }
+  );
   check(
     session.lines(HANDOFF_MARK).length === sends.length,
     "the bridge asks for each Send's handoff and gets its acknowledgement",

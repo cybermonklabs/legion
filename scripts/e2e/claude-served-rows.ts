@@ -231,7 +231,7 @@ const ROWS: Row[] = [
     name: "handoff-main-dispatch",
     check: "c-not-lost-local",
     procedure:
-      "the rollout's other order: this checkout's plugin and bridge behind main's Dispatch, which serves no handoff route; the Sends go once, in order, with no hold, the fallback logged once",
+      "the rollout's other order: this checkout's plugin and bridge behind main's Dispatch, which serves no handoff route; the Sends go once, in order, none held for its handoff, the fallback logged once",
     hooks: "no: the claims are of each Send's handoff and its one turn, which no hook holds",
     run: handoffMainDispatch,
   },
