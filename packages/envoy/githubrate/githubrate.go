@@ -253,12 +253,11 @@ func (c *Counter) SetRecorder(record func(Call)) {
 // limit"), nor an answer of 304 Not Modified, which GitHub charges an authenticated request
 // nothing for, is ever counted; a repository named rate_limit, GET …/repos/OWNER/rate_limit, is a
 // charged read like any other. It also notes each secondary limit GitHub answers a registered
-// installation token with (SecondaryUntil). An
-// App JWT registered with RegisterApp is no installation token: its calls are counted under the
-// App only where WithApp marks them, and under None otherwise. Nor is a user token RegisterUser
-// registered: its calls are counted under None. When a receipt stream is installed, every attempt
-// is also recorded on it, apart from these counts (SetReceiptStream): Transport is
-// CountingTransport over ReceiptTransport.
+// installation token with (SecondaryUntil). An App JWT registered with RegisterApp is no
+// installation token: its calls are counted under the App only where WithApp marks them, and
+// under None otherwise. Nor is a user token RegisterUser registered: its calls are counted under
+// None. When a receipt stream is installed, every attempt is also recorded on it, apart from these
+// counts (SetReceiptStream): Transport is CountingTransport over ReceiptTransport.
 func (c *Counter) Transport(api string, base http.RoundTripper) http.RoundTripper {
 	return c.CountingTransport(api, c.ReceiptTransport(base))
 }
