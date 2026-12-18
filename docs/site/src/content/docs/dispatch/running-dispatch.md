@@ -1357,7 +1357,8 @@ Two lines are logged at WARN at each pass while they hold, for a deployment's lo
 
 The server writes them through its text handler, so Cloud Logging holds each in `textPayload`, such as `level=WARN msg="dispatch: index upkeep overdue"`.
 
-The other lines are INFO, except a failed statement's end, at WARN, and `dispatch: index upkeep pass`, at ERROR with `error`, from a pass that could not read or write what it needed; the next pass reads everything again.
+The other lines are INFO, except a failed statement's end, at WARN, and `dispatch: index upkeep pass`, at ERROR with `error`, from a pass, or from a process's stamp of the tables its setting names, that could not read or write what it needed; the next pass or stamp reads everything again.
+Every process whose setting names a table stamps those tables once a minute, whether or not it holds the lease, so this line can come from any such process.
 
 | Message | When | Fields |
 | --- | --- | --- |
@@ -1371,7 +1372,7 @@ The other lines are INFO, except a failed statement's end, at WARN, and `dispatc
 | `dispatch: index upkeep gave way` | A maintenance backend was cancelled for a waiter or the freeze. | [Giving way](#giving-way) |
 | `dispatch: index upkeep want served` | Wants were deleted. | [Wants and the clean horizon](#wants-and-the-clean-horizon) |
 | `dispatch: index upkeep want held` | A cycle took a turn a want would have had. | [Wants and the clean horizon](#wants-and-the-clean-horizon) |
-| `dispatch: index upkeep pass` | At ERROR, a pass could not read or write what it needed. | `error` |
+| `dispatch: index upkeep pass` | At ERROR, a pass, or a process's stamp of the tables its setting names, could not read or write what it needed. | `error` |
 | `dispatch: index upkeep has no gauge; it starts no rebuild` | Once per process with no gauge. | none |
 
 `DISPATCH_TEST_DATABASE_GAUGE_FILE` (a fixed gauge read from a file), `DISPATCH_TEST_INDEX_UPKEEP_INTERVAL`, `DISPATCH_TEST_INDEX_UPKEEP_REBUILD_WAIT`, `DISPATCH_TEST_INDEX_UPKEEP_NEAR_LIMIT`, `DISPATCH_TEST_INDEX_UPKEEP_OPTION_WAIT`, `DISPATCH_TEST_INDEX_UPKEEP_RETIRED` and `DISPATCH_TEST_INDEX_UPKEEP_NO_PASSES` are refused unless `DISPATCH_TEST_HOOKS=1`, and none belongs in a deployment.
