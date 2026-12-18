@@ -202,7 +202,8 @@ const selectEarlierLegionIntake = `
 
 // EarlierLegionIntake reports whether a process of a build before LegionStateIntake is in the
 // fleet: a server_processes row at legion_state_intake 0 that has heartbeated within
-// store.OwnerLockLegacyWindow of the database's now(), the registry's prune age.
+// store.OwnerLockLegacyWindow of the database's now(), the same duration as PruneAge.
+// It stops counting when its heartbeat leaves that window or it is deregistered; no prune is needed.
 func EarlierLegionIntake(ctx context.Context, pool *store.Pool) (bool, error) {
 	return earlierInFleet(ctx, pool, selectEarlierLegionIntake, "read whether a Dispatch process of an earlier build is in the fleet")
 }
@@ -216,10 +217,9 @@ func EarlierLegionIntake(ctx context.Context, pool *store.Pool) (bool, error) {
 // while such a process is in the fleet (EarlierKeywordSpecVectors).
 const KeywordSpecVectors = 1
 
-// selectEarlierKeywordSpecVectors is the owner lock's fleet read of an earlier build
-// (public.owner_lock_fleet_read, migration 20261115200014): a server_processes row whose heartbeat
-// is within $1 seconds of the database's now() and whose keyword registration reads 0, either
-// because it has no row in server_process_keyword_spec_vectors or because that row holds 0.
+// selectEarlierKeywordSpecVectors finds a server_processes row whose heartbeat is within $1
+// seconds of the database's now() and whose keyword registration reads 0, either because it has
+// no row in server_process_keyword_spec_vectors or because that row holds 0.
 const selectEarlierKeywordSpecVectors = `
 	select exists (
 		select from server_processes
@@ -228,17 +228,17 @@ const selectEarlierKeywordSpecVectors = `
 
 // EarlierKeywordSpecVectors reports whether a process whose keyword registration reads 0 (no
 // row, or a row at 0) has heartbeated within store.OwnerLockLegacyWindow of the database's now(),
-// the window in which the owner lock counts a row of an earlier build, so until that row is
-// deregistered or pruned (PruneAge). A build that registered only the unused
+// the same duration as PruneAge. It stops counting when its heartbeat leaves that window or it is
+// deregistered; no prune is needed. A build that registered only the unused
 // server_processes.keyword_spec_vectors column also has no registration row and counts here.
 func EarlierKeywordSpecVectors(ctx context.Context, db store.Queryer) (bool, error) {
 	return earlierInFleet(ctx, db, selectEarlierKeywordSpecVectors,
 		"read whether a Dispatch process of a build that reads no narrowed keyword version is in the fleet")
 }
 
-// earlierInFleet answers query, an owner lock's fleet read of an earlier build
-// (selectEarlierLegionIntake, selectEarlierKeywordSpecVectors), over store.OwnerLockLegacyWindow,
-// through db; a failed read's error starts with what, which names the read.
+// earlierInFleet answers query, a fleet read of an earlier build (selectEarlierLegionIntake,
+// selectEarlierKeywordSpecVectors), over store.OwnerLockLegacyWindow, through db; a failed read's
+// error starts with what, which names the read.
 func earlierInFleet(ctx context.Context, db store.Queryer, query, what string) (bool, error) {
 	var earlier bool
 	if err := db.QueryRow(ctx, query, store.OwnerLockLegacyWindow.Seconds()).Scan(&earlier); err != nil {

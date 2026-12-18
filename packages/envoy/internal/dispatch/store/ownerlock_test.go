@@ -19,11 +19,8 @@ func (o testOwners) all() []Owner { return []Owner{o.project, o.issueA, o.issueB
 
 func openOwnerLockStore(t *testing.T) (*Store, testOwners) {
 	t.Helper()
-	s := openEmptyTestStore(t)
+	s := openMigratedTestStore(t, latestVersion)
 	ctx := t.Context()
-	if err := s.Migrate(ctx); err != nil {
-		t.Fatalf("migrate: %v", err)
-	}
 	if _, err := s.Pool.Exec(ctx, `
 		insert into projects (key, name, default_assignee) values ('FLT', 'Fleet', 'alice@example.com');
 		insert into issues (key, number, project_key, rank, title, created_by) values
@@ -86,8 +83,7 @@ func holdOwnerRow(t *testing.T, s *Store, owner Owner) pgx.Tx {
 	return holder
 }
 
-// These are the advisory-only cases of the former fleet tests. No read-phase owner lock takes
-// an owner row, and neither a guarded read nor a try waits for one.
+// No read-phase owner lock takes an owner row, and neither a guarded read nor a try waits for one.
 func TestTheOwnerLockDoesNotTakeTheOwnerRow(t *testing.T) {
 	t.Parallel()
 	s, owners := openOwnerLockStore(t)
@@ -123,7 +119,7 @@ func TestTheOwnerLockDoesNotTakeTheOwnerRow(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			defer tx.Rollback(ctx)
+			defer func() { _ = tx.Rollback(ctx) }()
 			if err := lock.lock(tx); err != nil {
 				t.Fatal(err)
 			}
@@ -148,7 +144,7 @@ func TestTheReadTheOwnerLockGuardsDoesNotWaitOnTheOwnerRow(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer tx.Rollback(ctx)
+	defer func() { _ = tx.Rollback(ctx) }()
 	if _, err := tx.Exec(ctx, `set local lock_timeout = '1ms'`); err != nil {
 		t.Fatal(err)
 	}
@@ -173,7 +169,7 @@ func TestTryLockOwnersDoesNotSkipAnOwnerWhoseRowIsHeld(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer tx.Rollback(ctx)
+	defer func() { _ = tx.Rollback(ctx) }()
 	taken, err := TryLockOwners(ctx, tx, owners.issueA, owners.issueB, owners.document)
 	if err != nil {
 		t.Fatal(err)

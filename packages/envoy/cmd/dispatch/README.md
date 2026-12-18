@@ -2902,9 +2902,10 @@ So for each surface the two builds share, this is what build N+1 may change whil
 - **Owner locks.**
   Both builds take the same advisory owner lock (`store.LockOwner`) before reading what a write of one issue, document or project decides on, so a writer of either build sees what the other committed.
   A build at owner-lock protocol 1 names that protocol when it publishes its dashboard (`dashboard_builds`) and registers its process (`server_processes`).
-  A build that names no protocol reads as 0, and migration `20261202073945_owner_lock_gate_retired` refuses its publish and its registration with SQLSTATE `23514` and `<table> refuses owner-lock protocol 0; use legion-envoy-v32.1.0 or later`.
-  The dashboard publish comes before the boot's repairs and background writes and stops a protocol-0 image before it can write; a build started with no web files reaches the refusal at registration instead.
-  The owner lock no longer takes a gate or reads the fleet, and the arrival mark and the read-phase lock on the owner's row are gone.
+  A build that names no protocol reads as 0, and migration `20261218025416_owner_lock_gate_retired` refuses its publish and its registration with SQLSTATE `23514` and `<table> refuses owner-lock protocol 0; use a build that carries 91be99d7ce57 or later (the rollback floor in packages/envoy/cmd/dispatch/README.md)`.
+  On a protocol-0 build, dashboard publish comes before the boot's repairs and background writes, and stops that image before any write that an owner lock guards; such an image migrates and fills the document search index first, and neither takes an owner lock.
+  A build started with no web files reaches the refusal at registration instead.
+  The read phase takes the advisory owner lock alone, with no fleet read or owner-row lock.
 
 - **Retiring the owner lock gate.**
   The rollback floor above keeps protocol-0 builds out of the fleet; the migration's two windows are a best-effort guard for a protocol-0 process already serving, since a refused heartbeat can leave that process serving.
@@ -2914,6 +2915,7 @@ So for each surface the two builds share, this is what build N+1 may change whil
   Stop the named processes and boot again after the latest window end.
   The guard can miss a process cut off from the database for more than about 70 minutes once both windows have passed, a process with no web files once its registry window has passed, or one whose build row the dashboard prune deleted.
   A rollback below the floor voids the guard.
+  The migration keeps `owner_lock_fleet`, `owner_lock_fleet_read` and `owner_lock_legacy_mark` for this release, so a last-release `owner_lock` call that waited behind it answers once it commits (Database migrations, below).
 
 - **Rank locks.**
   Both builds share each board's rank lock and the priority list's rank lock, and they normally take these locks in the same order.
@@ -2923,6 +2925,10 @@ So for each surface the two builds share, this is what build N+1 may change whil
   A priority PATCH on the last release that changes a title, description or owner and moves that priority writes the row before taking the rank lock; it can deadlock with a rank write of that priority on this build, which takes the rank lock first, or with a rank-only move on the last release itself.
   All of these cases end once the last release leaves.
   In each case Postgres ends one write with `40P01` after `deadlock_timeout`; that request answers 500 and changes nothing, and no rank is lost or repeated.
+
+- **An earlier build in the fleet.**
+  The keyword table's spec-vector pass and the Legion state intake count an earlier build while its `server_processes` row has heartbeated within the last 10 minutes (`store.OwnerLockLegacyWindow`, the same duration as `processes.PruneAge`), unless it is deregistered first.
+  A heartbeat outside that window stops counting without waiting for the prune to delete its row.
 
 - **Operator commands.**
   A subcommand that an operator runs beside the serving builds neither publishes nor registers: run it from an image at or above the rollback floor.
@@ -4406,10 +4412,21 @@ The column is a plain nullable add, a catalog change that rewrites no row, and `
 it refuses and rewrites no row.
 The release before it names its columns in every statement on `dashboard_builds` and never reads the new one, and the trigger stamps that release's builds too as their processes leave, so the two roll side by side; rolling back past it is an image rollback alone.
 
-Migration `20261202073945_owner_lock_gate_retired` removes the gate, the fleet read and the arrival mark and refuses inserts at protocol 0 ("Two builds at once", above).
-It locks `server_processes` and `dashboard_builds` against writes while it checks the two windows and changes their triggers, so a registration, heartbeat or publish cannot race the check.
+Migration `20261218025416_owner_lock_gate_retired` replaces the body of `public.owner_lock` with one that reads no fleet and tries no gate, and refuses inserts at protocol 0 ("Two builds at once", above).
+Its first statement locks `server_processes`, then `dashboard_builds`, in `SHARE ROW EXCLUSIVE` mode.
+This order matches deregistration and prune: deleting a `server_processes` row fires `server_processes_last_live`, which updates `dashboard_builds`.
+The locks prevent writes of either table from racing the protocol-0 guard; ordinary reads can proceed.
+The migration takes no `ACCESS EXCLUSIVE` lock on either table and upgrades no table lock.
+The existing `dashboard_builds_owner_lock_legacy_arrival` and `server_processes_owner_lock_legacy_arrival` triggers remain permanently as `BEFORE INSERT ... FOR EACH ROW WHEN (new.owner_lock_protocol = 0)` refusals.
+It drops no trigger and creates no trigger.
+It replaces their functions, `public.owner_lock_legacy_arrival()` and `public.owner_lock_legacy_registration()`, via `CREATE OR REPLACE FUNCTION`, each raising `check_violation` with the refusal quoted above.
+Neither replacement function sets `lock_timeout` or touches the gate lock or arrival mark.
+A heartbeat bounds its transaction at 2 seconds, so one that waits longer is logged and tried again at its next beat, 5 seconds later, inside the 15-second live window.
+It keeps the functions `owner_lock_fleet` and `owner_lock_fleet_read` and the table `owner_lock_legacy_mark` as they are for one release: the last release's own `owner_lock` body reads them, and a call of that body that waited behind the migration resumes after the commit, so a drop would fail that call with `42P01`.
+After retirement, the server's owner-lock statements use none of these three helper objects.
+A migration of a later release drops them once this release is the last release.
 It keeps `public.owner_lock`'s signature and return columns for the previous release, which uses protocol 1 and can still publish and register after the migration.
-Its pre-deploy census counts the rows that would block it.
+It refuses to run while a protocol-0 process or build can still return ("Retiring the owner lock gate", above).
 
 Migration `0137_request_keys` creates `request_keys`, the one record of every keyed write (Keyed writes, below), and its two indexes:
 `request_keys_created_at`, for the sweep that deletes a key past its 24 hours, and the partial `request_keys_owed_sends` (`created_at`, over rows with no answer yet whose recovery point names a message), for the delivery sweep's read of a keyed send whose process died before its first attempt.
