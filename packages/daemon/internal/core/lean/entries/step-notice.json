@@ -120,9 +120,14 @@
       "test": "TestLean_ConflictRows_denied_to_controller"
     },
     {
-      "name": "Notice.ConflictRows.no_session_to_controller",
+      "name": "Notice.ConflictRows.no_subscriber_kept_then_controller",
       "module": "Cores.Notice.ConflictRows",
-      "test": "TestLean_ConflictRows_no_session_to_controller"
+      "test": "TestLean_ConflictRows_no_subscriber_kept_then_controller"
+    },
+    {
+      "name": "Notice.ConflictRows.no_claim_to_controller",
+      "module": "Cores.Notice.ConflictRows",
+      "test": "TestLean_ConflictRows_no_claim_to_controller"
     },
     {
       "name": "Notice.ConflictRows.released_delivers_and_starts",
@@ -140,9 +145,14 @@
       "test": "TestLean_ConflictRows_paused_with_controller_to_outage"
     },
     {
-      "name": "Notice.ConflictRows.pause_order",
+      "name": "Notice.ConflictRows.paused_controller_first_never_published",
       "module": "Cores.Notice.ConflictRows",
-      "test": "TestLean_ConflictRows_pause_order"
+      "test": "TestLean_ConflictRows_paused_controller_first_never_published"
+    },
+    {
+      "name": "Notice.ConflictRows.paused_owner_first_publishes",
+      "module": "Cores.Notice.ConflictRows",
+      "test": "TestLean_ConflictRows_paused_owner_first_publishes"
     }
   ],
   "faults": [
