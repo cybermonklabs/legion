@@ -50,7 +50,7 @@ A theorem or fault whose `module` the entry's `lean.modules` and `lean.archive` 
 It fuzzes the entry's fuzz target for 60 s beside them, then holds each test the entry names to a pass, the targets' packages to `go.packages`, and the run to the entry's `limit`, the target's deadline.
 `harness_test` does the same for the harness every copy links.
 Every fuzz run runs `<id>_fuzz_binary`: the fuzz package's test built with `-d=libfuzzer` on every package (rules_go's `gc_goopts` setting), the compiler flag `go test -fuzz` adds. Built without it, as rules_go builds a test, the binary warns that it "was not built with coverage instrumentation" and fuzzes blind.
-Each fuzz run names its workers: two beside the entry's tests, and as many as `nproc` grants for `<id>_fuzz_test`. Left to itself, the engine starts a worker for every CPU Go counts, which on a machine whose cgroup grants fewer CPUs than it has is far too many: 288 workers into 8 CPUs filled 24 GiB and stalled a 30-minute run.
+Each fuzz run names its workers: two beside the entry's tests, and four for `<id>_fuzz_test` on any machine, the CPUs of the hosted runner the scheduled run takes. Left to itself, the engine starts a worker for every CPU Go counts, each a process with the Lean runtime, which on a large machine is far too many: 288 workers filled 24 GiB and stalled a 30-minute run. `nproc` is no bound either: it reads 288 on a dev box with no CPU limit.
 The deep runs, `<id>_seeded_test` (the comparison over seeds of its own for 20 minutes) and `<id>_fuzz_test` (30 minutes of the fuzz target), run on CI's scheduled run alone; by hand, `bazel test` them by name.
 
 By hand, from the repository root, with the toolchain `lean-toolchain` names on PATH:
