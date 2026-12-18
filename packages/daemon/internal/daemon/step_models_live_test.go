@@ -1747,19 +1747,17 @@ func (r *stepModelsLive) writeStepRecord(issue *stepModelsIssue, event stepModel
 func (r *stepModelsLive) stopTask(issue *stepModelsIssue, event stepModelsEvent) {
 	r.t.Helper()
 	pane := r.panes[event.token]
-	deadline := time.Now().Add(stepModelsWait)
-	for {
+	var state string
+	settled := testwait.Holds(stepModelsWait, testwait.Poll, func() bool {
 		held := r.claim(event.token)
 		r.seen[event.token] = held
+		state = held.State
 		idle := held.State == string(supervise.StateIdle) || held.State == string(supervise.StateReady)
-		if idle && pane.settled() {
-			break
-		}
-		if time.Now().After(deadline) {
-			r.fails("the stop of the task", "timed out after %s waiting for %s to sit idle with its stand-in settled: the claim is %s, and %s",
-				stepModelsWait, event.token, held.State, pane.where())
-		}
-		time.Sleep(testwait.Poll)
+		return idle && pane.settled()
+	})
+	if !settled {
+		r.fails("the stop of the task", "timed out after %s waiting for %s to sit idle with its stand-in settled: the claim is %s, and %s",
+			stepModelsWait, event.token, state, pane.where())
 	}
 	status, body := r.d.request(http.MethodPost, "/legion/v1/tasks/stop",
 		api.TaskStopRequest{GrantID: r.architectGrant(issue), Issue: issue.key, Task: stepModelsTask}, false)
