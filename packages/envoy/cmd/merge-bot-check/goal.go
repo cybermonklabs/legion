@@ -276,7 +276,7 @@ func collectGoal(ctx context.Context, c *apiClient, o options, r *goalRecord) er
 	// staging's exact-tree evidence run and that run's tree, and the main record at the last merge.
 	// A pull request the journal does not link is left to checkGoal, which names it UNKNOWN.
 	recordBytes := map[int64][]byte{}
-	landings, _ := goalLandings(r)
+	landings, _, _ := goalLandings(r)
 	for _, landing := range landings {
 		land := landedRecord{Staging: landing.staging.ID, Commit: landing.last.MergeCommitSHA, MergedAt: *landing.last.MergedAt}
 		land.Tree, err = c.tree(ctx, o.repo, land.Commit)
@@ -336,9 +336,13 @@ func (c *apiClient) pullRequest(ctx context.Context, repo string, number int) (p
 		Base struct {
 			Ref string `json:"ref"`
 		} `json:"base"`
+		MergedBy struct {
+			Login string `json:"login"`
+		} `json:"merged_by"`
 	}
 	err := c.get(ctx, fmt.Sprintf("/repos/%s/pulls/%d", repo, number), &raw)
-	return pullRequest{Number: raw.Number, NodeID: raw.NodeID, Head: raw.Head.SHA, Base: raw.Base.Ref, CreatedAt: raw.CreatedAt, MergedAt: raw.MergedAt, MergeCommitSHA: raw.MergeCommitSHA}, err
+	return pullRequest{Number: raw.Number, NodeID: raw.NodeID, Head: raw.Head.SHA, Base: raw.Base.Ref, MergedBy: raw.MergedBy.Login,
+		CreatedAt: raw.CreatedAt, MergedAt: raw.MergedAt, MergeCommitSHA: raw.MergeCommitSHA}, err
 }
 
 func (c *apiClient) recordPublications(ctx context.Context, repo string) ([]recordPublication, error) {

@@ -8,6 +8,7 @@
       "number": 1,
       "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
       "base": "main",
+      "merged_by": "legion-implementer[bot]",
       "created_at": "2026-12-09T05:30:00Z",
       "merged_at": "2026-12-09T08:06:00Z",
       "merge_commit_sha": "landed-1"
@@ -16,6 +17,7 @@
       "number": 2,
       "head": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
       "base": "main",
+      "merged_by": "legion-implementer[bot]",
       "created_at": "2026-12-09T05:40:00Z",
       "merged_at": "2026-12-09T08:06:00Z",
       "merge_commit_sha": "landed-2"
@@ -24,6 +26,7 @@
       "number": 3,
       "head": "cccccccccccccccccccccccccccccccccccccccc",
       "base": "main",
+      "merged_by": "legion-implementer[bot]",
       "created_at": "2026-12-09T05:50:00Z",
       "merged_at": "2026-12-09T08:06:00Z",
       "merge_commit_sha": "landed-c"
@@ -198,36 +201,51 @@
   "journal": [
     {
       "staging": "019b0234-1234-7000-8000-000000000001",
-      "number": 1,
-      "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-      "commit": "landed-1",
-      "stack_top": 0,
-      "failure": "",
-      "at": "2026-12-09T08:05:50Z",
+      "action": "merge",
+      "main_before": "main-before",
+      "intended_at": "2026-12-09T08:05:50Z",
+      "posted_at": "2026-12-09T08:05:50Z",
       "confirmed_at": "2026-12-09T08:06:00Z",
-      "revoked_at": null
+      "refused_reason": "",
+      "layers": [
+        {
+          "number": 1,
+          "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "commit": "landed-1"
+        }
+      ]
     },
     {
       "staging": "019b0234-1234-7000-8000-000000000001",
-      "number": 2,
-      "head": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
-      "commit": "landed-2",
-      "stack_top": 0,
-      "failure": "",
-      "at": "2026-12-09T08:05:50Z",
+      "action": "merge",
+      "main_before": "landed-1",
+      "intended_at": "2026-12-09T08:05:50Z",
+      "posted_at": "2026-12-09T08:05:50Z",
       "confirmed_at": "2026-12-09T08:06:00Z",
-      "revoked_at": null
+      "refused_reason": "",
+      "layers": [
+        {
+          "number": 2,
+          "head": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "commit": "landed-2"
+        }
+      ]
     },
     {
       "staging": "019b0234-1234-7000-8000-000000000001",
-      "number": 3,
-      "head": "cccccccccccccccccccccccccccccccccccccccc",
-      "commit": "landed-c",
-      "stack_top": 0,
-      "failure": "",
-      "at": "2026-12-09T08:05:50Z",
+      "action": "merge",
+      "main_before": "landed-2",
+      "intended_at": "2026-12-09T08:05:50Z",
+      "posted_at": "2026-12-09T08:05:50Z",
       "confirmed_at": "2026-12-09T08:06:00Z",
-      "revoked_at": null
+      "refused_reason": "",
+      "layers": [
+        {
+          "number": 3,
+          "head": "cccccccccccccccccccccccccccccccccccccccc",
+          "commit": "landed-c"
+        }
+      ]
     }
   ],
   "landed": [

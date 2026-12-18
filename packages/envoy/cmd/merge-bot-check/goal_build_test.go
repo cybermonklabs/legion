@@ -53,6 +53,7 @@ func (b *goalBuild) pr(number, priority int, created, merged time.Time) *goalBui
 	if !merged.IsZero() {
 		pr.MergedAt = &merged
 		pr.MergeCommitSHA = fmt.Sprintf("merged-%d", number)
+		pr.MergedBy = goalBotMerger
 	}
 	b.r.PullRequests = append(b.r.PullRequests, pr)
 	b.ranks[number] = goalPriorityRank(number, priority)
@@ -241,16 +242,18 @@ func goalTopStarvedRecord() *goalRecord {
 			N   int   `json:"n"`
 			Run int64 `json:"run"`
 		}{{1, ci}}}
-		var last string
+		last, previous := "", "main-before"
 		for j := range size {
 			n := 100 + k*size + j
 			last = fmt.Sprintf("landed-%02d-%d", k, j)
-			r.PullRequests = append(r.PullRequests, pullRequest{Number: n, Head: goalHead(n), Base: "main", CreatedAt: pass.Add(-20 * time.Minute), MergedAt: &merged, MergeCommitSHA: last})
+			r.PullRequests = append(r.PullRequests, pullRequest{Number: n, Head: goalHead(n), Base: "main", MergedBy: goalBotMerger, CreatedAt: pass.Add(-20 * time.Minute), MergedAt: &merged, MergeCommitSHA: last})
 			r.Merged = append(r.Merged, n)
 			member := goalMember{Number: n, Head: goalHead(n), Rank: &goalRank{Known: true, HasIssue: true, IssueKey: fmt.Sprintf("ACME-%d", n), Project: "ACME", ResolvedPriority: &two, BoardRank: fmt.Sprintf("b%04d", n-100)}}
 			group.Members = append(group.Members, member)
 			staging.Members = append(staging.Members, member)
-			r.Journal = append(r.Journal, goalJournalRow{Staging: staging.ID, Number: n, Head: goalHead(n), Commit: last, At: merged.Add(-10 * time.Second), ConfirmedAt: &merged})
+			r.Journal = append(r.Journal, goalJournalRow{Staging: staging.ID, Action: goalJournalActionMerge, MainBefore: previous, IntendedAt: merged.Add(-10 * time.Second), PostedAt: &merged, ConfirmedAt: &merged,
+				Layers: []goalJournalLayer{{Number: n, Head: goalHead(n), Commit: last}}})
+			previous = last
 		}
 		r.Groups = append(r.Groups, group)
 		r.Stagings = append(r.Stagings, staging)

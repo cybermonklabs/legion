@@ -279,9 +279,9 @@ func TestGoalLiveSelectsHistoricalExactTreeEvidence(t *testing.T) {
 	slices.SortStableFunc(history, func(a, b commit) int { return a.at.Compare(b.at) })
 	history = append(history, commit{"a direct push", fixture.From.Add(3 * 24 * time.Hour)})
 	t.Chdir(goalGitRepo(t, history))
-	// #1's merge was intended the evening before it was confirmed, so the journal serves its row on
+	// #1's merge was intended the evening before it was confirmed, so the journal serves its unit on
 	// both days and the collection keeps it once.
-	fixture.Journal[0].At = fixture.Journal[0].At.Add(-8 * time.Hour)
+	fixture.Journal[0].IntendedAt = fixture.Journal[0].IntendedAt.Add(-8 * time.Hour)
 	var saturated atomic.Bool
 	// pullFails, when set, is the pull request whose facts the stand-in answers 500.
 	var pullFails atomic.Int64
@@ -401,13 +401,13 @@ func TestGoalLiveSelectsHistoricalExactTreeEvidence(t *testing.T) {
 			}
 			_ = json.NewEncoder(w).Encode(map[string]any{"stagings": stagings})
 		case path == "/api/v2/merge-bot/journal":
-			// A journal row is served on each day it was intended, confirmed or revoked, as the
+			// A unit is served on each day the bot wrote it, intended, posted or confirmed, as the
 			// route serves it.
 			day := r.URL.Query().Get("day")
 			rows := []goalJournalRow{}
 			for _, row := range fixture.Journal {
-				on := row.At.Format(time.DateOnly) == day
-				for _, at := range []*time.Time{row.ConfirmedAt, row.RevokedAt} {
+				on := row.IntendedAt.Format(time.DateOnly) == day
+				for _, at := range []*time.Time{row.PostedAt, row.ConfirmedAt} {
 					on = on || at != nil && at.Format(time.DateOnly) == day
 				}
 				if on {

@@ -135,20 +135,28 @@ Both help forms accept `-h` and exit successfully without reading an API.
   tip is older than the window's end gives UNKNOWN. Commits with no `(#N)`, direct pushes, are
   listed in the report and counted nowhere. goal records the history, so `--from-file` replays it.
   The bot's merges are read from its merge journal (`GET /api/v2/merge-bot/journal`, one row per
-  merge: staging, number, head, commit, stack top, failure, and when it was intended, confirmed and
-  revoked), over the same days as the groups and stagings, and recorded. Each pull request merged
-  into `main` in the window links to the one journal row whose commit is its squash commit,
-  confirmed and not revoked, at its merged head, and then to that row's staging, of which it must
-  be a member. A merge whose call GitHub refused and that the bot then found done at the tested head
-  counts as the bot's ("A merge found done"); a revoked row does not, since `merge-bot` went back to
-  failure on its head. A merged pull request with no such row, with two, with a row at another head
-  or naming a staging the record does not hold gives UNKNOWN naming it. `main`'s first-parent
-  history orders a staging's merges; the last one's commit must carry the staging's tested tree:
-  its tree, the tree of the staging's commit and the tree of the staging's last push's run are one,
-  so a staging whose members only partly landed gives UNKNOWN. Failed targets of that run must
-  occur at the same input key in the complete main record selected at the last merge's time, else
-  the check fails naming the last commit, the staging and its merged pull requests. Evidence never
-  comes from a later descendant.
+  unit: its staging, action, `main_before`, the times of its intent, post and confirmation, its
+  refusal, and its ordered layers, each the pull request, its tested head and its squash commit),
+  over the same days as the groups and stagings, and recorded. A receipt is a confirmed row whose
+  action is `merge` or `found_done`: the bot's own landing of those layers, whatever `merged_by`
+  reads, since a member another token merged at the tested head onto the commit the bot read is the
+  bot's own merge. The receipts bind first: each pull request merged into `main` in the window
+  binds to the receipt layer whose commit is its squash commit, at its number and merged head, and
+  that receipt to its staging, of which it must be a member.
+  A merge that matches no receipt leaves the failed-test rule when a person merged it, the admin
+  bypass: the report names it, and it counts for the floor and the waits as every merge does. One
+  that App 5341240 merged, one whose identity was not read, one that two receipts hold, and one
+  whose receipt names another head or a staging the record lacks, give UNKNOWN naming it.
+  `main`'s first-parent history orders a staging's merges. A group whose members all merged is held
+  to the tested tree: its last commit's tree, the staging commit's tree and the tree of the
+  staging's last push's run are one. A group the bot stopped part way is judged on that run's
+  failed targets alone, since its tree held each merged member, and the report names it partial
+  with its merged members. Where any merge the bot counts as its own has no readable evidence, the
+  week's failed-test rule is UNKNOWN, naming the staging, its merges and the reason, and the waits,
+  the floor, the backlog and the cancellation rule are still judged and reported. Failed targets of
+  the run must occur at the same input key in the complete main record selected at the last merge's
+  time, else the check fails naming the last commit or the run, the staging and its merged pull
+  requests. Evidence never comes from a later descendant.
   Every GitHub core read of the collection keeps 5,000 calls of the shared App budget for other
   sessions: once a response of GitHub's core budget, whose `X-RateLimit-Resource` is `core` or
   absent, says 5,000 calls or fewer remain, the next read waits until a second after the reset that

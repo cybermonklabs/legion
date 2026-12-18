@@ -179,7 +179,10 @@ type pullRequest struct {
 	NodeID string `json:"node_id"`
 	Head   string `json:"head"`
 	// Base is the branch the pull request merges into (base.ref); goal counts a merge into main.
-	Base           string     `json:"base,omitempty"`
+	Base string `json:"base,omitempty"`
+	// MergedBy is the login of the identity that merged it (merged_by.login), empty where it did
+	// not merge or GitHub answered none; the bot's merges name goalBotMerger.
+	MergedBy       string     `json:"merged_by,omitempty"`
 	CreatedAt      time.Time  `json:"created_at"`
 	MergedAt       *time.Time `json:"merged_at"`
 	MergeCommitSHA string     `json:"merge_commit_sha"`
@@ -246,26 +249,45 @@ type stagingRead struct {
 	} `json:"pushes"`
 }
 
-// goalJournalRow is one row of the merge bot's merge journal (GET /api/v2/merge-bot/journal): the
-// bot's merge of pull request Number at the tested Head, a member of staging Staging. Commit is the
-// squash commit the merge made, set once the merge is confirmed (ConfirmedAt); Failure is GitHub's
-// refusal of the merge call; RevokedAt is when merge-bot went back to failure on the head; StackTop
-// is the top layer of the native stack the merge rode in, 0 for a plain pull request. Each JSON
-// name is one tag, so a renamed field is a one-line edit.
+// goalJournalRow is one row of the merge bot's merge journal (GET /api/v2/merge-bot/journal, plan
+// v32's shape): one unit the bot landed, a plain pull request or a stack's unit, with its staging,
+// its action, the commit of main the bot read before its post (MainBefore), the times of the
+// intent, the post and the confirmation, GitHub's refusal and its ordered layers. A confirmed row
+// whose action is a merge or a found-done merge is a receipt: the bot's own merge of those layers,
+// whatever merged_by reads. Each JSON name is one tag, so a renamed field is a one-line edit.
 type goalJournalRow struct {
-	Staging     string     `json:"staging"`
-	Number      int        `json:"number"`
-	Head        string     `json:"head"`
-	Commit      string     `json:"commit"`
-	StackTop    int        `json:"stack_top"`
-	Failure     string     `json:"failure"`
-	At          time.Time  `json:"at"`
-	ConfirmedAt *time.Time `json:"confirmed_at"`
-	RevokedAt   *time.Time `json:"revoked_at"`
+	Staging       string             `json:"staging"`
+	Action        string             `json:"action"`
+	MainBefore    string             `json:"main_before"`
+	IntendedAt    time.Time          `json:"intended_at"`
+	PostedAt      *time.Time         `json:"posted_at"`
+	ConfirmedAt   *time.Time         `json:"confirmed_at"`
+	RefusedReason string             `json:"refused_reason"`
+	Layers        []goalJournalLayer `json:"layers"`
 }
 
-// goalJournalDay is the journal route's answer for one UTC day: every row intended, confirmed or
-// revoked on it.
+// goalJournalLayer is one layer of a unit: the pull request, the head the group tested and the
+// squash commit the merge made. A plain pull request's unit holds one.
+type goalJournalLayer struct {
+	Number int    `json:"number"`
+	Head   string `json:"head"`
+	Commit string `json:"commit"`
+}
+
+// goalJournalActionMerge and goalJournalActionFoundDone are the actions of a receipt: a merge the
+// bot made, and one it found already done at the tested head on the commit it read.
+const (
+	goalJournalActionMerge     = "merge"
+	goalJournalActionFoundDone = "found_done"
+)
+
+// receipt reports whether the row is a confirmed merge of the bot's.
+func (row goalJournalRow) receipt() bool {
+	return row.ConfirmedAt != nil && (row.Action == goalJournalActionMerge || row.Action == goalJournalActionFoundDone)
+}
+
+// goalJournalDay is the journal route's answer for one UTC day: every unit the bot wrote, intended,
+// posted, confirmed or refused on it.
 type goalJournalDay struct {
 	Rows []goalJournalRow `json:"entries"`
 }

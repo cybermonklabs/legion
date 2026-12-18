@@ -43,6 +43,19 @@ func TestGoalFromFile(t *testing.T) {
 		// from 07:00:01 on, so #4 waits at the end; the control swaps the two judgements.
 		{"judgement-order", 1, "ready and not merged: 1 at the end, more than the 0 at the start"},
 		{"judgement-order-control", 0, ""},
+		// The no-queue route: the bot squash-merges each member of a tested staging itself and
+		// journals the unit. Its confirmed merge and found-done rows are receipts, which bind first,
+		// whatever merged_by reads. A merge of the bot's that no receipt holds is UNKNOWN. A group
+		// that landed in part is judged on its staging run's failed targets, since that run's tree
+		// held each merged member; where that run cannot be read, the week's failed-test rule is
+		// UNKNOWN. A person's merge that matches no receipt, the admin bypass, counts as a merge
+		// and is outside the rule.
+		{"member-no-journal-row", 3, "#2 merged into main at 2026-12-09T07:00:00Z as commit landed-2 by " + goalBotMerger + ", and no receipt of the merge bot holds it"},
+		{"partial-group-pass", 0, ""},
+		{"partial-group-failed-test", 1, "added failed target //tests:new"},
+		{"partial-group-run-unreadable", 3, "the week's failed-test rule is UNKNOWN: staging 019b0234-1234-7000-8000-000000000001's merges #1, #2 have no readable evidence: its staging run cannot be read"},
+		{"found-done-by-person", 1, "added failed target //tests:new"},
+		{"admin-merge", 0, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
