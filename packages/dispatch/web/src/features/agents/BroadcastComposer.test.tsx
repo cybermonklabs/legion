@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider } from "@tanstack/react-query";
 import { render } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { type ReactNode, useState } from "react";
@@ -10,6 +10,7 @@ import {
   KEPT_ROLE_ROW,
   stoppedReviewerRow,
 } from "../../__tests__/stopped-role-picker";
+import { DispatchQueryClient } from "../../api/query-client";
 import { BroadcastComposer } from "./BroadcastComposer";
 
 /**
@@ -39,7 +40,7 @@ function CommentBox(): ReactNode {
 // picker's row says so, as every box that writes a comment of the issue does.
 test("the broadcast box in comment mode says a mention of the issue's stopped role waits for its next session", async () => {
   const restore = answerStoppedRolePicker();
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   const view = render(
     <MemoryRouter>
       <QueryClientProvider client={client}>
