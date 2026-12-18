@@ -455,9 +455,9 @@ The group is unset by default.
 A group set in part, a setting its kind does not read, and an http endpoint outside the cluster stop Dispatch from starting, naming the setting.
 
 Every caller of one model deployment in a Dispatch process shares one quota, which `DISPATCH_MODEL_DEPLOYMENT_QUOTAS` sets as `name=tokens_per_minute,…`.
-Each call holds its prompt's estimated tokens and its whole reply bound, 32,768 tokens, before it is sent.
+Each call holds its prompt's estimated tokens and its whole reply bound, 32,768 tokens, before it is sent, and gives back what it did not use, by the provider's own count, when it ends.
 Dispatch does not start when the group's `_TOKENS_PER_MINUTE`, or its deployment's quota, is not more than the least a call is charged: that bound and the shortest system prompt of a rewrite or a definition.
-So set well more: the group makes at most about ceiling / (bound + prompt) calls a minute.
+So set well more: a full ceiling starts about ceiling / (bound + prompt) of the group's calls at once, and later calls start as it refills and as calls that end give back what they did not use.
 Nor does Dispatch start when `DISPATCH_AZURE_CHAT_TOKENS_PER_MINUTE`, or the quota of the answerer's deployment, is not more than the least an answerer call is charged: its rules and its search tool, which every call sends.
 
 The full list of settings is in [Configuration](/legion/dispatch/reference/configuration/), and the server's guide (`packages/envoy/cmd/dispatch/README.md`, "Rewrite and Define") says what each part does.
@@ -883,6 +883,12 @@ one. Three things have to be true first; Dispatch checks the first for you.
   ([Migrations](#migrations)), because a rolling update runs both versions against the one
   database while it lasts.
 
+Fourteen timer loops, including the [HNSW freeze](#hnsw-heap-freezing), record each pass in `duty_passes` under a named session-level advisory lease.
+Each loop runs once per period across the servers.
+Together with three leased woken loops, they make seventeen leased loops among twenty-seven leased names.
+Each lease caller reserves a connection by name at boot, and Dispatch refuses to serve unless the reservations match the lease pool's size.
+The [lease pool](/legion/dispatch/reference/limits/) also reserves connections for the six callers of the three intakes' holds and the two callers of the keyword fill's hold.
+
 A second server also costs connections, and Postgres counts them per server.
 Each server opens connections up to the [pool limits](/legion/dispatch/reference/limits/) for requests,
 for the work it runs once across the servers, the intakes' holds and the keyword fill's hold,
@@ -900,6 +906,13 @@ A document edit's own notification goes out in the transaction that writes the e
 The [connection budgets for one server and for two servers](/legion/dispatch/reference/limits/) show why two servers at their ceiling exceed the default Postgres limit of 100.
 Check the database's connection limit before you start the second server: a limit sized for one server, with whatever else uses that database counted in, is the thing that runs
 out.
+
+Each Dispatch server process has a ceiling of 128 connections, including 36 lease connections and one direct HNSW freeze work connection.
+The HNSW freeze uses one lease reservation and one direct work connection.
+That direct connection remains unscaled even in a budgeted test process, and the lease pool's test minimum is four.
+Count serving, surge and terminating Dispatch processes together when sizing a roll.
+A PostgreSQL instance with `max_connections=500` and `superuser_reserved_connections=3` permits three Dispatch processes at this ceiling, not four (`4 * 128 = 512 > 497`).
+A PostgreSQL instance with `max_connections=800` and `superuser_reserved_connections=3` permits six Dispatch processes (`6 * 128 = 768 <= 797`), not seven.
 
 What a reader sees while two servers are serving:
 
@@ -1045,6 +1058,55 @@ These values are for a probe and change no default, which stays five minutes, on
 The end-to-end proof [`scripts/e2e/docs/envoy-session-recovery.md`](https://github.com/cybermonklabs/legion/blob/main/scripts/e2e/docs/envoy-session-recovery.md) runs with these values against a served stack and real Claude Code, Oh My Pi and Codex processes.
 Its `accept-never`, `before-bound` and `after-bound` cases end a host while its accept of a Send is held, let Dispatch commit the accept, and then require, in turn, the expiry when the host never resumes, delivery with no expiry when it resumes before the deadline, and a written receipt that replaces the expiry when it resumes after it.
 Its `codex-recovery` selection kills a Codex session process that holds an accepted Send, and requires Dispatch to store the resumed process's refusal once: of a slash command after Dispatch expired the Send, and of a plain Send whose admission hook the resumed process does not trust.
+
+## HNSW heap freezing
+
+Dispatch freezes HNSW-indexed heaps before wraparound autovacuum is due, with index cleanup disabled.
+The HNSW freeze (`packages/envoy/internal/dispatch/hnswfreeze`) runs independently of NATS and the embedder.
+
+Its fixed hourly ticker starts at boot, under the normal `hnsw-freeze` duty lease.
+Each pass rediscovers every distinct heap with an HNSW index from `pg_index`, the index's `pg_class` row and `pg_am`, in every schema: each table, partition or materialized view, never a partitioned parent or a temporary table.
+A partitioned parent holds no rows and has no frozen transaction ID of its own, and VACUUM skips another session's temporary table.
+It freezes only heaps with a transaction-ID age strictly greater than `autovacuum_freeze_max_age - 50000000`.
+It runs `VACUUM (FREEZE, INDEX_CLEANUP OFF, VERBOSE)` outside an explicit transaction.
+The login must own the table or have `MAINTAIN` on it.
+
+The direct per-pass connection comes from a copy of the store's connection configuration, names itself `dispatch-hnsw-freeze` and holds no shared request connection.
+Only the VACUUM has `lock_timeout=30s`, `statement_timeout=0` and `transaction_timeout=0`, so a role or database default cannot end a long freeze.
+Following catalog reads use the connection's original settings.
+An ordinary autovacuum yields when PostgreSQL cancels it for the lock request.
+A wraparound autovacuum does not, and the job logs `lock_not_taken` and leaves the table to a later pass.
+No session is cancelled or terminated by the job.
+
+The VACUUM backend also takes a nonblocking session advisory work lock in the two-int namespace `FRZE` (`0x46525A45`), key zero, for the whole pass.
+This guard remains with a busy backend if a process dies before that backend ends, even if the idle backend holding the normal duty lease has exited.
+A successor that finds this guard held skips and retries only at a later normal pass.
+
+Cleanup unlocks on ordinary successful completion, then closes the connection.
+Cancellation and errors close it without sending an unlock.
+The dial and cleanup each have a five-second bound.
+A running VACUUM has no statement deadline.
+
+Each qualifying heap gets `msg="dispatch: HNSW freeze"`, `table`, `age_before`, `outcome=done|lock_not_taken|error`, `duration` and `verbose` with the raw heap VERBOSE summary.
+A completed line also has `age_after`, the actual catalog `relfrozenxid`, `cutoff`, `cutoff_age` and `index_scans`.
+`reported_new_relfrozenxid` is present only when PostgreSQL reports a new value.
+A successful unchanged freeze under an old snapshot can omit that report.
+The actual catalog value is still read and logged.
+The notice handler matches the exact heap, never its separate TOAST summary.
+When the server's shutdown cuts a pass short, each remaining qualifying heap still gets its line, with `outcome=error` and the shutdown's `context canceled`, and the inventory below still follows them.
+
+The first successfully read pass also logs one INFO `dispatch: HNSW freeze inventory` after its table attempts.
+It includes `threshold` and `tables`.
+`tables` is a JSON string of `{"table":"schema.table","age":N}` entries sampled before vacuum.
+That inventory includes below-threshold heaps, deduplicates multiple indexes and is `[]` when empty.
+Below-threshold heaps get no run line.
+
+`DISPATCH_TEST_HNSW_FREEZE_THRESHOLD` sets a positive absolute int64 age.
+`DISPATCH_TEST_HNSW_FREEZE_INTERVAL` sets a positive interval no longer than one hour.
+Both settings are refused unless `DISPATCH_TEST_HOOKS=1`.
+Neither belongs in a deployment.
+The scenario and seed proof driver independently requires a loopback PostgreSQL address.
+The actual-server proofs and their controls are documented in the [scenario proof guide](https://github.com/cybermonklabs/legion/blob/main/scripts/e2e/docs/hnsw-freeze-scenarios.md) and the [seed proof guide](https://github.com/cybermonklabs/legion/blob/main/scripts/e2e/docs/hnsw-freeze-seed.md).
 
 ## Migrations
 
