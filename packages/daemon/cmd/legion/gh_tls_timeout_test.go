@@ -351,6 +351,11 @@ func TestASignalDuringATLSRecordEndsTheCommandWithTheSignalsStatus(t *testing.T)
 				"GH_STANDIN_RELAY_SEEN":    filepath.Join(t.TempDir(), "relay-seen"),
 			}, tc.args...)
 			command.Stdin = strings.NewReader(tc.stdin)
+			// PLANT (scratch control for INFRA-6469, never merged): the relay row's record starts its
+			// probes 11 s after the relay's 10 s TLS handshake timeout, as the stalled runner did.
+			if tc.relay {
+				command.Env = append(command.Env, "PLANT_RECORD_STALL=11s")
+			}
 			// Standard output and standard error are a file rather than a pipe, so nothing of the
 			// stand-ins' can hold the wait open.
 			printed, err := os.Create(filepath.Join(t.TempDir(), "printed"))

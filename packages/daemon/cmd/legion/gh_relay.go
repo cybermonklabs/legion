@@ -399,6 +399,11 @@ func (r *ghRelay) failed(request *http.Request, err error) {
 		return
 	}
 	if tlstimeout.IsTimeout(err) {
+		// PLANT (scratch control for INFRA-6469, never merged): the runner stall of run 50186965160,
+		// between the relay's TLS handshake timeout and the start of its record's probes.
+		if stall, parseErr := time.ParseDuration(os.Getenv("PLANT_RECORD_STALL")); parseErr == nil {
+			time.Sleep(stall)
+		}
 		ghTLSTimeouts(r.owner.stderr).RecordContext(request.Context(), request.URL.Host, tlstimeout.HandshakeTimeout)
 	}
 	if r.kind == ghKindGuardRead {

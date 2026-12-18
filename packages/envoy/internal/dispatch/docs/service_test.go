@@ -5936,6 +5936,9 @@ func TestShutdownThatCutsASettlementShortLeavesItToTheNextLoad(t *testing.T) {
 		enteredOnce.Do(func() { close(entered) })
 		<-release
 	}
+	// PLANT (scratch control for INFRA-6469, never merged): the settlement's work before its locks
+	// takes 400 ms, as it took longer than the budget on the loaded runner of run 50173856003.
+	service.afterSettleWarm = func(string) { time.Sleep(400 * time.Millisecond) }
 	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
 	defer cancel()
 	err := service.Shutdown(ctx)
