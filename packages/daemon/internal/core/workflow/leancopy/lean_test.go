@@ -500,7 +500,8 @@ func TestLean_Faults_AttestingSilent_silences(t *testing.T) {
 
 var attestingMoves = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.AttestingMoves",
 	"Workflow.Faults.AttestingMoves.refutes_still", "Workflow.Faults.AttestingMoves.refutes_stuck",
-	"Workflow.Faults.AttestingMoves.refutes_defer", "Workflow.Faults.AttestingMoves.cases")
+	"Workflow.Faults.AttestingMoves.refutes_defer", "Workflow.Faults.AttestingMoves.cases",
+	"Workflow.Faults.AttestingMoves.refutes_held", "Workflow.Faults.AttestingMoves.held_case")
 
 func TestLean_Faults_AttestingMoves_refutes_still(t *testing.T) {
 	attestingMoves.Check(t, "Workflow.Faults.AttestingMoves.refutes_still")
@@ -513,6 +514,12 @@ func TestLean_Faults_AttestingMoves_refutes_defer(t *testing.T) {
 }
 func TestLean_Faults_AttestingMoves_cases(t *testing.T) {
 	attestingMoves.Check(t, "Workflow.Faults.AttestingMoves.cases")
+}
+func TestLean_Faults_AttestingMoves_refutes_held(t *testing.T) {
+	attestingMoves.Check(t, "Workflow.Faults.AttestingMoves.refutes_held")
+}
+func TestLean_Faults_AttestingMoves_held_case(t *testing.T) {
+	attestingMoves.Check(t, "Workflow.Faults.AttestingMoves.held_case")
 }
 
 var attestingFail = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.AttestingFail",

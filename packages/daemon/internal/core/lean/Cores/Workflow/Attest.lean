@@ -439,30 +439,28 @@ their work is on main through the merged task's head, so R7's refusal applies as
 def ownOnMainFailure (t : Task) (row : Row) (r : Report) : Bool :=
   onMain t && returnsTask t row r
 
-/-- The current report `r` is the completion of `t`'s implementation while `t`'s pull request, as the state holds it,
-lets no implementation move (`letsImplementationMove`: open, or merged other than into another issue's branch): it is
-missing, closed, or merged into another issue's branch. Taken, it would move nothing and tell no one, so it is refused,
-and the refusal is the implementer's next move (LEGION's progress decision of 2026-12-17 23:07Z, on its 22:48Z ruling
-that a refusal is the agent's next move, INFRA-3570; the completion route already refuses it as
-HANDOFF_NO_PULL_REQUEST, `api/handoff.go:1000-1005`). -/
-def implementsWithNoPullRequest (s : State) (t : Task) : Bool :=
-  standing t == Implementing && !letsImplementationMove s.pullRequest
+/-- The current report `r` is the completion of `t`'s implementation while `t`'s own pull request, as the state holds
+it, is closed without merging (`PullRequestClosed`: a merged pull request's state is merged). Such a completion is
+refused, with its reason, and the issue stays in implementing (LEGION's ruling of 2026-12-18 09:36Z on its progress
+decision of 2026-12-17 23:07Z, INFRA-3570; the completion route refuses it as HANDOFF_NO_PULL_REQUEST too). A
+completion with no pull request known yet, or one merged into another issue's branch, is not refused: it is taken and
+held, as on main, where the implementer's row records it, `t` stays in implementing, and the pull request event that
+brings a pull request to the commit it reports moves `t` on (`report`, `pullRequestEvent`). -/
+def implementsOnClosedPullRequest (s : State) (t : Task) : Bool :=
+  standing t == Implementing && s.pullRequest.state == PullRequestClosed
 
-/-- The words of `implementsWithNoPullRequest`'s refusal of `task`'s completion, the pull request `pr` as the state
-holds it. -/
-def noPullRequestWords (task : String) (pr : PullRequest) : String :=
-  if pr.state == "" then
-    s!"no pull request of task {task}'s branch is recorded, so this completion cannot move the task; nothing was recorded. Open the pull request and complete again."
-  else
-    s!"pull request {pr.repo}#{pr.number} of task {task} is {pr.state}{if pr.mergedIntoIssueBase then " into another issue's branch" else ""}, so this completion cannot move the task; nothing was recorded. " ++
-      "Open a pull request of the task's branch to its base and complete again."
+/-- The words of `implementsOnClosedPullRequest`'s refusal of `task`'s completion, `pr` the closed pull request as the
+state holds it: the route's words, with the reason. -/
+def closedPullRequestWords (task : String) (pr : PullRequest) : String :=
+  s!"pull request {pr.repo}#{pr.number} of task {task} is closed without merging, so this completion cannot move the task; nothing was recorded. " ++
+    "Your architect was told of the close and decides this issue's phase. Open a pull request of the task's branch to its base and complete again."
 
 def attestationOf (s : State) (t : Task) (row : Row) (entry : Run) (r : Report) (current late : Bool) :
     List Attestation × String × String := Id.run do
   if current && ownOnMainFailure t row r then
     return ([], "FAILED_INPUTS_ON_MAIN", ownOnMainWords t.id)
-  if current && implementsWithNoPullRequest s t then
-    return ([], "HANDOFF_NO_PULL_REQUEST", noPullRequestWords t.id s.pullRequest)
+  if current && implementsOnClosedPullRequest s t then
+    return ([], "HANDOFF_NO_PULL_REQUEST", closedPullRequestWords t.id s.pullRequest)
   if !current || !s.attests || !isStepPlace t t.«at» then
     if r.failedTasks.length > 0 then
       return ([], "FAILED_TASKS_UNEXPECTED", failedTasksUnexpectedWords)

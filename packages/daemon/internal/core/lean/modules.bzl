@@ -507,6 +507,7 @@ MODULES = {
         "Cores.Workflow.Faults.MergedStands",
         "Cores.Workflow.Faults.MootAnyBy",
         "Cores.Workflow.Faults.MootUnentered",
+        "Cores.Workflow.Faults.NoPullRefused",
         "Cores.Workflow.Faults.OnMainHolds",
         "Cores.Workflow.Faults.OnMainOutside",
         "Cores.Workflow.Faults.OnMainRefusalSpends",
@@ -550,6 +551,7 @@ MODULES = {
         "Cores.Workflow.Faults.UnreadWaits",
         "Cores.Workflow.Faults.WorkPointCloses",
         "Cores.Workflow.GateRules",
+        "Cores.Workflow.HeldCompletion",
         "Cores.Workflow.LackingRules",
         "Cores.Workflow.Link",
         "Cores.Workflow.MergedGate",
@@ -788,6 +790,9 @@ MODULES = {
     "Cores.Workflow.Faults.MootUnentered": [
         "Cores.Workflow.C5",
     ],
+    "Cores.Workflow.Faults.NoPullRefused": [
+        "Cores.Workflow.HeldCompletion",
+    ],
     "Cores.Workflow.Faults.OnMainHolds": [
         "Cores.Workflow.LackingRules",
     ],
@@ -931,6 +936,10 @@ MODULES = {
     ],
     "Cores.Workflow.Held": [
         "Cores.Workflow.Stepping",
+    ],
+    "Cores.Workflow.HeldCompletion": [
+        "Cores.Workflow.Proofs",
+        "Cores.Workflow.PullRequestRules",
     ],
     "Cores.Workflow.LackingRules": [
         "Cores.Workflow.OwnHeadRead",

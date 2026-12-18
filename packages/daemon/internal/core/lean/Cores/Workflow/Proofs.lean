@@ -8419,12 +8419,15 @@ theorem valid_report_advances_coverage_9 :
     HeldImplementation (at_ 2) { implementer with gitHubUnread := true, commit := "h9" } := by
   decide
 
-/-- A valid report that moves nothing: a test with no verdict. An implementation no pull request lets move is refused
-HANDOFF_NO_PULL_REQUEST (LEGION 2026-12-17 23:07Z: taken, it would move nothing and tell no one). -/
+/-- A valid report that moves nothing: an implementation with no pull request known yet, held as on main (LEGION
+2026-12-18 09:36Z), and a test with no verdict. An implementation whose own pull request is closed without merging is
+refused HANDOFF_NO_PULL_REQUEST, and the copy answers with that one refusal. -/
 theorem valid_report_advances_coverage_9b :
-    (AttestRefused { at_ 2 with pullRequest := default } implementer ∧
-      ((step { at_ 2 with pullRequest := default } (NewReport 200 implementer)).2.map fun f => f.refuse.code) =
-        ["HANDOFF_NO_PULL_REQUEST"]) ∧
+    (Valid { at_ 2 with pullRequest := default } implementer ∧
+      Still { at_ 2 with pullRequest := default } 200 implementer) ∧
+    (AttestRefused { at_ 2 with pullRequest := { (at_ 2).pullRequest with state := PullRequestClosed } } implementer ∧
+      ((step { at_ 2 with pullRequest := { (at_ 2).pullRequest with state := PullRequestClosed } }
+        (NewReport 200 implementer)).2.map fun f => f.refuse.code) = ["HANDOFF_NO_PULL_REQUEST"]) ∧
     (Valid (at_ 3) (tester "") ∧ Still (at_ 3) 200 (tester "")) := by
   decide
 
@@ -8568,13 +8571,17 @@ theorem valid_report_advances_coverage_17 :
       HeldImplementation { at_ 2 with attests := true } { implementer with gitHubUnread := true, commit := "h9" }) := by
   decide +kernel
 
-/-- Clauses 19 and 20 on an attesting plan: a tester's report with no verdict moves nothing; a reviewer's approval of
-other code is stuck. An implementation no pull request lets move is refused HANDOFF_NO_PULL_REQUEST (LEGION
-2026-12-17 23:07Z). -/
+/-- Clauses 19 and 20 on an attesting plan: an implementation with no pull request known yet is held (LEGION
+2026-12-18 09:36Z) and a tester's report with no verdict moves nothing; a reviewer's approval of other code is stuck.
+An implementation whose own pull request is closed without merging is refused HANDOFF_NO_PULL_REQUEST. -/
 theorem valid_report_advances_coverage_19 :
-    (AttestRefused { at_ 2 with attests := true, pullRequest := default } implementer ∧
-      ((step { at_ 2 with attests := true, pullRequest := default } (NewReport 200 implementer)).2.map
-        fun f => f.refuse.code) = ["HANDOFF_NO_PULL_REQUEST"]) ∧
+    (Valid { at_ 2 with attests := true, pullRequest := default } implementer ∧
+      ¬ LateReviewed { at_ 2 with attests := true, pullRequest := default } implementer ∧
+      StillAttest { at_ 2 with attests := true, pullRequest := default } 200 implementer) ∧
+    (AttestRefused { at_ 2 with attests := true, pullRequest := { (at_ 2).pullRequest with state := PullRequestClosed } }
+        implementer ∧
+      ((step { at_ 2 with attests := true, pullRequest := { (at_ 2).pullRequest with state := PullRequestClosed } }
+        (NewReport 200 implementer)).2.map fun f => f.refuse.code) = ["HANDOFF_NO_PULL_REQUEST"]) ∧
     (Valid { at_ 3 with attests := true } (tester "") ∧ ¬ LateReviewed { at_ 3 with attests := true } (tester "") ∧
       StillAttest { at_ 3 with attests := true } 200 (tester "")) ∧
     (Valid { reviewing { approved with head := "h1" } with attests := true } reviewer ∧
