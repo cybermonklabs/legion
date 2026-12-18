@@ -85,7 +85,7 @@ const HOOK_EVENTS = [
 
 /** One hook call's arguments: the event, and that event's own fields. Claude Code substitutes
  * `${…}` as strings, so every field is one — `stopHookActive` ("true"/"false") and
- * `backgroundTasks` (the JSON array, as text) included. */
+ * `backgroundTasks` (the JSON array, as text) included — and a path it finds nothing at as "". */
 const hookArguments = z.object({
   event: z.enum(HOOK_EVENTS),
   lastAssistantMessage: z.string().optional(),
@@ -93,6 +93,14 @@ const hookArguments = z.object({
   backgroundTasks: z.string().optional(),
   toolName: z.string().optional(),
   agentId: z.string().optional(),
+  /** `${tool_response.backgroundTaskId}`: the task a `Bash` call run in the background started. */
+  backgroundTaskId: z.string().optional(),
+  /** `${tool_response.agentId}` and `${tool_response.status}`: an `Agent` call answers
+   * `async_launched` with the subagent's id when the subagent runs in the background. */
+  launchedAgentId: z.string().optional(),
+  launchStatus: z.string().optional(),
+  /** `${tool_response.task_id}`: the task a `TaskStop` call ended. */
+  stoppedTaskId: z.string().optional(),
   prompt: z.string().optional(),
 })
 
@@ -108,9 +116,10 @@ const backgroundTaskList = z.array(z.object({ status: z.string() }).loose())
  * with `run_in_background: true`, whose task reads `"status":"running"` at the `Stop` of the turn
  * that started it.
  *
- * A status other than `running` — a task that finished inside the turn — is no reason to keep the
- * reminder back, and an argument an older binary does not substitute at all is read as no
- * background work, which is the behaviour before this field existed.
+ * A task that finished inside the turn is gone from the list (measured on 2.1.311), so this reads
+ * only what still runs; what the worker is still owed of a finished task is the launch's reading
+ * (`BackgroundReading.unreported`). An argument an older binary does not substitute at all is read
+ * as no background work, which is the behaviour before this field existed.
  */
 function backgroundWorkRunning(tasks: string | undefined): boolean {
   if (tasks === undefined || tasks.trim() === "") return false
@@ -278,12 +287,22 @@ export interface BackgroundReading {
   /** Whether a tool has run since that turn end, the worker's or a subagent's: a tool call may
    * have started a background task that only the next `Stop` can see. */
   readonly toolSince: boolean
+  /**
+   * The background tasks the worker's own calls started whose result has not yet reached it. A
+   * task that ends inside the turn that started it is gone from that turn's `${background_tasks}`,
+   * and Claude Code hands its result over afterwards, as a `<task-notification>` prompt that
+   * starts a turn of its own (measured on 2.1.311): until that prompt, the worker has a turn to
+   * come that no `Stop` shows. A task `TaskStop` ended earns no such prompt, so it leaves the list
+   * too. Absent from the file when empty.
+   */
+  readonly unreported: readonly string[]
 }
 
 const recordedBackgroundReading = z.object({
   generation: z.number().int(),
   backgroundWork: z.boolean(),
   toolSince: z.boolean(),
+  unreported: z.array(z.string()).optional(),
 })
 
 const NO_RECORD: PhaseStallRecord = {
@@ -345,7 +364,9 @@ export function readPhaseStallRecord(file: string, log: PhaseReminderLog): Phase
   return {
     entry,
     recreatedNoticeSent: "recreatedNoticeSent" in data && data.recreatedNoticeSent === true,
-    backgroundReading: reading.success ? reading.data : undefined,
+    backgroundReading: reading.success
+      ? { ...reading.data, unreported: reading.data.unreported ?? [] }
+      : undefined,
   }
 }
 
@@ -371,7 +392,16 @@ export function writePhaseStallRecord(
         ...(keys.recreatedNoticeSent ? { recreatedNoticeSent: true } : {}),
         ...(keys.backgroundReading === undefined
           ? {}
-          : { backgroundReading: keys.backgroundReading }),
+          : {
+              backgroundReading: {
+                generation: keys.backgroundReading.generation,
+                backgroundWork: keys.backgroundReading.backgroundWork,
+                toolSince: keys.backgroundReading.toolSince,
+                ...(keys.backgroundReading.unreported.length > 0
+                  ? { unreported: keys.backgroundReading.unreported }
+                  : {}),
+              },
+            }),
       }),
       { mode: 0o600 },
     )
@@ -457,24 +487,26 @@ export function createPhaseHookEndpoint(deps: PhaseHookDeps): PhaseHookEndpoint 
    * before it that Claude Code restarted inside this `claude` process, whose claim keeps its
    * generation: a task the last `Stop` saw may still be running, so that reading stands. A launch
    * whose record holds no reading or one of another generation is a fresh one, and its reading is
-   * no background work and no tool since: no task of the process the launch replaced outlives that
-   * process, only a turn of this process can start one, and every turn of it ends in `Stop` or
-   * `StopFailure`, each of which takes this generation's reading (`keepReading`).
+   * no background work, no tool since and no result owed: no task of the process the launch
+   * replaced outlives that process, only a turn of this process can start one, and every turn of
+   * it ends in `Stop` or `StopFailure`, each of which takes this generation's reading
+   * (`keepReading`).
    */
   const readingOf = (claim: ClaimCapability): Omit<BackgroundReading, "generation"> =>
-    reading?.generation === claim.generation ? reading : { backgroundWork: false, toolSince: false }
-  /** Makes `backgroundWork` and `toolSince` the reading of `claim`'s launch and writes it into the
-   * record at once, so a server Claude Code restarts after this call reads it again. A reading
-   * that says neither is kept as none: it reads the same (`readingOf`), and the record stays the
-   * shared entry alone. */
+    reading?.generation === claim.generation
+      ? reading
+      : { backgroundWork: false, toolSince: false, unreported: [] }
+  /** Makes `next` the reading of `claim`'s launch and writes it into the record at once, so a
+   * server Claude Code restarts after this call reads it again. A reading that says no background
+   * work, no tool since and no result owed is kept as none: it reads the same (`readingOf`), and
+   * the record stays the shared entry alone. */
   const keepReading = (
     claim: ClaimCapability,
-    backgroundWork: boolean,
-    toolSince: boolean,
+    next: Omit<BackgroundReading, "generation">,
   ): void => {
     reading =
-      backgroundWork || toolSince
-        ? { generation: claim.generation, backgroundWork, toolSince }
+      next.backgroundWork || next.toolSince || next.unreported.length > 0
+        ? { generation: claim.generation, ...next }
         : undefined
     saveRecord(entry)
   }
@@ -603,8 +635,8 @@ export function createPhaseHookEndpoint(deps: PhaseHookDeps): PhaseHookEndpoint 
   // A tool since the previous reading may have started a task that survives the turn.
   const retainBackgroundReading = (claim: ClaimCapability): boolean => {
     const before = readingOf(claim)
-    const backgroundWork = before.backgroundWork || before.toolSince
-    keepReading(claim, backgroundWork, false)
+    const backgroundWork = before.backgroundWork || before.toolSince || before.unreported.length > 0
+    keepReading(claim, { backgroundWork, toolSince: false, unreported: before.unreported })
     return backgroundWork
   }
   let closed = false
@@ -667,17 +699,24 @@ export function createPhaseHookEndpoint(deps: PhaseHookDeps): PhaseHookEndpoint 
           // `stop_hook_active` arrives as "true" once this hook has already continued the turn. It
           // decides nothing: the count is what bounds a run of reminders. `background_tasks` does
           // decide: a turn that ends with a background task of the worker's own still running is
-          // a worker waiting to be woken by it, not a stalled one.
-          const backgroundWork = backgroundWorkRunning(event.backgroundTasks)
+          // a worker waiting to be woken by it, not a stalled one. So is a turn that ends owing
+          // the worker the result of a task that has ended (`BackgroundReading.unreported`): that
+          // result starts the worker's next turn, in the working copy it shares with the other
+          // roles of its issue, and the daemon adopts that copy for no other claim while the
+          // report says background work.
+          const before = readingOf(claim)
+          const backgroundWork =
+            backgroundWorkRunning(event.backgroundTasks) || before.unreported.length > 0
           // The launch's reading is what this `Stop` read, with no tool since, and it is on disk
           // before the settle, so a server Claude Code restarts after this turn end repeats it
           // rather than reading a fresh launch's no background work.
-          keepReading(claim, backgroundWork, false)
+          keepReading(claim, { backgroundWork, toolSince: false, unreported: before.unreported })
           deps.log.debug("legion: a Claude Code phase worker's turn is settling", {
             issue: claim.issue,
             role: claim.role,
             stopHookActive: event.stopHookActive ?? "",
             backgroundWork,
+            unreported: before.unreported,
           })
           const reminded = await reminder.settle({
             kind: "settle",
@@ -725,15 +764,33 @@ export function createPhaseHookEndpoint(deps: PhaseHookDeps): PhaseHookEndpoint 
           // A tool call may have started a background task, which only the next `Stop` can see:
           // the launch's reading notes that a tool has run since its last turn end, so a turn
           // that `StopFailure` ends counts it. A subagent's call counts as the worker's does,
-          // since it may start a task as well. The record is written only when the note changes,
-          // at the first call after a turn end.
+          // since it may start a task as well. The record is written only when the reading
+          // changes: at the first call after a turn end, and at a call that starts or stops a
+          // background task of the worker's own.
           const before = readingOf(claim)
-          if (!before.toolSince) keepReading(claim, before.backgroundWork, true)
+          // `${agent_id}` substitutes to "" in the main conversation and to a non-empty id for a
+          // subagent (measured on the real binary). A background task the worker's own call
+          // starts hands its result to the worker; one a helper agent starts reports to that
+          // helper.
+          const workers = (event.agentId ?? "") === ""
+          const started =
+            (event.backgroundTaskId ?? "") !== ""
+              ? (event.backgroundTaskId ?? "")
+              : event.launchStatus === "async_launched"
+                ? (event.launchedAgentId ?? "")
+                : ""
+          const stopped = event.toolName === "TaskStop" ? (event.stoppedTaskId ?? "") : ""
+          let unreported = before.unreported
+          if (workers && started !== "" && !unreported.includes(started)) {
+            unreported = [...unreported, started]
+          }
+          if (workers && stopped !== "") unreported = unreported.filter((id) => id !== stopped)
+          if (!before.toolSince || unreported !== before.unreported) {
+            keepReading(claim, { ...before, toolSince: true, unreported })
+          }
           // The worker is working, whatever it is working on, and an attempted call that failed
-          // is work too. `${agent_id}` substitutes to "" in the main conversation and to a
-          // non-empty id for a subagent (measured on the real binary), so a helper agent's call
-          // is not this worker answering its reminder.
-          if ((event.agentId ?? "") !== "") return {}
+          // is work too. A helper agent's call is not this worker answering its reminder.
+          if (!workers) return {}
           reminder.apply({ kind: "tool-call" })
           return {}
         }
@@ -748,6 +805,18 @@ export function createPhaseHookEndpoint(deps: PhaseHookDeps): PhaseHookEndpoint 
           reminder.turnStarted()
           dropTimer()
           const prompt = event.prompt ?? ""
+          // A background task's result, which ends what the worker owed itself for that task.
+          // Claude Code may hand one task's result over more than once (a subagent resumed later
+          // notifies again), so a task id that is not owed is passed over.
+          const handedOver = prompt.includes("<task-notification>")
+            ? [...prompt.matchAll(/<task-id>([^<]+)<\/task-id>/g)].map((match) =>
+                (match[1] ?? "").trim(),
+              )
+            : []
+          const before = readingOf(claim)
+          const unreported = before.unreported.filter((id) => !handedOver.includes(id))
+          if (unreported.length !== before.unreported.length)
+            keepReading(claim, { ...before, unreported })
           if (prompt === lastReminder) return {}
           reminder.apply({ kind: "inbound" })
           return {}

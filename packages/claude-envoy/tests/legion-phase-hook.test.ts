@@ -416,6 +416,20 @@ function backgroundReading(
   return { backgroundReading: { generation, backgroundWork, toolSince } }
 }
 
+/** The prompt Claude Code submits when a background task's result reaches the worker, as 2.1.311
+ * writes it for a backgrounded command (`${prompt}` of the `UserPromptSubmit` that follows). */
+function taskNotification(taskId: string): string {
+  return [
+    "<task-notification>",
+    `<task-id>${taskId}</task-id>`,
+    "<tool-use-id>toolu_01</tool-use-id>",
+    `<output-file>/tmp/claude-1000/work/session/tasks/${taskId}.output</output-file>`,
+    "<status>completed</status>",
+    '<summary>Background command "Build" completed (exit code 0)</summary>',
+    "</task-notification>",
+  ].join("\n")
+}
+
 test("a fresh launch whose first turn ends in StopFailure is reported by the timer that follows, with no background work", async () => {
   const { endpoint, record, reports, asked, boot, close } = await harness({
     record: recorded("active", 0),
@@ -649,6 +663,172 @@ test("the Stop hook reports what this session is doing to the daemon", async () 
       Date.parse(String(reports[1]?.activity.phase.nextReminderAt)),
       "the second settle's reminder is armed on a timer, and the report says when",
     ).not.toBeNaN()
+  } finally {
+    await close()
+  }
+})
+
+// A background task that finishes inside the turn that started it is gone from that turn's
+// `${background_tasks}`, and its result reaches the worker afterwards, as a prompt that starts a
+// turn of its own (measured on Claude Code 2.1.311). Until that prompt, the worker has a turn to
+// come that nothing else announces, so the turn end reports background work, as a task still
+// running does; the turn the result starts reports what it leaves.
+for (const [kind, launch, taskId] of [
+  [
+    "a backgrounded command",
+    { event: "PostToolUse", toolName: "Bash", agentId: "", backgroundTaskId: "b8k2m4q1x" },
+    "b8k2m4q1x",
+  ],
+  [
+    "a background subagent",
+    {
+      event: "PostToolUse",
+      toolName: "Agent",
+      agentId: "",
+      launchedAgentId: "a1d33537539ac42d6",
+      launchStatus: "async_launched",
+    },
+    "a1d33537539ac42d6",
+  ],
+] as const) {
+  test(`${kind} that finished inside its turn is reported as background work until its result starts a turn`, async () => {
+    const { endpoint, record, reports, close } = await harness({
+      record: recorded("active", 0),
+      claim: implementer,
+      owed: owesNothing,
+    })
+    try {
+      await endpoint.handle({ event: "UserPromptSubmit", prompt: "Implement LEGION-208." })
+      await endpoint.handle(launch)
+      await endpoint.handle({
+        event: "Stop",
+        lastAssistantMessage: "WAITING for the task's result.",
+        backgroundTasks: "[]",
+      })
+      expect(reports.at(-1)?.activity.backgroundWork).toEqual({
+        running: true,
+        kinds: ["claude-background-task"],
+      })
+      // A server Claude Code restarts before the result arrives still knows the task is owed.
+      expect(await record()).toMatchObject({
+        backgroundReading: { generation: implementer.generation, unreported: [taskId] },
+      })
+
+      await endpoint.handle({ event: "UserPromptSubmit", prompt: taskNotification(taskId) })
+      await endpoint.handle({
+        event: "Stop",
+        lastAssistantMessage: "WAITING on nothing more.",
+        backgroundTasks: "[]",
+      })
+      expect(reports.at(-1)?.activity.backgroundWork).toEqual({ running: false, kinds: [] })
+    } finally {
+      await close()
+    }
+  })
+}
+
+test("a background task whose result reached the worker inside its turn holds nothing at the turn end", async () => {
+  const { endpoint, reports, close } = await harness({
+    record: recorded("active", 0),
+    claim: implementer,
+    owed: owesNothing,
+  })
+  try {
+    await endpoint.handle({ event: "UserPromptSubmit", prompt: "Implement LEGION-208." })
+    await endpoint.handle({
+      event: "PostToolUse",
+      toolName: "Bash",
+      agentId: "",
+      backgroundTaskId: "b8k2m4q1x",
+    })
+    // Claude Code hands a result that arrives between two model calls of the turn to the worker
+    // as a prompt inside that turn.
+    await endpoint.handle({ event: "UserPromptSubmit", prompt: taskNotification("b8k2m4q1x") })
+    await endpoint.handle({ event: "Stop", lastAssistantMessage: "Done.", backgroundTasks: "[]" })
+    expect(reports.at(-1)?.activity.backgroundWork).toEqual({ running: false, kinds: [] })
+  } finally {
+    await close()
+  }
+})
+
+test("a background task the worker stopped is owed no result", async () => {
+  const { endpoint, reports, close } = await harness({
+    record: recorded("active", 0),
+    claim: implementer,
+    owed: owesNothing,
+  })
+  try {
+    await endpoint.handle({
+      event: "PostToolUse",
+      toolName: "Bash",
+      agentId: "",
+      backgroundTaskId: "b8k2m4q1x",
+    })
+    // Claude Code sends no result for a task `TaskStop` ended (measured on 2.1.311).
+    await endpoint.handle({
+      event: "PostToolUse",
+      toolName: "TaskStop",
+      agentId: "",
+      stoppedTaskId: "b8k2m4q1x",
+    })
+    await endpoint.handle({ event: "Stop", lastAssistantMessage: "Done.", backgroundTasks: "[]" })
+    expect(reports.at(-1)?.activity.backgroundWork).toEqual({ running: false, kinds: [] })
+  } finally {
+    await close()
+  }
+})
+
+test("a call that started no background task, or a helper agent's that did, leaves nothing owed", async () => {
+  const { endpoint, reports, close } = await harness({
+    record: recorded("active", 0),
+    claim: implementer,
+    owed: owesNothing,
+  })
+  try {
+    // A subagent run in the foreground answers the call itself, and a call with no task id
+    // started nothing. A helper agent's background task reports to that helper, not the worker.
+    for (const call of [
+      {
+        event: "PostToolUse",
+        toolName: "Agent",
+        agentId: "",
+        launchedAgentId: "a9",
+        launchStatus: "completed",
+      },
+      { event: "PostToolUse", toolName: "Bash", agentId: "", backgroundTaskId: "" },
+      {
+        event: "PostToolUse",
+        toolName: "Bash",
+        agentId: "a1d33537539ac42d6",
+        backgroundTaskId: "b2",
+      },
+    ]) {
+      await endpoint.handle(call)
+    }
+    await endpoint.handle({ event: "Stop", lastAssistantMessage: "Done.", backgroundTasks: "[]" })
+    expect(reports.at(-1)?.activity.backgroundWork).toEqual({ running: false, kinds: [] })
+  } finally {
+    await close()
+  }
+})
+
+test("a relaunch owes no result of a task the launch before it started", async () => {
+  const relaunched: ClaimCapability = { ...implementer, generation: implementer.generation + 1 }
+  const { endpoint, reports, close } = await harness({
+    record: recorded("active", 0, {
+      backgroundReading: {
+        generation: implementer.generation,
+        backgroundWork: true,
+        toolSince: false,
+        unreported: ["b8k2m4q1x"],
+      },
+    }),
+    claim: relaunched,
+    owed: owesNothing,
+  })
+  try {
+    await endpoint.handle({ event: "Stop", lastAssistantMessage: "Done.", backgroundTasks: "[]" })
+    expect(reports.at(-1)?.activity.backgroundWork).toEqual({ running: false, kinds: [] })
   } finally {
     await close()
   }
