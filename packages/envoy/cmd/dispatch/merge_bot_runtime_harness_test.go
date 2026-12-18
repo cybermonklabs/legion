@@ -68,26 +68,28 @@ func (r *runtimeRecorder) all() []runtimeHTTP {
 	return slices.Clone(r.requests)
 }
 
+// runtimePull is a pull request of the stand-in: Merged once a merge the stand-in took squashed it
+// onto main as MergeCommit, at MergedAt.
 type runtimePull struct {
 	Number        int
 	Head, BaseRef string
 	Files         []string
+	Merged        bool
+	MergeCommit   string
+	MergedAt      time.Time
 }
 
-// runtimeQueueEntry is an entry of the stand-in merge queue. ID and EnqueuedAt are GitHub's identity
-// of the entry (newRuntimeQueueEntry), and ByApp is that the bot's App entered it.
-type runtimeQueueEntry struct {
-	Number      int
-	Head, Group string
-	ID          string
-	EnqueuedAt  time.Time
-	ByApp       bool
-}
-
-// newRuntimeQueueEntry is a new entry of number at head, entered now, by the App or not.
-func newRuntimeQueueEntry(number int, head string, byApp bool) runtimeQueueEntry {
-	now := time.Now().UTC()
-	return runtimeQueueEntry{Number: number, Head: head, ID: fmt.Sprintf("MQE_%d_%d", number, now.UnixNano()), EnqueuedAt: now.Truncate(time.Second), ByApp: byApp}
+// runtimeStackMerge is an asynchronous merge of a GitHub stack the stand-in took: ID is the
+// request's id, Top its top layer at Head, and Layers the stack's pull requests bottom first.
+// The stand-in merges nothing at its 202: it squashes the layers at the request's first read,
+// which still answers pending (Reads counts them), and answers Status from the read after.
+type runtimeStackMerge struct {
+	ID              string
+	Top             int
+	Head            string
+	Layers          []int
+	Reads           int
+	Status, Message string
 }
 
 type runtimeRun struct {
@@ -95,8 +97,6 @@ type runtimeRun struct {
 	SHA, Branch, Event, Title, Status, Conclusion string
 	Attempt                                       int
 	Push                                          int
-	// Tree is a push run at a merge group's head, which the tree check pushed to its own branch.
-	Tree bool
 }
 type runtimeCheck struct {
 	ID         int64  `json:"id"`
@@ -149,16 +149,11 @@ type mergeBotRuntime struct {
 	mu                                                                     sync.Mutex
 	runs                                                                   map[int64]runtimeRun
 	checks                                                                 []runtimeCheck
-	queue                                                                  []runtimeQueueEntry
+	stackMerges                                                            []runtimeStackMerge
 	nextCheck                                                              int64
 	pushRuns                                                               int               // push runs started, which number them
 	pushed                                                                 map[string]string // each bot branch's commit a push run started at
 	pushBranches                                                           []string          // the branch patterns ci.yaml's push trigger names
-	treePushes                                                             int               // push runs started at a merge group's head
-	treeRun                                                                int64             // the run the first of them started
-	accepted                                                               chan struct{}     // closed when the worker took a merge group head's push
-	release                                                                chan struct{}     // lets the worker's answer to that push through
-	once                                                                   sync.Once
 	ciComplete                                                             bool
 	sequence                                                               int
 	lastPublished                                                          uint64
@@ -182,8 +177,8 @@ func (h *mergeBotRuntime) repo() string {
 }
 
 // runtimeSource is the checkout's root, which the staging proof builds its server and worker from
-// with the host go, stamps with the checkout's commit, and runs the dispatch command and the
-// merge-group script of: under Bazel, the checkout the runfiles link to (testcheckout).
+// with the host go, stamps with the checkout's commit, and runs the dispatch command of: under
+// Bazel, the checkout the runfiles link to (testcheckout).
 func runtimeSource(t *testing.T) string {
 	t.Helper()
 	dir, err := testcheckout.Find()
@@ -272,7 +267,7 @@ func startMergeBotRuntime(t *testing.T, mode string, scenario runtimeScenario, f
 		runtimeWrite(t, filepath.Join(h.trace, "github.json"), runtimeJSON(t, h.recorder.all()))
 		runtimeWrite(t, filepath.Join(h.trace, "worker-http.json"), runtimeJSON(t, h.workerRecorder.all()))
 		runtimeWrite(t, filepath.Join(h.trace, "commands.json"), runtimeJSON(t, h.commands))
-		runtimeWrite(t, filepath.Join(h.trace, "assertions.json"), runtimeJSON(t, map[string]any{"control": *mergeBotRuntimeControl, "scenario": scenario.Name, "fast_intervals": fast, "fast_reason": "staging holds, red verdicts, tree checks and recovery need repeated polls. Production intervals are tested separately.", "assertions": h.assertions, "controls": runtimeControls, "moved_to_ci_tree": []string{"refs: remote-cache.sh decide accepts a two-level staging ref and refuses the one-level pattern"}}))
+		runtimeWrite(t, filepath.Join(h.trace, "assertions.json"), runtimeJSON(t, map[string]any{"control": *mergeBotRuntimeControl, "scenario": scenario.Name, "fast_intervals": fast, "fast_reason": "staging holds, red verdicts, landings and recovery need repeated polls. Production intervals are tested separately.", "assertions": h.assertions, "controls": runtimeControls, "moved_to_ci_tree": []string{"refs: remote-cache.sh decide accepts a two-level staging ref and refuses the one-level pattern"}}))
 	})
 	h.origin = mergewindowtest.NewOrigin(t)
 	h.work = h.origin.Clone(t)
@@ -302,7 +297,7 @@ func startMergeBotRuntime(t *testing.T, mode string, scenario runtimeScenario, f
 		scenario.BeforeChecks(h)
 	}
 	h.database = storetest.Open(t)
-	if _, err := h.database.Pool.Exec(t.Context(), `create table runtime_queue_journal(action text not null)`); err != nil {
+	if _, err := h.database.Pool.Exec(t.Context(), `create table runtime_merge_journal(action text not null)`); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := h.database.Pool.Exec(t.Context(), `insert into projects(key,name,default_assignee,default_repo) values('ACME','Runtime','alice',$1)`, h.repo()); err != nil {
@@ -388,24 +383,6 @@ func startMergeBotRuntime(t *testing.T, mode string, scenario runtimeScenario, f
 		answer, _ := io.ReadAll(response.Body)
 		record.Status, record.Answer = response.StatusCode, string(answer)
 		h.workerRecorder.add(record)
-		// The restart case stops the server after the worker pushed a merge group's head and before
-		// its answer arrives: the push a stopped sender made.
-		h.mu.Lock()
-		accepted, release := h.accepted, h.release
-		h.mu.Unlock()
-		var stage struct {
-			Members []json.RawMessage `json:"members"`
-			Push    bool              `json:"push"`
-		}
-		if accepted != nil && r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/staging") &&
-			json.Unmarshal(body, &stage) == nil && stage.Push && len(stage.Members) == 0 {
-			h.once.Do(func() { close(accepted) })
-			select {
-			case <-release:
-			case <-r.Context().Done():
-				return
-			}
-		}
 		for key, values := range response.Header {
 			for _, value := range values {
 				w.Header().Add(key, value)
@@ -421,8 +398,7 @@ func startMergeBotRuntime(t *testing.T, mode string, scenario runtimeScenario, f
 	// The case's one Dispatch process slot (dispatchSlots), reserved before the pacing claim below
 	// is written: the cases run beside other tests, and a start that then waited for a slot could
 	// let the claim come due before the server's startup step, whose empty window snapshot would
-	// take the first staging poll. The restart case's second start takes this slot again once its
-	// first process has exited.
+	// take the first staging poll.
 	dispatchSlots.reserve(t, 1)
 	// Resume a real pacing claim so the startup's empty window snapshot cannot consume
 	// the first staging poll. This changes no interval or transition in the executable.
@@ -464,13 +440,29 @@ func startMergeBotRuntime(t *testing.T, mode string, scenario runtimeScenario, f
 	return h
 }
 
+// seedInactiveIntents journals the writes a live bot owes, which an inactive one must not make:
+// the send of a staging's intended push through the staging worker, and merge-bot failure on the
+// head of an earlier landing's merge that neither merged nor had its success reset
+// (resetUnmergedChecks).
 func (h *mergeBotRuntime) seedInactiveIntents() {
 	t := h.t
 	st := mergebotstore.New(h.database.Pool)
+	earlier := uuid.Must(uuid.NewV7())
+	started, err := st.StartStaging(t.Context(), mergebot.Staging{Repo: runtimeRepo, ID: earlier, Group: earlier, BaseSHA: h.base, Members: []mergebot.Member{{Number: 2, Head: h.pulls[1].Head}}})
+	if err != nil || !started {
+		t.Fatalf("seed the earlier landing's staging: %t %v", started, err)
+	}
+	if discarded, err := st.DiscardStaging(t.Context(), runtimeRepo, earlier, "the runtime's earlier landing stopped"); err != nil || !discarded {
+		t.Fatalf("end the earlier landing: %t %v", discarded, err)
+	}
+	if _, err := h.database.Pool.Exec(t.Context(), `insert into merge_bot_merges(repo,staging,number,head,main_sha) values($1,$2,2,$3,$4)`,
+		runtimeRepo, earlier, h.pulls[1].Head, h.base); err != nil {
+		t.Fatalf("seed the earlier landing's unsettled merge: %v", err)
+	}
 	id := uuid.Must(uuid.NewV7())
 	head := h.pulls[0].Head
 	tree := h.origin.Git(t, h.bare, "rev-parse", head+"^{tree}")
-	started, err := st.StartStaging(t.Context(), mergebot.Staging{Repo: runtimeRepo, ID: id, Group: id, BaseSHA: h.base, Members: []mergebot.Member{{Number: 1, Head: head}}})
+	started, err = st.StartStaging(t.Context(), mergebot.Staging{Repo: runtimeRepo, ID: id, Group: id, BaseSHA: h.base, Members: []mergebot.Member{{Number: 1, Head: head}}})
 	if err != nil || !started {
 		t.Fatalf("seed inactive staging: %t %v", started, err)
 	}
@@ -479,17 +471,6 @@ func (h *mergeBotRuntime) seedInactiveIntents() {
 	}
 	if intended, err := st.IntendPush(t.Context(), runtimeRepo, id, 0, 0, mergebot.StagingPush{N: 1, Ref: "automation/merge-bot/" + id.String() + "/1", Reason: mergebot.PushFirst}); err != nil || !intended {
 		t.Fatalf("seed inactive push: %t %v", intended, err)
-	}
-	// The next write a live bot owes is the intended push's send through the staging worker.
-	for i, state := range []string{"post_intended", "ci_intended"} {
-		_, err := h.database.Pool.Exec(t.Context(), `insert into merge_bot_tree_checks
-			(repo,id,kind,head_sha,head_ref,base_sha,verdict,state,check_run)
-			values ($1,$2,'merge_group',$3,$4,$5,'runs_ci',$6,$7)`,
-			runtimeRepo, fmt.Sprintf("019404f0-0000-7000-8000-%012d", i+2), h.pulls[i].Head,
-			fmt.Sprintf("refs/heads/gh-readonly-queue/main/pr-%d-%s", i+1, h.base), h.base, state, 9000+i)
-		if err != nil {
-			t.Fatal(err)
-		}
 	}
 }
 func (h *mergeBotRuntime) startServer() {
