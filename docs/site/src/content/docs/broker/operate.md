@@ -3048,6 +3048,21 @@ Its fields:
   and only when the request sent one. On the airlock's proxy port a placeholder in it is written
   as `[placeholder]`, as it is in every other field of that port's lines (below).
 
+An `invalid_grant` refusal of the token route (`POST /v1/oauth/token`) has three more fields, each
+only where the broker knows it. `invalid_grant` is the code of every refusal of a sound token that
+the broker's own state refuses, so the code alone does not say which state:
+
+- `reason`: the broker's words for the cause, as the answer's `error_description` gives them after
+  the code's own description, at most their first 256 bytes: for example a session name another
+  identity holds, a machine login or sign-in that ended or was revoked, or a pod registration
+  its registrar released.
+- `session`: the session name the trade was decided under; before a decision, the session of the
+  broker's own token the trade presented, or else the one the trade's form names.
+- `subject`: who the trade was decided for: an exchange's principal, or the subject of a refresh
+  or device grant.
+
+No other refusal of the API port names these fields.
+
 A refusal of the airlock's proxy port has more fields:
 
 - `host`: the host the call was for, at most its first 256 bytes.
@@ -3069,12 +3084,15 @@ A refusal of the airlock's proxy port has more fields:
 - `session` and `runtime`: the session and the runtime the grant's enrollment names, once a grant
   is proved and only where the enrollment names one, as the `airlock proxy: a tunnel` line names
   them. A pod's enrollment's runtime is the pod's uid. A minted capability's grant names its
-  session alone.
+  session alone. A `GRANT_NOT_LIVE` of a password whose row the broker still holds names the
+  session and the runtime of the ended grant's enrollment too.
 - `slot`: which of the secret's values the call used, where the line names one.
-- `placeholder_grant`: the grant a placeholder was minted for, on the refusal of a request that
-  still carried a whole placeholder after the swap (`PLACEHOLDER_NOT_SWAPPED`): a release's only
-  while the broker still holds that placeholder's row, and a minted capability's only while its
-  grant lives, as `<kind word>:<id>`. It is a grant id, never the placeholder.
+- `placeholder_grant`: the grant a placeholder was minted for. It is on the refusal of a request
+  that still carried a whole placeholder after the swap (`PLACEHOLDER_NOT_SWAPPED`): a release's
+  only while the broker still holds that placeholder's row, and a minted capability's only while
+  its grant lives, as `<kind word>:<id>`. It is on a `GRANT_NOT_LIVE` of a proxy password whose
+  row the broker still holds, too, naming the ended grant the password was minted for. It is a
+  grant id, never the placeholder.
 - `placeholder_sha256_prefix`: the first 16 hexadecimal characters of the SHA-256 of the proxy
   password, on the refusal of a password that opened no grant (`GRANT_NOT_LIVE`, and every other
   refusal of that read), and only when the password is one whole placeholder. The password is the
@@ -3082,13 +3100,26 @@ A refusal of the airlock's proxy port has more fields:
   start of its hash cannot be turned back into it, and it tells the refusals of one password from
   those of another. The broker's store keys each placeholder by its whole SHA-256, so the prefix
   also finds the placeholder's row while the store holds one; the sweep deletes a release's rows
-  once its grant ends. A password that is not a placeholder may be text short enough to guess
-  from its hash, so the line names it by nothing.
+  a day after its grant ends. A password that is not a placeholder may be text short enough to
+  guess from its hash, so the line names it by nothing.
+- `not_live`, `ended_at` and `revoked_by`: on a `GRANT_NOT_LIVE` whose grant's row the broker
+  still holds, why the grant is not live, when that came, and who revoked the grant. `not_live`
+  is the first end that came to the grant: `revoked`, `expired`, `enrollment-ended` (its session's
+  enrollment ended, which revokes its grants at the same moment) or `lease-lapsed` (the
+  enrollment's lease ran out with no renewal). `revoked_by` is the grant's revoker, such as
+  `session:<enrollment>` for a session that revoked its own grant or `broker:release-recheck` for
+  a grant the release checks ended, and only for a grant someone revoked. The refusal of a password
+  whose grant ended after its connection opened names the grant as `caller` and these three
+  beside it. The broker keeps an ended grant's placeholders a day, so a command that keeps sending
+  one is named by its grant's session for that long, even where `client_address` names a front
+  door; after the sweep deletes them, the refusal names the password by
+  `placeholder_sha256_prefix` alone.
 
 The proxy port's `method`, `path`, `host`, `reason` and `correlation_id` are the command's own
 text, and each has a placeholder in it written as `[placeholder]` (below). Its `client_address`,
-`session`, `runtime` and `placeholder_sha256_prefix` are the broker's own reading of the
-connection, of the grant's enrollment and of the password.
+`session`, `runtime`, `placeholder_grant`, `placeholder_sha256_prefix`, `not_live`, `ended_at` and
+`revoked_by` are the broker's own reading of the connection, of the grant and its enrollment, and
+of the password.
 
 The proxy answers `403 APP_TOKEN_REFUSED` when a request spends an App token placeholder outside its selected scope.
 The default allows only `GET` and `HEAD` at or under `/app` on the configured GitHub API host, normally `api.github.com`.
@@ -3294,7 +3325,8 @@ asked for lists every name in it, so the `error` of `airlock proxy: upstream`, t
 reason, line and answer of an Azure exchange whose token endpoint's certificate names other hosts
 write `tls: the service's certificate is not valid for this host; the names it holds are not shown`
 in its place. The API port's refusal line takes its `correlation_id` from the caller's
-`X-Correlation-Id` too; its line holds no message text, and names the code. Each
+`X-Correlation-Id` too; its line names the code, and holds no message text but the `reason` of a
+token route's `invalid_grant`. Each
 answer, a refusal or not, also counts in `broker_answers_total` ([Metrics](#metrics)), which is
 the one record of the API port's and the edge's `429` and of a device grant's poll answers.
 

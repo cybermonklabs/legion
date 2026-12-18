@@ -696,21 +696,63 @@ func (p *Provider) ReleasePodSessions(ctx context.Context, registrar string, ses
 // leaving and no failure of the broker or its store: it is answered as the library answers it,
 // writes no line and is counted cancelled (answer.Recorder.NoteCallerEnded), as a reread and a
 // held read are. One that passed the request bound (context.DeadlineExceeded) waited on a store
-// too slow to answer, which is a failure, and writes its line.
+// too slow to answer, which is a failure, and writes its line. An invalid_grant names its cause
+// and whom it refused on its refusal line (noteGrantRefusal).
 func (p *Provider) writeError(ctx context.Context, w http.ResponseWriter, request oauth2.AccessRequester, err error) {
 	if errors.Is(err, oauthstore.ErrUnstorableText) {
 		WriteRefusal(w, &Refusal{Status: http.StatusBadRequest, Code: "REQUEST_INVALID",
 			Message: "the request holds a control character in a form parameter or a DPoP proof's jti, or the proof's jti and target URI are too long, which the broker does not store"})
 		return
 	}
-	if oauth2.ErrorToRFC6749Error(err).CodeField >= http.StatusInternalServerError {
+	refusal := oauth2.ErrorToRFC6749Error(err)
+	if refusal.CodeField >= http.StatusInternalServerError {
 		if errors.Is(ctx.Err(), context.Canceled) {
 			answer.FromContext(ctx).NoteCallerEnded()
 		} else {
 			slog.Error("broker: OAuth request failed", "error", oauth2.ErrorToDebugRFC6749Error(err))
 		}
 	}
+	if refusal.ErrorField == oauth2.ErrInvalidGrant.ErrorField {
+		noteGrantRefusal(ctx, request, refusal)
+	}
 	p.oauth.WriteAccessError(ctx, w, request, err)
+}
+
+// noteGrantRefusal names on the answer's record (answer.Recorder.NoteRefusal) what an
+// invalid_grant's refusal line needs and its code does not say: which of the broker's states
+// refused the grant, and whom. invalid_grant is the code of every refusal of a sound subject token
+// or refresh token that the broker's state refuses - a session name another identity holds, a
+// machine login that ended, a revoked sign-in, a pod registration that was released - and an
+// operator reading the line cannot tell those apart, nor find the client, without the cause and
+// the session it asked for.
+//
+// The reason is the cause the answer's error_description gives after the library's description
+// of the code: the hint alone, the broker's own words, where the description is the library's,
+// and the description and the hint where the broker wrote a description of its own, such as the
+// pod's SessionNameNotThisRegistrars, which a client reads as final. Never the debug text, which
+// carries the store's error and no answer carries. The session is the name the exchange's session
+// holds (ClaimSession): the one the exchange decided on, or, before a decision on the trade of one
+// of the broker's own access tokens, that token's, which the library read into the session from
+// its row; else the one the trade's form names. The subject is the session's subject: the
+// principal the exchange decided on, or the refresh or device grant's own. Each is "" where the
+// request names none.
+func noteGrantRefusal(ctx context.Context, request oauth2.AccessRequester, refusal *oauth2.RFC6749Error) {
+	note := answer.RefusalNote{Reason: refusal.HintField}
+	if refusal.DescriptionField != oauth2.ErrInvalidGrant.DescriptionField {
+		note.Reason = strings.TrimSpace(refusal.DescriptionField + " " + refusal.HintField)
+	}
+	if request != nil {
+		if session := request.GetSession(); session != nil {
+			note.Subject = session.GetSubject()
+			if exchanged, ok := session.(*oauthstore.ExchangeSession); ok && exchanged.DefaultSession != nil {
+				note.Session, _ = exchanged.Extra[ClaimSession].(string)
+			}
+		}
+		if note.Session == "" {
+			note.Session = request.GetRequestForm().Get(oauthwire.FormSession)
+		}
+	}
+	answer.FromContext(ctx).NoteRefusal(note)
 }
 
 // noteClient names, as the caller of the answer's record, the OAuth client the library
