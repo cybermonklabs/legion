@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 
 import type { CheckBlock, CheckResult } from "../../api/types";
 import { checkFacts, resultFacts } from "./check-node-facts";
-import { nodeFactLabel, RESULT_STANDS_WORDS } from "./page-words";
+import { nodeFactLabel, RESULT_STANDS_WORDS, STATE_LINES } from "./page-words";
 
 /** The commit the result ran at, which is also the one its check compares results with. */
 const RESULT_COMMIT = "c".repeat(40);
@@ -65,6 +65,17 @@ test("a result under a check whose words moved since does not read as up to date
   expect(
     standsWord(recorded({ check_words_moved: true, commit_stands: { answer: "unknown" } }))
   ).toBe("Out of date");
+});
+
+// A result the server counts for nothing (`not_counted`, `markNotCounted`) names a commit its
+// live check's current deploy does not run, or was recorded before that deploy went out, so it
+// speaks for no build that runs now: it does not read as up to date at its basis, as its check's
+// row reads it standing at no basis (`standsAtBasis`).
+test("a result at its basis that the server counts for nothing does not read as up to date", () => {
+  const notCounted =
+    "it names a commit that the current deploy of the program this check reads does not run";
+  expect(standsWord(recorded({ not_counted: notCounted }))).toBe("Out of date");
+  expect(standsWord(recorded())).toBe("Up to date");
 });
 
 test("a result whose commit Dispatch could not place draws no word for where it stands", () => {
@@ -137,6 +148,19 @@ function ciRead(extra: Partial<NonNullable<CheckBlock["ci"]>> = {}): NonNullable
 function factsByName(block: CheckBlock): Record<string, string> {
   return Object.fromEntries(checkFacts(block).map((fact) => [fact.name, fact.value]));
 }
+
+test("check facts name the branches and say when none has a pull request of the issue", () => {
+  const facts = factsByName(
+    check({
+      branches: ["legion/ACME-1-p1", "legion/ACME-1-p2"],
+      compared_nothing: "no_pull_request_on_branches",
+      pass_stands: { answer: "no", reason: "no_pull_request_on_branches" },
+    })
+  );
+  expect(facts.branches).toBe("legion/ACME-1-p1, legion/ACME-1-p2");
+  expect(facts.compared_nothing).toBe(STATE_LINES.no_pull_request_on_branches);
+  expect(factsByName(check()).branches).toBeUndefined();
+});
 
 // A check CI proves names the CI run that proves it, under the label the document draws its
 // `ci_check` under, and its one result is the one the server derived from that run, drawn under

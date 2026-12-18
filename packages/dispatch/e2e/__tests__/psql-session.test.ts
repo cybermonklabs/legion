@@ -224,7 +224,7 @@ test.skipIf(!live)("keeps a statement psql only wrote a notice or a warning for"
 
 // A warning a statement raises reaches a Playwright row's output only as this copy on the
 // process's stderr, which is how the reset's WARNING lines - the backends it ended, the table it
-// waits for and who holds it - are read when the row hangs in it (e2e/seed.ts). The copy is made
+// waits for and who holds it - are read when the row hangs in it (e2e/reset.ts). The copy is made
 // as psql prints the line, before the call returns.
 test.skipIf(!live)("copies a warning a statement raises to this process's stderr", async () => {
   const written = spyOn(process.stderr, "write");

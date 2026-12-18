@@ -18,7 +18,12 @@ import { useTellsAddressDrawn } from "./refused-reads";
 import type { ViewSlotProps } from "./stage";
 
 /** Filled by INFRA-1196 part Q, "The Decisions view". */
-export function ViewDecisionsSlot({ issue, onAddressDrawn, route }: ViewSlotProps): ReactNode {
+export function ViewDecisionsSlot({
+  acts,
+  issue,
+  onAddressDrawn,
+  route,
+}: ViewSlotProps): ReactNode {
   // The Decisions view (part Q's R1): the issue's asks and decisions as one list in parts, drawn
   // from the issue's one tree as the Decisions view leaves it. The stage draws this slot only
   // where the address opens Decisions (`slots/stage.tsx`).
@@ -46,7 +51,7 @@ export function ViewDecisionsSlot({ issue, onAddressDrawn, route }: ViewSlotProp
   // Whether the list draws the node the address names, which the stage is told by the rule for
   // refused reads (`useTellsAddressDrawn`). The list draws a line of its own for the decisions
   // read and the asks read (`DecisionsFilterBody`), each under the key the outline draws its line
-  // under (`outline-reads.ts`). Where the view may tell, the body says whether it draws the node
+  // under (`tree-read-state.ts`). Where the view may tell, the body says whether it draws the node
   // (`onRevealDrawn`): only the body knows the rows it draws, and which nodes are a write-up of
   // an answered question - a `reading` node under it - which is no row here, so that an address
   // naming one lands on the row of the question it answers where the list draws one. Where the
@@ -70,6 +75,7 @@ export function ViewDecisionsSlot({ issue, onAddressDrawn, route }: ViewSlotProp
   return (
     <NoTooltips>
       <DecisionsFilterBody
+        {...(acts === undefined ? {} : { addressActs: acts })}
         artifacts={artifacts}
         emptyLine={
           address.filter.trim() === "" ? EMPTY_STATE_LINES.decisions : EMPTY_STATE_LINES.no_match

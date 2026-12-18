@@ -37,14 +37,13 @@ export const SESSION_HEARTBEAT_MS = 90_000;
 export const SESSION_LIVE_WINDOW_MS = 300_000;
 
 /**
- * How long a session's role claim may go unrefreshed before a reader treats the process that
- * wrote it as gone. At `SESSION_HEARTBEAT_MS` this allows three missed heartbeats before a reader
- * assumes the holder is gone. The Legion daemon reads it to time the last copy of a notice the
- * listener could not forward (`noticeReholdDelays`, `packages/daemon/internal/daemon`). No role
- * resolution weighs it: a holder is judged by how long ago its registration was written, and a
- * session route's own write weighs no claim's freshness, since the route follows whichever process
- * heartbeated last. Generated into Go as `contracts.SessionClaimStale`, which the listener's
- * `session.ClaimStaleAfter` is, so the listener's window and the daemon's copy are one number.
+ * The claim-staleness duration the Legion daemon reads through `sessiontiming.ClaimStale` for
+ * `noticeReholdDelays` (`packages/daemon/internal/daemon`), which times the last copy of a notice
+ * the listener could not forward. It allows three missed heartbeats at `SESSION_HEARTBEAT_MS`.
+ * No role resolution weighs it: a holder is judged by how long ago its registration was written,
+ * using the registry's live/gone windows. A session route's own write weighs no claim's freshness,
+ * since the route follows whichever process heartbeated last. Generated into Go as
+ * `contracts.SessionClaimStale`.
  */
 export const SESSION_CLAIM_STALE_MS = 300_000;
 
@@ -57,10 +56,12 @@ export const SESSION_CLAIM_STALE_MS = 300_000;
 export const LISTENER_CALL_TIMEOUT_MS = 5_000;
 
 /**
- * The delay between one envoy-client attempt and the next: long enough for a listener restarting
- * under the same address to be listening again, short enough to leave the whole call inside its
- * caller's budget. Generated into Go as `contracts.ListenerCallRetryDelay` so a whole call's cost
- * is computed from one number on both sides.
+ * The longest wait between one envoy-client attempt and the next: the client draws each wait
+ * uniformly from half of it to all of it, so sessions whose calls fail together spread their next
+ * attempts over that window. The wait gives a listener restarting under the same address time to
+ * be listening again, and the longest one still leaves the whole call inside its caller's budget.
+ * Generated into Go as `contracts.ListenerCallRetryDelay` so the most a whole call costs is
+ * computed from one number on both sides.
  */
 export const LISTENER_CALL_RETRY_DELAY_MS = 250;
 

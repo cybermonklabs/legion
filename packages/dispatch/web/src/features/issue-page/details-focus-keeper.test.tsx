@@ -6,6 +6,8 @@ import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "re
 import { MemoryRouter } from "react-router-dom";
 
 import { onFakeClock } from "../../__tests__/fake-clock";
+import { type WatchedScroll, watchScrolls } from "../../__tests__/scroll-box";
+import { SubscribedAgents } from "../issue/SubscribedAgents";
 import { useDetailsFocusKeeper } from "../margin/details-focus-keeper";
 import { DESKTOP_WIDTH, issue, stubViewport } from "../margin/margin-fixture";
 import { buildIssuePath } from "../refs/page-routes";
@@ -13,6 +15,7 @@ import { standsFailed } from "../refs/reference-target";
 import { emulateChromiumFocusFixup } from "./chromium-focus-fixup";
 import { DetailsDrawerShell, detailsDrawerClient } from "./details-drawer-fixture";
 import { DetailsErrorLine, retryRead, useRetryHandOff } from "./details-error";
+import { Row } from "./details-leaves";
 import {
   DETAILS_ATTRIBUTE,
   type MarginFill,
@@ -645,6 +648,142 @@ test("a Retry whose read failed again is answered: a read that answers on its ow
   }
 });
 
+test.each(["property", "card", "pin"] as const)(
+  "a Retry removed from one Details %s gives no focus to another item's newly drawn Retry",
+  async (kind) => {
+    const restore = chromiumLayout();
+    const scrolls: WatchedScroll[] = [];
+    const stopScrolls = watchScrolls((scroll) => scrolls.push(scroll));
+    const box = drawBox(true, false, (changed) =>
+      ["A", "B"].map((id) => {
+        const retry =
+          (id === "A") !== changed ? (
+            <button data-top={id === "A" ? 100 : 160} type="button">
+              Retry
+            </button>
+          ) : null;
+        if (kind === "property") {
+          return (
+            <Row key={id} label={id}>
+              {retry}
+            </Row>
+          );
+        }
+        if (kind === "card") {
+          return (
+            <article data-margin-item={id} key={id}>
+              {retry}
+            </article>
+          );
+        }
+        return (
+          <li data-pin={id} key={id}>
+            {retry}
+          </li>
+        );
+      })
+    );
+    try {
+      act(() => screen.getByRole("button", { name: "Retry" }).focus());
+      scrolls.length = 0;
+      await box.change(true);
+      expect(screen.getAllByRole("button", { name: "Retry" })).toHaveLength(1);
+      expect(focusName()).toBe(PAGE);
+      expect(scrolls).toEqual([]);
+    } finally {
+      box.unmount();
+      stopScrolls();
+      restore();
+    }
+  }
+);
+
+/** The real Subscribers list in the keeper's box. The fixture lays its controls at 100 px;
+ *  `drawing` remounts the list, while `session` changes the subscriber it draws. */
+function drawSubscriber() {
+  const client = new QueryClient({ defaultOptions: { queries: { enabled: false, retry: false } } });
+  return drawBox(true, { drawing: 0, session: "first" }, ({ drawing, session }) => (
+    <QueryClientProvider client={client}>
+      <MemoryRouter>
+        <div
+          data-top={100}
+          key={drawing}
+          ref={(node) => {
+            for (const control of node?.querySelectorAll<HTMLElement>("a, button") ?? []) {
+              control.dataset.top = "100";
+            }
+          }}
+        >
+          <SubscribedAgents
+            onUnsubscribe={() => undefined}
+            ownerLabel="CORE-1"
+            subscribers={[
+              {
+                last_seen: 0,
+                live: false,
+                removable: true,
+                session_id: session,
+                title: `Subscriber ${session}`,
+                topics: ["notifications.dispatch.issue.CORE-1.>"],
+              },
+            ]}
+          />
+        </div>
+      </MemoryRouter>
+    </QueryClientProvider>
+  ));
+}
+
+test("a subscriber replaced in one commit gives no focus to the new subscriber's Unsubscribe", async () => {
+  const restore = chromiumLayout();
+  const scrolls: WatchedScroll[] = [];
+  const stopScrolls = watchScrolls((scroll) => scrolls.push(scroll));
+  const box = drawSubscriber();
+  try {
+    const lost = screen.getByRole("button", { name: "Unsubscribe" });
+    act(() => lost.focus());
+    expect(document.activeElement).toBe(lost);
+    scrolls.length = 0;
+
+    await box.change({ drawing: 0, session: "next" });
+    const replacement = screen.getByRole("button", { name: "Unsubscribe" });
+    expect(lost.isConnected).toBe(false);
+    expect(replacement).not.toBe(lost);
+    expect(replacement.closest("li")?.textContent).toContain("Subscriber next");
+    expect(document.activeElement).toBe(document.body);
+    expect(scrolls).toEqual([]);
+  } finally {
+    box.unmount();
+    stopScrolls();
+    restore();
+  }
+});
+
+test("the same subscriber redrawn under a new key keeps the focus on its Unsubscribe", async () => {
+  const restore = chromiumLayout();
+  const scrolls: WatchedScroll[] = [];
+  const stopScrolls = watchScrolls((scroll) => scrolls.push(scroll));
+  const box = drawSubscriber();
+  try {
+    const lost = screen.getByRole("button", { name: "Unsubscribe" });
+    act(() => lost.focus());
+    expect(document.activeElement).toBe(lost);
+    scrolls.length = 0;
+
+    await box.change({ drawing: 1, session: "first" });
+    const replacement = screen.getByRole("button", { name: "Unsubscribe" });
+    expect(lost.isConnected).toBe(false);
+    expect(replacement).not.toBe(lost);
+    expect(replacement.closest("li")?.textContent).toContain("Subscriber first");
+    expect(document.activeElement).toBe(replacement);
+    expect(scrolls).toEqual([]);
+  } finally {
+    box.unmount();
+    stopScrolls();
+    restore();
+  }
+});
+
 /** The history's three turns, each with its Reply and then what `pinOf` draws for it: `drawing`
  *  keys the middle turn, so a new drawing remounts it as new elements under the same
  *  `data-history-entry`. */
@@ -1026,7 +1165,7 @@ function NewPageRoot(): ReactNode {
   useFillMarginSlot(fillDetails);
   const drawer = useMarginDrawer();
   return (
-    <button onClick={() => drawer?.setOpen(true)} type="button">
+    <button onClick={() => drawer?.setOpen(true, "reader")} type="button">
       Open Details
     </button>
   );

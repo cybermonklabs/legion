@@ -13,9 +13,9 @@
 -- record held said what that move was.
 --
 -- A count of moves back cannot say it. phases.pass rises on every move back
--- (internal/workflow/engine.go reads phase.MovesBack for recordPass) and a phase is never
--- re-entered without one, so a fence on the count would refuse the case the route is built to
--- take as well, and nothing holds the count the earlier entry was raised at to compare with.
+-- (internal/workflow/engine_transition.go reads phase.MovesBack for recordPass) and a phase is
+-- never re-entered without one, so a fence on the count would refuse the case the route is built
+-- to take as well, and nothing holds the count the earlier entry was raised at to compare with.
 --
 -- So the fact is written where it is known. Engine.transition already reads
 -- phase.MovesBack(issue.Phase, row.To) for the pass it counts, and the start it then makes
@@ -60,5 +60,8 @@
 -- refuses a behind completion until its next entry, as the rows this migration finds do. This
 -- directory keeps no down migrations, and dropping the column by hand is
 -- `alter table phases drop column entry_moved_back;` with the daemon stopped.
+--
+-- It carries no way back: rolling the image back needs nothing, and the update of entry_moved_back
+-- above runs before a roll forward across it, not at the rollback.
 alter table phases add column entry_moved_back boolean not null default true;
 alter table phases alter column entry_moved_back set default false;

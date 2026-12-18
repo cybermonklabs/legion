@@ -97,7 +97,7 @@ func newRetroOutboxRig(t *testing.T, issues []record.Issue, handlers ...intake.H
 	}
 	st := outboxTreeStore(t, pool, issues[0].Tree)
 	rt := fake.NewRuntime()
-	sup := newSupervisor(ctx, st, "legion", t.TempDir(), quietLogger())
+	sup := newSupervisor(ctx, st, "legion", "LEGION", t.TempDir(), quietLogger())
 	sup.deps = supervise.Deps{
 		Runtime: rt, Conns: fake.NewConns(), Store: st, Specs: outboxSpecs{}, Clock: stillClock{}, Log: quietLogger(),
 		RootHears:            (&workflowRuntime{pool: pool, records: records}).rootHears,
@@ -115,11 +115,13 @@ func newRetroOutboxRig(t *testing.T, issues []record.Issue, handlers ...intake.H
 		handlers: append([]intake.Handler{r.facts}, handlers...),
 		dispatch: &outboxDispatch{issue: dispatch.Issue{Key: issues[0].Key, Status: issues[0].Status}}, notices: &outboxPublisher{},
 		githubAPI: newBranchGitHub(t, nil, branchExists).url,
-		provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
-			r.provisioned.Add(1)
-			return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/" + issues[len(issues)-1].Key}, nil
+		acts: outboxActs{
+			provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
+				r.provisioned.Add(1)
+				return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/" + issues[len(issues)-1].Key}, nil
+			},
+			remove: func(context.Context, workspace.Workspace, sync.Locker) error { r.removed.Add(1); return nil },
 		},
-		remove: func(context.Context, workspace.Workspace, sync.Locker) error { r.removed.Add(1); return nil },
 	}
 	return r
 }
@@ -165,10 +167,10 @@ func (r *retroOutboxRig) openRetroOnEntry(issue record.Issue, agent claim.Token,
 	run := issue.Generation
 	started := time.Now().Add(-time.Minute).UTC().Truncate(time.Microsecond)
 	if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		if err := r.records.MarkRunStarted(ctx, tx, issue.Key, run, issue.Tree, started.Add(-24*time.Hour)); err != nil {
+		if err := r.records.MarkRunStarted(ctx, tx, issue.Key, run, issue.Tree, started.Add(-24*time.Hour), true); err != nil {
 			return err
 		}
-		if err := r.records.MarkRetroStarted(ctx, tx, issue.Key, run, issue.Tree, started); err != nil {
+		if err := r.records.MarkRetroStarted(ctx, tx, issue.Key, run, started); err != nil {
 			return err
 		}
 		return r.records.OpenRetroAfterClose(ctx, tx, issue.Key, run, issue.Tree, started, started.Add(workflow.RetroAfterCloseBound), agent, entry)
@@ -671,11 +673,11 @@ func TestARetroAfterACloseSurvivesARestart(t *testing.T) {
 	takeHeldTask(r.ctx, t, machine, token)
 	endTurn(r.ctx, t, machine, token)
 
-	stored, err := r.st.Claims(r.ctx)
+	stored, err := r.st.EveryClaimOfProject(r.ctx, "legion")
 	if err != nil {
 		t.Fatalf("read the stored claims: %v", err)
 	}
-	restarted := newSupervisor(r.ctx, r.st, "legion", t.TempDir(), quietLogger())
+	restarted := newSupervisor(r.ctx, r.st, "legion", "LEGION", t.TempDir(), quietLogger())
 	restarted.deps = r.sup.deps
 	t.Cleanup(restarted.stop)
 	if _, err := restarted.restore(r.ctx, stored); err != nil {
@@ -947,13 +949,13 @@ func TestARetroTaskFollowsTheRunningTurnOfTheSparedAgent(t *testing.T) {
 	putOutboxIssue(t, pool, records, issue)
 	// An issue recorded mid-run stands for one the migration filled: its run's start is on record.
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-		return records.MarkRunStarted(ctx, tx, issue.Key, issue.Generation, issue.Tree, time.Now().Add(-time.Hour).UTC())
+		return records.MarkRunStarted(ctx, tx, issue.Key, issue.Generation, issue.Tree, time.Now().Add(-time.Hour).UTC(), true)
 	}); err != nil {
 		t.Fatalf("mark the run of %s started: %v", issue.Key, err)
 	}
 	holdSlot(t, pool, issue.Key)
 	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
-	sup.deps.PhaseHolds = (&workflowRuntime{pool: pool, records: records}).phaseHolds
+	sup.deps.StepStands = (&workflowRuntime{pool: pool, records: records}).stepStands
 	planner := mustClaimToken(t, issue.Key, claim.RolePlanner)
 	implementer := mustClaimToken(t, issue.Key, claim.RoleImplementer)
 	sup.deps.Conns.(*fake.Conns).Register(planner, fake.NewConn())
@@ -987,9 +989,9 @@ func TestARetroTaskFollowsTheRunningTurnOfTheSparedAgent(t *testing.T) {
 		pool:            pool, records: records, supervisor: sup, trees: outboxTreeStore(t, pool, issue.Tree), tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(),
 		dispatch: &outboxDispatch{issue: dispatch.Issue{Key: issue.Key, Status: "in_progress"}}, notices: &outboxPublisher{},
 		handlers: []intake.Handler{engine}, now: func() time.Time { return clock }, log: quietLogger(),
-		provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
+		acts: outboxActs{provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
 			return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/LEGION-208"}, nil
-		},
+		}},
 	}
 	run := func(what string) {
 		t.Helper()
@@ -1114,6 +1116,8 @@ func TestTheTaskOfARetroATodoEndedIsDroppedRatherThanSent(t *testing.T) {
 				t.Fatalf("the retro's task was sent at %s before the todo, want it waiting unsent", p.DeliveredAt)
 			}
 
+			// A person's confirmation that the closed child's work never merged (D17) lets its todo take today's re-entry.
+			confirmOutboxNeverMerged(t, r.pool, closed.Key)
 			engine := workflow.New(r.records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(),
 				Linger: time.Hour}, quietLogger())
 			if _, err := intake.ApplyFact(r.ctx, r.pool, "dispatch", "child-todo", intake.DispatchIssue{Key: closed.Key, ResolvedRepo: "acme/widgets",
@@ -1131,7 +1135,7 @@ func TestTheTaskOfARetroATodoEndedIsDroppedRatherThanSent(t *testing.T) {
 			if got := machine.Claim(); got.Pending != nil || got.State != tc.free {
 				t.Fatalf("the implementer after the window = %s holding %+v, want it %s holding nothing", got.State, got.Pending, tc.free)
 			}
-			stored, err := r.st.Claims(r.ctx)
+			stored, err := r.st.EveryClaimOfProject(r.ctx, "legion")
 			if err != nil {
 				t.Fatalf("read the stored claims: %v", err)
 			}
@@ -1469,10 +1473,10 @@ func newRetroIdleRig(t *testing.T) (*idleRig, record.Issue, uint64) {
 	run := closed.Generation
 	started := time.Now().Add(-time.Minute).UTC().Truncate(time.Microsecond)
 	if err := store.Transact(ctx, rig.pool, func(ctx context.Context, tx pgx.Tx) error {
-		if err := rig.issues.MarkRunStarted(ctx, tx, closed.Key, run, closed.Tree, started.Add(-24*time.Hour)); err != nil {
+		if err := rig.issues.MarkRunStarted(ctx, tx, closed.Key, run, closed.Tree, started.Add(-24*time.Hour), true); err != nil {
 			return err
 		}
-		if err := rig.issues.MarkRetroStarted(ctx, tx, closed.Key, run, closed.Tree, started); err != nil {
+		if err := rig.issues.MarkRetroStarted(ctx, tx, closed.Key, run, started); err != nil {
 			return err
 		}
 		return rig.issues.OpenRetroAfterClose(ctx, tx, closed.Key, run, closed.Tree, started, started.Add(workflow.RetroAfterCloseBound), rig.token, 0)
@@ -1600,6 +1604,8 @@ func TestACancelAfterTheRetrosIssueWentBackToTodoResumesTheRoleWithNoRetroMark(t
 	rig, closed, run := newRetroIdleRig(t)
 	wakeRetroAgent(t, rig, closed, run)
 
+	// A person's confirmation that the closed child's work never merged (D17) lets its todo take today's re-entry.
+	confirmOutboxNeverMerged(t, rig.pool, closed.Key)
 	engine := workflow.New(rig.issues, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(),
 		Linger: time.Hour}, quietLogger())
 	if _, err := intake.ApplyFact(ctx, rig.pool, "dispatch", "child-todo", intake.DispatchIssue{Key: closed.Key, ResolvedRepo: "acme/widgets",
@@ -1731,7 +1737,7 @@ func (w *retroWindow) deliver() {
 // of its retro phase had run, so the close keeps the agent's claim and sends no task of its own,
 // and the task the claim holds is that start's, of the retro phase of run g, which the done issue
 // has left. While the retro after the close of run g is open that task is held, not dropped
-// (workflowRuntime.phaseHolds), in each window in which no turn has it at the close: the claim
+// (workflowRuntime.stepStands), in each window in which no turn has it at the close: the claim
 // booting after the resume, the task queued behind a turn of the agent's own, its send in a
 // backoff after the transport lost it, and a turn that took it before the close and ended in a
 // provider error after it, which takes the task back to be sent again. Each window ends with the
@@ -1801,7 +1807,7 @@ func TestARetroTaskOfTheClosedRunIsHeldNotDropped(t *testing.T) {
 			r := newRetroOutboxRig(t, []record.Issue{retroRunningTree(), inRetro})
 			clock := &heldClock{}
 			r.sup.deps.Clock = clock
-			r.sup.deps.PhaseHolds = (&workflowRuntime{pool: r.pool, records: r.records}).phaseHolds
+			r.sup.deps.StepStands = (&workflowRuntime{pool: r.pool, records: r.records}).stepStands
 			machine, token := r.claimOf(inRetro, claim.RoleImplementer, supervise.StateSuspended, supervise.SuspendedByDaemon)
 			conn, _ := r.sup.deps.Conns.Conn(token)
 			w := &retroWindow{t: t, r: r, issue: inRetro, machine: machine, token: token, conn: conn.(*fake.Conn), clock: clock}

@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/clock/clocktest"
 	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
+	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -30,7 +31,7 @@ func TestRunCheckedSucceedsWhenACommandExitsZeroWithAChildStillHoldingItsOutputO
 	dir := t.TempDir()
 	pidFile := filepath.Join(dir, "sleep.pid")
 	fakeGit := filepath.Join(dir, "git")
-	script := "#!/bin/sh\necho done\nsleep 3 & echo $! >" + pidFile + "\nexit 0\n"
+	script := "#!/bin/sh\necho done\nsleep 3 & echo $! >" + shellprefix.Literal(pidFile) + "\nexit 0\n"
 	if err := execfile.Write(fakeGit, []byte(script), 0o700); err != nil {
 		t.Fatalf("write the fake git: %v", err)
 	}
@@ -61,7 +62,7 @@ func TestRunReportsTheCommandsOwnFailureNotATimeoutWhenAChildHoldsItsOutputPastT
 	t.Cleanup(func() { _ = testexec.ReleasePipeHolder(dir) })
 	pidFile := filepath.Join(dir, "git.pid")
 	fakeGit := filepath.Join(dir, "git")
-	script := "#!/bin/sh\necho $$ >\"" + pidFile + "\"\necho 'fatal: unable to access' >&2\nsetsid sh -c '" + testexec.PipeHolder + "' sh \"" + dir + "\" &\nexit 128\n"
+	script := "#!/bin/sh\necho $$ >" + shellprefix.Literal(pidFile) + "\necho 'fatal: unable to access' >&2\nsetsid sh -c '" + testexec.PipeHolder + "' sh " + shellprefix.Literal(dir) + " &\nexit 128\n"
 	if err := execfile.Write(fakeGit, []byte(script), 0o700); err != nil {
 		t.Fatalf("write the fake git: %v", err)
 	}
@@ -101,7 +102,7 @@ func TestRunDoesNotReportACommandItsCallerStoppedAsTimedOut(t *testing.T) {
 	dir := t.TempDir()
 	started := filepath.Join(dir, "started")
 	fakeGit := filepath.Join(dir, "git")
-	script := "#!/bin/sh\n: >" + started + "\nexec sleep 30\n"
+	script := "#!/bin/sh\n: >" + shellprefix.Literal(started) + "\nexec sleep 30\n"
 	if err := execfile.Write(fakeGit, []byte(script), 0o700); err != nil {
 		t.Fatalf("write the fake git: %v", err)
 	}
