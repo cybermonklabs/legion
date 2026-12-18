@@ -78,8 +78,8 @@ func parseStagingRef(ref string) (string, error) {
 }
 
 func parseStage(req StageRequest) (StageRequest, error) {
-	if len(req.Members) == 0 && !req.Push || len(req.Members) > maxQuestions {
-		return StageRequest{}, fmt.Errorf("a staging request carries 1 to %d members, or none with push", maxQuestions)
+	if len(req.Members) == 0 || len(req.Members) > maxQuestions {
+		return StageRequest{}, fmt.Errorf("a staging request carries 1 to %d members", maxQuestions)
 	}
 	var err error
 	if req.Repo, err = parseRepo(req.Repo); err != nil {
