@@ -35,6 +35,8 @@ import Cores.Notice.Faults.U1UpgradeToController
 import Cores.Notice.Faults.ObligationControllerPoint
 import Cores.Notice.Faults.StartIneligible
 import Cores.Notice.Faults.RaiseTwice
+import Cores.Notice.Wire
+import Cores.Notice.Link
 
 /-!
 # The notice core's model, its proofs and its planted faults
@@ -44,8 +46,10 @@ it on 2026-12-17 22:36Z; INFRA-3570 R42, spec v107): its state, events and effec
 (`Cores.Notice.State`), its step (`Cores.Notice.Step`), the statements of its guarantees
 (`Cores.Notice.Spec`), their proofs over every step and every run (`Cores.Notice.Proofs`, resting on
 `Lemmas`, `Frame`, `Track`, `PerNotice`, `StepFacts`, `StepProofs`, `UpgradeProofs`, `StepTrack`,
-`Escalate` and `RunProofs`), its cases for the Go core's table test (`Cores.Notice.Cases`), and its
-planted faults, each refuted by a statement with a control that the model meets the same instance:
+`Escalate` and `RunProofs`), its cases for the Go core's table test (`Cores.Notice.Cases`), the byte
+encoding Go's `internal/core/notice/leancopy` shares (`Cores.Notice.Wire`) and the exports that Go's
+comparison links (`Cores.Notice.Link`), and its planted faults, each refuted by a statement with a
+control that the model meets the same instance:
 nineteen of today's behaviours on daemon-cutover `8ddf85a2` (F1 to F12, C1 to C3, R1 to R3, U1 of
 `notices-read.md`), one design LEGION decided against, the obligation table's notice row
 (`ObligationControllerPoint`), and two readings the spec forbids, so that every statement is seen to

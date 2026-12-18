@@ -441,6 +441,7 @@ MODULES = {
         "Cores.Notice.Faults.U1UpgradeToController",
         "Cores.Notice.Frame",
         "Cores.Notice.Lemmas",
+        "Cores.Notice.Link",
         "Cores.Notice.PerNotice",
         "Cores.Notice.Proofs",
         "Cores.Notice.RunProofs",
@@ -452,6 +453,7 @@ MODULES = {
         "Cores.Notice.StepTrack",
         "Cores.Notice.Track",
         "Cores.Notice.UpgradeProofs",
+        "Cores.Notice.Wire",
     ],
     "Cores.Notice.Cases": [
         "Cores.Notice.Spec",
@@ -531,6 +533,10 @@ MODULES = {
     "Cores.Notice.Lemmas": [
         "Cores.Notice.Spec",
     ],
+    "Cores.Notice.Link": [
+        "Cores.Notice.Step",
+        "Cores.Notice.Wire",
+    ],
     "Cores.Notice.PerNotice": [
         "Cores.Notice.Track",
     ],
@@ -561,6 +567,10 @@ MODULES = {
     ],
     "Cores.Notice.UpgradeProofs": [
         "Cores.Notice.StepProofs",
+    ],
+    "Cores.Notice.Wire": [
+        "Cores.Codec",
+        "Cores.Notice.State",
     ],
     "Cores.Tree": [
         "Cores.Tree.Cases",
@@ -1214,6 +1224,13 @@ ENTRIES = {
             "Cores.Daemon.WorkflowWitnesses",
         ],
     },
+    "step-notice": {
+        "archive": "Cores.Notice.Link",
+        "fuzz_package": "packages/daemon/internal/core/notice",
+        "modules": [
+            "Cores.Notice",
+        ],
+    },
     "step-workflow": {
         "archive": "Cores.Workflow.Link",
         "fuzz_package": "packages/daemon/internal/core/workflow/leancopy",
@@ -1266,9 +1283,6 @@ ENTRIES = {
 
 # Each model entry's lean.modules.
 MODELS = {
-    "notice": [
-        "Cores.Notice",
-    ],
     "tree": [
         "Cores.Tree",
     ],
