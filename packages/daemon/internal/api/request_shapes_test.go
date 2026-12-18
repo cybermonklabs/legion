@@ -117,6 +117,9 @@ var routesWithNoPluginBody = map[string]string{
 	"POST /legion/v1/operator/intake/discard":                sameBuild + " (`legion intake discard`)",
 	"POST /legion/v1/operator/project/p0-bound":              sameBuild + " (`legion project set-p0-bound`)",
 	"POST /legion/v1/operator/project/p0-bound/clear":        sameBuild + " (`legion project clear-p0-bound`)",
+
+	// The operator's confirmation of the release of an issue pod that no path can read.
+	"POST /legion/v1/operator/issues/pod-release-confirmation": sameBuild + " (`legion issue confirm-pod-release`)",
 }
 
 // routesReadingNoBody is every POST route the server registers that decodes no body at all, so

@@ -1,7 +1,5 @@
 package pgmigrate
 
-//ci:reads packages/envoy/internal/dispatch/store/migrations/20261102233630_embeddings_window_owner.up.sql TestARemovedDirectiveOfALandedMigrationIsRefused reads it under ../dispatch/store/migrations: a landed migration of Dispatch's store whose first line is the non-transactional directive
-
 import (
 	"fmt"
 	"os"

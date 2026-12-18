@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Builds the builds of one supersede fixture, the selected pair of a superseded migration L and the
-# migration N that supersedes it, for CI's two-build fixture runs: the base's migration-only
+# migration N that supersedes it, for a fixture run of the two-build suite (README.md, "A fixture
+# run of the two-build suite"): the base's migration-only
 # program, the candidate's, the base's server holding L and not N (the L-only release) and, for the
 # synthetic pair, the base's server holding neither, each in a directory of its own bound to its
 # source and fixture by its record (internal/pgmigrate/cmd/supersede-fixture, "build").

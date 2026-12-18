@@ -7,7 +7,8 @@
  *  DISPATCH_SUPERSEDE_HISTORY and DISPATCH_SUPERSEDE_COMMAND. A fixture run sets all four: absolute
  *  manifest, variant directory, before-l|from-empty, and absolute executable. B's binary and web
  *  dist must be that directory's landed bundle; the independently pinned first-rollout run sets
- *  none of these. CI stages the head's synthetic migrations before building A.
+ *  none of these. The run stages the head's synthetic migrations before building A
+ *  (packages/envoy/scripts/README.md, "A fixture run of the two-build suite").
  *
  *  Each stack has its own witness, prepared before listener construction and observed as each
  *  actual application becomes healthy. Exit 3 from prepare/probe keeps failed evidence without

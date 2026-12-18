@@ -1,10 +1,5 @@
 package textcheck
 
-// The credential-argument check reads every text file of the repository
-// but docs/plans and docs/superpowers, which the text_checks filter leaves out with two `!`
-// patterns (credential_check_reads says how the read is written).
-//ci:reads ** !docs/plans/** !docs/superpowers/** internal/textcheck/credential_argument_test.go's credentialTextFiles lists the repository's files with git ls-files under ../../../.. but docs/plans and docs/superpowers, and TestNoTextGivesACredentialAsACommandArgument reads each of them
-
 import (
 	"bytes"
 	"errors"
@@ -13,9 +8,12 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 )
 
@@ -356,15 +354,33 @@ const credentialCheckSelf = "packages/daemon/internal/textcheck/credential_argum
 
 // credentialTextFiles lists the repository's text files the check reads: every file git tracks,
 // and every untracked one it does not ignore, so a new file is read before it is added, but
-// docs/plans, docs/superpowers and this file.
+// docs/plans, docs/superpowers and this file. Under Bazel (TEST_SRCDIR is set) the test runs with
+// no checkout and no git: it walks the files its data declares (//:tree, every package's files),
+// which its runfiles hold at their paths from the repository root.
 func credentialTextFiles(t *testing.T, root string) []string {
 	t.Helper()
-	out, err := exec.Command("git", "-C", root, "ls-files", "-z", "--cached", "--others", "--exclude-standard").Output()
-	if err != nil {
-		t.Fatalf("list the repository's files with git ls-files: %v", err)
+	var listed []string
+	if underBazel() {
+		err := filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
+			if err != nil || entry.IsDir() {
+				return err
+			}
+			rel, err := filepath.Rel(root, path)
+			listed = append(listed, filepath.ToSlash(rel))
+			return err
+		})
+		if err != nil {
+			t.Fatalf("list the files of the test's runfiles: %v", err)
+		}
+	} else {
+		out, err := exec.Command("git", "-C", root, "ls-files", "-z", "--cached", "--others", "--exclude-standard").Output()
+		if err != nil {
+			t.Fatalf("list the repository's files with git ls-files: %v", err)
+		}
+		listed = strings.Split(string(out), "\x00")
 	}
 	var files []string
-	for _, rel := range strings.Split(string(out), "\x00") {
+	for _, rel := range listed {
 		if rel == "" || rel == credentialCheckSelf ||
 			strings.HasPrefix(rel, "docs/plans/") || strings.HasPrefix(rel, "docs/superpowers/") {
 			continue
@@ -374,36 +390,83 @@ func credentialTextFiles(t *testing.T, root string) []string {
 	return files
 }
 
+// underBazel is whether the test runs as a Bazel test, whose runfiles link each declared file.
+func underBazel() bool { return os.Getenv("TEST_SRCDIR") != "" }
+
+// credentialFileScan is what the credential check found in one file: whether it read the file as
+// text, the offences it holds, and why it could not read the file, which stops the check.
+type credentialFileScan struct {
+	read     bool
+	offences []string
+	failure  string
+}
+
+// scanCredentialFile reads one file the check lists, as the check reads each: a file deleted in
+// the working tree and not yet in the index, or one that is not a regular file, is skipped, and so
+// is a binary one.
+func scanCredentialFile(root, rel string) credentialFileScan {
+	path := filepath.Join(root, filepath.FromSlash(rel))
+	// A runfiles entry is a link to the file it declares, so under Bazel the stat follows it.
+	stat := os.Lstat
+	if underBazel() {
+		stat = os.Stat
+	}
+	info, err := stat(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return credentialFileScan{} // deleted in the working tree, not yet in the index
+	}
+	if err != nil {
+		return credentialFileScan{failure: "stat " + rel + ": " + err.Error()}
+	}
+	if !info.Mode().IsRegular() {
+		return credentialFileScan{}
+	}
+	body, err := os.ReadFile(path)
+	if err != nil {
+		return credentialFileScan{failure: "read " + rel + ": " + err.Error()}
+	}
+	// A NUL in the first 8000 bytes is git's own test for a binary file.
+	if bytes.IndexByte(body[:min(len(body), 8000)], 0) >= 0 {
+		return credentialFileScan{}
+	}
+	scan := credentialFileScan{read: true}
+	lines := strings.Split(string(body), "\n")
+	for _, number := range credentialLines(string(body)) {
+		scan.offences = append(scan.offences, rel+":"+strconv.Itoa(number)+": "+strings.TrimSpace(lines[number-1]))
+	}
+	return scan
+}
+
 func TestNoTextGivesACredentialAsACommandArgument(t *testing.T) {
 	root := filepath.Join("..", "..", "..", "..")
+	files := credentialTextFiles(t, root)
+	// Each file is read alone, so the files are read on every CPU at once; the results are taken
+	// in the listing's order, so the offences, and the first file the check could not read, are
+	// named as a reading of one file after another names them. Read one file after another, this
+	// test took 319 s at the median of the text-checks job's 40 pull-request runs, the longest of
+	// the job's tests.
+	scans := make([]credentialFileScan, len(files))
+	var next atomic.Int64
+	var readers sync.WaitGroup
+	for range runtime.GOMAXPROCS(0) {
+		readers.Go(func() {
+			for i := int(next.Add(1) - 1); i < len(files); i = int(next.Add(1) - 1) {
+				scans[i] = scanCredentialFile(root, files[i])
+			}
+		})
+	}
+	readers.Wait()
 	var offences []string
 	read := map[string]int{}
-	for _, rel := range credentialTextFiles(t, root) {
-		path := filepath.Join(root, filepath.FromSlash(rel))
-		info, err := os.Lstat(path)
-		if errors.Is(err, fs.ErrNotExist) {
-			continue // deleted in the working tree, not yet in the index
+	for i, scan := range scans {
+		if scan.failure != "" {
+			t.Fatal(scan.failure)
 		}
-		if err != nil {
-			t.Fatalf("stat %s: %v", rel, err)
+		if scan.read {
+			top, _, _ := strings.Cut(files[i], "/")
+			read[top]++
 		}
-		if !info.Mode().IsRegular() {
-			continue
-		}
-		body, err := os.ReadFile(path)
-		if err != nil {
-			t.Fatalf("read %s: %v", rel, err)
-		}
-		// A NUL in the first 8000 bytes is git's own test for a binary file.
-		if bytes.IndexByte(body[:min(len(body), 8000)], 0) >= 0 {
-			continue
-		}
-		top, _, _ := strings.Cut(rel, "/")
-		read[top]++
-		lines := strings.Split(string(body), "\n")
-		for _, number := range credentialLines(string(body)) {
-			offences = append(offences, rel+":"+strconv.Itoa(number)+": "+strings.TrimSpace(lines[number-1]))
-		}
+		offences = append(offences, scan.offences...)
 	}
 	// A tree this check read nothing of is a check that saw nothing, never a pass.
 	for _, top := range []string{".github", "docs", "packages", "scripts", "skills"} {

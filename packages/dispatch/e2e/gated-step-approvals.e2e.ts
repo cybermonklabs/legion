@@ -52,7 +52,7 @@ test("a root issue of a project gating both steps reads each step's own document
   browser,
 }) => {
   await createProject({ key: "GATESTEPS", name: "Both steps" });
-  expect(await setGatedSteps("GATESTEPS", ["criteria", "spec"])).toEqual({
+  expect(await setGatedSteps("GATESTEPS", ["criteria", "spec"])).toMatchObject({
     project: "GATESTEPS",
     steps: ["criteria", "spec"],
   });

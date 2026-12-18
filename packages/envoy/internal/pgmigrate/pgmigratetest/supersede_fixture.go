@@ -59,8 +59,8 @@ const (
 
 // SupersedeFixture is one fixture's manifest: what select chose and read, and the identities a
 // prepared database, a probe's answer and a build are cached under. Its JSON is the transport
-// every caller reads, the Go suites through ReadSupersedeFixture, the browser suite and CI's steps
-// through the supersede-fixture command, and a cache key from its id and variants. Only
+// every caller reads, the Go suites through ReadSupersedeFixture, the browser suite and a fixture
+// run's steps through the supersede-fixture command, and a cache key from its id and variants. Only
 // NewSupersedeFixture and ReadSupersedeFixture make one whose case can be read (Case): the case's
 // checksum is no member of SupersedeCase's JSON, so it travels here, beside the case's own text,
 // and is held to that text again on every read.

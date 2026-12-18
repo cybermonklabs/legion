@@ -341,7 +341,7 @@ func TestTheEdgeAccessLogPassesTheWriterOn(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	response, err := http.DefaultClient.Do(req)
+	response, err := brokerHTTP.Do(req)
 	if err != nil {
 		t.Fatal(err)
 	}

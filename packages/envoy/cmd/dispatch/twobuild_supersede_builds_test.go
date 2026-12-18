@@ -30,14 +30,24 @@ import (
 )
 
 // migrationBaseVariable names the commit the L-only release is built from: the base the run's tree
-// lands onto, the commit .github/scripts/edited-migrations-base.sh prints, which CI hands the
-// store's apply-order test under the same name. That is a pull request's base branch head, a
-// stacked branch's parent before it is retargeted, and main once it is retargeted or merges main
-// forward. It has no default, and no build of this tree stands in for it: unset, the row skips
-// outside CI and fails in CI (testdb.SkipOutsideCI), as the apply-order test does; set but empty,
-// or naming no commit that is a base of this tree, it fails. An explicit supersede run's fixture
-// names its own base, which the variable, where set, must name too.
+// lands onto. That is a pull request's base branch head, a stacked branch's parent before it is
+// retargeted, and main once it is retargeted or merges main forward. Where it is unset, the base is
+// the previous build that a release dispatch names (previousCommitVariable), as at a release tag
+// the change base is the tag itself, else the change base CI's test legs pass to the two-build
+// targets (changeBaseVariable, which .github/scripts/edited-migrations-base.sh writes), as the
+// store's apply-order test reads it. No build of this tree stands in for it: with none of the
+// three set, the row skips outside CI and fails in CI (testdb.SkipOutsideCI), as the apply-order
+// test does; set but empty, or naming no commit that is a base of this tree, it fails. An explicit
+// supersede run's fixture names its own base, which the variable, where set, must name too.
 const migrationBaseVariable = "DISPATCH_MIGRATION_BASE"
+
+// previousCommitVariable is the commit or tag a release dispatch of ci.yaml names as the previous
+// build (two-builds-previous), which dispatch_twobuild_previous_test inherits.
+const previousCommitVariable = "TWO_BUILDS_PREVIOUS"
+
+// changeBaseVariable is the commit the change lands onto, which each test leg of CI exports
+// (.github/scripts/with-legion-base.sh) and the two-build targets inherit.
+const changeBaseVariable = "LEGION_BASE_SHA"
 
 // supersedeRelease is one build the row boots: what a log line and a failure call it, its
 // binary, the web app it serves, and the commit its /healthz names, empty for this tree's
@@ -220,22 +230,34 @@ func supersedeReleases(f pgmigratetest.SupersedeFixture, page string, binaries m
 	return releases
 }
 
-// migrationBase answers the checkout's root and the full sha of the commit migrationBaseVariable
-// names. Unset, it skips the test outside CI and fails it in CI (testdb.SkipOutsideCI). It fails
-// the test when the variable is empty, and where pgmigratetest.ResolveSupersedeBase refuses the
-// commit it names: one the checkout does not hold, HEAD itself, whose code is this tree's, or one
-// that is not an ancestor of HEAD, which no tree landing on it ran before.
+// migrationBase answers the checkout's root and the full sha of the base: the commit
+// migrationBaseVariable names, else the one previousCommitVariable names, else the one
+// changeBaseVariable names, each read only where the one before it is unset. With none set, it
+// skips the test outside CI and fails it in CI (testdb.SkipOutsideCI). It fails the test when
+// migrationBaseVariable is set but empty, and where pgmigratetest.ResolveSupersedeBase refuses the
+// commit the variable it read names: one the checkout does not hold, HEAD itself, whose code is
+// this tree's, or one that is not an ancestor of HEAD, which no tree landing on it ran before.
 func migrationBase(t *testing.T) (string, string) {
 	t.Helper()
-	named, set := os.LookupEnv(migrationBaseVariable)
+	variable := migrationBaseVariable
+	named, set := os.LookupEnv(variable)
 	if !set {
-		testdb.SkipOutsideCI(t, "%s names no commit: set it to the base this tree lands onto, which the L-only release is built from: "+
+		for _, fallback := range []string{previousCommitVariable, changeBaseVariable} {
+			if value := strings.TrimSpace(os.Getenv(fallback)); value != "" {
+				variable, named, set = fallback, value, true
+				break
+			}
+		}
+	}
+	if !set {
+		testdb.SkipOutsideCI(t, "%s, %s and %s name no commit: set %s to the base this tree lands onto, which the L-only release is built from: "+
 			"what .github/scripts/edited-migrations-base.sh prints, a pull request's base branch head (a stacked branch's parent before it is retargeted), "+
-			"or git merge-base HEAD origin/main once it is retargeted or merges main forward", migrationBaseVariable)
+			"or git merge-base HEAD origin/main once it is retargeted or merges main forward",
+			migrationBaseVariable, previousCommitVariable, changeBaseVariable, migrationBaseVariable)
 	}
 	named = strings.TrimSpace(named)
 	if named == "" {
-		t.Fatalf("%s is set but empty: name the base this tree lands onto, which the L-only release is built from", migrationBaseVariable)
+		t.Fatalf("%s is set but empty: name the base this tree lands onto, which the L-only release is built from", variable)
 	}
 	here, err := os.Getwd()
 	if err != nil {
@@ -247,9 +269,9 @@ func migrationBase(t *testing.T) (string, string) {
 	}
 	commit, head, err := pgmigratetest.ResolveSupersedeBase(root, named)
 	if err != nil {
-		t.Fatalf("%s: %v", migrationBaseVariable, err)
+		t.Fatalf("%s: %v", variable, err)
 	}
-	t.Logf("the base: %s=%s, commit %s, an ancestor of HEAD %s", migrationBaseVariable, named, commit, head)
+	t.Logf("the base: %s=%s, commit %s, an ancestor of HEAD %s", variable, named, commit, head)
 	return root, commit
 }
 

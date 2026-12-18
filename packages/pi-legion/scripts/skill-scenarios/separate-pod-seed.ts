@@ -13,16 +13,23 @@
 //     for the implementer, `testing` for the tester, `needs_review` for an owner. Writes the
 //     fixture (SeparatePodFixture, its implementer's record null) to <file>.
 //   seed.ts separate-pod-record <file> <head> <pr>   (separatePodRecord)
-//     the implementer's record of a kind after the implementer: implement.json with its head
-//     <head>, as `dispatch handoff-write` records it under SEPARATE_POD_IMPLEMENTER, and its passing
-//     result on the subject's check k1 at <head>, as `dispatch result` records it. Writes the
-//     fixture with the record, the session, the head and the pull request <pr> to <file>.
+//     the implementer's record of a kind after the implementer. SEPARATE_POD_IMPLEMENTER first
+//     holds the subject's implementer role, as the Legion daemon publishes it while the
+//     implementer's claim is live: Dispatch stores, as a result's role, the role its recording
+//     session holds on the issue, and "" for a session that holds none. The subject has no other
+//     role holder at this point, since separatePodIssues publishes none, so the published set is
+//     that one pair. Then implement.json with its head <head>, as `dispatch handoff-write` records
+//     it under SEPARATE_POD_IMPLEMENTER, and its passing result on the subject's check k1 at
+//     <head>, as `dispatch result` records it, which Dispatch stores under the role implementer.
+//     Writes the fixture with the record, the session, the head and the pull request <pr> to
+//     <file>.
 import { readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import {
   createHandoff,
   createIssueArtifact,
   patchIssue,
+  putIssueRoleHolders,
   recordCheckResult,
 } from "@legion/dispatch-e2e/api";
 import { worldText } from "./owner-walk";
@@ -113,9 +120,9 @@ export async function separatePodIssues(file: string, kindName: string): Promise
   );
 }
 
-/** `separate-pod-record <file> <head> <pr>`: the implementer's record and its result on k1 (the
- * header). A kind with no implementer before it, a head that is no commit id, and a pull request
- * that is no number above 0 are refused before anything is written. */
+/** `separate-pod-record <file> <head> <pr>`: the implementer's role, its record and its result on
+ * k1 (the header). A kind with no implementer before it, a head that is no commit id, and a pull
+ * request that is no number above 0 are refused before anything is written. */
 export async function separatePodRecord(file: string, head: string, pr: string): Promise<void> {
   const fixture = SeparatePodFixture.parse(JSON.parse(readFileSync(file, "utf8")));
   if (fixture.kind === "implementer")
@@ -129,6 +136,9 @@ export async function separatePodRecord(file: string, head: string, pr: string):
     throw new Error(
       "worlds/separate-pod/implement.json holds no JSON object, which a handoff body is"
     );
+  await putIssueRoleHolders(fixture.subject, [
+    { role: "implementer", session: SEPARATE_POD_IMPLEMENTER },
+  ]);
   const recorded = await createHandoff(
     fixture.subject,
     "implement",

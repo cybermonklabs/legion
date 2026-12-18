@@ -6,6 +6,7 @@ go_library(
     importpath = "github.com/sjawhar/legion/daemon/internal/startwalk",
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
+        "//packages/envoy/testcheckout",
         "@org_golang_x_tools//go/callgraph",
         "@org_golang_x_tools//go/callgraph/cha",
         "@org_golang_x_tools//go/callgraph/vta",

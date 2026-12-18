@@ -5,7 +5,8 @@
 # install only after a root workspace is added, so check the Dockerfile contract directly.
 #
 # Run from anywhere: .github/scripts/check-bun-workspace-manifests.sh
-# CI runs it in ci.yaml's lint job, and its tests in ci.yaml's test job.
+# CI runs it as //.github/scripts:check_bun_workspace_manifests, and its tests as
+# //.github/scripts:check_bun_workspace_manifests_test, each in a test leg of ci.yaml.
 set -euo pipefail
 
 cd "$(dirname "$0")/../.."

@@ -32,7 +32,7 @@ const dumpRestrictKey = "dispatchtest"
 
 // schemaDump is pg_dump's --schema-only dump of the database databaseURL names, taken with the
 // fixed restrict key. pg_dump comes from PATH: where it is missing the test skips naming it, and
-// on GitHub Actions, whose store legs install PostgreSQL 18's client for these dumps, it fails. A
+// in CI, where store_test's postgresql tool puts PostgreSQL 18's client on PATH, it fails. A
 // pg_dump older than the server refuses to dump it, and the test fails with pg_dump's message.
 func schemaDump(t *testing.T, databaseURL string) string {
 	t.Helper()

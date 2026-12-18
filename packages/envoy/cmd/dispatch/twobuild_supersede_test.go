@@ -40,8 +40,9 @@ import (
 // real migration version has different forward text in the two trees, even after a rename, an
 // ordinary run skips history (c) alone, naming the candidate's files: the base's reader may refuse
 // the head's text for a cause no supersede has. An explicit run fails that history instead
-// (SupersedeFixture.History). With DISPATCH_MIGRATION_BASE unset an ordinary run skips outside CI
-// and fails in CI (migrationBase); the previous-release row also skips when DISPATCH_PREVIOUS_BUILD
+// (SupersedeFixture.History). With no base named (migrationBase: DISPATCH_MIGRATION_BASE, else a
+// release dispatch's TWO_BUILDS_PREVIOUS, else CI's LEGION_BASE_SHA) an ordinary run skips outside
+// CI and fails in CI; the previous-release row also skips when DISPATCH_PREVIOUS_BUILD
 // is unset.
 func TestTheReleaseBeforeBootsOnBothSupersededHistories(t *testing.T) {
 	page := lanePage(t)

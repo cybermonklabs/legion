@@ -52,13 +52,12 @@ func TestSupersedeBuildRecordRequiresExactlyOneJSONValue(t *testing.T) {
 func TestSupersedeEmptyHistoryComparesOnlySharedForwardText(t *testing.T) {
 	t.Parallel()
 	const name = "20261201000000_widgets.up.sql"
-	baseFiles := map[string]string{name: widgets, "20261201000000_widgets.down.sql": "drop table widgets;", "20261201000000_widgets.census.sql": "select 0;"}
+	baseFiles := map[string]string{name: widgets, "20261201000000_widgets.down.sql": "drop table widgets;"}
 	for _, row := range []struct {
 		name, file, text string
 		refused          bool
 	}{
 		{"down companion", "20261201000000_widgets.down.sql", "drop table if exists widgets;", false},
-		{"census companion", "20261201000000_widgets.census.sql", "-- new census\nselect 0;", false},
 		{"forward text", name, widgets + "-- edited forward text\n", true},
 	} {
 		t.Run(row.name, func(t *testing.T) {

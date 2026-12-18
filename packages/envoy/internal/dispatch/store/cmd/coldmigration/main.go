@@ -8,8 +8,8 @@
 // package's own templates) in the legs of envoy-go-race that run them, on that runner and under
 // -race, so each of those runs pays the migration's time before the tests that need the schema
 // start. So CI times it there: .github/workflows/ci-job-envoy-go-race.yaml, job
-// envoy-go-race-legs, builds this command with -race in leg 5 and runs it on the leg's own
-// Postgres before the leg's tests use that server.
+// envoy-go-race-store, builds this command with -race in store leg 1 on ubuntu-24.04-arm, and runs
+// it on the leg's own Postgres before the leg's tests use that server.
 //
 // It prints two lines on stdout: the count of migrations, the time and the bound, then
 // "cold migration: ok" or "cold migration: OVER THE BOUND: <seconds> s is above <bound>". It exits

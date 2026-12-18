@@ -1,18 +1,22 @@
 package main
 
 import (
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/x509"
+	"encoding/pem"
 	"fmt"
 	"maps"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -54,6 +58,42 @@ const (
 	// one that took it still works it.
 	groupCancelLookupLatency = time.Second
 )
+
+// groupCancelKeys are the two Apps' signing keys, each with its PEM text, the value of a process's
+// DISPATCH_APP_PEM_B64 or DISPATCH_CANCEL_APP_PEM_B64. They are two distinct 2048-bit keys, so the
+// fake tells the Apps apart by the key that signed for each as well as by the client ID it names.
+type groupCancelKeys struct {
+	primary, cancel       *rsa.PrivateKey
+	primaryPEM, cancelPEM string
+}
+
+// groupCancelKeyPair caches the two Apps' immutable key and PEM data, including any generation
+// error. startDispatchEarlyBuilds starts it before the selected tests. Each test creates its own
+// fake GitHub, clients and mutable state.
+var groupCancelKeyPair = sync.OnceValues(func() (groupCancelKeys, error) {
+	encode := func(key *rsa.PrivateKey) string {
+		return string(pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)}))
+	}
+	primary, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		return groupCancelKeys{}, fmt.Errorf("generate the primary App's key: %w", err)
+	}
+	cancel, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		return groupCancelKeys{}, fmt.Errorf("generate the cancel App's key: %w", err)
+	}
+	return groupCancelKeys{primary: primary, cancel: cancel, primaryPEM: encode(primary), cancelPEM: encode(cancel)}, nil
+})
+
+// groupCancelAppKeys waits for the shared keys and fails the calling test on a generation error.
+func groupCancelAppKeys(t *testing.T) groupCancelKeys {
+	t.Helper()
+	keys, err := groupCancelKeyPair()
+	if err != nil {
+		t.Fatalf("make the merge-group cancel's App keys: %v", err)
+	}
+	return keys
+}
 
 // The base branches' commits: every group of the tests is queued onto main but F, onto release, so
 // the two removals' base reads are told apart by their path.
@@ -170,26 +210,28 @@ type groupCancelHarness struct {
 // each.
 func startGroupCancelRun(t *testing.T, enabled bool, names ...string) *groupCancelHarness {
 	t.Helper()
+	var binary string
+	if enabled {
+		binary = cmdtest.BuildStamped(t, "envoy-dispatch-merge-group-cancel", groupCancelCommit)
+	}
 	dispatchSlots.reserve(t, len(names))
 	database := storetest.Open(t)
 	_, natsURL := testnats.Start(t)
-	primaryKey, primaryPEM := githubapptest.Key(t)
-	cancelKey, cancelPEM := githubapptest.Key(t)
-	github := startGroupCancelGitHub(t, &primaryKey.PublicKey, &cancelKey.PublicKey)
-	binary := cmdtest.BuildStamped(t, "envoy-dispatch-merge-group-cancel", groupCancelCommit)
+	keys := groupCancelAppKeys(t)
+	github := startGroupCancelGitHub(t, &keys.primary.PublicKey, &keys.cancel.PublicKey)
 	run := &groupCancelHarness{github: github, database: database, names: names, processes: map[string]*dispatchProcess{}}
 	for _, name := range names {
 		env := map[string]string{
 			"DISPATCH_APP_CLIENT_ID":   groupCancelPrimaryClientID,
 			"DISPATCH_APP_ID":          strconv.Itoa(groupCancelPrimaryAppID),
-			"DISPATCH_APP_PEM_B64":     primaryPEM,
+			"DISPATCH_APP_PEM_B64":     keys.primaryPEM,
 			"DISPATCH_GITHUB_API_BASE": github.server.URL + "/" + name,
 		}
 		if enabled {
 			env["DISPATCH_MERGE_GROUP_CANCELS"] = groupCancelRepo + "/" + groupCancelWorkflow
 			env["DISPATCH_CANCEL_APP_CLIENT_ID"] = groupCancelAppClientID
 			env["DISPATCH_CANCEL_APP_ID"] = strconv.Itoa(groupCancelAppID)
-			env["DISPATCH_CANCEL_APP_PEM_B64"] = cancelPEM
+			env["DISPATCH_CANCEL_APP_PEM_B64"] = keys.cancelPEM
 		}
 		run.processes[name] = startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{
 			NATSURL: natsURL, SigningKey: groupCancelSigningKey, Binary: binary, Env: env,
@@ -319,6 +361,27 @@ func (h *groupCancelHarness) awaitRequests(t *testing.T, what string, keep func(
 	return kept
 }
 
+// awaitOutcomeLogs waits until both processes' output holds an outcome line for each event of want.
+// The decision commits before its outcome is logged, and the process pipe can lag both. The wait
+// answers rather than fails, so a missing line reaches checkLogs' assertions, which name it.
+func (h *groupCancelHarness) awaitOutcomeLogs(t *testing.T, want map[groupCancelEvent]map[string]string) {
+	t.Helper()
+	testwait.Holds(testwait.Bounded(t, time.Minute, testwait.Margin), testwait.Poll, func() bool {
+		logged := map[string]bool{}
+		for _, name := range groupCancelProcesses {
+			for _, line := range groupCancelLines(h.processes[name].Output.String(), "dispatch: merge group cancel outcome") {
+				logged[line["delivery_guid"]] = true
+			}
+		}
+		for event := range want {
+			if !logged[event.delivery] {
+				return false
+			}
+		}
+		return true
+	})
+}
+
 // groupCancelCalls reads every row of merge_group_cancel_calls as "<delivery GUID> <state> <status>",
 // by run.
 func groupCancelCalls(t *testing.T, database *store.Store) map[int64]string {
@@ -355,6 +418,14 @@ func groupCancelCalls(t *testing.T, database *store.Store) map[int64]string {
 // skip of A's runs, whose force-cancels were recorded accepted; and no token in any line.
 func (h *groupCancelHarness) checkLogs(t *testing.T, stoppedName, survivorName string, stoppedAt time.Time) {
 	t.Helper()
+	wantOutcomes := map[groupCancelEvent]map[string]string{
+		eventB:  {"outcome": "cancelled", "action": "checks_requested", "reason": "absent", "answers": "[7001=202 7002=202]", "asking_run_id": "7003"},
+		eventD:  {"outcome": "kept", "action": "destroyed", "reason": "merged", "first_snapshot": "none", "second_snapshot": "none"},
+		eventC:  {"outcome": "cancelled", "action": "destroyed", "reason": "dequeued", "answers": "[9001=202]"},
+		eventF:  {"outcome": "cancelled", "action": "destroyed", "reason": "absent", "answers": "[13001=202]"},
+		eventB2: {"outcome": "cancelled", "action": "checks_requested", "reason": "absent", "answers": "[7001=202 recorded 7002=202 recorded 7003=202]", "asking_run_id": "7004"},
+	}
+	h.awaitOutcomeLogs(t, wantOutcomes)
 	outputs := map[string]string{}
 	for _, name := range groupCancelProcesses {
 		outputs[name] = h.processes[name].Output.String()
@@ -399,19 +470,13 @@ func (h *groupCancelHarness) checkLogs(t *testing.T, stoppedName, survivorName s
 	for _, line := range groupCancelLines(both, "dispatch: merge group cancel outcome") {
 		outcomes[line["delivery_guid"]] = append(outcomes[line["delivery_guid"]], line)
 	}
-	for event, want := range map[groupCancelEvent]map[string]string{
-		eventB:  {"outcome": "cancelled", "action": "checks_requested", "reason": "absent", "answers": "[7001=202 7002=202]", "asking_run_id": "7003"},
-		eventD:  {"outcome": "kept", "action": "destroyed", "reason": "merged", "first_snapshot": "none", "second_snapshot": "none"},
-		eventC:  {"outcome": "cancelled", "action": "destroyed", "reason": "dequeued", "answers": "[9001=202]"},
-		eventF:  {"outcome": "cancelled", "action": "destroyed", "reason": "absent", "answers": "[13001=202]"},
-		eventB2: {"outcome": "cancelled", "action": "checks_requested", "reason": "absent", "answers": "[7001=202 recorded 7002=202 recorded 7003=202]", "asking_run_id": "7004"},
-	} {
+	for event, want := range wantOutcomes {
 		if lines := outcomes[event.delivery]; len(lines) != 1 || !groupCancelHolds(lines[0], want) {
 			t.Errorf("the outcome lines of %s are %v, want one holding %v", event.delivery, lines, want)
 		}
 	}
-	if len(outcomes) != 5 {
-		t.Errorf("outcome lines name %d deliveries, want the five events'", len(outcomes))
+	if len(outcomes) != len(wantOutcomes) {
+		t.Errorf("outcome lines name %d deliveries, want the %d events'", len(outcomes), len(wantOutcomes))
 	}
 
 	// C's outcome is the process left's, with both snapshots: the first the stopped process took

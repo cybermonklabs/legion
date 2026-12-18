@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/pgmigrate/gitfs"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
+	"github.com/sjawhar/envoy/testcheckout"
 )
 
 // This file holds the apply-order test. The runner applies every version schema_migrations
@@ -336,7 +337,7 @@ func seededDatabase(t *testing.T, ctx context.Context, prefix fstest.MapFS, seed
 }
 
 // migrationSubset is the files of fsys's migrations directory whose version keep holds, each file
-// of a version (its up, down and census files) together, as a set the runner reads.
+// of a version (its up and down files) together, as a set the runner reads.
 func migrationSubset(t *testing.T, fsys fs.FS, keep func(version int) bool) fstest.MapFS {
 	t.Helper()
 	entries, err := fs.ReadDir(fsys, "migrations")
@@ -591,10 +592,13 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 			{"handed_back_reply_id": "null", "artifact_id": "null", "issue_key": "(select max(key) from issues)"},
 		},
 	},
-	"block_grammar_owed.kind":  {meets: "block_grammar_owed_kind_check", literal: "'comment'"},
-	"check_results.commit_sha": {meets: "check_results_commit_sha_check", literal: seedCommitSHA},
-	"check_results.role":       {meets: "check_results_role_check", literal: "'tester'"},
-	"check_results.verdict":    {meets: "check_results_verdict_check", literal: "'pass'"},
+	"block_grammar_owed.kind":   {meets: "block_grammar_owed_kind_check", literal: "'comment'"},
+	"check_results.commit_sha":  {meets: "check_results_commit_sha_check", literal: seedCommitSHA},
+	"check_results.role":        {meets: "check_results_role_check", literal: "'tester'"},
+	"check_results.verdict":     {meets: "check_results_verdict_check", literal: "'pass'"},
+	"check_state_sets.head_sha": {meets: "check_state_sets_head_sha_check", literal: seedCommitSHA},
+	"check_states.head_sha":     {meets: "check_states_head_sha_check", literal: seedCommitSHA},
+	"check_states.state":        {meets: "check_states_state_check", literal: "'yes'"},
 	"ci_reconcile_passes": {
 		meets: "ci_reconcile_passes_outcome_check and ci_reconcile_passes_ended_with_an_outcome: an ended pass with its outcome, and one still running",
 		rows:  []map[string]string{{"outcome": "'complete'"}, {}},
@@ -642,6 +646,14 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 		meets: "events_one_owner, an issue's event and an event of no owner",
 		rows:  []map[string]string{{"artifact_id": "null", "project_key": "null"}, {}},
 	},
+	"github_connections": {
+		meets: "github_connections_state_check, github_connections_access_token_check, github_connections_refresh_token_check and " +
+			"the check that a connected row holds its user, its login and its access token: a connected row with its tokens and an unlinked one with none",
+		rows: []map[string]string{
+			{"state": "'connected'", "access_token": "'gh1:seed-access'", "refresh_token": "'gh1:seed-refresh'"},
+			{"state": "'unlinked'"},
+		},
+	},
 	"github_read_attempts": {
 		meets: "github_read_attempts_read_check, each read once as the key; github_read_attempts_cause_when_failed, a success with no cause and a failure with one",
 		rows: []map[string]string{
@@ -649,6 +661,7 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 			{"read": "'ci_reconcile'", "cause": "'seed cause'"},
 		},
 	},
+	"github_repository_visibility.visibility": {meets: "github_repository_visibility_visibility_check", literal: "'PUBLIC'"},
 	"going_request_posts": {
 		meets: "going_request_posts_one_post, a comment's post and a message's",
 		rows: []map[string]string{
@@ -666,12 +679,16 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 			{"target_key": "(select min(key) from issues)"},
 		},
 	},
-	"issue_links.kind":        {meets: "issue_links_kind_check", literal: "'blocked_by'"},
-	"issue_role_holders.role": {meets: "issue_role_holders_role_check", literal: "'implementer'"},
+	"issue_links.kind":                 {meets: "issue_links_kind_check", literal: "'blocked_by'"},
+	"issue_role_holders.role":          {meets: "issue_role_holders_role_check", literal: "'implementer'"},
+	"kept_delivery_expiries.post_kind": {meets: "kept_delivery_expiries_post_kind_check", literal: "'comment'"},
 	"legion_reads": {
 		meets: "legion_reads_check, a read that succeeded with no error and one that failed with its error",
 		rows:  []map[string]string{{"error": "null"}, {"error": "'seed error'"}},
 	},
+	"merge_bot_outcomes.kind":      {meets: "merge_bot_outcomes_kind_check", literal: "'landed'"},
+	"merge_bot_run_causes.verdict": {meets: "merge_bot_run_causes_verdict_check", literal: "'leaves'"},
+	"merge_bot_stagings.members":   {meets: "merge_bot_index_staging_prefixes, whose trigger reads the members as an array", literal: `'[{"number": 1, "head": "0123456789abcdef0123456789abcdef01234567"}]'`},
 	"merge_group_cancel_calls": {
 		meets: "merge_group_cancel_calls_state_check, merge_group_cancel_calls_check, " +
 			"merge_group_cancel_calls_check1 and merge_group_cancel_calls_check2, an answered call and one still attempting",
@@ -761,6 +778,7 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 	},
 	"refs_decisions_forms_owed.kind":      {meets: "refs_decisions_forms_owed_kind_check", literal: "'comment'"},
 	"refs_decisions_forms_seed_owed.kind": {meets: "refs_decisions_forms_seed_owed_kind_check", literal: "'comment'"},
+	"refs_result_forms_owed.kind":         {meets: "refs_result_forms_owed_kind_check", literal: "'comment'"},
 	"refs_store_forms_owed.kind":          {meets: "refs_store_forms_owed_kind_check", literal: "'comment'"},
 	"related_checks": {
 		meets: "related_checks_check, an issue's check; related_checks_check1 and related_checks_check2, of no ask and no block; " +
@@ -1317,10 +1335,11 @@ func seedKeyOf(table *seedTable, column string) (seedForeignKey, bool) {
 // ordinal, from the column's type alone: an integer or a number the ordinal; text, bytea and
 // tsvector `<table>.<column> <ordinal>`, cut to the column's length; a boolean true in the first
 // row and false in the second; a uuid made from the table, the column and the ordinal; a time
-// seedEpoch plus the ordinal in days; json `{"seed": <ordinal>}`; an array empty; a vector zeros
-// of its width. bytea and tsvector read the text as their own input does (its bytes, its words):
-// the schema holds many columns of each, and an entry for each would meet no constraint, only the
-// type. A type it has no value for is an error naming the table, the column and the type.
+// seedEpoch plus the ordinal in days; json `{"seed": <ordinal>}`; an array empty; a vector or a
+// halfvec zeros of its width. bytea and tsvector read the text as their own input does (its
+// bytes, its words): the schema holds many columns of each, and an entry for each would meet no
+// constraint, only the type. A type it has no value for is an error naming the table, the column
+// and the type.
 func seedTypeValue(table string, column seedColumn, ordinal int) (string, error) {
 	text := fmt.Sprintf("%s.%s %d", table, column.name, ordinal)
 	if column.category == "A" {
@@ -1345,7 +1364,7 @@ func seedTypeValue(table string, column seedColumn, ordinal int) (string, error)
 		return seedEpoch.AddDate(0, 0, ordinal).Format(time.DateOnly), nil
 	case "jsonb", "json":
 		return fmt.Sprintf(`{"seed": %d}`, ordinal), nil
-	case "vector":
+	case "vector", "halfvec":
 		if column.typmod <= 0 {
 			return "", fmt.Errorf("%s.%s is a vector with no width, which the seed cannot fill with zeros: give it an entry in applyOrderSeedValues", table, column.name)
 		}
@@ -1877,45 +1896,64 @@ func TestTheApplyOrderSeedWritesRowsIntoEveryTable(t *testing.T) {
 	})
 }
 
-// The base the run's tree lands onto, DISPATCH_MIGRATION_BASE (CI's migration-base step sets it
-// from .github/scripts/edited-migrations-base.sh), and the set this test binary embeds agree in
-// both orders over the seed's rows. The base's migrations are read with git from the checkout the
-// test runs in: go test runs a package's tests in the package's directory, so git finds the
-// checkout there, and the CI step has fetched the base into it. With the variable unset the test
-// skips naming it, and on GitHub Actions it fails, since the legs that run it set it.
+// The base the run's tree lands onto and the run's head agree in both orders over the seed's rows.
+// The base is DISPATCH_MIGRATION_BASE where a caller sets it, else the change base CI names in
+// LEGION_BASE_SHA (.github/scripts/with-legion-base.sh), which the test leg holds in its checkout;
+// the head is DISPATCH_MIGRATION_HEAD where set, else the checkout's HEAD, the commit the leg
+// tests. Both sets are read with git from the real checkout, not Bazel's runfiles tree.
 func TestTheAddedAndMergedMigrationsAgreeInBothOrders(t *testing.T) {
 	t.Parallel()
 	commit := os.Getenv("DISPATCH_MIGRATION_BASE")
 	if commit == "" {
-		testdb.SkipOutsideCI(t, "DISPATCH_MIGRATION_BASE names no commit: set it to the base the run's tree lands onto, the commit .github/scripts/edited-migrations-base.sh prints (in a checkout, git merge-base HEAD origin/main)")
+		commit = os.Getenv("LEGION_BASE_SHA")
+	}
+	if commit == "" {
+		testdb.SkipOutsideCI(t, "neither DISPATCH_MIGRATION_BASE nor LEGION_BASE_SHA names a commit: set one to the base the run's tree lands onto (in a checkout, git merge-base HEAD origin/main)")
+	}
+	head := os.Getenv("DISPATCH_MIGRATION_HEAD")
+	if head == "" {
+		head = "HEAD"
 	}
 	ctx := context.Background()
-	// docs/testing.md has a test name the directory every git child stands in, one the test made.
-	// This test cannot make the repository it reads: it compares the run's own base commit with the
-	// tree the binary embeds. So the child stands in the package's directory, named here, and only
-	// reads (rev-parse here, ls-tree and cat-file in gitfs.Read); it writes nothing in the checkout.
-	here, err := os.Getwd()
-	if err != nil {
-		t.Fatalf("find the package's directory: %v", err)
+	// This comparison reads the fetched commits, so every git child stands in the checkout
+	// rather than Bazel's runfiles directory and writes nothing there.
+	gitRevParse := func(dir string, args ...string) string {
+		var stderr strings.Builder
+		cmd := exec.Command("git", append([]string{"rev-parse"}, args...)...)
+		cmd.Dir = dir
+		cmd.Stderr = &stderr
+		out, err := cmd.Output()
+		if err != nil {
+			t.Fatalf("git rev-parse %s: %v: %s", strings.Join(args, " "), err, strings.TrimSpace(stderr.String()))
+		}
+		return strings.TrimSpace(string(out))
 	}
-	find := exec.Command("git", "rev-parse", "--show-toplevel")
-	find.Dir = here
-	toplevel, err := find.Output()
-	if err != nil {
-		t.Fatalf("find the checkout this test runs in: git rev-parse --show-toplevel: %v", err)
-	}
-	root := strings.TrimSpace(string(toplevel))
+	root := gitRevParse(testcheckout.Dir(t), "--show-toplevel")
+	head = gitRevParse(root, "--verify", head+"^{commit}")
 	const dir = "packages/envoy/internal/dispatch/store"
-	files, err := gitfs.Read(root, commit, dir+"/migrations")
-	if err != nil {
-		t.Fatalf("read the base's migrations: %v", err)
+	migrationsAt := func(which, revision string, historical bool) fs.FS {
+		files, err := gitfs.Read(root, revision, dir+"/migrations")
+		if err != nil {
+			t.Fatalf("read the %s's migrations: %v", which, err)
+		}
+		// A base predating the census removal still holds companions its loader accepted.
+		// Leave only those historical companions out; the head must satisfy today's loader.
+		if historical {
+			for name := range files {
+				if strings.HasSuffix(name, ".census.sql") {
+					delete(files, name)
+				}
+			}
+		}
+		set, err := fs.Sub(files, dir)
+		if err != nil {
+			t.Fatalf("serve the %s's migrations as migrations/: %v", which, err)
+		}
+		return set
 	}
-	base, err := fs.Sub(files, dir)
-	if err != nil {
-		t.Fatalf("serve the base's migrations as migrations/: %v", err)
-	}
-	t.Logf("apply order: the base is %s (DISPATCH_MIGRATION_BASE), its migrations read with git from %s/migrations", commit, dir)
-	result := compareApplyOrders(t, ctx, base, migrationFiles, seedEveryTable(t.Logf), nil)
+	base, headSet := migrationsAt("base", commit, true), migrationsAt("head", head, false)
+	t.Logf("apply order: base %s, head %s; both sets read with git from %s/migrations", commit, head, dir)
+	result := compareApplyOrders(t, ctx, base, headSet, seedEveryTable(t.Logf), nil)
 	if result.difference != "" {
 		t.Error(result.difference)
 	}
@@ -2242,9 +2280,9 @@ func TestTheApplyOrderTestNamesTheDivergentPairAmongTwo(t *testing.T) {
 }
 
 // The real path, at a head that adds no migration: the base is the set this binary embeds without
-// 20261125163551_asks_node_index (its up, down and census files: the loader refuses a census with
-// no forward migration), as a branch that added that migration before every later one merged
-// would see it, and the head is the whole set. The pairs are that migration and every later one,
+// 20261125163551_asks_node_index (its up and down files), as a branch that added that migration
+// before every later one merged would see it, and the head is the whole set.
+// The pairs are that migration and every later one,
 // and the comparison runs over the seed of the real prefix's tables, a non-transactional index in
 // the runner, and the dumps and digests of every real table, and finds both orders equal.
 func TestTheApplyOrderTestAgreesOnARealPairOfTheSet(t *testing.T) {

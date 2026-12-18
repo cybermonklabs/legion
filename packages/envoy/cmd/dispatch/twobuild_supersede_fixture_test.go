@@ -365,7 +365,7 @@ func supersedeBootOrder(history string, plain bool) []string {
 	return append(old, pgmigratetest.SupersedeHead)
 }
 
-// supersedeLaneDatabase is laneDatabase for build, an explicit run's landed build, and current,
+// supersedeLaneDatabase is laneDatabase for build, an explicit run's landed build, and later,
 // this tree's envoy-dispatch, in the selected history. The fixture's migration-only programs
 // prepare the template's empty database, with the case's rows, before any release boots on it
 // (prepareSupersedeRun). Then the releases boot alone on it in the history's order on laneBoots'
@@ -376,7 +376,7 @@ func supersedeBootOrder(history string, plain bool) []string {
 // landed build before it writes, so its probes read the case's rows alone, and the template is made
 // only where the witness's verdict passes. The arrival mark is cleared after the boots, as
 // laneDatabase clears it.
-func supersedeLaneDatabase(t *testing.T, build previousBuild, current string) *store.Store {
+func supersedeLaneDatabase(t *testing.T, build previousBuild, later twoBuildExecutable) *store.Store {
 	t.Helper()
 	selection := build.supersede
 	return storetest.OpenFrom(t, build.laneKey(), func(url string) error {
@@ -400,9 +400,9 @@ func supersedeLaneDatabase(t *testing.T, build previousBuild, current string) *s
 		defer run.unfinished(t)
 		boot := laneBoots(t, url)
 		for _, release := range supersedeBootOrder(history, false) {
-			binary := current
+			binary := later
 			if release == pgmigratetest.SupersedeLanded {
-				binary = build.path("envoy-dispatch")
+				binary = build.executable()
 			}
 			p := boot(binary)
 			run.observe(t, release, p)

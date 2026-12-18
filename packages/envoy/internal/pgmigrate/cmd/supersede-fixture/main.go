@@ -1,5 +1,6 @@
-// Command supersede-fixture selects, builds, prepares and checks the supersede fixture that CI's
-// two-build suites run the release holding a superseded migration L on: one database prepared in
+// Command supersede-fixture selects, builds, prepares and checks the supersede fixture that a
+// fixture run of the two-build suite (packages/envoy/scripts/README.md, "A fixture run of the
+// two-build suite") runs the release holding a superseded migration L on: one database prepared in
 // a history that skips L, the old releases and the head booted on it, and one verdict. It is the
 // head's own program, built from the candidate's checkout, and it holds no SQL, order or case of
 // its own: each step is pgmigratetest's (SupersedeFixture, PrepareSupersedeWitness, Observe,
@@ -22,7 +23,7 @@
 // back to the synthetic pair. The base must be an ancestor of HEAD and not HEAD.
 //
 // stage writes the synthetic files a variant holds into a migrations directory the caller names,
-// such as CI's own checkout's internal/dispatch/store/migrations before the Go test binary and the
+// such as the run's checkout's internal/dispatch/store/migrations before the Go test binary and the
 // browser server compile (variant head): it creates each file it holds that is absent, accepts
 // one already there with the same text, and refuses, writing nothing, one there with other text,
 // a synthetic file the variant does not hold, and a real migration at or above the fixture's

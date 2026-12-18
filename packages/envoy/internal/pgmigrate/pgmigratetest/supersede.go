@@ -4,7 +4,6 @@ import (
 	"context"
 	"log/slog"
 	"reflect"
-	"strings"
 	"testing"
 	"time"
 
@@ -83,9 +82,9 @@ func (l supersedeFixture) superseding() string {
 // (pgmigrate.SkipSuperseded), against the version table table of each empty database fresh opens,
 // with the runner fresh answers for it under the lock_timeout it is given. Each set is 0001, which
 // creates t with a seeded row, L and N, which supersedes L. Each fixture runs in a subtest named for
-// its mode: the transactional L, which creates a marker table and alters t, and, where
-// appliesNonTransactional says the runner applies non-transactional files, as Dispatch's does, the
-// non-transactional L, one concurrent index build on t. For each:
+// its mode: the transactional L, which creates a marker table and alters t, and the
+// non-transactional L, one concurrent index build on t, since both runners apply non-transactional
+// files. For each:
 //
 //   - on a database migrated through 0001 alone, the version before L, as a database that has not
 //     applied L is, migrate with the full set runs none of L's text (what L makes does not exist),
@@ -99,9 +98,6 @@ func (l supersedeFixture) superseding() string {
 //     no skip. Its control is the set without N, under which the runner runs L's text: what L
 //     makes exists, so its absence above says the text did not run.
 //
-// A runner that does not apply non-transactional files, as the broker's does not, is held instead
-// to refusing a set that holds one before it applies anything, superseded or not, naming the file.
-//
 // The control of the whole is a runner that applies a superseded migration's text: with no second
 // session, what L makes exists after migrate; with the second session holding its row lock, the
 // transactional migrate waits out its lock_timeout behind it and fails. Each failure names the
@@ -109,7 +105,7 @@ func (l supersedeFixture) superseding() string {
 //
 // It swaps the default logger (logtest.SetDefault) in each subtest to read the skip lines
 // pgmigrate logs through it, so its caller is not parallel.
-func RunSupersedeChecks(t *testing.T, table string, appliesNonTransactional bool, fresh func(t *testing.T, lockTimeout time.Duration) (SupersedeDatabase, Migrate)) {
+func RunSupersedeChecks(t *testing.T, table string, fresh func(t *testing.T, lockTimeout time.Duration) (SupersedeDatabase, Migrate)) {
 	t.Helper()
 	ctx := context.Background()
 	held := identity(supersedeHeldName, supersedeHeld)
@@ -152,11 +148,7 @@ func RunSupersedeChecks(t *testing.T, table string, appliesNonTransactional bool
 		return found
 	}
 
-	fixtures := []supersedeFixture{transactionalLanded()}
-	if appliesNonTransactional {
-		fixtures = append(fixtures, nonTransactionalLanded())
-	}
-	for _, landed := range fixtures {
+	for _, landed := range []supersedeFixture{transactionalLanded(), nonTransactionalLanded()} {
 		superseding := landed.superseding()
 		superseder := identity(supersedingName, superseding)
 		withL := map[string]string{supersedeHeldName: supersedeHeld, landed.name: landed.text}
@@ -236,36 +228,6 @@ func RunSupersedeChecks(t *testing.T, table string, appliesNonTransactional bool
 			})
 		})
 	}
-
-	if appliesNonTransactional {
-		return
-	}
-	landed := nonTransactionalLanded()
-	t.Run("non-transactional: the runner refuses a set that holds a non-transactional file before it applies anything, superseded or not", func(t *testing.T) {
-		for _, set := range []struct {
-			name  string
-			files map[string]string
-		}{
-			{"superseded", map[string]string{supersedeHeldName: supersedeHeld, landed.name: landed.text, supersedingName: landed.superseding()}},
-			{"not superseded", map[string]string{supersedeHeldName: supersedeHeld, landed.name: landed.text}},
-		} {
-			t.Run(set.name, func(t *testing.T) {
-				db, migrate := fresh(t, supersedeLockTimeout)
-				migrated(t, migrate, map[string]string{supersedeHeldName: supersedeHeld}, "through 0001, the version before L")
-				err := migrate(ctx, identitySet(set.files))
-				if err == nil || !strings.HasPrefix(err.Error(), "migrations refused, none applied") || !strings.Contains(err.Error(), landed.name+" is non-transactional") {
-					t.Fatalf("the runner of %s, migrating a set whose %s non-transactional L is %s = %v; want its refusal before it applies anything, naming %s",
-						table, landed.name, set.name, err, landed.name)
-				}
-				want(t, db, heldRow)
-				for _, relation := range []string{landed.made, supersedingMade} {
-					if exists(t, db, relation) {
-						t.Errorf("the runner of %s refused the set and %s exists; want nothing applied", table, relation)
-					}
-				}
-			})
-		}
-	})
 }
 
 // holdRow opens a second session on db's database and leaves a transaction open that holds t's

@@ -16,7 +16,7 @@ import (
 // marker table or index, and then checks that the full set leaves L's applied row unchanged.
 func TestASupersededMigrationIsSkipped(t *testing.T) {
 	// Not parallel: pgmigratetest.RunSupersedeChecks swaps the default logger with logtest.SetDefault and bounds migrate's elapsed time by its lock_timeout.
-	pgmigratetest.RunSupersedeChecks(t, versionTable, true, func(t *testing.T, timeout time.Duration) (pgmigratetest.SupersedeDatabase, pgmigratetest.Migrate) {
+	pgmigratetest.RunSupersedeChecks(t, versionTable, func(t *testing.T, timeout time.Duration) (pgmigratetest.SupersedeDatabase, pgmigratetest.Migrate) {
 		store := openEmptyTestStore(t)
 		store.locking = pgmigrate.Locking{Timeout: timeout}
 		return store.Pool, store.migrate

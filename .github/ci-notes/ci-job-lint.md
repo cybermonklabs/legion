@@ -1,73 +1,18 @@
-# Notes for the lint job's steps
+# Notes for the checks the lint job ran
 
-The derivations and the history of `.github/workflows/ci-job-lint.yaml` and of the checks its steps run.
-Each `# why:` line that points into this file names the section below that holds the derivation or the record its rule rests on.
-A value's own arithmetic stays beside the value.
-The workflow's other `# why:` lines name `.github/ci-notes/ci.md`.
-The harness pool itself, its wait and its record, is `.github/ci-notes/ci.md#the-harness-pool`.
+The lint job and its workflow are gone: each of its checks is a Bazel test, which a test leg of
+`.github/workflows/ci.yaml` runs wherever a change reaches it, or a step of the `targets` job of
+ci.yaml where it asks Bazel about the whole graph
+([whole-graph checks](ci-job-targets.md#whole-graph-checks-and-other-targets-steps)).
+The quality report runs in `pr-title`; the sections here describe checks that outlived the lint job.
 
-## Which steps run in the pool, and in which group
+## Where each check runs now
 
-lint queues its thirty independent check commands through the harness pool, longest first, each
-multi-line script an exported shell function as in envoy-go-build, in two groups. Twenty-five are
-queued after checkout, the `ci-filters` download, Setup Bun, `bun install`, the bun.lock check, the
-base step and the base-commit fetch: the install gives them node_modules; the bun.lock check rewrites
-bun.lock, which check-playwright-version.sh and the tree-wide scans read; on a merge group the base
-step finds main's commit under the group and fetches it; and the fetch step fetches each base commit
-the daemon API contract check, ShellCheck and the quality report compare with that the checkout
-lacks. Those two steps are the job's only fetches with a depth, and they run one after the other, so
-no pooled command fetches with a depth. Five are queued after setup-go and the `go-notices` restore,
-since every command that runs `go` takes the PATH and cache they leave. The daemon API contract
-check and ShellCheck share one pooled command: the contract check runs only while `JOB_STATUS` is
-`success`, then ShellCheck whatever the contract check did, and the command fails when either
-failed. The citation check's test and check share one command (`&&`, so the check runs only when its
-test passes). The quality report's build, the boundary step and the report's worktree step stay
-plain steps after those five are queued, and the report runs in a second pool of its own
-(`$RUNNER_TEMP/harness-pool/quality`, `--minutes 15`) with its own `continue-on-error` wait after
-the job pool's wait, so it overlaps the required checks without entering their verdict. Both waits
-come before the quality-report upload and check-run post, and before "Keep the bun test reports".
-On a pull request, the listing of its changed Go packages and the Bazel setup are plain steps after
-the report is queued, and the Gazelle check runs after the job pool's wait
-(#the-gazelle-check-of-a-pull-requests-go-packages).
-
-## Why the quality report reads a worktree of HEAD
-
-The quality report's tools write the tree they read: on a change that reaches the dashboard's
-composite TypeScript programs, tsc's adapter (`tools/quality/internal/tools/tsc.go#tscBuild`) cleans
-and builds `packages/dispatch/.tsbuild/`, and `tools/quality/internal/tools/jsenv.go#PrepareJS` runs
-`bun install --frozen-lockfile` and builds packages/contracts. In the job's checkout, which
-`tools/quality/cmd/quality/report.go#headTree` takes for the head side when HEAD is the head, as on
-a pull request, those writes would race the pooled required checks that read the checkout:
-`check-ts-filters` lists `packages/dispatch/.tsbuild/` when it exists. So the plain step
-`quality-head` makes a worktree of HEAD under `$RUNNER_TEMP/quality-head` before the report is
-queued, and the report reads it through `--repo`. The report takes the worktree for the head, since
-its HEAD is the head, and reads its base, the head's first parent, from the object store the two
-trees share. The step writes the worktree and `.git/worktrees/quality-head`, which no pooled command
-reads. The cost is the worktree's checkout of the tree, in that step, and, when tsc,
-dependency-cruiser or Knip run, an install into the worktree, in the report's pool. An order that
-held the report behind `check-ts-filters` would cover only the readers named today, and
-`.github/scripts/harness-pool.sh` holds no entry behind another.
-
-## Why the boundary step ends before the quality report starts
-
-The boundary step, "Dispatch reaches Envoy through public packages", installs golangci-lint with
-`GOBIN="$RUNNER_TEMP/quality-cache/golangci-lint-<version>" go install`, which writes the binary into
-that directory, and runs it. The quality report runs golangci-lint from the same directory
-(`tools/quality/internal/run/env.go#DefaultCache`), and where no binary is there it builds one in a
-staging directory, deletes the directory and renames the staging directory onto it
-(`tools/quality/internal/tools/golangci.go#golangciInstall`). So a report that started during the
-step's install could delete or replace the binary the step then runs, or run one the install had
-not finished writing. Each golangci-lint run also takes a lock, `golangci-lint.lock` in the
-temporary directory, and a second run that cannot take it within 5 seconds fails with "parallel
-golangci-lint is running" (`acquireFileLock` in golangci-lint v2.15.0's `pkg/commands/run.go`):
-neither the step nor the report passes `--allow-parallel-runners`. Run at once, the two could fail
-the required step. So the step is a plain step after every pooled command is queued and before the
-worktree and report steps, as the report's build is: it runs while the pool works, it ends before
-the report starts, and the report finds the binary it left and builds none. The pool holds no entry
-behind another (`.github/scripts/harness-pool.sh`), so a pooled step could not be held ahead of the
-report. The cost falls on a pull request, where the report runs: the report starts later by the
-step's time, 63 to 86 seconds in main's merge-group runs 47610493585, 47610495976 and 47607816069.
-A merge group runs no report, and there the step only overlaps the pool.
+Each lint check is a Bazel test selected by the build graph.
+Pull requests run every check their changes reach, except a check tagged `slow` (one measured above 600 s uncached in `.github/ci/test-times.json`); merge groups run reached checks and Bazel's cache answers unchanged inputs.
+The Gazelle diff (`//:gazelle_test`), daemon API contract (`//.github/scripts:check_daemon_api_contract`), changed-file ShellCheck (`//.github/scripts:shellcheck_changed`), whole-tree Biome (`//.github/scripts:check_biome_tree`) and release notices (`//.github/scripts:go_release_notices`) run as targets.
+Go formatting runs through the `gofmt` targets named in `.github/scripts/gofmt-check.sh`, which check the daemon, tools, skill-scenario and e2e-library Go files.
+The test inventory is a whole-graph check in the `targets` job or a test leg.
 
 ## Why every buildx step skips the builder's teardown
 
@@ -106,39 +51,62 @@ Whether the lock is still what the compile command would write today is settled 
 The two commands are compared with each run of whitespace read as one space.
 uv indents the command it records in the lock's header with spaces of its own (`#    uv pip compile`), and requirements.in's comment indents it with others.
 
-The step runs in the lint job, which runs on every change (ci-ok's `always_run` class), so the check runs on every pull request and merge group and needs no path filter.
-On a change that touches neither file it costs two file reads.
-`.github/scripts/check-azure-cli-lock.test.sh`, in the test job, holds each refusal, and runs the check with every proxy and package index pointed at a closed port and with stand-ins for uv, pip, pip3, curl and wget first on `PATH`: none of them is called.
+The check is the Bazel test `//.github/scripts:check_azure_cli_lock`, whose data is the two files, in the sandbox, so a test leg runs it again only when one of them changes.
+The harness `.github/scripts/check-azure-cli-lock.test.sh` holds each refusal, and its target is `//.github/scripts:check_azure_cli_lock_test`.
+It runs the check with every proxy and package index pointed at a closed port and with stand-ins for uv, pip, pip3, curl and wget first on `PATH`: none of them is called.
 
-## The Gazelle check of a pull request's Go packages
+## The full-tree Gazelle check
 
-`.github/scripts/gazelle-changed-packages.sh` runs `bazel run --config=ci //:gazelle` on the checkout, in write mode, and fails when the BUILD.bazel of a Go package the pull request changes is not the one Gazelle writes.
-The fix it prints is the one command: run `bazel run //:gazelle` from the repository root and commit the BUILD.bazel files it writes.
+The Bazel test `//:gazelle_test` runs Gazelle in diff mode over every Go package of the tree, which it holds as its data, so a test leg runs it on every change.
+It does not filter packages by the changed paths and does not write into the checkout.
+A difference or a failed Gazelle command fails the test and therefore ci-ok.
+The fix is `bazel run //:gazelle` from the repository root, followed by committing the BUILD.bazel files it writes.
 
-The packages are the directories of the `.go` files that `git diff --no-renames --name-only HEAD^1 HEAD` lists, each one that still exists in the checkout.
-`--no-renames` names both sides of a move, so a file moved out of a package checks the package it left as well as the one it joined.
-The root `BUILD.bazel` holds `gazelle:exclude` paths and globs, and they are applied to the changed files before the listing or setup.
-Each value and its descendant form use Git's `:(exclude,glob)` pathspecs: `**` matches zero or more directories, and an excluded directory's contents stay excluded.
-This leaves Go fixtures under `testdata`, sources under `node_modules`, and `tools/` and `packages/envoy/infra/`, which use their own Go workspaces, outside the check.
-HEAD is the merge commit GitHub builds the run on and HEAD^1 the base branch's commit under it, so the diff is the pull request's own change, and main's commits since the branch's base are no part of it.
-The step "Fetch the base commits the daemon API contract check, ShellCheck and the quality report read" fetches HEAD^1 one commit deep without blobs, and the diff compares trees alone, so the check fetches nothing.
-The checkout grafts HEAD's parents away, so the script reads them off `git cat-file commit HEAD`, as `.github/scripts/check-daemon-api-contract.sh#merge_ref_parent` does, and refuses a HEAD with fewer than two parents.
+## The quality report
 
-After Gazelle, `git status --porcelain --untracked-files=all` over each of those packages' BUILD.bazel files lists both ways a change can lack Gazelle's output: a BUILD.bazel Gazelle edited, and one it wrote for a new package that has none.
-The check prints the diff and each new file whole.
-Gazelle writes the whole tree, and the check reads only those files, so a package on main that is already stale fails no pull request that leaves it alone.
-Staleness that two pull requests make only together, each passing on its own, is written by the next pull request that touches the package.
-Write mode and `git status`, not `-mode=diff`: at gazelle v0.54.0, `-mode=diff` exits 1 both when it finds a difference and on any failure (`cmd/gazelle/main.go`), so a Gazelle that failed would read as a difference, where here Gazelle's own failure fails the step as a failure.
+On every pull request, including a draft, `pr-title` runs the quality report independently of `targets`.
+The text check still runs first, only on a ready pull request or a merge group, never on a draft, dispatch or schedule.
+Its failure does not suppress the report: every report step uses `!cancelled()` and `continue-on-error`, so a report or setup failure cannot fail an otherwise valid title check.
+Cancellation still stops the report's wait; non-pull-request runs do no report work.
 
-It runs on a pull request alone, never in a merge group: it is the pull request's own change it holds, and a merge group's HEAD is no merge ref of one pull request.
-It is a plain step, in neither pool and with no `continue-on-error`, so its exit status fails lint, and with it ci-ok.
-Gazelle writes into the checkout, which the pooled checks read (Biome's whole-tree check and the tree-wide scans among them), so the step runs after the job pool's wait, and before the quality report's, so it overlaps the report's end; the report reads its own worktree.
+The job checks out the full pull-request merge tree, fetches HEAD's and main's history without their files ([the comparison base](ci-job-targets.md#the-comparison-base)), and resolves its base with `.github/scripts/edited-migrations-base.sh`, the same base writer `targets` uses.
+A failed fetch loses the report alone on a pull request, since the base writer then refuses the shallow checkout; on a merge group it fails the job before the text check reads the group's range.
+It restores the native `go-envoy` cache filled by `ci-caches.yaml`, installs the dependencies, builds tools/quality/cmd/quality and starts `quality report` in its own harness pool.
+The report compares that base with a worktree of the checked-out merge head, using the head's tools and the base's configuration.
+The worktree keeps the tools' installs and build outputs out of the checkout holding the report binary and scripts.
+All eight tools and the base/head original/twin comparisons are unchanged.
+The pool retains its 15-minute bound and the report its 14-minute deadline; its wait, provenance and upload stay together in `pr-title`.
+The repository variable `QUALITY_REPORT=off` disables the build and report; deleting it enables them.
 
-The listing, `gazelle-changed-packages.sh --list`, is a plain step after the quality report is queued, and so is `.github/actions/setup-bazel`, which runs only where the listing names a package: a pull request that changes no covered `.go` file runs no Bazel and restores no Bazel cache.
-The setup comes after every step that runs `go`, since it writes `$GITHUB_ENV` and `$GITHUB_PATH`, and runs while the pool works, so its fetches and restores add nothing to the job's time but where they outlast the pool.
-If setup fails, the job stays failed and the Gazelle check does not run; when setup is skipped because no covered Go package changed, the check still prints that fact.
-It restores the two caches `.github/workflows/ci-caches.yaml`'s bazel job fills on main (.github/ci-notes/ci-caches.md#the-bazel-caches-lint-restores), so Gazelle runs from a build Bazel already holds: 6 to 11 s, where Gazelle's build from an empty cache took 195 s.
-The step's 10 minutes are about three times that cold build.
+The job has a provisional 35-minute ceiling, also passed as `JOB_TIMEOUT_MINUTES`.
+The known bounds total 30 minutes: the old title/checkout allowance of 10, the base writer's 3, the report's 14-minute deadline and the 3 minutes the report leaves for the steps after it.
+The other 5 minutes allow for report setup, whose individual steps have no existing bounds.
+This ceiling is unmeasured: it is not a ten-minute-job exception or a measured timing pass.
+Setup that takes longer can still narrow the report's deadline, which the report records; the resulting job and graph still need their required timing measurements.
 
-`.github/scripts/gazelle-changed-packages.test.sh`, in the test job, holds each verdict over fixture merge commits checked out as lint's checkout is, with a stand-in Bazel: a prepared change passes, a Go file added without its rule and a new package without its BUILD.bazel fail, a stale package the change leaves alone passes, a Gazelle that fails fails the check, a change with no covered `.go` file runs no Bazel, and a HEAD with one parent is refused.
-Excluded-file additions, deletions and moves run with a failing Bazel stand-in, so invoking Bazel would fail the case; mixed edits and moves across the exclusion boundary keep only the covered side.
+Inside the report's deadline, each tool's plan and each of its two sides have a deadline of their own: 9 minutes for golangci-lint and 6 minutes for every other tool (`GolangciDeadline` and `DefaultDeadline` in `tools/quality/internal/run/env.go`).
+A side that its deadline ends is a FAILED row that names the deadline and compares nothing, and the report's conclusion is then failure.
+golangci-lint's base side runs first: it builds golangci-lint, and analyses every package the change's packages import while golangci-lint's own cache is empty.
+On the merge of a change to six packages of `packages/envoy/internal/dispatch` (merge tree 91cb99c1b97e), with the per-side deadline lifted, the three legs of scratch run 49746656861 measured that base side at 5m21s, 6m51s and 7m01s, the head side at 3m38s to 4m38s, and the whole golangci-lint row at 8m59s to 11m39s.
+The longest base side times 1.15 is 8m04s, rounded up to 9 minutes.
+With 9 minutes, the report over that merge, run as `pr-title` runs it, finished in 658.0 s and 615.1 s (scratch runs 49751228376 and 49752447649), its golangci-lint row in 10m53s and 10m10s.
+At 6 minutes, golangci-lint's base side failed 30 of the 113 reports that the 150 latest pull-request runs of ci.yaml (created 2026-12-16 04:59Z to 07:46Z) left.
+The tools still run one after another under the report's 14 minutes: the longest row times 1.15, 13m24s, fits, but a change that selects both golangci-lint and tsc can now reach the report's deadline in tsc, which then fails tsc and each selected tool after it, each a FAILED row.
+Of the 40 reports in that sample that selected both, 8 had golangci-lint stop at 6 minutes and tsc then complete: those are the reports where the report's deadline can now end tsc instead.
+
+When the job waited longer than 5 minutes for its runner (the report's `--busy-limit`), or the report cannot read when the job started, the report runs none of its whole-tree tools (golangci-lint, tsc, dependency-cruiser and knip).
+Each of them that the change selects is a FAILED row that names why, for example "could not run: the job waited 7m12s for a runner, above the 5m limit" or "could not run: the job's start is unknown, so the time its limit leaves is too", so the conclusion is failure.
+Such a row used to read "skipped" and the conclusion stayed success, so a change whose linters never ran read as clean: 3 of the 113 reports above skipped golangci-lint after their job waited 5m13s to 6m42s, and so did #9736's reports at aca4c178 and cac9d330 (runs 49668399160 and 49698531027, waits 5m26s and 5m51s).
+
+Within one report, the TypeScript adapter reuses successful Plan-time `tsc --showConfig` discovery when Run reads the same prepared side root, compiler path and program.
+Run queries configurations missing from that side's discovery; a plan that discovers no configurations leaves Run to query them all.
+Base and head roots have separate discoveries, a new plan clears them, and a new report gets a new adapter.
+Failed or canceled planning retains no discovery.
+No type-check result or previous report is reused: both sides still run the strict checks in the original tree and its filesystem twin, with the same builds and cleanup.
+
+The artifact `quality-report` holds report.json, the conclusion, check-summary.md and provenance.json for 30 days.
+Provenance identifies the run, attempt and pull-request head, distinct from the merge head the report compares.
+After CI finishes, main's quality-report-post.yaml checks that provenance and posts the nonrequired `quality-report` check on a same-repository pull request's head.
+A fork gets the job summary but no published check.
+No CI job needs `checks: write` for this follow-up.
+The report gives `GH_TOKEN` only to its queue read and removes it before starting tools, git or Docker.

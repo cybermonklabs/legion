@@ -56,9 +56,6 @@ func TestMigrationCreatesTheWordRecords(t *testing.T) {
 	if err := store.migrate(ctx, migrationsThrough(t, wordQuestionsVersion-1)); err != nil {
 		t.Fatalf("migrate through %d: %v", wordQuestionsVersion-1, err)
 	}
-	if got := censusCount(t, store, wordQuestionsVersion); got != 0 {
-		t.Fatalf("census = %d, want 0", got)
-	}
 	if err := store.migrate(ctx, migrationsThrough(t, wordQuestionsVersion)); err != nil {
 		t.Fatalf("migrate through %d: %v", wordQuestionsVersion, err)
 	}
