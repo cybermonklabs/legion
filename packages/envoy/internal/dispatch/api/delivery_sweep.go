@@ -231,7 +231,7 @@ func (s *server) resumeOwedDeliveries(ctx context.Context) error {
 					err = s.resumeOwedDelivery(worker, delivery)
 				}
 				if err != nil {
-					slog.Error("dispatch: resume an owed delivery", "message", delivery.messageID,
+					slog.Error("dispatch: resume an owed delivery", "message_id", delivery.messageID,
 						"comment", delivery.commentID, "target", delivery.target, "attempt", delivery.attempt,
 						"definition", delivery.definitionID, "error", err)
 				}

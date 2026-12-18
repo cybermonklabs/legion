@@ -374,11 +374,16 @@ func (r *costReader) readReceipts(input io.Reader, name string) {
 			continue
 		}
 		body = bytes.TrimSpace(body)
+		// A receipt is a log line, whose handler adds its time, level and message: slog's JSON
+		// handler, the daemon's and an earlier Dispatch build's, as level and msg, and
+		// logging.NewCloudHandler, Dispatch's, as severity and message. One interval holds both.
 		var envelope struct {
 			Receipt
-			Time    json.RawMessage `json:"time"`
-			Level   string          `json:"level"`
-			Message string          `json:"msg"`
+			Time     json.RawMessage `json:"time"`
+			Level    string          `json:"level"`
+			Msg      string          `json:"msg"`
+			Severity string          `json:"severity"`
+			Message  string          `json:"message"`
 		}
 		decoder := json.NewDecoder(bytes.NewReader(body))
 		decoder.DisallowUnknownFields()

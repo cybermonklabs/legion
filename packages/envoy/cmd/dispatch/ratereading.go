@@ -44,7 +44,7 @@ const rateReadingCaller = "rate_reading"
 // before_reset line carrying its error. It runs until ctx ends.
 //
 // The reading logs one INFO github_rate_reading line for each live installation, as JSON on
-// stderr through log, a logger of its own beside the process's text lines. The fields are program
+// stderr through log, the process's default logger, like every other line. The fields are program
 // ("dispatch"), process (the host name), project (empty), app_id and app_slug (the App's id and
 // current slug as the installation list names them for each installation, with GET /app read
 // only where the list names neither, and its failure failing no reading), owner, installation_id,

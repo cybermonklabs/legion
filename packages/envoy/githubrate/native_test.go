@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/logtest"
 )
 
@@ -667,6 +668,45 @@ func TestNativeCostStderrLineBounds(t *testing.T) {
 						t.Fatalf("incomplete native line produced a budget verdict: %+v", result)
 					}
 				}
+			}
+		})
+	}
+}
+
+// A receipt reaches the reader as a log line, whose time, level and message are its handler's:
+// slog's JSON handler (the daemon's, and an earlier Dispatch build's) writes time, level and msg,
+// and logging.NewCloudHandler (Dispatch's) writes time, severity and message. The fixture's
+// receipts, each written by the stream's own emitter through one of those handlers, read as the
+// fixture itself does: complete, with its verdict, totals and budgets.
+func TestNativeCostReadsReceiptsInEitherLogForm(t *testing.T) {
+	want := ReadNativeCost("testdata/native/pass.json")
+	for _, row := range []struct {
+		name    string
+		handler func(io.Writer) slog.Handler
+	}{
+		{"slog JSON handler", func(w io.Writer) slog.Handler { return slog.NewJSONHandler(w, nil) }},
+		{"Cloud Logging handler", logging.NewCloudHandler},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			m, membership, events := nativeFixture(t)
+			path := writeNativeCase(t, m, membership, nil)
+			var lines bytes.Buffer
+			streams := map[string]*ReceiptStream{}
+			for _, event := range events {
+				stream := streams[event.Instance]
+				if stream == nil {
+					stream = &ReceiptStream{identity: event.ProcessIdentity, log: slog.New(row.handler(&lines)), now: time.Now}
+					streams[event.Instance] = stream
+				}
+				stream.emit(event)
+			}
+			if err := os.WriteFile(filepath.Join(filepath.Dir(path), "receipts.jsonl"), lines.Bytes(), 0600); err != nil {
+				t.Fatal(err)
+			}
+			result := ReadNativeCost(path)
+			if result.Verdict != want.Verdict || !result.Complete || len(result.Problems) != 0 ||
+				!reflect.DeepEqual(result.Totals, want.Totals) || !reflect.DeepEqual(result.Budgets, want.Budgets) {
+				t.Fatalf("the receipts as %s lines read %+v, want %+v\n%s", row.name, result, want, lines.String())
 			}
 		})
 	}

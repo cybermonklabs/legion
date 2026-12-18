@@ -90,7 +90,9 @@ func redeliveryHook(env settingValues) (string, error) {
 // once through the settings table and hands the bus (resolveNATSCredential): the service token
 // NATS_SERVICE_TOKEN_FILE names, or one minted for NATS_SERVICE_GOOGLE_AUDIENCE, else the nkey user
 // NATS_NKEY_SEED_FILE (or NATS_NKEY_SEED) names. It never runs envoy.natsSeed, so a run against a
-// NATS that requires a credential needs one of them.
+// NATS that requires a credential needs one of them. Its usage, refusals, failures and report are
+// for the person who runs it and go to out; its sweep's log lines go to the default logger, which
+// main points at stderr, so a reader of out finds no log line there.
 //
 // Its sweep, --dry-run included, opens the redelivery bucket as the server's sweeper does
 // (webhookSweeper, redeliver.OpenState), at the copies ENVOY_NATS_REPLICAS names. It reads that
@@ -198,7 +200,6 @@ func redeliverWebhooks(ctx context.Context, args []string, env settingValues, ou
 		fmt.Fprintln(out, "redeliver-webhooks: no GitHub App private key (DISPATCH_APP_PEM_B64) to sign with")
 		return 1
 	}
-	sweeper.Logger = slog.New(slog.NewTextHandler(out, nil))
 	report, err := sweeper.Sweep(ctx, redeliver.Options{Since: time.Now().Add(-*since), DryRun: *dryRun})
 	writeRedeliveryReport(out, report)
 	if err != nil {
