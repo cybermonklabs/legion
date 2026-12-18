@@ -1,11 +1,17 @@
-import { spawnSync } from "node:child_process"
 import { readFileSync, readlinkSync, unwatchFile, watchFile } from "node:fs"
 import { access, mkdir, readdir, readFile, rename, rm, utimes, writeFile } from "node:fs/promises"
 import { homedir } from "node:os"
 import { basename, dirname, join } from "node:path"
 import { hasErrnoCode } from "@legion/envoy-client/errors"
 import { z } from "zod"
-import { PS_OPTIONS, processExists, processStarted } from "../session-identity"
+import {
+  type PsOutcome,
+  processExists,
+  processReads,
+  processStarted,
+  psLater,
+  psNow,
+} from "../session-identity"
 import { pruneStateDirectory, writeAtomicStateFile } from "../session-state"
 import { codexServersDirectory, withSharedCodexMutation } from "./codex-owner"
 import { threadIdShape } from "./codex-thread-id"
@@ -382,11 +388,12 @@ export async function markSessionEnded(
 /**
  * Calls `changed` with the record and whether its session has ended each time the record file's stat
  * changes (a new record, or `markSessionEnded`'s touch), and once at once: a marker left before the
- * watch began, when nothing would move the stat again, is read all the same. Answers the stop.
+ * watch began, when nothing would move the stat again, is read all the same. `started` is the codex
+ * process's start (`processStartedLater`). Answers the stop.
  */
 export function watchRecord(
   file: string,
-  pid: number,
+  started: Promise<string | undefined>,
   ended: (sessionId: string) => Promise<boolean>,
   changed: (record: CodexSessionRecord, ended: boolean) => void,
   intervalMs: number,
@@ -394,7 +401,7 @@ export function watchRecord(
   const look = (): void => {
     void readCodexSessionRecord(file)
       .then(async (record) => {
-        if (record === undefined || !recordOfProcess(record, pid)) return
+        if (record === undefined || !recordOfProcess(record, await started)) return
         changed(record, await ended(record.session_id))
       })
       // A read that failed changes nothing: the next look, at the next stat change, reads again.
@@ -507,12 +514,33 @@ function procParent(pid: number): number | undefined {
   }
 }
 
-/** Whether `record` belongs to the `codex` process `pid` now runs, rather than to an earlier
- *  process that had the same id. A record or a process whose start cannot be read is not taken:
- *  records outlive their process, and a new `codex` that reused the pid would otherwise bind to the
- *  old one's session and register it until its first prompt. */
-export function recordOfProcess(record: CodexSessionRecord, pid: number): boolean {
-  const started = processStarted(pid)
+/** The `timeout` codex/hooks/hooks.json gives the `SessionStart` hook, in ms. */
+export const SESSION_START_HOOK_TIMEOUT_MS = 20_000
+/** The `timeout` codex/hooks/hooks.json gives the `SessionEnd` hook, in ms. */
+export const SESSION_END_HOOK_TIMEOUT_MS = 3_000
+/** How much earlier than Bun's own clock (`performance.now()`) Codex's clock for a hook starts: it
+ *  runs `$SHELL -lc "bun …"`, and a login bash and Bun's start took 135 to 288 ms before Bun's
+ *  clock began on the dev box at a load of 1,050, so this keeps over three times that. */
+const HOOK_START_MARGIN_MS = 1_000
+/** What a hook keeps of its time for the small writes after its reads. */
+export const HOOK_WRITES_MS = 500
+
+/** The `performance.now()` reading by which a hook whose Codex timeout is `timeoutMs` ends. */
+export function hookDeadline(timeoutMs: number): number {
+  return timeoutMs - HOOK_START_MARGIN_MS
+}
+
+/** Whole ms left now until `deadline`, a `performance.now()` reading; 0 once it has passed. */
+export function timeLeft(deadline: number): number {
+  return Math.max(0, Math.floor(deadline - performance.now()))
+}
+
+/** Whether `record` belongs to the `codex` process whose start is `started` (`processStarted` of
+ *  the pid it runs as now), rather than to an earlier process that had the same id. A record or a
+ *  process whose start cannot be read is not taken: records outlive their process, and a new
+ *  `codex` that reused the pid would otherwise bind to the old one's session and register it until
+ *  its first prompt. */
+export function recordOfProcess(record: CodexSessionRecord, started: string | undefined): boolean {
   return record.codex_started !== null && started !== undefined && record.codex_started === started
 }
 
@@ -520,10 +548,19 @@ export function recordOfProcess(record: CodexSessionRecord, pid: number): boolea
  * Whether the `codex` process `pid` is Codex's shared app server (`codex app-server`), which runs
  * several sessions in one process: a later plain `codex` reuses one `codex agents` started, and
  * Codex 0.170.0's terminal runs every session in a background `codex app-server --managed-daemon`
- * (measured on 0.170.0). Each of those threads has its own session and record.
+ * (measured on 0.170.0). Each of those threads has its own session and record. Its arguments come
+ * from `/proc/<pid>/cmdline`, or where there is no /proc, from `ps`, which gets `psTimeoutMs`, as
+ * `processStarted` gives it.
  */
-export function sharedAppServer(pid: number): boolean {
-  const argv = commandLine(pid)
+export function sharedAppServer(pid: number, psTimeoutMs?: number): boolean {
+  const argv = commandLine(pid, psTimeoutMs)
+  return argv !== undefined && namesSharedAppServer(argv)
+}
+
+/** `sharedAppServer` for a caller with no deadline (a server): `ps` runs without holding the event
+ *  loop and is given as long as it takes (`psLater`). */
+export async function sharedAppServerLater(pid: number): Promise<boolean> {
+  const argv = await commandLineLater(pid)
   return argv !== undefined && namesSharedAppServer(argv)
 }
 
@@ -551,15 +588,33 @@ export function sharedAppServerExit(
   return namesSharedAppServer(argv) ? "running" : "exited"
 }
 
-/** Process `pid`'s arguments: `/proc/<pid>/cmdline`, else `ps`'s (no /proc); undefined where
- *  neither can be read. */
-function commandLine(pid: number): string[] | undefined {
+/** Process `pid`'s arguments: `/proc/<pid>/cmdline`, else, where there is no /proc, `ps`'s, given
+ *  `psTimeoutMs` (`psNow`); undefined where neither can be read. */
+function commandLine(pid: number, psTimeoutMs?: number): string[] | undefined {
+  const fromProc = procArguments(pid)
+  if (fromProc !== undefined || processReads.hasProc) return fromProc
+  return psArguments(psNow("args", pid, psTimeoutMs))
+}
+
+/** `commandLine` for a caller with no deadline: `ps` without holding the event loop (`psLater`). */
+async function commandLineLater(pid: number): Promise<string[] | undefined> {
+  const fromProc = procArguments(pid)
+  if (fromProc !== undefined || processReads.hasProc) return fromProc
+  return psArguments(await psLater("args", pid))
+}
+
+/** Process `pid`'s arguments by `/proc/<pid>/cmdline`; undefined where that cannot be read. */
+function procArguments(pid: number): string[] | undefined {
   try {
-    return readFileSync(`/proc/${pid}/cmdline`, "utf8").split("\0")
+    return readFileSync(`${processReads.proc}/${pid}/cmdline`, "utf8").split("\0")
   } catch {
-    const ps = spawnSync("ps", ["-o", "args=", "-p", String(pid)], PS_OPTIONS)
-    return ps.status === 0 ? ps.stdout.trim().split(/\s+/) : undefined
+    return undefined
   }
+}
+
+/** The arguments `ps -o args=` printed, split on blanks; undefined where it gave none. */
+function psArguments(outcome: PsOutcome): string[] | undefined {
+  return "stdout" in outcome ? outcome.stdout.split(/\s+/) : undefined
 }
 
 /** Whether no process has id `pid`: `kill(pid, 0)` answers ESRCH (EPERM: one runs). */
