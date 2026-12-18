@@ -751,9 +751,10 @@ func (m *modeTx) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, 
 	return &modeRows{Rows: rows, tx: m}, nil
 }
 
-// SendBatch sends b in the transaction. A batch that queues a read-phase owner lock statement
-// answers that statement's rows, the batch's result at its place in the batch, through a reader
-// that keeps their fleet read (modeRows).
+// SendBatch sends b in the transaction. A batch that holds a read-phase owner lock's statement, as
+// lockOwnersAt sends one behind the statements that lift the default statement_timeout
+// (QueueLockWait) and ahead of the read it guards (LockOwnersAndRead), answers that statement's
+// rows through a reader that keeps their fleet read (modeRows).
 func (m *modeTx) SendBatch(ctx context.Context, b *pgx.Batch) pgx.BatchResults {
 	results := m.Tx.SendBatch(ctx, b)
 	lock := slices.IndexFunc(b.QueuedQueries, func(queued *pgx.QueuedQuery) bool { return readPhaseOwnerLock(queued.SQL) })
@@ -763,22 +764,21 @@ func (m *modeTx) SendBatch(ctx context.Context, b *pgx.Batch) pgx.BatchResults {
 	return &modeBatch{BatchResults: results, tx: m, lock: lock}
 }
 
-// modeBatch is the results of a batch that queues a read-phase owner lock statement: lock is that
-// statement's place among the batch's statements, and next the place of the result the batch
-// answers next, whichever of Exec, Query and QueryRow reads it.
+// modeBatch is the results of a batch that holds a read-phase owner lock statement, the lock-th
+// of its statements. next is the statement whose result the batch answers next: each Exec, Query
+// and QueryRow answers one, in the order the statements were queued.
 type modeBatch struct {
 	pgx.BatchResults
-	tx         *modeTx
-	lock, next int
+	tx   *modeTx
+	lock int
+	next int
 }
 
-// Exec reads the batch's next result and counts it (next).
 func (b *modeBatch) Exec() (pgconn.CommandTag, error) {
 	b.next++
 	return b.BatchResults.Exec()
 }
 
-// QueryRow reads the batch's next result and counts it (next).
 func (b *modeBatch) QueryRow() pgx.Row {
 	b.next++
 	return b.BatchResults.QueryRow()
@@ -787,10 +787,10 @@ func (b *modeBatch) QueryRow() pgx.Row {
 // Query answers the batch's next result, the owner lock statement's through a reader that keeps
 // its fleet read.
 func (b *modeBatch) Query() (pgx.Rows, error) {
-	place := b.next
+	index := b.next
 	b.next++
 	rows, err := b.BatchResults.Query()
-	if err != nil || place != b.lock {
+	if err != nil || index != b.lock {
 		return rows, err
 	}
 	return &modeRows{Rows: rows, tx: b.tx}, nil

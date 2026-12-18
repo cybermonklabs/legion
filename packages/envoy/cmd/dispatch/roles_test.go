@@ -17,19 +17,24 @@ var nonemptyRoleSets = []roles.Set{
 
 func TestEachJobStartsOnlyInTheRolesOfItsRow(t *testing.T) {
 	t.Parallel()
-	every := []string{"listener hub", "room sync", "schema installer", "startup announcer", "pprof", "NATS stream keeper"}
-	api := []string{"sign-in discovery", "service token discovery", "keyword fill"}
+	every := []string{
+		"listener hub", "room sync", "schema installer", "startup announcer", "pprof", "NATS stream presence",
+		"GitHub call receipts", "caller shares",
+	}
+	api := []string{"sign-in discovery", "service token discovery", "keyword fill", "GitHub snippet evictions", "comment list warm-up"}
 	rooms := []string{"schema admission"}
 	rate := []string{"GitHub rate reading"}
 	worker := []string{
-		"outbox publisher", "embedding queue", "embedding project-key fill", "search items worker", "search items fill",
-		"priority members fill", "priority members fields fill", "issue_resolved fill",
+		"outbox publisher", "embedding queue", "embedding project-key fill", "meaning vectors fill",
+		"meaning vector index build", "search items worker", "search items fill", "search index build",
+		"priority members fill", "priority members fields fill", "priority members order fill", "issue_resolved fill",
 		"settlement resumption", "term statistics refresh", "task progress reconciliation", "reference excerpt reconciliation",
-		"compaction sweep", "display tree fill", "edit notices", "block index reconciliation", "decision step",
+		"compaction sweep", "display tree fill", "HNSW freeze", "edit notices", "block index reconciliation", "decision step",
 		"refs forms reconciliation", "issue ask repair", "GitHub reads copy", "webhook redelivery sweep", "CI reconcile",
-		"CI verify", "merge window reconcile", "merge window", "architecture import", "delivery reconcile", "deploy fan-out", "delivery intakes",
-		"Legion state intake", "search coverage counts", "suggestion outcome sweep", "Legion facts", "maintenance sweep",
-		"delivery resume", "registry prune",
+		"CI verify", "merge window reconcile", "merge window", "merge bot", "merge-group cancel", "architecture import",
+		"delivery reconcile", "deploy fan-out", "delivery intakes", "Legion state intake", "search coverage counts",
+		"suggestion outcome sweep", "check states settler", "Legion facts", "maintenance sweep", "delivery resume",
+		"registry prune",
 	}
 	for _, tc := range []struct {
 		set  roles.Set

@@ -11,11 +11,14 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/retry"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
 // backfillBatch is how many rows of one kind one transaction writes. Each row costs a node, a
@@ -40,11 +43,18 @@ type KindBackfill struct {
 	// for the block kind alone: those whose rows it named the nodes of, and those another
 	// release indexed after the store last stated them (markStaleDocuments).
 	Owed int64
-	// Complete is whether every row of the kind the store can hold now names its node, which
-	// is when the arm of graph_edges over that kind's table answers nothing: each of the four
-	// old arms answers a row only while that row names no node (migration 20261109215947).
+	// Complete is whether every row of the kind the store can hold now names its node, a
+	// retired document's rows aside, which is when the arm of graph_edges over that kind's table
+	// answers nothing but those: each of the four old arms answers a row only while that row
+	// names no node (migration 20261109215947). A retired document takes no new version (docs'
+	// retiredWriteRefusal), and the run names no node on its document_blocks and block_refs rows
+	// (backfillBlocks, backfillBlockRefs), so a row of it that names no node is left to that arm,
+	// and is no work the run leaves undone.
 	Complete bool
-	// Remaining is how many rows of the kind still name no node.
+	// Remaining is how many rows of the kind still name no node, a retired document's rows
+	// aside, which the pass counts after its last batch. A pass an error stopped before that
+	// count leaves Remaining at zero and Complete false: that zero is no count of the rows left,
+	// so a zero Remaining says the kind is done only where Complete is true.
 	Remaining int64
 }
 
@@ -103,7 +113,9 @@ type BackfillReport struct {
 // (markStaleDocuments), by those two versions and by no row of either side, and the
 // reconciliation's index pass over the latest version then states each such block gone and
 // retracts each such link, from the version's render (refs.IndexBlocks). No release deletes a
-// comment's row (writeCommentBatch).
+// comment's row (writeCommentBatch): no route of any deletes one, a build before the deleted mark
+// removes a document only while no comment is on it, and this build's delete of a document keeps
+// every row of it, so a comment leaves nothing to state gone.
 //
 // Each pass walks only the rows its marker does not mark, which for the three projected tables is
 // the node column pair the view's old arms test (migration 20261109215947), names their nodes on
@@ -158,8 +170,8 @@ func backfillAt(ctx context.Context, database *store.Store, out io.Writer, rule 
 }
 
 // BackfillBeforeAskNodes runs the passes of backfill-graph-store that precede the ask node
-// migration. The migration census uses it to reproduce a store already filled by the earlier
-// release, before it judges the migrations still pending on that store.
+// migration. The type-migration tests use it to reproduce a store already filled by the earlier
+// release, before they apply the migrations still pending on that store.
 func BackfillBeforeAskNodes(ctx context.Context, database *store.Store, out io.Writer) (BackfillReport, error) {
 	return backfillBeforeAskNodesAt(ctx, database, out, refs.BlockIndexMarkingRule)
 }
@@ -254,11 +266,20 @@ func writeKindBackfill(out io.Writer, done KindBackfill) {
 }
 
 // The waits between two readings of the event log's writers (recordBackfillHorizon): 10 ms,
-// doubling to 250 ms, the steps events.Horizon.Await re-observes at.
+// doubling to 250 ms (backfillHorizonBackoff), the steps events.Horizon.Await re-observes at.
+// backfillHorizonWaitMin, the base, is how soon the run reads again when the writer it waits for
+// ends at once, so such a writer costs the run about 10 ms. backfillHorizonWaitMax, the cap,
+// bounds what a long writer costs the database, one short reading every 250 ms while it stays
+// open, and how late past its end the run begins.
 const (
 	backfillHorizonWaitMin = 10 * time.Millisecond
 	backfillHorizonWaitMax = 250 * time.Millisecond
 )
+
+// backfillHorizonBackoff is recordBackfillHorizon's schedule of waits between two readings of the
+// event log's writers, read by the wait it last used (Next): backfillHorizonWaitMin doubling to
+// backfillHorizonWaitMax.
+var backfillHorizonBackoff = retry.Backoff{Base: backfillHorizonWaitMin, Cap: backfillHorizonWaitMax}
 
 // recordBackfillHorizon records in graph_backfill_horizon (migrations 20261118115645 and
 // 20261120122600), before the run reads any row, an id of the event log at or below which every
@@ -287,7 +308,7 @@ func recordBackfillHorizon(ctx context.Context, database *store.Store, rule int)
 	if err != nil {
 		return 0, err
 	}
-	for wait := backfillHorizonWaitMin; ; wait = min(2*wait, backfillHorizonWaitMax) {
+	for wait := backfillHorizonBackoff.Next(0); ; wait = backfillHorizonBackoff.Next(wait) {
 		floor, final, err := horizon.WriterFloor(ctx, mark)
 		if err != nil {
 			return 0, err
@@ -301,10 +322,8 @@ func recordBackfillHorizon(ctx context.Context, database *store.Store, rule int)
 			}
 			return floor, nil
 		}
-		select {
-		case <-ctx.Done():
-			return 0, fmt.Errorf("wait for the event log's writers open when the backfill began: %w", ctx.Err())
-		case <-time.After(wait):
+		if err := clock.Real().Sleep(ctx, wait); err != nil {
+			return 0, fmt.Errorf("wait for the event log's writers open when the backfill began: %w", err)
 		}
 	}
 }
@@ -560,7 +579,7 @@ func writeGoneRun(ctx context.Context, database *store.Store, id string) (bool, 
 	if _, err := graphstore.LockInteraction(ctx, tx, id); err != nil {
 		return false, err
 	}
-	node, held, err := graphstore.ReadNode(ctx, tx, graphstore.KindInteraction, id)
+	node, held, err := graphstore.ReadNode[graphstore.InteractionAttributes](ctx, tx, graphstore.KindInteraction, id)
 	if err != nil || !held {
 		return false, err
 	}
@@ -691,9 +710,21 @@ func writeEndedPreventions(ctx context.Context, database *store.Store, documents
 // write waits on, and writes only the statistics catalog.
 const walkedColumnsAnalysis = `analyze document_blocks (node_kind), block_refs (node_kind), comments (node_kind)`
 
-// analyzeWalkedColumns runs walkedColumnsAnalysis.
+// walkedColumnsAnalysisTimeout bounds walkedColumnsAnalysis, set transaction-local in a transaction
+// of its own: the bound the migration runner gives a transactional migration's statements. The
+// role's default (store.RoleStatementTimeout) is a request's 30 s, and a cold, sampled analysis of
+// three large tables can pass it, which nothing has measured at production's size; a backfill that
+// fails costs more than a slow analysis does.
+const walkedColumnsAnalysisTimeout = pgmigrate.MigrationStatementTimeout
+
 func analyzeWalkedColumns(ctx context.Context, database *store.Store) error {
-	if _, err := database.Pool.Exec(ctx, walkedColumnsAnalysis); err != nil {
+	if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, store.StatementTimeoutSetting(walkedColumnsAnalysisTimeout)); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, walkedColumnsAnalysis)
+		return err
+	}); err != nil {
 		return fmt.Errorf("analyze the columns the walks read their rows by: %w", err)
 	}
 	return nil

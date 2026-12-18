@@ -240,7 +240,7 @@ func TestTheScopeFillGivesAnExistingBlockNodeItsDocumentsProject(t *testing.T) {
 // visibility and a state statement to compare. It answers the node and those statements' seqs.
 func scopeFillBefore(t *testing.T, database *store.Store, node scopeFillNode) (graphstore.Node, scopeFillHistory) {
 	t.Helper()
-	held, found, err := graphstore.ReadNode(context.Background(), database.Pool, node.kind, node.id)
+	held, found, err := graphstore.ReadNode[graphstore.NoAttributes](context.Background(), database.Pool, node.kind, node.id)
 	if err != nil || !found {
 		t.Fatalf("read the seeded node %s/%s: found %t, %v", node.kind, node.id, found, err)
 	}
@@ -270,7 +270,7 @@ func scopeFillBefore(t *testing.T, database *store.Store, node scopeFillNode) (g
 func requireScopeFilled(t *testing.T, database *store.Store, node scopeFillNode, held graphstore.Node, before scopeFillHistory) {
 	t.Helper()
 	ctx := context.Background()
-	after, found, err := graphstore.ReadNode(ctx, database.Pool, node.kind, node.id)
+	after, found, err := graphstore.ReadNode[graphstore.NoAttributes](ctx, database.Pool, node.kind, node.id)
 	if err != nil || !found {
 		t.Fatalf("read node %s/%s after the run: found %t, %v", node.kind, node.id, found, err)
 	}

@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/going"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -95,17 +94,23 @@ type Interaction struct {
 // run appends none.
 func InteractionFacts(run Interaction) ([]Node, []Tuple) {
 	authors, authored, _ := AuthorFacts(KindInteraction, run.ID, run.Author, run.At, NoEvent)
+	attributes := InteractionAttributes{
+		Words: run.Words, EndsAt: run.EndsAt.UTC().Format(time.RFC3339Nano), Source: SourceGoingRequests,
+	}
 	node := Node{
 		Kind: KindInteraction, ID: run.ID, Supertag: KindInteraction,
 		Visibility: VisibilityAuthor, State: StateLive, Project: run.Project,
-		Attributes: map[string]any{
-			AttributeWords: run.Words, AttributeEndsAt: run.EndsAt.UTC().Format(time.RFC3339Nano),
-			AttributeSource: SourceGoingRequests,
-		},
-		MadeAt: run.At, MadeBy: run.Author, SourceEvent: NoEvent,
+		Attributes: attributes,
+		MadeAt:     run.At, MadeBy: run.Author, SourceEvent: NoEvent,
 	}
-	return append([]Node{node}, authors...),
-		append(AttributeTuples(node, AttributeWords, AttributeEndsAt, AttributeSource), authored...)
+	// Each value its row carries, as a tuple of the node (AttributeTuples), in the order the
+	// interaction type declares them.
+	stated := []Tuple{
+		valueTupleOf(node, AttributeWords, attributes.Words),
+		valueTupleOf(node, AttributeEndsAt, attributes.EndsAt),
+		valueTupleOf(node, AttributeSource, attributes.Source),
+	}
+	return append([]Node{node}, authors...), append(stated, authored...)
 }
 
 // FrameWriter is who every frame value tuple is stated by: the server answering the run - the
@@ -122,33 +127,20 @@ var FrameWriter = model.Actor{Kind: "system", ID: "going"}
 // whose pointer it moves.
 const NodeRowLockSQL = `select 1 from graph_nodes where kind = $1 and id = $2 for no key update`
 
-// LockInteraction takes the interaction node row of the run whose id is run (takeNodeRow), and
+// LockInteraction takes the interaction node row of the run whose id is run (NodeRowLockSQL), and
 // answers whether the store held that row to take. Frames and the sweep (api's lockGoingRun)
 // and the backfill's passes over frames and runs whose rows are gone (graphcensus' writeRunFrames
 // and writeGoneRun) try to take that row first. The backfill of a run that has no node
-// (graphcensus' writeOwedRun) takes the going_requests row first instead (WriteRun).
+// (graphcensus' writeOwedRun) takes the going_requests row first instead (WriteRun). The wait
+// lifts the session's default statement_timeout for that statement alone and keeps any bound the
+// transaction set of its own (store.ExecLockWaitTag), since a writer of the run ahead holds the
+// row through its whole transaction.
 func LockInteraction(ctx context.Context, tx pgx.Tx, run string) (bool, error) {
-	locked, err := takeNodeRow(ctx, tx, KindInteraction, run)
+	tag, err := store.ExecLockWaitTag(ctx, tx, NodeRowLockSQL, KindInteraction, run)
 	if err != nil {
 		return false, fmt.Errorf("lock the interaction node of run %s: %w", run, err)
 	}
-	return locked, nil
-}
-
-// takeNodeRow takes the graph_nodes row of the node (kind, id) in tx (NodeRowLockSQL), a wait that
-// lifts the session's default statement_timeout and keeps any bound the transaction set of its
-// own (store.WriteBatch.QueueLockWait): a writer of that node ahead holds its row through its
-// whole transaction. It answers whether the store held the row to take.
-func takeNodeRow(ctx context.Context, tx pgx.Tx, kind, id string) (bool, error) {
-	var locked bool
-	err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
-		b.QueueLockWait("", NodeRowLockSQL, kind, id).Exec(func(tag pgconn.CommandTag) error {
-			locked = tag.RowsAffected() == 1
-			return nil
-		})
-		return nil
-	})
-	return locked, err
+	return tag.RowsAffected() == 1, nil
 }
 
 // FrameValueSQL is the value of one frame tuple as SQL over the frame's sequence, name and data,
@@ -334,7 +326,7 @@ func WriteRun(ctx context.Context, tx pgx.Tx, id string) (RunWritten, error) {
 	if err != nil {
 		return RunWritten{}, fmt.Errorf("read run %s: %w", id, err)
 	}
-	_, stored, err := ReadNode(ctx, tx, KindInteraction, run.ID)
+	_, stored, err := ReadNode[InteractionAttributes](ctx, tx, KindInteraction, run.ID)
 	if err != nil {
 		return RunWritten{}, err
 	}

@@ -154,7 +154,7 @@ func TestDrainDoesNotReconnect(t *testing.T) {
 }
 
 // A drain lets a role-lane delivery finish its forward. The listener's role handler forwards each
-// message to the holder with StartRequestStoredTo, which opens a reply subscription per forward;
+// message to the holder with StartRequestStoredWithin, which opens a reply subscription per forward;
 // a connection that is already draining refuses new subscriptions, so the delivery subscriptions
 // drain first, while the connection still accepts them. Each handler waits until Drain is draining
 // its subscription before it forwards, so both forwards are published after the drain has begun;
@@ -199,7 +199,7 @@ func TestDrainLetsARoleForwardInItsHandlerFinish(t *testing.T) {
 			Topic:         "notifications.role.drain-test",
 			DedupeKey:     "drain-" + string(message.Data),
 			IssuedAt:      contracts.NowMillis(),
-		}, bus.ForwardMsgID("drain-"+string(message.Data), holderSubject), testwait.UntilGiveUp(t))
+		}, bus.ForwardMsgID("drain-"+string(message.Data), holderSubject), testwait.UntilGiveUp(t), bus.Keep{})
 		if err != nil {
 			forwards <- err
 			return
@@ -209,7 +209,7 @@ func TestDrainLetsARoleForwardInItsHandlerFinish(t *testing.T) {
 	}, "drain-test"); err != nil {
 		t.Fatalf("role subscribe: %v", err)
 	}
-	if err := client.Conn.Flush(); err != nil {
+	if err := client.Conn.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush role subscription: %v", err)
 	}
 	for _, body := range []string{"first", "second"} {
@@ -217,7 +217,7 @@ func TestDrainLetsARoleForwardInItsHandlerFinish(t *testing.T) {
 			t.Fatalf("publish %s: %v", body, err)
 		}
 	}
-	if err := publisher.Flush(); err != nil {
+	if err := publisher.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush publishes: %v", err)
 	}
 	testwait.Receive(t, "the first role message to reach its handler", started)

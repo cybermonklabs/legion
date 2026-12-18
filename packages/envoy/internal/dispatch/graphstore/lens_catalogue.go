@@ -76,16 +76,16 @@ var ErrLensKindMalformed = errors.New("the lens kind is not one the catalogue ca
 // node, its source and one tuple, and no code changes.
 //
 // An id the catalogue holds, at any state, is refused with a LensKindHeldError and nothing is
-// written. The read of it takes a transaction lock on the id first (lockLensKind), so two adds of
-// one id at once run one after the other, and the second reads the first's node and is refused.
+// written. The read of it takes a transaction lock on the id first, so two adds of one id at once
+// run one after the other, and the second reads the first's node and is refused.
 func AddLensKind(ctx context.Context, tx pgx.Tx, kind LensKind, at time.Time) (string, error) {
 	if err := checkLensKind(kind); err != nil {
 		return "", err
 	}
-	if err := lockLensKind(ctx, tx, kind.ID); err != nil {
-		return "", err
+	if err := store.ExecLockWait(ctx, tx, `select pg_advisory_xact_lock(hashtext('lens-kind:' || $1))`, kind.ID); err != nil {
+		return "", fmt.Errorf("take the lock of lens kind %s: %w", kind.ID, err)
 	}
-	if _, held, err := ReadNode(ctx, tx, KindLensKind, kind.ID); err != nil {
+	if _, held, err := ReadNode[LensKindAttributes](ctx, tx, KindLensKind, kind.ID); err != nil {
 		return "", fmt.Errorf("read whether the catalogue holds lens kind %s: %w", kind.ID, err)
 	} else if held {
 		return "", &LensKindHeldError{ID: kind.ID}
@@ -95,17 +95,23 @@ func AddLensKind(ctx context.Context, tx pgx.Tx, kind LensKind, at time.Time) (s
 	constraint := Node{
 		Kind: KindConstraint, ID: source, Supertag: KindConstraint,
 		Visibility: VisibilityProject, State: StateLive,
-		Attributes: map[string]any{AttributeStandard: kind.Source, AttributeReference: kind.Reference},
+		Attributes: ConstraintAttributes{Standard: kind.Source, Reference: kind.Reference},
 		MadeAt:     at, MadeBy: lensKindWriter, SourceEvent: NoEvent,
 	}
 	lensKind := Node{
 		Kind: KindLensKind, ID: kind.ID, Supertag: KindLensKind,
 		Visibility: VisibilityProject, State: StateLive,
-		Attributes: map[string]any{AttributeWords: kind.Words},
+		Attributes: LensKindAttributes{Words: kind.Words},
 		MadeAt:     at, MadeBy: lensKindWriter, SourceEvent: NoEvent,
 	}
-	tuples := append(AttributeTuples(constraint, AttributeReference, AttributeStandard),
-		AttributeTuples(lensKind, AttributeWords)...)
+	var tuples []Tuple
+	for _, node := range [...]Node{constraint, lensKind} {
+		stated, err := AttributeTuples(node)
+		if err != nil {
+			return "", err
+		}
+		tuples = append(tuples, stated...)
+	}
 	tuples = append(tuples, Tuple{
 		FromKind: KindLensKind, FromID: kind.ID, Kind: TupleConstrainedBy, ToKind: KindConstraint, ToID: source,
 		At: at, Who: lensKindWriter, SourceEvent: NoEvent, Asserted: true,
@@ -114,17 +120,6 @@ func AddLensKind(ctx context.Context, tx pgx.Tx, kind LensKind, at time.Time) (s
 		return "", err
 	}
 	return source, nil
-}
-
-// lockLensKind takes, in tx, the transaction lock of the lens kind id, which every add of that id
-// takes before it reads whether the catalogue holds it (AddLensKind), a wait that lifts the
-// session's default statement_timeout and keeps any bound the transaction set of its own
-// (store.ExecLockWait): an add of the id ahead holds it through its whole transaction.
-func lockLensKind(ctx context.Context, tx pgx.Tx, id string) error {
-	if err := store.ExecLockWait(ctx, tx, `select pg_advisory_xact_lock(hashtext('lens-kind:' || $1))`, id); err != nil {
-		return fmt.Errorf("take the lock of lens kind %s: %w", id, err)
-	}
-	return nil
 }
 
 // checkLensKind refuses a kind the catalogue cannot hold (ErrLensKindMalformed), naming each

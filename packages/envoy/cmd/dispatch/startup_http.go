@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	dispatchroles "github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/startup"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions"
@@ -27,7 +28,7 @@ func (state *startupState) prepareServer() {
 	boot, natsClient := state.boot, state.natsClient
 	cancel := state.cancel
 	postSystemMessage := &state.postSystemMessage
-	answersLatency, waitIntakes := state.answersLatency, state.waitIntakes
+	answersLatency, waitIntakes, waitCancel := state.answersLatency, state.waitIntakes, state.waitCancel
 	leases, runner, shares := state.leases, &state.runner, state.shares
 	textVersionsEventsWake, textVersionsReleasedWake := state.wakes.textVersionsEvents, state.wakes.textVersionsReleased
 	// LEGION-781, INFRA-555: the announcer publishes server.started once each time every live
@@ -45,6 +46,15 @@ func (state *startupState) prepareServer() {
 	})
 
 	routesHandler, background := routes.New(appCtx, boot.Roles)
+	// Only a process that serves the API serves the /api/v2 document.
+	if boot.Roles.Has(dispatchroles.API) {
+		if err := background.PrepareOpenAPI(); err != nil {
+			slog.Error("dispatch: prepare the /api/v2 OpenAPI document", "error", err)
+			cancel()
+			waitIntakes()
+			os.Exit(1)
+		}
+	}
 	postSystemMessage.Store(&background.PostSystemMessage)
 	// The keyword fill (textversions.Run) writes search_text_versions, the keyword table of each
 	// past version of the searchable text, from the event log. It is a held duty, not a loop woken
@@ -65,7 +75,7 @@ func (state *startupState) prepareServer() {
 	// releases its hold through the pool, before the pool closes. DISPATCH_SEARCH_FILL=off starts
 	// no fill at all: the process says so once, with whether each table the fill writes holds a row
 	// (searchFillTableRows). A process that does not start the job has nothing to wait for.
-	serving := make(chan struct{})
+	serving := state.serving
 	var fillStopped <-chan struct{}
 	if runner.allows(jobKeywordFill) {
 		if boot.SearchFillOff {
@@ -127,22 +137,19 @@ func (state *startupState) prepareServer() {
 	// a tenth of the database time this process charged in the minute that ended
 	// (accesslog.Shares.Run). It sends no statement and holds nothing; once ctx is cancelled it
 	// returns at once and logs nothing more. Every way out from here waits for it (waitShares).
-	sharesStopped := make(chan struct{})
-	go func() {
-		defer close(sharesStopped)
-		shares.Run(ctx)
-	}()
-	waitShares := func() { <-sharesStopped }
-	// exitAfterIntakes ends a process that started its intakes, its keyword fill, its counts loop
-	// and its share loop and will not serve: it cancels ctx, waits for all four to stop, which
-	// releases the intakes' holds, and exits 1. The deferred stop (stopIntakesOnExit) does not run
-	// on an os.Exit, so every exit here goes through this.
+	sharesStopped := runner.startTrackedJob(jobCallerShares, func() { shares.Run(ctx) })
+	waitShares := func() { waitForJob(sharesStopped) }
+	// exitAfterIntakes ends a process that started its intakes, keyword fill, counts loop,
+	// share loop and merge-group cancel worker but will not serve. It cancels ctx and waits for
+	// all five to stop, releasing the intakes' holds and the events the cancel worker left waiting.
+	// The deferred stop (stopIntakesOnExit) does not run on os.Exit, so every exit here uses this.
 	exitAfterIntakes := func() {
 		cancel()
 		waitIntakes()
 		waitFill()
 		waitCounts()
 		waitShares()
+		waitCancel()
 		os.Exit(1)
 	}
 	state.announcer = announcer
@@ -152,7 +159,6 @@ func (state *startupState) prepareServer() {
 	state.waitCounts = waitCounts
 	state.waitShares = waitShares
 	state.exitAfterIntakes = exitAfterIntakes
-	state.serving = serving
 }
 
 func (state *startupState) serve() {
@@ -166,7 +172,8 @@ func (state *startupState) serve() {
 	documentService, appCtx := state.documentService, state.appCtx
 	registered, ciInstance := &state.registered, state.ciInstance
 	serving, background := state.serving, state.background
-	waitIntakes, waitFill, waitCounts, waitShares := state.waitIntakes, state.waitFill, state.waitCounts, state.waitShares
+	waitIntakes, waitFill, waitCounts := state.waitIntakes, state.waitFill, state.waitCounts
+	waitShares, waitCancel := state.waitShares, state.waitCancel
 	outboxStopped := state.outboxStopped
 	sweeper, reconciler := state.sweeper, state.reconciler
 	gitHubReadCopy, reconcile := state.gitHubReadCopy, state.reconcile
@@ -183,7 +190,7 @@ func (state *startupState) serve() {
 			githubreads.CIReconcile:        reconciler != nil,
 		}}
 	}
-	handler := dispatchHandler(routesHandler, met, database, natsClient, outboxPublisher, fileStore, buildCommit, announcer,
+	handler := dispatchHandler(routesHandler, met, database, clock.Deadline{}, natsHealth{client: natsClient, presence: state.presence}, outboxPublisher, fileStore, buildCommit, announcer,
 		// kept for one release: decisions-step
 		decisionStep,
 		issuerHealth, reads)
@@ -213,13 +220,14 @@ func (state *startupState) serve() {
 		embedderIdentity = embedder.Identity()
 	}
 	registration, err := joinRegistry(ctx, database, processes.Instance{
-		Commit:           buildCommit,
-		DashboardBuild:   dashboardBuild.Build,
-		SigningKeys:      signingKey.Fingerprints(),
-		SchemaVersion:    pmdoc.SchemaVersion(),
-		SchemaCreatable:  pmdoc.SchemaCreatable(),
-		EmbedderIdentity: embedderIdentity,
-		FileStore:        fileStore != nil,
+		Commit:             buildCommit,
+		DashboardBuild:     dashboardBuild.Build,
+		SigningKeys:        signingKey.Fingerprints(),
+		SchemaVersion:      pmdoc.SchemaVersion(),
+		SchemaCreatable:    pmdoc.SchemaCreatable(),
+		EmbedderIdentity:   embedderIdentity,
+		FileStore:          fileStore != nil,
+		MergeableReadSince: state.mergeableReadSince,
 	}, leases.jobs[jobRegistryPrune], boot.LeaseInterval, announcer, runner)
 	if err != nil {
 		// A deploy that stops this process while the registration waits for a refusing peer's
@@ -230,13 +238,13 @@ func (state *startupState) serve() {
 			waitFill()
 			waitCounts()
 			waitShares()
+			waitCancel()
 			slog.Info("dispatch: stopped while waiting for admission to the registry of live server processes")
 			return
 		}
 		slog.Error("dispatch: register this server process", "error", err)
 		exitAfterIntakes()
 	}
-	slog.Info("dispatch: jobs", "jobs", strings.Join(runner.started, ", "))
 	// From here a reinstall that moves the schema refreshes this row before it closes the
 	// document sockets; the refresh after it covers a reinstall that came after the registration
 	// read the numbers and before the installer could reach the registration.
@@ -246,6 +254,20 @@ func (state *startupState) serve() {
 	// The CI reconcile loop started before this, so it has been reading the holder and finding
 	// nothing; from here each of its passes records its counts under this process's row.
 	ciInstance.set(registration.ID)
+	// The embedding queue starts only now, with this process's row live, and never before: it
+	// embeds and drops only while its embedder's identity is the active one, which every process
+	// decides from the live registry rows and, when no live row carries an identity, takes as its
+	// own (embedqueue, active.go). A process that looked before it registered is in no live row,
+	// so two processes booting at once with different embedders and no live carrier would each
+	// find its own identity active and drop the other's vectors - and one the registration then
+	// refused would exit having dropped them. Registered, every process that looks is a live
+	// carrier of its own identity, so all of them keep the identity a live process carries or
+	// take the same earliest-started carrier's. Nothing written while this process waited for
+	// admission is missed: the rows those writes made pending stay so until a queue's scan claims
+	// them, and a notification that arrived meanwhile waits in the wake's buffer of one
+	// (pglisten.Hub.Wake).
+	state.startEmbeddingQueue()
+	slog.Info("dispatch: jobs", "jobs", strings.Join(runner.started, ", "))
 	// The registry admitted this process, so it serves: the keyword fill and the coverage counts
 	// loop, whose goroutines prepareServer started, begin.
 	close(serving)
@@ -253,13 +275,15 @@ func (state *startupState) serve() {
 	// background wait: shutdown runs it before waitUntilIdle and pool.Close, and a sync still
 	// fetching then would write into a closing pool. The keyword fill is waited for here too, so
 	// its hold is released before the pool closes, and so is the coverage counts loop, whose
-	// statement in flight rolls back through the pool, and the share loop.
+	// statement in flight rolls back through the pool, and the share loop. The merge-group cancel
+	// worker releases through the pool the events it left waiting before the pool closes.
 	waitBackground := func() {
 		background.Wait()
 		appCtx.Architecture().Close()
 		waitFill()
 		waitCounts()
 		waitShares()
+		waitCancel()
 	}
 	httpDrain := cmp.Or(boot.HTTPDrain, httpDrainBeforeDocuments)
 	exitDeadline, err := serveUntilStopped(ctx, cancel, server, listener, documentService, database.Pool, background.ArmExit, waitBackground, waitIntakes,
@@ -269,6 +293,33 @@ func (state *startupState) serve() {
 		slog.Error("dispatch: serve", "error", err)
 		os.Exit(1)
 	}
+}
+
+// startEmbeddingQueue logs a configured embedder's launch on the boot goroutine, so its order
+// against registration does not depend on when the queue goroutine runs.
+//
+// embedqueue.Run no-ops when its own Deps.Embedder is nil, so every process whose roles run the
+// queue starts it: the queue keeps coverage itself, so a later deploy that gives meaning
+// search a place to embed needs no other wiring change and no person-run step to cover existing
+// content. It gets a rate-limited wrapper around the same client api.Deps holds unwrapped
+// (embedder, the Embedder option configureRuntime gives BuildAppContext): pacing only the queue's
+// calls - never a live search request's own query embedding, which always goes straight through
+// the unwrapped client - is what keeps saturating background work from taking live search down
+// with it (embed.RateLimitedEmbedder's own doc comment has the AIMD mechanism and the headroom
+// this leaves). Deps.Paced makes the wrapper and keeps it as the queue's pace, so the pace's
+// wait renews the queue's claim on the rows it waits to embed, and a canary that meets an
+// outage backs the pace off. A nil embedder (meaning search off) stays nil rather than becoming
+// a non-nil wrapper around nothing, which embedqueue.Run's own nil check depends on.
+func (state *startupState) startEmbeddingQueue() {
+	if !state.runner.allows(jobEmbeddingQueue) {
+		return
+	}
+	if state.embedder != nil {
+		slog.Info("dispatch: starting embedding queue")
+	}
+	state.runner.startJob(jobEmbeddingQueue, func() {
+		embedqueue.Run(state.ctx, embedqueue.Deps{Store: state.database, Embedder: state.embedder, Wake: state.wakes.embeddings}.Paced())
+	})
 }
 
 const (

@@ -2,7 +2,6 @@ package api
 
 import (
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -56,38 +55,47 @@ func TestEveryGateNameACommentNamesExists(t *testing.T) {
 	if len(missing) > 0 {
 		t.Errorf("a comment of this package names a check the repository declares nowhere:\n\t%s\n"+
 			"Name the check the code runs now, or delete the citation.", strings.Join(missing, "\n\t"))
+	} else {
+		t.Logf("%d gate names in this package's comments, all declared; %d declared in the repository", len(named), len(declared))
 	}
-	t.Logf("%d gate names in this package's comments, all declared; %d declared in the repository", len(named), len(declared))
 }
 
 // declaredGateNames is every refuse… or within… name the repository declares, in any language: a
 // Go func, method, struct field or variable, or a TypeScript function, const or field. Comment
 // lines are left out before the declarations are read, so a citation never declares its own name.
-// It reads the files git tracks, so an ignored build directory is not read.
+// It reads every Go and TypeScript file under root (repositoryRoot) but those of the directories
+// that hold no file git tracks (repositoryWalkSkips), so an ignored build directory is not read.
+// Under Bazel root holds //:tree, which is the files git tracks.
 func declaredGateNames(root string) (map[string]bool, error) {
-	out, err := exec.Command("git", "-C", root, "ls-files", "-z", "*.go", "*.ts", "*.tsx").Output()
-	if err != nil {
-		return nil, err
-	}
 	declaration := regexp.MustCompile(`(?m)^(?:func (?:\([^)]*\) )?|\s*(?:export )?(?:async )?function |\s*(?:export )?(?:const|let|var) |\s+)((?:refuse|within)[A-Z][A-Za-z0-9]*)\s*[\(=:\w\[\]*.]`)
 	declared := map[string]bool{}
-	for _, name := range strings.Split(strings.TrimRight(string(out), "\x00"), "\x00") {
-		if name == "" {
-			continue
-		}
-		content, err := os.ReadFile(filepath.Join(root, name))
+	err := filepath.WalkDir(root, func(path string, entry os.DirEntry, err error) error {
 		if err != nil {
-			return nil, err
+			return err
+		}
+		if entry.IsDir() {
+			if path != root && repositoryWalkSkips[entry.Name()] {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if extension := filepath.Ext(path); extension != ".go" && extension != ".ts" && extension != ".tsx" {
+			return nil
+		}
+		content, err := os.ReadFile(path)
+		if err != nil {
+			return err
 		}
 		text := string(content)
 		if !mayNameGate(text) {
-			continue
+			return nil
 		}
 		for _, match := range declaration.FindAllStringSubmatch(withoutCommentLines(text), -1) {
 			declared[match[1]] = true
 		}
-	}
-	return declared, nil
+		return nil
+	})
+	return declared, err
 }
 
 // mayNameGate is a necessary, not sufficient, condition for a declaration or citation: either
@@ -123,18 +131,16 @@ func withoutCommentLines(content string) string {
 
 // gateNamesInComments is every refuse… or within… name the comments of the Go files in dir cite,
 // each with the file it is cited in. Only comment text is read: a name in code is the declaration
-// or a call, which the compiler holds to the code already.
+// or a call, which the compiler holds to the code already. It globs *.go, the only files it reads:
+// a Go test's data holds no BUILD file or document of its package (bazel/go/defs.bzl, test_files).
 func gateNamesInComments(dir string) (map[string]string, error) {
-	entries, err := os.ReadDir(dir)
+	paths, err := filepath.Glob(filepath.Join(dir, "*.go"))
 	if err != nil {
 		return nil, err
 	}
 	named := map[string]string{}
-	for _, entry := range entries {
-		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".go") {
-			continue
-		}
-		content, err := os.ReadFile(filepath.Join(dir, entry.Name()))
+	for _, path := range paths {
+		content, err := os.ReadFile(path)
 		if err != nil {
 			return nil, err
 		}
@@ -145,7 +151,7 @@ func gateNamesInComments(dir string) (map[string]string, error) {
 			}
 			for _, match := range gateNames.FindAllStringSubmatch(text, -1) {
 				if _, cited := named[match[1]]; !cited {
-					named[match[1]] = entry.Name()
+					named[match[1]] = filepath.Base(path)
 				}
 			}
 		}

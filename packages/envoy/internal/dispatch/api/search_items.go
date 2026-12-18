@@ -18,7 +18,7 @@ const searchItemsWorkerInterval = time.Second
 // RunSearchItemsWorker keeps search_items up to date with the writes of the five searched kinds:
 // every searchItemsWorkerInterval it drains the queue 20261201082432's triggers fill
 // (store.DrainSearchItemsQueue), and drains again at once while a batch comes back full, until ctx
-// ends. The boot starts it in every process (cmd/dispatch/startup_store_loops.go).
+// ends. Every process whose roles include worker starts it (cmd/dispatch/roles.go).
 //
 // It polls rather than waking on a notification because no trigger notifies: inside a person's
 // transaction the trigger writes at most one queue row and nothing else, so the poll is what finds
@@ -83,10 +83,10 @@ const searchItemsFillRetry = 5 * time.Minute
 // jittered; duty's loops tick for ever and gate on a period, and a pass made once in the life of a
 // release has no period. A zero retry uses searchItemsFillRetry. A nonzero retry, which only a
 // test sets (the server's DISPATCH_TEST_LEASE_INTERVAL), replaces that wait before jitter. A
-// failure is logged and the process serves on, since nothing in this release reads the table;
-// ctx ending is no failure. The one failure it stops on for good is the fill's record not being
-// there to read (store.ErrSearchItemsFillGone, progressRowGone): waiting brings neither the row
-// nor its table back.
+// failure is logged and the process serves on, refusing a search of the present until a later try
+// finishes the fill (searchItemsReady); ctx ending is no failure. The one failure it stops on for
+// good is the fill's record not being there to read (store.ErrSearchItemsFillGone,
+// progressRowGone): waiting brings neither the row nor its table back.
 func RunSearchItemsFill(ctx context.Context, database *store.Store, leases duty.Leases, retry time.Duration) {
 	runSearchItemsFillOn(ctx, clock.Real(), database, leases, retry)
 }
@@ -95,8 +95,7 @@ func RunSearchItemsFill(ctx context.Context, database *store.Store, leases duty.
 // fake to the next try.
 func runSearchItemsFillOn(ctx context.Context, c clock.Clock, database *store.Store, leases duty.Leases, retry time.Duration) {
 	retry = cmp.Or(retry, searchItemsFillRetry)
-	runLeasedFill(ctx, c, leases, leasedFill{
-		lease:          searchItemsFillLease,
+	runLeasedFill(ctx, c, leases, searchItemsFillLease, fillLoop{
 		fill:           database.FillSearchItems,
 		done:           database.SearchItemsFillDone,
 		retry:          retry,

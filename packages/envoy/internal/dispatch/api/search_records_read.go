@@ -96,7 +96,7 @@ func searchRecordSeenSQL(alias, viewerParam string) string {
 	named := `(select key from jsonb_array_elements_text(` + kept + `) as projects (key)
 		union all select ` + alias + `.filters->>'number_project' where ` + alias + `.filters ? 'number_project')`
 	// Uncorrelated, so the statement runs it once for the page and its count, not once a row.
-	everyProject := `not exists (select from projects every_project where not ` + access.ProjectClause("every_project.key", viewerParam) + `)`
+	everyProject := access.EveryProjectClause(viewerParam)
 	caller, kind := alias+".caller_id", alias+".caller_kind"
 	person := access.PersonClause(caller, viewerParam)
 	return `((case when ` + alias + `.filters ? 'projects' or ` + alias + `.filters ? 'number_project'
@@ -145,7 +145,8 @@ type searchRecordsQuery struct {
 	// the decoder, so one that is no position is the log's own refusal, naming the field.
 	After  *string `query:"after"`
 	Before *string `query:"before"`
-	// CallerKind keeps one kind of caller, as the request's access-log line names it.
+	// CallerKind filters the stored caller kind. A broker-token search keeps its writer even where
+	// its access line names the proved session.
 	CallerKind string `query:"caller_kind" enum:"user,session,token,service,broker-token,shared-token,anonymous"`
 	// ClientPrefix keeps the records whose client starts with it, compared as written.
 	ClientPrefix string `query:"client_prefix"`
@@ -154,7 +155,8 @@ type searchRecordsQuery struct {
 	// KeywordsOnly keeps the keyword-only searches, or the full ones.
 	KeywordsOnly *bool `query:"keywords_only"`
 	// FallbackReason keeps the searches whose meaning half fell back for that reason, and none
-	// those that did not fall back.
+	// those whose record holds no reason: those that did not fall back, and those of shape
+	// keyword-busy, which record their fallback by their shape alone (searchShapeKeywordBusy).
 	FallbackReason string `query:"fallback_reason" enum:"no_embedder,embed_timeout,embed_cancelled,embed_failed,meaning_timeout,none"`
 	// Status keeps one status of a search.
 	Status string `query:"status" enum:"ok,failed,timed_out,canceled"`

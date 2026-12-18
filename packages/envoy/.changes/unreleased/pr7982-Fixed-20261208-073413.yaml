@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  `scripts/dev-broker.sh` waits for the TCP listener before it creates its database in the managed
+  `dispatch-pg` container. The image's temporary setup server answers on the Unix socket before
+  the real server opens the TCP listener. The readiness probe now uses the same TCP address as
+  `scripts/dev-postgres.sh`.
+time: 2026-12-08T07:34:13Z
+custom:
+  Issue: pr7982

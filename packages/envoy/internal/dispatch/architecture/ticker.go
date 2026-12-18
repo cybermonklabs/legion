@@ -11,28 +11,41 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 )
 
-// SyncInterval is the default longest wait between two passes that re-import every enabled
-// architecture source: each wait is more than 0.9 of it and at most it (duty.RunJittered). Run
-// uses it with a zero interval. A nonzero interval, which only a test sets (the server's
+// SyncInterval is the default longest wait between two passes over the enabled architecture
+// sources: each wait is more than 0.9 of it and at most it (duty.RunJittered). Run uses it with a
+// zero interval. A nonzero interval, which only a test sets (the server's
 // DISPATCH_TEST_LEASE_INTERVAL), replaces the initial jitter window, the waits between passes and
-// the interval from which duty.LeasePeriod is computed. While delivery settings are saved, a push
-// of a source's branch imports that source at once
-// (Importer.Pushed, through the delivery intake, which runs only then), and the Refresh button and
-// the `dispatch architecture-sync` command are the impatient paths; this pass is the repair where
-// a push event never arrives (GitHub did not deliver it, or no process took it), and it keeps a
-// model honest on its own.
+// the interval from which duty.LeasePeriod is computed. While a process's delivery intake holds
+// its durable, it hands each push of a source's branch to its importer, which imports that source
+// at once (Importer.Pushed), and the Refresh button and the `dispatch architecture-sync` command
+// are the impatient paths; this pass is the repair where a push event never arrives (GitHub did
+// not deliver it, or no process took it), and it keeps a model honest on its own, reading each
+// source once its last successful sync is syncCover old. Where no intake holds it, as without
+// NATS, no push reaches an importer, and every pass reads every enabled source.
 const SyncInterval = 5 * time.Minute
 
-// architectureImportLease names the lease one import pass runs under. Every pass re-reads each
-// enabled source's tree from GitHub against one installation's rate limit, so N processes
-// importing is N times those calls for one result.
+// syncCover is how long a successful sync covers its source, whatever started it, while a
+// process's delivery intake holds its durable (Importer.PushIntakeHold): the pass skips a source
+// whose latest sync succeeded less than syncCover ago (Importer.ListDue). A push of the branch
+// that never reached the importer is repaired by the first pass once syncCover has passed, or
+// sooner by Dispatch's webhook redelivery sweep where GitHub's delivery of it failed; an
+// importer's read of the sources that fails hands the push back to the intake (delivery's
+// errPushNotHandedOver), and a push that reached an importer and that no import covered marks its
+// source for the next pass (Importer.readAtNextPass). The intake takes its hold before it reaches
+// NATS and keeps it while the database answers (delivery.PushIntakeHold), so syncCover also bounds
+// the lag while that NATS is out of reach.
+const syncCover = time.Hour
+
+// architectureImportLease names the lease one import pass runs under. Every pass reads each source
+// due an import from GitHub against one installation's rate limit, so N processes importing is N
+// times those calls for one result.
 const architectureImportLease = "architecture-import"
 
-// Run re-imports every enabled architecture source about every interval (SyncInterval when zero),
-// one source at a time, until ctx is cancelled. The first tick is jittered within one interval
-// so a restart does not stampede GitHub. Later ticks come at most one interval after the previous
-// pass ended. A server without App credentials logs once and stops: no sync can be signed.
-// The loop shares duty.RunJittered with delivery.Reconcile.Run.
+// Run imports the enabled architecture sources Importer.ListDue names about every interval
+// (SyncInterval when zero), one source at a time, until ctx is cancelled. The first tick is
+// jittered within one interval so a restart does not stampede GitHub. Later ticks come at most one
+// interval after the previous pass ended. A server without App credentials logs once and stops: no
+// sync can be signed. The loop shares duty.RunJittered with delivery.Reconcile.Run.
 //
 // Each pass runs under architectureImportLease for one period of duty.LeasePeriod(interval),
 // so one process imports per period however many serve the database - the second process's tick,
@@ -82,7 +95,7 @@ func syncAllLeased(ctx context.Context, importer *Importer, leases duty.Leases, 
 }
 
 func syncAll(ctx context.Context, importer *Importer) {
-	sources, err := importer.ListEnabled(ctx)
+	sources, err := importer.ListDue(ctx)
 	if err != nil {
 		if !errors.Is(err, context.Canceled) {
 			slog.Error("dispatch architecture: list sources", "error", err)

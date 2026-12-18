@@ -14,8 +14,10 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/testexec"
 	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // buildBytecodeLauncher is a stand-in launcher whose --help names both shapes and --build-bytecode
@@ -42,6 +44,7 @@ func buildBytecodeLauncher(buildBody string) string {
 // and the --build-bytecode run, each on the install's own copy under ServedInstall.BuildDir. No
 // install leaves anything under its build directory.
 func TestBytecodePairInstallPaths(t *testing.T) {
+	t.Parallel()
 	const cacheTag = "cpython-313"
 	pycName, sumsName := bytecodeNames(cacheTag)
 	pycBytes := []byte("synthetic checked hash-based bytecode\n")
@@ -247,6 +250,7 @@ func within(path, root string) bool {
 // build's pair and lands it byte for byte, a role's shim holds the install to it (Installed), and
 // a guarded call runs it, never the forged module.
 func TestBytecodePairForgedIntoTheStagingDuringTheBuildIsNotTheToldPair(t *testing.T) {
+	t.Parallel()
 	python, tag := bytecodePython(t)
 	pycName, sumsName := bytecodeNames(tag)
 	program := bytecodeProgram("deployment", 0)
@@ -333,7 +337,7 @@ func TestBytecodePairForgedIntoTheStagingDuringTheBuildIsNotTheToldPair(t *testi
 		evilRan := filepath.Join(t.TempDir(), "evil-ran")
 		for _, shape := range bytecodeShapes {
 			base, record := t.TempDir(), filepath.Join(t.TempDir(), "record")
-			if err := shape.write(t, bytecodeGuard(t, check, manifest, told, record, base, "BYTECODE_EVIL_RAN="+evilRan)); err != nil {
+			if err := shape.write(testwait.Context(t), bytecodeGuard(t, check, manifest, told, record, base, "BYTECODE_EVIL_RAN="+evilRan)); err != nil {
 				t.Fatalf("%s under the told pair = %v, want it cleared", shape.name, err)
 			}
 			if runs := bytecodeRuns(t, record); len(runs) != 1 || runs[0].Who != "deployment" || runs[0].Compiled || runs[0].Cached == nil {
@@ -355,6 +359,7 @@ func TestBytecodePairForgedIntoTheStagingDuringTheBuildIsNotTheToldPair(t *testi
 // served check's manifest digest refuses that install. TestBytecodePairInstallPaths holds both
 // runs to the install's own copy under ServedInstall.BuildDir.
 func TestBytecodePairStagedLauncherSwappedBeforeTheRunsNeverRuns(t *testing.T) {
+	t.Parallel()
 	python, tag := bytecodePython(t)
 	pycName, sumsName := bytecodeNames(tag)
 	program := bytecodeProgram("deployment", 0)
@@ -426,7 +431,13 @@ func TestBytecodePairStagedLauncherSwappedBeforeTheRunsNeverRuns(t *testing.T) {
 // stagingCopy is the path of the one staging copy beside the install under parent, as another role
 // of the pod finds it, or an error naming what it found instead.
 func stagingCopy(parent string) (string, error) {
-	staging, err := filepath.Glob(filepath.Join(parent, ".leak-check-install-*"))
+	entries, err := os.ReadDir(parent)
+	var staging []string
+	for _, entry := range entries {
+		if strings.HasPrefix(entry.Name(), ".leak-check-install-") {
+			staging = append(staging, filepath.Join(parent, entry.Name()))
+		}
+	}
 	if err != nil || len(staging) != 1 {
 		return "", fmt.Errorf("the other role found the staging copies %q (%v), want one", staging, err)
 	}
@@ -453,7 +464,7 @@ func swapStagedLauncher(parent, launcher string) error {
 		return err
 	}
 	written := filepath.Join(parent, "swapped-launcher")
-	if err := os.WriteFile(written, []byte(launcher), 0o755); err != nil {
+	if err := testexec.WriteFile(written, []byte(launcher), 0o755); err != nil {
 		return err
 	}
 	return os.Rename(written, filepath.Join(staging, checkName))

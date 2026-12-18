@@ -26,10 +26,6 @@ export interface AcceptedUserTurn {
   readonly mode: "aside" | "steer";
 }
 
-/** Reply for an accepted plain message that the closed session returns for replay. */
-export const MOVED_ACCEPTED_SEND_REPLY =
-  "The session closed before the agent saw this message. The message can reach the agent if this session resumes.";
-
 /** Refusal for a queued BTW that cannot start in the original session. */
 export const MOVED_BTW_REFUSAL = `The message was not sent: ${MOVED_SESSION_REASON}`;
 
@@ -115,6 +111,7 @@ export function typedInputReply(text: string, outcome: TypedInputOutcome): strin
       ? undefined
       : `${typed} was not run: this session's agent, version ${outcome.hostVersion}, cannot run commands sent from Dispatch; nothing was sent.`;
   }
+  if (outcome.handled === "withdrawn") return undefined;
   if (outcome.handled === "terminal-only") {
     return `${command} runs only in the session's own terminal; nothing was sent.`;
   }

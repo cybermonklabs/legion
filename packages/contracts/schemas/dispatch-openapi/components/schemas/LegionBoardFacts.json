@@ -1,0 +1,97 @@
+{
+  "properties": {
+    "as_of": {
+      "format": "date-time",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "closed_at": {
+      "format": "date-time",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "growth": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/LegionBoardGrowth"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "hours_by_phase": {
+      "additionalProperties": {
+        "format": "double",
+        "type": "number"
+      },
+      "type": [
+        "object",
+        "null"
+      ]
+    },
+    "opened_at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "review_rounds": {
+      "type": "integer"
+    },
+    "root_key": {
+      "type": "string"
+    },
+    "slot_hours": {
+      "format": "double",
+      "type": "number"
+    },
+    "tree_depth": {
+      "type": "integer"
+    },
+    "updated_at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "waiting_reason": {
+      "type": "string"
+    },
+    "work_first_at": {
+      "format": "date-time",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "work_hours": {
+      "format": "double",
+      "type": "number"
+    },
+    "work_last_at": {
+      "format": "date-time",
+      "type": [
+        "null",
+        "string"
+      ]
+    }
+  },
+  "required": [
+    "opened_at",
+    "closed_at",
+    "hours_by_phase",
+    "work_hours",
+    "review_rounds",
+    "root_key",
+    "tree_depth",
+    "slot_hours",
+    "waiting_reason",
+    "work_first_at",
+    "work_last_at",
+    "updated_at",
+    "as_of",
+    "growth"
+  ],
+  "type": "object"
+}

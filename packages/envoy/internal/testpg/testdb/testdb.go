@@ -13,6 +13,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"net"
 	"net/url"
 	"slices"
 	"strconv"
@@ -27,6 +28,16 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/pgdsn"
 )
+
+// Endpoint identifies the server adminURL names, without its credentials or database.
+// A Unix socket server is identified by its socket directory and port.
+func Endpoint(adminURL string) string {
+	config, err := pgconn.ParseConfig(adminURL)
+	if err != nil || config.Host == "" {
+		return ""
+	}
+	return net.JoinHostPort(config.Host, strconv.FormatUint(uint64(config.Port), 10))
+}
 
 // DatabaseOn creates a database of this test's own on the server adminURL names, drops it when the
 // test ends, and returns a URL of that database with each of set added (DatabaseURL: adminURL with
@@ -240,7 +251,7 @@ func WithoutJIT(name string) string {
 
 // WithRoleStatementTimeout is the statement that gives the role of the login that runs it a
 // default statement_timeout of d, in whole milliseconds, for every session of that role on the
-// database name from then on: Dispatch's migration 20261206100651_role_statement_timeout gives the
+// database name from then on: Dispatch's migration 20261211205958_role_statement_timeout gives the
 // server's role its default in its own database the same way (store.RoleStatementTimeout). It
 // names the role current_user, so the connection that runs it signs in as the login the test's own
 // sessions use, as an admin connection to the same server does. A copy of a database keeps none of
@@ -249,6 +260,40 @@ func WithoutJIT(name string) string {
 // statement_timeout of its role's, so a test can read what a migration gives it.
 func WithRoleStatementTimeout(name string, d time.Duration) string {
 	return "alter role current_user in database " + name + " set statement_timeout = '" + strconv.FormatInt(d.Milliseconds(), 10) + "ms'"
+}
+
+// ExecSetupMaintenance runs statement, a VACUUM or an ANALYZE that a test's setup runs over the rows
+// it wrote, on a session of its own with statement_timeout off, then closes that session with a
+// fresh 5 s bound, as dispatch-seed's vacuum does. It is for maintenance in a test's setup, never
+// for a statement the test measures: the role's default (WithRoleStatementTimeout, and Dispatch's
+// store.RoleStatementTimeout) bounds every statement a test database's role sends, and a vacuum or
+// an analyze of a large corpus on a loaded runner can pass it. VACUUM runs in no transaction, so a
+// transaction-local statement_timeout cannot lift it. The session is a connection taken out of
+// pool (pgxpool's Hijack) and closed, so no connection the pool keeps holds the override, and a
+// harness that records the connections a pool hands out sees it closed: storetest waits for the
+// backend of each one a Fill took out and closed, where a connection opened beside the pool would
+// read as a session the Fill left on its template. ctx still cancels the statement. pool is a
+// *pgxpool.Pool or Dispatch's *store.Pool: this package imports no store, so store's own tests call
+// it too. It waits for a free connection as any Acquire does, so a caller holds none of a full pool's
+// connections when it calls.
+func ExecSetupMaintenance(ctx context.Context, pool interface {
+	Acquire(context.Context) (*pgxpool.Conn, error)
+}, statement string) error {
+	held, err := pool.Acquire(ctx)
+	if err != nil {
+		return fmt.Errorf("take a session for %q: %w", statement, err)
+	}
+	connection := held.Hijack()
+	defer func() {
+		closeCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = connection.Close(closeCtx)
+	}()
+	if _, err := connection.Exec(ctx, `set statement_timeout = 0`); err != nil {
+		return fmt.Errorf("turn the statement_timeout off for %q: %w", statement, err)
+	}
+	_, err = connection.Exec(ctx, statement)
+	return err
 }
 
 // NewDatabaseName is prefix, an underscore and eight random bytes in hex: the name of a database a

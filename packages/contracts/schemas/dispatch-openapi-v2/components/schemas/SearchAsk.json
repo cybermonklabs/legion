@@ -1,0 +1,23 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "answer": {
+      "$ref": "#/components/schemas/AskAnswerWithTrees"
+    },
+    "resolution": {
+      "$ref": "#/components/schemas/AskResolution"
+    },
+    "state": {
+      "enum": [
+        "open",
+        "answered",
+        "resolved"
+      ],
+      "type": "string"
+    }
+  },
+  "required": [
+    "state"
+  ],
+  "type": "object"
+}

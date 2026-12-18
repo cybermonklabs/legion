@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -112,6 +113,15 @@ func withTableTriggersOff(t *testing.T, database *store.Store, table string, fn 
 func mustExec(t *testing.T, q querier, sql string, args ...any) {
 	t.Helper()
 	if _, err := q.Exec(context.Background(), sql, args...); err != nil {
+		t.Fatalf("%s: %v", strings.TrimSpace(sql), err)
+	}
+}
+
+// mustMaintain runs sql, a VACUUM or an ANALYZE of a test's setup, as mustExec does, on a session
+// of its own with no statement bound (testdb.ExecSetupMaintenance).
+func mustMaintain(t *testing.T, pool *store.Pool, sql string) {
+	t.Helper()
+	if err := testdb.ExecSetupMaintenance(context.Background(), pool, sql); err != nil {
 		t.Fatalf("%s: %v", strings.TrimSpace(sql), err)
 	}
 }
@@ -1529,7 +1539,7 @@ func (p *pausingProxy) serve(client net.Conn) {
 }
 
 // Run's coverage pass and its scan loop run side by side, so each must hold a connection of its
-// own: the pass is never refused as a second connection of one caller (store.ErrNestedAcquire)
+// own: the pass is never refused as a second connection of one caller (poolguard.ErrNestedAcquire)
 // because the scan loop has a cursor open at that moment, which ends the pass until the next tick,
 // 10 minutes later, and leaves content no trigger saw with no vector of its own. Here the scan
 // loop's claim has received its first row (a long title) and waits for the rest, cursor open,

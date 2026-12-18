@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -36,7 +37,7 @@ var twoBuildsSigningKey = auth.SingleSigningKey("two-builds-asset-test-key")
 // records the person.
 func newAssetRouter(t *testing.T, pool *store.Pool, distDir string, assets routes.AssetStore) http.Handler {
 	t.Helper()
-	people := store.NewPgPeopleStore(pool, twoBuildsSigningKey, nil)
+	people := peoplestore.NewPgPeopleStore(pool, twoBuildsSigningKey, nil)
 	caller := identity.HeaderIdentity{People: people}
 	broker := events.NewBroker()
 	// BuildAppContext requires a document service, which the test shuts down once the router's

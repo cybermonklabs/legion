@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
 // The sessions of the answers fixture. answersReader is the session whose read the tests hold:
@@ -213,7 +214,7 @@ func writeAnswersFixture(ctx context.Context, database *store.Store) (err error)
 	f.items = f.writeItems()
 	f.writeNoise()
 	f.send()
-	if _, err := f.database.Pool.Exec(ctx, `vacuum (analyze)`); err != nil {
+	if err := testdb.ExecSetupMaintenance(ctx, f.database.Pool, `vacuum (analyze)`); err != nil {
 		f.t.Fatalf("vacuum and analyze the fixture: %v", err)
 	}
 	answersWritten = f.answersValues
@@ -664,6 +665,42 @@ func (f *answersFixture) messageDelivery(m *writtenMessage, session, delivery, s
 		insert into message_deliveries (message_id, attempt, delivery, session_id, state, created_at)
 		values ($1, 1, $2, $3, $4, $5)
 	`, m.ID, delivery, session, state, at)
+}
+
+func newCommandAnswersFixture(t *testing.T) *answersFixture {
+	t.Helper()
+	return &answersFixture{t: t, database: storetest.Open(t), now: time.Now().UTC().Truncate(time.Microsecond),
+		batch: &pgx.Batch{}, seqs: map[string]int{}}
+}
+
+type commandAttempt struct {
+	mode, state, failure string
+	acceptedAt           *time.Time
+	reply                *writtenMessage
+	receiptAt            time.Time
+}
+
+// commandDelivery records the row after settlement and the dated receipt the cut must use.
+// An error callback's receipt is written by the session, not by the person who sent the message.
+func (f *answersFixture) commandDelivery(m *writtenMessage, attempt int, a commandAttempt) {
+	var replyID *string
+	if a.reply != nil {
+		replyID = &a.reply.ID
+	}
+	f.exec(`
+		insert into message_deliveries (message_id, attempt, delivery, session_id, state,
+		                                error, reply_id, accepted_at, accepted_as, requested_by, created_at)
+		values ($1, $2, $3, $4, $5, nullif($6, ''), $7, $8,
+		        case when $8::timestamptz is not null then 'user_turn' end, $9, $10)
+	`, m.ID, attempt, a.mode, answersReader, a.state, a.failure, replyID, a.acceptedAt,
+		f.encode(m.Author), m.CreatedAt)
+	actor := m.Author
+	if a.failure != "" {
+		actor = reader
+	}
+	f.event(m.owner, "message.delivery", actor, model.MessageDeliveryEventPayload{
+		MessageID: m.ID, Attempt: attempt, Delivery: a.mode, SessionID: answersReader, State: a.state, Error: a.failure,
+	}, a.receiptAt)
 }
 
 // editComment writes its author's edit of c to body at time at, as the comment edit route writes

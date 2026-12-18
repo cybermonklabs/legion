@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/roles"
 )
 
@@ -21,7 +22,8 @@ func TestEachRoleMountsExactlyItsRoutes(t *testing.T) {
 	t.Parallel()
 	apiPatterns := append(apiTablePatterns(t),
 		"GET /auth/start", "GET /auth/callback", "POST /auth/logout", "GET /auth/whoami", "POST "+rumForwardPath,
-		"/api/github/rest/", "GET /ws/live", "/", "GET /auth/_dev/signin",
+		"POST "+githubLinkStartPath, "GET "+githubLinkCallbackPath, "GET "+githubLinkCompletePath, "POST "+githubLinkCompletePath,
+		"POST "+cspReportsRoute, "/api/github/rest/", "GET /ws/live", "/", "GET /auth/_dev/signin",
 	)
 	for set := roles.Set(1); set <= roles.All; set++ {
 		for _, hooks := range []bool{false, true} {
@@ -41,7 +43,7 @@ func TestEachRoleMountsExactlyItsRoutes(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				mux := &recordingMux{}
+				mux := &routing.RecordingMux{}
 				_, background := mount(ctx, mux, set)
 				cleanupRouterBackground(t, background)
 				var want []string
@@ -54,10 +56,14 @@ func TestEachRoleMountsExactlyItsRoutes(t *testing.T) {
 				if set.Has(roles.Rooms) {
 					want = append(want, "GET /ws/doc/{room}")
 				}
+				var patterns []string
+				for _, mounted := range mux.Mounts {
+					patterns = append(patterns, mounted.Pattern)
+				}
 				slices.Sort(want)
-				slices.Sort(mux.patterns)
-				if !slices.Equal(mux.patterns, want) {
-					t.Errorf("unexpected patterns: %q; missing patterns: %q", extraPatterns(mux.patterns, want), extraPatterns(want, mux.patterns))
+				slices.Sort(patterns)
+				if !slices.Equal(patterns, want) {
+					t.Errorf("unexpected patterns: %q; missing patterns: %q", extraPatterns(patterns, want), extraPatterns(want, patterns))
 				}
 				handler, background := New(ctx, set)
 				cleanupRouterBackground(t, background)
@@ -106,6 +112,7 @@ func testHookPatterns() []string {
 	v1 := []string{
 		"POST /api/v1/agents/{session_id}/stream/_test/publish",
 		"GET /api/v1/artifacts/{id}/_test/ask-attributes",
+		"POST /api/v1/artifacts/{id}/_test/block-cut",
 		"POST /api/v1/artifacts/{id}/_test/emptied-task",
 		"POST /api/v1/artifacts/{id}/_test/hold-persistence",
 		"DELETE /api/v1/artifacts/{id}/_test/live-write-pauses/{point}",
@@ -114,8 +121,17 @@ func testHookPatterns() []string {
 		"POST /api/v1/artifacts/{id}/_test/newer-content",
 		"POST /api/v1/artifacts/{id}/_test/outside-schema",
 		"GET /api/v1/artifacts/{id}/_test/room-counters",
+		"POST /api/v1/artifacts/{id}/_test/stored-version",
+		"GET /api/v1/artifacts/{id}/_test/yjs-state",
 		"POST /api/v1/artifacts/_test/quiesce",
 		"GET /api/v1/artifacts/_test/rooms",
+		"POST /api/v1/artifacts/_test/schema-recheck",
+		"POST /api/v1/github/_test/age",
+		"GET /api/v1/github/_test/authority",
+		"POST /api/v1/issues/{key}/_test/ask-repair",
+		"GET /api/v1/issues/_test/task-progress-worker",
+		"DELETE /api/v1/issues/_test/task-progress-worker/pause",
+		"PUT /api/v1/issues/_test/task-progress-worker/pause",
 		"POST /api/v1/live/_test/disconnect",
 		"POST /api/v1/live/_test/rotate",
 		"GET /api/v1/messages/_test/queued",

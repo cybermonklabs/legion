@@ -8,8 +8,10 @@ export function ComposerFoot({
   compact,
   footId,
   footTone,
+  held,
   hint,
   pills,
+  pillsHold,
   sendBusy,
   sendMark,
   submitReason,
@@ -19,9 +21,13 @@ export function ComposerFoot({
   readonly compact: boolean;
   readonly footId: string;
   readonly footTone: string;
+  /** Holds Send while the draft is held: its send is out, or an Inbox reply's read after it. */
+  readonly held: boolean;
   /** The line under Send, whose id is `footId`: why it refuses, else how to send. */
   readonly hint: ReactNode;
   readonly pills: ComponentProps<typeof DraftPills>["pills"];
+  /** Filled by `DraftPills` while it is drawn: holds the pills through a press (`holdOn`). */
+  readonly pillsHold: ComponentProps<typeof DraftPills>["holdOn"];
   readonly sendBusy: string | undefined;
   /** The marks Send carries for a timed press (`RefusableButton.wordsMark`), else none. */
   readonly sendMark: ComponentProps<typeof RefusableButton>["wordsMark"];
@@ -35,12 +41,13 @@ export function ComposerFoot({
           <p className={`text-xs ${footTone}`}>
             Paste or drop a picture to show it inline, or any other file to attach it.
           </p>
-          <DraftPills pills={pills} />
+          <DraftPills holdOn={pillsHold} pills={pills} />
         </>
       )}
       {children}
       <RefusableButton
         busy={sendBusy}
+        held={held}
         refusal={submitReason ?? null}
         refusalShownBy={footId}
         type="submit"

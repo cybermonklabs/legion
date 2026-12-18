@@ -95,7 +95,7 @@ func TestABroadcastsDeliveryAddsNothingToItsRequestsLine(t *testing.T) {
 		t.Fatalf("create broadcast: status=%d body=%s", response.Code, response.Body.String())
 	}
 	close(release)
-	served.detached.wait()
+	served.detached.Wait()
 	carriers.lineWritten.Store(false)
 
 	select {

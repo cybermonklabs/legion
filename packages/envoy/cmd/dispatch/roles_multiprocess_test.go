@@ -39,11 +39,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/cireconcile"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
-	"github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest"
+	"github.com/sjawhar/envoy/internal/dispatch/hnswfreeze"
 	"github.com/sjawhar/envoy/internal/dispatch/legion/legiontest"
 	"github.com/sjawhar/envoy/internal/dispatch/legionfacts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -52,9 +53,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions/textversionstest"
+	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 const roleBootLog = "dispatch: roles"
@@ -234,11 +237,14 @@ func TestEachRoleBootsAloneOnItsOwnPoolsAndCallers(t *testing.T) {
 func rolesBootJobs(set roles.Set) []string {
 	var want []string
 	for id, job := range jobs {
-		// This boot supplies no profiler, NATS, OIDC issuers, GitHub App or merge-window list.
+		// This boot supplies no profiler, NATS, OIDC issuers, GitHub App, merge-window list or
+		// merge-group cancel list, and its search table is small enough for the boot to build the
+		// search indexes before it serves.
 		switch jobID(id) {
-		case jobPprof, jobNATSStreamKeeper, jobSignIn, jobServiceTokens, jobGitHubRateReading,
-			jobOutboxPublisher, jobGitHubReadsCopy, jobWebhookRedelivery, jobCIReconcile, jobCIVerify,
-			jobMergeWindowReconcile, jobMergeWindow, jobDeliveryIntakes, jobLegionIntake:
+		case jobPprof, jobNATSStreamPresence, jobSignIn, jobServiceTokens, jobGitHubRateReading,
+			jobGitHubSnippetEvictions, jobOutboxPublisher, jobGitHubReadsCopy, jobWebhookRedelivery,
+			jobCIReconcile, jobCIVerify, jobMergeWindowReconcile, jobMergeWindow, jobMergeBot,
+			jobMergeGroupCancel, jobDeliveryIntakes, jobLegionIntake, jobSearchIndexBuild:
 			continue
 		}
 		if set&job.roles != 0 {
@@ -285,6 +291,10 @@ func rolePoolNames(t *testing.T, set roles.Set, tag, id string) []string {
 			name = "dispatch-outbox"
 		case "display tree fill":
 			name = "dispatch-text-trees"
+		case "HNSW freeze":
+			// Each pass dials it under its own name, which carries no process tag.
+			names = append(names, hnswfreeze.ApplicationName)
+			continue
 		case "listener: hub", "listener: room-sync sender":
 			prefix := docs.ListenerApplicationPrefix
 			if row.Name == "listener: room-sync sender" {
@@ -754,6 +764,9 @@ func requireWorkerPoolSizes(t *testing.T, p *dispatchProcess, shared int) {
 			// These pools open when a document is loaded or edited; this worker only
 			// has issue events to process.
 			continue
+		case "hnswFreeze":
+			// Each HNSW freeze pass dials a connection of its own, which no pool holds.
+			continue
 		case "textTrees":
 			label = "text-trees"
 		}
@@ -1134,12 +1147,15 @@ var workerTakeovers = []workerTakeover{
 		doneSQL: `select done and not exists (select from embeddings where kind = 'issue' and id like 'TFILL-%' and project_key is null) from embeddings_project_key_backfill`},
 	{name: "search-items-fill", fill: "search_items_fill",
 		doneSQL: fmt.Sprintf(`select done and (select count(*) from search_items where kind = 'issue' and project_key = 'TFILL') = %d from search_items_fill`, takeoverFillIssues)},
+	{name: "meaning-vectors-fill", fill: "meaning_vectors_fill", doneSQL: `select done from meaning_vectors_fill`},
 	{name: "settlement-resumption", doneSQL: `select not exists (select from doc_settlements_pending where artifact_id = ` + takeoverSettlementDoc + `)`},
 	{name: "search-term-stats", doneSQL: `select exists (select from search_term_stats where project_key = 'TAKE' and lexeme = 'zqxpl')`},
 	{name: docs.ReferenceExcerptLease, wake: docs.ExcerptsOwedChannel,
 		doneSQL: `select exists (select from refs where from_kind = 'artifact' and from_id = ` + takeoverExcerptDoc + `::text and to_kind = 'issue' and to_id = 'TAKE-1' and excerpt_version is not null)`},
 	{name: "document-compaction", doneSQL: `select count(*) = 1 from doc_updates where artifact_id = ` + takeoverCompactionDoc},
 	{name: "text-tree-fill", fill: "text_tree_rebuild", doneSQL: fmt.Sprintf(`select done from text_tree_rebuild where version = %d`, pmdoc.DisplayTreeVersion)},
+	// The freeze writes nothing on a database whose heaps are young; its passes are its work.
+	{name: hnswfreeze.Lease},
 	{name: "edit-notices", wake: docs.EditNoticesChannel,
 		doneSQL: `select not exists (select from document_edit_notices where artifact_id = ` + takeoverNoticeDoc + `) and exists (select from events where issue_key = 'TAKE-4' and type = 'artifact.human_edited' and payload->>'artifact_id' = (` + takeoverNoticeDoc + `)::text)`},
 	{name: docs.BlockIndexLease, doneSQL: `select exists (select from document_block_versions where artifact_id = ` + takeoverBlockDoc + ` and version is not null and store_owed_at is null)`},
@@ -1161,6 +1177,8 @@ var workerTakeovers = []workerTakeover{
 	{name: "delivery-consumer-" + bus.DispatchLegionStateDurable},
 	{name: "delivery-intake-" + bus.DispatchLegionStateDurable, durable: bus.DispatchLegionStateDurable,
 		doneSQL: `select exists (select from legion_observations where project = 'TAKE' and issue_key = 'TAKE-1' and field = 'phase' and value = '"implementing"')`},
+	// The settler takes each issue's lease, check-states:<issue>, and its marks are its work.
+	{name: "check-states:", doneSQL: `select not exists (select from check_states_owed where issue_key in ('TAKE-2', 'TAKE-5'))`},
 	{name: legionfacts.Lease, wake: api.EventsChannel,
 		doneSQL: `select position >= (select id from events where issue_key = 'TAKE-1' and payload->>'title' = '` + takeoverOutboxTitle + `') from issue_facts_cursor where name = 'events'`},
 	{name: "suggestion-outcomes", doneSQL: `select not exists (select from request_keys where idempotency_key = 'takeover-expired') and not exists (select from dpop_proofs where jti = 'takeover-expired')`},
@@ -1239,7 +1257,7 @@ func TestASurvivingWorkerTakesEveryLeaseAndHoldOfAKilledOne(t *testing.T) {
 	for _, name := range []string{
 		"DISPATCH_TEST_LEASE_INTERVAL", "DISPATCH_TEST_CI_RECONCILE_INTERVAL",
 		"DISPATCH_TEST_REDELIVERY_INTERVAL", "DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL",
-		"DISPATCH_TEST_MAINTENANCE_SWEEP_INTERVAL", "DISPATCH_TEST_PROCESS_HEARTBEAT",
+		"DISPATCH_TEST_MAINTENANCE_SWEEP_INTERVAL", "DISPATCH_TEST_PROCESS_HEARTBEAT", "DISPATCH_TEST_HNSW_FREEZE_INTERVAL",
 	} {
 		options.Env[name] = "2s"
 	}
@@ -1309,7 +1327,7 @@ func TestASurvivingWorkerTakesEveryLeaseAndHoldOfAKilledOne(t *testing.T) {
 	if err := rig.ci.Purge(ciKey); err != nil {
 		t.Fatalf("purge C's CI reconcile record before SIGKILL: %v", err)
 	}
-	fail := webhook.Record(githubapptest.Attempt{GUID: "takeover-redelivery", Event: "push", Payload: []byte(`{}`)},
+	fail := webhook.Record(githubtest.Attempt{GUID: "takeover-redelivery", Event: "push", Payload: []byte(`{}`)},
 		"", 7, http.StatusServiceUnavailable, time.Now().Add(-time.Minute))
 	revision := rig.requestVerify()
 	rig.publishIntakes()
@@ -1602,6 +1620,9 @@ func (r *workerTakeoverRig) seed(a *dispatchProcess) {
 	r.exec(tx, `update embeddings_project_key_backfill set kind = '', id = '', done = false`)
 	r.exec(tx, `delete from search_items`)
 	r.exec(tx, `update search_items_fill set kind = '', id = '', done = false, completed_at = null`)
+	r.exec(tx, `update meaning_vectors_fill set kind = '', id = '', done = false, paused = false, requires_backup = false`)
+	// C's boot pass settles this mark; stageOwedWork leaves two more for D.
+	r.exec(tx, `insert into check_states_owed (issue_key) values ('TAKE-1')`)
 	r.exec(tx, `insert into comments (issue_key, author, body, created_at)
 		select 'TAKE-1', '{"kind":"user","id":"alice"}', 'Takeover text ' || n, now() - n * interval '1 second'
 		from generate_series(1, 1001) n`)
@@ -1656,6 +1677,7 @@ func (r *workerTakeoverRig) stageOwedWork() pgx.Tx {
 		`insert into dpop_proofs values ('takeover-expired', 'https://dispatch.test/', now() - interval '1 hour')`,
 		`insert into server_processes (instance, commit, heartbeat_at, signing_keys)
 			values (gen_random_uuid(), 'takeover-stale', now() - interval '11 minutes', '{stale}')`,
+		`insert into check_states_owed (issue_key) values ('TAKE-2'), ('TAKE-5')`,
 	} {
 		r.exec(tx, statement)
 	}
@@ -1668,7 +1690,7 @@ func (r *workerTakeoverRig) stageOwedWork() pgx.Tx {
 	select id, 1, 'steer', $1, 'pending', now() - interval '5 minutes', now() - interval '5 minutes', author from message`, resumeSession.SessionID)
 	appendUpdates := func(docQuery string, texts ...string) int64 {
 		r.t.Helper()
-		ctx := store.WithTransactionTracking(testwait.Context(r.t))
+		ctx := poolguard.WithTransactionTracking(testwait.Context(r.t))
 		var artifact string
 		if err := tx.QueryRow(ctx, `select `+docQuery+`::text`).Scan(&artifact); err != nil {
 			r.t.Fatal(err)
@@ -1778,7 +1800,7 @@ func appendDocUpdates(t *testing.T, ctx context.Context, database *store.Store, 
 
 func (r *workerTakeoverRig) appendEvent(tx pgx.Tx, issue, kind string, payload map[string]any) {
 	r.t.Helper()
-	if _, err := events.NewBroker().Append(store.WithTransactionTracking(testwait.Context(r.t)), tx, model.Event{
+	if _, err := events.NewBroker().Append(poolguard.WithTransactionTracking(testwait.Context(r.t)), tx, model.Event{
 		IssueKey: &issue, Type: kind, Actor: model.Actor{Kind: "user", ID: "alice"}, Notify: true, Payload: payload,
 	}); err != nil {
 		r.t.Fatalf("append %s to %s: %v", kind, issue, err)
@@ -1849,16 +1871,16 @@ func publishEnvelope(t *testing.T, js natsgo.JetStreamContext, source, subject, 
 	}
 }
 
-func takeoverGitHub(t *testing.T, architectureURL string) (map[string]string, *githubapptest.Webhook) {
+func takeoverGitHub(t *testing.T, architectureURL string) (map[string]string, *githubtest.Webhook) {
 	t.Helper()
 	return workerGitHub(t, architectureURL, newMergedPullRequestFake(), nil)
 }
 
-func workerGitHub(t *testing.T, architectureURL string, pulls *mergedPullRequestFake, rate *serverRateGitHub) (map[string]string, *githubapptest.Webhook) {
+func workerGitHub(t *testing.T, architectureURL string, pulls *mergedPullRequestFake, rate *serverRateGitHub) (map[string]string, *githubtest.Webhook) {
 	t.Helper()
-	key, pem := githubapptest.Key(t)
+	key, pem := githubtest.Key(t)
 	const clientID = "Iv1.multiprocess"
-	webhook := githubapptest.NewWebhook(t, &key.PublicKey, clientID, nil)
+	webhook := githubtest.NewWebhook(t, &key.PublicKey, clientID, nil)
 	ci := startCIReconcileGitHub(t)
 	proxy := func(address string) *httputil.ReverseProxy {
 		target, err := url.Parse(address)
@@ -1915,12 +1937,19 @@ var workerAloneWork = []workerAloneRow{
 	{job: jobEmbeddingProjectKeyFill, seed: (*workerAloneRig).seedEmbeddingProjectKey, check: workerAloneSQL(`select
 		(select done from embeddings_project_key_backfill)
 		and exists (select from embeddings where kind = 'issue' and id = 'ACME-1' and project_key = 'ACME')`)},
+	{job: jobMeaningVectorsFill, seed: (*workerAloneRig).seedMeaningVectorsFill, check: workerAloneSQL(`select done from meaning_vectors_fill`)},
+	{job: jobMeaningVectorIndexBuild, unitTests: []string{
+		"TestMeaningVectorIndexPassBuildsAfterPartitionListFailure",
+		"TestMeaningVectorIndexesWaitForFillAndRepairLeftovers",
+	}},
 	{job: jobSearchItemsWorker, wait: time.Second, after: (*workerAloneRig).seedLiveSearch, check: (*workerAloneRig).checkLiveSearch},
 	{job: jobSearchItemsFill, seed: (*workerAloneRig).seedSearchFill, check: workerAloneSQL(`select
 		(select done from search_items_fill)
 		and exists (select from search_items where kind = 'issue' and id = 'ACME-1')
 		and exists (select from search_items s join comments c on s.kind = 'comment' and s.id = c.id::text
 			where c.issue_key = 'ACME-1' and c.body = 'Term statistics input zqxpl.')`)},
+	// This rig's search table is small, so its boot builds the indexes and starts no build.
+	{job: jobSearchIndexBuild, unitTests: []string{"TestABootOnALargeSearchTableBuildsTheSearchIndexesWhileItServes"}},
 	{job: jobPriorityMembersFill, seed: (*workerAloneRig).seedPriorityMembersFill, check: workerAloneSQL(`select
 		(select done from priority_members_fill)
 		and exists (select from priority_members where priority_id = 'alone-priority' and issue_key = 'ACME-1' and own)`)},
@@ -1929,6 +1958,7 @@ var workerAloneWork = []workerAloneRow{
 		and exists (select from priority_members m join issues i on i.key = m.issue_key
 			where m.priority_id = 'alone-priority' and m.issue_key = 'ACME-1' and m.status = i.status)
 		and not exists (select from priority_members where issue_key = 'GONE-1')`)},
+	{job: jobPriorityMembersOrderFill, seed: (*workerAloneRig).seedPriorityMembersOrderFill, check: workerAloneSQL(`select done from priority_members_order_fill`)},
 	{job: jobIssueResolvedFill, seed: (*workerAloneRig).seedIssueResolvedFill, check: workerAloneSQL(`select
 		(select done from issue_resolved_fill)
 		and exists (select from issue_resolved where issue_key = 'ACME-1')`)},
@@ -1943,6 +1973,11 @@ var workerAloneWork = []workerAloneRow{
 	// The coverage fixture includes the component prose that the display tree fill reads.
 	{job: jobSearchCoverageCounts, seed: (*workerAloneRig).seedCoverage, check: (*workerAloneRig).checkCoverage},
 	{job: jobDisplayTreeFill, seed: (*workerAloneRig).seedDisplayTrees, check: (*workerAloneRig).checkDisplayTrees},
+	// A young test database has no heap to freeze, so the row reads the leased pass alone.
+	{job: jobHNSWFreeze, check: (*workerAloneRig).checkHNSWFreeze, unitTests: []string{
+		"TestHNSWFreezeRunsOneVacuumAcrossTwoServerProcesses",
+		"TestTheFirstFreezePassNamesEveryHNSWTableAndItsAge",
+	}},
 	{job: jobEditNotices, seed: (*workerAloneRig).seedEditNotice, check: (*workerAloneRig).checkEditNotice},
 	{job: jobBlockIndexReconciliation, seed: (*workerAloneRig).seedBlockIndex, check: (*workerAloneRig).checkBlockIndex},
 	// The step ticks every docs.BlockIndexReconcileInterval, and a tick that finds the seeded
@@ -1969,6 +2004,9 @@ var workerAloneWork = []workerAloneRow{
 		"TestEventsRecomputeTouchedVerdicts",
 		"TestReconcileFindsALostEvent",
 	}},
+	// Both need a merge window or merge-group cancel list, which this rig gives none.
+	{job: jobMergeBot, unitTests: []string{"TestMergeBotStagingRuntime"}},
+	{job: jobMergeGroupCancel, unitTests: []string{"TestMergeGroupCancelInTwoDispatchProcesses"}},
 	{job: jobArchitectureImport, seed: (*workerAloneRig).seedArchitecture, check: (*workerAloneRig).checkArchitecture},
 	{job: jobGitHubRateReading, check: (*workerAloneRig).checkRateReading},
 	{job: jobDeliveryReconcile, seed: (*workerAloneRig).seedDeliverySettings, check: (*workerAloneRig).checkDeliveryReconcile},
@@ -1982,6 +2020,11 @@ var workerAloneWork = []workerAloneRow{
 	{job: jobLegionIntake, wait: 5 * time.Second, seed: (*workerAloneRig).seedLegionIntake,
 		after: (*workerAloneRig).publishLegion, check: (*workerAloneRig).checkLegionIntake},
 	{job: jobSuggestionOutcomeSweep, wait: time.Minute, seed: (*workerAloneRig).seedSuggestion, check: (*workerAloneRig).checkSuggestion},
+	{job: jobCheckStates, seed: (*workerAloneRig).seedCheckStates, check: workerAloneSQL(`select not exists (
+		select from check_states_owed where issue_key = 'ACME-2')`), unitTests: []string{
+		"TestAMarkWrittenBeforeTheSettlerStartsIsSettledByItsPassAtStart",
+		"TestTwoWritersAndTheSettlerEndWithThePublishedStateDispatchComputes",
+	}},
 	{job: jobLegionFacts, wait: 2 * time.Second, seed: (*workerAloneRig).seedFacts, check: (*workerAloneRig).checkFacts},
 	{job: jobMaintenanceSweep, wait: 2 * time.Second, seed: (*workerAloneRig).seedMaintenance, check: workerAloneSQL(`select
 		not exists (select from request_keys where idempotency_key = 'worker-alone-expired')
@@ -2135,7 +2178,7 @@ type workerAloneRig struct {
 	natsServer *testnats.Server
 	js         natsgo.JetStreamContext
 	ci         natsgo.KeyValue
-	webhook    *githubapptest.Webhook
+	webhook    *githubtest.Webhook
 	pulls      *mergedPullRequestFake
 
 	settlement, compaction, excerpt, editNotice, blockIndex, refsForms string
@@ -2255,6 +2298,27 @@ func (r *workerAloneRig) seedIssueResolvedFill() {
 	r.exec(`update issue_resolved_fill set cursor = '', done = false, completed_at = null`)
 }
 
+// seedPriorityMembersOrderFill leaves the order fill's record not done, as a database migrated
+// before 20261206095644's fill finished holds it.
+func (r *workerAloneRig) seedPriorityMembersOrderFill() {
+	r.exec(`update priority_members_order_fill set cursor = '', done = false, completed_at = null`)
+}
+
+// seedMeaningVectorsFill leaves the meaning vector fill owed and running, as a database whose
+// operator resumed the fill after its backup holds it.
+func (r *workerAloneRig) seedMeaningVectorsFill() {
+	r.exec(`update meaning_vectors_fill set kind = '', id = '', done = false, paused = false, requires_backup = false`)
+}
+
+// seedCheckStates marks ACME-2's check states owed, as a write of an input of them does.
+func (r *workerAloneRig) seedCheckStates() {
+	r.exec(`insert into check_states_owed (issue_key) values ('ACME-2')`)
+}
+
+func (r *workerAloneRig) checkHNSWFreeze() {
+	r.waitFor("the worker's leased HNSW freeze pass", func() bool { return countLease(r.p, leaseRan, hnswfreeze.Lease) > 0 })
+}
+
 func (r *workerAloneRig) seedLiveSearch() {
 	// The one-shot fill must be finished, so only the live queue can write these items.
 	r.waitSQL(`select done from search_items_fill`)
@@ -2286,7 +2350,7 @@ func (r *workerAloneRig) seedUpdates(id string, texts ...string) int64 {
 	r.t.Helper()
 	var head int64
 	textversionstest.Commit(r.t, r.db, func(tx pgx.Tx) {
-		ctx := store.WithTransactionTracking(testwait.Context(r.t))
+		ctx := poolguard.WithTransactionTracking(testwait.Context(r.t))
 		head = appendDocUpdates(r.t, ctx, r.db, tx, id, texts...)
 	})
 	return head
@@ -2725,7 +2789,7 @@ func (r *workerAloneRig) checkGitHubReads() {
 }
 
 func (r *workerAloneRig) seedRedelivery() {
-	attempt := r.webhook.Record(githubapptest.Attempt{GUID: "worker-alone-redelivery", Event: "push", Payload: []byte(`{}`)},
+	attempt := r.webhook.Record(githubtest.Attempt{GUID: "worker-alone-redelivery", Event: "push", Payload: []byte(`{}`)},
 		"", 7, http.StatusServiceUnavailable, time.Now().Add(-time.Minute))
 	r.redelivery = attempt.ID
 }
@@ -2830,7 +2894,7 @@ func (r *workerAloneRig) seedDeployFanOut() {
 		check_version, check_sha256, role, commit_sha, verdict, actor, check_subject, check_program)
 		values ($1, $1, $2, 'live', 1, 'digest', 'tester', $3, 'pass', `+workerAloneActor+`, 'production', 'worker-alone')`,
 		issue.Key, issue.Artifact, strings.Repeat("5", 40))
-	if _, created, err := delivery.RecordDeploy(r.ctx, r.db.Pool, model.Deploy{
+	if _, created, err := delivery.RecordDeploy(r.ctx, r.db.Pool, displaymodel.Deploy{
 		Repo: "acme/fan-out", Program: "worker-alone", Commit: strings.Repeat("5", 40),
 		DeployedAt: time.Now().UTC(), Source: "route", RecordedBy: model.Actor{Kind: "user", ID: "alice"},
 	}); err != nil || !created {
@@ -2967,7 +3031,7 @@ func TestRoomSyncAndChangesReachRoomsOfEveryRole(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	delete(ask.Children[0].Attrs, pmdoc.BlockIDAttr)
+	ask.Children[0].Attrs.BlockID = pmdoc.Attr[string]{}
 	before := storedHead(t, pair, artifact)
 	if err := rewriteDocument(editorA, func(tree *pmdoc.Node) error {
 		tree.Children = append(tree.Children, ask.Children...)
@@ -3048,7 +3112,7 @@ func peerHasUnstampedAsk(peer *docstest.Peer, question string) bool {
 		if node.Type != "ask" {
 			return true
 		}
-		if id, _ := node.Attrs[pmdoc.BlockIDAttr].(string); id != "" {
+		if node.ID() != "" {
 			return true
 		}
 		var text strings.Builder
@@ -3278,14 +3342,13 @@ func TestTheDeliveryResumeHoldsNoOtherSweepAndEndsWithinItsBound(t *testing.T) {
 		t.Fatalf("planted %d deliveries, want %d: %v", len(ids), total, err)
 	}
 	backDatePendingAttempts(t, pair.database)
-	first := held.next(t, 15*time.Second, "the first delivery-resume send from C or D")
+	first := held.next(t, "the first delivery-resume send from C or D")
 	// Wait for a distinct send from each delivery worker (api's broadcastDeliveryWorkers).
 	// A worker frozen after dequeue but before sending could otherwise send after SIGCONT.
 	const deliveryWorkers = 4
 	sendsAtCutoff := map[string]bool{first.subject: true}
-	allSendsBy := time.Now().Add(15 * time.Second)
 	for len(sendsAtCutoff) < deliveryWorkers {
-		send := held.next(t, time.Until(allSendsBy), "one stalled send per delivery worker")
+		send := held.next(t, "one stalled send per delivery worker")
 		sendsAtCutoff[send.subject] = true
 	}
 

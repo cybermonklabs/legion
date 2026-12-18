@@ -23,15 +23,16 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/legionfacts"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/redeliver"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
 	"github.com/sjawhar/envoy/internal/dispatch/startup"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/pglisten"
@@ -54,23 +55,26 @@ type startupState struct {
 	declaredCallers []string
 
 	natsClient     *bus.Client
+	presence       *streamPresence
 	agentStream    agentstream.Source
 	agentPublisher api.AgentPublisher
 
-	database       *store.Store
-	renamePairs    []store.RepoRename
-	renamesErr     error
-	renames        refs.Renames
-	mergeWindow    []string
-	attributor     *delivery.Attributor
-	webDistDir     string
-	dashboardBuild dashboard.Published
-	fileStore      files.Store
+	database           *store.Store
+	mergeWindow        []string
+	approvalCheck      mergewindow.ApprovalCheck
+	mergeableReadSince time.Time
+	attributor         *delivery.Attributor
+	webDistDir         string
+	dashboardBuild     dashboard.Published
+	fileStore          files.Store
+	// searchIndexesInBackground is that openDatabase left the search indexes to the background
+	// task, which startStoreLoops starts (buildSearchIndexesAtBoot).
+	searchIndexesInBackground bool
 
 	signIn          *oidc.CodeFlow
-	people          *store.PgPeopleStore
+	people          *peoplestore.PgPeopleStore
 	signingKey      auth.SigningKeys
-	sessions        *store.PgSessionStore
+	sessions        *peoplestore.PgSessionStore
 	requestIdentity identity.Identity
 	broker          *events.Broker
 	documentService *docs.Service
@@ -83,7 +87,9 @@ type startupState struct {
 	answersLatency  *sessionanswers.Latency
 	built           routes.AppContextOptions
 	met             *metrics.Registry
-	shares          *accesslog.Shares
+	// shares is the process's ledger of each caller's database time (accesslog.Shares), which
+	// configureRuntime makes and prepareServer's share loop runs.
+	shares *accesslog.Shares
 
 	appCtx *routes.AppContext
 
@@ -95,17 +101,22 @@ type startupState struct {
 	wakes       startupWakes
 	registered  atomic.Pointer[processes.Registration]
 
-	recordGitHubRead githubreads.Recorder
-	gitHubReadCopy   *githubreads.Copy
-	sweeper          *redeliver.Sweeper
-	ciInstance       *registeredInstance
-	reconciler       *cireconcile.Reconciler
-	reconcile        *delivery.Reconcile
+	recordGitHubRead    githubreads.Recorder
+	gitHubReadCopy      *githubreads.Copy
+	sweeper             *redeliver.Sweeper
+	ciReconcileInterval time.Duration
+	ciInstance          *registeredInstance
+	reconciler          *cireconcile.Reconciler
+	windowRecords       delivery.CIRecords
+	reconcile           *delivery.Reconcile
 
-	waitIntakes      func()
-	waitFill         func()
-	waitCounts       func()
-	waitShares       func()
+	waitIntakes func()
+	waitFill    func()
+	waitCounts  func()
+	waitShares  func()
+	// waitCancel waits for the merge-group cancel's worker to stop (startGitHubLoops); only a
+	// cancelled ctx stops it.
+	waitCancel       func()
 	exitAfterIntakes func()
 	announcer        *startup.Announcer
 	background       api.Background
@@ -117,12 +128,14 @@ type startupState struct {
 
 type startupWakes struct {
 	embeddings, settings, legionSettings, gitHubReads <-chan struct{}
-	excerpts, editNotices, events                     <-chan struct{}
+	gitHubAuthority                                   <-chan struct{}
+	excerpts, editNotices, events, checkStates        <-chan struct{}
 	factsEvents, factsState, factsChanges             <-chan struct{}
 	factsWorkflow                                     *legionfacts.WorkflowSignals
 	schema                                            <-chan struct{}
 	windowRefresh                                     <-chan struct{}
 	mergeWindow                                       []<-chan struct{}
+	mergeGroupCancel                                  <-chan struct{}
 	deployFanOut                                      <-chan struct{}
 	textVersionsEvents, textVersionsReleased          <-chan struct{}
 }

@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
 // planBatchNodes is how many nodes the node write under test carries, and planBatchRoles how many
@@ -62,6 +63,17 @@ func TestTheNodeWritesAppendProbesEachNodeOfItsBatchOnce(t *testing.T) {
 	ctx := context.Background()
 	database := storetest.Open(t)
 	pool := database.Pool
+	// The statistics the plans are read over are the analyze's alone. The template leaves more dead
+	// rows in graph_nodes than autovacuum's vacuum threshold, and each explain below rolls its batch
+	// back into more. A vacuum that ran while a pass's node write had the table grown would record
+	// every page with the live rows alone, too few rows a page for the generic plan to probe
+	// graph_nodes by key rather than scan it once. So autovacuum is off on both tables of this test's
+	// own database before they are analyzed.
+	for _, table := range []string{"graph_nodes", "graph_tuples"} {
+		if _, err := pool.Exec(ctx, `alter table `+table+` set (autovacuum_enabled = false)`); err != nil {
+			t.Fatalf("turn autovacuum off on %s: %v", table, err)
+		}
+	}
 	analyzeNearEmpty(t, ctx, pool)
 	keys := explaintest.NewIndexKeys(pool)
 
@@ -192,7 +204,7 @@ func TestTheClaimArmsProbeEachClaimOfTheirBatchOnce(t *testing.T) {
 // writes anything: the statistics a production store holds of rows a batch has not reached yet.
 func analyzeNearEmpty(t *testing.T, ctx context.Context, pool *store.Pool) {
 	t.Helper()
-	if _, err := pool.Exec(ctx, `analyze graph_nodes, graph_tuples`); err != nil {
+	if err := testdb.ExecSetupMaintenance(ctx, pool, `analyze graph_nodes, graph_tuples`); err != nil {
 		t.Fatalf("analyze the store's tables: %v", err)
 	}
 }

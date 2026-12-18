@@ -1,7 +1,5 @@
 package tables
 
-//ci:reads .dispatch/architecture/** TestEachModuleOfTheOrderHasOneNote reads the architecture notes under -dispatch-root, their front matter's keys among them.
-
 import (
 	"maps"
 	"os"
@@ -14,15 +12,15 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-// The 23 module notes of the module order, and the existing notes that the modules took under them,
+// The 24 module notes of the module order, and the existing notes that the modules took under them,
 // each with the module note that is its parent.
 var (
 	moduleNoteIDs = []string{
 		"dispatch-agents", "dispatch-api", "dispatch-app", "dispatch-architecture", "dispatch-asks", "dispatch-checks",
 		"dispatch-deploys", "dispatch-documents", "dispatch-github", "dispatch-going", "dispatch-graph",
-		"dispatch-identity", "dispatch-issues", "dispatch-legion", "dispatch-lib", "dispatch-loadtest", "dispatch-model",
-		"dispatch-platform", "dispatch-posts", "dispatch-priorities", "dispatch-projects", "dispatch-search",
-		"dispatch-usecases",
+		"dispatch-identity", "dispatch-issues", "dispatch-legion", "dispatch-lib", "dispatch-live", "dispatch-loadtest",
+		"dispatch-model", "dispatch-platform", "dispatch-posts", "dispatch-priorities", "dispatch-projects",
+		"dispatch-search", "dispatch-usecases",
 	}
 	notesUnderModules = map[string]string{
 		"dispatch-auth": "dispatch-identity", "dispatch-delivery": "dispatch-deploys", "dispatch-docs": "dispatch-documents",
@@ -34,7 +32,8 @@ var (
 )
 
 func TestEachModuleOfTheOrderHasOneNote(t *testing.T) {
-	repo := os.DirFS(*dispatchRoot)
+	root := repositoryRoot(t)
+	repo := os.DirFS(root)
 	model, err := readArchitectureNotes(repo)
 	if err != nil {
 		t.Fatal(err)
@@ -51,7 +50,7 @@ func TestEachModuleOfTheOrderHasOneNote(t *testing.T) {
 		case note.Parent != "dispatch-server":
 			problems = append(problems, id+".md has the parent "+note.Parent+", not dispatch-server")
 		default:
-			data, err := os.ReadFile(filepath.Join(*dispatchRoot, ArchitectureDir, id+".md"))
+			data, err := os.ReadFile(filepath.Join(root, ArchitectureDir, id+".md"))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -59,9 +58,6 @@ func TestEachModuleOfTheOrderHasOneNote(t *testing.T) {
 				if !slices.Contains([]string{"title", "parent", "depends_on", "paths"}, key) {
 					problems = append(problems, id+".md sets the key "+key+"; a module note uses only title, parent, depends_on and paths")
 				}
-			}
-			if strings.TrimSpace(note.Prose) != "" {
-				problems = append(problems, id+".md has a body; a module note has front matter only")
 			}
 		}
 	}
@@ -76,6 +72,22 @@ func TestEachModuleOfTheOrderHasOneNote(t *testing.T) {
 			problems = append(problems, id+".md is absent")
 		case note.Parent != notesUnderModules[id]:
 			problems = append(problems, id+".md has the parent "+note.Parent+", not "+notesUnderModules[id])
+		}
+	}
+	if len(problems) > 0 {
+		t.Errorf("%d problems:\n%s", len(problems), strings.Join(problems, "\n"))
+	}
+}
+
+func TestEveryNoteHoldsOnlyItsFrontMatter(t *testing.T) {
+	model, err := readArchitectureNotes(os.DirFS(repositoryRoot(t)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var problems []string
+	for _, note := range model.Components {
+		if strings.TrimSpace(note.Prose) != "" {
+			problems = append(problems, note.ID+".md has a body; a note has front matter only")
 		}
 	}
 	if len(problems) > 0 {

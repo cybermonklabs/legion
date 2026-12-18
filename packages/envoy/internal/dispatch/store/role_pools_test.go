@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/url"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -18,7 +19,7 @@ import (
 func TestEveryPoolOfThePoolTypeHasARoleRow(t *testing.T) {
 	t.Parallel()
 	poolType := reflect.TypeFor[*pgxpool.Pool]()
-	var wantFields = map[string]int{"registry": 1}
+	var wantFields = map[string]int{"registry": 1, "hnswFreeze": 1}
 	for field := range reflect.TypeFor[Pool]().Fields() {
 		if field.Type == poolType {
 			wantFields[field.Name] = 1
@@ -49,8 +50,8 @@ func TestEveryPoolOfThePoolTypeHasARoleRow(t *testing.T) {
 		"lease":             "DISPATCH_POOL_SIZE_LEASES",
 	}
 	rows := PoolTable()
-	if len(rows) != 15 {
-		t.Errorf("pool inventory has %d rows, want 15", len(rows))
+	if len(rows) != 16 {
+		t.Errorf("pool inventory has %d rows, want 16", len(rows))
 	}
 	seen := make(map[string]bool)
 	for _, row := range rows {
@@ -94,11 +95,11 @@ func TestConnectionsForEachRoleSetCountsEachPoolOnce(t *testing.T) {
 	}{
 		{roles.Of(roles.API), 89, 3},
 		{roles.Of(roles.Rooms), 83, 1},
-		{roles.Of(roles.Worker), 121, 32},
+		{roles.Of(roles.Worker), 125, 35},
 		{roles.Of(roles.API, roles.Rooms), 89, 3},
-		{roles.Of(roles.API, roles.Worker), 125, 34},
-		{roles.Of(roles.Rooms, roles.Worker), 121, 32},
-		{roles.All, 125, 34},
+		{roles.Of(roles.API, roles.Worker), 129, 37},
+		{roles.Of(roles.Rooms, roles.Worker), 125, 35},
+		{roles.All, 129, 37},
 	} {
 		t.Run(tc.set.String(), func(t *testing.T) {
 			if got := LeaseCallersFor(tc.set); got != tc.leaseCallers {
@@ -151,13 +152,56 @@ func TestConnectionsForAllIsConnectionsPerProcess(t *testing.T) {
 	if got := LeaseCallersFor(roles.All); got != LeasePoolSize {
 		t.Errorf("all roles declare %d lease callers, but LeasePoolSize is %d", got, LeasePoolSize)
 	}
+	if got := (PoolSizes{}).effective(roles.All).limits(); got != productionPoolSizes {
+		t.Errorf("all roles open their pools at %+v by default, but a test budget scales from %+v", got, productionPoolSizes)
+	}
+}
+
+// A test budget holds each pool of a role set to the lesser of its scaled size and the size its
+// roles and settings give: it lowers a pool, never raises one, opens no pool the roles do not
+// open, and leaves the fixed rows as they are.
+func TestATestBudgetHoldsEachPoolOfARoleSetToTheLesserSize(t *testing.T) {
+	t.Parallel()
+	scaled, err := ScaledPoolSizes(MinBudget() + 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ceiling := scaled.fields()
+	for _, tc := range []struct {
+		set   roles.Set
+		sizes PoolSizes
+	}{
+		{roles.All, PoolSizes{}},
+		{roles.Of(roles.Rooms), PoolSizes{}},
+		{roles.Of(roles.Worker), PoolSizes{Shared: new(2), Leases: new(40)}},
+		{roles.Of(roles.API), PoolSizes{Rooms: new(1)}},
+	} {
+		t.Run(tc.set.String(), func(t *testing.T) {
+			full := tc.sizes.effective(tc.set)
+			held := full.within(scaled)
+			limits := held.limits()
+			got := limits.fields()
+			for i, kind := range limitKinds {
+				want := min(full[kind], int(*ceiling[i]))
+				if held[kind] != want || int(*got[i]) != want {
+					t.Errorf("%s: held at %d (Sizes %d), want the lesser of %d and the budget's %d",
+						poolTable[kind].Name, held[kind], *got[i], full[kind], *ceiling[i])
+				}
+			}
+			for kind := range poolKindCount {
+				if !slices.Contains(limitKinds[:], kind) && held[kind] != full[kind] {
+					t.Errorf("%s: a budget changed a fixed row from %d to %d", poolTable[kind].Name, full[kind], held[kind])
+				}
+			}
+		})
+	}
 }
 
 func TestEachPoolOpensAtTheSizeItsSettingGives(t *testing.T) {
 	t.Parallel()
 	sizes := PoolSizes{
 		Shared: new(12), Rooms: new(2), RoomAppends: new(3), Compaction: new(3),
-		EventHorizon: new(3), Outbox: new(3), TextTrees: new(3), Leases: new(35),
+		EventHorizon: new(3), Outbox: new(3), TextTrees: new(3), Leases: new(38),
 	}
 	p := openRolePoolStore(t, testDatabaseURL(t), WithPoolSizes(sizes)).Pool
 	for _, pc := range roleTestPools(p) {
@@ -191,8 +235,8 @@ func TestAPoolSizeBelowItsFloorOrForAPoolTheRolesDoNotOpenIsRefused(t *testing.T
 		{horizonPool, roles.All, 1},
 		{outboxPool, roles.All, 2},
 		{textTreesPool, roles.All, 1},
-		{leasesPool, roles.All, 34},
-		{leasesPool, roles.Of(roles.Worker), 32},
+		{leasesPool, roles.All, 37},
+		{leasesPool, roles.Of(roles.Worker), 35},
 		{leasesPool, roles.Of(roles.API), 3},
 	} {
 		row := poolTable[tc.kind]

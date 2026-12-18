@@ -24,6 +24,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -74,7 +76,7 @@ func holdRelayReads(t *testing.T, relay *eventStreamRelay) *relayReads {
 			reads.mu.Unlock()
 		}
 	}
-	t.Cleanup(reads.release)
+	testcleanup.Add(t, reads.release)
 	return reads
 }
 
@@ -327,7 +329,7 @@ func TestALiveSubscriptionIsSentAnEventWhileTransactionsThatWriteNoEventAreOpen(
 }
 
 // TestAnEventsSubscriptionOnARelayStillOnAReplacedLogWaitsForItsReset: after the log is reset
-// (e2e/seed.ts deletes its rows and restarts its ids between browser scenarios) the relay keeps the
+// (e2e/reset.ts deletes its rows and restarts its ids between browser scenarios) the relay keeps the
 // old log's cursor until its reset check has run, on the next read a notification or a subscriber
 // wakes, so a
 // subscription can take its relay subscription in between, on a published cursor above the new
@@ -543,7 +545,7 @@ func countEventsRead(t *testing.T, database *store.Store, project string) func()
 	if err != nil {
 		t.Fatalf("open the connection that counts the reads of events: %v", err)
 	}
-	t.Cleanup(func() { _ = conn.Close(context.Background()) })
+	testcleanup.Add(t, func() { _ = conn.Close(context.Background()) })
 	testwait.Until(t, fmt.Sprintf("the %s project's search term statistics to be refreshed (its search_term_totals row)", project), func() (bool, bool) {
 		var refreshed bool
 		if err := conn.QueryRow(t.Context(), `select exists (select 1 from search_term_totals where project_key = $1)`, project).Scan(&refreshed); err != nil {
@@ -680,7 +682,7 @@ func TestTheRelaysFirstStartDoesNotReadTheWholeEventLog(t *testing.T) {
 	`, logSize); err != nil {
 		t.Fatalf("fill the event log: %v", err)
 	}
-	if _, err := rig.database.Pool.Exec(t.Context(), `analyze events`); err != nil {
+	if err := testdb.ExecSetupMaintenance(t.Context(), rig.database.Pool, `analyze events`); err != nil {
 		t.Fatalf("analyze events: %v", err)
 	}
 	// The server's one read at boot is its boot mark's, which closes bootMark once it has run; the
@@ -731,7 +733,7 @@ func TestTheRelaysFirstStartDoesNotReadTheWholeEventLogWhileAWriterFromBeforeBoo
 	`, logSize); err != nil {
 		t.Fatalf("fill the event log: %v", err)
 	}
-	if _, err := rig.database.Pool.Exec(t.Context(), `analyze events`); err != nil {
+	if err := testdb.ExecSetupMaintenance(t.Context(), rig.database.Pool, `analyze events`); err != nil {
 		t.Fatalf("analyze events: %v", err)
 	}
 	readSince := countEventsRead(t, rig.database, "TEST")
@@ -868,7 +870,7 @@ func holdEventInsert(t *testing.T, database *store.Store) (id int64, release fun
 			}
 		})
 	}
-	t.Cleanup(func() { _ = tx.Rollback(context.Background()) })
+	testcleanup.Add(t, func() { _ = tx.Rollback(context.Background()) })
 	return id, release
 }
 
@@ -891,7 +893,7 @@ func TestTheRelaysFirstStartReadsAboveThePersistedHorizonWhileAnEventInsertFromB
 	`, logSize); err != nil {
 		t.Fatalf("fill the event log: %v", err)
 	}
-	if _, err := database.Pool.Exec(t.Context(), `analyze events`); err != nil {
+	if err := testdb.ExecSetupMaintenance(t.Context(), database.Pool, `analyze events`); err != nil {
 		t.Fatalf("analyze events: %v", err)
 	}
 	// The process before proves and persists a horizon past the fill, as its relay or hub does. An
@@ -906,7 +908,7 @@ func TestTheRelaysFirstStartReadsAboveThePersistedHorizonWhileAnEventInsertFromB
 	readSince := countEventsRead(t, database, "TEST")
 	handler, relay := secondProcess(t, database)
 	server := httptest.NewServer(handler)
-	t.Cleanup(server.Close)
+	testcleanup.Add(t, server.Close)
 	client := openLiveSocketAt(t, gws.DefaultDialer, "ws"+strings.TrimPrefix(server.URL, "http")+"/ws/live", withBearer("agent-token")).servedBy(database).read()
 	sendEventsSubscribe(t, client, "events", nil)
 	awaitRelayStart(t, relay)
@@ -918,7 +920,7 @@ func TestTheRelaysFirstStartReadsAboveThePersistedHorizonWhileAnEventInsertFromB
 	expectEventsInOrder(t, client, "events", open, committed)
 	_ = client.conn.Close()
 	server.Close()
-	waitReturned(t, "every goroutine of the second process's relay to return after the socket closed", &relay.running)
+	testwait.Returns(t, "every goroutine of the second process's relay to return after the socket closed", relay.running.Wait)
 	if read := readSince(); read > logSize/10 {
 		t.Fatalf("the relay's first start read %d rows of events on a log of %d events while an event insert from before boot was open, want at most %d: it read the whole log, not above the persisted horizon", read, logSize, logSize/10)
 	}

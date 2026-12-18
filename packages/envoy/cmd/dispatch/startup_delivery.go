@@ -86,7 +86,10 @@ func (state *startupState) startDelivery() (waitIntakes func()) {
 		}
 		stopIntakes := func() {}
 		if runner.allows(jobDeliveryIntakes) {
-			stop, err := delivery.StartIntakes(ctx, connectIntake, database.Pool, leases.deliveryIntakes, appCtx.GitHub(), broker, settingsWake, appCtx.Architecture(), attributor, boot.MergeWindowRepos)
+			// The intake records each merge group event of a repository DISPATCH_MERGE_GROUP_CANCELS
+			// lists, apart from the merge window's list, before it acknowledges the message, for the
+			// merge-group cancel (mergecancel.RecordEvent).
+			stop, err := delivery.StartIntakes(ctx, connectIntake, database.Pool, leases.deliveryIntakes, appCtx.GitHub(), broker, settingsWake, appCtx.Architecture(), attributor, boot.MergeWindowRepos, boot.MergeGroupCancels)
 			if err != nil {
 				slog.Error("dispatch delivery: connect NATS", "error", err)
 				os.Exit(1)
@@ -105,7 +108,8 @@ func (state *startupState) startDelivery() (waitIntakes func()) {
 		// may hold their durables already.
 		stopLegionIntake := func() {}
 		if runner.allows(jobLegionIntake) {
-			stop, err := legion.StartIntake(ctx, connectIntake, database.Pool, leases.legionIntake, legionSettingsWake)
+			readers := legion.StateReaders{TokenDir: boot.LegionStateTokenDir, URLs: boot.LegionStateTokenURLs}
+			stop, err := legion.StartIntake(ctx, connectIntake, database.Pool, leases.legionIntake, legionSettingsWake, readers)
 			if err != nil {
 				slog.Error("dispatch: connect the Legion state intake to NATS", "error", err)
 				cancel()

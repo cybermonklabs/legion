@@ -15,6 +15,7 @@ import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { until } from "@legion/test-fixtures/wait";
 import { ErrorCode, NatsError } from "nats";
 import { z } from "zod";
+import { replayAnswer } from "../test/agent-stream-harness";
 import type { EnvoyModule } from "../test/envoy-module";
 import {
   configDirectory,
@@ -821,26 +822,11 @@ describe("envoy OMP extension", () => {
     })
   );
 
-  /** The frames a viewer that attaches to `session` is replayed, in the order the answer gives
-   *  them. */
-  const replayFrames = async (session: string, inbox: string) => {
-    const control = natsState.controls.get(`agentstream.${session}.control`);
-    expect(control?.active()).toBe(true);
-    control?.push(JSON.stringify({ type: "watch", v: 1 }));
-    control?.push(JSON.stringify({ type: "replay", v: 1 }), inbox);
-    const answered = () => natsState.published.filter((each) => each.subject === inbox);
-    await until(
-      `the replay answer on ${inbox}`,
-      rowProbe(() => answered().length > 0)
-    );
-    const answer = answered().at(-1);
-    return z
-      .object({ frames: z.array(z.record(z.string(), z.unknown())) })
-      .parse(JSON.parse(new TextDecoder().decode(answer?.data))).frames;
-  };
+  const replayFrames = async (session: string, inbox: string) =>
+    (await replayAnswer(session, inbox)).frames;
 
   /** What a viewer that attaches to `session` is replayed of its conversation: each message's id,
-   *  role and Dispatch message, and each tool result's call, in the order the answer gives them. */
+   *  role and Dispatch message, each event's visible parts, and each tool result's call, in order. */
   const viewerReplay = async (session: string, inbox: string) =>
     (await replayFrames(session, inbox)).flatMap((frame) => {
       if (frame.kind === "tool-result") {
@@ -848,9 +834,15 @@ describe("envoy OMP extension", () => {
       }
       if (frame.kind !== "message") return [];
       const message = z
-        .object({ dispatchMessageId: z.string().optional(), id: z.string(), role: z.string() })
+        .object({
+          dispatchMessageId: z.string().optional(),
+          id: z.string(),
+          parts: z.array(z.unknown()),
+          role: z.string(),
+        })
         .parse(frame.message);
-      return [{ dispatchMessageId: message.dispatchMessageId, id: message.id, role: message.role }];
+      const { dispatchMessageId, id, parts, role } = message;
+      return [{ dispatchMessageId, id, role, ...(id.startsWith("e:") && { parts }) }];
     });
 
   /** A session's transcript as Oh My Pi's `getBranch` lists it: a person's Send the session took
@@ -950,6 +942,15 @@ describe("envoy OMP extension", () => {
     { dispatchMessageId: undefined, id: "a20", role: "assistant" },
     { call: "call-1" },
     { dispatchMessageId: undefined, id: "c40:card-1", role: "user" },
+    {
+      dispatchMessageId: undefined,
+      id: "e:omp:e6",
+      parts: [
+        { text: "Envoy notice:", type: "text" },
+        { text: "A card the session kept out of sight.", type: "text" },
+      ],
+      role: "user",
+    },
     { dispatchMessageId: undefined, id: "u50:other-input", role: "user" },
     { dispatchMessageId: undefined, id: "a60", role: "assistant" },
   ];

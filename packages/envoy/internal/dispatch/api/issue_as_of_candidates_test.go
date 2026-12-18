@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/explaintest"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
 // issueRowAtCutSelect is issueRowStatementAtCut's text with progress as the lateral that counts
@@ -578,9 +579,16 @@ func (b cutBulk) write(t *testing.T, database *store.Store, template cutBulkTemp
 	key := `'` + b.project + `-' || n`
 	series := fmt.Sprintf(` from generate_series(%d, %d) n`, b.first, b.first+b.count-1)
 	newest := b.states[len(b.states)-1]
-	statements := []bulkStatement{{`insert into issues (key, project_key, number, title, parent_key, created_by, labels, rank, created_at, updated_at, last_seq)
+	// The two deferred insert triggers would recompute issue_resolved and priority_members at commit
+	// one issue a call, thousands of calls a bulk; each recompute runs once instead, last, over the
+	// keys the triggers would have passed it, and writes the rows they would have written.
+	statements := []bulkStatement{
+		{`alter table issues disable trigger issues_issue_resolved_insert, disable trigger issues_priority_members_insert`, nil},
+		{`insert into issues (key, project_key, number, title, parent_key, created_by, labels, rank, created_at, updated_at, last_seq)
 		select ` + key + `, '` + b.project + `', n, ` + b.title + `, ` + newest.parent + `, $1::jsonb, '{}', lpad(n::text, 12, '0'), ` +
-		b.states[0].at + `, ` + newest.at + `, ` + fmt.Sprint(len(b.states)) + series, []any{template.actor}}}
+			b.states[0].at + `, ` + newest.at + `, ` + fmt.Sprint(len(b.states)) + series, []any{template.actor}},
+		{`alter table issues enable trigger issues_issue_resolved_insert, enable trigger issues_priority_members_insert`, nil},
+	}
 	for index, state := range b.states {
 		kind := "issue.updated"
 		if index == 0 {
@@ -593,7 +601,9 @@ func (b cutBulk) write(t *testing.T, database *store.Store, template cutBulkTemp
 	}
 	statements = append(statements, bulkStatement{`insert into issue_links (issue_key, kind, target_key, created_at)
 		select ` + key + `, 'blocked_by', target, ` + newest.at + series + `
-		cross join lateral unnest(` + newest.blocked + `) target`, nil})
+		cross join lateral unnest(` + newest.blocked + `) target`, nil},
+		bulkStatement{`select issue_resolved_recompute(array(select ` + key + series + `), false),
+			priority_members_recompute(array(select ` + key + series + ` where ` + newest.parent + ` is not null), null, true)`, nil})
 	for _, statement := range statements {
 		if _, err := tx.Exec(ctx, statement.text, statement.arguments...); err != nil {
 			t.Fatalf("write %d issues of %s from %d: %v\n%s", b.count, b.project, b.first, err, statement.text)
@@ -834,7 +844,7 @@ func writeBoundedWorld(t *testing.T, handler http.Handler, database *store.Store
 // reads every page).
 func (r *boundedRig) settleTables() {
 	r.t.Helper()
-	if _, err := r.database.Pool.Exec(r.t.Context(), `vacuum (analyze, disable_page_skipping) issues, events, issue_links`); err != nil {
+	if err := testdb.ExecSetupMaintenance(r.t.Context(), r.database.Pool, `vacuum (analyze, disable_page_skipping) issues, events, issue_links`); err != nil {
 		r.t.Fatalf("vacuum and analyze the tables the bulk writes: %v", err)
 	}
 }

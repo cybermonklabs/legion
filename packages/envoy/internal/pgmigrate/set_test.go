@@ -14,7 +14,8 @@ import (
 func file(sql string) *fstest.MapFile { return &fstest.MapFile{Data: []byte(sql)} }
 
 // The runners apply what Load returns in the order it returns it, so the order is the versions'
-// even where the file names sort otherwise, and a rollback script is never among them.
+// even where the file names sort otherwise, and a rollback script is never among them: it is read
+// onto its forward migration (TestLoadGivesEachDownFileWithItsForwardMigration).
 func TestLoadReturnsForwardMigrationsInVersionOrder(t *testing.T) {
 	t.Parallel()
 	set := fstest.MapFS{
@@ -28,7 +29,7 @@ func TestLoadReturnsForwardMigrationsInVersionOrder(t *testing.T) {
 		t.Fatalf("Load: %v", err)
 	}
 	want := []Migration{
-		{Version: 2, Name: "0002_second.up.sql", SQL: "select 2", Checksum: sha256Hex("select 2")},
+		{Version: 2, Name: "0002_second.up.sql", SQL: "select 2", Checksum: sha256Hex("select 2"), Down: "select -2", DownName: "0002_second.down.sql"},
 		{Version: 9, Name: "9_ninth.up.sql", SQL: "select 9", Checksum: sha256Hex("select 9")},
 		{Version: 10, Name: "0010_tenth.up.sql", SQL: "select 10", Checksum: sha256Hex("select 10")},
 	}
@@ -147,7 +148,7 @@ func TestLoadRefusesASetARunnerWouldApplyOtherThanAsWritten(t *testing.T) {
 		{
 			name: "a forward migration missing .up",
 			set:  fstest.MapFS{"migrations/0054_forgot_up.sql": file("select 54")},
-			want: []string{"0054_forgot_up.sql is not named <version>_<name>.up.sql, <version>_<name>.down.sql or <version>_<name>.census.sql, so no runner would apply it"},
+			want: []string{"0054_forgot_up.sql is not named <version>_<name>.up.sql or <version>_<name>.down.sql, so no runner would apply it"},
 		},
 		{
 			name: "a file that is not SQL",
@@ -174,6 +175,17 @@ func TestLoadRefusesASetARunnerWouldApplyOtherThanAsWritten(t *testing.T) {
 				name: "migrations/0002_broken.up.sql",
 			},
 			want: []string{"read migration 0002_broken.up.sql: input/output error"},
+		},
+		{
+			name: "a rollback script that cannot be read",
+			set: unreadable{
+				MapFS: fstest.MapFS{
+					"migrations/0001_first.up.sql":   file("select 1"),
+					"migrations/0001_first.down.sql": file("select -1"),
+				},
+				name: "migrations/0001_first.down.sql",
+			},
+			want: []string{"read rollback script 0001_first.down.sql: input/output error"},
 		},
 		{
 			name: "every problem at once",
@@ -282,202 +294,79 @@ func TestLoadCollisionRemedyMatchesTheSet(t *testing.T) {
 	}
 }
 
-// A census file beside its migration is read onto that migration, and a migration without one
-// carries none.
-func TestLoadReadsACensusBesideItsMigration(t *testing.T) {
+// Each rollback script is read onto its forward migration, its text and its file name, and is
+// never a migration of its own; a migration without one carries none; and a script with no
+// forward migration of its stem is still refused. The store's down-file test applies each script
+// Load gives, and is held to the directory's *.down.sql files, so a script Load did not give
+// fails that test rather than going untested.
+func TestLoadGivesEachDownFileWithItsForwardMigration(t *testing.T) {
 	t.Parallel()
 	set := fstest.MapFS{
-		"migrations/0001_first.up.sql":     {Data: []byte("create table a (id integer)")},
-		"migrations/0001_first.census.sql": {Data: []byte("-- rows the check would refuse\nselect count(*) from a where id < 0")},
-		"migrations/0002_second.up.sql":    {Data: []byte("create table b (id integer)")},
+		"migrations/0001_first.up.sql":   file("create table a (id integer)"),
+		"migrations/0001_first.down.sql": file("drop table a"),
+		"migrations/0002_second.up.sql":  file("create table b (id integer)"),
+		"migrations/0003_third.down.sql": file("drop table c"),
+		"migrations/0003_third.up.sql":   file("create table c (id integer)"),
 	}
 	migrations, err := Load(set, "migrations")
 	if err != nil {
 		t.Fatalf("Load: %v", err)
 	}
-	if migrations[0].CensusName != "0001_first.census.sql" || !strings.Contains(migrations[0].Census, "select count(*) from a") {
-		t.Errorf("migration 1 census = %q (%q), want the file's text", migrations[0].CensusName, migrations[0].Census)
+	var names []string
+	for _, migration := range migrations {
+		names = append(names, migration.Name)
 	}
-	if migrations[1].Census != "" || migrations[1].CensusName != "" {
-		t.Errorf("migration 2 declares no census, got %q", migrations[1].CensusName)
+	if want := []string{"0001_first.up.sql", "0002_second.up.sql", "0003_third.up.sql"}; !reflect.DeepEqual(names, want) {
+		t.Fatalf("Load returned the migrations %q, want %q: a rollback script is no migration of its own", names, want)
+	}
+	for _, row := range []struct {
+		at             int
+		down, downName string
+	}{
+		{0, "drop table a", "0001_first.down.sql"},
+		{1, "", ""},
+		// Listed before its forward migration, as a directory can list them.
+		{2, "drop table c", "0003_third.down.sql"},
+	} {
+		migration := migrations[row.at]
+		if migration.Down != row.down || migration.DownName != row.downName {
+			t.Errorf("%s carries the rollback script %q (%q), want %q (%q)", migration.Name, migration.DownName, migration.Down, row.downName, row.down)
+		}
+	}
+
+	set["migrations/0004_orphan.down.sql"] = file("drop table d")
+	got, err := Load(set, "migrations")
+	if want := "rollback script 0004_orphan.down.sql has no forward migration 0004_orphan.up.sql"; err == nil || !strings.Contains(err.Error(), want) || got != nil {
+		t.Errorf("Load of a set with a rollback script and no forward migration of its stem = %+v, %v; want no migration and an error containing %q", got, err, want)
 	}
 }
 
-// A census with no migration of its stem, one that is not one select, and one calling a function
-// a read-only transaction does not stop are each refused, naming the census file and the reason.
-// The functions are a tripwire, matched bare or quoted and in any case: the census runs as the
-// service's own role, so terminating or cancelling a backend ends the live service's sessions, a
-// sleep or an advisory lock holds the deploy and the database for nothing a count needs, and a
-// function that runs a query given as text runs whatever its literal holds. A Unicode escape,
-// which can spell any of them, is refused outright, and neither a string literal nor a comment
-// hides a call that Postgres would run.
-func TestLoadRefusesACensusWithNoMigrationOneThatIsNotASelectAndOneThatCallsAForbiddenFunction(t *testing.T) {
+// Removed census companions are refused even when a matching forward migration exists.
+func TestLoadRefusesRemovedCensusFiles(t *testing.T) {
 	t.Parallel()
-	const first = "create table a (id integer)"
-	for name, tc := range map[string]struct {
-		set  fstest.MapFS
-		want string
-	}{
-		"orphan": {
-			set: fstest.MapFS{
-				"migrations/0001_first.up.sql":      {Data: []byte(first)},
-				"migrations/0002_absent.census.sql": {Data: []byte("select 0")},
-			},
-			want: "census 0002_absent.census.sql has no forward migration 0002_absent.up.sql",
-		},
-		"not a select": {
-			set: fstest.MapFS{
-				"migrations/0001_first.up.sql":     {Data: []byte(first)},
-				"migrations/0001_first.census.sql": {Data: []byte("delete from a")},
-			},
-			want: "census 0001_first.census.sql: a census is one select answering one integer; the file's statement is not a select",
-		},
-		"empty": {
-			set: fstest.MapFS{
-				"migrations/0001_first.up.sql":     {Data: []byte(first)},
-				"migrations/0001_first.census.sql": {Data: []byte("-- nothing here\n")},
-			},
-			want: "census 0001_first.census.sql: a census is one select answering one integer; the file holds no statement",
-		},
-		"terminates a backend": {
-			set: fstest.MapFS{
-				"migrations/0001_first.up.sql":     {Data: []byte(first)},
-				"migrations/0001_first.census.sql": {Data: []byte("select count(*) from (select pg_terminate_backend(pid) from pg_stat_activity) t")},
-			},
-			want: "census 0001_first.census.sql: a census may not call pg_terminate_backend",
-		},
-		"cancels a backend": {
-			set: fstest.MapFS{
-				"migrations/0001_first.up.sql":     {Data: []byte(first)},
-				"migrations/0001_first.census.sql": {Data: []byte("select count(*) from (select pg_cancel_backend(pid) from pg_stat_activity) t")},
-			},
-			want: "census 0001_first.census.sql: a census may not call pg_cancel_backend",
-		},
-		"sleeps": {
-			set: fstest.MapFS{
-				"migrations/0001_first.up.sql":     {Data: []byte(first)},
-				"migrations/0001_first.census.sql": {Data: []byte("select 0 from PG_SLEEP(30)")},
-			},
-			want: "census 0001_first.census.sql: a census may not call pg_sleep",
-		},
-		"advisory lock": {
-			set: fstest.MapFS{
-				"migrations/0001_first.up.sql":     {Data: []byte(first)},
-				"migrations/0001_first.census.sql": {Data: []byte("select case when pg_advisory_lock(1) is null then 0 end")},
-			},
-			want: "census 0001_first.census.sql: a census may not call pg_advisory_",
-		},
-		"advisory lock taken without waiting": {
-			set: fstest.MapFS{
-				"migrations/0001_first.up.sql":     {Data: []byte(first)},
-				"migrations/0001_first.census.sql": {Data: []byte("select count(*) from (select pg_try_advisory_lock(1)) t")},
-			},
-			want: "census 0001_first.census.sql: a census may not call pg_try_advisory_lock",
-		},
-		"quoted name": {
-			set: fstest.MapFS{
-				"migrations/0001_first.up.sql":     {Data: []byte(first)},
-				"migrations/0001_first.census.sql": {Data: []byte(`select count(*) from (select "pg_sleep"(1)) t`)},
-			},
-			want: "census 0001_first.census.sql: a census may not call pg_sleep",
-		},
-		"Unicode-escaped identifier": {
-			set: fstest.MapFS{
-				"migrations/0001_first.up.sql":     {Data: []byte(first)},
-				"migrations/0001_first.census.sql": {Data: []byte(`select count(*) from (select U&"pg\005fadvisory_lock"(1)) t`)},
-			},
-			want: "census 0001_first.census.sql: a census may not hold a Unicode escape (U&)",
-		},
-		"Unicode-escaped string in lower case": {
-			set: fstest.MapFS{
-				"migrations/0001_first.up.sql":     {Data: []byte(first)},
-				"migrations/0001_first.census.sql": {Data: []byte(`select count(*) from a where id::text = u&'\0031'`)},
-			},
-			want: "census 0001_first.census.sql: a census may not hold a Unicode escape (U&)",
-		},
-		"a query given as text": {
-			set: fstest.MapFS{
-				"migrations/0001_first.up.sql":     {Data: []byte(first)},
-				"migrations/0001_first.census.sql": {Data: []byte("select count(*) from (select query_to_xml('select pg_sleep(1)', true, false, '')) t")},
-			},
-			want: "census 0001_first.census.sql: a census may not call query_to_xml",
-		},
-		// A -- inside a string literal starts no comment, so the call after it on the line runs.
-		"a call after a literal holding --": {
-			set: fstest.MapFS{
-				"migrations/0001_first.up.sql":     {Data: []byte(first)},
-				"migrations/0001_first.census.sql": {Data: []byte("select count(*) from (select '--' as dashes, pg_sleep(1) as nap) t")},
-			},
-			want: "census 0001_first.census.sql: a census may not call pg_sleep",
-		},
-		// A literal followed by whitespace holding a newline and another quote continues, in the
-		// first literal's escape syntax, so E'a' then '\'' is one literal ending after the
-		// escaped quote, and the call after it runs.
-		"a call after a continued E literal": {
-			set: fstest.MapFS{
-				"migrations/0001_first.up.sql":     {Data: []byte(first)},
-				"migrations/0001_first.census.sql": {Data: []byte("select count(*) from (select E'a'\n'\\'' as a, pg_sleep(1) as nap, '' as c) t")},
-			},
-			want: "census 0001_first.census.sql: a census may not call pg_sleep",
-		},
-		// Postgres 18 reads a vertical tab before the newline as the same whitespace, so the
-		// literal continues across it just as across a space.
-		"a call after an E literal continued across a vertical tab": {
-			set: fstest.MapFS{
-				"migrations/0001_first.up.sql":     {Data: []byte(first)},
-				"migrations/0001_first.census.sql": {Data: []byte("select count(*) from (select E'a'\v\n'\\'' as a, pg_sleep(1) as nap, '' as c) t")},
-			},
-			want: "census 0001_first.census.sql: a census may not call pg_sleep",
-		},
-	} {
-		t.Run(name, func(t *testing.T) {
-			migrations, err := Load(tc.set, "migrations")
-			if err == nil {
-				t.Fatalf("Load accepted the set and returned %d migrations", len(migrations))
+	for _, load := range []struct {
+		name string
+		run  func(fs.FS, string) ([]Migration, error)
+	}{{"Load", Load}, {"LoadBuilt", LoadBuilt}} {
+		t.Run(load.name, func(t *testing.T) {
+			set := fstest.MapFS{
+				"migrations/0001_first.up.sql":     file("select 1"),
+				"migrations/0001_first.census.sql": file("select 0"),
 			}
-			if migrations != nil {
-				t.Errorf("Load refused the set but returned %+v; want no migration", migrations)
-			}
-			if !strings.Contains(err.Error(), tc.want) {
-				t.Errorf("Load error = %q, want it to contain %q", err, tc.want)
+			got, err := load.run(set, "migrations")
+			if got != nil || err == nil || !strings.Contains(err.Error(), "0001_first.census.sql") ||
+				!strings.Contains(err.Error(), "pre-deploy migration census was removed") {
+				t.Fatalf("%s = %v, %v; want no migrations and a removed-census error naming the file", load.name, got, err)
 			}
 		})
 	}
 }
 
-// A forbidden name or a U& inside a comment or a string literal is not a call: comments, nested
-// ones included, and literals in each quoting Postgres reads are passed over.
-func TestLoadAcceptsACensusWhoseCommentOrStringLiteralNamesAForbiddenFunction(t *testing.T) {
-	t.Parallel()
-	set := fstest.MapFS{
-		"migrations/0001_first.up.sql": {Data: []byte("create table a (id integer, note text)")},
-		"migrations/0001_first.census.sql": {Data: []byte("-- no pg_sleep here, nor U&\"pg_sleep\"\n" +
-			"/* nor pg_terminate_backend /* nested: pg_advisory_lock */ still a comment: U&'x' */\n" +
-			"select count(*) from a where note in ('pg_sleep', 'it''s pg_cancel_backend', E'U&\\'pg_sleep\\'',\n" +
-			"  $$pg_advisory_lock(1)$$, $q$query_to_xml('select 1')$q$, N'pg_sleep', 'a'\n  'continued pg_sleep')")},
-	}
-	if _, err := Load(set, "migrations"); err != nil {
-		t.Fatalf("Load: %v", err)
-	}
-}
-
-// Postgres 18 reads a vertical tab as space, so a census whose words vertical tabs separate, one
-// leading the file included, is one select.
-func TestLoadReadsAVerticalTabInACensusAsSpace(t *testing.T) {
-	t.Parallel()
-	set := fstest.MapFS{
-		"migrations/0001_first.up.sql":     {Data: []byte("create table a (id integer)")},
-		"migrations/0001_first.census.sql": {Data: []byte("\vselect\vcount(*)\vfrom\va\v")},
-	}
-	if _, err := Load(set, "migrations"); err != nil {
-		t.Fatalf("Load: %v", err)
-	}
-}
-
 // A migration declares the statement bound its statements need on a line of its own before its
 // first statement, as a Go duration (Migration.StatementTimeout), and Load and LoadBuilt read it:
-// after the header's other comments, after a non-transactional marker, and on a line that ends in
-// a carriage return. A file that declares none, and one whose declaration stands after its first
+// after the header's other comments, after a non-transactional drop's marker (a build that
+// declares one is refused: TestABuildThatDeclaresAStatementBoundIsRefused), and on a line that
+// ends in a carriage return. A file that declares none, and one whose declaration stands after its first
 // statement, declare nothing: Postgres has read a statement by then. A value that is not a
 // positive Go duration Postgres takes whole as a statement_timeout, a comment that reads as a
 // declaration but is not written as one, and a second declaration refuse the whole set, naming
@@ -485,7 +374,7 @@ func TestLoadReadsAVerticalTabInACensusAsSpace(t *testing.T) {
 // did not write, or under none (500us would be 0, which turns the bound off).
 func TestAStatementTimeoutDeclarationIsReadAndAMalformedOneIsRefused(t *testing.T) {
 	t.Parallel()
-	const index = "create index concurrently if not exists things_kind on things (kind)"
+	const drop = "drop index concurrently if exists things_kind"
 	for name, row := range map[string]struct {
 		sql  string
 		want time.Duration
@@ -493,7 +382,7 @@ func TestAStatementTimeoutDeclarationIsReadAndAMalformedOneIsRefused(t *testing.
 		"two seconds":               {"-- pgmigrate:statement-timeout 2s\nselect pg_sleep(1)", 2 * time.Second},
 		"five minutes":              {"-- pgmigrate:statement-timeout 5m\nselect 1", 5 * time.Minute},
 		"after the header":          {"-- 0001_slow.up.sql\n--\n-- Why it is slow.\n-- pgmigrate:statement-timeout 1m30s\r\nselect 1", 90 * time.Second},
-		"after the marker":          {nonTransactionalMarker + "\n-- pgmigrate:statement-timeout 20m\n" + index, 20 * time.Minute},
+		"a drop after the marker":   {nonTransactionalMarker + "\n-- pgmigrate:statement-timeout 20m\n" + drop, 20 * time.Minute},
 		"none":                      {"-- a header\nselect 1", 0},
 		"after the first statement": {"select 1;\n-- pgmigrate:statement-timeout 2s\nselect 2", 0},
 		"inside a literal":          {"select '\n-- pgmigrate:statement-timeout 2s\n'", 0},

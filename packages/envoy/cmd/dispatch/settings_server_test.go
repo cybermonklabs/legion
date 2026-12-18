@@ -95,12 +95,6 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 	"DISPATCH_MAX_DOC_CONNECTIONS": func(t *testing.T) {
 		documentCapReachesTheService(t, "DISPATCH_MAX_DOC_CONNECTIONS", func(_, connections int) int { return connections })
 	},
-	"DISPATCH_CONNECTION_BUDGET": func(t *testing.T) {
-		connectionBudgetReachesTheBoot(t, "DISPATCH_CONNECTION_BUDGET")
-	},
-	"DISPATCH_CONNECTION_PROCESSES": func(t *testing.T) {
-		connectionBudgetReachesTheBoot(t, "DISPATCH_CONNECTION_PROCESSES")
-	},
 	"DISPATCH_SERVER_URL": func(t *testing.T) {
 		if cfg, err := envoyJSON(t, map[string]string{"DISPATCH_SERVER_URL": "https://from-the-table.example"}); err != nil || cfg.Dispatch.ServerURL != "https://from-the-table.example" {
 			t.Errorf("set: %+v, %v; want the variable over envoy.json", cfg, err)
@@ -112,8 +106,9 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 			t.Errorf("set but empty: err = %v, want a refusal naming DISPATCH_SERVER_URL", err)
 		}
 	},
-	"DISPATCH_SERVED_ORIGINS": servedOriginsReachTheirReaders,
-	"DISPATCH_FORMER_ORIGINS": formerOriginsReachTheirReaders,
+	"DISPATCH_SERVED_ORIGINS":             servedOriginsReachTheirReaders,
+	"DISPATCH_FORMER_ORIGINS":             formerOriginsReachTheirReaders,
+	"DISPATCH_CONVERSATION_FRAME_ORIGINS": conversationFrameOriginsReachTheRouter,
 	// Boot parses each entry, trimmed, as a CIDR, and the router is handed them as boot parsed
 	// them, under which it resolves every request's caller address
 	// (TestAConfiguredPeerIsReadSecondFromTheRight drives that end to end, and

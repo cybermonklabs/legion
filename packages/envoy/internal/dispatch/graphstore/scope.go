@@ -30,11 +30,11 @@ type Scope struct {
 //
 // The rows are locked in ascending (kind, id) before the update, in a statement of their own, as
 // every write of this store takes them (queueNodes): an update over an unnest takes its rows in
-// whatever order the plan reads them (lockScopeNodes). The lock and the fill are one batch of
-// their own (store.RunWrite), and the fill states each attribute it moved in the same statement
-// as its update, read off the rows the update returns, in ascending (kind, id), the order the rows
-// were locked in, so the log reads the facts in that order and no Go code runs between the update
-// and its facts. It answers the count the statement reads off those rows.
+// whatever order the plan reads them (lockScopeNodes). The lock and the fill are one batch of their
+// own (store.RunWrite), and the fill states each attribute it moved in the same statement as its
+// update, read off the rows the update returns, in ascending (kind, id), the order the rows were
+// locked in, so the log reads the facts in that order and no Go code runs between the update and
+// its facts. It answers the count the statement reads off those rows.
 func FillScopes(ctx context.Context, tx pgx.Tx, scopes []Scope) (int64, error) {
 	if len(scopes) == 0 {
 		return 0, nil

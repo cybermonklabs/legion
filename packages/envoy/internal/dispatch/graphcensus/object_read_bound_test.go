@@ -76,7 +76,7 @@ func scanObjectReadSettings(row pgx.Row, timeout *time.Duration, readOnly *bool)
 }
 
 // objectReadSettings reads objectReadSettingsSQL on q; where says where for a failure.
-func objectReadSettings(t *testing.T, q graphstore.Queryer, where string) (timeout time.Duration, readOnly bool) {
+func objectReadSettings(t *testing.T, q store.Queryer, where string) (timeout time.Duration, readOnly bool) {
 	t.Helper()
 	if err := scanObjectReadSettings(q.QueryRow(context.Background(), objectReadSettingsSQL), &timeout, &readOnly); err != nil {
 		t.Fatalf("read statement_timeout and transaction_read_only %s: %v", where, err)

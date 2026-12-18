@@ -8,9 +8,15 @@ import type { AwayDraft } from "./unsent-drafts";
 import type { DraftHomes } from "./useDraftHomes";
 
 interface SendStateProps {
+  /** An editor's failed read of the comment after Dispatch refused a save because the comment
+   *  changed, with its Retry, which reads the comment again. */
+  readonly conflictReadRefusal: ReactElement | null;
   readonly discardLabel: string | undefined;
   readonly footId: string;
   readonly keepFocusOnPress: (event: MouseEvent<HTMLElement>) => void;
+  /** An edit an older build kept whose read failed or the reader stopped, with Check again, drawn
+   *  in place of the send's refusal (`sendRefusal`) and its Discard. */
+  readonly keptCheckRefusal: ReactElement | null;
   readonly keptReplyWords: KeptReplyWords | undefined;
   readonly keptWithLine: readonly AwayDraft[];
   readonly landedElsewhere: DraftHomes["landedElsewhere"];
@@ -22,6 +28,9 @@ interface SendStateProps {
   readonly outlineReason: string | undefined;
   readonly pastedElsewhereRefusal: ReactElement | null;
   readonly quietTone: string;
+  /** An Inbox reply's read after its send: that the message is sent while the read holds Send,
+   *  or that the Inbox was not refreshed. Drawn right after the host's notice. */
+  readonly readBack: ReactNode;
   readonly sendRefusal: ReactElement | null;
   readonly uploadStatus: ReactNode;
 }
@@ -90,9 +99,11 @@ function ComposerRefusalRow({
 }
 
 export function ComposerSendState({
+  conflictReadRefusal,
   discardLabel,
   footId,
   keepFocusOnPress,
+  keptCheckRefusal,
   keptReplyWords,
   keptWithLine,
   landedElsewhere,
@@ -102,6 +113,7 @@ export function ComposerSendState({
   outlineReason,
   pastedElsewhereRefusal,
   quietTone,
+  readBack,
   sendRefusal,
   uploadStatus,
 }: SendStateProps): ReactNode {
@@ -116,6 +128,7 @@ export function ComposerSendState({
         </p>
       ))}
       {notice}
+      {readBack}
       {/* A draft kept for another target names the way back to it. The issue page supplies its
           own words for drafts kept for the issue or a statement, but not another reply. */}
       {keptWithLine.map((away) => (
@@ -134,6 +147,8 @@ export function ComposerSendState({
           {outlineReason}
         </p>
       )}
+      {conflictReadRefusal}
+      {keptCheckRefusal}
       <ComposerRefusalRow
         discardLabel={discardLabel}
         keepFocusOnPress={keepFocusOnPress}

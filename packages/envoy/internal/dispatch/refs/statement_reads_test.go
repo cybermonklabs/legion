@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/explaintest"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
 // The helpers below read one of this package's statements the way a plan test reads it: as the
@@ -25,14 +26,14 @@ type recordedStatement struct {
 	args []any
 }
 
-// statementRecorder is a Queryer that passes every statement on to the Queryer it wraps and
-// records it, in the order it was sent, so a test can run a function's own statement again for
-// its rows or its plan. A pipeline's statements are recorded one by one but for the ones that set
-// a statement's statement_timeout and give it back around it (store.QueueStatementTimeout), which
-// are no statement of the function's own to run again; the Queryer it wraps sends the pipeline,
-// as each one a test wraps - a pool, a transaction or a connection - does.
+// statementRecorder forwards each statement and records it in order, so a test can run the
+// function's own statement again for its rows or its plan. A pipeline's statements are recorded
+// one by one but for the ones that set a statement's statement_timeout and give it back around it
+// (store.QueueStatementTimeout), which are no statement of the function's own to run again; the
+// Queryer it wraps sends the pipeline, as each one a test wraps - a pool, a transaction or a
+// connection - does.
 type statementRecorder struct {
-	Queryer
+	store.Queryer
 	statements []recordedStatement
 }
 
@@ -160,7 +161,7 @@ func loadFixture(t testing.TB, pool *store.Pool, tables []copyTable, rows map[st
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatalf("commit the fixture: %v", err)
 	}
-	if _, err := pool.Exec(ctx, "analyze "+strings.Join(names, ", ")); err != nil {
+	if err := testdb.ExecSetupMaintenance(ctx, pool, "analyze "+strings.Join(names, ", ")); err != nil {
 		t.Fatalf("analyze the fixture: %v", err)
 	}
 }

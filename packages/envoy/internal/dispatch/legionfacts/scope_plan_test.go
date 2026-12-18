@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
 // legionProjectsMainQuery is main's legionProjects statement at 6fe28d84be, frozen verbatim as
@@ -299,7 +300,7 @@ func TestLegionProjectsQueryReadsEveryGrowingTableThroughAnIndex(t *testing.T) {
 	`, now, build); err != nil {
 		t.Fatalf("seed issue_facts_computed: %v", err)
 	}
-	if _, err := pool.Exec(ctx, `
+	if err := testdb.ExecSetupMaintenance(ctx, pool, `
 		analyze projects;
 		analyze issue_facts_computed;
 		analyze legion_settings;

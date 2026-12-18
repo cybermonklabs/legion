@@ -8,6 +8,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/provider/websocket"
 
@@ -30,7 +31,7 @@ type MarkSpec struct {
 	Kind  MarkKind
 	ID    string
 	By    model.Actor
-	Attrs pmdoc.Attrs
+	Attrs *pmdoc.MarkAttrs
 }
 
 // MarkReply is a reply projected to Proof's stored-mark format.
@@ -73,13 +74,14 @@ func ActorRef(actor model.Actor) string {
 
 func (m MarkSpec) pmMark() pmdoc.Mark {
 	if m.Attrs != nil {
-		return pmdoc.Mark{Type: string(m.Kind), Attrs: m.Attrs}
+		return pmdoc.Mark{Type: string(m.Kind), Attrs: *m.Attrs}
 	}
-	attrs := pmdoc.Attrs{"id": m.ID, "by": ActorRef(m.By)}
+	id, by := pmdoc.Some(m.ID), pmdoc.Some(ActorRef(m.By))
+	var core pmdoc.CoreMarkAttrs = pmdoc.RecordMarkAttrs{ID: id, By: by}
 	if m.Kind == MarkSuggestion {
-		attrs["kind"] = "replace"
+		core = pmdoc.SuggestionMarkAttrs{ID: id, By: by, Kind: pmdoc.Some("replace")}
 	}
-	return pmdoc.Mark{Type: string(m.Kind), Attrs: attrs}
+	return pmdoc.Mark{Type: string(m.Kind), Attrs: pmdoc.MarkAttrs{Core: core}}
 }
 
 // Anchored is what an inline mark anchors to: the text it covers and the stable block that
@@ -125,8 +127,8 @@ func (s *Service) MarkQuote(ctx context.Context, artifactID string, mark MarkSpe
 	return anchored, nil
 }
 
-// readAnchored reads a persisted mark's covered text and containing block from tree;
-// ErrAnchorMissing when the mark is not there.
+// readAnchored reads a persisted mark's covered text, as an anchor stores it (anchorQuote), and
+// containing block from tree; ErrAnchorMissing when the mark is not there.
 func readAnchored(tree *pmdoc.Node, kind MarkKind, id string) (Anchored, error) {
 	r, quote, found := pmdoc.FindMark(tree, string(kind), id)
 	if !found {
@@ -136,7 +138,19 @@ func readAnchored(tree *pmdoc.Node, kind MarkKind, id string) (Anchored, error) 
 	if err != nil {
 		return Anchored{}, err
 	}
-	return Anchored{Quote: quote, BlockID: blockID}, nil
+	return Anchored{Quote: anchorQuote(quote), BlockID: blockID}, nil
+}
+
+// anchorQuote is the text a mark covers as an anchor stores it: with each CR LF and each lone
+// carriage return written as a line feed (pmdoc.LineFeeds), as every text a write stores is, where
+// the tree holds a carriage return its markdown spelled as &#13;. Every write of an anchor's quote
+// reads it here, the anchoring write (readAnchored) and each refresh (refreshAnchors), so the
+// anchor's row and every event that carries it hold the same text, and a refresh writes a quote an
+// earlier write stored with the carriage return back with the line feed. A quote stored so still
+// finds its text when it is matched again (BlockForQuote, an upload's re-anchoring): the quote
+// cascade's whitespace-normalized match reads a line feed and a carriage return alike.
+func anchorQuote(covered string) string {
+	return pmdoc.LineFeeds(covered)
 }
 
 // markQuoteInTxn finds quote in doc and writes the supplied mark within txn.
@@ -287,7 +301,7 @@ func (s *Service) SuggestionKind(ctx context.Context, artifactID, id string) (st
 	if err != nil {
 		return "", err
 	}
-	attrs, found := pmdoc.MarkAttrs(tree, string(MarkSuggestion), id)
+	attrs, found := pmdoc.FindMarkAttrs(tree, string(MarkSuggestion), id)
 	if !found {
 		return "", ErrAnchorMissing
 	}
@@ -358,7 +372,7 @@ func (s *Service) applySuggestion(ctx context.Context, artifactID, id, replaceWi
 		if !ok {
 			return ErrAnchorOrphaned
 		}
-		attrs, ok := pmdoc.MarkAttrs(tree, string(MarkSuggestion), id)
+		attrs, ok := pmdoc.FindMarkAttrs(tree, string(MarkSuggestion), id)
 		if !ok {
 			return fmt.Errorf("%w: suggestion mark %q has no attributes", ErrDocSchema, id)
 		}
@@ -388,13 +402,26 @@ func (s *Service) applySuggestion(ctx context.Context, artifactID, id, replaceWi
 		// left in a block with no id at all - the far half of a split, which no caller can
 		// address either - is simply not tracked, so the check under-reports there rather than
 		// naming a block nobody can name.
-		write := func(next *pmdoc.Node) error {
+		//
+		// The write judges next against tree, which is what the fork holds until it writes
+		// (pmdoc.UpdateDocument). next is validated first, and a tree Validate refuses is refused
+		// with Validate's own error, so the one schema refusal the write itself makes is that
+		// judgement's (pmdoc's refuseUncreatable): an element, or a `minutes` value set or changed,
+		// this build cannot write. refused, where given, words that refusal for the caller.
+		write := func(next *pmdoc.Node, refused func(error) error) error {
+			valid, err := pmdoc.ValidateDocument(next, "Update")
+			if err != nil {
+				return err
+			}
 			written := editBatch{tree: next, operations: 1}
 			return recordInsertedText(ctx, artifactID, id, fragment, since, written.writes, func() error {
 				var updateErr error
 				transact(func(txn *crdt.Transaction) {
-					updateErr = pmdoc.Update(txn, fragment, next)
+					updateErr = pmdoc.UpdateDocument(txn, fragment, valid, tree)
 				})
+				if refused != nil && errors.Is(updateErr, pmdoc.ErrSchema) {
+					return refused(updateErr)
+				}
 				return updateErr
 			})
 		}
@@ -405,7 +432,7 @@ func (s *Service) applySuggestion(ctx context.Context, artifactID, id, replaceWi
 			if err != nil {
 				return err
 			}
-			return write(next)
+			return write(next, nil)
 		}
 
 		// A suggestion's text reaches the document with line feeds alone (pmdoc.LineFeeds). It is
@@ -439,11 +466,12 @@ func (s *Service) applySuggestion(ctx context.Context, artifactID, id, replaceWi
 		if inline {
 			anchors, spans := pmdoc.MarksCovering(tree, range_)
 			pmdoc.AddMarks(replacement, slices.DeleteFunc(anchors, func(mark pmdoc.Mark) bool {
-				return mark.Type == string(MarkSuggestion) && mark.Attrs["id"] == id
+				markID, held := mark.Attrs.ID().Get()
+				return mark.Type == string(MarkSuggestion) && held && markID == id
 			}))
 			pmdoc.AddSpanMarks(replacement, pmdoc.WithoutWholeLinkWrittenAsItsText(tree, spans, range_))
 		}
-		next, err := valid.Splice(range_, replacement)
+		next, cut, err := valid.SpliceCut(range_, replacement)
 		if err != nil {
 			return acceptSpliceRefusal(err)
 		}
@@ -457,7 +485,7 @@ func (s *Service) applySuggestion(ctx context.Context, artifactID, id, replaceWi
 		// after a reject, before anything reads the accept back, where the browser's accept writes
 		// the replacement where Splice does (padsLikeTheBrowser).
 		if padsLikeTheBrowser(tree, range_, at, inline) {
-			if next, err = padCutTables(next, found, budget); err != nil {
+			if next, err = padCutTables(next, found, cut, budget); err != nil {
 				return acceptSpliceRefusal(err)
 			}
 		}
@@ -491,7 +519,15 @@ func (s *Service) applySuggestion(ctx context.Context, artifactID, id, replaceWi
 		if err := refuseMisreadAccept(tree, next, with); err != nil {
 			return err
 		}
-		return write(next)
+		// The checks above read the blocks the accept changed and the values its replacement
+		// writes; only the write judges each block by its place among the blocks of its id, which
+		// is where a split's second half of a sized task sets a size, and a rewrite of one of two
+		// copies of a task changes one.
+		return write(next, func(refusal error) error {
+			return &ErrInvalidOp{Field: "replace_with", Reason: fmt.Sprintf(
+				"replace_with %q leaves the document holding what this Dispatch build cannot write (%v); reject the suggestion", with, refusal,
+			)}
+		})
 	})
 	if err != nil {
 		return "", err
@@ -528,14 +564,17 @@ func refuseBrokenAsks(before, after *pmdoc.Node) error {
 	return nil
 }
 
-func suggestionKind(attrs pmdoc.Attrs, id string) (string, error) {
-	value, ok := attrs["kind"]
-	if !ok {
+func suggestionKind(attrs pmdoc.MarkAttrs, id string) (string, error) {
+	suggestion, _ := attrs.Core.(pmdoc.SuggestionMarkAttrs)
+	kind, held := suggestion.Kind.Get()
+	if !held {
+		if value, malformed := attrs.MalformedSuggestionKind(); malformed {
+			return "", fmt.Errorf("%w: suggestion mark %q kind is %T", ErrDocSchema, id, value)
+		}
+		if suggestion.Kind.Present() {
+			return "", fmt.Errorf("%w: suggestion mark %q kind is <nil>", ErrDocSchema, id)
+		}
 		return "replace", nil
-	}
-	kind, ok := value.(string)
-	if !ok {
-		return "", fmt.Errorf("%w: suggestion mark %q kind is %T", ErrDocSchema, id, value)
 	}
 	switch kind {
 	case "replace", "delete", "insert":
@@ -635,15 +674,21 @@ func (t anchorTarget) anchoredOn() string {
 	return `anchor is not null and anchor->>'artifact_id' = $1 and ` + t.artifactID + ` = $1::uuid`
 }
 
-// recordedMarksQuery is the statement that lists the anchor and mark type of every row of
-// target's table whose anchor names the artifact $1.
-func recordedMarksQuery(target anchorTarget) string {
-	return fmt.Sprintf(`
-		select anchor, %s
-		from %s
-		where %s
-	`, commentMarkType(target.table), target.table, target.anchoredOn())
-}
+// recordedAskMarksQuery and recordedCommentMarksQuery list the anchor and mark type of every row of
+// asks and of comments whose anchor names the artifact $1 (anchorTarget.anchoredOn). Each is named
+// so the static guards read its text where recordedMarkRefs sends it.
+var (
+	recordedAskMarksQuery = `
+		select anchor, ` + commentMarkType(asksAnchorTarget.table) + `
+		from ` + asksAnchorTarget.table + `
+		where ` + asksAnchorTarget.anchoredOn() + `
+	`
+	recordedCommentMarksQuery = `
+		select anchor, ` + commentMarkType(commentsAnchorTarget.table) + `
+		from ` + commentsAnchorTarget.table + `
+		where ` + commentsAnchorTarget.anchoredOn() + `
+	`
+)
 
 // recordedMarkRefs is every mark an ask or comment row anchored on artifactID records, read by the
 // anchor's artifact alone whatever an ask's block_artifact_id holds: an ask that also names an ask
@@ -651,34 +696,41 @@ func recordedMarksQuery(target anchorTarget) string {
 // other anchor readers read it.
 func (s *Service) recordedMarkRefs(ctx context.Context, artifactID string) (map[pmdoc.MarkRef]struct{}, error) {
 	recorded := make(map[pmdoc.MarkRef]struct{})
-	for _, target := range anchorTargets {
-		rows, err := s.queryFrom(ctx).Query(ctx, recordedMarksQuery(target), artifactID)
-		if err != nil {
-			return nil, fmt.Errorf("list recorded %s marks: %w", target.table, err)
-		}
-		for rows.Next() {
-			var encoded []byte
-			var markType string
-			if err := rows.Scan(&encoded, &markType); err != nil {
-				rows.Close()
-				return nil, fmt.Errorf("scan recorded %s mark: %w", target.table, err)
-			}
-			var anchor model.Anchor
-			if err := model.DecodeAnchor(encoded, &anchor); err != nil {
-				rows.Close()
-				return nil, fmt.Errorf("decode recorded %s mark: %w", target.table, err)
-			}
-			if anchor.MarkID != "" {
-				recorded[pmdoc.MarkRef{Type: markType, ID: anchor.MarkID}] = struct{}{}
-			}
-		}
-		if err := rows.Err(); err != nil {
-			rows.Close()
-			return nil, fmt.Errorf("list recorded %s marks: %w", target.table, err)
-		}
-		rows.Close()
+	q := s.queryFrom(ctx)
+	asks, err := q.Query(ctx, recordedAskMarksQuery, artifactID)
+	if err := collectRecordedMarks(recorded, asksAnchorTarget.table, asks, err); err != nil {
+		return nil, err
+	}
+	comments, err := q.Query(ctx, recordedCommentMarksQuery, artifactID)
+	if err := collectRecordedMarks(recorded, commentsAnchorTarget.table, comments, err); err != nil {
+		return nil, err
 	}
 	return recorded, nil
+}
+
+func collectRecordedMarks(recorded map[pmdoc.MarkRef]struct{}, table string, rows pgx.Rows, err error) error {
+	if err != nil {
+		return fmt.Errorf("list recorded %s marks: %w", table, err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var encoded []byte
+		var markType string
+		if err := rows.Scan(&encoded, &markType); err != nil {
+			return fmt.Errorf("scan recorded %s mark: %w", table, err)
+		}
+		var anchor model.Anchor
+		if err := model.DecodeAnchor(encoded, &anchor); err != nil {
+			return fmt.Errorf("decode recorded %s mark: %w", table, err)
+		}
+		if anchor.MarkID != "" {
+			recorded[pmdoc.MarkRef{Type: markType, ID: anchor.MarkID}] = struct{}{}
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("list recorded %s marks: %w", table, err)
+	}
+	return nil
 }
 
 // sweepUnrecordedMarks removes every ask, comment or suggestion mark of this tree that no row

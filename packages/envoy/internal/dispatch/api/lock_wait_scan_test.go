@@ -8,8 +8,6 @@
 
 package api
 
-//ci:reads packages/envoy/**/*_test.go `packages/envoy/internal/dispatch/api/lock_wait_scan_test.go#lockWaitTestsIn`, which `packages/envoy/internal/dispatch/api/lock_wait_guard_test.go#TestEveryLockOnlyStatementWaitsThroughTheLockWaitHelpers` calls, reads as text every _test.go file of each package directory of packages/envoy that holds a site of lockWaitHelperSites, for its tests whose names end in PastTheRolesDefault
-
 import (
 	"fmt"
 	"go/ast"
@@ -429,8 +427,8 @@ func lockWaitStatements(file *ast.File, constants map[string]string, locals map[
 
 // builderFields maps, for each package-level value of file, each statement of a function literal
 // bound to a keyed field of a composite literal in it to that field's name: a builder its callers
-// call through the field (store's repoRenameLines, its hold and its lockRows), which the
-// inventory names value.field, apart from the value's other statements.
+// call through the field, which the inventory names value.field, apart from the value's other
+// statements.
 func builderFields(file *ast.File, constants map[string]string) map[string]map[string]string {
 	fields := map[string]map[string]string{}
 	eachLocatedNode(file, func(node ast.Node, function, value string) {
@@ -461,8 +459,8 @@ func builderFields(file *ast.File, constants map[string]string) map[string]map[s
 
 // lockWaitHelperNames are the lock-wait helpers, as a call names them by its selector's name or
 // a bare identifier (calledName, issue_route_writer_guard_test.go's): store.ExecLockWait,
-// store.QueueLockWait and (*store.WriteBatch).QueueLockWait.
-var lockWaitHelperNames = []string{"ExecLockWait", "QueueLockWait"}
+// store.ExecLockWaitTag, store.QueueLockWait and (*store.WriteBatch).QueueLockWait.
+var lockWaitHelperNames = []string{"ExecLockWait", "ExecLockWaitTag", "QueueLockWait"}
 
 // liftsTheDefault reports whether call lifts the session's default statement_timeout for the
 // statement queued after it by hand: a store.QueueLiftDefaultStatementTimeout, or a Queue of

@@ -23,8 +23,9 @@ const (
 )
 
 // PoolRow describes one connection pool or listener in the production budget.
-// Field names the Pool field; listeners share the listen dialer, and the registry
-// is opened by processes.Register from RegistryConfig.
+// Field names the Pool field; listeners share the listen dialer, the registry
+// is opened by processes.Register from RegistryConfig, and the HNSW freeze's
+// connection is dialled by hnswfreeze from Pool.Config for each pass.
 // Fixed rows have no setting or floor. The lease row has a role-dependent floor
 // and default: use FloorFor and DefaultFor for a specific role set.
 type PoolRow struct {
@@ -53,6 +54,7 @@ const (
 	leasesPool
 	outboxPool
 	textTreesPool
+	hnswFreezeConnection
 	hubListener
 	roomSyncSenderListener
 	relayListener
@@ -76,6 +78,7 @@ var poolTable = [poolKindCount]PoolRow{
 	leasesPool:             {"lease", roles.All, true, "DISPATCH_POOL_SIZE_LEASES", LeasePoolSize, 0, "leases", "leases", "dispatch-leases"},
 	outboxPool:             {"outbox", roles.Set(roles.Worker), true, "DISPATCH_POOL_SIZE_OUTBOX", outboxPoolSize, 2, "outbox", "outbox", "dispatch-outbox"},
 	textTreesPool:          {"display tree fill", roles.Set(roles.Worker), true, "DISPATCH_POOL_SIZE_TEXT_TREES", textTreePoolSize, 1, "textTrees", "text_trees", "dispatch-text-trees"},
+	hnswFreezeConnection:   {"HNSW freeze", roles.Set(roles.Worker), false, "", HNSWFreezeConnections, 0, "hnswFreeze", "", "dispatch-hnsw-freeze"},
 	hubListener:            {"listener: hub", roles.All, false, "", 1, 0, "listen", "", ListenerApplicationPrefix},
 	roomSyncSenderListener: {"listener: room-sync sender", roles.All, false, "", 1, 0, "listen", "", RoomSyncSenderApplicationPrefix},
 	relayListener:          {"listener: event relay", roles.Set(roles.API), false, "", 1, 0, "listen", "", RelayListenerApplicationName},
@@ -118,7 +121,7 @@ func LeaseCallersFor(set roles.Set) int {
 	}{
 		{roles.All, 1},                // parent status fix
 		{roles.Set(roles.API), 2},     // keyword fill and its renewal
-		{roles.Set(roles.Worker), 31}, // 22 local, 6 delivery and 3 Legion intake callers
+		{roles.Set(roles.Worker), 34}, // 25 local, 6 delivery and 3 Legion intake callers
 	} {
 		if set&callers.roles != 0 {
 			count += callers.count

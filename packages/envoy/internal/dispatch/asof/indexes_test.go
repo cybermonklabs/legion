@@ -15,6 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/explaintest"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
 // The reads at a cut each have an index of their own on events (decision 15 of the plan, each
@@ -23,11 +24,12 @@ import (
 // it last changed through events_issue_activity; the asks read each ask's newest state through
 // events_ask_state and its follows through events_ask_follower; the comments and the messages
 // read their own events through events_comment_state and events_message_state; the documents read
-// their renames through events_artifact_renamed, and the role of one retired after the cut and
-// its retirement at the cut from its owner's events, by the owner's key; the projects and their
-// delivery-rank settings (project_rank_orders) read their settings through events_project_setting.
-// An issue's children and the issues it blocks take their candidates at the cut through
-// events_issue_parent and events_issue_blocked_by (asof.IssuesNamingParent,
+// their renames through events_artifact_renamed and their deleted marks through
+// events_artifact_deleted, the one of these not measured on the copy. They read the role of one
+// retired after the cut and its retirement at the cut from its owner's events, by the owner's key;
+// the projects and their delivery-rank settings (project_rank_orders) read their settings through
+// events_project_setting. An issue's children and the issues it blocks take their candidates at
+// the cut through events_issue_parent and events_issue_blocked_by (asof.IssuesNamingParent,
 // asof.IssuesNamingBlocker). The bound of an event log's page reads the ids at the cut through
 // events_created_at. A partial index applies only when the planner can prove that the read's
 // condition implies the index's predicate. If a shadow's type list or expression drifts from its
@@ -104,6 +106,12 @@ func TestTheShadowsUseTheirIndexes(t *testing.T) {
 			statement: `select a.id, a.name from artifacts a where a.issue_key = $1 order by a.slug`,
 			arguments: []any{"IDX-7"},
 			index:     "events_artifact_renamed",
+		},
+		{
+			name:      "the deleted marks of an issue's documents",
+			statement: `select a.id, d.deleted_at, d.deleted_by from artifacts a left join artifact_deletions d on d.artifact_id = a.id where a.issue_key = $1 order by a.slug`,
+			arguments: []any{"IDX-7"},
+			index:     "events_artifact_deleted",
 		},
 		{
 			name:      "the default assignee of each project",
@@ -484,8 +492,10 @@ func TestAReadOfOneItemsEventsGoesThroughItsOwnIndex(t *testing.T) {
 					indexes:   []string{"events_ask_state"},
 				},
 				{
-					// The opening event of each listed ask, for every read of an ask (events'
-					// OpenedEventIDs, through api's attachOpenedEventIDs and queueAskDetails).
+					// The opening event of each listed ask, for every read of an ask but api's
+					// loadAsk, which resolves its one ask's in its own row statement (events'
+					// AskOpenedEventIDSQL): events' OpenedEventIDs, through api's
+					// attachOpenedEventIDs and queueAskDetails.
 					name: "the asks' opening events",
 					statement: `select e.payload->>'id', min(e.id)
 						from ` + askEvents + `
@@ -646,6 +656,7 @@ func TestEachEventIndexNamesTheTypesItsShadowReads(t *testing.T) {
 		{"events_comment_state", asof.CommentStateTypes()},
 		{"events_message_state", asof.MessageStateTypes()},
 		{"events_ask_follower", asof.AskFollowerTypes()},
+		{"events_artifact_deleted", asof.ArtifactDeletedTypes()},
 	} {
 		if types := indexedTypes(t, index.name); !slices.Equal(types, index.types) {
 			t.Errorf("%s indexes the types %v, want its shadow's %v", index.name, types, index.types)
@@ -793,7 +804,9 @@ func seedIndexedReads(t *testing.T, w world) {
 	seedLongHistory(t, w)
 	w.exec(`update issues set last_seq = (select max(e.seq) from events e where e.issue_key = issues.key)`)
 	w.exec(`update artifacts set last_seq = (select max(e.seq) from events e where e.artifact_id = artifacts.id) where issue_key is null`)
-	w.exec(`vacuum analyze events, issues, asks, comments, messages, artifacts, artifact_retirements`)
+	if err := testdb.ExecSetupMaintenance(context.Background(), w.database.Pool, `vacuum analyze events, issues, asks, comments, messages, artifacts, artifact_retirements`); err != nil {
+		t.Fatalf("seed (vacuum analyze events, issues, asks, comments, messages, artifacts, artifact_retirements): %v", err)
+	}
 }
 
 // seedLongHistory writes two documents whose owner's first events are a creation and the

@@ -16,7 +16,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/pglisten"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // createOutcomeIssue files an issue in project as alice and returns its key.
@@ -431,7 +433,7 @@ func TestASuggestionCommittedAfterALaterStartedEventIsStillJudged(t *testing.T) 
 // and leaves the suggestion pending.
 func TestASweepReadsEveryPageOfABacklog(t *testing.T) {
 	t.Parallel()
-	ctx := store.WithTransactionTracking(t.Context())
+	ctx := poolguard.WithTransactionTracking(t.Context())
 	handler, database, deps := newTestServer(t, testServerOptions{})
 	srv := directServer(deps)
 	createSuggestionProject(t, handler, "OPAGE")
@@ -574,7 +576,7 @@ func touchedPassFixture(t *testing.T) func(pending bool) touchedPassCost {
 		}
 		// Remove dead index entries left by the update, as autovacuum would. The two pages
 		// have the same rows and differ only in whether the old ones are pending.
-		if _, err := database.Pool.Exec(ctx, `vacuum analyze write_suggestions`); err != nil {
+		if err := testdb.ExecSetupMaintenance(ctx, database.Pool, `vacuum analyze write_suggestions`); err != nil {
 			t.Fatalf("vacuum write_suggestions: %v", err)
 		}
 		return measureTouchedPass(t, database.Pool, safe, source, target)

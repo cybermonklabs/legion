@@ -79,7 +79,7 @@ func TestTwoBuildsResumeEachOwedDeliveryOnce(t *testing.T) {
 	current := builds.options(map[string]string{
 		"ENVOY_URL": currentListener.url, "DISPATCH_TEST_MAINTENANCE_SWEEP_INTERVAL": "2s", "DISPATCH_ROLES": "worker",
 	})
-	current.Binary = builds.binary
+	current.Binary = builds.executable.path
 	builds.b = startDispatchProcessWith(t, testdb.WithApplicationName(t, builds.databaseURL(t), currentTag), current)
 	t.Cleanup(func() {
 		if t.Failed() {

@@ -15,7 +15,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // compactionSweepLease names the lease a sweep pass runs under, and compactionSweepPeriod the
@@ -39,7 +39,7 @@ const (
 // leases is required, as it is of every leased loop.
 func (s *Service) RunCompactionSweep(ctx context.Context, leases duty.Leases, interval time.Duration) {
 	interval = cmp.Or(interval, compactionSweepPeriod)
-	ctx = store.WithTransactionTracking(ctx)
+	ctx = poolguard.WithTransactionTracking(ctx)
 	duty.RunLeasedTo(ctx, s.logger, leases, compactionSweepLease, interval, duty.TickAtStart, s.compactionSweepPass)
 }
 

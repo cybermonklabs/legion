@@ -16,7 +16,7 @@ import (
 
 func (startup *startupState) startOutbox() {
 	ctx, natsClient, database := startup.ctx, startup.natsClient, startup.database
-	boot, broker, met, runner := startup.boot, startup.broker, startup.met, &startup.runner
+	broker, met, runner := startup.broker, startup.met, &startup.runner
 	// The outbox runs only with NATS and the worker role. Else the publisher and its wait are nil.
 	// Shutdown waits for its last batch and release of its hold before closing the pool.
 	var outboxPublisher *outbox.Outbox
@@ -44,33 +44,37 @@ func (startup *startupState) startOutbox() {
 			slog.Error("dispatch: open the events outbox's pool", "error", err)
 			os.Exit(1)
 		}
-		// One reader of the role and session buckets serves both: a role route's holder is read
-		// straight from the buckets on the bus client's connection, with no watcher, and judged
-		// by the windows this deployment gave its listeners (roleHolderWindows).
-		holders := roles.NewBuckets(natsClient, boot.RoleHolderWindows)
-		outboxPublisher = outbox.New(outbox.Deps{
-			Store:     &store.Store{Pool: outboxPool},
-			Publisher: natsClient,
-			Broker:    broker,
-			Listen: func(ctx context.Context) (*pgx.Conn, error) {
-				return database.Pool.Dedicated(ctx, store.OutboxListenerApplicationName)
-			},
-			RoleClaims: holders,
-			Sessions:   holders,
-			KeptLanes:  natsClient,
-			PostIssueMessage: func(ctx context.Context, actor model.Actor, message model.SystemMessage) (string, error) {
-				post := postSystemMessage.Load()
-				if post == nil {
-					return "", errors.New("the API server is not registered yet")
-				}
-				return (*post)(ctx, actor, message)
-			},
-			PublishFailures:  outboxPublishFailures,
-			RoleForwardsHeld: outboxRoleForwardsHeld,
-			Metrics:          met,
-		})
+		deps := startup.roleHolderDeps(&store.Store{Pool: outboxPool})
+		deps.Publisher = natsClient
+		deps.Broker = broker
+		deps.Listen = func(ctx context.Context) (*pgx.Conn, error) {
+			return database.Pool.Dedicated(ctx, store.OutboxListenerApplicationName)
+		}
+		deps.KeptLanes = natsClient
+		deps.PostIssueMessage = func(ctx context.Context, actor model.Actor, message model.SystemMessage) (string, error) {
+			post := postSystemMessage.Load()
+			if post == nil {
+				return "", errors.New("the API server is not registered yet")
+			}
+			return (*post)(ctx, actor, message)
+		}
+		deps.PublishFailures = outboxPublishFailures
+		deps.RoleForwardsHeld = outboxRoleForwardsHeld
+		deps.Metrics = met
+		outboxPublisher = outbox.New(deps)
 		outboxStopped = runner.startTrackedJob(jobOutboxPublisher, func() { outboxPublisher.Run(ctx) })
 	}
 	startup.outboxPublisher = outboxPublisher
 	startup.outboxStopped = outboxStopped
+}
+
+// roleHolderDeps uses the supplied store and, with NATS, the listeners' holder windows.
+// The publisher and write-recipient resolver use separate database pools.
+func (startup *startupState) roleHolderDeps(database *store.Store) outbox.Deps {
+	deps := outbox.Deps{Store: database}
+	if startup.natsClient != nil {
+		holders := roles.NewBuckets(startup.natsClient, startup.boot.RoleHolderWindows)
+		deps.RoleClaims, deps.Sessions = holders, holders
+	}
+	return deps
 }

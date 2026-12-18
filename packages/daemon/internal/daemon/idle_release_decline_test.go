@@ -415,9 +415,9 @@ type readClockRuntime struct {
 	reading func()
 }
 
-func (r *readClockRuntime) WorkspaceWork(ctx context.Context, issue string, role claim.Role, mergedHeads []string) (runtime.WorkspaceWork, error) {
+func (r *readClockRuntime) WorkspaceWork(ctx context.Context, issue string, token claim.Token, mergedHeads []string) (runtime.WorkspaceWork, error) {
 	r.reading()
-	return r.releaseRuntime.WorkspaceWork(ctx, issue, role, mergedHeads)
+	return r.releaseRuntime.WorkspaceWork(ctx, issue, token, mergedHeads)
 }
 
 // A decline is stamped with the moment its read began, not the moment the read answered: a turn

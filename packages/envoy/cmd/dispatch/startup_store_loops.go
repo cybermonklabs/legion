@@ -2,39 +2,28 @@ package main
 
 import (
 	"cmp"
+	"log/slog"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
-	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/hnswfreeze"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/schemanodes"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/texttreefill"
+	"github.com/sjawhar/envoy/poolguard"
 )
+
+// textTreeFillDeferredLine is the line a process logs once at boot when DISPATCH_TEXT_TREE_FILL=off
+// keeps it from starting the display tree fill.
+const textTreeFillDeferredLine = "dispatch: the display tree fill is deferred; this process fills and drops no display tree"
 
 func (startup *startupState) startStoreLoops() {
 	ctx, database, documentService := startup.ctx, startup.database, startup.documentService
-	boot, embedder, decisionStep, appCtx := startup.boot, startup.embedder, startup.decisionStep, startup.appCtx
+	boot, decisionStep, appCtx := startup.boot, startup.decisionStep, startup.appCtx
 	listenerHub, wakes, leases, runner := startup.listenerHub, startup.wakes, startup.leases, &startup.runner
-	embeddingsWake, schemaWake := wakes.embeddings, wakes.schema
+	schemaWake := wakes.schema
 	excerptsWake, editNoticesWake := wakes.excerpts, wakes.editNotices
-	// In a worker, embedqueue.Run no-ops if there is no embedder. The worker's
-	// embedding queue keeps coverage itself, so a later deploy that gives meaning search a place
-	// to embed needs no other wiring change and no person-run step to cover existing content.
-	// It gets a rate-limited wrapper around the same client api.Deps holds unwrapped (embedder, the
-	// Embedder option configureRuntime gives BuildAppContext): the queue is the only embedqueue
-	// caller, and pacing only its calls - never a live search request's own query embedding, which
-	// always goes straight through the unwrapped client - is what keeps saturating background work
-	// from taking live search down with it (LEGION-549 round 5; embed.RateLimitedEmbedder's own doc
-	// comment has the AIMD mechanism and the headroom this leaves). Deps.Paced makes the wrapper
-	// and keeps it as the queue's pace, so the pace's wait renews the queue's claim on the rows it
-	// waits to embed, and a canary that meets an outage backs the pace off. A nil embedder (meaning
-	// search off) stays nil rather than becoming a non-nil wrapper around nothing, which
-	// embedqueue.Run's own nil check depends on. The queue starts before this process registers in
-	// serve; it embeds and drops only while its embedder's identity is the active one, which every
-	// process decides from the live registry rows (embedqueue, active.go), so a process configured
-	// with another embedder than the fleet's leaves the vectors as they are.
-	runner.startJob(jobEmbeddingQueue, func() {
-		embedqueue.Run(ctx, embedqueue.Deps{Store: database, Embedder: embedder, Wake: embeddingsWake}.Paced())
-	})
+
 	// The block schema the store holds, read again each time a supertag write announces itself.
 	// A read that fails, and a value the install refuses, leaves the installed schema in place
 	// and is read again; a store a newer build migrated is installed at this build's own
@@ -55,7 +44,7 @@ func (startup *startupState) startStoreLoops() {
 				}
 				documentService.CloseDocumentSockets()
 			},
-		}).Run(store.WithTransactionTracking(ctx))
+		}).Run(poolguard.WithTransactionTracking(ctx))
 	})
 	// project_key (migration 20261109120000) is the project each embeddings row belongs to, the
 	// predicate every arm of a project-scoped meaning search reads (api/search.go). Both write
@@ -79,17 +68,28 @@ func (startup *startupState) startStoreLoops() {
 	// until the labelling is over. A nonzero value, which only a test sets
 	// (DISPATCH_TEST_LEASE_INTERVAL), replaces that wait before jitter. A holder killed mid-pass
 	// costs the fill that wait rather than lasting until something next boots (runLeasedFill in
-	// api/leased_fill.go, the loop this fill and the search items fill below both make their
-	// passes through, says why the retry is written there and not taken from duty's loops). It and
-	// the search items fill are the leased callers here that stop of their own accord, so each
-	// one's goroutine and its connection of the lease pool go back for good once its pass is over.
+	// api/leased_fill.go, the loop this fill, the meaning vector fill and the search items fill
+	// below make their passes through, says why the retry is written there and not taken from
+	// duty's loops). Each fill stops of its own accord, so its goroutine and its connection of the
+	// lease pool go back for good once its pass is over.
 	runner.startJob(jobEmbeddingProjectKeyFill, func() {
 		api.RunEmbeddingProjectKeyFill(ctx, database, leases.jobs[jobEmbeddingProjectKeyFill], boot.LeaseInterval)
 	})
+	// The meaning vector fill holds its own lease, independently of the embeddings fill; it may
+	// remain paused for the backup even after the embeddings fill has completed. With
+	// boot.LeaseInterval zero, a process that skipped or failed tries again after a minute.
+	runner.startJob(jobMeaningVectorsFill, func() {
+		api.RunMeaningVectorsFill(ctx, database, leases.jobs[jobMeaningVectorsFill], boot.MeaningVectorsFillPacing, boot.LeaseInterval)
+	})
+	// The index builder takes no lease-pool connection: it uses its own advisory locks on the
+	// database connections on which it builds the indexes.
+	runner.startJob(jobMeaningVectorIndexBuild, func() { api.RunMeaningVectorIndexBuild(ctx, database) })
 	// search_items (migrations 20261201082431 and 20261201082432) holds one row for every item
-	// the five keyword arms search, for the indexes a later release builds on the filled table;
-	// nothing in this release reads it. Two writers keep it, both started here, among the loops,
-	// and stopping with ctx as they do.
+	// the five keyword arms search, and a search of the present reads it through its bm25 and
+	// GIN indexes (api/search_bm25.go) once the fill below has finished (api's searchItemsReady),
+	// reading around any of those indexes still being built (api's searchIndexesMissing, and the
+	// build below). Two writers keep it, both started here, among the loops, and stopping with ctx
+	// as they do.
 	//
 	// The worker runs on each worker process with no lease: every second it drains the queue the
 	// triggers fill inside each person's write, at once again while a batch is full, and each of
@@ -107,6 +107,11 @@ func (startup *startupState) startStoreLoops() {
 	runner.startJob(jobSearchItemsFill, func() {
 		api.RunSearchItemsFill(ctx, database, leases.jobs[jobSearchItemsFill], boot.LeaseInterval)
 	})
+	// The search indexes, where the boot did not build them before serving
+	// (buildSearchIndexesAtBoot): the task takes no lease, since the build's own advisory key keeps
+	// a second process from building beside it, and it tries again every minute until every index
+	// is built, by this process or another, and then stops.
+	startup.startSearchIndexBuild()
 	// priority_members (migrations 20261203101732 to 20261203101734) stores the materialized
 	// `advances` membership projection kept by deferred constraint triggers. The fill populates
 	// rows written before the triggers existed, once, in the background on the shared pool with no
@@ -133,6 +138,12 @@ func (startup *startupState) startStoreLoops() {
 	// (api's priorityMembersFieldsFilled, priorityReadIssuesQuery), so a process that does not run
 	// the fill reads the same answer.
 	runner.startJob(jobPriorityMembersFieldsFill, func() { api.RunPriorityMembersFieldsFill(ctx, database) })
+	// The rank and the creation time priority_members stores on each row (migrations
+	// 20261206095642 to 20261206095644), which a page of one priority's issue list reads its order
+	// from, are filled the same way, by a fill with a progress row of its own; the listing reads them
+	// once `priority_members_order_fill.done` reads true (api.RunPriorityMembersOrderFill). It runs
+	// in `worker`, as the priority members fill does.
+	runner.startJob(jobPriorityMembersOrderFill, func() { api.RunPriorityMembersOrderFill(ctx, database) })
 	// A settlement a shutdown cut short, here or in the task this one replaces, runs without
 	// anyone opening its document. One process per period arms them (docs.RunSettlementResumption).
 	runner.startJob(jobSettlementResumption, func() {
@@ -162,11 +173,16 @@ func (startup *startupState) startStoreLoops() {
 	runner.startJob(jobTermStatisticsRefresh, func() {
 		api.RunSearchTermStatsRefresh(ctx, database.Pool, cmp.Or(boot.LeaseInterval, api.SearchTermStatsInterval), leases.jobs[jobTermStatisticsRefresh])
 	})
-	// Issues whose spec's task count is not their latest version's - every row the migration that
-	// added the count columns found, and any the task this one replaces versions while both run -
-	// are counted again once at start, so their progress shows without anyone editing them
-	// (LEGION-542). Every version write records its count in its own transaction, so no timer
-	// follows: only rows another writer held during the pass are retried, briefly.
+	// Issues whose stored task count is not this build's count of their spec's latest version -
+	// every row the migration that added the count columns found, every count an earlier build
+	// wrote with no stamp of the rule it read by (issue_task_progress_rules), and any version such
+	// a build writes while both run - are counted again at start
+	// (docs.Service.RunTaskProgressReconciliation), which then rests until ctx ends. No tick and no
+	// event starts another round, since each round reads every issue: a count an earlier build
+	// writes after this process's boot round stays drift until a worker of this build next
+	// starts. It takes no lease: every worker runs it, since a process of an earlier build could
+	// hold a shared lease without doing this work, and its batches try each issue's owner lock
+	// without waiting, so two processes never write one issue at once.
 	runner.startJob(jobTaskProgressReconciliation, func() { documentService.RunTaskProgressReconciliation(ctx) })
 	// The references route serves each document mention's stored excerpt; this fills the ones no
 	// version write stored: every mention indexed before migration 0092, and each rebuild-refs
@@ -181,11 +197,27 @@ func (startup *startupState) startStoreLoops() {
 	runner.startJob(jobCompactionSweep, func() {
 		documentService.RunCompactionSweep(ctx, leases.jobs[jobCompactionSweep], boot.LeaseInterval)
 	})
-	// Every stored text written before INFRA-635 stored display trees, and every stored text at
-	// all after a deploy raises pmdoc.DisplayTreeVersion, gets its tree without waiting for a
-	// reader to open it; the same pass drops the trees of every version before the two newest,
-	// which is what lets a rolling deploy and a rollback read each other's rows.
-	runner.startJob(jobDisplayTreeFill, func() { texttreefill.Run(ctx, database.Pool, leases.jobs[jobDisplayTreeFill], boot.LeaseInterval) })
+	// Every stored text written before display trees were stored, and every stored text at all
+	// after a deploy raises pmdoc.DisplayTreeVersion, gets its tree without waiting for a reader to
+	// open it.
+	// DISPATCH_TEXT_TREE_FILL=off starts neither the fill nor its retention: the lease it would take
+	// stays reserved, the cursor stays where the last pass left it, and a read of a text with no tree
+	// still reads the markdown and stores the tree, as it does with the fill on.
+	if runner.allows(jobDisplayTreeFill) {
+		if boot.TextTreeFillOff {
+			slog.Info(textTreeFillDeferredLine, "setting", "DISPATCH_TEXT_TREE_FILL", "value", "off")
+		} else {
+			runner.startJob(jobDisplayTreeFill, func() {
+				texttreefill.Run(ctx, database.Pool, leases.jobs[jobDisplayTreeFill], buildCommit, boot.LeaseInterval)
+			})
+		}
+	}
+	// Freeze HNSW heaps before wraparound autovacuum is due, with no index pass. Each pass dials
+	// one counted direct connection (store.HNSWFreezeConnections), not a shared request connection.
+	runner.startJob(jobHNSWFreeze, func() {
+		(&hnswfreeze.Worker{Pool: database.Pool, Threshold: boot.HNSWFreezeThreshold,
+			Every: boot.HNSWFreezeInterval}).Run(ctx, leases.jobs[jobHNSWFreeze])
+	})
 	// Each document's edit notice goes once its quiet window after a person's last
 	// settled version ends, as one artifact.human_edited event; the window is a row, so a notice
 	// still pending when this process stops is sent by the next sweep of either process. The sweep
@@ -205,13 +237,13 @@ func (startup *startupState) startStoreLoops() {
 	// predates an issue's tab addresses and a document's dashboard URLs indexed without them
 	// (refs_forms_owed), each one the release before settled that reads an issue's Decisions
 	// page as no more than its document (refs_decisions_forms_owed, and refs_decisions_forms_seed_owed
-	// for the text stored before it), and each one the release before indexed without the
-	// reference forms of this release's node kinds (refs_store_forms_owed). A loop of its own under a
-	// lease of its own, on the block index's interval: a period a process of the previous release
-	// served under the block index's lease would otherwise drain none of it, and a document's row
-	// is settled only by this build's own index of the document. It drains all of its queues under
-	// its one lease, a pass of each one after the other, so it keeps its one caller of the lease
-	// pool.
+	// for the text stored before it), and each one an older build indexed without the
+	// reference forms of the store's node kinds (refs_store_forms_owed) or of a check result
+	// (refs_result_forms_owed). A loop of its own under a lease of its own, on the block index's
+	// interval: a period a process of the previous release served under the block index's lease
+	// would otherwise drain none of it, and a document's row is settled only by this build's own index.
+	// It drains all of its queues under its one lease, a pass of each one after the other, so it
+	// keeps its one caller of the lease pool.
 	runner.startJob(jobRefsFormsReconciliation, func() {
 		documentService.RunRefsFormsReconciliation(ctx, leases.jobs[jobRefsFormsReconciliation], boot.LeaseInterval)
 	})
@@ -221,11 +253,21 @@ func (startup *startupState) startStoreLoops() {
 	// asks that left their specs and the conversion of every decisions document.
 	// kept for one release: decisions-step
 	if !boot.HoldDecisionsStep {
-		runner.startJob(jobDecisionStep, func() { decisionStep.Run(ctx) })
+		runner.startJob(jobDecisionStep, func() { decisionStep.Run(ctx, decisionsStepInterval(boot)) })
 	}
 	// The asks a process older than the withdrawal leaves on an issue it closes or
 	// reopens during a roll are withdrawn or restored every interval after the boot's own pass.
 	runner.startJob(jobIssueAskRepair, func() {
 		api.RunIssueAskRepair(ctx, appCtx.APIDeps(), leases.jobs[jobIssueAskRepair], boot.LeaseInterval)
 	})
+}
+
+// decisionsStepInterval is the pause startStoreLoops gives the decisions step between ticks:
+// BlockIndexReconcileInterval in production, overridden only by a positive test setting.
+// kept for one release: decisions-step
+func decisionsStepInterval(boot bootConfig) time.Duration {
+	if boot.DecisionsStepInterval > 0 {
+		return boot.DecisionsStepInterval
+	}
+	return docs.BlockIndexReconcileInterval
 }

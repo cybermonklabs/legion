@@ -36,27 +36,30 @@ func reserveLeases(boot bootConfig) (runner jobRunner, leaseCallers *store.Lease
 	//     shared listener (configureWakes) says their work may have changed, or when a due time
 	//     their last pass asked for comes round: the embedding queue (embedqueue.WakeChannel), the
 	//     reference excerpts (docs.ExcerptsOwedChannel), the edit notices (docs.EditNoticesChannel),
-	//     the suggestion outcomes (api.EventsChannel), the delivery settings both delivery intakes
-	//     route by (delivery.SettingsChannel), the Legion settings, on whose every write the Legion
-	//     state intake checks each project's starting point (legion.SettingsChannel), and the
-	//     Legion facts (legionfacts.Run, whose due times are a pass legionfacts.PassRetry after one
-	//     that failed and one soon after one whose safe horizon held an event back). The facts
-	//     consumer holds no pass a change woke: it starts as soon as the pass running when the
-	//     change came ends. The three leased ones, reference-excerpts, edit-notices and
-	//     legion-facts, take their lease with no period (duty.RunWoken): a process that finds it
-	//     held retries until a pass of its own runs, since the other process's pass may have read
-	//     before the change that woke this one. The suggestion-outcome loop takes none: each of its
-	//     pages runs in a transaction holding the suggestion_outcome_cursor row for update, which
-	//     serialises two processes woken by one commit, the first pass on a database included
+	//     the suggestion outcomes (api.EventsChannel), the check states (api.CheckStatesOwedChannel),
+	//     the delivery settings both delivery intakes route by (delivery.SettingsChannel), the
+	//     Legion settings, on whose every write the Legion state intake checks each project's
+	//     starting point (legion.SettingsChannel), and the Legion facts (legionfacts.Run, whose due
+	//     times are a pass legionfacts.PassRetry after one that failed and one soon after one whose
+	//     safe horizon held an event back). The facts consumer holds no pass a change woke: it
+	//     starts as soon as the pass running when the change came ends. The check states settler
+	//     (Background.RunCheckStates) takes no lease of the loop: each settle takes its issue's own
+	//     lease, and the pass the hub's wake after each LISTEN earns settles a mark whose
+	//     notification no process received (api/check_states.go). The three leased ones,
+	//     reference-excerpts, edit-notices and legion-facts, take their lease with no period
+	//     (duty.RunWoken): a process that finds it held retries until a pass of its own runs, since
+	//     the other process's pass may have read before the change that woke this one. The
+	//     suggestion-outcome loop takes none: each of its pages runs in a transaction holding the
+	//     suggestion_outcome_cursor row for update, which serialises two processes woken by one
+	//     commit, the first pass on a database included
 	//     (api/suggestion_outcomes.go). The maintenance and delivery resume loops keep their
 	//     own timers in startLateBackgroundLoops, because no wake announces their work.
-	//   - boot passes, which run once at start: the embedding coverage pass (embedqueue.Run starts
-	//     it, and repeats its identity steps and its record of issues' inputs every 10 minutes for
-	//     as long as the process runs), the task progress reconciliation (retrying, briefly,
-	//     rows another writer held) and the search items fill (api.RunSearchItemsFill), which runs
-	//     once overall under the lease search-items-fill, with no period, and which a process that
-	//     finds the lease held tries for again every five minutes until the fill's record reads
-	//     done.
+	//   - boot passes, which run at start: the embedding coverage pass, which embedqueue.Run starts
+	//     on a process with an embedder once it has registered, and part of which it then repeats
+	//     on a timer of its own (runCoverage), and the search items fill (api.RunSearchItemsFill),
+	//     which runs once overall under the lease search-items-fill, with no period, and which a
+	//     process that finds the lease held tries for again every five minutes until the fill's
+	//     record reads done.
 	//   - timers that stay, because GitHub has no feed of what they would miss - a webhook that
 	//     never arrived, a delivery that failed: the delivery reconcile and the architecture
 	//     import every 5 minutes, each starting after a random delay within one interval
@@ -79,16 +82,19 @@ func reserveLeases(boot bootConfig) (runner jobRunner, leaseCallers *store.Lease
 	//     unleased pass), the prune of the server process registry (processes.RunPrune, every
 	//     minute, which joinRegistry starts in serve), the maintenance and delivery resume loops
 	//     (every minute), the document compaction sweep
-	//     (docs.Service.RunCompactionSweep, every hour from a tick at start, with or without NATS)
-	//     and the display tree fill (texttreefill.Run, every hour from a tick at start, whose
-	//     first pass of a display parser version runs until every stored text has a tree at it),
-	//     each recording its passes in duty_passes like the timers above; each tick sends its
-	//     statements whether or not anything is owed. The search items worker
-	//     (api.RunSearchItemsWorker, every second, at once again while a batch is full) records no
-	//     pass and takes no session lease, because
+	//     (docs.Service.RunCompactionSweep, every hour from a tick at start, with or without NATS),
+	//     the display tree fill (texttreefill.Run, every hour from a tick at start, whose
+	//     first pass of a display parser version runs until every stored text has a tree at it)
+	//     and the HNSW freeze (hnswfreeze.Worker.Run, hourly from a tick at start, independent
+	//     of NATS and the embedder), each recording its passes in duty_passes. The search items
+	//     worker (api.RunSearchItemsWorker, every second, at once again while a batch is full)
+	//     records no pass and takes no session lease, because
 	//     each of its batches takes the one transaction-scoped advisory lock the search items
 	//     fill's batches take too, so two processes' workers and the fill write search_items one
-	//     batch at a time.
+	//     batch at a time. The task progress reconciliation
+	//     (docs.Service.RunTaskProgressReconciliation) runs beside these, in every worker with
+	//     no lease and no record of its passes: at start alone, on no tick and no event, since
+	//     each round reads every issue.
 	//
 	// The shared listener is one pglisten.Hub per process, on one held connection of the store's
 	// listener pool, carrying every woken loop's channel and the document rooms' room-sync
@@ -113,10 +119,10 @@ func reserveLeases(boot bootConfig) (runner jobRunner, leaseCallers *store.Lease
 	// Deliberately NOT leased, in three classes:
 	//   - already claims its own work, so two processes never do one unit of it twice: the
 	//     embedding queue (embedqueue, `for update skip locked`), the task progress
-	//     reconciliation (`for no key update ... skip locked`), the delivery intakes (each
-	//     delivers from its durable only while it holds that durable's duty.Hold, which
-	//     delivery.StartIntakes takes) and the Legion state intake (likewise under its own
-	//     durable's hold, legion.StartIntake).
+	//     reconciliation (store.TryLockOwners, which skips an issue another writer holds), the
+	//     delivery intakes (each delivers from its durable only while it holds that durable's
+	//     duty.Hold, which delivery.StartIntakes takes) and the Legion state intake (likewise under
+	//     its own durable's hold, legion.StartIntake).
 	//   - per-process by design, because each serves this process's own connections or memory:
 	//     the delivery live hub and its listener (migration 0107_events_notify.up.sql states that
 	//     purpose), the event stream relay, the document rooms' timers, the document compaction
@@ -133,8 +139,8 @@ func reserveLeases(boot bootConfig) (runner jobRunner, leaseCallers *store.Lease
 	//   - a boot one-shot already serialised by an advisory lock or idempotent: the migrations,
 	//     the drain of the delivery change log's outbox (two drains take turns on the change
 	//     log's lock and move each row once), retirePlainRefreshTokens, restoreDecidedWordings,
-	//     renameRepositories, repairIssueAsks after the parent status fix in buildAppContext, and
-	//     the embedding coverage pass (two processes' passes at once leave what one leaves).
+	//     repairIssueAsks after the parent status fix in buildAppContext, and the embedding
+	//     coverage pass (two processes' passes at once leave what one leaves).
 	leaseCallers = store.NewLeaseCallers(boot.Roles)
 	var err error
 	leases, err = reserveBootLeases(boot.Roles, leaseCallers)

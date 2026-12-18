@@ -1,7 +1,5 @@
 package stream_test
 
-//ci:builds packages/daemon ./cmd/legion buildLegion go build .../daemon/cmd/legion
-
 // The shim–listener integration test: the real `legion worker-shim` binary, built from
 // cmd/legion by this test, dials the real Listener — over a unix socket and over TCP — and
 // bridges a fake Oh My Pi, which is this test binary re-executed. Neither end is a stand-in: the
@@ -27,6 +25,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/envoy/testcheckout"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/execfile"
@@ -167,6 +167,10 @@ func runRemovingTheBuiltLegion(m *testing.M) int {
 // reports gapTurns turns of its own. Those turns carry `deliveryId` markers, which OMP's own
 // agent_start never does, so the order in which they reach the listener is observable.
 func fakeOMP() int {
+	// The test binary's main under Bazel (rules_go's RegisterTimeoutHandler, which every process of
+	// it runs once TEST_TIMEOUT is set, a copy started here included) catches SIGTERM and does
+	// nothing with it; the fake, like Oh My Pi, ends on it, from before it publishes its pid.
+	signal.Reset(syscall.SIGTERM)
 	var mu sync.Mutex
 	emit := func(line string) {
 		mu.Lock()
@@ -230,8 +234,12 @@ func buildLegion(t *testing.T) string {
 		if legionDir, legionErr = os.MkdirTemp("", "legion-it-bin"); legionErr != nil {
 			return
 		}
-		out, err := exec.Command("go", "build", "-o", filepath.Join(legionDir, "legion"),
-			"github.com/sjawhar/legion/daemon/cmd/legion").CombinedOutput()
+		build := exec.Command("go", "build", "-o", filepath.Join(legionDir, "legion"),
+			"github.com/sjawhar/legion/daemon/cmd/legion")
+		if build.Dir, legionErr = testcheckout.Find(); legionErr != nil {
+			return
+		}
+		out, err := build.CombinedOutput()
 		if err != nil {
 			legionErr = fmt.Errorf("go build cmd/legion: %v\n%s", err, out)
 		}
@@ -632,14 +640,14 @@ func bridge(t *testing.T, legion, addr string) {
 	}
 
 	// A prompt is acknowledged, and its turn is observed through Events().
-	if err := conn.Prompt(ctx, "delivery-1", "the first task"); err != nil {
+	if _, err := conn.Prompt(ctx, "delivery-1", "the first task"); err != nil {
 		t.Fatalf("Prompt(delivery-1): %v", err)
 	}
 	first.expect(t, stream.TurnStart{Claim: integrationClaim}, stream.TurnEnd{Claim: integrationClaim})
 
 	// The same delivery again: the shim acknowledges it itself and replays the turn it already
 	// saw, naming the delivery; OMP is not prompted a second time.
-	if err := conn.Prompt(ctx, "delivery-1", "the first task"); err != nil {
+	if _, err := conn.Prompt(ctx, "delivery-1", "the first task"); err != nil {
 		t.Fatalf("Prompt(delivery-1) repeated: %v", err)
 	}
 	first.expect(t, stream.TurnStart{Claim: integrationClaim, DeliveryID: "delivery-1"}, stream.TurnEnd{Claim: integrationClaim})
@@ -690,7 +698,7 @@ func bridge(t *testing.T, legion, addr string) {
 	if err != nil {
 		t.Fatalf("Await after the restart: %v", err)
 	}
-	if err := conn.Prompt(ctx, "delivery-2", "the second task"); err != nil {
+	if _, err := conn.Prompt(ctx, "delivery-2", "the second task"); err != nil {
 		t.Fatalf("Prompt(delivery-2): %v", err)
 	}
 	second.expect(t, stream.TurnStart{Claim: integrationClaim}, stream.TurnEnd{Claim: integrationClaim})

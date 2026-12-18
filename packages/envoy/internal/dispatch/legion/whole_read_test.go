@@ -62,8 +62,8 @@ const refusalBody = `{"error":"the daemon is restarting"}`
 // newFakeDaemon is a fakeDaemon serving body until the test ends. It serves with keep-alives off,
 // so each read reaches it on a connection of its own: Go's transport sends a bodyless GET again
 // only where it reused the connection the read failed on (net/http's shouldRetryRequest), so a
-// read a stall ends at once (stalls) is never sent twice, and each read the intake makes is one
-// read served.
+// read a stall ends at once (stalls) is never sent twice. A client timeout or connection failure
+// can end a read before the daemon takes it, so such a read is recorded but not served.
 func newFakeDaemon(t *testing.T, body string) *fakeDaemon {
 	t.Helper()
 	daemon := &fakeDaemon{body: body, status: http.StatusOK}
@@ -525,7 +525,7 @@ func TestAWholeReadOfAnIntakeThatLostItsHoldRecordsNothing(t *testing.T) {
 	pool := database.Pool
 	take := func() (*Intake, *duty.Hold) {
 		t.Helper()
-		intake := NewIntake(nil, pool, nil, nil)
+		intake := NewIntake(nil, pool, nil, nil, StateReaders{})
 		name, holder := intake.durable.HoldIdentity()
 		hold, err := duty.TryHold(ctx, pool, name, holder, duty.HoldOptions{TTL: time.Minute, Renew: 30 * time.Second})
 		if err != nil || hold == nil {
@@ -539,7 +539,7 @@ func TestAWholeReadOfAnIntakeThatLostItsHoldRecordsNothing(t *testing.T) {
 		return intake, hold
 	}
 	previous, previousHold := take()
-	oldRead := fetchWhole(ctx, setting, time.Now(), time.Now)
+	oldRead := fetchWhole(ctx, setting, StateReaders{}, time.Now(), time.Now)
 	if oldRead.failure != nil {
 		t.Fatalf("fetch the former holder's read: %v", oldRead.failure)
 	}
@@ -548,7 +548,7 @@ func TestAWholeReadOfAnIntakeThatLostItsHoldRecordsNothing(t *testing.T) {
 	}
 	successor, _ := take()
 	daemon.serves(daemonState("INFRA", 10, planning("INFRA")))
-	newRead := fetchWhole(ctx, setting, time.Now(), time.Now)
+	newRead := fetchWhole(ctx, setting, StateReaders{}, time.Now(), time.Now)
 	owed := readOf(setting, ReadReasonStart)
 	if recorded, err := successor.finishWhole(ctx, owed, newRead); err != nil || recorded == nil || recorded.failure != nil {
 		t.Fatalf("record the successor's read: %+v, %v", recorded, err)

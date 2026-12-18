@@ -114,6 +114,14 @@ func TestTheSessionAgentMigrationRecordsTheAgentTheRowsGiveAClaimsNameLast(t *te
 	}
 	recorded("after the migration")
 
+	// A rollback past this migration runs the way back of each migration above it first, newest
+	// first: the generation bounds' (20261215102522), which puts back the step runs' check on
+	// step_starts, the legacy reviewer runs' (20261210084214), which deletes its version row alone,
+	// then the step runs' (20261207052831), which gives claim_agent_from_steps and step_starts back
+	// the shape this migration's own way back and its roll forward read.
+	exec(wayBackOf(t, generationBoundsVersion, generationBoundsRelease))
+	exec(wayBackOf(t, legacyReviewerRunsVersion, legacyReviewerRunsRelease))
+	exec(wayBackOf(t, stepRunsVersion, stepRunsRelease))
 	exec(wayBackOf(t, claimSessionAgentVersion, claimSessionAgentRelease))
 	if _, err := st.Migrate(ctx); err != nil {
 		t.Fatalf("roll forward: %v", err)
@@ -164,11 +172,11 @@ func TestANewAgentGivenTheNameOfAClaimFromBeforeTheUpgradeStartsASessionOfItsOwn
 		if err != nil {
 			return err
 		}
-		named = record.NameAgents(earlier, []record.PlanStep{
+		named = record.NameAgents(earlier, nil, nil, []record.PlanStep{
 			{Issue: "LEGION-208", Generation: 3, Task: "a", Position: 1, Role: "planner"},
 			{Issue: "LEGION-208", Generation: 3, Task: "a", Position: 2, Role: "implementer"},
 			{Issue: "LEGION-208", Generation: 3, Task: "a", Position: 3, Role: "reviewer"},
-		}, nil)
+		})
 		return nil
 	}); err != nil {
 		t.Fatalf("delete the earlier owner's plans and name the new one: %v", err)

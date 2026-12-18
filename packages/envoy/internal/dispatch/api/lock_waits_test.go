@@ -53,6 +53,12 @@ func TestTheRequestWritersLocksWaitPastTheRolesDefault(t *testing.T) {
 		return lockInboxAgentThreads(ctx, tx, login, []string{message})
 	}
 	threads := func(ctx context.Context, tx pgx.Tx) error { return lockInboxThreads(ctx, tx, login, []string{message}) }
+	agentRoot := func(ctx context.Context, tx pgx.Tx) error {
+		return store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
+			queueOwnAgentReplyRootLock(b, message)
+			return nil
+		})
+	}
 	storetest.RequireLockWaitsPastTheRolesDefault(t, database, []storetest.LockWait{
 		{Name: "a conversation's artifacts (lockAgentArtifacts)", Hold: agentArtifacts, Wait: agentArtifacts},
 		{Name: "a project's issue dependencies (lockProjectIssueDependencies)", Hold: projectDependencies, Wait: projectDependencies},
@@ -64,6 +70,7 @@ func TestTheRequestWritersLocksWaitPastTheRolesDefault(t *testing.T) {
 		{Name: "a delivered message's row (lockDeliveredMessage)", Hold: delivered, Wait: delivered},
 		{Name: "a stop's withdrawn messages (lockWithdrawnMessages)", Hold: withdrawn, Wait: withdrawn},
 		{Name: "a reply's parent message (lockReplyParentMessage)", Hold: replyParent, Wait: replyParent},
+		{Name: "the root of the Agent thread a person's own reply marks read (queueOwnAgentReplyRootLock)", Hold: agentRoot, Wait: agentRoot},
 		{Name: "the Agent threads' roots (lockInboxAgentRoots)", Hold: agentRoots, Wait: agentRoots},
 		{Name: "the caller's Agent thread dismissals (lockInboxAgentThreads)", Hold: agentThreads, Wait: agentThreads},
 		{Name: "the caller's Inbox threads (lockInboxThreads)", Hold: threads, Wait: threads},
@@ -143,9 +150,12 @@ func TestTheInboxsLockWaitsKeepItsOwnBound(t *testing.T) {
 		if elapsed < shortBound {
 			t.Fatalf("mark-all failed after %s, before its %s bound: %s", elapsed, shortBound, logged.String())
 		}
+		// The handler-failure line carries the SQLSTATE and the site that answered, never the error's
+		// text, so the wait the timeout ended is the one AwaitOwnerLockWaiter saw on an owner lock:
+		// the holder holds the issue's owner lock alone.
 		logText := logged.String()
-		if !strings.Contains(logText, "SQLSTATE 57014") || !strings.Contains(logText, "lock the marked threads' issues") {
-			t.Fatalf("mark-all's failure log did not record SQLSTATE 57014 on the issue owner lock wait:\n%s", logText)
+		if answeredEarly || !strings.Contains(logText, "error.sqlstate=57014") || !strings.Contains(logText, "site=api.(*server).markInboxReadUnder:") {
+			t.Fatalf("mark-all's failure was not SQLSTATE 57014 on the issue owner lock wait (answered before it waited: %t):\n%s", answeredEarly, logText)
 		}
 	})
 	t.Run("succeeds when the holder lets go before the bound", func(t *testing.T) {

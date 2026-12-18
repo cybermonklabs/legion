@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
 // How the corpus the two speed tests are measured over is built, and what is in it. It is a file
@@ -208,7 +209,7 @@ func seedSpeedCorpus(t *testing.T) speedCorpusShape {
 	// A deployment-sized corpus needs deployment planner statistics. Fresh COPY-loaded tables
 	// otherwise retain reltuples=-1 until an unrelated autovacuum happens to analyze them,
 	// changing the relation plan (and the ratio) independently of the code being measured.
-	if _, err := database.Pool.Exec(context.Background(), "ANALYZE projects, issues, events, priority_nodes, priority_tuples"); err != nil {
+	if err := testdb.ExecSetupMaintenance(context.Background(), database.Pool, "ANALYZE projects, issues, events, priority_nodes, priority_tuples"); err != nil {
 		t.Fatalf("analyze the speed corpus: %v", err)
 	}
 	assertSpeedCorpus(t, database)
@@ -253,14 +254,15 @@ func bootFill(passes ...*store.CursorFill) func(testing.TB, *store.Store) {
 	}
 }
 
-// fillPriorityMembers runs the two fills of priority_members, the membership's
-// (store.FillPriorityMembers) and then its fields' (store.FillPriorityMembersFields), after which a
-// server reads the stored membership and its fields (priorityMembersFilled,
-// priorityMembersFieldsFilled); fillIssueResolved runs the fill of issue_resolved
-// (store.FillIssueResolved), after which a listing that names an `advances` key reads each row's
-// resolved values from the table (issueResolvedFilled).
+// fillPriorityMembers runs the three fills of priority_members, the membership's
+// (store.FillPriorityMembers), then its fields' (store.FillPriorityMembersFields) and then its
+// order's (store.FillPriorityMembersOrder), after which a server reads the stored membership and its
+// fields (priorityMembersFilled, priorityMembersFieldsFilled) and sends a page of one priority's
+// issues its own statement (priorityMembersOrderFilled, priorityPageSource); fillIssueResolved runs
+// the fill of issue_resolved (store.FillIssueResolved), after which a listing that names an
+// `advances` key reads each row's resolved values from the table (issueResolvedFilled).
 var (
-	fillPriorityMembers = bootFill(&store.PriorityMembersFill, &store.PriorityMembersFieldsFill)
+	fillPriorityMembers = bootFill(&store.PriorityMembersFill, &store.PriorityMembersFieldsFill, &store.PriorityMembersOrderFill)
 	fillIssueResolved   = bootFill(&store.IssueResolvedFill)
 )
 
@@ -292,7 +294,7 @@ func requirePriorityMembersRead(t testing.TB, s *server, members, fields bool, o
 // made from them, are the same on every run.
 func settleSpeedCorpus(t *testing.T, database *store.Store) {
 	t.Helper()
-	if _, err := database.Pool.Exec(context.Background(), "vacuum (analyze)"); err != nil {
+	if err := testdb.ExecSetupMaintenance(context.Background(), database.Pool, "vacuum (analyze)"); err != nil {
 		t.Fatalf("vacuum and analyze the corpus: %v", err)
 	}
 }

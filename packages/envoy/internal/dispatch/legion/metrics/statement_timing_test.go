@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
 // benchCommitEnv names the commit the measured build comes from. The Job that runs the two
@@ -146,9 +147,9 @@ func logReading(t *testing.T, side, statement, place, commit string, plan measur
 		float64(plan.Execution)/float64(time.Millisecond), place, commit, plan.Explained)
 }
 
-// TestStatementTimings measures the four statements of ReadIssues this change rewrites
-// (dispatch://INFRA-7766, the plan's "Work, in order", step 8) on the seeded measurement database
-// that DISPATCH_BENCH_DATABASE_URL names, which CI never sets. The database is one that
+// TestStatementTimings measures the four statements of ReadIssues this change rewrites on the
+// seeded measurement database that DISPATCH_BENCH_DATABASE_URL names, which CI never sets. The
+// database is one that
 // cmd/dispatch-seed --scale 1 of main (6fe28d84) migrated and seeded, so it starts at main's
 // schema, holds about 1.25 million events and no issue_sessions; the test fails at once on a
 // database that already holds any of this change's tables or indexes. The commit it measures is
@@ -207,7 +208,7 @@ func TestStatementTimings(t *testing.T) {
 	applyHeadMigrations(t, ctx, database)
 	fillIssueSessionsTimed(t, ctx, database)
 	started := time.Now()
-	if _, err := database.Pool.Exec(ctx, `analyze events, issue_sessions`); err != nil {
+	if err := testdb.ExecSetupMaintenance(ctx, database.Pool, `analyze events, issue_sessions`); err != nil {
 		t.Fatalf("analyze events, issue_sessions: %v", err)
 	}
 	t.Logf("analyze events, issue_sessions: %v wall", time.Since(started).Round(time.Millisecond))
@@ -342,7 +343,7 @@ type headMigration struct {
 
 // headMigrations are the embedded migrations from firstIssueSessionsMigration on, in version
 // order, read from the migrations directory as versionBeforeIssueSessions reads it: the five this
-// change adds.
+// change adds, and each later migration of this head.
 func headMigrations(t *testing.T) []headMigration {
 	t.Helper()
 	entries, err := os.ReadDir(filepath.Join("..", "..", "store", "migrations"))
@@ -375,8 +376,9 @@ func headMigrations(t *testing.T) []headMigration {
 // The runner logs nothing for a single migration, so each is applied by itself, in version order,
 // with Store.MigrateThrough, which applies what is not recorded up to the version and no more; the
 // time of a call includes the runner's own preparation of its version table, a few milliseconds.
-// A migration before the first of this change's is applied first and is not timed: on main's schema
-// there is none.
+// A migration before the first of this change's that the database has not recorded is applied
+// first and is not timed: on a seed of main 6fe28d84, these are the migrations main added after
+// that commit with a version below the first of this change's.
 func applyHeadMigrations(t *testing.T, ctx context.Context, database *store.Store) {
 	t.Helper()
 	if err := database.MigrateThrough(ctx, versionBeforeIssueSessions(t)); err != nil {

@@ -8,13 +8,15 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
 // searchTextVersionsVersion creates the keyword table and its fill's cursor row's table.
 const searchTextVersionsVersion = 20261120021308
 
-// searchTextVersionsSpecVersion creates the table of the issue versions' spec vector marks,
-// server_processes.keyword_spec_vectors and search_text_versions_fill.token.
+// searchTextVersionsSpecVersion creates the issue versions' spec vector marks and keyword process
+// registration tables, and adds search_text_versions_fill.token.
 const searchTextVersionsSpecVersion = 20261202072449
 
 // textVersionsTestLayout is the layout a cut is written in, to the microsecond in UTC, spelled
@@ -26,8 +28,9 @@ func textVersionsLiteral(cut time.Time) string {
 	return "'" + cut.UTC().Format(textVersionsTestLayout) + "'::timestamptz"
 }
 
-// A foreign key locks the table it names, and every table a keyword version names holds rows, so
-// none of the three tables carries one.
+// A foreign key locks the table it names: every table a keyword version names holds rows, and
+// every page reads server_processes, so none of the three keyword tables nor the keyword
+// registration table carries one.
 func TestTheKeywordTableHasNoForeignKey(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -36,7 +39,8 @@ func TestTheKeywordTableHasNoForeignKey(t *testing.T) {
 		select conrelid::regclass::text || ' ' || conname from pg_constraint
 		 where contype = 'f'
 		   and conrelid in ('public.search_text_versions'::regclass, 'public.search_text_versions_fill'::regclass,
-		                    'public.search_text_versions_spec'::regclass)`)
+		                    'public.search_text_versions_spec'::regclass,
+		                    'public.server_process_keyword_spec_vectors'::regclass)`)
 	if err != nil {
 		t.Fatalf("read the keyword tables' foreign keys: %v", err)
 	}
@@ -410,8 +414,10 @@ func TestTheKeywordRelationUsesItsIndexes(t *testing.T) {
 		  from items i, generate_series(1, 4) as v (seq),
 		       lateral (select case when i.item % 400 = 0 then 'Rotate the signing key, step ' || v.seq
 		                            else 'Notes on the release train, item ' || i.item || ', step ' || v.seq end as body) b;
-		analyze search_text_versions;
 	`); err != nil {
+		t.Fatalf("fill the keyword table: %v", err)
+	}
+	if err := testdb.ExecSetupMaintenance(ctx, store.Pool, `analyze search_text_versions`); err != nil {
 		t.Fatalf("fill the keyword table: %v", err)
 	}
 	plan := explainWithoutSeqScan(t, store, `

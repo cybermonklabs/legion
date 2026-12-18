@@ -1,0 +1,20 @@
+{
+  "properties": {
+    "artifact": {
+      "type": "string"
+    },
+    "mark_id": {
+      "type": "string"
+    },
+    "occurrence": {
+      "type": "integer"
+    },
+    "quote": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "artifact"
+  ],
+  "type": "object"
+}

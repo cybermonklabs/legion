@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/backoff"
+	legionclock "github.com/sjawhar/legion/daemon/internal/clock"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -21,6 +22,7 @@ const rankRetryBase = time.Second
 // to its updates and reads again before applying the answer. A taken decision narrows that
 // subscription and sets the expiry.
 func (w *workflowRuntime) readDeliveryRank(ctx context.Context) {
+	clock := w.rankReadClock()
 	setProjects := w.setRankProjects
 	if setProjects == nil && w.consumers != nil {
 		setProjects = w.consumers.SetRankProjects
@@ -37,24 +39,24 @@ func (w *workflowRuntime) readDeliveryRank(ctx context.Context) {
 			if setProjects == nil || slices.Equal(projects, subscribed) {
 				retryFilters = time.Time{}
 			} else if retryFilters.IsZero() {
-				retryFilters = time.Now()
+				retryFilters = clock.Now()
 			}
 		}
-		if !retryFilters.IsZero() && !time.Now().Before(retryFilters) {
+		if !retryFilters.IsZero() && !clock.Now().Before(retryFilters) {
 			retryFilters = time.Time{}
 			if w.updateRankProjects(ctx, setProjects, projects) != nil {
-				retryFilters = time.Now().Add(rankRetryBase)
+				retryFilters = clock.Now().Add(rankRetryBase)
 			} else {
 				subscribed = projects
 			}
 		}
-		if !expires.IsZero() && !time.Now().Before(expires) {
+		if !expires.IsZero() && !clock.Now().Before(expires) {
 			id := fmt.Sprintf("delivery-rank-expired:%s:%s:%d", w.dispatchProject, w.bootID, expiryID)
 			w.applyRankFact(ctx, id, intake.RankExpired{At: expires})
 			expires = time.Time{}
 			continue
 		}
-		if !time.Now().Before(retryRead) {
+		if !clock.Now().Before(retryRead) {
 			retryRead = time.Time{}
 			if ask, ok := w.admission.TakeRankAsk(); ok {
 				read, heard := w.fetchWatchedDeliveryRank(ctx, ask, setProjects, subscribed)
@@ -63,12 +65,12 @@ func (w *workflowRuntime) readDeliveryRank(ctx context.Context) {
 				w.applyRankFact(ctx, id, read)
 				if taken, _ := w.admission.RankDecision(); taken != ask.ID {
 					failures++
-					retryRead = time.Now().Add(backoff.Wait(rankRetryBase, failures))
+					retryRead = clock.Now().Add(backoff.Wait(rankRetryBase, failures))
 				}
 				continue
 			}
 		}
-		if !waitForRank(ctx, w.rankWake, expires, retryFilters, retryRead) {
+		if !waitForRank(ctx, clock, w.rankWake, expires, retryFilters, retryRead) {
 			return
 		}
 	}
@@ -117,8 +119,9 @@ func (w *workflowRuntime) fetchWatchedDeliveryRank(ctx context.Context, ask inta
 	}
 }
 
-// waitForRank waits until a commit wakes the reader or the first outstanding deadline passes.
-func waitForRank(ctx context.Context, wake <-chan struct{}, deadlines ...time.Time) bool {
+// waitForRank waits until a commit wakes the reader or the first outstanding deadline on clock
+// passes.
+func waitForRank(ctx context.Context, clock legionclock.Clock, wake <-chan struct{}, deadlines ...time.Time) bool {
 	var next time.Time
 	for _, at := range deadlines {
 		if !at.IsZero() && (next.IsZero() || at.Before(next)) {
@@ -127,9 +130,9 @@ func waitForRank(ctx context.Context, wake <-chan struct{}, deadlines ...time.Ti
 	}
 	var fire <-chan time.Time
 	if !next.IsZero() {
-		timer := time.NewTimer(time.Until(next))
+		timer := clock.NewTimer(next.Sub(clock.Now()))
 		defer timer.Stop()
-		fire = timer.C
+		fire = timer.C()
 	}
 	select {
 	case <-ctx.Done():
@@ -141,14 +144,19 @@ func waitForRank(ctx context.Context, wake <-chan struct{}, deadlines ...time.Ti
 }
 
 // fetchDeliveryRank reads the ask's decision from Dispatch. The client's own request timeout
-// bounds the call.
+// bounds the call. A Dispatch with no delivery-rank route is the one unread answer whose line
+// still moves, in the order before the reader release (record.RankReasonNoRoute,
+// record.LineBeforeRank), and each such read logs that once.
 func (w *workflowRuntime) fetchDeliveryRank(ctx context.Context, ask intake.RankAsk) intake.RankDecisionRead {
-	requestedAt := time.Now()
+	requestedAt := w.rankReadClock().Now()
 	answer, err := w.dispatch.DeliveryRank(ctx, ask.Project, ask.Returned, ask.Starting, ask.Holding, ask.Waiting)
 	fact := intake.RankDecisionRead{Ask: ask}
 	switch {
 	case errors.Is(err, dispatch.ErrNoDeliveryRankRoute):
-		fact.Unread = "Dispatch has no delivery-rank route: it runs a release before the reader release"
+		fact.Unread = record.RankReasonNoRoute
+		w.log.Warn("delivery rank fallback: Dispatch serves no delivery-rank route, so the waiting line takes the order before the reader release",
+			"project", ask.Project)
+		return fact
 	case err != nil:
 		fact.Unread = fmt.Sprintf("Dispatch did not answer the read: %v", err)
 	case answer.Unread != nil:
@@ -160,6 +168,14 @@ func (w *workflowRuntime) fetchDeliveryRank(ctx context.Context, ask intake.Rank
 		w.log.Warn("read delivery rank", "project", ask.Project, "reason", fact.Unread)
 	}
 	return fact
+}
+
+// rankReadClock is the rank reader's clock, the real clock when none is set (rankClock).
+func (w *workflowRuntime) rankReadClock() legionclock.Clock {
+	if w.rankClock == nil {
+		return legionclock.Real()
+	}
+	return w.rankClock
 }
 
 func rankDecisionFromDispatch(d *dispatch.RankDecision, requestedAt time.Time) *record.RankDecision {
@@ -180,9 +196,14 @@ func rankDecisionFromDispatch(d *dispatch.RankDecision, requestedAt time.Time) *
 			holders[i] = record.RankHolder(holder)
 		}
 	}
+	var revisions *record.RankReadSet
+	if d.Revisions != nil {
+		converted := record.RankReadSet(*d.Revisions)
+		revisions = &converted
+	}
 	return &record.RankDecision{
 		Project: d.Project, Setting: record.RankSetting(d.Setting), Bands: bands, First: d.First, Holders: holders,
-		ReadSet:      record.RankReadSet(d.ReadSet),
+		ReadSet: record.RankReadSet(d.ReadSet), Revisions: revisions,
 		HiddenInputs: d.HiddenInputs, ReadAt: d.ReadAt,
 		RequestedAt: requestedAt,
 	}

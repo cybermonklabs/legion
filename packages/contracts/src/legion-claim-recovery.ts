@@ -14,10 +14,10 @@ import { isStepRole } from "./legion-roles";
 
 const nonEmptyString = z.string().min(1);
 
-/** The role of a claim of an issue: one of Legion's six or a role of the deployment (the deployment
- * roles' contract entry), a name of the step grammar but the controller's and the names an issue
- * pod uses for itself (`isStepRole`). `legion-api.ts` reads its claims' roles through this one
- * schema too. */
+/** The role of a claim of an issue: one of Legion's six, a role of the deployment (the deployment
+ * roles' contract entry) or a role the plan of its issue defines, a name of the step grammar but the
+ * controller's and the names an issue pod uses for itself (`isStepRole`). `legion-api.ts` reads its
+ * claims' roles through this one schema too. */
 export const legionStepRole = z.string().refine(isStepRole, {
   message:
     "a role of the step grammar, ^[a-z][a-z0-9-]{0,31}$, and not the controller or a name an issue pod uses for itself",
@@ -58,6 +58,27 @@ export const legionStepRole = z.string().refine(isStepRole, {
  * project's resume's to bring back. A suspension above the caller is refused in its own code
  * first, bar under the controller's `compact`, which the door lets past it. `stop` and `suspend`
  * start nothing and still run.
+ *
+ * `claim` (the agent-door-claim contract entry) names the claim by its token, as a notice of
+ * provider errors names it: two claims of one issue can hold one role — the agent of a key on a
+ * step of another role, beside that role's own claim of an earlier version of the plan — and
+ * `issue` and `role` alone reach the one that works the role's step. The daemon refuses a `claim`
+ * that is not the token of an agent of `issue` (400 `INVALID_CLAIM`), answers a token of that form
+ * that no claim it supervises holds `NO_CLAIM` (404), and refuses a claim that holds another role
+ * (409 `CLAIM_NOT_OF_ROLE`). Leave it out for the step's worker: a daemon below that entry
+ * refuses the member as unknown.
+ *
+ * `planTask` (the claim-by-plan-task contract entry, 20261204104720) names the task of the
+ * issue's plan whose step of `role` the request reaches. Two or more open runs of that role
+ * require `planTask` or `claim` (409 `TASK_REQUIRED`); without either, the request reaches the
+ * one open run's claim, or the role's own claim where none is open. A `planTask` on an issue with
+ * no registered plan, one that is no task of the plan, or one whose task has no step of the role,
+ * is refused 409 `PLAN_TASK_NOT_OF_ROLE`, even with `claim`, whatever the plan's count of tasks.
+ * Leave the field out for a daemon below that entry.
+ *
+ * For the step's worker, compaction and fresh session check under the claim's lock that the
+ * claim still works the step. A fresh session that cancels a start in flight checks at the
+ * cancel, before taking the lock. If the step already moved, the daemon returns 409.
  *
  * `fresh_session` has that claim leave the session it recorded behind and start again in a new
  * one, the effect `legion claims retry --fresh-session` runs for an operator. It reaches a claim
@@ -110,12 +131,16 @@ export const legionStepRole = z.string().refine(isStepRole, {
  * `COMPACTION_FAILED` for an ask that did not happen, an end the daemon could not write, an agent
  * that lost its process while its session was being compacted, and an end a suspension held over
  * the agent took, which suspends the agent instead. None of those four gave the agent back, so
- * none sent the task it owes. A registered agent no suspension is held over is the compaction's
+ * none sent the task it owes. Where its read of the harness the claim's role runs on fails, a read
+ * that can reach the plan of the claim's issue, the compaction answers 500 `RECORD_UNAVAILABLE` and
+ * changes nothing of the claim. A registered agent no suspension is held over is the compaction's
  * `CLAIM_UNSETTLED` and no refusal at all for `fresh_session`. */
 export const LegionClaimRequest = z.strictObject({
   grantId: nonEmptyString,
   issue: nonEmptyString,
   role: legionStepRole,
+  claim: nonEmptyString.optional(),
+  planTask: nonEmptyString.optional(),
 });
 
 /** `api.FreshSessionResponse`, what became of a fresh session. It is empty wherever the claim
