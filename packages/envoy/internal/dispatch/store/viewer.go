@@ -18,10 +18,6 @@ import (
 	"github.com/sjawhar/envoy/poolguard"
 )
 
-// RequestRole is the role the request pool runs as (OpenRequestPool): NOLOGIN, NOBYPASSRLS, no
-// superuser, owning nothing, granted to the migrating login with SET, so every policy holds it.
-const RequestRole = "dispatch_app"
-
 // ErrNoViewer refuses, before any SQL, a statement under a context with neither a viewer nor the
 // system-work mark, so a request path that lost its viewer fails rather than reads as the owner.
 var ErrNoViewer = errors.New("store: the request pool runs a statement only under a viewer (store.WithViewer) or, for the server's own work, the system-work mark (store.WithSystemWork), and this context carries neither")
