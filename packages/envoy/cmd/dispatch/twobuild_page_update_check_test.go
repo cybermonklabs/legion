@@ -156,10 +156,6 @@ func TestAHeadProcessAppliesAMainProcesssOutOfSchemaUpdateAsStored(t *testing.T)
 func TestAMainProcessLoadsWhatTheHeadStoredWithAMarker(t *testing.T) {
 	t.Parallel()
 	b := newTwoBuilds(t)
-	// After the lane's template, so no slot is held while it waits on another test's build. The
-	// row starts three processes one after another, and the held slot lets each start begin at
-	// once instead of waiting again behind other rows' reservations.
-	dispatchSlots.reserve(t, 1)
 	current := b.startCurrent(t, checkedPageSettleEnv)
 	t.Logf("the earlier build is commit %s", b.build.commit)
 	checkedPageLogBuild(t, b.currentName(), current)
@@ -286,9 +282,6 @@ func TestAMainProcessLoadsWhatTheHeadStoredWithAMarker(t *testing.T) {
 func TestAMainProcessServesWhatTheHeadRewroteAfterAParkedRefusal(t *testing.T) {
 	t.Parallel()
 	b := newTwoBuilds(t)
-	// After the lane's template, so no slot is held while it waits on another test's build. The
-	// row starts two processes one after another, and one slot serves both.
-	dispatchSlots.reserve(t, 1)
 	current := b.startCurrent(t, checkedPageSettleEnv)
 	t.Logf("the earlier build is commit %s", b.build.commit)
 	checkedPageLogBuild(t, b.currentName(), current)

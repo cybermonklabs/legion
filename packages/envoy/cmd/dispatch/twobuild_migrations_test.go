@@ -136,9 +136,6 @@ func TestTheReleaseBeforeBootsOverADatabaseTheNextReleaseBootedWithAReplacedFile
 	ctx := context.Background()
 	next, files := nextRelease(t, editedMigration)
 	edited, release := files[0].edited, files[0].release
-	// After nextRelease's build, so no slot is held while it compiles. The row starts four
-	// processes one after another, and one slot serves them all.
-	dispatchSlots.reserve(t, 1)
 	// recorded reads what version 1's row records: the identity N's runner records of its file, and
 	// the text applied, which the lane's database records as a text N's file accepts, or as none
 	// where this tree filled the row the previous build's runner wrote with no name.
@@ -202,9 +199,6 @@ func TestTheReleaseBeforeBootsOverTheLaneDatabaseOfAPullRequestThatEditsAShipped
 	next, files := nextRelease(t, editedMigration, attributionRule)
 
 	lane := laneDatabase(t, "release N, then N+1 editing "+editedMigration+" and "+attributionRule, b.executable, next)
-	// After the lane's template, so no slot is held while it waits on another test's build. The
-	// row starts three processes one after another, and one slot serves them all.
-	dispatchSlots.reserve(t, 1)
 	options := b.options(nil)
 	release := b.executable.start(t, databaseURLOf(t, lane), options)
 	waitTwoBuildHealthy(t, release)
