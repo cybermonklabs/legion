@@ -142,6 +142,11 @@ BUILT_IMAGES = {
     ".github/tar-build/tar-build.Dockerfile": BuiltImage(
         "legion.tar-build-image.source-sha256", ("linux/amd64",)
     ),
+    # The image of the Dispatch front door's tailscale container, which production runs; its
+    # nodes are linux/amd64.
+    ".github/frontdoor-tailscale/frontdoor-tailscale.Dockerfile": BuiltImage(
+        "legion.frontdoor-tailscale-image.source-sha256", ("linux/amd64",)
+    ),
 }
 
 

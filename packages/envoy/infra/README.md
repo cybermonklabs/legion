@@ -2915,6 +2915,19 @@ The front door is built only where the tailnet group is set: `tailnetDnsName`, `
 With that group unset the component registers none of the front door's pods, Services, policies,
 accounts, Secrets or ConfigMap. The rest of this section is about a deployment that has one.
 
+`tailscaleImage` is the image of each front-door pod's `cert-seed`, `tailscale` and `advertiser`
+containers, and the `tailscale` container's tailscaled serves the front door. Pin the image of the
+`built:` row of
+`.github/frontdoor-tailscale/frontdoor-tailscale.Dockerfile` in `.github/ci-images.yaml`, not
+upstream's `tailscale/tailscale`. Upstream's Serve proxy keeps Go's transparent decompression on
+(`ipn/ipnlocal/serve.go`, `reverseProxy.getTransport`, in v1.104.7 to at least v1.107.0-pre).
+For a client that sends no `Accept-Encoding`, it asks the app for gzip, decodes the answer and
+keeps the gzip representation's `ETag` on the identity bytes. A conditional read of an answer
+with a strong `ETag`, such as `GET /api/v2/openapi`, then gets the wrong `304` or `200`. The built
+image is upstream's image at the same version, with only tailscaled rebuilt with that
+decompression off, and its build first runs a test that reads each representation through the
+proxy. Move the row and this pin together at each Tailscale upgrade.
+
 The front door's `frontDoorReplicas` pods each run a tailnet node of their own, registered under
 the pod's name (`TS_HOSTNAME` from `metadata.name`), and all of them host one Tailscale Service,
 `svc:<hostname>`, so `https://<hostname>.<tailnetDnsName>`, and without `natsInCluster` the SOCKS5

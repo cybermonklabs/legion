@@ -204,6 +204,13 @@ images:
     tag: alpine-3.24.4-f59abe65
     digest: sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf
 
+  # The base of the front-door Tailscale image (.github/frontdoor-tailscale/frontdoor-tailscale.Dockerfile),
+  # which replaces only its tailscaled. The version is the one that Dockerfile patches, and the two
+  # move together.
+  - upstream: docker.io/tailscale/tailscale:v1.104.7@sha256:72c1e19e0aedca96b8533bbb0b4368564410ff20b17e53b804eb6c1f04a31be4
+    tag: tailscale-v1.104.7-72c1e19e
+    digest: sha256:72c1e19e0aedca96b8533bbb0b4368564410ff20b17e53b804eb6c1f04a31be4
+
   # The Envoy listener image's runtime stage and the worker image's tools stage.
   - upstream: docker.io/library/debian:bookworm-slim
     tag: debian-bookworm-slim-99c0b25c

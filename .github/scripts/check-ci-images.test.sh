@@ -135,7 +135,7 @@ fixture() {
   fi
   mkdir -p "$root/.github/scripts" "$root/.github/workflows" "$root/.github/docker" \
     "$root/.github/actions/pull-test-images" \
-    "$root/.github/pgvector-textsearch" "$root/.github/tar-build" \
+    "$root/.github/pgvector-textsearch" "$root/.github/tar-build" "$root/.github/frontdoor-tailscale" \
     "$root/packages/envoy/docker" "$root/packages/envoy/infra/host/heldportwrapper" \
     "$root/packages/daemon/docker" \
     "$root/packages/daemon/internal/ompsessions" \
@@ -215,6 +215,10 @@ YAML
   cat > "$root/.github/tar-build/tar-build.Dockerfile" <<YAML
 FROM $REGISTRY@$NATS
 RUN echo the tar builder packages
+YAML
+  cat > "$root/.github/frontdoor-tailscale/frontdoor-tailscale.Dockerfile" <<YAML
+FROM $REGISTRY@$NATS
+RUN echo the front-door tailscaled
 YAML
   cat > "$root/packages/envoy/docker/Dockerfile" <<YAML
 FROM $REGISTRY@$GOLANG AS build

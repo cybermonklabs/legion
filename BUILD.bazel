@@ -38,6 +38,11 @@ load("//bazel/sh:defs.bzl", "step_test")
 # .github/scripts holds no Go source; its BUILD.bazel is written by hand, and Gazelle would rewrite
 # the order of that file's lists.
 # gazelle:exclude .github/scripts
+#
+# .github/frontdoor-tailscale/servetest is a Go module of its own, outside go.work, that requires
+# tailscale.com, which no Bazel repository holds: only its image's build runs its test
+# (.github/frontdoor-tailscale/frontdoor-tailscale.Dockerfile).
+# gazelle:exclude .github/frontdoor-tailscale
 gazelle(name = "gazelle")
 
 # The Gazelle diff, which `bazel run --config=ci //:gazelle -- -mode=diff` gave before: gazelle
@@ -499,16 +504,27 @@ filegroup(
     ],
 )
 
+# The front-door Tailscale image's complete context, hashed by ci_images.recipe_sha256.
+# keep
+filegroup(
+    name = "github_frontdoor_tailscale",
+    srcs = glob([".github/frontdoor-tailscale/**"]),
+    visibility = [
+        "//.github/scripts:__pkg__",
+    ],
+)
+
 # No test builds the images of .github/ci-images.yaml's `built:` rows
-# (.github/docker/browser.Dockerfile, .github/pgvector-textsearch/pgvector-textsearch.Dockerfile
-# and .github/tar-build/tar-build.Dockerfile). .github/workflows/ci-image-build.yaml, which
-# .github/workflows/image-publish.yaml calls, builds each one and pushes it.
+# (.github/docker/browser.Dockerfile, .github/pgvector-textsearch/pgvector-textsearch.Dockerfile,
+# .github/tar-build/tar-build.Dockerfile and
+# .github/frontdoor-tailscale/frontdoor-tailscale.Dockerfile). .github/workflows/ci-image-build.yaml,
+# which .github/workflows/image-publish.yaml calls, builds each one and pushes it.
 # //.github/scripts:check_ci_images_package (rule 10 of .github/scripts/check-ci-images.sh) refuses
 # a tree whose recipe hash differs from the label of the image at its row's digest, so a recipe
 # change lands with the row of an image built from it; each job pins a digest of the package, the
 # worker image's tar stage names its row, and the change that moves the row moves the pins that
-# must run the new image. A build here would download from apt, PGDG, Alpine and GitHub on every
-# merge group, and no job would run what it built.
+# must run the new image. A build here would download from apt, PGDG, Alpine, the Go module proxy
+# and GitHub on every merge group, and no job would run what it built.
 
 # Every workflow, for the harnesses of .github/scripts that read each of them (the workflow file
 # check's and actionlint's among them) and the spec-check guard
