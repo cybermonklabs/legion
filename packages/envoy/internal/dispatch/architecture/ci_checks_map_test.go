@@ -12,7 +12,6 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/cichecks"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -29,7 +28,7 @@ type storedCIChecksMap struct {
 func ciChecksMapRows(t *testing.T, database *store.Store) []storedCIChecksMap {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `
-		select id, repo, commit_sha, blob_sha, app_id, apps, entries
+		select id, repo, commit_sha, blob_sha, app_id, apps, entries, workflows
 		from ci_check_maps
 		order by id
 	`)
@@ -41,11 +40,11 @@ func ciChecksMapRows(t *testing.T, database *store.Store) []storedCIChecksMap {
 	for rows.Next() {
 		var row storedCIChecksMap
 		var appID *int64
-		var appsJSON, entriesJSON []byte
-		if err := rows.Scan(&row.id, &row.repo, &row.commitSHA, &row.blobSHA, &appID, &appsJSON, &entriesJSON); err != nil {
+		var appsJSON, entriesJSON, workflowsJSON []byte
+		if err := rows.Scan(&row.id, &row.repo, &row.commitSHA, &row.blobSHA, &appID, &appsJSON, &entriesJSON, &workflowsJSON); err != nil {
 			t.Fatalf("scan ci_check_maps: %v", err)
 		}
-		parsed, err := cichecks.Decode(appID, appsJSON, entriesJSON)
+		parsed, err := cichecks.Decode(appID, appsJSON, entriesJSON, workflowsJSON)
 		if err != nil {
 			t.Fatalf("decode ci_check_maps row %d: %v", row.id, err)
 		}
@@ -103,48 +102,54 @@ func requireCIChecksMapHead(t *testing.T, database *store.Store, repo string, ma
 }
 
 // Three pushes (file added, file unchanged at a new commit, file changed) store two rows, one for
-// each distinct text, in order, with the parsed content, and the head row names the version of
-// the last push, at its commit; the unchanged file moves the head row nowhere, and an import of
-// an unmoved head stores nothing.
+// each distinct text, in order, with the parsed content, workflows included, and the head row
+// names the version of the last push, at its commit; the unchanged file moves the head row
+// nowhere, and an import of an unmoved head stores nothing. A source whose repository is spelled
+// in upper case keys both tables by its lower-cased form (refs.RepoKey), the form the results read
+// keys heads by.
 func TestTheImportStoresEachVersionOfTheCIChecksMap(t *testing.T) {
 	// Not parallel: it replaces the process's default logger (logtest.SetDefault).
 	ctx := context.Background()
 	v1 := "app_id: 15368\napps:\n  CodeQL: 57789\nchecks:\n  test / test:\n    - go / unit\n    - go / race\n"
-	v2 := "app_id: 4242\napps:\n  CodeQL: 57789\nchecks:\n  test / test:\n    - bazel / test\n  lint / all:\n    - bazel / lint\n"
+	v2 := "app_id: 4242\napps:\n  CodeQL: 57789\nchecks:\n  test / test:\n    - bazel / test\n  lint / all:\n    - bazel / lint\n" +
+		"workflows:\n  bazel / test: .github/workflows/ci.yaml\n"
 
 	fake := &fakeSource{t: t, files: validFiles(), commit: commitOne, ciChecks: new(v1)}
 	importer, database := newImporterFixture(t, fake)
-	importer.Renames = refs.NewRenames([]store.RepoRename{{From: "legion/arch", To: "cybermonklabs/arch"}})
+	const spelled = "Legion/Arch"
+	if _, err := database.Pool.Exec(ctx, `update architecture_sources set repo = $1 where repo = $2`, spelled, archRepo); err != nil {
+		t.Fatalf("spell the source's repository %s: %v", spelled, err)
+	}
 
 	logged := &logtest.Buffer{}
 	logtest.SetDefault(t, slog.NewJSONHandler(logged, nil))
 
 	// Push 1: file added.
-	if _, err := importer.Sync(ctx, "CORE", archRepo); err != nil {
+	if _, err := importer.Sync(ctx, "CORE", spelled); err != nil {
 		t.Fatalf("push 1 sync: %v", err)
 	}
 
 	// Push 2: new commit, file unchanged: no row, and the head row still names v1 at commitOne.
 	fake.commit = commitTwo
-	if _, err := importer.Sync(ctx, "CORE", archRepo); err != nil {
+	if _, err := importer.Sync(ctx, "CORE", spelled); err != nil {
 		t.Fatalf("push 2 sync: %v", err)
 	}
 	afterPush2 := ciChecksMapRows(t, database)
 	if len(afterPush2) != 1 {
 		t.Fatalf("ci_check_maps after push 2 has %d rows, want 1: %#v", len(afterPush2), afterPush2)
 	}
-	requireCIChecksMapHead(t, database, "cybermonklabs/arch", afterPush2[0].id, commitOne)
+	requireCIChecksMapHead(t, database, archRepo, afterPush2[0].id, commitOne)
 
 	// Push 3: file changed.
 	fake.commit = commitThree
 	fake.ciChecks = new(v2)
-	if _, err := importer.Sync(ctx, "CORE", archRepo); err != nil {
+	if _, err := importer.Sync(ctx, "CORE", spelled); err != nil {
 		t.Fatalf("push 3 sync: %v", err)
 	}
 
 	// Unmoved head after push 3: stores nothing and reads nothing.
 	treesBefore, blobsBefore := fake.reads()
-	if _, err := importer.Sync(ctx, "CORE", archRepo); err != nil {
+	if _, err := importer.Sync(ctx, "CORE", spelled); err != nil {
 		t.Fatalf("unmoved head sync: %v", err)
 	}
 	if trees, blobs := fake.reads(); trees != treesBefore || blobs != blobsBefore {
@@ -159,22 +164,24 @@ func TestTheImportStoresEachVersionOfTheCIChecksMap(t *testing.T) {
 		t.Fatalf("rows are not in order: id %d >= %d", got[0].id, got[1].id)
 	}
 	wantV1 := cichecks.Map{
-		AppID:  new(int64(15368)),
-		Apps:   map[string]int64{"CodeQL": 57789},
-		Checks: map[string][]string{"test / test": {"go / unit", "go / race"}},
+		AppID:     new(int64(15368)),
+		Apps:      map[string]int64{"CodeQL": 57789},
+		Checks:    map[string][]string{"test / test": {"go / unit", "go / race"}},
+		Workflows: map[string]string{},
 	}
 	wantV2 := cichecks.Map{
-		AppID:  new(int64(4242)),
-		Apps:   map[string]int64{"CodeQL": 57789},
-		Checks: map[string][]string{"test / test": {"bazel / test"}, "lint / all": {"bazel / lint"}},
+		AppID:     new(int64(4242)),
+		Apps:      map[string]int64{"CodeQL": 57789},
+		Checks:    map[string][]string{"test / test": {"bazel / test"}, "lint / all": {"bazel / lint"}},
+		Workflows: map[string]string{"bazel / test": ".github/workflows/ci.yaml"},
 	}
-	if got[0].repo != "cybermonklabs/arch" || got[0].commitSHA != commitOne || got[0].blobSHA != ciChecksBlobSHA(v1) || !reflect.DeepEqual(got[0].parsed, wantV1) {
-		t.Fatalf("row 0 = %#v, want repo cybermonklabs/arch commit %s blob %s map %#v", got[0], commitOne, ciChecksBlobSHA(v1), wantV1)
+	if got[0].repo != archRepo || got[0].commitSHA != commitOne || got[0].blobSHA != ciChecksBlobSHA(v1) || !reflect.DeepEqual(got[0].parsed, wantV1) {
+		t.Fatalf("row 0 = %#v, want repo %s commit %s blob %s map %#v", got[0], archRepo, commitOne, ciChecksBlobSHA(v1), wantV1)
 	}
-	if got[1].repo != "cybermonklabs/arch" || got[1].commitSHA != commitThree || got[1].blobSHA != ciChecksBlobSHA(v2) || !reflect.DeepEqual(got[1].parsed, wantV2) {
-		t.Fatalf("row 1 = %#v, want repo cybermonklabs/arch commit %s blob %s map %#v", got[1], commitThree, ciChecksBlobSHA(v2), wantV2)
+	if got[1].repo != archRepo || got[1].commitSHA != commitThree || got[1].blobSHA != ciChecksBlobSHA(v2) || !reflect.DeepEqual(got[1].parsed, wantV2) {
+		t.Fatalf("row 1 = %#v, want repo %s commit %s blob %s map %#v", got[1], archRepo, commitThree, ciChecksBlobSHA(v2), wantV2)
 	}
-	requireCIChecksMapHead(t, database, "cybermonklabs/arch", got[1].id, commitThree)
+	requireCIChecksMapHead(t, database, archRepo, got[1].id, commitThree)
 
 	var imported []map[string]any
 	for _, line := range logtest.JSONLines(t, logged.String()) {
@@ -185,15 +192,15 @@ func TestTheImportStoresEachVersionOfTheCIChecksMap(t *testing.T) {
 	if len(imported) != 2 {
 		t.Fatalf("logged %d imported lines, want 2: %s", len(imported), logged.String())
 	}
-	if imported[0]["repo"] != "cybermonklabs/arch" || imported[0]["commit"] != commitOne || imported[0]["old_names"] != float64(1) || imported[0]["new"] != true {
-		t.Errorf("imported log 0 = %v, want repo=cybermonklabs/arch commit=%s old_names=1 new=true", imported[0], commitOne)
+	if imported[0]["repo"] != archRepo || imported[0]["commit"] != commitOne || imported[0]["old_names"] != float64(1) || imported[0]["new"] != true {
+		t.Errorf("imported log 0 = %v, want repo=%s commit=%s old_names=1 new=true", imported[0], archRepo, commitOne)
 	}
-	if imported[1]["repo"] != "cybermonklabs/arch" || imported[1]["commit"] != commitThree || imported[1]["old_names"] != float64(2) || imported[1]["new"] != true {
-		t.Errorf("imported log 1 = %v, want repo=cybermonklabs/arch commit=%s old_names=2 new=true", imported[1], commitThree)
+	if imported[1]["repo"] != archRepo || imported[1]["commit"] != commitThree || imported[1]["old_names"] != float64(2) || imported[1]["new"] != true {
+		t.Errorf("imported log 1 = %v, want repo=%s commit=%s old_names=2 new=true", imported[1], archRepo, commitThree)
 	}
 }
 
-// Each rule of .dispatch/ci-checks.yaml (the six rules, plus an unknown member
+// Each rule of .dispatch/ci-checks.yaml (the seven rules, plus an unknown member
 // and a duplicate key) refuses the file, stores no row, moves no head row, logs
 // the refusal line naming the rule, keeps the stored row, and still imports the
 // architecture notes of the same sync.
@@ -235,6 +242,14 @@ func TestAMalformedCIChecksMapIsRefusedAndTheStoredOneStays(t *testing.T) {
 		buf.WriteString("checks:\n  huge-old:\n")
 		for idx := range cichecks.MaxMappedNames + 1 {
 			fmt.Fprintf(&buf, "    - target-%03d\n", idx)
+		}
+		return buf.String()
+	}
+	tooManyWorkflows := func() string {
+		var buf bytes.Buffer
+		buf.WriteString("workflows:\n")
+		for idx := range cichecks.MaxWorkflows + 1 {
+			fmt.Fprintf(&buf, "  job-%04d: .github/workflows/ci.yaml\n", idx)
 		}
 		return buf.String()
 	}
@@ -305,6 +320,26 @@ func TestAMalformedCIChecksMapIsRefusedAndTheStoredOneStays(t *testing.T) {
 			name:       "rule 6: mapped name is also an old name",
 			yaml:       "checks:\n  first-job:\n    - mid-job\n  mid-job:\n    - last-job\n",
 			wantReason: []string{"first-job", "mid-job", "old name"},
+		},
+		{
+			name:       "rule 7: workflows over limit",
+			yaml:       tooManyWorkflows(),
+			wantReason: []string{"workflows", "1000"},
+		},
+		{
+			name:       "rule 7: empty workflow file",
+			yaml:       "workflows:\n  job: \"\"\n",
+			wantReason: []string{"workflows", "job", "1 to"},
+		},
+		{
+			name:       "rule 7: workflow file over 1,000 bytes",
+			yaml:       "workflows:\n  job: " + strings.Repeat("w", cichecks.MaxWorkflowPathBytes+1) + "\n",
+			wantReason: []string{"workflows", "job", "1001"},
+		},
+		{
+			name:       "rule 7: control character in workflow file",
+			yaml:       "workflows:\n  job: \".github/workflows/ci\\t.yaml\"\n",
+			wantReason: []string{"workflows", "job", "control"},
 		},
 	}
 
@@ -409,9 +444,10 @@ func TestASupersededSyncStoresNoVersionOfTheMap(t *testing.T) {
 		t.Fatalf("ci_check_maps has %d rows, want only %s's row: %#v", len(got), commitTwo, got)
 	}
 	wantV2 := cichecks.Map{
-		AppID:  new(int64(22222)),
-		Apps:   map[string]int64{},
-		Checks: map[string][]string{"fresh / job": {"fresh / new"}},
+		AppID:     new(int64(22222)),
+		Apps:      map[string]int64{},
+		Checks:    map[string][]string{"fresh / job": {"fresh / new"}},
+		Workflows: map[string]string{},
 	}
 	if got[0].commitSHA != commitTwo || !reflect.DeepEqual(got[0].parsed, wantV2) {
 		t.Fatalf("stored row = %#v, want commit %s with %#v", got[0], commitTwo, wantV2)
@@ -655,7 +691,7 @@ func TestABranchThatMovesBackNamesTheVersionOfItsCommitAgain(t *testing.T) {
 // dispatchListingCommit is the commit of cybermonklabs/legion whose .dispatch listing
 // testdata/dispatch-tree.json holds, captured with
 // `gh api 'repos/cybermonklabs/legion/git/trees/9414e66675b8aed9ce7e3dd48e8b834ba04db6bd:.dispatch'`:
-// the first commit of INFRA-7388's branch that holds .dispatch/ci-checks.yaml.
+// a commit that holds .dispatch/ci-checks.yaml.
 const dispatchListingCommit = "9414e66675b8aed9ce7e3dd48e8b834ba04db6bd"
 
 // GitHub's own listing of .dispatch, served as GitHub answered it, passes the importer's keep rule

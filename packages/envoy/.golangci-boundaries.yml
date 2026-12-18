@@ -126,6 +126,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/hnswfreeze/freezetest$
             - pkg: github.com/sjawhar/envoy/cmd/dispatch-freeze-test$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/architecture$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/cichecks$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/cireconcile$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/evals/independent$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/evals/independent/cmd$
@@ -220,6 +221,7 @@ linters:
           list-mode: lax
           files:
             - '**/packages/envoy/internal/dispatch/architecture/**.go'
+            - '**/packages/envoy/internal/dispatch/cichecks/**.go'
             - '**/packages/envoy/dispatchwire/architecture/**.go'
             - '**/packages/envoy/dispatchwire/events/architecture.go'
             - '!**/packages/envoy/internal/dispatch/architecture/notes/**.go'
@@ -324,6 +326,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/hnswfreeze/freezetest$
             - pkg: github.com/sjawhar/envoy/cmd/dispatch-freeze-test$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/architecture$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/cichecks$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/cireconcile$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/evals/independent$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/evals/independent/cmd$
@@ -403,6 +406,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/hnswfreeze/freezetest$
             - pkg: github.com/sjawhar/envoy/cmd/dispatch-freeze-test$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/architecture$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/cichecks$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/asks$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/answerswindow$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/deliveryaudit$
@@ -482,6 +486,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/hnswfreeze/freezetest$
             - pkg: github.com/sjawhar/envoy/cmd/dispatch-freeze-test$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/architecture$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/cichecks$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/cireconcile$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/evals/independent$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/evals/independent/cmd$
@@ -543,6 +548,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/hnswfreeze/freezetest$
             - pkg: github.com/sjawhar/envoy/cmd/dispatch-freeze-test$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/architecture$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/cichecks$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/asks$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/answerswindow$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/cireconcile$
@@ -622,6 +628,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/hnswfreeze/freezetest$
             - pkg: github.com/sjawhar/envoy/cmd/dispatch-freeze-test$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/architecture$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/cichecks$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/asks$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/answerswindow$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/cireconcile$
@@ -725,6 +732,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/hnswfreeze/freezetest$
             - pkg: github.com/sjawhar/envoy/cmd/dispatch-freeze-test$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/architecture$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/cichecks$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/cireconcile$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/evals/independent$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/evals/independent/cmd$
@@ -793,6 +801,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/hnswfreeze/freezetest$
             - pkg: github.com/sjawhar/envoy/cmd/dispatch-freeze-test$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/architecture$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/cichecks$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/asks$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/answerswindow$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/cireconcile$
@@ -890,6 +899,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/hnswfreeze/freezetest$
             - pkg: github.com/sjawhar/envoy/cmd/dispatch-freeze-test$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/architecture$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/cichecks$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/asks$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/answerswindow$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/cireconcile$
@@ -993,6 +1003,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/hnswfreeze/freezetest$
             - pkg: github.com/sjawhar/envoy/cmd/dispatch-freeze-test$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/architecture$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/cichecks$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/asks$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/answerswindow$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/cireconcile$
@@ -1081,6 +1092,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/hnswfreeze/freezetest$
             - pkg: github.com/sjawhar/envoy/cmd/dispatch-freeze-test$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/architecture$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/cichecks$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/asks$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/answerswindow$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/cireconcile$
@@ -1189,6 +1201,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/hnswfreeze/freezetest$
             - pkg: github.com/sjawhar/envoy/cmd/dispatch-freeze-test$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/architecture$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/cichecks$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/asks$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/answerswindow$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/cireconcile$
@@ -1380,6 +1393,7 @@ linters:
             - github.com/sjawhar/envoy/internal/dispatch/hnswfreeze/freezetest$
             - github.com/sjawhar/envoy/cmd/dispatch-freeze-test$
             - github.com/sjawhar/envoy/internal/dispatch/architecture$
+            - github.com/sjawhar/envoy/internal/dispatch/cichecks$
             - github.com/sjawhar/envoy/internal/dispatch/asks$
             - github.com/sjawhar/envoy/internal/dispatch/answerswindow$
             - github.com/sjawhar/envoy/internal/dispatch/cireconcile$
@@ -1553,6 +1567,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/hnswfreeze/freezetest$
             - pkg: github.com/sjawhar/envoy/cmd/dispatch-freeze-test$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/architecture$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/cichecks$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/asks$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/answerswindow$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/cireconcile$
@@ -1722,6 +1737,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/hnswfreeze/freezetest$
             - pkg: github.com/sjawhar/envoy/cmd/dispatch-freeze-test$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/architecture$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/cichecks$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/cireconcile$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/evals/independent$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/evals/independent/cmd$
@@ -1794,6 +1810,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/hnswfreeze/freezetest$
             - pkg: github.com/sjawhar/envoy/cmd/dispatch-freeze-test$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/architecture$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/cichecks$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/asks$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/answerswindow$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/cireconcile$
@@ -1981,6 +1998,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/hnswfreeze/freezetest$
             - pkg: github.com/sjawhar/envoy/cmd/dispatch-freeze-test$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/architecture$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/cichecks$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/asks$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/answerswindow$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/cireconcile$
@@ -2089,6 +2107,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/hnswfreeze/freezetest$
             - pkg: github.com/sjawhar/envoy/cmd/dispatch-freeze-test$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/architecture$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/cichecks$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/cireconcile$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/evals/independent$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/evals/independent/cmd$
@@ -2162,6 +2181,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/hnswfreeze/freezetest$
             - pkg: github.com/sjawhar/envoy/cmd/dispatch-freeze-test$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/architecture$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/cichecks$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/asks$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/answerswindow$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/cireconcile$
@@ -2272,6 +2292,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/hnswfreeze/freezetest$
             - pkg: github.com/sjawhar/envoy/cmd/dispatch-freeze-test$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/architecture$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/cichecks$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/cireconcile$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/evals/independent$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/evals/independent/cmd$
@@ -2381,6 +2402,7 @@ linters:
             - '**/packages/envoy/internal/dispatch/hnswfreeze/freezetest/**.go'
             - '**/packages/envoy/cmd/dispatch-freeze-test/**.go'
             - '**/packages/envoy/internal/dispatch/architecture/**.go'
+            - '**/packages/envoy/internal/dispatch/cichecks/**.go'
             - '**/packages/envoy/dispatchwire/architecture/**.go'
             - '**/packages/envoy/dispatchwire/events/architecture.go'
             - '**/packages/envoy/internal/dispatch/asks/**.go'
@@ -2546,6 +2568,7 @@ linters:
             - '**/packages/envoy/internal/dispatch/hnswfreeze/freezetest/**.go'
             - '**/packages/envoy/cmd/dispatch-freeze-test/**.go'
             - '**/packages/envoy/internal/dispatch/architecture/**.go'
+            - '**/packages/envoy/internal/dispatch/cichecks/**.go'
             - '**/packages/envoy/dispatchwire/architecture/**.go'
             - '**/packages/envoy/dispatchwire/events/architecture.go'
             - '**/packages/envoy/internal/dispatch/asks/**.go'

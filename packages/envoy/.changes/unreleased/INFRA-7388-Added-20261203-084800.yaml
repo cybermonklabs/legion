@@ -5,12 +5,14 @@ body: |-
   differs from the version the repository's head row names, it takes the version of that blob:
   the stored row where the new `ci_check_maps` table holds one, with no GitHub read, else the
   file, which it reads, validates through the new `internal/dispatch/cichecks` package and stores
-  as a new row. `ci_check_maps` keeps one row for each distinct text of the file, and the new
-  `ci_check_map_heads` names, for each repository, the version the newest read of its file found;
-  the importer writes both under the source row's lock and row-version guard, so a branch that
-  moves back to a commit imported before names that commit's version again and stores no row. A
-  moved head whose `.dispatch` entries did not change still makes one GitHub listing and no blob
-  read. A malformed file stores no row and moves no head row, logs
+  as a new row with the file's `app_id`, `apps`, `checks` and `workflows`. `ci_check_maps` keeps
+  one row for each distinct text of the file, and the new `ci_check_map_heads` names, for each
+  repository, the version the newest read of its file found; both are keyed by the repository's
+  `owner/name`, lower-cased, the form the results read keys heads by. The importer writes both
+  under the source row's lock and row-version guard, so a branch that moves back to a commit
+  imported before names that commit's version again and stores no row. A moved head whose
+  `.dispatch` entries did not change still makes one GitHub listing and no blob read. A malformed
+  file stores no row and moves no head row, logs
   `dispatch: refused the CI checks map` with the repository, commit and reason, keeps the version
   in force, and lets the architecture notes of the same sync import; a process reads and logs a
   refused file once, and lists the same refused blob again with no read. A moved head row logs

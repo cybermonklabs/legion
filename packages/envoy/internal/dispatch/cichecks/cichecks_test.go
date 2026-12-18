@@ -28,17 +28,17 @@ func TestParseValidMaps(t *testing.T) {
 		{
 			name: "empty file",
 			yaml: "",
-			want: Map{Apps: map[string]int64{}, Checks: map[string][]string{}},
+			want: Map{Apps: map[string]int64{}, Checks: map[string][]string{}, Workflows: map[string]string{}},
 		},
 		{
 			name: "comments and whitespace only",
 			yaml: "# A repository with no overrides yet.\n\n  # Another comment.\n",
-			want: Map{Apps: map[string]int64{}, Checks: map[string][]string{}},
+			want: Map{Apps: map[string]int64{}, Checks: map[string][]string{}, Workflows: map[string]string{}},
 		},
 		{
 			name: "app_id only",
 			yaml: "# The CI App of this repository.\napp_id: 15368\n",
-			want: Map{AppID: &app15368, Apps: map[string]int64{}, Checks: map[string][]string{}},
+			want: Map{AppID: &app15368, Apps: map[string]int64{}, Checks: map[string][]string{}, Workflows: map[string]string{}},
 		},
 		{
 			name: "full map preserving mapped name order",
@@ -51,7 +51,10 @@ func TestParseValidMaps(t *testing.T) {
 				"  test / test:\n" +
 				"    - go / race\n" +
 				"    - go / unit\n" +
-				"    - go / lint\n",
+				"    - go / lint\n" +
+				"workflows:\n" +
+				"  go / race: .github/workflows/run-required-jobs.yaml\n" +
+				"  CodeQL: .github/workflows/codeql.yml\n",
 			want: Map{
 				AppID: &app999,
 				Apps: map[string]int64{
@@ -61,6 +64,19 @@ func TestParseValidMaps(t *testing.T) {
 				Checks: map[string][]string{
 					"test / test": {"go / race", "go / unit", "go / lint"},
 				},
+				Workflows: map[string]string{
+					"go / race": ".github/workflows/run-required-jobs.yaml",
+					"CodeQL":    ".github/workflows/codeql.yml",
+				},
+			},
+		},
+		{
+			name: "workflows only",
+			yaml: "workflows:\n  unit-tests-2 / test: .github/workflows/run-required-jobs.yaml\n",
+			want: Map{
+				Apps:      map[string]int64{},
+				Checks:    map[string][]string{},
+				Workflows: map[string]string{"unit-tests-2 / test": ".github/workflows/run-required-jobs.yaml"},
 			},
 		},
 	}
@@ -72,8 +88,8 @@ func TestParseValidMaps(t *testing.T) {
 			if err != nil {
 				t.Fatalf("Parse(%q) failed: %v", tc.name, err)
 			}
-			if got.Apps == nil || got.Checks == nil {
-				t.Fatalf("Parse(%q) returned nil map: Apps=%#v Checks=%#v", tc.name, got.Apps, got.Checks)
+			if got.Apps == nil || got.Checks == nil || got.Workflows == nil {
+				t.Fatalf("Parse(%q) returned nil map: Apps=%#v Checks=%#v Workflows=%#v", tc.name, got.Apps, got.Checks, got.Workflows)
 			}
 			if !reflect.DeepEqual(got, tc.want) {
 				t.Fatalf("Parse(%q) = %#v, want %#v", tc.name, got, tc.want)
@@ -124,6 +140,28 @@ func TestParseAllowsExactLimits(t *testing.T) {
 		t.Fatalf("len(Checks[fanout]) = %d, want %d", len(parsedTargets.Checks["fanout"]), MaxMappedNames)
 	}
 
+	var workflowsBuf bytes.Buffer
+	workflowsBuf.WriteString("workflows:\n")
+	for idx := range MaxWorkflows {
+		fmt.Fprintf(&workflowsBuf, "  job-%04d: .github/workflows/ci.yaml\n", idx)
+	}
+	parsedWorkflows, err := Parse(workflowsBuf.Bytes())
+	if err != nil {
+		t.Fatalf("Parse with %d workflows failed: %v", MaxWorkflows, err)
+	}
+	if len(parsedWorkflows.Workflows) != MaxWorkflows {
+		t.Fatalf("len(Workflows) = %d, want %d", len(parsedWorkflows.Workflows), MaxWorkflows)
+	}
+
+	longestPath := strings.Repeat("w", MaxWorkflowPathBytes)
+	parsedPath, err := Parse([]byte("workflows:\n  job: " + longestPath + "\n"))
+	if err != nil {
+		t.Fatalf("Parse with a workflow file of %d bytes failed: %v", MaxWorkflowPathBytes, err)
+	}
+	if parsedPath.Workflows["job"] != longestPath {
+		t.Fatalf("Workflows[job] holds %d bytes, want %d", len(parsedPath.Workflows["job"]), MaxWorkflowPathBytes)
+	}
+
 	// Exact MaxFileSize (1 MiB) padded with spaces/comment fits.
 	header := []byte("app_id: 15368\n# ")
 	exact := append(header, bytes.Repeat([]byte("x"), MaxFileSize-len(header))...)
@@ -159,6 +197,14 @@ func TestParseRefusesEachRule(t *testing.T) {
 		buf.WriteString("checks:\n  huge-old:\n")
 		for idx := range MaxMappedNames + 1 {
 			fmt.Fprintf(&buf, "    - target-%03d\n", idx)
+		}
+		return buf.Bytes()
+	}
+	tooManyWorkflows := func() []byte {
+		var buf bytes.Buffer
+		buf.WriteString("workflows:\n")
+		for idx := range MaxWorkflows + 1 {
+			fmt.Fprintf(&buf, "  job-%04d: .github/workflows/ci.yaml\n", idx)
 		}
 		return buf.Bytes()
 	}
@@ -295,6 +341,46 @@ func TestParseRefusesEachRule(t *testing.T) {
 			content: []byte("checks:\n  first-job:\n    - mid-job\n  mid-job:\n    - final-job\n"),
 			wantAll: []string{"first-job", "mid-job", "old name"},
 		},
+		{
+			name:    "rule 2: duplicate key in workflows",
+			content: []byte("workflows:\n  job: a.yaml\n  job: b.yaml\n"),
+			wantAll: []string{"job", "already defined"},
+		},
+		{
+			name:    "rule 5: empty name in workflows",
+			content: []byte("workflows:\n  \"\": .github/workflows/ci.yaml\n"),
+			wantAll: []string{"workflows", "empty"},
+		},
+		{
+			name:    "rule 5: control char in workflows name",
+			content: []byte("workflows:\n  \"bad\\tjob\": .github/workflows/ci.yaml\n"),
+			wantAll: []string{"bad\\tjob", "control"},
+		},
+		{
+			name:    "rule 7: workflows over limit",
+			content: tooManyWorkflows(),
+			wantAll: []string{"workflows", fmt.Sprintf("%d", MaxWorkflows)},
+		},
+		{
+			name:    "rule 7: empty workflow file",
+			content: []byte("workflows:\n  job: \"\"\n"),
+			wantAll: []string{"workflows[\"job\"]", "1 to"},
+		},
+		{
+			name:    "rule 7: workflow file over 1,000 bytes",
+			content: []byte("workflows:\n  job: " + strings.Repeat("w", MaxWorkflowPathBytes+1) + "\n"),
+			wantAll: []string{"workflows[\"job\"]", fmt.Sprintf("%d", MaxWorkflowPathBytes), fmt.Sprintf("%d", MaxWorkflowPathBytes+1)},
+		},
+		{
+			name:    "rule 7: control char in workflow file",
+			content: []byte("workflows:\n  job: \".github/workflows/ci\\n.yaml\"\n"),
+			wantAll: []string{"workflows[\"job\"]", "control"},
+		},
+		{
+			name:    "rule 7: workflow file not a string",
+			content: []byte("workflows:\n  job:\n    - a.yaml\n"),
+			wantAll: []string{"cannot unmarshal"},
+		},
 	}
 
 	for _, tc := range cases {
@@ -372,25 +458,31 @@ func TestAppOf(t *testing.T) {
 func TestDecode(t *testing.T) {
 	t.Parallel()
 	appID := int64(15368)
-	got, err := Decode(&appID, []byte(`{"CodeQL":57789}`), []byte(`{"old":["b","a"]}`))
+	got, err := Decode(&appID, []byte(`{"CodeQL":57789}`), []byte(`{"old":["b","a"]}`), []byte(`{"b":".github/workflows/ci.yaml"}`))
 	if err != nil {
 		t.Fatalf("Decode failed: %v", err)
 	}
 	want := Map{
-		AppID:  &appID,
-		Apps:   map[string]int64{"CodeQL": 57789},
-		Checks: map[string][]string{"old": {"b", "a"}},
+		AppID:     &appID,
+		Apps:      map[string]int64{"CodeQL": 57789},
+		Checks:    map[string][]string{"old": {"b", "a"}},
+		Workflows: map[string]string{"b": ".github/workflows/ci.yaml"},
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("Decode = %#v, want %#v", got, want)
 	}
 
-	empty, err := Decode(nil, []byte(`{}`), []byte(`{}`))
+	empty, err := Decode(nil, []byte(`{}`), []byte(`{}`), []byte(`{}`))
 	if err != nil {
 		t.Fatalf("Decode empty failed: %v", err)
 	}
-	if empty.AppID != nil || empty.Apps == nil || empty.Checks == nil || len(empty.Apps) != 0 || len(empty.Checks) != 0 {
+	if empty.AppID != nil || empty.Apps == nil || empty.Checks == nil || empty.Workflows == nil ||
+		len(empty.Apps) != 0 || len(empty.Checks) != 0 || len(empty.Workflows) != 0 {
 		t.Fatalf("Decode empty = %#v, want nil AppID and non-nil empty maps", empty)
+	}
+
+	if _, err := Decode(nil, []byte(`{}`), []byte(`{}`), []byte(`["not", "an", "object"]`)); err == nil || !strings.Contains(err.Error(), "workflows") {
+		t.Fatalf("Decode of workflows that are no object: err %v, want an error naming workflows", err)
 	}
 }
 

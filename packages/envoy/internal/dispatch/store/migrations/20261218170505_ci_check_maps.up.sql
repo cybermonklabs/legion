@@ -1,13 +1,13 @@
--- 20261203083507_ci_check_maps.up.sql
+-- 20261218170505_ci_check_maps.up.sql
 --
--- The CI checks maps imported from each repository's .dispatch/ci-checks.yaml
--- (dispatch://INFRA-7388/spec#b-r-name-map), in two tables.
+-- The CI checks maps the architecture importer reads from each repository's
+-- .dispatch/ci-checks.yaml, in two tables.
 --
 --   ci_check_maps
 --                 one row for each distinct text of a repository's file:
 --     id          the row's identity, which ci_check_map_heads.map_id names.
---     repo        the repository's canonical owner/name, lower-cased (refs.Renames.RepoKey, the
---                 form ciRepoScopeOf keys heads by).
+--     repo        the repository's owner/name, lower-cased (refs.RepoKey, the form the results read
+--                 keys heads by).
 --     commit_sha  the first commit at which the import read this version.
 --     blob_sha    the file's git blob id, or '' where the commit holds no file.
 --     app_id      the numeric id of the repository's CI GitHub App, or null where the
@@ -15,6 +15,8 @@
 --     apps        JSON object mapping check-run name to numeric App id ({} where none).
 --     entries     JSON object mapping old check-run name to an ordered array of mapped
 --                 check-run names ({} where none).
+--     workflows   JSON object mapping check-run name to the path of the workflow file whose
+--                 run proves it ({} where none).
 --     imported_at when the row was written.
 --                 The architecture importer inserts a row where a read finds a text the table
 --                 does not hold for the repository (on conflict (repo, blob_sha) do nothing), so
@@ -32,13 +34,13 @@
 --                 The architecture importer upserts a repository's row, in the transaction of
 --                 the write that ends the sync, only where its read finds another version than
 --                 the row names, so a branch that moves back to a commit imported before names
---                 that commit's version again. The results read takes each head's map from it
---                 (api's readCIChecksMaps). Nothing deletes a row.
+--                 that commit's version again. The results read takes each head's map from it.
+--                 Nothing deletes a row.
 --
--- The migration only adds tables: nothing existing is read, locked or rewritten, and the release
--- before this one neither reads nor writes them, so it reads and writes the schema as before and
--- rolls beside this one (cmd/dispatch/README.md, "Database migrations"). The census answers 0, and
--- rolling back past it is an image rollback alone.
+-- Two new tables: nothing existing is read, locked or rewritten, and the release before this one
+-- neither reads nor writes them, so it rolls beside this one (cmd/dispatch/README.md, "Database
+-- migrations"). Rolling back past it is an image rollback alone: an earlier build ignores the
+-- tables.
 create table ci_check_maps (
     id bigint generated always as identity primary key,
     repo text not null,
@@ -47,6 +49,7 @@ create table ci_check_maps (
     app_id bigint,
     apps jsonb not null,
     entries jsonb not null,
+    workflows jsonb not null,
     imported_at timestamptz not null default now(),
     -- The lookup of a version by its blob id, and the key that keeps one row for each text.
     unique (repo, blob_sha)

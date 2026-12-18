@@ -1,8 +1,9 @@
 // Package cichecks holds the schema and validation rules for a repository's
 // .dispatch/ci-checks.yaml file. That file names the repository's CI GitHub
-// App, any check-run names produced by another App, and the mapping from old
-// check-run names to the check runs that prove them now. The package is pure
-// Go with no database and no GitHub client code.
+// App, any check-run names produced by another App, the mapping from old
+// check-run names to the check runs that prove them now, and the workflow file
+// whose run proves a check-run name. The package is pure Go with no database
+// and no GitHub client code.
 package cichecks
 
 import (
@@ -43,23 +44,34 @@ const (
 	MaxApps = 100
 
 	// MaxChecks is the most old check-run names in one file: twenty times the
-	// about 50 jobs that F-dispatch-server-355 expects CI to fold, so the names
-	// of a whole CI fit.
+	// about 50 jobs a CI is expected to fold into one, so the names of a whole
+	// CI fit.
 	MaxChecks = 1000
 
 	// MaxMappedNames is the most check-run names one old name may map to: twice
 	// the about 50 jobs of that fold, so one old name can map to each job of
 	// the fold.
 	MaxMappedNames = 100
+
+	// MaxWorkflows is the most check-run names workflows may name a workflow
+	// file for in one file, the bound of old names.
+	MaxWorkflows = 1000
+
+	// MaxWorkflowPathBytes is the most bytes of one workflow file's path in
+	// workflows.
+	MaxWorkflowPathBytes = 1000
 )
 
 // Map is a validated .dispatch/ci-checks.yaml file. AppID is nil when the file
-// names no default CI App. Apps and Checks are always non-nil after Parse or
-// Decode, and each slice in Checks keeps the mapped names in the file's order.
+// names no default CI App. Apps, Checks and Workflows are always non-nil after
+// Parse or Decode, and each slice in Checks keeps the mapped names in the
+// file's order. Workflows maps a check-run name to the path of the workflow
+// file whose run proves it.
 type Map struct {
-	AppID  *int64              `yaml:"app_id"`
-	Apps   map[string]int64    `yaml:"apps"`
-	Checks map[string][]string `yaml:"checks"`
+	AppID     *int64              `yaml:"app_id"`
+	Apps      map[string]int64    `yaml:"apps"`
+	Checks    map[string][]string `yaml:"checks"`
+	Workflows map[string]string   `yaml:"workflows"`
 }
 
 // Parse validates and decodes a .dispatch/ci-checks.yaml file. An empty file
@@ -130,18 +142,40 @@ func Parse(content []byte) (Map, error) {
 		}
 	}
 
+	if len(raw.Workflows) > MaxWorkflows {
+		return Map{}, fmt.Errorf("%s: workflows holds %d names (limit %d)", Path, len(raw.Workflows), MaxWorkflows)
+	}
+	for _, name := range slices.Sorted(maps.Keys(raw.Workflows)) {
+		if err := checkName("workflows", name); err != nil {
+			return Map{}, err
+		}
+		workflow := raw.Workflows[name]
+		if len(workflow) == 0 || len(workflow) > MaxWorkflowPathBytes {
+			return Map{}, fmt.Errorf("%s: workflows[%q]: workflow file must be 1 to %d bytes, got %d", Path, name, MaxWorkflowPathBytes, len(workflow))
+		}
+		if !utf8.ValidString(workflow) {
+			return Map{}, fmt.Errorf("%s: workflows[%q]: workflow file %q must be valid UTF-8", Path, name, workflow)
+		}
+		if strings.ContainsFunc(workflow, unicode.IsControl) {
+			return Map{}, fmt.Errorf("%s: workflows[%q]: workflow file %q must not contain a control character", Path, name, workflow)
+		}
+	}
+
 	if raw.Apps == nil {
 		raw.Apps = map[string]int64{}
 	}
 	if raw.Checks == nil {
 		raw.Checks = map[string][]string{}
 	}
+	if raw.Workflows == nil {
+		raw.Workflows = map[string]string{}
+	}
 	return raw, nil
 }
 
 // Decode decodes the stored columns of a ci_check_maps row into a Map whose
-// Apps and Checks maps are never nil.
-func Decode(appID *int64, appsJSON, entriesJSON []byte) (Map, error) {
+// Apps, Checks and Workflows maps are never nil.
+func Decode(appID *int64, appsJSON, entriesJSON, workflowsJSON []byte) (Map, error) {
 	result := emptyMap()
 	if appID != nil {
 		id := *appID
@@ -163,6 +197,14 @@ func Decode(appID *int64, appsJSON, entriesJSON []byte) (Map, error) {
 			result.Checks = map[string][]string{}
 		}
 	}
+	if len(workflowsJSON) > 0 {
+		if err := json.Unmarshal(workflowsJSON, &result.Workflows); err != nil {
+			return Map{}, fmt.Errorf("decode ci_check_maps workflows: %w", err)
+		}
+		if result.Workflows == nil {
+			result.Workflows = map[string]string{}
+		}
+	}
 	return result, nil
 }
 
@@ -180,8 +222,9 @@ func (m Map) AppOf(name string) int64 {
 
 func emptyMap() Map {
 	return Map{
-		Apps:   map[string]int64{},
-		Checks: map[string][]string{},
+		Apps:      map[string]int64{},
+		Checks:    map[string][]string{},
+		Workflows: map[string]string{},
 	}
 }
 
