@@ -1,0 +1,243 @@
+/** `blockStates` (e2e/reset.ts) against a real PostgreSQL: one seeded state for each describe
+ *  block, copied for each row (INFRA-8839's plan, B0). The harness here stands up each step the
+ *  stack's harness takes with the database alone: the seed writes through this process's own psql
+ *  session (`sql`, e2e/psql.ts) on a database of this run, the server's hold, release and quiesce
+ *  are recorded calls, and `closeSessions` closes that psql session as `resetSession` does on the
+ *  stack. The copies are the real ones (`freezeDatabase`, `restoreDatabase`, `dropTemplates`). */
+import { afterAll, beforeAll, expect, test } from "bun:test";
+import { randomUUID } from "node:crypto";
+import { captureEnvironment } from "@legion/test-fixtures/environment";
+import { hostTool } from "@legion/test-fixtures/host-tools";
+
+import * as api from "../api";
+import { dropDatabase, resetSession, sql, sqlAt } from "../psql";
+import { type BlockSeed, type BlockStateHarness, blockStates } from "../reset";
+
+/** The PostgreSQL server this run may make a database on (psql-session.test.ts says where each
+ *  run gets one); the cases skip without it. */
+const server = process.env.LEGION_TEST_PG_DSN ?? "";
+const missing = [
+  ...(hostTool("psql") === null ? ["psql on this host's PATH"] : []),
+  ...(server === ""
+    ? ["LEGION_TEST_PG_DSN, naming a server this run may create a database on"]
+    : []),
+];
+const live = missing.length === 0;
+if (!live) {
+  console.warn(
+    `Skipped the tests in ${import.meta.path} that need a database. This run does not have: ` +
+      `${missing.join("; ")}. Supply what is missing and run the tests again.`
+  );
+}
+
+/** This run's own name part: its database, and the names of its seeds, whose templates are named
+ *  by a hash of the seed's name and parameters on a server other runs may share. */
+const runId = randomUUID().replaceAll("-", "_");
+const database = `dispatch_block_state_${runId}`;
+const databaseUrl = (): string => {
+  const url = new URL(server);
+  url.pathname = `/${database}`;
+  return url.href;
+};
+
+/** A copy waits up to five seconds for another session to leave its source before it refuses. */
+const copyBound = 60_000;
+
+let restoreNames: (() => void) | undefined;
+
+beforeAll(async () => {
+  if (!live) return;
+  await sqlAt(server, [`create database ${database}`]);
+  restoreNames = captureEnvironment([
+    "DATABASE_URL",
+    "PLAYWRIGHT_BASE_URL",
+    "PLAYWRIGHT_DATABASE_URL",
+  ]);
+  process.env.DATABASE_URL = databaseUrl();
+  delete process.env.PLAYWRIGHT_BASE_URL;
+  delete process.env.PLAYWRIGHT_DATABASE_URL;
+}, copyBound);
+
+afterAll(async () => {
+  restoreNames?.();
+  resetSession();
+  if (live) await dropDatabase(server, database);
+}, copyBound);
+
+/** What the harness did, in order: each step's title and each call. */
+let calls: string[] = [];
+
+/** The test's harness: `overrides` replaces any step. */
+function harness(overrides: Partial<BlockStateHarness> = {}): BlockStateHarness {
+  return {
+    afterCopy: async () => {
+      calls.push("afterCopy");
+    },
+    api,
+    closeSessions: () => {
+      calls.push("closeSessions");
+      resetSession();
+    },
+    databaseUrl,
+    hold: async () => calls.push("hold"),
+    quiesce: async () => calls.push("quiesce"),
+    release: async () => calls.push("release"),
+    reset: async () => {
+      calls.push("reset");
+      await sql(
+        "drop table if exists issues",
+        "create table issues (id bigserial primary key, title text not null)"
+      );
+    },
+    step: async (title, body) => {
+      calls.push(title);
+      return body();
+    },
+    ...overrides,
+  };
+}
+
+/** A row's insert of an issue, through the session: its id. */
+async function insertIssue(title: string): Promise<number> {
+  return Number(
+    await sql(
+      `with made as (insert into issues (title) values ('${title}') returning id) select id from made`
+    )
+  );
+}
+
+/** The titles of every issue, in id order. */
+const titles = (): Promise<string> =>
+  sql("select coalesce(string_agg(title, ',' order by id), '') from issues");
+
+/** A block's seed of one issue for each of `params.titles`, named for this run. */
+function corpus(params: Record<string, unknown>): BlockSeed<{ issues: number[] }> {
+  return {
+    name: `corpus ${runId}`,
+    params,
+    run: async (_api, given) => {
+      const issues: number[] = [];
+      for (const title of given.titles as string[]) issues.push(await insertIssue(title));
+      return { issues };
+    },
+  };
+}
+
+/** The templates of this run's seeds that the server holds, from the seed steps' titles. */
+async function templatesOf(seedTitles: readonly string[]): Promise<number> {
+  const names = seedTitles.map((title) => `'dispatch_e2e_block_${title.split(" ").at(-1)}'`);
+  return Number(
+    await sqlAt(server, [`select count(*) from pg_database where datname in (${names.join(", ")})`])
+  );
+}
+
+const seedSteps = (): string[] => calls.filter((call) => call.startsWith("blockState seed "));
+
+test.skipIf(!live)(
+  "two rows of one block see the same seeded issue by the returned id",
+  async () => {
+    calls = [];
+    const states = blockStates(harness());
+    try {
+      const seed = corpus({ titles: ["alpha"] });
+      const first = await states.state(seed);
+      expect(await sql(`select title from issues where id = ${first.issues[0]}`)).toBe("alpha");
+      const second = await states.state(seed);
+      expect(second).toEqual(first);
+      // Each row is given a copy of the ids, never the object the seed returned or another row's.
+      expect(second).not.toBe(first);
+      expect(await sql(`select title from issues where id = ${second.issues[0]}`)).toBe("alpha");
+      // One reset and one seed for the block; for every copy, the documents closed, the server
+      // held and released around it, and the harness's own session closed before it: release
+      // comes after each copy is in place, which is when the server forgets what it kept of the
+      // database before (forgetDatabaseReads, database_test_hooks.go).
+      const [seedTitle] = seedSteps();
+      const restoreTitle = `blockState restore ${seedTitle?.slice("blockState seed ".length)}`;
+      const copy = ["quiesce", "hold", "closeSessions", "release"];
+      expect(calls).toEqual([
+        seedTitle,
+        "reset",
+        ...copy,
+        restoreTitle,
+        ...copy,
+        "afterCopy",
+        restoreTitle,
+        ...copy,
+        "afterCopy",
+      ]);
+    } finally {
+      await states.dispose();
+    }
+  },
+  copyBound
+);
+
+test.skipIf(!live)(
+  "a row that writes does not change what the next row sees, and no id goes back",
+  async () => {
+    calls = [];
+    const states = blockStates(harness());
+    try {
+      const seed = corpus({ titles: ["bravo"] });
+      const first = await states.state(seed);
+      await sql(`update issues set title = 'changed' where id = ${first.issues[0]}`);
+      const madeInFirst = await insertIssue("made in the first row");
+      expect(await titles()).toBe("changed,made in the first row");
+
+      await states.state(seed);
+      expect(await titles()).toBe("bravo");
+      // The copy puts the sequences back no further than they stood: the server keeps ids it has
+      // seen, so the next row's id is past the one the row before it made.
+      expect(await insertIssue("made in the second row")).toBeGreaterThan(madeInFirst);
+    } finally {
+      await states.dispose();
+    }
+  },
+  copyBound
+);
+
+test.skipIf(!live)(
+  "a block with the same name and other parameters gets its own template, and the worker's end drops both",
+  async () => {
+    calls = [];
+    const states = blockStates(harness());
+    try {
+      const one = await states.state(corpus({ order: 1, titles: ["charlie"] }));
+      expect(await titles()).toBe("charlie");
+      await states.state(corpus({ order: 2, titles: ["delta", "echo"] }));
+      expect(await titles()).toBe("delta,echo");
+      // The first block's parameters in another key order are the first block's state.
+      expect(await states.state(corpus({ titles: ["charlie"], order: 1 }))).toEqual(one);
+      expect(await titles()).toBe("charlie");
+
+      const seeds = seedSteps();
+      expect(seeds).toHaveLength(2);
+      expect(new Set(seeds).size).toBe(2);
+      expect(await templatesOf(seeds)).toBe(2);
+      await states.dispose();
+      expect(await templatesOf(seeds)).toBe(0);
+    } finally {
+      await states.dispose();
+    }
+  },
+  copyBound
+);
+
+test.skipIf(!live)(
+  "a copy taken while a harness session stays open fails with PostgreSQL's refusal, and the server is still released",
+  async () => {
+    calls = [];
+    // The control of the disconnect step: the same seed, with the harness's own session left open.
+    const states = blockStates(harness({ closeSessions: () => calls.push("closeSessions") }));
+    try {
+      await expect(states.state(corpus({ titles: ["foxtrot"] }))).rejects.toThrow(
+        /is being accessed by other users/
+      );
+      expect(calls.at(-1)).toBe("release");
+    } finally {
+      resetSession();
+      await states.dispose();
+    }
+  },
+  copyBound
+);
