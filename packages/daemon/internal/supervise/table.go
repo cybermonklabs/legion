@@ -756,14 +756,15 @@ type RequestRuleResume struct {
 
 // MessageMarked is the daemon's word that a wake for a waiting Envoy message reached this claim:
 // the listener's report of a message for the claim's role or session, or a start row whose wake
-// carried one (dispatch://INFRA-5682 R1). At is the mark the store holds once the daemon has
-// written it there, which is the earliest that stands. The claim's mark becomes At where none
-// stands (Claim.MessageMarkAt, markMessage), and a wake of the claim waiting in the pacing's
-// second queue moves to the first, so a role whose message Envoy keeps an hour is not woken
-// behind a restart's backlog. It writes nothing to the store: the daemon persists the mark before
-// it posts this, and posts it before the start it belongs to, so the launch that start raises
-// joins the first queue. A claim in any state may be marked, and the mark decides nothing else,
-// so every state takes it and none moves.
+// carried one (dispatch://INFRA-5682 R1). At is the mark the daemon's write answered, which need
+// not stand. The claim takes the mark the store holds when the event reaches it, and At where that
+// read fails (Claim.MessageMarkAt, markMessage), since a write since, such as the claim's
+// retirement, may have ended At; and a wake of the claim waiting in the pacing's second queue
+// moves to the first, so a role whose message Envoy keeps an hour is not woken behind a restart's
+// backlog. It writes nothing to the store: the daemon persists the mark before it posts this, and
+// posts it before the start it belongs to, so the launch that start raises joins the first queue.
+// Every state takes it and none moves, since the mark decides nothing else; a retired claim takes
+// no mark from it, as the store's mark takes none.
 type MessageMarked struct {
 	Claim claim.Token
 	At    time.Time
@@ -1893,10 +1894,11 @@ func fillTable(t *builder) {
 	t.row(onResumePause, "the project's pause is over: drop that pause's held suspension, let out the launch its gate held, and send the task that waits", resumePause,
 		[]ClaimState{StateLaunching, StateFailed, StateSuspended, StateWorking}, slices.Concat(live, processless)...)
 
-	// A wake for a waiting Envoy message reaching the claim (MessageMarked). A claim in any state
-	// may be marked, and the mark decides nothing but the queue a paced wake of the claim waits in
-	// (WakeQueue), so every state takes it and none moves: a wake that waits in the pacing's second
-	// queue moves to the first, and nothing else changes.
+	// A wake for a waiting Envoy message reaching the claim (MessageMarked). The mark decides nothing
+	// but the queue a paced wake of the claim waits in (WakeQueue), so every state takes the event and
+	// none moves: a wake that waits in the pacing's second queue moves to the first, and nothing else
+	// changes. The claim takes the mark the store holds, and a retired claim takes none
+	// (markMessage).
 	t.row(onMessageMarked, "a wake for a waiting message marks the claim: its paced wake goes to the message queue", messageMarked,
 		nil, slices.Concat(live, processless)...)
 
