@@ -188,7 +188,7 @@ export function useEventFeed({
         const targets = pendingAll ? undefined : dedupeRefreshTargets(pending);
         pendingAll = false;
         pending = [];
-        refreshQueries(queryClient, targets);
+        refreshQueries(queryClient, targets, { heard: true });
         settleHeardRefreshes(queryClient);
       }, BATCH_WINDOW_MS);
     };
