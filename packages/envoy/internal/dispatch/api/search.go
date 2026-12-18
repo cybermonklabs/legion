@@ -24,6 +24,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
@@ -96,6 +97,24 @@ const (
 	// statement this code runs reads 14.7 to 17.2 s cold there, which no reserve within the bound
 	// leaves room for, and 0.30 to 0.44 s warm.
 	searchEmbedWaitReserve = 1700 * time.Millisecond
+	// searchEmbedBudget is how long a search of the present waits for its query embedding, counted
+	// from when the embedding began on the server's clock: root R1's 1 s p95 for a search counts the
+	// embedding (dispatch://INFRA-8556/comment/d5aedfaf-cedb-48ed-ab72-20e0950a693f). The search
+	// takes the vector where it answers by then, or before the read and its capped count answer where
+	// that is later, the shape INFRA-7302's spec gives a write's related-item check; otherwise it
+	// ends the embedding and answers by keywords from its read (queryEmbedding.collect).
+	// Production's query embeddings of the 24 hours to 2026-12-18T20:15Z answered in two groups, 62%
+	// near 386 ms (p95 438 ms) and 38% near 853 ms: any budget from 500 to 700 ms ends the slow
+	// group's wait alone, and 600 ms leaves R1's second 400 ms for the page statement, whose warm time
+	// is 0.30 to 0.44 s (searchEmbedWaitReserve).
+	searchEmbedBudget = 600 * time.Millisecond
+	// searchEmbedRequests is how many calls a query embedding sends to the embedder at once, taking
+	// the first that answers (embed.FirstOf, embedQueryBounded): of 731 pairs of production's query
+	// embeddings that began within 200 ms of each other, both were in the slow group in 19.2%, where
+	// one alone is in it 38.1% of the time, so two calls halve the searches that searchEmbedBudget
+	// answers by keywords. It costs a second call per query, at most 200 a minute at production's
+	// busiest minute, of the deployment's 1,000 a minute.
+	searchEmbedRequests = 2
 	// searchMeaningFloor is the lowest cosine similarity a meaning-leg row may score to reach legs
 	// at all: below it, a row is noise, not a weak match, and letting it through would put a row
 	// the query means nothing to on the page, where every row is read as an answer, and give it
@@ -3782,11 +3801,12 @@ func (s *server) embedQuery(ctx context.Context, q string) ([]float32, error) {
 
 // embedQueryBounded is embedQuery's embedding with nothing recorded: q's vector under
 // searchEmbedTimeout, and the fallback reason a failure names (searchFallbackReason), read from
-// ctx and the bounded context before the bound is let go.
+// ctx and the bounded context before the bound is let go. It sends searchEmbedRequests calls at
+// once and takes the first that answers (embed.FirstOf).
 func (s *server) embedQueryBounded(ctx context.Context, q string) ([]float32, string, error) {
 	bounded, cancel := s.clock().WithTimeout(ctx, searchEmbedTimeout)
 	defer cancel()
-	vectors, err := s.deps.Embedder.Embed(bounded, []string{q}, embed.InputQuery)
+	vectors, err := embed.FirstOf(s.deps.Embedder, searchEmbedRequests).Embed(bounded, []string{q}, embed.InputQuery)
 	if err == nil && len(vectors) != 1 {
 		// Not a timeout: the Embedder interface promises one vector per input text, and this is
 		// a contract violation by whatever implementation answered, never something an actual
@@ -3820,6 +3840,10 @@ type queryEmbedding struct {
 	// search is the search's own context, under which the embedding's runs: finish reads whether it
 	// ended, which tells an embedding the search abandoned from one finish cut short.
 	search context.Context
+	// clock is the server's, and started when the embedding began on it: collect waits for the
+	// embedding no later than searchEmbedBudget after started.
+	clock   clock.Clock
+	started time.Time
 	// done closes once the embedding's goroutine has written vector, reason, err and us.
 	done   chan struct{}
 	vector []float32
@@ -3838,7 +3862,10 @@ type queryEmbedding struct {
 // of its own under ctx that finish ends.
 func (s *server) startQueryEmbedding(ctx context.Context, q string) *queryEmbedding {
 	trace := searchTraceOf(ctx)
-	embedding := &queryEmbedding{trace: trace, step: trace.reserveEmbedding(), done: make(chan struct{}), search: ctx}
+	embedding := &queryEmbedding{
+		trace: trace, step: trace.reserveEmbedding(), done: make(chan struct{}), search: ctx,
+		clock: s.clock(), started: s.clock().Now(),
+	}
 	ctx, embedding.cancel = context.WithCancel(ctx)
 	started := time.Now()
 	go func() {
@@ -3856,17 +3883,22 @@ func readyEmbedding(vector []float32) *queryEmbedding {
 	return &queryEmbedding{vector: vector, recorded: true}
 }
 
-// collect answers the query's vector, or why it has none, once the embedding has answered or
-// deadline has passed, whichever comes first, and whether it waited for it. For an embedding made
+// collect answers the query's vector, or why it has none, once the embedding has answered or its
+// time has run out, whichever comes first, and whether it waited for it. For an embedding made
 // beside the read, it records the wait as an embed_wait step, takes the wait out of the open
 // statement step (outsideStatement), so the statement step is the statement's own time, writes the
 // embedding's own step (record), and records it as one the search waited for: its time as embed_us
-// and its failure's reason as the search's fallback reason (noteEmbedding). Its wait is the
-// embedding's own bound (searchEmbedTimeout), the end of the search's context, which ends the
-// embedding's, or deadline, past which it ends the embedding: runMeaningSearch waits in its open
-// transaction, so deadline keeps that wait within the search's bound, with room left for the page
-// statement (searchEmbedWaitReserve). An embedding deadline ends answers embed_timeout, as one its
-// own bound ends does, and its embed_wait step ends timed_out.
+// and its failure's reason as the search's fallback reason (noteEmbedding).
+//
+// An embedding that answered before collect is taken, however long it took. Otherwise collect
+// waits until the first of: the embedding's answer; the embedding's own bound (searchEmbedTimeout)
+// or the end of the search's context, either of which ends the embedding; searchEmbedBudget after
+// the embedding began, on the server's clock, which may already have passed while the read ran,
+// so R1's second keeps the page statement's share; and deadline, which keeps the wait within the
+// search's bound with room left for the page statement (searchEmbedWaitReserve), since
+// runMeaningSearch waits in its open transaction. At either of the last two it ends the embedding,
+// which answers embed_timeout, as one its own bound ends does, and its embed_wait step ends
+// timed_out.
 func (e *queryEmbedding) collect(deadline time.Time) (vector []float32, waited bool, err error) {
 	if e.recorded {
 		return e.vector, false, e.err
@@ -3877,10 +3909,22 @@ func (e *queryEmbedding) collect(deadline time.Time) (vector []float32, waited b
 	case <-e.done:
 	default:
 		waited = true
-		timer := time.NewTimer(time.Until(deadline))
+		bound := time.NewTimer(time.Until(deadline))
+		budget := e.clock.NewTimerAt(e.started.Add(searchEmbedBudget))
+		var ran string
 		select {
 		case <-e.done:
-		case <-timer.C:
+		case <-bound.C:
+			ran = fmt.Sprintf("before %s of the search's bound was left", searchEmbedWaitReserve)
+		case <-budget.C():
+			ran = fmt.Sprintf("within the search's %s for it", searchEmbedBudget)
+		}
+		bound.Stop()
+		budget.Stop()
+		select {
+		case <-e.done:
+			// It answered, or failed on its own, as its time ran out.
+		default:
 			e.cancel()
 			<-e.done
 			if e.err != nil && e.reason == searchFallbackEmbedCancelled && e.search.Err() == nil {
@@ -3888,10 +3932,9 @@ func (e *queryEmbedding) collect(deadline time.Time) (vector []float32, waited b
 				// the time it had for the embedding ran out, as its own bound running out does. An
 				// embedder's own error, or the search's context ending, keeps its own reason.
 				outcome, e.reason = searchOutcomeTimedOut, searchFallbackEmbedTimeout
-				e.err = fmt.Errorf("embedding did not answer before %s of the search's bound was left: %w", searchEmbedWaitReserve, e.err)
+				e.err = fmt.Errorf("embedding did not answer %s: %w", ran, e.err)
 			}
 		}
-		timer.Stop()
 	}
 	e.cancel()
 	e.trace.outsideStatement(wait.end(outcome))
