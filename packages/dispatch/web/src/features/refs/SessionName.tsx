@@ -289,7 +289,7 @@ export function SessionAgentName({
       <span
         className={WRAPPING_NAME_CLASS}
         key={`${identifier}\0${state}\0${name}`}
-        {...{ [INBOX_OPEN_TEXT_BOX_ATTRIBUTE]: "", elementtiming: identifier }}
+        {...{ [INBOX_OPEN_TEXT_BOX_ATTRIBUTE]: "" }}
       >
         {words}
       </span>
@@ -297,7 +297,7 @@ export function SessionAgentName({
       <span
         className={NAME_BOX_CLASS}
         key={`${identifier}\0${state}\0${name}`}
-        {...{ [INBOX_OPEN_TEXT_BOX_ATTRIBUTE]: "", elementtiming: identifier }}
+        {...{ [INBOX_OPEN_TEXT_BOX_ATTRIBUTE]: "" }}
       >
         {linked ? (
           <span

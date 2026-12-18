@@ -83,7 +83,7 @@ export function DeletedBody({
       <div
         key={`${inboxOpenTiming}\0${deleted.at}\0${deleted.by?.id ?? ""}\0${actorName ?? ""}`}
         {...attributes}
-        {...{ [INBOX_OPEN_TEXT_BOX_ATTRIBUTE]: "", elementtiming: inboxOpenTiming }}
+        {...{ [INBOX_OPEN_TEXT_BOX_ATTRIBUTE]: "" }}
       >
         {line}
       </div>

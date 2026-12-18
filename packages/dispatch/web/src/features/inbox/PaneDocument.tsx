@@ -83,7 +83,6 @@ import {
   visibleTop,
 } from "../doc/scroll-block";
 import { askBlockFacts, servedAskOfBlock } from "../doc/typed-block-drawing";
-import { tagHolders } from "../refs/MarkdownBody";
 import { loadedEngine } from "../refs/markdown-engine";
 import type { DocumentOwner as ProjectDocument } from "../refs/routes";
 import { askTextSource } from "../refs/text-references";
@@ -1915,7 +1914,6 @@ export function BlockContent({ node }: { node: ProseMirrorNode }): ReactNode {
       serializer: engine.serializer,
     });
     const blocks = [...(drawn.querySelector("[data-proof-block-content]")?.childNodes ?? [])];
-    for (const block of blocks) tagHolders(block, identifier);
     element.replaceChildren(...blocks);
   }, [identifier, node]);
   return (
