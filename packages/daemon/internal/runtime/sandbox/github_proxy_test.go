@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
@@ -89,8 +90,9 @@ func flagValues(flags []string, name string) []string {
 // directory the issue's repository routes to as the default and the renames that resolve, both by
 // the App-token bundle's rule (here smokeRename resolves, so the default is the owner it moved the
 // repository to); its HTTPS_PROXY and https_proxy name that port; its gh variables name that
-// bundle; and its gh volume projects nothing of its Secret. A role of the same pod the map does not
-// name is launched exactly as before.
+// bundle; and its gh volume projects no hosts directory of its Secret, only the deployment's
+// trusted list, which the push step reads there. A role of the same pod the map does not name is
+// launched exactly as before.
 //
 // The named revert: drop the proxy decision from the launch, and the tester's start names no
 // forwarder.
@@ -126,8 +128,9 @@ func TestARoleBehindTheProxyIsStartedWithItsForwarder(t *testing.T) {
 		}
 	}
 	pod := podOf(t, r, spec)
-	if gh := volumeNamed(pod, roleVolume(claim.SlotVolumeGH, claim.RoleTester)); gh == nil || gh.Secret != nil || gh.EmptyDir == nil {
-		t.Errorf("the tester's gh volume is %+v, want an empty directory projecting nothing of its Secret", gh)
+	listAlone := []corev1.KeyToPath{{Key: PrepushRepositoriesKey, Path: ghconfig.PrepushRepositoriesFile}}
+	if gh := volumeNamed(pod, roleVolume(claim.SlotVolumeGH, claim.RoleTester)); gh == nil || gh.Secret == nil || !slices.Equal(gh.Secret.Items, listAlone) {
+		t.Errorf("the tester's gh volume is %+v, want its Secret's %s alone and no hosts directory", gh, ghconfig.PrepushRepositoriesFile)
 	}
 	if gh := volumeNamed(pod, roleVolume(claim.SlotVolumeGH, claim.RoleArchitect)); gh == nil || gh.Secret == nil {
 		t.Errorf("the architect's gh volume is %+v, want its Secret's projection, as before", gh)
@@ -329,15 +332,31 @@ func TestTheProxyVariablesAreTheRuntimesWhereTheMapIsSet(t *testing.T) {
 }
 
 // The tester's Secret holds no GitHub token where its GitHub is behind the proxy: no hosts.yml key
-// is written, its recorded default is empty so the refresher writes none, and a refresh tick adds
-// none. The architect beside it still gets its App's bundle.
+// is written, its recorded default is empty, and a refresh tick adds none. It holds the
+// deployment's trusted list all the same, which its gh volume projects for the push step: written
+// at the launch, and rewritten by a refresh tick that finds it stale, as every slot's is. The
+// architect beside it still gets its App's bundle.
 func TestARoleBehindTheProxyGetsNoAppToken(t *testing.T) {
-	g := newRig(t, nil, func(_ *rig, o *Options) { o.AgentSecrets, o.GitHubRoute = proxiedSecrets(), routeOver(servingSmoke) })
+	list := []string{"https://github.com/sjawhar/legion-smoke.git"}
+	g := newRig(t, nil, func(_ *rig, o *Options) {
+		o.AgentSecrets, o.GitHubRoute, o.PrepushRepositories = proxiedSecrets(), routeOver(servingSmoke), list
+	})
 	loc := g.spawn(workerSpec(t))
+	name := roleSecretName(loc.Sandbox.Name, claim.RoleTester)
+	want := ghconfig.RenderPrepushRepositories(list)
+	if launched := g.secret(name); launched == nil || string(launched.Data[PrepushRepositoriesKey]) != want {
+		t.Fatalf("the tester's Secret after its launch holds no trusted list %q (Secret found: %v)", want, launched != nil)
+	}
+	editSecret(g, name, func(s *corev1.Secret) {
+		s.Data[PrepushRepositoriesKey] = []byte("https://github.com/acme/planted.git\n")
+	})
 	g.r.refreshGitHubCredentials(g.ctx)
-	secret := g.secret(roleSecretName(loc.Sandbox.Name, claim.RoleTester))
+	secret := g.secret(name)
 	if secret == nil {
 		t.Fatal("the tester has no Secret")
+	}
+	if got := string(secret.Data[PrepushRepositoriesKey]); got != want {
+		t.Errorf("after a refresh over a stale trusted list, the tester's Secret holds %q, want %q", got, want)
 	}
 	for key, value := range secret.Data {
 		if strings.Contains(string(value), "ghs_") {

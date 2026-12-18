@@ -119,11 +119,12 @@ func (r *Runtime) gitHubSecrets(slot claim.Role) []string {
 // proxiesGitHubIn is the one decision whether a generation started now in slot of a pod reaches
 // GitHub through its forwarder: the generation holds the broker (enrollsIn), whose key the
 // forwarder asks with; the deployment names secrets for the slot's role (gitHubSecrets); and the
-// pod's gh volume of the slot projects nothing of its Secret (ghProjectionOf), which is how a pod
-// built with the slot behind the proxy is told from one built with its App's tokens. A nil pod is
-// a launch that builds the pod itself, which carries the configuration as it now reads. A slot in
-// a kept pod built with its App's tokens is started as that pod was built, its tokens refreshed,
-// until the pod is replaced (movedGhDirsOfKind, runtime.DriftGhProxy).
+// pod's gh volume of the slot projects no hosts directory of its Secret (ghProjectionOf), which is
+// how a pod built with the slot behind the proxy, whose gh volume projects the deployment's trusted
+// list alone (volumes), is told from one built with its App's tokens. A nil pod is a launch that
+// builds the pod itself, which carries the configuration as it now reads. A slot in a kept pod
+// built with its App's tokens is started as that pod was built, its tokens refreshed, until the pod
+// is replaced (movedGhDirsOfKind, runtime.DriftGhProxy).
 func (r *Runtime) proxiesGitHubIn(pod *corev1.PodSpec, slot claim.Role) bool {
 	if !r.enrollsIn(pod, slot) || len(r.gitHubSecrets(slot)) == 0 {
 		return false
@@ -132,7 +133,7 @@ func (r *Runtime) proxiesGitHubIn(pod *corev1.PodSpec, slot claim.Role) bool {
 		return true
 	}
 	projected, found := ghProjectionOf(&corev1.Pod{Spec: *pod}, slot)
-	return found && !projected.secret
+	return found && len(projected.dirs) == 0
 }
 
 // proxiesGitHub is this launch's reading of that decision: of the live pod it keeps, as the launch

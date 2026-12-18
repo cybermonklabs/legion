@@ -2036,7 +2036,8 @@ func (r *Runtime) writeLauncherSecrets(ctx context.Context, s *sandbox, l *launc
 // slot's role and then decides its App (appauth.RoleApps.Of).
 //
 // A slot behind the broker's proxy (proxiesGitHubIn) is minted nothing: its bundle is empty, so its
-// Secret records no directory and no default, its gh volume is an empty directory, and the pod's
+// Secret records no directory and no default beside the deployment's trusted list
+// (writeLauncherSecrets), its gh volume projects that list alone (volumes), and the pod's
 // default is the first minted slot's. Its forwarder's port is its place among the pod's slots
 // (forwarderPort), so a pod whose slot behind the proxy would take a port from forwarderPortEnd up
 // is refused here, before anything of it is written.

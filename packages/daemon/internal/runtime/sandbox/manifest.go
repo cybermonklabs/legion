@@ -379,9 +379,10 @@ type keptPod struct {
 	// under no setting, or by a daemon before the record.
 	recorded bool
 	// proxied is the GitHub proxy decision (Runtime.proxiesGitHubIn) read of this pod when the
-	// launch began: the pod's gh volume of the slot projects nothing of its Secret, the deployment
-	// names the slot's secrets, and the pod is enrolled. forwarder is the loopback address the
-	// slot's forwarder listens on there, by the slots the pod was built with (forwarderAddress).
+	// launch began: the pod's gh volume of the slot projects no hosts directory of its Secret, the
+	// deployment names the slot's secrets, and the pod is enrolled. forwarder is the loopback
+	// address the slot's forwarder listens on there, by the slots the pod was built with
+	// (forwarderAddress).
 	proxied   bool
 	forwarder string
 }
@@ -993,8 +994,9 @@ func kubeletEscape(text string) string {
 // the volume's mode 0440, like every file of it. A role with no directory gets an empty directory
 // instead, the pairs file and the list included: a Secret projection with no items would project
 // every key of the Secret, the launcher token among them. A slot behind the broker's proxy holds no
-// directory (gitHubBundles), so its gh volume is such an empty directory, which is how a kept pod
-// tells it apart (proxiesGitHubIn).
+// directory (gitHubBundles), and its volume projects the deployment's trusted list alone, which
+// the push step reads at its one fixed path whatever bundle the role's gh reads: a kept pod tells
+// such a slot by its projecting no hosts directory (proxiesGitHubIn).
 func (r *Runtime) volumes(l launch) []corev1.Volume {
 	providers, _ := r.providers()
 	memory := corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{Medium: corev1.StorageMediumMemory}}
@@ -1009,7 +1011,11 @@ func (r *Runtime) volumes(l launch) []corev1.Volume {
 			corev1.Volume{Name: roleVolume(claim.SlotVolumeState, role), VolumeSource: memory},
 		)
 		gh := corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{Medium: corev1.StorageMediumMemory}}
-		if items := ghItemsOf(l.gitHubDirs[role]); len(items) > 0 {
+		items := ghItemsOf(l.gitHubDirs[role])
+		if r.proxiesGitHubIn(nil, role) {
+			items = []corev1.KeyToPath{{Key: PrepushRepositoriesKey, Path: ghconfig.PrepushRepositoriesFile}}
+		}
+		if len(items) > 0 {
 			gh = corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{
 				SecretName:  roleSecretName(l.name, role),
 				Items:       items,

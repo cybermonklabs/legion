@@ -90,10 +90,10 @@ func (r *Runtime) movedGhDirs(pod *corev1.Pod, role claim.Role) (movedAddress, b
 // repository the pod already works keeps its token.
 //
 // A slot the deployment puts behind the broker's proxy (proxiesGitHubIn of a pod built now) is read
-// for its App's tokens alone: one whose gh volume still projects its Secret was built before, and
-// drains (runtime.DriftGhProxy), since its role keeps working on the tokens the refresher keeps
-// current until the pod is replaced; one whose volume projects nothing was built behind the proxy
-// and holds no directory to compare.
+// for its App's tokens alone: one whose gh volume still projects a hosts directory was built
+// before, and drains (runtime.DriftGhProxy), since its role keeps working on the tokens the
+// refresher keeps current until the pod is replaced; one whose volume projects none, the
+// deployment's trusted list alone, was built behind the proxy and holds no directory to compare.
 func (r *Runtime) movedGhDirsOfKind(pod *corev1.Pod, role claim.Role) (movedAddress, runtime.DriftKind, bool) {
 	name := roleVolume(claim.SlotVolumeGH, role)
 	projected, found := ghProjectionOf(pod, role)
@@ -101,7 +101,7 @@ func (r *Runtime) movedGhDirsOfKind(pod *corev1.Pod, role claim.Role) (movedAddr
 		return movedAddress{}, "", false
 	}
 	if r.proxiesGitHubIn(nil, role) {
-		if projected.secret {
+		if len(projected.dirs) > 0 {
 			return movedAddress{where: name + " projects the role's App tokens", held: ghDirsName(ghOwnerDirs(projected.dirs)),
 				handed: "no token: the role's forwarder's placeholders (runtime.kubernetes.agent_secrets.github)"}, runtime.DriftGhProxy, true
 		}
@@ -120,8 +120,9 @@ func (r *Runtime) movedGhDirsOfKind(pod *corev1.Pod, role claim.Role) (movedAddr
 	}
 	// A pod launched with no directory at all projects no Secret and so no pairs file either,
 	// and a launch now would hand it the same empty directory: it is compared for its owner
-	// directories alone, below.
-	if projected.secret && !projected.pairs {
+	// directories alone, below. So is a slot built behind the proxy that the deployment no longer
+	// puts there, whose projection holds the trusted list alone and so no directory to route.
+	if projected.secret && !projected.pairs && len(held) > 0 {
 		return movedAddress{where: name + " holds no " + ghconfig.PairsFile, held: ghDirsName(owned),
 			handed: "the same directories beside the configured renames the wrappers route by"}, runtime.DriftGhNoPairs, true
 	}
