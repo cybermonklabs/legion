@@ -46,7 +46,7 @@ func TestMergeWindowEventsJournalEachGitHubEvent(t *testing.T) {
 		t.Fatal(err)
 	}
 	natsClient := intakeTestClient(t)
-	listener := openJournalCIStore(t, ctx)
+	listener, records := openJournalCIStore(t, ctx)
 	// timelines is each pull request's merge-queue timeline as GitHub answers it, oldest first;
 	// GitHub resolves no other pull request.
 	timelines := map[float64][][2]string{
@@ -77,7 +77,7 @@ func TestMergeWindowEventsJournalEachGitHubEvent(t *testing.T) {
 	})
 	in := newIntake(tuningFor(t), natsClient, pool, deliveryTestLeases(t, pool), fake.newTestClient(),
 		events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor())
-	in.windowRepos = []string{"acme/widgets"}
+	in.windowRepos, in.windowCI = []string{"acme/widgets"}, records
 	route := func(t *testing.T, fields map[string]any) {
 		t.Helper()
 		payload, err := json.Marshal(fields)
@@ -267,8 +267,9 @@ func TestMergeWindowEventsJournalFailureIsLoggedNotReturned(t *testing.T) {
 }
 
 // openJournalCIStore opens the listener's CI store (cistore.Open) on a fixture's connection of the
-// test's NATS account, which makes envoy_ci_state, the bucket the intake's own client reads.
-func openJournalCIStore(t *testing.T, ctx context.Context) *cistore.Store {
+// test's NATS account, which makes envoy_ci_state, and a reader of that bucket (cistore.OpenReader)
+// as the process gives its intake one.
+func openJournalCIStore(t *testing.T, ctx context.Context) (*cistore.Store, *cistore.Reader) {
 	t.Helper()
 	conn := testnats.Connect(t, testnats.URL(t))
 	t.Cleanup(conn.Close)
@@ -280,7 +281,15 @@ func openJournalCIStore(t *testing.T, ctx context.Context) *cistore.Store {
 	if err := listener.WaitForCacheReady(testnats.Context(t)); err != nil {
 		t.Fatalf("the listener's CI cache is not ready: %v", err)
 	}
-	return listener
+	js, err := conn.JetStream(testnats.MaxWait(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	records, err := cistore.OpenReader(conn, js)
+	if err != nil {
+		t.Fatalf("open a reader of the CI record bucket: %v", err)
+	}
+	return listener, records
 }
 
 // journalLastID is the greatest id of merge_window_events, 0 where it holds no row.

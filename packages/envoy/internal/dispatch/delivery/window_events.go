@@ -18,8 +18,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -299,10 +297,10 @@ func windowCheckRunEvents(ctx context.Context, pool *store.Pool, ci CIRecords, e
 	if err != nil {
 		return nil, err
 	}
-	var runs []cistore.CheckRunRef
+	var runs []uint64
 	for _, run := range settlement.CheckRuns {
 		if run.Conclusion != "" && slices.Contains(required, run.Name) && !windowOwnCheck(run.Name) {
-			runs = append(runs, run)
+			runs = append(runs, run.ID)
 		}
 	}
 	if len(runs) == 0 {
@@ -311,8 +309,8 @@ func windowCheckRunEvents(ctx context.Context, pool *store.Pool, ci CIRecords, e
 	completed, err := windowRunsCompleted(ctx, ci, e.p["repo"], e.p["number"], head)
 	journal := make([]windowEvent, 0, len(runs))
 	for _, run := range runs {
-		event := windowEvent{number: number, head: head, kind: "check_run", id: strconv.FormatUint(run.ID, 10)}
-		if at, ok := completed[run.ID]; ok {
+		event := windowEvent{number: number, head: head, kind: "check_run", id: strconv.FormatUint(run, 10)}
+		if at, ok := completed[run]; ok {
 			event.at = &at
 		}
 		journal = append(journal, event)
@@ -368,22 +366,4 @@ func writeWindowEvent(ctx context.Context, pool *store.Pool, repo string, event 
 		on conflict do nothing`,
 		repo, event.number, event.head, event.kind, event.id, event.at, event.at == nil || event.kind == "check_run")
 	return err
-}
-
-// busCIRecords reads the listener's CI record bucket over client's current connection, binding a
-// reader (cistore.OpenReader) for each read: the intake reads a record only for a settlement that
-// names a run the journal writes, and keeps no reader between those reads.
-type busCIRecords struct {
-	client *bus.Client
-}
-
-func (r busCIRecords) Head(ctx context.Context, owner, repo, number, sha string) (cistore.State, bool, error) {
-	if !r.client.Connected() {
-		return cistore.State{}, false, errors.New("NATS is not connected, so the CI record bucket cannot be read")
-	}
-	reader, err := cistore.OpenReader(r.client.Connection(), r.client.JS())
-	if err != nil {
-		return cistore.State{}, false, err
-	}
-	return reader.Head(ctx, owner, repo, number, sha)
 }
