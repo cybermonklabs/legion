@@ -3420,11 +3420,11 @@ test("safe delete: store across processes: held append: no socket on B receives 
       held.filter((sample) => sample.stored),
       "samples in which doc_updates held E while the store was held"
     ).toEqual([]);
-    expect(roomOfBHeldE, "B's room, read by a socket opened while E was not stored").toBe(false);
     expect(
       heldBeforeStored([...held, ...released], names),
       "no socket on B receives E before doc_updates holds E"
     ).toEqual([]);
+    expect(roomOfBHeldE, "B's room, read by a socket opened while E was not stored").toBe(false);
     expect(
       Object.entries(firstOnB).filter(([, at]) => at !== undefined && at < releasedAt),
       "sockets on B that got a frame holding E before the store was let go"
@@ -3763,11 +3763,12 @@ async function returningTab(browser: Browser, restored: boolean): Promise<void> 
     // read on its return, which the deleted-document case judges.
     await older.waitForTimeout(Math.max(0, loadedAt + 31_000 - Date.now()));
     const returnedAt = Date.now();
+    const readsBefore = (await proxiedRequests()).length;
     olderDown.end();
     await contexts.b.setOffline(false);
     await olderTransport.release();
     await older.evaluate(() => {
-      document.dispatchEvent(new Event("visibilitychange"));
+      window.document.dispatchEvent(new Event("visibilitychange"));
       window.dispatchEvent(new Event("focus"));
     });
 
@@ -3777,6 +3778,21 @@ async function returningTab(browser: Browser, restored: boolean): Promise<void> 
         timeout: 60_000,
       })
       .toContain("409 EARLIER_PAGE_REFUSED");
+    if (!restored) {
+      // What the deleted-document case judges is the page's own read of the text after it came
+      // back online: without one, its rows would stay whatever the server answered.
+      await expect
+        .poll(
+          async () =>
+            (await proxiedRequests())
+              .slice(readsBefore)
+              .filter((request) => request.method === "GET" && request.path.startsWith(textPath))
+              .length,
+          { message: `${builds.b}'s reads of the text after it came back online`, timeout: 30_000 }
+        )
+        .toBeGreaterThan(0);
+    }
+    await rowsStay(older, document.id, olderRows, "the saved rows stay");
     const editRefusal = restored ? "409 EARLIER_PAGE_REFUSED" : "410 ARTIFACT_DELETED";
     await expect
       .poll(() => answered(olderEdits), {
@@ -3785,10 +3801,6 @@ async function returningTab(browser: Browser, restored: boolean): Promise<void> 
       })
       .toContain(editRefusal);
     if (!restored) {
-      const reads = (await proxiedRequests()).filter(
-        (request) => request.method === "GET" && request.path.startsWith(textPath)
-      );
-      expect(reads.length, `${builds.b}'s text reads through the proxy`).toBeGreaterThan(0);
       await expect
         .poll(() => answered(olderReads), {
           message: `${builds.b}'s text read on its return`,
@@ -3796,7 +3808,10 @@ async function returningTab(browser: Browser, restored: boolean): Promise<void> 
         })
         .toContain("410 ARTIFACT_DELETED");
     }
-    await rowsStay(older, document.id, olderRows, `the rows ${builds.b}'s tab saved`);
+    expect(
+      await missingRows(older, document.id, olderRows),
+      `the rows ${builds.b}'s tab saved, once its edit was refused`
+    ).toEqual([]);
 
     if (newer !== undefined && contexts.a !== undefined && newerDown !== undefined) {
       newerDown.end();
@@ -4135,7 +4150,8 @@ test(`safe delete: earlier page keeps its rows: a page of ${builds.b} typing thr
   ]);
   if (document === undefined) throw new Error("one document");
   const issueKey = document.path.split("/")[2] ?? "";
-  const listRead = new RegExp(`^/api/v[12]/issues/${issueKey}(/artifacts)?([?/]|$)`, "u");
+  // The reads that give a page of these builds an issue's documents: the issue and its artifacts.
+  const listRead = new RegExp(`^/api/v[12]/issues/${issueKey}(/artifacts)?(\\?|$)`, "u");
   const context = await splitContext(browser, "b", "a");
   const named = watchCapability(context);
   let typist: { stop(): Promise<Typed> } | undefined;
@@ -4213,6 +4229,11 @@ test(`safe delete: earlier page keeps its rows: a page of ${builds.b} typing thr
       keptRun,
       "each character that reached the page's document is in a saved row or in doc_updates"
     ).toBeGreaterThanOrEqual(typed.shown);
+    skipFor(
+      keptRun > beforeDelete
+        ? undefined
+        : `UNKNOWN: ${builds.b}'s page kept nothing it typed after the delete, so what doc_updates holds of it judges nothing`
+    );
     expect(
       storedRun,
       "doc_updates holds nothing that the page typed after the delete"
