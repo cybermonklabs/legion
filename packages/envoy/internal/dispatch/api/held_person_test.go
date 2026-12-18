@@ -237,6 +237,39 @@ func TestARuleThatHoldsNobodyLeavesARecordedHoldUnread(t *testing.T) {
 	}
 }
 
+// TestATokenWhoseHoldCannotBeReadIsRefusedUnavailable: a personal token whose owner's row cannot
+// decide the hold, a refresh token stored and the last confirmation two hours old, asks Standing,
+// and a Standing that cannot answer is no answer: the token is refused 503 IDENTITY_UNAVAILABLE,
+// never served as not held. The same row confirmed now decides from the row alone, Standing is
+// not asked, and the token is served.
+//
+// Control: read a Standing failure as not held. The two-hour row is served 200, and the test fails
+// naming it.
+func TestATokenWhoseHoldCannotBeReadIsRefusedUnavailable(t *testing.T) {
+	t.Parallel()
+	requireHoldDatabase(t)
+	handler, database, _ := newTestServer(t, testServerOptions{standing: standingAnswers{}})
+	token := personalTokenOwnedBy(t, database, "alice", model.ScopePerson)
+	confirm := func(age string) {
+		t.Helper()
+		if _, err := database.Pool.Exec(context.Background(), `
+			update people set refresh_token = 'sealed', confirmed_at = now() - $2::interval where email = $1
+		`, "alice", age); err != nil {
+			t.Fatalf("date alice's confirmation %s back: %v", age, err)
+		}
+	}
+
+	confirm("2 hours")
+	response := agentRequest(t, handler, http.MethodGet, "/api/v1/whoami", nil, token)
+	if response.Code != http.StatusServiceUnavailable || decodeBody[refusalAnswer](t, response).Code != "IDENTITY_UNAVAILABLE" {
+		t.Fatalf("alice's token, her confirmation two hours old and Standing unable to answer: GET /api/v1/whoami = %d %s, want 503 IDENTITY_UNAVAILABLE", response.Code, response.Body.String())
+	}
+	confirm("0 seconds")
+	if response := agentRequest(t, handler, http.MethodGet, "/api/v1/whoami", nil, token); response.Code != http.StatusOK {
+		t.Fatalf("alice's token, confirmed now, which the row decides without Standing: GET /api/v1/whoami = %d %s, want 200", response.Code, response.Body.String())
+	}
+}
+
 // decisionRoute is one of the routes that relay a machine login's decision to the broker, the
 // body it is sent, and the broker route the decision reaches.
 type decisionRoute struct {
@@ -287,10 +320,13 @@ func decideWhileTheBodyArrives(t *testing.T, handler http.Handler, request *http
 // held, the hold is recorded while its body is still arriving, and the decision is then refused
 // 401 MEMBERSHIP_HELD with no decision reaching the broker; the browser's refusal names her
 // address as the one another account signed in to. Each is first sent while she is not held, and
-// reaches the broker.
+// reaches the broker. While she is held her broker token is refused at its own resolution too, on
+// GET /api/v1/whoami; and a broker token the broker answers held, her row recording no hold, is
+// refused with the Envoy listener's words, on whoami and on an approve, which reaches no broker.
 //
-// Control: leave putCredentialRequestStateV2 relaying with no read of the hold, as on main. Its
-// rows fail, the broker recording an approve and a deny.
+// Controls: leave putCredentialRequestStateV2 relaying with no read of the hold, as on main, and
+// its rows fail, the broker recording an approve and a deny; make brokerTokenActor skip the hold,
+// and the broker-token rows' whoami and the broker-held row fail.
 func TestAHeldApproverRelaysNoApproval(t *testing.T) {
 	t.Parallel()
 	requireHoldDatabase(t)
@@ -304,28 +340,36 @@ func TestAHeldApproverRelaysNoApproval(t *testing.T) {
 	})
 	personal := personalTokenOwnedBy(t, database, "alice", model.ScopePerson, model.ScopeApprove)
 	brokerCaller := newBrokerCaller(t)
-	const brokerToken = "alices-approve-only-token"
+	// brokerToken decides, as an approve-only token does; sessionToken is the same person's
+	// session token, which reads GET /api/v1/whoami.
+	const brokerToken, sessionToken = "alices-approve-only-token", "alices-session-token"
 	stub.Says(brokerToken, approveOnlyAnswer(brokerCaller.jkt))
+	stub.Says(sessionToken, personScopedTokenAnswer(brokerCaller.jkt))
 	for _, credential := range []struct {
 		name string
 		// earlier is the subject of the account whose access another account's sign-in holds
 		// alice's address for, and "" for the hold Google's refusal records.
 		earlier string
 		request func(route decisionRoute) *http.Request
+		// whoami, where it is set, is a GET /api/v1/whoami with a broker token of the same person
+		// that may read it, which is refused while alice is held, at its own resolution of the caller.
+		whoami func() *http.Request
 	}{
 		{"alice's personal token", "", func(route decisionRoute) *http.Request {
 			request := httptest.NewRequest(route.method, route.path, nil)
 			request.Header.Set("Authorization", "Bearer "+personal)
 			return request
-		}},
+		}, nil},
 		{"alice's broker token", "", func(route decisionRoute) *http.Request {
 			return brokerCaller.presenting(t, route.method, route.path, brokerToken, nil)
+		}, func() *http.Request {
+			return brokerCaller.presenting(t, http.MethodGet, "/api/v1/whoami", sessionToken, nil)
 		}},
 		{"alice's browser", "g-alices-earlier-account", func(route decisionRoute) *http.Request {
 			request := httptest.NewRequest(route.method, route.path, nil)
 			request.Header.Set("X-Dispatch-User", "alice")
 			return request
-		}},
+		}, nil},
 	} {
 		for _, route := range decisionRoutes {
 			t.Run(credential.name+", "+route.name, func(t *testing.T) {
@@ -335,6 +379,11 @@ func TestAHeldApproverRelaysNoApproval(t *testing.T) {
 				}
 				if relayed := broker.relaysSince(len(served)); !slices.ContainsFunc(relayed, func(relay credentialRelay) bool { return relay.route == route.relayed }) {
 					t.Fatalf("the decision while alice is not held reached the broker as %v, want %s among them", relayed, route.relayed)
+				}
+				if credential.whoami != nil {
+					if response := httpServe(handler, credential.whoami()); response.Code != http.StatusOK {
+						t.Fatalf("GET /api/v1/whoami with %s's session token while she is not held = %d %s, want 200", credential.name, response.Code, response.Body.String())
+					}
 				}
 
 				before := len(broker.relaysSince(0))
@@ -351,9 +400,47 @@ func TestAHeldApproverRelaysNoApproval(t *testing.T) {
 						t.Fatalf("the decision whose body arrived once alice was held reached the broker as %s, want no decision relayed", relay.route)
 					}
 				}
+				if credential.whoami != nil {
+					requireHeldRefusal(t, httpServe(handler, credential.whoami()), "GET /api/v1/whoami with "+credential.name+"'s session token while she is held")
+				}
 			})
 		}
 	}
+	t.Run("alice's broker token, held by the broker's answer alone", func(t *testing.T) {
+		const heldToken, heldSession = "alices-approve-only-token-the-broker-answers-held", "alices-session-token-the-broker-answers-held"
+		held, heldSessionAnswer := approveOnlyAnswer(brokerCaller.jkt), personScopedTokenAnswer(brokerCaller.jkt)
+		held.Held, heldSessionAnswer.Held = true, true
+		stub.Says(heldToken, held)
+		stub.Says(heldSession, heldSessionAnswer)
+		const words = "Dispatch holds alice's credentials; they work again once Dispatch confirms them"
+		if refusal := requireHeldRefusal(t, httpServe(handler, brokerCaller.presenting(t, http.MethodGet, "/api/v1/whoami", heldSession, nil)),
+			"GET /api/v1/whoami with a broker token the broker answers held, alice's row recording no hold"); refusal.Error != words {
+			t.Fatalf("the refusal of a broker token the broker answers held says %q, want the Envoy listener's words %q", refusal.Error, words)
+		}
+		before := len(broker.relaysSince(0))
+		approve := decisionRoutes[0]
+		requireHeldRefusal(t, httpServe(handler, withBody(brokerCaller.presenting(t, approve.method, approve.path, heldToken, nil), approve.body)),
+			"the approve sent with a broker token the broker answers held")
+		for _, relay := range broker.relaysSince(before) {
+			if strings.HasPrefix(relay.route, "POST /v1/credential-requests/") {
+				t.Fatalf("the approve sent with a broker token the broker answers held reached the broker as %s, want no decision relayed", relay.route)
+			}
+		}
+	})
+}
+
+// httpServe serves request through handler and answers the response.
+func httpServe(handler http.Handler, request *http.Request) *httptest.ResponseRecorder {
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, request)
+	return response
+}
+
+// withBody gives request body as its JSON body.
+func withBody(request *http.Request, body string) *http.Request {
+	request.Body, request.ContentLength = io.NopCloser(strings.NewReader(body)), int64(len(body))
+	request.Header.Set("Content-Type", "application/json")
+	return request
 }
 
 // requireClosedByTheHeartbeatAfter moves fake through next, the first heartbeat after the test held

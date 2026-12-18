@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
@@ -45,6 +46,23 @@ func routerBearerWhoami(handler http.Handler, origin, token string) *httptest.Re
 	return response
 }
 
+// routerCookieMint answers POST /api/v1/me/agent-tokens from handler with the session cookie
+// signIn set, from Dispatch's own page.
+func routerCookieMint(handler http.Handler, signIn *httptest.ResponseRecorder) *httptest.ResponseRecorder {
+	request := httptest.NewRequest(http.MethodPost, "http://dispatch.test/api/v1/me/agent-tokens", strings.NewReader(`{"name":"from the browser"}`))
+	request.RemoteAddr = "127.0.0.1:40000"
+	request.Header.Set("Origin", "http://dispatch.test")
+	request.Header.Set("Content-Type", "application/json")
+	for _, cookie := range signIn.Result().Cookies() {
+		if cookie.Name == "dsession" {
+			request.AddCookie(cookie)
+		}
+	}
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, request)
+	return response
+}
+
 // TestTheRouterMainBuildsHoldsATokenOfAPersonGoogleRefused: main hands the router the sign-in's
 // membership as the reader of whether a credential's person is held (appContextOptions). Under
 // DISPATCH_SIGNIN_DOMAIN, against a fake issuer in Google's place, alice signs in and her personal
@@ -52,9 +70,12 @@ func routerBearerWhoami(handler http.Handler, origin, token string) *httptest.Re
 // token's next request refreshes through that membership and is refused 401 MEMBERSHIP_HELD. A dev
 // sign-in server's cookie identity holds no membership, and main hands its router none: a personal
 // token there answers 200, where a nil membership handed on would be called and fail the request.
+// While another Google account's sign-in holds alice's address, her browser's mint, which the
+// router's people store locks, is refused 401 MEMBERSHIP_HELD, and is served once that hold is gone.
 //
-// Control: drop the hand-off from appContextOptions. alice's token answers 200 after the refusal,
-// and the test fails naming it.
+// Controls: drop the hand-off from appContextOptions, and alice's token answers 200 after the
+// refusal; hand the API no people locks, and her browser's mint under the other account's hold
+// answers 201. The test fails naming each.
 func TestTheRouterMainBuildsHoldsATokenOfAPersonGoogleRefused(t *testing.T) {
 	// Not parallel: the refused token's request is refused only once the membership's refresh has
 	// finished inside its 2-second wait (identity's standingWait), a bound on the wall clock that
@@ -71,12 +92,32 @@ func TestTheRouterMainBuildsHoldsATokenOfAPersonGoogleRefused(t *testing.T) {
 		database := storetest.Open(t)
 		people := testPeople{PgPeopleStore: store.NewPgPeopleStore(database.Pool, testSigningKey, nil), pool: database.Pool}
 		handler := routerFor(t, boot, routes.AppContextOptions{SignIn: signInFlow(boot), People: people, Store: database})
-		if response := googleSignIn(t, handler, pool, "example.com"); response.Code != http.StatusFound || !sessionCookieSet(response) {
-			t.Fatalf("alice's sign-in at the fake issuer: the callback answered %d %s, want a signed-in redirect", response.Code, response.Body.String())
+		signIn := googleSignIn(t, handler, pool, "example.com")
+		if signIn.Code != http.StatusFound || !sessionCookieSet(signIn) {
+			t.Fatalf("alice's sign-in at the fake issuer: the callback answered %d %s, want a signed-in redirect", signIn.Code, signIn.Body.String())
 		}
 		token := personalTokenOf(t, database, "alice@example.com")
 		if response := routerBearerWhoami(handler, "http://dispatch.test", token); response.Code != http.StatusOK {
 			t.Fatalf("alice's personal token while the issuer confirms her: GET /api/v1/whoami = %d %s, want 200", response.Code, response.Body.String())
+		}
+		// Another Google account's sign-in to alice's address holds it and leaves her browser its
+		// session; the router hands the API the people store's row lock, under which a mint reads
+		// that hold.
+		setHold := func(earlier string) {
+			t.Helper()
+			if _, err := database.Pool.Exec(context.Background(), `
+				update people set held_since = case when $2 <> '' then clock_timestamp() end, held_earlier_sub = nullif($2, '') where email = $1
+			`, "alice@example.com", earlier); err != nil {
+				t.Fatal(err)
+			}
+		}
+		setHold("g-earlier")
+		if response := routerCookieMint(handler, signIn); response.Code != http.StatusUnauthorized || errorCode(response) != "MEMBERSHIP_HELD" {
+			t.Fatalf("alice's browser mint while another account's sign-in holds her address: POST /api/v1/me/agent-tokens = %d %s, want 401 MEMBERSHIP_HELD", response.Code, response.Body.String())
+		}
+		setHold("")
+		if response := routerCookieMint(handler, signIn); response.Code != http.StatusCreated {
+			t.Fatalf("alice's browser mint once that hold is gone: POST /api/v1/me/agent-tokens = %d %s, want 201", response.Code, response.Body.String())
 		}
 		pool.RefuseRefreshOf("alice@example.com")
 		ageConfirmation(t, people, "alice@example.com")
