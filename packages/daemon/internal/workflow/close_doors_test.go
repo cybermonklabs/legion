@@ -365,3 +365,38 @@ func TestATodoUnderAnUnrecordedParentTellsTheTreesArchitectWhy(t *testing.T) {
 		t.Fatalf("a todo under %s, which reaches no live tree, gave %d notices; want the one before", other, len(got))
 	}
 }
+
+// Dispatch takes a child's todo from a proven architect of any issue above the child
+// (provenArchitectOver), so the daemon takes it from the architect of any recorded issue on the
+// child's chain up to its root as well: here the architect of LEGION-212, the grandparent of
+// LEGION-214, whose parent LEGION-213 has no architect.
+func TestAnArchitectAboveTheParentSetsAChildTodoThatEntersTheTree(t *testing.T) {
+	t.Parallel()
+	rig := newWaitRig(t, "")
+	rig.engine.cfg.Repositories = testRepositories
+	rig.seedRoot(phase.Implementing, "in_progress")
+	const middle, parent, child = "LEGION-212", "LEGION-213", "LEGION-214"
+	for _, member := range []struct{ key, parent string }{{middle, waitRoot}, {parent, middle}} {
+		up := member.parent
+		seedIssue(t, rig.pool, record.Issue{Key: member.key, Repo: waitRepo, DefaultBranch: "main", GitHubRepo: waitRepo, Tree: waitRoot, Project: "LEGION",
+			Title: member.key, Parent: &up, Phase: phase.Implementing, Generation: 1, Status: "in_progress", DispatchStatus: "in_progress", Rank: "V", LastDispatchSeq: 1})
+	}
+	project, err := claim.ProjectToken("LEGION")
+	if err != nil {
+		t.Fatal(err)
+	}
+	architect, err := claim.NewToken(project, middle, claim.RoleArchitect)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := rig.pool.Exec(t.Context(), `insert into claims (token, project, tree, issue, role, generation, session, session_file,
+		state, launch_failures, prompt_failures, prompt_retires, uncertain_streak)
+		values ($1, 'LEGION', $2, $3, 'architect', 1, 'session-middle-architect', '', 'working', 0, 0, 0, 0)`, string(architect), waitRoot, middle); err != nil {
+		t.Fatal(err)
+	}
+	rig.fact(intake.DispatchIssue{Key: child, ResolvedRepo: waitRepo, Seq: 2, Type: "issue.updated", Status: "todo",
+		StatusChanged: true, Title: child, Parent: parent, Rank: "W", ActorSession: "session-middle-architect"})
+	if got := issueRecord(t, rig.pool, child); got == nil || got.Tree != waitRoot {
+		t.Fatalf("%s after the todo of %s's architect = %+v, want it recorded in %s's tree", child, middle, got, waitRoot)
+	}
+}
