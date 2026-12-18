@@ -127,15 +127,21 @@ export function ToolFallbackTrigger({
       type="button"
     >
       <KindIcon kind={artifact.kind} />
-      <span className="shrink-0 font-semibold">{label}</span>
+      {/* The spaces keep the header's words apart in its text, which a flex row's gaps do not. */}
+      <span className="shrink-0 font-semibold">{label}</span>{" "}
       <span className="min-w-0 flex-1">
         {title === undefined ? null : <TruncatedText title={title}>{title}</TruncatedText>}
-      </span>
+      </span>{" "}
       <span className={`shrink-0 ${status === "failed" ? dangerText : textMutedOnCanvas}`}>
         {TOOL_STATUS_WORDS[status]}
       </span>
       {ran === undefined ? null : (
-        <span className={`shrink-0 tabular-nums ${textMutedOnCanvas}`}>{formatDuration(ran)}</span>
+        <>
+          {" "}
+          <span className={`shrink-0 tabular-nums ${textMutedOnCanvas}`}>
+            {formatDuration(ran)}
+          </span>
+        </>
       )}
       <span className={`shrink-0 ${disclosureButtonText}`}>
         <ChevronIcon expanded={open} />

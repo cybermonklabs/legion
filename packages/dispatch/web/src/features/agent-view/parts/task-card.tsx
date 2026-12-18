@@ -91,17 +91,24 @@ export function TaskCard({ subagent }: { subagent: AgentStreamSubagent }): React
       <div className={`flex items-center gap-2 text-sm ${textPrimaryOnCanvas}`}>
         <span className="min-w-0 flex-1 truncate" title={title}>
           {title}
-        </span>
+        </span>{" "}
         {agent === undefined ? null : (
-          <span className={`max-w-24 shrink-0 truncate text-xs ${textMutedOnCanvas}`}>{agent}</span>
+          <>
+            <span className={`max-w-24 shrink-0 truncate text-xs ${textMutedOnCanvas}`}>
+              {agent}
+            </span>{" "}
+          </>
         )}
         <span className={`shrink-0 text-xs ${state === "failed" ? dangerText : textMutedOnCanvas}`}>
           {SUBAGENT_STATE_WORDS[state]}
         </span>
         {ran === undefined ? null : (
-          <span className={`shrink-0 text-xs tabular-nums ${textMutedOnCanvas}`}>
-            {formatDuration(ran)}
-          </span>
+          <>
+            {" "}
+            <span className={`shrink-0 text-xs tabular-nums ${textMutedOnCanvas}`}>
+              {formatDuration(ran)}
+            </span>
+          </>
         )}
       </div>
       {ended || activity === undefined ? null : (
@@ -116,7 +123,10 @@ export function TaskCard({ subagent }: { subagent: AgentStreamSubagent }): React
                 <TruncatedText>{call.title ?? call.toolName}</TruncatedText>
               </span>
               {call.status === undefined ? null : (
-                <span className="shrink-0">{TOOL_STATUS_WORDS[call.status]}</span>
+                <>
+                  {" "}
+                  <span className="shrink-0">{TOOL_STATUS_WORDS[call.status]}</span>
+                </>
               )}
             </li>
           ))}

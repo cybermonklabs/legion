@@ -125,14 +125,15 @@ function SubagentEntry({
       onClick={() => onSelect(subagent)}
       type="button"
     >
+      {/* The spaces keep the entry's words apart in its text, which a flex row's gaps do not. */}
       <TruncatedText className="min-w-0 shrink" title={subagent.title}>
         {subagent.title}
-      </TruncatedText>
+      </TruncatedText>{" "}
       <span
         className={`shrink-0 text-xs ${subagent.state === "failed" ? dangerText : textMutedOnCanvas}`}
       >
         {SUBAGENT_STATE_WORDS[subagent.state]}
-      </span>
+      </span>{" "}
       {loading ? (
         <span className={`shrink-0 text-xs ${textMutedOnCanvas}`}>Loading earlier turns…</span>
       ) : subagent.activity === undefined ? null : (
