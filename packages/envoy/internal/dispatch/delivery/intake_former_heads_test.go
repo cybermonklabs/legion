@@ -514,6 +514,7 @@ func normalizedFixture(t *testing.T, name string) []byte {
 // reopen records nothing, and the merge ends the lifetime again; with the reopen delivered before
 // the close, the reopen ends the former head and the late close leaves the row open. It fails at
 // main, where no envelope records a former head or bounds a lifetime.
+//
 //nolint:paralleltest // under -update it writes testdata/former-heads, which its own read follows.
 func TestCapturePullRequestEnvelopeFixtures(t *testing.T) {
 	for _, name := range []string{"pull-request-closed", "pull-request-reopened"} {

@@ -88,6 +88,7 @@ func requireTaskSizes(t *testing.T, service *Service, artifactID, what string) {
 // build that creates size does, a stored count of 0, which a version-16 build stored as 0m and no
 // write may set, stays as size="0". Each upload changes another paragraph, and the comment's mark
 // stands on its quote again.
+//
 //nolint:paralleltest // a case makes the process create what the manifest stages (CreateStagedForTest).
 func TestAnUploadOverAnOpenAnchorKeepsTheSizeItsTaskHolds(t *testing.T) {
 	for _, test := range []struct {
@@ -136,6 +137,7 @@ func TestAnUploadOverAnOpenAnchorKeepsTheSizeItsTaskHolds(t *testing.T) {
 // one, and a page's Yjs update brings one), reads back as size="90", so an upload of that text
 // that changes only another paragraph is taken; an upload of old text that spells the same 90
 // minutes as size="90m" is refused.
+//
 //nolint:paralleltest // it makes the process create what the manifest stages (CreateStagedForTest).
 func TestABuildThatCreatesSizeRefusesTheMFormOnlyInTheTextAWriteBrings(t *testing.T) {
 	testcleanup.Add(t, pmdoc.CreateStagedForTest())
@@ -309,6 +311,7 @@ func TestAnUploadGivingACopysSizeToATaskThatHoldsNoneIsTaken(t *testing.T) {
 // An upload of a plan's own text beside a browser's copy of a sized task, which repeats the task's
 // id and size, is taken. The parse's id repair keeps the id for the first block in document order,
 // and the upload's write keeps the copy's size under the id it gives the copy (writeJudged).
+//
 //nolint:paralleltest // it sets pmdoc's block ID generator, which every parse in the process draws from (pmdoc.SetBlockIDGenerator in installCounterIDs).
 func TestAnUploadBesideASizedTasksCopyGivesTheCopyAnIDOfItsOwn(t *testing.T) {
 	service, artifactID := newTestService(t)
@@ -342,6 +345,7 @@ const splitPlan = ":::plan_task{#a}\nAlpha.\n\nBeta.\n\nGamma.\n:::\n\nNotes.\n"
 // creates what the manifest stages, as the build of the raise does. A rewrite spelling a size no
 // build takes (1d) is refused as markdown outside the schema, which the route answers 400
 // INVALID_MARKDOWN, and leaves the document as it was.
+//
 //nolint:paralleltest // a case makes the process create what the manifest stages (CreateStagedForTest).
 func TestAnAcceptThatSetsOrChangesASizeIsTakenBeforeAndAfterTheRaise(t *testing.T) {
 	splitTask := func(minutes any) func(*testing.T, *Service, string) {

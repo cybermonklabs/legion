@@ -31,6 +31,7 @@ import (
 // subscription released. A wait that let the pull go once the consumer was led sends the pull
 // first. The control: the info names the remote leader while the pull's member lacks the exact
 // subscription and holds the wildcard's interest.
+//
 //nolint:paralleltest // it installs the server's forced-order hook (testnats.Hook), a process-wide CompareAndSwap that refuses a second test hooking the server at once, and holds the pull's connection at that hook's ClientPublish point.
 func TestForcedOrderAPullWaitsForItsConsumersExactPullSubscription(t *testing.T) {
 	skipOnARefusedServer(t)

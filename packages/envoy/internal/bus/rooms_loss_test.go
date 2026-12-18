@@ -24,6 +24,7 @@ import (
 //
 // A Rooms.Request whose wait had no exit at a replacement or a close would wait out its deadline,
 // the shared wait's (testwait.Context), and the row would fail at the shared give-up.
+//
 //nolint:paralleltest // each row bounds the bus's answer to 100 ms after an event's report.
 func TestARoomRequestWhoseConnectionIsReplacedOrClosedEndsAtTheLoss(t *testing.T) {
 	for _, row := range []string{"replaced", "closed"} {

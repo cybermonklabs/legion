@@ -26,6 +26,7 @@ func standInAccount(t *testing.T) paneuser.Account {
 // behind, though it neither exits nor reads the close of its input.
 //
 // Not parallel: the rows give the op a bound of their own (paneusertest.Bound).
+//
 //nolint:paralleltest // it shortens paneuser's op bounds and procgroup's stop, variables of the whole test binary (paneusertest.Bound).
 func TestHostEndsAHelperAtItsOpsBound(t *testing.T) {
 	for _, row := range []struct{ name, helper string }{
@@ -60,6 +61,7 @@ func TestHostEndsAHelperAtItsOpsBound(t *testing.T) {
 // naming it.
 //
 // Not parallel: the rows give the ops bounds of their own (paneusertest.Bound).
+//
 //nolint:paralleltest // it shortens paneuser's op bounds and procgroup's stop, variables of the whole test binary (paneusertest.Bound).
 func TestHostReapsWhatItStartedWhereTheEndOfAHelperFails(t *testing.T) {
 	for _, row := range []struct{ name, end string }{
@@ -88,6 +90,7 @@ func TestHostReapsWhatItStartedWhereTheEndOfAHelperFails(t *testing.T) {
 // The control is procgroup's grace and delay set to ten minutes each: a call that read them, in
 // the switch or in the end it runs, would hold its caller past its deadline and Past. A grace or a
 // delay that is not positive is no stop, and is refused.
+//
 //nolint:paralleltest // it gives procgroup's grace and delay values of its own, variables of the whole test binary.
 func TestASwitchsOwnStopEndsAHelperThatWillNotStop(t *testing.T) {
 	for _, span := range []*time.Duration{&procgroup.StopGraceBound, &procgroup.WaitDelayBound} {

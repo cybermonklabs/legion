@@ -424,17 +424,17 @@ func startServer(ctx context.Context, t testing.TB) (testcontainers.Container, s
 // its exit code and its output; a step that has not ended within scriptDeadline fails t.
 func runScript(ctx context.Context, t testing.TB, c testcontainers.Container, step string) (int, string) {
 	t.Helper()
-	code, output, err := runScriptWithin(ctx, c, scriptPath, step, scriptDeadline)
+	code, output, err := runScriptWithin(ctx, c, step)
 	if err != nil {
 		t.Fatal(err)
 	}
 	return code, output
 }
 
-// runScriptWithin is runScript with the script's path in c and the deadline given, which answers
-// an error naming the step when it could not run or had not ended by then.
-func runScriptWithin(ctx context.Context, c testcontainers.Container, path, step string, deadline time.Duration) (int, string, error) {
-	ctx, cancel := context.WithTimeout(ctx, deadline)
+// runScriptWithin is runScript answering an error naming the step when it could not run or had not
+// ended within scriptDeadline.
+func runScriptWithin(ctx context.Context, c testcontainers.Container, step string) (int, string, error) {
+	ctx, cancel := context.WithTimeout(ctx, scriptDeadline)
 	defer cancel()
 	type result struct {
 		code   int
@@ -447,7 +447,7 @@ func runScriptWithin(ctx context.Context, c testcontainers.Container, path, step
 	// when the container is removed with t.
 	done := make(chan result, 1)
 	go func() {
-		code, reader, err := c.Exec(ctx, []string{path, step, collection, serverLog}, tcexec.Multiplexed())
+		code, reader, err := c.Exec(ctx, []string{scriptPath, step, collection, serverLog}, tcexec.Multiplexed())
 		if err != nil {
 			done <- result{err: err}
 			return
@@ -466,7 +466,7 @@ func runScriptWithin(ctx context.Context, c testcontainers.Container, path, step
 	case <-ctx.Done():
 	}
 	// The deadline passed, with the run still going or with its read ended by ctx.
-	return 0, "", fmt.Errorf("one-collection.sh %s did not end within %s", step, deadline)
+	return 0, "", fmt.Errorf("one-collection.sh %s did not end within %s", step, scriptDeadline)
 }
 
 // call sends one anonymous request with body and answers the status and the body of the answer;

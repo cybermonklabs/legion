@@ -185,6 +185,7 @@ func TestAReviewerRoleReadsTheRecordedHeadInTheIssueWorkspace(t *testing.T) {
 // issue's branch at origin and whose workspace is the issue's. It runs the reviewer's role-init,
 // then each custom review role's at the same head, then the reviewer's again with the branch moved,
 // then the tester's, and reports what it can see.
+//
 //nolint:paralleltest // a helper child, run in a process of its own; here it returns at once.
 func TestReviewStageHelper(t *testing.T) {
 	encoded := os.Getenv(reviewStageEnv)
@@ -446,6 +447,7 @@ func runReviewStage(t *testing.T, plan reviewStagePlan) error {
 // in, the workspace it is told, the nearest project configuration directory (.omp) at or above
 // that start directory, the pinned file the reviewer reads through that workspace, how many
 // entries the reviews directory shows it, and whether it could write there.
+//
 //nolint:paralleltest // a helper child, run in a process of its own; here it returns at once.
 func TestReviewAgentHelper(t *testing.T) {
 	label, reviews, ok := strings.Cut(os.Getenv(reviewAgentEnv), " ")

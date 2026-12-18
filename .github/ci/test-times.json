@@ -320,10 +320,6 @@
       "uncached_seconds": 1.7,
       "uncached_runs": ["49384048764"]
     },
-    "//.github/scripts:fetch_main_history_test": {
-      "uncached_seconds": 1,
-      "uncached_runs": ["49384048764"]
-    },
     "//.github/scripts:find_pr_payload_test": {
       "uncached_seconds": 2.5,
       "uncached_runs": ["49384048764"]

@@ -25,6 +25,7 @@ import (
 // At the base, subjectsPageAt's nats.go request (RequestWithContext) waits through the drop, since
 // nats.go fails no request that waits for its reply when its connection drops, and each row waits
 // out its own bound, jetStreamPlaceWait, and fails at the loss's assertion.
+//
 //nolint:paralleltest // each row bounds the bus's answer to 100 ms after nats.go reports the drop.
 func TestAStoredKeysPageWhoseReplyTheDropLostEndsAtTheDrop(t *testing.T) {
 	subject := jsAPI("STREAM.INFO", "KV_"+kvPlaceBucket)

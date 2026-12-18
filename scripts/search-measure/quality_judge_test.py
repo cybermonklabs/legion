@@ -200,19 +200,28 @@ class JudgeTest(unittest.TestCase):
         lines = [line, *(answer(query.id) for query in queries if query.id != line["id"])]
         write_saved_run(path, {"mode": "full", "set_version": 1}, lines)
 
-    def score(self, *args, expected=0, line=None, models=("gemini-2",)):
+    def score(self, *args, expected=0, line=None, models=("gemini-2",), save=False):
         path = self.directory / "run.gz"
         if line is None:
             line = answer("A001", EXTRA_A, EXTRA_B)
         self.write_run(path, line)
         tested = [word for model in models for word in ("--model-under-test", model)]
+        saving = [] if save else ["--no-save"]
         return self.command("score", "--set-issue", ISSUE, "--run", f"trial={path}", "--cache",
-                            str(self.directory / "cache"), "--gateway-key-env", KEY_ENV, "--no-save", *tested, *args,
+                            str(self.directory / "cache"), "--gateway-key-env", KEY_ENV, *saving, *tested, *args,
                             expected=expected)
 
     def written(self):
         path = self.directory / "writes.jsonl"
         return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
+
+    def judgment_writes(self):
+        return [write for write in self.written()
+                if write["argv"][write["argv"].index("--name") + 1].startswith("judgments-")]
+
+    def kept(self, model):
+        judge = Judge(model, JudgePrompt.parse(PROMPT))
+        return self.directory / "cache" / "judgments" / ISSUE / judge.filename
 
     def artifact(self, model, version=1):
         judge = Judge(model, JudgePrompt.parse(PROMPT))
@@ -256,7 +265,7 @@ class JudgeTest(unittest.TestCase):
              "results": [[key, key[6:]] for key in full] if (mode, query.id) == ("full", "A001") else []}
             for mode in ("full", "keywords_only") for query in query_set.queries
         ))))
-        out, _ = self.score("--judge-prompt", name, "--baseline", str(baseline), line=answer("A001", ITEM))
+        out, _ = self.score("--judge-prompt", name, "--baseline", str(baseline), line=answer("A001", ITEM), save=True)
         self.assertIn(path, self.reads)
         self.assertIn("/api/v1/artifacts/parcel-rubric/text", self.reads)
         self.assertIn(f"/api/v1/issues/{ISSUE}/artifacts/judge2-sample-v1-jsonl/versions/1", self.reads)
@@ -303,10 +312,10 @@ class JudgeTest(unittest.TestCase):
 
     def test_two_missing_grades_write_one_version_and_are_reused(self):
         self.put("set-v2.jsonl.gz", data(agent("A001", context=context()), meta={**header(2), "judge_model": SET_MODEL}))
-        out, _ = self.score("--set-version", "1")
+        out, _ = self.score("--set-version", "1", save=True)
         self.assertIn("2 judge calls; 0 unjudged pairs", out)
         self.assertIn(f"second judge {OTHER_MODEL}: linear weighted kappa 1.000 over 2 pairs", out)
-        writes = self.written()
+        writes = self.judgment_writes()
         self.assertEqual(len(writes), 1)
         argv = writes[0]["argv"]
         self.assertEqual(argv[argv.index("--issue") + 1], ISSUE)
@@ -327,21 +336,41 @@ class JudgeTest(unittest.TestCase):
                                                            JudgePrompt.parse(PROMPT).user).encode()).hexdigest()[:12])
             self.assertRegex(row["at"], r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:Z|\+00:00)$")
         self.calls.clear()
-        out, _ = self.score("--set-version", "1")
+        out, _ = self.score("--set-version", "1", save=True)
         self.assertIn("0 judge calls; 0 unjudged pairs", out)
         self.assertEqual(self.calls, [])
-        self.assertEqual(self.written(), writes)
+        self.assertEqual(self.judgment_writes(), writes)
 
         # The next run must read the newest version, not just the first.
         third = "issue:ACME-4"
-        self.score("--set-version", "1", line=answer("A001", EXTRA_A, EXTRA_B, third))
+        self.score("--set-version", "1", line=answer("A001", EXTRA_A, EXTRA_B, third), save=True)
         self.assertEqual(len(self.calls), 1)
-        self.assertEqual(len(self.written()), 2)
+        self.assertEqual(len(self.judgment_writes()), 2)
         self.assertEqual(len(self.artifact(SET_MODEL, 2).read_bytes().splitlines()), 3)
         self.calls.clear()
-        self.score("--set-version", "1", line=answer("A001", EXTRA_A, EXTRA_B, third))
+        self.score("--set-version", "1", line=answer("A001", EXTRA_A, EXTRA_B, third), save=True)
         self.assertEqual(self.calls, [])
-        self.assertEqual(len(self.written()), 2)
+        self.assertEqual(len(self.judgment_writes()), 2)
+
+    def test_no_save_uploads_nothing_and_keeps_new_grades_for_the_next_run(self):
+        # score --no-save writes nothing to Dispatch, judgments included: the two new grades stay in the
+        # cache, and the next --no-save run with that cache reads them and calls the judge for none.
+        # The fake dispatch command logs every upload (writes.jsonl), so an upload of the grades,
+        # as the release before made, fails the first assertion.
+        self.put("set-v2.jsonl.gz", data(agent("A001", context=context()), meta={**header(2), "judge_model": SET_MODEL}))
+        out, _ = self.score("--set-version", "1")
+        self.assertIn("2 judge calls; 0 unjudged pairs", out)
+        self.assertEqual(self.written(), [])
+        self.assertFalse(self.artifact(SET_MODEL).exists())
+        self.assertIn(f"Kept 2 new grades in {self.kept(SET_MODEL)}", out)
+        kept = [json.loads(line) for line in self.kept(SET_MODEL).read_bytes().splitlines()]
+        self.assertCountEqual([(row["query"], row["item"], row["grade"]) for row in kept],
+                              [("A001", EXTRA_A, 2), ("A001", EXTRA_B, 2)])
+        self.calls.clear()
+        out, _ = self.score("--set-version", "1")
+        self.assertIn("0 judge calls; 0 unjudged pairs", out)
+        self.assertEqual(self.calls, [])
+        self.assertEqual(self.written(), [])
 
     def test_new_judge_grades_original_pools_both_baseline_modes_and_later(self):
         named = "issue:ACME-8"
@@ -368,7 +397,7 @@ class JudgeTest(unittest.TestCase):
         later = "issue:ACME-13"
         name, _ = self.add_prompt(PROMPT)
         out, _ = self.score("--judge-model", OTHER_MODEL, "--second-judge", SET_MODEL, "--judge-prompt", name,
-                            "--baseline", str(baseline), line=answer("A001", later))
+                            "--baseline", str(baseline), line=answer("A001", later), save=True)
         self.assertIn("/api/v1/artifacts/parcel-rubric/text", self.reads)
         self.assertIn(f"second judge {SET_MODEL}: linear weighted kappa 0.000 over 3 pairs", out)
         first = {(row["query"], row["item"]): row["grade"]
@@ -384,7 +413,7 @@ class JudgeTest(unittest.TestCase):
         self.assertEqual(relevant_agent_pools, ["A002"])
         self.assertIn("Opened items graded 2 or 3: 1 of 2 graded", out)
         self.assertIn("Named items graded 2 or 3: 1 of 1 graded", out)
-        self.assertEqual(len(self.written()), 1)
+        self.assertEqual(len(self.judgment_writes()), 1)
         self.assertFalse(self.artifact(SET_MODEL).exists())
 
     def test_no_judge_compares_a_new_judge_with_the_saved_second_judge_on_shared_pairs(self):
@@ -424,13 +453,13 @@ class JudgeTest(unittest.TestCase):
         self.reply = lambda payload: json.dumps({
             "score": 0 if "Issue ACME-2 " in payload["messages"][1]["content"] else 3,
         })
-        out, _ = self.score("--judge-model", model, "--second-judge", second, line=answer("A001", EXTRA_B))
+        out, _ = self.score("--judge-model", model, "--second-judge", second, line=answer("A001", EXTRA_B), save=True)
         self.assertIn(f"second judge {second}: linear weighted kappa 1.000 over 3 pairs", out)
         rows = list(map(json.loads, self.artifact(second).read_bytes().splitlines()))
         self.assertCountEqual([(row["query"], row["item"], row["grade"], row["model"]) for row in rows],
                               [("A001", ITEM, 3, second), ("A001", EXTRA_A, 0, second), ("A002", ITEM, 3, second)])
         self.assertEqual(sum(call["model"] == second for call in self.calls), 3)
-        self.assertEqual(len(self.written()), 2)
+        self.assertEqual(len(self.judgment_writes()), 2)
 
     def test_new_judge_grades_raw_baseline_hits_but_only_scored_trial_hits(self):
         excluded = "issue:ACME-4"
@@ -444,7 +473,7 @@ class JudgeTest(unittest.TestCase):
             for mode in ("full", "keywords_only") for qid in ("A001", "A003")
         ))))
         self.score("--judge-model", OTHER_MODEL, "--second-judge", SET_MODEL, "--baseline", str(baseline),
-                   line=answer("A003", excluded, ITEM))
+                   line=answer("A003", excluded, ITEM), save=True)
         rows = list(map(json.loads, self.artifact(OTHER_MODEL).read_bytes().splitlines()))
         self.assertEqual({row["query"] for row in rows if row["item"] == excluded}, {"A001"})
 
@@ -544,7 +573,7 @@ class JudgeTest(unittest.TestCase):
         self.assertIn("nDCG@10 (stored) 0.631", tuning)
         self.assertIn("1 unjudged pairs", out)
         self.assertIn(f"{OTHER_MODEL} A003 {EXTRA_A}: malformed answer", out)
-        rows = list(map(json.loads, self.artifact(OTHER_MODEL).read_bytes().splitlines()))
+        rows = list(map(json.loads, self.kept(OTHER_MODEL).read_bytes().splitlines()))
         grades = {(row["query"], row["item"]): row["grade"] for row in rows}
         self.assertEqual(grades, {("A003", ITEM): 2, ("A003", EXTRA_A): None})
         query_set = read_set((self.directory / f"{ISSUE}.1.set-v1.jsonl.gz").read_bytes(), ISSUE)
@@ -565,7 +594,7 @@ class JudgeTest(unittest.TestCase):
     def test_malformed_is_retried_once_then_asked_again_by_a_later_run(self):
         self.script.extend([(200, '{"score": true}'), (200, self.key)])
         line = answer(self.held_id, EXTRA_A, ITEM)
-        out, _ = self.score(line=line)
+        out, _ = self.score(line=line, save=True)
         self.assertEqual(len(self.calls), 2)
         self.assertIn("2 judge calls; 1 unjudged pairs", out)
         self.assertIn("unjudged pairs, held-out: 1", out)
@@ -576,7 +605,7 @@ class JudgeTest(unittest.TestCase):
         self.assertEqual(row["unjudged"], "malformed answer")
         # An unjudged pair holds no grade: the next run asks for it again and keeps the grade.
         self.calls.clear()
-        out, _ = self.score(line=line)
+        out, _ = self.score(line=line, save=True)
         self.assertEqual(len(self.calls), 1)
         self.assertIn("1 judge calls; 0 unjudged pairs", out)
         [row] = map(json.loads, self.artifact(SET_MODEL, version=2).read_bytes().splitlines())
@@ -594,7 +623,7 @@ class JudgeTest(unittest.TestCase):
         self.write_run(path, answer(self.held_id, EXTRA_B, ITEM))
         options = ["--run", f"held={path}"]
         line = answer("A003", EXTRA_A, ITEM)
-        out, _ = self.score(*options, line=line)
+        out, _ = self.score(*options, line=line, save=True)
         self.assertEqual(len(self.calls), 2)
         self.assertIn("2 refused pairs", out)
         self.assertIn("refused pairs, held-out: 1", out)
@@ -611,9 +640,9 @@ class JudgeTest(unittest.TestCase):
             self.assertIsNone(row["grade"])
             self.assertEqual(row["refused"], "finish_reason content_filter")
         self.calls.clear()
-        out, _ = self.score(*options, line=line)
+        out, _ = self.score(*options, line=line, save=True)
         self.assertEqual(self.calls, [])
-        self.assertEqual(len(self.written()), 1)
+        self.assertEqual(len(self.judgment_writes()), 1)
         self.assertIn("2 refused pairs", out)
         self.assertIn("MRR@10 0.500", out)
 
@@ -621,7 +650,7 @@ class JudgeTest(unittest.TestCase):
         local = self.directory / "local.jsonl"
         local.write_bytes(json_lines({"query": "A001", "item": EXTRA_A, "grade": 1,
                                       "model": SET_MODEL, "prompt": JudgePrompt.parse(PROMPT).hash, "at": STAMP}))
-        out, _ = self.score("--judgments", str(local))
+        out, _ = self.score("--judgments", str(local), save=True)
         self.assertIn("1 judge calls; 0 unjudged pairs", out)
         self.assertEqual(len(self.calls), 1)
         self.assertIn("Issue ACME-3", self.calls[0]["messages"][1]["content"])
@@ -748,6 +777,47 @@ class JudgeTest(unittest.TestCase):
         self.assertIn("2 judge calls; 0 unjudged pairs", out)
         self.assertEqual(len(self.calls), 2)
         self.assertEqual(self.calls[0], self.calls[1])
+
+
+class KeptJudgmentsTest(unittest.TestCase):
+    """score --no-save keeps its new grades in the cache and reads them back with the published ones."""
+
+    def setUp(self):
+        self.directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.judge = Judge(SET_MODEL, JudgePrompt.parse(PROMPT))
+
+    def row(self, item, grade, **reason):
+        return {"query": "A001", "item": item, "grade": grade, **reason, "model": self.judge.model,
+                "prompt": self.judge.prompt.hash, "at": STAMP}
+
+    def test_a_published_grade_wins_over_a_kept_one_unless_only_the_kept_row_answers(self):
+        # A saving run, gate, production and outcome never read the cache: they grade again and
+        # publish. A later --no-save run must score with those published grades, as they would.
+        published = json_lines(self.row(EXTRA_A, 3), self.row(EXTRA_B, 2),
+                               self.row(ITEM, None, unjudged="item unavailable"))
+        (self.directory / self.judge.filename).write_bytes(json_lines(
+            self.row(EXTRA_A, 1), self.row(EXTRA_B, None, unjudged="item unavailable"), self.row(ITEM, 0)))
+
+        class Artifacts:
+            def read_judgments(self, name):
+                return published, "sha256:published"
+
+        store = quality_judge.KeptJudgments(quality_judge.IssueJudgments(Artifacts(), KEY_ENV), self.directory)
+        saved, token = store.read(self.judge)
+        self.assertEqual({item: saved["A001", item] for item in (EXTRA_A, EXTRA_B, ITEM)},
+                         {EXTRA_A: self.row(EXTRA_A, 3), EXTRA_B: self.row(EXTRA_B, 2), ITEM: self.row(ITEM, 0)})
+        self.assertEqual(token, "sha256:published")
+
+    def test_a_write_cut_off_part_way_leaves_the_previous_file_whole(self):
+        # A torn line would make every later --no-save run refuse the kept file.
+        path = self.directory / self.judge.filename
+        quality_judge._write_judgments(path, {EXTRA_A: self.row(EXTRA_A, 3), EXTRA_B: self.row(EXTRA_B, 2)})
+        before = path.read_bytes()
+        with self.assertRaises(TypeError):
+            quality_judge._write_judgments(path, {EXTRA_A: self.row(EXTRA_A, 1),
+                                                  EXTRA_B: {**self.row(EXTRA_B, 0), "at": object()}})
+        self.assertEqual(path.read_bytes(), before)
+        self.assertEqual(list(self.directory.iterdir()), [path])
 
 
 if __name__ == "__main__":

@@ -17,6 +17,7 @@ import (
 )
 
 // TestASuspendedRoleKeepsItsHoldOnAnotherMessage uses the real listener for a second message.
+//
 //nolint:paralleltest // it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live, which startRig calls first).
 func TestASuspendedRoleKeepsItsHoldOnAnotherMessage(t *testing.T) {
 	for _, source := range []string{"operator", "controller"} {

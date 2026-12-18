@@ -200,6 +200,7 @@ func TestAReviewerFirstOnANewVolumeReachesItsLaunchCommitGitWithNoScratch(t *tes
 // user and mount namespaces where it is uid 0: roleWorkspace for a role told a recorded head, whose
 // first git is the probe, then, where the plan asks for it, the probe under a runner with no
 // namespace. It reports roleWorkspace's error and exits.
+//
 //nolint:paralleltest // a helper child, run in a process of its own; here it returns at once.
 func TestReviewRunnerHelper(t *testing.T) {
 	encoded := os.Getenv(reviewRunnerEnv)

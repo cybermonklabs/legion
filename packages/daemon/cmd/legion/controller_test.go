@@ -793,8 +793,9 @@ func TestControllerStartWritesTheSecretAndTheControllersFilesUnderTheStateDirect
 // The interactive launch gives Oh My Pi its temporary system prompt file and the
 // start command. The start message travels in the environment. Credential values
 // stay in their files, and the prompt file is private and removed after launch.
+//
+//nolint:paralleltest // it sets environment variables of the whole process (newControllerStart); it sets the package variable stdinIsTerminal (newControllerStart).
 func TestControllerStartLaunchesOhMyPiWithTheSharedControllerEnvironment(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (newControllerStart); it sets the package variable stdinIsTerminal (newControllerStart).
 	d := newControllerDaemon(t)
 	c := newControllerStart(t, d, controllerOptions{})
 	baseline := map[string]string{}

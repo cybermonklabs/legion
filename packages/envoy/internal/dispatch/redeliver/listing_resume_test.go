@@ -318,6 +318,7 @@ func (*generatedListing) Redeliver(context.Context, int64) error { return nil }
 // A sweep holds a page of attempts at a time, however many it lists: here a first sweep lists a
 // million, ten hours of workflow_job at 28 a second, and the heap still in use as it goes grows by
 // less than 16 MiB, where a million attempts held at once take well over 100 MiB.
+//
 //nolint:paralleltest // it reads the process's heap, which another test's allocations would raise.
 func TestASweepHoldsOnePageOfAttemptsHoweverManyItLists(t *testing.T) {
 	state := openState(t)

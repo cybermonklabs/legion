@@ -16,6 +16,7 @@ import (
 // No migration rewrites issues. An old writer first holds the issues table, which must make the
 // issue trigger's migration time out. Once the triggers are installed, an old writer's ordinary
 // SQL must advance the revision.
+//
 //nolint:paralleltest // this test reports migration timings without another test's database load.
 func TestDeliveryRankMigrationsKeepOldWriters(t *testing.T) {
 	ctx := context.Background()

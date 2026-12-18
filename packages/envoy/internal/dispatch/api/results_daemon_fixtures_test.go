@@ -240,6 +240,7 @@ func TestTheResultsReadOfEachCodeState(t *testing.T) {
 // part's final head alone, and its pass stands there, since a check that names branches is compared
 // only with the heads of pull requests on them: the head of the issue's newest merge, #2's, is no
 // subject of it.
+//
 //nolint:paralleltest // it swaps pmdoc's schema manifest for the whole process (useTheNextReleasesManifest, pmdoc.UseManifestForTest).
 func TestTheResultsReadOfAPartMergedFirst(t *testing.T) {
 	rig := newHeadRuleRig(t)

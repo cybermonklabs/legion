@@ -61,6 +61,7 @@ func kvPlaceClient(t *testing.T, config func(*nats.KeyValueConfig)) (*Client, *t
 // (Proxy.Withhold), and the read, whose error the refusal leaves out of its words, must give the
 // write's ErrTooLarge back within the same 100 ms, without the bucket's limit. At the base it
 // waits out RequestTimeout.
+//
 //nolint:paralleltest // the rows bound the bus's answer to 100 ms after nats.go reports the drop.
 func TestAKeyValueCallEndsAtTheDrop(t *testing.T) {
 	stream := "KV_" + kvPlaceBucket
@@ -160,6 +161,7 @@ func TestAKeyValueCallEndsAtTheDrop(t *testing.T) {
 // its replies. The cut loses the answer, and the open must answer ErrRequestLostWithConnection
 // within 100 ms of nats.go's report of the drop, while the client is still disconnected. At the
 // base it waits out its bound, RequestTimeout.
+//
 //nolint:paralleltest // the row bounds the bus's answer to 100 ms after nats.go reports the drop.
 func TestAKeyValueOpenEndsAtTheDrop(t *testing.T) {
 	client, proxy, kv := kvPlaceClient(t, nil)

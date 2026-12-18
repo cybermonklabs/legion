@@ -26,6 +26,7 @@ import (
 const (
 	modulePath = "github.com/sjawhar/legion/daemon"
 	pgxPath    = "github.com/jackc/pgx/v5"
+	typedPath  = modulePath + "/internal/platform/pg"
 )
 
 // transactionOpeners are the functions of pgx that open a transaction by hand (R1), named through
@@ -37,10 +38,11 @@ var transactionOpeners = []string{"BeginFunc", "BeginTxFunc"}
 var connectionTakers = []string{"Begin", "BeginTx", "BeginRaw", "Acquire", "AcquireFunc", "Conn"}
 
 // statementRunners are the methods that run a statement (R3), a read included, database/sql's
-// included.
+// included, and pgconn's pipeline, which sends statements with no further context.
 var statementRunners = []string{"Exec", "ExecParams", "ExecPrepared", "ExecBatch", "SendBatch", "CopyFrom", "CopyTo",
 	"Prepare", "Deallocate", "DeallocateAll", "Query", "QueryRow", "QueryFunc",
-	"QueryText", "QueryRowText", "ExecText", "ExecContext", "QueryContext", "QueryRowContext", "PrepareContext"}
+	"QueryText", "QueryRowText", "ExecText", "ExecContext", "QueryContext", "QueryRowContext", "PrepareContext",
+	"StartPipeline"}
 
 // allowance is one function's calls the guard admits, by rule, with their exact count.
 type allowance struct {
@@ -56,6 +58,9 @@ var allowances = []allowance{
 	// the transitional session forms; its text methods send their callers' statements.
 	{"internal/platform/pg", "TransactRaw", "R2", 1},
 	{"internal/platform/pg", "(*Pool).BeginRaw", "R2", 1},
+	// Pool.Write and Pool.Read open the typed transaction through TransactRaw, which begins on the
+	// pool through this adapter.
+	{"internal/platform/pg", "(begins).BeginTx", "R2", 1},
 	{"internal/platform/pg", "(*Pool).acquire", "R2", 1},
 	{"internal/platform/pg", "(*Pool).QueryText", "R2", 1},
 	{"internal/platform/pg", "(*Pool).QueryText", "R3", 1},
@@ -168,6 +173,10 @@ func (g *boundaryGuard) run() ([]string, error) {
 	if err != nil {
 		return nil, fmt.Errorf("UNKNOWN: %w", err)
 	}
+	typed, err := typedTx(loaded)
+	if err != nil {
+		return nil, fmt.Errorf("UNKNOWN: %w", err)
+	}
 	named := namedBodies(loaded)
 	calls := map[allowanceKey][]string{}
 	var lines []string
@@ -191,7 +200,7 @@ func (g *boundaryGuard) run() ([]string, error) {
 							rule = "R3"
 						}
 					case *ast.SelectorExpr:
-						rule, at = checkedRule(pkg.TypesInfo, node, tx), node.Pos()
+						rule, at = checkedRule(pkg.TypesInfo, node, tx, typed), node.Pos()
 					case *ast.CallExpr:
 						rule, at = sessionLockRule(pkg.TypesInfo, node, tx), node.Pos()
 					}
@@ -249,6 +258,19 @@ func pgxTx(loaded []*packages.Package) (*types.Interface, error) {
 		}
 	}
 	return nil, errors.New("no loaded package imports pgx, so the guard cannot tell a transaction from a pool")
+}
+
+// typedTx is platform/pg's Tx, the typed transaction: each statement it sends is inside the
+// boundary, as one a pgx.Tx sends is.
+func typedTx(loaded []*packages.Package) (*types.Interface, error) {
+	for _, pkg := range loaded {
+		if obj := pkg.Types.Scope().Lookup("Tx"); pkg.PkgPath == typedPath && obj != nil {
+			if tx, ok := obj.Type().Underlying().(*types.Interface); ok {
+				return tx, nil
+			}
+		}
+	}
+	return nil, errors.New("platform/pg's Tx is not loaded, so the guard cannot tell a typed transaction from a pool")
 }
 
 // mixedContexts is every call inside a transaction body whose context argument is not the body's
@@ -358,17 +380,18 @@ func namedBodies(loaded []*packages.Package) map[*types.Func]bool {
 }
 
 // isBodyType reports whether t is a transaction body's type: it takes (context.Context, pgx.Tx)
-// and its last result is an error. That is the body store.TransactWith runs,
-// func(context.Context, pgx.Tx) error, and the one store.ReadOnly runs,
-// func(context.Context, pgx.Tx) (T, error).
+// or (context.Context, pg.Tx) and its last result is an error. That is the body
+// store.TransactWith runs, func(context.Context, pgx.Tx) error, the one store.ReadOnly runs,
+// func(context.Context, pgx.Tx) (T, error), and the typed one pg.Pool.Write and Read run.
 func isBodyType(t types.Type) bool {
 	signature, ok := t.(*types.Signature)
 	if !ok || signature.Params().Len() != 2 || signature.Results().Len() == 0 {
 		return false
 	}
 	results := signature.Results()
+	second := signature.Params().At(1).Type().String()
 	return signature.Params().At(0).Type().String() == "context.Context" &&
-		signature.Params().At(1).Type().String() == pgxPath+".Tx" &&
+		(second == pgxPath+".Tx" || second == typedPath+".Tx") &&
 		results.At(results.Len()-1).Type().String() == "error"
 }
 
@@ -524,12 +547,15 @@ func openerRule(info *types.Info, ident *ast.Ident) string {
 }
 
 // checkedRule is the rule a selector breaks, or "" for one the guard does not check: a method of
-// the checked surface on a receiver whose static type does not implement pgx.Tx (R2, R3), called,
-// taken as a method value, or named in a method expression. A method of the surface is one of the
-// names above whose signature takes a context.Context first, whatever the caller passes there. A
-// method of an interface is checked as one of a pool, since the guard cannot see what the
-// interface holds.
-func checkedRule(info *types.Info, selector *ast.SelectorExpr, tx *types.Interface) string {
+// the checked surface whose declaring type implements none of inside, pgx.Tx and pg.Tx (R2, R3),
+// called, taken as a method value, or named in a method expression. A method of the surface is one
+// of the names above whose signature takes a context.Context first, whatever the caller passes
+// there. The guard judges the type that declares the selected method, not the outer receiver, and
+// admits only that interface's own methods: a type that embeds pg.Tx and *pg.Pool implements pg.Tx
+// and still sends the pool's statements outside every transaction, and so does a type whose
+// depth-1 field promotes a method of pg.Tx's name in place of a depth-2 pg.Tx's. A method of an
+// interface is checked as one of a pool, since the guard cannot see what the interface holds.
+func checkedRule(info *types.Info, selector *ast.SelectorExpr, inside ...*types.Interface) string {
 	selection := info.Selections[selector]
 	if selection == nil {
 		return ""
@@ -545,9 +571,14 @@ func checkedRule(info *types.Info, selector *ast.SelectorExpr, tx *types.Interfa
 	if params.Len() == 0 || params.At(0).Type().String() != "context.Context" {
 		return ""
 	}
-	receiver := selection.Recv()
-	if types.Implements(receiver, tx) || types.Implements(types.NewPointer(receiver), tx) {
-		return ""
+	receiver := method.Type().(*types.Signature).Recv().Type()
+	for _, tx := range inside {
+		if !ownsMethod(tx, method.Name()) {
+			continue
+		}
+		if types.Implements(receiver, tx) || types.Implements(types.NewPointer(receiver), tx) {
+			return ""
+		}
 	}
 	switch name := method.Name(); {
 	case slices.Contains(connectionTakers, name):
@@ -556,6 +587,16 @@ func checkedRule(info *types.Info, selector *ast.SelectorExpr, tx *types.Interfa
 		return "R3"
 	}
 	return ""
+}
+
+// ownsMethod reports whether name is one of tx's own methods.
+func ownsMethod(tx *types.Interface, name string) bool {
+	for i := range tx.NumMethods() {
+		if tx.Method(i).Name() == name {
+			return true
+		}
+	}
+	return false
 }
 
 // directCallNames distinguishes a direct function call, whose arguments are

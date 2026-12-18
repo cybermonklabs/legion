@@ -385,6 +385,7 @@ func TestForcedOrderAStartAfterTheDurablesRemovalUnderAHeldWriteDeliversEveryMes
 // bound. The start after the removal (forcedorder.Servers.RemoveFromOutside) must create the
 // durable again under a name of its own. A removal that does not wait for the meta leader to apply it
 // fails here every time, with the start's own error.
+//
 //nolint:paralleltest // it installs the server's forced-order hook (testnats.Hook, through forcedorder.Start in newDurableForcedRig), a process-wide CompareAndSwap that refuses a second test hooking the server at once, and holds the meta leader at that hook's MetaApply.
 func TestForcedOrderAStartAfterAnOutsideRemovalReadsTheDurableOnceTheMetaLeaderAppliedTheRemoval(t *testing.T) {
 	skipOnARefusedListener(t)

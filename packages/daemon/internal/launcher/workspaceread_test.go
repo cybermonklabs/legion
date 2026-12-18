@@ -111,6 +111,7 @@ func newReadFixture(t *testing.T, root, home string) readFixture {
 
 // The contained pause read finds an unpublished archive head that the ordinary read omits.
 // An ordinary child reply cannot satisfy a read that requires every head.
+//
 //nolint:paralleltest // it writes the package variable workspaceReadLaunch.
 func TestTheContainedWorkspaceReadKeepsAnUnpublishedHead(t *testing.T) {
 	requireAllHeadsGit(t)

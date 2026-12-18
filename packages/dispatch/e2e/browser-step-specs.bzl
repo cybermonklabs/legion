@@ -1,8 +1,7 @@
 """The spec files no browser spec group runs, which the step targets of the BUILD file run."""
 
 # The wall-clock specs the three -alone projects run one at a time: configurations.ts's
-# clockSpecNames, each as its file. e2e/__tests__/pull-request-lane.test.ts holds this list to that
-# one.
+# clockSpecNames, each as its file.
 E2E_CLOCK_SPECS = [
     "e2e/agent-workspace-budget.e2e.ts",
     "e2e/agent-workspace-timing.e2e.ts",
@@ -20,8 +19,7 @@ E2E_CLOCK_SPECS = [
 # chromium, iphone, webkit and firefox): the bus file, the ask card's pictures (run only where
 # their project is named), the verified GitHub snippet file (the OIDC two-process profile), the
 # view-switch timings (on demand) and the visual file. The .multiprocess.e2e.ts files are left out
-# by their suffix. e2e/__tests__/pull-request-lane.test.ts holds the groups' union, every spec file
-# but these, to the files each lane's projects select.
+# by their suffix.
 E2E_OTHER_STEP_SPECS = [
     "e2e/answer-parties.bus.e2e.ts",
     "e2e/ask-card-pictures.e2e.ts",

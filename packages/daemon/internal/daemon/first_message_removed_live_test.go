@@ -19,6 +19,7 @@ import (
 )
 
 // TestARemovedRoleCannotTakeAFirstMessage changes a live plan before or after its wake is queued.
+//
 //nolint:paralleltest // it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live, which startRig calls first).
 func TestARemovedRoleCannotTakeAFirstMessage(t *testing.T) {
 	for _, afterQueue := range []bool{false, true} {

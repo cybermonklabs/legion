@@ -22,6 +22,7 @@ import (
 // Control: key the recording points by the number alone (intake's pointKey without the repository),
 // and every run fails: in the two that read widgets first, widgets#86 is recorded at 20 and the
 // synchronize does nothing; in the other, gadgets#86 is recorded at 11.
+//
 //nolint:paralleltest // a test that holds the hooks of #86 would reach these facts of #86.
 func TestRuntimeEachPullRequestABootReadsIsRecordedAtItsOwnRead(t *testing.T) {
 	for _, tc := range []struct {

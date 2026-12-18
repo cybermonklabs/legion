@@ -281,6 +281,7 @@ func TestWholeIssueChecksWaitOnlyForPartsInTheirCombinedScope(t *testing.T) {
 // a part opens on legion/KEY-y in acme/one, R is not yet due. R is a check CI proves, so its pass
 // is the result its run at acme/one's head derived: Dispatch refuses a recorded result for such a
 // check (refuseCheckProvedByCI).
+//
 //nolint:paralleltest // it swaps pmdoc's schema manifest for the whole process (useTheNextReleasesManifest, pmdoc.UseManifestForTest).
 func TestACheckNamingItsCIRepositoryWaitsOnlyForAPartThere(t *testing.T) {
 	useTheNextReleasesManifest(t)
@@ -492,6 +493,7 @@ func TestACheckCIProvesUsesOnlyItsScopedSubjects(t *testing.T) {
 // that holds a pass at a commit no head names. Where the discovery of that commit's pull requests
 // fails, the pull request it missed may be on the check's branch, so the check compares with
 // nothing for read_failed and its pass is not known, never no_pull_request_on_branches.
+//
 //nolint:paralleltest // it swaps pmdoc's schema manifest for the whole process (useTheNextReleasesManifest, pmdoc.UseManifestForTest).
 func TestAFailedDiscoveryLeavesABranchCheckNotKnown(t *testing.T) {
 	useTheNextReleasesManifest(t)

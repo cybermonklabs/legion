@@ -165,7 +165,7 @@ func TestACheckNamedByARelativePathIsABrokenSetup(t *testing.T) {
 					t.Fatalf("Resolve = %v, want a broken setup at %s", resolved, checkName)
 				}
 				failed := setupFailure(t, guard.Text(bound(t), TextRequest{Repo: "invented-org/invented-repo", Text: "a clean title\n"}))
-				says(t, failed, whyNoCheck, source.said+" names "+checkName+", which is no absolute path")
+				says(t, failed, WhyNoCheck, source.said+" names "+checkName+", which is no absolute path")
 				if ran, _ := os.ReadFile(record); len(ran) != 0 {
 					t.Fatalf("a check of the name ran: %q", ran)
 				}
@@ -216,6 +216,7 @@ func TestThePrivateCopyIsMadeUnderTheRolesOwnDirectory(t *testing.T) {
 // what it holds is read after the failed copy has removed its directory. A file the copy writes
 // has its mode exactly, whatever the umask took off the create's: under a umask that takes the
 // owner's read off, the launcher is still 0500, so it runs, and each file it reads 0400.
+//
 //nolint:paralleltest // syscall.Umask in its umask row, which takes the owner's read off every file the process and its children make while it is set.
 func TestACopyFileIsWrittenOnlyWhereNothingIsAndOfItsModeExactly(t *testing.T) {
 	held := aHeldCheck()

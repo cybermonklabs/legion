@@ -174,6 +174,7 @@ const (
 // replaced, gets no report, and is the loss too. The stopped client's rows guard the rule against
 // naming a stopped client's close a loss. A forced reconnect is what the bus's credential keeper
 // does at each renewal (natscred).
+//
 //nolint:paralleltest // it sets streamReadStepHook, which both bounded bus reads call.
 func TestAStreamReadCutOffByAForcedReconnectOrACloseAnswersTheLoss(t *testing.T) {
 	forced := func(t *testing.T, client *Client) {

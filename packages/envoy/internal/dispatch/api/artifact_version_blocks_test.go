@@ -675,6 +675,7 @@ func sizedPlanText(size string) string {
 // what its manifest stages (pmdoc.CreateStagedForTest), as the build that creates size would,
 // refuses a size that is no whole number of minutes from 1 to contracts.MinutesAttributeMax, the
 // unit form among them, and writes the plain integer.
+//
 //nolint:paralleltest // the hook that lets the second upload create size is process-wide.
 func TestAVersionReadListsTaskSizeSkillsAndDocs(t *testing.T) {
 	handler := newTestHandler(t)
@@ -718,6 +719,7 @@ func TestAVersionReadListsTaskSizeSkillsAndDocs(t *testing.T) {
 // This build cannot create size yet, so it writes a size the document holds back in that stored
 // form, and the document's text read spells it so, whether it serves the stored text or renders
 // the document.
+//
 //nolint:paralleltest // the hook that lets the upload create size is process-wide.
 func TestAStoredUnitFormSizeReadsAsTheCountItSpells(t *testing.T) {
 	handler, database, _ := newTestServer(t, testServerOptions{})

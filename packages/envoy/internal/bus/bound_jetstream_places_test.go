@@ -106,6 +106,7 @@ func TestAWatchedCallGetsNoSecondWatch(t *testing.T) {
 
 // A live context can end while the outer wrapper waits beside a handshake. That end must keep
 // the inner request's reconnect name even when the outer wait answers first.
+//
 //nolint:paralleltest // the answer must fit within heldBound and heldMargin while the lock is held.
 func TestALegacyJetStreamReadNamesItsContextEndDuringAHeldHandshake(t *testing.T) {
 	client, hold := heldHandshakeClient(t)
@@ -134,6 +135,7 @@ const jetStreamPlaceWait = 10 * time.Second
 
 // Every row reaches the server while the proxy freezes its replies. The cut
 // loses the answer, and the wrapper must report that loss within 100 ms of nats.go's drop report.
+//
 //nolint:paralleltest // the rows bound the bus's answer to 100 ms after nats.go reports the drop.
 func TestALegacyJetStreamWrapperRequestEndsAtTheDrop(t *testing.T) {
 	for _, row := range []struct {
@@ -181,6 +183,7 @@ func TestALegacyJetStreamWrapperRequestEndsAtTheDrop(t *testing.T) {
 // The rows cover both a publish's pending flush and an already published forward's
 // reply wait. At the base, the former can answer the flush's own error at the cut; the latter
 // waits out its window. Neither base answer is ErrRequestLostWithConnection.
+//
 //nolint:paralleltest // each row bounds the bus's answer to 100 ms after nats.go reports the drop.
 func TestARoleLaneForwardEndsAtTheDrop(t *testing.T) {
 	forwardClient := func(t *testing.T) (*Client, *testnats.Proxy, *testnats.ReplyHold) {

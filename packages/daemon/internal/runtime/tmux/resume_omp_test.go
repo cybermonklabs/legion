@@ -24,6 +24,7 @@ import (
 // and saying it left it unmodified, answers no RPC frame, and the transcript's bytes are the same
 // after. A fresh launch from the same command, HOME and profile answers `ready`, so the refusal is
 // the transcript's, not a launch that could not start.
+//
 //nolint:paralleltest // testbin.OMPDir points the process's TMPDIR at its directory (t.Setenv).
 func TestThePinnedOhMyPiRefusesToResumeAClaudeCodeTranscript(t *testing.T) {
 	omp := testbin.OMP(t)
