@@ -12,6 +12,7 @@ import {
   multiprocessSpecs,
   projectsOnCommandLine,
   stubProjectNames,
+  stubProjects,
   stubSpecs,
   tagged,
   timingFileWithoutProject,
@@ -36,6 +37,11 @@ const phoneTagged = tagged("phone");
 // from desktop coverage (e2e/README.md, "The Playwright configuration").
 const phoneOnlyTagged = tagged("phone-only");
 const phoneRowTagged = [phoneTagged, phoneOnlyTagged];
+// A stubbed row that only the WebKit and Firefox stub projects run, as a real-stack row skips
+// itself outside its engine: `stub` and `stub-phone` invert it as `stub` inverts `@phone-only`,
+// and the twin that greps the row records and replays it (e2e/README.md, "The Playwright
+// configuration").
+const engineOnlyTagged = tagged("engine-only");
 // Shared title pattern for `delivery-live.e2e.ts`'s WebKit-only phone row so `webkit-iphone`
 // selects it and `chromium` inverts it together (e2e/README.md, "The Playwright configuration").
 const webkitPhoneDeliveryRow = /on a phone the delivery page/;
@@ -63,8 +69,9 @@ const webkitPhoneRows = [
   /a refused snooze wraps beside its own control and never widens the page:/,
   /on a phone the reading view answers a decision block/,
   /on a phone Skip to the answer slides the strip away/,
-  /Attach file adds a saved file to the live draft before Send delivers its reference @phone$/,
+  /Attach file adds a saved file to the live draft before Send delivers its reference @phone( @pr)?$/,
   /the Inbox count is the same badge in the phone top bar and the drawer/,
+  /on a phone the issue page a recording answers draws in WebKit on an iPhone/,
 ];
 // Isolates the OIDC multiprocess sign-in spec because it runs only under `DISPATCH_E2E_SIGNIN=oidc`
 // while other multiprocess specs use dev sign-in (e2e/README.md, "The Playwright configuration").
@@ -431,20 +438,29 @@ const picturesProjects = [
   },
 ] satisfies Project[];
 
+/** A stub project's `use`: the device and engine `stubProjects` gives it (e2e/configurations.ts),
+ *  at the stub origin, or at the harness's while the run records. */
+function stubUse(name: string) {
+  const project = stubProjects[name];
+  if (project === undefined) throw new Error(`e2e/configurations.ts's stubProjects has no ${name}`);
+  return {
+    ...devices[project.device],
+    browserName: project.engine,
+    baseURL: stub.recording ? baseUrl : stubOrigin(),
+  };
+}
+
 /** Unconditional recorded-API projects, each naming its own `testIgnore` without `stubSpecs`, and
  * `retries: 0`, so duplicate checks see them and recording bugs fail red (e2e/README.md, "The
  * Playwright configuration"). */
-const stubProjects = [
+const stubLayerProjects = [
   {
     name: "stub",
     retries: 0,
     testMatch: stubSpecs,
     testIgnore: [layoutRuleSpecs],
-    grepInvert: phoneOnlyTagged,
-    use: {
-      ...devices["Desktop Chrome"],
-      baseURL: stub.recording ? baseUrl : stubOrigin(),
-    },
+    grepInvert: [phoneOnlyTagged, engineOnlyTagged],
+    use: stubUse("stub"),
   },
   // Phone counterpart to `stub` that greps `@phone` and `@phone-only` while `stub` inverts only
   // `@phone-only` to keep desktop coverage (e2e/README.md, "The Playwright configuration").
@@ -454,11 +470,8 @@ const stubProjects = [
     testMatch: stubSpecs,
     testIgnore: [],
     grep: phoneRowTagged,
-    use: {
-      ...devices["iPhone 13"],
-      browserName: "chromium" as const,
-      baseURL: stub.recording ? baseUrl : stubOrigin(),
-    },
+    grepInvert: engineOnlyTagged,
+    use: stubUse("stub-phone"),
   },
   // `stub`'s settings over the layout rows alone, one row at a time, because four layout rows at
   // once on a leg's four workers read past the time a reading is given (e2e/README.md, "The
@@ -469,16 +482,11 @@ const stubProjects = [
     testMatch: layoutRuleSpecs,
     testIgnore: [],
     grepInvert: phoneOnlyTagged,
-    use: {
-      ...devices["Desktop Chrome"],
-      baseURL: stub.recording ? baseUrl : stubOrigin(),
-    },
+    use: stubUse("stub-layout"),
     workers: 1,
   },
-  // `stub`, `stub-phone` and `stub` again in the engines that are not Chromium, each with the
-  // `grep` of its real-stack twin (`webkit`, `webkit-iphone`, `firefox`), so a row that moves to
-  // the stubbed layer keeps every engine it ran in. Each replays the recordings of its Chromium
-  // twin and records none (`recordingProject`, e2e/stub/recordings.ts; e2e/README.md, "The
+  // The twins of `webkit`, `webkit-iphone` and `firefox`, each with its real-stack twin's `grep`,
+  // so a row that moves to the stubbed layer keeps every engine it ran in (e2e/README.md, "The
   // Playwright configuration").
   {
     name: "stub-webkit",
@@ -486,10 +494,7 @@ const stubProjects = [
     testMatch: stubSpecs,
     testIgnore: [layoutRuleSpecs],
     grep: webkitTagged,
-    use: {
-      ...devices["Desktop Safari"],
-      baseURL: stub.recording ? baseUrl : stubOrigin(),
-    },
+    use: stubUse("stub-webkit"),
   },
   {
     name: "stub-webkit-iphone",
@@ -497,10 +502,7 @@ const stubProjects = [
     testMatch: stubSpecs,
     testIgnore: [],
     grep: webkitPhoneRows,
-    use: {
-      ...devices["iPhone 13"],
-      baseURL: stub.recording ? baseUrl : stubOrigin(),
-    },
+    use: stubUse("stub-webkit-iphone"),
   },
   {
     name: "stub-firefox",
@@ -508,10 +510,7 @@ const stubProjects = [
     testMatch: stubSpecs,
     testIgnore: [layoutRuleSpecs],
     grep: firefoxTagged,
-    use: {
-      ...devices["Desktop Firefox"],
-      baseURL: stub.recording ? baseUrl : stubOrigin(),
-    },
+    use: stubUse("stub-firefox"),
   },
 ] satisfies Project[];
 
@@ -612,6 +611,6 @@ export default defineConfig({
           // them for duplicate keys (e2e/README.md, "The Playwright configuration").
           ...visualProjects,
           ...picturesProjects,
-          ...(stub.declared ? stubProjects : []),
+          ...(stub.declared ? stubLayerProjects : []),
         ],
 });

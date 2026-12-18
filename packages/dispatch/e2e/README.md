@@ -2338,16 +2338,19 @@ The stubbed layer in the engines that are not Chromium, each the twin of a real-
 and selecting its rows by that project's own `grep`: `stub-webkit` is Desktop Safari with
 `webkit`'s `@webkit`, `stub-firefox` Desktop Firefox with `firefox`'s `@firefox`, and
 `stub-webkit-iphone` WebKit on an iPhone 13 with `webkit-iphone`'s titles, `webkitPhoneRows`,
-the one list both projects read. So a row that moves from a real-stack spec to a stubbed one
-keeps every engine it ran in, and `e2e/row-moves.ts` pairs it with its project there. `stub`
-and `stub-phone` run the same rows in Chromium, as `chromium` and `iphone` do beside their
-twins, and they alone record them: a twin replays the recording of its Chromium project
-(`recordingProject`, e2e/stub/recordings.ts), `stub`'s for `stub-webkit` and `stub-firefox` and
-`stub-phone`'s for `stub-webkit-iphone`, since a row asks the server the same things in every
-engine at one viewport, and the fixture refuses to record in a twin (e2e/stub/stub-test.ts).
-The pull-request lane runs none of the three, as it runs neither `webkit` nor `firefox`.
-`e2e/stub-engines.stub.e2e.ts` holds the layer's own desktop row, which reads the engine the
-page runs in; `nav.stub.e2e.ts`'s phone badge row is the first in `stub-webkit-iphone`; and
+the one list both projects read. `stubProjects` (e2e/configurations.ts) gives every stub
+project its engine and device, which the config launches, and the real-stack projects whose
+rows it takes: `e2e/tools/row-diff.ts` refuses an `e2e/row-moves.ts` entry that moves a row to
+a stub project that does not take the row's project, so a moved row keeps its engine and its
+viewport. Each twin records and replays its own rows, under its own directory of
+`e2e/__recordings__/` (e2e/stub/recordings.ts), so its recording holds what its own engine
+asked and serves a row its Chromium project skips or does not select. A row only the twins run
+carries ` @engine-only`, which `stub` and `stub-phone` invert as `stub` inverts `@phone-only`:
+that keeps it out of the pull-request lane, which runs neither `webkit` nor `firefox` and
+none of the three. In a twin's replay a request its recording holds no answer for fails the row
+at teardown, naming the request (e2e/stub/stub-test.ts). `e2e/stub-engines.stub.e2e.ts` holds
+the layer's own rows, which read the engine the page runs in against the one `stubProjects`
+names; `nav.stub.e2e.ts`'s phone badge row also runs in `stub-webkit-iphone`; and
 `e2e/__tests__/stub-engines.test.ts` holds each project to the rows it lists.
 
 `testIgnore`:

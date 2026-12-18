@@ -43,6 +43,7 @@ import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node
 import { dirname } from "node:path";
 import { test as base, type Page } from "@playwright/test";
 
+import { stubProjects } from "../configurations";
 import { isLiveSocketUrl } from "../live-socket-watch";
 import { answerTo, type LiveClientFrame } from "./live-frames";
 import {
@@ -53,7 +54,7 @@ import {
   retargeted,
   written,
 } from "./recording";
-import { recordingPath, recordingProject } from "./recordings";
+import { recordingPath } from "./recordings";
 import { stubRecording } from "./selection";
 
 /** Everything a recording answers and nothing else. The document and its assets are the static
@@ -180,8 +181,19 @@ export function stubbed<Scene>(seed: () => Promise<Scene>) {
           retargeted(readFileSync(har, "utf8"), new URL(baseURL ?? "").origin)
         );
         await answerTheLiveSocket(page);
+        // The last of the chain, so it sees each replayed request the recording holds no entry
+        // for (`notFound: "fallback"` below), and aborts it as the HAR router's `abort` did. In a
+        // WebKit or Firefox twin such a request is one only that engine makes, so the row fails
+        // at teardown naming it rather than at an assertion far from it. The Chromium projects
+        // keep the silence they had, since rows there lean on an aborted read (keyboard-palette's
+        // search, e2e/stub/moved-row-notes.ts).
+        const unanswered: string[] = [];
+        await page.route(replayedRoutes, (route) => {
+          unanswered.push(`${route.request().method()} ${route.request().url()}`);
+          return route.abort();
+        });
         await page.routeFromHAR(retargetedHar, {
-          notFound: "abort",
+          notFound: "fallback",
           update: false,
           url: replayedRoutes,
         });
@@ -211,18 +223,20 @@ export function stubbed<Scene>(seed: () => Promise<Scene>) {
           }
         );
         await use(JSON.parse(readFileSync(recordingPath(test, ".scene.json"), "utf8")) as Scene);
+        if (
+          unanswered.length > 0 &&
+          test.status !== "skipped" &&
+          stubProjects[test.project.name]?.engine !== "chromium"
+        ) {
+          throw new Error(
+            `${har} answers none of these requests, which ${test.project.name} made and the ` +
+              `replay aborted: record the row again in this project with \`bun run e2e:stub:record\`.\n  ` +
+              unanswered.join("\n  ")
+          );
+        }
         return;
       }
 
-      // A twin in another engine replays its Chromium twin's recording (`recordingProject`), so
-      // a recording of its own would land on that file, written by two workers at once.
-      const recorder = recordingProject(test.project.name);
-      if (recorder !== test.project.name) {
-        throw new Error(
-          `${test.project.name} replays the recordings of ${recorder} and records none: record ` +
-            `this row with --project=${recorder}, which \`bun run e2e:stub:record\` names.`
-        );
-      }
       // Record mode alone reaches the harness, so its modules are loaded only here: a replay run
       // has no server, no database and no fakes, and `e2e/reset.ts` would spawn `psql` against a
       // database that does not exist.

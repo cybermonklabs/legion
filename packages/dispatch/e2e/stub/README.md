@@ -7,7 +7,8 @@ In this file, a path is from `packages/dispatch` where that directory holds it a
 `bun run e2e:stub` runs the stubbed layer: the rows of the `*.stub.e2e.ts` files, in a real
 browser against the answers `bun run e2e:stub:record` recorded under `e2e/__recordings__/`, with
 no Go server, Postgres or fake in the run. Each such file declares its `test` with
-`stubbed(seed)` (`e2e/stub/stub-test.ts`).
+`stubbed(seed)` (`e2e/stub/stub-test.ts`). Its projects launch Chromium, WebKit and Firefox, so
+both commands need all three engines installed: `bun run e2e:install`.
 
 A stubbed row asserts what the browser does with a fixed answer. Four kinds of claim stay on the
 real stack: what the server decides, a read of the row's own write, a frame the server sends, and

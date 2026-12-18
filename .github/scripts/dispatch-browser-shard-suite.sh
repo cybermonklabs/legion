@@ -339,8 +339,8 @@ export DISPATCH_E2E_LEG_NAME="$leg"
 # projects, the stub ones among them, and is the one list of them: e2e/__tests__/pull-request-lane.test.ts
 # reads the arms (web/src/__tests__/shard-lanes.ts) and holds them to the lane's selection. A
 # target's `--projects` takes the arm's place. A group runs the part of its list that is its
-# stack's: every `stub*` project for a stub group, the three Chromium ones and their twins in
-# WebKit and Firefox, and the others for a real-stack group (taken after the `case`). `stub-layout`
+# stack's: every `stub*` project (the three Chromium ones and their WebKit and Firefox twins) for
+# a stub group, and the others for a real-stack group (taken after the `case`). `stub-layout`
 # holds the layout rows and caps them at one worker (`workers: 1` in the config): four layout rows
 # at once on four workers read past the time a layout reading is given (`layoutRowTimeoutMs`,
 # packages/dispatch/e2e/layout-check.ts).

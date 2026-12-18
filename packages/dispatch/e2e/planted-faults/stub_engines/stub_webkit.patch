@@ -1,7 +1,7 @@
 diff --git a/packages/dispatch/e2e/stub-engines.stub.e2e.ts b/packages/dispatch/e2e/stub-engines.stub.e2e.ts
 --- a/packages/dispatch/e2e/stub-engines.stub.e2e.ts
 +++ b/packages/dispatch/e2e/stub-engines.stub.e2e.ts
-@@ -25,7 +25,7 @@
+@@ -27,7 +27,7 @@
  function engineOf(page: Page): Promise<string> {
    return page.evaluate(() => {
      if (typeof (navigator as Navigator & { oscpu?: unknown }).oscpu === "string") return "firefox";

@@ -49,40 +49,22 @@ function recordingName(title: string): string {
     .slice(0, 120);
 }
 
-const replayedFrom: Readonly<Record<string, string>> = {
-  "stub-firefox": "stub",
-  "stub-webkit": "stub",
-  "stub-webkit-iphone": "stub-phone",
-};
-
-/** The project whose recordings a stub project replays: its Chromium twin for the projects in
- *  the other engines (`stub-webkit` and `stub-firefox` replay `stub`'s, `stub-webkit-iphone`
- *  replays `stub-phone`'s), and its own for every other. A row asks the server the same thing in
- *  every engine at one viewport, so one recording answers it in each, and a run records only in
- *  the Chromium projects (e2e/stub/stub-test.ts refuses the rest). */
-export function recordingProject(project: string): string {
-  return replayedFrom[project] ?? project;
-}
-
 /** Where one row's recording and scene live, relative to a set's root: a directory named for
- *  the project that records it (`recordingProject`), then one named for the spec file, then a
- *  file named for the row. Two rows of one file never collide, because the name carries the
- *  `describe` titles above the row.
+ *  the project, then one named for the spec file, then a file named for the row. Two rows of
+ *  one file never collide, because the name carries the `describe` titles above the row.
  *
  *  The project comes first because a row that runs in both `stub` and `stub-phone` - one whose
  *  claim holds at a desktop width and at a phone's - is two rows of one title, each asking the
  *  server from its own viewport. One file for both would be written twice in a recording run, by
  *  two workers at once, and replayed in whichever of the two shapes won. By the same rule the
- *  layout rows, which `stub-layout` runs, keep theirs under `stub-layout/`. */
+ *  layout rows, which `stub-layout` runs, keep theirs under `stub-layout/`, and a twin in WebKit
+ *  or Firefox keeps its own, which holds what its own engine asked and serves a row its Chromium
+ *  project skips or does not select. */
 export function recordingFor(
   row: { project: string; file: string; title: string },
   extension: string
 ): string {
-  return join(
-    recordingProject(row.project),
-    familyOf(row.file),
-    `${recordingName(row.title)}${extension}`
-  );
+  return join(row.project, familyOf(row.file), `${recordingName(row.title)}${extension}`);
 }
 
 /** The absolute path of one running row's recording or scene, under the directory this run

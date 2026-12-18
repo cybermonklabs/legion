@@ -146,7 +146,12 @@ def _projects_of(name, tags, words):
     stacks = [word for word in words if word in ["real", "stub"]]
     listed = [words[index + 1] for index, word in enumerate(words[:-1]) if word == "--projects"]
     if lanes and stacks and listed:
-        return [project for project in listed[0].split(",") if project.startswith("stub") == (stacks[0] == "stub")]
+        stub = stacks[0] == "stub"
+        return [
+            project
+            for project in listed[0].split(",")
+            if project.startswith("stub") == stub
+        ]
     if lanes and stacks:
         return _LANE_PROJECTS[lanes[0]][stacks[0]]
     named = [word[len("--project="):] for word in words if word.startswith("--project=")]
