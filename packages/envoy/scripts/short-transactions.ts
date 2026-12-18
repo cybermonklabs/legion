@@ -29415,6 +29415,44 @@ export const PARTITION_ATTACH_STATEMENT =
   /^\s*alter\s+table\s+public\.meaning_vectors\s+attach\s+partition\s+"?public"?\."?([A-Za-z0-9_]+)"?/i;
 
 /**
+ * The server's drain of the meaning vectors' default partition (store.drainMeaningVectorsDefault,
+ * migration 20261218031417), which runs before any attach where that partition is larger than an
+ * attach moves and scans within its bounds, by each of its statements: the mark's read of the
+ * partition's write count, a batch of its walk by the partition's primary key, and its truncate.
+ */
+export const DEFAULT_DRAIN_STATEMENT =
+  /\bnextval\s*\(\s*'public\.meaning_vectors_default_writes'|\bfrom\s+only\s+public\.meaning_vectors_default\s+where\s+\(project_key,\s*kind,\s*id\)\s*>|^\s*truncate\s+only\s+public\.meaning_vectors_default\b/i;
+
+/** The server's INFO line of an attach that committed (store.meaningVectorsAttachedLine), with its project and the rows it moved. */
+export const PARTITION_ATTACHED_LINE = "dispatch: a meaning vector partition was attached";
+
+/** The server's INFO line of a drain that truncated (store.meaningVectorsDefaultDrainedLine), with the rows it walked, its batches and its duration. */
+export const DEFAULT_DRAINED_LINE = "dispatch: the meaning vectors' default partition was drained";
+
+/**
+ * B3's own server transactions in its case log, each begun after the attach key's release: the
+ * attaches of part, and the drains of the default partition, whose every transaction B3 judges by
+ * the same rule as the attach's.
+ */
+export function attachMoveTransactions(
+  transactions: ServerTransaction[],
+  releasedUs: number,
+  part: string
+): { attaches: ServerTransaction[]; drains: ServerTransaction[] } {
+  const after = transactions.filter((tx) => tx.started_ms * 1000 >= releasedUs);
+  return {
+    attaches: after.filter((tx) =>
+      tx.statements.some(
+        (statement) => PARTITION_ATTACH_STATEMENT.exec(statement.text)?.[1] === part
+      )
+    ),
+    drains: after.filter((tx) =>
+      tx.statements.some((statement) => DEFAULT_DRAIN_STATEMENT.test(statement.text))
+    ),
+  };
+}
+
+/**
  * The owner repair's INFO line for each batch it commits (store.meaningVectorOwnerRepairProgress):
  * one transaction under a 4.5 s transaction_timeout (set to 0 first), a 3.5 s statement_timeout and
  * a 1 ms lock_timeout, of DISPATCH_MEANING_REPAIR_BATCH copies (1 by default), with its owner
@@ -29580,11 +29618,19 @@ export const LONGEST_WRITER_BOUND_S = Math.max(
 
 /**
  * The liveness case's span (B5), long enough for the longest writer's bound, so every writer's next
- * pass can come within it; the cold repair's (B6); and the attach's after its key's release (B3).
+ * pass can come within it; and the cold repair's (B6).
  */
 const MEANING_LIVENESS_SPAN_S = LONGEST_WRITER_BOUND_S;
 const MEANING_REPAIR_SPAN_S = 600;
-const MEANING_ATTACH_SPAN_S = 180;
+/**
+ * The attach's span after its key's release (B3): the server's next index pass, a minute after the
+ * one before it, then its drain of the default partition and its attach. The drain walks the
+ * default partition 1,000 rows a transaction (store.meaningVectorsDefaultDrainRows): in the Go
+ * test of 52,000 staged rows each batch took at most 224 ms on production's storage with the cache
+ * emptied before it, so SEED1's 569,046 rows take 570 batches, at most 128 s; twice that, the
+ * minute and the attach make 360 s.
+ */
+const MEANING_ATTACH_SPAN_S = 360;
 /**
  * How long B2 and the fill's try drives follow their writer's work after the release: the queue's
  * commit's bound, past the fill's (WRITER_BOUNDS).
@@ -33515,9 +33561,10 @@ async function runMeaningCases(flags: Flags): Promise<number> {
       stagingError = error;
     }
 
-    // B3: the server's own attach of the project's partition, its rows to move from the default
-    // partition, cold: the case gives the attach key back after the cold reset, and the server's
-    // next attach pass runs.
+    // B3: the server's own attach of the project's partition, its rows in the default partition,
+    // cold: the case gives the attach key back after the cold reset, and the server's next index
+    // pass drains the default partition, past what an attach carries, then attaches. Every
+    // transaction of the drain and of the attach is judged.
     const b3Started = nowMicros();
     try {
       if (!detached) {
@@ -33565,31 +33612,60 @@ async function runMeaningCases(flags: Flags): Promise<number> {
         },
         nowMicros()
       );
-      const attachesOf = (transactions: ServerTransaction[]) =>
-        transactions.filter(
-          (tx) =>
-            tx.started_ms * 1000 >= releasedUs &&
-            tx.statements.some(
-              (statement) => PARTITION_ATTACH_STATEMENT.exec(statement.text)?.[1] === part
-            )
-        );
-      const transactions = await readCaseLog(log, (all) => allEnded(attachesOf(all)), stage);
-      noteBuilds("meaning-attach-move", transactions);
-      const attaches = attachesOf(transactions);
-      const figures = attaches.map((tx) =>
-        txFigures(tx, "the server's partition attach (store.attachMeaningVectorPartitionInTx)")
+      const transactions = await readCaseLog(
+        log,
+        (all) => {
+          const own = attachMoveTransactions(all, releasedUs, part);
+          return allEnded([...own.drains, ...own.attaches]);
+        },
+        stage
       );
+      noteBuilds("meaning-attach-move", transactions);
+      const { attaches, drains } = attachMoveTransactions(transactions, releasedUs, part);
+      const figures = [
+        ...drains.map((tx) =>
+          txFigures(
+            tx,
+            "the server's drain of the default partition (store.drainMeaningVectorsDefault)"
+          )
+        ),
+        ...attaches.map((tx) =>
+          txFigures(tx, "the server's partition attach (store.attachMeaningVectorPartitionInTx)")
+        ),
+      ];
+      const lines = (readIfPresent(serverLog) ?? "")
+        .split("\n")
+        .filter((line) => rfc3339Micros(slogField(line, "time") ?? "") >= releasedUs);
+      const attachedLine = lines.find(
+        (line) =>
+          slogField(line, "msg") === PARTITION_ATTACHED_LINE &&
+          slogField(line, "project") === project
+      );
+      const drainedLine = lines.find((line) => slogField(line, "msg") === DEFAULT_DRAINED_LINE);
       const judged = meaningBoundedCase(
         "meaning-attach-move",
         `the diagnostic's own copy after the window; project ${project} with no partition and its ${staged} rows in the default partition, the cache cold, under the post-window load`,
         figures,
         MEANING_BOUND_MS,
         floorMs,
-        invocation(`the server's attach of ${project}'s partition`, b3Started),
+        invocation(`the server's drain and attach of ${project}'s partition`, b3Started),
         {
-          rows_moved: staged,
+          rows_staged: staged,
+          rows_moved:
+            attachedLine === undefined
+              ? null
+              : Number(slogField(attachedLine, "rows") ?? Number.NaN),
+          drained:
+            drainedLine === undefined
+              ? null
+              : {
+                  rows: Number(slogField(drainedLine, "rows") ?? Number.NaN),
+                  batches: Number(slogField(drainedLine, "batches") ?? Number.NaN),
+                  duration: slogField(drainedLine, "duration"),
+                },
           attached_us: attachedUs,
           refusals,
+          drains: drains.map((tx) => ({ key: tx.key, outcome: tx.outcome })),
           attaches: attaches.map((tx) => ({ key: tx.key, outcome: tx.outcome })),
           cold: cold.record,
         }

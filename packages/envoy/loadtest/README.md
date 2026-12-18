@@ -5736,9 +5736,18 @@ and judges each batch transaction of the server's repair by the 5 s rule (the se
 server's committed-batch lines. `meaning-attach-move` (B3) holds the attach key, detaches that
 project's partition and moves its rows to the default partition, as rows the release before this
 one, or a writer outside Dispatch, left there stand; it gives the key back after a cold reset and
-judges the server's own attach of that project's partition by the 5 s rule (the server's own: a
-4.5 s transaction, its move and attach at 1.9 s each). The server no longer holds the default partition for its writers (its admission wait
-and its partition-attached check are gone), so no case drives or probes such a hold.
+judges every transaction of the server's next index pass on that partition by the 5 s rule: the
+drain of the default partition, which the server runs first where the partition is larger than an
+attach carries (`store.drainMeaningVectorsDefault`: a mark of the partition's write count, a walk
+of its rows 1,000 a transaction that queues each owner's repair, and a truncate, each a transaction
+of its own under 4.5 s), and the attach of the project's partition (the server's own bound: a 4.5 s
+transaction, its move and attach at 1.9 s each), which after the drain moves nothing. It records
+the rows it staged (`rows_staged`), the rows the attach moved by the server's own line
+(`rows_moved`) and the drain's rows, batches and duration by its line (`drained`), and waits
+360 s for the attach: the index pass's minute, the drain of SEED1's 569,046 rows (570 batches, at
+most 128 s at the Go test's 224 ms a cold batch) twice over, and the attach. The server no longer
+holds the default partition for its writers (its admission wait and its partition-attached check
+are gone), so no case drives or probes such a hold.
 `meaning-attach-liveness` (B7) runs beside
 B5 and is judged on its own. It takes the attach key the server's attach tries (`pg_advisory_lock`
 on the key of `store.attachMeaningVectorPartitionInTx`), so no attach can run, and makes a project
