@@ -869,6 +869,25 @@ func (r *rig) stopAnsweredOrBound(clock *stopClock, id string) {
 	r.t.Fatalf("stop %s has no bound armed", id)
 }
 
+// heldUntilMargin holds that the stop id, settled from lines held behind its pending records, has
+// no answer and waits for those lines, and then fires its margin, pendingMargin before its bound,
+// alone on clock, so that the stop's next answer is the one its margin gives.
+func (r *rig) heldUntilMargin(clock *stopClock, stop *inboxClient, id string) {
+	r.t.Helper()
+	stop.noAnswer()
+	r.logged("stop " + id + " answers once the lines it settled from are acted on")
+	clock.mu.Lock()
+	defer clock.mu.Unlock()
+	for i, timer := range clock.waiting {
+		if timer.length == stopMargin {
+			clock.waiting = slices.Delete(clock.waiting, i, i+1)
+			timer.fires <- time.Unix(0, 0)
+			return
+		}
+	}
+	r.t.Fatalf("stop %s has no margin armed", id)
+}
+
 // stopTook is how long the bridge logged the stop id took to be answered.
 func (r *rig) stopTook(id string) time.Duration {
 	r.t.Helper()

@@ -26,6 +26,12 @@ const (
 	// stopAnswerRoom is the part of the wait a stop's line states that the bridge leaves for its
 	// answer to reach the plugin.
 	stopAnswerRoom = 500 * time.Millisecond
+	// pendingMargin is how long before its bound a stop pressed with its records pending, settled
+	// from lines held behind them, stops waiting for the loop to act on those lines and for the
+	// withdrawals they make to be durable (heldWaits): it then answers without what is not durable
+	// yet, so that its answer, with the time Dispatch's route takes, still comes within the bound
+	// Dispatch counts from the press, whatever the outage that holds those lines.
+	pendingMargin = 500 * time.Millisecond
 	// maxStopWait is the longest wait a stop's line may state: Dispatch's route gives a stop up
 	// within seconds, and a longer bound would hold the stop's queue for nothing.
 	maxStopWait = 60 * time.Second
@@ -59,10 +65,10 @@ func (req stopRequest) bound() time.Duration {
 // records of its turn that are not durable yet, pressed is whether it has sent its cancels and
 // interrupt (pressStop), and pressedPending whether it sent them with those records pending. Only
 // such a stop reads Claude Code's held answers to its cancels and settles from held lines without
-// its records (heldCancelAnswer, heldEnd, settleHeld): a store that missed the press's wait is the
-// outage that may hold those lines past the stop's bound. Any other stop settles from held lines
-// only at a held result of its own step that takes no frame, and otherwise once the lines are acted
-// on, so it names a withdrawal that became durable meanwhile.
+// its records (heldCancelAnswer, heldEnd, settleHeld): a store that missed the press's wait, or a
+// journal that cannot record, is the outage that may hold those lines past the stop's bound. Any
+// other stop settles from held lines only at a held result of its own step that takes no frame, and
+// otherwise once the lines are acted on, so it names a withdrawal that became durable meanwhile.
 //
 // interruptAnswered is whether Claude Code answered the interrupt the stop sent (interruptFrom).
 // cancelBy is when the stop gives up waiting for Claude Code's answers to the cancels it sent
@@ -81,7 +87,9 @@ func (req stopRequest) bound() time.Duration {
 // stays the pending stop until the loop acts on those lines, which only end the turn (result,
 // endUnrunStep). answer is the answer it gave, which a later request of its turn gets too.
 // outcome is the answer of a stop settled while a withdrawal of it waits for its record
-// (pendingWithdrawal), which it gives once none waits or its bound passes.
+// (pendingWithdrawal), or, pressed with its records pending, while lines it settled from wait for
+// the loop (heldWaits), which it gives once nothing of it waits, or at its bound, or for such a
+// stop at its margin, pendingMargin before that bound (recordBound).
 type turnStop struct {
 	// id names p in each record it makes (JournalRecord.Stop). Every stop of one turn gives the
 	// same words (stopReason), so a released record undoes by it only what its own stop recorded.
@@ -91,6 +99,7 @@ type turnStop struct {
 	deferred, retry bool
 	probeFailed     bool
 	bound           <-chan time.Time
+	margin          <-chan time.Time
 	started         time.Time
 
 	pressed           bool
@@ -186,7 +195,7 @@ func (b *bridge) requestStop(req stopRequest, deferred bool) {
 	default:
 		b.pendingStop = &turnStop{
 			id: uuid.NewString(), requests: []stopRequest{req}, before: b.arrivals, deferred: deferred,
-			bound: b.cfg.clock().After(req.bound()), started: time.Now(),
+			bound: b.cfg.clock().After(req.bound()), margin: b.cfg.clock().After(req.bound() - pendingMargin), started: time.Now(),
 		}
 		switch {
 		case b.recordingFrame != nil:
@@ -617,7 +626,8 @@ func (b *bridge) writeCancel(p *turnStop, uuid string) {
 // waits for within cancelAnswerBound (awaitsEvidence): Claude Code answers false for a frame a turn
 // has taken, whose turn the stop's interrupt may cut at its prompt check (resultEvidence), and for a
 // line it has not queued yet, whose uuid it then marks, so that it drops the line unrun at its
-// dispatch; either drop still withdraws the frame (withdrawCancelled).
+// dispatch; either drop still withdraws the frame (withdrawCancelled). A stop settled from held
+// lines that waited for this answer answers once nothing else of it waits (answerSettled).
 func (b *bridge) cancelAnswered(id, subtype string, body json.RawMessage) {
 	c, ok := b.cancelling[id]
 	if !ok {
@@ -625,6 +635,7 @@ func (b *bridge) cancelAnswered(id, subtype string, body json.RawMessage) {
 		return
 	}
 	delete(b.cancelling, id)
+	defer b.answerSettled(c.p)
 	var answer struct {
 		Cancelled bool `json:"cancelled"`
 	}
@@ -736,7 +747,8 @@ func (b *bridge) endUnrunStep(p *turnStop) {
 // yet, or, while p still waits for its cancels (cancelsLapsed), a cancel of p's that Claude Code
 // has not answered, or a frame whose cancel Claude Code answered false that no evidence has
 // decided since (awaitsEvidence). A stop that pressed with its records pending and settled from
-// lines held (settleHeld) waits on neither.
+// lines held (settleHeld) waits on neither here: it waits for the loop to act on those lines
+// instead, up to its margin (heldWaits).
 func (b *bridge) awaitsTarget(p *turnStop) bool {
 	return !(p.held && p.pressedPending) && (p.targetRecords > 0 || !p.cancelsLapsed && (b.awaitsCancel(p) || b.awaitsEvidence(p)))
 }
@@ -918,12 +930,16 @@ func (b *bridge) stoppedAnotherTurn(p *turnStop) bool {
 }
 
 // dropStop answers the pending stop, if one is, with outcome or err, withdrawing nothing. A stop
-// settled from lines held (settleHeld) has its answer already, or waits for it in settling.
+// settled from lines held (settleHeld) has its answer already, waits for it in settling, or, where
+// it waits for those lines (heldWaits) and Claude Code is done, is answered as abandonStop answers.
 func (b *bridge) dropStop(outcome string, err error) {
 	if p := b.pendingStop; p != nil {
 		b.pendingStop = nil
-		if !p.held {
+		switch {
+		case !p.held:
 			b.answerStop(p, outcome, nil, err)
+		case p.outcome != "" && p.answer == nil:
+			b.abandonStop(p, outcome, err)
 		}
 	}
 }
@@ -933,19 +949,27 @@ func (b *bridge) dropStop(outcome string, err error) {
 // person's deliveries it captured, none of which was handed over, whatever keeps the loop from
 // acting on those lines, such as a journal that cannot record the output before them. Where p
 // pressed with its records pending (pressedPending), it waits neither for those records nor for its
-// cancels' answers (awaitsTarget): the store that holds those lines back may stall past p's bound,
-// and p stopped its turn. Where what it withdraws waits for the transcript's first read
+// cancels' answers (awaitsTarget), but for the loop to act on the held lines and for each
+// withdrawal they make to be durable, which it then names, until its margin, pendingMargin before
+// its bound (heldWaits): the store or the journal that holds those lines back may stay out past
+// p's bound, and p stopped its turn, so at its margin it answers without what is not durable yet,
+// which is withdrawn late, unnamed. Where what it withdraws waits for the transcript's first read
 // (awaitsTranscript), it waits in settling, and where a withdrawal of it waits for its record, it
 // answers once that record is durable or at its bound, as at its result (settleStop). Its step's
 // taking deliveries are none, or, where it pressed with its records pending, each one whose cancel
-// Claude Code's held answer says removed it, which acting on that answer withdraws, named only where
-// that withdrawal is durable before p answers (withdrawCancelled). No step can start before the loop
-// acts on the held lines, whose result, or the frames' drop where no turn ran on the step
-// (endUnrunStep), then ends the turn.
+// Claude Code's held answer says removed it, which acting on that answer withdraws, or one Claude
+// Code kept for the turn the held result ends, which acting on the lines leaves to its own
+// evidence, its echo or that result, or withdraws where that result shows the interrupt cut it at
+// its prompt check (resultEvidence). No step can start before the loop acts on the held lines,
+// whose result, or the frames' drop where no turn ran on the step (endUnrunStep), then ends the
+// turn.
 func (b *bridge) settleHeld(p *turnStop) {
 	p.held, p.retry = true, false
 	p.aborted, p.stepped, p.ended = true, b.stepping(), b.arrivals
 	b.settleOrWait(p)
+	if p.answer == nil && b.heldWaits(p) {
+		b.log.Printf("stop %s answers once the lines it settled from are acted on and what they withdraw is durable, or %v before its bound", p.requests[0].id, pendingMargin)
+	}
 }
 
 // recordedFrame is a frame whose handover record is being made durable (recording): the delivery,
@@ -1135,7 +1159,8 @@ func (b *bridge) settleOrWait(p *turnStop) {
 // loaded snapshot records (takeWritten): each is undecided unless Claude Code dropped it for good
 // (unfound). Where a withdrawal of p waits for its record (pendingWithdrawal), p answers once that
 // record is durable, or at its bound without it (recordBound; settleAtBound where the bound has
-// passed already).
+// passed already), and where p waits for lines it settled from (heldWaits), once the loop has
+// acted on them, or at its margin.
 func (b *bridge) settleStop(p *turnStop) {
 	b.stopResulted(p)
 	stopped := p.answer != nil && p.answer.Outcome == "stopped" || b.stopsTurn(p)
@@ -1155,7 +1180,8 @@ func (b *bridge) settleStop(p *turnStop) {
 		p.outcome = "stopped"
 		b.log.Printf("stop %s answers once the journal holds what it withdraws durable", p.requests[0].id)
 	default:
-		b.answerStop(p, "stopped", p.withdrawn, nil)
+		p.outcome = "stopped"
+		b.answerSettled(p)
 	}
 }
 
@@ -1165,7 +1191,7 @@ func (b *bridge) settleStop(p *turnStop) {
 // plugin has given p up.
 func (b *bridge) settleAtBound(p *turnStop) {
 	b.settleStop(p)
-	if b.awaitsWithdrawal(p) {
+	if p.answer == nil {
 		b.answerAtBound(p)
 	}
 }
@@ -1723,9 +1749,7 @@ func (b *bridge) withdrawRecorded(w *pendingWithdrawal) {
 		b.withdrawnSends[l.send.message] = w.withdrawal()
 		b.withdrawLine(w.p, l.d, l.send.message, w.reason)
 	}
-	if p := w.p; p.outcome != "" && p.answer == nil && !b.awaitsWithdrawal(p) {
-		b.answerStop(p, p.outcome, p.withdrawn, nil)
-	}
+	b.answerSettled(w.p)
 	if w.expired {
 		// The client of a marked line posts its withdrawal itself; claude-envoy 7.3.0 to 10.0.6
 		// keep none.
@@ -1749,6 +1773,34 @@ func (b *bridge) awaitsWithdrawal(p *turnStop) bool {
 	return slices.ContainsFunc(b.withdrawing, func(w *pendingWithdrawal) bool { return w.p == p && !w.expired })
 }
 
+// heldWaits is whether p, settled from lines held behind its records, which it pressed with
+// pending (settleHeld), still waits for the loop to act on those lines before it answers: its
+// step's end among them, and each held answer to a cancel of its (heldCancelAnswer), which may
+// withdraw a Send that p then names once that withdrawal is durable (withdrawRecorded). It waits so
+// until its margin (recordBound).
+func (b *bridge) heldWaits(p *turnStop) bool {
+	if !p.held || !p.pressedPending {
+		return false
+	}
+	if b.pendingStop == p {
+		return true
+	}
+	for _, c := range b.cancelling {
+		if c.p == p && c.heard {
+			return true
+		}
+	}
+	return false
+}
+
+// answerSettled answers p, settled with p.outcome, once nothing of it waits: no withdrawal for its
+// record, and no line it settled from for the loop (heldWaits).
+func (b *bridge) answerSettled(p *turnStop) {
+	if p.outcome != "" && p.answer == nil && !b.awaitsWithdrawal(p) && !b.heldWaits(p) {
+		b.answerStop(p, p.outcome, p.withdrawn, nil)
+	}
+}
+
 // withholds is whether a withdrawal waiting for its record holds a line of uuid.
 func (b *bridge) withholds(uuid string) bool {
 	return slices.ContainsFunc(b.withdrawing, func(w *pendingWithdrawal) bool {
@@ -1767,9 +1819,19 @@ func (b *bridge) expireRecords(p *turnStop) {
 	}
 }
 
-// recordWaiter is the oldest stop settled while a withdrawal of it waits for its record, and nil
-// where none is; recordBound is its bound.
+// recordWaiter is the oldest stop settled while a withdrawal of it waits for its record, or, ahead
+// of those, a stop that waits for lines it settled from (heldWaits): the pending stop, or one whose
+// held answer to a cancel the loop has not acted on yet. It is nil where none is; recordBound is
+// its bound, or for a stop pressed with its records pending and settled from held lines its margin.
 func (b *bridge) recordWaiter() *turnStop {
+	if p := b.pendingStop; p != nil && p.outcome != "" && p.answer == nil && b.heldWaits(p) {
+		return p
+	}
+	for _, c := range b.cancelling {
+		if p := c.p; c.heard && p.outcome != "" && p.answer == nil && b.heldWaits(p) {
+			return p
+		}
+	}
 	for _, w := range b.withdrawing {
 		if p := w.p; p.outcome != "" && p.answer == nil && !w.expired {
 			return p
@@ -1779,22 +1841,28 @@ func (b *bridge) recordWaiter() *turnStop {
 }
 
 func (b *bridge) recordBound() <-chan time.Time {
-	if p := b.recordWaiter(); p != nil && !b.claudeExited {
-		return p.bound
+	p := b.recordWaiter()
+	switch {
+	case p == nil || b.claudeExited:
+		return nil
+	case p.held && p.pressedPending:
+		return p.margin
 	}
-	return nil
+	return p.bound
 }
 
-// expireRecordWait answers the stop recordBound belongs to, whose bound has passed (answerAtBound).
+// expireRecordWait answers the stop recordBound belongs to, whose bound or margin has passed
+// (answerAtBound).
 func (b *bridge) expireRecordWait() {
 	b.answerAtBound(b.recordWaiter())
 	b.startQueued()
 }
 
-// answerAtBound answers p, settled with p.outcome and past its bound, without the withdrawals whose
-// records are not durable: each is made once its record is, unnamed (expireRecords).
+// answerAtBound answers p, settled with p.outcome and past its bound or its margin, without the
+// withdrawals whose records are not durable: each is made once its record is, unnamed
+// (expireRecords).
 func (b *bridge) answerAtBound(p *turnStop) {
-	b.log.Printf("stop %s answers at its bound without the withdrawals whose records are not durable", p.requests[0].id)
+	b.log.Printf("stop %s answers without the withdrawals whose records are not durable: its wait for them has passed", p.requests[0].id)
 	b.expireRecords(p)
 	b.answerStop(p, p.outcome, p.withdrawn, nil)
 }

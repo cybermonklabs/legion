@@ -65,10 +65,12 @@ func (c *inboxClient) deliveryAnswer(id, errText, code string) {
 }
 
 // stopWait is the wait the current claude-envoy states in its stop line (STOP_ANSWER_MS in
-// packages/claude-envoy/src/legion-inbox.ts), and stopBound the bound of a stop of that line.
+// packages/claude-envoy/src/legion-inbox.ts), stopBound the bound of a stop of that line, and
+// stopMargin its margin, where a stop settled from lines held behind its pending records answers.
 const (
-	stopWait  = 4500 * time.Millisecond
-	stopBound = stopWait - stopAnswerRoom
+	stopWait   = 4500 * time.Millisecond
+	stopBound  = stopWait - stopAnswerRoom
+	stopMargin = stopBound - pendingMargin
 )
 
 // requestStop writes the stop line the current claude-envoy writes, which states its wait.

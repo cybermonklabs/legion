@@ -1851,8 +1851,8 @@ func journalHeldOrAnswer(t *testing.T, held <-chan journalHeld, answer <-chan er
 }
 
 // journalFiles is the journal's writer under the test: it can hold or fail a sync, fail once the
-// sync of a batch whose bytes hold failSyncOf, and restore drops every byte each open file holds
-// past its last completed sync, as a restored disk does.
+// sync of a batch whose bytes hold failSyncOf, fail every sync while failing is set, and restore
+// drops every byte each open file holds past its last completed sync, as a restored disk does.
 type journalFiles struct {
 	mu         sync.Mutex
 	files      []*journalTestFile
@@ -1863,8 +1863,17 @@ type journalFiles struct {
 	failSync   error
 	failSyncOf string
 	failedOf   bool
+	failing    error
 	completed  int
 	tempModes  []os.FileMode
+}
+
+// failSyncs has every later sync fail with err, no later one held, as a disk that refuses each
+// sync does, or, where err is nil, sync again.
+func (fs *journalFiles) failSyncs(err error) {
+	fs.mu.Lock()
+	defer fs.mu.Unlock()
+	fs.failing, fs.hold = err, false
 }
 
 // failedOnce is whether the sync of a batch holding failSyncOf has failed.
@@ -1966,6 +1975,9 @@ func (f *journalTestFile) Sync() error {
 	defer fs.mu.Unlock()
 	if f.dead {
 		return errors.New("the sync was cut by the restore")
+	}
+	if fs.failing != nil {
+		return fs.failing
 	}
 	if fs.failSync != nil {
 		err := fs.failSync

@@ -150,6 +150,10 @@ async function stopQueued(ctx: RowContext, variant: StopVariant): Promise<void> 
       ?.at,
     cancel: session.lines(/stop \S+ cancels \S+, a frame Claude Code has not started/, pressedAt)[0]
       ?.at,
+    settled: session.lines(
+      /stop \S+ answers once the lines it settled from are acted on/,
+      pressedAt
+    )[0]?.at,
   };
   const faultEndedAt = variant === "stall" || variant === "rewrite" ? Date.now() : undefined;
   if (variant === "stall") ctx.store.set("pass");
@@ -228,16 +232,17 @@ async function stopQueued(ctx: RowContext, variant: StopVariant): Promise<void> 
   if (variant === "restart") {
     check(ran.handovers === 1, "after the restart F is not handed over again", ran);
   }
-  const shown = [answer?.outcome === "stopped" ? answer.at : undefined, turnEnded].filter(
-    (at): at is number => at !== undefined
-  );
+  // A Stop settled from lines held behind its pending records answers only once they are acted on
+  // or at its margin, 500 ms before its bound, so its answer does not date the turn's end; the line
+  // it logs as those held lines end its step does.
+  const shown = [log.settled, turnEnded].filter((at): at is number => at !== undefined);
   const claudeEnded = shown.length > 0 ? Math.min(...shown) : undefined;
   // The restart variant's bridge, and Claude Code's turn with it, ends at the kill.
   const endedAt = variant === "restart" ? (restartedAt ?? claudeEnded) : claudeEnded;
   check(
     endedAt !== undefined && endedAt - pressedAt <= 2_000,
     "Claude Code's turn ends within 2 s of the press",
-    { pressedAt, answer, turnEnded, faultEndedAt, restartedAt }
+    { pressedAt, settled: log.settled, answer, turnEnded, faultEndedAt, restartedAt }
   );
   check(outcomeText !== undefined, 'the view shows "The turn stopped."', {
     shown: await view.stopOutcome(),

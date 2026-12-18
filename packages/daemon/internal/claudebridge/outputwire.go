@@ -118,8 +118,10 @@ func (b *bridge) heldInterruptAnswer(l *heldOutput) {
 // read the cancel, though the bridge has not acted on its answer, so the stop waits for it no longer
 // (awaitsTarget), and cancelled true is Claude Code's word that it removed the frame from its queue
 // unrun, which ends the frame's part in the stop's step (heldEnd). Acting on the answer later still
-// withdraws the frame (cancelAnswered). A stop whose records were durable at its press reads the
-// answer only when the loop acts on it, so a withdrawal that becomes durable meanwhile is named.
+// withdraws the frame (cancelAnswered), and a stop settled from held lines waits for that until its
+// margin (heldWaits), so that it names a withdrawal that becomes durable by then. A stop whose
+// records were durable at its press reads the answer only when the loop acts on it, so a withdrawal
+// that becomes durable meanwhile is named.
 func (b *bridge) heldCancelAnswer(l *heldOutput) {
 	if len(b.cancelling) == 0 || l.line.file != nil && l.line.size > nativeReadBuffer {
 		return
@@ -142,16 +144,20 @@ func (b *bridge) heldCancelAnswer(l *heldOutput) {
 // heldEnd is whether the held lines, l just held among them, end the pending stop's step with its
 // interrupt (resultLine.interrupted), so that the stop is settled from them before the loop acts on
 // them (settleHeld); only a held result or a heard answer to a cancel (heldCancelAnswer) can make
-// them do so. The interrupt is sent, the turn is the stop's, no frame is being recorded, and each
-// frame the step is taking, if any, Claude Code's heard answer says its cancel removed. Where none is
-// taking, the end is a held result that is no other turn's (anotherTurns), as at the step's own
-// result. Where the step's frames were all removed so, its input has ended (inputEnded), and the step
-// ends with the first result after it, held already for the step (nativeStep.deferred) or held
-// among the lines, whatever it names; where no turn ran on the step, none held either, and no result
-// is held, it ends at the drop itself (endUnrunStep), since none will come. No held line before that
-// result may be a command's lifecycle or a line it cannot read, either of which could make it a
-// command's result or another step's; a queued or cancelled row of a frame the stop cancelled is
-// neither where the stop pressed with its records pending (pressedPending). For any other stop, no
+// them do so. The interrupt is sent, the turn is the stop's, and no frame is being recorded. Where
+// the step is taking no frame, the end is a held result that is no other turn's (anotherTurns), as
+// at the step's own result. Where Claude Code's heard answer says its cancel removed each frame the
+// step is taking, its input has ended (inputEnded), and the step ends with the first result after
+// it, held already for the step (nativeStep.deferred) or held among the lines, whatever it names;
+// where no turn ran on the step, none held either, and no result is held, it ends at the drop itself
+// (endUnrunStep), since none will come. Where Claude Code kept a frame the step is taking, with no
+// such answer, only a stop that pressed with its records pending (pressedPending) is settled so, and
+// only at a held result that is no other turn's: that result ends the turn that ran the frame, while
+// another turn's result leaves a frame Claude Code may still hold queued, to run after the stop. No
+// held line before that result may be a command's lifecycle or a line it cannot read, either of
+// which could make it a command's result or another step's; for a stop that pressed with its
+// records pending, neither is a queued or cancelled row of a frame it cancelled, nor, where Claude
+// Code kept a frame the step is taking, the started row of the step's input. For any other stop, no
 // held line before l may be a result or a lifecycle row at all, and l must be the result.
 func (b *bridge) heldEnd(l *heldOutput) bool {
 	p := b.pendingStop
@@ -164,12 +170,11 @@ func (b *bridge) heldEnd(l *heldOutput) bool {
 	if head := l.readHead(); head.Type != "result" && (head.Type != "control_response" || !b.cancelling[head.Response.RequestID].heard) {
 		return false
 	}
-	dropped := len(b.taking) > 0
-	for _, d := range b.taking {
-		if !b.heldRemoved(p, d.uuid) {
-			return false
-		}
+	kept := slices.ContainsFunc(b.taking, func(d delivery) bool { return !b.heldRemoved(p, d.uuid) })
+	if kept && !p.pressedPending {
+		return false
 	}
+	dropped := len(b.taking) > 0 && !kept
 	if dropped && !slices.ContainsFunc(b.taking, func(d delivery) bool { return d.uuid == b.input.uuid }) {
 		return false
 	}
@@ -186,8 +191,10 @@ func (b *bridge) heldEnd(l *heldOutput) bool {
 			if !p.pressedPending {
 				return false
 			}
-			state := decoded[string](head.State)
-			if h := b.handed[b.lineUUID(decoded[string](head.CommandUUID))]; h == nil || h.stop != p || state != "queued" && state != "cancelled" {
+			command, state := b.lineUUID(decoded[string](head.CommandUUID)), decoded[string](head.State)
+			h := b.handed[command]
+			cancelled := h != nil && h.stop == p && (state == "queued" || state == "cancelled")
+			if !cancelled && !(kept && command == b.input.uuid && state == "started") {
 				return false
 			}
 		case "system":
@@ -266,6 +273,8 @@ func (b *bridge) nextOutput() *heldOutput {
 
 // actOn releases a complete line only after its journal barrier. The existing parser may allocate
 // for a large, now durable line; that transient allocation is not unconfirmed held-output memory.
+// A stop settled from held lines with its records pending answers once the loop has acted on them
+// and what they withdraw is durable (answerSettled), unless its margin passed first.
 func (b *bridge) actOn(l *heldOutput) {
 	defer l.line.close()
 	b.lineSeq = l.seq
@@ -278,7 +287,11 @@ func (b *bridge) actOn(l *heldOutput) {
 			return
 		}
 	}
+	p := b.pendingStop
 	b.fromClaude(data)
+	if p != nil && p.held {
+		b.answerSettled(p)
+	}
 }
 
 // planOutput decides whether l needs an output record, and queues that record.

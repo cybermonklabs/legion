@@ -231,9 +231,15 @@ func (b *bridge) resultEvidence(in resultInputs) {
 		switch {
 		case named && in.promptCheck && b.pendingStop != nil && slices.ContainsFunc(b.taking, func(d delivery) bool { return d.uuid == uuid }):
 			// Not taken, and its step's Stop settles it (settleStop): a person's Send is withdrawn,
-			// once that withdrawal is durable where the journal could hand it over later.
+			// once that withdrawal is durable where the journal could hand it over later. A Stop
+			// settled from this result while it was held (heldEnd) is settled no more, so the frame
+			// is that Stop's drop, withdrawn late.
 			b.leftQueue(cmp.Or(h.row, uuid), dropPromptCheck)
-			delete(b.handed, uuid)
+			if p := b.pendingStop; p.held {
+				b.withdrawCancelled(p, uuid)
+			} else {
+				delete(b.handed, uuid)
+			}
 		case named && in.promptCheck && h.stop != nil:
 			// The interrupt of the stop that cancelled it cut its turn at the prompt check, after
 			// Claude Code answered that cancel false, having taken it off its queue for that turn:
