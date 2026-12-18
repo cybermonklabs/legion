@@ -786,6 +786,17 @@ func (a *operation) applyFact(ctx context.Context, tx pgx.Tx, fact intake.Fact) 
 		// as the pass rule (Apply) has it.
 		return a.issuePass(ctx, tx, reparents)
 	}
+	// A todo child of a live tree is the workflow's to record, which runs before admission on
+	// every fact (the engine's recordChildUnderLiveTree), from a writer that may set a child todo.
+	// One it did not record is no root: putting it as one would let the sweep adopt it into that
+	// tree (adoptQueuedRoots) whoever set it todo.
+	child, err := a.engine.ChildOfLiveTree(ctx, tx, observation)
+	if err != nil {
+		return nil, nil, err
+	}
+	if child {
+		return a.issuePass(ctx, tx, reparents)
+	}
 	if err := a.putNewRoot(ctx, tx, observation, true); err != nil {
 		return nil, nil, err
 	}
@@ -1788,10 +1799,13 @@ func (a *Admission) applyListed(ctx context.Context, tx pgx.Tx, summary intake.D
 		// whether or not anyone read it), and one it received while the child's parent had no
 		// record or its tree was not live, where the workflow records nothing. It runs before the
 		// root path, so a labelled child of a live tree is recorded as that tree's member, never as
-		// a root of its own that the line then adopts (adoptQueuedRoots). A child the workflow does
-		// not record here — its tree is not live, or its parent has no record — is left to the root
-		// path below, as an orphan handed to Legion is: one whose Dispatch chain reaches a live root
-		// waits in the line held under that tree's unreleased child (its Ancestry).
+		// a root of its own that the line then adopts (adoptQueuedRoots). A child of a live tree the
+		// workflow does not record, since its todo's writer may not set a child todo (the engine's
+		// childWriteTaken), is no root of its own either (Engine.ChildOfLiveTree). A child the
+		// workflow does not record because its tree is not live, or its parent has no record, is
+		// left to the root path below, as an orphan handed to Legion is: one whose Dispatch chain
+		// reaches a live root waits in the line held under that tree's unreleased child (its
+		// Ancestry).
 		if summary.Parent != "" {
 			if _, err := a.engine.Apply(ctx, tx, summary); err != nil {
 				return fmt.Errorf("record %s under its parent's tree: %w", summary.Key, err)
@@ -1802,6 +1816,10 @@ func (a *Admission) applyListed(ctx context.Context, tx pgx.Tx, summary intake.D
 			}
 			if recorded != nil {
 				return nil
+			}
+			child, err := a.engine.ChildOfLiveTree(ctx, tx, summary)
+			if err != nil || child {
+				return err
 			}
 		}
 		if !handed {

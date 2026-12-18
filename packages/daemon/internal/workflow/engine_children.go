@@ -38,11 +38,7 @@ func (e *Engine) recordChildUnderLiveTree(ctx context.Context, tx pgx.Tx, fact i
 		}
 		return intake.Result{}, e.tellChildWaitsForParent(ctx, tx, fact)
 	}
-	root, err := e.store.Issue(ctx, tx, parent.Tree)
-	if err != nil || root == nil {
-		return intake.Result{}, err
-	}
-	live, err := record.TreeLive(ctx, e.store, tx, *root, e.cfg.Steps)
+	root, live, err := e.liveTreeOf(ctx, tx, *parent)
 	if err != nil || !live {
 		return intake.Result{}, err
 	}
@@ -59,7 +55,35 @@ func (e *Engine) recordChildUnderLiveTree(ctx context.Context, tx pgx.Tx, fact i
 		}
 		return intake.Result{}, e.tellTodoNotTaken(ctx, tx, parent.Key, fact)
 	}
-	return intake.Result{}, e.recordChild(ctx, tx, *root, fact)
+	return intake.Result{}, e.recordChild(ctx, tx, root, fact)
+}
+
+// liveTreeOf is the root of parent's tree, and whether that tree is live (record.TreeLive): a
+// todo child under parent is the workflow's to record only then (recordChildUnderLiveTree).
+func (e *Engine) liveTreeOf(ctx context.Context, tx pgx.Tx, parent record.Issue) (record.Issue, bool, error) {
+	root, err := e.store.Issue(ctx, tx, parent.Tree)
+	if err != nil || root == nil {
+		return record.Issue{}, false, err
+	}
+	live, err := record.TreeLive(ctx, e.store, tx, *root, e.cfg.Steps)
+	return *root, live, err
+}
+
+// ChildOfLiveTree says whether fact's issue, one the daemon holds no record of, stands under a
+// recorded Dispatch parent whose tree is live: a child that only the workflow records, from a
+// writer that may set a child todo (recordChildUnderLiveTree). Admission puts no root of its own
+// for such a child that the workflow did not record, since its sweep would adopt that root into
+// the same tree (adoptQueuedRoots) whoever set it todo.
+func (e *Engine) ChildOfLiveTree(ctx context.Context, tx pgx.Tx, fact intake.DispatchIssue) (bool, error) {
+	if fact.Parent == "" {
+		return false, nil
+	}
+	parent, err := e.store.Issue(ctx, tx, fact.Parent)
+	if err != nil || parent == nil {
+		return false, err
+	}
+	_, live, err := e.liveTreeOf(ctx, tx, *parent)
+	return live, err
 }
 
 // unrecordedAncestorBound bounds the walk up the copy of Dispatch for a recorded ancestor: a chain
