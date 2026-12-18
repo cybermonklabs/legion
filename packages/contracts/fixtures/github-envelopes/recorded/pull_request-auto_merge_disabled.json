@@ -17,6 +17,7 @@
         "merge_commit_sha": "78cf4edaf684fde298e688400cb00842c6f522bb",
         "merged": "false",
         "number": "8893",
+        "reason": "Manually disabled by user",
         "repo": "scrubbed-login-2/legion",
         "sender": "scrubbed-login-1[bot]",
         "stack_read": "true",

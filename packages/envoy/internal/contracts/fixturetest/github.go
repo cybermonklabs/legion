@@ -87,6 +87,18 @@ func scenario(name string) (string, func(object)) {
 				set(p, object{"state": "closed", "merged": true, "merge_commit_sha": strings.Repeat("3", 40), "merged_by": object{"login": "octocat"}})
 			}
 		}
+	case "pull-request-dequeued":
+		// A pull request that left the merge queue by merging, with GitHub's reason for it.
+		return "pull_request-dequeued", func(e object) {
+			e["repository"] = repository("example-org", "example-repo")
+			e["sender"] = object{"login": "octocat", "type": "User"}
+			e["number"] = 42
+			e["reason"] = "MERGE"
+			p := obj(e, "pull_request")
+			set(p, object{"number": 42, "title": "Add local acceptance driver", "body": nil, "html_url": "https://example.invalid/example-org/example-repo/pull/42", "head": object{"sha": strings.Repeat("2", 40), "ref": "acceptance-driver", "repo": object{"full_name": "example-org/example-repo"}}, "base": object{"ref": "main"}, "state": "closed", "draft": false, "merged": true, "merged_at": "2026-09-07T03:10:00Z", "merge_commit_sha": strings.Repeat("3", 40), "merged_by": object{"login": "octocat"}, "updated_at": "2026-09-07T03:10:01Z"})
+			obj(p, "user")["login"] = "octocat"
+			delete(p, "stack")
+		}
 	case "issue-comment-created", "issue-comment-edited", "issue-comment-pr-created", "issue-comment-pr-legion-footer":
 		action := "created"
 		if name == "issue-comment-edited" {

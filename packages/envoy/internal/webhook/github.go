@@ -2,12 +2,17 @@ package webhook
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"log"
+	"math"
 	"net/http"
+	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
@@ -29,6 +34,11 @@ type CIRecorder interface {
 // body. A body past the NATS max payload is served too: no envelope carries the body whole, and
 // each text an envelope copies from it is capped (contracts' maxEnvelopeTextRunes).
 const githubMaxBody = 25 << 20
+
+// githubPublishAction names a GitHub delivery's publish in its failure line (failureLine): the
+// listener's `publish-failure` and `webhook-refused` alarms take `github publish` as the source and
+// verb of the lines they count, the CI lane's publish included.
+const githubPublishAction = "github publish"
 
 // githubRoomWait is the most a GitHub delivery waits, in all, for room in the listener's body
 // budget (BodyBudget) before it is answered 503: half the 10 s GitHub waits for an answer, so a
@@ -76,8 +86,9 @@ var (
 // does not cover them, and one signed suite can reach the listener through several Apps' webhooks
 // or a repository's, so the webhook that delivered it cannot say whose suite it is. Each handler
 // remembers the failed deliveries it has logged (failedDeliveries).
-func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publisher, ci CIRecorder, bodies *BodyBudget) http.HandlerFunc {
+func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publisher, ci CIRecorder, bodies *BodyBudget, opts ...GitHubOption) http.HandlerFunc {
 	failures := newFailedDeliveries(githubFailuresKept, githubFailureAge)
+	options := githubHandlerOptions(opts)
 	return func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
 			w.WriteHeader(http.StatusOK)
@@ -118,6 +129,15 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 		// integration and the App's id, so a line that names it says which App delivered.
 		targetType := r.Header.Get("X-GitHub-Hook-Installation-Target-Type")
 		targetID := r.Header.Get("X-GitHub-Hook-Installation-Target-ID")
+		identity := decodeGithubIdentity(body)
+		objectID, changeKey, digest, members := githubDeliveryIdentity(event, identity, body)
+		repository := string(identity.Repository.FullName)
+		action := contracts.GithubAction(payload)
+		headSHA, parent := githubDeliveryContext(event, identity)
+		log.Printf("github delivery identity delivery=%q event=%q action=%q repository=%q object_id=%q change_key=%q target_id=%q payload_digest=%q member_digests=%q head_sha=%q parent=%q",
+			delivery, event, githubLogBodyField(action), githubLogBodyField(repository),
+			githubLogBodyField(objectID), githubLogBodyField(changeKey), targetID, digest, members,
+			githubLogBodyField(headSHA), githubLogBodyField(parent))
 		// The body's signature covers neither these two headers nor X-GitHub-Delivery, so a signed
 		// body replayed with forged headers chooses them. Each line logs what it holds of them
 		// quoted (%q): the github sender line target_type, target_id and delivery, the github
@@ -133,17 +153,29 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 		// Records and publishes end with the request and at its write deadline (extendDeadlines).
 		answer, cancelAnswer := context.WithDeadline(r.Context(), start.Add(githubBodyDeadline+githubHandleDeadline))
 		defer cancelAnswer()
+		laneStored := event == contracts.GithubWorkflowJob && options.ciLane != nil
+		if laneStored && !options.publishCILane(answer, w, failures, delivery, action, payload, body) {
+			return
+		}
 		// A pull request's CI events only update durable state. The summary loop publishes one
 		// settled checks envelope for each commit whose suites and check runs are done. A finished
 		// Actions job on the default branch, of a run with no pull request, records nothing and is
 		// published below.
 		if obs := contracts.GithubCIObservations(event, payload, verdictAppID); len(obs) > 0 {
+			recorded := 0
+			logRecorded := func(o contracts.CIObservation) {
+				log.Printf("github recorded delivery=%q target_id=%q kind=%q repository=%q object_id=%q head_sha=%q status=%q conclusion=%q",
+					delivery, targetID, event, githubLogBodyField(repository), githubLogBodyField(objectID),
+					githubLogBodyField(o.SHA), githubLogBodyField(o.Status), githubLogBodyField(o.Conclusion))
+			}
 			for _, o := range obs {
 				if o.CheckName == "" {
 					if err := ci.RecordSuite(answer, o); err != nil {
 						failures.deliveryFailed(w, delivery, "github ci suite record", err)
 						return
 					}
+					logRecorded(o)
+					recorded++
 					continue
 				}
 				switch contracts.ReviewerVerdictDecision(o.CheckName, o.AppID, verdictAppID) {
@@ -161,7 +193,14 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 					failures.deliveryFailed(w, delivery, "github ci record", err)
 					return
 				}
+				logRecorded(o)
+				recorded++
 			}
+			effect := "ignored"
+			if recorded > 0 {
+				effect = "ci-recorded"
+			}
+			log.Printf("github delivery outcome delivery=%q target_id=%q effect=%q records=%d", delivery, targetID, effect, recorded)
 			w.WriteHeader(http.StatusOK)
 			_, _ = w.Write([]byte("ok"))
 			return
@@ -177,7 +216,6 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 			EventID:  id.New(),
 			TraceID:  id.New(),
 		}, trigger)
-		action := contracts.GithubAction(payload)
 		for _, item := range items {
 			if err := item.Validate(); err != nil {
 				http.Error(w, err.Error(), http.StatusBadRequest)
@@ -198,10 +236,15 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 					delivery, event, action, topic, item.DedupeKey, targetID, publishResult(duplicate, resent), resent, group)
 			})
 			if err != nil {
-				failures.deliveryFailed(w, delivery, "github publish", err)
+				failures.deliveryFailed(w, delivery, githubPublishAction, err)
 				return
 			}
 		}
+		effect := "ignored"
+		if len(items) > 0 || laneStored {
+			effect = "published"
+		}
+		log.Printf("github delivery outcome delivery=%q target_id=%q effect=%q", delivery, targetID, effect)
 		// Only a comment or a review that mentions the trigger is published more than once for
 		// its mention (contracts.GithubEnvelopes); a workflow run of the default branch is
 		// published twice too, for its default-branch copy, and mentions nobody.
@@ -215,9 +258,9 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 
 // publishResult is how a `github published` line names the stream's answer to one publish:
 // duplicate when the stream already held the message from an earlier publish, and stored
-// otherwise. A duplicate that answers the bus's resend after the connection closed under its first
-// send (bus.StoredAck.Resent) may name the copy that first send stored, so it is this publish's
-// own copy and stored, as the listener's sender limit reads it (cmd/listener's
+// otherwise. A duplicate that answers the bus's resend after the connection's loss took its first
+// send's answer (bus.StoredAck.Resent) may name the copy that first send stored, so it is this
+// publish's own copy and stored, as the listener's sender limit reads it (cmd/listener's
 // senderCharge.published).
 func publishResult(duplicate, resent bool) string {
 	if duplicate && !resent {
@@ -275,4 +318,304 @@ func (c *countingReader) Read(p []byte) (int, error) {
 	n, err := c.r.Read(p)
 	c.n += int64(n)
 	return n, err
+}
+
+func githubLogBodyField(value string) string {
+	if len(value) > 256 {
+		return value[:256]
+	}
+	return value
+}
+
+// githubIdentityValue is one field the delivery identity line reads: a non-empty JSON string as it
+// is, a JSON number that is a whole number from 0 to 2^53-1 in decimal digits, and "" for any
+// other value, which names nothing.
+type githubIdentityValue string
+
+// UnmarshalJSON reads one JSON value of any type, and refuses none.
+func (v *githubIdentityValue) UnmarshalJSON(raw []byte) error {
+	*v = ""
+	var text string
+	if json.Unmarshal(raw, &text) == nil {
+		*v = githubIdentityValue(text)
+		return nil
+	}
+	var number float64
+	if json.Unmarshal(raw, &number) == nil && number >= 0 && number <= 1<<53-1 && number == math.Trunc(number) {
+		*v = githubIdentityValue(strconv.FormatFloat(number, 'f', -1, 64))
+	}
+	return nil
+}
+
+// githubIdentityObject is the fields the identity line reads of one object of a delivery: a pull
+// request, an issue, a comment, a review, a check run or suite, a merge group, a workflow run or
+// job, a repository or an installation.
+type githubIdentityObject struct {
+	ID          githubIdentityValue `json:"id"`
+	Number      githubIdentityValue `json:"number"`
+	UpdatedAt   githubIdentityValue `json:"updated_at"`
+	HeadSHA     githubIdentityValue `json:"head_sha"`
+	Status      githubIdentityValue `json:"status"`
+	Conclusion  githubIdentityValue `json:"conclusion"`
+	State       githubIdentityValue `json:"state"`
+	SubmittedAt githubIdentityValue `json:"submitted_at"`
+	CommitID    githubIdentityValue `json:"commit_id"`
+	FullName    githubIdentityValue `json:"full_name"`
+	Head        struct {
+		SHA githubIdentityValue `json:"sha"`
+	} `json:"head"`
+}
+
+// githubIdentity is the fields of a delivery that its identity line reads (githubDeliveryIdentity,
+// githubDeliveryContext), of every event it names. A field of another JSON type than its own names
+// nothing, as an object left out does.
+type githubIdentity struct {
+	ID            githubIdentityValue  `json:"id"`
+	SHA           githubIdentityValue  `json:"sha"`
+	Context       githubIdentityValue  `json:"context"`
+	State         githubIdentityValue  `json:"state"`
+	Ref           githubIdentityValue  `json:"ref"`
+	After         githubIdentityValue  `json:"after"`
+	ParentIssueID githubIdentityValue  `json:"parent_issue_id"`
+	SubIssueID    githubIdentityValue  `json:"sub_issue_id"`
+	PullRequest   githubIdentityObject `json:"pull_request"`
+	Issue         githubIdentityObject `json:"issue"`
+	Comment       githubIdentityObject `json:"comment"`
+	Review        githubIdentityObject `json:"review"`
+	CheckRun      githubIdentityObject `json:"check_run"`
+	CheckSuite    githubIdentityObject `json:"check_suite"`
+	MergeGroup    githubIdentityObject `json:"merge_group"`
+	WorkflowRun   githubIdentityObject `json:"workflow_run"`
+	WorkflowJob   githubIdentityObject `json:"workflow_job"`
+	Repository    githubIdentityObject `json:"repository"`
+	Installation  githubIdentityObject `json:"installation"`
+}
+
+// decodeGithubIdentity is the identity fields of raw, a body the route already decoded as JSON.
+// A field of the wrong type is left empty and the rest decoded, so the error is not read.
+func decodeGithubIdentity(raw []byte) *githubIdentity {
+	identity := &githubIdentity{}
+	_ = json.Unmarshal(raw, identity)
+	return identity
+}
+
+// object is the identity object of event, for the events whose body names one under the event's
+// own key.
+func (i *githubIdentity) object(event string) githubIdentityObject {
+	switch event {
+	case "check_run":
+		return i.CheckRun
+	case "check_suite":
+		return i.CheckSuite
+	case "merge_group":
+		return i.MergeGroup
+	case "workflow_run":
+		return i.WorkflowRun
+	case "workflow_job":
+		return i.WorkflowJob
+	}
+	return githubIdentityObject{}
+}
+
+func githubDeliveryContext(event string, body *githubIdentity) (head, parent string) {
+	switch event {
+	case "pull_request":
+		head = string(body.PullRequest.Head.SHA)
+	case "pull_request_review":
+		head, parent = string(body.Review.CommitID), string(body.PullRequest.Number)
+	case "pull_request_review_comment":
+		head, parent = string(body.Comment.CommitID), string(body.PullRequest.Number)
+	case "issue_comment":
+		parent = string(body.Issue.Number)
+	case "check_run", "check_suite", "merge_group", "workflow_run", "workflow_job":
+		head = string(body.object(event).HeadSHA)
+	case "status":
+		head = string(body.SHA)
+	case "push":
+		head = string(body.After)
+		if head == "0000000000000000000000000000000000000000" {
+			head = ""
+		}
+	}
+	return head, parent
+}
+
+func githubDeliveryIdentity(event string, body *githubIdentity, raw []byte) (object, change, digest, members string) {
+	join := func(parts ...githubIdentityValue) string {
+		joined := make([]string, len(parts))
+		for i, part := range parts {
+			if part == "" {
+				return ""
+			}
+			joined[i] = string(part)
+		}
+		return strings.Join(joined, ":")
+	}
+	switch event {
+	case "pull_request":
+		object, change = string(body.PullRequest.Number), string(body.PullRequest.UpdatedAt)
+	case "issues":
+		object, change = string(body.Issue.Number), string(body.Issue.UpdatedAt)
+	case "issue_comment", "pull_request_review_comment":
+		object, change = string(body.Comment.ID), string(body.Comment.UpdatedAt)
+	case "pull_request_review":
+		object = string(body.Review.ID)
+		change = join(body.Review.State, body.Review.SubmittedAt)
+	case "check_run", "check_suite":
+		checked := body.object(event)
+		object = string(checked.ID)
+		if checked.Status != "" {
+			change = string(checked.Status) + ":" + string(checked.Conclusion)
+		}
+	case "merge_group":
+		object = string(body.MergeGroup.HeadSHA)
+		change = object
+	case "push":
+		object, change = string(body.Ref), string(body.After)
+	case "workflow_run":
+		object, change = string(body.WorkflowRun.ID), string(body.WorkflowRun.UpdatedAt)
+	case "sub_issues":
+		object, change = string(body.ParentIssueID), string(body.SubIssueID)
+	case "status":
+		object = string(body.ID)
+		change = join(body.SHA, body.Context, body.State)
+	case "repository":
+		object, change = string(body.Repository.ID), string(body.Repository.UpdatedAt)
+	case "installation":
+		object, change = string(body.Installation.ID), string(body.Installation.UpdatedAt)
+	}
+	digest, members = githubPayloadDigest(raw)
+	return object, change, digest, members
+}
+
+// githubPayloadDigest omits only the App-specific installation member. The
+// original byte spelling of everything else remains part of the comparison.
+// members is empty where a member name repeats, since such members cannot be
+// told apart by name.
+func githubPayloadDigest(raw []byte) (digest, members string) {
+	space := func(i int) int {
+		for i < len(raw) && (raw[i] == ' ' || raw[i] == '\n' || raw[i] == '\r' || raw[i] == '\t') {
+			i++
+		}
+		return i
+	}
+	stringEnd := func(i int) int {
+		if i >= len(raw) || raw[i] != '"' {
+			return -1
+		}
+		for i++; i < len(raw); i++ {
+			switch raw[i] {
+			case '\\':
+				i++
+			case '"':
+				return i + 1
+			}
+		}
+		return -1
+	}
+	valueEnd := func(i int) int {
+		if i >= len(raw) {
+			return -1
+		}
+		if raw[i] == '"' {
+			return stringEnd(i)
+		}
+		if raw[i] == '{' || raw[i] == '[' {
+			depth := 0
+			for ; i < len(raw); i++ {
+				switch raw[i] {
+				case '"':
+					next := stringEnd(i)
+					if next < 0 {
+						return -1
+					}
+					i = next - 1
+				case '{', '[':
+					depth++
+				case '}', ']':
+					depth--
+					if depth == 0 {
+						return i + 1
+					}
+				}
+			}
+			return -1
+		}
+		for i < len(raw) && !strings.ContainsRune(",}] \n\r\t", rune(raw[i])) {
+			i++
+		}
+		return i
+	}
+	i := space(0)
+	if i >= len(raw) || raw[i] != '{' {
+		sum := sha256.Sum256(raw)
+		return fmt.Sprintf("%x", sum), ""
+	}
+	hasher := sha256.New()
+	var named strings.Builder
+	seen := map[string]bool{}
+	cursor, previousComma, found := 0, -1, false
+	i = space(i + 1)
+	for i < len(raw) && raw[i] != '}' {
+		keyStart := i
+		keyEnd := stringEnd(i)
+		if keyEnd < 0 {
+			return "", ""
+		}
+		i = space(keyEnd)
+		if i >= len(raw) || raw[i] != ':' {
+			return "", ""
+		}
+		valueStart := space(i + 1)
+		end := valueEnd(valueStart)
+		if end < 0 {
+			return "", ""
+		}
+		next := space(end)
+		var key string
+		if err := json.Unmarshal(raw[keyStart:keyEnd], &key); err != nil {
+			return "", ""
+		}
+		switch {
+		case key == "installation":
+			if found {
+				return "", ""
+			}
+			found = true
+			from, until := keyStart, end
+			if previousComma >= 0 {
+				from = previousComma
+			} else if next < len(raw) && raw[next] == ',' {
+				until = next + 1
+			}
+			_, _ = hasher.Write(raw[cursor:from])
+			cursor = until
+		case seen != nil && seen[key]:
+			seen = nil
+		case seen != nil:
+			seen[key] = true
+			sum := sha256.Sum256(raw[valueStart:end])
+			if named.Len() > 0 {
+				named.WriteByte(',')
+			}
+			var short [16]byte
+			hex.Encode(short[:], sum[:8])
+			named.WriteString(url.QueryEscape(key))
+			named.WriteByte(':')
+			named.Write(short[:])
+		}
+		if next >= len(raw) || raw[next] == '}' {
+			break
+		}
+		if raw[next] != ',' {
+			return "", ""
+		}
+		previousComma = next
+		i = space(next + 1)
+	}
+	_, _ = hasher.Write(raw[cursor:])
+	if seen == nil {
+		return fmt.Sprintf("%x", hasher.Sum(nil)), ""
+	}
+	return fmt.Sprintf("%x", hasher.Sum(nil)), named.String()
 }

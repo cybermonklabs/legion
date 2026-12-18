@@ -48,16 +48,6 @@ func githubTestObservation(event string, object any, owner, repo, number string)
 	}
 	return GithubSuiteObservation(suite, owner, repo, number)
 }
-func testStatus(value any) GithubCommitStatus {
-	var status GithubCommitStatus
-	if err := decodeBody(testJSON(value), &status); err != nil {
-		panic(err)
-	}
-	return status
-}
-func githubTestStatus(value any, owner, repo, number, sha string) (StatusObservation, bool) {
-	return GithubStatusObservation(testStatus(value), owner, repo, number, sha)
-}
 
 type slackTestInput struct {
 	Body             any

@@ -19,7 +19,7 @@ const noAggregateQuiet = 60 * time.Second
 // only once every other job of its run has (ENVOY_CI_AGGREGATE_CHECKS, ParseAggregateChecks). Under
 // a store that reads them (WithAggregateChecks), a head of a repository with an aggregate check
 // settles only once that check run is in its record and finished, besides being ready
-// (settlementReady) and quiet for the debounce; a head of any other repository settles once ready
+// (SettlementReady) and quiet for the debounce; a head of any other repository settles once ready
 // and quiet for noAggregateQuiet. Neither moves the handover band (legacyBacklog) or the claim
 // window (claimWindow), which stay measured from the debounce. The zero value names none.
 type AggregateChecks struct {
@@ -91,7 +91,7 @@ func (a AggregateChecks) String() string {
 	return strings.Join(spelled, ",")
 }
 
-// settleGate is what a record waits for before it settles besides being ready (settlementReady),
+// settleGate is what a record waits for before it settles besides being ready (SettlementReady),
 // as the store's aggregate checks (WithAggregateChecks) give it for the record's repository: the
 // row keeps it (cachedRecord.gate), since the row keeps none of the record's check runs.
 type settleGate uint8

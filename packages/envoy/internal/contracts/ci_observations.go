@@ -1,6 +1,7 @@
 package contracts
 
 import (
+	"cmp"
 	"crypto/sha256"
 	"encoding/hex"
 	"log"
@@ -67,7 +68,7 @@ type GithubPullRequestRef struct {
 	Number GithubNumber `json:"number"`
 }
 
-// GithubCheckRun is the common webhook/REST check-run shape read by CI and job mappers.
+// GithubCheckRun is the check-run shape the webhook's CI and job mappers read.
 type GithubCheckRun struct {
 	ID           GithubNumber           `json:"id"`
 	Name         string                 `json:"name"`
@@ -81,43 +82,25 @@ type GithubCheckRun struct {
 	CompletedAt  string                 `json:"completed_at"`
 	PullRequests []GithubPullRequestRef `json:"pull_requests"`
 	CheckSuite   struct {
-		ID         GithubNumber `json:"id"`
-		HeadBranch string       `json:"head_branch"`
+		HeadBranch string `json:"head_branch"`
 	} `json:"check_suite"`
-	Output struct {
-		Title   string `json:"title"`
-		Summary string `json:"summary"`
-	} `json:"output"`
 }
 
-// GithubCheckSuite is the common webhook/REST check-suite shape. REST additionally supplies the
-// repository's current name and latest_check_runs_count, which reconcile reads.
+// GithubCheckSuite is the check-suite shape the webhook's CI mapper reads.
 type GithubCheckSuite struct {
-	ID                   GithubNumber           `json:"id"`
-	HeadSHA              string                 `json:"head_sha"`
-	HeadBranch           string                 `json:"head_branch"`
-	App                  GithubApp              `json:"app"`
-	Status               string                 `json:"status"`
-	Conclusion           string                 `json:"conclusion"`
-	UpdatedAt            string                 `json:"updated_at"`
-	PullRequests         []GithubPullRequestRef `json:"pull_requests"`
-	Repository           GithubRepository       `json:"repository"`
-	LatestCheckRunsCount float64                `json:"latest_check_runs_count"`
+	ID           GithubNumber           `json:"id"`
+	HeadSHA      string                 `json:"head_sha"`
+	HeadBranch   string                 `json:"head_branch"`
+	App          GithubApp              `json:"app"`
+	Status       string                 `json:"status"`
+	Conclusion   string                 `json:"conclusion"`
+	UpdatedAt    string                 `json:"updated_at"`
+	PullRequests []GithubPullRequestRef `json:"pull_requests"`
 }
 
-// GithubCommitStatus is the status REST lists, separate from a check run of the same name.
-type GithubCommitStatus struct {
-	Context     string `json:"context"`
-	State       string `json:"state"`
-	CreatedAt   string `json:"created_at"`
-	TargetURL   string `json:"target_url"`
-	Description string `json:"description"`
-}
-
-// DecodeGithubObject shares webhook optional-field tolerance with REST object lists.
-func DecodeGithubObject(raw []byte, object any) error { return decodeBody(raw, object) }
-
-// GithubCIObservation maps one REST or webhook check run under the caller's pull request number.
+// GithubCIObservation maps one webhook check run under the caller's pull request number. The CI
+// reconcile maps the same check, read from GitHub's REST listing, through its own typed mapping
+// into NormalizeCIObservation, so both reach the record through one normalization.
 func GithubCIObservation(run GithubCheckRun, owner, repo, number string) (CIObservation, bool) {
 	if run.HeadSHA == "" {
 		return CIObservation{}, false
@@ -127,24 +110,30 @@ func GithubCIObservation(run GithubCheckRun, owner, repo, number string) (CIObse
 		log.Printf("github ci check run skipped: invalid id=%s", run.ID.Text())
 		return CIObservation{}, false
 	}
-	name := checkName(run.Name)
-	if name == "" {
-		return CIObservation{}, false
-	}
-	at := ciText(run.CompletedAt)
-	if at == "" {
-		at = ciText(run.StartedAt)
-	}
-	return CIObservation{Owner: owner, Repo: repo, Number: number, SHA: run.HeadSHA, AppID: run.App.ID.Text(), Status: ciText(run.Status), Conclusion: ciText(run.Conclusion), CheckName: name, CheckRunID: id, URL: ciText(run.HTMLURL), ObservedAt: at}, true
+	return NormalizeCIObservation(CIObservation{Owner: owner, Repo: repo, Number: number, SHA: run.HeadSHA, AppID: run.App.ID.Text(),
+		Status: run.Status, Conclusion: run.Conclusion, CheckName: run.Name, CheckRunID: id, URL: run.HTMLURL,
+		ObservedAt: cmp.Or(run.CompletedAt, run.StartedAt)}, true)
 }
 
-// GithubSuiteObservation maps one REST or webhook suite under the caller's pull request number.
+// GithubSuiteObservation maps one webhook suite under the caller's pull request number.
 func GithubSuiteObservation(suite GithubCheckSuite, owner, repo, number string) (CIObservation, bool) {
-	id := suite.ID.Text()
-	if suite.HeadSHA == "" || id == "" {
+	return NormalizeCIObservation(CIObservation{Owner: owner, Repo: repo, Number: number, SHA: suite.HeadSHA, AppID: suite.App.ID.Text(),
+		Status: suite.Status, Conclusion: suite.Conclusion, SuiteID: suite.ID.Text(),
+		SuiteListsNoPullRequest: suite.PullRequests != nil && len(suite.PullRequests) == 0, ObservedAt: suite.UpdatedAt}, false)
+}
+
+// NormalizeCIObservation checks required fields and caps text from a webhook or REST read.
+// A check run needs an ID and name; a check suite needs a suite ID.
+func NormalizeCIObservation(obs CIObservation, run bool) (CIObservation, bool) {
+	if obs.SHA == "" || (run && (obs.CheckRunID == 0 || obs.CheckName == "")) || (!run && obs.SuiteID == "") {
 		return CIObservation{}, false
 	}
-	return CIObservation{Owner: owner, Repo: repo, Number: number, SHA: suite.HeadSHA, AppID: suite.App.ID.Text(), Status: ciText(suite.Status), Conclusion: ciText(suite.Conclusion), SuiteID: id, SuiteListsNoPullRequest: suite.PullRequests != nil && len(suite.PullRequests) == 0, ObservedAt: ciText(suite.UpdatedAt)}, true
+	obs.CheckName = checkName(obs.CheckName)
+	obs.Status = ciText(obs.Status)
+	obs.Conclusion = ciText(obs.Conclusion)
+	obs.URL = ciText(obs.URL)
+	obs.ObservedAt = ciText(obs.ObservedAt)
+	return obs, true
 }
 func ciText(text string) string { return truncateWithEllipsis(text, maxEnvelopeTextRunes) }
 func checkName(name string) string {
@@ -153,6 +142,13 @@ func checkName(name string) string {
 	}
 	digest := sha256.Sum256([]byte(name))
 	return ciText(name) + " " + hex.EncodeToString(digest[:8])
+}
+
+// CheckNameKey is name as the CI store keys a check run of that name (checkName): the key a
+// reader of the store's record looks the run up by, so a name past maxEnvelopeTextRunes is found
+// under the cut text and digest the listener wrote it under, never under the whole name.
+func CheckNameKey(name string) string {
+	return checkName(name)
 }
 
 var githubPullHeadRef = regexp.MustCompile(`^refs/pull/([1-9][0-9]*)/head$`)
@@ -211,13 +207,25 @@ func TerminalStatusState(state string) bool {
 	return state == "success" || state == "failure" || state == "error"
 }
 
-// GithubStatusObservation maps a terminal REST status and preserves created_at verbatim.
-func GithubStatusObservation(status GithubCommitStatus, owner, repo, number, sha string) (StatusObservation, bool) {
-	name, state := checkName(status.Context), strings.ToLower(status.State)
-	if sha == "" || name == "" || !TerminalStatusState(state) {
+// NormalizeStatusObservation lowercases the state and caps each text as a check run's is; a
+// context past the cap keeps a digest of the whole context (checkName), because the record is
+// keyed by context. ok is false for a status with no context or no head, and for one in a state
+// the record does not keep (TerminalStatusState): a pending status is never recorded, so a newer
+// pending status leaves the recorded one in place.
+//
+// Its caller is the CI reconcile's githubRepoStatusObservation, for each status of
+// GET /repos/{owner}/{repo}/commits/{sha}/status. No webhook maps a status: GitHub's status event
+// carries no pull request, and the listener drops it.
+func NormalizeStatusObservation(obs StatusObservation) (StatusObservation, bool) {
+	obs.Context = checkName(obs.Context)
+	obs.State = strings.ToLower(obs.State)
+	if obs.SHA == "" || obs.Context == "" || !TerminalStatusState(obs.State) {
 		return StatusObservation{}, false
 	}
-	return StatusObservation{Owner: owner, Repo: repo, Number: number, SHA: sha, Context: name, State: state, CreatedAt: ciText(status.CreatedAt), URL: ciText(status.TargetURL), Description: ciText(status.Description)}, true
+	obs.CreatedAt = ciText(obs.CreatedAt)
+	obs.URL = ciText(obs.URL)
+	obs.Description = ciText(obs.Description)
+	return obs, true
 }
 
 const LegionVerdictCheck = "legion-verdict"

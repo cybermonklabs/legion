@@ -20,28 +20,29 @@ func (e *GithubEventFields) githubFields() *GithubEventFields { return e }
 
 // GithubRepository is the repository identity and default branch a mapper reads.
 type GithubRepository struct {
-	Name          string     `json:"name"`
-	FullName      string     `json:"full_name"`
-	Owner         GithubUser `json:"owner"`
-	DefaultBranch string     `json:"default_branch"`
+	ID            GithubNumber `json:"id"`
+	Name          string       `json:"name"`
+	FullName      string       `json:"full_name"`
+	Owner         GithubUser   `json:"owner"`
+	DefaultBranch string       `json:"default_branch"`
 }
 
 // GithubUser is an account as a mapper reads it.
 type GithubUser struct {
-	Login string `json:"login"`
-	Type  string `json:"type"`
+	ID    GithubNumber `json:"id"`
+	Login string       `json:"login"`
+	Type  string       `json:"type"`
 }
 
+// names is the delivery's repository owner and name. It prefers full_name, which names the
+// canonical repository and is also the payload's repo (fullName): the topic and the payload must
+// agree, or Dispatch's intake treats the message as a former-name copy. Where full_name does not
+// split into two non-empty parts, owner.login and name supply the answer, with "unknown" for each
+// part still missing.
 func (r GithubRepository) names() (owner, repo string) {
-	owner, repo = r.Owner.Login, r.Name
+	owner, repo, _ = strings.Cut(r.FullName, "/")
 	if owner == "" || repo == "" {
-		o, n, ok := strings.Cut(r.FullName, "/")
-		if ok && owner == "" {
-			owner = o
-		}
-		if ok && repo == "" {
-			repo = n
-		}
+		owner, repo = r.Owner.Login, r.Name
 	}
 	if owner == "" {
 		owner = "unknown"
@@ -72,10 +73,15 @@ type GithubEnvelopeInput struct {
 }
 
 // DecodeGithubEvent decodes the fields read by event's mappers, using the event's own declaration.
-// Unknown events are decoded for valid JSON and delivery logging but have no mapper.
+// A workflow_job, which no envelope mapper maps, decodes into the fields the CI lane reads
+// (githubWorkflowJobEvent). Other unknown events are decoded for valid JSON and delivery logging
+// but have no mapper.
 func DecodeGithubEvent(event string, raw []byte) (GithubEvent, error) {
 	for _, d := range githubMappers[event] {
 		return d.Decode(raw)
+	}
+	if event == GithubWorkflowJob {
+		return decodeGithub[githubWorkflowJobEvent](raw)
 	}
 	return decodeGithub[GithubEventFields](raw)
 }

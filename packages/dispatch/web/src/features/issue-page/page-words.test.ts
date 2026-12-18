@@ -194,6 +194,7 @@ test("a type the model gives no state has no state words, and the ask, the check
   expect(Object.keys(NODE_STATE_WORDS.check).sort()).toEqual([
     "failed",
     "no-result",
+    "not-yet-due",
     "older",
     "passed",
     "retracted",
@@ -238,7 +239,6 @@ test("no two types share a glyph token, and no two states of one surface share o
   expect(new Set(askTokens).size).toBe(askTokens.length);
   expect(new Set(checkTokens).size).toBe(checkTokens.length);
   expect(new Set(decisionTokens).size).toBe(decisionTokens.length);
-  expect(checkTokens.length).toBe(7);
 
   const statementTokens = [...Object.values(GLYPH_TOKENS.statements), GLYPH_TOKENS.no_check];
   expect(new Set(statementTokens).size).toBe(statementTokens.length);

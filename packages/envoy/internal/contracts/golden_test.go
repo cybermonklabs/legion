@@ -27,6 +27,8 @@ var githubEnvelopeGoldenFixtures = func() []githubGoldenFixture {
 	fixtures := []githubGoldenFixture{
 		{"pull-request-opened", "pull_request"}, {"pull-request-opened-dotted-repository", "pull_request"},
 		{"pull-request-synchronize", "pull_request"}, {"pull-request-closed-merged", "pull_request"},
+		// A pull request that left the merge queue, with GitHub's reason for it.
+		{"pull-request-dequeued", "pull_request"},
 		{"issue-comment-created", "issue_comment"}, {"issue-comment-pr-created", "issue_comment"}, {"issue-comment-pr-legion-footer", "issue_comment"},
 		{"pull-request-review-submitted", "pull_request_review"}, {"pull-request-review-comment-created", "pull_request_review_comment"},
 		{"push", "push"}, {"check-run-actions-job-without-pr", "check_run"}, {"workflow-run-completed", "workflow_run"},

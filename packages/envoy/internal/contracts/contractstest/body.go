@@ -26,17 +26,3 @@ func Github(t testing.TB, event string, scenario any) contracts.GithubEvent {
 	}
 	return body
 }
-
-// Status decodes a REST status scenario through the same typed fields as a real listing.
-func Status(t testing.TB, scenario any) contracts.GithubCommitStatus {
-	t.Helper()
-	raw, err := json.Marshal(scenario)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var body contracts.GithubCommitStatus
-	if err := contracts.DecodeGithubObject(raw, &body); err != nil {
-		t.Fatal(err)
-	}
-	return body
-}

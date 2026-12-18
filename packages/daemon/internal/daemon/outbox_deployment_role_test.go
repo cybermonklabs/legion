@@ -28,6 +28,7 @@ func TestTheOldTreeAndTheWorkspaceTakeADeploymentRolesClaim(t *testing.T) {
 		parent := "LEGION-207"
 		child := record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Tree: "LEGION-208",
 			Parent: &parent, Title: "child", Phase: phase.Step, Generation: 2, Status: "in_progress"}
+		seedCheckerStep(t, pool, records, child.Key, child.Generation)
 		putOutboxIssue(t, pool, records, child)
 		sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
 		checker := mustClaimToken(t, child.Key, "checker")
