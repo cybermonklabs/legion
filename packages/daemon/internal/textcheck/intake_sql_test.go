@@ -15,7 +15,7 @@ import (
 )
 
 // intakeTables are the tables whose statements intake owns.
-var intakeTables = []string{"consumer_positions", "processed_events"}
+var intakeTables = []string{"processed_events", "intake_epochs", "intake_failures"}
 
 // storeLayer is the store layer, by directory under packages/daemon: the only packages that may
 // send a statement on a table intake owns.

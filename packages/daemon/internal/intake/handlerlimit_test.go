@@ -148,14 +148,17 @@ var otherFactBoundedReads = map[string]string{
 	"WatchedRunReplaced":       "a failed run of a watched workflow is a GitHub workflow event, which decodes to no fact (decodeGitHubFact); consumeMessage handles it before the fact path, under a work context of its own, and reads whether a newer run replaced it only for a run that ended cancelled and names its number, branch and end (watchedRunAlert). The read is bounded at replacedReadBound, a fixed bound inside the limit's floor (defaultHandlerLimit), not at AckWait, and only the alert's publish (Alerts) follows it: one read in all, in a handling that makes none of a fact's",
 }
 
-// consumerSpecNotReads are the ConsumerSpec function fields that are no read at all, by field
-// name, with what each is instead. Nothing bounds them and nothing in the limit answers for them.
+// consumerSpecNotReads are the ConsumerSpec function fields that no fact's handling reads, by field
+// name, with what each is instead: no read at all, or a read made outside every handling, which
+// the handler limit therefore does not answer for.
 var consumerSpecNotReads = map[string]string{
 	"Now":             "the clock Consumers reads when it records a consumer opened or a message handled and when Lag measures an age; it leaves neither the process nor the handling's own goroutine",
 	"RankWatch":       "admission's watch of another project's issue, which the decode asks whether its current decision's read set, or a read still out, names the issue or a blocker of it (Admission.RankWatch); it reads a map in the process under a mutex and waits on nothing else",
 	"WakeOutbox":      "the outbox lane's wake a give-up calls once its transaction has committed a notice, after the handling; it signals a channel and waits on nothing",
 	"DispatchGivenUp": "the issue reconcile's wake a give-up of a Dispatch message calls once its transaction has committed, after the handling; it records the issue under a mutex, signals a channel and waits on nothing",
-	"DispatchGap":     "the issue reconcile's wake the creation of the Dispatch consumer past a gap calls, at an open of the consumers, outside every handling; it marks a flag under a mutex, signals a channel and waits on nothing",
+	"DispatchGap":     "the issue reconcile's wake the creation of the Dispatch durable past a gap calls, at an open of the consumers or when the fetch makes the durable again, outside every handling; it marks a flag under a mutex, signals a channel and waits on nothing",
+	"ReadDispatchLog": "a coverage repair's read of Dispatch's global log (repairDispatch, dispatchLogStart), made by the repair loop beside the fetch and outside every message's handling; a failed read is tried again after retryDelay, and the events it reads apply under HandlerLimit each (repairDispatchEvent)",
+	"RepairGitHub":    "a GitHub coverage repair's start read (repairGap), made by the repair loop outside every message's handling; a failed read is tried again after retryDelay and given up at the bound",
 }
 
 // recordedPullRequestRead is the one bounded read of a review's handling that reflection cannot

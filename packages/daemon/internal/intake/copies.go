@@ -98,9 +98,9 @@ func (r consumerRun) remember(metadata *jetstream.MsgMetadata, decoded decodedMe
 //   - a fact the store no longer holds as applied, such as one a handler left unspent;
 //   - a fact this consumer has not seen applied since it started, or has forgotten.
 //
-// The read that finds a copy records the copy's position in its own transaction, as ApplyFact
-// records a duplicate's, deleting its open failure where it may have one (streamPosition.record):
-// the copy is acknowledged as applied, so its consumer is past it either way. A transaction that
+// The read that finds a copy deletes the copy's open failure, where it may have one, in its own
+// transaction, as ApplyFact deletes a duplicate's (streamPosition.clearIn): the copy is
+// acknowledged as applied, so its consumer is past it either way. A transaction that
 // fails or outlasts AckWait answers false and writes nothing, so the copy then takes that same
 // path, whose own reads of the store succeed or fail as this one would.
 func (r consumerRun) appliedCopy(ctx context.Context, metadata *jetstream.MsgMetadata, position *streamPosition, decoded decodedMessage) bool {
@@ -119,7 +119,7 @@ func (r consumerRun) appliedCopy(ctx context.Context, metadata *jetstream.MsgMet
 		if applied, err = record.NewStore().Processed(ctx, tx, storetext.Text(decoded.Source), storetext.Text(decoded.EventID)); err != nil || !applied {
 			return err
 		}
-		return position.record(ctx, tx)
+		return position.clearIn(ctx, tx)
 	})
 	return err == nil && applied
 }

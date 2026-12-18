@@ -239,13 +239,15 @@ func TestTheSecondCopyOfAnAppliedIssueEventTakesNoFactTurnOrLock(t *testing.T) {
 	}
 	requireLogLine(t, logs, droppedDuplicateLine, "subject=notifications.dispatch.issue.CAPTURE.CAPTURE-4.issue.created",
 		"stream_seq="+strconv.FormatUint(second.Sequence, 10), "delivered=1")
-	var position int64
-	if err := raw.QueryRow(ctx, `select stream_seq from consumer_positions where consumer = $1`, dispatch).Scan(&position); err != nil {
-		t.Fatalf("read %s's position: %v", dispatch, err)
-	}
-	if position != int64(second.Sequence) {
-		t.Fatalf("%s's position = stream sequence %d, want %d: the copy it dropped is behind it", dispatch, position, second.Sequence)
-	}
+	// The checkpointer writes the acknowledged prefix outside every fact transaction, so it passes
+	// the dropped copy while this test still holds the fact lock.
+	testwait.Eventually(t, dispatch+"'s checkpoint past the copy it dropped", func() bool {
+		var checkpoint int64
+		if err := raw.QueryRow(ctx, `select coalesce(max(checkpoint_seq), 0) from intake_epochs where consumer = $1`, dispatch).Scan(&checkpoint); err != nil {
+			t.Fatalf("read %s's checkpoint: %v", dispatch, err)
+		}
+		return checkpoint >= int64(second.Sequence)
+	})
 	turn()
 	if err := locker.Rollback(ctx); err != nil {
 		t.Fatalf("release the fact lock: %v", err)

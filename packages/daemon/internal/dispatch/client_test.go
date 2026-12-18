@@ -2132,7 +2132,7 @@ func TestEveryWriteNamesTheSessionItsClientWritesAs(t *testing.T) {
 func TestEveryMethodOfTheClientIsAReadOrAWriteOfTheTable(t *testing.T) {
 	reads := []string{"ListIssues", "ListChildren", "ParkedLabelled", "IssueRow", "IssueChildren", "IssueResults", "IssueResultsAt",
 		"WebhookAppInstalled", "ProjectDefaultRepo", "ForwardMerges", "Artifacts", "ArtifactToken", "Ask", "AskThread", "Thread",
-		"Reviews", "DocumentVersion", "EventsAfter", "EventsPage", "IssueEvent", "ProjectEvent", "MessageBodiesSince", "Approval",
+		"Reviews", "DocumentVersion", "EventsAfter", "EventsPage", "EventLogPage", "IssueEvent", "ProjectEvent", "MessageBodiesSince", "Approval",
 		"ApprovedVersionBefore", "ArtifactChanges", "PlanDocument", "Handoff", "Whoami", "DeliveryRank"}
 	agentWrites := []string{"ReplyToMessage", "ReplyToComment", "ReplyOnAsk", "ReplyInThread"}
 	listed := map[string]string{}

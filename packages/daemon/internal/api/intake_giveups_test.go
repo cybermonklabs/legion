@@ -783,7 +783,11 @@ func TestAnOlderPluginContractGetsTheStateWithoutIntakeGiveUps(t *testing.T) {
 	if served, carried := olderBody["intakeGiveUps"]; carried {
 		t.Errorf("a caller at %d is served `intakeGiveUps` %s, which its plugin's schema does not name", intakeGiveUpsContract-1, served)
 	}
-	want, err := json.Marshal(carriedState(t).IntakeGiveUps)
+	// `repairs` came with a later entry (intakeCoverageGapContract), whose band takes it from a
+	// caller at this contract; the rest of the give-ups is the state's.
+	served := carriedState(t).IntakeGiveUps
+	served.Repairs = nil
+	want, err := json.Marshal(served)
 	if err != nil {
 		t.Fatal(err)
 	}

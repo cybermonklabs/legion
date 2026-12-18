@@ -1782,8 +1782,12 @@ func webhookAppLines(gaps []api.WebhookAppGapView) []string {
 // how old the oldest is (unknown when NATS did not give it), and, when it is stalled, how long it
 // has handled none as of now, since its last handled message or, before the first, since the daemon
 // started at startedAt; then what NATS did not answer, alone on the line when the consumer's info
-// itself could not be read, since nothing else is known then. With no consumers (a daemon with no
-// workflow) the one line says so.
+// itself could not be read, since nothing else is known then; then its open coverage gap, with the
+// case that keeps it with no bound and the first line of the repair's last error, or that line
+// alone while the repair fails in no such case, and its gap given up in the last day with when and
+// the note that says what was not applied. What NATS answered, the error and the note can quote a
+// far side's text, so each is terminalText. With no consumers (a daemon with no workflow) the one
+// line says so.
 func consumerLines(consumers []api.ConsumerLagView, startedAt, now time.Time) []string {
 	if len(consumers) == 0 {
 		return []string{"durable consumers: none"}
@@ -1791,8 +1795,24 @@ func consumerLines(consumers []api.ConsumerLagView, startedAt, now time.Time) []
 	lines := make([]string, len(consumers))
 	for i, consumer := range consumers {
 		line := "consumer " + consumer.Name + ": "
-		if consumer.Unavailable != "" && consumer.Waiting == 0 {
-			lines[i] = line + "unavailable: " + consumer.Unavailable
+		gap := ""
+		if open := consumer.CoverageGap; open != nil {
+			gap = fmt.Sprintf("; coverage lost: stream %d–%d (%s), re-read pending", open.From, open.To, open.Reason)
+			firstLine, _, _ := strings.Cut(open.LastError, "\n")
+			switch {
+			case open.Held != "":
+				gap += fmt.Sprintf(", held (%s): %s", open.Held, terminalText(firstLine))
+			case open.LastError != "":
+				gap += ", last repair error: " + terminalText(firstLine)
+			}
+		}
+		if given := consumer.GivenUpGap; given != nil {
+			gap += fmt.Sprintf("; coverage given up at %s: stream %d–%d (%s): %s",
+				given.ResolvedAt.UTC().Format(time.RFC3339), given.From, given.To, given.Reason, terminalText(given.Note))
+		}
+		unavailable := terminalText(consumer.Unavailable)
+		if unavailable != "" && consumer.Waiting == 0 {
+			lines[i] = line + "unavailable: " + unavailable + gap
 			continue
 		}
 		switch {
@@ -1812,10 +1832,10 @@ func consumerLines(consumers []api.ConsumerLagView, startedAt, now time.Time) []
 					now.Sub(startedAt).Truncate(time.Second), startedAt.UTC().Format(time.RFC3339))
 			}
 		}
-		if consumer.Unavailable != "" {
-			line += "; unavailable: " + consumer.Unavailable
+		if unavailable != "" {
+			line += "; unavailable: " + unavailable
 		}
-		lines[i] = line
+		lines[i] = line + gap
 	}
 	return lines
 }
@@ -1827,21 +1847,26 @@ func consumerLines(consumers []api.ConsumerLagView, startedAt, now time.Time) []
 const plainStateGiveUps = 10
 
 // intakeGiveUpLines are the lines an operator reads for the intake's open give-ups
-// (api.IntakeGiveUpsView): one per consumer with any, `intake give-ups <consumer>: <n> open,
-// newest seq <seq>`, the newest sequence being what `legion intake replay` and `legion intake
-// discard` take as --through-seq to reach all of them; then the newest at most plainStateGiveUps,
+// (api.IntakeGiveUpsView): one per consumer with any stream message's, `intake give-ups
+// <consumer>: <n> open, newest seq <seq>`, the newest sequence being what `legion intake replay`
+// and `legion intake discard` take as --through-seq to reach all of them; one per consumer with
+// any coverage repair's, `intake repair give-ups <consumer>: <n> open, each by --give-up <id>`,
+// which no --through-seq reaches; then the newest at most plainStateGiveUps,
 // `intake give-up <id> <consumer> <subject> seq <n> gave up <time> after <d> deliveries
 // (<reason>): <first line of the error>`, each id what --give-up takes. The subject and the error
 // are terminalText: the publisher wrote the subject, and the error can quote it. With none open
 // the one line says so.
 func intakeGiveUpLines(giveUps api.IntakeGiveUpsView) []string {
-	if len(giveUps.Consumers) == 0 {
+	if len(giveUps.Consumers) == 0 && len(giveUps.Repairs) == 0 {
 		return []string{"intake give-ups: none"}
 	}
 	listed := giveUps.Newest[:min(len(giveUps.Newest), plainStateGiveUps)]
-	lines := make([]string, 0, len(giveUps.Consumers)+len(listed))
+	lines := make([]string, 0, len(giveUps.Consumers)+len(giveUps.Repairs)+len(listed))
 	for _, consumer := range giveUps.Consumers {
 		lines = append(lines, fmt.Sprintf("intake give-ups %s: %d open, newest seq %d", consumer.Name, consumer.Open, consumer.NewestSeq))
+	}
+	for _, repair := range giveUps.Repairs {
+		lines = append(lines, fmt.Sprintf("intake repair give-ups %s: %d open, each by --give-up <id>", repair.Name, repair.Open))
 	}
 	for _, giveUp := range listed {
 		firstLine, _, _ := strings.Cut(giveUp.LastError, "\n")

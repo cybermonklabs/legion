@@ -2,6 +2,7 @@ package intake
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -186,7 +187,24 @@ func (g *GiveUps) replayOne(ctx context.Context, given record.IntakeFailure, cal
 	if given.Consumer == g.handoffs {
 		return g.replayHandoff(ctx, replayed, given, caller)
 	}
-	decoded, err := decodeMessage(given.Subject, g.spec.Project, g.repositories(), g.links, given.Payload, g.spec.RankWatch)
+	var decoded decodedMessage
+	var err error
+	if given.Origin == record.IntakeOriginRepair {
+		if run, ok := unreadableRunOf(given); ok {
+			return g.replayUnreadableRun(ctx, given, run, caller)
+		}
+		var event repairEvent
+		if err := json.Unmarshal(given.Payload, &event); err != nil {
+			return g.failed(ctx, replayed, err)
+		}
+		var fact bool
+		decoded, fact, err = repairFactOf(g.spec, repairItemOf(g.spec, event, given.Payload))
+		if err == nil && !fact {
+			return g.closeAlone(ctx, replayed, record.IntakeNoFact, caller)
+		}
+	} else {
+		decoded, err = decodeMessage(given.Subject, g.spec.Project, g.repositories(), g.links, given.Payload, g.spec.RankWatch)
+	}
 	if err != nil {
 		return g.failed(ctx, replayed, err)
 	}
@@ -200,24 +218,31 @@ func (g *GiveUps) replayOne(ctx context.Context, given record.IntakeFailure, cal
 	work, cancel := context.WithTimeout(withReplayClose(ctx, replayClose{project: g.spec.Project, id: given.ID, by: caller, now: g.spec.Now}),
 		g.spec.HandlerLimit)
 	defer cancel()
-	// The replayed message keeps its stream position, so a kept fact keeps its place in stream
-	// order and an opened records its pull request at its own place: the creation time of the
-	// stream that stored it, as its record holds it (record.IntakeMessage.StreamCreated), so a
-	// message of an earlier stream orders against that stream's kept facts by its sequence. A
-	// record that holds none (one written before the column) is ordered as before: a message
-	// stored before the stream the consumers opened was made is of an earlier stream, before all of
-	// this one, and any other is on this one. A fact it keeps holds the record's message, so a kept
-	// review GitHub later reports gone is given up whole again.
-	created := given.StreamCreated
-	if created.IsZero() {
-		created = g.created
-		if given.StoredAt.Before(created) {
-			created = time.Time{}
+	var outcome messageOutcome
+	if given.Origin == record.IntakeOriginRepair {
+		// A repair record's sequence is a Dispatch event id, not a stream position, and no Dispatch
+		// fact is kept for a later recording, so it applies as the repair applied it.
+		outcome = applyStored(work, log, nil, g.spec, g.pool, decoded, g.handlers)
+	} else {
+		// The replayed message keeps its stream position, so a kept fact keeps its place in stream
+		// order and an opened records its pull request at its own place: the creation time of the
+		// stream that stored it, as its record holds it (record.IntakeMessage.StreamCreated), so a
+		// message of an earlier stream orders against that stream's kept facts by its sequence. A
+		// record that holds none (one written before the column) is ordered as before: a message
+		// stored before the stream the consumers opened was made is of an earlier stream, before
+		// all of this one, and any other is on this one. A fact it keeps holds the record's message,
+		// so a kept review GitHub later reports gone is given up whole again.
+		created := given.StreamCreated
+		if created.IsZero() {
+			created = g.created
+			if given.StoredAt.Before(created) {
+				created = time.Time{}
+			}
 		}
+		work = withStreamMessage(work, streamMessage{project: g.spec.Project, point: StreamPoint{Created: created, Seq: given.StreamSeq},
+			renames: g.spec.Renames, at: g.spec.Now(), message: func() record.IntakeMessage { return given.IntakeMessage }})
+		outcome = handleMessage(work, log, nil, g.spec, g.pool, decoded, g.handlers)
 	}
-	work = withStreamMessage(work, streamMessage{project: g.spec.Project, point: StreamPoint{Created: created, Seq: given.StreamSeq},
-		renames: g.spec.Renames, at: g.spec.Now(), message: func() record.IntakeMessage { return given.IntakeMessage }})
-	outcome := handleMessage(work, log, nil, g.spec, g.pool, decoded, g.handlers)
 	switch outcome.kind {
 	case outcomeNak:
 		return g.failed(ctx, replayed, outcome.err)
@@ -256,6 +281,113 @@ func (g *GiveUps) replayHandoff(ctx context.Context, replayed ReplayedGiveUp, gi
 		return g.closeAlone(ctx, replayed, record.IntakeNoFact, caller)
 	}
 	return g.closeAlone(ctx, replayed, record.IntakeApplied, caller)
+}
+
+// replayUnreadableRun replays given, the record of run, events of Dispatch's global log no read of
+// which answered (unreadableRunMessage). It reads the run alone — one read of the ids the run
+// holds, at most a page (readLogPage gives no record a longer run), never the pages past it, so an
+// event above the run that the log still cannot read does not fail this replay — and applies each
+// of its events but the last as the repair does, each in a transaction of its own that leaves the
+// record open (applyRepairEvent), then replays the last as a record of that one event, whose close
+// the record takes (replayOne). An event an earlier replay applied is a duplicate by its mark; an
+// issue event older than an issue event of its issue the daemon applied is skipped, as the repair
+// skips it (repairItem.superseded); an event of this project that does not decode is given up on
+// its own record at once and passed over, as a repaired one is, wherever it sits in the run: a
+// last event that applies nothing is given up first, and the event before it closes the run's
+// record. A read that fails, and an event whose apply fails, leave the record open with that
+// error; a run whose every event is gone, skipped or given up is no fact.
+func (g *GiveUps) replayUnreadableRun(ctx context.Context, given record.IntakeFailure, run unreadableRun, caller string) ReplayedGiveUp {
+	replayed := ReplayedGiveUp{ID: given.ID, Consumer: given.Consumer, StreamSeq: given.StreamSeq}
+	page, err := g.spec.ReadDispatchLog(ctx, run.after, int(run.through-run.after))
+	if err != nil {
+		return g.failed(ctx, replayed, fmt.Errorf("read Dispatch's global log again after event %d: %w", run.after, err))
+	}
+	events, _, err := decodeLogPage(page, run.after)
+	if err != nil {
+		return g.failed(ctx, replayed, err)
+	}
+	var items []repairItem
+	for i, event := range events {
+		if event.ID > run.through {
+			break
+		}
+		items = append(items, repairItemOf(g.spec, event, page[i]))
+	}
+	applied, err := appliedIssueSeqs(ctx, g.pool, issueKeysOf(items))
+	if err != nil {
+		return g.failed(ctx, replayed, err)
+	}
+	var apply []repairItem
+	for _, item := range items {
+		if item.superseded(applied) {
+			continue
+		}
+		apply = append(apply, item)
+	}
+	// The record's close comes with the apply of the run's last event that applies something
+	// (replayOne), so an event at the end of the run that applies nothing is given up first.
+	for len(apply) > 0 {
+		last := apply[len(apply)-1]
+		if _, fact, err := repairFactOf(g.spec, last); err == nil && fact {
+			break
+		}
+		if err := g.applyRepairEvent(ctx, given, last); err != nil {
+			return g.failed(ctx, replayed, err)
+		}
+		apply = apply[:len(apply)-1]
+	}
+	for i, item := range apply {
+		if i == len(apply)-1 {
+			last := given
+			last.Payload = item.raw
+			return g.replayOne(ctx, last, caller)
+		}
+		if err := g.applyRepairEvent(ctx, given, item); err != nil {
+			return g.failed(ctx, replayed, err)
+		}
+	}
+	return g.closeAlone(ctx, replayed, record.IntakeNoFact, caller)
+}
+
+// applyRepairEvent applies item, an event of a run a replay read again, as a repair applies it
+// (repairFactOf, applyStored), in a transaction of its own that leaves given's record open. An
+// event that is no fact here applies nothing. An event of this project that does not decode is
+// noted on its own repair record and given up at once, and one whose apply fails is given up at
+// the bound, as a repaired event is (noteRepairFailure): a given-up event answers no error, and
+// the replay goes on past it.
+func (g *GiveUps) applyRepairEvent(ctx context.Context, given record.IntakeFailure, item repairItem) error {
+	decoded, fact, err := repairFactOf(g.spec, item)
+	if err == nil && !fact {
+		return nil
+	}
+	if err == nil {
+		log := func(level slog.Level, line string, attributes ...any) {
+			g.spec.Logger.Log(context.Background(), level, line,
+				append(attributes, "subject", storetext.Text(given.Subject), "event", item.event.ID, "replay", given.ID)...)
+		}
+		work, cancel := context.WithTimeout(ctx, g.spec.HandlerLimit)
+		outcome := applyStored(work, log, nil, g.spec, g.pool, decoded, g.handlers)
+		cancel()
+		if outcome.kind != outcomeNak {
+			return nil
+		}
+		err = outcome.err
+	}
+	attempt, givenUp, readErr := repairAttempt(ctx, g.pool, g.spec.Project, given.Consumer, uint64(item.event.ID), item.event.CreatedAt)
+	if readErr != nil {
+		return readErr
+	}
+	if givenUp {
+		return nil
+	}
+	gaveUp, writeErr := noteRepairFailure(ctx, g.pool, g.spec, repairEventMessage(g.spec.Project, given.Consumer, item), attempt, err)
+	if writeErr != nil {
+		return writeErr
+	}
+	if !gaveUp {
+		return fmt.Errorf("apply event %d of the run: %w", item.event.ID, err)
+	}
+	return nil
 }
 
 // closeAlone closes replayed's record as how, in a statement of its own: no fact's transaction

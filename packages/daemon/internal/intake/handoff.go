@@ -187,9 +187,8 @@ type Handoffs struct {
 
 // OpenHandoffs creates or updates the project's durable hand-off consumer on
 // listenerwire.LegionHandoffSubject(<P>, ">"), P the Legion project token of spec's project
-// (claim.ProjectToken), as OpenConsumers does its own: one it creates starts at the stream time
-// pool keeps for it, or at the next hand-off when it keeps none, and one that exists keeps its
-// position. spec is the intake's own (the ConsumerSpec OpenConsumers takes), so a hand-off the
+// (claim.ProjectToken) (openHandoffConsumer). spec is the intake's own (the ConsumerSpec
+// OpenConsumers takes), so a hand-off the
 // loop keeps failing on is handled as an intake message that keeps failing is, under this
 // consumer's own name: delivered again at the same delays, given up under the same bound, kept in
 // the same record and counted in the same notice (consumeHandoff), and replayed through the loop
@@ -212,7 +211,7 @@ func OpenHandoffs(ctx context.Context, js jetstream.JetStream, pool store.TxPool
 		return nil, fmt.Errorf("open %s: %w", notificationStream, err)
 	}
 	remade := &remadeFailures{}
-	consumer, err := openConsumer(ctx, js, stream, pool, spec, remade, jetstream.ConsumerConfig{
+	consumer, err := openHandoffConsumer(ctx, stream, jetstream.ConsumerConfig{
 		Durable:       handoffConsumerName(token),
 		FilterSubject: listenerwire.LegionHandoffSubject(token, ">"),
 		AckPolicy:     jetstream.AckExplicitPolicy,
@@ -223,6 +222,26 @@ func OpenHandoffs(ctx context.Context, js jetstream.JetStream, pool store.TxPool
 	}
 	run := consumerRun{spec: spec, pool: pool, maxAge: stream.CachedInfo().Config.MaxAge, names: &issueNames{}, remade: remade}
 	return &Handoffs{token: token, stream: stream, consumer: consumer, run: run}, nil
+}
+
+// openHandoffConsumer updates the hand-off durable config names, keeping the start position it
+// was created with (JetStream refuses to change it), or creates it at the next hand-off. The
+// intake's epochs and checkpoints are its three durables' (OpenConsumers), and the hand-off
+// durable keeps none, so one JetStream lost starts again at the next hand-off: a hand-off
+// published while it was missing is not delivered to the loop, and the failure sweep gives up the
+// open failures it moved past.
+func openHandoffConsumer(ctx context.Context, stream jetstream.Stream, config jetstream.ConsumerConfig) (jetstream.Consumer, error) {
+	existing, err := stream.Consumer(ctx, config.Durable)
+	if errors.Is(err, jetstream.ErrConsumerNotFound) {
+		config.DeliverPolicy = jetstream.DeliverNewPolicy
+		return stream.CreateConsumer(ctx, config)
+	}
+	if err != nil {
+		return nil, err
+	}
+	created := existing.CachedInfo().Config
+	config.DeliverPolicy, config.OptStartSeq, config.OptStartTime = created.DeliverPolicy, created.OptStartSeq, created.OptStartTime
+	return stream.UpdateConsumer(ctx, config)
 }
 
 // Run hands every hand-off to handle until ctx ends (consumeHandoff), and beside it sweeps the

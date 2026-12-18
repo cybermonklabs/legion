@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -95,6 +96,17 @@ func (p *failingRecordPool) BeginTx(ctx context.Context, options pgx.TxOptions) 
 		return nil, err
 	}
 	return &failingRecordTx{Tx: tx, pool: p}, nil
+}
+
+// PG is the wrapped pool's typed layer, which the intake epochs' reads and writes open their
+// transactions through (typedPool). It refuses nothing: those transactions hold statements on
+// intake_epochs, and the one on intake_failures, a repair's read of its failure record, is not run
+// by the tests that refuse the record.
+func (p *failingRecordPool) PG() *pg.Pool {
+	if typed, ok := p.TxPool.(interface{ PG() *pg.Pool }); ok {
+		return typed.PG()
+	}
+	return nil
 }
 
 // refuses says whether sql is a statement p refuses now, and counts it when it is.

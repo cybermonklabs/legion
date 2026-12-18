@@ -230,12 +230,8 @@ func TestADispatchEnvelopeWhoseIDNamesNoDispatchEventIsDropped(t *testing.T) {
 	}
 }
 
-// A Dispatch fact already recorded is not read again: a second delivery of one stored event makes
-// no read and runs no handler, not even its ReadFact, and its line, its stream position and a
-// replay of it keep the bookkeeping of a duplicate. Another project's event and an event that
-// decodes to no fact make no read either. A recorded id is a duplicate on any subject: the same
-// event delivered again on another issue's subject makes no read, prepares and applies nothing,
-// and writes the duplicate line, naming that subject, and no not-stored line.
+// An already-recorded Dispatch fact is not read again and runs no handler. Its replay and
+// duplicate line still carry the bookkeeping, while the fact transaction writes no checkpoint.
 func TestADispatchEventAlreadyAppliedIsNotReadAgain(t *testing.T) {
 	t.Parallel()
 	t.Run("a second delivery of a stored event, and a replay of it", func(t *testing.T) {
@@ -251,8 +247,12 @@ func TestADispatchEventAlreadyAppliedIsNotReadAgain(t *testing.T) {
 		if lines := r.linesSaying(droppedDuplicateLine); len(lines) != 1 {
 			t.Errorf("%d lines say %q, want one, the second delivery's: %v", len(lines), droppedDuplicateLine, lines)
 		}
-		if seq := storedStreamSeq(t, r.raw, readBackConsumer); seq != 11 {
-			t.Errorf("the durable's recorded position is stream sequence %d, want 11, the second delivery's", seq)
+		var epochs int
+		if err := r.raw.QueryRow(context.Background(), `select count(*) from intake_epochs where consumer = $1`, readBackConsumer).Scan(&epochs); err != nil {
+			t.Fatalf("count intake epochs: %v", err)
+		}
+		if epochs != 0 {
+			t.Errorf("the fact transaction wrote %d consumer epochs, want none", epochs)
 		}
 		requireAsked(t, first, 1, 0, 0)
 		requireAsked(t, second, 1, 0, 0)

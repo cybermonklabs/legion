@@ -1145,6 +1145,9 @@ func (f DispatchResultChanged) namedIssue() (string, bool) { return f.Key, true 
 type DispatchConsumerPosition struct {
 	AckFloorStream int64
 	Idle           bool
+	Gap            bool
+	Epoch          int64
+	Generation     int64
 }
 
 func (DispatchConsumerPosition) namedIssue() (string, bool) { return "", false }
@@ -1156,7 +1159,7 @@ func (DispatchConsumerPosition) namedIssue() (string, bool) { return "", false }
 // messages that landed before a consumer created at DeliverNewPolicy existed, which it will never
 // be given.
 func (p DispatchConsumerPosition) Reached(target int64) bool {
-	return p.AckFloorStream >= target || p.Idle
+	return !p.Gap && (p.AckFloorStream >= target || p.Idle)
 }
 
 // IssueStatus is one issue as Dispatch shows it now: its key, the project that key names, its
@@ -4033,13 +4036,12 @@ func LookIDLine(id string) string {
 // event of an issue whose handlers run then takes the rows of the daemon's fenced status writes
 // below its sequence, and the asker of the write it is the event of (takeOwnWriteAsker); a view,
 // which no event wrote, takes nothing. A fact a durable consumer delivered (withStreamPosition)
-// records that consumer's stream position in the same transaction (recordStreamPosition), so a
-// consumer found missing is created at the last message it applied (openConsumer). A fact a replay
-// applies (withReplayClose) closes the give-up it was stored in, in the same transaction too, as
-// applied or, for a duplicate, as already applied (closeReplayed). A fact the boot's catch-up
-// applies with a Dispatch mark (WithDispatchMark) marks that event's Dispatch id in the same
-// transaction, after its own. The fact commits through store.Transact, so a fact whose commit's
-// reply is lost is reported by what the store says of it.
+// clears its open failure in the same transaction (clearOpenFailureIn). A fact a replay applies
+// (withReplayClose) closes the give-up it was stored in, in the same transaction too, as applied
+// or, for a duplicate, as already applied (closeReplayed). A fact the boot's catch-up applies with
+// a Dispatch mark (WithDispatchMark) marks that event's Dispatch id in the same transaction, after
+// its own. The fact commits through store.Transact, so a fact whose commit's reply is lost is
+// reported by what the store says of it.
 //
 // Facts apply one at a time. Handlers read and rewrite whole records, and admission's slots span
 // every tree, so two facts in flight together would each act on what the other is about to change;
@@ -4229,9 +4231,8 @@ func applyFactAttempt(ctx context.Context, pool store.TxPool, source, eventID st
 				return err
 			}
 		}
-		// A duplicate records its position too: it is acknowledged as applied, so its consumer is
-		// past it either way.
-		if err := recordStreamPosition(ctx, tx); err != nil {
+		// A duplicate clears its open failure in the same transaction as the duplicate decision.
+		if err := clearOpenFailureIn(ctx, tx); err != nil {
 			return err
 		}
 		if !factApplies(fact, firstSeen) {
@@ -4458,7 +4459,7 @@ var errFoundUnmarked = errors.New("the fact's id was found unmarked")
 // a delivered Dispatch fact already recorded is not read back (readDispatchFact). It takes the
 // pool's turn as ApplyFact does and, in one transaction under
 // the fact lock (SerializeFacts), finds the id marked (MarkProcessed answers it not first seen),
-// records the stream position ctx carries (recordStreamPosition) and closes the replay ctx carries
+// clears the open failure of the delivery ctx carries (clearOpenFailureIn) and closes the replay ctx carries
 // as already applied (closeReplayed). It answers whether it found the id marked. A committed
 // processed_events row goes away only inside the transaction of the fact that marked it
 // (ApplyFact, ForgetProcessed), so an id Applied read is still marked here; one found unmarked all
@@ -4487,7 +4488,7 @@ func recordDuplicate(ctx context.Context, pool store.TxPool, source, eventID str
 		if firstSeen {
 			return errFoundUnmarked
 		}
-		if err := recordStreamPosition(ctx, tx); err != nil {
+		if err := clearOpenFailureIn(ctx, tx); err != nil {
 			return err
 		}
 		return closeReplayed(ctx, tx, record.IntakeAlreadyApplied)
