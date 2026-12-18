@@ -3,6 +3,7 @@ package claudebridge
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
@@ -966,6 +967,43 @@ func TestAtAnUnjournaledStartAPersonsSendThatGivesItsTimeIsRefusedByTheRestoredR
 		r := relaunchedRig(t, append(refusedStart(), read), row, nil)
 		handedOver(t, r, send)
 	})
+}
+
+// The Send of that first start, refused by the first-start rule while the journal cannot record the
+// refusal: until the refusal is durable its line is not answered, so the Send is reported held
+// record_unsaved, which a person reads in place of its plugin's early acceptance. Once the journal
+// records again the refusal is durable, the hold ends, and the line is answered transcript_unread,
+// as with no outage. A bridge that reports no hold leaves the Send reading accepted with no held
+// line for as long as the journal cannot record.
+func TestASendTheFirstStartRuleRefusesWhileTheJournalCannotRecordIsHeldUntilTheRefusalIsDurable(t *testing.T) {
+	issued := time.Date(2026, 12, 15, 14, 27, 27, 816_000_000, time.UTC)
+	const words = "Upgrade row case K, Send S3: reply with URKS3."
+	const minted, agentUUID = "a46d4cc9-1f3e-4c2a-9b7d-5e6f708192a3", "a1111111-1111-4111-8111-111111111111"
+	held, files, clock := &fakeHeld{}, &journalFiles{}, &stopClock{}
+	r := heldRig(t, held, files, clock, nil, func(config string) {
+		writeRestored(t, filepath.Join(config, "projects", "project", sessionID+".jsonl"), mintedRow(t, minted, "", issued.Add(18*time.Second), textBlock(words)))
+	})
+	agent := r.dialInbox()
+	agent.writeLine(map[string]any{"id": "agent", "uuid": agentUUID, "content": sendScript})
+	agent.deliveryAnswer("agent", "", "")
+	r.stepEnds()
+	files.failSyncs(errors.New("the disk cannot sync"))
+	send, attempt := guardedSend(t, releasedCardMessage, releasedCardMessage, 1, words)
+	send["rehand_uuid"], send["published_at"] = true, issued.UTC().Truncate(time.Second).Format(time.RFC3339)
+	inbox := r.dialInbox()
+	inbox.writeLine(send)
+	r.reported(held, heldCall{method: "Attempt", attempt: attempt, reason: HeldRecordUnsaved})
+	inbox.noAnswer()
+	files.failSyncs(nil)
+	clock.raise(rereadDelay)
+	inbox.refusedAs(releasedCardMessage, codeTranscriptUnread)
+	if refusal := r.journalHolds(JournalWordsMatched, send["uuid"].(string)); refusal == nil || refusal.Row != minted {
+		t.Fatalf("the journal's refusal of the Send is %+v, want one naming row %s", refusal, minted)
+	}
+	r.reported(held, heldCall{method: "Attempt", attempt: attempt, reason: HeldNone})
+	if n := r.writes(send["uuid"].(string)); n != 0 {
+		t.Fatalf("Claude Code read the Send %d times, want never:\n%s", n, r.recorded())
+	}
 }
 
 // countX1Message and countX2Message are the Dispatch messages of two Sends of the same words, X1

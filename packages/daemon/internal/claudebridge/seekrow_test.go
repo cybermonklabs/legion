@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -301,6 +302,48 @@ func TestASendTakenOnItsRowWhileItsAnswerStallsIsSettledOnlyOnceItsRowIsSynced(t
 	provider.release()
 	r.stepEnds()
 	takenOnceOn(t, r, dispatchUUID, JournalEvidenceRow)
+}
+
+// A Send taken on its row while its model answer stalls, whose echo or result naming it alone then
+// comes while no sync covers that row, and whose row's sync then fails, is told taken: its
+// transcript_unread line carries the report row_unsaved, which its client posts as the taken
+// receipt in place of the cannot-tell reply, since that echo or result proves the take. The journal
+// holds that evidence's take after the row's, so a restart reads the same. A bridge that drops
+// what comes after a take by row tells the client nothing of the take.
+func TestAnEchoOrResultAfterATakeByRowProvesTheTakeWhoseRowsSyncFails(t *testing.T) {
+	for _, row := range []struct{ name, script, evidence string }{
+		{name: "its echo", script: stalledScript, evidence: JournalEvidenceEcho},
+		{name: "a result naming it alone", script: "script queued,started,init,model:hold,row,line:row-written,readmodel,assistant,completed,result:self:1", evidence: JournalEvidenceResult},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			clock := &stopClock{}
+			provider := newStalledProvider(t, eventMessageStart)
+			held := make(chan struct{})
+			syncs := sync.OnceFunc(func() { close(held) })
+			t.Cleanup(syncs)
+			r := seekRig(t, provider, clock, nil, func(cfg *Config) {
+				cfg.syncTranscript = func(file *os.File) error {
+					<-held
+					return failFileSyncs(file)
+				}
+			})
+			inbox := r.dialInbox()
+			inbox.writeLine(marked("send", dispatchUUID, row.script))
+			r.logged(notJSONLogged("row-written"))
+			clock.raise(rereadDelay)
+			takenByRowWithin(t, r, dispatchUUID, "the Send's take on its row, one read gap after its start")
+			provider.release()
+			r.stepEnds()
+			syncs()
+			if taken := r.unreadOnceSynced(inbox, "send"); taken == nil || !reflect.DeepEqual(*taken, takenReport{Reason: takenRowUnsaved}) {
+				t.Fatalf("the transcript_unread line of a take its %s proves carries the report %+v, want row_unsaved alone; the bridge logged:\n%s", row.evidence, taken, r.log)
+			}
+			takes := r.journalAll(JournalTake, dispatchUUID)
+			if len(takes) != 2 || takes[0].Evidence != JournalEvidenceRow || takes[1].Evidence != row.evidence {
+				t.Fatalf("the journal holds the takes %+v, want one on its row and then one on its %s", takes, row.evidence)
+			}
+		})
+	}
 }
 
 // An echo that comes within the read gap after the frame's start takes it as before, though its

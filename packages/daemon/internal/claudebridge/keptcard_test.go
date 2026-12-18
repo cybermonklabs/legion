@@ -296,6 +296,46 @@ func TestAKeptCardRefusedByTheFirstStartRuleIsHeldWhileItsRefusalWaits(t *testin
 	waiting.free()
 }
 
+// The kept card of that first start, refused by the first-start rule while the journal already
+// cannot record: S1 is held undecided_input, a Send the rule cannot tell taken or not, and stays so
+// once the refusal is durable, when the card is answered transcript_unread and S1's cannot-tell
+// reply goes out. A bridge that ends the outage's hold of a refusal by clearing whatever holds its
+// Send clears S1's hold there, and the person reads S1 delivered from its plugin's early acceptance.
+func TestAKeptCardRefusedByTheFirstStartRuleDuringAJournalOutageKeepsItsSendHeld(t *testing.T) {
+	held, files, clock := &fakeHeld{withdrawal: dispatchBody(keptCardWords)}, &journalFiles{}, &stopClock{}
+	r := heldRig(t, held, files, clock, nil, func(config string) {
+		writeRestored(t, filepath.Join(config, "projects", "project", sessionID+".jsonl"), keptRow)
+	})
+	agent := r.dialInbox()
+	agent.writeLine(map[string]any{"id": "agent", "uuid": "a1111111-1111-4111-8111-111111111111", "content": sendScript})
+	agent.deliveryAnswer("agent", "", "")
+	r.stepEnds()
+	files.failSyncs(errors.New("the disk cannot sync"))
+	unrecorded := r.dialInbox()
+	unrecorded.writeLine(InboxDelivery{ID: "agent-2", UUID: "a2222222-2222-4222-8222-222222222222", Content: sendScript, TakeReceipts: true})
+	if got, answered := unrecorded.answerWithin(10 * time.Second); !answered || got.ID != "agent-2" || got.Code != codeFrameUnrecorded {
+		t.Fatalf("the agent's message sent while the journal cannot record got %+v (answered %t), want %s; the bridge logged:\n%s", got, answered, codeFrameUnrecorded, r.log)
+	}
+	cards := r.dialInbox()
+	cards.writeLine(releasedCardLine(keptCardID, keptCardContent))
+	reported(r, held, keptCardMessage, HeldUndecidedInput)
+	cards.noAnswer()
+	files.failSyncs(nil)
+	clock.raise(rereadDelay)
+	cards.refusedAs(keptCardID, codeTranscriptUnread)
+	r.waitFor("the cannot-tell reply of S1", func() bool { return heldCallsOf(held, "CannotTellReply", keptCardMessage) > 0 })
+	r.stepEnds()
+	var last HeldReason
+	for _, c := range held.taken() {
+		if c.method == "Message" && c.message == keptCardMessage {
+			last = c.reason
+		}
+	}
+	if last != HeldUndecidedInput {
+		t.Fatalf("S1's last hold is %q, want %q, which nothing decided:\n%s", last, HeldUndecidedInput, heldCallsString(held.taken()))
+	}
+}
+
 // unreadKeptRig is keptRig with every read of the transcript failing, as a directory where a
 // transcript file goes makes it fail, until the test calls the function it answers.
 func unreadKeptRig(t *testing.T, rows string, held HeldReporter) (*rig, func()) {

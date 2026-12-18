@@ -304,13 +304,13 @@ func TestDispatchSendWithoutItsNativeUUIDStillArrivesAndOnlyItsExactEchoAcknowle
 		t.Fatal("an unwritten Send was suppressed by matching text")
 	}
 	bridge.taking, bridge.queue = bridge.queue, nil
-	bridge.echoed("another-native-turn")
+	bridge.echoed("another-native-turn", JournalEvidenceEcho)
 	select {
 	case <-answer:
 		t.Fatal("another UUID acknowledged this Send")
 	default:
 	}
-	bridge.echoed(dispatchUUID)
+	bridge.echoed(dispatchUUID, JournalEvidenceEcho)
 	select {
 	case got := <-answer:
 		t.Fatalf("the Send was answered %+v before its take was durable", got)
@@ -2281,7 +2281,8 @@ func sendAnswered(t *testing.T, r *rig, id, uuid, script string, unread bool) {
 // it read that row from, and of each directory from the transcript's up to the Claude
 // configuration directory, has covered the row: a power loss on a disk that survives then keeps
 // the row, though the rewrite dropped the take, and the restart answers the Send's redelivery
-// taken from the row and never hands the Send over again. The control, which fsyncs the
+// taken from the row and never hands the Send over again; the rewrite kept the ack of the Send's
+// settled line, so the redelivery gets no second one. The control, which fsyncs the
 // transcript's own directory alone, loses the entries above it, so the restart finds neither take
 // nor row and hands the Send over again. One failed fsync of the file is never tried again: the
 // take whose row lay in the file before it stays, its Send answered transcript_unread, and the
@@ -2348,7 +2349,15 @@ func TestATakeARewriteSettledSurvivesAPowerLoss(t *testing.T) {
 					writeRestored(t, filepath.Join(envValue(cfg.Env, "CLAUDE_CONFIG_DIR"), "projects", "project", sessionID+".jsonl"), string(data))
 				}
 			})
-			sendAnswered(t, again, "send", dispatchUUID, script, row.failDir > 0)
+			if failed {
+				sendAnswered(t, again, "send", dispatchUUID, script, row.failDir > 0)
+			} else {
+				inbox := again.dialInbox()
+				inbox.writeLine(marked("send", dispatchUUID, script))
+				again.takenAlone(inbox, "send")
+				again.quiet()
+				again.receiptsReading("after the redelivery").noAnswer()
+			}
 			if n := again.writes(dispatchUUID); n != 0 {
 				t.Fatalf("after the power loss the restart handed the Send over %d times: its take and its row were both lost", n)
 			}

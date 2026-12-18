@@ -2,10 +2,15 @@ package claudebridge
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"os"
 	"path/filepath"
+	"reflect"
+	"slices"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claudelaunch"
 )
@@ -208,5 +213,106 @@ func TestOnlyAConfirmedAckAfterTheNewestHandoverRetiresASettledLine(t *testing.T
 	sink.refuse(nil)
 	if err := j.Flush(); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// A redelivery of a Send whose settled line its client acknowledged, after a rewrite of the journal
+// dropped the Send's handover, take and owed mark, is answered taken from the ack the rewrite kept,
+// with no new take, owed mark or settled line: Envoy may bring the frame again long after the
+// rewrite, and a second settled line would settle the Send twice. A rewrite that drops the ack with
+// the rest of its attempt leaves the redelivery a second settled line.
+func TestARedeliveryAfterARewriteGetsNoSecondSettledLine(t *testing.T) {
+	r := startRigWith(t, readAhead, nil, func(cfg *Config) {
+		cfg.journalFile, cfg.rewriteEvery = (&journalFiles{}).open, 1
+	}, "-p", "--resume", sessionID)
+	line := marked("send", dispatchUUID, sendScript)
+	inbox := r.dialInbox()
+	inbox.writeLine(line)
+	r.stepEnds()
+	r.takenOnceSynced(inbox, "send")
+	later := r.dialInbox()
+	later.writeLine(marked("later", otherUUID, sendScript))
+	r.stepEnds()
+	r.takenOnceSynced(later, "later")
+	r.waitFor("a rewrite to drop the Send's handover and take", func() bool {
+		return r.journalHolds(JournalHandover, dispatchUUID) == nil && r.journalHolds(JournalTake, dispatchUUID) == nil
+	})
+	again := r.dialInbox()
+	again.writeLine(line)
+	r.takenAlone(again, "send")
+	r.quiet()
+	r.receiptsReading("after the redelivery").noAnswer()
+	for _, kind := range []JournalKind{JournalTake, JournalOwed} {
+		if records := r.journalAll(kind, dispatchUUID); len(records) != 0 {
+			t.Fatalf("the redelivery added %+v after the rewrite; the bridge logged:\n%s", records, r.log)
+		}
+	}
+	if n := r.writes(dispatchUUID); n != 1 {
+		t.Fatalf("the Send was written %d times, want once:\n%s", n, r.recorded())
+	}
+}
+
+// A rewrite keeps the settled ack of an attempt it otherwise drops while Envoy may still bring
+// that attempt's frame again, also where no read holds the attempt's row, as at a later start;
+// once Envoy can bring the frame no more, the ack goes too, also where it is all the journal holds
+// of its attempt and no read holds the row. Every record of an attempt the rewrite keeps stays, its
+// ack among them, however old.
+func TestARewriteKeepsASettledAckWhileEnvoyMayBringItsFrameAgain(t *testing.T) {
+	t.Parallel()
+	path := claudelaunch.JournalPath(t.TempDir(), "session")
+	now, past := time.Now().UTC(), time.Now().Add(-deliveryDuplicateWindow-keptRoleWindowMax-time.Minute).UTC()
+	settled := func(id string, at time.Time) []JournalRecord {
+		take := journalRow(JournalTake, id)
+		take.Evidence = JournalEvidenceRow
+		ack := journalRow(JournalAck, id)
+		ack.Of = JournalAckSettled
+		frame := journalFrame(id)
+		frame.At, take.At, ack.At = at, at, at
+		return []JournalRecord{frame, take, ack}
+	}
+	lone := journalRow(JournalAck, "lone")
+	lone.Of, lone.At = JournalAckSettled, past
+	var data []byte
+	for i, record := range slices.Concat(settled("live", now), settled("past", past), settled("open", past), []JournalRecord{lone}) {
+		record.Seq = uint64(i + 1)
+		line, err := json.Marshal(record)
+		if err != nil {
+			t.Fatal(err)
+		}
+		data = append(append(data, line...), '\n')
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	j := journalOpen(t, JournalOptions{Path: path})
+	kinds := func() map[string][]JournalKind {
+		kept := make(map[string][]JournalKind)
+		for _, r := range journalRead(t, path) {
+			if r.ID != "" {
+				kept[r.ID] = append(kept[r.ID], r.Kind)
+			}
+		}
+		return kept
+	}
+	want := map[string][]JournalKind{"live": {JournalAck}, "open": {JournalHandover, JournalTake, JournalAck}}
+	for _, rewrite := range []struct {
+		name  string
+		holds JournalHolds
+	}{
+		{name: "a rewrite whose read holds the rows of live and past", holds: func(a JournalAttempt) (bool, error) { return a.ID == "live" || a.ID == "past", nil }},
+		{name: "a rewrite whose read holds no row", holds: func(JournalAttempt) (bool, error) { return false, nil }},
+	} {
+		if err := j.Rewrite(rewrite.holds); err != nil {
+			t.Fatal(err)
+		}
+		if got := kinds(); !reflect.DeepEqual(got, want) {
+			t.Fatalf("%s kept %v, want %v", rewrite.name, got, want)
+		}
+		if !j.settledAcked(JournalAttempt{ID: "live", UUID: "attempt-live"}) {
+			t.Fatalf("after %s the kept ack does not answer settledAcked", rewrite.name)
+		}
 	}
 }

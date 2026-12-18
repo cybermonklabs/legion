@@ -112,6 +112,7 @@ go_test(
         "//packages/contracts:files_schemas_dispatch_openapiany_all",  # keep
         "//packages/contracts:fixtures/claude-mid-turn-message.json",  # keep
         "//packages/contracts:fixtures/comparable-lines.json",  # keep
+        "//packages/contracts:fixtures/handled-send-replies.json",  # keep
         "//packages/envoy/internal/contracts:generated.go",  # keep
     ],
     deadline = 900,  # keep

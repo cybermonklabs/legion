@@ -65,14 +65,16 @@ package claudebridge
 // undecided record marks stays even once settled: while no take or refused record has answered the
 // mark, and while a settled or refused line it owes (Receipts) has no later ack. The mark may come
 // before or after its take. A delivery that no record marks retires on the transcript's evidence
-// alone. A rewrite asks the predicate about every delivery, drops nothing where it fails, and does
-// not run while the store has not confirmed a batch. A rewrite syncs the kept lines to a temporary
-// file, replaces the store's lines with exactly those lines, renames the file, then syncs its
-// directory. A store replace that fails drops nothing from the local file. A crash after the
-// store's replace but before the rename leaves the file whole, and the next open joins both copies
-// by seq before it rewrites either. Until a sync of the directory succeeds after the rename, a
-// power loss may undo the rename, and with it any record appended to the renamed file. Where that
-// sync fails, OpenJournal and Rewrite return its error, and the journal logs it
+// alone. The ack of a settled line outlives the rest of its settled delivery for as long as Envoy
+// may bring the delivery's frame again, so a redelivery after the rewrite owes no second settled
+// line (Journal.settledAcked). A rewrite asks the predicate about every delivery, drops nothing
+// where it fails, and does not run while the store has not confirmed a batch. A rewrite syncs the
+// kept lines to a temporary file, replaces the store's lines with exactly those lines, renames the
+// file, then syncs its directory. A store replace that fails drops nothing from the local file. A
+// crash after the store's replace but before the rename leaves the file whole, and the next open
+// joins both copies by seq before it rewrites either. Until a sync of the directory succeeds after
+// the rename, a power loss may undo the rename, and with it any record appended to the renamed
+// file. Where that sync fails, OpenJournal and Rewrite return its error, and the journal logs it
 // (JournalOptions.Log) for a rewrite of its own, which no caller waits on; each later Append syncs
 // the directory first and returns ErrJournalNotWritten, writing nothing, while that sync fails.
 
@@ -861,7 +863,10 @@ func receiptsOwed(entries []journalEntry) (owed map[JournalReceipt]JournalRecord
 // or a withdrawn record that is
 // not provisional names its message, and no receipt answer it owes waits (receiptsOwed); the
 // withdrawn and released records themselves stay, and so do the refused records of an attempt
-// that only a not-taken decision settles, which keep its give-up count. A provisional withdrawal
+// that only a not-taken decision settles, which keep its give-up count, and the settled ack of an
+// attempt while Envoy may still bring its frame again (redeliverable), which answers a redelivery
+// taken with no second settled line (Journal.settledAcked); an ack that is all a journal holds of
+// its attempt, as after such a rewrite, goes once that is past. A provisional withdrawal
 // settles nothing: its stop may yet give the line back (JournalReleased), which then needs its
 // held and handover records, and a stop that made it confirms it. Of the response records, each
 // unsettled handover keeps the first model answer's one of the capture it names after it, which
@@ -888,6 +893,7 @@ func keptJournal(entries []journalEntry, holds JournalHolds) ([]journalEntry, []
 	}
 	_, waiting := receiptsOwed(entries)
 	decided, notTaken := make(map[JournalAttempt]bool), make(map[JournalAttempt]bool)
+	beyondAcks := make(map[JournalAttempt]bool)
 	message := make(map[JournalAttempt]string)
 	withdrawn := make(map[string]bool)
 	var order []JournalAttempt
@@ -898,6 +904,7 @@ func keptJournal(entries []journalEntry, holds JournalHolds) ([]journalEntry, []
 				decided[a] = false
 				order = append(order, a)
 			}
+			beyondAcks[a] = beyondAcks[a] || r.Kind != JournalAck
 		}
 		a := JournalAttempt{ID: r.ID, UUID: r.UUID}
 		switch r.Kind {
@@ -1026,6 +1033,10 @@ func keptJournal(entries []journalEntry, holds JournalHolds) ([]journalEntry, []
 			if a := (JournalAttempt{ID: r.ID, UUID: r.UUID}); countKept[a] || !settled[a] {
 				kept = append(kept, entry)
 			}
+		case JournalAck:
+			if a := (JournalAttempt{ID: r.ID, UUID: r.UUID}); r.Of == JournalAckSettled && redeliverable(r.At) || beyondAcks[a] && !settled[a] {
+				kept = append(kept, entry)
+			}
 		default:
 			if slices.ContainsFunc(r.attempts(), func(a JournalAttempt) bool { return !settled[a] }) {
 				kept = append(kept, entry)
@@ -1058,10 +1069,16 @@ func liveDropped(dropped []JournalDropped) []JournalDropped {
 }
 
 // droppedLive is whether Envoy may still store a copy of the frame of d, a hand-over a rewrite
-// dropped, for a relay to bring again: its stream keeps a frame deliveryDuplicateWindow, and its
-// kept lane stores a role message's copy up to keptRoleWindowMax after the frame.
+// dropped, for a relay to bring again (redeliverable).
 func droppedLive(d JournalDropped) bool {
-	return time.Since(d.At) <= deliveryDuplicateWindow+keptRoleWindowMax
+	return redeliverable(d.At)
+}
+
+// redeliverable is whether Envoy may still bring again a frame handed over, or answered, at at: its
+// stream keeps a frame deliveryDuplicateWindow, and its kept lane stores a role message's copy up
+// to keptRoleWindowMax after the frame.
+func redeliverable(at time.Time) bool {
+	return time.Since(at) <= deliveryDuplicateWindow+keptRoleWindowMax
 }
 
 // keptRoleWindowMax is the longest Envoy keeps a role message on a kept lane before it stores the

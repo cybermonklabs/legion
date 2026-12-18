@@ -21,14 +21,13 @@
 //
 // Whether the round's wait for no running turn keeps a Send from being in flight at the
 // replacement: before the bound it does. A turn that runs holds the replacement (readReplacement's
-// waitsForTurn, podupdate.go:1523-1525), and the last word the runtime asks one statement before it
-// suspends the pod (sandbox/drift.go:719-724) refuses a turn that runs or one that started after
-// the workspace read (replacementDue, podupdate.go:2558-2567). Two windows are left. At the bound,
-// the round no longer waits for a turn (roundEnd.holding, podupdate.go:1339-1344), and a turn that
-// started before the read runs on into the replacement (podupdate.go:2501-2505). And after the last
-// word, whatever the bound, a Send that reaches the pod between the suspension's write and the old
-// bridge's SIGTERM to Claude Code (claudebridge/bridge.go at f050e034: end, SIGKILL after Grace,
-// 3 s) meets a pod that is going, which no reading of the round can see. The driver stages both:
+// waitsForTurn), and the last word the runtime asks one statement before it suspends the pod
+// (replacementDue) refuses a turn that runs or one that started after the workspace read. Two
+// windows are left. At the bound, the round no longer waits for a turn (roundEnd.holding), and a
+// turn that started before the read runs on into the replacement. And after the last word,
+// whatever the bound, a Send that reaches the pod between the suspension's write and the old
+// bridge's SIGTERM to Claude Code, which that bridge follows with SIGKILL 3 s later, meets a pod
+// that is going, which no reading of the round can see. The driver stages both:
 //   - A0, an anchor before the upgrade, and A1, an anchor after the resume;
 //   - S1, sent 45 s before the bound, starts the turn the bound steps over: its answer is held;
 //   - S3, sent 25 s before the bound while S1's answer is held, queues in the old bridge; S1's

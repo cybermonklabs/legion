@@ -747,8 +747,9 @@ func (b *bridge) seeking() bool {
 // takeSought takes the open step's frame that waits for its row (seeking) where the reads of the
 // transcript have found that row or a fold of it, by its UUID alone, as a read after its step would
 // (transcriptEvidence): its take is durable before any answer, and a person's Send whose client
-// takes receipts is answered taken only once a sync covers that row (answerTaken). Its echo, which
-// still comes, then decides nothing more (echoed).
+// takes receipts is answered taken only once a sync covers that row (answerTaken). Its echo, or a
+// result naming it alone, which still comes, then decides nothing more, though it proves the take
+// apart from the row (echoed, provesRowTake).
 func (b *bridge) takeSought() {
 	if !b.seeking() {
 		return
@@ -760,6 +761,29 @@ func (b *bridge) takeSought() {
 	b.input.rowTaken = b.taking[slices.IndexFunc(b.taking, func(d delivery) bool { return d.uuid == uuid })]
 	b.log.Printf("Envoy frame %s is in the native transcript while its step is open, so Claude Code took it", uuid)
 	b.decideTaken(uuid, JournalEvidenceRow)
+}
+
+// provesRowTake journals evidence, the echo of d or a result naming d alone, which came after its
+// row took d (takeSought), as a take record of its own: where no sync can cover that row, the echo
+// or result still proves the take, so d's transcript_unread answer and line carry the report of the
+// take (takenOf), at this start and after a restart. Only the client of a person's Send that takes
+// receipts reads that report. Once a sync covers the row nothing reads the evidence, and a take
+// record after the ack of the take's settled line would owe that line again (receiptsOwed).
+func (b *bridge) provesRowTake(d delivery, evidence string) {
+	if !d.receipts || d.message == "" {
+		return
+	}
+	if synced, _, _ := b.rows.rowSync(b.rowOf(JournalAttempt{ID: d.id, UUID: d.uuid})); synced {
+		return
+	}
+	b.record(&journalOp{records: []JournalRecord{b.takeRecord(d, evidence)}, durable: func() {}, unwritable: keepTrying})
+}
+
+// takeRecord is the take record of d on evidence (JournalTake), naming the row its take rests on
+// where that is not its own (takeRows).
+func (b *bridge) takeRecord(d delivery, evidence string) JournalRecord {
+	return JournalRecord{Kind: JournalTake, ID: d.id, UUID: d.uuid, Evidence: evidence, RowFound: evidence == JournalEvidenceRow,
+		Row: b.takeRows[JournalAttempt{ID: d.id, UUID: d.uuid}]}
 }
 
 // holdUndecided keeps d, a delivery of an undecided frame, owned, records its undecided mark, and
@@ -968,8 +992,7 @@ func (b *bridge) answerTaken(d delivery, evidence string) {
 			}
 		}
 	}
-	op := &journalOp{records: []JournalRecord{{Kind: JournalTake, ID: d.id, UUID: d.uuid, Evidence: evidence, RowFound: evidence == JournalEvidenceRow,
-		Row: b.takeRows[a]}}}
+	op := &journalOp{records: []JournalRecord{b.takeRecord(d, evidence)}}
 	op.durable = func() {
 		others := b.answering[a]
 		if answering {

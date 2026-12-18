@@ -118,6 +118,7 @@ filegroup(
         "fixtures/claude-mid-turn-message.json",
         "fixtures/command-reply-outcomes.json",
         "fixtures/envelope-without-role.json",
+        "fixtures/handled-send-replies.json",
         "fixtures/session-grant.json",
     ],
     visibility = ["//packages/claude-envoy:__pkg__"],
@@ -833,10 +834,14 @@ exports_files(
     visibility = ["//packages/envoy/internal/dispatch/sessionanswers:__pkg__"],
 )
 
-# The reply route's copy of the moved-Send reply, which replaces nothing but that reply, is held to
-# the text the plugins post.
+# The reply route's copy of the moved-Send reply, which replaces nothing but that reply, and the
+# bridge's copies of the reply texts and of the unreached rule, are held to the text the plugins
+# post.
 # keep
 exports_files(
     ["fixtures/handled-send-replies.json"],
-    visibility = ["//packages/envoy/internal/dispatch/api:__pkg__"],
+    visibility = [
+        "//packages/daemon/internal/claudebridge:__pkg__",
+        "//packages/envoy/internal/dispatch/api:__pkg__",
+    ],
 )

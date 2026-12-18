@@ -842,8 +842,23 @@ func TestJournalDirectOkTakeRetiresDeferredTakeSurvivesUntilAck(t *testing.T) {
 	if err := j.Rewrite(opts.Holds); err != nil {
 		t.Fatal(err)
 	}
-	if got := j.Records(); len(j.Receipts()) != 0 || len(got) != 2 || got[0].ID != "pending" || got[1].Kind != JournalUndecided {
-		t.Fatalf("acks released the wrong records, or a marker with no result yet was retired: %+v", got)
+	// A settled ack stays while Envoy may bring its frame again, so a redelivery owes no second
+	// settled line; every other record of an acknowledged delivery goes.
+	settledAcks := func(records []JournalRecord) (acked []string, rest []JournalRecord) {
+		for _, r := range records {
+			if r.Kind == JournalAck && r.Of == JournalAckSettled {
+				acked = append(acked, r.ID)
+				continue
+			}
+			if r.Kind != JournalCheckpoint {
+				rest = append(rest, r)
+			}
+		}
+		return acked, rest
+	}
+	if acked, got := settledAcks(j.Records()); len(j.Receipts()) != 0 || len(got) != 2 || got[0].ID != "pending" || got[1].Kind != JournalUndecided ||
+		!slices.Equal(acked, []string{"deferred", "late-marker"}) {
+		t.Fatalf("acks released the wrong records, or a marker with no result yet was retired: %+v", j.Records())
 	}
 	journalAppend(t, j, journalRow(JournalTake, "pending"))
 	if got := j.Receipts(); len(got) != 1 || got[0].Attempt.ID != "pending" || got[0].Of != JournalAckSettled {
@@ -853,8 +868,9 @@ func TestJournalDirectOkTakeRetiresDeferredTakeSurvivesUntilAck(t *testing.T) {
 	if err := j.Rewrite(opts.Holds); err != nil {
 		t.Fatal(err)
 	}
-	if len(j.Receipts()) != 0 || len(j.Records()) != 0 || !journalOnlyCheckpoint(journalRead(t, opts.Path)) {
-		t.Fatalf("durable acks did not release every marked delivery: %+v", j.Records())
+	acked, rest := settledAcks(journalRead(t, opts.Path))
+	if len(j.Receipts()) != 0 || len(rest) != 0 || !slices.Equal(acked, []string{"deferred", "late-marker", "pending"}) {
+		t.Fatalf("durable acks did not release every marked delivery but its settled ack: %+v", j.Records())
 	}
 }
 
@@ -942,8 +958,8 @@ func TestJournalReceiptRequiresStoreDurabilityForTakeAndAck(t *testing.T) {
 	if err := j.Rewrite(func(JournalAttempt) (bool, error) { return true, nil }); err != nil {
 		t.Fatal(err)
 	}
-	if got := j.Records(); len(got) != 0 {
-		t.Fatalf("durable ack did not release settled records: %+v", got)
+	if got := j.Records(); len(got) != 1 || got[0].Kind != JournalAck || got[0].Of != JournalAckSettled {
+		t.Fatalf("durable ack did not release the settled records but itself, which answers a redelivery: %+v", got)
 	}
 }
 

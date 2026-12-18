@@ -1707,7 +1707,7 @@ func (b *bridge) fromClaude(line []byte) {
 			b.log.Printf("Claude Code echoed %s with no started state since the bridge wrote it, as it answers a line whose UUID it already read: the echo takes nothing", uuid)
 			break
 		}
-		b.echoed(uuid)
+		b.echoed(uuid, JournalEvidenceEcho)
 	case "system":
 		if head.Subtype == "init" {
 			b.systemInit(head.Model, b.lineUUIDs(decoded[[]string](head.UserMessageUUIDs)))
@@ -2020,13 +2020,15 @@ func (b *bridge) assistant(message json.RawMessage, subagent bool) {
 }
 
 // echoed answers with nil the delivery whose native UUID an echo carries or a result takes
-// (resultLine.takes): its own UUID, or, for a delivery with none of its own, the fresh one its step
-// wrote it under (sendNext). Identity survives hook text rewrites. The bridge's own user messages
-// (the daemon's prompt, the seed) are no delivery sent, so their echoes answer none; the echo of
-// the step's input marks it started and taken (nativeStep). A delivery taken while a stop is
-// pending gets the recovery record of its row once the next result is read (takenDuringStop), and
-// so does one its row took while its step was open (takeSought) whose echo comes while one is.
-func (b *bridge) echoed(uuid string) {
+// (resultLine.takes), evidence saying which: its own UUID, or, for a delivery with none of its own,
+// the fresh one its step wrote it under (sendNext). Identity survives hook text rewrites. The
+// bridge's own user messages (the daemon's prompt, the seed) are no delivery sent, so their echoes
+// answer none; the echo of the step's input marks it started and taken (nativeStep). A delivery
+// taken while a stop is pending gets the recovery record of its row once the next result is read
+// (takenDuringStop), and so does one its row took while its step was open (takeSought) whose echo
+// comes while one is; that echo or result is evidence of its take apart from its row
+// (provesRowTake).
+func (b *bridge) echoed(uuid, evidence string) {
 	if uuid == "" {
 		return
 	}
@@ -2036,13 +2038,14 @@ func (b *bridge) echoed(uuid string) {
 	for _, ds := range [][]delivery{b.taking, b.unechoed, b.pending, b.undecided} {
 		if i := slices.IndexFunc(ds, func(d delivery) bool { return d.uuid == uuid }); i >= 0 {
 			b.takenDuringStop(ds[i])
-			b.decideTaken(uuid, JournalEvidenceEcho)
+			b.decideTaken(uuid, evidence)
 			return
 		}
 	}
 	if d := b.input.rowTaken; d.uuid == uuid {
 		b.input.rowTaken = delivery{}
 		b.takenDuringStop(d)
+		b.provesRowTake(d, evidence)
 		return
 	}
 	for i, d := range b.taking {
@@ -2162,7 +2165,7 @@ func (b *bridge) result(res resultLine) (another bool) {
 		return true
 	}
 	if res.takes(b.input.uuid) {
-		b.echoed(b.input.uuid)
+		b.echoed(b.input.uuid, JournalEvidenceResult)
 	}
 	b.finishStep(res, false, reads)
 	return false

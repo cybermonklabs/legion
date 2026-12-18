@@ -937,20 +937,37 @@ const wordsMatchedReason = "a row of the restored transcript that no record link
 // (bridge.matched). Where d is the own line of an older plugin's Send, or the line such a plugin's
 // card stands for (legacyOwnLine), which posts nothing to Dispatch for a refused line, the record
 // names the Send's message, and the bridge posts that Send's cannot-tell reply (replyCannotTell).
+// While the journal cannot record the refusal, d's line waits unanswered, so d, where nothing holds
+// it yet, is reported held record_unsaved until the record is durable, as a frame the journal
+// cannot record is (holdUnrecorded); the undecided_input hold of the Send of a card the rule
+// refuses (decidedByRestoredBody) outlasts the record.
 func (b *bridge) refuseByWords(d delivery, row string) {
 	b.log.Printf("Envoy delivery %s is not written: row %s of the restored transcript holds its message's words, and no record links that row to a line, so whether Claude Code took it cannot be told", d.id, row)
 	record := JournalRecord{Kind: JournalWordsMatched, ID: d.id, UUID: d.uuid, LegacyUUID: d.legacy, Row: row, Reason: wordsMatchedReason}
 	if legacyOwnLine(d) {
 		record.DispatchMessageID = d.message
 	}
-	b.record(&journalOp{records: []JournalRecord{record}, unwritable: keepTrying, durable: func() {
-		b.keepMatched(d.uuid, d.legacy, wordsMatchedReason)
-		b.refuseMatched(d, wordsMatchedReason)
-		b.settleWaiting(d.uuid, func(w delivery) { b.refuseMatched(w, wordsMatchedReason) })
-		if record.DispatchMessageID != "" {
-			b.replyCannotTell(record.DispatchMessageID)
-		}
-	}})
+	key := JournalAttempt{ID: d.id, UUID: d.uuid}
+	unsaved := false
+	b.record(&journalOp{records: []JournalRecord{record},
+		unwritable: func(error) bool {
+			if _, held := b.heldSends[key]; !held {
+				unsaved = true
+				b.hold(d, HeldRecordUnsaved)
+			}
+			return true
+		},
+		durable: func() {
+			if unsaved && b.heldSends[key].reason != HeldUndecidedInput {
+				b.dropHold(d)
+			}
+			b.keepMatched(d.uuid, d.legacy, wordsMatchedReason)
+			b.refuseMatched(d, wordsMatchedReason)
+			b.settleWaiting(d.uuid, func(w delivery) { b.refuseMatched(w, wordsMatchedReason) })
+			if record.DispatchMessageID != "" {
+				b.replyCannotTell(record.DispatchMessageID)
+			}
+		}})
 }
 
 // legacyOwnLine is whether d is the line of a person's Send that an older plugin's own line, or
