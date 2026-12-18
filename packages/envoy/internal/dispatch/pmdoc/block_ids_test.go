@@ -15,7 +15,7 @@ func TestEnsureBlockIDsStampsMissingBlocksInPreorder(t *testing.T) {
 	installCounterBlockIDs(t)
 	tree := &Node{Type: "doc", Children: []*Node{
 		{Type: "heading", Children: []*Node{{Type: "text", Text: "Title"}}},
-		{Type: "paragraph", Attrs: Attrs{"blockId": "kept"}, Children: []*Node{{Type: "text", Text: "Body"}}},
+		{Type: "paragraph", Attrs: Attrs{BlockID: Some("kept")}, Children: []*Node{{Type: "text", Text: "Body"}}},
 		{Type: "hr"},
 	}}
 
@@ -31,9 +31,9 @@ func TestEnsureBlockIDsStampsMissingBlocksInPreorder(t *testing.T) {
 func TestEnsureBlockIDsRemintsDuplicateAfterFirstOccurrence(t *testing.T) {
 	installCounterBlockIDs(t)
 	tree := &Node{Type: "doc", Children: []*Node{
-		{Type: "paragraph", Attrs: Attrs{"blockId": "same"}},
-		{Type: "paragraph", Attrs: Attrs{"blockId": "same"}},
-		{Type: "paragraph", Attrs: Attrs{"blockId": "other"}},
+		{Type: "paragraph", Attrs: Attrs{BlockID: Some("same")}},
+		{Type: "paragraph", Attrs: Attrs{BlockID: Some("same")}},
+		{Type: "paragraph", Attrs: Attrs{BlockID: Some("other")}},
 	}}
 
 	changed := EnsureBlockIDs(tree)
@@ -56,7 +56,7 @@ func TestBlockIDForRangeUsesTheLowestContainingBlock(t *testing.T) {
 		{
 			name: "within one block",
 			tree: &Node{Type: "doc", Children: []*Node{{
-				Type: "paragraph", Attrs: Attrs{BlockIDAttr: "paragraph"},
+				Type: "paragraph", Attrs: Attrs{BlockID: Some("paragraph")},
 				Children: []*Node{{Type: "text", Text: "Anchored text"}},
 			}}},
 			r:    Range{From: 1, To: 9},
@@ -65,10 +65,10 @@ func TestBlockIDForRangeUsesTheLowestContainingBlock(t *testing.T) {
 		{
 			name: "siblings under one list item",
 			tree: &Node{Type: "doc", Children: []*Node{{
-				Type: "bullet_list", Attrs: Attrs{BlockIDAttr: "list"}, Children: []*Node{{
-					Type: "list_item", Attrs: Attrs{BlockIDAttr: "item"}, Children: []*Node{
-						{Type: "paragraph", Attrs: Attrs{BlockIDAttr: "first"}, Children: []*Node{{Type: "text", Text: "One"}}},
-						{Type: "paragraph", Attrs: Attrs{BlockIDAttr: "second"}, Children: []*Node{{Type: "text", Text: "Two"}}},
+				Type: "bullet_list", Attrs: Attrs{BlockID: Some("list")}, Children: []*Node{{
+					Type: "list_item", Attrs: Attrs{BlockID: Some("item")}, Children: []*Node{
+						{Type: "paragraph", Attrs: Attrs{BlockID: Some("first")}, Children: []*Node{{Type: "text", Text: "One"}}},
+						{Type: "paragraph", Attrs: Attrs{BlockID: Some("second")}, Children: []*Node{{Type: "text", Text: "Two"}}},
 					},
 				}},
 			}}},
@@ -78,8 +78,8 @@ func TestBlockIDForRangeUsesTheLowestContainingBlock(t *testing.T) {
 		{
 			name: "siblings under document root",
 			tree: &Node{Type: "doc", Children: []*Node{
-				{Type: "paragraph", Attrs: Attrs{BlockIDAttr: "first"}, Children: []*Node{{Type: "text", Text: "One"}}},
-				{Type: "paragraph", Attrs: Attrs{BlockIDAttr: "second"}, Children: []*Node{{Type: "text", Text: "Two"}}},
+				{Type: "paragraph", Attrs: Attrs{BlockID: Some("first")}, Children: []*Node{{Type: "text", Text: "One"}}},
+				{Type: "paragraph", Attrs: Attrs{BlockID: Some("second")}, Children: []*Node{{Type: "text", Text: "Two"}}},
 			}},
 			r:    Range{From: 1, To: 9},
 			want: "",
@@ -103,7 +103,7 @@ func TestBlockIDForRangeUsesTheLowestContainingBlock(t *testing.T) {
 func markedText(text string, ids ...string) *Node {
 	node := &Node{Type: "text", Text: text}
 	for _, id := range ids {
-		node.Marks = append(node.Marks, Mark{Type: "proofComment", Attrs: Attrs{"id": id}})
+		node.Marks = append(node.Marks, Mark{Type: "proofComment", Attrs: decodeMarkAttrs("proofComment", map[string]any{"id": id}, false)})
 	}
 	return node
 }
@@ -117,12 +117,12 @@ func TestABatchOfRangesGetsTheBlockIDsEachRangeGetsAlone(t *testing.T) {
 	// repairs it; the list item carries an id its paragraphs do not; the last paragraph carries
 	// none, as a peer's new paragraph does until the settlement stamps it.
 	tree := &Node{Type: "doc", Children: []*Node{
-		{Type: "paragraph", Attrs: Attrs{BlockIDAttr: "b"}, Children: []*Node{markedText("Alpha", "alpha", "across")}},
-		{Type: "paragraph", Attrs: Attrs{BlockIDAttr: "b"}, Children: []*Node{markedText("Beta", "beta", "across")}},
-		{Type: "bullet_list", Attrs: Attrs{BlockIDAttr: "list"}, Children: []*Node{{
-			Type: "list_item", Attrs: Attrs{BlockIDAttr: "item"}, Children: []*Node{
+		{Type: "paragraph", Attrs: Attrs{BlockID: Some("b")}, Children: []*Node{markedText("Alpha", "alpha", "across")}},
+		{Type: "paragraph", Attrs: Attrs{BlockID: Some("b")}, Children: []*Node{markedText("Beta", "beta", "across")}},
+		{Type: "bullet_list", Attrs: Attrs{BlockID: Some("list")}, Children: []*Node{{
+			Type: "list_item", Attrs: Attrs{BlockID: Some("item")}, Children: []*Node{
 				{Type: "paragraph", Children: []*Node{markedText("Gamma", "gamma", "nested")}},
-				{Type: "paragraph", Attrs: Attrs{BlockIDAttr: "delta"}, Children: []*Node{markedText("Delta", "nested")}},
+				{Type: "paragraph", Attrs: Attrs{BlockID: Some("delta")}, Children: []*Node{markedText("Delta", "nested")}},
 			},
 		}}},
 		{Type: "paragraph", Children: []*Node{markedText("Epsilon", "epsilon")}},
@@ -284,7 +284,7 @@ func blockIDs(tree *Node) []string {
 	var ids []string
 	walk(tree, func(node *Node, _ []int, _, _ int) bool {
 		if node.Type != "doc" && !isInlineNodeType(node.Type) {
-			ids = append(ids, node.Attrs["blockId"].(string))
+			ids = append(ids, node.ID())
 		}
 		return true
 	})
@@ -347,7 +347,7 @@ func TestRepeatedBlockIDJudgesOnlyWhatTheWriteAdds(t *testing.T) {
 		}
 		for index, id := range ids {
 			if id != "" {
-				tree.Children[index].Attrs[BlockIDAttr] = id
+				tree.Children[index].Attrs.BlockID = Some(id)
 			}
 		}
 		return tree
@@ -419,7 +419,7 @@ func TestParseWrittenAsReplacementMakesNoRefusalALiveDocumentRelaxes(t *testing.
 	if err != nil {
 		t.Fatalf("parse the live document: %v", err)
 	}
-	repeated.Children[1].Attrs[BlockIDAttr] = "note"
+	repeated.Children[1].Attrs.BlockID = Some("note")
 	held, err := Parse(future)
 	if err != nil {
 		t.Fatalf("parse the live document: %v", err)

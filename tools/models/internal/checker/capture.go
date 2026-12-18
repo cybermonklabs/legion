@@ -21,8 +21,8 @@ type Output struct {
 	Text, Stderr, Problem string
 	Code                  int
 	Elapsed               *time.Duration
-	Started               time.Time     // When the process started; zero when it never did.
-	Timeout               time.Duration // The command's own timeout, when that timeout stopped it.
+	Started               time.Time
+	Timeout               time.Duration
 	// The process's user and system CPU time, with that of each child it waited for (wait4's
 	// rusage); nil when it never started or the wait for it failed. A descendant the process did
 	// not wait for, as one a timeout's kill of the group ends, is not in it.
@@ -43,7 +43,7 @@ type Command struct {
 	Args    []string
 	Dir     string
 	Env     Env
-	Timeout time.Duration // zero uses Timeout
+	Timeout time.Duration
 	// Deadline, when set, stops the command then, in place of Timeout after its start: the end of a
 	// bound that began before the command did. Timeout is then that bound, which a stopped command
 	// reports; a command whose deadline has passed does not start.

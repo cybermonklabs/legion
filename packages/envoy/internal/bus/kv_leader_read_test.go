@@ -99,7 +99,7 @@ func TestTheLeaderReadSendsTheStreamMessageGetWhereGetSendsTheDirectGet(t *testi
 	if err != nil {
 		t.Fatalf("subscribe to the stream message gets: %v", err)
 	}
-	if err := watcher.Conn.Flush(); err != nil {
+	if err := watcher.Conn.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the subscriptions: %v", err)
 	}
 
@@ -196,6 +196,54 @@ func TestTheLeaderReadAnswersAKeyAsGetDoes(t *testing.T) {
 	}
 	if getErr == nil || leaderErr == nil || leaderErr.Error() != getErr.Error() {
 		t.Errorf("GetFromLeader(ses:bad) = %v, want the refusal Get answers, %v", leaderErr, getErr)
+	}
+}
+
+// The leader-answered latest read answers what GetLatest answers, from the stream's leader: a key
+// the bucket holds answers its value and revision, a key whose newest message is a delete or a
+// purge marker answers nats.ErrKeyNotFound with that marker's revision, the revision a write that
+// lands only over it is conditioned on, and a key that never held an entry answers revision 0.
+// Control: with the marker read as no entry at all, as GetFromLeader reports it, the deleted and
+// purged keys answer revision 0 and the row fails.
+func TestTheLeaderLatestReadAnswersAKeyAsGetLatestDoes(t *testing.T) {
+	t.Parallel()
+	const bucket = "kv_leader_latest"
+	_, kv := leaderReadBucket(t, bucket)
+	ctx := testwait.Context(t)
+
+	if _, err := kv.Put("ses_live", []byte("live")); err != nil {
+		t.Fatalf("put ses_live: %v", err)
+	}
+	if _, err := kv.Put("ses_deleted", []byte("gone")); err != nil {
+		t.Fatalf("put ses_deleted: %v", err)
+	}
+	if err := kv.Delete("ses_deleted"); err != nil {
+		t.Fatalf("delete ses_deleted: %v", err)
+	}
+	if _, err := kv.Put("ses_purged", []byte("gone")); err != nil {
+		t.Fatalf("put ses_purged: %v", err)
+	}
+	if err := kv.Purge("ses_purged"); err != nil {
+		t.Fatalf("purge ses_purged: %v", err)
+	}
+	for _, key := range []string{"ses_live", "ses_deleted", "ses_purged", "ses_missing"} {
+		want, wantErr := kv.GetLatest(key)
+		got, err := kv.GetLatestFromLeader(ctx, key)
+		if (err != nil && !errors.Is(err, nats.ErrKeyNotFound)) || (wantErr != nil && !errors.Is(wantErr, nats.ErrKeyNotFound)) {
+			t.Fatalf("GetLatestFromLeader(%s) = %v, GetLatest = %v; want both to answer", key, err, wantErr)
+		}
+		if errors.Is(err, nats.ErrKeyNotFound) != errors.Is(wantErr, nats.ErrKeyNotFound) || got.Revision != want.Revision {
+			t.Errorf("GetLatestFromLeader(%s) = revision %d, %v; want GetLatest's revision %d, %v", key, got.Revision, err, want.Revision, wantErr)
+		}
+		if (got.Entry == nil) != (want.Entry == nil) || (got.Entry != nil && string(got.Entry.Value()) != string(want.Entry.Value())) {
+			t.Errorf("GetLatestFromLeader(%s) answered entry %v, want GetLatest's %v", key, got.Entry, want.Entry)
+		}
+	}
+	if got, _ := kv.GetLatestFromLeader(ctx, "ses_deleted"); got.Revision == 0 {
+		t.Errorf("GetLatestFromLeader(ses_deleted) answered revision 0, want its delete marker's")
+	}
+	if got, _ := kv.GetLatestFromLeader(ctx, "ses_missing"); got.Revision != 0 {
+		t.Errorf("GetLatestFromLeader(ses_missing) answered revision %d, want 0", got.Revision)
 	}
 }
 

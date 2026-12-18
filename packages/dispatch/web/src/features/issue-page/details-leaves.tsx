@@ -1,11 +1,11 @@
 import { type ReactNode, type Ref, type RefObject, useEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 
+import { statusGlyph } from "../../components/status-glyph";
 import { pageRowBorder } from "../../theme/classes";
 import { pageInkText, pageMutedText, pageQuietText } from "../../theme/shell-classes";
 import { IssueLine } from "./BlockedByControl";
 import { DETAILS_ROW_ATTRIBUTE, DETAILS_ROW_REQUEST_EVENT, type DetailsRow } from "./details-rows";
-import { statusGlyph } from "./issue-status";
 import { authorText, MARGIN_SECTION_NAMES, type MarginSection, pageChrome } from "./page-structure";
 import { CONTROL_LABELS } from "./page-words";
 import type { MarginSections } from "./useMarginSections";
@@ -159,8 +159,8 @@ function ShowMore({
 
 /** The words of Show more, the list's and the history's: "Show more" and `count`, the node drawn
  *  for how many entries are left, " (25 left)". They are one child of the control, so the space
- *  before the count holds where every button is a flex box (`styles.css`, below 1280 px), which
- *  drops a space between two of its children. */
+ *  before the count holds below 1280 px where a pointer of the device is coarse. There
+ *  `styles.css` makes the button a flex box, which drops a space between two of its children. */
 export function ShowMoreWords({ count }: { count: ReactNode }): ReactNode {
   return (
     <span>
@@ -278,6 +278,7 @@ export function Row({
       className={`grid min-w-0 gap-2.5 border-b py-2 text-sm leading-5 ${
         wide ? "grid-cols-1" : "grid-cols-[112px_minmax(0,1fr)]"
       } ${pageRowBorder}`}
+      data-details-property={typeof label === "string" ? label : (row ?? testId)}
       data-testid={testId}
       {...(row === undefined ? {} : { [DETAILS_ROW_ATTRIBUTE]: row })}
     >

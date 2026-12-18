@@ -1,0 +1,67 @@
+{
+  "properties": {
+    "facts_cursor_age_seconds": {
+      "type": [
+        "null",
+        "integer"
+      ]
+    },
+    "facts_updated_at": {
+      "format": "date-time",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "p0_holders": {
+      "type": [
+        "null",
+        "integer"
+      ]
+    },
+    "queue_length": {
+      "type": "integer"
+    },
+    "read_at": {
+      "format": "date-time",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "read_error": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "read_ok": {
+      "type": "boolean"
+    },
+    "slot_cap": {
+      "type": [
+        "null",
+        "integer"
+      ]
+    },
+    "slots_in_use": {
+      "type": "integer"
+    },
+    "trees": {
+      "type": "integer"
+    }
+  },
+  "required": [
+    "slots_in_use",
+    "slot_cap",
+    "p0_holders",
+    "trees",
+    "queue_length",
+    "read_at",
+    "read_ok",
+    "read_error",
+    "facts_updated_at",
+    "facts_cursor_age_seconds"
+  ],
+  "type": "object"
+}

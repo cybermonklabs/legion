@@ -34,7 +34,7 @@ func TestWitnessFaultCannotBeBoundToSimulation(t *testing.T) {
 func TestWitnessSimulationBindingWithoutFaultAndExhaustiveFaultRemainValid(t *testing.T) {
 	f := newFixture(t)
 	f.prop(1)["stage"] = "simulate"
-	f.valid(1) // The existing fault targets mutex, not this witness.
+	f.valid(1)
 	f.fault()["violates"] = "bothEntered"
 	f.prop(1)["stage"] = "exhaustive"
 	f.valid(1)

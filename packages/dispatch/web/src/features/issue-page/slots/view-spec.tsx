@@ -10,12 +10,13 @@ import { useOutlineEditing } from "../IssuePresetPanels";
 import { briefCounts } from "../IssueThreeThings";
 import { issueAddress } from "../issue-address";
 import { NoTooltips } from "../NoTooltips";
-import { blocksKey, type ReadKey, useOutlineReads } from "../outline-reads";
+import { useOutlineReads } from "../outline-reads";
 import { useOutlineRequest } from "../outline-request";
 import { EMPTY_STATE_LINES } from "../page-words";
 import { presetView } from "../presets";
 import { SpecFilterBody } from "../spec-filter/SpecFilterBody";
 import { nodesInOrder } from "../tree-keys";
+import { blocksKey, type ReadKey } from "../tree-read-state";
 import { useTellsAddressDrawn } from "./refused-reads";
 import type { ViewSlotProps } from "./stage";
 
@@ -76,7 +77,7 @@ export function ViewSpecSlot({ acts, issue, onAddressDrawn, route }: ViewSlotPro
   const own: readonly ReadKey[] = [
     "coverage",
     "results",
-    "decisions",
+    "issue-decisions",
     "asks",
     ...documents.flatMap((one) => (one === undefined ? [] : [blocksKey(one.id)])),
   ];

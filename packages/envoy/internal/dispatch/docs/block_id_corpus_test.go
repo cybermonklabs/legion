@@ -227,10 +227,7 @@ func labelBlockIDCorpusDocument(t *testing.T, service *Service, artifactID strin
 					index, block.path, block.node.Type, trimmedBlockText(block.node), label.Path, label.Type, label.Text))
 				continue
 			}
-			if block.node.Attrs == nil {
-				block.node.Attrs = pmdoc.Attrs{}
-			}
-			block.node.Attrs[pmdoc.BlockIDAttr] = label.blockID()
+			block.node.SetID(label.blockID())
 		}
 		return tree
 	})
@@ -263,7 +260,7 @@ func checkBlockIDCorpusAnswer(t *testing.T, when string, test blockIDCorpusCase,
 			t.Fatalf("%s block %d of the document is %v %s %q, and the case names %v %s %q",
 				when, index, block.path, block.node.Type, trimmedBlockText(block.node), want.Path, want.Type, want.Text)
 		}
-		id := blockID(block.node)
+		id := block.node.ID()
 		if id == "" {
 			t.Fatalf("%s block %d of the document, %v %s %q, holds no id", when, index, block.path, block.node.Type, trimmedBlockText(block.node))
 		}

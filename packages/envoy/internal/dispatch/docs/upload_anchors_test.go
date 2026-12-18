@@ -28,7 +28,7 @@ type placedAnchor struct {
 	id     string
 	table  string
 	range_ pmdoc.Range
-	attrs  pmdoc.Attrs
+	attrs  pmdoc.MarkAttrs
 }
 
 func uploadCommentID(index int) string {
@@ -67,7 +67,7 @@ func readPlacedUploadAnchors(t *testing.T, service *Service, artifactID string, 
 		if !found || quote != anchor.quote {
 			t.Fatalf("%s %s before the upload covers %q found=%t, want %q", anchor.kind, anchor.id, quote, found, anchor.quote)
 		}
-		attrs, found := pmdoc.MarkAttrs(before, string(anchor.kind), anchor.id)
+		attrs, found := pmdoc.FindMarkAttrs(before, string(anchor.kind), anchor.id)
 		if !found {
 			t.Fatalf("%s %s before the upload has no attributes", anchor.kind, anchor.id)
 		}
@@ -124,17 +124,17 @@ func treeMarkdown(tree *pmdoc.Node) string {
 	return markdown
 }
 
-func sameAttrs(t *testing.T, got, want pmdoc.Attrs) bool {
+func sameMarkAttrs(t *testing.T, markType string, got, want pmdoc.MarkAttrs) bool {
 	t.Helper()
-	gotJSON, err := json.Marshal(got)
-	if err != nil {
-		t.Fatalf("encode attributes: %v", err)
+	encoded := func(attrs pmdoc.MarkAttrs) string {
+		node := pmdoc.Node{Type: "text", Marks: []pmdoc.Mark{{Type: markType, Attrs: attrs}}}
+		raw, err := node.JSON()
+		if err != nil {
+			t.Fatalf("encode mark attributes: %v", err)
+		}
+		return string(raw)
 	}
-	wantJSON, err := json.Marshal(want)
-	if err != nil {
-		t.Fatalf("encode attributes: %v", err)
-	}
-	return string(gotJSON) == string(wantJSON)
+	return encoded(got) == encoded(want)
 }
 
 // An upload over open anchors leaves the room the text it uploaded with each anchor on the text
@@ -230,7 +230,7 @@ func TestAnUploadLeavesTheAnchorsOnTheTextItKeeps(t *testing.T) {
 				if !found || got != want {
 					t.Errorf("%s %s over %q after the upload = %+v found=%t, want %+v", anchor.kind, anchor.id, anchor.quote, got, found, want)
 				}
-				if attrs, found := pmdoc.MarkAttrs(after, string(anchor.kind), anchor.id); !found || !sameAttrs(t, attrs, anchor.attrs) {
+				if attrs, found := pmdoc.FindMarkAttrs(after, string(anchor.kind), anchor.id); !found || !sameMarkAttrs(t, string(anchor.kind), attrs, anchor.attrs) {
 					t.Errorf("%s %s attributes after the upload = %v, want %v", anchor.kind, anchor.id, attrs, anchor.attrs)
 				}
 			}
@@ -823,7 +823,7 @@ func TestAnUploadMarksAQuoteAgainOnlyAtTheOccurrenceThatStandsForIt(t *testing.T
 		// Peers' merged edits leave one id on two blocks until a settlement repairs it, and the
 		// stored anchor names no path that tells the two apart.
 		editLiveTree(t, service, artifactID, func(tree *pmdoc.Node) *pmdoc.Node {
-			tree.Children[1].Attrs[pmdoc.BlockIDAttr] = tree.Children[0].Attrs[pmdoc.BlockIDAttr]
+			tree.Children[1].Attrs.BlockID = tree.Children[0].Attrs.BlockID
 			return tree
 		})
 		red := markOccurrence(t, service, artifactID, uploadCommentID(0), "Q", new(0))
@@ -887,7 +887,7 @@ func TestAnUploadMarksAQuoteAgainOnlyAtTheOccurrenceThatStandsForIt(t *testing.T
 				t.Fatalf("parse the list and the nested callout: %v", err)
 			}
 			list, callout := nested.Children[0], nested.Children[1]
-			callout.Attrs[pmdoc.BlockIDAttr] = "k"
+			callout.SetID("k")
 			item := list.Children[0]
 			item.Children = append(item.Children, callout)
 			tree.Children = append(tree.Children, list)
@@ -909,7 +909,7 @@ var repeatedCalloutSeed = calloutHoldingText("k", "A") + "\n" +
 func repeatTheCalloutID(t *testing.T, service *Service, artifactID string) {
 	t.Helper()
 	editLiveTree(t, service, artifactID, func(tree *pmdoc.Node) *pmdoc.Node {
-		tree.Children[len(tree.Children)-1].Attrs[pmdoc.BlockIDAttr] = "k"
+		tree.Children[len(tree.Children)-1].SetID("k")
 		return tree
 	})
 }

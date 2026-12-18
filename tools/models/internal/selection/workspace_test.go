@@ -83,11 +83,11 @@ func TestUsedModulePinsSelectModel(t *testing.T) {
 		path string
 		want int
 	}{
-		{"app/checks/check_test.go", 1}, // compiled package control
+		{"app/checks/check_test.go", 1},
 		{"other/go.mod", 1},
 		{"other/go.sum", 1},
 		{"other/README.md", 0}, // read by no build
-		{"other/other.go", 0},  // compiled by no test of the model
+		{"other/other.go", 0},
 	} {
 		packages := &Packages{Root: root, Run: checker.Capture}
 		var stderr bytes.Buffer
@@ -126,9 +126,9 @@ func TestEveryTargetOfAMembersReplacementSelectsModel(t *testing.T) {
 		path string
 		want int
 	}{
-		{"fork/lib.go", 1}, // compiled package control
+		{"fork/lib.go", 1},
 		{"shadowed/go.mod", 1},
-		{"shadowed/lib.go", 0}, // compiled by no test of the model
+		{"shadowed/lib.go", 0},
 		{"gone", 1},
 		{"gone/go.mod", 1},
 		{"gone/lib.go", 1},
@@ -290,7 +290,7 @@ func TestLinkedPinSelectsModelWhereGoReadsIt(t *testing.T) {
 		path string
 		want int
 	}{
-		{"app/checks/check_test.go", 1}, // compiled package control
+		{"app/checks/check_test.go", 1},
 		{"other/go.mod", 1},
 		{"pins/mid.mod", 1},
 		{"pins/other.mod", 1},

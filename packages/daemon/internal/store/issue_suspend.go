@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/wait"
 )
@@ -64,14 +65,14 @@ func (s *Store) IssueSuspension(ctx context.Context, project string, close Issue
 		return false, errors.New("issue suspension requires issue, tree, both generations and its outbox row")
 	}
 	var act bool
-	err := Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
+	err := Transact(pg.InClass(ctx, pg.ClassFacts), s.pool, func(ctx context.Context, tx pgx.Tx) error {
 		if err := treelifecycle.Serialize(ctx, tx); err != nil {
 			return err
 		}
 		var issueGeneration, rootGeneration int64
 		var issuePhase, status string
 		var lingering bool
-		err := tx.QueryRow(ctx, `select i.generation, i.phase, i.status, root.generation, root.linger_until is not null
+		err := tx.QueryRow(ctx, `select i.generation, i.phase, i.status, root.tree_generation, root.linger_until is not null
 			from issues i join issues root on root.key = i.tree where i.key = $1 and i.tree = $2`,
 			close.Issue, close.Tree).Scan(&issueGeneration, &issuePhase, &status, &rootGeneration, &lingering)
 		if errors.Is(err, pgx.ErrNoRows) {

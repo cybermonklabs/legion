@@ -12,8 +12,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // A settlement's stages are tested one at a time, each over a live service and its PostgreSQL:
@@ -51,7 +51,7 @@ func openStageTransaction(t *testing.T, settle *settlement, parent context.Conte
 	service, artifactID := settle.service, settle.room
 	ledger := &Ledger{service: service, ownTx: true}
 	settle.cursor = service.cursorOf(settle.doc)
-	ctx := withRoomCursor(store.WithTransactionTracking(withLedger(parent, ledger)), settle.cursor)
+	ctx := withRoomCursor(poolguard.WithTransactionTracking(withLedger(parent, ledger)), settle.cursor)
 	tx, err := service.store.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin the settlement's transaction: %v", err)
@@ -403,11 +403,7 @@ func splitKeepingTheBlockID(t *testing.T, word string) func(*pmdoc.Node) *pmdoc.
 			}
 			halves := make([]*pmdoc.Node, 0, 2)
 			for _, children := range [][]*pmdoc.Node{before, after} {
-				attrs := pmdoc.Attrs{}
-				for key, value := range block.Attrs {
-					attrs[key] = value
-				}
-				halves = append(halves, &pmdoc.Node{Type: block.Type, Attrs: attrs, Children: children})
+				halves = append(halves, &pmdoc.Node{Type: block.Type, Attrs: block.Attrs, Children: children})
 			}
 			// The space the split leaves at the end of the first half, which the browser's split
 			// keeps and the renderer would not.
@@ -431,7 +427,7 @@ func repeatTheBlockID(t *testing.T, word, other string) func(*pmdoc.Node) *pmdoc
 	return func(tree *pmdoc.Node) *pmdoc.Node {
 		var repeated string
 		for _, block := range tree.Children {
-			if id, _ := block.Attrs[pmdoc.BlockIDAttr].(string); strings.Contains(blockRunText(block), other) {
+			if id := block.ID(); strings.Contains(blockRunText(block), other) {
 				repeated = id
 			}
 		}
@@ -440,7 +436,7 @@ func repeatTheBlockID(t *testing.T, word, other string) func(*pmdoc.Node) *pmdoc
 		}
 		for _, block := range tree.Children {
 			if strings.Contains(blockRunText(block), word) {
-				block.Attrs[pmdoc.BlockIDAttr] = repeated
+				block.SetID(repeated)
 				return tree
 			}
 		}
@@ -560,8 +556,8 @@ func TestTheStampOnlySettlementRefreshesItsAnchors(t *testing.T) {
 		if len(stamped.Children) != 3 {
 			t.Fatalf("the stored document holds %d blocks, want the two halves of the split and the paragraph after them", len(stamped.Children))
 		}
-		first, _ := stamped.Children[0].Attrs[pmdoc.BlockIDAttr].(string)
-		later, _ := stamped.Children[1].Attrs[pmdoc.BlockIDAttr].(string)
+		first := stamped.Children[0].ID()
+		later := stamped.Children[1].ID()
 		if first != held {
 			t.Fatalf("the repair left the first half holding %q, want the paragraph's own id %q", first, held)
 		}

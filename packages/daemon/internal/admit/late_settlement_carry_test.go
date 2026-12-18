@@ -10,6 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -23,6 +24,7 @@ import (
 // message the intake gave up on, is as stale after the carry as it was before: the record keeps
 // the newer settlement's generation and snapshot, and the later status of its commit.
 func TestAnEarlierSettlementOfACarriedPullRequestsHeadChangesNothing(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories,
@@ -33,9 +35,9 @@ func TestAnEarlierSettlementOfACarriedPullRequestsHeadChangesNothing(t *testing.
 	inTx(t, pool, func(tx pgx.Tx) {
 		records := record.NewStore()
 		for _, put := range []error{
-			records.PutIssue(context.Background(), tx, record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+			seedPut(context.Background(), tx, records, record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
 				Tree: root, Project: testProject, Title: root, Phase: phase.Done, Generation: 1, Status: "done", LingerUntil: &until}),
-			records.PutIssue(context.Background(), tx, record.Issue{Key: child, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+			seedPut(context.Background(), tx, records, record.Issue{Key: child, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
 				Tree: root, Project: testProject, Title: child, Parent: &parent, Phase: phase.Implementing, Generation: 1, Status: "retro", Rank: "B", LastDispatchSeq: 1}),
 			records.PutPullRequest(context.Background(), tx, record.PullRequest{Issue: child, Repo: "acme/widgets", Number: 42, Branch: "legion/LEGION-209",
 				HeadSHA: head, State: record.PullRequestOpen, Failing: []string{}, Cancelled: []string{}}),
@@ -54,13 +56,13 @@ func TestAnEarlierSettlementOfACarriedPullRequestsHeadChangesNothing(t *testing.
 	}
 	settle := func(eventID string, fact intake.PullRequestChecks) record.PullRequest {
 		t.Helper()
-		if _, err := intake.ApplyFact(context.Background(), pool, "github", eventID, fact, engine, admission); err != nil {
+		if _, err := applyRankedFact(t, context.Background(), pool, "github", eventID, fact, engine, admission); err != nil {
 			t.Fatalf("ApplyFact %s: %v", eventID, err)
 		}
 		var pr *record.PullRequest
 		inTx(t, pool, func(tx pgx.Tx) {
 			var err error
-			if pr, err = record.NewStore().PullRequest(context.Background(), tx, child); err != nil || pr == nil {
+			if pr, err = record.NewStore().PullRequestOnBranch(context.Background(), tx, child, claim.IssueBranch(child)); err != nil || pr == nil {
 				t.Fatalf("read the pull request after %s: %v, %v", eventID, pr, err)
 			}
 		})

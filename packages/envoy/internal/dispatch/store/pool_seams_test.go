@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // probeReadStart is how the health probe's read starts (readSchemaVersion), as the row below finds
@@ -54,6 +55,7 @@ func (*probeReadDeadline) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQue
 // parent's (clocktest's deadline contexts), so the read starts under a deadline other than the
 // row's own context's, which a tracer on the probe's pool reads as the read starts.
 func TestHealthyOnEndsItsProbeAtTheBoundArmedOnItsClock(t *testing.T) {
+	t.Parallel()
 	start := time.Date(2026, time.November, 28, 7, 0, 0, 0, time.UTC)
 	for _, row := range []struct {
 		name  string
@@ -68,15 +70,14 @@ func TestHealthyOnEndsItsProbeAtTheBoundArmedOnItsClock(t *testing.T) {
 		}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			// A database of the row's own, so the lock it takes on schema_migrations holds no other row,
-			// on a pool whose tracer the health pool copies.
+			// A database of the row's own at the newest schema, so the lock it takes on
+			// schema_migrations holds no other row, on a pool whose tracer the health pool copies.
 			read := &probeReadDeadline{seen: make(chan readDeadline, 1)}
-			database := openIsolatedStoreWithPool(t, func(config *pgxpool.Config) { config.ConnConfig.Tracer = read })
-			t.Cleanup(database.Pool.Close)
+			database := openTestStoreWithPool(t, func(config *pgxpool.Config) { config.ConnConfig.Tracer = read })
+			t.Cleanup(func() {
+				testwait.Returns(t, "every connection of the traced store's pool to come back, so the pool closes", database.Pool.Close)
+			})
 			ctx := testwait.Context(t)
-			if err := database.Migrate(ctx); err != nil {
-				t.Fatalf("migrate: %v", err)
-			}
 			holder, err := database.Pool.Begin(ctx)
 			if err != nil {
 				t.Fatalf("begin the lock's transaction: %v", err)
@@ -130,12 +131,10 @@ func TestHealthyOnEndsItsProbeAtTheBoundArmedOnItsClock(t *testing.T) {
 // so production, which installs no such tracer, never marks a transaction. The next transaction
 // on the same context starts outside its window again.
 func TestAnXidWindowIsOpenFromItsHookToTheEndOfItsTransaction(t *testing.T) {
-	database := openEmptyTestStore(t)
-	if err := database.Migrate(context.Background()); err != nil {
-		t.Fatalf("migrate: %v", err)
-	}
-	ctx := WithTransactionTracking(context.Background())
-	if OpenXidWindow(ctx) || InXidWindow(ctx) {
+	t.Parallel()
+	database := openTestStore(t)
+	ctx := poolguard.WithTransactionTracking(context.Background())
+	if poolguard.OpenXidWindow(ctx) || poolguard.InXidWindow(ctx) {
 		t.Fatal("a context that holds no connection had an xid window opened")
 	}
 	type derived struct{}
@@ -158,13 +157,13 @@ func TestAnXidWindowIsOpenFromItsHookToTheEndOfItsTransaction(t *testing.T) {
 		}); err != nil {
 			t.Fatalf("round %d: send a batch: %v", round, err)
 		}
-		if InXidWindow(ctx) {
+		if poolguard.InXidWindow(ctx) {
 			t.Fatalf("round %d: a transaction whose window no tracer opened is inside one", round)
 		}
-		if !OpenXidWindow(ctx) {
+		if !poolguard.OpenXidWindow(ctx) {
 			t.Fatalf("round %d: the hook found no transaction to mark", round)
 		}
-		if !InXidWindow(ctx) || !InXidWindow(context.WithValue(ctx, derived{}, round)) {
+		if !poolguard.InXidWindow(ctx) || !poolguard.InXidWindow(context.WithValue(ctx, derived{}, round)) {
 			t.Fatalf("round %d: the transaction or a context derived from it is outside the window the hook opened", round)
 		}
 		end := tx.Commit
@@ -174,7 +173,7 @@ func TestAnXidWindowIsOpenFromItsHookToTheEndOfItsTransaction(t *testing.T) {
 		if err := end(ctx); err != nil {
 			t.Fatalf("round %d: end the transaction: %v", round, err)
 		}
-		if InXidWindow(ctx) {
+		if poolguard.InXidWindow(ctx) {
 			t.Fatalf("round %d: a context whose transaction ended is still inside its xid window", round)
 		}
 	}

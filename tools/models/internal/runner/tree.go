@@ -204,7 +204,7 @@ func (s *session) populateTree(ctx context.Context, m manifest.Model, opts treeO
 		for i, p := range paths {
 			read, err := opts.workspace.Resolve(p)
 			if errors.Is(err, fs.ErrNotExist) {
-				continue // copyPaths leaves out a path the checkout does not hold.
+				continue
 			}
 			if err != nil {
 				return err
@@ -281,7 +281,7 @@ type copyMode struct {
 	verbatim bool            // copy a link as a link, and the build directories a warm tree needs
 	keep     bool            // leave a path the target holds already, such as one a fault's patch wrote
 	removed  map[string]bool // leave out a path a fault's patch deleted or renamed away
-	links    *[]string       // copy a link as a link, and add its path here for the walk to follow
+	links    *[]string
 }
 
 // asLinks says whether the copy writes a link as a link, rather than copying

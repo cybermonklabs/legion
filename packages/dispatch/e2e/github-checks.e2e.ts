@@ -1,3 +1,4 @@
+/** @stack real the checks pill is the server's evaluation of fake GitHub runs */
 import { createIssue, createProject, patchIssue } from "./api";
 import { seedFakeGithub } from "./fake-github-helpers";
 import { openIssueDetails } from "./issue-details";

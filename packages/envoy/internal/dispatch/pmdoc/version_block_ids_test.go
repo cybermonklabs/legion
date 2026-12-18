@@ -29,7 +29,7 @@ func stampedPaths(t *testing.T, artifactID, markdown string) (map[string]string,
 	var walk func(node *Node, path string, root bool)
 	walk = func(node *Node, path string, root bool) {
 		if !root && !isInlineNodeType(node.Type) {
-			id, _ := node.Attrs[BlockIDAttr].(string)
+			id := node.ID()
 			ids[path] = id
 		}
 		for index, child := range node.Children {

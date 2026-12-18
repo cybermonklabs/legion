@@ -5,6 +5,7 @@ import type {
   AskEditEventPayload,
   AskEventPayload,
   AskFollowerEventPayload,
+  AskRewriteEventPayload,
 } from "./dispatch-api-asks";
 import type {
   CommentDeliveryEventPayload,
@@ -27,15 +28,19 @@ import type {
   ArtifactHumanEditedEventPayload,
   ArtifactRemovedEventPayload,
   ArtifactRenamedEventPayload,
+  ArtifactRestoredEventPayload,
   ArtifactReviewEventPayload,
   ArtifactVersionEventPayload,
   BlockInvalidEventPayload,
   BlockRepairedEventPayload,
   DecisionKeptEventPayload,
+  DocumentRetiredEventPayload,
+  ReferencesPublishedEventPayload,
 } from "./dispatch-api-documents";
 import type {
   CheckResultEventPayload,
   CheckResultRetractedEventPayload,
+  CheckStateChangedEventPayload,
   ChildEventPayload,
   ChildStatusEventPayload,
   DeployRecordedEventPayload,
@@ -43,6 +48,7 @@ import type {
   IssueDeployedEventPayload,
   IssueEventPayload,
   IssuePullRequestAttributionEventPayload,
+  IssuePullRequestClosedEventPayload,
   IssueReleasedEventPayload,
   IssueRoleHoldersChangedEventPayload,
 } from "./dispatch-api-issues";
@@ -50,6 +56,7 @@ import type {
   MessageAcceptedEventPayload,
   MessageDeliveryEventPayload,
   MessageEventPayload,
+  MessageWithdrawnEventPayload,
 } from "./dispatch-api-messages";
 import type {
   RoleUndeliveredEventPayload,
@@ -96,6 +103,20 @@ export const DispatchServerStartedPayloadSchema = z.strictObject({
 
 export type DispatchServerStartedPayload = z.output<typeof DispatchServerStartedPayloadSchema>;
 
+/** A verified GitHub event ended repository authority.
+ * Numeric ids match X-Dispatch-Snippet-Repository-ID.
+ * Every repository is affected when every_repository is true.
+ * This ownerless event grants nothing, changes no document and wakes no agent.
+ * Its payload remains readable when a later server adds optional fields. */
+export const GitHubRepositoryInvalidatedPayloadSchema = z.object({
+  repository_ids: z.array(z.string().regex(/^[1-9][0-9]*$/)),
+  every_repository: z.boolean(),
+});
+
+export type GitHubRepositoryInvalidatedPayload = z.output<
+  typeof GitHubRepositoryInvalidatedPayloadSchema
+>;
+
 interface DispatchEventBase {
   readonly id: number;
   readonly issue_key: string | null;
@@ -118,6 +139,10 @@ interface DispatchEventBase {
 export type DispatchEvent =
   | (DispatchEventBase & { readonly type: "project.created"; readonly payload: Project })
   | (DispatchEventBase & { readonly type: "project.updated"; readonly payload: Project })
+  | (DispatchEventBase & {
+      readonly type: "github_repository.invalidated";
+      readonly payload: GitHubRepositoryInvalidatedPayload;
+    })
   /** A retained event: no build writes it now. The type stays for the events an earlier build
    *  stored, which a reader of the event log still reads. */
   | (DispatchEventBase & {
@@ -159,6 +184,10 @@ export type DispatchEvent =
   | (DispatchEventBase & {
       readonly type: "decision.kept";
       readonly payload: DecisionKeptEventPayload;
+    })
+  | (DispatchEventBase & {
+      readonly type: "document.retired";
+      readonly payload: DocumentRetiredEventPayload;
     })
   /** A priority's write: it names no owner, so `issue_key` is null and `project` empty, and it
    *  never notifies. */
@@ -218,8 +247,16 @@ export type DispatchEvent =
       readonly payload: ArtifactRemovedEventPayload;
     })
   | (DispatchEventBase & {
+      readonly type: "artifact.restored";
+      readonly payload: ArtifactRestoredEventPayload;
+    })
+  | (DispatchEventBase & {
       readonly type: "artifact.version";
       readonly payload: ArtifactVersionEventPayload;
+    })
+  | (DispatchEventBase & {
+      readonly type: "references.published";
+      readonly payload: ReferencesPublishedEventPayload;
     })
   | (DispatchEventBase & {
       readonly type: "artifact.human_edited";
@@ -264,6 +301,19 @@ export type DispatchEvent =
       readonly type: "ask.asked_of";
       readonly payload: AskEventPayload;
     })
+  /** A person's Rewrite of an ask started: the ask's `rewrite` reads
+   *  `rewriting`. Quiet: no session gets it as a card, and an open page follows the rewrite on it.
+   *  The rewrite ends with the ask's quiet `ask.edited`, or with `ask.rewrite_failed`. */
+  | (DispatchEventBase & {
+      readonly type: "ask.rewriting";
+      readonly payload: AskRewriteEventPayload;
+    })
+  /** A person's Rewrite failed or was not applied: the ask stays as it was, and its `rewrite`
+   *  reads `failed` with the reason. Quiet, as `ask.rewriting` is. */
+  | (DispatchEventBase & {
+      readonly type: "ask.rewrite_failed";
+      readonly payload: AskRewriteEventPayload;
+    })
   | (DispatchEventBase & {
       readonly type: "ask.answered";
       readonly payload: AskAnsweredEventPayload;
@@ -292,8 +342,16 @@ export type DispatchEvent =
       readonly payload: CheckResultRetractedEventPayload;
     })
   | (DispatchEventBase & {
+      readonly type: "check.state_changed";
+      readonly payload: CheckStateChangedEventPayload;
+    })
+  | (DispatchEventBase & {
       readonly type: "issue.pull_request_attribution_changed";
       readonly payload: IssuePullRequestAttributionEventPayload;
+    })
+  | (DispatchEventBase & {
+      readonly type: "issue.pull_request_closed";
+      readonly payload: IssuePullRequestClosedEventPayload;
     })
   | (DispatchEventBase & {
       readonly type: "comment.created";
@@ -355,6 +413,10 @@ export type DispatchEvent =
   | (DispatchEventBase & {
       readonly type: "message.accepted";
       readonly payload: MessageAcceptedEventPayload;
+    })
+  | (DispatchEventBase & {
+      readonly type: "message.withdrawn";
+      readonly payload: MessageWithdrawnEventPayload;
     })
   /** Appended by Dispatch's outbox, as a system actor, on the owner of the event whose copy for a
    *  role reached no session: an issue, a project document or a project. It wakes nobody. */
@@ -426,7 +488,7 @@ export type EventType = DispatchEvent["type"];
  * `quiet` is whether the event carries nothing for a reader following its owner topic
  * (`events.Quiet` in envoy): a delivery receipt, an anchor refresh, settings or per-viewer
  * bookkeeping, a targeted message its session already had, an ask edit that only moved a version,
- * or a version nobody named. That is what such a reader skips on, where `notify` answers only
+ * a rewrite of an already closed ask's resolution, or a version nobody named. That is what such a reader skips on, where `notify` answers only
  * whether the event wakes the issue's route, claimant and authors - false for every event an agent
  * wrote, so a reader skipping on it drops the activity a session subscribed to the issue asked
  * for. It is optional because a frame published before Dispatch stated it carries none, and such a

@@ -1,7 +1,6 @@
 package pmdoc
 
 import (
-	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -206,11 +205,7 @@ func (s *standIns) unchanged(next, live *Node) bool {
 	}
 	written, read := s.repaired[next]
 	if !read {
-		written = &Node{Type: next.Type, Text: next.Text, Attrs: maps.Clone(next.Attrs), Marks: next.Marks, Children: next.Children}
-		if written.Attrs == nil {
-			written.Attrs = Attrs{}
-		}
-		written.Attrs[BlockIDAttr] = id
+		written = &Node{Type: next.Type, Text: next.Text, Attrs: next.Attrs.withID(id), Marks: next.Marks, Children: next.Children}
 		if s.repaired == nil {
 			s.repaired = map[*Node]*Node{}
 		}
@@ -626,10 +621,7 @@ func (c blockIDCarrier) carryID(next, live *Node) {
 	if !storable || c.named[id] > 0 {
 		return
 	}
-	if next.Attrs == nil {
-		next.Attrs = Attrs{}
-	}
-	next.Attrs[BlockIDAttr] = id
+	next.Attrs = next.Attrs.withID(id)
 }
 
 // childEqualityFactor is computeChildEqualityFactor over two trees: how many of next's and live's
@@ -692,22 +684,21 @@ func unchangedNode(next, live *Node) bool {
 // agent composing a document body cannot know the answer a person gave: an answered ask whose
 // question text is unchanged must still read as unchanged, or it takes a fresh id, orphans the row
 // holding that answer and opens a second row on the same question.
-func unchangedAttrs(nodeType string, next, live Attrs) bool {
-	if id, _ := next[BlockIDAttr].(string); IsTypedBlock(nodeType) && id != "" {
-		return attrsEqualOutsideServerState(nodeType, next, live)
+func unchangedAttrs(next, live *Node) bool {
+	typ, typed := typedBlock(next.Type)
+	if !typed {
+		return attrsEqualButBlockID(next.Attrs, live.Attrs)
 	}
-	return unchangedContentAttrs(nodeType, next, live)
+	return attrsEqualButServerState(next.Attrs, live.Attrs, typ.Attributes, next.ID() == "")
 }
 
 // unchangedContentAttrs compares a block's attributes with its id left out: an untyped block's
 // as unchangedAttrs compares them, and a typed block's as it compares the attributes of one
 // whose markdown names no id, the server state an upload resets left out with the id.
-func unchangedContentAttrs(nodeType string, next, live Attrs) bool {
-	if !IsTypedBlock(nodeType) {
-		return attrsEqualButBlockID(next, live)
+func unchangedContentAttrs(next, live *Node) bool {
+	typ, typed := typedBlock(next.Type)
+	if !typed {
+		return attrsEqualButBlockID(next.Attrs, live.Attrs)
 	}
-	typ, _ := typedBlock(nodeType)
-	return attrsEqualBut(next, live, func(name string) bool {
-		return name == BlockIDAttr || typ.Attributes.Get(name).Server
-	})
+	return attrsEqualButServerState(next.Attrs, live.Attrs, typ.Attributes, true)
 }

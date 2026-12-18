@@ -9,7 +9,7 @@ import { asksWhoami, WHOAMI_NO_CUT } from "./whoami-stand-in";
 // Who a question reaches, from the command line.
 //
 // A question reaches one person, resolved as it is read (`askedOfPersonExpression` in
-// `packages/envoy/internal/dispatch/api/ask_rows.go`): the person it was handed to, else the
+// `packages/envoy/internal/dispatch/api/ask_rows.go`): the explicit recipient, else the
 // issue's assignee, else the project's default assignee. Every project names a default assignee,
 // so no question reaches nobody. The three writes that carry a question answer that person as
 // `waiting_on_person`, and the three commands print them, so an agent learns who reads its
@@ -27,7 +27,7 @@ const TOKEN = fixtureSecret("dsp");
 
 /** The issue's own assignee, whom a question on DSP-1 reaches. */
 const ASSIGNEE = "bob@example.com";
-/** The person CORE defaults to, whom a question on an issue nobody holds reaches. */
+/** The person CORE defaults to, whom an unaddressed question on an unassigned issue reaches. */
 const DEFAULT_ASSIGNEE = "dana@example.com";
 
 interface Recorded {
@@ -62,7 +62,7 @@ const ISSUE = {
       slug: "spec",
       name: "spec.md",
       primary: true,
-      approval: { state: "draft", latest_version: 3 },
+      approval: { state: "draft", latest_version: 3, carries_version: null },
     },
   ],
   open_asks: [],
@@ -333,7 +333,7 @@ test("dispatch project prints the person the new project names", async () => {
     default_assignee: ASSIGNEE,
   });
   expect(named.stdout).toContain(
-    `Its unowned work lands on ${ASSIGNEE}: a question on an issue nobody holds reaches them.`
+    `Its unowned work lands on ${ASSIGNEE}: a question without an explicit recipient on an issue nobody holds reaches them.`
   );
 
   requests.length = 0;

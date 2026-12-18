@@ -20,10 +20,10 @@ import { EditorState, TextSelection, type Transaction } from "@milkdown/kit/pros
 import {
   BLOCK_ID_ATTR,
   blockIdOf,
-  createBlockIdsPlugin,
   isIdentifiedBlock,
   setBlockIdGenerator,
 } from "../src/editor/schema/block-ids.js";
+import { createBlockIdsPlugin } from "../src/editor/schema/block-ids-plugin.js";
 import { createHeadlessProof } from "../src/lib-headless.js";
 import { serverBlockSchema } from "./block-schema-fixture";
 

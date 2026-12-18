@@ -58,9 +58,11 @@ function parallelModeOf(suite: Suite): ParallelMode {
  *  which Playwright packs with other such rows of its file (:2421-2423 and :2443-2450) and which
  *  this places alone. Playwright's own split spreads those rows over the legs too, so placing
  *  them one by one cuts no group that must stay on one machine (e2e/shard-split.ts says why).
- *  Every project of this config is `fullyParallel` and no spec file sets a mode, so every row of
- *  it is its own unit today; e2e/__tests__/shard-split.test.ts lists a fixture config that holds
- *  the other shapes. */
+ *  Every project of this config is `fullyParallel`, and one spec file sets a mode:
+ *  e2e/conversation-large.e2e.ts runs its three rows as one `serial` describe, so in its project,
+ *  `chromium-alone`, which the shard lane does not run, they are one unit. Every other row of the
+ *  config is its own unit today; e2e/__tests__/shard-split.test.ts lists a fixture config that
+ *  holds the other shapes. */
 function groupOf(test: TestCase): { holder: TestCase | Suite; kind: UnitKind } {
   let insideParallel = false;
   let outermostSequential: Suite | undefined;
@@ -158,16 +160,20 @@ export function rowOf(projectSuite: Suite, fileSuite: Suite, test: TestCase): Ro
  *  median because the table has no entry for their file - the share of the placement that is an
  *  estimate. Below it, a `::warning::` for a table older than the step's guard allows for, or one
  *  whose estimates are a tenth of the leg (`tableWarnings`), which the runner shows on the run's
- *  summary.
+ *  summary. A run of one shard (`--shard=1/1`, each browser spec group's target) keeps every row:
+ *  it places nothing, so it neither reads the table nor prints either.
  *
  *  Where DISPATCH_E2E_LEG_ROWS_DIR names a directory - the shard job's, which the leg uploads
  *  beside its blob report - it writes two lists there, one row a line (`rowId`, e2e/leg-rows.ts):
- *  `shard-N.selection.jsonl`, every row of the selection as `preprocess` reads it before any
- *  exclusion, and `shard-N.ran.jsonl`, the rows `onBegin` is handed, which is what Playwright
- *  schedules on this leg after every filter. The merge job's reading one holds the legs'
- *  lists against each other (e2e/tools/leg-rows.ts): a row of the selection that no leg ran, or
- *  that two ran, fails it by name. The second list is read from Playwright and not from this
- *  hook's own choice, so a fault in the choice cannot hide in both. */
+ *  `<leg>.selection.jsonl`, every row of the selection as `preprocess` reads it before any
+ *  exclusion, and `<leg>.ran.jsonl`, the rows `onBegin` is handed, which is what Playwright
+ *  schedules on this leg after every filter. `<leg>` is DISPATCH_E2E_LEG_NAME where it is set
+ *  (`<lane>-shard-N`, which a shard target that writes beside other lanes' targets names its files
+ *  with, .github/scripts/dispatch-browser-shard-suite.sh), else `shard-N`. The merge job's reading
+ *  one holds the legs' lists against each other (e2e/tools/leg-rows.ts), as the browser row reader
+ *  of ci-ok does per lane (e2e/tools/dispatch-browser-target-rows.ts): a row of the selection that
+ *  no leg ran, or that two ran, fails it by name. The second list is read from Playwright and not
+ *  from this hook's own choice, so a fault in the choice cannot hide in both. */
 export default class ShardReporter implements Reporter {
   /** Where this leg writes its lists, and which leg and setup projects they are of; unset where
    *  the run is not sharded or names no directory. */
@@ -189,15 +195,17 @@ export default class ShardReporter implements Reporter {
     const shard = config.shard;
     if (!shard) return;
     testRun.skipSharding();
-    const weights = JSON.parse(readFileSync(weightsFile, "utf8")) as ShardWeights;
     const setups = dependencyProjects(
       suite.suites.map((projectSuite) => projectSuite.project() ?? {})
     );
     const dir = process.env.DISPATCH_E2E_LEG_ROWS_DIR;
     if (dir) {
-      this.lists = { dir, leg: `shard-${shard.current}`, setups };
+      const leg = process.env.DISPATCH_E2E_LEG_NAME || `shard-${shard.current}`;
+      this.lists = { dir, leg, setups };
       this.writeList("selection", suite);
     }
+    if (shard.total === 1) return;
+    const weights = JSON.parse(readFileSync(weightsFile, "utf8")) as ShardWeights;
     // One unit for each holder `groupOf` names, each carrying its own rows, so the rows a leg
     // keeps are read off the units placed on it and never looked up by a key two units can share.
     const units = new Map<TestCase | Suite, Unit & { rows: Row[]; tests: TestCase[] }>();
@@ -267,7 +275,7 @@ export default class ShardReporter implements Reporter {
     if (this.lists) this.writeList("ran", suite);
   }
 
-  /** Writes `<dir>/shard-N.<kind>.jsonl`: every row of `suite` outside the setup projects,
+  /** Writes `<dir>/<leg>.<kind>.jsonl`: every row of `suite` outside the setup projects,
    *  sorted, one a line. */
   private writeList(kind: "selection" | "ran", suite: Suite): void {
     if (!this.lists) return;

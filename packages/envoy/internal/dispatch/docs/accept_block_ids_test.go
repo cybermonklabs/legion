@@ -166,9 +166,7 @@ func TestASuggestionsWriteGivesTheBlocksItMakesAnIDAtOnce(t *testing.T) {
 			actor := model.Actor{Kind: "user", ID: "alice"}
 			if len(test.inserts) > 0 {
 				for _, run := range test.inserts {
-					browserMarkWithAttrs(t, service, artifactID, "proofSuggestion", run, pmdoc.Attrs{
-						"id": "ins", "by": "user:bob", "kind": "insert",
-					})
+					browserMarkWithAttrs(t, service, artifactID, "proofSuggestion", run, testInsertMarkAttrs("ins", "user:bob"))
 				}
 				if err := joinedRejectSuggestion(service, artifactID, "ins", actor); err != nil {
 					t.Fatalf("reject the insert: %v", err)
@@ -201,10 +199,7 @@ func writeBlockIDs(t *testing.T, service *Service, artifactID string, ids []stri
 			return tree
 		}
 		for index, block := range blocks {
-			if block.node.Attrs == nil {
-				block.node.Attrs = pmdoc.Attrs{}
-			}
-			block.node.Attrs[pmdoc.BlockIDAttr] = ids[index]
+			block.node.SetID(ids[index])
 		}
 		return tree
 	})
@@ -226,7 +221,7 @@ func checkWrittenBlockIDs(t *testing.T, ids []string, want []blockIDWant, tree *
 	}
 	held := map[string]int{}
 	for _, block := range blocks {
-		held[blockID(block.node)]++
+		held[block.node.ID()]++
 	}
 	for index, block := range blocks {
 		if !slices.Equal(block.path, want[index].path) || block.node.Type != want[index].typ ||
@@ -234,7 +229,7 @@ func checkWrittenBlockIDs(t *testing.T, ids []string, want []blockIDWant, tree *
 			t.Fatalf("block %d is %v %s %q, and the case names %v %s %q", index,
 				block.path, block.node.Type, trimmedBlockText(block.node), want[index].path, want[index].typ, want[index].text)
 		}
-		id := blockID(block.node)
+		id := block.node.ID()
 		if id == "" {
 			t.Fatalf("block %d, %v %s %q, holds no id, want every block the write left under one",
 				index, block.path, block.node.Type, trimmedBlockText(block.node))
@@ -262,7 +257,7 @@ func checkWrittenBlockIDs(t *testing.T, ids []string, want []blockIDWant, tree *
 func blockIDShapes(blocks []blockAt) string {
 	shapes := make([]string, 0, len(blocks))
 	for _, block := range blocks {
-		shapes = append(shapes, fmt.Sprintf("%v %s %q: %s", block.path, block.node.Type, trimmedBlockText(block.node), blockID(block.node)))
+		shapes = append(shapes, fmt.Sprintf("%v %s %q: %s", block.path, block.node.Type, trimmedBlockText(block.node), block.node.ID()))
 	}
 	return fmt.Sprintf("%d blocks [%s]", len(blocks), strings.Join(shapes, ", "))
 }

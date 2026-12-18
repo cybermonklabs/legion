@@ -44,10 +44,14 @@ import (
 // before the hub's servers have reloaded its new nkey connects once they have, rather than exiting
 // and being restarted.
 
-// listenerTryName is the name the listener's main client gives each connection it dials: the
-// bus's default, since main names that client nothing else. A server's connection listing (/connz)
-// tells the start's tries apart from the test's own connections by it.
-const listenerTryName = "envoy"
+// listenerTryInstance is the instance the listener's start these tests run names its main client
+// after (connectListenerBus), and listenerTryName the name that client gives each connection it
+// dials, `envoy-listener <instance>`. A server's connection listing (/connz) tells the start's
+// tries apart from the test's own connections by it.
+const (
+	listenerTryInstance = "start-try"
+	listenerTryName     = "envoy-listener " + listenerTryInstance
+)
 
 // streamInfoSubject is the request the stream's reconcile sends first, which a grant without it
 // refuses.
@@ -85,13 +89,13 @@ func nkeyUserDenied(public, subject string) string {
 }
 
 // serveStartRoutes serves the listener's probe routes over start (registerProbeRoutes), as main
-// serves them from Phase 4 on, with no dependencies set yet, which is the state they are in while
-// the start runs. It returns their base URL.
+// serves them from Phase 4 on, with no dependencies set yet and no copied bucket found missing,
+// which is the state they are in while the start's connect runs. It returns their base URL.
 func serveStartRoutes(t *testing.T, start *natsStart) string {
 	t.Helper()
 	var deps atomic.Pointer[listenerDeps]
 	mux := http.NewServeMux()
-	registerProbeRoutes(mux, &deps, start, nil)
+	registerProbeRoutes(mux, &deps, nil, nil, start, nil)
 	listener, err := testport.ListenLoopback()
 	if err != nil {
 		t.Fatalf("listen for the probe routes: %v", err)
@@ -159,7 +163,7 @@ func newListenerStartRun(t *testing.T) *listenerStartRun {
 func (r *listenerStartRun) begin(cfg config.Service, edge *edgeGrant, start *natsStart, held *heldWaits) {
 	r.begun = true
 	held.goStart(func() {
-		client, err := connectListenerBus(cfg, edge, start)
+		client, err := connectListenerBus(cfg, edge, listenerTryInstance, start)
 		r.outcome <- startOutcome{client: client, err: err, took: start.clock.Now().Sub(start.began)}
 	})
 }
@@ -173,7 +177,7 @@ func (r *listenerStartRun) beginStep(cfg config.Service, edge *edgeGrant, start 
 	r.begun = true
 	held.goStart(func() {
 		exit := &stepExit{}
-		client, err := openListenerBus(cfg, edge, start, log.New(&exit.written, "", 0), environment, exit.exit)
+		client, err := openListenerBus(cfg, edge, listenerTryInstance, start, log.New(&exit.written, "", 0), environment, exit.exit)
 		r.outcome <- startOutcome{client: client, err: err, took: start.clock.Now().Sub(start.began), exited: exit}
 	})
 }
@@ -182,7 +186,7 @@ func (r *listenerStartRun) beginStep(cfg config.Service, edge *edgeGrant, start 
 // the codes the step called it with, and atExit what the step had written to its log (written) when
 // it first did. Only the start's goroutine writes them, before it reports its outcome.
 type stepExit struct {
-	written bytes.Buffer
+	written logtest.Buffer
 	codes   []int
 	atExit  string
 }
@@ -764,7 +768,7 @@ const edgeStartMachine = "edge-start-wait"
 // edgeStartServer is a server for an edge listener's start: its authorization is what the test's
 // function made of a fresh nkey user, public, whose seed it holds, and of the server's no_auth_user,
 // fallback. The one startEdgeStartServer starts holds the stream, which fallback created, as a
-// shared listener or Dispatch creates it for an edge listener that only reads it; the one
+// shared listener creates it for an edge listener that only reads it; the one
 // startResponderEdgeServer starts runs no JetStream, and a streamResponder answers in its place.
 type edgeStartServer struct {
 	server                      *testnats.Server
@@ -1378,21 +1382,19 @@ func TestTheListenerStartEndsAtTheCredentialBound(t *testing.T) {
 		// os.Exit (openListenerBus): the line the first row reads is the process's last, and the
 		// process exits 1 at it.
 		steps := callsTo(sources, "openListenerBus")
-		if len(steps) != 1 || steps[0].in.Name.Name != "main" || !packageCallArgument(steps[0].call, 3, "log", "Default") || !packageArgument(steps[0].call, 5, "os", "Exit") {
+		if len(steps) != 1 || steps[0].in.Name.Name != "main" || !packageCallArgument(steps[0].call, 4, "log", "Default") || !packageArgument(steps[0].call, 6, "os", "Exit") {
 			t.Fatalf("calls of openListenerBus outside tests: %s; want main's one, passing log.Default() and os.Exit", describeCalls(steps))
 		}
 		// The one wait any program of the module passes to a connect is the listener's own, and no
 		// program gives a start a clock of its own (bus.WithStartClock, which only tests pass), so
 		// every start waits on the process's clock. The walk must have found each option's own
 		// declaration in internal/bus, or it read too little to say that no other file calls it.
+		// The target declares the module tree, so under Bazel this walks its runfiles.
 		root, err := filepath.Abs(filepath.Join("..", ".."))
 		if err != nil {
 			t.Fatal(err)
 		}
-		here, err := os.Getwd()
-		if err != nil {
-			t.Fatal(err)
-		}
+		here := filepath.Join(root, "cmd", "listener")
 		busDir := filepath.Join(root, "internal", "bus")
 		calls, declared := optionCalls(t, root, "WithCredentialWait")
 		if len(declared) != 1 || filepath.Dir(declared[0]) != busDir {

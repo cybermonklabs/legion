@@ -382,13 +382,13 @@ func splitPeerBlock(tree *pmdoc.Node, word, secondID string) error {
 	if err != nil {
 		return err
 	}
-	first := &pmdoc.Node{Type: block.Type, Attrs: copyAttrs(block.Attrs), Children: before}
+	first := &pmdoc.Node{Type: block.Type, Attrs: block.Attrs, Children: before}
 	trimRunEnd(first)
-	second := &pmdoc.Node{Type: block.Type, Attrs: copyAttrs(block.Attrs), Children: after}
+	second := &pmdoc.Node{Type: block.Type, Attrs: block.Attrs, Children: after}
 	if secondID == "" {
-		delete(second.Attrs, pmdoc.BlockIDAttr)
+		second.Attrs.BlockID = pmdoc.Attr[string]{}
 	} else {
-		second.Attrs[pmdoc.BlockIDAttr] = secondID
+		second.SetID(secondID)
 	}
 	replaceChild(tree, index, first, second)
 	return nil
@@ -434,14 +434,6 @@ func trimRunEnd(block *pmdoc.Node) {
 		}
 		block.Children = block.Children[:len(block.Children)-1]
 	}
-}
-
-func copyAttrs(attrs pmdoc.Attrs) pmdoc.Attrs {
-	copied := pmdoc.Attrs{}
-	for key, value := range attrs {
-		copied[key] = value
-	}
-	return copied
 }
 
 // peerBlock is the first top-level block of tree whose text holds word, with its index.
@@ -551,14 +543,14 @@ func splitMarkedRunInThree(tree *pmdoc.Node, word string) error {
 		return &pmdoc.Node{Type: marked.Type, Text: text, Marks: marked.Marks}
 	}
 	halves := []*pmdoc.Node{
-		{Type: block.Type, Attrs: copyAttrs(block.Attrs),
+		{Type: block.Type, Attrs: block.Attrs,
 			Children: append(append([]*pmdoc.Node{}, block.Children[:at]...), run(parts[0]))},
-		{Type: block.Type, Attrs: copyAttrs(block.Attrs), Children: []*pmdoc.Node{run(parts[1])}},
-		{Type: block.Type, Attrs: copyAttrs(block.Attrs),
+		{Type: block.Type, Attrs: block.Attrs, Children: []*pmdoc.Node{run(parts[1])}},
+		{Type: block.Type, Attrs: block.Attrs,
 			Children: append([]*pmdoc.Node{run(parts[2])}, block.Children[at+1:]...)},
 	}
-	halves[1].Attrs[pmdoc.BlockIDAttr] = "middle-third"
-	halves[2].Attrs[pmdoc.BlockIDAttr] = "last-third"
+	halves[1].SetID("middle-third")
+	halves[2].SetID("last-third")
 	replaceChild(tree, index, halves...)
 	return nil
 }
@@ -623,7 +615,7 @@ func rewritePeerBlock(tree *pmdoc.Node, word, id string) error {
 	if err != nil {
 		return err
 	}
-	replaceChild(tree, index, &pmdoc.Node{Type: block.Type, Attrs: pmdoc.Attrs{pmdoc.BlockIDAttr: id},
+	replaceChild(tree, index, &pmdoc.Node{Type: block.Type, Attrs: pmdoc.Attrs{BlockID: pmdoc.Some(id)},
 		Children: []*pmdoc.Node{{Type: "text", Text: blockText(block)}}})
 	return nil
 }
@@ -660,7 +652,7 @@ func repeatPeerBlockID(tree *pmdoc.Node, word, id string) error {
 	if err != nil {
 		return err
 	}
-	block.Attrs[pmdoc.BlockIDAttr] = id
+	block.SetID(id)
 	return nil
 }
 
@@ -874,7 +866,7 @@ func TestAnAnchoredCommentStaysOnItsTextOrIsOrphaned(t *testing.T) {
 			{name: "browser-created", make: func(t *testing.T, rig *anchorRig, replaceWith string) model.Comment {
 				writeBrowserMark(t, rig.database, rig.documents, rig.spec, docs.MarkSpec{
 					Kind: docs.MarkSuggestion, ID: "m-sugg",
-					Attrs: pmdoc.Attrs{"id": "m-sugg", "by": "user:alice", "kind": "replace"},
+					Attrs: browserSuggestionAttrs("m-sugg", "user:alice", "replace"),
 				}, "Alpha beta.")
 				created := sessionRequest(t, rig.handler, http.MethodPost, "/api/v1/issues/"+rig.key+"/comments", map[string]any{
 					"body": "Suggested.", "anchor": map[string]any{"artifact": "spec", "mark_id": "m-sugg"},

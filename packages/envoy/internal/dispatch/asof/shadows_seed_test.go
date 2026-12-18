@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -77,10 +78,13 @@ func projectOwned(key string) owner { return owner{project: &key} }
 
 // event appends an event as events.Broker.QueueAppend does, in one statement: the owner's next
 // seq, read from its row, and that row's last_seq (and an issue's updated_at, by greatest())
-// moved to it. The event's created_at is at, the start of the transaction that wrote it.
+// moved to it. A payload that carries its owner's delivery-rank revision (one with
+// WithRankRevision, model.IssueEventPayload) holds the issue's revision as the statement reads it,
+// as the broker stores it. The event's created_at is at, the start of the transaction that wrote it.
 func (w world) event(o owner, kind string, actor model.Actor, payload any, at time.Time) int64 {
 	w.t.Helper()
-	args := []any{o.issue, nil, o.project, kind, w.encode(actor), w.encode(payload), at}
+	_, carriesRankRevision := payload.(interface{ WithRankRevision(*int64) any })
+	args := []any{o.issue, nil, o.project, kind, w.encode(actor), w.encode(payload), at, carriesRankRevision && o.issue != nil}
 	var id int64
 	if err := w.database.Pool.QueryRow(context.Background(), `
 		with appended as (
@@ -89,7 +93,8 @@ func (w world) event(o owner, kind string, actor model.Actor, payload any, at ti
 				(select last_seq from issues where key = $1) + 1,
 				(select last_seq from artifacts where id = $2::uuid) + 1,
 				(select last_seq from projects where key = $3) + 1,
-				0), $4, $5, $6, false, $7)
+				0), $4, $5, case when $8::boolean then jsonb_set($6::jsonb, '{rank_revision}', to_jsonb(`+store.IssueRankRevisionOf("$1")+`))
+				else $6::jsonb end, false, $7)
 			returning id, seq, created_at
 		), issue as (
 			update issues set last_seq = appended.seq, updated_at = greatest(issues.updated_at, appended.created_at)
@@ -150,6 +155,36 @@ func (w world) insertIssue(issue model.Issue) {
 func (w world) issueEvent(kind string, issue model.Issue, at time.Time) int64 {
 	w.t.Helper()
 	return w.event(issueOwned(issue.Key), kind, alice, model.NewIssueEventPayload(issue, model.ReferenceChanges{}), at)
+}
+
+// storeDecisionsDocument inserts issue's decisions document as a release that knew no role stored
+// it, roleless under refs.RetiredDecisionsSlug, made at made, and answers its id.
+func (w world) storeDecisionsDocument(issue model.Issue, made time.Time) string {
+	w.t.Helper()
+	var id string
+	if err := w.database.Pool.QueryRow(context.Background(), `
+		insert into artifacts (issue_key, project_key, slug, name, kind, created_by, created_at)
+		values ($1, $2, $3, 'decisions.md', 'doc', $4, $5) returning id::text
+	`, issue.Key, issue.Project, refs.RetiredDecisionsSlug, w.encode(alice), made).Scan(&id); err != nil {
+		w.t.Fatalf("store the decisions document of %s: %v", issue.Key, err)
+	}
+	return id
+}
+
+// seedDecisionsDocument writes project ASOF and its issue key, number number, both made at made,
+// with the issue.created event, and the issue's decisions document (storeDecisionsDocument). It
+// answers the document's id and the payload of a document.retired event of it, which a test
+// completes with the role and the version mark its retirement records.
+func (w world) seedDecisionsDocument(key string, number int, made time.Time) (string, model.DocumentRetiredEventPayload) {
+	w.t.Helper()
+	w.project("ASOF", "carol", made)
+	issue := newIssue(key, "ASOF", number, "Retired decisions", made)
+	w.insertIssue(issue)
+	w.issueEvent("issue.created", issue, made)
+	id := w.storeDecisionsDocument(issue, made)
+	return id, model.DocumentRetiredEventPayload{
+		ArtifactID: id, RefKey: key + "/" + refs.RetiredDecisionsSlug, Name: "decisions.md", Reason: "Converted into the spec.",
+	}
 }
 
 // newComment is an issue's comment as its payload carries it.

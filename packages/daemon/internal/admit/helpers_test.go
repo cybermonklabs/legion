@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
@@ -38,7 +39,7 @@ type engineStub struct {
 func (e engineStub) Apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake.Result, error) {
 	if e.recordChild != nil {
 		if dispatch, ok := fact.(intake.DispatchIssue); ok && dispatch.Key == e.recordChild.Key {
-			if err := e.store.PutIssue(ctx, tx, *e.recordChild); err != nil {
+			if err := seedPut(ctx, tx, e.store, *e.recordChild); err != nil {
 				return intake.Result{}, err
 			}
 		}
@@ -52,7 +53,7 @@ func (e engineStub) Apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (int
 			return intake.Result{}, nil
 		}
 		stored.Phase = phase.Done
-		if err := e.store.PutIssue(ctx, tx, *stored); err != nil {
+		if err := seedPut(ctx, tx, e.store, *stored); err != nil {
 			return intake.Result{}, err
 		}
 	}
@@ -156,7 +157,7 @@ func architectStart(t *testing.T, pool *pgxpool.Pool, admission *Admission, key,
 	var start workflow.ArchitectStart
 	inTx(t, pool, func(tx pgx.Tx) {
 		var err error
-		start, err = workflow.ArchitectStartOf(context.Background(), tx, record.NewStore(), admission.engine.GatedSteps(), root)
+		start, err = workflow.ArchitectStartOf(context.Background(), tx, record.NewStore(), admission.engine.RepositoryRenames(), admission.engine.GatedSteps(), root)
 		if err != nil {
 			t.Fatalf("read what the architect task of %s is derived from: %v", key, err)
 		}
@@ -167,7 +168,7 @@ func architectStart(t *testing.T, pool *pgxpool.Pool, admission *Admission, key,
 
 func apply(t *testing.T, pool *pgxpool.Pool, admission *Admission, eventID string, fact intake.DispatchIssue, engine intake.Handler) {
 	t.Helper()
-	if _, err := intake.ApplyFact(context.Background(), pool, "dispatch", eventID, fact, engine, admission); err != nil {
+	if _, err := applyRankedFact(t, context.Background(), pool, "dispatch", eventID, fact, engine, admission); err != nil {
 		t.Fatalf("ApplyFact %s: %v", eventID, err)
 	}
 }
@@ -199,7 +200,7 @@ func assertEffects(t *testing.T, pool *pgxpool.Pool, want []effect) {
 
 // effects is the outbox as these tests compare it: every row in id order, its payload decoded,
 // with every task-less phase start and every step record left out. A phase worker's start is one
-// row, which carries the task and, in a phase that keeps a slot (record.PhaseKeepsSlot), waits
+// row, which carries the task and, in a phase that keeps a slot (record.SlotRule.PhaseKeepsSlot), waits
 // for the issue's admission slot (workflow.StartOrOwe); a start that names a phase and carries no
 // task is a role admission brings back beside it, which asks that role nothing. These assertions
 // are about the starts that carry work, as the workflow package's own helpers are. A start that
@@ -210,9 +211,9 @@ func assertEffects(t *testing.T, pool *pgxpool.Pool, want []effect) {
 // row of any other kind is still compared here.
 //
 // A supervise start carries the phase entry its task is of (record.SuperviseRequest.Entry),
-// which the transition raised on the role's phases row: the record counts the entries a role has
-// been handed, so two runs of the same events write the same number and a comparison of two runs
-// reads it like any other field.
+// which the transition raised on the run its start began, the architect's on its own phases row:
+// the record counts the entries a role has been handed, so two runs of the same events write the
+// same number and a comparison of two runs reads it like any other field.
 //
 // The state lane's rows are left out too (notStateRows): these tests assert the effects of the
 // other lanes, and the state events are asserted where they are written.
@@ -365,18 +366,40 @@ func resumeTaskOf(t testing.TB, pool *pgxpool.Pool, engine *workflow.Engine, key
 	if err != nil || issue == nil {
 		t.Fatalf("read the record of %s: %+v, %v", key, issue, err)
 	}
-	task, err := engine.ResumeTask(ctx, tx, *issue)
+	s, err := engine.PromotedScope(ctx, tx, *issue, issue.RunWorkerAt(nil, "", issue.Phase))
+	if err != nil {
+		t.Fatalf("read the scope of %s for its resume task: %v", key, err)
+	}
+	task, err := engine.ResumeTask(ctx, tx, s)
 	if err != nil {
 		t.Fatalf("compose the resume task of %s: %v", key, err)
 	}
 	return task
 }
 
+// putIssue seeds issue standing at its Phase (seedPut): a seed again of an issue the test seeded
+// before moves it there.
 func putIssue(t *testing.T, pool *pgxpool.Pool, issue record.Issue) {
 	t.Helper()
 	inTx(t, pool, func(tx pgx.Tx) {
-		if err := record.NewStore().PutIssue(context.Background(), tx, issue); err != nil {
-			t.Fatalf("put issue: %v", err)
+		if err := seedPut(context.Background(), tx, record.NewStore(), issue); err != nil {
+			t.Fatalf("seed %s at %s: %v", issue.Key, issue.Phase, err)
+		}
+	})
+}
+
+// confirmNeverMerged records a person's confirmation that the work of each of keys never merged
+// (record.Store.ConfirmNeverMerged), as a person's backlog of a closed issue does (D17 of the
+// done-by-checks plan). A todo on a closed issue whose record holds no merge waits for its merge
+// read, and only that confirmation lets it run as today. So a test of today's rerun of such an
+// issue, a re-admission's whole clear or a re-entry, gives its fixture this before the todo.
+func confirmNeverMerged(t *testing.T, pool *pgxpool.Pool, keys ...string) {
+	t.Helper()
+	inTx(t, pool, func(tx pgx.Tx) {
+		for _, key := range keys {
+			if err := record.NewStore().ConfirmNeverMerged(context.Background(), tx, key); err != nil {
+				t.Fatalf("confirm that the work of %s never merged: %v", key, err)
+			}
 		}
 	})
 }
@@ -410,7 +433,7 @@ func seedSlottedInPhase(t *testing.T, pool *pgxpool.Pool, project, key, rank str
 	}
 	inTx(t, pool, func(tx pgx.Tx) {
 		records := record.NewStore()
-		if err := records.PutIssue(context.Background(), tx, issue); err != nil {
+		if err := seedIssueAt(context.Background(), tx, records, issue, issue.Phase); err != nil {
 			t.Fatalf("put active issue: %v", err)
 		}
 		slots, err := records.Slots(context.Background(), tx)
@@ -468,7 +491,7 @@ func seedWaitingForProject(t *testing.T, pool *pgxpool.Pool, project, key, rank 
 
 func inTx(t *testing.T, pool *pgxpool.Pool, fn func(pgx.Tx)) {
 	t.Helper()
-	tx, err := pool.Begin(context.Background())
+	tx, err := store.NewPool(pool).BeginTx(pg.InClass(context.Background(), pg.ClassFacts), pgx.TxOptions{})
 	if err != nil {
 		t.Fatalf("begin transaction: %v", err)
 	}
@@ -521,7 +544,7 @@ func reconcileWithPosition(t *testing.T, pool *pgxpool.Pool, admission *Admissio
 		listed[i] = intake.ListedIssue(summary)
 	}
 	var refused []string
-	if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
+	if err := store.Transact(pg.InClass(context.Background(), pg.ClassFacts), countedFixturePool(pool), func(ctx context.Context, tx pgx.Tx) error {
 		ctx, settle := intake.OpenSettlers(ctx, admission)
 		var err error
 		if refused, err = admission.Reconcile(ctx, tx, listed, target, position); err != nil {
@@ -531,5 +554,6 @@ func reconcileWithPosition(t *testing.T, pool *pgxpool.Pool, admission *Admissio
 	}); err != nil {
 		t.Fatalf("Reconcile: %v", err)
 	}
+	drainRank(t, pool, admission)
 	return refused
 }

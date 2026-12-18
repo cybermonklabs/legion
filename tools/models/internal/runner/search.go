@@ -26,7 +26,7 @@ type search struct {
 	file, module, stage, backend, limits string
 	args                                 []string
 	workers                              int
-	faultModule                          *faultModule // Set on simulate at a depth with a fault module.
+	faultModule                          *faultModule
 	// backed, on a simulation that TLC follows, says whether a simulated trace decides a property.
 	backed func(manifest.Property) bool
 	// decided, where set, hears each property's final row as the stage decides it, or nil where
@@ -246,7 +246,7 @@ type searchStages struct {
 // rather than once every check of both stages has ended. A stage that ends publishes the rest.
 type baselines struct {
 	mu     sync.Mutex
-	rows   map[[2]string]report.Row // By stage and property.
+	rows   map[[2]string]report.Row
 	done   map[[2]string]chan struct{}
 	closed map[[2]string]bool
 }
@@ -438,7 +438,7 @@ func (st *searchStages) faults(s *session, tasks faultTasks, ready map[string]<-
 		}
 		p := st.props[i]
 		if stage := cmp.Or(f.Stage, p.Stage); stage != "" && !slices.Contains(st.model.Stages, stage) {
-			continue // The run's --stage leaves out the one stage this fault runs in.
+			continue
 		}
 		ready[f.Name] = st.decided(p)
 		tasks[f.Name] = func(ctx context.Context) []faultCheck {

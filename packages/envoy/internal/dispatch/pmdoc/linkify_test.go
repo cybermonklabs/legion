@@ -83,7 +83,7 @@ func inlineSummary(paragraph *Node) string {
 		part := fmt.Sprintf("%s %q", node.Type, node.Text)
 		for _, mark := range node.Marks {
 			if mark.Type == "link" {
-				part += " link " + mark.Attrs["href"].(string)
+				part += " link " + attrsOf[LinkAttrs](mark.Attrs.Core).Href.Value()
 			}
 		}
 		parts = append(parts, part)

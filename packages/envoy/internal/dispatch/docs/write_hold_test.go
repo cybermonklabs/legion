@@ -109,21 +109,26 @@ func TestContentTheRoomGainsAfterAWritesReadIsVersionedAfterTheWrite(t *testing.
 }
 
 // anchorQueryCounter counts the statements an anchor refresh runs, each by the marker it
-// carries: the open read openAnchoredMarks runs over each table, and the one read of the
-// document's closed rows. It is how a second refresh of the same tree in one transaction is
-// visible from outside the package under test.
+// carries, whether sent alone or in a batch (openAnchoredMarks sends the tables' reads as one):
+// the open read openAnchoredMarks runs over each table, and the one read of the document's
+// closed rows. It is how a second refresh of the same tree in one transaction is visible from
+// outside the package under test.
 type anchorQueryCounter struct{ open, closed atomic.Int64 }
 
-func (c *anchorQueryCounter) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
-	if !strings.Contains(data.SQL, "anchor->>'artifact_id' = $1") {
-		return ctx
+func (c *anchorQueryCounter) counts(sql string) {
+	if !strings.Contains(sql, "anchor->>'artifact_id' = $1") {
+		return
 	}
 	switch {
-	case strings.Contains(data.SQL, openAnchorsMarker):
+	case strings.Contains(sql, openAnchorsMarker):
 		c.open.Add(1)
-	case strings.Contains(data.SQL, closedAnchorsMarker):
+	case strings.Contains(sql, closedAnchorsMarker):
 		c.closed.Add(1)
 	}
+}
+
+func (c *anchorQueryCounter) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	c.counts(data.SQL)
 	return ctx
 }
 
@@ -136,6 +141,17 @@ func (c *anchorQueryCounter) reset() {
 }
 
 func (c *anchorQueryCounter) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+func (c *anchorQueryCounter) TraceBatchStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
+	for _, queued := range data.Batch.QueuedQueries {
+		c.counts(queued.SQL)
+	}
+	return ctx
+}
+
+func (c *anchorQueryCounter) TraceBatchQuery(context.Context, *pgx.Conn, pgx.TraceBatchQueryData) {}
+
+func (c *anchorQueryCounter) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
 
 // countedService is newTestService on a pool whose anchor reads are counted.
 func countedService(t *testing.T) (*Service, string, *anchorQueryCounter) {
@@ -198,7 +214,7 @@ func seedAnchoredAsk(t *testing.T, service *Service, artifactID, askID, quote, s
 		IssueKey: new("DOC-1"),
 		Type:     "ask.opened",
 		Actor:    alice,
-		Payload:  model.NewAskEventPayload(model.Ask{ID: askID}, model.ReferenceChanges{}),
+		Payload:  model.NewAskEventPayload(model.Ask{ID: askID}, model.ReferenceChanges{}, ""),
 	}); err != nil {
 		t.Fatalf("record opened ask event: %v", err)
 	}

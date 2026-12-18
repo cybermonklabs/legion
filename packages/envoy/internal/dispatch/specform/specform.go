@@ -18,7 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-// Kind is the kind of a text of The Spec.
 type Kind string
 
 const (
@@ -55,18 +54,9 @@ type Text struct {
 	Body  string
 	Where string
 	Held  Held
-	// Notes is each footnote that the text refers to, once and in the order of the first
-	// reference. Each one, and each footnote that it refers to in turn, is part of the text.
 	Notes []*Footnote
 }
 
-// Footnote is one footnote of a document, which ExtractDocument reads once for each document: its
-// label as the markdown writes it, its words, with code in code font (Body), what they hold beside
-// them (Held), and each footnote that it refers to (Notes), once and in the order of the first
-// reference, and then the next footnote of its label up to case, where the document has another
-// (readFootnotes). A footnote is part of each text that refers to it, directly or through another
-// footnote: Check judges it once, gives its findings once, and counts its sentences in each
-// statement that holds it.
 type Footnote struct {
 	Label string
 	Body  string
@@ -110,7 +100,6 @@ func (held Held) withTitle(title string) Held {
 	return held
 }
 
-// unique is held with each address and each title once, the first of each, in their order.
 func (held Held) unique() Held {
 	held.Addresses, held.Titles = firstOfEach(held.Addresses), firstOfEach(held.Titles)
 	return held
@@ -128,18 +117,12 @@ func firstOfEach(values []string) []string {
 	return kept
 }
 
-// Term is a term and its definition, with what each holds beside its words and each footnote that
-// its line refers to, which is part of the definition. Where of a listed term is "<document>
-// version <n> of <issue key>" or "<file>:<line>".
 type Term struct {
 	Name, Definition, Where  string
 	NameHeld, DefinitionHeld Held
 	DefinitionNotes          []*Footnote
 }
 
-// Context is what Check knows of the system: which project keys exist, the email of each person
-// who signed in, the names of the system's components and interfaces that a person approved, the
-// server's origins, and the pages of the server that show the document whose texts Check judges.
 type Context struct {
 	IsProjectKey func(key string) bool
 	PersonNames  []string // emails of signed-in people (people.email)
@@ -177,7 +160,6 @@ type Finding struct {
 	Excerpt string `json:"excerpt"`
 }
 
-// excerptRunes is how many characters of a text a finding carries.
 const excerptRunes = 160
 
 // Check judges each text of in, and each proposed term as two texts named by the term: its name,
@@ -235,8 +217,6 @@ func Check(ctx context.Context, c Context, in Input) ([]Finding, error) {
 	return findings, nil
 }
 
-// termTexts is the two texts of a proposed term that Check judges: its name, of Kind term, and its
-// definition, of Kind definition, each named by the term.
 func termTexts(term Term) (name, definition Text) {
 	return Text{Node: term.Name, Kind: KindTerm, Body: term.Name, Where: term.Where, Held: term.NameHeld},
 		Text{Node: term.Name, Kind: KindDefinition, Body: term.Definition, Where: term.Where, Held: term.DefinitionHeld, Notes: term.DefinitionNotes}
@@ -256,7 +236,6 @@ func proseLine(body string) string {
 	return joinedLines(body, ste.NoFences)
 }
 
-// joinedLines is the lines of body, each trimmed and then written by write, joined by one space.
 func joinedLines(body string, write func(string) string) string {
 	var lines []string
 	for line := range strings.SplitSeq(body, "\n") {
@@ -267,7 +246,6 @@ func joinedLines(body string, write func(string) string) string {
 	return strings.Join(lines, " ")
 }
 
-// excerpt is the first excerptRunes characters of body.
 func excerpt(body string) string {
 	count := 0
 	for index := range body {

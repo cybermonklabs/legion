@@ -23,12 +23,9 @@ import { useOpenedGroups } from "../../components/CappedGroup";
 import { Chip } from "../../components/Chip";
 import { ControlRow } from "../../components/ControlRow";
 import { EmptyState } from "../../components/EmptyState";
-import { filterChips } from "../../components/filter-chips";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { MultiSelect } from "../../components/MultiSelect";
-import { PanelTrigger } from "../../components/PanelTrigger";
 import { Pill, StatusPill } from "../../components/Pill";
-import { SearchBox } from "../../components/SearchBox";
 import { useNestedPanels } from "../../components/useNestedPanels";
 import { copyText } from "../../lib/clipboard";
 import {
@@ -47,9 +44,10 @@ import {
   surfaceMutedBg,
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
+import { whatScrolls, whereTheReaderIs } from "../doc/readers-place";
 import { ClaimChip } from "../issue/ClaimChip";
 import { issuePriority } from "../issue/issue-priority";
-import { PriorityControl } from "../issue/PriorityControl";
+import { PRIORITY_TRIGGER_SELECTOR, PriorityControl } from "../issue/PriorityControl";
 import { ProgressChips } from "../issue/ProgressChips";
 import { ParentStatusDialog } from "../issue/parent-status/ParentStatusDialog";
 import { UnreachableRouteMarker } from "../issue/RouteReach";
@@ -172,9 +170,10 @@ function IssueCard({ issue, unread }: { issue: IssueSummary; unread: boolean }):
       {...attributes}
       {...listeners}
     >
-      {/* Below `xl` every anchor is `inline-flex` with centred items (the 44 px touch rule in
-          styles.css), so the key and title are stacked and start-aligned explicitly, and bounded
-          to the card: a title with no break in it wraps inside the card rather than past it. */}
+      {/* Below 1280 px, where a pointer of the device is coarse, the 44 px touch rule in
+          `styles.css` makes the link `inline-flex` with centred items. The key and title are
+          stacked and start-aligned explicitly and bounded to the card, so even an unbroken
+          title wraps inside the card rather than past it. */}
       <Link
         className={`flex max-w-full flex-col text-sm ${linkText} ${linkHoverText}`}
         data-issue-link
@@ -246,9 +245,7 @@ const BoardColumnView = memo(function BoardColumnView({
       tabIndex={-1}
     >
       <header
-        className={`min-h-[52px] rounded-xl border px-3 py-2 ${borderDefault} ${surfaceMutedBg} ${
-          isOver ? selectedCardBorder : ""
-        }`}
+        className={`min-h-[52px] rounded-xl border px-3 py-2 ${isOver ? selectedCardBorder : borderDefault} ${surfaceMutedBg}`}
         data-testid="board-column-header"
       >
         <div
@@ -307,6 +304,9 @@ const BoardLaneRow = memo(function BoardLaneRow({
   userState: UserState | undefined;
 }): ReactNode {
   const count = boardLane.columns.reduce((total, column) => total + column.issues.length, 0);
+  const drawsCard = boardLane.columns.some(
+    (column) => column.issues.length > 0 && !isCollapsed(column.status)
+  );
   return (
     <section aria-label={`${laneLabel(boardLane.lane)} lane`}>
       <h2
@@ -315,23 +315,20 @@ const BoardLaneRow = memo(function BoardLaneRow({
         {laneLabel(boardLane.lane)}
         <Pill>{count}</Pill>
       </h2>
+      {/* biome-ignore lint/a11y/useAriaPropsSupportedByRole: aria-label is given only with role="group", while the lane draws no card and keeps its Tab stop */}
       <div
+        aria-label={drawsCard ? undefined : `${laneLabel(boardLane.lane)} lane columns`}
         className={`overflow-x-auto pb-3 ${dragging ? "" : "snap-x snap-mandatory"}`}
         data-layout-scroll="board"
         data-testid="board-lane-scroll-container"
+        role={drawsCard ? undefined : "group"}
         // Firefox makes a box that scrolls and holds controls a Tab stop of its own, which
         // Chromium and WebKit do not: -1 takes that stop away while the lane draws a card, whose
         // link still takes the focus by Tab and is scrolled into view. A collapsed rail draws no
         // card. A lane that draws none keeps the browser's default, so a reader can still reach it
         // and scroll it by keys: the board's `j`/`k`/`h`/`l` keys rove within one lane and never
-        // into another.
-        tabIndex={
-          boardLane.columns.some(
-            (column) => column.issues.length > 0 && !isCollapsed(column.status)
-          )
-            ? -1
-            : undefined
-        }
+        // into another. That stop is a named group, never a stop that reads as nothing.
+        tabIndex={drawsCard ? -1 : undefined}
       >
         <div className="flex w-max items-stretch gap-4">
           {boardLane.columns.map((column) =>
@@ -398,12 +395,14 @@ export function IssueBoard({
 }): ReactNode {
   const queryClient = useQueryClient();
   const openedLabels = useOpenedGroups();
-  const filters = useIssueFilters();
+  // Every issue of the project, whatever the labels pick: the issues the Unclaimed filter judges
+  // are among them, so the filters name each one's claim holder.
+  const allIssues = useQuery(projectIssuesQuery(project, []));
+  const filters = useIssueFilters(allIssues.data);
   const { activeFilterCount, activeFilters, labels, matches, setLabels } = filters;
   // The same query-key pair the List keeps: the plain project list, or the server-filtered
   // list while labels are active - shared keys, shared caches.
   const queryKey = projectIssuesQueryKey(project, labels);
-  const allIssues = useQuery(projectIssuesQuery(project, []));
   const labelledIssues = useQuery({
     ...projectIssuesQuery(project, labels),
     enabled: labels.length > 0,
@@ -582,13 +581,18 @@ export function IssueBoard({
   // comes first, before the query observer has notified, and would focus the doomed node. It
   // moves the focus only while the focus still stands on the plan's `from`, or on the body where
   // that element's going with the card left it, or where the question's hand-back left it once
-  // that element had gone.
+  // that element had gone. That focus asks for no scroll (`preventScroll`) where the window, or
+  // the card's own sideways box (`data-layout-scroll="board"`), moved by more than 1 px between
+  // the press and the move's placing of the card - the reader scrolled while the dry run was
+  // out - so they stay where they scrolled; else it scrolls as the browser's own focus does,
+  // which brings a card moved into a column outside the box's view into it, as `h` and `l` do.
   const [announcement, setAnnouncement] = useState("");
   const focusAfterMove = useRef<{
     key: string;
     status: IssueStatus;
     laneId: string | null;
     from: Element | null;
+    scrolled: boolean;
   } | null>(null);
   /** The element the rule's question took the focus from as it opened, while the question is
    *  open, else `null` (`QuestionOpening`). */
@@ -610,10 +614,11 @@ export function IssueBoard({
     const { from } = pending;
     const stands = document.activeElement === from || (!from?.isConnected && focusOnDocument());
     if (!stands) return;
-    (
+    const card =
       boardNode(`[data-board-card="${pending.key}"]`) ??
-      boardNode(laneColumnSelector(pending.status, pending.laneId))
-    )?.focus();
+      boardNode(laneColumnSelector(pending.status, pending.laneId));
+    if (pending.scrolled) card?.focus({ preventScroll: true });
+    else card?.focus();
   }, [columns, boardLanes]);
   /** The columns `j`/`k`/`h`/`l` and `Shift+J/K/H/L` act on: the swimlane holding the current
    *  focus (by its `data-board-lane` key) while lanes are on, the board's flat columns
@@ -675,6 +680,13 @@ export function IssueBoard({
     if (target === undefined) {
       return;
     }
+    // Where the box that scrolls the board up and down (`whatScrolls`, the page itself on the
+    // board's page), the window across and the card's own sideways box (the board's, or its
+    // swimlane's) stand, the only boxes a focus on the card can scroll: read as the press is
+    // handled, and again as the move places the card (`focusAfterMove`).
+    const scrollBox = pressed.closest('[data-layout-scroll="board"]');
+    const scroller = whatScrolls(pressed);
+    const pressedAt = [window.scrollX, whereTheReaderIs(scroller), scrollBox?.scrollLeft ?? 0];
     // Each move function tells `placed` (its `onPlaced`) once it has placed the card in the cache:
     // in the call itself, before its request goes out, or, for a move the rule's question checks
     // first, after the dry run or a choice of the question. So the announcement reads the
@@ -704,7 +716,9 @@ export function IssueBoard({
       const active = document.activeElement;
       const stood = pressed.contains(active) ? active : questionTookFocusFrom.current;
       if (pressed.contains(stood)) {
-        focusAfterMove.current = { from: stood, key, laneId, status: target.status };
+        const placedAt = [window.scrollX, whereTheReaderIs(scroller), scrollBox?.scrollLeft ?? 0];
+        const scrolled = placedAt.some((at, index) => Math.abs(at - (pressedAt[index] ?? at)) > 1);
+        focusAfterMove.current = { from: stood, key, laneId, scrolled, status: target.status };
       }
     };
     if (lanes && lane !== undefined) {
@@ -837,7 +851,10 @@ export function IssueBoard({
       id: "priority",
       keys: "p",
       label: "Focus the card's priority",
-      run: () => cardAround(document.activeElement)?.querySelector("select")?.focus(),
+      run: () =>
+        cardAround(document.activeElement)
+          ?.querySelector<HTMLElement>(PRIORITY_TRIGGER_SELECTOR)
+          ?.focus(),
       when: focusedCard,
     },
     {
@@ -877,56 +894,52 @@ export function IssueBoard({
         columnAround(document.activeElement) === document.activeElement,
     },
   ]);
-  // One row holds the Board's search and filtering, above whatever the board itself is showing
-  // - its cards, the skeleton or a refusal - so a reader who has narrowed the list keeps the
-  // controls that did it. Nothing they can press here makes the header taller:
-  // the filter panel is portalled over the page (`AnchoredPanel`), and the chips are the one
-  // part of the row that may take a second line.
+  // One bar holds the Board's search and filtering (`ControlRow`), above whatever the board
+  // itself is showing - its cards, the skeleton or a refusal - so a reader who has narrowed the
+  // list keeps the controls that did it: the search box, **Filters** over the labels and the
+  // three flags, and the chips, which the trigger's panel lists at its top too. Nothing they can
+  // press here makes the header taller: the bar is one line that never wraps, the chips stand in
+  // it, and the filter panel is portalled over the page (`AnchoredPanel`). Show Icebox & Done and
+  // Show lanes stay in the project's header.
   const controls = (
     <>
       <ControlRow
-        chips={filterChips(activeFilters)}
+        chips={activeFilters}
         className="mb-4"
-        search={
-          <SearchBox
-            className="w-full"
-            label="Search issues"
-            onChange={filters.setSearch}
-            placeholder="Issue key or title"
-            value={filters.search}
-          />
-        }
-        trigger={
-          <PanelTrigger
-            count={activeFilterCount}
-            focusOnOpen={pressedOpen}
-            label="Filters"
-            onOpenChange={openFilterPanel}
-            open={filtersExpanded}
-            stacked
-          >
-            {() => (
-              <>
-                <MultiSelect
-                  {...filterPanel("labels")}
-                  emptyMessage="No labels yet."
-                  label="Labels"
-                  onChange={setLabels}
-                  options={availableLabels}
-                  searchLabel="Search labels"
-                  selected={labels}
-                />
-                <IssueFlagChips />
-                <Chip
-                  onClick={() => filters.setUnclaimed(!filters.unclaimed)}
-                  selected={filters.unclaimed}
-                >
-                  Unclaimed
-                </Chip>
-              </>
-            )}
-          </PanelTrigger>
-        }
+        search={{
+          label: "Search issues",
+          onChange: filters.setSearch,
+          placeholder: "Issue key or title",
+          value: filters.search,
+        }}
+        trigger={{
+          children: () => (
+            <>
+              <MultiSelect
+                {...filterPanel("labels")}
+                emptyMessage="No labels yet."
+                label="Labels"
+                onChange={setLabels}
+                options={availableLabels}
+                searchLabel="Search labels"
+                selected={labels}
+              />
+              <IssueFlagChips />
+              <Chip
+                onClick={() => filters.setUnclaimed(!filters.unclaimed)}
+                selected={filters.unclaimed}
+              >
+                Unclaimed
+              </Chip>
+            </>
+          ),
+          count: activeFilterCount,
+          focusOnOpen: pressedOpen,
+          label: "Filters",
+          onOpenChange: openFilterPanel,
+          open: filtersExpanded,
+          stacked: true,
+        }}
       />
       <UnclaimedUnchecked reason={filters.unclaimedUnchecked} />
     </>

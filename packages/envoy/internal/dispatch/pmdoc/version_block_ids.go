@@ -91,10 +91,7 @@ func StampVersionBlockIDs(artifactID string, tree *Node) error {
 			id = derivedBlockID(hasher, artifactID, content, rank, try)
 		}
 		derived[id] = struct{}{}
-		if node.Attrs == nil {
-			node.Attrs = Attrs{}
-		}
-		node.Attrs[BlockIDAttr] = id
+		node.SetID(id)
 		return true
 	})
 	return failed
@@ -145,19 +142,18 @@ func (n *Node) displayContent() ([]byte, error) {
 }
 
 // displayJSONWithoutBlockIDs is toDisplayJSON of n with the block id left out of n and of every
-// node under it. It writes into none of the attributes it was given: a node holding an id takes a
-// map of its own, and every other node's attributes are the node's own map, shared as
-// toDisplayJSON shares them.
+// node under it. It writes into none of the attributes it was given: each node's attributes are
+// read into a map of their own, as toDisplayJSON reads them.
 func (n *Node) displayJSONWithoutBlockIDs() *jsonNode {
 	j := &jsonNode{
 		Type:  n.Type,
-		Attrs: withoutBlockID(withoutDefaults(n.Attrs, displayNodeDefaults[n.Type])),
+		Attrs: jsonSafeAttrs(n.Attrs.withoutID().asMap(n.Type, true)),
 		Text:  n.Text,
 	}
 	if len(n.Marks) > 0 {
 		j.Marks = make([]jsonMark, len(n.Marks))
 		for index, mark := range n.Marks {
-			j.Marks[index] = jsonMark{Type: mark.Type, Attrs: withoutDefaults(mark.Attrs, displayMarkDefaults[mark.Type])}
+			j.Marks[index] = jsonMark{Type: mark.Type, Attrs: jsonSafeAttrs(mark.Attrs.asMap(mark.Type, true))}
 		}
 	}
 	if len(n.Children) > 0 {
@@ -167,25 +163,6 @@ func (n *Node) displayJSONWithoutBlockIDs() *jsonNode {
 		}
 	}
 	return j
-}
-
-// withoutBlockID is attrs with the block id left out, attrs itself where it names none, and nil
-// where the id was all it named.
-func withoutBlockID(attrs Attrs) Attrs {
-	if _, held := attrs[BlockIDAttr]; !held {
-		return attrs
-	}
-	if len(attrs) == 1 {
-		return nil
-	}
-	out := make(Attrs, len(attrs)-1)
-	for name, value := range attrs {
-		if name == BlockIDAttr {
-			continue
-		}
-		out[name] = value
-	}
-	return out
 }
 
 // VersionDisplayTree is the display encoding of a past version's text with every block of it

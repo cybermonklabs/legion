@@ -106,7 +106,7 @@ func TestAnAnchorOrphanedWithNoEventThatDatesItIsNamedAbsentAtTheCut(t *testing.
 		writeBrowserMark(t, database, documentService, issue.PrimaryArtifactID, docs.MarkSpec{
 			Kind:  docs.MarkSuggestion,
 			ID:    "m-accept",
-			Attrs: pmdoc.Attrs{"id": "m-accept", "by": "user:alice", "kind": "insert"},
+			Attrs: browserSuggestionAttrs("m-accept", "user:alice", "insert"),
 		}, words+" ")
 		suggestion := createThreadComment(t, handler, issue.Key, map[string]any{
 			"body":       "Add this word.",
@@ -306,7 +306,7 @@ func TestAnAsksWordingARestoreChangedIsNamedAbsentAtTheCut(t *testing.T) {
 		t.Fatalf("reword the decided ask's row: %v", err)
 	}
 	appendAskEventAsAnEarlierRelease(t, database, issue.Key, "ask.edited", model.NewAskEditEventPayload(
-		reworded, model.NewAskEditPrevious(answered), model.Actor{Kind: "session", ID: "session-0123456789abcdef"}, model.ReferenceChanges{}))
+		reworded, model.NewAskEditPrevious(answered), model.Actor{Kind: "session", ID: "session-0123456789abcdef"}, model.ReferenceChanges{}, ""))
 	if restored, _, err := documentService.RestoreDecidedWordings(context.Background()); err != nil || restored != 1 {
 		t.Fatalf("the restoration restored %d asks (%v), want the one ask", restored, err)
 	}
@@ -986,7 +986,7 @@ func markedParagraphs(markID, words string, across bool) func(*pmdoc.Node) error
 	return func(tree *pmdoc.Node) error {
 		marked := func(text string) *pmdoc.Node {
 			return &pmdoc.Node{Type: "text", Text: text, Marks: []pmdoc.Mark{{
-				Type: "proofComment", Attrs: pmdoc.Attrs{"id": markID},
+				Type: "proofComment", Attrs: pmdoc.MarkAttrs{Core: pmdoc.RecordMarkAttrs{ID: pmdoc.Some(markID)}},
 			}}}
 		}
 		first := &pmdoc.Node{Type: "paragraph", Children: []*pmdoc.Node{

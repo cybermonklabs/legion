@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, expect, test } from "bun:test"
 import { cp, mkdir, mkdtemp, readdir, readlink, rm, symlink } from "node:fs/promises"
 import { join, resolve } from "node:path"
+import { ROLE_SKILL_ROWS, SKILL_SOURCES } from "@legion/pi-shared/role-skills"
 import { memoryRoot } from "@legion/test-fixtures/temporary-directories"
 
 // What the first tarball of this package held: no package/skills member at all. skills/<name> is
@@ -79,7 +80,6 @@ async function links(copy: string): Promise<Record<string, string | null>> {
   return found
 }
 
-/** What every entry of a checkout's skills/ links to: the tracked links, as they stand there. */
 function tracked(): Record<string, string> {
   return Object.fromEntries(skillNames.map((name) => [name, `../../../skills/${name}`]))
 }
@@ -111,18 +111,16 @@ beforeAll(async () => {
 
 // The rm of every copy and tarball takes seconds on a loaded host (619 to 3,251 ms at a load of
 // 1,298), past Bun's 5 s default for a hook when this file runs alone. Its verdict is the rm's own
-// success; 60 s is the package script's --timeout, here a hang guard that decides no verdict.
+// success; 60 s is this hook's own hang guard, which decides no verdict.
 afterAll(async () => {
   await rm(scratch, { recursive: true, force: true })
 }, 60_000)
 
-/** The tarball's members, one name a line. */
 async function members(tar: string): Promise<string[]> {
   const listed = await ran(["tar", "-tzf", tar], scratch)
   return listed.stdout.split("\n").filter((line) => line.length > 0)
 }
 
-/** <dir>/package packed as a tarball of its own, for the tarballs the check must refuse. */
 async function packDirectory(name: string): Promise<string> {
   const tar = join(scratch, `${name}.tgz`)
   await ran(["tar", "-czf", tar, "-C", join(scratch, name), "package"], scratch)
@@ -134,6 +132,8 @@ async function packDirectory(name: string): Promise<string> {
 // none of them would carry no skills/<name> for it to find fault with.
 test("the pack resolves every skills link into the skill's own files", async () => {
   expect(skillNames).toContain("dispatch-first")
+  expect(skillNames).toContain("using-dispatch")
+  expect(skillNames).toContain("asking-well")
   const packed = await members(tarball)
   expect(skillNames.filter((name) => !packed.includes(`package/skills/${name}/SKILL.md`))).toEqual(
     [],
@@ -224,10 +224,17 @@ test("the check passes a listing longer than a pipe holds, whose skill comes fir
 }, 60_000)
 
 // release.yaml's claude_envoy_build step runs .github/scripts/release-claude-envoy-check-packed.sh
-// over the tarball it hands the publish job, and that script looks two members up in the listing
-// before it runs the check above. It reads packages/claude-envoy/*.tgz from the repository root,
-// so it runs here from a root of its own, which holds the three scripts it runs and the tarball.
-test("the release's check of the packed tarball passes a listing longer than a pipe holds", async () => {
+// over the tarball it hands the publish job, and that script looks the generated members up in the
+// listing (the channel server, and each role's own Legion plugin manifest) before it runs the check
+// above. It reads packages/claude-envoy/*.tgz from the repository root, so it runs here from a root
+// of its own, which holds the three scripts it runs and the tarball.
+
+/** Runs the release's check over a long-listing tarball holding `members` beside the manifests and
+ *  the skill every tarball holds, and answers its exit code and output. */
+async function releaseCheck(
+  label: string,
+  members: readonly string[],
+): Promise<{ exitCode: number; stdout: string; stderr: string }> {
   const version = "9.9.9"
   const url = (
     await ran(
@@ -236,15 +243,14 @@ test("the release's check of the packed tarball passes a listing longer than a p
     )
   ).stdout.trim()
   const manifest = (extra: Record<string, unknown>) => JSON.stringify({ version, ...extra })
-  const tar = await longListing("release-long-listing", {
-    "package/dist/envoy-channel.js": "",
-    "package/legion/.claude-plugin/plugin.json": "{}",
+  const tar = await longListing(label, {
+    ...Object.fromEntries(members.map((member) => [member, member.endsWith(".json") ? "{}" : ""])),
     "package/skills/dispatch-first/SKILL.md": "---\nname: dispatch-first\n---\n",
     "package/package.json": manifest({ repository: { type: "git", url } }),
     "package/.claude-plugin/plugin.json": manifest({}),
     "package/.omp-plugin/plugin.json": manifest({}),
   })
-  const root = join(scratch, "release-root")
+  const root = join(scratch, `${label}-root`)
   await mkdir(join(root, ".github", "scripts"), { recursive: true })
   await mkdir(join(root, "packages", "claude-envoy", "scripts"), { recursive: true })
   for (const script of ["release-claude-envoy-check-packed.sh", "repo-paths.sh"]) {
@@ -263,11 +269,35 @@ test("the release's check of the packed tarball passes a listing longer than a p
     new Response(child.stdout).text(),
     new Response(child.stderr).text(),
   ])
-  expect({ exitCode, stderr, stdout: stdout.includes("::error::") }).toEqual({
+  return { exitCode, stdout, stderr }
+}
+
+const generated = [
+  "package/dist/envoy-channel.js",
+  ...ROLE_SKILL_ROWS.flatMap((role) =>
+    SKILL_SOURCES.map(
+      (plugin) => `package/legion/roles/${role}/${plugin}/.claude-plugin/plugin.json`,
+    ),
+  ),
+]
+
+test("the release's check of the packed tarball passes a listing longer than a pipe holds", async () => {
+  const result = await releaseCheck("release-long-listing", generated)
+  expect({ ...result, stdout: result.stdout.includes("::error::") }).toEqual({
     exitCode: 0,
     stderr: "",
     stdout: false,
   })
+}, 60_000)
+
+test("the release's check refuses a tarball missing one role's generated plugin, naming it", async () => {
+  const missing = "package/legion/roles/merger/superpowers/.claude-plugin/plugin.json"
+  const result = await releaseCheck(
+    "release-no-merger",
+    generated.filter((member) => member !== missing),
+  )
+  expect(result.exitCode).toBe(1)
+  expect(result.stdout).toContain(`::error::the packed tarball holds no ${missing}`)
 }, 60_000)
 
 // The two ways a pack can stop with the links already swapped. The links are tracked files, so
@@ -301,7 +331,6 @@ test("a prepack refused by a files pattern it cannot set the modes of leaves eve
 
 test("a prepack whose chmod fails after the swap puts every link back", async () => {
   const copy = await copyPackage("chmod-fails")
-  // A chmod first on PATH that fails: the prepack's last step, after every link is swapped.
   const shims = join(scratch, "chmod-fails-shims")
   await mkdir(shims)
   await Bun.write(join(shims, "chmod"), "#!/bin/sh\necho planted chmod failure >&2\nexit 1\n")

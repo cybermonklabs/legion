@@ -19,7 +19,7 @@ import (
 
 // releaseRefusingStore refuses, once for each of its claims, the write that releases that claim's
 // uncertain launch (the claim written queued), as a store whose server refuses the row at the
-// boot's release (a CHECK it breaks, which the rule refuses: supervise.SortClaimWriteFailure) and
+// boot's release (a CHECK it breaks, which fault.ClaimWrite refuses) and
 // takes it at the sweep that retries it.
 type releaseRefusingStore struct {
 	*outboxClaimStore
@@ -100,7 +100,7 @@ func newBootRigEdited(t *testing.T, n int, store supervise.Store, edit func([]su
 			}
 		}
 	}
-	r.sup = newSupervisor(context.Background(), nil, "legion", t.TempDir(), quietLogger())
+	r.sup = newSupervisor(context.Background(), nil, "legion", "LEGION", t.TempDir(), quietLogger())
 	r.sup.deps = supervise.Deps{
 		Runtime: r.rt, Conns: fake.NewConns(), Store: store, Specs: outboxSpecs{}, Clock: clock, Log: quietLogger(),
 		Limits:         supervise.Limits{LaunchFailures: 2, PromptFailures: 2, PromptRetires: 2},
@@ -185,9 +185,9 @@ func TestABootRelaunchesUnfinishedLaunchesInTheOrderTheirWorkWasOwed(t *testing.
 	r.wantNextTurn(n)
 }
 
-// A restart relaunches the deaths the previous daemon recorded ahead of the launches it left
-// unfinished, whatever their claims' work was owed: the relaunch of a role whose own process died
-// waits in the pacing's first queue (supervise.WakeQueue, dispatch://INFRA-5682 R2), and the
+// A restart relaunches the charged deaths the previous daemon recorded ahead of the launches it
+// left unfinished, whatever their claims' work was owed: the relaunch of a role whose own process
+// died waits in the pacing's first queue (supervise.WakeQueue, dispatch://INFRA-5682 R2), and the
 // boot's pass places the first queue before the second, so the death takes the first turn the
 // pass hands out and the unfinished launches follow in the order their work was owed. Before R2
 // the boot placed both in one owed order, and a death owed after an unfinished launch waited

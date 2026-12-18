@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // AnchorBlockBackfill reports how many legacy anchor rows gained their stable block identity.
@@ -35,7 +36,7 @@ type AnchorBlockBackfill struct {
 // (refs.LockItemOwner, api's item-writer census): one transaction per row, the lock first and
 // the update last (backfillAnchorBlock).
 func (s *Service) BackfillAnchorBlocks(ctx context.Context) (AnchorBlockBackfill, error) {
-	ctx = store.WithTransactionTracking(ctx)
+	ctx = poolguard.WithTransactionTracking(ctx)
 	var result AnchorBlockBackfill
 	for _, target := range []struct {
 		table string
@@ -82,7 +83,7 @@ func (s *Service) backfillAnchorBlocks(ctx context.Context, table string, kind r
 // takes no lock and decides nothing: each row is read again under its own owner's lock before
 // anything is written of it (backfillAnchorBlock). The cursor is this function's whole body, so
 // it is closed before the first of those transactions opens, which is what keeps the command to
-// one pooled connection at a time (store.ErrNestedAcquire).
+// one pooled connection at a time (poolguard.ErrNestedAcquire).
 //
 // A row holding cleared_block_id is left out: a refresh took that row's block id off because no
 // block of the document held it any longer (refreshAnchors), and this command is for the rows a
@@ -176,7 +177,7 @@ func (s *Service) backfillAnchorBlock(ctx context.Context, table string, kind re
 	// The mark is looked for through this transaction, as every document read made while one of
 	// this pool's transactions is open is (Service.Join, queryFrom): a document read that took a
 	// second pooled connection under the open one is what deadlocks the pool
-	// (store.ErrNestedAcquire). The reads it runs here take no transaction id, so the window
+	// (poolguard.ErrNestedAcquire). The reads it runs here take no transaction id, so the window
 	// still opens at the update below. Nothing is written under this ledger, so none of it is
 	// queued and there is nothing of it to commit; it is discarded as every joiner discards its
 	// own, which hands back whatever live-write handle a read of the document took.
@@ -237,7 +238,7 @@ func (s *Service) blockOfTheRowsMark(ctx context.Context, artifactID string, ref
 
 // ErrAnchorArtifactSpellingFillGone is the rewrite's record not being there to read: the one row
 // of anchor_artifact_spelling_fill gone, or the table it lives in gone. Nothing in this release
-// removes either - migration 20261204132621 creates the table and inserts the row, and no
+// removes either - migration 20261218172019 creates the table and inserts the row, and no
 // statement takes either away - so a database without them is one somebody repaired by hand, one
 // restored from a dump taken before that migration, or one somebody is in the middle of moving.
 // Waiting brings neither back, so the loop around the pass says so once and stops
@@ -348,7 +349,7 @@ func (s *Service) FillAnchorArtifactSpellings(ctx context.Context) (int64, error
 // under its own owner's lock before anything is written of it (respellAnchorArtifact). The
 // cursor is this function's whole body, so it is closed before the first of those transactions
 // opens, which is what keeps the pass to one pooled connection at a time
-// (store.ErrNestedAcquire), as the block backfill beside it is held.
+// (poolguard.ErrNestedAcquire), as the block backfill beside it is held.
 func (s *Service) anchorSpellingCandidates(ctx context.Context, table string) ([]string, error) {
 	rows, err := s.store.Pool.Query(ctx, fmt.Sprintf(`
 		select id::text from %s where %s order by id

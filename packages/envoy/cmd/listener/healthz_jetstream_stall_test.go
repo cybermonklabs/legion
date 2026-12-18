@@ -18,6 +18,7 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
@@ -34,7 +35,9 @@ const healthzWithin = 3500 * time.Millisecond
 // prefixes, it drops each PUB or HPUB from the client whose subject starts with one, payload and
 // all, and forwards every other line: the server never sees those requests, so they get no
 // answer, while a core PING still gets its PONG. It is how JetStream alone stops answering.
-// swallowed holds the subject of each request it dropped, in the order the client sent them.
+// stallFirst drops only the first few such requests and forwards the rest, which is how one
+// request is lost on a connection that stays up. swallowed holds the subject of each request it
+// dropped, in the order the client sent them.
 type subjectStallRelay struct {
 	listener net.Listener
 	target   string
@@ -45,6 +48,9 @@ type subjectStallRelay struct {
 	mu       sync.Mutex
 	prefixes []string
 	conns    []net.Conn
+	// limited is set by stallFirst, which drops only left more requests.
+	limited bool
+	left    int
 }
 
 func startSubjectStallRelay(t *testing.T, uri string) *subjectStallRelay {
@@ -120,7 +126,16 @@ func (r *subjectStallRelay) relay(client net.Conn) {
 func (r *subjectStallRelay) stalls(subject string) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return slices.ContainsFunc(r.prefixes, func(prefix string) bool { return strings.HasPrefix(subject, prefix) })
+	if !slices.ContainsFunc(r.prefixes, func(prefix string) bool { return strings.HasPrefix(subject, prefix) }) {
+		return false
+	}
+	if r.limited {
+		if r.left == 0 {
+			return false
+		}
+		r.left--
+	}
+	return true
 }
 
 // stall drops every request from here on whose subject starts with one of prefixes.
@@ -128,6 +143,17 @@ func (r *subjectStallRelay) stall(prefixes ...string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.prefixes = prefixes
+	r.limited = false
+}
+
+// stallFirst drops the next n requests whose subject starts with one of prefixes, and forwards
+// every one after them.
+func (r *subjectStallRelay) stallFirst(n int, prefixes ...string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.prefixes = prefixes
+	r.limited = true
+	r.left = n
 }
 
 func (r *subjectStallRelay) close() {
@@ -174,6 +200,7 @@ func TestHealthzAnswersAJetStreamThatStoppedAnsweringInsideItsBudget(t *testing.
 			if err != nil {
 				t.Fatalf("connect the listener's bus through the relay: %v", err)
 			}
+			bustest.Fixture(client.Conn)
 			t.Cleanup(client.Close)
 			const consumer = "listener-healthz-jetstream-stall"
 			bindBoundDurable(t, client, consumer, func(msg *natsgo.Msg) { _ = msg.Ack() })
@@ -196,8 +223,8 @@ func TestHealthzAnswersAJetStreamThatStoppedAnsweringInsideItsBudget(t *testing.
 			}
 			fake := clocktest.New(time.Unix(0, 0))
 			var state atomic.Pointer[listenerDeps]
-			state.Store(&listenerDeps{client: client, registry: registry, sessions: sessions, caches: listenerCaches(registry, sessions, nil), consumer: consumer, clock: fake})
-			handler := healthzHandler(&state, nil)
+			state.Store(&listenerDeps{client: client, registry: registry, sessions: sessions, caches: listenerCaches(registry, sessions, nil, nil), consumer: consumer, clock: fake})
+			handler := healthzHandler(&state, nil, nil, nil)
 			serve := func() <-chan *httptest.ResponseRecorder {
 				return routeAnswer(t, handler, httptest.NewRequest(http.MethodGet, "/healthz", nil))
 			}

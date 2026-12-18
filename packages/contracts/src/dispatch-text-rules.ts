@@ -5,7 +5,7 @@
  * picture line carries, the syntax that line is written in, the text a streamed row carries for a
  * block it renders no other way, which uploads are pictures, and the lines a person's message is
  * compared by when a session says it delivered it. The Go server holds the same session-id rule
- * (`text.IsSessionID`), short-id rule (`text.IsIDPrefix`) and target bound
+ * (`text.IsSessionID`), short-id rule (`mentions.IsIDPrefix`) and target bound
  * (`text.MaxTargetBytes`), all pinned against the TypeScript readers by
  * `DISPATCH_TEXT_REFERENCES`, and classifies an upload as a picture by the same four types, read
  * from its bytes. The tabs of an issue's page whose address names the issue are a module of their
@@ -37,7 +37,7 @@ const wholeIdPattern =
  * Whether `value` is an id written short, the one rule every TypeScript caller asks: the
  * dashboard, which resolves such an id against the reference graph before it reads anything
  * under it, and `dispatch`'s own executor, which resolves one against the items of the owner a
- * reference names. Go's twin is `text.IsIDPrefix`.
+ * reference names. Go's twin is `mentions.IsIDPrefix`.
  */
 export function isIdPrefix(value: string): boolean {
   return idPrefixPattern.test(value) && !wholeIdPattern.test(value);
@@ -89,6 +89,21 @@ export function referenceTargetFits(target: string): boolean {
  */
 export function pictureCaption(name: string): string {
   return name.replace(/[\\[\]`]/g, "\\$&").replace(/\s+/g, " ");
+}
+
+/** An image source that identifies an upload, not a stored file. */
+export const PENDING_PICTURE_PREFIX = "pending-upload:";
+
+const pendingPicturePattern = new RegExp(
+  `^${PENDING_PICTURE_PREFIX}[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`
+);
+
+export function pendingPictureAddress(id: string): string {
+  return `${PENDING_PICTURE_PREFIX}${id}`;
+}
+
+export function isPendingPictureAddress(src: string): boolean {
+  return pendingPicturePattern.test(src);
 }
 
 /**
@@ -194,6 +209,9 @@ const PICTURE_TYPES: Readonly<Record<string, true>> = {
   "image/gif": true,
   "image/webp": true,
 };
+
+/** The accepted MIME types for a picture file input. */
+export const PICTURE_ACCEPT = Object.keys(PICTURE_TYPES).join(",");
 
 export function isPictureType(mime: string): mime is PictureType {
   return PICTURE_TYPES[mime] === true;

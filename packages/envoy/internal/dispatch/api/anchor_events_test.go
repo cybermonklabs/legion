@@ -605,7 +605,7 @@ func TestEveryWriterOfAnAnchoredStateEventCarriesTheAnchorTheWriteLeft(t *testin
 			rig, world := newAnchorEventRig(t, testServerOptions{settle: time.Hour, documentSocket: true}, anchorEventSpec)
 			writeBrowserMark(t, rig.database, rig.documents, rig.spec, docs.MarkSpec{
 				Kind: docs.MarkSuggestion, ID: "m-orphaned",
-				Attrs: pmdoc.Attrs{"id": "m-orphaned", "by": "user:alice", "kind": "replace"},
+				Attrs: browserSuggestionAttrs("m-orphaned", "user:alice", "replace"),
 			}, "beta")
 			created := sessionRequest(t, rig.handler, http.MethodPost, "/api/v1/issues/"+rig.key+"/comments", map[string]any{
 				"body": "Suggested.", "anchor": map[string]any{"artifact": "spec", "mark_id": "m-orphaned"},
@@ -736,8 +736,8 @@ func TestARefreshEventSaysTheOrphanedFlagItRead(t *testing.T) {
 		// The rows' own marks come back, which is the one way an orphan attaches again.
 		peer.edit(t, func(tree *pmdoc.Node) error {
 			return restoreMarkedRun(tree, "beta", []pmdoc.Mark{
-				{Type: string(docs.MarkComment), Attrs: pmdoc.Attrs{"id": comment.Anchor.MarkID}},
-				{Type: string(docs.MarkAsk), Attrs: pmdoc.Attrs{"id": ask.Anchor.MarkID}},
+				{Type: string(docs.MarkComment), Attrs: pmdoc.MarkAttrs{Core: pmdoc.RecordMarkAttrs{ID: pmdoc.Some(comment.Anchor.MarkID)}}},
+				{Type: string(docs.MarkAsk), Attrs: pmdoc.MarkAttrs{Core: pmdoc.RecordMarkAttrs{ID: pmdoc.Some(ask.Anchor.MarkID)}}},
 			})
 		})
 		peer.barrier(t)

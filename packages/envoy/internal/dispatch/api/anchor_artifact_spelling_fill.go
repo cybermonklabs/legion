@@ -22,14 +22,15 @@ const anchorArtifactSpellingFillLease = "anchor-artifact-spelling-fill"
 // anchorArtifactSpellingFillRetry is how long a process waits before trying for the lease again
 // after a try that neither finished the rewrite nor ran at all, for the reason
 // embeddingProjectKeyFillRetry gives: a holder that dies mid-pass costs the rewrite that wait
-// rather than lasting until something next boots. Five minutes, as the other two fills wait.
+// rather than lasting until something next boots. Five minutes, as the embeddings and search
+// items fills wait.
 const anchorArtifactSpellingFillRetry = 5 * time.Minute
 
 // RunAnchorArtifactSpellingFill makes docs.Service.FillAnchorArtifactSpellings' pass under
 // anchorArtifactSpellingFillLease, and keeps trying for that lease until the rewrite's record
 // reads done, whichever process finishes it. The boot starts it in the background
-// (cmd/dispatch/main.go), which is where what it does and why it does not block the boot is
-// written; this is the lease around it.
+// (cmd/dispatch/startup_store_loops.go), which is where what it does and why it does not block
+// the boot is written; this is the lease around it.
 //
 // Its loop is runLeasedFill's (api/leased_fill.go), for the reasons given there: duty.Exclusive
 // makes one attempt, so the process that skipped tries again every
@@ -40,8 +41,7 @@ const anchorArtifactSpellingFillRetry = 5 * time.Minute
 // for good is the rewrite's record not being there to read (docs.ErrAnchorArtifactSpellingFillGone):
 // waiting brings neither the row nor its table back.
 func RunAnchorArtifactSpellingFill(ctx context.Context, documents *docs.Service, leases duty.Leases) {
-	runLeasedFill(ctx, clock.Real(), leases, leasedFill{
-		lease:          anchorArtifactSpellingFillLease,
+	runLeasedFill(ctx, clock.Real(), leases, anchorArtifactSpellingFillLease, fillLoop{
 		fill:           documents.FillAnchorArtifactSpellings,
 		done:           documents.AnchorArtifactSpellingFillDone,
 		retry:          anchorArtifactSpellingFillRetry,

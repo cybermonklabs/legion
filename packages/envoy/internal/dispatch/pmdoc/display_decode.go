@@ -20,9 +20,9 @@ import (
 // type. A refusal is therefore a defect of the writer or of the store, which a caller answers as
 // one rather than drawing a tree it could not read.
 //
-// Every attribute the encoding leaves out is filled at the default the encoding leaves it out by
-// (displayNodeDefaults, displayMarkDefaults), which is the default the browser's schema fills it
-// back at, so a tree decoded and encoded again is the bytes it was decoded from.
+// Every core attribute the encoding leaves out is filled at the default the encoding leaves it out
+// by (the attribute codecs' fill), which is the default the browser's schema fills it back at, so
+// a tree decoded and encoded again is the bytes it was decoded from.
 func DecodeDisplayTree(encoded []byte) (*Node, error) {
 	var read jsonNode
 	if err := json.Unmarshal(encoded, &read); err != nil {
@@ -37,14 +37,21 @@ func DecodeDisplayTree(encoded []byte) (*Node, error) {
 // displayNode is the node j holds, with every node under it, or the refusal of a child naming no
 // type. The attributes are filled as DecodeDisplayTree says.
 func (j *jsonNode) displayNode() (*Node, error) {
-	node := &Node{Type: j.Type, Attrs: withDisplayDefaults(j.Attrs, displayNodeDefaults[j.Type]), Text: j.Text}
+	node := &Node{Type: j.Type, Attrs: decodeNodeAttrs(j.Type, j.Attrs, false, false), Text: j.Text}
+	if c, ok := nodeAttrCodecs[j.Type]; ok {
+		node.Attrs.Core = c.fill(node.Attrs.Core, node.Attrs.carried)
+	}
 	if len(j.Marks) > 0 {
 		node.Marks = make([]Mark, len(j.Marks))
 		for index, mark := range j.Marks {
 			if mark.Type == "" {
 				return nil, fmt.Errorf("pmdoc: decode the display tree: a mark of a %s node names no type", j.Type)
 			}
-			node.Marks[index] = Mark{Type: mark.Type, Attrs: withDisplayDefaults(mark.Attrs, displayMarkDefaults[mark.Type])}
+			attrs := decodeMarkAttrs(mark.Type, mark.Attrs, false)
+			if c, ok := markAttrCodecs[mark.Type]; ok {
+				attrs.Core = c.fill(attrs.Core, attrs.carried)
+			}
+			node.Marks[index] = Mark{Type: mark.Type, Attrs: attrs}
 		}
 	}
 	if len(j.Content) > 0 {
@@ -61,24 +68,4 @@ func (j *jsonNode) displayNode() (*Node, error) {
 		}
 	}
 	return node, nil
-}
-
-// withDisplayDefaults is attrs with every default it does not name written into it, which is what
-// the browser's schema does for a node it is handed no attribute for (ProseMirror's
-// NodeType.create). attrs is the decode's own map, so it is written in place; a node the bytes
-// gave no attributes at all takes a map of the defaults alone.
-func withDisplayDefaults(attrs, defaults Attrs) Attrs {
-	if len(defaults) == 0 {
-		return attrs
-	}
-	for name, value := range defaults {
-		if _, named := attrs[name]; named {
-			continue
-		}
-		if attrs == nil {
-			attrs = make(Attrs, len(defaults))
-		}
-		attrs[name] = value
-	}
-	return attrs
 }

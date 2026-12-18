@@ -14,12 +14,6 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// ruleSet is a version of the event rules as a fill runs it: the version, the rule of each event
-// type it reads, the read of each kind of post's whole body (its present row's later types and
-// its body history), and whether it reads the body history. types and askTypes are the types its
-// rules read and the ask's among them, sorted. A fill runs this build's (currentRules); a test
-// runs an earlier version's to stand for a fill of an earlier build, which wrote the rows this
-// build's re-read reads again (rereadBatch).
 type ruleSet struct {
 	version         int
 	rules           map[string]rule
@@ -28,7 +22,6 @@ type ruleSet struct {
 	types, askTypes []string
 }
 
-// newRuleSet is the rule set of version, with rules, posts and whether it reads the body history.
 func newRuleSet(version int, rules map[string]rule, posts map[string]postBodyRead, history bool) ruleSet {
 	types := slices.Sorted(maps.Keys(rules))
 	asks := slices.DeleteFunc(slices.Clone(types), func(eventType string) bool {
@@ -37,19 +30,12 @@ func newRuleSet(version int, rules map[string]rule, posts map[string]postBodyRea
 	return ruleSet{version: version, rules: rules, posts: posts, history: history, types: types, askTypes: asks}
 }
 
-// currentRules is this build's rules: version RulesVersion, versionRules, postBodyReads and the
-// body history read.
 var currentRules = newRuleSet(RulesVersion, versionRules, postBodyReads, true)
 
-// rulesAdded names, for each rules version after the first, the event types its rules read that
-// the version before it did not: the types a fill of a lower stored version passed over, which a
-// batch of this build reads again (rereadTypes).
 var rulesAdded = map[int][]string{
 	2: {"comment.deleted", "message.deleted", "message.edited"},
 }
 
-// rereadTypes is the types the rules of version current read that version stored's did not,
-// sorted: those rulesAdded names for each version above stored up to current.
 func rereadTypes(stored, current int) []string {
 	var types []string
 	for version := stored + 1; version <= current; version++ {
@@ -59,9 +45,6 @@ func rereadTypes(stored, current int) []string {
 	return slices.Compact(types)
 }
 
-// changeTypes is the types again, which a re-read decides again, and every type that changes a
-// post's text after the event that wrote it under r (postBodyRead.laterTypes), sorted: the types
-// whose events a re-read batch reads (rereadEventsQuery).
 func (r *ruleSet) changeTypes(again []string) []string {
 	types := slices.Clone(again)
 	for _, read := range r.posts {
@@ -124,7 +107,6 @@ func (f *filler) rereadBatch(ctx context.Context, tx pgx.Tx, started time.Time, 
 		return batchResult{}, fmt.Errorf("keyword fill: read again: %w", err)
 	}
 	unreadable := err
-	// The read reached the log's end: it took every candidate, and fewer than its bound.
 	end := len(read) == candidates && candidates < f.maxEvents
 	whole := n == len(read)
 	read = read[:n]
@@ -167,17 +149,11 @@ func (f *filler) rereadBatch(ctx context.Context, tx pgx.Tx, started time.Time, 
 	return result, nil
 }
 
-// rereadDecided is what decideReread made of a re-read batch's events: the versions of the
-// events it decided again, with their bytes and the bytes of every body it read (decided), and
-// the rows it redid, each with its kind, its id, its event_seq and the body and body_from this
-// build's rules give it.
 type rereadDecided struct {
 	decided
 	redone []version
 }
 
-// rereadPost is what decideReread read of one event of its batch: the post it names, where it
-// names one the keyword table holds (named), and whether it is decided again (again).
 type rereadPost struct {
 	key          item
 	named, again bool
@@ -376,16 +352,12 @@ func (d *decider) redo(ctx context.Context, items []item, last map[item]int32) (
 	return redone, nil
 }
 
-// priorKey names an event a re-read batch decides again: its id, its post and its seq.
 type priorKey struct {
 	event int64
 	post  item
 	seq   int32
 }
 
-// priorVersionsQuery reads, for each event ($1 its ids, $2 and $3 its post's kind and id, $4 its
-// seq), the row its post held just before it: the one with the greatest event_seq below the
-// event's, read backwards through the primary key, one probe for each event.
 const priorVersionsQuery = `
 	select k.event_id, l.kind, l.id, l.event_seq, l.body, l.body_from
 	  from unnest($1::bigint[], $2::text[], $3::text[], $4::integer[]) as k (event_id, kind, id, seq)
@@ -396,9 +368,6 @@ const priorVersionsQuery = `
 	         order by v.event_seq desc
 	         limit 1) l`
 
-// priorVersions reads, in tx, the row each event of keys's post held just before the event
-// (priorVersionsQuery), by the event's id: an event whose post held none is not in the map, which
-// is never nil. A version holds its kind, its id, its event_seq, its body and its body_from.
 func priorVersions(ctx context.Context, tx pgx.Tx, keys []priorKey) (map[int64]*version, error) {
 	before := make(map[int64]*version, len(keys))
 	if len(keys) == 0 {
@@ -436,8 +405,6 @@ const redoQuery = `
 	  from unnest($1::text[], $2::text[], $3::integer[], $4::text[], $5::text[]) as r (kind, id, event_seq, body, body_from)
 	 where t.kind = r.kind and t.id = r.id and t.event_seq = r.event_seq`
 
-// writeRedone writes rows, the rows a re-read redid, in tx, in one statement (redoQuery), and
-// nothing for none.
 func writeRedone(ctx context.Context, tx pgx.Tx, rows []version) error {
 	if len(rows) == 0 {
 		return nil

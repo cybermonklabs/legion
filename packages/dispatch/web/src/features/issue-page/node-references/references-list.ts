@@ -19,9 +19,9 @@ import type { LineNames } from "../one-line";
 import { NODE_REFERENCES_WORDS } from "../page-words";
 import {
   knownIssueKeys,
+  plainReferenceWords,
   rowReferenceNames,
   rowReferences,
-  rowReferenceWords,
 } from "../row-references";
 
 /**
@@ -333,17 +333,18 @@ function itemNumbers(reading: DisplayTree): string {
  * The words a citing node is named by, before any cut: an item's all of them, since a row of a
  * node's references draws an item of the focused node's issue whole, and a block's the first
  * block of them that holds a word, which its caller cuts to one line (`blockLine`). Their runs of
- * white space are one space each, and each reference they write is named as the outline's row
- * names it (`rowReferenceWords`), `issue` being the issue the citing node is of: an issue by its
- * key and its title; a post by its citation (`rowReferenceNames`), from what the page's read
- * answered of it (`known.cited`), its author and the actor of its delete named by the page's rule
- * for an author (`known.author`); anything else by the name the page published for it
- * (`known.names`); each then ` · edited` where its post's author edited it (`known.edited`).
- * The server's reading of a bare `dispatch://` reference is a link whose words are the address
- * itself, so the words write it as typed; a reference the read has not named is drawn by the
- * page's word for what it names (`unnamedWords`), since an address is no name, and the rest of
- * the words stay. The batched read names no party, so a party nothing names reads as its author
- * wrote it, as the outline's row reads it. `issues` is `knownIssueKeys(known.names)`.
+ * white space are one space each, and each reference they write is named as plain text writes it
+ * (`plainReferenceWords`), `issue` being the issue the citing node is of: an issue by its key
+ * alone, with no status mark and no title, where the outline's row draws its mark before the key;
+ * a post by its citation (`rowReferenceNames`), from what the page's read answered of it
+ * (`known.cited`), its author and the actor of its delete named by the page's rule for an author
+ * (`known.author`); anything else by the name the page published for it (`known.names`); each
+ * then ` · edited` where its post's author edited it (`known.edited`). The server's reading of a
+ * bare `dispatch://` reference is a link whose words are the address itself, so the words write
+ * it as typed; a reference the read has not named is drawn by the page's word for what it names
+ * (`unnamedWords`), since an address is no name, and the rest of the words stay. The batched read
+ * names no party, so a party nothing names reads as its author wrote it, as the outline's row
+ * reads it. `issues` is `knownIssueKeys(known.names)`.
  */
 function namedWords(
   words: string,
@@ -372,8 +373,7 @@ function namedWords(
     if ((names.get(one.reference) ?? "").trim() === "" && !isPartyRoute(one.route)) {
       written += unnamedWords(one.route);
     } else {
-      const named = rowReferenceWords(one, names, issue, known.edited);
-      written += named.key === undefined ? named.words : `${named.key} ${named.words}`;
+      written += plainReferenceWords(one, { edited: known.edited, names }, issue);
     }
     at = one.end;
   }
@@ -382,12 +382,12 @@ function namedWords(
 
 /**
  * What a citing node's words draw for a reference the page's batched read names nothing for:
- * an issue by its key alone, as the outline's row draws one whose title has not come
- * (`rowReferenceWords`), and anything else by the page's word for its kind, as the list names a
- * node it holds no words of (`NODE_REFERENCES_WORDS.kinds`): a question, a comment or a message
- * by its own word, a block of any of them by its item's, a document, a block of one or an
- * agent's file by the word for a document, and a component by its own. Never its address, its
- * slug, its id or a document's file name.
+ * an issue - its own address or a tab of its page (`issueOfRoute`) - by its key alone, as they
+ * write one the read named (`plainReferenceWords`), and anything else by the page's word for its
+ * kind, as the list names a node it holds no words of (`NODE_REFERENCES_WORDS.kinds`): a question,
+ * a comment or a message by its own word, a block of any of them by its item's, a document, a
+ * block of one or an agent's file by the word for a document, and a component by its own. Never
+ * its address, its slug, its id or a document's file name.
  */
 function unnamedWords(route: Exclude<DispatchReferenceRoute, PartyRoute>): string {
   switch (route.kind) {
@@ -399,9 +399,7 @@ function unnamedWords(route: Exclude<DispatchReferenceRoute, PartyRoute>): strin
       return NODE_REFERENCES_WORDS.kinds[route.item?.kind ?? "artifact"];
     case "agent-artifact":
     case "artifact":
-    case "plan":
     case "spec":
-    case "verification":
       return NODE_REFERENCES_WORDS.kinds.artifact;
     case "component":
       return NODE_REFERENCES_WORDS.kinds.component;

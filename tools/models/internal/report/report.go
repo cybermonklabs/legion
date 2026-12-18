@@ -23,10 +23,10 @@ const Pipeline = "pipeline schema 1"
 type Row struct {
 	Model, Property, Stage string
 	Verdict                verdict.Verdict
-	AwaitingTLC            bool // A simulation pass that needs an exhaustive result.
+	AwaitingTLC            bool
 	Backend, Bounds, Seed  string
 	Elapsed                *time.Duration
-	Go                     *GoTime // A go test command's build and test run, within Elapsed.
+	Go                     *GoTime
 	Fault, Family          string
 	Shard, Shards          int
 }

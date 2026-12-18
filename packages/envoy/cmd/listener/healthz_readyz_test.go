@@ -104,7 +104,9 @@ func TestHealthzReadyzAnswers503WhileTheBusIsDownAndServingOnceItIsBack(t *testi
 	// next 1 s ReconnectWait (promptReconnectBuild); no verdict reads that: the row waits for each
 	// answer. /readyz's bus-down answer comes at healthzBudget (3 s), the child's own bound on a
 	// flush of a connection nats.go is reconnecting, which only that bound ends.
-	listener := startListenerProcess(t, promptListenerBinary(t), uri, "readyz-bus-cut")
+	// instance is the listener's instance, which names its main client (mainConnection).
+	const instance = "readyz-bus-cut-pod"
+	listener := startListenerProcess(t, promptListenerBinary(t), uri, "readyz-bus-cut", "ENVOY_INSTANCE_ID="+instance)
 	listener.waitHealthy(t)
 	ctx := testwait.Context(t)
 	starting := readyzAnswer{code: http.StatusServiceUnavailable, status: "starting"}
@@ -137,7 +139,7 @@ func TestHealthzReadyzAnswers503WhileTheBusIsDownAndServingOnceItIsBack(t *testi
 	// the bus-down answer, and a 200 there fails the row.
 	testwait.Until(t, "the listener to record its main connection lost", func() (string, bool) {
 		output := listener.Output.String()
-		lost, _ := mainConnection(output)
+		lost, _ := mainConnection(output, instance)
 		return lastOutputLine(output), lost
 	})
 	if got := getReadyz(t, ctx, listener, "while the bus is down"); got != unavailable {

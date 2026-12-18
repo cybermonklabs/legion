@@ -179,7 +179,9 @@ func (w *anchorCommandWorld) run(t *testing.T) string {
 // peerEdit makes change in a browser peer's copy of the document and sends it to the room, which
 // is how a document comes to hold what no server write would leave: two blocks under one id. The
 // peer stays connected until the test ends, as an open editor does, and the edit is waited for
-// until the room owes a settlement for it, the durable record that it is in the log.
+// until the store holds an update of the document past the head it stood at before the edit: the
+// seed already left the document owing a settlement, so a pending settlement row says nothing of
+// this edit, and the command reads the store, not this service's room.
 func (w *anchorCommandWorld) peerEdit(t *testing.T, text string, change func(*pmdoc.Node) error) {
 	t.Helper()
 	server := httptest.NewServer(http.HandlerFunc(w.documents.ServeHTTP))
@@ -193,6 +195,15 @@ func (w *anchorCommandWorld) peerEdit(t *testing.T, text string, change func(*pm
 	if err := peer.AwaitText(t, peerMarkdown, text); err != nil {
 		t.Fatalf("the peer's copy of the document: %v", err)
 	}
+	stored := func() int64 {
+		var head int64
+		if err := w.database.Pool.QueryRow(context.Background(),
+			`select coalesce(max(version), 0) from doc_updates where artifact_id = $1`, w.artifactID).Scan(&head); err != nil {
+			t.Fatalf("read the document's stored head: %v", err)
+		}
+		return head
+	}
+	before := stored()
 	fragment := document.GetXmlFragment("prosemirror")
 	var changeErr error
 	if _, err := peer.Send(func(txn *crdt.Transaction) {
@@ -209,13 +220,9 @@ func (w *anchorCommandWorld) peerEdit(t *testing.T, text string, change func(*pm
 		t.Fatalf("the peer's edit: %v %v", err, changeErr)
 	}
 	testwait.UntilPolling(t, 20*time.Millisecond,
-		"the document to owe a settlement for the peer's update (its pending settlement rows)", func() (int, bool) {
-			var pending int
-			if err := w.database.Pool.QueryRow(context.Background(),
-				`select count(*) from doc_settlements_pending where artifact_id = $1`, w.artifactID).Scan(&pending); err != nil {
-				t.Fatalf("count the document's pending settlements: %v", err)
-			}
-			return pending, pending > 0
+		"the store to hold the peer's update (the document's stored head)", func() (int64, bool) {
+			head := stored()
+			return head, head > before
 		})
 }
 
@@ -249,10 +256,7 @@ func splitUnderOneBlockID(word string) func(*pmdoc.Node) error {
 				continue
 			}
 			first := &pmdoc.Node{Type: child.Type, Attrs: child.Attrs, Children: child.Children[:cut]}
-			second := &pmdoc.Node{Type: child.Type, Attrs: pmdoc.Attrs{}, Children: child.Children[cut:]}
-			for name, value := range child.Attrs {
-				second.Attrs[name] = value
-			}
+			second := &pmdoc.Node{Type: child.Type, Attrs: child.Attrs, Children: child.Children[cut:]}
 			if last := first.Children[len(first.Children)-1]; last.Type == "text" {
 				last.Text = strings.TrimRight(last.Text, " ")
 			}

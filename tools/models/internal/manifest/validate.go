@@ -847,7 +847,7 @@ func QuintImportsOutside(root, dir string) ([]OutsideImport, error) {
 		}
 		for _, match := range quintImport.FindAllStringSubmatch(string(source), -1) {
 			if match[1] == "" {
-				continue // A comment.
+				continue
 			}
 			target := filepath.Join(filepath.Dir(file), match[1])
 			if !strings.HasSuffix(target, ".qnt") {

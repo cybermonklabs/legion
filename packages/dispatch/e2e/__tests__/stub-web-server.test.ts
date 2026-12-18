@@ -67,9 +67,10 @@ test(
   "a run of the stubbed layer is given the static file server",
   async () => {
     // The other direction, so the rule above is not met by declaring no server at all: a stub
-    // row replays its API from a recording and loads the build under test from this server.
+    // row replays its API from a recording and loads the build under test from this server. The
+    // line is `bun run e2e:stub`'s, which names every project of the stubbed layer.
     expect(
-      await webServerCommand(["--project=stub", "--project=stub-phone"]),
+      await webServerCommand(["--project=stub", "--project=stub-phone", "--project=stub-layout"]),
       "A stub row has no page without `e2e/stub/static-server.ts`: the recording answers " +
         "/api/v1/** and /auth/whoami and nothing else."
     ).toBe("bun e2e/stub/static-server.ts");

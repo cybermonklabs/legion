@@ -51,7 +51,7 @@ import (
 //
 // The fifth control is a task of news alone (supervise.Delivery.NewsOnly), the second kind, which
 // the daemon sends a claim level with its row's entry whatever that claim completed
-// (newsClaimTakes): LEGION-208's reviewer in reviewing took entry 1, its row stands on entry 1
+// (record.NewsClaimTakes): LEGION-208's reviewer in reviewing took entry 1, its row stands on entry 1
 // and records its approval, as OSSV-732's reviewer's approval stood while GitHub held the merge,
 // and it holds an unconfirmed task of news alone of the issue's run and phase whose send failed
 // before any turn. Nothing sends that news again, so the release arms its backstop, though the
@@ -161,9 +161,7 @@ func TestIdleOfAClaimThatOwesNothingStillGetsABackstopOnItsReleaseForAnUndeliver
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			r := newPauseRig(t)
-			if _, err := r.pool.Exec(r.ctx, `update issues set phase = $2 where key = $1`, pauseIssue, string(c.at)); err != nil {
-				t.Fatalf("move %s into %s: %v", pauseIssue, c.at, err)
-			}
+			r.standAt(c.at)
 			worker := r.claim(c.role, supervise.StateSuspended)
 			worker.ServedEntry, worker.GivenEntry = c.served, c.served
 			switch {
