@@ -16,8 +16,8 @@ INFRA-6532. The `Step.lean` functions that move a task (`enter`, `moveOn`, `reen
   (`stepAt_next`), and entered (`enter_keeps`). Its exemptions leave the list.
 - `reenterReview` (R13's stale-pass rerun of a review): the task, running at its review step, is put waiting for
   nothing, its start exempt, and entered at its place (`enter_keeps`). Its exemptions leave the list.
-- `rerunDone` (the rerun of the done attesters, first in each pass of the settle): each of its steps is a rejoin
-  (`rejoinAttester_keeps`).
+- `rerunDone` (the rerun of the done attesters, first in each pass of the settle, on main or not since LEGION's
+  2026-12-18 20:55Z): each of its steps is a rejoin (`rejoinAttester_keeps`, which reads no guard of the rerun).
 - `returnInput`: the input is put running at the place, a step of its line, waiting for nothing, and entered moved
   back; marking its owed start failed (`oweFailedFrom`) keeps the effects' ids, and marking its held start failed
   (`setAgentWaitFailure`) keeps every held start, since `invalidAgentWait` reads no `start.failed`. Where no task has

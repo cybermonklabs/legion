@@ -7,7 +7,8 @@ import Cores.Workflow.ProgressEntryAttest
 
 `settleAttestations` (`Step.lean`) repeats its pass (`settlePassDone`: the rerun of the done attesters, `rerunDone`,
 then `settlePass`) until a pass changes nothing, at most one pass more than the tasks (`settleRounds`). The rerun
-rejoins each done attester `rerunsDone` takes (`rejoinAttester`). `settlePass` runs `finishAttested`, then passes over
+rejoins each done attester `rerunsDone` takes (`rejoinAttester`), its own work on main or not (LEGION 2026-12-18
+20:55Z: a rejoin keeps the invariant whatever task it takes). `settlePass` runs `finishAttested`, then passes over
 the tasks it left: it rejoins an attester (`rejoinAttester`: a stale join, own evidence for an input it reads that is
 stale, `ownEvidenceStale`, or, waiting for its attestation, work that does not stand, a rejection, a join no longer
 current or stale own evidence), or enters a review again whose approval is not of the pull request's head
