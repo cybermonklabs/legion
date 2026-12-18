@@ -52,7 +52,7 @@ on:
 # GitHub cancels a waiting run when a newer run joins its group, so a dispatch of any branch
 # would otherwise cancel a waiting scheduled run, which is the only run of its job that day.
 concurrency:
-  group: dispatch-browser-nightly${{ github.event_name == 'schedule' && '-schedule' || '' }}
+  group: dispatch-browser-nightly-${{ github.ref_name }}
   cancel-in-progress: false
 
 # The default for a job of this workflow that declares none. The one job below declares its own,
