@@ -119,24 +119,22 @@ Ship on Tuesday?
 	// The settlements the boot arms wait five minutes, so the debts are still there to read.
 	process := startDispatchProcessWithSettleDelay(t, database.Pool.Config().ConnString(), 5*time.Minute)
 	process.waitHealthy(t)
-	process.WaitForOutput(t, `msg="dispatch: restored decided asks' wordings" restored=1`)
-	output := process.Output.String()
-	if !strings.Contains(output, `msg="dispatch: restored decided asks' wordings" restored=1 copies=1`) {
-		t.Errorf("the boot's count names no copy marked owed, want copies=1")
+	restored := logLine("dispatch: restored decided asks' wordings", "restored", "1")
+	process.awaitLog(t, restored)
+	if !process.logged(restored.with("copies", "1")) {
+		t.Errorf("the boot's count names no copy marked owed, want copies 1")
 	}
-	for line := range strings.Lines(output) {
-		if !strings.Contains(line, "restored a decided ask's wording") {
-			continue
+	rewordings := process.logLines(logLine("dispatch: restored a decided ask's wording"))
+	for _, line := range rewordings {
+		if !logLine(line.Message, "ask", reworded, "artifact", spec, "question", "Ship on Monday?").holds(line) {
+			t.Errorf("the boot logged %q, want only the reworded ask, its document and its restored question", line.Raw)
 		}
-		if !strings.Contains(line, "ask="+reworded) || !strings.Contains(line, "artifact="+spec) || !strings.Contains(line, `question="Ship on Monday?"`) {
-			t.Errorf("the boot logged %q, want only the reworded ask, its document and its restored question", line)
-		}
-		if strings.Contains(line, "Tuesday") {
-			t.Errorf("the boot logged the wording it replaced: %q", line)
+		if strings.Contains(line.Raw, "Tuesday") {
+			t.Errorf("the boot logged the wording it replaced: %q", line.Raw)
 		}
 	}
-	if !strings.Contains(output, "ask="+reworded) {
-		t.Errorf("the boot logged no line for the reworded ask:\n%s", output)
+	if len(rewordings) == 0 {
+		t.Errorf("the boot logged no line for the reworded ask:\n%s", process.Output.String())
 	}
 
 	wantQuestion := map[string]string{
@@ -177,6 +175,6 @@ Ship on Tuesday?
 		t.Errorf("the documents owing a settlement after the boot are %v, want the spec %s and the record copy %s", owed, spec, record)
 	}
 	if t.Failed() {
-		t.Logf("Dispatch's output:\n%s", output)
+		t.Logf("Dispatch's output:\n%s", process.Output.String())
 	}
 }

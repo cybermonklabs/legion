@@ -4,15 +4,22 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
-	"regexp"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/logtest"
 )
 
-// pprofListening is the line Dispatch writes once the profiler listens (startPprof), with the
-// address it bound.
-var pprofListening = regexp.MustCompile(`msg="dispatch: pprof listening" addr=(127\.0\.0\.1:[0-9]+)`)
+// pprofListeningAddress is the address the line Dispatch writes once the profiler listens (startPprof)
+// names, and false where output holds no such line.
+func pprofListeningAddress(output string) (string, bool) {
+	for _, line := range logtest.ServerLines(output) {
+		if line.Message == "dispatch: pprof listening" {
+			return line.Field("addr")
+		}
+	}
+	return "", false
+}
 
 // What the document rooms hold - how many rooms are resident, how many browsers are connected,
 // what their appends cost - is invisible from outside the process unless it is exported. The
@@ -31,8 +38,8 @@ func TestDispatchRoomsReportsTheRoomsHeld(t *testing.T) {
 	})
 	process.waitHealthy(t)
 	// The profiler binds before the server serves, so the line is in the output by now.
-	listening := pprofListening.FindStringSubmatch(process.Output.String())
-	if listening == nil {
+	address, listening := pprofListeningAddress(process.Output.String())
+	if !listening {
 		t.Fatalf("Dispatch logged no line naming the profiler's address:\n%s", process.Output.String())
 	}
 	process.call(t, http.MethodPost, "/api/v1/projects", `{"key":"ROOM","name":"Rooms"}`, http.StatusCreated)
@@ -47,7 +54,7 @@ func TestDispatchRoomsReportsTheRoomsHeld(t *testing.T) {
 		process.openEditor(t, issue.PrimaryArtifactID, spec+"\n")
 	}
 
-	response, err := http.Get("http://" + listening[1] + "/debug/vars")
+	response, err := http.Get("http://" + address + "/debug/vars")
 	if err != nil {
 		t.Fatalf("GET /debug/vars on the profiler: %v", err)
 	}

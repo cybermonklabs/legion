@@ -130,8 +130,8 @@ func TestABootOnAServerThatCannotLoadPgTextsearchSaysWhatItNeeds(t *testing.T) {
 					t.Errorf("the boot's refusal did not name %q:\n%s", want, output)
 				}
 			}
-			for _, line := range process.logLines("dispatch: migrate database") {
-				t.Log(line)
+			for _, line := range process.logLines(logLine("dispatch: migrate database")) {
+				t.Log(line.Raw)
 			}
 		})
 	}

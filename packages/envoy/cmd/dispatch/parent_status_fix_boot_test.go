@@ -500,7 +500,7 @@ func (a *fixBootAsker) untilAnswered(t *testing.T, process *dispatchProcess) []f
 	t.Helper()
 	testwait.Eventually(t, "an answer of 200 to each request, once the process has joined the registry", func() bool {
 		requireBooting(t, process)
-		if !strings.Contains(process.Output.String(), `msg="dispatch: registered this server process"`) {
+		if !process.logged(logLine("dispatch: registered this server process")) {
 			return false
 		}
 		_, answers := a.state()

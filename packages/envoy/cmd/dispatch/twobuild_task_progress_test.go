@@ -42,7 +42,8 @@ import (
 
 const taskProgressCapturedMain = "f6e969538d9747d457ad3cf40e39593b7e7e07c6"
 const taskProgressWorkerPath = "/api/v1/issues/_test/task-progress-worker"
-const taskProgressRecountLine = `msg="dispatch: reconciled issue task progress"`
+
+var taskProgressRecountLine = logLine("dispatch: reconciled issue task progress")
 
 // The pinned old process counts a stored heading box as 1/1 at the latest version. Once it has
 // stopped, the head's boot round must replace that already-current-version count with 0/0 and
@@ -81,7 +82,7 @@ func TestTaskProgressRuleUpgradeFromCapturedMain(t *testing.T) {
 	oldTuple := awaitOldTaskProgress(t, roll.database, old, key, before.Latest)
 	requireTaskProgressAPI(t, old, key, "1/1", "")
 	requireTaskProgressVersion(t, roll.database, key, before)
-	t.Logf("count actor=old reconcileTaskProgressBatch instance=%s pid=%d tuple=%+v log=%q", oldInstance, old.Cmd.Process.Pid, oldTuple, old.logLines(taskProgressRecountLine))
+	t.Logf("count actor=old reconcileTaskProgressBatch instance=%s pid=%d tuple=%+v log=%q", oldInstance, old.Cmd.Process.Pid, oldTuple, rawLines(old.logLines(taskProgressRecountLine)))
 	stopTaskProgressActor(t, roll.database, old, oldInstance)
 
 	current := roll.startCurrent(t, nil)
@@ -163,7 +164,7 @@ func TestTaskProgressLateOldReconciliationDuringRollout(t *testing.T) {
 		t.Fatalf("read the database's cut while the late count stands: %v", err)
 	}
 	requireTaskProgressAPI(t, current, key, "null", "?as_of="+url.QueryEscape(cut.UTC().Format(time.RFC3339Nano)))
-	t.Logf("late count actor=old reconcileTaskProgressBatch instance=%s pid=%d tuple=%+v log=%q head_writes=%d as_of=%s", oldInstance, old.Cmd.Process.Pid, late, old.logLines(taskProgressRecountLine), headWrites, cut.Format(time.RFC3339Nano))
+	t.Logf("late count actor=old reconcileTaskProgressBatch instance=%s pid=%d tuple=%+v log=%q head_writes=%d as_of=%s", oldInstance, old.Cmd.Process.Pid, late, rawLines(old.logLines(taskProgressRecountLine)), headWrites, cut.Format(time.RFC3339Nano))
 
 	// The head's next start, with the old process still serving.
 	stopTaskProgressActor(t, roll.database, current, instance)
@@ -312,7 +313,7 @@ func awaitOldTaskProgress(t *testing.T, database *store.Store, old *dispatchProc
 	if tuple.Stamped == version {
 		t.Fatalf("the old count unexpectedly has a stamp at version %d: %+v", version, tuple)
 	}
-	old.awaitLog(t, taskProgressRecountLine, "issues=1")
+	old.awaitLog(t, taskProgressRecountLine.with("issues", "1"))
 	return tuple
 }
 

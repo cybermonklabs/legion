@@ -13,7 +13,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -60,7 +59,7 @@ func TestSIGTERMSettlesTheMentionSendInFlightAndLeavesTheQueuedOnePending(t *tes
 	queued := process.mention(t, key, "Queued behind it.", "session:s1")
 
 	process.Terminate(t)
-	process.WaitForOutput(t, `msg="dispatch: shutting down"`)
+	process.awaitLog(t, logLine("dispatch: shutting down"))
 	select {
 	case <-process.Exited:
 		t.Fatalf("Dispatch exited with a mention send still in flight:\n%s", process.Output.String())
@@ -347,14 +346,15 @@ func TestSIGKILLWithMentionSendsInFlightHandsEachRecipientTheCommentOnceTheClaim
 				next.Cmd.ProcessState, next.Output.String())
 		default:
 		}
-		for line := range strings.Lines(next.Output.String()) {
-			if strings.Contains(line, `msg="dispatch: delivery sweep failed"`) {
-				t.Fatalf("delivery sweep failed before the qualifying pass: %s", line)
+		passRan := logLine("dispatch duty: leased pass ran", "lease", "suggestion-outcomes")
+		for _, line := range next.serverLines() {
+			if line.Message == "dispatch: delivery sweep failed" {
+				t.Fatalf("delivery sweep failed before the qualifying pass: %s", line.Raw)
 			}
-			if !holdsAll(line, `msg="dispatch duty: leased pass ran"`, "lease=suggestion-outcomes") {
+			if !passRan.holds(line) {
 				continue
 			}
-			stamp, _ := horizontest.Field(line, "due")
+			stamp, _ := line.Field("due")
 			due, err := time.Parse(time.RFC3339Nano, stamp)
 			// createdAgedAt only selects the pass. The listener's sends decide the verdict.
 			if err == nil && !due.Before(createdAgedAt) {
@@ -490,7 +490,7 @@ func TestARollingUpdatesSuccessorHandsEachMentionTheOldProcessLeftOnce(t *testin
 	storetest.WaitForLockWaiters(t, holder, 1)
 
 	old.Terminate(t)
-	old.WaitForOutput(t, `msg="dispatch: shutting down"`)
+	old.awaitLog(t, logLine("dispatch: shutting down"))
 	if err := holder.Rollback(context.Background()); err != nil {
 		t.Fatalf("release the issue lock: %v", err)
 	}
@@ -501,7 +501,7 @@ func TestARollingUpdatesSuccessorHandsEachMentionTheOldProcessLeftOnce(t *testin
 		t.Fatalf("the comment accepted during the HTTP drain: %v:\n%s", got.err, old.Output.String())
 	}
 	drained := got.id
-	old.WaitForOutput(t, "comment mention not sent: the mention sender has stopped")
+	old.awaitLog(t, logLineStarting("dispatch: comment mention not sent: the mention sender has stopped"))
 	listener.letAnswer()
 	old.WaitExit(t, "SIGTERM")
 	backDatePendingAttempts(t, database)

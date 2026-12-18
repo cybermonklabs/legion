@@ -40,6 +40,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -889,9 +890,9 @@ func (p *memoryServer) refuseWriter() error {
 // offset. So the window's offset alone does not place a line in the window, and the guard reads
 // each line's own time instead (blockIndexPassIn).
 //
-// The handler is the slog.NewTextHandler main installs with slog.SetDefault in
-// cmd/dispatch/startup_preflight.go, which writes the message mid-line as msg="dispatch: block index", so the
-// substring is the match and not a line's prefix.
+// The lines are logging.NewCloudHandler's, which main installs as the default
+// (cmd/dispatch/startup_preflight.go), and a pass's line is one whose message is
+// "dispatch: block index".
 func noBlockIndexPass(window string, opened time.Time) error {
 	if line, found := blockIndexPassIn(window, opened); found {
 		return fmt.Errorf("the server indexed blocks inside the measured window, so what it measured is that pass's memory: %s", line)
@@ -900,34 +901,21 @@ func noBlockIndexPass(window string, opened time.Time) error {
 }
 
 // blockIndexPassIn answers the first line of window that a block-index pass wrote at or after
-// opened, and whether there is one. The line's time is the time= that slog.NewTextHandler writes
-// first, truncated to the millisecond (log/slog's appendRFC3339Millis), so it is compared with
-// opened truncated the same way: a line of the window's own first millisecond counts as inside it.
-// A block-index line with no time it can read counts as inside too, since nothing places it
-// before the window.
+// opened, and whether there is one. A block-index line with no time it can read counts as inside
+// too, since nothing places it before the window.
 func blockIndexPassIn(window string, opened time.Time) (string, bool) {
-	since := opened.Truncate(time.Millisecond)
-	for _, line := range strings.Split(window, "\n") {
-		if !strings.Contains(line, "dispatch: block index") {
+	for _, line := range logtest.ServerLines(window) {
+		if line.Message != "dispatch: block index" {
 			continue
 		}
-		if stamp, ok := logLineTime(line); ok && stamp.Before(since) {
-			continue
+		if value, found := line.Field("time"); found {
+			if stamp, err := time.Parse(time.RFC3339Nano, value); err == nil && stamp.Before(opened) {
+				continue
+			}
 		}
-		return line, true
+		return line.Raw, true
 	}
 	return "", false
-}
-
-// logLineTime reads the time= attribute that starts a slog.NewTextHandler line.
-func logLineTime(line string) (time.Time, bool) {
-	value, ok := strings.CutPrefix(line, "time=")
-	if !ok {
-		return time.Time{}, false
-	}
-	value, _, _ = strings.Cut(value, " ")
-	stamp, err := time.Parse(time.RFC3339Nano, value)
-	return stamp, err == nil
 }
 
 // blockIndexLeaseWait bounds the wait for the lease. A pass reads one batch of each queue it
@@ -1200,25 +1188,20 @@ func (p *memoryServer) tryLoadOverWebsocket(artifactID string) error {
 	// counts them. A settlement whose timer fired before the departure, or one that attempt arms
 	// again, runs on its own and can end after the line; this load sends no update, and the
 	// server it meets started owing nothing (drainBeforeStart), so it leaves neither.
-	// A fixed 3 s stood here before, which counted no settlement that ran past it: across nine
-	// cold loads of heavy documents the server spent at most 40 ms of CPU in those 3 s.
-	return p.tryWaitForRequestLine(written, "route=/ws/doc/{room}", "path=/ws/doc/"+artifactID)
+	return p.tryWaitForRequestLine(written, logLine(accesslog.Message, "route", "/ws/doc/{room}", "path", "/ws/doc/"+artifactID))
 }
 
-// tryWaitForRequestLine waits under the shared bound for the access log line of a request whose
-// line carries every field. It reports if the server exits first or never writes that line.
-func (p *memoryServer) tryWaitForRequestLine(offset int, fields ...string) error {
-	want := append([]string{`msg="` + accesslog.Message + `"`}, fields...)
-	return waitForMemory(p.waitCtx, p.testName, fmt.Sprintf("the server to log the request %q", fields), func() (string, bool, error) {
+// tryWaitForRequestLine waits under the shared bound for the access log line of a request that
+// want names. It reports if the server exits first or never writes that line.
+func (p *memoryServer) tryWaitForRequestLine(offset int, want lineWant) error {
+	return waitForMemory(p.waitCtx, p.testName, "the server to log the request "+want.String(), func() (string, bool, error) {
 		logged := p.outputFrom(offset)
-		for line := range strings.Lines(logged) {
-			if !slices.ContainsFunc(want, func(field string) bool { return !strings.Contains(line, field) }) {
-				return "", true, nil
-			}
+		if slices.ContainsFunc(logtest.ServerLines(logged), want.holds) {
+			return "", true, nil
 		}
 		select {
 		case <-p.exited:
-			return "", false, fmt.Errorf("the server exited before it logged the request %q:\n%s", fields, p.outputTail())
+			return "", false, fmt.Errorf("the server exited before it logged the request %s:\n%s", want, p.outputTail())
 		default:
 		}
 		return "what the server wrote since the request began: " + tailOf(logged), false, nil

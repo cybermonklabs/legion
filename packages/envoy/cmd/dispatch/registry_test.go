@@ -3,7 +3,6 @@ package main
 import (
 	"net/http"
 	"net/url"
-	"strings"
 	"testing"
 	"time"
 
@@ -16,17 +15,14 @@ import (
 // the boot probe's own bound.
 const bootProbeDialDelay = 3 * time.Second
 
-// bootProbeDeadline is the failure CI showed when the boot's probe ran out of the warm probe's
-// bound - "register this server process: probe the database: context deadline exceeded"
-// (dispatch://INFRA-985, 1 run in 13 at a Postgres with max_connections 400 and 4 in 16 at 100)
-// - written as the binary writes it, which is slog's message and the error it wraps as two
-// fields rather than one joined string.
-const bootProbeDeadline = `msg="dispatch: register this server process" ` +
-	`error="probe the database: context deadline exceeded"`
+// bootProbeDeadline is the line the boot writes when its probe of the database runs out of the
+// warm probe's bound: slog's message and the error it wraps as two fields rather than one joined
+// string.
+var bootProbeDeadline = logLine("dispatch: register this server process", "error", "probe the database: context deadline exceeded")
 
 // registryRefusalLine is what a process logs when a live server process refuses its signing keys
 // and it waits for that process's heartbeat to lapse (processes.Register).
-const registryRefusalLine = "a live server process refuses this one's signing keys; waiting for its heartbeat to lapse"
+var registryRefusalLine = logLineStarting("dispatch: a live server process refuses this one's signing keys; waiting for its heartbeat to lapse")
 
 // The boot's one probe of the database outlasts the bound /healthz's probe reads within, and it
 // leaves that pool warm for the first /healthz a prober makes. Why that read is the one that is
@@ -86,7 +82,7 @@ func checkBootWithSlowPostgres(t *testing.T, delayEveryDial bool) {
 	// the wait below fails with an output holding bootProbeDeadline: this names that failure,
 	// rather than leaving the reader to find the line.
 	defer func() {
-		if t.Failed() && strings.Contains(process.Output.String(), bootProbeDeadline) {
+		if t.Failed() && process.logged(bootProbeDeadline) {
 			t.Logf("the boot probe ran out of its bound at a dial of %s", bootProbeDialDelay)
 		}
 	}()
@@ -101,9 +97,9 @@ func checkBootWithSlowPostgres(t *testing.T, delayEveryDial bool) {
 			"%s dial inside store.HealthProbeTimeout's two seconds:\n%s",
 			status, health.DB, bootProbeDialDelay, process.Output.String())
 	}
-	if failed := process.logLines("dispatch: health probe failed"); len(failed) > 0 {
+	if failed := process.logLines(logLine("dispatch: health probe failed")); len(failed) > 0 {
 		t.Fatalf("a probe of the health pool failed, so the 200 above came after a cold read rather than from a "+
-			"warm pool:\n%s", strings.Join(failed, "\n"))
+			"warm pool:\n%s", rawLines(failed))
 	}
 	if delayEveryDial {
 		if delayedAtBoot == 0 || undelayedAtBoot != 0 {
@@ -114,7 +110,7 @@ func checkBootWithSlowPostgres(t *testing.T, delayEveryDial bool) {
 	} else if delayedAtBoot == 0 {
 		t.Fatal("the slow Postgres proxy delayed no dials before Dispatch started listening; want at least one dial named dispatch-health")
 	}
-	process.WaitForOutput(t, "dispatch: registered this server process")
+	process.awaitLog(t, logLine("dispatch: registered this server process"))
 }
 
 // A process refused by a live peer waits, before it serves anything, for the peer's heartbeat to
@@ -132,7 +128,7 @@ func TestAProcessStoppedWhileWaitingForAdmissionExitsCleanly(t *testing.T) {
 	peer.waitHealthy(t)
 
 	waiting := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{SigningKey: "a-key-the-peer-does-not-share"})
-	waiting.WaitForOutput(t, registryRefusalLine)
+	waiting.awaitLog(t, registryRefusalLine)
 	waiting.Terminate(t)
 	waiting.WaitExit(t, "SIGTERM")
 
@@ -140,7 +136,7 @@ func TestAProcessStoppedWhileWaitingForAdmissionExitsCleanly(t *testing.T) {
 	if code := waiting.Cmd.ProcessState.ExitCode(); code != 0 {
 		t.Fatalf("a process stopped while waiting for admission exited %d, want 0:\n%s", code, output)
 	}
-	if !strings.Contains(output, `level=INFO msg="dispatch: stopped while waiting for admission to the registry of live server processes"`) {
+	if !waiting.logged(logLine("dispatch: stopped while waiting for admission to the registry of live server processes").at("INFO")) {
 		t.Fatalf("a process stopped while waiting for admission did not log the stop at INFO:\n%s", output)
 	}
 }

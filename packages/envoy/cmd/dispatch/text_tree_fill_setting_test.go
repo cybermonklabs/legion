@@ -16,7 +16,7 @@ import (
 // textTreeFillDeferral is the line a process booted with DISPATCH_TEXT_TREE_FILL=off logs, as an
 // operator reads it in the boot log. It is written out rather than taken from
 // startup_store_loops.go's textTreeFillDeferredLine, so the test holds the text itself.
-const textTreeFillDeferral = `msg="dispatch: the display tree fill is deferred; this process fills and drops no display tree" setting=DISPATCH_TEXT_TREE_FILL value=off`
+var textTreeFillDeferral = logLine("dispatch: the display tree fill is deferred; this process fills and drops no display tree", "setting", "DISPATCH_TEXT_TREE_FILL", "value", "off")
 
 // textTreeFillCursor is the display tree fill's cursor row at this build's version: how far its
 // pass has reached and whether it has finished.

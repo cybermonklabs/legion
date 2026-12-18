@@ -73,6 +73,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/logtest"
 )
 
 const (
@@ -173,7 +174,7 @@ func (w Warning) ownHold(ownDatabase string) bool {
 	return w.heldFor() >= OwnHoldBound && w.Named && w.Database == ownDatabase
 }
 
-// FromLine reads a warning a Dispatch process wrote, as one line of slog's text handler.
+// FromLine reads a warning a Dispatch process wrote, as one line of either form Field reads.
 func FromLine(line string) Warning {
 	warning := Warning{Text: line}
 	if pendingFor, found := Field(line, "pending_for"); found {
@@ -207,13 +208,18 @@ func clientOf(application, pid string) string {
 	return "application_name " + application + ", pid " + pid
 }
 
-// Field returns the value of line's key= field, line being one line of slog's text handler, and
-// whether the line carried that field at all. A field the line does not carry and a field carrying
-// the empty string are different things to a caller: reading the first as the second would have a
-// line with no database= field read as naming the database "".
+// Field returns the value of line's key field, and whether the line carried that field at all. A
+// field the line does not carry and a field carrying the empty string are different things to a
+// caller: reading the first as the second would have a line with no database field read as naming
+// the database "".
 //
-// The read walks the line as the sequence of key=value fields it is, rather than searching it for
-// the text "key=", because a field's value is chosen by a client and so can hold that text: a
+// line is one line of logging.NewCloudHandler, the form a Dispatch process writes, whose attribute
+// key reads as logtest.Line.Field reads it (a number as its digits), or one line of slog's text
+// handler, the form an earlier build writes and the in-process tests of internal/dispatch/api log
+// through, whose key= field reads as below.
+//
+// The text read walks the line as the sequence of key=value fields it is, rather than searching
+// it for the text "key=", because a field's value is chosen by a client and so can hold that text: a
 // client whose application_name is "database=dispatch_test_ab backfill" would have a search read
 // that name as the line's database= field, and so have a hold in a foreign database read as one in
 // the test's own. The walk compares whole keys too, so a caller asking for "name" is not given
@@ -234,6 +240,9 @@ func clientOf(application, pid string) string {
 // with a double quote and parses as no literal falls back to the unquoted read for the same
 // reason, so the walk takes exactly what slog writes and no shape more.
 func Field(line, key string) (string, bool) {
+	if cloud := logtest.ServerLines(line + "\n"); len(cloud) == 1 {
+		return cloud[0].Field(key)
+	}
 	for rest := line; rest != ""; {
 		name, after, found := strings.Cut(rest, "=")
 		if !found {

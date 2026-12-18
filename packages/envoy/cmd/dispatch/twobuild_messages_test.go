@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log/slog"
 	"maps"
 	"math"
 	"net/http"
@@ -29,9 +30,10 @@ import (
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
-	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -44,16 +46,9 @@ import (
 // builds), and logs each pass. A build whose intake holds the hold, legion-envoy-v30.21.0 on,
 // stands by without touching the durable.
 func settingsPollsAfter(p *dispatchProcess, cursor int, durable string) int {
-	polls := 0
-	for line := range strings.Lines(p.Output.String()[cursor:]) {
-		line = strings.TrimRight(line, "\n")
-		message, _ := horizontest.Field(line, "msg")
-		lease, _ := horizontest.Field(line, "lease")
-		if message == "dispatch duty: leased pass ran" && lease == "delivery-consumer-"+durable {
-			polls++
-		}
-	}
-	return polls
+	return len(slices.DeleteFunc(p.linesOf(p.Output.String()[cursor:]), func(line logtest.Line) bool {
+		return !logLine("dispatch duty: leased pass ran", "lease", "delivery-consumer-"+durable).holds(line)
+	}))
 }
 
 // previousBuildPollsSettings reports whether the previous build is a build before holds: its
@@ -316,7 +311,7 @@ func publishMergedPullRequest(t *testing.T, js natsgo.JetStreamContext, number i
 
 // boundLines is how many times p has logged that it bound durable.
 func boundLines(p *dispatchProcess, durable string) int {
-	return len(p.logLines(`msg="dispatch delivery: NATS consumer bound"`, "name="+durable))
+	return len(p.logLines(logLine("dispatch delivery: NATS consumer bound", "name", durable)))
 }
 
 // waitForBound waits for p to have logged that it bound durable more than before times.
@@ -356,15 +351,16 @@ func readIntakeDecision(p *dispatchProcess, cursor *int) bool {
 		if start > 0 && output[start-1] != '\n' {
 			continue
 		}
-		line := output[start : *cursor-1]
-		if name, _ := horizontest.Field(line, "name"); name != bus.DispatchDeliveryDurable {
-			continue
-		}
-		switch message, _ := horizontest.Field(line, "msg"); message {
-		case "dispatch delivery: NATS consumer held by another process; standing by",
-			"dispatch delivery: NATS consumer bound to a process that holds no hold; standing by until it lets go",
-			"dispatch delivery: NATS consumer bound":
-			return true
+		for _, logged := range p.linesOf(output[start:*cursor]) {
+			if name, _ := logged.Field("name"); name != bus.DispatchDeliveryDurable {
+				continue
+			}
+			switch logged.Message {
+			case "dispatch delivery: NATS consumer held by another process; standing by",
+				"dispatch delivery: NATS consumer bound to a process that holds no hold; standing by until it lets go",
+				"dispatch delivery: NATS consumer bound":
+				return true
+			}
 		}
 	}
 	return false
@@ -531,7 +527,7 @@ func (r *messagesRow) logOnFailure(t *testing.T) {
 			bus.DispatchDeliveryDurable, strings.Join(r.durableReads, "\n"))
 		for _, started := range r.processes {
 			t.Logf("the `dispatch delivery:` lines of %s:\n%s", started.name,
-				strings.Join(started.process.logLines("dispatch delivery:"), "\n"))
+				rawLines(started.process.logLines(logLineStarting("dispatch delivery:"))))
 		}
 	})
 }
@@ -673,7 +669,11 @@ func (r *messagesRow) publishAcrossStop(t *testing.T, numbers []int, holder, sta
 	over.exited = time.Now()
 	t.Logf("stopped the %s with %d of %d pull requests handled", over.stopping, handledOf(), len(numbers))
 	r.waitForBinds(t, standby, over.taking, standbyBound)
-	over.handedBack = handedBackNumbers(holder)
+	handedBack, err := handedBackNumbers(holder.serverLines())
+	if err != nil {
+		t.Fatalf("the %s's hand-back lines: %v", over.stopping, err)
+	}
+	over.handedBack = handedBack
 	t.Logf("the %s took the durables over; the %s had logged handing back %v",
 		over.taking, over.stopping, slices.Sorted(maps.Keys(over.handedBack)))
 	deadline = time.Now().Add(120 * time.Second)
@@ -715,27 +715,73 @@ var handBackMessages = []string{
 	"dispatch delivery: " + acknowledgeCall + ": the connection is reconnecting, so the message is left with the durable for its ack wait",
 }
 
-// handedBackNumbers is every pull request p logged handing back rather than acknowledging, by
-// handBackMessages. Each line names the message's subject, whose last token is the pull request
-// number.
-func handedBackNumbers(p *dispatchProcess) map[int]bool {
+// handedBackPullRequest is the subject of a merged pull request's event the row publishes, before
+// its number (publishMergedPullRequest).
+const handedBackPullRequest = "notifications.github.acme.deploy.pr."
+
+// handedBackNumbers is every pull request lines log handing back rather than acknowledging, by
+// handBackMessages: each line's subject attribute, whose last token is the pull request number.
+// A hand-over line (handBackMessages' first) whose subject names no pull request is an error, as
+// is a pull request subject with no number.
+func handedBackNumbers(lines []logtest.Line) (map[int]bool, error) {
 	numbers := map[int]bool{}
-	for _, message := range handBackMessages {
-		for _, line := range p.logLines(`msg="` + message + `"`) {
-			_, after, found := strings.Cut(line, "subject=notifications.github.acme.deploy.pr.")
-			if !found {
-				continue
-			}
-			digits := after
-			if end := strings.IndexAny(digits, " \t\""); end >= 0 {
-				digits = digits[:end]
-			}
-			if number, err := strconv.Atoi(digits); err == nil {
-				numbers[number] = true
-			}
+	for _, line := range lines {
+		if !slices.Contains(handBackMessages, line.Message) {
+			continue
 		}
+		subject, _ := line.Field("subject")
+		digits, found := strings.CutPrefix(subject, handedBackPullRequest)
+		if !found {
+			if line.Message == handBackMessages[0] {
+				return nil, fmt.Errorf("the hand-over line %q names the subject %q, which names no pull request", line.Raw, subject)
+			}
+			continue
+		}
+		number, err := strconv.Atoi(digits)
+		if err != nil {
+			return nil, fmt.Errorf("the line %q names the subject %q, which names no pull request number", line.Raw, subject)
+		}
+		numbers[number] = true
 	}
-	return numbers
+	return numbers, nil
+}
+
+// TestHandedBackNumbersReadsTheSubjectOfEachForm renders the hand-over line of the events intake
+// (Intake.deliver, delivery/intake.go) through the handler of each build the row runs: slog's text
+// handler, an earlier build's, and logging.NewCloudHandler, this tree's. handedBackNumbers reads
+// the pull request each line's subject names, and refuses a hand-over line whose subject names
+// none.
+func TestHandedBackNumbersReadsTheSubjectOfEachForm(t *testing.T) {
+	t.Parallel()
+	handOver := func(subject string) slog.Record {
+		record := slog.NewRecord(time.Date(2026, 12, 18, 17, 51, 17, 21_000_000, time.UTC), slog.LevelWarn, handBackMessages[0], 0)
+		record.Add("subject", subject)
+		return record
+	}
+	for _, form := range []struct {
+		name    string
+		handler func(io.Writer) slog.Handler
+	}{
+		{"a text line", func(w io.Writer) slog.Handler { return slog.NewTextHandler(w, nil) }},
+		{"a JSON line", logging.NewCloudHandler},
+	} {
+		t.Run(form.name, func(t *testing.T) {
+			t.Parallel()
+			render := func(record slog.Record) []logtest.Line {
+				var written strings.Builder
+				if err := form.handler(&written).Handle(context.Background(), record); err != nil {
+					t.Fatal(err)
+				}
+				return logtest.ServerLinesEitherForm(written.String())
+			}
+			if numbers, err := handedBackNumbers(render(handOver(handedBackPullRequest + "42"))); err != nil || !maps.Equal(numbers, map[int]bool{42: true}) {
+				t.Errorf("handedBackNumbers of the hand-over of pull request 42 = %v, %v; want 42 alone", numbers, err)
+			}
+			if numbers, err := handedBackNumbers(render(handOver("notifications.github.acme.deploy.push"))); err == nil {
+				t.Errorf("handedBackNumbers of a hand-over whose subject names no pull request = %v, want an error", numbers)
+			}
+		})
+	}
 }
 
 // pullRequestNumbers is count pull request numbers from first.

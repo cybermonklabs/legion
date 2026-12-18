@@ -1,0 +1,8 @@
+time=2026-12-18T17:50:18.451Z level=WARN msg="dispatch: meaning search unavailable" error="embed: needs an AWS region: set AWS_REGION, or a region in the shared AWS config"
+{"time":"2026-12-18T17:50:18.451218418Z","level":"INFO","msg":"github_native_cost_receipt","schema":"github-native-cost-receipt/v1","program":"dispatch","process":"example-host","instance":"6SDU7A5MCNQFVUQU4F633GFOML","revision":"cce63f5f161438d541dcc055745477313dd96551","sequence":1,"kind":"open","at":"2026-12-18T17:50:18.451218418Z","open":0}
+time=2026-12-18T17:50:19.995Z level=INFO msg="dispatch: HNSW freeze inventory" threshold=150000000 tables="[{\"table\":\"public.embeddings\",\"age\":861}]"
+time=2026-12-18T17:50:20.860Z level=INFO msg="dispatch: listening" addr=127.0.0.1:17431 since_start_ms=40795
+time=2026-12-18T17:50:20.862Z level=INFO msg="dispatch: the keyword fill took its hold; this process fills the keyword table" holder=683a4878-57ce-4522-872a-8d3aa79cafa4
+time=2026-12-18T17:50:20.890Z level=INFO msg="dispatch: every live server process serves one build; announced it" commit=cce63f5f161438d541dcc055745477313dd96551 seq=1 processes=1
+time=2026-12-18T17:50:21.603Z level=INFO msg="dispatch: request" method=GET route=/api/v1/whoami path=/api/v1/whoami caller_kind=shared-token caller="" host=127.0.0.1:17431 address=127.0.0.1 peer=127.0.0.1 user_agent=curl/8.14.1 status=200 elapsed_ms=0 bytes=123 db_ms=0 db_calls=0 db_wait_ms=0 roster_wait_ms=0
+time=2026-12-18T17:50:21.814Z level=WARN msg="dispatch: request authenticated with a previous shared agent token" entry=2 address=127.0.0.1 user_agent=curl/8.14.1 path=/api/v1/whoami

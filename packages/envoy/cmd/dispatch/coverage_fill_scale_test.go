@@ -11,8 +11,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/logtest"
 )
 
 // coverageFillURLEnv names the database TestTheServerFillsTheCoverageCountsAtScale starts the
@@ -30,10 +30,10 @@ const coverageFillTimeoutHook = "DISPATCH_TEST_COVERAGE_FILL_TIMEOUT"
 // The lines of the counts loop (embedqueue/counts.go) the fill-length check reads beside
 // coverage_counts_test.go's: the start of a fill and of a recount, each naming the timeout it runs
 // under, and a recount that failed or reached its bound.
-const (
-	coverageFillStartedLine    = `msg="dispatch embedqueue: coverage counts fill started"`
-	coverageRecountStartedLine = `msg="dispatch embedqueue: coverage counts recount started"`
-	coverageRecountFailedLine  = `level=ERROR msg="dispatch embedqueue: coverage counts recount failed; it runs again later"`
+var (
+	coverageFillStartedLine    = logLine("dispatch embedqueue: coverage counts fill started")
+	coverageRecountStartedLine = logLine("dispatch embedqueue: coverage counts recount started")
+	coverageRecountFailedLine  = logLine("dispatch embedqueue: coverage counts recount failed; it runs again later").at("ERROR")
 )
 
 // The test's own bounds, none of them the check's: how long after it listens the counts loop's
@@ -165,71 +165,71 @@ func TestTheServerFillsTheCoverageCountsAtScale(t *testing.T) {
 // run's end (ended) and reads its elapsed_ms and time. A run that logs failed, whether it then
 // reached its timeout or not, fails the test, as does any line that is missing or that names no
 // value it should.
-func readCountsStart(t *testing.T, p *dispatchProcess, start, run, started, ended, failed string) countsStart {
+func readCountsStart(t *testing.T, p *dispatchProcess, start, run string, started, ended, failed lineWant) countsStart {
 	t.Helper()
 	if err := p.healthyOrGiveUp(); err != nil {
 		failFillLength(t, nil, "%s never listened: %v", start, err)
 	}
 	var read countsStart
 	listening := requireLogLine(t, p, start, p.listeningLine())
-	read.listened = lineTime(t, p, start, listening)
+	read.listened = fillLineTime(t, p, start, listening)
 	read.sinceStart = lineMilliseconds(t, p, start, listening, "since_start_ms")
 
 	runStart := awaitLogLine(t, p, fillLengthStartWithin, start, run+"'s start", started, failed)
-	if strings.Contains(runStart, failed) {
-		failFillLength(t, p, "%s: the %s failed before it logged its start: %s", start, run, runStart)
+	if failed.holds(runStart) {
+		failFillLength(t, p, "%s: the %s failed before it logged its start: %s", start, run, runStart.Raw)
 	}
-	timeout, ok := horizontest.Field(runStart, "timeout")
+	timeout, ok := runStart.Field("timeout")
 	if !ok {
-		failFillLength(t, p, "%s: the %s's start line names no timeout: %s", start, run, runStart)
+		failFillLength(t, p, "%s: the %s's start line names no timeout: %s", start, run, runStart.Raw)
 	}
 	var err error
 	if read.timeout, err = time.ParseDuration(timeout); err != nil {
-		failFillLength(t, p, "%s: the %s's start line names the timeout %q, which is no duration: %s", start, run, timeout, runStart)
+		failFillLength(t, p, "%s: the %s's start line names the timeout %q, which is no duration: %s", start, run, timeout, runStart.Raw)
 	}
 
 	// The failure first: a run that failed is the check's failure even where a later run ended.
 	runEnd := awaitLogLine(t, p, read.timeout+fillLengthEndMargin, start, run+"'s end", failed, ended)
-	if strings.Contains(runEnd, failed) {
+	if failed.holds(runEnd) {
 		reached := ""
-		if strings.Contains(runEnd, "timed_out=true") || strings.Contains(runEnd, "deadline exceeded") || strings.Contains(runEnd, "SQLSTATE 57014") {
+		if timedOut, _ := runEnd.Field("timed_out"); timedOut == "true" || strings.Contains(runEnd.Raw, "deadline exceeded") || strings.Contains(runEnd.Raw, "SQLSTATE 57014") {
 			reached = " and reached its timeout"
 		}
-		failFillLength(t, p, "%s: the %s failed%s: %s", start, run, reached, runEnd)
+		failFillLength(t, p, "%s: the %s failed%s: %s", start, run, reached, runEnd.Raw)
 	}
 	read.elapsed = time.Duration(lineMilliseconds(t, p, start, runEnd, "elapsed_ms")) * time.Millisecond
-	read.ended = lineTime(t, p, start, runEnd)
+	read.ended = fillLineTime(t, p, start, runEnd)
 	return read
 }
 
-// requireLogLine answers the first line of p's output that holds line, failing the test when there
-// is none.
-func requireLogLine(t *testing.T, p *dispatchProcess, start, line string) string {
+// requireLogLine answers the first line of p's log that want names, failing the test when there is
+// none.
+func requireLogLine(t *testing.T, p *dispatchProcess, start string, want lineWant) logtest.Line {
 	t.Helper()
-	lines := p.logLines(line)
+	lines := p.logLines(want)
 	if len(lines) == 0 {
-		failFillLength(t, p, "%s logged no line holding %s", start, line)
+		failFillLength(t, p, "%s logged no line of %s", start, want)
 	}
 	return lines[0]
 }
 
-// awaitLogLine waits up to within for p to log a line holding one of lines, and answers the first
-// line of p's output holding the first of lines, in their order, that p has logged; a process that
-// exits first, or a bound that passes first, fails the test naming what, the line it waited for.
-func awaitLogLine(t *testing.T, p *dispatchProcess, within time.Duration, start, what string, lines ...string) string {
+// awaitLogLine waits up to within for p to log a line one of wants names, and answers the first
+// line of p's log of the first of wants, in their order, that p has logged; a process that exits
+// first, or a bound that passes first, fails the test naming what, the line it waited for.
+func awaitLogLine(t *testing.T, p *dispatchProcess, within time.Duration, start, what string, wants ...lineWant) logtest.Line {
 	t.Helper()
 	deadline := time.Now().Add(within)
 	for {
-		for _, line := range lines {
-			if found := p.logLines(line); len(found) > 0 {
+		for _, want := range wants {
+			if found := p.logLines(want); len(found) > 0 {
 				return found[0]
 			}
 		}
 		select {
 		case <-p.Exited:
 			// Exited closes only once the output is whole, so one more read is final.
-			for _, line := range lines {
-				if found := p.logLines(line); len(found) > 0 {
+			for _, want := range wants {
+				if found := p.logLines(want); len(found) > 0 {
 					return found[0]
 				}
 			}
@@ -243,30 +243,30 @@ func awaitLogLine(t *testing.T, p *dispatchProcess, within time.Duration, start,
 	}
 }
 
-// lineTime is line's own time, which the text handler writes first, to the millisecond.
-func lineTime(t *testing.T, p *dispatchProcess, start, line string) time.Time {
+// fillLineTime is line's own time.
+func fillLineTime(t *testing.T, p *dispatchProcess, start string, line logtest.Line) time.Time {
 	t.Helper()
-	value, ok := horizontest.Field(line, "time")
+	value, ok := line.Field("time")
 	if !ok {
-		failFillLength(t, p, "%s: a line names no time: %s", start, line)
+		failFillLength(t, p, "%s: a line names no time: %s", start, line.Raw)
 	}
 	at, err := time.Parse(time.RFC3339Nano, value)
 	if err != nil {
-		failFillLength(t, p, "%s: a line names the time %q, which is no time: %s", start, value, line)
+		failFillLength(t, p, "%s: a line names the time %q, which is no time: %s", start, value, line.Raw)
 	}
 	return at
 }
 
 // lineMilliseconds is the whole number of milliseconds key names in line.
-func lineMilliseconds(t *testing.T, p *dispatchProcess, start, line, key string) int64 {
+func lineMilliseconds(t *testing.T, p *dispatchProcess, start string, line logtest.Line, key string) int64 {
 	t.Helper()
-	value, ok := horizontest.Field(line, key)
+	value, ok := line.Field(key)
 	if !ok {
-		failFillLength(t, p, "%s: a line names no %s: %s", start, key, line)
+		failFillLength(t, p, "%s: a line names no %s: %s", start, key, line.Raw)
 	}
 	milliseconds, err := strconv.ParseInt(value, 10, 64)
 	if err != nil {
-		failFillLength(t, p, "%s: a line names %s=%q, which is no whole number: %s", start, key, value, line)
+		failFillLength(t, p, "%s: a line names %s=%q, which is no whole number: %s", start, key, value, line.Raw)
 	}
 	return milliseconds
 }
