@@ -463,6 +463,7 @@ go_test(
         "room_state_locks_test.go",
         "room_sync_lanes_test.go",
         "room_sync_test.go",
+        "room_tx_end_test.go",
         "roomstate_lifecycle_test.go",
         "schema_admission_test.go",
         "schema_repair_test.go",

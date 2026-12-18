@@ -102,9 +102,11 @@ type Ledger struct {
 	// Commit arms once it has committed: each document showing a copy of an ask this transaction
 	// answered or resolved (SettleCopiesOf).
 	owedSettlements []string
-	// announced is, for each document this transaction appended to, the last version it appended,
-	// in the order it first appended to each: what its commit announces to every process, once
-	// per document (announceAppends), rather than once per append (appendUpdateTxClass).
+	// announced is, for each document this transaction appended to since the last replacement of
+	// its history in it (replacedHistory), the last version it appended, in the order it first
+	// appended to each: what its commit writes to the document's room state row and announces to
+	// every process, once per document (announceAppends), rather than once per append
+	// (appendUpdateTxClass).
 	announced []ledgerAnnouncement
 	// flushes are the room updates this transaction stored ahead of its own appends, one flush
 	// per document (flushThrough), which its commit marks stored.
@@ -1131,6 +1133,22 @@ func (l *Ledger) deferAnnouncement(artifactID string, version persistence.Versio
 	l.announced = append(l.announced, ledgerAnnouncement{artifactID: artifactID, head: version})
 }
 
+// replacedHistory drops what tx deferred to write and announce of artifactID (deferAnnouncement)
+// once a write in tx has replaced the document's stored history (RebuildTx), where l is the
+// ledger of tx. That write leaves the room state row at its own generation and head and announces
+// them; the versions tx appended before it went with the history it replaced, so the commit's
+// write of the last of them (announceAppends) would set the row's head back behind the history.
+// An append after the replacement defers its own version again, past the replacement's head and
+// at the generation it raised, which is the row the commit then writes.
+func (l *Ledger) replacedHistory(tx pgx.Tx, artifactID string) {
+	if l == nil || l.tx != tx {
+		return
+	}
+	l.announced = slices.DeleteFunc(l.announced, func(announced ledgerAnnouncement) bool {
+		return announced.artifactID == artifactID
+	})
+}
+
 // announceAppends writes, in the transaction about to commit, the room state row of each
 // document it appended to, with the last version it appended as the head and the generation the
 // row holds (an append replaces no history), and announces each from that write
@@ -1143,8 +1161,10 @@ func (l *Ledger) deferAnnouncement(artifactID string, version persistence.Versio
 //
 // Each document is named once (deferAnnouncement), so the row write meets no document twice,
 // and it names its own columns alone, so the columns a later change adds to the row survive it.
-// The documents are written and announced in the order the transaction appended to them
-// (the ordinality the unnest carries).
+// A document whose history the transaction replaced is named only for what it appended after
+// that (replacedHistory), so the row never goes back behind the replacement's. The documents are
+// written and announced in the order the transaction appended to them (the ordinality the unnest
+// carries).
 func (l *Ledger) announceAppends(ctx context.Context) error {
 	if len(l.announced) == 0 {
 		return nil

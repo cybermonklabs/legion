@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/encoding"
@@ -893,7 +894,9 @@ func (p *PgVersioned) pruneTransactions(ctx context.Context, conn *pgx.Conn, roo
 // rebuild's own would reuse, or an append landed: in each case the history the caller judged is
 // not the one it would replace. What the rebuild removes is counted under the lock, before its
 // deletes, which go through write with the seed's insert, so a joined transaction runs them in its
-// write phase.
+// write phase. The room state row its statement writes, the seed's version at the generation
+// raised once, is the row the transaction leaves unless it appends past the seed: the versions it
+// appended before the rebuild are not written over it at its commit (Ledger.replacedHistory).
 func (p *PgVersioned) RebuildTx(ctx context.Context, tx pgx.Tx, room string, loaded persistence.Version, generation int64, seed []byte) (RebuildReport, error) {
 	if err := validateUpdate(seed, p.maxPendingItems); err != nil {
 		return RebuildReport{}, wrapUnlessTooLarge(itemCapError(seed, p.maxPendingItems, err), "validate rebuilt document seed")
@@ -941,6 +944,7 @@ func (p *PgVersioned) RebuildTx(ctx context.Context, tx pgx.Tx, room string, loa
 	}); err != nil {
 		return RebuildReport{}, err
 	}
+	ledgerFrom(ctx).replacedHistory(tx, room)
 	if pending != nil {
 		// The generation the rebuild's row write leaves: the row it read, raised once
 		// (announceDocumentReplacementStatement). A read of this transaction that follows takes
@@ -1184,7 +1188,8 @@ type connectionSource interface {
 // pipeline, `begin` and then the document's transaction-level advisory lock, so the lock costs no
 // round trip of its own and Postgres gives it back when the transaction ends, whatever becomes of
 // the connection. fn commits; a transaction fn leaves open is rolled back here, as is one whose
-// opening pipeline failed partway, so the connection goes back to its pool idle.
+// opening pipeline failed partway, under a bound of its own rather than ctx (roomTx.end), so the
+// connection goes back to its pool idle.
 //
 // When wait is false it takes neither the in-process lock nor the document's lock another holder
 // has, and answers errRoomLockBusy instead: the in-process lock through holdRoom, the document's
@@ -1214,10 +1219,10 @@ func (p *PgVersioned) withRoomTx(ctx context.Context, room string, wait bool, so
 	}
 	tx := &roomTx{roomConn: conn.Conn()}
 	if err := conn.SendBatch(ctx, opening).Close(); err != nil {
-		_ = tx.Rollback(ctx)
+		tx.end()
 		return fmt.Errorf("lock document room: %w", err)
 	}
-	defer tx.Rollback(ctx)
+	defer tx.end()
 	if !locked {
 		return errRoomLockBusy
 	}
@@ -1250,13 +1255,15 @@ func (tx *roomTx) Begin(context.Context) (pgx.Tx, error) {
 
 // Commit ends the transaction, as pgx's own does: a COMMIT the database answers with ROLLBACK -
 // a transaction already aborted - is reported as pgx.ErrTxCommitRollback rather than taken for a
-// commit.
+// commit. A COMMIT pgx never sent, since ctx had ended, leaves the transaction open with the
+// document's lock, for its writer's rollback to end (end); any other failure ended the
+// transaction or the connection.
 func (tx *roomTx) Commit(ctx context.Context) error {
 	if tx.closed {
 		return pgx.ErrTxClosed
 	}
-	tx.closed = true
-	tag, err := tx.roomConn.Exec(ctx, `commit`)
+	tag, err := tx.Exec(ctx, `commit`)
+	tx.closed = err == nil || !pgconn.SafeToRetry(err)
 	if err != nil {
 		return err
 	}
@@ -1273,8 +1280,25 @@ func (tx *roomTx) Rollback(ctx context.Context) error {
 		return pgx.ErrTxClosed
 	}
 	tx.closed = true
-	_, err := tx.roomConn.Exec(ctx, `rollback`)
+	_, err := tx.Exec(ctx, `rollback`)
 	return err
+}
+
+// end rolls back the transaction where its writer left it open (withRoomTx), under
+// duty.LeaseCall rather than the writer's context. The rollback is what gives the document's lock
+// back: under a context that has ended pgx would send nothing, the transaction would stay open on
+// its connection with the lock, and the pool would close that connection rather than keep it;
+// under no bound at all, a rollback on a half-open connection would hold the lock until TCP gave
+// the connection up. A rollback that does not answer leaves its connection closed or still in its
+// transaction, which the pool closes rather than hands on (pgxpool.Conn.Release), and Postgres
+// drops the lock with the session.
+func (tx *roomTx) end() {
+	if tx.closed {
+		return
+	}
+	ctx, cancel := duty.LeaseCall()
+	defer cancel()
+	_ = tx.Rollback(ctx)
 }
 
 // LargeObjects is the one method of pgx.Tx this transaction cannot answer: pgx builds the handle

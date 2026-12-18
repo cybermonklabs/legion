@@ -13,6 +13,8 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/reearth/ygo/persistence"
+
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 )
 
 // compactTail is how long a stored row stays as it was written: no compaction folds or rewrites a
@@ -176,13 +178,17 @@ func (p *PgVersioned) compactRoom(ctx context.Context, room string, rule compact
 //
 // The pass is a transaction of its own that takes the lock and commits, three statements and two
 // round trips: the transaction that holds the lock is what this waits out, and the commit is what
-// gives it back (withRoomTx).
+// gives it back (withRoomTx). Once the lock is held the commit is that lock's release and nothing
+// else, so it runs under duty.LeaseCall rather than ctx: a caller whose context ends then still
+// has the lock given back, its connection kept, and the pass answered nil.
 func (p *PgVersioned) passRoomLock(ctx context.Context, pool *pgxpool.Pool, room string, wait bool) error {
 	if !wait {
 		return nil
 	}
-	return p.withRoomTx(ctx, room, true, pool, func(ctx context.Context, tx pgx.Tx) error {
-		if err := tx.Commit(ctx); err != nil {
+	return p.withRoomTx(ctx, room, true, pool, func(_ context.Context, tx pgx.Tx) error {
+		commitCtx, cancel := duty.LeaseCall()
+		defer cancel()
+		if err := tx.Commit(commitCtx); err != nil {
 			return fmt.Errorf("pass the document room lock: %w", err)
 		}
 		return nil

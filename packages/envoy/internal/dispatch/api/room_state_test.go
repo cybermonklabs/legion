@@ -222,6 +222,27 @@ func clearRoomState(t *testing.T, database *store.Store, artifactID string) {
 	}
 }
 
+// standingGeneration is the generation of the row a rollback row's document stands at before its
+// writer runs (standRoomState): past the 0 a first write leaves and the 1 a first replacement
+// does, so a row any writer wrote reads apart from the one standing.
+const standingGeneration = 3
+
+// standRoomState gives artifactID a room state row at (standingGeneration, the head its stored
+// history stands at), the row a writer of this build leaves, and answers it as read back.
+func standRoomState(t *testing.T, ctx context.Context, database *store.Store, artifactID string) roomStateRow {
+	t.Helper()
+	head := readHeadVersion(t, ctx, database, artifactID)
+	if _, err := database.Pool.Exec(ctx, `
+		insert into doc_room_state (artifact_id, generation, head) values ($1, $2, $3)
+		on conflict (artifact_id) do update set generation = excluded.generation, head = excluded.head, removed = false, removed_at = null
+	`, artifactID, standingGeneration, head); err != nil {
+		t.Fatalf("stand doc_room_state for %s at (%d, %d): %v", artifactID, standingGeneration, head, err)
+	}
+	row := readRoomState(t, database, artifactID)
+	requireRoomState(t, "the standing row", row, standingGeneration, head, false)
+	return row
+}
+
 func makeDocUpdate(t *testing.T, client crdt.ClientID, text string) []byte {
 	t.Helper()
 	doc := crdt.New(crdt.WithClientID(client))
@@ -265,6 +286,12 @@ func makeNearCapHistory(t *testing.T, markdown string) []byte {
 	return crdt.EncodeStateAsUpdateV1(doc, nil)
 }
 
+// installRollbackTriggers installs the deferred constraint triggers that make a writer's
+// transaction roll back at its commit for one document: on that document's room state row
+// (ta1_abort_room_state), on its prune checkpoint's delete (ta1_abort_checkpoint_delete), and on
+// each of the writes that change its stored history or remove it, other than the row
+// (ta1_abort_other_writes): an insert or a delete of a doc_updates row, an insert of a
+// doc_checkpoints row, the delete of its artifacts row.
 func installRollbackTriggers(t *testing.T, database *store.Store) {
 	t.Helper()
 	ctx := testwait.Context(t)
@@ -297,6 +324,39 @@ func installRollbackTriggers(t *testing.T, database *store.Store) {
 			after delete on doc_checkpoints
 			deferrable initially deferred
 			for each row execute function ta1_abort_checkpoint_delete_fn()`,
+		`create table if not exists ta1_abort_other_writes (artifact_id uuid primary key)`,
+		`create or replace function ta1_abort_other_writes_fn() returns trigger as $$
+		declare
+			target uuid;
+		begin
+			if tg_table_name = 'artifacts' then
+				target := old.id;
+			elsif tg_op = 'DELETE' then
+				target := old.artifact_id;
+			else
+				target := new.artifact_id;
+			end if;
+			if exists (select 1 from ta1_abort_other_writes where artifact_id = target) then
+				raise exception 'ta1 deferred rollback on % of % for %', tg_op, tg_table_name, target;
+			end if;
+			return null;
+		end;
+		$$ language plpgsql`,
+		`drop trigger if exists ta1_abort_other_writes_updates_trig on doc_updates`,
+		`create constraint trigger ta1_abort_other_writes_updates_trig
+			after insert or delete on doc_updates
+			deferrable initially deferred
+			for each row execute function ta1_abort_other_writes_fn()`,
+		`drop trigger if exists ta1_abort_other_writes_checkpoints_trig on doc_checkpoints`,
+		`create constraint trigger ta1_abort_other_writes_checkpoints_trig
+			after insert on doc_checkpoints
+			deferrable initially deferred
+			for each row execute function ta1_abort_other_writes_fn()`,
+		`drop trigger if exists ta1_abort_other_writes_artifacts_trig on artifacts`,
+		`create constraint trigger ta1_abort_other_writes_artifacts_trig
+			after delete on artifacts
+			deferrable initially deferred
+			for each row execute function ta1_abort_other_writes_fn()`,
 	} {
 		if _, err := database.Pool.Exec(ctx, stmt); err != nil {
 			t.Fatalf("install rollback trigger (%s): %v", stmt[:min(len(stmt), 60)], err)
@@ -332,13 +392,27 @@ func setAbortCheckpointDelete(t *testing.T, database *store.Store, artifactID st
 	}
 }
 
+// setAbortOtherWrites arms ta1_abort_other_writes for artifactID: the transaction that next
+// writes the document's stored history, or removes it, rolls back at its commit for a write
+// other than its room state row.
+func setAbortOtherWrites(t *testing.T, database *store.Store, artifactID string) {
+	t.Helper()
+	if _, err := database.Pool.Exec(testwait.Context(t), `
+		insert into ta1_abort_other_writes (artifact_id) values ($1) on conflict do nothing
+	`, artifactID); err != nil {
+		t.Fatalf("arm the other writes' abort for %s: %v", artifactID, err)
+	}
+}
+
 // TestEachStoredChangeWritesItsDocumentsRoomStateInItsTransaction:
 // every transaction that changes a document's stored history writes doc_room_state in that same
 // transaction and announces {r,v,p,g} on dispatch_doc_head; no-write operations leave the row
-// alone; a transaction that rolls back leaves row, history, checkpoint and notifications unchanged;
+// alone; a joined transaction that appends and rebuilds, in either order, leaves the row the
+// history it commits stands at; a transaction that rolls back leaves a standing row, history,
+// checkpoint and notifications unchanged, whether its row's write or another of its writes failed;
 // and a removal cleans up removed rows older than one day while keeping younger ones.
 func TestEachStoredChangeWritesItsDocumentsRoomStateInItsTransaction(t *testing.T) {
-	// Not parallel: its two upload rebuild rows each build a history of about a million items
+	// Not parallel: its upload rebuild rows each build a history of about a million items
 	// (makeNearCapHistory, just under ygo's decode cap) and store it, and docs' own upload
 	// rebuild test is serial for a history of that size.
 	ctx := testwait.Context(t)
@@ -435,7 +509,7 @@ func TestEachStoredChangeWritesItsDocumentsRoomStateInItsTransaction(t *testing.
 		if err != nil {
 			t.Fatalf("begin tx: %v", err)
 		}
-		defer tx.Rollback(ctx)
+		defer func() { _ = tx.Rollback(ctx) }()
 		v, err := versioned.AppendUpdateTx(ctx, tx, art.ID, makeDocUpdate(t, 41, "Outside ledger.\n"), true)
 		if err != nil {
 			t.Fatalf("AppendUpdateTx outside a ledger: %v", err)
@@ -559,12 +633,12 @@ func TestEachStoredChangeWritesItsDocumentsRoomStateInItsTransaction(t *testing.
 		if err != nil {
 			t.Fatalf("open holder connection: %v", err)
 		}
-		defer holderConn.Close(context.Background())
+		defer func() { _ = holderConn.Close(context.Background()) }()
 		holderTx, err := holderConn.Begin(ctx)
 		if err != nil {
 			t.Fatalf("begin holder tx: %v", err)
 		}
-		defer holderTx.Rollback(context.Background())
+		defer func() { _ = holderTx.Rollback(context.Background()) }()
 		var heldVersion int64
 		if err := holderTx.QueryRow(ctx, `
 			select version from doc_updates where artifact_id = $1 and version > 1 for update
@@ -815,6 +889,117 @@ func TestEachStoredChangeWritesItsDocumentsRoomStateInItsTransaction(t *testing.
 		}
 	})
 
+	// requireRecordedRoomHead requires the room head contract's read through the pool to answer
+	// the row's own pair, recording the history the joined transaction left.
+	requireRecordedRoomHead := func(t *testing.T, what string, database *store.Store, artifactID string, wantGen, wantHead int64) {
+		t.Helper()
+		head, err := docs.ReadRoomHead(ctx, database.Pool, artifactID)
+		if err != nil {
+			t.Fatalf("%s: ReadRoomHead: %v", what, err)
+		}
+		if head != (docs.RoomHead{Generation: wantGen, Head: wantHead, Recorded: true}) {
+			t.Fatalf("%s: ReadRoomHead = %+v, want generation %d, head %d, Recorded", what, head, wantGen, wantHead)
+		}
+	}
+
+	// A transaction a caller joined that appends to a document and then rebuilds it leaves the row
+	// the rebuild wrote: the generation raised once and the seed's version as the head, which is
+	// where the history stands. The appended version is gone with the rest of the history the
+	// rebuild replaced, so the commit writes no row and announces nothing of it.
+	t.Run("append then rebuild in one joined transaction", func(t *testing.T) {
+		handler, database, deps := newTestServer(t, testServerOptions{settle: time.Hour})
+		docService := deps.Docs.(*docs.Service)
+		issue := createArtifactIssue(t, handler)
+		art := newDocument(t, handler, issue.Key, "append-rebuild.md", "Before.\n")
+		headBefore := readHeadVersion(t, ctx, database, art.ID)
+		requireRoomState(t, "document creation before the joined transaction", readRoomState(t, database, art.ID), 0, headBefore, false)
+		listener := listenDocChannels(t, database)
+		versioned := docs.NewPgVersioned(database)
+
+		tx, err := database.Pool.Begin(ctx)
+		if err != nil {
+			t.Fatalf("begin the joined transaction: %v", err)
+		}
+		defer func() { _ = tx.Rollback(ctx) }()
+		joined, ledger := docService.Join(ctx, tx)
+		defer ledger.Discard()
+		appended, err := versioned.AppendUpdateTx(joined, tx, art.ID, makeDocUpdate(t, 91, "Appended.\n"), true)
+		if err != nil {
+			t.Fatalf("append in the joined transaction: %v", err)
+		}
+		if int64(appended) != headBefore+1 {
+			t.Fatalf("the joined append stored version %d, want %d", appended, headBefore+1)
+		}
+		if _, err := versioned.RebuildTx(joined, tx, art.ID, persistence.Version(headBefore), 0, makeDocUpdate(t, 92, "Rebuilt.\n")); err != nil {
+			t.Fatalf("rebuild after the append in the joined transaction: %v", err)
+		}
+		if err := ledger.Commit(ctx); err != nil {
+			t.Fatalf("commit the joined transaction: %v", err)
+		}
+
+		seedHead := headBefore + 2
+		if head := readHeadVersion(t, ctx, database, art.ID); head != seedHead {
+			t.Fatalf("headVersion after the joined append and rebuild = %d, want the seed's %d", head, seedHead)
+		}
+		if count := storedUpdateCount(t, database, art.ID); count != 1 {
+			t.Fatalf("doc_updates holds %d rows after the rebuild, want the seed alone", count)
+		}
+		notes := listener.collect(t)
+		requireRoomState(t, "append then rebuild", readRoomState(t, database, art.ID), 1, seedHead, false)
+		requireHeadAnnouncement(t, "append then rebuild", headPayloadsFor(t, notes, art.ID), 1, seedHead)
+		requireRecordedRoomHead(t, "append then rebuild", database, art.ID, 1, seedHead)
+	})
+
+	// The other order: a rebuild and then an append past the seed in one joined transaction leaves
+	// the generation the rebuild raised and the append's version as the head.
+	t.Run("rebuild then append in one joined transaction", func(t *testing.T) {
+		handler, database, deps := newTestServer(t, testServerOptions{settle: time.Hour})
+		docService := deps.Docs.(*docs.Service)
+		issue := createArtifactIssue(t, handler)
+		art := newDocument(t, handler, issue.Key, "rebuild-append.md", "Before.\n")
+		headBefore := readHeadVersion(t, ctx, database, art.ID)
+		requireRoomState(t, "document creation before the joined transaction", readRoomState(t, database, art.ID), 0, headBefore, false)
+		listener := listenDocChannels(t, database)
+		versioned := docs.NewPgVersioned(database)
+
+		tx, err := database.Pool.Begin(ctx)
+		if err != nil {
+			t.Fatalf("begin the joined transaction: %v", err)
+		}
+		defer func() { _ = tx.Rollback(ctx) }()
+		joined, ledger := docService.Join(ctx, tx)
+		defer ledger.Discard()
+		report, err := versioned.RebuildTx(joined, tx, art.ID, persistence.Version(headBefore), 0, makeDocUpdate(t, 93, "Rebuilt.\n"))
+		if err != nil {
+			t.Fatalf("rebuild in the joined transaction: %v", err)
+		}
+		if report.Head != headBefore+1 {
+			t.Fatalf("the rebuild's seed is at version %d, want %d", report.Head, headBefore+1)
+		}
+		appended, err := versioned.AppendUpdateTx(joined, tx, art.ID, makeDocUpdate(t, 94, "Appended after the rebuild.\n"), true)
+		if err != nil {
+			t.Fatalf("append after the rebuild in the joined transaction: %v", err)
+		}
+		if int64(appended) != headBefore+2 {
+			t.Fatalf("the append after the rebuild stored version %d, want %d", appended, headBefore+2)
+		}
+		if err := ledger.Commit(ctx); err != nil {
+			t.Fatalf("commit the joined transaction: %v", err)
+		}
+
+		appendedHead := headBefore + 2
+		if head := readHeadVersion(t, ctx, database, art.ID); head != appendedHead {
+			t.Fatalf("headVersion after the joined rebuild and append = %d, want the append's %d", head, appendedHead)
+		}
+		if count := storedUpdateCount(t, database, art.ID); count != 2 {
+			t.Fatalf("doc_updates holds %d rows after the rebuild and the append, want the seed and the append", count)
+		}
+		notes := listener.collect(t)
+		requireRoomState(t, "rebuild then append", readRoomState(t, database, art.ID), 1, appendedHead, false)
+		requireHeadAnnouncement(t, "rebuild then append", headPayloadsFor(t, notes, art.ID), 1, appendedHead)
+		requireRecordedRoomHead(t, "rebuild then append", database, art.ID, 1, appendedHead)
+	})
+
 	t.Run("rollback", func(t *testing.T) {
 		assertUnchangedAfterRollback := func(t *testing.T, what string, database *store.Store, listener *docNotifyListener, artID string, rowBefore roomStateRow, headBefore int64, countBefore int) {
 			t.Helper()
@@ -839,174 +1024,202 @@ func TestEachStoredChangeWritesItsDocumentsRoomStateInItsTransaction(t *testing.
 			}
 		}
 
-		t.Run("browser batch", func(t *testing.T) {
-			handler, database, deps := newTestServer(t, testServerOptions{settle: time.Hour, documentSocket: true})
-			installRollbackTriggers(t, database)
-			docService := deps.Docs.(*docs.Service)
-			issue := createArtifactIssue(t, handler)
-			art := newDocument(t, handler, issue.Key, "rb-browser.md", "Initial.\n")
-			clearRoomState(t, database, art.ID)
-			peer := connectBrowserPeer(t, docService, art.ID)
-			listener := listenDocChannels(t, database)
-			rowBefore := readRoomState(t, database, art.ID)
-			headBefore := readHeadVersion(t, ctx, database, art.ID)
-			countBefore := storedUpdateCount(t, database, art.ID)
-
-			setAbortRoomState(t, database, art.ID, true)
-			peer.appendParagraph(t, "Should roll back.\n")
-
-			// Wait until either the room fails and closes the peer (expected rollback) or the
-			// update committed (base commit where doc_room_state is not written).
-			ended := false
-			testwait.Until(t, "browser batch to fail or commit", func() (string, bool) {
-				select {
-				case <-peer.connection().Ended:
-					ended = true
-					return "peer ended", true
-				default:
-				}
-				if readHeadVersion(t, ctx, database, art.ID) > headBefore {
-					return "committed past head", true
-				}
-				return "waiting", false
-			})
-			if !ended {
-				t.Fatalf("browser batch rollback: peer socket stayed open and doc_updates advanced to %d (deferred trigger on doc_room_state did not fire)", readHeadVersion(t, ctx, database, art.ID))
+		// Each writer's transaction is made to roll back at its commit two ways, from a document
+		// whose row stands at (standingGeneration, its head) (standRoomState). Its room state
+		// row's write fails: its other writes must go back with the row. Another of its writes
+		// fails: the row must go back with them. A writer whose row write ran outside its
+		// transaction keeps that row written in the second; in the first the trigger refuses that
+		// write wherever it runs, so only the second shows it.
+		causes := []struct {
+			name string
+			arm  func(t *testing.T, database *store.Store, artifactID string)
+		}{
+			{"its room state write fails", func(t *testing.T, database *store.Store, artifactID string) {
+				setAbortRoomState(t, database, artifactID, true)
+			}},
+			{"another of its writes fails", setAbortOtherWrites},
+		}
+		eachCause := func(t *testing.T, row func(t *testing.T, arm func(*testing.T, *store.Store, string))) {
+			for _, cause := range causes {
+				t.Run(cause.name, func(t *testing.T) { row(t, cause.arm) })
 			}
-			assertUnchangedAfterRollback(t, "browser batch", database, listener, art.ID, rowBefore, headBefore, countBefore)
+		}
+
+		t.Run("browser batch", func(t *testing.T) {
+			eachCause(t, func(t *testing.T, arm func(*testing.T, *store.Store, string)) {
+				handler, database, deps := newTestServer(t, testServerOptions{settle: time.Hour, documentSocket: true})
+				installRollbackTriggers(t, database)
+				docService := deps.Docs.(*docs.Service)
+				issue := createArtifactIssue(t, handler)
+				art := newDocument(t, handler, issue.Key, "rb-browser.md", "Initial.\n")
+				rowBefore := standRoomState(t, ctx, database, art.ID)
+				peer := connectBrowserPeer(t, docService, art.ID)
+				listener := listenDocChannels(t, database)
+				headBefore := readHeadVersion(t, ctx, database, art.ID)
+				countBefore := storedUpdateCount(t, database, art.ID)
+
+				arm(t, database, art.ID)
+				peer.appendParagraph(t, "Should roll back.\n")
+
+				// Wait until either the room fails and closes the peer (expected rollback) or the
+				// update committed (a batch whose commit the trigger did not stop).
+				ended := false
+				testwait.Until(t, "browser batch to fail or commit", func() (string, bool) {
+					select {
+					case <-peer.connection().Ended:
+						ended = true
+						return "peer ended", true
+					default:
+					}
+					if readHeadVersion(t, ctx, database, art.ID) > headBefore {
+						return "committed past head", true
+					}
+					return "waiting", false
+				})
+				if !ended {
+					t.Fatalf("browser batch rollback: peer socket stayed open and doc_updates advanced to %d (the deferred abort did not fire)", readHeadVersion(t, ctx, database, art.ID))
+				}
+				assertUnchangedAfterRollback(t, "browser batch", database, listener, art.ID, rowBefore, headBefore, countBefore)
+			})
 		})
 
 		t.Run("parked append", func(t *testing.T) {
-			handler, database, _ := newTestServer(t, testServerOptions{settle: time.Hour})
-			installRollbackTriggers(t, database)
-			issue := createArtifactIssue(t, handler)
-			art := newDocument(t, handler, issue.Key, "rb-parked.md", "Initial.\n")
-			clearRoomState(t, database, art.ID)
-			listener := listenDocChannels(t, database)
-			rowBefore := readRoomState(t, database, art.ID)
-			headBefore := readHeadVersion(t, ctx, database, art.ID)
-			countBefore := storedUpdateCount(t, database, art.ID)
+			eachCause(t, func(t *testing.T, arm func(*testing.T, *store.Store, string)) {
+				handler, database, _ := newTestServer(t, testServerOptions{settle: time.Hour})
+				installRollbackTriggers(t, database)
+				issue := createArtifactIssue(t, handler)
+				art := newDocument(t, handler, issue.Key, "rb-parked.md", "Initial.\n")
+				rowBefore := standRoomState(t, ctx, database, art.ID)
+				listener := listenDocChannels(t, database)
+				headBefore := readHeadVersion(t, ctx, database, art.ID)
+				countBefore := storedUpdateCount(t, database, art.ID)
 
-			setAbortRoomState(t, database, art.ID, true)
-			versioned := docs.NewPgVersioned(database)
-			if _, err := versioned.AppendParkedUpdate(ctx, art.ID, makeDocUpdate(t, 81, "Parked.\n")); err == nil {
-				t.Fatalf("AppendParkedUpdate succeeded under deferred doc_room_state abort trigger, want error")
-			}
-			assertUnchangedAfterRollback(t, "parked append", database, listener, art.ID, rowBefore, headBefore, countBefore)
+				arm(t, database, art.ID)
+				versioned := docs.NewPgVersioned(database)
+				if _, err := versioned.AppendParkedUpdate(ctx, art.ID, makeDocUpdate(t, 81, "Parked.\n")); err == nil {
+					t.Fatalf("AppendParkedUpdate succeeded with the deferred abort armed, want error")
+				}
+				assertUnchangedAfterRollback(t, "parked append", database, listener, art.ID, rowBefore, headBefore, countBefore)
+			})
 		})
 
 		t.Run("append outside a ledger", func(t *testing.T) {
-			handler, database, _ := newTestServer(t, testServerOptions{settle: time.Hour})
-			installRollbackTriggers(t, database)
-			issue := createArtifactIssue(t, handler)
-			art := newDocument(t, handler, issue.Key, "rb-no-ledger.md", "Initial.\n")
-			clearRoomState(t, database, art.ID)
-			listener := listenDocChannels(t, database)
-			rowBefore := readRoomState(t, database, art.ID)
-			headBefore := readHeadVersion(t, ctx, database, art.ID)
-			countBefore := storedUpdateCount(t, database, art.ID)
+			eachCause(t, func(t *testing.T, arm func(*testing.T, *store.Store, string)) {
+				handler, database, _ := newTestServer(t, testServerOptions{settle: time.Hour})
+				installRollbackTriggers(t, database)
+				issue := createArtifactIssue(t, handler)
+				art := newDocument(t, handler, issue.Key, "rb-no-ledger.md", "Initial.\n")
+				rowBefore := standRoomState(t, ctx, database, art.ID)
+				listener := listenDocChannels(t, database)
+				headBefore := readHeadVersion(t, ctx, database, art.ID)
+				countBefore := storedUpdateCount(t, database, art.ID)
 
-			setAbortRoomState(t, database, art.ID, true)
-			versioned := docs.NewPgVersioned(database)
-			tx, err := database.Pool.Begin(ctx)
-			if err != nil {
-				t.Fatalf("begin tx: %v", err)
-			}
-			defer tx.Rollback(ctx)
-			_, appendErr := versioned.AppendUpdateTx(ctx, tx, art.ID, makeDocUpdate(t, 82, "Outside.\n"), true)
-			commitErr := tx.Commit(ctx)
-			if appendErr == nil && commitErr == nil {
-				t.Fatalf("AppendUpdateTx + Commit succeeded under deferred doc_room_state abort trigger, want error")
-			}
-			assertUnchangedAfterRollback(t, "append outside a ledger", database, listener, art.ID, rowBefore, headBefore, countBefore)
+				arm(t, database, art.ID)
+				versioned := docs.NewPgVersioned(database)
+				tx, err := database.Pool.Begin(ctx)
+				if err != nil {
+					t.Fatalf("begin tx: %v", err)
+				}
+				defer func() { _ = tx.Rollback(ctx) }()
+				_, appendErr := versioned.AppendUpdateTx(ctx, tx, art.ID, makeDocUpdate(t, 82, "Outside.\n"), true)
+				commitErr := tx.Commit(ctx)
+				if appendErr == nil && commitErr == nil {
+					t.Fatalf("AppendUpdateTx + Commit succeeded with the deferred abort armed, want error")
+				}
+				assertUnchangedAfterRollback(t, "append outside a ledger", database, listener, art.ID, rowBefore, headBefore, countBefore)
+			})
 		})
 
 		t.Run("api edit", func(t *testing.T) {
-			handler, database, _ := newTestServer(t, testServerOptions{settle: time.Hour})
-			installRollbackTriggers(t, database)
-			issue := createArtifactIssue(t, handler)
-			art := newDocument(t, handler, issue.Key, "rb-edit.md", "Initial.\n")
-			clearRoomState(t, database, art.ID)
-			listener := listenDocChannels(t, database)
-			rowBefore := readRoomState(t, database, art.ID)
-			headBefore := readHeadVersion(t, ctx, database, art.ID)
-			countBefore := storedUpdateCount(t, database, art.ID)
+			eachCause(t, func(t *testing.T, arm func(*testing.T, *store.Store, string)) {
+				handler, database, _ := newTestServer(t, testServerOptions{settle: time.Hour})
+				installRollbackTriggers(t, database)
+				issue := createArtifactIssue(t, handler)
+				art := newDocument(t, handler, issue.Key, "rb-edit.md", "Initial.\n")
+				rowBefore := standRoomState(t, ctx, database, art.ID)
+				listener := listenDocChannels(t, database)
+				headBefore := readHeadVersion(t, ctx, database, art.ID)
+				countBefore := storedUpdateCount(t, database, art.ID)
 
-			setAbortRoomState(t, database, art.ID, true)
-			resp := dispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+art.ID+"/edits", map[string]any{
-				"ops": []map[string]string{{"op": "insert", "after": "end", "markdown": "Rolled back.\n"}},
-			}, "alice")
-			if resp.Code == http.StatusOK {
-				t.Fatalf("api edit succeeded (200) under deferred doc_room_state abort trigger, want error")
-			}
-			assertUnchangedAfterRollback(t, "api edit", database, listener, art.ID, rowBefore, headBefore, countBefore)
+				arm(t, database, art.ID)
+				resp := dispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+art.ID+"/edits", map[string]any{
+					"ops": []map[string]string{{"op": "insert", "after": "end", "markdown": "Rolled back.\n"}},
+				}, "alice")
+				if resp.Code == http.StatusOK {
+					t.Fatalf("api edit succeeded (200) with the deferred abort armed, want error")
+				}
+				assertUnchangedAfterRollback(t, "api edit", database, listener, art.ID, rowBefore, headBefore, countBefore)
+			})
 		})
 
 		t.Run("rebuild route", func(t *testing.T) {
-			handler, database, broken := newBrokenTestServer(t)
-			installRollbackTriggers(t, database)
-			issue := createArtifactIssue(t, handler)
-			art := newDocument(t, handler, issue.Key, "rb-rebuild.md", "Initial.\n")
-			clearRoomState(t, database, art.ID)
-			listener := listenDocChannels(t, database)
-			rowBefore := readRoomState(t, database, art.ID)
-			headBefore := readHeadVersion(t, ctx, database, art.ID)
-			countBefore := storedUpdateCount(t, database, art.ID)
+			eachCause(t, func(t *testing.T, arm func(*testing.T, *store.Store, string)) {
+				handler, database, broken := newBrokenTestServer(t)
+				installRollbackTriggers(t, database)
+				issue := createArtifactIssue(t, handler)
+				art := newDocument(t, handler, issue.Key, "rb-rebuild.md", "Initial.\n")
+				rowBefore := standRoomState(t, ctx, database, art.ID)
+				listener := listenDocChannels(t, database)
+				headBefore := readHeadVersion(t, ctx, database, art.ID)
+				countBefore := storedUpdateCount(t, database, art.ID)
 
-			setAbortRoomState(t, database, art.ID, true)
-			broken.failNextLoad(art.ID)
-			resp := dispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+art.ID+"/rebuild", map[string]any{}, "alice")
-			if resp.Code == http.StatusOK {
-				t.Fatalf("rebuild route succeeded (200) under deferred doc_room_state abort trigger, want error")
-			}
-			assertUnchangedAfterRollback(t, "rebuild route", database, listener, art.ID, rowBefore, headBefore, countBefore)
+				arm(t, database, art.ID)
+				broken.failNextLoad(art.ID)
+				resp := dispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+art.ID+"/rebuild", map[string]any{}, "alice")
+				if resp.Code == http.StatusOK {
+					t.Fatalf("rebuild route succeeded (200) with the deferred abort armed, want error")
+				}
+				assertUnchangedAfterRollback(t, "rebuild route", database, listener, art.ID, rowBefore, headBefore, countBefore)
+			})
 		})
 
 		t.Run("upload rebuild", func(t *testing.T) {
-			handler, database, _ := newTestServer(t, testServerOptions{settle: time.Hour})
-			installRollbackTriggers(t, database)
-			issue := createArtifactIssue(t, handler)
-			art := newDocument(t, handler, issue.Key, "rb-upload.md", "Before.\n")
-			nearCap := makeNearCapHistory(t, "Before.\n")
-			if _, err := database.Pool.Exec(ctx, `update doc_updates set update = $2 where artifact_id = $1`, art.ID, nearCap); err != nil {
-				t.Fatalf("seed near-cap history: %v", err)
-			}
-			clearRoomState(t, database, art.ID)
-			listener := listenDocChannels(t, database)
-			rowBefore := readRoomState(t, database, art.ID)
-			headBefore := readHeadVersion(t, ctx, database, art.ID)
-			countBefore := storedUpdateCount(t, database, art.ID)
+			eachCause(t, func(t *testing.T, arm func(*testing.T, *store.Store, string)) {
+				handler, database, _ := newTestServer(t, testServerOptions{settle: time.Hour})
+				installRollbackTriggers(t, database)
+				issue := createArtifactIssue(t, handler)
+				art := newDocument(t, handler, issue.Key, "rb-upload.md", "Before.\n")
+				nearCap := makeNearCapHistory(t, "Before.\n")
+				if _, err := database.Pool.Exec(ctx, `update doc_updates set update = $2 where artifact_id = $1`, art.ID, nearCap); err != nil {
+					t.Fatalf("seed near-cap history: %v", err)
+				}
+				rowBefore := standRoomState(t, ctx, database, art.ID)
+				listener := listenDocChannels(t, database)
+				headBefore := readHeadVersion(t, ctx, database, art.ID)
+				countBefore := storedUpdateCount(t, database, art.ID)
 
-			setAbortRoomState(t, database, art.ID, true)
-			resp := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]string{
-				"name": "rb-upload.md", "content": "After rolled back upload rebuild.\n\n" + strings.Repeat("Extra paragraph.\n\n", 40),
-			}, "alice")
-			if resp.Code == http.StatusOK || resp.Code == http.StatusCreated {
-				t.Fatalf("upload rebuild succeeded (%d) under deferred doc_room_state abort trigger, want error", resp.Code)
-			}
-			assertUnchangedAfterRollback(t, "upload rebuild", database, listener, art.ID, rowBefore, headBefore, countBefore)
+				arm(t, database, art.ID)
+				resp := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]string{
+					"name": "rb-upload.md", "content": "After rolled back upload rebuild.\n\n" + strings.Repeat("Extra paragraph.\n\n", 40),
+				}, "alice")
+				if resp.Code == http.StatusOK || resp.Code == http.StatusCreated {
+					t.Fatalf("upload rebuild succeeded (%d) with the deferred abort armed, want error", resp.Code)
+				}
+				assertUnchangedAfterRollback(t, "upload rebuild", database, listener, art.ID, rowBefore, headBefore, countBefore)
+			})
 		})
 
 		t.Run("prune tx 1", func(t *testing.T) {
-			handler, database, _ := newTestServer(t, testServerOptions{settle: time.Hour})
-			installRollbackTriggers(t, database)
-			issue := createArtifactIssue(t, handler)
-			art := newDocument(t, handler, issue.Key, "rb-prune1.md", "First.\n")
-			versioned := docs.NewPgVersioned(database)
-			if _, err := versioned.AppendUpdate(ctx, art.ID, makeDocUpdate(t, 83, "Second.\n")); err != nil {
-				t.Fatalf("append second update: %v", err)
-			}
-			clearRoomState(t, database, art.ID)
-			listener := listenDocChannels(t, database)
-			rowBefore := readRoomState(t, database, art.ID)
-			headBefore := readHeadVersion(t, ctx, database, art.ID)
-			countBefore := storedUpdateCount(t, database, art.ID)
+			eachCause(t, func(t *testing.T, arm func(*testing.T, *store.Store, string)) {
+				handler, database, _ := newTestServer(t, testServerOptions{settle: time.Hour})
+				installRollbackTriggers(t, database)
+				issue := createArtifactIssue(t, handler)
+				art := newDocument(t, handler, issue.Key, "rb-prune1.md", "First.\n")
+				versioned := docs.NewPgVersioned(database)
+				if _, err := versioned.AppendUpdate(ctx, art.ID, makeDocUpdate(t, 83, "Second.\n")); err != nil {
+					t.Fatalf("append second update: %v", err)
+				}
+				rowBefore := standRoomState(t, ctx, database, art.ID)
+				listener := listenDocChannels(t, database)
+				headBefore := readHeadVersion(t, ctx, database, art.ID)
+				countBefore := storedUpdateCount(t, database, art.ID)
 
-			setAbortRoomState(t, database, art.ID, true)
-			if err := versioned.PruneAfter(ctx, art.ID, persistence.Version(1), makeDocUpdate(t, 84, "First.\n")); err == nil {
-				t.Fatalf("PruneAfter tx 1 succeeded under deferred doc_room_state abort trigger, want error")
-			}
-			assertUnchangedAfterRollback(t, "prune tx 1", database, listener, art.ID, rowBefore, headBefore, countBefore)
+				arm(t, database, art.ID)
+				if err := versioned.PruneAfter(ctx, art.ID, persistence.Version(1), makeDocUpdate(t, 84, "First.\n")); err == nil {
+					t.Fatalf("PruneAfter tx 1 succeeded with the deferred abort armed, want error")
+				}
+				assertUnchangedAfterRollback(t, "prune tx 1", database, listener, art.ID, rowBefore, headBefore, countBefore)
+			})
 		})
 
 		t.Run("prune tx 2", func(t *testing.T) {
@@ -1018,7 +1231,7 @@ func TestEachStoredChangeWritesItsDocumentsRoomStateInItsTransaction(t *testing.
 			if _, err := versioned.AppendUpdate(ctx, art.ID, makeDocUpdate(t, 85, "Second.\n")); err != nil {
 				t.Fatalf("append second update: %v", err)
 			}
-			clearRoomState(t, database, art.ID)
+			standRoomState(t, ctx, database, art.ID)
 			listener := listenDocChannels(t, database)
 
 			setAbortCheckpointDelete(t, database, art.ID, true)
@@ -1026,7 +1239,8 @@ func TestEachStoredChangeWritesItsDocumentsRoomStateInItsTransaction(t *testing.
 				t.Fatalf("PruneAfter tx 2 succeeded under deferred doc_checkpoints delete abort trigger, want error")
 			}
 			// tx 1 committed: checkpoint stands at ceiling=1, both doc_updates rows remain,
-			// doc_room_state holds (1, 1), and only tx 1's single notification was heard.
+			// doc_room_state holds (standingGeneration+1, 1), and only tx 1's single notification
+			// was heard.
 			if ceiling, ok := readCheckpointCeiling(t, database, art.ID); !ok || ceiling != 1 {
 				t.Fatalf("after prune tx 2 rollback: checkpoint = (%d, %t), want (1, true)", ceiling, ok)
 			}
@@ -1036,58 +1250,60 @@ func TestEachStoredChangeWritesItsDocumentsRoomStateInItsTransaction(t *testing.
 			if head := readHeadVersion(t, ctx, database, art.ID); head != 1 {
 				t.Fatalf("after prune tx 2 rollback: headVersion = %d, want 1", head)
 			}
-			requireRoomState(t, "after prune tx 2 rollback", readRoomState(t, database, art.ID), 1, 1, false)
+			requireRoomState(t, "after prune tx 2 rollback", readRoomState(t, database, art.ID), standingGeneration+1, 1, false)
 			notes := listener.collect(t)
 			payloads := headPayloadsFor(t, notes, art.ID)
 			if len(payloads) != 1 {
 				t.Fatalf("after prune tx 2 rollback: heard %d dispatch_doc_head payloads (%+v), want 1 (tx 1 only)", len(payloads), payloads)
 			}
-			requireHeadAnnouncement(t, "prune tx 1 before tx 2 rollback", payloads, 1, 1)
+			requireHeadAnnouncement(t, "prune tx 1 before tx 2 rollback", payloads, standingGeneration+1, 1)
 		})
 
 		t.Run("history delete", func(t *testing.T) {
-			handler, database, _ := newTestServer(t, testServerOptions{settle: time.Hour})
-			installRollbackTriggers(t, database)
-			issue := createArtifactIssue(t, handler)
-			art := newDocument(t, handler, issue.Key, "rb-delete.md", "Keep.\n")
-			clearRoomState(t, database, art.ID)
-			listener := listenDocChannels(t, database)
-			rowBefore := readRoomState(t, database, art.ID)
-			headBefore := readHeadVersion(t, ctx, database, art.ID)
-			countBefore := storedUpdateCount(t, database, art.ID)
+			eachCause(t, func(t *testing.T, arm func(*testing.T, *store.Store, string)) {
+				handler, database, _ := newTestServer(t, testServerOptions{settle: time.Hour})
+				installRollbackTriggers(t, database)
+				issue := createArtifactIssue(t, handler)
+				art := newDocument(t, handler, issue.Key, "rb-delete.md", "Keep.\n")
+				rowBefore := standRoomState(t, ctx, database, art.ID)
+				listener := listenDocChannels(t, database)
+				headBefore := readHeadVersion(t, ctx, database, art.ID)
+				countBefore := storedUpdateCount(t, database, art.ID)
 
-			setAbortRoomState(t, database, art.ID, true)
-			versioned := docs.NewPgVersioned(database)
-			if err := versioned.Delete(ctx, art.ID); err == nil {
-				t.Fatalf("Delete succeeded under deferred doc_room_state abort trigger, want error")
-			}
-			assertUnchangedAfterRollback(t, "history delete", database, listener, art.ID, rowBefore, headBefore, countBefore)
+				arm(t, database, art.ID)
+				versioned := docs.NewPgVersioned(database)
+				if err := versioned.Delete(ctx, art.ID); err == nil {
+					t.Fatalf("Delete succeeded with the deferred abort armed, want error")
+				}
+				assertUnchangedAfterRollback(t, "history delete", database, listener, art.ID, rowBefore, headBefore, countBefore)
+			})
 		})
 
 		t.Run("removal", func(t *testing.T) {
-			handler, database, _ := newTestServer(t, testServerOptions{settle: time.Hour})
-			installRollbackTriggers(t, database)
-			issue := createArtifactIssue(t, handler)
-			art := emptyDocument(t, handler, issue.Key, "rb-removal.md")
-			clearRoomState(t, database, art.ID)
-			listener := listenDocChannels(t, database)
-			rowBefore := readRoomState(t, database, art.ID)
-			headBefore := readHeadVersion(t, ctx, database, art.ID)
-			countBefore := storedUpdateCount(t, database, art.ID)
+			eachCause(t, func(t *testing.T, arm func(*testing.T, *store.Store, string)) {
+				handler, database, _ := newTestServer(t, testServerOptions{settle: time.Hour})
+				installRollbackTriggers(t, database)
+				issue := createArtifactIssue(t, handler)
+				art := emptyDocument(t, handler, issue.Key, "rb-removal.md")
+				rowBefore := standRoomState(t, ctx, database, art.ID)
+				listener := listenDocChannels(t, database)
+				headBefore := readHeadVersion(t, ctx, database, art.ID)
+				countBefore := storedUpdateCount(t, database, art.ID)
 
-			setAbortRoomState(t, database, art.ID, true)
-			resp := removeDocument(t, handler, art.ID)
-			if resp.Code == http.StatusNoContent {
-				t.Fatalf("DELETE artifact succeeded (204) under deferred doc_room_state abort trigger, want error")
-			}
-			var stillThere bool
-			if err := database.Pool.QueryRow(ctx, `select exists(select 1 from artifacts where id = $1)`, art.ID).Scan(&stillThere); err != nil {
-				t.Fatalf("check artifact still exists: %v", err)
-			}
-			if !stillThere {
-				t.Fatalf("artifact %s was deleted despite doc_room_state rollback", art.ID)
-			}
-			assertUnchangedAfterRollback(t, "removal", database, listener, art.ID, rowBefore, headBefore, countBefore)
+				arm(t, database, art.ID)
+				resp := removeDocument(t, handler, art.ID)
+				if resp.Code == http.StatusNoContent {
+					t.Fatalf("DELETE artifact succeeded (204) with the deferred abort armed, want error")
+				}
+				var stillThere bool
+				if err := database.Pool.QueryRow(ctx, `select exists(select 1 from artifacts where id = $1)`, art.ID).Scan(&stillThere); err != nil {
+					t.Fatalf("check artifact still exists: %v", err)
+				}
+				if !stillThere {
+					t.Fatalf("artifact %s was deleted despite the rollback", art.ID)
+				}
+				assertUnchangedAfterRollback(t, "removal", database, listener, art.ID, rowBefore, headBefore, countBefore)
+			})
 		})
 	})
 }

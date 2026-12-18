@@ -336,9 +336,10 @@ func (p *PgVersioned) appendWrites(ctx context.Context, tx pgx.Tx, reads store.Q
 		what: writeRoomStateWhat + " and append the document's updates",
 	}
 	// Inside a transaction a caller joined (Service.Join) the insert carries no announcement: the
-	// ledger announces once at its commit, with the last version the transaction appended, and
-	// writes each document's room state row there (Ledger.announceAppends). Its statement reads
-	// the id, the rows and that one flag, and nothing else.
+	// ledger announces once at its commit, with the last version the transaction appended since
+	// it last replaced the document's history (Ledger.replacedHistory), and writes each
+	// document's room state row there (Ledger.announceAppends). Its statement reads the id, the
+	// rows and that one flag, and nothing else.
 	if ledger := ledgerFrom(ctx); ledger != nil && ledger.tx != nil {
 		insert.sql = appendUpdatesJoinedStatement
 		insert.args = []any{room, versions, contents, classes, folds}
