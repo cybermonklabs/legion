@@ -184,8 +184,20 @@ func (c *Cluster) HoldReplicatingWrite(t testing.TB, stream, subject string) fun
 				t.Errorf("%s", moved(fmt.Sprintf("%s, and the held write drew no answer within %s of it: it may be lost", c.leaderChange(group, term), readWait)))
 				return
 			}
+			if c.leaderChange(group, term) != "" {
+				// The answer can come before member leader has heard of the later term (its copy
+				// committed the write at the old one): it learns of it from the campaign's vote
+				// request, released by the same thaw, and then steps down and campaigns. So who
+				// leads is judged once member leader's own copy is past term and names a leader,
+				// or once readWait has passed.
+				c.settledPast(t, group, leader, term)
+			}
 			if !leads() {
-				t.Errorf("%s", moved(fmt.Sprintf("%s, and member %s no longer leads it, so a later write of the test through its member needs a route (the held write was answered %v)", c.leaderChange(group, term), info.Cluster.Leader, refused)))
+				answer := "acknowledged"
+				if refused != nil {
+					answer = fmt.Sprintf("refused: %v", refused)
+				}
+				t.Errorf("%s", moved(fmt.Sprintf("%s, and member %s no longer leads it, so a later write of the test through its member needs a route (the held write was %s)", c.leaderChange(group, term), info.Cluster.Leader, answer)))
 				return
 			}
 			if refused != nil {
@@ -302,6 +314,18 @@ func (c *Cluster) leaderChange(group string, term uint64) string {
 		}
 	}
 	return ""
+}
+
+// settledPast waits, for readWait at most, until member i's copy of the Raft group named group is
+// past term and names a leader: once a copy has campaigned past term, member i settles on the
+// group's new term after an election, and who leads the group is then known to member i.
+func (c *Cluster) settledPast(t testing.TB, group string, i int, term uint64) {
+	t.Helper()
+	end := time.Now().Add(readWait)
+	until(t, boundOf(t), fmt.Sprintf("member %s to settle the lead of Raft group %s past term %d", c.Name(i), group, term), func() (string, bool) {
+		g := c.raftGroup(i, group)
+		return fmt.Sprintf("%+v", g), g != nil && g.Term > term && g.Leader != "" || !time.Now().Before(end)
+	})
 }
 
 // RacedKeyValue is a handle of a bucket of more than one copy on a cluster whose next conditional

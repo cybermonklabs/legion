@@ -21,18 +21,30 @@ func TestAHoldWhoseLeadChangedWhileItsRoutesWereFrozenFailsByName(t *testing.T) 
 	t.Parallel()
 	const named = "the lead of stream KV_held changed while the hold of $KV.held.k froze the cluster's routes"
 	// byOutcome judges a release whose leader may lead again: nothing recorded while no copy is at
-	// a later term than the hold's, and otherwise the change named, or nothing with member 0
-	// leading. A loaded machine can let a follower campaign in any hold, the one released at once
-	// among them.
+	// a later term than the hold's; otherwise, once member 0 has settled the group's lead past that
+	// term (settledPast), nothing recorded or a held write with no answer while member 0 leads, and
+	// "no longer leads" while it does not. A loaded machine can let a follower campaign in any hold,
+	// the one released at once among them.
 	byOutcome := func(t *testing.T, cluster *Cluster, group string, term uint64, errs []string) {
-		if change := cluster.leaderChange(group, term); change == "" && len(errs) != 0 {
-			t.Fatalf("the release recorded %q, and no copy of the stream's group is past term %d", errs, term)
+		if cluster.leaderChange(group, term) == "" {
+			if len(errs) != 0 {
+				t.Fatalf("the release recorded %q, and no copy of the stream's group is past term %d", errs, term)
+			}
+			return
 		}
 		if len(errs) > 1 || len(errs) == 1 && !strings.Contains(errs[0], named) {
 			t.Fatalf("the release recorded %q, want the lead change named or nothing", errs)
 		}
-		if g := cluster.raftGroup(0, group); len(errs) == 0 && (g == nil || g.State != natsserver.Leader.String()) {
+		cluster.settledPast(t, group, 0, term)
+		g := cluster.raftGroup(0, group)
+		leads := g != nil && g.State == natsserver.Leader.String()
+		switch {
+		case len(errs) == 0 && !leads:
 			t.Fatalf("the release recorded nothing, but member %s does not lead the stream: %+v", cluster.Name(0), g)
+		case len(errs) == 1 && leads && !strings.Contains(errs[0], "drew no answer"):
+			t.Fatalf("the release recorded %q, but the held write was answered and member %s leads the stream again: %+v", errs, cluster.Name(0), g)
+		case len(errs) == 1 && !leads && !strings.Contains(errs[0], "no longer leads") && !strings.Contains(errs[0], "drew no answer"):
+			t.Fatalf("the release recorded %q, want it to say member %s no longer leads or the held write drew no answer: %+v", errs, cluster.Name(0), g)
 		}
 	}
 	for _, row := range []struct {
