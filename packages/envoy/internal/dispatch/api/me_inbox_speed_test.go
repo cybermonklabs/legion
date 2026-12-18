@@ -95,7 +95,9 @@ func TestMeInboxNoSlowerOnSeededCorpus(t *testing.T) {
 	}
 	for _, gate := range gates {
 		t.Run(gate.name, func(t *testing.T) {
+			attrReset()
 			verdict := bench.decide(t, gate.new, gate.old)
+			attrReport(t, gate.name)
 			if verdict != meInboxPassed {
 				t.Errorf("the %s gate is %s: %v is not shown no slower than %v", gate.name, verdict, gate.new, gate.old)
 			}
@@ -175,7 +177,11 @@ func (b *meInboxBench) serve(t *testing.T, targets []string) (time.Duration, tim
 			request.AddCookie(b.cookie)
 			request.Header.Set(displayTreesHeader, "1")
 			response := httptest.NewRecorder()
-			pprof.Do(request.Context(), arm, func(context.Context) { b.handler.ServeHTTP(response, request) })
+			pprof.Do(request.Context(), arm, func(context.Context) {
+				handlerStarted := time.Now()
+				b.handler.ServeHTTP(response, request)
+				attrRecord("HANDLER "+strings.Join(targets, " ")+" | "+target, time.Since(handlerStarted))
+			})
 			codes[index] = response.Code
 		}()
 	}
@@ -349,14 +355,58 @@ type meInboxDBTime struct {
 
 type meInboxDBStarted struct{}
 
-func (d *meInboxDBTime) TraceQueryStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryStartData) context.Context {
+func (d *meInboxDBTime) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	arm, _ := pprof.Label(ctx, "reads")
+	label := strings.Join(strings.Fields(data.SQL), " ")
+	if len(label) > 90 {
+		label = label[:90]
+	}
+	ctx = context.WithValue(ctx, attrKey{}, arm+" | "+label)
 	return context.WithValue(ctx, meInboxDBStarted{}, time.Now())
 }
 
 func (d *meInboxDBTime) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryEndData) {
 	if started, ok := ctx.Value(meInboxDBStarted{}).(time.Time); ok {
-		d.total.Add(int64(time.Since(started)))
+		elapsed := time.Since(started)
+		d.total.Add(int64(elapsed))
+		if key, ok := ctx.Value(attrKey{}).(string); ok {
+			attrRecord(key, elapsed)
+		}
 	}
+}
+
+type attrKey struct{}
+
+var (
+	attrMu    sync.Mutex
+	attrTimes = map[string][]time.Duration{}
+)
+
+func attrRecord(key string, d time.Duration) {
+	attrMu.Lock()
+	attrTimes[key] = append(attrTimes[key], d)
+	attrMu.Unlock()
+}
+
+func attrReport(t *testing.T, gate string) {
+	attrMu.Lock()
+	defer attrMu.Unlock()
+	keys := make([]string, 0, len(attrTimes))
+	for key := range attrTimes {
+		keys = append(keys, key)
+	}
+	slices.Sort(keys)
+	for _, key := range keys {
+		times := attrTimes[key]
+		t.Logf("ATTR %s: %s n=%d p50=%s p90=%s", gate, key, len(times), percentileOf(times, 50), percentileOf(times, 90))
+	}
+	clear(attrTimes)
+}
+
+func attrReset() {
+	attrMu.Lock()
+	clear(attrTimes)
+	attrMu.Unlock()
 }
 
 // openInboxSpeedClone opens the clone dsn names, which must be the database dispatch_press_trace
