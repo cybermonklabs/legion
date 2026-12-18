@@ -383,9 +383,16 @@ export async function openPendingEdits(
   let seq = last === null ? 0 : (last.primaryKey as PendingKey)[2];
 
   // A request that throws as it is made (a value IndexedDB cannot clone, say) aborts the whole
-  // transaction, so the requests made before it are not committed without it.
+  // transaction, so the requests made before it are not committed without it. A transaction the
+  // database refuses as it is created (a connection the browser closed) is a rejected write too,
+  // so `record` still answers the seq it took.
   const write = (change: (store: IDBObjectStore) => void): Promise<void> => {
-    const transaction = database.transaction(STORE, "readwrite");
+    let transaction: IDBTransaction;
+    try {
+      transaction = database.transaction(STORE, "readwrite");
+    } catch (error) {
+      return Promise.reject(error);
+    }
     const done = committed(transaction);
     try {
       change(transaction.objectStore(STORE));

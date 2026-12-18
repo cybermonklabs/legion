@@ -2069,6 +2069,101 @@ for (const stored of ["no stored row of refused content", "a stored row of refus
   });
 }
 
+/**
+ * Opens what `open` opens with IndexedDB connections that `refuse` makes throw as a transaction is
+ * created: its read-write transactions, or every transaction, as a browser's IndexedDB throws for
+ * a connection it has closed.
+ */
+async function withRefusingConnections<T>(
+  open: () => Promise<T>
+): Promise<{ opened: T; refuse(transactions: "read-write" | "every"): void }> {
+  const real = globalThis.indexedDB;
+  let refused: "read-write" | "every" | undefined;
+  const factory = Object.create(real) as IDBFactory;
+  factory.open = (name: string, version?: number) => {
+    const request = real.open(name, version);
+    request.addEventListener("success", () => {
+      const database = request.result;
+      const transaction = database.transaction.bind(database);
+      database.transaction = ((names, mode, options) => {
+        if (refused === "every" || (refused === "read-write" && mode === "readwrite")) {
+          throw new DOMException("The database connection is closing.", "InvalidStateError");
+        }
+        return transaction(names, mode, options);
+      }) as IDBDatabase["transaction"];
+    });
+    return request;
+  };
+  globalThis.indexedDB = factory;
+  try {
+    return {
+      opened: await open(),
+      refuse: (transactions) => {
+        refused = transactions;
+      },
+    };
+  } finally {
+    globalThis.indexedDB = real;
+  }
+}
+
+// A write the store refuses as its transaction is created still takes its seq from the store's
+// counter, so the refusal keeps the edit in this tab's memory under that seq, though the refusal's
+// own transaction is refused the same way.
+test("a refused local edit whose write the store refused as its transaction was created is kept in this tab's memory", async () => {
+  const logged = quietConsoleError();
+  try {
+    const artifact = artifactId();
+    const server = serverWith("shared", 100);
+    const client = 9601;
+    const { opened: page, refuse: refuseTransactions } = await withRefusingConnections(() =>
+      writerPage(artifact, client, server)
+    );
+    await admit(page.sync, false);
+    refuseTransactions("read-write");
+    const refusedAt = Y.getState(page.doc.store, client);
+    changeOf(page.doc, (doc) => appendParagraph(doc, "refused"));
+
+    const answered = await refuse(page.sync, [[client, refusedAt]]);
+    const kept = (await readKeptRows(artifact, keptWriter.login)).filter((row) => row.parked);
+
+    expect({ answered, kept: kept.map((row) => row.key) }).toEqual({
+      answered: outcome(1, true, 1),
+      kept: [newFormKey(artifact, client, 1)],
+    });
+    expect(kept.every((row) => carries(row.update, client, refusedAt))).toBe(true);
+    expect(await rowsOf(artifact)).toEqual([]);
+  } finally {
+    logged.mockRestore();
+  }
+});
+
+// A connection the browser closed refuses the reads of the stored rows too, so the refusal can
+// neither park a stored row nor keep an edit, and a fresh admission may still meet a stored row of
+// refused content. The page still says how many of its edits the refusal cost, and that it keeps
+// none of them, and the host backs off.
+test("a refusal on a connection the browser closed counts the refused edit as lost and keeps no row", async () => {
+  const logged = quietConsoleError();
+  try {
+    const artifact = artifactId();
+    const server = serverWith("shared", 100);
+    const client = 9602;
+    const { opened: page, refuse: refuseTransactions } = await withRefusingConnections(() =>
+      writerPage(artifact, client, server)
+    );
+    await admit(page.sync, false);
+    refuseTransactions("every");
+    const refusedAt = Y.getState(page.doc.store, client);
+    changeOf(page.doc, (doc) => appendParagraph(doc, "refused"));
+
+    expect(await refuse(page.sync, [[client, refusedAt]])).toEqual(outcome(1, false, 0));
+    expect(await readKeptRows(artifact, keptWriter.login)).toEqual([]);
+    expect(await rowsOf(artifact)).toEqual([]);
+  } finally {
+    logged.mockRestore();
+  }
+});
+
 for (const answer of ["covered", "not applied", "written before recovery"] as const) {
   test(`a recovery diff whose answer was lost is retired by a reconnect SyncStep2 only when covered and answered 1: ${answer}`, async () => {
     const artifact = artifactId();

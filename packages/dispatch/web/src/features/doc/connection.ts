@@ -32,10 +32,15 @@ function savedEdits(count: number): string {
 export type ShownPending = PendingState & { refused?: number; refusedKept?: number };
 
 /** Which of a refusal's `refused` edits the store keeps, `kept` of them, said of the edits the
- *  notice names: undefined where it keeps none. */
-function keptWords(refused: number, kept: number): string | undefined {
+ *  notice names. */
+function keptWords(refused: number, kept: number): string {
   if (kept === 0) {
-    return undefined;
+    if (refused === 1) {
+      return "It could not be kept in this browser.";
+    }
+    return refused === 2
+      ? "Neither could be kept in this browser."
+      : "None could be kept in this browser.";
   }
   if (kept < refused) {
     return `${kept} of them ${kept === 1 ? "is" : "are"} kept in this browser.`;
@@ -48,7 +53,8 @@ function keptWords(refused: number, kept: number): string | undefined {
 
 /** The notice of a refusal that cost `pending.refused` edits: the refused edit, then each later
  *  edit that built on it, then which of them this browser keeps as rows the page cannot send,
- *  which the kept edits' link shows (`KeptEditsLink`); none when no refusal cost an edit. */
+ *  which the kept edits' link shows (`KeptEditsLink`), or that it could keep none of them; none
+ *  when no refusal cost an edit. */
 function refusedNotice(pending: ShownPending): string | undefined {
   const refused = pending.refused ?? 0;
   if (refused === 0) {

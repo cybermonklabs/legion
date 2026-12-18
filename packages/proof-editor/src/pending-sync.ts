@@ -38,8 +38,10 @@ export interface PendingState {
  * `changed` is true whenever the refusal took refused content out of what the page would send
  * again, a recovery row it parked or an edit only in memory included, so the host knows a fresh
  * admission will not meet the same refusal again. Where the store's transaction failed, the stored
- * rows stay as they were and both counts name only the edits kept in memory; `changed` is then
- * false where a stored row was to park, since the page still sends that row.
+ * rows stay as they were: `dropped` counts the refused edits no stored row held and `kept` those of
+ * them kept in memory, and `changed` is false where a stored row was to park, since the page still
+ * sends that row. Where the store could not be read, `dropped` counts the page's own refused edits,
+ * `kept` is 0 and `changed` is false.
  */
 export interface RefusalOutcome {
   changed: boolean;
@@ -1190,11 +1192,27 @@ export function startPendingSync({
       try {
         const edits = await ready;
         await Promise.all(recorded.map((entry) => entry.written));
-        const rows = await edits.restoreRows();
-        const stored = rows.filter((row) => row.kind !== "recovery");
+        const rows = await edits.restoreRows().catch((error: unknown) => {
+          console.error("Could not read the browser's stored document edits", error);
+          return undefined;
+        });
         if (destroyed) {
           return NOTHING_DROPPED;
         }
+        if (rows === undefined) {
+          // A store that cannot be read (a connection the browser closed refuses reads as well as
+          // writes) can neither park a stored row nor keep an edit, and a fresh admission may still
+          // meet a stored row of refused content: the result counts the page's own unanswered
+          // edits that hold refused content, keeps none, and changes nothing.
+          const { tainted } = planRefusal(
+            doc,
+            named,
+            repairs,
+            recorded.map((entry) => entry.update)
+          );
+          return { changed: false, dropped: tainted.filter(Boolean).length, kept: 0 };
+        }
+        const stored = rows.filter((row) => row.kind !== "recovery");
         // From here to the creation of the store's transaction nothing waits, so the rows and
         // the document read here are what that transaction replaces.
         const storedSeqs = new Set(
@@ -1256,8 +1274,8 @@ export function startPendingSync({
           // next admission meets the same refusal.
           await report();
           return {
-            changed: unwritten.length > 0 && park.length === 0,
-            dropped: unwritten.length,
+            changed: droppedUnstored.size > 0 && park.length === 0,
+            dropped: droppedUnstored.size,
             kept: unwritten.length,
           };
         }

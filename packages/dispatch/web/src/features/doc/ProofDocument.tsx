@@ -1254,19 +1254,20 @@ export function ProofDocument({
                   return;
                 }
                 teardown();
+                if (dropped > 0) {
+                  setRefusedEdits({ dropped, kept });
+                }
                 if (changed) {
                   // The refused content is out of what the store sends, so a fresh read and a new
                   // document cannot meet the same refusal: no back-off.
-                  if (dropped > 0) {
-                    setRefusedEdits({ dropped, kept });
-                  }
                   setConnection("connecting");
                   admit();
                   return;
                 }
                 // A refusal that changed nothing - no message named the update, or the store
                 // failed - meets the same refusal at the next admission, so it backs off as a
-                // refused socket does, and stops.
+                // refused socket does, and stops. The notice above still names the edits it cost:
+                // a store it could not read loses them and keeps none.
                 backOff(
                   updateRefusals,
                   "the server keeps refusing this page's edits; reload the page to try again"

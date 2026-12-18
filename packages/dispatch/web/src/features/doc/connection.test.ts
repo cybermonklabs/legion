@@ -1242,7 +1242,8 @@ test("the notice of an update refusal says the last edit was not saved and is ke
   expect(pendingNotice("connected", { ...state, refused: 0 })).toBeUndefined();
 });
 
-// An edit whose own write the store had refused is in no row, so the refusal cannot keep it.
+// An edit whose own write the store had refused is in no row, and a store that cannot be read
+// keeps nothing, so the refusal cannot keep such an edit.
 test("the notice of an update refusal says how many of its edits are kept where the store keeps only some or none", () => {
   const state = { count: 0, kept: 0, readOnly: false, stored: true };
   const first = "Your last edit was not saved: it holds content this document does not take.";
@@ -1252,7 +1253,15 @@ test("the notice of an update refusal says how many of its edits are kept where 
   expect(pendingNotice("connected", { ...state, refused: 2, refusedKept: 1 })).toBe(
     `${first} 1 later edit that builds on it was not saved either. 1 of them is kept in this browser.`
   );
-  expect(pendingNotice("connected", { ...state, refused: 1, refusedKept: 0 })).toBe(first);
+  expect(pendingNotice("connected", { ...state, refused: 1, refusedKept: 0 })).toBe(
+    `${first} It could not be kept in this browser.`
+  );
+  expect(pendingNotice("connected", { ...state, refused: 2, refusedKept: 0 })).toBe(
+    `${first} 1 later edit that builds on it was not saved either. Neither could be kept in this browser.`
+  );
+  expect(pendingNotice("connected", { ...state, refused: 3, refusedKept: 0 })).toBe(
+    `${first} 2 later edits that build on it were not saved either. None could be kept in this browser.`
+  );
 });
 
 // The notices of edits still at risk come before the refusal's, which reports edits already lost.

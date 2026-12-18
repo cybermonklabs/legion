@@ -886,6 +886,35 @@ test("an update refusal that changed nothing reads the document again on the ref
   }
 });
 
+// A refusal whose store could not be read changes nothing, so the page backs off, and it still
+// names the edit the refusal cost, which the browser keeps none of.
+test("an update refusal that changed nothing but cost an edit says the edit was not saved and could not be kept, and backs off", async () => {
+  const fake = fakeDocumentRuntime({ text: "The live document" });
+  const { connections, pending, refuseUpdate, status, sync, toolbar, view } = renderProofDocument({
+    fake,
+  });
+  try {
+    await sync();
+    act(() => status("connected"));
+    act(() => pending({ count: 1, kept: 0, readOnly: false, stored: true }));
+    const refusal = await refuseUpdateHoldingTimers(refuseUpdate, {
+      changed: false,
+      dropped: 1,
+      kept: 0,
+    });
+    expect(refusal.delays).toEqual([0]);
+    expect(connections).toHaveLength(1);
+    act(() => refusal.release());
+    await waitFor(() => expect(connections).toHaveLength(2));
+    act(() => status("connected"));
+    expect(toolbarNotice(toolbar)).toBe(
+      "Your last edit was not saved: it holds content this document does not take. It could not be kept in this browser."
+    );
+  } finally {
+    view.unmount();
+  }
+});
+
 // Only a stored history that cannot load is rebuilt: the page offers the rebuild for the code the
 // server answers that state with, and the read after the rebuild admits the editor again.
 test("ProofDocument offers a rebuild for a history that cannot load and reconnects after it", async () => {
