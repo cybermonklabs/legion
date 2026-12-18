@@ -149,8 +149,8 @@ export interface ConsumerFrame extends RelayFrame {
   /** The first arrival of this held frame on the host's monotonic clock, before the queue. */
   readonly receivedAtMonotonicMs: number;
   /**
-   * Handed over before (`delivered` > 1, or a frame this client holds unwritten, which an
-   * ack-floor restart counts 1 again) or stored before the current epoch began: a late side
+   * Handed over before (`delivered` > 1, or a copy of a frame this client holds unwritten, which
+   * an ack-floor restart counts 1 again) or stored before the current epoch began: a late side
    * question never starts a side turn, it is shown as a card.
    */
   readonly late: boolean;
@@ -384,9 +384,11 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
   // (`answered`), undefined only before either. One field holds both because `restore` puts a
   // persisted resume point straight back here, so a floor kept beside it would not survive a
   // restart and the two would mean the same thing from the first resume on. A `nak` leaves its
-  // frame held: it comes again and is not written yet.
+  // frame held: it comes again and is not written yet. Each held sequence keeps its frame's stored
+  // time, which tells a copy of that message from a new one the stream stored at the same sequence
+  // after its sequences went back under the same identity.
   let streamID: string | undefined;
-  let held = new Set<number>();
+  let held = new Map<number, string>();
   let written: number | undefined;
   // The resume the last `registration()` sent: what the answer's stream is compared with
   // (`answered`).
@@ -471,7 +473,7 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
   const switchStream = (id: string) => {
     if (streamID === id) return;
     streamID = id;
-    held = new Set();
+    held = new Map();
     written = undefined;
     // The frames those keys named are gone with the stream.
     troubled.clear();
@@ -736,15 +738,18 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
     const identity = unfollowed ? undefined : parseIdentity(frame.data);
     if (unfollowed || alreadyWritten(identity)) {
       send(frame.reply, "done");
+      held.delete(frame.streamSeq);
       written = Math.max(written ?? 0, frame.streamSeq);
       return;
     }
 
-    // A frame this client already holds unwritten was handed over before, though an ack-floor
-    // restart of the relay, which creates the consumer again, counts it 1 again.
+    // A copy of a frame this client already holds unwritten was handed over before, though an
+    // ack-floor restart of the relay, which creates the consumer again, counts it 1 again.
     const late =
-      frame.delivered > 1 || held.has(frame.streamSeq) || frame.storedAtMs < currentEpoch.startedAt;
-    held.add(frame.streamSeq);
+      frame.delivered > 1 ||
+      held.get(frame.streamSeq) === frame.storedAt ||
+      frame.storedAtMs < currentEpoch.startedAt;
+    held.set(frame.streamSeq, frame.storedAt);
     const entry: Entry = {
       frame,
       receivedAtMonotonicMs,
@@ -774,7 +779,7 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
   // point at all, and its next consumer would start at the stream's end.
   const resumePoint = (): ResumePoint | undefined => {
     if (streamID === undefined) return undefined;
-    if (held.size > 0) return { stream_id: streamID, seq: Math.min(...held) - 1 };
+    if (held.size > 0) return { stream_id: streamID, seq: Math.min(...held.keys()) - 1 };
     return written === undefined ? undefined : { stream_id: streamID, seq: written };
   };
 
@@ -865,7 +870,7 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
       for (const [topic, at] of follows) if (!merged.has(topic)) merged.set(topic, at);
       follows = merged;
       streamID = restored.resume?.stream_id;
-      held = new Set();
+      held = new Map();
       written = restored.resume?.seq;
       // What a host restored is already stored: only a change after it is written.
       persisted = JSON.stringify(snapshot());

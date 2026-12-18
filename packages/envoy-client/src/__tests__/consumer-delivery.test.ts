@@ -1562,17 +1562,19 @@ describe("late frames", () => {
     ]);
   });
 
-  // A frame the host wrote leaves `held`, so a copy an ack-floor restart counts 1 again is not
-  // late on that account: only a frame still held unwritten is.
-  test("a written frame that comes back counted 1 again, after an ack-floor restart, is not late", () => {
+  // A stream's sequences can go back while it keeps its identity (the listener's
+  // `RestartAtFloor`: "the messages now at the sequences up to it are ones the consumer was never
+  // handed"). A new message at a sequence the client still holds for an older, refused one is a
+  // first delivery: only a copy of the same stored message is late.
+  test("a new message at a held sequence, after the stream's sequences went back, is not late", () => {
     const { delivery, handed } = setup();
-    delivery.receive(relay({ seq: 1, reply: "_INBOX.first" }));
-    handed[0]?.done();
-    delivery.receive(relay({ seq: 1, reply: "_INBOX.restarted" }));
+    delivery.receive(relay({ seq: 5, eventID: "old-5", storedAt: T0 + MINUTE }));
+    handed[0]?.nak("busy");
+    delivery.receive(relay({ seq: 5, eventID: "new-5", storedAt: T0 + 30 * MINUTE }));
 
     expect(handed.map((frame) => [frame.streamSeq, frame.delivered, frame.late])).toEqual([
-      [1, 1, false],
-      [1, 1, false],
+      [5, 1, false],
+      [5, 1, false],
     ]);
   });
 });
@@ -1595,6 +1597,23 @@ describe("resume point", () => {
     delivery.receive(relay({ seq: 9 }));
     handed[2]?.nak();
     expect(delivery.resumePoint()).toEqual({ stream_id: STREAM, seq: 8 });
+  });
+
+  // A refused frame whose next copy is already written (the ledger holds its event) is answered
+  // `done` as it arrives. It is no longer held, so the point passes it.
+  test("a held frame answered done as already written no longer holds the point below it", () => {
+    const written = new Set<string>();
+    const { delivery, handed } = setup({
+      ledger: { delivered: (identity) => written.has(identity.event_id ?? "") },
+    });
+    delivery.receive(relay({ seq: 1 }));
+    handed[0]?.nak("busy");
+    written.add("evt-1");
+    delivery.receive(relay({ seq: 1, reply: "_INBOX.again" }));
+    delivery.receive(relay({ seq: 2 }));
+    handed[1]?.done();
+
+    expect(delivery.resumePoint()).toEqual({ stream_id: STREAM, seq: 2 });
   });
 
   test("a snapshot restores the point, and the registration carries it with the epoch", () => {
