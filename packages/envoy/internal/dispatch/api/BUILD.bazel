@@ -2562,6 +2562,9 @@ go_test_part(
     data = [
         ":commands_go_srcs",
         "//packages/contracts:testdata/approval-readers.json",
+        # TestNoDaemonRouteWritesOutsideAFencedTransaction parses the daemon's client
+        # (daemonClientSource) for the write routes it calls.
+        "//packages/daemon/internal/dispatch:client.go",
         "//packages/envoy:tree",
     ],
     deadline = 900,
