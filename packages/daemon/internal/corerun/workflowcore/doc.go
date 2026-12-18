@@ -41,9 +41,11 @@
 //     place, its state (held for its children, awaiting them), counts, needs, heads, joins, wait and
 //     own pull request, and the retro holds told for its retro's latest run. Save writes a move, a
 //     stop or a hold for children, the counts, the heads, the wait (a join at the core's attempt),
-//     and the retro marks. A task the core's settle starts (start_task) gets its branch from the
-//     start_task carrier (record.Store.AssignTaskBranch), and its first start names the reason and
-//     re-admission it kept at no act (noteFirstStart, Engine.FirstStartReason). An issue with no
+//     and the retro marks. A task the core's settle starts (start_task) gets its branch from Save
+//     (record.Store.AssignTaskBranch); the start_task carrier then hands the engine its part of the
+//     start (Engine.FirstStart: a lost role stops the task, open children hold its first step, else
+//     it is prepared), and the join carrier keeps a first start naming the reason and re-admission
+//     the task kept at no act (noteFirstStart), or queues nothing where the task was stopped or held.
 //     plan rows is its one task "" on today's line at the phase the issue stands in, which has no
 //     task row to write.
 //   - Runs: the run that raised each role's latest entry at each place (record.Store.EntryRuns), and

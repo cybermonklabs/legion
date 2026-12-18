@@ -157,18 +157,21 @@ type ReadInputs struct {
 
 // Join is the join of Task's needs at Attempt (record.TaskBranch) and the start it holds until the
 // join is made (record.WaitedStart): the Role, Place and Phase of the step, the phase From the move
-// left, moved back, and the Reason. Carried marks the join of a wait a re-admission carried from a
-// generation the issue has left (the settle's joinCarried): the start the task's row keeps stands as
-// it is, so the join carries no From, MovedBack or Reason of its own.
+// left, whether it is a move back (MovedBack, RunEntry.MovedBack at the join's end), and the Reason.
+// A rejoin is a move back; a start of a task that waits for its needs is one where the task ran
+// before (startOne). Carried marks the join of a wait a re-admission carried from a generation the
+// issue has left (the settle's joinCarried): the start the task's row keeps stands as it is, so the
+// join carries no From, MovedBack or Reason of its own.
 type Join struct {
-	Task    string
-	Attempt int64
-	Role    string
-	Place   int64
-	Phase   Phase
-	From    Phase
-	Reason  string
-	Carried bool
+	Task      string
+	Attempt   int64
+	Role      string
+	Place     int64
+	Phase     Phase
+	From      Phase
+	MovedBack bool
+	Reason    string
+	Carried   bool
 }
 
 func implements(t Task) bool {
@@ -1102,7 +1105,7 @@ func (st *stepping) rejoinAttester(ti int) {
 	t.At, t.State, t.Wait, t.Pass, t.JoinAttempt = place, TaskRunning, WaitJoin, t.Pass+1, t.JoinAttempt+1
 	st.s.Tasks = putTask(st.s.Tasks, ti, t)
 	st.emit(Effect{Kind: EffectJoin, Join: Join{Task: t.ID, Attempt: t.JoinAttempt, Role: step.Role, Place: place, Phase: step.Phase,
-		From: from, Reason: rejoinReason}})
+		From: from, MovedBack: true, Reason: rejoinReason}})
 }
 
 func firstAttesting(t Task) int64 {

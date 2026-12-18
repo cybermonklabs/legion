@@ -56,9 +56,11 @@ type Engine interface {
 	// PutTaskStanding writes the issue where its tasks put it once a task moved, with the status of
 	// the phase it entered.
 	PutTaskStanding(ctx context.Context, tx pgx.Tx, issue record.Issue, task string) error
-	// FirstStartReason is the reason the first start of task names, a task that waited for its needs
-	// at no act: kept, the reason its row kept there, and the defects the generation carries for it.
-	FirstStartReason(ctx context.Context, tx pgx.Tx, issue record.Issue, task, kept string) (string, error)
+	// FirstStart carries the engine's part of the first start of task, which the core's settle
+	// started and Save put at its first step waiting for its join: it stops the task for a lost role,
+	// answering false, or prepares it, answering true; and the reason the start names, kept with the
+	// defects the generation carries for it.
+	FirstStart(ctx context.Context, tx pgx.Tx, issue record.Issue, task, kept string) (bool, string, error)
 	// RecordPass counts a move of task back from one phase to another as the engine counts one, its
 	// pair among it, and fires the deployment's hooks that count it, unless its start waits.
 	RecordPass(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, from, to phase.Phase, waiting bool) error
@@ -219,7 +221,7 @@ func (Core) Effect(f workflow.Effect) corerun.Effect {
 	case workflow.EffectNotice, workflow.EffectEndStep, workflow.EffectReportStep, workflow.EffectRateRetro,
 		workflow.EffectJudgeClose, workflow.EffectReadMergeState, workflow.EffectAwaitChildren, workflow.EffectPost,
 		workflow.EffectRoleMessage, workflow.EffectTell, workflow.EffectLateReview, workflow.EffectReadInputs, workflow.EffectJoin,
-		workflow.EffectTakeMerge, workflow.EffectAwaitAgent, workflow.EffectTellCloseHolds:
+		workflow.EffectTakeMerge, workflow.EffectAwaitAgent, workflow.EffectTellCloseHolds, workflow.EffectStartTask:
 		view.Carry = true
 	case workflow.EffectOpen:
 		view.Keep = true

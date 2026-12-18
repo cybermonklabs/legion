@@ -546,15 +546,21 @@ func (c Core) readInputs(ctx context.Context, tx pgx.Tx, subject string, r workf
 
 // join queues the join of j's task's needs at the attempt the core raised (record.TaskBranch), and
 // keeps on the task's row the start the join holds (record.Store.KeepWaitedStart), as the engine's
-// waitForJoin does. The join of a wait a re-admission carried (Join.Carried, the core settle's
-// joinCarried) queues the join alone: the start the task's row keeps from before that re-admission
-// stands as it is, its re-admission, pull selection and task among it. The join of a task's first
-// start (the core settle's startReady, its start_task carried this apply) keeps a start not moved
-// back, naming the reason and the re-admission the task kept while it waited at no act.
+// waitForJoin does, moved back as the join says. The join of a wait a re-admission carried
+// (Join.Carried, the core settle's joinCarried) queues the join alone: the start the task's row
+// keeps from before that re-admission stands as it is, its re-admission, pull selection and task
+// among it. The join of a task's first start (the core settle's startReady, its start_task carried
+// this apply) queues nothing where the engine stopped the task for a lost role; else it keeps a
+// first start (record.WaitedStart.StartFirst), naming the reason and re-admission the start_task
+// carrier read.
 func (c Core) join(ctx context.Context, tx pgx.Tx, subject string, j workflow.Join) error {
 	issue, err := c.issue(ctx, tx, subject)
 	if err != nil {
 		return err
+	}
+	first, firstStarts := firstStartOf(ctx, subject, j.Task)
+	if firstStarts && first.carried && !first.prepared {
+		return nil
 	}
 	if err := c.flow.Enqueue(ctx, tx, subject, record.TaskBranch{Generation: issue.Generation, Task: j.Task, Attempt: int(j.Attempt)}); err != nil {
 		return err
@@ -562,28 +568,34 @@ func (c Core) join(ctx context.Context, tx pgx.Tx, subject string, j workflow.Jo
 	if j.Carried {
 		return nil
 	}
-	start := record.WaitedStart{StepWaitFrom: phase.Phase(j.From), StartMovedBack: true, StartReason: j.Reason}
-	if first, ok := firstStartOf(ctx, subject, j.Task); ok {
-		reason, err := c.flow.FirstStartReason(ctx, tx, issue, j.Task, first.reason)
-		if err != nil {
-			return err
-		}
-		start = record.WaitedStart{StepWaitFrom: phase.Phase(j.From), StartReason: reason, Readmission: first.readmission}
+	start := record.WaitedStart{StepWaitFrom: phase.Phase(j.From), StartMovedBack: j.MovedBack, StartReason: j.Reason}
+	if firstStarts && first.carried {
+		start = record.WaitedStart{StepWaitFrom: phase.Phase(j.From), StartMovedBack: j.MovedBack, StartReason: first.reason,
+			Readmission: first.readmission, StartFirst: true}
 	}
 	return c.store.KeepWaitedStart(ctx, tx, issue.Key, issue.Generation, j.Task, start)
 }
 
 // startTask carries the start_task of step's task, which waited for its needs and which the core's
-// settle starts (its startReady): the engine's preparation of a task for its first step, its branch
-// (record.Store.AssignTaskBranch, which answers the name a start already gave). The entry of the
-// task's first place follows as its own effect.
+// settle starts (its startReady), once Save put it at its first step waiting for its join and gave
+// it its branch: the engine's part of that start (Engine.FirstStart), which stops the task for a
+// lost role or prepares it. What it made of the start, and the reason the start names, are kept for
+// the join carrier, which follows in the same apply.
 func (c Core) startTask(ctx context.Context, tx pgx.Tx, subject string, step workflow.StepRecord) error {
-	on, err := c.owedOn(ctx, tx, subject, step.Task, step.Place)
+	first, ok := firstStartOf(ctx, subject, step.Task)
+	if !ok {
+		return fmt.Errorf("start task %s of %s: the apply's save started no such task from its wait at no act", step.Task, subject)
+	}
+	issue, err := c.issue(ctx, tx, subject)
 	if err != nil {
 		return err
 	}
-	_, err = c.store.AssignTaskBranch(ctx, tx, on.line.task.ID)
-	return err
+	if first.prepared, first.reason, err = c.flow.FirstStart(ctx, tx, issue, step.Task, first.reason); err != nil {
+		return err
+	}
+	first.carried = true
+	noteFirstStart(ctx, subject, step.Task, first)
+	return nil
 }
 
 // startsKey is the context key of an apply's queued starts.
@@ -606,10 +618,14 @@ type starts struct {
 
 // firstStart is what a task that waited for its needs at no act kept on its row for its first
 // start, read by Save before the move that starts it clears it: the reason and the person's
-// re-admission (record.Store.KeepStartAtNoAct).
+// re-admission (record.Store.KeepStartAtNoAct). Once its start_task is carried (carried), reason
+// is the reason the start names, and prepared says the start goes on to its join: false where
+// the engine stopped the task for a lost role.
 type firstStart struct {
 	reason      string
 	readmission *record.Readmission
+	carried     bool
+	prepared    bool
 }
 
 // noteFirstStart keeps, for the apply's carriers, what task of subject kept at no act for its first

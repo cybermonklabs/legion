@@ -68,9 +68,10 @@ func (st *stepping) startReady() {
 // owed to it is withdrawn as superseded, and its task, as the step holds it, stands at place 1,
 // running, waiting for the join of its needs at its next attempt (join, from where it stood, with no
 // reason), whose end starts its step, as the engine's start of a task with needs joins them before
-// an agent starts (its moveTask, joinsNeeds). It owes nothing and keeps its Pass: a first start is a
-// start, not a rejoin (LEGION's decision with CHECK, 2026-12-18 15:28Z, and CHECK's statements of
-// 16:53Z and 17:01Z).
+// an agent starts (its moveTask, joinsNeeds). The join is a move back where the task ran before: a
+// restart raised its Pass while it waited at place 0 (CHECK's answer of 2026-12-18 18:18Z). It owes
+// nothing and keeps its Pass: a first start is a start, not a rejoin (LEGION's decision with CHECK,
+// 2026-12-18 15:28Z, and CHECK's statements of 16:53Z and 17:01Z).
 func (st *stepping) startOne(s0 State, t Task) {
 	ti, ok := taskIndex(st.s.Tasks, t.ID)
 	if !ok || !startsReady(s0, t) {
@@ -83,7 +84,8 @@ func (st *stepping) startOne(s0 State, t Task) {
 	from := standing(u)
 	u.At, u.State, u.Wait, u.JoinAttempt = 1, TaskRunning, WaitJoin, u.JoinAttempt+1
 	st.s.Tasks = putTask(st.s.Tasks, ti, u)
-	st.emit(Effect{Kind: EffectJoin, Join: Join{Task: u.ID, Attempt: u.JoinAttempt, Role: first.Role, Place: 1, Phase: first.Phase, From: from}})
+	st.emit(Effect{Kind: EffectJoin, Join: Join{Task: u.ID, Attempt: u.JoinAttempt, Role: first.Role, Place: 1, Phase: first.Phase, From: from,
+		MovedBack: u.Pass > 0}})
 }
 
 // returnsLacking says whether the settle's last pass returns task t of s: the plan attests and the

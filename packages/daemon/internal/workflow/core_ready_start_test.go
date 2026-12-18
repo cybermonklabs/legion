@@ -112,3 +112,35 @@ func TestAnAttestersFirstStartReadFromTheRecordIsAStart(t *testing.T) {
 		t.Fatalf("d after the settle = %+v, want it running at its first step with Pass 0: a first start is a start, not a rejoin", d)
 	}
 }
+
+// An open Dispatch child holds no start the workflow core makes (R9, unboundChildrenHold): x is done,
+// a needs x and waits, and a child of the issue is open. A task the core starts has a need, so its
+// plan holds two tasks or more, whose starts no unbound child holds; the settle starts a, which waits
+// for its join with its task_branch row queued, and the issue stands in implementing, not
+// awaiting_children (CHECK's item 3 of 2026-12-18, which this case shows needs no rule).
+//
+// The fault it catches is a core start the guard of open children holds (its control:
+// unboundChildrenHold answering true, under which the engine would hold a's first step and the issue
+// would await the child).
+func TestAnOpenChildHoldsNoStartTheCoreMakes(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	engine := returnEngine()
+	root := stepRoot(t, pool, phase.Implementing)
+	seedSlot(t, pool, record.Slot{Issue: root.Key, Index: 0})
+	seedTasks(t, pool, root.Key, root.Generation,
+		planTask{id: "x", steps: []string{"implementer"}, agents: []claim.Agent{"impl-x"}, state: record.TaskDone, place: stepPlace(1)},
+		planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"impl-a"}, needs: []string{"x"}, state: record.TaskWaiting})
+	seedTaskBranch(t, pool, root.Key, "x", "legion/"+root.Key)
+	seedMirrorChild(t, pool, cwChild, "todo", root.Key)
+	applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
+		return engine.coreEvents.Settle(ctx, tx, root.Key, "settle:"+root.Key)
+	})
+	if issue := storedIssue(t, pool, root.Key); issue.Phase == phase.AwaitingChildren || issue.ChildrenWait != nil {
+		t.Fatalf("%s after the settle stands in %s holding %+v, want no hold: an open child holds no start of a plan of two tasks", root.Key, issue.Phase, issue.ChildrenWait)
+	}
+	assertWaits(t, tasksOf(t, pool, engine, root.Key), "a", stepPlace(1), record.StepWaitJoin)
+	if rows := joinRowsOf(t, pool, root.Key); !slices.Equal(rows, []string{"a at 1"}) {
+		t.Fatalf("the task_branch rows of %s = %v, want a's one", root.Key, rows)
+	}
+}

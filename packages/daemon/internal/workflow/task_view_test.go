@@ -155,7 +155,8 @@ func assertTask(t *testing.T, tasks map[string]record.PlanTask, task string, sta
 	}
 }
 
-// A's last-step pass queues C's join in the same transaction, before A is attested. C starts
+// A's last-step pass queues C's join in the settle of its own fact (the workflow core's start, R7),
+// before A is attested. C starts
 // testing only when its join ends. Even a verified head and A's own approved review leave A
 // passed until C attests it. That attestation makes A done without a retro of its own, while the
 // issue stays in the workflow with no done status and no linger. Done, A cannot return: a later
@@ -198,21 +199,14 @@ func TestATasksOwnPassStartsItsNeedsBeforeAttestedCompletion(t *testing.T) {
 		if !moved {
 			t.Fatal("A's approved last step did not pass")
 		}
-		// Read before this transaction settles or commits, and before any TaskJoined fact.
+		// Read before this transaction settles or commits, and before any TaskJoined fact: c starts at
+		// the fact's settle, the workflow core's start (its startReady, R7), so it waits here still.
 		stored, err := engine.store.Plan(ctx, tx, root.Key, root.Generation)
 		if err != nil {
 			return err
 		}
 		tasks := tasksIn(stored)
 		assertTask(t, tasks, "a", record.TaskPassed, stepPlace(2))
-		assertWaits(t, tasks, "c", stepPlace(1), record.StepWaitJoin)
-		queued, err := engine.store.TaskBranchQueued(ctx, tx, root.Key, root.Generation, "c", tasks["c"].JoinAttempt)
-		if err != nil {
-			return err
-		}
-		if !queued {
-			t.Fatal("A's pass did not queue C's join in its own transaction")
-		}
 		evidence, err := engine.store.Attestations(ctx, tx, root.Key, root.Generation)
 		if err != nil {
 			return err
@@ -223,7 +217,16 @@ func TestATasksOwnPassStartsItsNeedsBeforeAttestedCompletion(t *testing.T) {
 		return nil
 	})
 
-	assertTask(t, tasksOf(t, pool, engine, root.Key), "a", record.TaskPassed, stepPlace(2))
+	tasks := tasksOf(t, pool, engine, root.Key)
+	assertTask(t, tasks, "a", record.TaskPassed, stepPlace(2))
+	assertWaits(t, tasks, "c", stepPlace(1), record.StepWaitJoin)
+	onStored(t, pool, engine, root.Key, func(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
+		queued, err := engine.store.TaskBranchQueued(ctx, tx, issue.Key, issue.Generation, "c", tasks["c"].JoinAttempt)
+		if err == nil && !queued {
+			t.Fatal("A's pass did not queue C's join in the settle of its own fact")
+		}
+		return err
+	})
 	assertNothingStarted(t, pool, root.Key, "c", stepPlace(1))
 	if starts := startsOfTask(t, pool, root.Key, claim.RoleTester, "c"); len(starts) != 0 {
 		t.Fatalf("C's tester started before its join ended: %+v", starts)
@@ -234,7 +237,7 @@ func TestATasksOwnPassStartsItsNeedsBeforeAttestedCompletion(t *testing.T) {
 
 	joinEnds(t, pool, engine, root.Key, "c")
 
-	tasks := tasksOf(t, pool, engine, root.Key)
+	tasks = tasksOf(t, pool, engine, root.Key)
 	assertTask(t, tasks, "a", record.TaskPassed, stepPlace(2))
 	assertWaits(t, tasks, "c", stepPlace(1), record.StepWaitNone)
 	if starts := startsOfTask(t, pool, root.Key, claim.RoleTester, "c"); len(starts) != 1 {

@@ -111,3 +111,34 @@ func TestACoreStartWithdrawsTheStartsStillOwedToItsTask(t *testing.T) {
 		t.Fatalf("d is still owed %+v after its start; want nothing owed: one live start per agent", got.Owed)
 	}
 }
+
+// A start of a task that ran before is a move back (CHECK's answer of 2026-12-18 18:18Z, item 5): a
+// stopped task with needs that a later version starts again waits at place 0 with its Pass raised by
+// that restart, and the core's start asks its join moved back, so the step's entry records the move
+// back as main records a restart's; a task that never ran asks it not moved back.
+//
+// The fault is a join that cannot say it: every start of a waiting task then reads as a first start,
+// and a restart's worker is not told its work is asked again.
+func TestACoreStartOfATaskThatRanBeforeIsAMoveBack(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		pass  int64
+		moved bool
+	}{
+		{name: "a first start", pass: 0},
+		{name: "a start again after a restart", pass: 1, moved: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			s := startsAfterMerge(false)
+			ti, _ := taskIndex(s.Tasks, "d")
+			s.Tasks[ti].Pass = tc.pass
+			_, effects := Step(s, NewSettle(100))
+			i := slices.IndexFunc(effects, func(f Effect) bool { return f.Kind == EffectJoin && f.Join.Task == "d" })
+			if i < 0 || effects[i].Join.MovedBack != tc.moved {
+				t.Fatalf("d's join with Pass %d = %+v, want one moved back %t; effects = %+v", tc.pass, effects[max(i, 0)], tc.moved, effects)
+			}
+		})
+	}
+}
