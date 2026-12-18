@@ -55,7 +55,8 @@ const levelTwoWorkGrowth = 6
 // workers, and the run that only opens its input is subtracted from the run that also judges; no
 // clock decides the result. The SQL count bounds database work.
 // Both sizes stand under the root before either is judged. The race build counts no work, as the
-// walks of the list of terms do (raceEnabled): the plain run that api_norace_test makes of it does.
+// walks of the list of terms do (raceEnabled): the plain run that api_norace_counted_test makes of
+// it does.
 // Through the request route, the broken document of 301 statements is refused, and the clean one
 // opens.
 func TestALevelTwoSizedDocumentIsJudgedInWorkInProportionToItsStatements(t *testing.T) {
