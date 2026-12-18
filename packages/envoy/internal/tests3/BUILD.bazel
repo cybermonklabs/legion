@@ -19,10 +19,10 @@ go_library(
     ],
 )
 
-# The one-collection cases, which start SeaweedFS containers of their own through the runner's
-# Docker (testcontainers) and copy each case's script into them: tests3_containers_test.
+# The one-collection cases, which start SeaweedFS servers of their own from the pinned weed in
+# runfiles and run each case's script beside them: tests3_containers_test.
 # keep
-CONTAINERS = [
+ONE_COLLECTION = [
     "TestOneCollectionFailsWhenTheRuleDoesNotHold",
     "TestOneCollectionWithCustomPorts",
 ]
@@ -33,32 +33,28 @@ go_test(
         "one_collection_test.go",
         "request_test.go",
     ],
-    # The container cases are tests3_containers_test's.
+    # The one-collection cases are tests3_containers_test's.
     args = [
         "-test.skip",
-        anchored(CONTAINERS),
+        anchored(ONE_COLLECTION),
     ],  # keep
     embed = [":tests3"],
-    deps = [
-        "@com_github_testcontainers_testcontainers_go//:testcontainers-go",
-        "@com_github_testcontainers_testcontainers_go//wait",
-    ],
 )
 
-# The container cases: they need the runner's Docker, so they run outside the sandbox.
+# The one-collection cases: each SeaweedFS server they start is a weed process of
+# //bazel/seaweedfs:weed from the test's runfiles (TESTS3_WEED), listening on the target's own
+# loopback alone, so they run in the sandbox under block-network.
 # keep
 go_test_part(
     name = "tests3_containers_test",
     of = "tests3_test",
     args = [
         "-test.run",
-        anchored(CONTAINERS),
+        anchored(ONE_COLLECTION),
     ],
-    env_inherit = ["TESTCONTAINERS_RYUK_DISABLED"],
-    tags = [
-        "no-sandbox",
-        "requires-network",
-    ],
+    data = ["//bazel/seaweedfs:weed"],
+    env = {"TESTS3_WEED": "$(rlocationpath //bazel/seaweedfs:weed)"},
+    tags = ["block-network"],
 )
 
 # The browser targets reuse the same file-store preparation and check as tests3.Start.
