@@ -193,6 +193,7 @@ go_library(
         "openapi_serve.go",
         "openapi_tables.go",
         "openapi_write_recipients.go",
+        "outliving.go",
         "own_dismiss.go",
         "owner.go",
         "p0_scope.go",

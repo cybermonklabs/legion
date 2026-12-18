@@ -82,6 +82,9 @@ type AppContext struct {
 	// reaching Dispatch over plain http (cmd/dispatch: DISPATCH_INSECURE_COOKIE).
 	InsecureCookie bool
 	apiDeps        api.Deps
+	// outliving is the question a sign-out under a rule that holds people asks before it keeps or
+	// forgets the person's refresh token (api.OutlivingAsk); nil, with no Store, asks nothing.
+	outliving auth.OutlivingAsk
 	// lifetime is AppContextOptions.Lifetime, which New passes to api.Register.
 	lifetime context.Context
 	// devSignInHost is the dashboard origin's host:port when the dev sign-in route is mounted,
@@ -465,6 +468,7 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		hosts:             hosts,
 		trustedProxies:    opts.TrustedProxyRanges,
 		apiDeps:           apiDeps,
+		outliving:         api.OutlivingAsk(&apiDeps),
 		eventHead:         eventHead,
 		lifetime:          opts.Lifetime,
 		apiV1End:          opts.APIV1End,
@@ -811,13 +815,27 @@ func (r *router) issueSession(w http.ResponseWriter, req *http.Request, email, s
 }
 
 // authLogout signs the browser's person out: it advances their session generation, so every
-// session cookie of theirs, and so every principal cookie bound to one, binds nothing, forgets
-// the sign-in's refresh token, and clears both cookies. It keeps the person's durable principal
-// binding and whatever is linked to their account, which their next verified sign-in finds again.
+// session cookie of theirs, and so every principal cookie bound to one, binds nothing, and clears
+// both cookies. Under a rule that holds people (SignInRule.Holds, the Google rule) it then keeps
+// or forgets the sign-in's refresh token (keepOrForgetAfterSignOut); under every other rule it
+// forgets it. It keeps the person's durable principal binding and whatever is linked to their
+// account, which their next verified sign-in finds again.
 func (r *router) authLogout(w http.ResponseWriter, req *http.Request) {
 	email, ok := r.login(w, req)
 	if !ok {
 		return
+	}
+	holds := r.ctx.SignInRule != nil && r.ctx.SignInRule.Holds()
+	// The sign-in is read before the sessions end, so the write after them reaches only a sign-in
+	// whose sessions this sign-out ended: one that commits after the revoke keeps a live session,
+	// and must keep its token too. One sign-in with a live session is still reached: one whose row
+	// is written before this read and whose session generation is read after the revoke. On main the
+	// sign-out forgets that token as well; sparing it needs the sign-in to read its generation in
+	// the transaction that writes its row.
+	var signedIn auth.PersonMembership
+	var readErr error
+	if holds {
+		signedIn, _, readErr = r.ctx.People.Membership(req.Context(), email)
 	}
 	if r.ctx.Sessions != nil {
 		if err := r.ctx.Sessions.RevokeSessions(req.Context(), email); err != nil {
@@ -826,12 +844,48 @@ func (r *router) authLogout(w http.ResponseWriter, req *http.Request) {
 			return
 		}
 	}
-	if err := r.ctx.People.End(req.Context(), email); err != nil {
-		slog.Warn("dispatch: forget the sign-in's refresh token failed", "email", email, "error", err)
+	switch {
+	case !holds:
+		if err := r.ctx.People.End(req.Context(), email); err != nil {
+			slog.Warn("dispatch: forget the sign-in's refresh token failed", "email", email, "error", err)
+		}
+	case readErr != nil:
+		slog.Warn("dispatch: a sign-out could not read the person's sign-in, so their refresh token is kept as it was", "email", email, "error", readErr)
+	default:
+		// The sessions have ended, so a browser that leaves the sign-out now must not stop the
+		// question or the write; the broker client bounds the question.
+		r.keepOrForgetAfterSignOut(context.WithoutCancel(req.Context()), email, signedIn.SignedInAt)
 	}
 	w.Header().Add("Set-Cookie", auth.ClearSessionCookie(!r.ctx.InsecureCookie))
 	w.Header().Add("Set-Cookie", auth.ClearPrincipalCookie(!r.ctx.InsecureCookie))
 	api.WriteJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+// keepOrForgetAfterSignOut asks whether email has access that outlives the browser (an unrevoked
+// dsp_ token, a live broker credential, an exchange entry or a pod account mapping naming them:
+// AppContext.outliving). While they have, or the question fails, it keeps their refresh token, for
+// membership checks alone, so that Google's later refusal of them still holds that access, and
+// marks them signed out; otherwise it forgets the token. Either write applies only while the row
+// still holds signedInAt, the sign-in the sign-out read, so a sign-in that commits while the
+// question waits on the broker keeps its own token.
+func (r *router) keepOrForgetAfterSignOut(ctx context.Context, email string, signedInAt time.Time) {
+	outlives := false
+	if r.ctx.outliving != nil {
+		var err error
+		if outlives, err = r.ctx.outliving(ctx, email); err != nil {
+			slog.Warn("dispatch: a sign-out could not ask whether the person has access that outlives the browser, so their refresh token is kept", "email", email, "error", err)
+			outlives = true
+		}
+	}
+	if outlives {
+		if _, err := r.ctx.People.KeepAfterSignOut(ctx, email, signedInAt); err != nil {
+			slog.Warn("dispatch: keep a signed-out person's refresh token failed", "email", email, "error", err)
+		}
+		return
+	}
+	if _, err := r.ctx.People.ForgetAfterSignOut(ctx, email, signedInAt); err != nil {
+		slog.Warn("dispatch: forget the sign-in's refresh token failed", "email", email, "error", err)
+	}
 }
 
 // whoamiAnswer is what GET /auth/whoami answers a signed-in person, the Go mirror of

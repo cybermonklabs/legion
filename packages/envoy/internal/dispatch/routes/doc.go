@@ -100,8 +100,12 @@
 //
 // Logout ends the person’s sessions and clears the session cookie and the dprincipal cookie. A
 // dprincipal cookie bound to an ended session binds nothing. The person's principal binding stays,
-// so their next verified sign-in of the same account finds it again. Logout attempts to forget the
-// refresh token and logs a warning if that operation fails.
+// so their next verified sign-in of the same account finds it again. Under the Google sign-in rule,
+// Logout keeps the refresh token, for membership checks alone, while the person has access that
+// outlives the browser (an unrevoked personal token, a live broker credential, an exchange entry
+// or a pod account mapping) or that question cannot be asked, and marks the person signed out;
+// otherwise, and under every other rule, it forgets the refresh token. It logs a warning if a
+// write fails.
 //
 // The caller lookup returns 401 NO_IDENTITY if there is no sign-in, 503 SIGNIN_UNAVAILABLE if
 // issuer confirmation is unavailable, and 500 IDENTITY_ERROR if identity lookup fails.
