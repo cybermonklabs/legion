@@ -8,6 +8,7 @@ import (
 	"io"
 	"math"
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strconv"
 	"strings"
@@ -133,14 +134,16 @@ func startRoleLaneListeners(t *testing.T, uri string, env []string, machineIDs .
 
 // claimRoleThrough registers a session as Oh My Pi does, asking for the consumer its messages are
 // relayed from, through listener, has it claim role, and returns its id. Each post is sent again
-// while the listener answers it 503 with its error opening with busUnansweredPrefix, as a
-// deployed client sends again the answer it reads as the message bus not answering
-// (isBusUnanswered, packages/envoy-client/src/transport.ts): the route's budget, 5 s for the
-// registration, is production's, and on a loaded runner one attempt spent it before its bus reads
-// did and the row failed at its setup with "/v1/interests/subscribe: status 503 … the message bus
-// did not answer: … context deadline exceeded". Both posts write again what a first post that
-// landed wrote: the registration is the session's heartbeat (holderRegistration), and the claim
-// is the same session's.
+// while the listener answers it a 5xx or a 408, as a deployed client sends such an answer's request
+// again (mayHaveReachedServer, packages/contracts/src/http-status.ts, read by envoy-client's
+// transport.ts). The listener keeps production's bounds, and on a loaded runner one try spent
+// one of them before its bus work was done: in CI the known-session record write's own 1 s
+// (knownRecordWriteBound), and the row failed at its setup with "/v1/interests/subscribe: status
+// 503 … the message bus did not answer: … context deadline exceeded". A slow bus can end a try in
+// other 503s too: a session consumer call past the registration's budget is answered
+// consumer_error, and a principal check past its bound ErrPrincipalUnrecorded. Both posts write
+// again what a first post that landed wrote: the registration is the session's heartbeat
+// (holderRegistration), and the claim is the same session's.
 func claimRoleThrough(t *testing.T, listener *listenerProcess, role string) string {
 	t.Helper()
 	sessionID := "ses_role_lane_" + id.New()
@@ -150,9 +153,9 @@ func claimRoleThrough(t *testing.T, listener *listenerProcess, role string) stri
 }
 
 // postAsAClient posts body to listener's path as the test's shared-token caller until the
-// listener answers 200, sending it again while the answer is the 503 a deployed client reads as
-// the message bus not answering (busUnanswered), within the test's bound, and fails t on any other
-// answer.
+// listener answers 200, sending it again while the answer is one a deployed client sends again
+// (sentAgainByAClient), within the test's bound, which names the last answer, and fails t at once
+// on any other answer.
 func postAsAClient(t *testing.T, listener *listenerProcess, path, body string) {
 	t.Helper()
 	testwait.Until(t, "the listener on port "+strconv.Itoa(listener.port)+" to answer "+path+" 200", func() (string, bool) {
@@ -160,20 +163,18 @@ func postAsAClient(t *testing.T, listener *listenerProcess, path, body string) {
 		if status == http.StatusOK {
 			return "", true
 		}
-		if !busUnanswered(status, answer) {
+		if !sentAgainByAClient(status) {
 			t.Fatalf("%s: status %d: %s", path, status, answer)
 		}
 		return fmt.Sprintf("status %d: %s", status, answer), false
 	})
 }
 
-// busUnanswered reports whether a listener's answer of status and body is the 503 whose error
-// opens with busUnansweredPrefix, which a deployed client sends again (isBusUnanswered).
-func busUnanswered(status int, body string) bool {
-	var answer struct {
-		Error string `json:"error"`
-	}
-	return status == http.StatusServiceUnavailable && json.Unmarshal([]byte(body), &answer) == nil && strings.HasPrefix(answer.Error, busUnansweredPrefix)
+// sentAgainByAClient reports whether a deployed client sends again a request the listener answered
+// with status: a 5xx or a 408, after which the request may have reached the server
+// (mayHaveReachedServer, packages/contracts/src/http-status.ts).
+func sentAgainByAClient(status int) bool {
+	return status >= http.StatusInternalServerError || status == http.StatusRequestTimeout
 }
 
 // holderRegistration is the registration body a role lane holder posts to
@@ -209,9 +210,9 @@ func holderRegistration(sessionID string) string {
 // A caller calls it once the listeners have started, so that cleanup runs before theirs (cleanups
 // run last in, first out) and no renewal is posted to a listener being stopped. A renewal that
 // fails is reported with t.Errorf, naming the session and the error, unless the cleanup has
-// stopped the loop, which is then what ended the renewal's request. A renewal answered the 503 a
-// deployed client reads as the message bus not answering (busUnanswered) is not a failure: such a
-// client registers again at its next heartbeat, as the loop does, and a renewal that lands within
+// stopped the loop, which is then what ended the renewal's request. A renewal answered with what a
+// deployed client sends again (sentAgainByAClient) is a missed heartbeat, not a failure: such a
+// client registers again, and so does the loop at its next tick, and a renewal that lands within
 // session.LiveWindow keeps the holder live.
 func keepRegistered(t *testing.T, listener *listenerProcess, sessionID string) {
 	t.Helper()
@@ -258,10 +259,46 @@ func renewRegistration(ctx context.Context, listener *listenerProcess, sessionID
 	if err != nil {
 		return fmt.Errorf("read the answer: %w", err)
 	}
-	if response.StatusCode != http.StatusOK && !busUnanswered(response.StatusCode, string(answer)) {
+	if response.StatusCode != http.StatusOK && !sentAgainByAClient(response.StatusCode) {
 		return fmt.Errorf("status %d: %s", response.StatusCode, answer)
 	}
 	return nil
+}
+
+// The role lane holder's renewal counts an answer a deployed client sends again (a 5xx or a 408)
+// as a missed heartbeat and any other answer but 200 as a failure, against a listener stand-in that
+// gives each answer.
+func TestARoleLaneRenewalCountsWhatAClientSendsAgainAsAMissedHeartbeat(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		status int
+		failed bool
+	}{
+		{http.StatusOK, false},
+		{http.StatusServiceUnavailable, false},
+		{http.StatusInternalServerError, false},
+		{http.StatusRequestTimeout, false},
+		{http.StatusBadRequest, true},
+		{http.StatusConflict, true},
+		{http.StatusTooManyRequests, true},
+	} {
+		t.Run(strconv.Itoa(row.status), func(t *testing.T) {
+			t.Parallel()
+			stand := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(row.status)
+				_, _ = io.WriteString(w, `{"error":"the stand-in's answer"}`)
+			}))
+			t.Cleanup(stand.Close)
+			port, err := strconv.Atoi(stand.URL[strings.LastIndex(stand.URL, ":")+1:])
+			if err != nil {
+				t.Fatalf("read the stand-in's port from %s: %v", stand.URL, err)
+			}
+			err = renewRegistration(testwait.Context(t), &listenerProcess{port: port}, "ses_role_lane_renewal")
+			if (err != nil) != row.failed {
+				t.Fatalf("a renewal answered %d returned %v, want a failure: %t", row.status, err, row.failed)
+			}
+		})
+	}
 }
 
 // roleLaneFrame is a forward a holder stand-in received, with the time it arrived.

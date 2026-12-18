@@ -900,9 +900,10 @@ func awaitControlWriteWaiting(t *testing.T, what string) {
 // connection's buffers hold when n is in the tens, and returns once the server holds them. Each
 // names an event of relaySocketProject as its stored subject, which the edge's rule passes
 // (edgeFrameVerdict), so each is written to the socket. The flush that waits for the server waits
-// as long as the test may (testwait.Context), not nats.go's 10 s (Conn.Flush): on a loaded runner
-// the server took longer than that to take one flood of 10 MiB beside the others, and the row
-// failed with "nats: timeout" for that alone.
+// as long as the test may (testnats.Context, which gives a deadline nats.go's flush accepts under
+// -timeout 0 too), not nats.go's 10 s (Conn.Flush): on a loaded runner the server took longer than
+// that to take one flood of 10 MiB beside the others, and the row failed with "nats: timeout" for
+// that alone.
 func flood(t *testing.T, url, session string, n int) {
 	t.Helper()
 	publisher := testnats.Connect(t, url)
@@ -913,7 +914,7 @@ func flood(t *testing.T, url, session string, n int) {
 			t.Fatalf("publish frame %d: %v", i, err)
 		}
 	}
-	if err := publisher.FlushWithContext(testwait.Context(t)); err != nil {
+	if err := publisher.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the frames: %v", err)
 	}
 }
