@@ -1561,6 +1561,20 @@ describe("late frames", () => {
       [2, 1, false],
     ]);
   });
+
+  // A frame the host wrote leaves `held`, so a copy an ack-floor restart counts 1 again is not
+  // late on that account: only a frame still held unwritten is.
+  test("a written frame that comes back counted 1 again, after an ack-floor restart, is not late", () => {
+    const { delivery, handed } = setup();
+    delivery.receive(relay({ seq: 1, reply: "_INBOX.first" }));
+    handed[0]?.done();
+    delivery.receive(relay({ seq: 1, reply: "_INBOX.restarted" }));
+
+    expect(handed.map((frame) => [frame.streamSeq, frame.delivered, frame.late])).toEqual([
+      [1, 1, false],
+      [1, 1, false],
+    ]);
+  });
 });
 
 describe("resume point", () => {
