@@ -17,25 +17,6 @@ type Pool struct {
 	factTurn chan struct{}
 	// inFlight counts this daemon's own status writes while their writers' calls are active.
 	inFlight InFlight
-<<<<<<< ours
-||||||| base
-	// log is where the pool's refusals (logRefusal), Transact's lines about a commit over the
-	// pool (logOf) and the due read's line about a backstop it does not fire (DuePodBackstops) are
-	// written, and nil writes them to the process's default logger, as the daemon's are. A test
-	// that reads those lines gives its own pool a logger of its own, so it reads its own lines
-	// beside tests running in parallel.
-	log *slog.Logger
-	// refused is the calling stacks that logged a refusal on this pool (logRefusal).
-	refused refusalSites
-=======
-	// log is where the pool's refusals (logRefusal) and Transact's lines about a commit over the
-	// pool (logOf) are written, and nil writes them to the process's default logger, as the
-	// daemon's are. A test that reads those lines gives its own pool a logger of its own, so it
-	// reads its own lines beside tests running in parallel.
-	log *slog.Logger
-	// refused is the calling stacks that logged a refusal on this pool (logRefusal).
-	refused refusalSites
->>>>>>> theirs
 }
 
 func wrapPool(p *pg.Pool) *Pool { return &Pool{pg: p, factTurn: make(chan struct{}, 1)} }

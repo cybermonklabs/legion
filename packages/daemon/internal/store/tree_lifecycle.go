@@ -318,22 +318,8 @@ func (s *Store) CleanupReservedTree(ctx context.Context, project, tree string, e
 	if err := releaser.CleanupTree(ctx, tree); err != nil {
 		return fmt.Errorf("release the resources of tree %s: %w", tree, err)
 	}
-<<<<<<< ours
 	return Transact(pg.InClass(ctx, pg.ClassFacts), s.pool, func(ctx context.Context, tx pgx.Tx) error {
-		if err := treelifecycle.ConfirmCleanup(ctx, tx, project, tree, epoch); err != nil {
-			return err
-		}
-		return endTreePausePodHoldsTx(ctx, tx, project, tree, time.Now().UTC())
-||||||| base
-	return Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
-		if err := treelifecycle.ConfirmCleanup(ctx, tx, project, tree, epoch); err != nil {
-			return err
-		}
-		return endTreePausePodHoldsTx(ctx, tx, project, tree, time.Now().UTC())
-=======
-	return Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
 		return treelifecycle.ConfirmCleanup(ctx, tx, project, tree, epoch)
->>>>>>> theirs
 	})
 }
 

@@ -24,22 +24,10 @@ import (
 // of LEGION-5 that left the workflow done, its claims stopped (the issue suspension, the left
 // pods); a second child, in the workflow, whose claims the daemon suspended, with an unowned
 // release mark (the release decisions, the unowned pods); LEGION-46 and LEGION-47, the second
-<<<<<<< ours
-// candidate of each probe; a pause holding the pods of planIssue and another issue of planTree;
-// a confirmed pending delivery of planIssue's implementer (the put back of a retaken
-// confirmation); and the plan of the issue the fixture gives two live claims of one role, at its
-// generation 1, the first an admission mints, whose steps name the agents of those two claims,
-||||||| base
-// candidate of each probe; a pause holding the pods of planIssue and another issue of planTree;
-// a confirmed pending delivery of planIssue's implementer (the put back of a retaken
-// confirmation); and the plan of the issue the fixture gives two live claims of one role, at its
-// generation 0, whose steps name the agents of those two claims,
-=======
 // candidate of each probe; a project pause; a confirmed pending delivery of planIssue's
 // implementer (the put back of a retaken confirmation); and the plan of the issue the fixture
-// gives two live claims of one role, at its generation 0, whose steps name the agents of those two
-// claims,
->>>>>>> theirs
+// gives two live claims of one role, at its generation 1, the first an admission mints, whose
+// steps name the agents of those two claims,
 // the claims each read of plan steps probes by token (pods.AgentRoleSQL): task a runs at the step
 // of its keyed implementer, task b's step waits for that implementer, task c runs at the step of an
 // implementer of its own, implementer-2, the name NameAgents gives a second agent of the role, and

@@ -218,73 +218,10 @@ type IdleReleaseDecide = func(pods.IdleView) (IdleReleaseMark, error)
 // role can use any more.
 const releaseKindUnowned = "unowned"
 
-<<<<<<< ours
-// IdlePods is every issue of project whose pod has a live claim — one neither failed, retired nor
-// already suspended — in key order: the issues the idle tick decides. An issue whose claims are
-// all stopped has no role to read the workspace through and no claim to suspend, so there is nothing for a
-// release to do with it. It reads the project's live claims through claims_live, planned as
-// LiveClaims plans (storetext.LiveRead): under PostgreSQL's own random_page_cost, on a table whose
-// pg_class still counts the pages it had before autovacuum fell behind while its heap grew a
-// hundred times over, the planner read every page of claims each minute instead
-// (TestIdlePodsAndStepAgentClaimsOnATableOfProductionsShape).
-func (s *Store) IdlePods(ctx context.Context, project string) ([]string, error) {
-	what := "list the pods of " + project
-	var issues []string
-	err := TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-		var err error
-		issues, err = storetext.LiveRead(ctx, tx, func() ([]string, error) {
-			rows, err := tx.Query(ctx, `select distinct issue from claims
-			where project = $1 and not retired and state not in ('failed', 'suspended') and issue <> '' order by issue`, project)
-			if err != nil {
-				return nil, err
-			}
-			return issueKeys(rows)
-		})
-		return err
-	})
-	if err != nil {
-		return nil, fmt.Errorf("%s: %w", what, err)
-	}
-	return issues, nil
-}
-
-// issueKeys reads a one-column answer of issue keys into a slice: the candidate lists of the two
-// release rules are two statements and one loop (IdlePods, UnownedPods), and each caller names
-// whatever goes wrong once. An answer of no rows is a nil slice, which is what a caller reads as
-// no candidate, and the rows are closed whichever way the read ends.
-||||||| base
-// IdlePods is every issue of project whose pod has a live claim — one neither failed, retired nor
-// already suspended — in key order: the issues the idle tick decides. An issue whose claims are
-// all stopped has no role to read the workspace through and no claim to suspend, so there is nothing for a
-// release to do with it.
-func (s *Store) IdlePods(ctx context.Context, project string) ([]string, error) {
-	what := "list the pods of " + project
-	var issues []string
-	err := TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-		rows, err := tx.Query(ctx, `select distinct issue from claims
-			where project = $1 and not retired and state not in ('failed', 'suspended') and issue <> '' order by issue`, project)
-		if err != nil {
-			return err
-		}
-		issues, err = issueKeys(rows)
-		return err
-	})
-	if err != nil {
-		return nil, fmt.Errorf("%s: %w", what, err)
-	}
-	return issues, nil
-}
-
-// issueKeys reads a one-column answer of issue keys into a slice: the candidate lists of the two
-// release rules are two statements and one loop (IdlePods, UnownedPods), and each caller names
-// whatever goes wrong once. An answer of no rows is a nil slice, which is what a caller reads as
-// no candidate, and the rows are closed whichever way the read ends.
-=======
 // issueKeys reads a one-column answer of issue keys into a slice: the candidate lists of the pod
 // passes are statements of one shape (UnownedPods, LeftPods), and each caller names whatever goes
 // wrong once. An answer of no rows is a nil slice, which is what a caller reads as no candidate,
 // and the rows are closed whichever way the read ends.
->>>>>>> theirs
 func issueKeys(rows pgx.Rows) ([]string, error) {
 	defer rows.Close()
 	var issues []string

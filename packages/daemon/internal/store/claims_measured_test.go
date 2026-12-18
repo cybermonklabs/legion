@@ -198,19 +198,8 @@ func TestTheMeasuredPairReaderAcceptsMovedReads(t *testing.T) {
 // ALPHA-5001), each holding about 200 live issues and 890 closed ones, as a production tree holds
 // the retired claims of its closed children; a pending delivery for about every fifth live claim,
 // the issues rows of the live issues, 50 slots, and each claim's failure padded with 256 characters
-<<<<<<< ours
-// of digests, so the rows
-// take about the room production's whole-table read of claims took, 14,052 rows in 6,399 shared
-// blocks (a reference for the workload, not a measure of a row's width).
-||||||| base
-// the issues rows of the live issues, 50 slots, a pause pod hold over each issue holding a slot
-// (measuredSeedHolds), and each claim's failure padded with 256 characters of digests, so the rows
-// take about the room production's whole-table read of claims took, 14,052 rows in 6,399 shared
-// blocks (a reference for the workload, not a measure of a row's width).
-=======
 // of digests, so the rows take about the room production's whole-table read of claims took,
 // 14,052 rows in 6,399 shared blocks (a reference for the workload, not a measure of a row's width).
->>>>>>> theirs
 const measuredSeed = `insert into claims (token, project, tree, issue, role, generation, session, session_file, state,
 	failure, launch_failures, prompt_failures, prompt_retires, uncertain_streak, serving_generation)
 select format('legion-alpha-alpha-%s-%s', i, r.role), 'alpha', 'ALPHA-' || ((i - 1) / 200 * 200 + 1), 'ALPHA-' || i, r.role, 1,
@@ -1032,7 +1021,6 @@ func measureSpreadSeed(t *testing.T) spreadSeed {
 	return seed
 }
 
-<<<<<<< ours
 func writeSpreadTable(t *testing.T, table *strings.Builder, seed spreadSeed) {
 	t.Helper()
 	fmt.Fprintf(table, "\nSecond seed: %d claims, %d live. Setting = random_page_cost %s; alone changes no planner setting. "+
@@ -1075,53 +1063,6 @@ func writeSpreadTable(t *testing.T, table *strings.Builder, seed spreadSeed) {
 // (changedStatement) has a cost bar against that base: at this head, StepAgentClaims must read
 // fewer shared blocks. EveryClaimOfProjectTx also has serial rows without a bar, because this
 // change leaves its text alone.
-||||||| base
-// The problem statements and each statement whose texts this change writes, main's and the new
-// one, measured on a test Postgres seeded with ten times production's claims: shared hits, shared
-// reads, rows read and heap rows fetched (pgplan's counters) and time a call, each in the plan
-// PostgreSQL chooses; and the time the claims_reads migration takes on that seed. No autovacuum
-// worker vacuums or analyzes a table of the seed or of a copy of it, so no copy's visibility map
-// or statistics move during the run (seededBeforeClaimsReads). main's statements
-// run on main's storage and indexes, a copy of the seeded database before the migration, with the
-// values the new statement was sent with (the leading ones a shorter text takes). A main statement
-// whose historical text contains a placeholder or has several alternatives is
-// sent through the current code in its historical form (mainCalls), and is
-// compared with the retained historical text. Changed pairs must send a text
-// different from their own retained historical alternatives. The test fails if
-// the new statement reads more blocks than the historical one, if a problem
-// statement does not read fewer, or if the migration takes 30 s or more. A statement whose
-// answer is every claim of the seed is held instead to main's hits and reads plus the pages the
-// migration adds to claims, measured on the seed: the stored column retired that the migration
-// adds widens each row, and such a read's cost is the whole table. That pair is also measured in
-// both plan forms with max_parallel_workers_per_gather = 0, local to each measurement's own
-// transaction, and only these serial counts are bounded. main's 2-worker plan counted 17,993 and
-// 18,000 blocks in two runs of the same code. Both the ordinary measurements, without a bound,
-// and the serial measurements have their own rows in the table.
-// A migration that leaves claims fewer pages than main's fails it too.
-=======
-// The problem statements and each statement whose texts this change writes, main's and the new
-// one, measured on a test Postgres seeded with ten times production's claims: shared hits, shared
-// reads, rows read and heap rows fetched (pgplan's counters) and time a call, each in the plan
-// PostgreSQL chooses; and the time the claims_reads migration takes on that seed. No autovacuum
-// worker vacuums or analyzes a table of the seed or of a copy of it, so no copy's visibility map
-// or statistics move during the run (seededBeforeClaimsReads). main's statements
-// run on main's storage and indexes, a copy of the seeded database before the migration, with the
-// values the new statement was sent with (the leading ones a shorter text takes). A main statement
-// whose historical text contains a placeholder or has several alternatives cannot be sent from
-// claims-statements-at-main.txt, and fails the run. Each main statement is compared with the
-// retained historical text. Changed pairs must send a text
-// different from their own retained historical alternatives. The test fails if
-// the new statement reads more blocks than the historical one, if a problem
-// statement does not read fewer, or if the migration takes 30 s or more. A statement whose
-// answer is every claim of the seed is held instead to main's hits and reads plus the pages the
-// migration adds to claims, measured on the seed: the stored column retired that the migration
-// adds widens each row, and such a read's cost is the whole table. That pair is also measured in
-// both plan forms with max_parallel_workers_per_gather = 0, local to each measurement's own
-// transaction, and only these serial counts are bounded. main's 2-worker plan counted 17,993 and
-// 18,000 blocks in two runs of the same code. Both the ordinary measurements, without a bound,
-// and the serial measurements have their own rows in the table.
-// A migration that leaves claims fewer pages than main's fails it too.
->>>>>>> theirs
 //
 // The base has every migration except claims_without_deduplication. The head applies that
 // migration under 30 s, then times BuildClaimIndexes separately, with no duration bound.
@@ -1181,23 +1122,8 @@ func TestClaimsStatementsAtTenTimesProduction(t *testing.T) {
 	for i := 1; i <= 5040; i++ {
 		members = append(members, "ALPHA-"+strconv.Itoa(i))
 	}
-<<<<<<< ours
 	// The standalone whole-project read sends EveryClaimOfProjectTx in its own transaction, as
 	// the boot and whole-state callers do.
-||||||| base
-	roots := []string{"ALPHA-1", "ALPHA-201", "ALPHA-401", "ALPHA-601", "ALPHA-801"}
-	token := claim.Token("legion-alpha-alpha-7-implementer")
-	sweepAt := time.Now()
-	// The statement of each Tx read that a standalone read runs in a read-only transaction of its
-	// own (EveryClaimOfProject, ClaimOfProject, IssueClaims, IssuesClaims) is sent through that
-	// standalone read: the call the boot, the supervisor and the Sandbox runtime make.
-=======
-	roots := []string{"ALPHA-1", "ALPHA-201", "ALPHA-401", "ALPHA-601", "ALPHA-801"}
-	token := claim.Token("legion-alpha-alpha-7-implementer")
-	// The statement of each Tx read that a standalone read runs in a read-only transaction of its
-	// own (EveryClaimOfProject, ClaimOfProject, IssueClaims, IssuesClaims) is sent through that
-	// standalone read: the call the boot, the supervisor and the Sandbox runtime make.
->>>>>>> theirs
 	calls := map[string]func() error{
 		"internal/record Postgres.SessionClaimsTree 1": tx(func(ctx context.Context, tx pgx.Tx) error {
 			// The session of the tree's last claim in its index's order, a retired child's:
@@ -1216,14 +1142,7 @@ func TestClaimsStatementsAtTenTimesProduction(t *testing.T) {
 			return err
 		}),
 		"internal/store readIdleView 2": tx(func(ctx context.Context, tx pgx.Tx) error {
-<<<<<<< ours
-			_, err := readIdleView(ctx, tx, "alpha", "ALPHA-7", nil)
-||||||| base
-		"internal/store readIdleView 1": tx(func(ctx context.Context, tx pgx.Tx) error {
-			_, err := readIdleView(ctx, tx, "alpha", "ALPHA-7", nil)
-=======
 			_, err := readIdleView(ctx, tx, "alpha", "ALPHA-7")
->>>>>>> theirs
 			return err
 		}),
 		"internal/record Postgres.RoleHolders 1": tx(func(ctx context.Context, tx pgx.Tx) error {
@@ -1238,150 +1157,8 @@ func TestClaimsStatementsAtTenTimesProduction(t *testing.T) {
 			_, err := records.StepAgentClaims(ctx, tx, "ALPHA-7")
 			return err
 		}),
-<<<<<<< ours
-||||||| base
-		"internal/record Postgres.ArchitectLaunches 1": tx(func(ctx context.Context, tx pgx.Tx) error {
-			_, err := records.ArchitectLaunches(ctx, tx, "alpha", roots)
-			return err
-		}),
-		"internal/record Postgres.ArchitectServed 1": tx(func(ctx context.Context, tx pgx.Tx) error {
-			_, _, err := records.ArchitectServed(ctx, tx, "alpha", "ALPHA-1")
-			return err
-		}),
-		"internal/record Postgres.HolderClaimsOfIssue 1": tx(func(ctx context.Context, tx pgx.Tx) error {
-			_, err := records.HolderClaimsOfIssue(ctx, tx, "alpha", "ALPHA", "ALPHA-7")
-			return err
-		}),
-		"internal/record Postgres.SessionOfTree 1": tx(func(ctx context.Context, tx pgx.Tx) error {
-			_, err := records.SessionOfTree(ctx, tx, "ALPHA-1", "ses-r115704")
-			return err
-		}),
-		"internal/store PodRecords.ClaimBySession 1": tx(func(ctx context.Context, tx pgx.Tx) error {
-			_, _, err := pods.ClaimBySession(ctx, tx, "ses-l2")
-			return err
-		}),
-		"internal/store PodRecords.ClaimInReleaseBySession 1": tx(func(ctx context.Context, tx pgx.Tx) error {
-			_, _, _, err := pods.ClaimInReleaseBySession(ctx, tx, "ses-l2")
-			return err
-		}),
-		"internal/store Store.ClaimOfProjectTx 1": func() error { _, _, err := nowStore.ClaimOfProject(ctx, "alpha", token); return err },
-		"internal/store Store.ClaimsPage 1":       func() error { _, _, err := nowStore.ClaimsPage(ctx, "alpha", "", ClaimsPageLimit); return err },
-		"internal/store Store.GrantClaim 1": func() error {
-			_, _, err := nowStore.GrantClaim(ctx, "alpha", "ALPHA-7", "ALPHA-1", "ses-l32")
-			return err
-		},
-		"internal/store Store.IdlePods 1":      func() error { _, err := nowStore.IdlePods(ctx, "alpha"); return err },
-		"internal/store Store.IssueClaimsTx 1": func() error { _, err := nowStore.IssueClaims(ctx, "alpha", "ALPHA-7"); return err },
-		"internal/store Store.IssuesClaimsTx 1": func() error {
-			_, err := nowStore.IssuesClaims(ctx, "alpha", []string{"ALPHA-7", "ALPHA-8"})
-			return err
-		},
-		"internal/store Store.MergedHeads 1": func() error {
-			_, err := nowStore.MergedHeads(ctx, "alpha", "ALPHA-7")
-			return err
-		},
-		"internal/store Store.ReleasedOwnersWithNoBackstop 1": func() error { _, err := nowStore.ReleasedOwnersWithNoBackstop(ctx, "alpha"); return err },
-		"internal/store Store.TreeLiveClaims 1":               func() error { _, err := nowStore.TreeLiveClaims(ctx, "alpha", "ALPHA-1"); return err },
-		"internal/store liveClaimsOf 1": tx(func(ctx context.Context, tx pgx.Tx) error {
-			_, err := liveClaimsOf(ctx, tx, "alpha")
-			return err
-		}),
-		"internal/store pendingTreeClaims 1": tx(func(ctx context.Context, tx pgx.Tx) error {
-			_, err := pendingTreeClaims(ctx, tx, "alpha", "ALPHA-1")
-			return err
-		}),
-		"internal/store upsertClaim 1": tx(func(ctx context.Context, tx pgx.Tx) error {
-			stored, err := ClaimTx(ctx, tx, token)
-			if err != nil {
-				return err
-			}
-			nowMeter.Reset()
-			stored.State = supervise.StateWorking
-			return upsertClaim(ctx, tx, stored)
-		}),
-		// The read of one issue's holds a decision of that issue's pod makes, on an issue whose
-		// hold stands (measuredSeedHolds).
-		"internal/store Store.PausePodHoldsSince 1": func() error {
-			_, err := nowStore.PausePodHoldsSince(ctx, "ALPHA", sweepAt.Add(-time.Hour), sweepAt, []string{"ALPHA-7"})
-			return err
-		},
-=======
-		"internal/record Postgres.ArchitectLaunches 1": tx(func(ctx context.Context, tx pgx.Tx) error {
-			_, err := records.ArchitectLaunches(ctx, tx, "alpha", roots)
-			return err
-		}),
-		"internal/record Postgres.ArchitectServed 1": tx(func(ctx context.Context, tx pgx.Tx) error {
-			_, _, err := records.ArchitectServed(ctx, tx, "alpha", "ALPHA-1")
-			return err
-		}),
-		"internal/record Postgres.HolderClaimsOfIssue 1": tx(func(ctx context.Context, tx pgx.Tx) error {
-			_, err := records.HolderClaimsOfIssue(ctx, tx, "alpha", "ALPHA", "ALPHA-7")
-			return err
-		}),
-		"internal/record Postgres.SessionOfTree 1": tx(func(ctx context.Context, tx pgx.Tx) error {
-			_, err := records.SessionOfTree(ctx, tx, "ALPHA-1", "ses-r115704")
-			return err
-		}),
-		"internal/store PodRecords.ClaimBySession 1": tx(func(ctx context.Context, tx pgx.Tx) error {
-			_, _, err := pods.ClaimBySession(ctx, tx, "ses-l2")
-			return err
-		}),
-		"internal/store Store.ClaimOfProjectTx 1": func() error { _, _, err := nowStore.ClaimOfProject(ctx, "alpha", token); return err },
-		"internal/store Store.ClaimsPage 1":       func() error { _, _, err := nowStore.ClaimsPage(ctx, "alpha", "", ClaimsPageLimit); return err },
-		"internal/store Store.GrantClaim 1": func() error {
-			_, _, err := nowStore.GrantClaim(ctx, "alpha", "ALPHA-7", "ALPHA-1", "ses-l32")
-			return err
-		},
-		"internal/store Store.IssueClaimsTx 1": func() error { _, err := nowStore.IssueClaims(ctx, "alpha", "ALPHA-7"); return err },
-		"internal/store Store.IssuesClaimsTx 1": func() error {
-			_, err := nowStore.IssuesClaims(ctx, "alpha", []string{"ALPHA-7", "ALPHA-8"})
-			return err
-		},
-		"internal/store Store.MergedHeads 1": func() error {
-			_, err := nowStore.MergedHeads(ctx, "alpha", "ALPHA-7")
-			return err
-		},
-		"internal/store Store.TreeLiveClaims 1": func() error { _, err := nowStore.TreeLiveClaims(ctx, "alpha", "ALPHA-1"); return err },
-		"internal/store liveClaimsOf 1": tx(func(ctx context.Context, tx pgx.Tx) error {
-			_, err := liveClaimsOf(ctx, tx, "alpha")
-			return err
-		}),
-		"internal/store pendingTreeClaims 1": tx(func(ctx context.Context, tx pgx.Tx) error {
-			_, err := pendingTreeClaims(ctx, tx, "alpha", "ALPHA-1")
-			return err
-		}),
-		"internal/store upsertClaim 1": tx(func(ctx context.Context, tx pgx.Tx) error {
-			stored, err := ClaimTx(ctx, tx, token)
-			if err != nil {
-				return err
-			}
-			nowMeter.Reset()
-			stored.State = supervise.StateWorking
-			return upsertClaim(ctx, tx, stored)
-		}),
->>>>>>> theirs
 	}
 	maps.Copy(calls, liveReadCalls(ctx, nowStore))
-<<<<<<< ours
-||||||| base
-	// mainArgs is the values main's statement takes where they are not the new statement's.
-	mainArgs := map[string][]any{
-		"internal/record Postgres.ProjectClaims 1": {"alpha"},
-	}
-	// mainCalls sends the historical form through current code where the
-	// fixture contains an unknown fragment.
-	mainCalls := map[string]func() error{
-		"internal/store Store.PausePodHoldsSince 1": func() error {
-			_, err := mainStore.PausePodHoldsSince(ctx, "ALPHA", sweepAt.Add(-time.Hour), sweepAt, nil)
-			return err
-		},
-	}
-=======
-	// mainArgs is the values main's statement takes where they are not the new statement's.
-	mainArgs := map[string][]any{
-		"internal/record Postgres.ProjectClaims 1": {"alpha"},
-	}
->>>>>>> theirs
 	atMain := readStatementTexts(t, "testdata/claims-statements-at-main.txt")
 	var rows []measuredRow
 	const everyClaimOfProject = "internal/store Store.EveryClaimOfProjectTx 1"
@@ -1424,30 +1201,9 @@ func TestClaimsStatementsAtTenTimesProduction(t *testing.T) {
 			continue
 		}
 		mainTexts := atMain[pair.main]
-<<<<<<< ours
 		if len(mainTexts) != 1 || unreadHistoricalSQL.MatchString(mainTexts[0]) {
 			t.Errorf("main's %s needs one readable text, got %q", pair.main, mainTexts)
-||||||| base
-		mainCall, throughCode := mainCalls[pair.now]
-		mainMeter.Reset()
-		switch {
-		case throughCode:
-			if err := mainCall(); err != nil {
-				t.Errorf("main's %s through the current code: %v", pair.main, err)
-				continue
-			}
-		case len(mainTexts) != 1:
-			t.Errorf("main's %s, the pair of %s, has %d texts, so it cannot be sent from claims-statements-at-main.txt, and mainCalls holds no call that sends it",
-				pair.main, pair.now, len(mainTexts))
-=======
-		mainMeter.Reset()
-		switch {
-		case len(mainTexts) != 1:
-			t.Errorf("main's %s, the pair of %s, has %d texts, so it cannot be sent from claims-statements-at-main.txt",
-				pair.main, pair.now, len(mainTexts))
->>>>>>> theirs
 			continue
-<<<<<<< ours
 		}
 		if parameters(mainTexts[0]) != len(statement.Args) {
 			t.Errorf("main's %s takes %d parameters, the head sent %d", pair.main, parameters(mainTexts[0]), len(statement.Args))
@@ -1459,15 +1215,6 @@ func TestClaimsStatementsAtTenTimesProduction(t *testing.T) {
 			return struct{}{}, err
 		}); err != nil {
 			t.Errorf("main's %s: %v", pair.main, err)
-||||||| base
-		case unreadHistoricalSQL.MatchString(mainTexts[0]):
-			t.Errorf("main's %s, the pair of %s, holds %s, a part the historical extraction could not read, so it cannot be sent from claims-statements-at-main.txt, and mainCalls holds no call that sends it",
-				pair.main, pair.now, unreadHistoricalSQL.FindString(mainTexts[0]))
-=======
-		case unreadHistoricalSQL.MatchString(mainTexts[0]):
-			t.Errorf("main's %s, the pair of %s, holds %s, a part the historical extraction could not read, so it cannot be sent from claims-statements-at-main.txt",
-				pair.main, pair.now, unreadHistoricalSQL.FindString(mainTexts[0]))
->>>>>>> theirs
 			continue
 		}
 		mainSent := mainMeter.Statements()

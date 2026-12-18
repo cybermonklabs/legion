@@ -134,7 +134,6 @@ func newRig(t *testing.T) *rig {
 	return rigOn(t, testpg.CloneStore(t, "legion_pause"), &testClock{at: pausedAt})
 }
 
-<<<<<<< ours
 func TestAProjectPauseTakesTheFactLockInTheFactsClass(t *testing.T) {
 	t.Parallel()
 	r := newRig(t)
@@ -149,15 +148,8 @@ func TestAProjectPauseTakesTheFactLockInTheFactsClass(t *testing.T) {
 	}
 }
 
-// rigOn is a daemon's pause service over st, built with cfg.
-func rigOn(t *testing.T, st *store.Store, clock *testClock, cfg config.Config) *rig {
-||||||| base
-// rigOn is a daemon's pause service over st, built with cfg.
-func rigOn(t *testing.T, st *store.Store, clock *testClock, cfg config.Config) *rig {
-=======
 // rigOn is a daemon's pause service over st.
 func rigOn(t *testing.T, st *store.Store, clock *testClock) *rig {
->>>>>>> theirs
 	t.Helper()
 	r := &rig{t: t, st: st, clock: clock, log: &testlog.Buffer{}}
 	r.effects = &fakeEffects{log: r.log}
