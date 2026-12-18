@@ -16,9 +16,9 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // silentConnection is a test publisher with no NATS behind it, standing for a connection that has
@@ -86,7 +86,7 @@ func (r *recordPastItsTimeout) TraceQueryStart(ctx context.Context, conn *pgx.Co
 // and how it ended is read from what it returns.
 func TestABatchThatFoundNATSLostEndsTheTurnAsNATSLostWhenItsRecordFails(t *testing.T) {
 	t.Parallel()
-	ctx := store.WithTransactionTracking(testwait.Context(t))
+	ctx := poolguard.WithTransactionTracking(testwait.Context(t))
 	database := storetest.Open(t)
 	broker := events.NewBroker()
 	seedIssue(t, database, "T-1", nil)
