@@ -362,7 +362,7 @@ func TestSearchAnswersWithinASecondWhileEmbedqueueIsThrottled(t *testing.T) {
 }
 
 // searchWhileEmbedqueueIsThrottled is the scene of the two rows above; lane says whether each
-// search's time on the machine's clock is held to a second (benchtime.Lane). Every run logs it.
+// search is timed and held to a second (benchtime.Lane).
 func searchWhileEmbedqueueIsThrottled(t *testing.T, lane benchtime.Lane) {
 	const title, spec = "Celestial navigation device maintenance", "Routine upkeep notes."
 	embedder := &fakeEmbedder{vectors: map[string][]float32{
@@ -431,16 +431,21 @@ func searchWhileEmbedqueueIsThrottled(t *testing.T, lane benchtime.Lane) {
 
 	for i := range 5 {
 		answered := make(chan *httptest.ResponseRecorder, 1)
-		requested := time.Now()
+		var requested time.Time
+		if lane == benchtime.OnTheClock {
+			requested = time.Now()
+		}
 		go func() { answered <- searchRequestOn(t, handler, "/api/v1/search", "q=wibbleflorp") }()
 		raw := testwait.Receive(t, fmt.Sprintf("live search request %d to answer while the background drain is held in its call of the model service", i), answered)
-		took := time.Since(requested)
 		if embedder.holding.Load() == 0 {
 			t.Fatalf("search request %d answered once the background drain's call was no longer held, which shows nothing", i)
 		}
-		t.Logf("search request %d answered %v after it was made, while the background drain was held", i, took.Round(time.Millisecond))
-		if lane == benchtime.OnTheClock && took > time.Second {
-			t.Errorf("search request %d took %v while embedqueue was throttled and its drain held, want within 1s: a live search never waits behind background work", i, took.Round(time.Millisecond))
+		if lane == benchtime.OnTheClock {
+			took := time.Since(requested)
+			t.Logf("search request %d answered %v after it was made, while the background drain was held", i, took.Round(time.Millisecond))
+			if took > time.Second {
+				t.Errorf("search request %d took %v while embedqueue was throttled and its drain held, want within 1s: a live search never waits behind background work", i, took.Round(time.Millisecond))
+			}
 		}
 		if raw.Code != http.StatusOK {
 			t.Fatalf("search request %d: status=%d body=%s", i, raw.Code, raw.Body.String())
@@ -1656,7 +1661,7 @@ func TestAProjectScopedSearchBehindALockedProgressRowAnswersInsideItsLockBound(t
 }
 
 // scopedSearchBehindALockedProgressRow is the scene of the two rows above; lane says whether the
-// search's time on the machine's clock is held to 5 s (benchtime.Lane). Every run logs it.
+// search is timed and held to 5 s (benchtime.Lane).
 func scopedSearchBehindALockedProgressRow(t *testing.T, lane benchtime.Lane) {
 	const project = "LCKD"
 	records := &logtest.Recorder{}
@@ -1677,13 +1682,18 @@ func scopedSearchBehindALockedProgressRow(t *testing.T, lane benchtime.Lane) {
 	requireNoKeywordHit(t, handler, "q=wibbleflorp&project="+project)
 	// The scoped search's reads are the records from here on, not the keyword search's before it.
 	before := len(records.Records())
-	searched := time.Now()
+	var searched time.Time
+	if lane == benchtime.OnTheClock {
+		searched = time.Now()
+	}
 	response := searchResponse(t, handler, "q=wibbleflorp&project="+project)
-	took := time.Since(searched)
-	t.Logf("the scoped search behind the lock on the fill's progress row answered in %v", took.Round(time.Millisecond))
-	if lane == benchtime.OnTheClock && took > 5*time.Second {
-		t.Errorf("the scoped search behind an ACCESS EXCLUSIVE lock on the fill's progress row took %v, want within 5s",
-			took.Round(time.Millisecond))
+	if lane == benchtime.OnTheClock {
+		took := time.Since(searched)
+		t.Logf("the scoped search behind the lock on the fill's progress row answered in %v", took.Round(time.Millisecond))
+		if took > 5*time.Second {
+			t.Errorf("the scoped search behind an ACCESS EXCLUSIVE lock on the fill's progress row took %v, want within 5s",
+				took.Round(time.Millisecond))
+		}
 	}
 	var ended []string
 	for _, record := range records.Records()[before:] {

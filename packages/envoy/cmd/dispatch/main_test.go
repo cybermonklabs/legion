@@ -3571,27 +3571,31 @@ func slowKeywordFillCursorTable(t *testing.T, database *store.Store) {
 
 // requireTheServerEndsTheRead reads table alone at bounds, as searchFillTableRows reads each table,
 // on a store of the database's own that traces the read (readBounds), and fails the test unless
-// Postgres itself ends the read. On every run (benchtime.EveryRun) the client's deadline is on a
-// fake clock the row never moves, so nothing but the server or the shared wait's end
-// (testwait.Context) can end the read here; two facts say that the server's bound comes first
-// wherever the client's deadline runs. The setting of that timeout (lock_timeout,
-// statement_timeout) the read runs under, read in the read's own session as the read begins, is
-// set and shorter than bounds' client deadline. And the read ends with an error of the SQLSTATE
-// code whose message cancels the statement due to that timeout (lock timeout, statement timeout):
-// a cancel from the client is one Postgres reports as due to user request, or the context's own
-// error, and fails it. On the clock (benchtime.OnTheClock) the client's deadline is the real
-// clock a deployment arms (clock.Real), and the read is held to ending before that deadline on
-// the machine's clock as well. Every run logs how long the read took.
+// Postgres itself ends the read. On every run (benchtime.EveryRun) the read is not timed and the
+// client's deadline is on a fake clock the row never moves, so nothing but the server or the
+// shared wait's end (testwait.Context) can end the read here; two facts say that the server's
+// bound comes first wherever the client's deadline runs. The setting of that timeout
+// (lock_timeout, statement_timeout) the read runs under, read in the read's own session as the
+// read begins, is set and shorter than bounds' client deadline. And the read ends with an error of
+// the SQLSTATE code whose message cancels the statement due to that timeout (lock timeout,
+// statement timeout): a cancel from the client is one Postgres reports as due to user request, or
+// the context's own error, and fails it. On the clock (benchtime.OnTheClock) the client's deadline
+// is the real clock a deployment arms (clock.Real), and the read is timed and held to ending
+// before that deadline.
 func requireTheServerEndsTheRead(t *testing.T, lane benchtime.Lane, database *store.Store, table, code, timeout string, bounds searchFillReadBounds) {
 	t.Helper()
 	traced := &readBounds{read: "select exists(select 1 from public." + table + ")", setting: strings.ReplaceAll(timeout, " ", "_")}
-	var deadline bootClock = clocktest.New(time.Now())
+	var deadline bootClock = clocktest.New(time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC))
+	var started time.Time
 	if lane == benchtime.OnTheClock {
 		deadline = clock.Real()
+		started = time.Now()
 	}
-	started := time.Now()
 	_, err := searchFillTableHoldsRow(testwait.Context(t), storetest.TracedStore(t, database, traced).Pool, deadline, table, bounds)
-	took := time.Since(started)
+	var took time.Duration
+	if lane == benchtime.OnTheClock {
+		took = time.Since(started)
+	}
 	switch {
 	case !traced.seen:
 		t.Errorf("the read of %s never sent %q; want the read searchFillTableHoldsRow sends", table, traced.read)
@@ -3605,9 +3609,11 @@ func requireTheServerEndsTheRead(t *testing.T, lane benchtime.Lane, database *st
 	if !errors.As(err, &pgErr) || pgErr.Code != code || !strings.Contains(pgErr.Message, "due to "+timeout) {
 		t.Errorf("the read of %s ended with %v; want Postgres's own error %s, canceling the statement due to %s", table, err, code, timeout)
 	}
-	t.Logf("the read of %s ended after %v under a %s of %q", table, took.Round(time.Millisecond), traced.setting, traced.value)
-	if lane == benchtime.OnTheClock && took >= bounds.client {
-		t.Errorf("the read of %s took %v; want less than the client's deadline, %v", table, took.Round(time.Millisecond), bounds.client)
+	if lane == benchtime.OnTheClock {
+		t.Logf("the read of %s ended after %v under a %s of %q", table, took.Round(time.Millisecond), traced.setting, traced.value)
+		if took >= bounds.client {
+			t.Errorf("the read of %s took %v; want less than the client's deadline, %v", table, took.Round(time.Millisecond), bounds.client)
+		}
 	}
 }
 

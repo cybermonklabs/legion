@@ -8,11 +8,8 @@
 // # One corpus, two tests
 //
 // A database storetest.Open hands back lives as long as the test it was opened for, and these
-// are two tests, so the second could not read the first's. The corpus is therefore built once in
-// each run of the test binary, by whichever of the two runs first, and both sets of readings are
-// taken over it in that run; the other test reads its own out of what that run left here. Within
-// one run of the binary, every number either test prints is a reading taken against the one
-// corpus, minutes apart at most.
+// are two tests, so the second could not read the first's. Within one process of the test binary
+// they reuse the first set of readings taken whole over one corpus (speedCorpusReadings).
 //
 // # What these numbers are, and what they are not
 //
@@ -329,8 +326,7 @@ func TestAdvancesListingSpeed(t *testing.T) {
 // whatever the store holds is held by no bound.
 //
 // Buffer accesses are hit and read shared blocks. A statement that spills a hash or a sort to
-// temporary files reads and writes local blocks no count here reads; the timing lane's times take
-// those in (TestPrioritiesReadTimeOnTheClock), and no count holds them.
+// temporary files reads and writes temporary blocks, which no count here reads.
 func TestPrioritiesReadSpeed(t *testing.T) {
 	// Not parallel: it counts allocations with testing.AllocsPerRun, which counts every goroutine of
 	// the process, and reads the memo measuredSpeedReadings, which speedCorpusReadings writes with no
