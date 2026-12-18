@@ -118,6 +118,18 @@ func TestAReviewRoleBeforeTheImplementerLaunchesWithNoPullRequest(t *testing.T) 
 			if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 				if tc.after {
 					task := storedTaskID(t, tx, records, key, 1, "default")
+					// The implementer's step passed at the pull request's head: a run that takes task
+					// attestations records that pass on the way to the critic's step
+					// (record.Store.PassStep), as the daemon's pass of the step does.
+					stored, err := records.Plan(ctx, tx, key, 1)
+					if err != nil {
+						return err
+					}
+					if stored.TaskAttestations {
+						if err := records.PassStep(ctx, tx, key, 1, "default", head, true); err != nil {
+							return err
+						}
+					}
 					if err := records.MoveTask(ctx, tx, task, record.TaskPlace{Kind: record.PlaceStep, Position: position}, record.TaskRunning); err != nil {
 						return err
 					}
