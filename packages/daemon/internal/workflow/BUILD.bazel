@@ -154,6 +154,7 @@ go_test(
         "after_starts_tx_test.go",
         "agent_wait_held_start_test.go",
         "agent_wait_load_test.go",
+        "agent_wait_no_hand_off_test.go",
         "agent_wait_stale_mark_test.go",
         "agent_wait_test.go",
         "any_order_test.go",
