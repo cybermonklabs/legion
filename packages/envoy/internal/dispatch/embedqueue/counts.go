@@ -30,7 +30,7 @@ import (
 // nothing yet and records that it ended; and the loop that runs them (RunCounts).
 //
 // The fold, the recount and the fill each take one advisory lock inside their own transaction
-// (countsLock), as api/issue_rank.go's lockProjectRankAllocation takes its lock, never a session
+// (countsLock), as boardrank.Lock takes a project's board rank lock, never a session
 // lock on a pooled connection, so the lock ends with the transaction. So no fold and no recount
 // run at once, in this process or in another one during a roll, and a fold never adds to a base
 // row that a recount is replacing.

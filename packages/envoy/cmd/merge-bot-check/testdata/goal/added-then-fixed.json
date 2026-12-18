@@ -99,7 +99,7 @@
         ],
         "failed_targets": {
           "31": {
-            "version": 1,
+            "version": 2,
             "complete": true,
             "global_names": [],
             "global_suffixes": [],

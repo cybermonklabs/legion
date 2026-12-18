@@ -1262,30 +1262,29 @@ func (m *sessionDelivery) grantKnown() (holds, known bool) {
 // with no call: a registration of a listener that relays sessions keeps the yes fresh. Otherwise it
 // asks the server with one bounded consumer list (bus.SessionConsumers.ProbeConsumerCalls).
 // A refusal starts an episode as any consumer call's does, so Dispatch's listener is refused
-// that list once per episode, and an answer counts as a call that succeeded. A
-// read that did not answer is no, and the caller's next pass asks again. Callers hold
-// grantProbeMu from entry, so those that ask together take the one probe's answer. A delivery with
-// no consumer connection manages no session consumer, and answers no.
-func (m *sessionDelivery) holdsConsumerGrant(ctx context.Context) bool {
+// that list once per episode, and an answer counts as a call that succeeded. A read that did not
+// answer is no answer: its error is returned, which the takeover pass's caller logs, and a loss of
+// the connection among them is waited for with the role's guard let go and the records read again
+// (handOverTakenRole). Callers hold grantProbeMu from entry, so those that ask together take one
+// answer. A delivery with no consumer connection manages no session consumer, and answers no.
+func (m *sessionDelivery) holdsConsumerGrant(ctx context.Context) (bool, error) {
 	if m == nil || m.consumers == nil {
-		return false
+		return false, nil
 	}
 	m.grantProbeMu.Lock()
 	defer m.grantProbeMu.Unlock()
 	if holds, known := m.grantKnown(); known {
-		return holds
+		return holds, nil
 	}
 	err := m.consumers.ProbeConsumerCalls(ctx)
 	switch {
 	case err == nil:
 		m.granted()
-		return true
+		return true, nil
 	case m.grantRefusal("list session consumers, to learn whether a takeover pass may run and whether the durable may hold and read a message for a session's consumer", "", err):
-		return false
+		return false, nil
 	}
-	m.logger.LogEvent(slog.LevelDebug, "the session consumers' grant could not be read; no takeover pass runs until it can, and the durable holds and reads messages for sessions' consumers as before",
-		slog.String("error", err.Error()))
-	return false
+	return false, fmt.Errorf("read the session consumers' grant: %w", err)
 }
 
 // refollow sets the filter of sessionID's consumer to its stored interest topics after a change

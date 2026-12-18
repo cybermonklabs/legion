@@ -216,7 +216,10 @@ func newCrashRigAs(t *testing.T, listenerURL, sessionsURL string, options ...cra
 	t.Cleanup(func() { relays.stop(rig.ctx) })
 	relays.clock = newRelayBounds()
 	relays.setOwned(true)
-	roleLane, _, err := bus.ConnectRoleLane([]string{listenerURL}, cfg.machineID, coreNATSDeliveryHandler(*cfg))
+	// Its client holds its own bounds to the give-up (heldClient), as the rig's other clients do:
+	// the lane's open waits for its subscription's flush, which an unheld client bounds by 10 s on
+	// the machine's clock.
+	roleLane, _, err := bus.ConnectRoleLane([]string{listenerURL}, cfg.machineID, coreNATSDeliveryHandler(*cfg), heldClient(t)...)
 	if err != nil {
 		t.Fatalf("open the role lane: %v", err)
 	}
