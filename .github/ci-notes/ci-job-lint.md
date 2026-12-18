@@ -34,16 +34,21 @@ So Bazel runs it alone, after the leg's other tests.
 
 ## The sleep rule of the Go tests
 
-`packages/envoy/internal/lint/testsleep` holds the rule that a Go test takes no new real-clock sleep: a call of `time.Sleep` or envoy's `testwait.Pause`, either one taken as a value, or a statement that only receives from `time.After` or `time.Tick`, outside a function literal passed to `synctest.Test` or `testwait.Bubble`.
-It reads every `_test.go` file of the four modules of `go.work` (`packages/daemon`, `packages/envoy`, `packages/envoy/infra`, `tools`) and the Dispatch server's test helper files, each by its syntax alone, whatever its build constraint, so it compiles nothing and needs no tag set.
+`packages/envoy/internal/lint/testsleep` holds the rule that a Go test takes no new real-clock sleep: a call of `time.Sleep` or envoy's `testwait.Pause`, either one taken as a value, or a statement that only receives from `time.After` or `time.Tick` (an expression statement, or an assignment or declaration of blanks alone), outside a function literal passed to `synctest.Test` or `testwait.Bubble`.
+It reads every `_test.go` file of the modules of `go.work` (`packages/daemon`, `packages/envoy`, `packages/envoy/infra`, `tools`, and the root module once `go.work` names it) and the Dispatch server's test helper files (under `packages/envoy/internal/dispatch`, `packages/envoy/cmd/dispatch` and `dispatch`), each by its syntax alone, whatever its build constraint, so it compiles nothing and needs no tag set.
 It is no analyzer of `cmd/code-rules`: a typed vet of the four modules took 448 s from an empty build cache on four cores, and the same matcher over the same files' syntax reported the same 859 sleeps at the same lines.
 
 `//.github/scripts:check_test_sleeps`, a test-arm64 target, runs `.github/scripts/check-test-sleeps.sh` through `with-legion-base.sh`, with the `sleeplist` command Bazel built.
+It fails naming the module when `go.work` drops one of the four modules the rule was widened to, or when a module root of `go.work` gave the rule no test file to read or is missing from the target's data.
 A sleep that stays is a line of `packages/envoy/internal/lint/testsleep/sleeps.txt`, `<path> <count> <category> <reason>`; a finding is a line `<file>:<line>[:<column>]: testsleep: <detail>`.
 The target refuses each sleep past its file's allowance, each allowance above the file's sleeps (a change that converts a sleep lowers or deletes its line), and, against the list at `LEGION_BASE_SHA`, a file the base does not list or an allowance above the base's.
+A file that git reports renamed between the base and `HEAD` (`git diff -M`) is judged against the base's lines of its old path, so a move that renames its files' lines in `sleeps.txt` and `seed.txt` passes, and a file that only takes a listed file's name elsewhere is a new file.
+The rule follows the structural moves of `tools/moves/registry` (`tools/moves/README.md`): a line keyed by a file's old path counts for the paths a map moved it to, until a change writes the new path into the list, and a test file a map splits counts its sleeps at the destinations the map names.
+So a map's pull request, which holds only the map and the trees `legion-carry apply` makes, needs no edit to the list or the rule: the rule's modules come from `go.work`, its server tree includes `dispatch` from the start, a helper package goes where a map moves its directory, and the target's data are the whole tree.
 The categories are `outside-process-or-server` and `timing-as-subject`, the two reasons a sleep may stay for, and two that end: `convertible`, a sleep that waits on something the test can wait for instead, whose reason begins with the issue that carries its conversion (`<carrier>: <what it waits on>: <what to wait for>`) and which leaves only as that sleep is converted, and `pending`, a sleep whose reason is not yet written.
 A `pending` or `convertible` line is allowed only for a file of `seed.txt`, the census at the widening, at most its count there; against the base, a file's `pending` count never rises, a `convertible` sleep comes only from a `pending` one, and a `convertible` sleep leaves only as it is converted, never to a reason.
-With the no-base fact `CI_COMPARISON_KIND=none` the target judges the list against the seed alone, which proves no shrink-only result; it exits 2 for an unreadable base list or seed.
+The list's first expansion, against a base that holds #6934's list and no seed, also bounds the seed by the census of the base's tree: each file `seed.txt` names holds sleeps at the base, at least as many as its seed count.
+With the no-base fact `CI_COMPARISON_KIND=none` the target judges the list against the seed alone, which proves no shrink-only result; it exits 2 for a base that holds no list, a base that holds #6934's list and a seed, and an unreadable base list, seed, file or rename.
 
 ## Why every buildx step skips the builder's teardown
 

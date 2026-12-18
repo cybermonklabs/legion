@@ -53,16 +53,16 @@ type Line struct {
 // ParseList reads a list in sleeps.txt's form: a line "<path> <count> <category> <reason>" for
 // each file and category, sorted by path and then by category, each pair once; a line that starts
 // with # is a comment, and an empty line is skipped. The path is a clean slash-separated path of a
-// .go file of one of Modules, relative to the repository root, below no testdata directory; the
-// count is 1 or more, written in decimal; the category is OutsideProcess, TimingSubject,
-// Convertible or Pending. A Pending line ends at its category. Every other line has a reason of at
-// least 8 words. An OutsideProcess reason in packages/daemon is "<what it waits on>: <why>", at
-// most 6 words before the colon and at least 8 after it; a Convertible reason is
-// "<carrier>: <what it waits on>: <what to wait for>", where the carrier is the key of the issue
-// that carries the conversion (INFRA-7828), and the rest is in the same form. The file's allowance
-// is the sum of its lines' counts. The
-// error names the first line it cannot read, by its number.
-func ParseList(text string) ([]Line, error) {
+// .go file of one of the scope's modules, relative to the repository root, below no testdata
+// directory; the count is 1 or more, written in decimal; the category is OutsideProcess,
+// TimingSubject, Convertible or Pending. A Pending line ends at its category. Every other line has
+// a reason of at least 8 words. An OutsideProcess reason in packages/daemon is
+// "<what it waits on>: <why>", at most 6 words before the colon and at least 8 after it; a
+// Convertible reason is "<carrier>: <what it waits on>: <what to wait for>", where the carrier is
+// the key of the issue that carries the conversion (INFRA-7828), and the rest is in the same form.
+// The file's allowance is the sum of its lines' counts. The error names the first line it cannot
+// read, by its number.
+func (s Scope) ParseList(text string) ([]Line, error) {
 	var list []Line
 	for index, raw := range strings.Split(text, "\n") {
 		if raw == "" || strings.HasPrefix(raw, "#") {
@@ -82,10 +82,10 @@ func ParseList(text string) ([]Line, error) {
 			return nil, fmt.Errorf("line %d: %q is no count of 1 or more, written in decimal", number, fields[1])
 		}
 		line.Count = count
-		if err := inScope(line.Path); err != nil {
+		if err := s.inScope(line.Path); err != nil {
 			return nil, fmt.Errorf("line %d: %w", number, err)
 		}
-		if err := line.reasonHolds(); err != nil {
+		if err := line.reasonHolds(s.moduleOf(line.Path) == "packages/daemon"); err != nil {
 			return nil, fmt.Errorf("line %d: %s: %w", number, line.Path, err)
 		}
 		if len(list) > 0 {
@@ -99,18 +99,18 @@ func ParseList(text string) ([]Line, error) {
 	return list, nil
 }
 
-// inScope is nil when file is a clean path of a .go file of one of Modules, below no testdata
-// directory.
-func inScope(file string) error {
-	if path.Clean(file) != file || !strings.HasSuffix(file, ".go") || moduleOf(file) == "" || slices.Contains(strings.Split(file, "/"), "testdata") {
-		return fmt.Errorf("%s is no clean path of a .go file of %s, relative to the repository root, below no testdata directory", file, strings.Join(slices.Sorted(maps.Values(Modules)), ", "))
+// inScope is nil when file is a clean path of a .go file of one of the scope's modules, below no
+// testdata directory.
+func (s Scope) inScope(file string) error {
+	if path.Clean(file) != file || !strings.HasSuffix(file, ".go") || s.moduleOf(file) == "" || slices.Contains(strings.Split(file, "/"), "testdata") {
+		return fmt.Errorf("%s is no clean path of a .go file of %s, relative to the repository root, below no testdata directory", file, strings.Join(slices.Sorted(maps.Keys(s.modules)), ", "))
 	}
 	return nil
 }
 
-// reasonHolds is nil when the line's reason has the form its category and its module ask.
-func (line Line) reasonHolds() error {
-	daemon := moduleOf(line.Path) == "packages/daemon"
+// reasonHolds is nil when the line's reason has the form its category asks, and in
+// packages/daemon (daemon) the form its module asks.
+func (line Line) reasonHolds(daemon bool) error {
 	switch line.Category {
 	case Pending:
 		if line.Reason != "" {
@@ -159,7 +159,7 @@ type Seed map[string]struct{ Count, Number int }
 // ParseSeed reads a seed in seed.txt's form: a line "<path> <count>" for each file, sorted by path,
 // each path once, as ParseList reads a path and a count; a line that starts with # is a comment,
 // and an empty line is skipped.
-func ParseSeed(text string) (Seed, error) {
+func (s Scope) ParseSeed(text string) (Seed, error) {
 	seed := Seed{}
 	previous := ""
 	for index, raw := range strings.Split(text, "\n") {
@@ -171,7 +171,7 @@ func ParseSeed(text string) (Seed, error) {
 		if !ok || err != nil || count < 1 || strconv.Itoa(count) != written {
 			return nil, fmt.Errorf(`line %d: %q is no "<path> <count>" line, a path, one space and a count of 1 or more`, index+1, raw)
 		}
-		if err := inScope(file); err != nil {
+		if err := s.inScope(file); err != nil {
 			return nil, fmt.Errorf("line %d: %w", index+1, err)
 		}
 		if file <= previous {
@@ -186,7 +186,7 @@ func ParseSeed(text string) (Seed, error) {
 // parseInherited reads the list of #6934's analyzer: a line "<path> <count>" for each file, its
 // path relative to packages/envoy, as ParseSeed reads one. It answers each file by its path
 // relative to the repository root.
-func parseInherited(text string) (map[string]int, error) {
+func (s Scope) parseInherited(text string) (map[string]int, error) {
 	var lines []string
 	for _, raw := range strings.Split(text, "\n") {
 		if raw != "" && !strings.HasPrefix(raw, "#") {
@@ -194,7 +194,7 @@ func parseInherited(text string) (map[string]int, error) {
 		}
 		lines = append(lines, raw)
 	}
-	seed, err := ParseSeed(strings.Join(lines, "\n"))
+	seed, err := s.ParseSeed(strings.Join(lines, "\n"))
 	if err != nil {
 		return nil, err
 	}
@@ -231,28 +231,42 @@ func tallied(list []Line) tally {
 // remedy is what a refused sleep is asked to do instead.
 const remedy = "wait for the fact the test needs (testwait.Until, Receive), advance a fake clock (clocktest.Fake) or run the test in a synctest bubble; a sleep that stays needs a line of sleeps.txt with its reason, which only a file of the seed may get"
 
-// Check judges the tree against the list at the head: each real-clock sleep of census past its
-// file's allowance (each sleep of a file the list does not name), each file whose allowance is
-// above its sleeps, which lowers its lines, and each Pending or Convertible line that seed, the
-// seed at the head (nil for none), does not allow. Each finding is one line that names the file and
-// the line: "<file>:<line>[:<column>]: testsleep: <detail>".
-func Check(census map[string][]Sleep, list []Line, seed Seed) []string {
+// Check judges the tree against the list at the head, a file and the paths the moves carried it to
+// as one (groups): each real-clock sleep of census past its file's allowance (each sleep of a file
+// the list does not name), each file whose allowance is above its sleeps, which lowers its lines,
+// and each Pending or Convertible line that seed, the seed at the head (nil for none), does not
+// allow. Each finding is one line that names the file and the line:
+// "<file>:<line>[:<column>]: testsleep: <detail>".
+func Check(census map[string][]Sleep, list []Line, seed Seed, groups *Groups) []string {
 	var findings []string
 	t := tallied(list)
+	groups.follow(t.total)
+	allowed := groups.sum(t.total)
+	named, first := groups.named(t.first)
+	held := map[string]int{}
+	for file, found := range census {
+		held[groups.Find(file)] += len(found)
+	}
+	seen := map[string]int{}
 	for _, file := range slices.Sorted(maps.Keys(census)) {
-		found, allowed := census[file], t.total[file]
-		for index := allowed; index < len(found); index++ {
-			each := found[index]
-			if allowed == 0 {
+		group := groups.Find(file)
+		for _, each := range census[file] {
+			seen[group]++
+			index := seen[group]
+			switch {
+			case index <= allowed[group]:
+			case allowed[group] == 0:
 				findings = append(findings, fmt.Sprintf("%s:%d:%d: testsleep: a real-clock sleep (%s), and %s does not list the file: %s", file, each.Line, each.Column, each.Form, ListPath, remedy))
-				continue
+			case named[group] == file && held[group] == len(census[file]):
+				findings = append(findings, fmt.Sprintf("%s:%d:%d: testsleep: real-clock sleep %d of the file's %d (%s), and %s allows it %d: %s", file, each.Line, each.Column, index, held[group], each.Form, ListPath, allowed[group], remedy))
+			default:
+				findings = append(findings, fmt.Sprintf("%s:%d:%d: testsleep: real-clock sleep %d of the %d that %s holds where the moves put it (%s), and %s allows it %d: %s", file, each.Line, each.Column, index, held[group], named[group], each.Form, ListPath, allowed[group], remedy))
 			}
-			findings = append(findings, fmt.Sprintf("%s:%d:%d: testsleep: real-clock sleep %d of the file's %d (%s), and %s allows it %d: %s", file, each.Line, each.Column, index+1, len(found), each.Form, ListPath, allowed, remedy))
 		}
 	}
-	for _, file := range slices.Sorted(maps.Keys(t.total)) {
-		if held := len(census[file]); held < t.total[file] {
-			findings = append(findings, fmt.Sprintf("%s:%d: testsleep: the list allows %s %d real-clock sleeps and it holds %d: lower its lines to %d, or delete them at 0", ListPath, t.first[file], file, t.total[file], held, held))
+	for _, group := range slices.Sorted(maps.Keys(named)) {
+		if allowed[group] > held[group] {
+			findings = append(findings, fmt.Sprintf("%s:%d: testsleep: the list allows %s %d real-clock sleeps and it holds %d: lower its lines to %d, or delete them at 0", ListPath, first[group], named[group], allowed[group], held[group], held[group]))
 		}
 	}
 	for _, line := range list {
@@ -266,89 +280,155 @@ func Check(census map[string][]Sleep, list []Line, seed Seed) []string {
 	return findings
 }
 
-// Base is the list and the seed at the change's base, each as its text, or absent.
+// Base is the list and the seed at the change's base, each as its text, or absent; the census of
+// the base's tree, which judges the list's first expansion; and the renames between the base and
+// the head.
 type Base struct {
 	// Commit names the base in findings.
 	Commit           string
 	List, Seed       string
 	HasList, HasSeed bool
+	// Census is each file's count of real-clock sleeps in the base's tree (Census over it), by its
+	// path relative to the repository root; nil where the run did not read it.
+	Census map[string]int
+	// Renames maps each file git renamed between the base and the head (ParseRenames), by its path
+	// at the base, to its path at the head.
+	Renames map[string]string
 }
 
-// Compare judges the list and the seed at the head against base. Where the base holds a list of
-// this form, each file's allowance is at most the base's, and a file the base's list does not name
-// has none; its Pending count is at most the base's; what its Pending count gave up may move to
-// Convertible or to a reason, and nothing else does, so a Convertible sleep leaves the list only as
-// it is converted, and no reasoned sleep becomes a temporary one. Where the base holds a seed, the
-// head's seed adds no file and raises no count. Where the base holds #6934's list or none (the
-// list's first expansion), each file's allowance is at most its count in #6934's list or else in
-// seed, the seed at the head. A base list or seed that cannot be read is an error, which says why.
-func Compare(list []Line, seed Seed, base Base) ([]string, error) {
+// Compare judges the list and the seed at the head against base, which holds a list: one of this
+// form, or #6934's. A file and the paths it stands for are one (groups): a base's path and the path
+// git reports it renamed to (base.Renames), and a path a line names and the paths the moves of
+// tools/moves/registry carried it to, so a file's lines follow it across a move, and a file that
+// only takes a listed file's name elsewhere is a new file. Against a list of this form, each file's
+// allowance is at most the base's, and a file the base's list does not name has none; its Pending
+// count is at most the base's; what its Pending count gave up may move to Convertible or to a
+// reason, and nothing else does, so a Convertible sleep leaves the list only as it is converted,
+// and no reasoned sleep becomes a temporary one; and where the base holds a seed, the head's seed
+// adds no file and raises no count. Against #6934's list (the list's first expansion), each file's
+// allowance is at most its count in #6934's list or else in seed, the seed at the head, and the
+// seed is bound by the census of the base's tree: it names only files that hold sleeps there, each
+// at most at its count there, so the proposed seed is no authority of its own. A base with no list,
+// a base that holds #6934's list and a seed, a first expansion whose base census the run did not
+// read, and a base list or seed that cannot be read are errors, which say why.
+func Compare(list []Line, seed Seed, base Base, groups *Groups) ([]string, error) {
+	if !base.HasList {
+		return nil, fmt.Errorf("the base %s holds no %s: a base holds the list, and the seed alone is judged only by a run with no base (CI_COMPARISON_KIND=none)", base.Commit, ListPath)
+	}
+	for from, to := range base.Renames {
+		groups.Join(from, to)
+	}
 	var findings []string
 	head := tallied(list)
-	switch {
-	case !base.HasList:
-		findings = firstExpansion(head, map[string]int{}, seed, base.Commit)
-	default:
-		baseList, err := ParseList(base.List)
-		if err != nil {
-			inherited, inheritedErr := parseInherited(base.List)
-			if inheritedErr != nil {
-				return nil, fmt.Errorf("%s at the base %s is neither this list (%v) nor #6934's (%v)", ListPath, base.Commit, err, inheritedErr)
-			}
-			findings = firstExpansion(head, inherited, seed, base.Commit)
-			break
+	baseList, err := groups.scope.ParseList(base.List)
+	if err != nil {
+		inherited, inheritedErr := groups.scope.parseInherited(base.List)
+		switch {
+		case inheritedErr != nil:
+			return nil, fmt.Errorf("%s at the base %s is neither this list (%v) nor #6934's (%v)", ListPath, base.Commit, err, inheritedErr)
+		case base.HasSeed:
+			return nil, fmt.Errorf("%s at the base %s is #6934's, and the base holds %s, which comes only with this list's form", ListPath, base.Commit, SeedPath)
+		case base.Census == nil:
+			return nil, fmt.Errorf("%s at the base %s is #6934's, and the first expansion is judged against the census of the base's tree, which this run did not read", ListPath, base.Commit)
 		}
+		findings = append(firstExpansion(head, inherited, seed, base.Commit, groups), seedOverCensus(seed, base.Census, base.Commit, groups)...)
+	} else {
 		was := tallied(baseList)
-		for _, file := range slices.Sorted(maps.Keys(head.total)) {
-			at := fmt.Sprintf("%s:%d: testsleep: %s", ListPath, head.first[file], file)
+		groups.follow(head.total, was.total)
+		headTotal, headPending, headConvertible := groups.sum(head.total), groups.sum(head.pending), groups.sum(head.convertible)
+		wasTotal, wasPending, wasConvertible := groups.sum(was.total), groups.sum(was.pending), groups.sum(was.convertible)
+		named, first := groups.named(head.first)
+		for _, group := range byName(named) {
+			at := fmt.Sprintf("%s:%d: testsleep: %s", ListPath, first[group], named[group])
 			switch {
-			case was.total[file] == 0:
+			case wasTotal[group] == 0:
 				findings = append(findings, fmt.Sprintf("%s is not on the list at the base %s, and a file joins the list only with the seed: the list only gets shorter", at, base.Commit))
-			case head.total[file] > was.total[file]:
-				findings = append(findings, fmt.Sprintf("%s is allowed %d real-clock sleeps, and the list at the base %s allows it %d: the list only gets shorter", at, head.total[file], base.Commit, was.total[file]))
+			case headTotal[group] > wasTotal[group]:
+				findings = append(findings, fmt.Sprintf("%s is allowed %d real-clock sleeps, and the list at the base %s allows it %d: the list only gets shorter", at, headTotal[group], base.Commit, wasTotal[group]))
 			}
-			gaveUp := was.pending[file] - head.pending[file]
+			gaveUp := wasPending[group] - headPending[group]
 			if gaveUp < 0 {
-				findings = append(findings, fmt.Sprintf("%s has %d %s sleeps, and the list at the base %s gives it %d: no change adds a %s sleep", at, head.pending[file], Pending, base.Commit, was.pending[file], Pending))
+				findings = append(findings, fmt.Sprintf("%s has %d %s sleeps, and the list at the base %s gives it %d: no change adds a %s sleep", at, headPending[group], Pending, base.Commit, wasPending[group], Pending))
 				gaveUp = 0
 			}
-			if head.convertible[file] > was.convertible[file]+gaveUp {
-				findings = append(findings, fmt.Sprintf("%s has %d %s sleeps, and the list at the base %s gives it %d and %d %s: a %s sleep comes only from a %s one", at, head.convertible[file], Convertible, base.Commit, was.convertible[file], was.pending[file], Pending, Convertible, Pending))
+			if headConvertible[group] > wasConvertible[group]+gaveUp {
+				findings = append(findings, fmt.Sprintf("%s has %d %s sleeps, and the list at the base %s gives it %d and %d %s: a %s sleep comes only from a %s one", at, headConvertible[group], Convertible, base.Commit, wasConvertible[group], wasPending[group], Pending, Convertible, Pending))
 			}
-			reasoned := head.total[file] - head.pending[file] - head.convertible[file]
-			wasReasoned := was.total[file] - was.pending[file] - was.convertible[file]
+			reasoned := headTotal[group] - headPending[group] - headConvertible[group]
+			wasReasoned := wasTotal[group] - wasPending[group] - wasConvertible[group]
 			if reasoned > wasReasoned+gaveUp {
-				findings = append(findings, fmt.Sprintf("%s has %d sleeps with a reason, and the list at the base %s gives it %d and %d %s: a %s sleep leaves the list only as it is converted", at, reasoned, base.Commit, wasReasoned, was.pending[file], Pending, Convertible))
+				findings = append(findings, fmt.Sprintf("%s has %d sleeps with a reason, and the list at the base %s gives it %d and %d %s: a %s sleep leaves the list only as it is converted", at, reasoned, base.Commit, wasReasoned, wasPending[group], Pending, Convertible))
 			}
 		}
 	}
 	if base.HasSeed {
-		baseSeed, err := ParseSeed(base.Seed)
+		parsed, err := groups.scope.ParseSeed(base.Seed)
 		if err != nil {
 			return nil, fmt.Errorf("%s at the base %s: %w", SeedPath, base.Commit, err)
 		}
-		for _, file := range slices.Sorted(maps.Keys(seed)) {
-			row, was := seed[file], baseSeed[file]
-			if row.Count > was.Count {
-				findings = append(findings, fmt.Sprintf("%s:%d: testsleep: %s seeds %s with %d, and the seed at the base %s gives it %d: the seed only gets shorter", SeedPath, row.Number, SeedPath, file, row.Count, base.Commit, was.Count))
+		headSeed, wasSeed := seed.counts(), parsed.counts()
+		groups.follow(headSeed, wasSeed)
+		headSums, wasSums := groups.sum(headSeed), groups.sum(wasSeed)
+		named, first := groups.named(seed.numbers())
+		for _, group := range byName(named) {
+			if headSums[group] > wasSums[group] {
+				findings = append(findings, fmt.Sprintf("%s:%d: testsleep: %s seeds %s with %d, and the seed at the base %s gives it %d: the seed only gets shorter", SeedPath, first[group], SeedPath, named[group], headSums[group], base.Commit, wasSums[group]))
 			}
 		}
 	}
 	return findings, nil
 }
 
-// firstExpansion judges the head's allowance where the base holds #6934's list, inherited (each
-// file's count, by its path relative to the repository root), or none: each file is allowed at
-// most its count there, or else its count in seed.
-func firstExpansion(head tally, inherited map[string]int, seed Seed, commit string) []string {
-	var findings []string
-	for _, file := range slices.Sorted(maps.Keys(head.total)) {
-		bound, from := inherited[file], "#6934's list at the base "+commit
-		if _, listed := inherited[file]; !listed {
-			bound, from = seed[file].Count, SeedPath
+// ParseRenames reads the renames git prints with diff -M --diff-filter=R --name-status, one line a
+// file, "R<score>\t<path at the base>\t<path at the head>", into a map from the path at the base to
+// the path at the head.
+func ParseRenames(text string) (map[string]string, error) {
+	renames := map[string]string{}
+	for index, raw := range strings.Split(text, "\n") {
+		if raw == "" {
+			continue
 		}
-		if head.total[file] > bound {
-			findings = append(findings, fmt.Sprintf("%s:%d: testsleep: %s is allowed %d real-clock sleeps, and %s gives it %d: the first expanded list holds the seed less its conversions, and #6934's files without growth", ListPath, head.first[file], file, head.total[file], from, bound))
+		fields := strings.Split(raw, "\t")
+		if len(fields) != 3 || !strings.HasPrefix(fields[0], "R") || fields[1] == "" || fields[2] == "" {
+			return nil, fmt.Errorf("line %d, %q, is no rename that git diff -M --name-status prints", index+1, raw)
+		}
+		renames[fields[1]] = fields[2]
+	}
+	return renames, nil
+}
+
+// firstExpansion judges the head's allowance against inherited, #6934's list at the base (each
+// file's count, by its path relative to the repository root), which a run with no base gives empty:
+// each file is allowed at most its count there, or else its count in seed.
+func firstExpansion(head tally, inherited map[string]int, seed Seed, commit string, groups *Groups) []string {
+	seeded := seed.counts()
+	groups.follow(head.total, inherited, seeded)
+	headTotal, inheritedSums, seedSums := groups.sum(head.total), groups.sum(inherited), groups.sum(seeded)
+	named, first := groups.named(head.first)
+	var findings []string
+	for _, group := range byName(named) {
+		bound, from := inheritedSums[group], "#6934's list at the base "+commit
+		if _, listed := inheritedSums[group]; !listed {
+			bound, from = seedSums[group], SeedPath
+		}
+		if headTotal[group] > bound {
+			findings = append(findings, fmt.Sprintf("%s:%d: testsleep: %s is allowed %d real-clock sleeps, and %s gives it %d: the first expanded list holds the seed less its conversions, and #6934's files without growth", ListPath, first[group], named[group], headTotal[group], from, bound))
+		}
+	}
+	return findings
+}
+
+// seedOverCensus judges seed against census, the census of the base's tree: each file the seed
+// names holds sleeps there, at least as many as its seed count.
+func seedOverCensus(seed Seed, census map[string]int, commit string, groups *Groups) []string {
+	seeded := seed.counts()
+	groups.follow(seeded, census)
+	seedSums, censusSums := groups.sum(seeded), groups.sum(census)
+	named, first := groups.named(seed.numbers())
+	var findings []string
+	for _, group := range byName(named) {
+		if seedSums[group] > censusSums[group] {
+			findings = append(findings, fmt.Sprintf("%s:%d: testsleep: %s seeds %s with %d, and the census of the base %s gives it %d: the first seed is the census of the base, and no more", SeedPath, first[group], SeedPath, named[group], seedSums[group], commit, censusSums[group]))
 		}
 	}
 	return findings
@@ -356,6 +436,29 @@ func firstExpansion(head tally, inherited map[string]int, seed Seed, commit stri
 
 // SeedBound judges the head's allowance against seed alone, for a run with no base: each file is
 // allowed at most its seed count. It proves no shrink-only result.
-func SeedBound(list []Line, seed Seed) []string {
-	return firstExpansion(tallied(list), map[string]int{}, seed, "")
+func SeedBound(list []Line, seed Seed, groups *Groups) []string {
+	return firstExpansion(tallied(list), map[string]int{}, seed, "", groups)
+}
+
+// counts answers each file of the seed with its count.
+func (seed Seed) counts() map[string]int {
+	out := map[string]int{}
+	for file, row := range seed {
+		out[file] = row.Count
+	}
+	return out
+}
+
+// numbers answers each file of the seed with its line's number.
+func (seed Seed) numbers() map[string]int {
+	out := map[string]int{}
+	for file, row := range seed {
+		out[file] = row.Number
+	}
+	return out
+}
+
+// byName answers the groups of named in the order of their names.
+func byName(named map[string]string) []string {
+	return slices.SortedFunc(maps.Keys(named), func(a, b string) int { return strings.Compare(named[a], named[b]) })
 }
