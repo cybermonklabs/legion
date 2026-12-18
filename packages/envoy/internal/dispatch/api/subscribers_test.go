@@ -86,6 +86,10 @@ type fakeListener struct {
 	// refuseList, when set, answers a list read (its path: /v1/interests/ or /v1/sessions) in
 	// place of the rows when it returns true.
 	refuseList func(w http.ResponseWriter, path string) bool
+	// agents is the role token the Legion agent registry holds for each session it names
+	// (GET /v1/legion/agents/sessions/<id>); every other session it answers 404 "unknown legion
+	// agent".
+	agents map[string]string
 }
 
 type unsubscribeCall struct {
@@ -179,6 +183,13 @@ func newFakeListener(t *testing.T, interests map[string][]string, sessions []map
 			return
 		}
 		WriteJSON(w, http.StatusOK, state.sessions)
+	})
+	mux.HandleFunc("/v1/legion/agents/sessions/", func(w http.ResponseWriter, r *http.Request) {
+		id := strings.TrimPrefix(r.URL.Path, "/v1/legion/agents/sessions/")
+		state.mu.Lock()
+		role := state.agents[id]
+		state.mu.Unlock()
+		writeLegionAgent(w, id, role, false)
 	})
 	server := httptest.NewServer(mux)
 	testcleanup.Add(t, server.Close)
@@ -375,7 +386,7 @@ func TestPublicIssueSubscribersIncludeProjectOnlyInterests(t *testing.T) {
 // A subscriber whose session is no longer live is shown with the last heartbeat the listener still
 // knows for it, which is later than its interest row's updated_at, and with that updated_at when
 // the listener sends none. A live subscriber keeps its session's own last_seen. The list is read
-// from the listener, and a database with no Legion claim behind it names no subscriber's project.
+// straight from the listener, so this asks the handler body with no database behind it.
 func TestSubscribersShowADeadSessionsLastHeartbeat(t *testing.T) {
 	t.Parallel()
 	const topic = "notifications.dispatch.issue.TEST-1.>"

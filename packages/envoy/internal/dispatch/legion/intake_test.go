@@ -1747,10 +1747,9 @@ func TestAWholeReadAfterEventsAheadOfDispatchsClockIsTheNewestState(t *testing.T
 		t.Errorf("the phase's history is %v, want the starting read's, the event's, then the gap's read's", got)
 	}
 
-	// The read wrote four rows - the phase, the planner's claim and its session, which it no
-	// longer carries, and the architect's claim - and every one of them is 1 µs after message 12's,
-	// the project's newest row, though the phase's and the planner's own newest rows were a second
-	// older.
+	// The read wrote three rows - the phase, the planner's claim it no longer carries and the
+	// architect's claim - and every one of them is 1 µs after message 12's, the project's newest
+	// row, though the phase's and the planner's own newest rows were a second older.
 	written := map[string]time.Time{}
 	for _, row := range observedRows(t, rig.database, "INFRA") {
 		if row.at.After(latest) {
@@ -1758,8 +1757,8 @@ func TestAWholeReadAfterEventsAheadOfDispatchsClockIsTheNewestState(t *testing.T
 		}
 	}
 	moment := latest.Add(time.Microsecond)
-	if _, cleared := written["INFRA-1/claim_session.planner"]; len(written) != 4 || !cleared {
-		t.Errorf("the gap's read wrote %v after the events, want the phase, the two claims and the planner claim's session", written)
+	if len(written) != 3 {
+		t.Errorf("the gap's read wrote %v after the events, want the phase and the two claims", written)
 	}
 	for field, at := range written {
 		if !at.Equal(moment) {
@@ -2631,17 +2630,10 @@ func TestEventsWriteTheRowsAWholeReadOfTheSameStatesWrites(t *testing.T) {
 			t.Fatalf("%s: the whole reads of %s are %v, want a good one at the step's %s", name, reads, last, step.at.Format(time.RFC3339Nano))
 		}
 
-		// The daemon's state lane sends no claimSession change yet, so a claim's session is the
-		// whole reads' alone: the comparison leaves it out, and the reads' rows of it are checked
-		// by TestAClaimsSessionIsObservedByTheWholeReadAndByAClaimSessionChange.
-		eventsCurrent, readsCurrent := currentValues(t, rig.database, events), currentValues(t, rig.database, reads)
-		maps.DeleteFunc(eventsCurrent, isClaimSessionKey)
-		maps.DeleteFunc(readsCurrent, isClaimSessionKey)
-		if differing := currentDifference(eventsCurrent, readsCurrent); len(differing) > 0 {
+		if differing := currentDifference(currentValues(t, rig.database, events), currentValues(t, rig.database, reads)); len(differing) > 0 {
 			t.Fatalf("%s: legion_current differs between the events and the reads:\n%s", name, strings.Join(differing, "\n"))
 		}
-		eventsRows := slices.DeleteFunc(observedRows(t, rig.database, events), isClaimSessionRow)
-		readsRows := slices.DeleteFunc(observedRows(t, rig.database, reads), isClaimSessionRow)
+		eventsRows, readsRows := observedRows(t, rig.database, events), observedRows(t, rig.database, reads)
 		if onlyEvents, onlyReads := rowsOutside(eventsRows, readsRows), rowsOutside(readsRows, eventsRows); len(onlyEvents)+len(onlyReads) > 0 {
 			t.Fatalf("%s: the histories differ\nrows only the events wrote: %v\nrows only the reads wrote: %v", name, onlyEvents, onlyReads)
 		}
@@ -2695,17 +2687,6 @@ func TestEventsWriteTheRowsAWholeReadOfTheSameStatesWrites(t *testing.T) {
 	if served := readsDaemon.served(); served != len(steps) {
 		t.Errorf("the daemon of %s served %d reads, want one per step, %d: its rows must be its whole reads' alone", reads, served, len(steps))
 	}
-}
-
-// isClaimSessionKey is whether key, a currentValues key, is a claim's session's field.
-func isClaimSessionKey(key, _ string) bool {
-	_, field, _ := strings.Cut(key, "/")
-	return strings.HasPrefix(field, ClaimSessionFieldPrefix)
-}
-
-// isClaimSessionRow is whether row is of a claim's session's field.
-func isClaimSessionRow(row observedRow) bool {
-	return strings.HasPrefix(row.field, ClaimSessionFieldPrefix)
 }
 
 // stateOfProject is state, a state document of the golden's daemon, with its daemon block naming

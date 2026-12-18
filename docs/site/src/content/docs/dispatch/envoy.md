@@ -539,9 +539,9 @@ it: the attempt names no session, no title and no holder state. A Legion role of
 Dispatch does not hold is no project's role, so it goes to the listener. A send to a session by
 its id is held to the same rule by the roles the listener's record of the session names, and by
 the projects whose Legion claims name the session: Dispatch keeps the session each claim names,
-as the daemon's whole state read and its `claimSession` change send it, so a stopped agent, whose
-record names no roles, is still its project's agent. A session that holds a role the writer may
-not reach, or that such a project's claim names, fails with `no live session <id>`, naming no
+as the daemon's whole state read sends it, so a stopped agent, whose record names no roles, is
+still its project's agent. A session that holds a role the writer may not reach, or that such a
+project's claim names, fails with `no live session <id>`, naming no
 session, and nothing is sent or queued for it. An answer to an ask is sent to no role, and no
 session that holds one, that its text names and the answerer may not reach: the answer is taken,
 and such a party is left out of its `named_targets`. An issue's route is held to the same rule,

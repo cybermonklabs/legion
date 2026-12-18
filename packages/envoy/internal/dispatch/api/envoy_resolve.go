@@ -361,39 +361,46 @@ func (s *server) roleReach(ctx context.Context, writer postWriter, token string)
 }
 
 // sessionReach reports whether writer may reach sessionID, a session that holds roles, the roles
-// the listener's record of the session names: every one of them that is a Legion role it may reach
-// (roleReach), and every project whose Legion daemon's claim names the session, as Dispatch last
-// observed it (legion.SessionProjects), one writer may reach (writerSeesProject). A session that
-// holds a Legion role of a project writer may not reach, or that such a project's claim names, is
-// that project's agent, so a send to it by its id would reach the agent a send to the role may
-// not: a stopped session's record names no roles, and the claim still names it. A read that fails
-// reaches nothing.
+// the listener's record of the session names, and that the listener's Legion agent registry may
+// name as an agent (dispatchenvoy.Client.LegionAgentRole): every one of roles, and the role token
+// of its registry entry, must be a Legion role writer may reach (roleReach). The registry's entry
+// outlives the session and no session credential writes it, so it names the agent a stopped
+// session was, whose record names no roles; a send to that session by its id would otherwise
+// reach the agent a send to its role may not. A writer that sees every project
+// (seesEveryProject) reads no registry entry. A read that fails reaches nothing, the registry's
+// among them: only its own `unknown legion agent` answer says the session is no agent.
 func (s *server) sessionReach(ctx context.Context, writer postWriter, sessionID string, roles []string) bool {
 	for _, token := range roles {
 		if _, _, reached := s.roleReach(ctx, writer, token); !reached {
 			return false
 		}
 	}
-	claimed, err := legion.SessionProjects(ctx, s.deps.Store.Pool, []string{sessionID})
+	viewer, err := access.RecordedViewer(ctx, s.deps.Store.Pool, writer.author)
 	if err != nil {
-		slog.Warn("dispatch: read the projects whose Legion claims name a session a delivery names", "session", sessionID, "error", err)
+		slog.Warn("dispatch: read what the writer of a send to a session sees", "session", sessionID, "error", err)
 		return false
 	}
-	for _, project := range claimed[sessionID] {
-		if !s.writerSeesProject(ctx, writer, "session:"+sessionID, project) {
-			return false
-		}
+	if seesEveryProject(viewer) {
+		return true
 	}
-	return true
+	token, err := s.deps.Envoy.LegionAgentRole(ctx, sessionID)
+	if errors.Is(err, dispatchenvoy.ErrNotFound) {
+		return true
+	}
+	if err != nil {
+		slog.Warn("dispatch: read the Legion agent a session a delivery names is", "session", sessionID, "error", err)
+		return false
+	}
+	_, _, reached := s.roleReach(ctx, writer, token)
+	return reached
 }
 
 // routeReached reports whether writer may reach route, a route a write stores rather than sends
 // to - an issue's route, or a party an answer names - by the rule a send is held to: a Legion
-// role it may reach (roleReach), and a session that holds no role, and that no Legion claim of a
-// project names, it may not reach (sessionReach). A writer that sees every project
-// (seesEveryProject) reaches every route, and no read is made for it. A session the listener
-// holds no record of names no role, and is judged by the claims alone; a listener read that fails
-// is err, which the caller refuses.
+// role it may reach (roleReach), and a session whose roles and Legion agent registry entry it may
+// reach (sessionReach). A writer that sees every project (seesEveryProject) reaches every route,
+// and no read is made for it. A session the listener holds no record of names no role, and is
+// judged by its registry entry alone; a listener read that fails is err, which the caller refuses.
 func (s *server) routeReached(ctx context.Context, writer postWriter, route model.Route) (bool, error) {
 	if route.Kind == "role" {
 		_, _, reached := s.roleReach(ctx, writer, route.ID)
@@ -436,23 +443,64 @@ func holdALegionRole(listed []dispatchenvoy.Session) bool {
 	return false
 }
 
+// legionAgents is what the listener's Legion agent registry answered for the sessions of a read
+// (readLegionAgents): the role token of each session it names as an agent (roles), and each
+// session whose read failed (unread). A session it answered `unknown legion agent` is in neither.
+type legionAgents struct {
+	roles  map[string]string
+	unread map[string]bool
+}
+
+// readLegionAgents reads the Legion agent registry's entry of each of listed that holds no Legion
+// role (holdALegionRole), one listener call each: the listener has no read of several entries at
+// once. A session that holds a Legion role is judged by it, as a live agent's record names its
+// own role.
+func (s *server) readLegionAgents(ctx context.Context, listed []dispatchenvoy.Session) legionAgents {
+	agents := legionAgents{roles: map[string]string{}, unread: map[string]bool{}}
+	for _, session := range listed {
+		if holdALegionRole([]dispatchenvoy.Session{session}) {
+			continue
+		}
+		token, err := s.deps.Envoy.LegionAgentRole(ctx, session.SessionID)
+		switch {
+		case errors.Is(err, dispatchenvoy.ErrNotFound):
+		case err != nil:
+			slog.Warn("dispatch: read the Legion agent a listed session is", "session", session.SessionID, "error", err)
+			agents.unread[session.SessionID] = true
+		default:
+			agents.roles[session.SessionID] = token
+		}
+	}
+	return agents
+}
+
 // hiddenSessions is the ids of the sessions of listed that hold a Legion role of a project
-// Dispatch holds and viewer does not read, which no read answers viewer with: a list of agents,
-// a page of their states, an issue's route reach, a route_status listing, the titles of the
-// sessions a page references and the subscribers of an issue or a document each leave such a
-// session out, so viewer learns nothing of the project's agents. A role's project is its issue's,
-// or for a project controller the project whose daemon reports its token
-// (legion.ControllerProject). Nil where viewer sees every project, with no read made; otherwise
-// one read of the held projects, and one for each controller's token named. A read that fails is
-// err.
-func (s *server) hiddenSessions(ctx context.Context, viewer model.Viewer, listed []dispatchenvoy.Session) (map[string]bool, error) {
+// Dispatch holds and viewer does not read, or that agents, the Legion agent registry's answer for
+// them (readLegionAgents), names an agent of such a project or could not be read for, which no
+// read answers viewer with: a list of agents, a page of their states, an issue's route reach, a
+// route_status listing, the titles of the sessions a page references and the subscribers of an
+// issue or a document each leave such a session out, so viewer learns nothing of the project's
+// agents. A role's project is its issue's, or for a project controller the project whose daemon
+// reports its token (legion.ControllerProject). A read of the roster's sessions passes no agents:
+// the roster lists no stopped session, and a live agent's record holds its role. Nil where viewer
+// sees every project, with no read made; otherwise one read of the held projects, and one for
+// each controller's token named. A read that fails is err.
+func (s *server) hiddenSessions(ctx context.Context, viewer model.Viewer, listed []dispatchenvoy.Session, agents legionAgents) (map[string]bool, error) {
 	if seesEveryProject(viewer) {
 		return nil, nil
+	}
+	hidden := map[string]bool{}
+	for session := range agents.unread {
+		hidden[session] = true
 	}
 	byProject := map[string][]string{}
 	controllers := map[string]string{}
 	for _, session := range listed {
-		for _, token := range session.Roles {
+		tokens := session.Roles
+		if token, ok := agents.roles[session.SessionID]; ok {
+			tokens = append(slices.Clone(tokens), token)
+		}
+		for _, token := range tokens {
 			role, ok := cutLegionRole(token)
 			if !ok {
 				continue
@@ -480,7 +528,7 @@ func (s *server) hiddenSessions(ctx context.Context, viewer model.Viewer, listed
 		}
 	}
 	if len(byProject) == 0 {
-		return nil, nil
+		return hidden, nil
 	}
 	rows, err := s.deps.Store.Pool.Query(ctx, `select key from projects where key = any($1)`, slices.Collect(maps.Keys(byProject)))
 	if err != nil {
@@ -490,7 +538,6 @@ func (s *server) hiddenSessions(ctx context.Context, viewer model.Viewer, listed
 	if err != nil {
 		return nil, fmt.Errorf("read the projects of the sessions' Legion roles: %w", err)
 	}
-	hidden := map[string]bool{}
 	for _, project := range held {
 		for _, id := range byProject[project] {
 			hidden[id] = true

@@ -374,36 +374,3 @@ func ControllerProject(ctx context.Context, db store.Queryer, token string) (pro
 	}
 	return project, true, nil
 }
-
-// SessionProjects reads, for each of sessions, the Dispatch projects whose Legion daemon's claims
-// name it as their session (ClaimSessionFieldPrefix), as Dispatch last observed them, each list
-// sorted: the projects whose agent the session is, whatever the listener's record of the session
-// says, a stopped session's included. A session no claim names has no entry. Only a project that
-// names a daemon (legion_settings) is read, since the rows an earlier daemon left in
-// legion_current are no daemon's state now. It is one statement, which the index
-// legion_current_claim_session serves. It decides nothing: a caller holds a writer or a reader to
-// the projects it answers (api's sessionReach and hiddenSessions).
-func SessionProjects(ctx context.Context, db store.Queryer, sessions []string) (map[string][]string, error) {
-	rows, err := db.Query(ctx, `
-		select distinct c.value #>> '{}', c.project from legion_current c
-		join legion_settings s on s.project = c.project
-		where c.field like 'claim\_session.%' and c.value #>> '{}' = any($1)
-		order by 1, 2
-	`, sessions)
-	if err != nil {
-		return nil, fmt.Errorf("read the projects whose Legion claims name the sessions: %w", err)
-	}
-	defer rows.Close()
-	projects := map[string][]string{}
-	for rows.Next() {
-		var session, project string
-		if err := rows.Scan(&session, &project); err != nil {
-			return nil, fmt.Errorf("read the projects whose Legion claims name the sessions: %w", err)
-		}
-		projects[session] = append(projects[session], project)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("read the projects whose Legion claims name the sessions: %w", err)
-	}
-	return projects, nil
-}

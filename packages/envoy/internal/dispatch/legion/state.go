@@ -150,13 +150,10 @@ type Slot struct {
 	Index int `json:"index"`
 }
 
-// Claim is one role's claim, in the two fields Dispatch observes: where it is in its life
-// (supervise.ClaimState), and the session the daemon's claim record names, empty until the claim's
-// agent registers one (api.ClaimView's session). Dispatch keeps the session as an observation of
-// the daemon's claim, and reads it only to judge who may reach that session (api's sessionReach).
+// Claim is one role's claim, in the one field Dispatch observes: where it is in its life
+// (supervise.ClaimState).
 type Claim struct {
-	State   string `json:"state"`
-	Session string `json:"session,omitempty"`
+	State string `json:"state"`
 }
 
 // Worker is one phase worker of an issue, keyed by its role in Issue.Workers.
@@ -188,9 +185,6 @@ const (
 	// ClaimFieldPrefix starts the field of one role's claim state: `claim.architect`,
 	// `claim.implementer`.
 	ClaimFieldPrefix = "claim."
-	// ClaimSessionFieldPrefix starts the field of the session one role's claim names:
-	// `claim_session.reviewer`, `null` where the claim names none.
-	ClaimSessionFieldPrefix = "claim_session."
 )
 
 // The phases the daemon reports, which is what a FieldPhase observation holds
@@ -286,11 +280,9 @@ func (s State) Observations() []Observation {
 		add(FieldWaitingOn, waitingOnValue(issue.WaitingOn))
 		if issue.Architect != nil {
 			add(ClaimFieldPrefix+"architect", claimValue(issue.Architect.State))
-			add(ClaimSessionFieldPrefix+"architect", claimSessionValue(issue.Architect.Session))
 		}
 		for _, role := range slices.Sorted(maps.Keys(issue.Workers)) {
 			add(ClaimFieldPrefix+role, claimValue(issue.Workers[role].Claim.State))
-			add(ClaimSessionFieldPrefix+role, claimSessionValue(issue.Workers[role].Claim.Session))
 		}
 	}
 	return observations
@@ -332,9 +324,6 @@ func waitingOnValue(waitingOn json.RawMessage) json.RawMessage {
 
 // claimValue is one role's claim state, `null` for a claim that names none.
 func claimValue(state string) json.RawMessage { return encodeValue(optional(state)) }
-
-// claimSessionValue is the session one role's claim names, `null` for a claim that names none.
-func claimSessionValue(session string) json.RawMessage { return encodeValue(optional(session)) }
 
 // admissionValue is the admission block in the members Dispatch records (Admission), `null` for
 // none.

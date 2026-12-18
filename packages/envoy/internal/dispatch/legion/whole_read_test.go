@@ -307,7 +307,6 @@ func TestAChangedValueWritesOneRowAndAnUnchangedValueWritesNone(t *testing.T) {
 	first := observations(t, database, "INFRA")
 	want := []string{
 		`INFRA-1/claim.planner="working"`,
-		`INFRA-1/claim_session.planner="s-1"`,
 		`INFRA-1/phase="planning"`,
 		settingsObserved,
 		`INFRA-1/slot=0`,
@@ -322,17 +321,15 @@ func TestAChangedValueWritesOneRowAndAnUnchangedValueWritesNone(t *testing.T) {
 		t.Fatalf("a read of an unchanged state wrote %d more rows: %v", len(again)-len(first), again)
 	}
 
-	// The phase moves and the planner hands over to the implementer: the phase, the new claim and
-	// its session are written, the status, the slot and the settings are not, and the planner's
-	// claim and its session, which this read no longer carries, are written null.
+	// The phase moves and the planner hands over to the implementer: the phase and the new
+	// claim are written, the status, the slot and the settings are not, and the planner's claim,
+	// which this read no longer carries, is written null.
 	daemon.serves(stateOf("implementing", "implementer"))
 	readDaemon(t, database, setting)
 	moved := observations(t, database, "INFRA")[len(first):]
 	wantMoved := []string{
 		`INFRA-1/claim.implementer="working"`,
 		`INFRA-1/claim.planner=null`,
-		`INFRA-1/claim_session.implementer="s-1"`,
-		`INFRA-1/claim_session.planner=null`,
 		`INFRA-1/phase="implementing"`,
 	}
 	if !slices.Equal(moved, wantMoved) {

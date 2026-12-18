@@ -1038,6 +1038,42 @@ func (c *Client) SessionIncludingStopped(ctx context.Context, sessionID string) 
 	return c.readSession(ctx, sessionID, includeUnresponsiveAndStopped)
 }
 
+// LegionAgentRole reads the role token the listener's Legion agent registry holds for sessionID
+// (GET /v1/legion/agents/sessions/<id>, cmd/listener's legionAgentSessionHandler): the Legion
+// agent the session is or was, `legion-<project>-<issue>-<role>`. The daemon writes the entry when
+// the agent registers, the entry outlives the session, and no session credential can write it, so
+// it names a stopped agent as well as a running one. The listener's own 404, `unknown legion
+// agent <id>`, is ErrNotFound: the session is no Legion agent. Every other answer is
+// ErrUnavailable, a 404 with another body among them - a listener without the route answers its
+// router's - so a caller never takes a read it could not make for "not an agent".
+func (c *Client) LegionAgentRole(ctx context.Context, sessionID string) (string, error) {
+	route := "/v1/legion/agents/sessions/" + url.PathEscape(sessionID)
+	response, err := c.get(ctx, route, "")
+	if err != nil {
+		return "", err
+	}
+	defer response.Body.Close()
+	switch response.StatusCode {
+	case http.StatusOK:
+	case http.StatusNotFound:
+		var refusal listenerwire.APIError
+		if err := json.NewDecoder(response.Body).Decode(&refusal); err == nil && refusal.Error == "unknown legion agent "+sessionID {
+			return "", ErrNotFound
+		}
+		return "", fmt.Errorf("%w: GET %s returned 404 that names no unknown agent", ErrUnavailable, route)
+	default:
+		return "", unavailableGetStatus(response, route)
+	}
+	var agent listenerwire.LegionAgentAnswer
+	if err := json.NewDecoder(response.Body).Decode(&agent); err != nil {
+		return "", fmt.Errorf("%w: decode GET %s response: %v", ErrUnavailable, route, err)
+	}
+	if agent.RoleToken == "" {
+		return "", fmt.Errorf("%w: GET %s answered an entry with no role token", ErrUnavailable, route)
+	}
+	return agent.RoleToken, nil
+}
+
 // SessionPlugin reads plugin telemetry without adding fields to the session roster.
 func (c *Client) SessionPlugin(ctx context.Context, sessionID string) (plugin, version string, err error) {
 	info, err := c.readSessionInfo(ctx, sessionID, includeUnresponsive)

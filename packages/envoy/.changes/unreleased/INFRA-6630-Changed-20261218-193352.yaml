@@ -1,8 +1,7 @@
 kind: Changed
 body: |-
     Dispatch keeps the session each Legion claim names, as the daemon's whole state read sends it
-    (a claim's `session`) and as a `claimSession` field change of the state lane sends it when a
-    daemon sends one, in `legion_current` as `claim_session.<role>` beside `claim.<role>`, under
+    (a claim's `session`), in `legion_current` as `claim_session.<role>` beside `claim.<role>`, under
     the new index `legion_current_claim_session` (migration `20261218174740`). A session that such
     a claim of a project names is that project's agent, whatever the listener's record of the
     session says, a stopped session's included: a message to it by its id, an ask's answer that
