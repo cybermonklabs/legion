@@ -1,16 +1,11 @@
 {
   "additionalProperties": false,
   "properties": {
-    "action": {
-      "enum": [
-        "enqueue",
-        "dequeue",
-        "removed"
-      ],
-      "type": "string"
-    },
     "at": {
       "format": "date-time",
+      "type": "string"
+    },
+    "commit": {
       "type": "string"
     },
     "confirmed_at": {
@@ -20,23 +15,39 @@
         "string"
       ]
     },
+    "failure": {
+      "type": "string"
+    },
     "head": {
       "type": "string"
     },
     "number": {
       "type": "integer"
     },
-    "reason": {
+    "revoked_at": {
+      "format": "date-time",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "stack_top": {
+      "type": "integer"
+    },
+    "staging": {
       "type": "string"
     }
   },
   "required": [
+    "staging",
     "number",
     "head",
-    "action",
-    "reason",
+    "commit",
+    "stack_top",
+    "failure",
     "at",
-    "confirmed_at"
+    "confirmed_at",
+    "revoked_at"
   ],
   "type": "object"
 }
