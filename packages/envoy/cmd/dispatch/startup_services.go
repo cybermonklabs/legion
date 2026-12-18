@@ -138,12 +138,16 @@ func (startup *startupState) configureRuntime() {
 		os.Exit(1)
 	}
 	// The process's one count of its own calls to GitHub, by installation, counter and caller
-	// kind, which every GitHub client of the process counts on, the rate reading reports
+	// kind, which every githubapp client of the process counts on, the rate reading reports
 	// (runRateReading) and the GitHub series on /metrics record (api.RegisterGitHubCalls, below):
 	// the API's, which the architecture importer and the delivery intakes and reconcile share, the
 	// CI reconcile's, the merge-group cancel App's (mergeGroupCancelClient), whose installation the
 	// reading lists no line of, and the webhook redelivery sweep's, whose calls the App's JWT signs
-	// and the counter counts under the App, since GitHub charges them to no installation.
+	// and the counter counts under the App, since GitHub charges them to no installation. The
+	// account link's OAuth client (githuboauth) counts on it not at all: GitHub charges none of its
+	// calls to an installation, since its /user read spends the person's own limit and its token
+	// requests and revocation the App's OAuth client's. The access line counts them
+	// (accesslog.GitHubTransport).
 	gitHubCalls := githubrate.NewCounter()
 	receipts := githubrate.NewReceiptStream(githubrate.NativeIdentity("dispatch", buildCommit),
 		slog.New(slog.NewJSONHandler(os.Stderr, nil)), time.Now)

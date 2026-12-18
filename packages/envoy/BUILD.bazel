@@ -88,6 +88,7 @@ filegroup(
         "//packages/envoy/cievidence:all_files",
         "//packages/envoy/cievidence/kvask:all_files",
         "//packages/envoy/cipheraddr:all_files",
+        "//packages/envoy/cipherappops:all_files",
         "//packages/envoy/cipherclient:all_files",
         "//packages/envoy/ciphertest:all_files",
         "//packages/envoy/clitest:all_files",
@@ -161,6 +162,7 @@ filegroup(
         "//packages/envoy/internal/cipher/answer:all_files",
         "//packages/envoy/internal/cipher/api:all_files",
         "//packages/envoy/internal/cipher/api/unreadablekeysettest:all_files",
+        "//packages/envoy/internal/cipher/appops:all_files",
         "//packages/envoy/internal/cipher/approval:all_files",
         "//packages/envoy/internal/cipher/awssdk:all_files",
         "//packages/envoy/internal/cipher/ciphertest:all_files",
@@ -361,6 +363,7 @@ filegroup(
         "//packages/envoy/internal/dispatch/startup:all_files",
         "//packages/envoy/internal/dispatch/store:all_files",
         "//packages/envoy/internal/dispatch/store/accessrule:all_files",
+        "//packages/envoy/internal/dispatch/store/cmd/coldmigration:all_files",
         "//packages/envoy/internal/dispatch/store/cmd/connections:all_files",
         "//packages/envoy/internal/dispatch/store/commitfaulttest:all_files",
         "//packages/envoy/internal/dispatch/store/dpopreplay:all_files",
@@ -420,6 +423,7 @@ filegroup(
         "//packages/envoy/internal/pglisten:all_files",
         "//packages/envoy/internal/pgmigrate:all_files",
         "//packages/envoy/internal/pgmigrate/cmd/edited-migrations:all_files",
+        "//packages/envoy/internal/pgmigrate/gitfs:all_files",
         "//packages/envoy/internal/pgmigrate/pgmigratetest:all_files",
         "//packages/envoy/internal/principal:all_files",
         "//packages/envoy/internal/procgroup:all_files",
@@ -529,6 +533,7 @@ filegroup(
         "//packages/envoy/cievidence:context_files",
         "//packages/envoy/cievidence/kvask:context_files",
         "//packages/envoy/cipheraddr:context_files",
+        "//packages/envoy/cipherappops:context_files",
         "//packages/envoy/cipherclient:context_files",
         "//packages/envoy/ciphertest:context_files",
         "//packages/envoy/clitest:context_files",
@@ -602,6 +607,7 @@ filegroup(
         "//packages/envoy/internal/cipher/answer:context_files",
         "//packages/envoy/internal/cipher/api:context_files",
         "//packages/envoy/internal/cipher/api/unreadablekeysettest:context_files",
+        "//packages/envoy/internal/cipher/appops:context_files",
         "//packages/envoy/internal/cipher/approval:context_files",
         "//packages/envoy/internal/cipher/awssdk:context_files",
         "//packages/envoy/internal/cipher/ciphertest:context_files",
@@ -802,6 +808,7 @@ filegroup(
         "//packages/envoy/internal/dispatch/startup:context_files",
         "//packages/envoy/internal/dispatch/store:context_files",
         "//packages/envoy/internal/dispatch/store/accessrule:context_files",
+        "//packages/envoy/internal/dispatch/store/cmd/coldmigration:context_files",
         "//packages/envoy/internal/dispatch/store/cmd/connections:context_files",
         "//packages/envoy/internal/dispatch/store/commitfaulttest:context_files",
         "//packages/envoy/internal/dispatch/store/dpopreplay:context_files",
@@ -861,6 +868,7 @@ filegroup(
         "//packages/envoy/internal/pglisten:context_files",
         "//packages/envoy/internal/pgmigrate:context_files",
         "//packages/envoy/internal/pgmigrate/cmd/edited-migrations:context_files",
+        "//packages/envoy/internal/pgmigrate/gitfs:context_files",
         "//packages/envoy/internal/pgmigrate/pgmigratetest:context_files",
         "//packages/envoy/internal/principal:context_files",
         "//packages/envoy/internal/procgroup:context_files",
@@ -1074,6 +1082,7 @@ step_test(
         # workspace manifest the web stage copies.
         "//:bun_install_inputs",
         "//packages/contracts:all_files",
+        "//packages/design:all_files",
         "//packages/dispatch:all_files",
         "//packages/proof-editor:tree",
         "//scripts:assemble-third-party-notices.sh",
@@ -1647,6 +1656,28 @@ go_srcs(
     ],
 )
 
+# What envoy-go-build's edited-migrations step builds with Bazel
+# (//.github/ci/jobs:envoy-go-build_steps): the edited-migrations command's sources.
+# keep
+go_srcs(
+    name = "edited_migrations_go_srcs",
+    visibility = ["//.github/ci/jobs:__pkg__"],
+    deps = [
+        "//packages/envoy/internal/pgmigrate/cmd/edited-migrations",
+    ],
+)
+
+# What envoy-go-race's cold-migration timing step builds with `go build -race`
+# (//.github/ci/jobs:envoy-go-race_steps): the coldmigration command's sources.
+# keep
+go_srcs(
+    name = "cold_migration_go_srcs",
+    visibility = ["//.github/ci/jobs:__pkg__"],
+    deps = [
+        "//packages/envoy/internal/dispatch/store/cmd/coldmigration",
+    ],
+)
+
 # What go_tree's globs miss: the files the Go packages under this directory outside a Go module
 # of its own below it embed, and the sources of every package of this repository they import.
 # bazel/tree-aggregates.sh writes the list, and bazel/test-inventory.sh holds it to those
@@ -1664,6 +1695,7 @@ go_srcs(
         "//packages/envoy/cievidence",
         "//packages/envoy/cievidence/kvask",
         "//packages/envoy/cipheraddr",
+        "//packages/envoy/cipherappops",
         "//packages/envoy/cipherclient",
         "//packages/envoy/ciphertest",
         "//packages/envoy/clitest",
@@ -1738,6 +1770,7 @@ go_srcs(
         "//packages/envoy/internal/cipher/answer",
         "//packages/envoy/internal/cipher/api",
         "//packages/envoy/internal/cipher/api/unreadablekeysettest",
+        "//packages/envoy/internal/cipher/appops",
         "//packages/envoy/internal/cipher/approval",
         "//packages/envoy/internal/cipher/awssdk",
         "//packages/envoy/internal/cipher/ciphertest",
@@ -1934,6 +1967,7 @@ go_srcs(
         "//packages/envoy/internal/dispatch/startup",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/accessrule",
+        "//packages/envoy/internal/dispatch/store/cmd/coldmigration",
         "//packages/envoy/internal/dispatch/store/cmd/connections",
         "//packages/envoy/internal/dispatch/store/commitfaulttest",
         "//packages/envoy/internal/dispatch/store/dpopreplay",
@@ -1990,6 +2024,7 @@ go_srcs(
         "//packages/envoy/internal/pglisten",
         "//packages/envoy/internal/pgmigrate:pgmigrate_test_trapchild",
         "//packages/envoy/internal/pgmigrate/cmd/edited-migrations",
+        "//packages/envoy/internal/pgmigrate/gitfs",
         "//packages/envoy/internal/pgmigrate/pgmigratetest",
         "//packages/envoy/internal/principal",
         "//packages/envoy/internal/procgroup",
@@ -2097,6 +2132,7 @@ filegroup(
         "//packages/envoy/cievidence:go_files",
         "//packages/envoy/cievidence/kvask:go_files",
         "//packages/envoy/cipheraddr:go_files",
+        "//packages/envoy/cipherappops:go_files",
         "//packages/envoy/cipherclient:go_files",
         "//packages/envoy/ciphertest:go_files",
         "//packages/envoy/clitest:go_files",
@@ -2148,6 +2184,7 @@ filegroup(
         "//packages/envoy/internal/cipher/answer:go_files",
         "//packages/envoy/internal/cipher/api:go_files",
         "//packages/envoy/internal/cipher/api/unreadablekeysettest:go_files",
+        "//packages/envoy/internal/cipher/appops:go_files",
         "//packages/envoy/internal/cipher/approval:go_files",
         "//packages/envoy/internal/cipher/awssdk:go_files",
         "//packages/envoy/internal/cipher/ciphertest:go_files",
@@ -2348,6 +2385,7 @@ filegroup(
         "//packages/envoy/internal/dispatch/startup:go_files",
         "//packages/envoy/internal/dispatch/store:go_files",
         "//packages/envoy/internal/dispatch/store/accessrule:go_files",
+        "//packages/envoy/internal/dispatch/store/cmd/coldmigration:go_files",
         "//packages/envoy/internal/dispatch/store/cmd/connections:go_files",
         "//packages/envoy/internal/dispatch/store/commitfaulttest:go_files",
         "//packages/envoy/internal/dispatch/store/dpopreplay:go_files",
@@ -2407,6 +2445,7 @@ filegroup(
         "//packages/envoy/internal/pglisten:go_files",
         "//packages/envoy/internal/pgmigrate:go_files",
         "//packages/envoy/internal/pgmigrate/cmd/edited-migrations:go_files",
+        "//packages/envoy/internal/pgmigrate/gitfs:go_files",
         "//packages/envoy/internal/pgmigrate/pgmigratetest:go_files",
         "//packages/envoy/internal/principal:go_files",
         "//packages/envoy/internal/procgroup:go_files",

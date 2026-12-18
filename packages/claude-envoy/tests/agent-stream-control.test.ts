@@ -937,6 +937,46 @@ test("Claude projects public attachment text once in live and replay order", asy
       native("initial", "model", { text: "Legacy model" }),
       "e:initial",
     )
+    const notice = (
+      id: string,
+      name: string,
+      type: "attachment" | "system",
+      text: string,
+    ): Extract<ModEvent, { kind: "append" }> => ({
+      ...prompt(id, text),
+      at: 1_001,
+      door: "delivery",
+      message: { content: [{ text, type: "text" }], name, type },
+      origin: { kind: "engine" },
+    })
+    const reports: ModEvent[] = [
+      notice("mcp", "mcp_resource", "attachment", raw),
+      notice("private-mod", "prefix_delta", "attachment", raw),
+      notice("poll", "poll_events", "attachment", pollMod),
+      notice("poll-mod-only", "poll_events", "attachment", pollMod),
+      {
+        ...prompt("queued", "My queued input."),
+        at: 1_001,
+        door: "delivery",
+        message: {
+          content: [{ text: "My queued input.", type: "text" }],
+          name: "queued_command",
+          role: "user",
+          type: "attachment",
+        },
+        origin: { kind: "composer" },
+      },
+      notice("note", "prefix_delta", "system", "Unrelated note."),
+    ]
+    live.mod.push(...reports)
+    // Claude Code writes a delivery row after the mod reports it (`hooks/mod.ts`): the journal
+    // holds these rows only once the stream has taken every report, so the queued input is
+    // anchored before the follower reads its line and takes a whole place, not the slot kept for a
+    // row the follower reads first.
+    await waitFor(
+      async () => reports.every((report) => live.observed.includes(report)),
+      "the stream to take the mod's reports",
+    )
     await appendFile(
       path,
       [
@@ -1116,37 +1156,6 @@ test("Claude projects public attachment text once in live and replay order", asy
         native("overflow", "large_context", {}, rendered(overflow)),
         native("queued", "queued_command", { prompt: "My queued input." }, rendered(raw)),
       ].join(""),
-    )
-    const notice = (
-      id: string,
-      name: string,
-      type: "attachment" | "system",
-      text: string,
-    ): Extract<ModEvent, { kind: "append" }> => ({
-      ...prompt(id, text),
-      at: 1_001,
-      door: "delivery",
-      message: { content: [{ text, type: "text" }], name, type },
-      origin: { kind: "engine" },
-    })
-    live.mod.push(
-      notice("mcp", "mcp_resource", "attachment", raw),
-      notice("private-mod", "prefix_delta", "attachment", raw),
-      notice("poll", "poll_events", "attachment", pollMod),
-      notice("poll-mod-only", "poll_events", "attachment", pollMod),
-      {
-        ...prompt("queued", "My queued input."),
-        at: 1_001,
-        door: "delivery",
-        message: {
-          content: [{ text: "My queued input.", type: "text" }],
-          name: "queued_command",
-          role: "user",
-          type: "attachment",
-        },
-        origin: { kind: "composer" },
-      },
-      notice("note", "prefix_delta", "system", "Unrelated note."),
     )
     const liveMessages = () => conversation(live.frames(SESSION))
     await waitFor(
@@ -1639,6 +1648,25 @@ for (const [kind, delivery] of Object.entries(DELIVERIES)) {
     })
   })
 }
+
+// The mod's copy of an attachment the engine delivers goes out on its own when no follower reads
+// the transcript, and then it is the only copy a viewer sees: it carries no words of the
+// attachment (`isEngineAttachment`), so the raw attachment reaches no frame.
+test("the mod's copy of an engine attachment goes out without its words when no follower reads the transcript", async () => {
+  const live = running(undefined, SESSION, { now: () => 1_001 })
+  try {
+    await live.control(SESSION, watchRequest)
+    live.mod.push(DELIVERIES["an engine attachment"]("mcp", 1_001).report)
+    await waitFor(
+      async () => placesById(live.frames(SESSION)).has("e:mcp"),
+      "the mod's copy of the attachment",
+    )
+    expect(JSON.stringify(live.frames(SESSION))).not.toContain(PRIVATE_WORDS)
+  } finally {
+    live.runner.stop()
+    live.mod.close()
+  }
+})
 
 test("Claude projects native mention content once in live and JSON replay order", async () => {
   const configDir = await transcriptState()
