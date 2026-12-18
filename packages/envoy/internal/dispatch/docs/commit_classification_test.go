@@ -1308,7 +1308,23 @@ const (
 	directPeerOrigin = "peer"
 )
 
-// publishedWriteRows is what the rows of a published live write exercise.
+// publishedWriteRows is what the rows of a published live write exercise. publishLiveUpdate, which
+// publishInOrder calls for each of the write's updates in version order, stopping at the first
+// the room does not take, commits that update into the room as one ApplyUpdateV1 inside
+// Server.Apply (applyCaptured) under liveWriteOrigin, whose suppression slot keeps the room's
+// persistence from storing again what the write's transaction stored; in the same callback, just
+// before that apply, the room's instance takes the update's version into its hold and its cursor.
+// An update the room already held commits nothing. What the commit changed goes to the room's
+// peers through BroadcastUpdate, since ygo's Apply sends only its own origin's commits. The order
+// is what keeps it safe. Before the first of these commits catchUpBeforePublish has sent the
+// room's peers every stored row through the version before the write's first, or found the
+// room's cursor already there, which a catch-up moves only once its batch is sent; a room that
+// loads instead reads those rows, and the write, from the store. From the write's commit until
+// its publish ends (unfence, after the last of these commits) the fence keeps every catch-up of an
+// instance the write was fenced on from applying a row above that version
+// (roomCursor.belowFence), and an instance that loaded after the commit read the write from the
+// store. So the write reaches the room's peers after every stored row it was built on, and no
+// catch-up sends them a row stored after the write before it.
 var publishedWriteRows = []string{"Service.publishLiveWrite", "Service.publishInOrder", "Service.publishLiveUpdate", "Service.applyCaptured"}
 
 // repairRows is what every repair row exercises: applySuppressed and its applyCaptured, and the

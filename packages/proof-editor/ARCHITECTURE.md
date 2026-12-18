@@ -52,14 +52,16 @@ Part of `src/` is copied, from the `sjawhar/proof-sdk` fork and from micromark (
   A character the transaction wrote again is one deleted in it with the same content and marks between the same neighbours; where equal characters leave open which deleted one it wrote again, a deleted character it may have written again is not logged, and an entry the possible pairings place at different neighbours retires, so each comes back, as at `main`.
   The log also keeps, for 60 s, each format item the page's own transaction removed from a textblock holding a logged character, so the planner reads such an item that Yjs collected as a format item; one the log no longer holds reads as a character it cannot name, which can only leave a deleted character unplaced.
   Every placement of a logged character in the copy rests on causal delivery: its one exact embedding into the page's element, the copy's order, the window's count rule, which checks no evidence and decides alone wherever the page builds no members, and the swapped-pair test.
-  A path that delivers a replacement before an update it was built on, today one process's fan-out and a browser's relay against a batch the room applied but has not sent, can bring the copy without that update, and the carry can then delete another writer's letter, which no guard sees, since the page never received it.
+  So does the test that a page's own inline node is one the copy cannot hold, which then carries it at the one place the copy leaves.
+  A path that delivers a replacement before an update it was built on, today one process's fan-out and a browser's relay against a batch the room applied but has not sent, can bring the copy without that update: the carry can then delete another writer's letter, which no guard sees, since the page never received it, or write the page's inline node twice or in the wrong place.
 
-- Three results of the carry are worse than `main`'s, and rows of `tests/structural-carry-collab.test.ts` pin each.
+- Four results of the carry are worse than `main`'s, and rows of `tests/structural-carry-collab.test.ts` pin each.
   Where two typists' pages each carry their own stand-in for a letter the other's copy holds, the letter can read twice: one extra copy for each such letter.
+  In an element that takes the alignment's fallback, a character of the page's own that the copy also holds can read twice, unless its marks name its author and the copy holds a letter of its look beyond those the element's letters account for.
   Another page's Yjs format cleanup, which removes a format item that changes nothing, can leave a character in a look that nobody typed; it touches only marks and authorship.
   A character the typist's Undo restored is lost where a third writer deleted it from a view without the delete and the Undo.
 
-- A host counts those deletes through the reporter it passes the editor (`deliberateDeleteReporter`): the editor asks `enabled()` first and builds nothing when it is false, and a report carries only its kind and, for an alignment fallback, two lengths, never text, a block ID or a Yjs item ID.
+- A host counts the page's compensating deletes of another writer's character or pasted item, and its alignment fallbacks, through the reporter it passes the editor (`deliberateDeleteReporter`): the editor asks `enabled()` first and builds nothing when it is false, and a report carries only its kind and, for an alignment fallback, two lengths, never text, a block ID or a Yjs item ID.
 
 ## Decisions
 

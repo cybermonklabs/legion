@@ -1187,7 +1187,10 @@ const publishCatchUpTimeout = 10 * time.Second
 // A catch-up that finds the stored history replaced under the room (catchUpReplaced) is logged
 // and confirmed under the document's advisory lock, with the mutex released, as the lock order
 // asks (historyReplacedUnderLock): a confirmed one leaves a room that cannot hold the write's
-// base, so the caller fails the room rather than publish into it.
+// base, so the caller fails the room rather than publish into it. A verdict the lock does not
+// confirm came from a catch-up that applied nothing, which leaves the room short of the write's
+// base, so the room is caught up to that base once more, as the follower asks for its room again
+// (closeReplaced), and a second catch-up that finds the history replaced fails the room too.
 //
 // It takes no request context: the write is committed, and an unkeyed request's context ends when
 // its client hangs up (api's outlivingTheClient). The wait for a load runs on context.Background(),
@@ -1246,6 +1249,13 @@ func (s *Service) catchUpBeforePublish(write *liveWrite) error {
 	}
 	if replaced {
 		return gaveUp(errors.New("the stored history was replaced under the room the write would be published into"))
+	}
+	outcome, err = s.catchUpToBase(ctx, rooms, write.artifactID, live, instance, base)
+	if err != nil {
+		return gaveUp(err)
+	}
+	if outcome == catchUpReplaced {
+		return gaveUp(errors.New("the room's catch-up found the stored history replaced again, short of the stored updates the write was built on"))
 	}
 	return nil
 }
