@@ -1,14 +1,8 @@
 -- 20261218184402_rls_key_event_write_ids.up.sql — event_write_ids' key: project_key, the project of
 -- the issue the row names.
 --
--- The key trigger event_write_ids_keys sets it on each insert, and on an update of issue_key, from
--- the issue issue_key names (dispatch_keys_from_issue, 20261217062945), so every row a marked status
--- write stores from this migration on, in this release or the one before, is keyed by its own
--- insert; store.FillKeys keys the rows stored before it. The foreign key (issue_key, project_key) to
--- issues (key, project_key), added not valid, holds every later insert and update to its issue's
--- key and takes an issue's move by its `on update cascade`; flip slice 3 validates it and adds the
--- check. main gives the table no foreign key to issues of its own, the event it names referencing
--- the issue already, and so neither does this one cascade a delete.
+-- main gives the table no foreign key to issues of its own, the event it names referencing the issue
+-- already, and so the foreign key this adds cascades no delete; flip slice 3 validates it.
 --
 -- Catalog changes alone: the column has no default, so adding it writes one pg_attribute row under
 -- a brief ACCESS EXCLUSIVE on the table, and the trigger and the not valid foreign key take SHARE ROW
