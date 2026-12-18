@@ -936,10 +936,10 @@ type Hold = "model request" | "tool call";
 
 /**
  * Interrupts a run with `abort` (the RPC `abort` a Legion daemon sends, or `abort_and_restore_queue`,
- * the TUI's Esc) while `hold` holds it and three cards are queued: the cards are folded into the
- * context with no turn, and the next prompt's request carries them.
+ * the TUI's Esc) while `hold` holds it and three cards are queued: the cards start one turn of their
+ * own at once, with no prompt after the interrupt, and that turn reads all three.
  */
-async function interruptKeepsCards(
+async function interruptedCardsStartATurn(
   abort: "abort" | "abort_and_restore_queue",
   hold: Hold
 ): Promise<void> {
@@ -961,40 +961,41 @@ async function interruptKeepsCards(
       (await Bun.file(started).exists()) ? true : undefined
     );
   }
-  const requestsBefore = session.turns.length;
 
   const cards = [await session.card("b1"), await session.card("b2"), await session.card("b3")];
   await session.command({ type: abort });
 
-  // No turn after the interrupt: the cards are folded, and no wake follows them.
-  const request = await probe(session, requestsBefore);
+  const woken = await session.nextTurn("the turn the queued cards start after the interrupt");
+  for (const card of cards) expect(conversation(woken.request)).toContain(card);
+  woken.reply([text("Read the three cards.")]);
+  await session.settled();
+  expect(session.turns.length).toBe(woken.index + 1);
   const entries = await session.cardEntries();
   for (const card of cards) {
     expect(entries.filter((entry) => entry.includes(card))).toHaveLength(1);
-    expect(conversation(request)).toContain(card);
   }
-  expect(conversation(request)).not.toMatch(WAKE_TEXT);
 }
 
 for (const abort of ["abort", "abort_and_restore_queue"] as const) {
   for (const hold of ["model request", "tool call"] as const) {
     test.skipIf(skip)(
-      `an RPC ${abort} during a held ${hold} keeps the three queued cards, folded with no turn`,
-      () => interruptKeepsCards(abort, hold)
+      `an RPC ${abort} during a held ${hold} leaves the three queued cards a turn of their own at once`,
+      () => interruptedCardsStartATurn(abort, hold)
     );
   }
 }
 
-// An interrupt while the host sets a prompt up leaves extensions no sign (src/card-wake.ts, the
-// `setup` marker). The prompt marks the host busy, and its run's `agent_start` comes only after the
-// `before_agent_start` handlers, envoy.ts's open-asks read among them, which the stand-in holds
-// here. A card sent then is queued as an aside. RPC `abort` cancels the setup with no loop running,
-// so no aborted assistant message comes, and abort's `finally` folds the card under the latch the
-// abort set (agent-session.ts `#resumeStrandedIrcAsides`): a wake for it would start the turn the
-// person stopped. The hold is released after the abort, inside the read's 3 s timeout, which would
-// otherwise let the prompt run.
+// A card sent while the host sets a prompt up is the host's to start a turn for (src/card-wake.ts:
+// the plugin sends no fold wake for it). The prompt marks the host busy, and its run's
+// `agent_start` comes only after the `before_agent_start` handlers, envoy.ts's open-asks read among
+// them, which the stand-in holds here. A card sent then is queued as an aside. RPC `abort` cancels
+// the setup with no loop running, and abort's `finally` drains the queued card. The pinned build
+// folds it with no turn, because the interrupt came after its send (agent-session.ts
+// `#strandedRecordWakes`): that is the host's own hold, which the fork's release removes, after
+// which this card starts a turn. The hold is released after the abort, inside the read's 3 s
+// timeout, which would otherwise let the prompt run.
 test.skipIf(skip)(
-  "an interrupt while a prompt is set up keeps a card sent then folded, with no turn",
+  "the pinned host folds a card sent while a prompt is set up when an interrupt follows, and the plugin adds no wake",
   async () => {
     const session = await startSession({ holdSetup: true });
     await session.command({ type: "prompt", message: "Start case e." });
