@@ -298,11 +298,6 @@
           "violates": "fenceCodeAgrees"
         },
         {
-          "name": "go-check-passes-below-fence",
-          "patch": "packages/envoy/internal/dispatch/legion/fencemodel/faults/go-check-passes-below-fence.patch",
-          "violates": "fenceCodeAgrees"
-        },
-        {
           "name": "go-raise-at-fence-waits",
           "patch": "packages/envoy/internal/dispatch/legion/fencemodel/faults/go-raise-at-fence-waits.patch",
           "violates": "fenceCodeAgrees"

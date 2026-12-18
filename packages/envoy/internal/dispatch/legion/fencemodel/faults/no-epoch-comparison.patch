@@ -8,5 +8,5 @@
 -  pure def passes(epoch: int, seen: int): bool = epoch >= seen
 +  pure def passes(epoch: int, seen: int): bool = true
  
-   // The first check (fenceDaemonWrites, legion.JudgeEpoch): the request reads the fence with no
-   // lock and passes only at the fence's own epoch. A request it refuses changes nothing, and the
+   // The first check (fenceDaemonWrites, judgeLegionEpoch): the request reads the fence with no lock
+   // and passes only at the fence's own epoch.

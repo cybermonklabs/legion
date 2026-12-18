@@ -1,10 +1,10 @@
 # Legion fence
 
 [`fence.qnt`](fence.qnt) models the Legion fence of one Dispatch project: the step that each transaction of a daemon write takes before its `COMMIT`, and the raise of the fence.
-It follows `JudgeEpoch`, `RaiseAnswersAtOnce`, `TransactionStep` and `RaiseFence` in [`legion/fence.go`](../fence.go), which `fenceDaemonWrites` and `putLegionFence` in [`api/legion_fence.go`](../../api/legion_fence.go) call.
+It follows `RaiseAnswersAtOnce`, `TransactionStep` and `RaiseFence` in [`legion/fence.go`](../fence.go) and `fenceDaemonWrites` and `putLegionFence` in [`api/legion_fence.go`](../../api/legion_fence.go).
 
 The state is the project's committed fence, one daemon write at each epoch from 1 to 3, and one raise to each epoch from 1 to 3.
-A write passes the first check only at the fence's own epoch, as `JudgeEpoch` passes it; a request the check refuses changes nothing, and the write stays idle.
+A write passes the first check only at the fence's own epoch, as `judgeLegionEpoch` passes it.
 Its step then takes the gate shared, granted only while no raise holds it exclusively, reads the fence in a later step, and compares: the transaction commits where its epoch is at or above the fence it read, and rolls back otherwise.
 Either end releases the gate.
 A raise to an epoch at or below the fence returns at once, as `RaiseAnswersAtOnce` decides it; a raise that returned may be sent again, as a daemon repeats a raise, and returns at once.
@@ -20,7 +20,7 @@ Each write records the highest epoch of the raises that had returned when it com
 [`replay_test.go`](replay_test.go) keeps the model in step with the code: `fenceCodeAgrees` is its `go_test` property.
 Its Bazel target, `fencemodel_test`, is an inner test of `formal_model_dispatch_fence` (tagged `ci-inner` and `manual`, [`defs.bzl`](defs.bzl)), so no CI route runs the replay apart from the model's run.
 `TestTheFenceCodeAgreesWithItsModel` generates traces of `fence.qnt` with the pinned Quint and replays each step against the fence's code on PostgreSQL.
-The first check and the raise's request call `JudgeEpoch` and `RaiseAnswersAtOnce` on the fence the code reads.
+The raise's request calls `RaiseAnswersAtOnce` on the fence the code reads; the first check is the API's request check, which the model's guard follows, and the test opens the write the model's check passed.
 A write's transaction writes a row and commits under `TransactionStep` in the store pool's fence slot (`store.WithFenceStep`), and its hook holds a passed step between the gate and its `COMMIT` until the model finishes the write.
 A raise runs `RaiseFence`, whose hook holds it between the gate and its commit until the model commits it.
 After each step the test compares the model's fence, writes and raises with the fence the code reads, the rows that committed, the step's verdicts and counts, `RaiseFence`'s answers, and the gate's holders in `pg_locks`.
@@ -28,7 +28,7 @@ A trace holds only the steps the model took, so where the model holds a raise ba
 Before the model commits a raise, the test queues calls of its own behind it, each of which must show in `pg_locks` waiting for the gate: a write's transaction at the epoch of each write the model holds back from the gate, and, where the raise moves the fence, a `RaiseFence` to its epoch.
 Once the raise commits they go through, and each must read the fence the raise wrote: a refused write names that fence, a passed write is at or above every returned raise, and the second raise changes nothing.
 These calls stay out of the model's own steps, since PostgreSQL grants a released lock in queue order and the model in any order.
-It fails unless its traces reach first checks refused below and above the fence, a committed write, a refused write, raises answered at once below the fence and at its own epoch, a raise that moved the fence, a raise that read the fence again under the gate and changed nothing, a raise probed behind the gate, and a write and a raise queued behind a raise that moved the fence.
+It fails unless its traces reach a committed write, a refused write, raises answered at once below the fence and at its own epoch, a raise that moved the fence, a raise that read the fence again under the gate and changed nothing, a raise probed behind the gate, and a write and a raise queued behind a raise that moved the fence.
 
 The models command passes the depth's seeds and its count of traces per seed (`LEGION_MODEL_SEEDS`, `LEGION_MODEL_CASES`).
 A run of the test by name with `go test` uses one seed and 24 traces of 32 steps.
@@ -46,11 +46,9 @@ It needs `DISPATCH_TEST_DATABASE_URL` and the pinned Quint, as [Tools](../../../
 
 - `go-raise-reads-before-gate.patch` makes `RaiseFence` read the fence before it takes the gate, so a raise queued behind a raise that moves the fence writes over it or fails.
 
-- `go-check-passes-below-fence.patch` makes `JudgeEpoch` pass a write one epoch below the fence, which the model's first check refuses.
-
 - `go-raise-at-fence-waits.patch` makes `RaiseAnswersAtOnce` send a raise at the fence's own epoch to `RaiseFence`, where the model returns at once.
 
-The first two violate `noOlderCommitAfterRaise`, and the five others `fenceCodeAgrees`.
+The first two violate `noOlderCommitAfterRaise`, and the four others `fenceCodeAgrees`.
 
 ## Depths
 

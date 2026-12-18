@@ -11,7 +11,7 @@
  		from (select txid_current_if_assigned() is not null as wrote,
  			current_setting('transaction_isolation') as isolation) as state`
  	fenceStepRead = `select coalesce((select epoch from legion_fences where project_key = $1), 0)`
-@@ -259,18 +260,13 @@ func TransactionStep(project string, epoch int64, count func(outcome string, sta
+@@ -234,18 +235,13 @@ func TransactionStep(project string, epoch int64, count func(outcome string, sta
  	return func(ctx context.Context, tx pgx.Tx) error {
  		batch := &pgx.Batch{}
  		batch.Queue(fenceStepGate, FenceGateNamespace, project)

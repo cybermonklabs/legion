@@ -39,12 +39,12 @@ module fence {
   // refuses it (STALE_EPOCH).
   pure def passes(epoch: int, seen: int): bool = epoch >= seen
 
-  // The first check (fenceDaemonWrites, legion.JudgeEpoch): the request reads the fence with no
-  // lock and passes only at the fence's own epoch. A request it refuses changes nothing, and the
-  // write stays idle.
+  // The first check (fenceDaemonWrites, judgeLegionEpoch): the request reads the fence with no lock
+  // and passes only at the fence's own epoch.
   action check(w: int): bool = all {
     writes.get(w).phase == "idle",
-    writes' = if (w == fence) writes.setBy(w, x => { ...x, phase: "open" }) else writes,
+    w == fence,
+    writes' = writes.setBy(w, x => { ...x, phase: "open" }),
     fence' = fence,
     raises' = raises,
   }

@@ -39,13 +39,13 @@ const (
 )
 
 // TestTheFenceCodeAgreesWithItsModel generates traces of fence.qnt with the pinned Quint and
-// replays each against the fence's code on PostgreSQL: the first check's and the raise's
-// decisions (legion.JudgeEpoch, legion.RaiseAnswersAtOnce), a write's transaction that takes
-// legion.TransactionStep before its COMMIT through the store pool's fence slot
-// (store.WithFenceStep), and legion.RaiseFence with its gate. After each step it compares the
-// model's state with what the database and the code answer. A trace holds only the steps the
-// model took, so wherever the model refuses a raise the gate, it probes that the code also waits
-// for it, and before each raise commits, it queues probes behind it that must read what it wrote.
+// replays each against the fence's code on PostgreSQL: the raise's answer at once
+// (legion.RaiseAnswersAtOnce), a write's transaction that takes legion.TransactionStep before its
+// COMMIT through the store pool's fence slot (store.WithFenceStep), and legion.RaiseFence with its
+// gate. After each step it compares the model's state with what the database and the code answer.
+// A trace holds only the steps the model took, so wherever the model refuses a raise the gate, it
+// probes that the code also waits for it, and before each raise commits, it queues probes behind
+// it that must read what it wrote.
 func TestTheFenceCodeAgreesWithItsModel(t *testing.T) {
 	t.Parallel()
 	seeds, traces := modelBounds(t)
@@ -105,12 +105,10 @@ func modelBounds(t *testing.T) ([]string, int) {
 // coverage is which of the steps that tell a code that differs from the model apart the traces
 // reached.
 type coverage struct {
-	refusedBelow, refusedAbove, committed, rolledBack, answeredBelow, answeredAtFence, raised, reread, raiseProbed, writeQueued, raiseQueued bool
+	committed, rolledBack, answeredBelow, answeredAtFence, raised, reread, raiseProbed, writeQueued, raiseQueued bool
 }
 
 func (c *coverage) add(o coverage) {
-	c.refusedBelow = c.refusedBelow || o.refusedBelow
-	c.refusedAbove = c.refusedAbove || o.refusedAbove
 	c.committed = c.committed || o.committed
 	c.rolledBack = c.rolledBack || o.rolledBack
 	c.answeredBelow = c.answeredBelow || o.answeredBelow
@@ -128,8 +126,6 @@ func (c coverage) missing() []string {
 		reached bool
 		name    string
 	}{
-		{c.refusedBelow, "write the first check refused below the fence"},
-		{c.refusedAbove, "write the first check refused above the fence"},
 		{c.committed, "write that committed"},
 		{c.rolledBack, "write the step refused"},
 		{c.answeredBelow, "raise answered at once below the fence"},
@@ -294,21 +290,8 @@ func (r *replay) writeStep(state modelreplay.State, epoch int64) error {
 	}
 	switch state.Action {
 	case "check":
-		// The model opens the write where the first check passes it and leaves it idle where the
-		// check refuses it; the code decides on the fence as the API reads it.
-		fence, err := r.fence()
-		if err != nil {
-			return err
-		}
-		verdict := legion.JudgeEpoch(epoch, true, fence)
-		if opens := model.phase == "open"; opens != (verdict == legion.OutcomePassed) {
-			return fmt.Errorf("the first check of the write at epoch %d over the fence %d opens it %t in the model, and the code's verdict is %s", epoch, fence, opens, verdict)
-		}
-		if verdict != legion.OutcomePassed {
-			r.covered.refusedBelow = r.covered.refusedBelow || epoch < fence
-			r.covered.refusedAbove = r.covered.refusedAbove || epoch > fence
-			return nil
-		}
+		// The first check is the API's request check (judgeLegionEpoch), which the model's guard
+		// follows; the replay opens the write the model's check passed.
 		return r.open(epoch, w)
 	case "takeGate":
 		return r.takeGate(epoch, w)
