@@ -19,11 +19,13 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/notify"
+	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/wait"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 // noticeExceptionSubjects is where the Envoy listener reports a role-lane forward it could not
@@ -271,6 +273,47 @@ func (r *outbox) noticeAnswered(ctx context.Context, row record.OutboxRow, paylo
 			fmt.Sprintf("not delivered: its architect %s will not hold its role again: %s", architect, ended))
 	}
 	return fmt.Errorf("%w: %s holds no role for %s: %w", errNoticeWaits, architect, row.Issue, published)
+}
+
+// wakeRootForNotice starts again the architect of tree's root whose session has ended, for a
+// notice held for it (noticeAnswered), as a message to it starts it (workflow's sessionWake): its
+// claim is queued with the session it kept, the root is in the workflow, no move to backlog paused
+// it, and its tree does not linger. A start of the architect already queued takes the wake
+// (workflow.ArchitectStartPending, read with no claim). The start is the one a role message queues
+// (workflow.SessionWakeRow), naming the architect's role topic, where the notice was refused; once
+// the woken session holds the role, its ready releases the notice (releaseWaiting). Every
+// attempt of a held notice asks again, and one that finds the start queued queues nothing.
+func (r *outbox) wakeRootForNotice(ctx context.Context, tree treeSnapshot, architect claim.Token) error {
+	root := tree.root
+	own, err := claim.NewToken(tree.project, root.Key, claim.RoleArchitect)
+	if err != nil || own != architect || r.pool == nil || r.records == nil {
+		return nil
+	}
+	held := r.supervisedClaim(architect)
+	if held.State != supervise.StateQueued || held.Session == "" || !record.InWorkflow(root) || root.Backlog != nil || root.Lingers() {
+		return nil
+	}
+	return store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		run, err := r.records.RoleRun(ctx, tx, architect, root, claim.RoleArchitect)
+		if err != nil {
+			return err
+		}
+		run.Claim = nil
+		if _, coming := workflow.ArchitectStartPending(root, 0, run); coming {
+			return nil
+		}
+		start, err := record.NewOutboxRow(root.Key, workflow.SessionWakeRow(root, pods.WakeRoleMessage, string(architect)), r.now())
+		if err != nil {
+			return err
+		}
+		if err := r.records.Enqueue(ctx, tx, start); err != nil {
+			return err
+		}
+		store.OnCommit(ctx, func() {
+			r.log.Info("outbox notice starts the root architect whose session ended", "issue", root.Key, "architect", architect)
+		})
+		return nil
+	})
 }
 
 // noReaderNoticeEnded writes how the notice row row of a pod no path can read ended for recipient,

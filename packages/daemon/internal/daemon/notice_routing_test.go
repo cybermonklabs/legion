@@ -3,6 +3,7 @@ package daemon
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -17,11 +18,13 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testlog"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 // holderPublisher is the listener as a role publish meets it: a role topic in absent has no live
@@ -623,6 +626,105 @@ func TestANoticeForARootWhoseSessionEndedIsHeldUntilItHoldsItsRoleAgain(t *testi
 	if _, delivered := publisher.snapshot(); fmt.Sprint(deliveredKinds(t, delivered)) != "[pr-blocked to LEGION-1]" || outboxRows(t, pool) != 0 {
 		t.Fatalf("after the root holds its role again: delivered %v, %d rows left; want the held pr-blocked delivered", deliveredKinds(t, delivered), outboxRows(t, pool))
 	}
+}
+
+// A notice held for the architect of a tree root whose session has ended — its own exit, a stop,
+// or the daemon's end, each of which leaves the claim queued with its session kept — starts it
+// again, as a message to it does (workflow's sessionWake): the notice's attempt queues one start
+// of the architect, of a role message's kind naming its role topic, and the notice waits for the
+// woken session. Another attempt while that start is queued queues no second one. The controls
+// start nothing: a root moved to backlog, out of the workflow, whose notice waits; a root that
+// never launched, which records no session; and a tree that lingers, whose notice ends undelivered.
+func TestANoticeForARootArchitectWhoseSessionEndedStartsIt(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		session string
+		status  string
+		lingers bool
+		// starts is whether the notice starts the architect, and rows how many rows the outbox
+		// holds after its attempt: the notice, and the start where one is queued.
+		starts bool
+		rows   int
+	}{
+		{name: "its session ended", session: "ses-root", starts: true, rows: 2},
+		{name: "control: the root moved to backlog", session: "ses-root", status: "backlog", rows: 1},
+		{name: "control: an architect that never launched", rows: 1},
+		{name: "control: its tree lingers", session: "ses-root", lingers: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pool := isolatedOutboxPool(t)
+			records := record.NewStore()
+			noticeTree(t, pool, records, tc.lingers)
+			if tc.status != "" {
+				root := readIssue(t, pool, "LEGION-1")
+				root.Status = tc.status
+				putOutboxIssue(t, pool, records, *root)
+			}
+			sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+			token := mustClaimToken(t, "LEGION-1", claim.RoleArchitect)
+			if _, _, err := sup.Create(context.Background(), supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-1", Issue: "LEGION-1",
+				Role: claim.RoleArchitect, State: supervise.StateQueued, Session: tc.session}, ""); err != nil {
+				t.Fatalf("create the root architect's claim: %v", err)
+			}
+			enqueueOutbox(t, pool, records, mustOutboxRow(t, "LEGION-2", record.Notice{Kind: "pr-blocked", Role: claim.RoleArchitect, Reason: "review_round_cap"}, time.Now()))
+			publisher := &holderPublisher{}
+			publisher.setAbsent(architectTopic(t, "LEGION-1"))
+			runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, notices: publisher, supervisor: sup,
+				project: "legion", now: time.Now}
+
+			if err := runner.RunOnce(context.Background()); err != nil {
+				t.Fatalf("run the notice: %v", err)
+			}
+			starts := architectStartsOf(t, pool, "LEGION-1")
+			if _, delivered := publisher.snapshot(); len(delivered) != 0 || outboxRows(t, pool) != tc.rows {
+				t.Fatalf("after the notice's attempt: delivered %+v, %d rows, starts %+v; want none delivered and %d rows", delivered, outboxRows(t, pool), starts, tc.rows)
+			}
+			if !tc.starts {
+				if len(starts) != 0 {
+					t.Fatalf("starts of the root architect = %+v, want none", starts)
+				}
+				return
+			}
+			want := workflow.SessionWakeRow(*readIssue(t, pool, "LEGION-1"), pods.WakeRoleMessage, string(token))
+			if len(starts) != 1 || starts[0].WakeKind != want.WakeKind || starts[0].WakeDetail != want.WakeDetail || starts[0].Task != want.Task || starts[0].Phase != "" {
+				t.Fatalf("starts of the root architect = %+v, want one start of a role message's kind naming %s with the wake's task", starts, token)
+			}
+			root := readIssue(t, pool, "LEGION-1")
+			tree := treeSnapshot{noticeRoute: noticeRoute{project: "legion", root: *root, issues: map[string]record.Issue{root.Key: *root}}}
+			if err := runner.wakeRootForNotice(context.Background(), tree, token); err != nil {
+				t.Fatalf("the notice's next attempt: %v", err)
+			}
+			if again := architectStartsOf(t, pool, "LEGION-1"); len(again) != 1 {
+				t.Fatalf("starts of the root architect after another attempt while the start is queued = %+v, want the first alone", again)
+			}
+		})
+	}
+}
+
+// architectStartsOf is every queued start of issue's architect, oldest first.
+func architectStartsOf(t *testing.T, pool *store.Pool, issue string) []record.SuperviseRequest {
+	t.Helper()
+	rows, err := pool.Query(context.Background(), `select payload from outbox where issue = $1 and kind = 'supervise'
+		and payload->>'op' = 'start' and payload->>'role' = 'architect' order by id`, issue)
+	if err != nil {
+		t.Fatalf("read the architect starts of %s: %v", issue, err)
+	}
+	defer rows.Close()
+	var starts []record.SuperviseRequest
+	for rows.Next() {
+		var payload []byte
+		var start record.SuperviseRequest
+		if err := rows.Scan(&payload); err != nil {
+			t.Fatalf("scan an architect start of %s: %v", issue, err)
+		}
+		if err := json.Unmarshal(payload, &start); err != nil {
+			t.Fatalf("decode an architect start of %s: %v", issue, err)
+		}
+		starts = append(starts, start)
+	}
+	return starts
 }
 
 // An earlier notice's architect is found as its own kind routes it: a child's close starts at the

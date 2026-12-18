@@ -8,6 +8,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -73,9 +74,10 @@ func wakeRow(issue record.Issue, role claim.Role, kind, detail, task string) rec
 // listener does not know which daemon owns a session and must not learn. It marks the claim of
 // that name for the message it carried, in this transaction and whatever the claim's state
 // (markMessage, dispatch://INFRA-5682 R1), so a launch of the claim that waits in the pacing moves
-// to the message queue. A role report that names the architect of a tree root the tree's close took
-// over wakes it while its tree takes the wake of a retro's finding (retroWake). A report of the
-// earlier release's `listener_ready` names no claim and does nothing.
+// to the message queue. A report that names the architect of a tree root whose session has ended,
+// in a tree that runs, starts it again (sessionWake). A role report that names the architect of a
+// tree root the tree's close took over wakes it while its tree takes the wake of a retro's finding
+// (retroWake). A report of the earlier release's `listener_ready` names no claim and does nothing.
 func (e *Engine) listenerWake(ctx context.Context, tx pgx.Tx, fact intake.ListenerWake) (intake.Result, error) {
 	if e.cfg.Pods == nil {
 		return intake.Result{}, nil
@@ -101,6 +103,85 @@ func (e *Engine) listenerWake(ctx context.Context, tx pgx.Tx, fact intake.Listen
 		return intake.Result{}, e.retroWake(ctx, tx, named)
 	}
 	return intake.Result{}, nil
+}
+
+// sessionWake starts again the architect of a tree root whose session has ended, for a message
+// somebody sent it while no live session held its role: held is the claim the listener's report
+// names, the root's own architect, queued with the session it kept (supervise.Claim.Session). Its
+// own exit, a stop by the controller or a person, and the daemon's own end each leave such a claim,
+// and none records which of them it was, so each is woken alike. A person keeps a root off by
+// taking it out of the workflow (a move to backlog, icebox or triage), and a root out of the
+// workflow, one a move to backlog paused, and one whose tree lingers start nothing here: a close or
+// a pause is what stopped them. A start of the architect already queued, the start of a wake among
+// them, takes the wake (queuedStart). The one start row the wake queues names no phase, carries
+// the report's kind and what it named, and its task says the session ended and the message is what
+// started it again (SessionWakeTask); the outbox finishes it without acting once the claim runs
+// again (internal/daemon's sessionWakeStale). It answers whether held is such an architect of a
+// tree that runs, so the caller asks no retro's wake of it.
+func (e *Engine) sessionWake(ctx context.Context, tx pgx.Tx, held supervise.Claim, fact intake.ListenerWake) (bool, error) {
+	if held.Role != claim.RoleArchitect || held.State != supervise.StateQueued || held.Session == "" || !claim.IsTreeRoot(held.Issue, held.Tree) {
+		return false, nil
+	}
+	root, err := e.store.Issue(ctx, tx, held.Issue)
+	if err != nil || root == nil {
+		return false, err
+	}
+	if !record.InWorkflow(*root) || root.Backlog != nil || root.Lingers() {
+		return false, nil
+	}
+	own, err := stepClaim(*root, root.Key, claim.RoleArchitect)
+	if err != nil || own != held.Token {
+		return false, err
+	}
+	run, err := e.store.RoleRun(ctx, tx, held.Token, *root, claim.RoleArchitect)
+	if err != nil {
+		return false, err
+	}
+	kind, detail := wakeOfReport(fact)
+	if queuedStart(run) {
+		e.logOnCommit(ctx, "wake: the root architect is coming back on a start already queued; this wake takes nothing",
+			"issue", root.Key, "kind", kind, "detail", detail)
+		return true, nil
+	}
+	e.logOnCommit(ctx, "wake: a message to the root architect whose session ended starts it again",
+		"issue", root.Key, "architect", held.Token, "kind", kind, "detail", detail)
+	return true, e.enqueue(ctx, tx, root.Key, SessionWakeRow(*root, kind, detail))
+}
+
+// wakeOfReport is the wake kind of a listener's report and what it named: the role token of a
+// role message, the session of an agent message, and the topic of a followed-topic message.
+func wakeOfReport(fact intake.ListenerWake) (kind, detail string) {
+	switch fact.Kind {
+	case intake.ListenerWakeAgent:
+		return pods.WakeAgentMessage, fact.Session
+	case intake.ListenerWakeFollowed:
+		return pods.WakeFollowedTopic, fact.Topic
+	}
+	return pods.WakeRoleMessage, fact.Role
+}
+
+// SessionWakeTask is the task of a root architect a message started again (sessionWake): its
+// session ended, a message was sent to it while no session held its role, and this start is for
+// that message. The listener's report names the role token, the session or the topic, and nothing
+// of who sent the message, so neither does the task.
+func SessionWakeTask(kind, detail string) string {
+	sent := "somebody published a message to your role topic (" + detail + ")"
+	switch kind {
+	case pods.WakeAgentMessage:
+		sent = "somebody sent a message to your session (" + detail + ")"
+	case pods.WakeFollowedTopic:
+		sent = "somebody published a message on a topic you follow (" + detail + ")"
+	}
+	return "Your session ended, and " + sent + " while no session held your role: this start is for that message. " +
+		"Your session is as you left it. Envoy keeps a role message for one hour: a message kept for your role reaches this " +
+		"session as an Envoy card that shows kept_at, possibly before this task."
+}
+
+// SessionWakeRow is the start a wake of root's architect whose session ended queues (sessionWake,
+// and internal/daemon's wakeRootForNotice for a notice held for it): a start of the architect of
+// kind, naming detail and no phase, whose task is SessionWakeTask's.
+func SessionWakeRow(root record.Issue, kind, detail string) record.SuperviseRequest {
+	return wakeRow(root, claim.RoleArchitect, kind, detail, SessionWakeTask(kind, detail))
 }
 
 // markMessage marks the claim token for the message a listener's report carried, which has
