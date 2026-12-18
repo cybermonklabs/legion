@@ -11,4 +11,5 @@ Take the first row that fits.
 | A required workflow whose path filter skips each changed file | No push starts it. | Tell the architect, with the filter. |
 | A passed run while another pull request's check suites are on the head commit | Those suites hold the check. | Tell the architect: a new commit of the same tree clears it. |
 | `BLOCKED`, with no fork and nothing `action_required`. Its workflow is `on: pull_request`, with `types` absent or holding `reopened` | The pull-request event started no run. | Close the pull request and reopen it at the same head, once for each head. First wait as long as the repository's docs say, or one minute. |
+| `merge-bot` has no run, or it failed while the pull request waits for its group | Dispatch's merge bot posts a pass of `merge-bot` on a head only in the moment before it merges that head, and a failure where it then did not merge. | Nothing: it is no red job, so ask no one. |
 | Anything else | | Tell the architect, with each read. |
