@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, expect, jest, spyOn, test } from "bun:test";
+import { NO_ROUTE_MESSAGE_PREFIX } from "@legion/contracts/dispatch-api-constants";
 import {
   focusManager,
   type InfiniteData,
@@ -12,7 +13,7 @@ import { act, renderHook } from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
 import { installIntersectionObserver } from "../__tests__/intersection-observer";
 import { useQueriesOnScreen } from "../features/shell/useQueriesOnScreen";
-import { ApiError } from "./client";
+import { ApiError, isNoRoute, isNotOfferedYet, notOfferedYetError } from "./client";
 import { GITHUB } from "./queries";
 import { replaceQueryData } from "./query-client";
 import {
@@ -1007,6 +1008,133 @@ test("the scheduler's read of a query that retries on its own adds no read once 
     expect(queryOf(queryClient, INBOX).state.isInvalidated).toBe(true);
   } finally {
     unsubscribe();
+  }
+});
+
+/** The options of a rendered read of the Inbox whose fetches after its first fail `failures`
+ *  times, each the moment it is asked, with 100 ms between a try and its retry, and `starts`, when
+ *  each fetch began. Every observer of the read takes these, whatever `retry` it adds. */
+function failingInbox(failures: number) {
+  const origin = Date.now();
+  const starts: number[] = [];
+  const options = {
+    queryFn: () => {
+      starts.push(Date.now() - origin);
+      return starts.length === 1 || starts.length > failures + 1
+        ? Promise.resolve(starts.length)
+        : Promise.reject(new Error("refused"));
+    },
+    queryKey: INBOX,
+    retryDelay: 100,
+    staleTime: 30_000,
+  };
+  return { options, starts };
+}
+
+// What decides is what the failed read did, not the options its query holds as it fails: each
+// render pushes an observer's options onto its query, and TanStack's retryer keeps the `retry`
+// the read began with. A read whose own retries ran adds no read, though the options say
+// `retry: false` by the time it fails.
+test("a read whose own retries ran gets no more read, though its query's options say no retry as it fails", async () => {
+  const queryClient = newClient();
+  const { options, starts } = failingInbox(2);
+  const observer = new QueryObserver(queryClient, { ...options, retry: 1 });
+  const stop = observer.subscribe(() => {});
+  try {
+    await advance(MIN_REFETCH_INTERVAL_MS);
+    refreshQueries(queryClient, [{ queryKey: INBOX }]);
+    observer.setOptions({ ...options, retry: false });
+    await advance(200);
+    const query = queryOf(queryClient, INBOX);
+    expect(query.options.retry).toBe(false);
+    expect(query.state.fetchFailureCount).toBe(2);
+    expect(owesRefresh(queryClient, query)).toBe(false);
+    await advance(5 * MIN_REFETCH_INTERVAL_MS);
+    // The first load, the scheduler's read at the second and its one retry, and nothing after.
+    expect(starts).toHaveLength(3);
+    expect(starts[1]).toBe(MIN_REFETCH_INTERVAL_MS);
+  } finally {
+    stop();
+  }
+});
+
+// Two observers of one key can ask for different retries: the query takes the options of
+// whichever rendered last. A read that made one try, begun under the options that retry nothing,
+// gets its one more read though the other observer's `retry` lands on the query before it fails.
+test("a read of a key two observers read with different retries is decided by the tries it made", async () => {
+  const queryClient = newClient();
+  const { options, starts } = failingInbox(1);
+  const retrying = new QueryObserver(queryClient, { ...options, retry: 1 });
+  const once = new QueryObserver(queryClient, { ...options, retry: false });
+  const stops = [retrying.subscribe(() => {}), once.subscribe(() => {})];
+  try {
+    await advance(MIN_REFETCH_INTERVAL_MS);
+    once.setOptions({ ...options, retry: false });
+    refreshQueries(queryClient, [{ queryKey: INBOX }]);
+    retrying.setOptions({ ...options, retry: 1 });
+    await advance(60);
+    const query = queryOf(queryClient, INBOX);
+    expect(query.options.retry).toBe(1);
+    expect(query.state.fetchFailureCount).toBe(1);
+    expect(owesRefresh(queryClient, query)).toBe(true);
+    await advance(5 * MIN_REFETCH_INTERVAL_MS);
+    expect(starts).toEqual([0, MIN_REFETCH_INTERVAL_MS, 2 * MIN_REFETCH_INTERVAL_MS]);
+    expect(owesRefresh(queryClient, query)).toBe(false);
+  } finally {
+    for (const stop of stops) stop();
+  }
+});
+
+// A 404 is the record's answer only where a route that reads it gave it. A build that serves no
+// such route, as an older one does while a release rolls out (`isNoRoute`), said nothing of the
+// record, and the one more read may reach a build that does.
+test("the scheduler's read refused with a 404 of no route is read once more", async () => {
+  const refusal = new ApiError(404, {
+    code: "NOT_FOUND",
+    error: `${NO_ROUTE_MESSAGE_PREFIX} GET /api/v1/inbox`,
+  });
+  expect(isNoRoute(refusal)).toBe(true);
+  const queryClient = newClient();
+  const read = servedQuery(queryClient, INBOX, 50, (fetch) =>
+    fetch === 2 ? Promise.reject(refusal) : fetch
+  );
+  try {
+    await advance(MIN_REFETCH_INTERVAL_MS);
+    refreshQueries(queryClient, [{ queryKey: INBOX }]);
+    await advance(60);
+    expect(queryOf(queryClient, INBOX).state.error).toBe(refusal);
+    expect(owesRefresh(queryClient, queryOf(queryClient, INBOX))).toBe(true);
+    await advance(5 * MIN_REFETCH_INTERVAL_MS);
+    expect(read.starts).toEqual([0, MIN_REFETCH_INTERVAL_MS, 2 * MIN_REFETCH_INTERVAL_MS]);
+    expect(owesRefresh(queryClient, queryOf(queryClient, INBOX))).toBe(false);
+  } finally {
+    read.stop();
+  }
+});
+
+// The client refuses a read no build that answered offers yet once its own tries of it are spent
+// (`isNotOfferedYet`). That says nothing of the record either, but the scheduler reads it no more:
+// while the release rolls out, a read again reaches an older build as likely as not, as the
+// client's own rule and the page reads' (`pageRetry`) say. The debt drops, and the failed fetch
+// leaves the query marked stale for its next reader.
+test("the scheduler's read refused because no build offers the route yet is not read again, and stays stale", async () => {
+  const refusal = notOfferedYetError();
+  expect(isNotOfferedYet(refusal)).toBe(true);
+  const queryClient = newClient();
+  const read = servedQuery(queryClient, INBOX, 50, (fetch) =>
+    fetch === 2 ? Promise.reject(refusal) : fetch
+  );
+  try {
+    await advance(MIN_REFETCH_INTERVAL_MS);
+    refreshQueries(queryClient, [{ queryKey: INBOX }]);
+    await advance(60);
+    expect(queryOf(queryClient, INBOX).state.error).toBe(refusal);
+    expect(owesRefresh(queryClient, queryOf(queryClient, INBOX))).toBe(false);
+    await advance(5 * MIN_REFETCH_INTERVAL_MS);
+    expect(read.starts).toEqual([0, MIN_REFETCH_INTERVAL_MS]);
+    expect(queryOf(queryClient, INBOX).state.isInvalidated).toBe(true);
+  } finally {
+    read.stop();
   }
 });
 

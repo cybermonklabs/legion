@@ -8,7 +8,7 @@ import {
 } from "@tanstack/react-query";
 
 import { queryScreenState } from "../features/shell/useQueriesOnScreen";
-import { ApiError, isRetryableQueryError } from "./client";
+import { ApiError, isNoRoute, isNotOfferedYet, isRetryableQueryError } from "./client";
 import { heldAfterSearchTimeout } from "./query-client";
 
 /** Whether a query is owned by a live socket subscription (a delivery view) rather than refreshed
@@ -57,15 +57,17 @@ export function answeredNotFound(query: Pick<Query, "state">): boolean {
  * its answer lands, and not before: such a fetch reads what was committed after the event, so its
  * answer settles the debt, whatever timer the interval holds, and one that fails or is cancelled
  * pays nothing, so the query is fetched again under these rules. Where a fetch this scheduler
- * started fails, the debt stays for one more fetch, at the interval, only where that fetch brought
- * no answer and nothing else fetches the query again (`owesAnotherRead`): an answer the app treats
- * as final, a 404 among them, pays it, and a query with a failure rule of its own keeps that rule.
- * Where the one more fetch fails too, the debt is dropped rather than fetched on every second, and
- * a later event, which raises the debt, starts that count over. TanStack marks a failed fetch
- * stale, so the next mount, focus or reader fetches a query whose debt was dropped. A read of an
- * infinite query's next or previous page pays nothing either, even where it cancels a fetch of the
- * pages held (`fetchNextPage`, TanStack's `fetchMore`). That read does not refresh pages already
- * held. A new comment thread can precede the cursor while the Conversation walks its pages
+ * started fails, the debt stays for one more fetch, at the interval, only where that fetch made
+ * one try and brought no answer, of a query something renders (`owesAnotherRead`): an answer the
+ * app treats as final, a record's 404 among them, pays it; a read whose own retries ran, or an
+ * owner's read, keeps its own rule; and a read no build that answered offers yet takes none, since
+ * a read during the release's roll reaches an older build as likely as not. Where the one more
+ * fetch fails too, the debt is dropped rather than fetched on every second, and a later event,
+ * which raises the debt, starts that count over. TanStack marks a failed fetch stale, so the next
+ * mount, focus or reader fetches a query whose debt was dropped. A read of an infinite query's
+ * next or previous page pays nothing either, even where it cancels a fetch of the pages held
+ * (`fetchNextPage`, TanStack's `fetchMore`). That read does not refresh pages already held. A new
+ * comment thread can precede the cursor while the Conversation walks its pages
  * (`features/conversation/conversation-comments.ts`), so only a fetch from the first page can read
  * it. The live-owned queries (`meta.live`, `api/live-socket.ts`) are never touched: their
  * subscription keeps them current.
@@ -435,21 +437,34 @@ function owe(state: SchedulerState, query: Query, since: number): void {
 /**
  * Whether a fetch this scheduler started of `query`, which has just failed, leaves a debt that only
  * this scheduler will read: the one more read exists so that a debt is not lost where a read
- * brought no answer. An answer the app treats as final pays it, as any answer does: a 404, which
- * only the event that creates the record changes (`answeredNotFound`), or an outcome no read
- * retries (`isRetryableQueryError`). A query with a failure rule of its own keeps that rule, and is
- * read no more often: one whose `retry` asks again (TanStack retries one that leaves it unset), the
- * app's (`queryRetry`) among them, and one nothing renders, which `drive` reads only for its owner
- * (`ownQuery`), whose debt is its own read and not an event's refresh, and who asks again on its
- * own terms.
+ * brought no answer. It is decided by what the failed read did, not by the `retry` the query holds
+ * as it fails, which is whichever observer rendered last, and which a reference's read wraps in a
+ * function whatever it asks (`referenceRetry` in `features/refs/reference-target.ts`). So it holds
+ * where all of these do:
+ * - the read made one try: TanStack counts each failed try of a fetch (`fetchFailureCount`, from 0
+ *   as each fetch starts), so a read whose retries ran - the app's (`queryRetry`), TanStack's
+ *   default, or a query's own - has had them, and gets no read on top of them;
+ * - its failure can pass (`isRetryableQueryError`): an outcome no read retries is final;
+ * - it is no record's 404, which only the event that creates the record changes
+ *   (`answeredNotFound`). A build that serves no route for the read (`isNoRoute`) said nothing of
+ *   the record, and the one more read may reach one that does;
+ * - it is not the client's refusal once its own tries of a route no build that answered offers
+ *   are spent (`isNotOfferedYet`). That says nothing of the record either, but takes no read more:
+ *   while the release rolls out, a read again reaches an older build as likely as not, as the
+ *   client's own rule and the page reads' (`pageRetry`) say. The query stays marked stale for its
+ *   next reader;
+ * - something renders the query: `drive` reads one nothing renders only for its owner
+ *   (`ownQuery`), whose debt is its own read and not an event's refresh, and who asks again on its
+ *   own terms.
  */
 function owesAnotherRead(query: Query): boolean {
-  const { retry } = query.options;
+  const { error, fetchFailureCount } = query.state;
   return (
     query.isActive() &&
-    (retry === false || retry === 0) &&
-    !answeredNotFound(query) &&
-    isRetryableQueryError(query.state.error)
+    fetchFailureCount === 1 &&
+    isRetryableQueryError(error) &&
+    !isNotOfferedYet(error) &&
+    (!answeredNotFound(query) || isNoRoute(error))
   );
 }
 

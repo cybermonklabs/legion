@@ -11,6 +11,7 @@ import { act, renderHook, waitFor } from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
 import { correction, correctionFeed, DELETION, EDITED_AT } from "../../__tests__/correction-feed";
 import { displayTree } from "../../__tests__/display-trees";
+import { onFakeClock, tick } from "../../__tests__/fake-clock";
 import { graphNode, graphNodeFields } from "../../__tests__/graph-fixture";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { seedChunk } from "../../__tests__/registry-states";
@@ -20,7 +21,12 @@ import { eventRefreshTargets } from "../../api/event-refresh";
 import { artifactAtAddress } from "../../api/issue-cache";
 import { whoAmIQuery } from "../../api/queries";
 import { queryRetry } from "../../api/query-client";
-import { MIN_REFETCH_INTERVAL_MS, refreshQueries } from "../../api/query-refresh";
+import {
+  MIN_REFETCH_INTERVAL_MS,
+  owesRefresh,
+  refreshQueries,
+  trackQueryFetches,
+} from "../../api/query-refresh";
 import type { Agent, DispatchEvent, GraphReferences, IssueReferenceSummary } from "../../api/types";
 import { appClient, refocus } from "../issue-page/window-focus-fixture";
 import { anchoredAsk, comment as commentFixture } from "../margin/margin-fixture";
@@ -35,6 +41,7 @@ import {
   messageQuery,
   prefetchReference,
   questionsQuery,
+  useQuestionMap,
   useReferenceLabel,
   useReferenceTarget,
   watchPicturePath,
@@ -493,6 +500,49 @@ test("a reference read made after mount, over a read that failed, is not asked a
     later.unmount();
     getReferenceQuestions.mockRestore();
   }
+});
+
+// A question map is read through `useReferenceQuery`, which wraps the map's `retry: false` in the
+// reference's own rule (`referenceRetry`), a function that answers no to every failure, so the
+// read makes one try. The scheduler's read of it that fails once with a failure that can pass is
+// read once more a second later, as any rendered read that made one try is (`owesAnotherRead` in
+// `api/query-refresh.ts`).
+test("a question map whose read the scheduler sent fails once is read once more a second later", async () => {
+  await onFakeClock(async () => {
+    const source = { id: "spec-1", issue: undefined, kind: "artifact" } as const;
+    let reads = 0;
+    const getReferenceQuestions = spyOn(api, "getReferenceQuestions").mockImplementation(
+      async () => {
+        reads += 1;
+        if (reads === 2) throw new ApiError(503, { code: "OVERLOADED", error: "busy" });
+        return { document: "spec-1", questions: [] };
+      }
+    );
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    trackQueryFetches(queryClient);
+    const wrapper = ({ children }: { children: ReactNode }) =>
+      createElement(QueryClientProvider, { client: queryClient }, children);
+    const map = renderHook(() => useQuestionMap(source, true), { wrapper });
+    const { queryKey } = questionsQuery(source);
+    try {
+      await tick(0);
+      expect(getReferenceQuestions).toHaveBeenCalledTimes(1);
+      await tick(MIN_REFETCH_INTERVAL_MS);
+      act(() => refreshQueries(queryClient, [{ queryKey }]));
+      await tick(0);
+      expect(getReferenceQuestions).toHaveBeenCalledTimes(2);
+      const query = queryClient.getQueryCache().find({ exact: true, queryKey });
+      expect(typeof query?.options.retry).toBe("function");
+      expect(query?.state.fetchFailureCount).toBe(1);
+      await tick(2 * MIN_REFETCH_INTERVAL_MS);
+      expect(getReferenceQuestions).toHaveBeenCalledTimes(3);
+      expect(map.result.current.answer).toEqual({ document: "spec-1", questions: [] });
+      expect(query !== undefined && owesRefresh(queryClient, query)).toBe(false);
+    } finally {
+      map.unmount();
+      getReferenceQuestions.mockRestore();
+    }
+  });
 });
 
 test("a message reference's read sits outside the issue details' key", () => {
