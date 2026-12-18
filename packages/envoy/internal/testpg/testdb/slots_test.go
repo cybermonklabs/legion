@@ -18,6 +18,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -1020,9 +1021,9 @@ func TestShareSlotDirRefusesSymlinksAndAnchorsToTheOpenedDirectory(t *testing.T)
 
 // openSharedAt opens an existing regular file without O_CREAT first (so Linux's
 // fs.protected_regular allows opening another account's file in a sticky 1777 directory), creates
-// missing files with O_CREAT|O_EXCL, retries plain open on an EEXIST creation race, refuses an
-// existing file at another mode than 0666 without changing it, and refuses a symlink with ELOOP
-// without touching its target.
+// missing files with O_CREAT|O_EXCL, retries plain open on an EEXIST creation race, takes an
+// existing file its maker sets to 0666 within sharedModeWait, refuses one that stays at another mode
+// without changing it, and refuses a symlink with ELOOP without touching its target.
 func TestOpenSharedAtOpensExistingFilesWithoutCreateAndRetriesRaces(t *testing.T) {
 	t.Parallel()
 
@@ -1163,6 +1164,37 @@ func TestOpenSharedAtOpensExistingFilesWithoutCreateAndRetriesRaces(t *testing.T
 		}
 		if string(got) != raced {
 			t.Errorf("opened file reads %q, want %q", got, raced)
+		}
+	})
+
+	t.Run("an existing file its maker sets to 0666 just after the open is taken", func(t *testing.T) {
+		dir, dirFD := openTestDir(t)
+		path := filepath.Join(dir, "slot-0")
+		set := make(chan error, 1)
+		wrapped := func(dfd int, name string, flags int, mode uint32) (int, error) {
+			if flags&unix.O_CREAT == 0 {
+				// Another binary made the file and has not yet set its mode: it does so only once
+				// this open has returned.
+				if err := os.WriteFile(path, nil, 0o644); err != nil {
+					return -1, err
+				}
+				if err := os.Chmod(path, 0o644); err != nil {
+					return -1, err
+				}
+				go func() {
+					time.Sleep(50 * time.Millisecond)
+					set <- os.Chmod(path, 0o666)
+				}()
+			}
+			return openat(dfd, name, flags, mode)
+		}
+		file, err := openSharedAtWith(dirFD, "slot-0", path, wrapped)
+		if err != nil {
+			t.Fatalf("openSharedAtWith refused a file its maker set to 0666 50 ms after the open: %v", err)
+		}
+		file.Close()
+		if err := <-set; err != nil {
+			t.Fatal(err)
 		}
 	})
 
