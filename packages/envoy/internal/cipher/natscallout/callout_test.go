@@ -688,20 +688,19 @@ func TestTheConnectErrorNamesTheHubsByCount(t *testing.T) {
 
 // Every user the service admits expires at most 900 seconds after its decision began, whatever
 // credential its connection presented, read off the wire from the answer the service signed
-// (authWire). A person's session and a job's session present tokens that live an hour, as a
-// longer BROKER_ACCESS_TOKEN_SECONDS mints them. One connection of each kind of entry
-// BROKER_NATS_SERVICES takes presents a platform token of 3,660 seconds, the longest life the
-// service admits a service's token with. Each of those users expires 900 seconds after its
-// decision began. A credential that expires sooner keeps its own expiry: a session's token of 7
-// minutes, a session's not-held deadline 5 minutes ahead, a daemon's token of 12 minutes, and the
-// operator's ten-minute limit (operatorLife).
+// (authWire). One connection of each kind of entry BROKER_NATS_SERVICES takes presents a platform
+// token of 3,660 seconds, the longest life the service admits a service's token with. Each of
+// those users expires 900 seconds after its decision began. A credential that expires sooner keeps
+// its own expiry: a session's token of 7 minutes, a session's not-held deadline 5 minutes ahead, a
+// daemon's token of 12 minutes. A person's session and a job's session present tokens that live
+// an hour, as a longer BROKER_ACCESS_TOKEN_SECONDS mints them, and their users expire ten minutes
+// after the decision (sessionLife), as the operator's does (operatorLife).
 //
 // The decision's clock (Deps.Now) reads one set moment through each decision and moves on ten
 // minutes as the decision returns, which stands for an answer sent late. A cap counted from the
 // answer, not from before the decision, would let each long credential's user live those ten
 // minutes longer, past the limit. The negative control removes the cap from admit: the service
-// tokens of 3,660 seconds and the sessions' tokens of an hour are then admitted for their whole
-// life, and their rows fail.
+// tokens of 3,660 seconds are then admitted for their whole life, and their rows fail.
 func TestEveryAdmittedUserExpiresWithin900Seconds(t *testing.T) {
 	t.Parallel()
 	// limit is the user-lifetime bound, written out rather than read from userLife, so a change of that constant
@@ -727,6 +726,7 @@ func TestEveryAdmittedUserExpiresWithin900Seconds(t *testing.T) {
 	require.NoError(t, err)
 
 	capped := func(decided time.Time) time.Time { return decided.Add(limit) }
+	tenMinutes := func(decided time.Time) time.Time { return decided.Add(10 * time.Minute) }
 	at := func(expiry time.Time) func(time.Time) time.Time { return func(time.Time) time.Time { return expiry } }
 	long := func(account string) platformToken {
 		return platformToken{account: account, issued: issued, expiry: issued.Add(longest)}
@@ -751,7 +751,7 @@ func TestEveryAdmittedUserExpiresWithin900Seconds(t *testing.T) {
 		{"ossv-find", natscred.ServiceUser, long(ossvFindAccount), capped},
 		{"ossv-find-consumers", natscred.ServiceUser, long(ossvFindConsumersAccount), capped},
 		{"probe", natscred.ServiceUser, long(probeAccount), capped},
-		{"operator", natscred.ServiceUser, long(operatorAccount), func(decided time.Time) time.Time { return decided.Add(10 * time.Minute) }},
+		{"operator", natscred.ServiceUser, long(operatorAccount), tenMinutes},
 		{"a daemon whose token expires in 12 minutes", natscred.ServiceUser,
 			platformToken{account: daemonAccount, issued: issued, expiry: issued.Add(12 * time.Minute)}, at(issued.Add(12 * time.Minute))},
 	}
@@ -781,8 +781,8 @@ func TestEveryAdmittedUserExpiresWithin900Seconds(t *testing.T) {
 		return func(t *testing.T) (*nats.Conn, error) { return connectSession(t, url, s, nil) }
 	}
 	admissions := []admission{
-		{"a session whose token lives an hour", asSession(hour), capped},
-		{"a job's session whose token lives an hour", asSession(job), capped},
+		{"a session whose token lives an hour", asSession(hour), tenMinutes},
+		{"a job's session whose token lives an hour", asSession(job), tenMinutes},
 		{"a session whose token expires in 7 minutes", asSession(short), at(time.Unix(short.answer.ExpiresAt, 0))},
 		{"a session whose not-held deadline comes in 5 minutes", asSession(deadline), at(time.Unix(deadline.answer.NotHeldUntil, 0))},
 	}

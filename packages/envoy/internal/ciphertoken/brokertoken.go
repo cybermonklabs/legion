@@ -141,10 +141,13 @@ func (e *narrowerError) Unwrap() error { return e.broad }
 // sent plus its validity (Introspection.ValidFor, at most oauthwire.MaxValidFor), on the
 // verifier's elapsed clock (Verifier.known). A token the broker revokes, a read-only one
 // included, is so admitted at most that validity after the last introspection sent before the
-// revocation, however long that introspection took to answer. This bounds token resolution, not
-// when an open socket closes: Dispatch's whileCallerResolves checks sockets on StreamHeartbeat,
-// and an answer reaching its deadline does not itself close a socket. With single-flight, the
-// sustained introspection rate is the number of distinct live tokens divided by their validity.
+// revocation, however long that introspection took to answer. That validity may never pass ten
+// minutes, the longest Dispatch may keep a broker answer
+// (internal/dispatch/api's TestDispatchKeepsABrokerAnswerTenMinutesAtMost). This bounds token
+// resolution, not when an open socket closes: Dispatch's whileCallerResolves checks sockets on
+// StreamHeartbeat, and an answer reaching its deadline does not itself close a socket. With
+// single-flight, the sustained introspection rate is the number of distinct live tokens divided
+// by their validity.
 // The address bucket (DefaultAddressLimit) does not bound that rate: a live token's
 // introspection gives back the request it took (Verifier.known). The broker spends its
 // independent introspection bucket before verifying the caller: 2,800 requests a second, burst
@@ -316,7 +319,7 @@ type Options struct {
 	// checked against the first, and so refused as a target that is not this request's.
 	Origins []string
 	// Replay is where a spent proof is recorded, so a captured one cannot be presented twice
-	// (store.DPoPProofs for Dispatch, the spent-proof KV bucket for a listener).
+	// (dpopreplay.DPoPProofs for Dispatch, the spent-proof KV bucket for a listener).
 	Replay rfc9449.DPoPReplayStorage
 	// Address is the source address one introspection bucket is keyed on (DefaultAddressLimit),
 	// read from the request as the deployment's own proxy-trust rule reads it — Dispatch passes

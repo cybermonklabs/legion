@@ -733,7 +733,7 @@ func asRefusal(err error) *Refusal {
 // user's expiry is its protocol expiry, which the server enforces (nats-server client.go, the
 // expiration timer). It is a constant, so no setting of a token's life widens it. A user expires
 // sooner where its decision says (Decision.Expires): at its credential's expiry, at a session's
-// not-held deadline, or at the operator's operatorLife.
+// not-held deadline or sessionLife, or at the operator's operatorLife.
 const userLife = 900 * time.Second
 
 // admit is the verdict an answer carries, settled before it is counted: refused when the decision
