@@ -18,7 +18,7 @@ go_version="$script_dir/go-version.sh"
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
-# shellcheck source=.github/scripts/test-lib.sh
+# shellcheck source=.github/scripts/test-lib.sh disable=SC1091
 source "$script_dir/../../scripts/test-lib.sh"
 
 RULES_GO=rules_go+
