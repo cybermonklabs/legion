@@ -992,8 +992,8 @@ for it.
 Each read of the checks also reads the issue's children from Dispatch, so a child that the
 architect files holds the close as soon as Dispatch holds it.
 A read of the checks that fails is made again 1 s later, then twice as long after each failure, up to an hour.
-A recorded result, a new version of the Verification document, or another event that changes what the close waits for makes it at once, and so does Legion's hourly tick.
-When a read of the project's checks answers, each read that began failing since the previous answer is made at once.
+A recorded result, a new version or an approval of the Verification document, or another event that changes what the close waits for makes it at once, and so does Legion's hourly tick.
+When a read of the project's checks answers, each read that began failing since the previous answer is made at once, and a read that was in flight then and fails is made again on the short backoff, within 64 s.
 So after an outage in which every read of the project failed, a close waits about a minute at most after the project's first read that answers.
 That first read can itself come up to an hour after the outage ends, where no event asks for a read sooner.
 A read that kept failing while other reads answered, as one issue's results can, is made at its own hourly retry or at Legion's hourly tick, so its close can wait up to an hour after its route recovers.

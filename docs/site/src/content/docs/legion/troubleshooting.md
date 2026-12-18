@@ -3371,8 +3371,9 @@ tells nothing: that completion decides the issue.
   GitHub failing; `this Dispatch does not answer the webhook App check` is a Dispatch older than
   the check: upgrade it. None of these leaves the repository out or stops the daemon.
   For a linked pull request, a failed lookup, including `BROKER_UNAVAILABLE`, leaves its read incomplete rather than refusing it as unserved.
-  The boot queues incomplete reads in the durable outbox even when the link is saved as unserved or unreadable, and a failed read is made again 1 s later, then twice as long after each failure, up to an hour, and a change of the issue's links, or a merge or close of the pull request, reads it again at once.
-  A linked pull request's read of an issue out of the workflow ends after its 24th failed attempt, and a gate seed of such an issue after a day of failures.
+  The boot queues incomplete reads in the durable outbox even when the link is saved as unserved or unreadable, and a failed read is made again 1 s later, then twice as long after each failure, up to an hour, and a merge or close of the pull request reads it again at once.
+  A change of the issue's links does not make a failed read again; it reads a new link, and a link saved as unserved or unreadable.
+  A linked pull request's read of an issue out of the workflow ends after its 24th failed attempt, and a gate seed of such an issue at its first failure a day or more after it was queued.
   Each ends with one ERROR line, `outbox row ends: its issue is out of the workflow and its read kept failing past its bound`, which names the issue, the kind, the bound and the last error.
   A re-admission reads the links again and seeds its gates again, and a next change reads the links again.
   Once the lookup answers that the App is installed, a retry records eligible pull requests and clears their saved refusals without editing links or restarting again.

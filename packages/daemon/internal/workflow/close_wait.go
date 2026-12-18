@@ -171,8 +171,9 @@ func putStoredWait(issue *record.Issue, stored record.StoredWait) error {
 // second failed read in a row shows its own Unread. A recovered wait is built from view like any
 // other, each of those terms with its since from the kept terms (readTermsOf). Every other item is
 // built from view and stands from now unless old held it in the same state. Entered is old's: only
-// an entry into verifying sets it (enterVerifying, endChange). Closed is set by the close alone,
-// so it is said in one version.
+// an entry into verifying sets it (enterVerifying, endChange). VerificationArtifactID is old's:
+// only a failed read sets it (keepVerification). Closed is set by the close alone, so it is said in
+// one version.
 //
 // Withdrawn is old's, whole: a withdrawal stays in the wait until a version of close-wait.md
 // holding it is uploaded, which is what says it once (daemon's closeWaitPublish clears exactly
@@ -184,7 +185,7 @@ func putStoredWait(issue *record.Issue, stored record.StoredWait) error {
 // end of a change from the document.
 func (e *Engine) waitOf(issue record.Issue, view closeView, old record.StoredWait, now time.Time) record.StoredWait {
 	wait := view.wait
-	stored := record.StoredWait{Entered: old.Entered, Ended: old.Ended, Withdrawn: slices.Clone(old.Withdrawn)}
+	stored := record.StoredWait{Entered: old.Entered, Ended: old.Ended, Withdrawn: slices.Clone(old.Withdrawn), VerificationArtifactID: old.VerificationArtifactID}
 	var keeps bool
 	stored.Failed, keeps = failedRead(view, old)
 	prior := readTermsOf(old)
@@ -650,8 +651,9 @@ func bulleted(items []string) string {
 // read may open (lookAfterNotRunRead) changes nothing it judges. Where the store keeps a failed
 // read of an issue it judges (checksJudged), it first keeps in the stored wait the terms only a
 // read gives as the wait shows them, and whether the read the failure replaced counted
-// (keepFailedRead). That read is read before the put, since the store holds it no more once the
-// failed read replaces it; a failed read the store refuses keeps nothing.
+// (keepFailedRead), and the issue's Verification document (keepVerification). That read is read
+// before the put, since the store holds it no more once the failed read replaces it; a failed read
+// the store refuses keeps nothing.
 func (e *Engine) closeChecksRead(ctx context.Context, tx pgx.Tx, fact intake.CloseChecksRead) (intake.Result, error) {
 	issue, err := e.store.Issue(ctx, tx, fact.Issue)
 	if err != nil || issue == nil {
@@ -685,6 +687,9 @@ func (e *Engine) closeChecksRead(ctx context.Context, tx pgx.Tx, fact intake.Clo
 	}
 	if keepsFailure {
 		if err := e.keepFailedRead(ctx, tx, issue, replaced, read.ReadAt); err != nil {
+			return intake.Result{}, err
+		}
+		if err := e.keepVerification(ctx, tx, issue, fact.VerificationArtifactID, replaced); err != nil {
 			return intake.Result{}, err
 		}
 	}
@@ -748,6 +753,49 @@ func readCounted(read *record.CheckRead, entered time.Time) bool {
 	}
 	var answer record.CheckReadAnswer
 	return json.Unmarshal(read.Answer, &answer) == nil
+}
+
+// keepVerification keeps in issue's stored wait the Verification document a failed read leaves
+// its reads naming (StoredWait.VerificationArtifactID): learned, the one the failed read learned
+// from Dispatch's results, else the one replaced, the stored read the failure replaced, named where
+// it answered, else the one the wait keeps. A failed read stores no answer, and while the reads
+// fail a version or an approval of that document asks a read by it (verificationChanged): the first
+// version of a document whose lack failed each read, or an approval after an outage, would wait out
+// the failed read's backoff of up to an hour. A wait never stored keeps nothing, and no document
+// publish is queued, since close-wait.md does not render it.
+func (e *Engine) keepVerification(ctx context.Context, tx pgx.Tx, issue *record.Issue, learned string, replaced *record.CheckRead) error {
+	if len(issue.CloseWait) == 0 {
+		return nil
+	}
+	stored, err := storedWaitOf(*issue)
+	if err != nil {
+		return err
+	}
+	known := learned
+	if known == "" {
+		known = answeredVerification(replaced)
+	}
+	if known == "" || known == stored.VerificationArtifactID {
+		return nil
+	}
+	stored.VerificationArtifactID = known
+	if err := putStoredWait(issue, stored); err != nil {
+		return err
+	}
+	return e.WriteIssue(ctx, tx, *issue)
+}
+
+// answeredVerification is the Verification document read's answer names, "" for no read, a failed
+// one or an answer that does not decode.
+func answeredVerification(read *record.CheckRead) string {
+	if read == nil || len(read.Answer) == 0 {
+		return ""
+	}
+	var answer record.CheckReadAnswer
+	if err := json.Unmarshal(read.Answer, &answer); err != nil {
+		return ""
+	}
+	return answer.Results.VerificationArtifactID
 }
 
 // openCheckAtRead opens the production checks of issue, which waits in verifying, at a fresh read
@@ -1313,7 +1361,8 @@ func (e *Engine) storeWait(ctx context.Context, tx pgx.Tx, issue record.Issue, v
 }
 
 // writeWait writes the stored wait where its JSON changed. Only a change of the terms
-// close-wait.md renders queues its row: a change of Failed alone writes no version.
+// close-wait.md renders queues its row: a change of Failed or of VerificationArtifactID alone
+// writes no version.
 func (e *Engine) writeWait(ctx context.Context, tx pgx.Tx, issue record.Issue, old, stored record.StoredWait) error {
 	same, after, err := sameStoredWait(old, stored)
 	if err != nil || same {
@@ -1323,11 +1372,10 @@ func (e *Engine) writeWait(ctx context.Context, tx pgx.Tx, issue record.Issue, o
 	if err := e.WriteIssue(ctx, tx, issue); err != nil {
 		return err
 	}
-	if old.Failed != nil || stored.Failed != nil {
-		old.Failed, stored.Failed = nil, nil
-		if shownSame, _, err := sameStoredWait(old, stored); err != nil || shownSame {
-			return err
-		}
+	old.Failed, stored.Failed = nil, nil
+	old.VerificationArtifactID, stored.VerificationArtifactID = "", ""
+	if shownSame, _, err := sameStoredWait(old, stored); err != nil || shownSame {
+		return err
 	}
 	return e.publishWait(ctx, tx, issue)
 }
@@ -2035,7 +2083,8 @@ func (e *Engine) stoppedMergeVerifies(ctx context.Context, tx pgx.Tx, issue reco
 
 // verificationChanged is a version or an approval of an issue's document (intake.DispatchArtifact)
 // where that document is the Verification document the issue's newest read names
-// (dispatch.IssueResults.VerificationArtifactID) and its checks are judged (checksJudged): it
+// (dispatch.IssueResults.VerificationArtifactID), or, where that read failed and so names none, the
+// one the stored wait keeps (keepVerification), and its checks are judged (checksJudged): it
 // waits in verifying or works its open next change. A new version can reword, add or drop a
 // check, and an approval can approve a rewording, so the checks are read again (D9, D15). On an
 // open change that read is what can resolve a check's reason the change carries, since the change
@@ -2051,11 +2100,18 @@ func (e *Engine) verificationChanged(ctx context.Context, tx pgx.Tx, fact intake
 		return err
 	}
 	read, err := e.store.NewestCheckRead(ctx, tx, issue.Key)
-	if err != nil || read == nil || len(read.Answer) == 0 {
+	if err != nil || read == nil {
 		return err
 	}
-	var answer record.CheckReadAnswer
-	if err := json.Unmarshal(read.Answer, &answer); err != nil || answer.Results.VerificationArtifactID != fact.ArtifactID {
+	named := answeredVerification(read)
+	if len(read.Answer) == 0 {
+		stored, err := storedWaitOf(*issue)
+		if err != nil {
+			return err
+		}
+		named = stored.VerificationArtifactID
+	}
+	if named == "" || named != fact.ArtifactID {
 		return nil
 	}
 	return e.askCloseRead(ctx, tx, *issue)

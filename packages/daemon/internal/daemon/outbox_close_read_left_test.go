@@ -328,27 +328,90 @@ func TestAFailingCloseReadBacksOffToAnHour(t *testing.T) {
 
 // An event that changes what a close waits for makes its read at once, though the read has failed
 // for an hour and its row waits an hour: the hour is the row's due time, which the event moves to
-// now.
+// now. The events are a result recorded on the issue, a person's first version of the issue's
+// Verification document, whose lack failed each read, and a person's approval of that document
+// after reads that failed on Dispatch's results route. A failed read stores no answer, so a
+// version or an approval is taken as one of the Verification document by the document the failed
+// read learned from Dispatch's results, or by the one the answered read it replaced named.
 func TestAnEventMakesAReadBackedOffForAnHourRunNow(t *testing.T) {
 	t.Parallel()
-	clock := &closeReadLeftClock{now: closeReadLeftStart}
-	r := newCloseReadLeftRig(t, clock.Now)
-	r.seed(r.waiting(closeReadLeftIssue))
-	r.merged(closeReadLeftIssue)
-	id := r.queue(closeReadLeftIssue, clock.Now())
-	r.set(id, 12, clock.Now())
-	r.board.resultsErr = closeReadLeftTimeout(closeReadLeftIssue)
-	r.run()
-	if state := rowStateOf(t, r.pool, id); state.attempts != 13 || !state.nextAt.After(clock.Now()) {
-		t.Fatalf("the failed row = %d attempts, due %s; want 13 attempts, due after now %s", state.attempts, state.nextAt, clock.Now())
+	const verification = "verification-208"
+	blocks := map[int][]dispatch.DocumentBlock{1: {{ID: "c-after", Type: "check", Attributes: map[string]string{"when": "after_merge"}, Text: "The change answers."}}}
+	// backedOff seeds the issue merged in verifying, runs one read that answers where answered,
+	// then fails a read at its 13th attempt, whose row then waits an hour, and answers that row.
+	backedOff := func(t *testing.T, r *closeReadLeftRig, clock *closeReadLeftClock, answered bool, fail func()) int64 {
+		t.Helper()
+		r.seed(r.waiting(closeReadLeftIssue))
+		r.merged(closeReadLeftIssue)
+		if answered {
+			first := r.queue(closeReadLeftIssue, clock.Now())
+			r.run()
+			if slices.Contains(r.readRows(closeReadLeftIssue), first) {
+				t.Fatalf("the first read's row %d stands, want it finished on its answer", first)
+			}
+		}
+		id := r.queue(closeReadLeftIssue, clock.Now())
+		r.set(id, 12, clock.Now())
+		fail()
+		r.run()
+		if state := rowStateOf(t, r.pool, id); state.attempts != 13 || !state.nextAt.Equal(clock.Now().Add(time.Hour)) {
+			t.Fatalf("the failed row = %d attempts, due %s; want 13 attempts, due an hour after now %s", state.attempts, state.nextAt, clock.Now())
+		}
+		return id
 	}
+	for _, tc := range []struct {
+		name     string
+		answered bool
+		// fail sets the board so the read fails, answer so the read answers, and event is what
+		// happened in Dispatch once the read could answer.
+		fail, answer func(r *closeReadLeftRig)
+		event        intake.Fact
+	}{
+		{
+			name:   "a result recorded on the issue",
+			fail:   func(r *closeReadLeftRig) { r.board.resultsErr = closeReadLeftTimeout(closeReadLeftIssue) },
+			answer: func(r *closeReadLeftRig) { r.board.resultsErr = nil },
+			event:  intake.DispatchResultChanged{Key: closeReadLeftIssue, Seq: 3, ResultID: "r1", Check: "c-after", Verdict: "pass"},
+		},
+		{
+			name: "a first version of the Verification document",
+			fail: func(r *closeReadLeftRig) {
+				r.board.results.VerificationArtifactID = verification
+				r.board.approval = dispatch.Approval{LatestVersion: 0}
+			},
+			answer: func(r *closeReadLeftRig) {
+				r.board.approval, r.board.blocks = dispatch.Approval{LatestVersion: 1}, blocks
+			},
+			event: intake.DispatchArtifact{Key: closeReadLeftIssue, ArtifactID: verification, Kind: intake.DispatchArtifactVersion, Version: 1,
+				Mark: record.EventMark{Seq: 3}},
+		},
+		{
+			name:     "an approval of the Verification document after its results route failed",
+			answered: true,
+			fail:     func(r *closeReadLeftRig) { r.board.resultsErr = closeReadLeftTimeout(closeReadLeftIssue) },
+			answer:   func(r *closeReadLeftRig) { r.board.resultsErr, r.board.approved = nil, 1 },
+			event: intake.DispatchArtifact{Key: closeReadLeftIssue, ArtifactID: verification, Kind: intake.DispatchArtifactApproved, Version: 1,
+				Actor: dispatch.Actor{Kind: "user", ID: "alice"}, Mark: record.EventMark{Seq: 3}},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			clock := &closeReadLeftClock{now: closeReadLeftStart}
+			r := newCloseReadLeftRig(t, clock.Now)
+			if tc.answered {
+				r.board.results.VerificationArtifactID = verification
+				r.board.approval, r.board.blocks = dispatch.Approval{LatestVersion: 1}, blocks
+			}
+			backedOff(t, r, clock, tc.answered, func() { tc.fail(r) })
 
-	r.board.resultsErr = nil
-	before := r.reads.Load()
-	r.apply("result-recorded", intake.DispatchResultChanged{Key: closeReadLeftIssue, Seq: 3, ResultID: "r1", Check: "c-after", Verdict: "pass"})
-	r.run()
-	if reads, rows := r.reads.Load()-before, r.readRows(closeReadLeftIssue); reads != 1 || len(rows) != 0 {
-		t.Fatalf("after the event Dispatch was asked the results %d times and close_read rows = %v; want one read, now, and no row left", reads, rows)
+			tc.answer(r)
+			before := r.reads.Load()
+			r.apply("event", tc.event)
+			r.run()
+			if reads, rows := r.reads.Load()-before, r.readRows(closeReadLeftIssue); reads != 1 || len(rows) != 0 {
+				t.Fatalf("after the event Dispatch was asked the results %d times and close_read rows = %v; want one read, now, and no row left", reads, rows)
+			}
+		})
 	}
 }
 
@@ -488,5 +551,50 @@ func TestAnAnsweredCloseReadMakesDueTheReadsThatBeganFailingSinceThePreviousAnsw
 	}
 	if lines := r.logged(swept, c); len(lines) != 1 {
 		t.Fatalf("by t4 the lines naming C made due = %v, want only t1's\n%s", lines, r.logs.String())
+	}
+}
+
+// A read of an issue's checks that fails while another read of the project answers retries on
+// the short backoff, 64 s after a 13th failure, rather than its climb to the hour: the answer says
+// the route that failed it answers again, and the sweep that answer made could not move a row
+// whose attempt was in flight. The retry is logged, naming its issue. A read that fails with no
+// answer since its attempt began keeps its climb (TestAFailingCloseReadBacksOffToAnHour).
+func TestACloseReadThatFailsWhileAnotherAnswersRetriesSoon(t *testing.T) {
+	t.Parallel()
+	const a, c = closeReadLeftIssue, "LEGION-210"
+	const soon = "outbox close read failed after another read of the project answered; it retries on the short backoff"
+	clock := &closeReadLeftClock{now: closeReadLeftStart}
+	r := newCloseReadLeftRig(t, clock.Now)
+	for _, key := range []string{a, c} {
+		r.seed(r.waiting(key))
+	}
+	r.merged(a)
+	r.board.resultsErrFor = map[string]error{c: closeReadLeftTimeout(c)}
+	answeredAt := closeReadLeftStart.Add(10 * time.Second)
+	readA := r.queue(a, closeReadLeftStart.Add(time.Hour))
+	readC := r.queue(c, closeReadLeftStart)
+	r.set(readC, 12, closeReadLeftStart)
+	// C's read is the only one due; A's answers in the middle of it, ten seconds after C's began.
+	var answered bool
+	r.duringRead = func() {
+		if answered {
+			return
+		}
+		answered = true
+		clock.set(answeredAt)
+		if err := r.runner.closeRead(r.ctx, record.OutboxRow{ID: readA, Kind: record.OutboxKindCloseRead, Issue: a}); err != nil {
+			t.Errorf("A's read while C's was in flight = %v, want it answered", err)
+		}
+	}
+	r.run()
+	if !answered {
+		t.Fatalf("no read of C's results ran, want C's due read")
+	}
+	if state := rowStateOf(t, r.pool, readC); state.attempts != 13 || !state.nextAt.Equal(answeredAt.Add(64*time.Second)) {
+		t.Fatalf("C's row after its read failed while A's answered = %d attempts, due %s; want 13, due %s: 64 s, the short backoff, not the hour",
+			state.attempts, state.nextAt, answeredAt.Add(64*time.Second))
+	}
+	if lines := r.logged(soon, c); len(lines) != 1 {
+		t.Fatalf("the lines naming C's short retry = %v, want one\n%s", lines, r.logs.String())
 	}
 }

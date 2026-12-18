@@ -1065,7 +1065,7 @@ func TestAPendingBasisSeedNoStepWaitsOnEndsWithoutARead(t *testing.T) {
 // The day is counted from the row's queueing, not by its attempts: thirty failed attempts on its
 // backoff, under an hour, end nothing. A seed of a root in the workflow still retries after the day,
 // since the step it reads for may still open on what it reads.
-func TestALeftoverGateSeedEndsAfterADayOfFailures(t *testing.T) {
+func TestALeftoverGateSeedEndsAtAFailureADayAfterItsQueueing(t *testing.T) {
 	t.Parallel()
 	const endLine = "outbox row ends: its issue is out of the workflow and its read kept failing past its bound"
 	failure := &dispatch.Error{Status: http.StatusServiceUnavailable, Code: "UNAVAILABLE", Message: "Dispatch is down"}
@@ -1166,9 +1166,9 @@ func TestALeftoverGateSeedEndsAfterADayOfFailures(t *testing.T) {
 			if standing {
 				t.Fatalf("a day after its queueing, the gate seed of %s, out of the workflow, still stands on attempt %d; want it ended at that failed attempt", basisSeedRoot, attempts)
 			}
-			if len(lines) != 1 || lines[0]["level"] != "ERROR" || lines[0]["kind"] != string(record.OutboxKindGateSeed) || lines[0]["bound"] != "24h of failures" ||
+			if len(lines) != 1 || lines[0]["level"] != "ERROR" || lines[0]["kind"] != string(record.OutboxKindGateSeed) || lines[0]["bound"] != "24h after queueing" ||
 				!strings.Contains(fmt.Sprint(lines[0]["error"]), failure.Error()) {
-				t.Fatalf("the outbox logged %v, want one ERROR %q naming %s, %s, the bound 24h of failures and the error %q",
+				t.Fatalf("the outbox logged %v, want one ERROR %q naming %s, %s, the bound 24h after queueing and the error %q",
 					lines, endLine, basisSeedRoot, record.OutboxKindGateSeed, failure.Error())
 			}
 		})

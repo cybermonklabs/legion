@@ -634,7 +634,7 @@ func (r *outbox) endsLeftover(ctx context.Context, row record.OutboxRow, cause e
 	case row.Kind == record.OutboxKindPullRequestLinkRead && row.Attempts+1 >= leftoverLinkReadAttempts:
 		bound = fmt.Sprintf("%d failed attempts", leftoverLinkReadAttempts)
 	case row.Kind == record.OutboxKindGateSeed && r.now().Sub(row.CreatedAt) >= leftoverGateSeedAge:
-		bound = fmt.Sprintf("%dh of failures", int(leftoverGateSeedAge.Hours()))
+		bound = fmt.Sprintf("%dh after queueing", int(leftoverGateSeedAge.Hours()))
 	default:
 		return false
 	}
@@ -1166,15 +1166,19 @@ func statusRefusalTold(r *outbox, row record.OutboxRow, payload record.StatusWri
 	return follow, told, false
 }
 
-// retry returns row to the outbox, due again after its backoff (retryDelay), or after the wait
-// GitHub asks for when cause carries GitHub's rate limit and asks for longer, or at the moment cause
-// names when it is a wait that knows when it ends (wait.Until) and that moment is still ahead: a
-// lingering tree's close waiting for a member's production check names the check's bound, and the
-// row runs again then rather than climbing its backoff for days. A named moment already past is the
-// backoff's.
+// retry returns row to the outbox, due again after its backoff (retryDelay), or after the short
+// backoff (fault.Backoff) where cause is a close read that failed after another read answered
+// (answeredMeanwhile), or after the wait GitHub asks for when cause carries GitHub's rate limit
+// and asks for longer, or at the moment cause names when it is a wait that knows when it ends
+// (wait.Until) and that moment is still ahead: a lingering tree's close waiting for a member's
+// production check names the check's bound, and the row runs again then rather than climbing its
+// backoff for days. A named moment already past is the backoff's.
 func (r *outbox) retry(ctx context.Context, row record.OutboxRow, cause error) error {
 	now := r.now().UTC()
 	delay := retryDelay(row.Kind, row.Attempts)
+	if meanwhile := (answeredMeanwhile{}); errors.As(cause, &meanwhile) {
+		delay = fault.Backoff(row.Attempts)
+	}
 	if after, _ := githubrest.RetryAfter(cause); after > delay {
 		delay = after
 	}

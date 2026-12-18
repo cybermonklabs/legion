@@ -52,7 +52,9 @@ import (
 // A failed Dispatch read or GitHub comparison carries the fact with the failure and no answer,
 // so the record says the read failed, and fails the row, so the outbox reads again on its backoff,
 // which doubles from a second to an hour (retryDelay, workflow.ReadAgainMost): an event that
-// changes what the close waits for makes the row due at once (workflow's askCloseReadAt).
+// changes what the close waits for makes the row due at once (workflow's askCloseReadAt). A read
+// that failed after Dispatch's results answered carries the Verification document they named, by
+// which a version or an approval of that document is such an event while the reads fail.
 // The failure is kept as the daemon stores a far side's error text (storetext.FarSideError): an
 // upstream error page is cut to its start, since the record, the close's wait and its notices all
 // carry it.
@@ -66,7 +68,9 @@ import (
 // A read that answers makes due now each failing read of the project whose run of failures began
 // after the previous read that answered (closeReadStreaks): a read whose route recovered then reads
 // again at once rather than at the end of its hour's backoff, while a read that kept failing as
-// others answered, as one issue's route can, keeps its hour.
+// others answered, as one issue's route can, keeps its hour. A read that fails after another read
+// of the project answered since its own attempt began retries on the short backoff
+// (answeredMeanwhile): the sweep that answer made could not move a row whose attempt was in flight.
 //
 // It logs its start, with the row, the issue and the attempt, and its end, by its outcome: no
 // Dispatch client, a record it could not read, no record (the row finishes), a read nothing uses
@@ -77,6 +81,7 @@ import (
 func (r *outbox) closeRead(ctx context.Context, row record.OutboxRow) error {
 	const ended = "outbox close read ended"
 	log := r.log.With("row", row.ID, "issue", row.Issue)
+	began := r.now()
 	log.Info("outbox close read starts", "attempt", row.Attempts+1)
 	if r.dispatch == nil {
 		err := errors.New("close read executor has no Dispatch client")
@@ -108,6 +113,7 @@ func (r *outbox) closeRead(ctx context.Context, row record.OutboxRow) error {
 	fact := intake.CloseChecksRead{Issue: row.Issue, Generation: generation, ReadAt: readAt}
 	if readErr != nil {
 		fact.Failure = storetext.FarSideError(readErr.Error())
+		fact.VerificationArtifactID = answer.Results.VerificationArtifactID
 	} else {
 		fact.Answer = &answer
 	}
@@ -137,8 +143,19 @@ func (r *outbox) closeRead(ctx context.Context, row record.OutboxRow) error {
 		return nil
 	}
 	r.closeReads.failed(row, r.now())
+	if r.closeReads.answeredAfter(began) {
+		log.Info("outbox close read failed after another read of the project answered; it retries on the short backoff", "attempt", row.Attempts+1)
+		return answeredMeanwhile{readErr}
+	}
 	return readErr
 }
+
+// answeredMeanwhile is the error of a close read that failed after another read of the project
+// answered since its attempt began: the route that failed it answers again, so the outbox retries
+// it on the short backoff (fault.Backoff) rather than its climb to the hour (retry).
+type answeredMeanwhile struct{ error }
+
+func (e answeredMeanwhile) Unwrap() error { return e.error }
 
 // checksReadUsed is key's record and whether anything will read a read of its checks
 // (workflow.ChecksReadUsed), in one read-only transaction; a nil record answers false.
@@ -195,6 +212,13 @@ func (s *closeReadStreaks) ended(id int64) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	delete(s.failing, id)
+}
+
+// answeredAfter says whether the last read that answered did after at.
+func (s *closeReadStreaks) answeredAfter(at time.Time) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.answeredAt.After(at)
 }
 
 // answered notes that the read of row id answered at now, forgets that row, and answers each
@@ -300,7 +324,9 @@ func (r *outbox) snapshotPullRequestOnGitHub(ctx context.Context, issue record.I
 }
 
 // readCloseChecks reads Dispatch and directed ancestry for the captured issue snapshot.
-// Its primary-head supplement always uses the recorded merge's head.
+// Its primary-head supplement always uses the recorded merge's head. A read that fails after the
+// results answered answers them beside its error, so the failed read names the Verification
+// document they named.
 func (r *outbox) readCloseChecks(ctx context.Context, issue record.Issue) (record.CheckReadAnswer, error) {
 	results, err := r.dispatch.IssueResults(ctx, issue.Key)
 	if err != nil {
@@ -314,25 +340,25 @@ func (r *outbox) readCloseChecks(ctx context.Context, issue record.Issue) (recor
 	if needsReadAtHead(results, facts) {
 		atHead, err := r.dispatch.IssueResultsAt(ctx, issue.Key, issue.Merge.Head)
 		if err != nil {
-			return record.CheckReadAnswer{}, fmt.Errorf("read the results of %s at its merge head %s: %w", issue.Key, issue.Merge.Head, err)
+			return record.CheckReadAnswer{Results: results}, fmt.Errorf("read the results of %s at its merge head %s: %w", issue.Key, issue.Merge.Head, err)
 		}
 		answer.AtMergeHead = &atHead
 	}
 	children, err := r.dispatch.IssueChildren(ctx, issue.Key)
 	if err != nil {
-		return record.CheckReadAnswer{}, fmt.Errorf("read the children of %s: %w", issue.Key, err)
+		return record.CheckReadAnswer{Results: results}, fmt.Errorf("read the children of %s: %w", issue.Key, err)
 	}
 	answer.Children = children
 	if results.VerificationArtifactID != "" {
 		approval, err := r.readCheckApproval(ctx, issue.Key, results.VerificationArtifactID)
 		if err != nil {
-			return record.CheckReadAnswer{}, fmt.Errorf("read the approval of %s's Verification document: %w", issue.Key, err)
+			return record.CheckReadAnswer{Results: results}, fmt.Errorf("read the approval of %s's Verification document: %w", issue.Key, err)
 		}
 		answer.Approval = &approval
 	}
 	ancestry, err := r.readMergeAncestry(ctx, issue, results)
 	if err != nil {
-		return record.CheckReadAnswer{}, err
+		return record.CheckReadAnswer{Results: results}, err
 	}
 	answer.MergeAncestry = ancestry
 	return answer, nil
