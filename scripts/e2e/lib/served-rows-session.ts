@@ -60,6 +60,12 @@ export interface SessionOptions {
   // reading Claude Code's output and defers a Stop behind it. By default the bridge writes that
   // file itself.
   pausableShim?: boolean;
+  // The Dispatch the session's bridge and claude-envoy server reach, through the session's
+  // Dispatch proxy where it has one: the stack's own by default.
+  dispatch?: string;
+  // The claude-envoy server's stderr copied to plugin-stderr-<session>.log beside the session's
+  // other evidence, which pluginLines reads: the MCP document runs bun under a tee of it.
+  pluginStderr?: boolean;
 }
 
 type SeamName = "journal" | "rewrite" | "transcript";
@@ -230,7 +236,7 @@ export class Session {
       mkdirSync(directory, { recursive: true, mode: 0o700 });
     this.dispatchProxy = viaDispatchProxy
       ? new DispatchProxy(
-          stack.dispatch,
+          options.dispatch ?? stack.dispatch,
           join(evidence, `dispatch-${this.id.slice(0, 8)}.jsonl`),
           () => this.processes()
         )
@@ -239,7 +245,21 @@ export class Session {
 
   /** Where the session reaches Dispatch: its Dispatch proxy, or Dispatch itself without one. */
   get dispatchUrl(): string {
-    return this.dispatchProxy?.url ?? this.stack.dispatch;
+    return this.dispatchProxy?.url ?? this.options.dispatch ?? this.stack.dispatch;
+  }
+
+  /** Where the claude-envoy server's stderr is copied (`SessionOptions.pluginStderr`). */
+  get pluginStderrPath(): string {
+    return join(this.evidence, `plugin-stderr-${this.id.slice(0, 8)}.log`);
+  }
+
+  /** The lines the claude-envoy server wrote on stderr that match `pattern`, every launch's;
+   *  none where the session copies none (`SessionOptions.pluginStderr`). */
+  pluginLines(pattern: RegExp): string[] {
+    if (!existsSync(this.pluginStderrPath)) return [];
+    return readFileSync(this.pluginStderrPath, "utf8")
+      .split("\n")
+      .filter((line) => pattern.test(line));
   }
 
   get claudeBinary(): string {
@@ -380,8 +400,17 @@ export class Session {
       }),
       { mode: 0o600 }
     );
+    let bun = this.stack.bun;
+    if (this.options.pluginStderr) {
+      bun = join(this.dir, "plugin-bun.sh");
+      writeFileSync(
+        bun,
+        `#!/usr/bin/env bash\nexec ${JSON.stringify(this.stack.bun)} "$@" 2> >(tee -a ${JSON.stringify(this.pluginStderrPath)} >&2)\n`,
+        { mode: 0o700 }
+      );
+    }
     const mcp = JSON.stringify(this.launchSpec.mcp)
-      .replaceAll("{bun}", this.stack.bun)
+      .replaceAll("{bun}", bun)
       .replaceAll("{config}", this.config);
     writeFileSync(join(this.config, "mcp.json"), mcp, { mode: 0o600 });
     writeFileSync(

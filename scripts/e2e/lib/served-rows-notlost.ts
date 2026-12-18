@@ -4,8 +4,8 @@ import { loadEarlier } from "./served-rows-answer";
 import { UNDECIDED_LINE } from "./served-rows-held";
 import type { RowContext } from "./served-rows-run";
 import { NOT_YET_KNOWN, TAKEN_UNSAVED } from "./served-rows-seams";
-import { check, sleep, token, waitFor } from "./served-rows-stack";
-import type { LiveView } from "./served-rows-view";
+import { check, field, PERSON, sleep, token, waitFor } from "./served-rows-stack";
+import { Dispatch, type LiveView } from "./served-rows-view";
 import type { OwnedProcess } from "./session-recovery-host";
 
 export const NOT_DELIVERED =
@@ -397,4 +397,129 @@ export async function goneTakenUnsaved(ctx: RowContext): Promise<void> {
     past
   );
   check(keeps(reloaded), "a reload keeps it so", reloaded);
+}
+
+/** A Send's handoff record, which main's Dispatch serves no route for. */
+const HANDOFF_ROUTE = /^\/api\/v2\/messages\/[^/]+\/deliveries\/\d+\/handoffs$/;
+
+/** The claude-envoy server's line that Dispatch serves no route for a Send's handoff record. */
+const HANDOFF_FALLBACK = /has no route for a Send's handoff record/;
+
+/** The bridge's line that its client acknowledged the handoff line of a Send it then writes. */
+const HANDOFF_MARK =
+  /the handoff of Envoy delivery \S+ is recorded in Dispatch \S+ after the bridge asked/;
+
+/** Posts the person's Send `body` to `session` on the Dispatch at `url`, as the Agents page posts
+ *  it, and gives the stored message's id. */
+async function postSend(url: string, session: string, body: string): Promise<string> {
+  const answer = await fetch(`${url}/api/v1/agents/${encodeURIComponent(session)}/messages`, {
+    method: "POST",
+    headers: { "content-type": "application/json", "X-Dispatch-User": PERSON },
+    body: JSON.stringify({ body, delivery: "steer" }),
+    signal: AbortSignal.timeout(20_000),
+  });
+  const text = await answer.text();
+  let parsed: unknown = text;
+  try {
+    parsed = JSON.parse(text);
+  } catch {}
+  const id = field(parsed, "id") ?? field(field(parsed, "message"), "id");
+  if (!answer.ok || typeof id !== "string")
+    throw new Error(`Dispatch at ${url} answered the Send ${answer.status}: ${text.slice(0, 500)}`);
+  return id;
+}
+
+/**
+ * The rollout in the other order: this checkout's claude-envoy and bridge behind main's Dispatch,
+ * whose router answers a Send's handoff record 404 NO_ROUTE. Three Sends posted to main's Dispatch
+ * as the person, back to back, so the later two wait behind the first's handoff: each reaches
+ * Claude Code once and in order, none is held, the bridge asks for each one's handoff and gets its
+ * acknowledgement, and the plugin asks main's Dispatch for one record and logs once that it has no
+ * route for it.
+ */
+export async function handoffMainDispatch(ctx: RowContext): Promise<void> {
+  const url = ctx.stack.mainDispatch;
+  check(url !== "", "the stack started main's Dispatch", { mainDispatch: url });
+  const main = new Dispatch({ ...ctx.stack, dispatch: url });
+  const session = await ctx.session({ dispatch: url, pluginStderr: true });
+  const proxy = session.dispatchProxy;
+  check(proxy !== undefined, "the session reaches main's Dispatch through its Dispatch proxy", {
+    viaDispatchProxy: ctx.viaDispatchProxy,
+  });
+  await waitFor(
+    `main's Dispatch to list session ${session.id}`,
+    () => main.lists(session.id),
+    120_000,
+    500
+  );
+  const sends: { token: string; id: string; postedAt: number }[] = [];
+  for (let i = 1; i <= 3; i++) {
+    const t = token(`main${i}`);
+    const postedAt = Date.now();
+    const id = await postSend(url, session.id, `Main's Dispatch Send ${i}: reply with ${t}.`);
+    sends.push({ token: t, id, postedAt });
+  }
+  const answered = await waitFor(
+    "the stand-in's answer to each Send",
+    () =>
+      sends.every((sent) =>
+        ctx.provider.carrying(sent.token).some((request) => request.answeredAt !== undefined)
+      ),
+    120_000,
+    200
+  ).catch(() => false);
+  const ids = new Set(sends.map((sent) => sent.id));
+  const exchanges = proxy?.exchanges ?? [];
+  const records = exchanges.filter(
+    (exchange) => exchange.method === "POST" && HANDOFF_ROUTE.test(exchange.path)
+  );
+  const heldReports = exchanges.filter(
+    (exchange) =>
+      /\/held-reports$/.test(exchange.path) &&
+      [...ids].some((id) => exchange.path.includes(`/messages/${id}/`))
+  );
+  const requests = sends.map((sent) => ctx.provider.carrying(sent.token));
+  const fallback = session.pluginLines(HANDOFF_FALLBACK);
+  ctx.facts.sends = sends;
+  ctx.facts.requests = requests.map((carrying) =>
+    carrying.map(({ seq, at, answeredAt }) => ({ seq, at, answeredAt }))
+  );
+  ctx.facts.rows = sends.map((sent) => session.userRows(sent.token).length);
+  ctx.facts.records = records;
+  ctx.facts.heldReports = heldReports;
+  ctx.facts.marks = session.lines(HANDOFF_MARK).map((mark) => mark.line);
+  ctx.facts.fallback = fallback;
+  ctx.facts.attempts = await Promise.all(sends.map((sent) => main.latest(sent.id)));
+  check(answered, "each Send reaches Claude Code and is answered, none held", ctx.facts.requests);
+  check(
+    requests.every((carrying) => carrying.length === 1) &&
+      sends.every((sent) => session.userRows(sent.token).length === 1),
+    "each Send reaches Claude Code once: one model request and one transcript row",
+    { requests: ctx.facts.requests, rows: ctx.facts.rows }
+  );
+  const order = requests.map((carrying) => carrying[0]?.seq ?? 0);
+  check(
+    order.every((seq, at) => at === 0 || seq >= (order[at - 1] ?? 0)),
+    "the Sends reach Claude Code in the order they were posted",
+    order
+  );
+  check(heldReports.length === 0, "the bridge reports none of the Sends held", heldReports);
+  check(
+    session.lines(HANDOFF_MARK).length === sends.length,
+    "the bridge asks for each Send's handoff and gets its acknowledgement",
+    ctx.facts.marks
+  );
+  check(
+    records.length === 1 &&
+      records[0]?.caller.role === "plugin" &&
+      records[0]?.status === 404 &&
+      records[0]?.code === "NO_ROUTE",
+    "the plugin asks main's Dispatch for one handoff record, which its router answers 404 NO_ROUTE",
+    records
+  );
+  check(
+    fallback.length === 1,
+    "the plugin logs once that Dispatch has no route for a Send's handoff record",
+    fallback
+  );
 }

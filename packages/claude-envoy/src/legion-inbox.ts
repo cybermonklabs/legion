@@ -253,9 +253,10 @@ export interface InboxReceiptsHost {
    *  the Send watched for the `settled` line the bridge sends once a sync covers the row. */
   unread(hold: InboxHold, reason: string, taken: InboxTakenReport | undefined): Promise<void>
   /** Takes the bridge's `handoff` line of a person's Send `hold` names: the bridge hands the line
-   *  to Claude Code once this session has recorded that handoff in Dispatch. It resolves once
-   *  Dispatch holds the record, and the notifier acknowledges the line only then; a record not
-   *  taken rejects, and the line comes again on the reopened connection. */
+   *  to Claude Code once this session acknowledges it. It resolves once Dispatch holds the Send's
+   *  handoff record, or with none where Dispatch serves no route for that record, and the notifier
+   *  acknowledges the line only then; a record not taken rejects, and the line comes again on the
+   *  reopened connection. */
   handedOver(hold: InboxHold): Promise<void>
 }
 
@@ -1153,7 +1154,8 @@ export function createInboxNotifier(
         ...(takesReceipts ? { take_receipts: true } : {}),
         ...(marked ? { rehand_uuid: true } : {}),
         // A Send this session accepted as its user's turn is handed to Claude Code only once its
-        // handoff is recorded in Dispatch (`InboxReceiptsHost.handedOver`).
+        // handoff is recorded in Dispatch, or Dispatch serves no route for the record
+        // (`InboxReceiptsHost.handedOver`).
         ...(marked && notification.nativeAttempt !== undefined ? { handoff_record: true } : {}),
       })}\n`
       return deliver(id, uuid, text, person, marked)

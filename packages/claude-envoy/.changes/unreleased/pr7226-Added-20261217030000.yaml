@@ -5,7 +5,13 @@ body: |-
   receipts lines it reads. On the bridge's handoff line of that Send it records the handoff in
   Dispatch, and acknowledges the line only once Dispatch has the record, so the bridge hands the
   Send to Claude Code only after it; a record Dispatch does not take leaves the line
-  unacknowledged, and it comes again on the reopened receipts connection. The handoff line of a
+  unacknowledged, and it comes again on the reopened receipts connection. A Dispatch older than
+  the record, whose router answers it 404 NO_ROUTE, could read no record, so the plugin
+  acknowledges the line with none and the Send and every line behind it are written in order: it
+  logs once that Dispatch has no route for a Send's handoff record, acknowledges each later
+  handoff line with no record for ten minutes after that answer, and then asks for the record
+  again, so a Dispatch rolled forward records the handoffs again. Any other refusal of the record,
+  a 5xx, a timeout or a 404 without NO_ROUTE, leaves the line unacknowledged. The handoff line of a
   Send whose reservation this session does not hold, as for a hold the turn state restored after a
   plugin restart, records the handoff of the attempt its row id names before the line is
   acknowledged. A transcript_unread answer or line that carries the bridge's report of the take,

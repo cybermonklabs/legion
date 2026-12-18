@@ -19,6 +19,9 @@ export interface Stack {
   envoy: string;
   envoyTokenFile: string;
   dispatch: string;
+  // main's Dispatch, a build older than the handoff record, which handoff-main-dispatch's session
+  // reaches; empty where the run selected no such row and started none.
+  mainDispatch: string;
   agentTokenFile: string;
   storeDsn: string;
   heartbeatMs: number;

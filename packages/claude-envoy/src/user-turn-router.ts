@@ -97,6 +97,13 @@ import type { CardReply, LateWrite, UserTurnState } from "./user-turn-state"
  */
 const ACCEPT_TIMEOUT_MS = 10_000
 
+/**
+ * How long after Dispatch's router answered a handoff record `404 NO_ROUTE` the session writes each
+ * Send with no record before it asks for one again, so a Dispatch rolled forward to a build that
+ * serves the route records the handoffs again within this long.
+ */
+export const HANDOFF_ROUTE_RECHECK_MS = 10 * 60_000
+
 const PICTURES_TIMEOUT_MS = 20_000
 
 /**
@@ -504,6 +511,18 @@ function mayHaveBeenPosted(error: unknown): boolean {
   return (
     error instanceof DispatchWriteUnsettledError ||
     (error instanceof DispatchServiceError && mayHaveReachedServer(error.status))
+  )
+}
+
+/** Whether `error` is Dispatch's own answer that its build serves no route for a handoff record:
+ *  its router's `404 NO_ROUTE`, a code no handler answers (`writeNoRoute` in
+ *  packages/envoy/internal/dispatch/routes/router.go). */
+function handoffRouteAbsent(error: unknown): boolean {
+  return (
+    error instanceof DispatchServiceError &&
+    error.fromDispatch &&
+    error.status === 404 &&
+    error.code === "NO_ROUTE"
   )
 }
 
@@ -960,6 +979,11 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
   const takenReports = new Map<string, InboxTakenReport>()
   let recovering: Promise<void> | undefined
   let recoverAgain = false
+  /** When, on the turn state's clock, Dispatch's router last answered a handoff record `404
+   *  NO_ROUTE` with no record taken since: until `HANDOFF_ROUTE_RECHECK_MS` after it, the bridge's
+   *  handoff lines are acknowledged with no record (`recordHandoff`). In memory, so a restarted
+   *  plugin asks the route again at once. */
+  let handoffRouteAbsentAt: number | undefined
   const inboxReceipts = options.inbox?.receipts
   inboxReceipts?.bind({
     saved: state.inboxHolds(),
@@ -1001,7 +1025,10 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
    *  of a settled attempt as it stands. It resolves once Dispatch holds the record, and the inbox
    *  acknowledges the bridge's line only then; a record not taken rejects, and the line comes
    *  again. A hold whose row id names no attempt, a line of an earlier release's form, has no
-   *  record to make: it resolves at once, and stderr says so. */
+   *  record to make: it resolves at once, and stderr says so. A Dispatch whose router answers the
+   *  record `404 NO_ROUTE` serves no handoff route and could not read a record, so the line is
+   *  acknowledged with none rather than held for good: stderr says so once, and no record is asked
+   *  for until `HANDOFF_ROUTE_RECHECK_MS` after that answer. Every other refusal rejects. */
   const recordHandoff = async (hold: InboxHold): Promise<void> => {
     const key = heldAttempt(hold)
     const attempt =
@@ -1016,12 +1043,26 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
       )
       return
     }
+    const absentAt = handoffRouteAbsentAt
+    if (absentAt !== undefined && state.now() - absentAt < HANDOFF_ROUTE_RECHECK_MS) return
     const dispatch = await options.dispatch(ACCEPT_TIMEOUT_MS)
     if (dispatch === undefined) throw new Error("Dispatch is not configured to record a handoff")
     const started = Date.now()
-    await dispatch.recordMessageDeliveryHandoff(attempt.messageId, attempt.attempt, {
-      actor: { kind: "session", id: options.sessionId() },
-    })
+    try {
+      await dispatch.recordMessageDeliveryHandoff(attempt.messageId, attempt.attempt, {
+        actor: { kind: "session", id: options.sessionId() },
+      })
+    } catch (error) {
+      if (!handoffRouteAbsent(error)) throw error
+      if (handoffRouteAbsentAt === undefined) {
+        warn(
+          `Dispatch has no route for a Send's handoff record (its build is older than this plugin's), so the Legion bridge writes each person's Send with none, and the route is asked again after ${HANDOFF_ROUTE_RECHECK_MS / 60_000} minutes: ${messageFor(error)}`,
+        )
+      }
+      handoffRouteAbsentAt = state.now()
+      return
+    }
+    handoffRouteAbsentAt = undefined
     options.log?.(
       `recorded the handoff of attempt ${attempt.attempt} of message ${attempt.messageId} in Dispatch in ${Date.now() - started} ms`,
     )

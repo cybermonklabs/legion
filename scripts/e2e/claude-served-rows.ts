@@ -91,6 +91,7 @@ import {
   goneReplied,
   goneTakenUnsaved,
   goneUndecided,
+  handoffMainDispatch,
   undecidedLive,
 } from "./lib/served-rows-notlost";
 import { Provider } from "./lib/served-rows-provider";
@@ -224,6 +225,14 @@ const ROWS: Row[] = [
     procedure: "(13) the no-resume G row",
     hooks: "no: G waits in the bridge behind F's stalled answer until the kill",
     run: goneNeverHanded,
+  },
+  {
+    name: "handoff-main-dispatch",
+    check: "c-not-lost-local",
+    procedure:
+      "the rollout's other order: this checkout's plugin and bridge behind main's Dispatch, which serves no handoff route; the Sends go once, in order, with no hold, the fallback logged once",
+    hooks: "no: the claims are of each Send's handoff and its one turn, which no hook holds",
+    run: handoffMainDispatch,
   },
   {
     name: "undecided-live",
@@ -776,6 +785,7 @@ const CONTROLS: Record<string, string[]> = {
   "stop-skips-unrecorded": ["unrecorded-stopped"],
   "no-handoff-record": ["gone-undecided"],
   "handoff-before-queue": ["gone-never-handed"],
+  "handoff-held-on-no-route": ["handoff-main-dispatch"],
   "unwritten-offers-retry": ["undecided-live", "gone-undecided"],
   "layout-waiting-beside": ["undecided-live"],
   "idless-rejected": ["answer-idless"],

@@ -17,9 +17,12 @@ Deploy Dispatch first, then the Legion release whose worker image carries the br
   The plugin reads that answer as a plain refusal (`packages/envoy-client/src/dispatch-http.ts`), so these calls do not get the rolling-release retry that a `/api/v1` route's `404 NOT_FOUND` gets.
   A recovery refused so keeps the Send's reservation, and the write receipt is posted again later.
 
-- In a pane whose bridge takes receipts, the bridge writes a person's Send that the plugin accepted to Claude Code only once the plugin acknowledges the bridge's handoff line of it, which the plugin does only once Dispatch holds the Send's handoff record (`recordHandoff` in `packages/claude-envoy/src/user-turn-router.ts`).
-  A handoff record refused `404 NO_ROUTE` leaves that line unacknowledged, and the line comes again on a receipts connection the plugin reopens after a wait that grows to 30 s (`packages/claude-envoy/src/legion-inbox.ts`).
-  So against a Dispatch of the release before, such a Send stays held, neither lost nor written to Claude Code, and every line behind it waits with it, until Dispatch serves the route.
+- In a pane whose bridge takes receipts, the bridge writes a person's Send that the plugin accepted to Claude Code only once the plugin acknowledges the bridge's handoff line of it, which the plugin does once Dispatch holds the Send's handoff record (`recordHandoff` in `packages/claude-envoy/src/user-turn-router.ts`).
+  Where Dispatch's router refuses the record `404 NO_ROUTE`, the answer of a build that serves no handoff route, the plugin falls back: it acknowledges the line with no record, logs once that Dispatch has no route for a Send's handoff record, acknowledges each later handoff line with no record and asks Dispatch nothing for ten minutes after that answer, and then asks again with the next Send.
+  So against a Dispatch of the release before, each Send and every line behind it is written to Claude Code once and in order, with no handoff record, as before this release.
+  A Send written so while Dispatch already serves the route, in the ten minutes after Dispatch's deploy ends or after an older process of Dispatch's rolling deploy answered `404 NO_ROUTE`, has no handoff record there.
+  If that Send's session is gone at Dispatch's gone deadline, Dispatch expires its write receipt and the person reads it Not delivered, though Claude Code may hold it.
+  Any other refusal of the record, a 5xx, a timeout or a 404 without `NO_ROUTE`, leaves the line unacknowledged, and the line comes again on a receipts connection the plugin reopens after a wait that grows to 30 s (`packages/claude-envoy/src/legion-inbox.ts`): that Send stays held, neither lost nor written to Claude Code, and every line behind it waits with it, until Dispatch takes the record.
   Deploying Dispatch first keeps this from happening.
 
 - The bridge of this release reports held Sends to routes that a Dispatch of the release before does not serve.
@@ -27,7 +30,7 @@ Deploy Dispatch first, then the Legion release whose worker image carries the br
   No delivery waits on a report.
 
 With Dispatch first, every plugin and bridge of this release reaches a Dispatch that stores the reason and the reports and serves the recovery, the handoff record and the write receipt.
-In the other order, the costs above last until Dispatch's deploy ends, and while Dispatch's own rolling deploy still serves the release before beside this one.
+In the other order, the costs above last until Dispatch's deploy ends, and while Dispatch's own rolling deploy still serves the release before beside this one; a plugin that met the release before's answer to a handoff record writes its Sends with no record for up to ten minutes more.
 
 Roll back in the reverse order: the worker image first, then Dispatch.
 Under tmux the daemon and the claude-envoy plugin are installed apart, so a tmux daemon rolled back to the release before needs its plugin rolled back too: that daemon refuses this release's plugin at registration, since the plugin states a newer contract than the daemon's.

@@ -22,6 +22,10 @@
 # has each session reach Dispatch directly, not through its Dispatch proxy, so a row's outcome
 # can be compared with and without the proxy.
 #
+# A run that selects handoff-main-dispatch also starts main's Dispatch, on a database of its own,
+# for that row's session: the build SERVED_ROWS_MAIN_DISPATCH names, else one this script makes of
+# packages/envoy's ./cmd/dispatch at the merge base of main and HEAD, which it reads from origin.
+#
 # Needs Linux on x86-64, go, bun, git, jq, curl, psql, python3, tar, sha256sum and od, HTTPS to
 # registry.npmjs.org, a loopback PostgreSQL with pgvector (LEGION_TEST_PG_DSN), where the run makes
 # and drops its own databases, an absolute TMPDIR of 40 characters at most (the bridge's inbox
@@ -36,7 +40,7 @@ set -Eeuo pipefail
 # shellcheck source-path=SCRIPTDIR source=lib/subreaper.sh disable=SC1091 # followed under shellcheck -x
 . "$(dirname "$0")/lib/subreaper.sh"
 
-chromium=${SERVED_ROWS_CHROMIUM:-}
+chromium=${SERVED_ROWS_CHROMIUM:-} main_dispatch_bin=${SERVED_ROWS_MAIN_DISPATCH:-}
 for variable in $(compgen -e); do
   case $variable in
     LEGION_E2E_SUBREAPER | LEGION_TEST_PG_DSN) ;;
@@ -114,7 +118,7 @@ cleanup() {
   local status=$? name pid
   trap - EXIT
   set +e
-  for name in dispatch listener dispatch_identity_issuer natsd listener_keeper; do
+  for name in dispatch main_dispatch listener dispatch_identity_issuer natsd listener_keeper; do
     pid=${name}_pid
     stop_pid "${!pid:-}"
   done
@@ -151,6 +155,9 @@ if [[ -n $control ]]; then
   row_args=(--rows "${rows:-$control_rows}")
 fi
 bun "$driver" --check-rows "${row_args[@]}" >/dev/null || refuse 'the rows given are not the driver'\''s'
+# Every row is selected where row_args names none.
+want_main_dispatch=''
+[[ ${#row_args[@]} -gt 0 && ,${row_args[1]}, != *,handoff-main-dispatch,* ]] || want_main_dispatch=1
 if [[ -n $control ]]; then
   begin control
   git -C "$root" apply --check -- "$patch" || fail "the control $control does not apply to $head_commit"
@@ -181,6 +188,20 @@ bun "$root/packages/claude-envoy/scripts/build.ts" --out "$work/plugin" >"$evide
 for role_plugin in legion superpowers compound-engineering; do
   [[ -d $work/plugin/legion/roles/implementer/$role_plugin ]] || fail "the claude-envoy build wrote no role plugin legion/roles/implementer/$role_plugin"
 done
+if [[ -n $want_main_dispatch && -z $main_dispatch_bin ]]; then
+  # shellcheck source-path=SCRIPTDIR source=lib/merge-base.sh disable=SC1091 # followed under shellcheck -x
+  . "$root/scripts/e2e/lib/merge-base.sh"
+  main_base=$(merge_base_with_main "$root" "$head_commit" "$work") ||
+    fail "git could not read the merge base of main and $head_commit from origin"
+  fetch_base_commit "$root" "$main_base" || fail "could not fetch $main_base from origin"
+  mkdir -p "$work/main-tree"
+  git -C "$root" archive "$main_base" | tar -x -C "$work/main-tree" || fail "could not take the tree of $main_base"
+  go -C "$work/main-tree/packages/envoy" build -ldflags "-X main.buildCommit=$main_base" -o "$work/bin/main-dispatch" ./cmd/dispatch \
+    >"$evidence/logs/main-dispatch-build.log" 2>&1 || fail "main's ./cmd/dispatch at $main_base did not build; see logs/main-dispatch-build.log"
+  main_dispatch_bin=$work/bin/main-dispatch
+  note "main's Dispatch built at the merge base $main_base"
+fi
+[[ -z $want_main_dispatch || -x $main_dispatch_bin ]] || refuse "SERVED_ROWS_MAIN_DISPATCH names no executable: $main_dispatch_bin"
 # The bridge's command line and environment are the ones the head's daemon builds for a Claude Code
 # implementer's pod launch: TestServedRowsLaunch, copied into internal/runtime/sandbox for this run
 # alone, writes what that runtime and internal/claudelaunch build, and each session takes them from
@@ -265,6 +286,26 @@ start_held dispatch dispatch_port DISPATCH_LISTEN_FD "${setting_flags[@]}" --env
 dispatch_url=http://127.0.0.1:$dispatch_port
 until_true 120 Dispatch sh -c "curl -fsS --max-time 2 '$dispatch_url/healthz' | jq -e '.ok and .nats'"
 note "NATS $nats_url, listener $envoy_url, Dispatch $dispatch_url"
+main_dispatch_url=''
+if [[ -n $want_main_dispatch ]]; then
+  main_dispatch_database=sr_main_dispatch_$$
+  psql_env LEGION_TEST_PG_DSN -X -q -v ON_ERROR_STOP=1 -c "create database \"$main_dispatch_database\"" >>"$evidence/logs/psql.log" 2>&1 ||
+    fail "could not create $main_dispatch_database"
+  databases+=("$main_dispatch_database")
+  run_database_url_env main_dispatch_dsn LEGION_TEST_PG_DSN "$main_dispatch_database" "the run creates and drops a database there" ||
+    fail "$main_dispatch_dsn"
+  setting_flags PATH="$PATH" HOME=/nonexistent LEGION_E2E_RUN="$work" DATABASE_URL="$main_dispatch_dsn" \
+    DISPATCH_AGENT_TOKEN="$(cat "$work/dispatch-token")" DISPATCH_LISTEN_HOST=127.0.0.1 DISPATCH_IDENTITY=header:X-Dispatch-User \
+    DISPATCH_IDENTITY_HEADER_TRUSTED=1 DISPATCH_SIGNING_KEY="$(od -An -N32 -tx1 /dev/urandom | tr -d ' \n')" \
+    DISPATCH_WEB_DIST="$web_dist" ENVOY_URL="$envoy_url" ENVOY_TOKEN="$(cat "$work/envoy-token")" NATS_URLS="$nats_url" \
+    ENVOY_SESSION_LIVE_WINDOW="$live_window" ENVOY_SESSION_GONE_HORIZON="$gone_horizon" \
+    "${dispatch_identity_dispatch_env[@]}"
+  start_held main_dispatch main_dispatch_port DISPATCH_LISTEN_FD "${setting_flags[@]}" --env 'DISPATCH_PORT={port}' \
+    --env 'DISPATCH_SERVER_URL=http://127.0.0.1:{port}' -- "$main_dispatch_bin"
+  main_dispatch_url=http://127.0.0.1:$main_dispatch_port
+  until_true 120 "main's Dispatch" sh -c "curl -fsS --max-time 2 '$main_dispatch_url/healthz' | jq -e .ok"
+  note "main's Dispatch $main_dispatch_url ($main_dispatch_bin, sha256 $(sha256sum "$main_dispatch_bin" | cut -d' ' -f1))"
+fi
 
 # ---- the rows -----------------------------------------------------------------------------------
 begin rows
@@ -272,12 +313,12 @@ jq -n --arg root "$root" --arg work "$work" --arg evidence "$evidence" --arg hea
   --arg legion "$work/bin/legion" --argjson claude "$claude_pins" \
   --arg plugin "$work/plugin" --argjson pluginManifest "$plugin_manifest" --arg bun "$(command -v bun)" \
   --arg nats "$nats_url" --arg envoy "$envoy_url" --arg envoyToken "$work/envoy-token" \
-  --arg dispatch "$dispatch_url" --arg agentToken "$work/dispatch-token" --arg storeDsn "$store_dsn" \
+  --arg dispatch "$dispatch_url" --arg mainDispatch "$main_dispatch_url" --arg agentToken "$work/dispatch-token" --arg storeDsn "$store_dsn" \
   --argjson heartbeatMs "$heartbeat_ms" --arg liveWindow "$live_window" --arg goneHorizon "$gone_horizon" \
   --arg control "$control" --arg chromium "$chromium" --arg launch "$work/launch.json" --arg seamBridge "$work/bin/seam-bridge.test" \
   '{root: $root, work: $work, evidence: $evidence, head: $head, legion: $legion, claude: $claude,
     plugin: $plugin, pluginManifest: $pluginManifest, bun: $bun, nats: $nats, envoy: $envoy,
-    envoyTokenFile: $envoyToken, dispatch: $dispatch, agentTokenFile: $agentToken, storeDsn: $storeDsn,
+    envoyTokenFile: $envoyToken, dispatch: $dispatch, mainDispatch: $mainDispatch, agentTokenFile: $agentToken, storeDsn: $storeDsn,
     heartbeatMs: $heartbeatMs, liveWindow: $liveWindow, goneHorizon: $goneHorizon, control: $control,
     chromium: $chromium, launch: $launch, seamBridge: $seamBridge}' \
   >"$work/stack.json"

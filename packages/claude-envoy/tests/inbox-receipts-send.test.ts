@@ -4,7 +4,12 @@ import { mkdir, open, readFile, rm, stat, writeFile } from "node:fs/promises"
 import { connect, createServer, type Server, type Socket } from "node:net"
 import { basename, dirname, join } from "node:path"
 import { IDEMPOTENCY_KEY_HEADER } from "@legion/contracts"
-import { type DispatchClient, DispatchServiceError } from "@legion/envoy-client/dispatch-http"
+import { bearerCredential } from "@legion/envoy-client/bearer"
+import {
+  DISPATCH_WRITE_RETRY,
+  DispatchClient,
+  DispatchServiceError,
+} from "@legion/envoy-client/dispatch-http"
 import { keyedLayer } from "@legion/envoy-client/test/keyed-layer"
 import { consumerDelivery } from "@legion/envoy-client/test/subscribe-answer"
 import { actOnAttempt, resetUserTurnAcceptsForTests } from "@legion/pi-shared/accept-user-turn"
@@ -26,6 +31,7 @@ import type { TakenMessage } from "../src/taken-messages"
 import {
   bridgeWithdrewReply,
   createUserTurnRouter,
+  HANDOFF_ROUTE_RECHECK_MS,
   NATIVE_WRITE_REFUSED_REPLY,
   NATIVE_WRITE_UNKNOWN_REPLY,
   TAKE_WAIT_RECOVERS,
@@ -73,6 +79,8 @@ afterEach(resetUserTurnAcceptsForTests)
 const SESSION = "ses_claude"
 const MESSAGE = "33333333-3333-4333-8333-333333333333"
 const KEY = `${MESSAGE}#1`
+const OTHER_MESSAGE = "44444444-4444-4444-8444-444444444444"
+const THIRD_MESSAGE = "55555555-5555-4555-8555-555555555555"
 
 interface Line {
   readonly id: string
@@ -98,7 +106,11 @@ interface Line {
  *  that is given. `refuseOthers` has every line that names no message but a failure notice, an
  *  agent's message or a card, refused with no code. `dropEach` has Claude Code drop every prompt
  *  for good, as a hook that blocks each one does: a refusal with no code names that lasting drop
- *  (`drop`), and a card and the failure notice are refused so too. */
+ *  (`drop`), and a card and the failure notice are refused so too. `askHandoffs` has the bridge
+ *  answer the lines in the order they came, as its queue writes them, and ask for the handoff of
+ *  each line marked handoff_record when it reaches that line, answering the line and every line
+ *  behind it only once that handoff line is acknowledged; `written` lists the lines it handed to
+ *  Claude Code, in that order. */
 async function bridge(
   path: string,
   code: string | undefined,
@@ -110,12 +122,18 @@ async function bridge(
   let stopGate: Promise<void> | undefined
   let dropping: string | undefined
   let refusingOthers = false
+  let askingHandoffs = false
   let takes = 0
   const lines: Line[] = []
+  const written: Line[] = []
   const receipts: Socket[] = []
   // The receipts lines not acknowledged yet, which the bridge's journal owes and writes again on
   // each new receipts connection (`Journal.Receipts`).
   const owed: Record<string, unknown>[] = []
+  /** The end of the bridge's queue while it asks for handoffs: each line is answered after it. */
+  let queue = Promise.resolve()
+  /** What each handoff line still unacknowledged lets go of once its ack comes, by id and uuid. */
+  const handoffAcks = new Map<string, () => void>()
   const server = createServer((socket) => {
     sockets.add(socket)
     let buffered = ""
@@ -138,6 +156,7 @@ async function bridge(
               receipt["kind"] === line.of,
           )
           if (acked >= 0) owed.splice(acked, 1)
+          if (line.of === "handoff") handoffAcks.get(`${line.id}\n${line.uuid}`)?.()
         }
         if (line.kind === "stop") {
           const withdrawn = answering === "withdrawn" ? [MESSAGE] : []
@@ -171,6 +190,15 @@ async function bridge(
                 ? notTaken
                 : { ok: false, code: answering }
         const text = `${JSON.stringify({ id: line.id, ...answer })}\n`
+        if (askingHandoffs) {
+          const queued = line
+          queue = queue.then(async () => {
+            if (queued.handoff_record === true) await handedOver(queued)
+            if (take) written.push(queued)
+            if (socket.writable) socket.write(text)
+          })
+          continue
+        }
         if (line.message === undefined || gate === undefined) socket.write(text)
         else void gate.then(() => socket.write(text))
       }
@@ -190,8 +218,17 @@ async function bridge(
     owed.push(line)
     if (socket.writable) socket.write(`${JSON.stringify(line)}\n`)
   }
+  /** Asks for the handoff of `about` on the receipts connection, and resolves once the plugin has
+   *  acknowledged that handoff line. */
+  const handedOver = async (about: Line) => {
+    const acked = Promise.withResolvers<void>()
+    handoffAcks.set(`${about.id}\n${about.uuid}`, acked.resolve)
+    await receipt({ kind: "handoff" }, about)
+    await acked.promise
+  }
   return {
     lines,
+    written,
     receipts,
     send: () => lines.find((line) => line.message === MESSAGE),
     sends: () => lines.filter((line) => line.message === MESSAGE),
@@ -214,6 +251,9 @@ async function bridge(
     },
     refuseOthers: () => {
       refusingOthers = true
+    },
+    askHandoffs: () => {
+      askingHandoffs = true
     },
     settle: (about?: Line, row?: string) =>
       receipt({ kind: "settled", ...(row === undefined ? {} : { row_uuid: row }) }, about),
@@ -288,7 +328,8 @@ const writtenAtDispatch = new Set<string>()
  *  late (`handled`), as for an attempt opened more than a minute before. With `unanswered`, each
  *  accept and each recovery fails as one Dispatch gives no answer to does; with `noAcceptance`,
  *  Dispatch answers each recovery that this session holds no acceptance of the attempt
- *  (`RECOVER_NO_ACCEPTANCE`); and with `threadFails`, each read of the Send's thread fails. */
+ *  (`RECOVER_NO_ACCEPTANCE`); and with `threadFails`, each read of the Send's thread fails.
+ *  `clock`, where given, is the turn state's clock as the router reads it (`UserTurnState.now`). */
 async function pane(
   directory: string,
   nativeRows?: ReadonlySet<string> | (() => Promise<ReadonlySet<string>>),
@@ -305,6 +346,7 @@ async function pane(
     unanswered = false,
     noAcceptance = false,
     threadFails = false,
+    clock,
   }: {
     readonly stops?: boolean
     /** Gates the saves of a bridge's take (`saveLateWrites`, `confirmTake`). */
@@ -320,6 +362,7 @@ async function pane(
     readonly unanswered?: boolean
     readonly noAcceptance?: boolean
     readonly threadFails?: boolean
+    readonly clock?: () => number
   } = {},
 ) {
   const lifetime = new AbortController()
@@ -337,6 +380,11 @@ async function pane(
   const acceptOptions: unknown[] = []
   /** How many handoff records Dispatch refuses before it takes one. */
   let handoffRefusals = 0
+  /** What Dispatch answers each handoff record with, to the request's path, through the real
+   *  client's write (`answerHandoffsWith`); undefined while it takes each record. */
+  let handoffAnswer: ((path: string) => Response) | undefined
+  /** Each handoff record Dispatch took. */
+  const handoffsRecorded: unknown[][] = []
   const accepted = (id: string) => ({
     message_id: id,
     body: "stored words",
@@ -398,12 +446,29 @@ async function pane(
       await writePosts?.after
       return { ...accepted(id), write_receipt: "written" }
     },
-    recordMessageDeliveryHandoff: async (id: string, attempt: number) => {
+    recordMessageDeliveryHandoff: async (
+      id: string,
+      attempt: number,
+      input: Parameters<DispatchClient["recordMessageDeliveryHandoff"]>[2],
+    ) => {
       dispatchCalls.push(["handoff", id, attempt])
       if (handoffRefusals > 0) {
         handoffRefusals -= 1
         throw new Error("Dispatch is not answering")
       }
+      const answer = handoffAnswer
+      if (answer !== undefined) {
+        // No pause between attempts: a 5xx ends the write at once, unsettled, as its last does.
+        return new DispatchClient(
+          "http://dispatch.test",
+          bearerCredential(fixtureSecret("dsp")),
+          keyedLayer(async (request: Request | string | URL) =>
+            answer(new URL(request instanceof Request ? request.url : request).pathname),
+          ) as typeof fetch,
+          { writeRetry: { ...DISPATCH_WRITE_RETRY, pausesMs: [] } },
+        ).recordMessageDeliveryHandoff(id, attempt, input)
+      }
+      handoffsRecorded.push([id, attempt])
       return { ...accepted(id), handoff: "recorded" }
     },
     getMessageThread: async (id: string) => {
@@ -468,7 +533,10 @@ async function pane(
         turnState = state
         router = createUserTurnRouter({
           state:
-            takeSaves === undefined && holdSaves === undefined && writeSaves === undefined
+            takeSaves === undefined &&
+            holdSaves === undefined &&
+            writeSaves === undefined &&
+            clock === undefined
               ? state
               : Object.assign(Object.create(state) as UserTurnState, {
                   saveLateWrites: (watches: readonly LateWrite[]) =>
@@ -479,6 +547,7 @@ async function pane(
                     (writeSaves ?? new SaveGate()).run(() => state.recordNativeWrite(key)),
                   saveInboxHolds: (...args: Parameters<UserTurnState["saveInboxHolds"]>) =>
                     (holdSaves ?? new SaveGate()).run(() => state.saveInboxHolds(...args)),
+                  ...(clock === undefined ? {} : { now: clock }),
                 }),
           reply: async (target, result, acceptingSessionId) => {
             if (dispatchReplies) return channelReply(target, result, acceptingSessionId)
@@ -541,6 +610,10 @@ async function pane(
     refuseHandoffs: (count: number) => {
       handoffRefusals = count
     },
+    answerHandoffsWith: (answer: ((path: string) => Response) | undefined) => {
+      handoffAnswer = answer
+    },
+    handoffsRecorded,
     /** The Send's attempt as Dispatch's thread of its message holds it. */
     attemptAtDispatch: async () =>
       (await dispatch.getMessageThread(MESSAGE, SESSION)).message.deliveries?.[0],
@@ -3424,6 +3497,189 @@ test("a held person's Send the bridge asks for its handoff record after a plugin
     await second.close()
   }
 })
+
+/** Dispatch's router's answer to a path no route of its build serves (`writeNoRoute` in
+ *  packages/envoy/internal/dispatch/routes/router.go), as a Dispatch older than the handoff record
+ *  answers that record. */
+function noHandoffRoute(path: string): Response {
+  return Response.json(
+    { code: "NO_ROUTE", error: `no route for POST ${path}`, hint: "GET /api/v2 lists every route" },
+    { status: 404 },
+  )
+}
+
+/** Words of the plugin's line that Dispatch serves no route for a Send's handoff record. */
+const HANDOFF_FALLBACK = "has no route for a Send's handoff record"
+
+/** The plugin's acknowledgements of the bridge's handoff lines. */
+function handoffAcks(inbox: Bridge): Line[] {
+  return inbox.lines.filter((line) => line.kind === "ack" && line.of === "handoff")
+}
+
+/** The handoff records the plugin asked Dispatch for. */
+function handoffCalls(session: Pane): unknown[][] {
+  return session.dispatchCalls.filter(([call]) => call === "handoff")
+}
+
+/** Each line the bridge handed to Claude Code, in order: a Send's message, or an agent's message's
+ *  event id. */
+function writtenLines(inbox: Bridge): string[] {
+  return inbox.written.map((line) => line.message ?? line.id)
+}
+
+// A Dispatch older than the handoff record has no route for it, and its router answers the record
+// 404 NO_ROUTE, a code no handler answers. The plugin then acknowledges the bridge's handoff line
+// with no record, so the bridge writes the Send and every line behind it, in order; it says so once
+// and asks that Dispatch for no record until HANDOFF_ROUTE_RECHECK_MS has passed, so the handoff
+// line of the next Send is acknowledged at once.
+test("a Send whose handoff record Dispatch's router answers 404 NO_ROUTE is written once with no record, the lines behind it in order, and the plugin says so once", async () => {
+  const directory = scratch()
+  const inbox = await bridge(join(directory, "inbox.sock"), "ok")
+  inbox.askHandoffs()
+  const session = await pane(directory)
+  session.answerHandoffsWith(noHandoffRoute)
+  try {
+    session.nats.emitRelay(SESSION, { ...personSend(MESSAGE, 1), seq: 1, reply: "_INBOX.send" })
+    session.nats.emitRelay(SESSION, {
+      subject: directSubject,
+      raw: deliveryRaw,
+      seq: 2,
+      reply: "_INBOX.agent",
+    })
+    session.nats.emitRelay(SESSION, {
+      ...personSend(OTHER_MESSAGE, 1),
+      seq: 3,
+      reply: "_INBOX.other",
+    })
+    await until(
+      "the first handoff line's acknowledgement, or its record asked again",
+      () => handoffAcks(inbox).length > 0 || handoffCalls(session).length > 1,
+    )
+    expect(handoffCalls(session)).toEqual([["handoff", MESSAGE, 1]])
+    for (const reply of ["_INBOX.send", "_INBOX.agent", "_INBOX.other"]) {
+      expect(await session.nats.settled(reply)).toBe("done")
+    }
+    expect(writtenLines(inbox)).toEqual([MESSAGE, "evt-42", OTHER_MESSAGE])
+    expect(
+      inbox.lines.filter((line) => line.kind === undefined && line.message !== undefined),
+    ).toHaveLength(2)
+    expect(handoffAcks(inbox)).toHaveLength(2)
+    expect(handoffCalls(session)).toEqual([["handoff", MESSAGE, 1]])
+    expect(session.handoffsRecorded).toEqual([])
+    expect(session.warnings.filter((line) => line.includes(HANDOFF_FALLBACK))).toHaveLength(1)
+  } finally {
+    await session.close()
+  }
+})
+
+// The first Send HANDOFF_ROUTE_RECHECK_MS after Dispatch's router answered 404 NO_ROUTE asks for its
+// handoff record again, so a Dispatch rolled forward to a build that serves the route records the
+// handoffs again; a Send before then asks for none.
+test("the first Send HANDOFF_ROUTE_RECHECK_MS after Dispatch's router answered 404 NO_ROUTE asks for its handoff record again, and gets it once Dispatch serves the route", async () => {
+  const directory = scratch()
+  const inbox = await bridge(join(directory, "inbox.sock"), "ok")
+  inbox.askHandoffs()
+  let now = Date.now()
+  const session = await pane(directory, undefined, { clock: () => now })
+  session.answerHandoffsWith(noHandoffRoute)
+  try {
+    session.nats.emitRelay(SESSION, { ...personSend(MESSAGE, 1), seq: 1, reply: "_INBOX.send" })
+    await until(
+      "the handoff line's acknowledgement, or its record asked again",
+      () => handoffAcks(inbox).length > 0 || handoffCalls(session).length > 1,
+    )
+    expect(handoffAcks(inbox)).toHaveLength(1)
+    expect(await session.nats.settled("_INBOX.send")).toBe("done")
+    now += HANDOFF_ROUTE_RECHECK_MS - 1
+    session.nats.emitRelay(SESSION, {
+      ...personSend(OTHER_MESSAGE, 1),
+      seq: 2,
+      reply: "_INBOX.other",
+    })
+    expect(await session.nats.settled("_INBOX.other")).toBe("done")
+    expect(handoffCalls(session)).toEqual([["handoff", MESSAGE, 1]])
+    now += 1
+    session.answerHandoffsWith(undefined)
+    session.nats.emitRelay(SESSION, {
+      ...personSend(THIRD_MESSAGE, 1),
+      seq: 3,
+      reply: "_INBOX.third",
+    })
+    expect(await session.nats.settled("_INBOX.third")).toBe("done")
+    expect(handoffCalls(session)).toEqual([
+      ["handoff", MESSAGE, 1],
+      ["handoff", THIRD_MESSAGE, 1],
+    ])
+    expect(session.handoffsRecorded).toEqual([[THIRD_MESSAGE, 1]])
+    expect(writtenLines(inbox)).toEqual([MESSAGE, OTHER_MESSAGE, THIRD_MESSAGE])
+    expect(session.warnings.filter((line) => line.includes(HANDOFF_FALLBACK))).toHaveLength(1)
+  } finally {
+    await session.close()
+  }
+})
+
+/** Hands the pane a Send and an agent's message behind it, the bridge asking for the Send's
+ *  handoff record, which Dispatch answers with `answer`: the Send and the line behind it stay held,
+ *  and the record is asked again as the bridge sends its handoff line again, until Dispatch takes
+ *  it; then both are written, in order. */
+async function heldUntilRecorded(answer: (path: string) => Response) {
+  const directory = scratch()
+  const inbox = await bridge(join(directory, "inbox.sock"), "ok")
+  inbox.askHandoffs()
+  const session = await pane(directory)
+  session.answerHandoffsWith(answer)
+  try {
+    session.nats.emitRelay(SESSION, { ...personSend(MESSAGE, 1), seq: 1, reply: "_INBOX.send" })
+    session.nats.emitRelay(SESSION, {
+      subject: directSubject,
+      raw: deliveryRaw,
+      seq: 2,
+      reply: "_INBOX.agent",
+    })
+    await until(
+      "the handoff record asked again on a reopened receipts connection",
+      () => handoffCalls(session).length > 1,
+    )
+    expect(handoffAcks(inbox)).toEqual([])
+    expect(inbox.written).toEqual([])
+    expect(session.warnings.filter((line) => line.includes(HANDOFF_FALLBACK))).toEqual([])
+    session.answerHandoffsWith(undefined)
+    for (const reply of ["_INBOX.send", "_INBOX.agent"]) {
+      expect(await session.nats.settled(reply)).toBe("done")
+    }
+    expect(writtenLines(inbox)).toEqual([MESSAGE, "evt-42"])
+    expect(session.handoffsRecorded).toEqual([[MESSAGE, 1]])
+  } finally {
+    await session.close()
+  }
+}
+
+// Every other refusal of the handoff record keeps the Send held, with every line behind it: a 5xx
+// comes from a Dispatch that may serve the route, so the record may still be made.
+test("a Send whose handoff record Dispatch answers 500 stays held with the line behind it until Dispatch takes the record", () =>
+  heldUntilRecorded(() =>
+    Response.json({ code: "INTERNAL", error: "internal server error" }, { status: 500 }),
+  ))
+
+// So does a 404 that is not Dispatch's router's NO_ROUTE: a handler's own 404, or a page something
+// in front of Dispatch wrote, says nothing of whether Dispatch serves the route.
+for (const [refusal, answer] of [
+  [
+    "a handler's 404 MESSAGE_NOT_FOUND",
+    () => Response.json({ code: "MESSAGE_NOT_FOUND", error: "message not found" }, { status: 404 }),
+  ],
+  [
+    "a proxy's 404 page",
+    () =>
+      new Response("404 page not found\n", {
+        status: 404,
+        headers: { "content-type": "text/plain; charset=utf-8" },
+      }),
+  ],
+] as const) {
+  test(`a Send whose handoff record is refused with ${refusal}, not NO_ROUTE, stays held with the line behind it until Dispatch takes the record`, () =>
+    heldUntilRecorded(answer))
+}
 
 // A transcript_unread line that carries the bridge's report of the take, which evidence other than
 // the Send's row proves, gets the taken receipt with that report once, in place of the cannot-tell
