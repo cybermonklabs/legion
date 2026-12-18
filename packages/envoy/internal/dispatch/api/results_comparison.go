@@ -142,7 +142,8 @@ func (s *server) resultsNow() time.Time {
 // one key for both would collapse into whichever was asked first. Across reads, a repository's
 // default branch, a commit's place on a branch, whether a commit holds a merge and the last
 // read-through of a commit's pull requests are held by delivery (server.branches, branch_commits,
-// commit_holds, server.commitPulls and, for every process, commit_pull_reads).
+// commit_holds, server.commitPulls and, for every process, commit_pull_reads, where a held answer
+// stands until a head is written at its commit or its backstop ends).
 // A read-only caller's read writes none of those: it reads them as a
 // writer's read does, and carries what a writer's read would write for the rest of its own
 // request alone (answers, carried).
@@ -235,10 +236,14 @@ type comparisonReader struct {
 	completionMark uint64
 	// answeredElsewhere is each repository-and-commit pair, by its repository lowercased, whose
 	// stored answer from GitHub a writer's read of any process recorded as still standing
-	// (delivery.AnsweredCommitPulls), read once before this read read any bases
-	// (prefetchCommitPulls): such a pair is held off GitHub as a completion at or before
+	// (delivery.AnsweredCommitPulls), a held answer's among them, read once before this read read
+	// any bases (prefetchCommitPulls): such a pair is held off GitHub as a completion at or before
 	// completionMark is, and its store is in this read's bases already (discover).
 	answeredElsewhere map[[2]string]bool
+	// eventsArrive is whether the delivery intake applied a GitHub pull_request delivery within the
+	// last delivery.CommitPullHeldMost (delivery.PullRequestEventsArrive), read once where a writer's
+	// read first asks it (holdsUntilHeadMoves), and nil before.
+	eventsArrive *bool
 }
 
 // An empty branches key means a whole-issue check for before_merge comparisons, and an empty repo
@@ -1257,18 +1262,23 @@ func (c *comparisonReader) onNamedBranch(
 //     not stop another opening from the same head. A row at the commit is a head this read's
 //     bases lack, since no basis names the commit, and another read may have stored it after this
 //     read took its bases, so the read reads them again.
-//   - Or a read within the last delivery.CommitPullSettledFor has asked GitHub about that
-//     repository and commit and been told of a pull request whose head is another commit, every
-//     such pull request read from every source of its attribution or credited to the result's
-//     issue (delivery.CommitPullReads.Settle, a completed hold Claim refuses from): GitHub has
-//     answered about this commit for now — its answer put the pull request's head past it — so
-//     the answer is believed for that span and nothing a read inside it can learn repairs the
-//     result. It is a span and not for ever because a pull request opened later can have its
-//     head at that commit, which the next read after the span sees. GitHub naming no pull
-//     request at all is held for the claim's span alone, since one may open at the commit a
-//     moment later. A writer's read records each such hold for every process on the database
-//     (delivery.RecordCommitPullAnswered), and a read of any process takes a pair recorded
-//     before it read any bases as this process's own completion (answeredElsewhere, discover).
+//   - Or a writer's read has asked GitHub about that repository and commit and been told of no
+//     pull request headed at it: of none at all, or of pull requests whose heads are other
+//     commits, every such pull request read from every source of its attribution or credited to
+//     the result's issue. A result there moves only once an open or merged head at the commit is
+//     stored, and a `pull_request` event writes such a head, which ends the hold
+//     (delivery.UpsertPullRequestHead). So where Dispatch hears those events
+//     (holdsUntilHeadMoves), the answer holds every process until a head is written at the commit
+//     or a backstop of at most delivery.CommitPullHeldMost passes (delivery.CommitPullHeldUntil),
+//     which bounds what a lost delivery costs. Where it may hear of none (a deployment no GitHub
+//     pull_request delivery reached lately, a fork, a repository read under a former name, an
+//     answer naming another repository's pull request), the answer naming a pull request headed
+//     elsewhere is held for delivery.CommitPullSettledFor (delivery.CommitPullReads.Settle, a
+//     completed hold Claim refuses from), and one naming none for the claim's span alone, since a
+//     pull request may open at the commit a moment later. A writer's read records each such hold
+//     for every process on the database (delivery.RecordCommitPullAnswered), and a read of any
+//     process takes a pair recorded before it read any bases as this process's own completion
+//     (answeredElsewhere, discover).
 //
 // What holds the pair decides what a read refused its claim answers the commit with, a writer's
 // and a read-only caller's alike (discover):
@@ -1286,19 +1296,20 @@ func (c *comparisonReader) onNamedBranch(
 //
 // A read-only caller's read that nothing holds answers the commit for its own request alone, as
 // one refused by a claim in flight does. A writer's read granted the claim stores GitHub's answer
-// and completes the claim, or settles it where GitHub named a pull request whose head is another
-// commit (storeClaimed). An ask of GitHub that fails, after the part attributed before the failure
-// is stored, fails the claim (Fail), which holds every read inside the span off GitHub with the
-// discovery failed, and so does an answer naming an open or merged pull request headed past the
-// commit whose attribution its read could not complete and which credits another issue or none
-// (unattributedPast): that pull request may be the issue's, and no settle may stand on it. A store
-// that fails after GitHub answered leaves the answer in answers, so this request answers as
-// though it had stored it, and releases the claim, so the next read asks GitHub at once; what the
-// store wrote before it failed stands. A request that ends before the walk finishes storing an
-// answer releases its claim and leaves no terminal hold; heads StoreCommitPulls already committed
-// remain. A successful store completes its claim and records the shared answer even if the request
-// then ends (recordAnswered). Separately, keepFetched applies the speculative answers the walk had
-// not applied under claims of its own.
+// and completes the claim, recording a held answer's backstop for every process, or settles it
+// where GitHub named a pull request whose head is another commit and Dispatch may hear of no event
+// that moves it (storeClaimed). An ask of GitHub that fails, after the part attributed before the
+// failure is stored, fails the claim (Fail), which holds every read inside the span off GitHub
+// with the discovery failed, and so does an answer naming an open or merged pull request headed
+// past the commit whose attribution its read could not complete and which credits another issue
+// or none (unattributedPast): that pull request may be the issue's, and no settle may stand on
+// it. A store that fails after GitHub answered leaves the answer in answers, so this request
+// answers as though it had stored it, and releases the claim, so the next read asks GitHub at
+// once; what the store wrote before it failed stands. A request that ends before the walk
+// finishes storing an answer releases its claim and leaves no terminal hold; heads
+// StoreCommitPulls already committed remain. A successful store completes its claim and records
+// the shared answer even if the request then ends (recordAnswered). Separately, keepFetched
+// applies the speculative answers the walk had not applied under claims of its own.
 //
 // A discovery fails where the read of the repository failed for a reason other than the App not
 // seeing it (delivery.RepositoryReadFailed, readThroughRepository), GitHub's answer did not come
@@ -1442,9 +1453,14 @@ func (c *comparisonReader) pullsOf(ctx context.Context, repo, sha string, now ti
 // storeClaimed applies GitHub's answer for sha's pull requests in repo under the claim a writer's
 // read was granted at claimed, and ends the claim by what came of it for issue's result
 // (readThroughHead): an ask of GitHub that failed, and an answer holding a head past the commit
-// that may be the issue's pull request (unattributedPast), each fail it. A claim it completes or
-// settles it records for every process too, with the same moment (recordAnswered). recordOn is
-// keepFetched's existing bounded context, or nil for the walk's separately bounded shared record.
+// that may be the issue's pull request (unattributedPast), each fail it. An answer naming no pull
+// request headed at the commit is held for every process until a head is written there or its
+// backstop ends (delivery.CommitPullHeldUntil) where holdsUntilHeadMoves says Dispatch hears the
+// events that write such a head, and completes the claim in this process; elsewhere an answer
+// naming a pull request headed past the commit settles the claim, and every other answer completes
+// it. A claim it completes or settles it records for every process too, with the same moment, or
+// with the backstop for a held answer (recordAnswered). recordOn is keepFetched's existing bounded
+// context, or nil for the walk's separately bounded shared record.
 func (c *comparisonReader) storeClaimed(ctx, recordOn context.Context, repo, sha, issue string, claimed time.Time, read commitPullRead) commitDiscovery {
 	claims := &c.server.commitPulls
 	pulls, readErr := c.pullsOf(ctx, repo, sha, claimed, read)
@@ -1478,16 +1494,52 @@ func (c *comparisonReader) storeClaimed(ctx, recordOn context.Context, repo, sha
 	case failed:
 		claims.Fail(repo, sha, claimed)
 		return commitDiscovery{learned: written > 0, failed: true}
-	case written > 0 && !pulls.AtHead:
+	}
+	held := !pulls.AtHead && c.holdsUntilHeadMoves(ctx, repo, pulls)
+	switch {
+	case written > 0 && !pulls.AtHead && !held:
 		if until, accepted := claims.Settle(repo, sha, claimed); accepted {
 			c.recordAnswered(ctx, recordOn, repo, sha, until)
 		}
 	default:
 		if until, accepted := claims.Complete(repo, sha, claimed); accepted {
+			if held {
+				until = delivery.CommitPullHeldUntil(sha, claimed)
+			}
 			c.recordAnswered(ctx, recordOn, repo, sha, until)
 		}
 	}
 	return commitDiscovery{learned: written > 0, recheck: unattributedAt(pulls, sha)}
+}
+
+// holdsUntilHeadMoves is whether a writer's answer about a commit of repo that names no pull
+// request headed at it can be held until a head is written at the commit: whether Dispatch hears
+// every change that can move it. A result at the commit moves only where an open or merged head
+// at it is stored, and a `pull_request` event writes such a head, which ends the hold
+// (delivery.UpsertPullRequestHead). Dispatch may hear of no such event where no GitHub
+// pull_request delivery reached its intake within the last delivery.CommitPullHeldMost
+// (delivery.PullRequestEventsArrive: a listener that publishes no GitHub lane, or a Dispatch with
+// no intake), where repo is a fork, whose parent's pull requests can take a head at the commit and
+// whose events reach the parent's name, where GitHub names repo otherwise than the name read, whose
+// events reach its current name, where no read of repo in this process named its default branch,
+// and where GitHub named a pull request of another repository, whose later heads reach that one.
+// Each of those keeps the short spans. A read of the evidence that fails is logged and counts as
+// none.
+func (c *comparisonReader) holdsUntilHeadMoves(ctx context.Context, repo string, pulls delivery.CommitPulls) bool {
+	if pulls.OtherBase {
+		return false
+	}
+	if fork, renamed, read := c.server.branches.RepositoryFacts(nil, repo); !read || fork || renamed {
+		return false
+	}
+	if c.eventsArrive == nil {
+		arrive, err := delivery.PullRequestEventsArrive(ctx, c.server.deps.Store.Pool)
+		if err != nil {
+			slog.Warn("dispatch: read whether GitHub's pull request deliveries arrive", "error", err)
+		}
+		c.eventsArrive = &arrive
+	}
+	return *c.eventsArrive
 }
 
 // recordAnsweredBound bounds a shared record after its answer is stored, so a stalled database

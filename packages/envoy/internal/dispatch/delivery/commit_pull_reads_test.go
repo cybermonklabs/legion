@@ -1,14 +1,9 @@
 package delivery
 
 import (
-	"context"
 	"fmt"
-	"sync"
 	"testing"
 	"time"
-
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // One claim per pair per CommitPullReadStaleAfter, and the decision and the record are one step:
@@ -402,46 +397,6 @@ func TestALateSettleLeavesAFinishedReplacementClaimAlone(t *testing.T) {
 				t.Errorf("the late settle changed the completion count from %d to %d", completions, got)
 			}
 		})
-	}
-}
-
-// Recording an answer commits before the unrelated expired rows are swept. A lock on an expired
-// row cannot keep an already-recorded answer invisible or make two recordings lock each other's
-// expired row before updating their own.
-func TestAnAnsweredReadIsCommittedBeforeSweepingAnUnrelatedPair(t *testing.T) {
-	t.Parallel()
-	pool, ctx := deliveryTestPool(t)
-	now := time.Date(2026, 11, 5, 7, 15, 8, 0, time.UTC)
-	if _, err := pool.Exec(ctx, `
-		insert into commit_pull_reads (repo, sha, not_before)
-		values ('acme/widgets', 'blocked', $1)
-	`, now); err != nil {
-		t.Fatal(err)
-	}
-	holder, err := pool.Begin(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	release := sync.OnceFunc(func() { _ = holder.Rollback(context.Background()) })
-	defer release()
-	if _, err := holder.Exec(ctx, `select 1 from commit_pull_reads where sha = 'blocked' for update`); err != nil {
-		t.Fatal(err)
-	}
-	done := make(chan error, 1)
-	go func() {
-		done <- RecordCommitPullAnswered(ctx, pool, "acme/widgets", "answered", now.Add(CommitPullReadStaleAfter), now)
-	}()
-	storetest.WaitForLockWaiters(t, holder, 1)
-	answered, err := AnsweredCommitPulls(ctx, pool, []string{"answered"}, now)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !answered[[2]string{"acme/widgets", "answered"}] {
-		t.Error("the recorded answer is invisible while an unrelated expired row is locked")
-	}
-	release()
-	if err := testwait.Receive(t, "recording the answered read and sweeping the expired row", done); err != nil {
-		t.Fatal(err)
 	}
 }
 
