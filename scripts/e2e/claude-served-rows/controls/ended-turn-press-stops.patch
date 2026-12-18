@@ -1,8 +1,8 @@
 diff --git a/packages/claude-envoy/src/agent-stream-runner.ts b/packages/claude-envoy/src/agent-stream-runner.ts
-index 877aea8f69..27eb8317ee 100644
+index e2d976e40d..c85bc2b548 100644
 --- a/packages/claude-envoy/src/agent-stream-runner.ts
 +++ b/packages/claude-envoy/src/agent-stream-runner.ts
-@@ -386,7 +386,7 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
+@@ -484,7 +484,7 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
        logPress("cannot_stop")
        return { v, outcome: "cannot_stop", reason }
      }
@@ -11,3 +11,17 @@ index 877aea8f69..27eb8317ee 100644
        logPress("nothing")
        return { v, outcome: "nothing_to_stop" }
      }
+diff --git a/packages/daemon/internal/claudebridge/stop.go b/packages/daemon/internal/claudebridge/stop.go
+index 5317dcb151..78cc7d0559 100644
+--- a/packages/daemon/internal/claudebridge/stop.go
++++ b/packages/daemon/internal/claudebridge/stop.go
+@@ -181,9 +181,6 @@ func (b *bridge) requestStop(req stopRequest, deferred bool) {
+ 	case b.claudeExited:
+ 		req.answer <- InboxAnswer{ID: req.id, Error: errClaudeExited.Error()}
+ 		b.log.Printf("stop %s of turn %s: %s", req.id, req.turn, errClaudeExited)
+-	case b.turn == "" || req.turn != b.turn:
+-		req.answer <- InboxAnswer{ID: req.id, OK: true, Outcome: "nothing"}
+-		b.log.Printf("stop %s of turn %s: nothing in 0 ms, withdrew []", req.id, req.turn)
+ 	case b.pendingStop != nil && b.pendingStop.answer != nil:
+ 		answer := *b.pendingStop.answer
+ 		answer.ID = req.id

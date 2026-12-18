@@ -3,9 +3,8 @@
 // and undecided, the Sends behind it waiting in the bridge's queue (S1 to S4, Unlisted, Stale and
 // Stale-restart); and a Stop with F queued in Claude Code itself, behind Claude Code's own
 // background-task turn or behind the Stop hooks of a person's turn (S5a to S5f, and Stop-check).
-import { chmodSync, mkdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
-import { BEHIND_LINE, UNDECIDED_LINE, WAITING_LINE } from "./served-rows-held";
+import { BEHIND_LINE, poisonReads, UNDECIDED_LINE, WAITING_LINE } from "./served-rows-held";
 import {
   type BackgroundTask,
   controlClaude,
@@ -304,19 +303,6 @@ function unfreeze(session: Session, frozen: Frozen): void {
   frozen.readable = undefined;
   if (frozen.claude && alive(frozen.claude)) session.thaw(frozen.claude);
   frozen.claude = undefined;
-}
-
-/** Fails every read the bridge makes of the session's transcripts, while a resumed Claude Code
- *  still reads its own: a directory of the projects tree that no read may enter, load-stream's
- *  plant (served-rows-load.ts). Gives the call that lifts it. */
-function poisonReads(session: Session): () => void {
-  const poison = join(session.config, "projects", "zz-no-entry");
-  mkdirSync(poison, { recursive: true });
-  chmodSync(poison, 0);
-  return () => {
-    chmodSync(poison, 0o700);
-    rmSync(poison, { recursive: true, force: true });
-  };
 }
 
 /** held-undecided-behind's Sends (served-rows-held.ts) on a frozen Claude Code: F handed over to

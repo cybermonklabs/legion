@@ -1,5 +1,8 @@
 // c-held-status-view's served rows, under its named test "held status reaches the live view and
 // changes no delivery decision".
+import { chmodSync, mkdirSync, rmSync } from "node:fs";
+import { join } from "node:path";
+import { heldReports } from "./served-rows-held-kit";
 import { RECORD_LINE, REFUSED, storeDownAtStart } from "./served-rows-refusals";
 import type { RowContext } from "./served-rows-run";
 import type { Session } from "./served-rows-session";
@@ -12,6 +15,20 @@ export const UNDECIDED_LINE =
 export const BEHIND_LINE = "Held: waiting behind an earlier message the session has not confirmed";
 export const WAITING_LINE =
   "Waiting for the session to confirm a transcript write or store a reply.";
+
+/** Fails every read the bridge makes of the session's transcripts, while a resumed Claude Code
+ *  still reads its own: a directory of the projects tree that no read may enter, load-stream's
+ *  plant (served-rows-load.ts). Gives the call that lifts it. */
+export function poisonReads(session: Session): () => void {
+  const poison = join(session.config, "projects", "zz-no-entry");
+  mkdirSync(poison, { recursive: true });
+  chmodSync(poison, 0);
+  return () => {
+    chmodSync(poison, 0o700);
+    rmSync(poison, { recursive: true, force: true });
+  };
+}
+
 export const OUTPUT_HELD = "Output held: the session record cannot be saved yet";
 
 /** The session line of `n` messages held because their records cannot be saved. */
@@ -265,29 +282,38 @@ export async function heldUndecidedBehind(ctx: RowContext): Promise<void> {
   }
 }
 
-/** Z1: a started frame whose model answer the stand-in holds 40 s is never undecided or held. */
+/**
+ * Z1: a started frame whose model answer the stand-in holds 40 s is never undecided or held. Every
+ * read the bridge makes of the transcript fails from before Z's send until its answer is released
+ * (poisonReads): the bridge otherwise reads Z's row about a second after Z starts and takes it, so
+ * no started, untaken frame would be left at its 30 s bound.
+ */
 export async function heldStartedNoBound(ctx: RowContext): Promise<void> {
-  const session = await ctx.session();
-  const view = await ctx.view(session);
+  const { session, view } = await ctx.anchored();
   const z = token("Z");
   ctx.provider.plan(z, { kind: "hold" });
-  const sent = await view.send(`Held row Z1: reply with ${z}.`);
-  await waitFor("the stand-in to hold Z's answer", () => ctx.provider.holding(z), 60_000);
-  const heldAt = Date.now();
   const reads: { at: number; reason: unknown; notices: string[]; line: string | null }[] = [];
-  while (Date.now() < heldAt + 40_000) {
-    const attempt = await ctx.dispatch.latest(sent.id);
-    const row = await view.rowOf(sent.id);
-    reads.push({
-      at: Date.now(),
-      reason: attempt?.held_reason ?? null,
-      notices: row?.notices ?? [],
-      line: await view.sessionLine(),
-    });
-    await sleep(1000);
+  const lift = poisonReads(session);
+  try {
+    const sent = await view.send(`Held row Z1: reply with ${z}.`);
+    await waitFor("the stand-in to hold Z's answer", () => ctx.provider.holding(z), 60_000);
+    const heldAt = Date.now();
+    while (Date.now() < heldAt + 40_000) {
+      const attempt = await ctx.dispatch.latest(sent.id);
+      const row = await view.rowOf(sent.id);
+      reads.push({
+        at: Date.now(),
+        reason: attempt?.held_reason ?? null,
+        notices: row?.notices ?? [],
+        line: await view.sessionLine(),
+      });
+      await sleep(1000);
+    }
+    await view.shot("held-40s");
+    ctx.provider.release(z);
+  } finally {
+    lift();
   }
-  await view.shot("held-40s");
-  ctx.provider.release(z);
   await ctx.answeredAndDrawn(view, z);
   const undecided = session.journalFile().filter((record) => record.kind === "undecided");
   ctx.facts.reads = reads;
@@ -419,7 +445,10 @@ export async function heldRecordUnsaved(ctx: RowContext): Promise<void> {
 
 /**
  * M3's exit part: with S held record_unsaved as in A, the session stops cleanly, so its bridge
- * exits: the session's count goes to 0 and S's attempt keeps its hold.
+ * exits: the session's count goes to 0 and S's attempt keeps its hold. The count is read from the
+ * bridge's own session held report at the session's Dispatch proxy, which Dispatch answered: a
+ * clean stop takes the session off the listener's roster, which Dispatch's agents list reads, so
+ * that list then names no count of the session at all.
  */
 export async function heldExitCount(ctx: RowContext): Promise<void> {
   const { session, view } = await storeDownAtStart(ctx);
@@ -431,23 +460,32 @@ export async function heldExitCount(ctx: RowContext): Promise<void> {
     45_000
   );
   const before = await ctx.dispatch.held(session.id);
+  const closedAt = Date.now();
   await session.close();
-  const after = await waitFor(
-    "Dispatch to hold the session's count at 0",
-    async () => {
-      const held = await ctx.dispatch.held(session.id);
-      return Number(held.count ?? 0) === 0 ? held : undefined;
-    },
+  const zeroed = await waitFor(
+    "the bridge's held report of a count of 0, answered by Dispatch",
+    () =>
+      heldReports(session).find(
+        (exchange) =>
+          exchange.at >= closedAt &&
+          exchange.path.startsWith("/api/v2/agents/") &&
+          exchange.caller.role === "bridge" &&
+          Number(exchange.report.count) === 0 &&
+          exchange.status !== undefined &&
+          exchange.status >= 200 &&
+          exchange.status < 300
+      ),
     30_000,
     500
   ).catch(() => undefined);
   const attempt = await ctx.dispatch.latest(sent.id);
   ctx.facts.before = before;
-  ctx.facts.after = after;
+  ctx.facts.zeroed = zeroed;
+  ctx.facts.listedAfter = await ctx.dispatch.held(session.id);
   ctx.facts.attempt = attempt;
   check(Number(before.count) === 1, "S is counted while the bridge runs", before);
-  check(after !== undefined, "M3: the bridge's exit sets the session's count to 0", {
-    held: await ctx.dispatch.held(session.id),
+  check(zeroed !== undefined, "M3: the bridge's exit sets the session's count to 0", {
+    reports: heldReports(session).filter((exchange) => exchange.at >= closedAt),
   });
   check(
     attempt?.held_reason === "record_unsaved",
