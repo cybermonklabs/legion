@@ -528,6 +528,7 @@ Rewrite and Define work only where the deployment gives them a model ([Running D
 ### Rewrite with instructions
 
 **Rewrite with instructions…** (`Shift+R`) opens a box between the card's header and the question, with the cursor in it.
+In a document's decision block the box stands under the block's header, above the question the document holds.
 Type how to rewrite the question, such as "shorter, and keep the term lease mirror", and press `Enter`; `Shift+Enter` adds a line.
 Or press one of the ready choices: **Shorter**, **Plainer** or **More detail**.
 The box closes and the rewrite runs as a [Rewrite](#rewrite) does, following your instructions.
