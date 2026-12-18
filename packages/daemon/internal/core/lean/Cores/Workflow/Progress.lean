@@ -310,10 +310,12 @@ running steps known (`corerun/workflowcore/load.go:99-107`), effect ids not belo
 plan's needs acyclic and one merge, and every wait for an agent the core's own (its `Episode` the `await_agent` that
 opened it, never 0: the loader skips a row whose mark names no open obligation,
 `corerun/workflowcore/settle_inputs.go:99-157`, and `adoptWaits` hands the core every other wait,
-`corerun/workflowcore/events.go:126-160`). -/
+`corerun/workflowcore/events.go:126-160`), and every need naming a task of the plan (`plan.Validate` refuses a `needs`
+word that names no task, `plan/validate.go:179, 240`). -/
 def Contract (s : State) : Prop :=
   Rows.Contract s ∧ s.runningAgentsKnown = true ∧ 0 ≤ s.lastEffect ∧ NeedsAcyclic s ∧ OneMerge s ∧
-    (∀ w ∈ s.agentWaiters, w.episode ≠ 0) ∧ OwesApart s ∧ EntriesBelow s ∧ RunsApart s
+    (∀ w ∈ s.agentWaiters, w.episode ≠ 0) ∧ OwesApart s ∧ EntriesBelow s ∧ RunsApart s ∧
+    (∀ t ∈ s.tasks, ∀ n ∈ t.needs, ∃ u ∈ s.tasks, u.id = n)
 
 /-! ## The exclusion: the holds R29, R41 and R42 forbid (#10082) -/
 
@@ -358,7 +360,8 @@ def Carried (s : State) (t : Task) : Prop :=
     (t.wait = "" ∨ t.state = TaskRunning ∧ (t.wait = WaitAgent ∨ t.wait = WaitJoin ∨ t.wait = WaitAttestation)) ∧
     (t.state = TaskRunning → (stepAt t t.«at»).2 = true) ∧
     (t.state = TaskPassed ∨ t.wait = WaitAttestation → s.attests = true) ∧
-    (t.state = TaskPassed → Int64.ofNat t.line.length < t.«at» + 1) ∧
+    (t.state = TaskPassed → Int64.ofNat t.line.length < t.«at» + 1 ∧ 0 < t.line.length) ∧
+    (t.wait = WaitAttestation → implements t = true → merges t = true) ∧
     (Idle t → phaseAt t = Merging → s.pullRequest.state = PullRequestMerged →
       s.pullRequest.mergedIntoIssueBase = true ∨ s.closeHeld = true) ∧
     (Idle t → IdleCarried s t) ∧
