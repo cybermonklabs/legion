@@ -308,7 +308,7 @@ func testExtraRoundTripRows(t *testing.T, rig readWireRig, seed http.Handler, co
 					reportReadResponse(t, table, label, n, when, fmt.Sprint(i+1), response, measurement, http.StatusOK, "")
 					if atCut {
 						_, _, stages := row.atCut()
-						requireCutStages(t, measurement, stages)
+						requireCutStages(t, measurement, row.gateStages(), stages)
 					} else {
 						requireReadStages(t, measurement, row.stages)
 					}
@@ -340,7 +340,7 @@ func testExtraRoundTripRows(t *testing.T, rig readWireRig, seed http.Handler, co
 				stages = slices.Concat(stages, []readStage{{"texttrees.ReadKeysQuery"}})
 			}
 			if atCut {
-				requireCutStages(t, measurement, stages)
+				requireCutStages(t, measurement, ask.gateStages(), stages)
 			} else {
 				requireReadStages(t, measurement, stages)
 			}

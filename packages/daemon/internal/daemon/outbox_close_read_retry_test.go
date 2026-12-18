@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -86,7 +87,7 @@ func TestAFailedCloseReadRetriesItsRowWithoutPublishingTheWait(t *testing.T) {
 		t.Fatalf("run the failed close read: %v", err)
 	}
 	state := rowStateOf(t, pool, id)
-	if want := now.Add(record.RetryBackoff(0)); state.attempts != 1 || !state.nextAt.Equal(want) {
+	if want := now.Add(fault.Backoff(0)); state.attempts != 1 || !state.nextAt.Equal(want) {
 		t.Fatalf("the failed row = attempts %d, next_at %s; want attempts 1, next_at %s", state.attempts, state.nextAt, want)
 	}
 	if reads, publishes := outboxRowsOfKind(t, pool, issueKey, record.OutboxKindCloseRead),

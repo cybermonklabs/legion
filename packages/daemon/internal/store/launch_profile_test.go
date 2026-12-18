@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
@@ -319,7 +320,7 @@ func TestFirstLaunchInsertKeepsItsProfile(t *testing.T) {
 					t.Fatal(err)
 				}
 				c.LaunchProfile = "rebuilt"
-				if err := store.PutClaim(ctx, c); err == nil || supervise.SortClaimWriteFailure(err) != supervise.WriteRefused {
+				if err := store.PutClaim(ctx, c); err == nil || fault.Postgres(fault.ClaimWrite, err).Class != fault.Permanent {
 					t.Fatalf("the success locator write = %v, want a refused claim write", err)
 				}
 			}

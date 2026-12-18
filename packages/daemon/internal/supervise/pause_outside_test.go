@@ -34,6 +34,7 @@ func (h *harness) gatedFor() (int64, bool) {
 // role that did nothing wrong. A role the pause had already stopped stays stopped and uncharged
 // when its pod is ended from outside.
 func TestAPausedRolesPodEndedFromOutsideIsNotLaunchedUntilTheResume(t *testing.T) {
+	t.Parallel()
 	// endedWhilePaused brings an implementer to ready and sends it its task, which stays
 	// unconfirmed, pauses its project (pause 7), and ends its pod from outside it with an
 	// observation of kind. It answers the locator of the process that ended.

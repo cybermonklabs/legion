@@ -9,7 +9,7 @@ result --project` nor `dispatch results`: each uploads its report, and Dispatch 
 `dispatch result --project <KEY> --check <id> --verdict pass|fail|could_not_run --commit <sha>`
 is a CI job's record of its result of a check of the spec files, and the one call that is no
 session's (`jobResultCommand` in `dispatch-commands/job-result.ts`). It reads no `DISPATCH_HOST`, no envoy.json
-and no session state, and it asks no AskGate and no listener. A refusal is written to a session's
+and no session state, and it asks no listener. A refusal is written to a session's
 ledger only where the environment names a session id, as every refusal of the command is. The job
 runs it under `agent-secrets result-grant -- …`, which exchanges the run's token at the secrets
 broker for the proxy placeholder of a result grant and gives it to the command in

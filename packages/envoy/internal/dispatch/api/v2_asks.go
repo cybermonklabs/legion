@@ -291,20 +291,22 @@ func (s *server) askV2Rows(ctx context.Context, q queryer, read askV2Read, page 
 	if err != nil {
 		return nil, fmt.Errorf("read the asks: %w", err)
 	}
-	defer rows.Close()
-	return scanAskV2Rows(rows, read.markOf)
+	return scanAskV2Rows(rows, read.markOf != "")
 }
 
 func queueAskV2Rows(b *pgx.Batch, read askV2Read, page *pageQuery, listed *[]askV2) {
 	statement, args := askV2RowsQuery(read, page)
 	b.Queue(statement, args...).Query(func(rows pgx.Rows) error {
 		var err error
-		*listed, err = scanAskV2Rows(rows, read.markOf)
+		*listed, err = scanAskV2Rows(rows, read.markOf != "")
 		return err
 	})
 }
 
-func scanAskV2Rows(rows pgx.Rows, markOf string) ([]askV2, error) {
+// scanAskV2Rows reads the rows of a statement of askV2Rows' columns, which askV2ByID's named
+// statements select too; marked is whether it selects the caller's snooze.
+func scanAskV2Rows(rows pgx.Rows, marked bool) ([]askV2, error) {
+	defer rows.Close()
 	listed := []askV2{}
 	for rows.Next() {
 		var row askV2
@@ -322,7 +324,7 @@ func scanAskV2Rows(rows pgx.Rows, markOf string) ([]askV2, error) {
 		if documentProject != nil {
 			row.Document = &inboxDocument{Project: *documentProject, Slug: *documentSlug, Name: *documentName}
 		}
-		if markOf != "" {
+		if marked {
 			row.Mark = &askMarkV2{Kind: "ask", ID: ask.ID}
 			if snoozedUntil != nil {
 				stamp := timestampValue(*snoozedUntil)
@@ -439,11 +441,35 @@ func askV2Ref(row askV2) string {
 	return refs.AskRef(ref)
 }
 
+// askV2ByIDRead and askV2MarkedByIDRead are the statement askV2Rows builds for the one ask $1
+// names, in id order: with no mark, and with the snooze of the login $2 (include=mark). Each is
+// named so the static guards read its text where askV2ByID and readAskV2 send it.
+var (
+	askV2ByIDRead = `select ` + askReadColumns + askV2Columns + `, null::timestamptz
+		` + askReadFrom + askScopeJoin + `
+		where a.id = $1
+		order by a.id`
+	askV2MarkedByIDRead = `select ` + askReadColumns + askV2Columns + `, sn.snoozed_until
+		` + askReadFrom + askScopeJoin + `
+		left join user_ask_snooze sn on sn.ask_id = a.id and sn.login = $2
+		where a.id = $1
+		order by a.id`
+)
+
 // askV2ByID is the ask id names as askV2Rows reads it on q, with the mark of markOf where it names
 // one, or 404 ASK_NOT_FOUND.
 func (s *server) askV2ByID(ctx context.Context, q queryer, id, markOf string) ([]askV2, error) {
-	read := askV2ReadByID(id, markOf)
-	rows, err := s.askV2Rows(ctx, q, read, nil)
+	var held pgx.Rows
+	var err error
+	if markOf == "" {
+		held, err = q.Query(ctx, askV2ByIDRead, id)
+	} else {
+		held, err = q.Query(ctx, askV2MarkedByIDRead, id, markOf)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("read the asks: %w", err)
+	}
+	rows, err := scanAskV2Rows(held, markOf != "")
 	if err != nil {
 		return nil, err
 	}
@@ -451,12 +477,6 @@ func (s *server) askV2ByID(ctx context.Context, q queryer, id, markOf string) ([
 		return nil, askNotFoundV2(id)
 	}
 	return rows, nil
-}
-
-func askV2ReadByID(id, markOf string) askV2Read {
-	read := askV2Read{order: "a.id", markOf: markOf}
-	read.where("a.id = " + read.argument(id))
-	return read
 }
 
 // askNotFoundV2 is the 404 ASK_NOT_FOUND a /api/v2 route answers for an id no ask has.
@@ -473,16 +493,20 @@ func (s *server) readAskV2(r *http.Request, who model.Actor, id string, include 
 	ctx := r.Context()
 	ids := []string{id}
 	var first pgx.Batch
-	statement, args := askV2RowsQuery(askV2ReadByID(id, include.markOf), nil)
 	var rows []askV2
-	first.Queue(statement, args...).Query(func(result pgx.Rows) error {
+	scanRows := func(result pgx.Rows) error {
 		var err error
-		rows, err = scanAskV2Rows(result, include.markOf)
+		rows, err = scanAskV2Rows(result, include.markOf != "")
 		if err == nil && len(rows) == 0 {
 			return askNotFoundV2(id)
 		}
 		return err
-	})
+	}
+	if include.markOf == "" {
+		first.Queue(askV2ByIDRead, id).Query(scanRows)
+	} else {
+		first.Queue(askV2MarkedByIDRead, id, include.markOf).Query(scanRows)
+	}
 	applyDetails := queueAskDetailsByID(ctx, &first, who, ids)
 	var thread singleAskThreadRows
 	rewrites := map[string]model.TextRewrite{}
@@ -716,7 +740,7 @@ func (s *server) listAsksV2(w http.ResponseWriter, r *http.Request) {
 			s.writeHandlerError(w, r, err)
 			return
 		}
-		answer, ok := s.readQuestionMap(w, r, who, kind, id, human)
+		answer, ok := s.readQuestionMap(w, r, actor, kind, id, human)
 		if !ok {
 			return
 		}

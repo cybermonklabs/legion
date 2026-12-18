@@ -23,17 +23,22 @@ import (
 // the github-app minter reads and every other type leaves nil; that minter refuses a request
 // without one, since every GitHub App token the broker mints is a profile's or access word's
 // (policy.ReasonGitHubAppByName).
-// GoogleScopes is a google-service-account secret's scopes as the whole OAuth scope URLs
-// policy.Secret.ScopeURLs answers (a profile's google.scopes, or else its source's scopes tag),
-// and nil both for such a secret that names no scopes and for every other type; the
-// service-account minter then asks Google for the cloud-platform scope alone, which is what it
-// asked for before the tag existed.
+// GoogleScopes is the secret's scopes tag as the whole OAuth scope URLs
+// policy.Secret.ScopeURLs answers (for a google-service-account secret, a profile's google.scopes,
+// or else its source's scopes tag), and nil for a secret that names no scopes and for every type
+// that reads none. The service-account minter asks Google for these scopes, and for the
+// cloud-platform scope alone where there are none, which is what it asked for before the tag
+// existed; the google-login minter holds each token it mints to exactly these scopes, and checks
+// nothing where there are none.
+// Owner is the secret's owner tag as the policy serves it, a profile's its source's: the account
+// the google-login minter holds each token of a login that declares its scopes to.
 type MintRequest struct {
 	Name         string
 	Source       string
 	Type         string
 	HumanTier    bool
 	Value        string
+	Owner        string
 	GoogleScopes []string
 	GitHub       *GitHubScope
 

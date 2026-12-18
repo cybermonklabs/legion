@@ -549,7 +549,7 @@ func TestSessionAndGateIdentifierWritesWarnOfALoneCR(t *testing.T) {
 			project := map[string]string{"/api/v1": brokerTestProject, "/api/v2": otherControllerProject}[prefix]
 			for index, sent := range identifierForms("controller-plain") {
 				before := storedText(t, database, "the controller", `select coalesce((select coalesce(session, '') || '|' || coalesce(published_session, '') from project_controllers where project_key = $1), '')`, project)
-				events := countRows(t, database, `select count(*) from events where project_key = $1 and type = 'project.controller_changed'`, project)
+				events := rig.controllerChanges(t, project)
 				response := identifierWrite(t, logs, "PUT "+prefix+"/projects/{key}/controller", "session", sent, func() *httptest.ResponseRecorder {
 					return rig.send(t, "daemon-"+project, http.MethodPut, prefix+"/projects/"+project+"/controller", map[string]any{"session": sent, "revision": index + 1})
 				})
@@ -557,7 +557,7 @@ func TestSessionAndGateIdentifierWritesWarnOfALoneCR(t *testing.T) {
 				if strings.TrimSpace(sent) != sent {
 					expectRefusal(t, "the existing controller trim check", response, http.StatusBadRequest, "INVALID_PROJECT")
 					want = before
-					if countRows(t, database, `select count(*) from events where project_key = $1 and type = 'project.controller_changed'`, project) != events {
+					if rig.controllerChanges(t, project) != events {
 						t.Fatal("an invalid controller appended an event")
 					}
 				} else {

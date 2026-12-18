@@ -464,7 +464,8 @@ const askPartRowsStatement = `
 		group by s.ask_id, s.revision
 	`
 
-// scanAskPartRows reads the indexed parts keyed by ask ID.
+// scanAskPartRows reads the rows askPartRowsStatement returns, keyed by ask id. The batch hands it
+// rows that can already hold the statement's own error, which it wraps as it wraps a scan's.
 func scanAskPartRows(rows pgx.Rows, expected int) (map[string]storedAskParts, error) {
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("read ask parts: %w", err)

@@ -376,6 +376,9 @@ var v1AnswerQueryFilters = map[string]map[string]string{
 	"/api/v1/inbox":                                          {"assignee": "me selects the caller"},
 	"/api/v1/projects/{key}/legion/observations":             {"from": "window start", "to": "window end"},
 	"/api/v1/agents/{session_id}/stream/history":             {"before": "history cursor: probe asks for support and reads no turn"},
+	"/api/v1/repositories/{owner}/{repo}/snippet":            {"blob": "file at the link's commit", "from": "first line", "to": "last line"},
+	"/api/v1/ci-verification":                                {"number": "pull request of the stamp", "sha": "head the stamp names"},
+	"/api/v1/github/_test/authority":                         {"kind": "authority record kind"},
 }
 
 var v1AnswerPathParts = map[string]string{
@@ -385,6 +388,12 @@ var v1AnswerPathParts = map[string]string{
 }
 
 var v1Binding = regexp.MustCompile(`^\$([A-Za-z][A-Za-z0-9]*)$`)
+
+// v1AnswerNestedReads are query keys whose every value is a read of another route: the $names
+// written anywhere in such a read select the objects.
+var v1AnswerNestedReads = map[string]string{"/api/v1/reference-reads": "read"}
+
+var v1NestedBinding = regexp.MustCompile(`\$([A-Za-z][A-Za-z0-9]*)`)
 
 type v1Target struct {
 	path, person, object string
@@ -430,7 +439,12 @@ func v1AnswerTargets(t *testing.T, world *driveWorld, state v1AnswerState, patte
 	}
 	for _, name := range slices.Sorted(maps.Keys(query)) {
 		for _, value := range query[name] {
-			if v1AnswerQueryFilters[pattern][name] == "" || ((name == "approver" || name == "assignee") && value != "me") {
+			switch {
+			case v1AnswerNestedReads[pattern] == name:
+				for _, match := range v1NestedBinding.FindAllStringSubmatch(value, -1) {
+					selectors = append(selectors, match[1])
+				}
+			case v1AnswerQueryFilters[pattern][name] == "" || ((name == "approver" || name == "assignee") && value != "me"):
 				bind(name, value)
 			}
 		}
@@ -505,7 +519,7 @@ func dumpV1Row(t *testing.T, world *driveWorld, state v1AnswerState, route apiRo
 		for i, target := range v1AnswerTargets(t, world, state, route.Pattern, form) {
 			credentials := sends
 			if target.person != "" {
-				person := driveSend{who: "header identity: " + target.person, request: func(_ *testing.T, path string) *http.Request {
+				person := driveSend{who: v1HeaderIdentity(target.person), request: func(_ *testing.T, path string) *http.Request {
 					request := httptest.NewRequest(http.MethodGet, path, nil)
 					request.Header.Set("X-Dispatch-User", target.person)
 					return request
@@ -581,9 +595,19 @@ func dumpV1Row(t *testing.T, world *driveWorld, state v1AnswerState, route apiRo
 	return count
 }
 
+func v1HeaderIdentity(person string) string { return "header identity: " + person }
+
+// v1AnswerPrincipalStatus is the status a row answers P's header identity where it differs from
+// what the row's drive answers its tokens: P's sign-in holds a verified browser principal
+// (drivePrincipal, onePrincipalIdentity), and every other person's names none.
+var v1AnswerPrincipalStatus = map[string]int{"/api/v1/me/github-account": http.StatusOK}
+
 func checkV1AnswerStatus(t *testing.T, route apiRoute, drive rowDrive, credential driveSend, path string, cut bool, response *httptest.ResponseRecorder) {
 	t.Helper()
 	want := drive.status
+	if status, held := v1AnswerPrincipalStatus[route.Pattern]; held && credential.who == v1HeaderIdentity(drivePerson) {
+		want = status
+	}
 	if want == 0 {
 		want = http.StatusOK
 	}

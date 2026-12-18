@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // unshownTexts counts the texts unshownText has made, so each one differs from every text this
@@ -235,7 +236,7 @@ func TestACommentListReadsItsStoredTreesInOneStatement(t *testing.T) {
 		// never needs. Armed pastTheRun out, it does not run beside the read, and the quiet wait
 		// below, which counts an armed settlement due before its deadline, does not wait for it.
 		// An hour's delay can be due before that deadline under a -timeout over an hour, as the
-		// API race step's 70 minutes is, and the wait then waits the hour out.
+		// race targets' 70-minute deadline is, and the wait then waits the hour out.
 		settle: pastTheRun,
 	})
 	bodies := []string{
@@ -281,7 +282,7 @@ func TestACommentListReadsItsStoredTreesInOneStatement(t *testing.T) {
 
 // A read inside a read-only transaction stores nothing and reads nothing: it holds a pooled
 // connection already, and a second one taken while one is held is the deadlock
-// store.ErrNestedAcquire refuses (docs loads a document and compacts it inside such a
+// poolguard.ErrNestedAcquire refuses (docs loads a document and compacts it inside such a
 // transaction). Every text is read where it stands, and the shaping answers its trees as it
 // always did. Outside the transaction the same store writes, which is what makes the skip the
 // held connection's doing and not the text's.
@@ -291,7 +292,7 @@ func TestAReadInsideAReadOnlyTransactionStoresNoTree(t *testing.T) {
 	served := directServer(deps)
 	const body = "A body shaped inside a **read-only** transaction."
 
-	held := store.WithTransactionTracking(context.Background())
+	held := poolguard.WithTransactionTracking(context.Background())
 	tx, err := database.Pool.BeginTx(held, pgx.TxOptions{AccessMode: pgx.ReadOnly})
 	if err != nil {
 		t.Fatalf("open the read-only transaction: %v", err)

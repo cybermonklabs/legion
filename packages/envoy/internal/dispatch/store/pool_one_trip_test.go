@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 func TestSendBatchInOneTripSendsOneExchange(t *testing.T) {
@@ -231,7 +232,7 @@ func TestSendBatchInOneTripSendsOneExchange(t *testing.T) {
 		}
 	})
 	t.Run("batch holds the tracked connection through callbacks", func(t *testing.T) {
-		tracked := store.WithTransactionTracking(ctx)
+		tracked := poolguard.WithTransactionTracking(ctx)
 		var batch pgx.Batch
 		batch.Queue(first, 1).QueryRow(func(row pgx.Row) error {
 			var one int
@@ -242,8 +243,8 @@ func TestSendBatchInOneTripSendsOneExchange(t *testing.T) {
 			// nested call so a missing guard fails without waiting for that connection.
 			nested, cancel := context.WithCancel(tracked)
 			cancel()
-			if err := pool.QueryRow(nested, "select 1").Scan(&one); !errors.Is(err, store.ErrNestedAcquire) {
-				return fmt.Errorf("nested query = %v, want %w", err, store.ErrNestedAcquire)
+			if err := pool.QueryRow(nested, "select 1").Scan(&one); !errors.Is(err, poolguard.ErrNestedAcquire) {
+				return fmt.Errorf("nested query = %v, want %w", err, poolguard.ErrNestedAcquire)
 			}
 			return nil
 		})
@@ -368,7 +369,7 @@ func TestSendBatchInOneTripSendsOneExchange(t *testing.T) {
 		mustClose(t, results)
 	}
 	t.Run("transaction keeps its snapshot and ignores the call context cut", func(t *testing.T) {
-		tx, err := pool.BeginTx(store.WithTransactionTracking(ctx), pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+		tx, err := pool.BeginTx(poolguard.WithTransactionTracking(ctx), pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -405,7 +406,7 @@ func TestSendBatchInOneTripSendsOneExchange(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			var trips []storetest.RoundTrip
 			if held {
-				tx, err := pool.BeginTx(store.WithTransactionTracking(atCut), pgx.TxOptions{IsoLevel: pgx.RepeatableRead})
+				tx, err := pool.BeginTx(poolguard.WithTransactionTracking(atCut), pgx.TxOptions{IsoLevel: pgx.RepeatableRead})
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -466,12 +467,12 @@ func TestSendBatchInOneTripSendsOneExchange(t *testing.T) {
 		before := at()
 		mustClose(t, pool.SendBatchInOneTrip(ctx, &pgx.Batch{}))
 		mustClose(t, pool.SendBatchInOneTrip(atCut, &pgx.Batch{}))
-		held, done := store.HoldsConnection(ctx)
+		held, done := poolguard.HoldsConnection(ctx)
 		defer done()
 		var batch pgx.Batch
 		batch.Queue(first, 1)
-		if err := pool.SendBatchInOneTrip(held, &batch).Close(); !errors.Is(err, store.ErrNestedAcquire) {
-			t.Fatalf("nested acquire: got %v, want %v", err, store.ErrNestedAcquire)
+		if err := pool.SendBatchInOneTrip(held, &batch).Close(); !errors.Is(err, poolguard.ErrNestedAcquire) {
+			t.Fatalf("nested acquire: got %v, want %v", err, poolguard.ErrNestedAcquire)
 		}
 		checkTrips(t, before)
 	})

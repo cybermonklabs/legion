@@ -15,6 +15,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
@@ -79,6 +80,21 @@ func (r roundTripRoute) target(c threadCorpus) string {
 		target += "?" + r.query
 	}
 	return target
+}
+
+// documentGateStages are what the document check of a route that names a document by its id
+// reads before the handler runs, each in an exchange of its own and as it stands now whatever cut
+// the request reads at (withinSeenDocument): the document's project and that project's
+// visibility, then the projects the caller reads.
+var documentGateStages = []readStage{{"artifactProject"}, {"access.VisibleProjectsSQL"}}
+
+// gateStages are the stages a row's route reads before its handler.
+func (r roundTripRoute) gateStages() []readStage {
+	switch r.pattern {
+	case artifactAsksRoute, v2ArtifactAsksRoute:
+		return documentGateStages
+	}
+	return nil
 }
 
 var (
@@ -211,6 +227,11 @@ func (p *statementProbe) QueryRow(_ context.Context, sql string, _ ...any) pgx.R
 
 func (*statementProbe) Scan(...any) error { return errStatementProbe }
 
+// SendBatch makes the probe a queryer for a loader that takes one; no probed loader sends a batch.
+func (*statementProbe) SendBatch(context.Context, *pgx.Batch) pgx.BatchResults {
+	panic("round-trip test: a probed loader sent a batch")
+}
+
 func roundTripStatementNames(t *testing.T, cut asof.Cut) (names map[string]string, descriptions map[string]bool) {
 	t.Helper()
 	names, descriptions = map[string]string{}, map[string]bool{}
@@ -310,6 +331,10 @@ func roundTripStatementNames(t *testing.T, cut asof.Cut) (names map[string]strin
 	probe = new(statementProbe)
 	_, _ = delivery.ResolveSessionTitles(t.Context(), probe, ids)
 	add("resolveSessionTitlesQuery", probe.sql)
+	probe = new(statementProbe)
+	_, _, _ = artifactProject(t.Context(), probe, missingReadID)
+	add("artifactProject", probe.sql)
+	add("access.VisibleProjectsSQL", access.VisibleProjectsSQL)
 
 	byID := askV2Read{order: "a.id", conditions: []string{"a.id = $1"}, arguments: []any{missingReadID}}
 	sql, _ := askV2RowsQuery(byID, nil)
@@ -560,7 +585,9 @@ func (r roundTripRoute) atCut() (status int, code string, stages []readStage) {
 	return http.StatusOK, "", stages
 }
 
-func requireCutStages(t *testing.T, read readMeasurement, want []readStage) {
+// requireCutStages holds a read at a cut to the clock read first, then the gate stages its route
+// reads before the handler, then each of want in a read-only transaction of its own.
+func requireCutStages(t *testing.T, read readMeasurement, gate, want []readStage) {
 	t.Helper()
 	requirePreparationPrecedesExecution(t, read)
 	stages := read.stages
@@ -569,6 +596,13 @@ func requireCutStages(t *testing.T, read readMeasurement, want []readStage) {
 		return
 	}
 	at := 1
+	for _, stage := range gate {
+		if at >= len(stages) || !sameReadStage(stages[at], stage) {
+			t.Errorf("want the route's gate stage %v at exchange %d: %v", stage, at+1, read.exchanges)
+			return
+		}
+		at++
+	}
 	for _, stage := range want {
 		end := at + len(stage) + 2
 		if end > len(stages) || !sameReadStage(stages[at], readStage{beginRead}) || !sameReadStage(stages[end-1], readStage{rollbackRead}) {
@@ -697,7 +731,7 @@ func testRoundTripReads(t *testing.T, atCut bool) {
 func runRoundTripRow(t *testing.T, rig readWireRig, table *strings.Builder, row roundTripRoute, target string, n int,
 	when string, names map[string]string, descriptions map[string]bool, counts map[string]readCounts) {
 	t.Helper()
-	stages, status, code := row.stages, http.StatusOK, ""
+	stages, status, code := slices.Concat(row.gateStages(), row.stages), http.StatusOK, ""
 	if when == "cut" {
 		status, code, stages = row.atCut()
 	}
@@ -715,7 +749,7 @@ func runRoundTripRow(t *testing.T, rig readWireRig, table *strings.Builder, row 
 				seen[trips[0].Connection] = true
 			}
 			if when == "cut" && status == http.StatusOK {
-				requireCutStages(t, m, stages)
+				requireCutStages(t, m, row.gateStages(), stages)
 			} else {
 				requireReadStages(t, m, stages)
 			}

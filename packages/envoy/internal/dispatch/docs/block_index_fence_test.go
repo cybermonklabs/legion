@@ -23,11 +23,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
-
-// fenceWait is how long a step of this test waits for a writer it started on a connection of its
-// own to finish once the owed row it waited behind is released.
-const fenceWait = 30 * time.Second
 
 // highestTuple is the last sequence the tuple log holds: the mark a step's own appends are read
 // back after, and the one that says a step appended nothing.
@@ -1030,12 +1027,7 @@ func requireTheBackfillIsFenced(t *testing.T, database *store.Store) {
 	if err := holder.Commit(ctx); err != nil {
 		t.Fatalf("commit the version write the backfill races: %v", err)
 	}
-	var answer backfillAnswer
-	select {
-	case answer = <-answered:
-	case <-time.After(fenceWait):
-		t.Fatalf("%s did not finish within %s of the owed row's release", writer, fenceWait)
-	}
+	answer := testwait.Receive(t, writer+" to finish once the owed row was released", answered)
 	if answer.err != nil {
 		t.Fatalf("%s: %v", writer, answer.err)
 	}

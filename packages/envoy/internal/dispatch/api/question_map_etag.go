@@ -197,7 +197,11 @@ type openedQuestionMapCandidate struct {
 
 // checkQuestionMapNotModified checks If-None-Match candidates against the three question-map
 // revision tables in a single SQL statement. It returns the matched quoted ETag and true when any
-// opened candidate's sealed revisions all equal the database's current revisions (missing key = 0).
+// opened candidate's sealed revisions all equal the database's current revisions (missing key = 0)
+// and the caller ctx carries, the request's credential, reads the project of the candidate's
+// document now (requestViewer, viewerReads): a document of a project the caller no longer reads
+// matches no tag, so the read answers it as a document hidden from the caller, with no 304 that
+// says it has not changed.
 func (s *server) checkQuestionMapNotModified(ctx context.Context, aad []byte, ifNoneMatch []string) (string, bool, error) {
 	if !s.questionMapSeal.ready() || len(ifNoneMatch) == 0 {
 		return "", false, nil
@@ -256,9 +260,19 @@ func (s *server) checkQuestionMapNotModified(ctx context.Context, aad []byte, if
 	}
 
 	for _, c := range candidates {
-		if candidateMatchesRevisions(c.state, revisions) {
-			return c.quoted, true, nil
+		if !candidateMatchesRevisions(c.state, revisions) {
+			continue
 		}
+		if c.state.ProjectKey != "" {
+			projects, err := s.requestViewer(ctx)
+			if err != nil {
+				return "", false, err
+			}
+			if !viewerReads(projects, c.state.ProjectKey) {
+				continue
+			}
+		}
+		return c.quoted, true, nil
 	}
 	return "", false, nil
 }

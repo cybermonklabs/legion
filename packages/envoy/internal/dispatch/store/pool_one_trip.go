@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // SendBatchInOneTrip sends the batch in one exchange without preparing named statements. At a
@@ -32,7 +33,7 @@ func (p *Pool) SendBatchInOneTrip(ctx context.Context, batch *pgx.Batch) pgx.Bat
 	if err != nil {
 		return errBatchResults{err: err}
 	}
-	release := hold(ctx)
+	release := poolguard.Hold(ctx)
 	conn := pooled.Conn()
 	cut, atCut := asof.CutFrom(ctx)
 	var bindAt *asof.Cut
@@ -41,9 +42,7 @@ func (p *Pool) SendBatchInOneTrip(ctx context.Context, batch *pgx.Batch) pgx.Bat
 	}
 	if err := prepareOneTrip(ctx, conn, statements, rewrites, bindAt); err != nil {
 		pooled.Release()
-		if release != nil {
-			release()
-		}
+		release()
 		return errBatchResults{err: err}
 	}
 	var ownTx pgx.Tx
@@ -51,9 +50,7 @@ func (p *Pool) SendBatchInOneTrip(ctx context.Context, batch *pgx.Batch) pgx.Bat
 		ownTx, err = conn.BeginTx(ctx, readAtCut)
 		if err != nil {
 			pooled.Release()
-			if release != nil {
-				release()
-			}
+			release()
 			return errBatchResults{err: err}
 		}
 	}

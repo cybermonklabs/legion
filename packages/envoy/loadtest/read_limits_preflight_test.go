@@ -15,7 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/testport"
@@ -30,7 +30,7 @@ func TestTheReadLimitsPreflightPassesOnARealDispatch(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	people := identity.HeaderIdentity{People: store.NewPgPeopleStore(database.Pool, auth.SingleSigningKey("preflight-fixture-signing-key"), nil)}
+	people := identity.HeaderIdentity{People: peoplestore.NewPgPeopleStore(database.Pool, auth.SingleSigningKey("preflight-fixture-signing-key"), nil)}
 	listener, err := testport.ListenLoopback()
 	if err != nil {
 		t.Fatal(err)

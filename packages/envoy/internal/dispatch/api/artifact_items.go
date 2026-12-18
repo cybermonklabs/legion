@@ -59,9 +59,14 @@ func (s *server) listArtifactAsks(w http.ResponseWriter, r *http.Request) {
 
 // queueDocumentAskOwner reads the document row, deleted or not, and refuses one that is no
 // project document (refuseNoProjectDocument), as documentOwnerFromRequest refuses it for a read.
+// A document hidden from the request's caller (hidesDocument) is refused as an id no row holds,
+// at the same point of the handler, as loadArtifactRowByID refuses it.
 func queueDocumentAskOwner(b *pgx.Batch, r *http.Request, id string) {
 	b.Queue(artifactByIDStatement, id).QueryRow(func(row pgx.Row) error {
 		artifact, err := scanArtifactOrNotFound(row)
+		if hidesDocument(r.Context(), id) {
+			return artifactNotFound()
+		}
 		if err != nil {
 			return err
 		}

@@ -24,7 +24,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -57,13 +56,9 @@ var (
 	specFormBrokenRefusal = apicode.Refusal{Condition: apicode.SpecFormBroken, Code: apicode.SpecForm}
 )
 
-// The refusals of the delete and the restore of a document that the /api/v2 rows declare: an
-// artifact that is no document of an issue or a project (deletedNotDocumentRefusal), and, of the
-// delete alone, a document the issue cannot do without (documentNotDeletableRefusal).
-var (
-	deletedKindRefusal  = apicode.Refusal{Condition: apicode.DeletedNotDocument, Code: apicode.ArtifactKindMismatch}
-	notDeletableRefusal = apicode.Refusal{Condition: apicode.DocumentNotDeletable, Code: apicode.ArtifactNotDeletable}
-)
+// The refusal of the restore of a document that its /api/v2 row declares beside its own: an
+// artifact that is no document of an issue or a project (deletedNotDocumentRefusal).
+var deletedKindRefusal = apicode.Refusal{Condition: apicode.DeletedNotDocument, Code: apicode.ArtifactKindMismatch}
 
 // artifactRowText is what the descriptions say of the row.
 const artifactRowText = "Each artifact is one row: its own fields " +
@@ -508,10 +503,9 @@ func (s *server) listAgentArtifactsV2(w http.ResponseWriter, r *http.Request) {
 
 // listIssueArtifactsV2 answers GET /api/v2/issues/{key}/artifacts: an issue's artifacts, as GET
 // /api/v1/issues/{key}/artifacts lists them, filtered as its slug reads resolve one, a deleted
-// document left out unless the query asks include_deleted=true.
+// document left out unless the query asks include_deleted=true. include=text answers the markdown
+// in the form the Dispatch-Asks header reads (documentText), so the route declares VariesOnAsks.
 func (s *server) listIssueArtifactsV2(w http.ResponseWriter, r *http.Request) {
-	// include=text answers the markdown in the form the Dispatch-Asks header reads (documentText).
-	w.Header().Add("Vary", contracts.DispatchAsksHeader)
 	if !s.requireAuthenticated(w, r) {
 		return
 	}
@@ -533,10 +527,9 @@ func (s *server) listIssueArtifactsV2(w http.ResponseWriter, r *http.Request) {
 // GET /api/v1/projects/{key}/artifacts lists them, issue=none in place of unlinked=true, and slug=
 // filtered as its slug reads resolve one, but over every owner the list holds: with issue=none the
 // project's own, as those reads, and without issue= each of its issues' too. A deleted document
-// is left out unless the query asks include_deleted=true.
+// is left out unless the query asks include_deleted=true. include=text answers the markdown in the
+// form the Dispatch-Asks header reads (documentText), so the route declares VariesOnAsks.
 func (s *server) listProjectArtifactsV2(w http.ResponseWriter, r *http.Request) {
-	// include=text answers the markdown in the form the Dispatch-Asks header reads (documentText).
-	w.Header().Add("Vary", contracts.DispatchAsksHeader)
 	if !s.requireAuthenticated(w, r) {
 		return
 	}
@@ -564,10 +557,9 @@ func (s *server) listProjectArtifactsV2(w http.ResponseWriter, r *http.Request) 
 
 // getArtifactV2 answers GET /api/v2/artifacts/{id}: one artifact by id, as GET
 // /api/v1/artifacts/{id} reads it (loadArtifactForRequest, which refuses a deleted document), with
-// what include= adds in place of the /text and /blocks reads.
+// what include= adds in place of the /text and /blocks reads. include=text answers the markdown in
+// the form the Dispatch-Asks header reads (documentText), so the route declares VariesOnAsks.
 func (s *server) getArtifactV2(w http.ResponseWriter, r *http.Request) {
-	// include=text answers the markdown in the form the Dispatch-Asks header reads (documentText).
-	w.Header().Add("Vary", contracts.DispatchAsksHeader)
 	if !s.requireAuthenticated(w, r) {
 		return
 	}
@@ -767,13 +759,14 @@ type artifactCommentsV2Query struct {
 // those of /api/v1's comment lists (commentListRoute), whose bodies for the same document differ.
 const artifactCommentsV2Route = http.MethodGet + " /api/v2/artifacts/{id}/comments"
 
-// artifactCommentsV2ETag is commentListETag for one page of a document's /api/v2 comment list,
-// under a line
-// naming the version, so no validator one version gave matches the other's answer.
+// artifactCommentsV2ETag is commentListETag for one page of a document's /api/v2 comment list: the
+// document, the list's watermark with the transaction that raised it, the start of the database
+// server and the storage (commentListStamp), the document's event sequence and the page, under a
+// line naming the version, so no validator one version gave matches the other's answer.
 func (s *server) artifactCommentsV2ETag(artifactID string, basis commentListBasis, query pageQuery, trees bool) string {
 	hash := sha256.New()
-	_, _ = fmt.Fprintf(hash, "version=v2\nartifact=%s\nwatermark=%d\nlast_seq=%d\nlimit=%d\noffset=%d\n",
-		artifactID, basis.watermark, basis.lastSeq, query.Limit, query.Offset)
+	_, _ = fmt.Fprintf(hash, "version=v2\nartifact=%s\nwatermark=%d\nraised_by=%d@%d\nstorage=%s\nlast_seq=%d\nlimit=%d\noffset=%d\n",
+		artifactID, basis.watermark, basis.raisedBy, basis.epoch, basis.storage, basis.lastSeq, query.Limit, query.Offset)
 	return s.listETag(hash, trees)
 }
 
@@ -817,7 +810,7 @@ func (s *server) listArtifactCommentsV2(w http.ResponseWriter, r *http.Request) 
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	s.writeListAnswer(w, kept, encoded, basis.ownerHeld)
+	s.writeListAnswer(w, kept, encoded, basis.keeps())
 }
 
 // createArtifactCommentV2 answers POST /api/v2/artifacts/{id}/comments: the comment POST
@@ -1000,10 +993,10 @@ type artifactSubscribersV2Query struct {
 }
 
 // listArtifactSubscribersV2 answers GET /api/v2/artifacts/{id}/subscribers: one page of the sessions
-// GET /api/v1/artifacts/{id}/subscribers lists (subscribersOf), the document held to be of a project
-// the caller sees (seenDocument) before it is refused as no project document.
+// GET /api/v1/artifacts/{id}/subscribers lists (subscribersOf), the document read first
+// (pathDocument) and then refused as no project document.
 func (s *server) listArtifactSubscribersV2(w http.ResponseWriter, r *http.Request) {
-	artifact, ok := s.seenDocument(w, r)
+	artifact, ok := s.pathDocument(w, r)
 	if !ok || !s.requireProjectDocument(w, r, artifact) {
 		return
 	}
@@ -1016,13 +1009,12 @@ func (s *server) listArtifactSubscribersV2(w http.ResponseWriter, r *http.Reques
 
 // unsubscribeArtifactSessionV2 answers DELETE /api/v2/artifacts/{id}/subscribers/{session_id}: the
 // removal DELETE /api/v1/artifacts/{id}/subscribers/{session_id} makes (unsubscribeSession), the
-// document read first (removedDocument), held to be of a project the caller sees unless the caller
-// removes as a person, then the writer subscriptionRemover resolves from the body the decoder read,
-// a body the request may leave out, then the refusal of an artifact that is no project document.
-// The caller is resolved once, for all three.
+// document read first (pathDocument), then the writer subscriptionRemover resolves from the body the
+// decoder read, a body the request may leave out, then the refusal of an artifact that is no project
+// document. The caller is resolved once, for all three.
 func (s *server) unsubscribeArtifactSessionV2(w http.ResponseWriter, r *http.Request) {
 	r = s.withResolvedCaller(r)
-	artifact, ok := s.removedDocument(w, r)
+	artifact, ok := s.pathDocument(w, r)
 	if !ok {
 		return
 	}
