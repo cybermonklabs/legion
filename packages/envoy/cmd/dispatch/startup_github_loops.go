@@ -143,7 +143,7 @@ func (startup *startupState) startGitHubLoops() {
 		bot := newMergeBot(boot, database.Pool, appCtx.GitHub(), appCtx.APIDeps(), worker)
 		evaluator := mergeWindowEvaluator(boot, database.Pool, appCtx.GitHub(), mergeWindow, bot, attributor, worker)
 		bot.WindowLease = func(ctx context.Context, pass func(context.Context) error) (bool, error) {
-			return evaluator.LandingPass(ctx, mergeWindowLeases, pass)
+			return evaluator.LeasedPass(ctx, mergeWindowLeases, pass)
 		}
 		slog.Info("dispatch: merge window on", "repositories", mergeWindow, "queue_caps", boot.MergeWindowQueueCaps,
 			"merge_bot_modes", boot.MergeBotModes, "merge_bot_group_sizes", boot.MergeBotGroupSizes, "approval_check", approvalCheck.Name, "approval_app_id", approvalCheck.AppID,

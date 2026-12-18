@@ -219,9 +219,9 @@ func (e *Evaluator) WindowPass(ctx context.Context, leases duty.Leases, pass fun
 	return duty.Exclusive(ctx, e.log(), leases, "merge-window", time.Time{}, 0, pass)
 }
 
-// LandingPass runs one step of the merge bot's landing under the same reservation, so no window
+// LeasedPass runs one step of the merge bot's landing under the same reservation, so no window
 // pass judges the repository while the bot merges, and bounds the bot's occupancy.
-func (e *Evaluator) LandingPass(ctx context.Context, leases duty.Leases, pass func(context.Context) error) (bool, error) {
+func (e *Evaluator) LeasedPass(ctx context.Context, leases duty.Leases, pass func(context.Context) error) (bool, error) {
 	ctx, cancel := context.WithTimeout(ctx, time.Minute)
 	defer cancel()
 	if !e.leaseMu.TryLock() {
