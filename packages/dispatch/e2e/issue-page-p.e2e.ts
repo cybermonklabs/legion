@@ -238,7 +238,8 @@ test("the header holds its list and its limits at every width @phone", async ({ 
     // Its one link is the parent's, named exactly. The priority and the assignee are each the
     // shared list's single pick, a button named for its list and then the value it draws. The
     // words it draws outside a control are in it: the project, the crumbs' separators, the key,
-    // and the one chip's "Not requested". The status's shape is an svg with no words.
+    // and the one chip's "Not requested". The status's shape is the rings icon of the issue's
+    // status, an svg with no words, named by its test id.
     const named = [
       new RegExp(`^a ${seeded.parentKey}$`),
       /^button Open navigation$/,
@@ -248,6 +249,7 @@ test("the header holds its list and its limits at every width @phone", async ({ 
       /^h1 /,
       exactly(`button ${CONTROL_LABELS.edit_title}`),
       /^select Status$/,
+      exactly("status-icon-rings-in_progress"),
       new RegExp(`^button Priority of ${seeded.key} P1$`),
       new RegExp(`^button Assignee of ${seeded.key} alice$`),
       /^issue-header$/,
