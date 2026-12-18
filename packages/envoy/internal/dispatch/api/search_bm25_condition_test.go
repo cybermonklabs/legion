@@ -139,7 +139,8 @@ func bm25CommentTextOrder(t testing.TB, ctx context.Context, database *store.Sto
 }
 
 // bm25ReadOfParameters is the answer of the bm25 read of parameters as a search runs it
-// (readBM25ForTest), in a transaction of its own rolled back after it.
+// (readBM25ForTest), in a transaction of its own rolled back after it. Where bm25ReadAnswerOf runs
+// a read text a test built, this runs the read the server builds and runs, end to end.
 func bm25ReadOfParameters(t testing.TB, ctx context.Context, database *store.Store, parameters searchParameters) searchBM25Read {
 	t.Helper()
 	drainSearchItems(t, ctx, database)
@@ -375,15 +376,7 @@ func TestAnUnreadableMatchNeitherAppearsNorCountsTowardTheCutoff(t *testing.T) {
 
 	plan := explainBM25Read(t, ctx, f.database, "explain (analyze, format json) ", read, searchBM25Narrow, parameters)
 	requireConditionFirstBodies(t, "bob's read at a cut-off of 2", plan, kinds)
-	body := bm25BodyList(bm25ReadAnswerOf(t, ctx, f.database, read, searchBM25Narrow, parameters))
-	for _, id := range open {
-		if !slices.Contains(body, "comment "+id) {
-			t.Errorf("bob's read answers %v, want OPEN's comment %s, which he reads and which meets the phrase", body, id)
-		}
-	}
-	if slices.Contains(body, "comment "+vault) {
-		t.Errorf("bob's read answers VAULT's comment %s, which he may not read", vault)
-	}
+	requireOpenNotVault(t, "bob's read", bm25BodyList(bm25ReadAnswerOf(t, ctx, f.database, read, searchBM25Narrow, parameters)), open, vault)
 
 	without := bm25ReadWithoutOwnerFilter(t, read)
 	controlPlan := explainBM25Read(t, ctx, f.database, "explain (analyze, format json) ", without, searchBM25Narrow, parameters)
@@ -432,14 +425,7 @@ func TestAnUnreadableMatchCountsTowardTheGateAndIsNeverAnswered(t *testing.T) {
 		t.Errorf("bob's read at a candidate limit of 2 read %v candidates, want three, VAULT's comment among them", got)
 	}
 	for limit, answered := range map[int][]string{3: body(readAt(3)), 2: body(readAt(2))} {
-		for _, id := range open {
-			if !slices.Contains(answered, "comment "+id) {
-				t.Errorf("bob's read at a candidate limit of %d answers %v, want OPEN's comment %s", limit, answered, id)
-			}
-		}
-		if slices.Contains(answered, "comment "+vault) {
-			t.Errorf("bob's read at a candidate limit of %d answers VAULT's comment %s, which he may not read", limit, vault)
-		}
+		requireOpenNotVault(t, fmt.Sprintf("bob's read at a candidate limit of %d", limit), answered, open, vault)
 	}
 
 	explaintest.RequireControlFails(t, "bob's read at a candidate limit of 3", "the control",
@@ -448,6 +434,21 @@ func TestAnUnreadableMatchCountsTowardTheGateAndIsNeverAnswered(t *testing.T) {
 	if answered := body(bm25ReadWithoutOwnerFilter(t, readAt(3))); !slices.Contains(answered, "comment "+vault) {
 		t.Errorf("the read at a candidate limit of 3 without its owner filter answers %v, want VAULT's comment %s, so the owner filter is what holds it out",
 			answered, vault)
+	}
+}
+
+// requireOpenNotVault fails tb unless body, a read's body list as bob reads it, holds each of
+// OPEN's comments open, which he reads and which meet the phrase, and not VAULT's comment vault,
+// which he may not read (seedUnreadableConditionMatches).
+func requireOpenNotVault(tb testing.TB, name string, body, open []string, vault string) {
+	tb.Helper()
+	for _, id := range open {
+		if !slices.Contains(body, "comment "+id) {
+			tb.Errorf("%s answers %v, want OPEN's comment %s, which he reads and which meets the phrase", name, body, id)
+		}
+	}
+	if slices.Contains(body, "comment "+vault) {
+		tb.Errorf("%s answers VAULT's comment %s, which he may not read", name, vault)
 	}
 }
 
@@ -793,9 +794,10 @@ func TestAConditionWithMoreCandidatesThanTheLimitReadsTheOrderedScans(t *testing
 	before := bm25ReadWithoutConditionFirst(t, kinds, searchBM25ProductionDepths.withCandidates(limit))
 
 	plan := explainBM25Read(t, ctx, w.database, "explain (analyze, format json) ", read, searchBM25Narrow, parameters)
+	runs := bm25ConditionRuns(t, plan)
 	for _, kind := range kinds.ranked() {
 		requireOrderedBody(t, "the read at a candidate limit of 10", plan, kind)
-		if run := bm25ConditionRuns(t, plan)[kind]; run.tidRuns != 0 {
+		if run := runs[kind]; run.tidRuns != 0 {
 			t.Errorf("the read at a candidate limit of 10 read %s's condition-first rows %v times, want none", kind, run.tidRuns)
 		}
 	}

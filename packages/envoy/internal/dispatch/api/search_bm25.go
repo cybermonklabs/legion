@@ -316,7 +316,7 @@ func searchBM25ReadSQL(projects searchProjectScope, window searchWindow, kinds s
 			scored = append(scored, kind)
 			if searchBM25ReadsKindIndex(path, missing) && !missing.Has(searchBM25CountIndex) {
 				var condition string
-				condition, body = searchBM25ConditionFirst(kind, anyWord, unkinded, searchParam(p.must), body, depths.cutoff, depths.candidates)
+				condition, body = searchBM25ConditionFirst(kind, anyWord, unkinded, searchParam(p.must), body, depths)
 				conditions = append(conditions, condition)
 			}
 			scans = append(scans, body)
@@ -563,7 +563,7 @@ func searchBM25ReadsKindIndex(path searchBM25Path, missing store.SearchIndexSet)
 	return path == searchBM25Narrow || missing.Has(searchBM25Index)
 }
 
-// searchBM25ConditionFirst is ordered, kind's ordered scan of its own bm25 index
+// searchBM25ConditionFirst is kind's ordered scan of its own bm25 index, ordered
 // (searchBM25BodyScan), read condition-first: condition is the definition of the CTE
 // condition_<kind>, which the read's WITH holds, and scan the two branches of the read's union that
 // take ordered's place. pg_textsearch 1.5.1 tests a query's condition on the rows a scan hands back,
@@ -574,14 +574,14 @@ func searchBM25ReadsKindIndex(path searchBM25Path, missing store.SearchIndexSet)
 // The CTE is kind's rows that pass every test ordered makes of a row, the any-word test with the
 // project label (anyWord) and filters (searchBM25Filters: the owner and access tests, the status,
 // author and date filters, the query's conditions, bound at must, and the visibility test), to one
-// past cutoff, so a row its reader may not read neither takes a place nor counts. It reads them by
-// ctid from the condition's candidates, which every kind shares (searchBM25ConditionCandidates), and
-// reads nothing where the query writes no condition or its candidates are more than candidates
-// (searchBM25ConditionGate). It tests its kind written `(s.kind = 'X') is true`, and filters holds
-// none of the kinds the search asks for (searchBM25Filters of no kinds), so no btree index of the
-// kind competes with the read by ctid.
+// past depths.cutoff, so a row its reader may not read neither takes a place nor counts. It reads
+// them by ctid from the condition's candidates, which every kind shares
+// (searchBM25ConditionCandidates), and reads nothing where the query writes no condition or its
+// candidates are more than depths.candidates (searchBM25ConditionGate). It tests its kind written
+// `(s.kind = 'X') is true`, and filters holds none of the kinds the search asks for
+// (searchBM25Filters of no kinds), so no btree index of the kind competes with the read by ctid.
 //
-// The first branch answers those rows where the gate passes and they are at most cutoff, each
+// The first branch answers those rows where the gate passes and they are at most depths.cutoff, each
 // scored later from its text (its score is null): on the index over every kind, as the narrow read
 // scores every candidate, or, while that index is missing, on its kind's own index
 // (searchBM25KindScore), where an ordered scan's row keeps that index's score. The second answers
@@ -593,17 +593,17 @@ func searchBM25ReadsKindIndex(path searchBM25Path, missing store.SearchIndexSet)
 // where Postgres plans the read each test of them is a constant, which leaves the CTEs reading
 // nothing and drops the first branch and the second's test
 // (TestASearchWithNoConditionRunsTheReadBefore).
-func searchBM25ConditionFirst(kind, anyWord, filters, must, ordered string, cutoff, candidates int) (condition, scan string) {
+func searchBM25ConditionFirst(kind, anyWord, filters, must, ordered string, depths searchBM25Depths) (condition, scan string) {
 	name := "condition_" + kind
-	gate := searchBM25ConditionGate(must, candidates)
+	gate := searchBM25ConditionGate(must, depths.candidates)
 	condition = fmt.Sprintf(`%[1]s as materialized (
   select s.kind, s.id, s.written_at, s.ctid as item, s.name, true as body, null::float8 as score
     from search_items s
    where %[2]s
      and %[3]s
      and (s.kind = %[4]s) is true and %[5]s%[6]s
-   limit %[7]d)`, name, gate, searchBM25CandidatesOf(kind), store.QuoteLiteral(kind), anyWord, filters, cutoff+1)
-	answered := fmt.Sprintf(`%[1]s and (select count(*) from %[2]s) <= %[3]d`, gate, name, cutoff)
+   limit %[7]d)`, name, gate, searchBM25CandidatesOf(kind), store.QuoteLiteral(kind), anyWord, filters, depths.cutoff+1)
+	answered := fmt.Sprintf(`%[1]s and (select count(*) from %[2]s) <= %[3]d`, gate, name, depths.cutoff)
 	scan = fmt.Sprintf(`(select matched.kind, matched.id, matched.written_at, matched.item, matched.name, matched.body, matched.score
    from %[1]s matched
   where %[2]s)
