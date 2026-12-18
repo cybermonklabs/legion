@@ -1419,6 +1419,15 @@ export async function stopPastUndecided(ctx: RowContext): Promise<void> {
     const turnEnded = turns.find((report) => !report.running && report.at >= pressedAt)?.at;
     const listed = field(stop.body, "withdrawn");
     const journal = session.journalFile();
+    // The Agents page draws a row's conversation only once its own read of it returns, after the
+    // row opens, so a card is read until the page draws it.
+    const cardText = async (id: string): Promise<string | undefined> => {
+      const card = await openCard(ctx, session, id);
+      const drawn = await waitFor("the Send's card", () => card.read(), 30_000, 500).catch(
+        () => undefined
+      );
+      return drawn?.text;
+    };
     const shown = async (
       send: SentMessage,
       runToken: string,
@@ -1438,7 +1447,7 @@ export async function stopPastUndecided(ctx: RowContext): Promise<void> {
       ),
       attempt: await ctx.dispatch.latest(send.id),
       row: await view.rowOf(send.id),
-      card: (await (await openCard(ctx, session, send.id)).read())?.text,
+      card: await cardText(send.id),
       rows: session.userRows(runToken).length,
       requests: ctx.provider.reaching(runToken).length,
     });
