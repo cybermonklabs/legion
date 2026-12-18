@@ -1509,6 +1509,7 @@ func TestClusteredNatsHubCluster(t *testing.T) {
 		for _, s := range servers {
 			if s.name != metaNow {
 				forcedStop("fr629-colocate", "the follower "+s.name, 10*time.Second, s.proc.Cmd.Process.Pid)
+				forcedAwaitStopped(t, "fr629-colocate", s)
 				break
 			}
 		}

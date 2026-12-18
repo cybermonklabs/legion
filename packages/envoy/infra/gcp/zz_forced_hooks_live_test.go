@@ -5,6 +5,7 @@ package gcp_test
 import (
 	"fmt"
 	"os"
+	"strings"
 	"sync"
 	"syscall"
 	"testing"
@@ -16,7 +17,7 @@ import (
 
 const (
 	forcedSide = "head"
-	forcedM    = 1
+	forcedM    = 2
 )
 
 var forcedState = struct {
@@ -81,4 +82,30 @@ func forcedStop(control, what string, d time.Duration, pids ...int) {
 		}
 		forcedLine(control, "%s continued (SIGCONT) after %s", what, d)
 	}()
+}
+
+// forcedAwaitStopped waits, until the test's deadline, for the kernel to report s's nats-server
+// stopped (state T in /proc/<pid>/stat), so the check after it reads a server the stop has
+// reached. Where /proc cannot be read, it waits instead until s's /jsz no longer answers.
+func forcedAwaitStopped(t *testing.T, control string, s *hubServer) {
+	t.Helper()
+	pid := s.proc.Cmd.Process.Pid
+	deadline, bounded := t.Deadline()
+	for {
+		raw, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
+		if err == nil {
+			text := string(raw)
+			if fields := strings.Fields(text[strings.LastIndexByte(text, ')')+1:]); len(fields) > 0 && fields[0] == "T" {
+				forcedLine(control, "the follower %s (pid %d) is stopped", s.name, pid)
+				return
+			}
+		} else if _, _, jszErr := s.metaCluster(); jszErr != nil {
+			forcedLine(control, "the follower %s (pid %d) is stopped: /proc unread (%v), its /jsz no longer answers (%v)", s.name, pid, err, jszErr)
+			return
+		}
+		if bounded && time.Now().After(deadline) {
+			t.Fatalf("forcing: %s: the follower %s (pid %d) was not stopped by the test's deadline", control, s.name, pid)
+		}
+		time.Sleep(time.Millisecond)
+	}
 }
