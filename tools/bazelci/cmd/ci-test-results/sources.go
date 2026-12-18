@@ -42,12 +42,17 @@ func observeRun(r *gh.Run) runObservation {
 	return runObservation{r.ID, r.RunAttempt, r.Path, r.Event, r.CreatedAt, r.HeadSHA, r.Status, r.Conclusion, r.Repository.ID}
 }
 
-func observeJob(j *gh.Job) jobObservation {
-	return jobObservation{j.ID, j.RunID, j.RunAttempt, j.HeadSHA, j.Name, j.Status, j.Conclusion, j.StartedAt, j.CompletedAt, j.Steps}
+// observeJob keeps a job's steps for the Bun profile alone, whose reader finds a job's wrapper
+// artifact by its step that uploads it, so no other profile's records change.
+func observeJob(j *gh.Job, profile string) jobObservation {
+	o := jobObservation{j.ID, j.RunID, j.RunAttempt, j.HeadSHA, j.Name, j.Status, j.Conclusion, j.StartedAt, j.CompletedAt, nil}
+	if profile == "kept-bun-v1" {
+		o.Steps = j.Steps
+	}
+	return o
 }
 
-// A job's steps are kept by name and conclusion: the Bun reader finds a job's wrapper artifact by
-// its step that uploads it. Step names are the public workflow files' own.
+// A job's steps are kept by name and conclusion; step names are the public workflow files' own.
 type jobObservation struct {
 	ID          int64     `json:"id"`
 	RunID       int64     `json:"run_id"`
@@ -145,7 +150,7 @@ func acquireSources(ctx context.Context, m *proofManifest, scratch string, captu
 		if err := record.save(); err != nil {
 			return nil, err
 		}
-		err := acquireSource(ctx, client, s, i, scratch, captures, files, observed, record)
+		err := acquireSource(ctx, client, s, i, scratch, captures, files, observed, m.Profile, record)
 		if err != nil {
 			observed.Status, observed.Error = "incomplete", err.Error()
 			return nil, errors.Join(fmt.Errorf("source %s: %w", s.Key, err), record.save())
@@ -158,7 +163,7 @@ func acquireSources(ctx context.Context, m *proofManifest, scratch string, captu
 	return files, nil
 }
 
-func acquireSource(ctx context.Context, client *gh.Client, s sourceInput, index int, scratch string, captures map[string]string, files *sourceFiles, observed *sourceObservation, record *invocation) error {
+func acquireSource(ctx context.Context, client *gh.Client, s sourceInput, index int, scratch string, captures map[string]string, files *sourceFiles, observed *sourceObservation, profile string, record *invocation) error {
 	local := filepath.Join(scratch, "source-"+strconv.Itoa(index))
 	if client != nil {
 		run, err := client.Run(ctx, s.RunID)
@@ -193,12 +198,12 @@ func acquireSource(ctx context.Context, client *gh.Client, s sourceInput, index 
 		if j == nil || j.RunID != s.RunID || j.RunAttempt != s.Attempt || j.HeadSHA != s.HeadSHA || j.Name != s.JobName || j.Status != "completed" || j.StartedAt.IsZero() || j.CompletedAt.IsZero() {
 			return fmt.Errorf("job is absent, incomplete or does not match run/attempt/head/name")
 		}
-		observed.Job = new(observeJob(j))
+		observed.Job = new(observeJob(j, profile))
 		key := runKey{s.RunID, s.Attempt}
 		files.runs[key] = observed.Attempt
 		if files.jobs[key] == nil {
 			for i := range jobs {
-				files.jobs[key] = append(files.jobs[key], observeJob(&jobs[i]))
+				files.jobs[key] = append(files.jobs[key], observeJob(&jobs[i], profile))
 			}
 		}
 		if err := record.save(); err != nil {

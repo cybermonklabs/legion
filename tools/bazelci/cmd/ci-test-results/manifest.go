@@ -381,6 +381,9 @@ func (m *proofManifest) validate() error {
 			if err := bunUnread(s); err != nil {
 				return err
 			}
+			if !bunName(s.Artifact.Name) {
+				return fmt.Errorf("source %s: artifact name %q must be one path component, %s<its job id> or %s followed by the leg it names, since it names a directory of its side's store", s.Key, s.Artifact.Name, bunWrapperPrefix, bunLegPrefix)
+			}
 			place := [2]string{side, s.Artifact.Name}
 			if first, ok := artifacts[place]; ok {
 				return fmt.Errorf("sources %s and %s both put artifact %s in the %s store", first, s.Key, s.Artifact.Name, side)

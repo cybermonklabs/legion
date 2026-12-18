@@ -113,10 +113,18 @@ func findResult(stream *bep.Stream, id bep.ResultID) (*bep.TestResult, bool, err
 	return r, shTest && !goTest, nil
 }
 
-// verifyOutputBinding binds an archive member to the result's testActionOutput of that name: its
-// path is the producer's testlogs layout of the output's URI, and its digest and length are those
-// Bazel supplies. Its callers hold the member and the stream to one producer first.
+// verifyOutputBinding binds an archive member to the result's testActionOutput of that name: the
+// member and the stream are of one producer, its path is the producer's testlogs layout of the
+// output's URI, and its digest and length are those Bazel supplies.
 func verifyOutputBinding(files *sourceFiles, stream, member inputRef, result *bep.TestResult, output string) error {
+	if !sameProducer(files, stream, member) {
+		what := output
+		if output == "test.log" {
+			// The Go profiles name their bound test.log the log.
+			what = "log"
+		}
+		return fmt.Errorf("BEP and %s have different source producers", what)
+	}
 	name, err := files.get(member)
 	if err != nil {
 		return err
@@ -503,9 +511,6 @@ func prepareReports(ctx context.Context, m *proofManifest, files *sourceFiles, s
 				return nil, fmt.Errorf("same executed result supplied more than once on one comparison side")
 			}
 			seen[identity] = true
-			if !sameProducer(files, b.Stream, b.Log) {
-				return nil, fmt.Errorf("BEP and log have different source producers")
-			}
 			if err := verifyOutputBinding(files, b.Stream, b.Log, result, "test.log"); err != nil {
 				return nil, err
 			}
