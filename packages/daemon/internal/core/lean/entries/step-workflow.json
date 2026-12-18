@@ -5717,6 +5717,7 @@
     { "name": "Workflow.Progress.needsWait_releases", "module": "Cores.Workflow.ProgressRelease", "test": "TestLean_Progress_needsWait_releases" },
     { "name": "Workflow.Progress.acceptance_releases", "module": "Cores.Workflow.ProgressRelease", "test": "TestLean_Progress_acceptance_releases" },
     { "name": "Workflow.Progress.pullRequestElsewhere_releases", "module": "Cores.Workflow.ProgressRelease", "test": "TestLean_Progress_pullRequestElsewhere_releases" },
+    { "name": "Workflow.Progress.pullRequestClosed_releases", "module": "Cores.Workflow.ProgressRelease", "test": "TestLean_Progress_pullRequestClosed_releases" },
     { "name": "Workflow.Progress.reviewRound_releases", "module": "Cores.Workflow.ProgressRelease", "test": "TestLean_Progress_reviewRound_releases" },
     { "name": "Workflow.Progress.closeHeld_releases", "module": "Cores.Workflow.ProgressRelease", "test": "TestLean_Progress_closeHeld_releases" },
     { "name": "Workflow.Progress.mergedIntoIssueBase_releases", "module": "Cores.Workflow.ProgressRelease", "test": "TestLean_Progress_mergedIntoIssueBase_releases" },

@@ -388,6 +388,7 @@ var progressRelease = leanlink.NewTheorems("../../lean", "Cores.Workflow.Progres
 	"Workflow.Progress.needsWait_releases",
 	"Workflow.Progress.acceptance_releases",
 	"Workflow.Progress.pullRequestElsewhere_releases",
+	"Workflow.Progress.pullRequestClosed_releases",
 	"Workflow.Progress.reviewRound_releases",
 	"Workflow.Progress.closeHeld_releases",
 	"Workflow.Progress.mergedIntoIssueBase_releases",
@@ -425,6 +426,10 @@ func TestLean_Progress_acceptance_releases(t *testing.T) {
 
 func TestLean_Progress_pullRequestElsewhere_releases(t *testing.T) {
 	progressRelease.Check(t, "Workflow.Progress.pullRequestElsewhere_releases")
+}
+
+func TestLean_Progress_pullRequestClosed_releases(t *testing.T) {
+	progressRelease.Check(t, "Workflow.Progress.pullRequestClosed_releases")
 }
 
 func TestLean_Progress_reviewRound_releases(t *testing.T) {
