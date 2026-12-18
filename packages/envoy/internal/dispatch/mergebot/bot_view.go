@@ -3,18 +3,84 @@ package mergebot
 import (
 	"cmp"
 	"context"
+	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
+	"sync"
 
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 )
 
 // View is the bot's view of the window (mergewindow.BotView): Bot's modes and readiness rule over
-// Store's records. The evaluator reads it where startup_github_loops.go builds both.
+// Store's records. The evaluator reads it where startup_github_loops.go builds both. Takes, where
+// set, keeps WouldTake's answers between passes (TakeCache).
 type View struct {
 	Bot   *Bot
 	Store ViewStore
+	Takes *TakeCache
+}
+
+// TakeCache keeps, by repository and number, each pull request's last WouldTake answer that read
+// every fact, with the digest of what it was decided from (takeDigest), so a pass that finds the
+// same digest asks none of the readers again: a judging pass asks WouldTake of every pull request
+// that may hold by rank, and the issue results read takes several queries, GitHub's check runs and
+// the conflict worker. Its zero value is ready to use.
+type TakeCache struct {
+	mu      sync.Mutex
+	answers map[takeKey]takeAnswer
+}
+
+type takeKey struct {
+	repo   string
+	number int
+}
+
+type takeAnswer struct {
+	digest [sha256.Size]byte
+	take   bool
+}
+
+// takeDigest is the digest of every input of WouldTake's answer of pr in s, apart from the
+// exclusion it checks first: the repository's bot mode, which decides whether the design gate is
+// read, the pull request's facts as the snapshot holds them, the head of its base branch, the
+// repository's required checks, default branch and approval check, and its issue's revision
+// (BotFacts.Revisions), which moves with every write of what the results read. ok is false where
+// s carries no bot facts.
+func (v View) takeDigest(s mergewindow.Snapshot, pr mergewindow.PullRequest) (digest [sha256.Size]byte, ok bool) {
+	if s.Bot == nil {
+		return digest, false
+	}
+	encoded, err := json.Marshal(struct {
+		Mode          string
+		PullRequest   mergewindow.PullRequest
+		Base          string
+		Required      []string
+		DefaultBranch string
+		ApprovalCheck mergewindow.ApprovalCheck
+		Revision      string
+	}{v.Bot.Modes.Of(s.Repo), pr, mergewindow.BaseHeads(s)[pr.BaseRef], s.RequiredChecks, s.DefaultBranch, s.ApprovalCheck, s.Bot.Revisions[pr.Number]})
+	if err != nil {
+		return digest, false
+	}
+	return sha256.Sum256(encoded), true
+}
+
+func (c *TakeCache) answer(key takeKey, digest [sha256.Size]byte) (take, held bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	kept, found := c.answers[key]
+	return kept.take, found && kept.digest == digest
+}
+
+func (c *TakeCache) keep(key takeKey, digest [sha256.Size]byte, take bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.answers == nil {
+		c.answers = map[takeKey]takeAnswer{}
+	}
+	c.answers[key] = takeAnswer{digest: digest, take: take}
 }
 
 // ViewStore is what the bot's view of the window reads (mergebotstore.Store).
@@ -79,13 +145,28 @@ func (v View) Facts(ctx context.Context, s mergewindow.Snapshot) (*mergewindow.B
 			facts.Revisions[pr.Number] = revision
 		}
 	}
+	if v.Takes != nil {
+		v.Takes.forgetClosed(s)
+	}
 	return facts, nil
+}
+
+// forgetClosed drops the answers of s's repository whose pull request s does not hold open.
+func (c *TakeCache) forgetClosed(s mergewindow.Snapshot) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for key := range c.answers {
+		if key.repo == s.Repo && !slices.ContainsFunc(s.PullRequests, func(pr mergewindow.PullRequest) bool { return pr.Number == key.number }) {
+			delete(c.answers, key)
+		}
+	}
 }
 
 // WouldTake is whether the bot would take pr at its head (mergewindow.BotView): Ready holds there,
 // with the window's own verdict of pr taken as free, and the bot did not exclude that head
 // (BotFacts.Excluded). A fact Ready could not read answers unread, naming it, and so does a head
-// GitHub has not answered mergeable or conflicting: it may be ready a moment later.
+// GitHub has not answered mergeable or conflicting: it may be ready a moment later. An answer that
+// read every fact is kept in Takes, and given again while its digest stands (takeDigest).
 func (v View) WouldTake(ctx context.Context, s mergewindow.Snapshot, pr mergewindow.PullRequest) (bool, string) {
 	if s.Bot != nil && slices.Contains(s.Bot.Excluded, mergewindow.HeadRef{Number: pr.Number, Head: pr.Head}) {
 		return false, ""
@@ -93,6 +174,14 @@ func (v View) WouldTake(ctx context.Context, s mergewindow.Snapshot, pr mergewin
 	free := mergewindow.Admission{Number: pr.Number, Head: pr.Head, Kind: mergewindow.Free}
 	r := Ready(pr, free, IssueResults{Read: true}, s.RequiredChecks, s.DefaultBranch, s.ApprovalCheck)
 	if r.Ready {
+		key := takeKey{repo: s.Repo, number: pr.Number}
+		digest, cached := v.takeDigest(s, pr)
+		cached = cached && v.Takes != nil
+		if cached {
+			if take, held := v.Takes.answer(key, digest); held {
+				return take, ""
+			}
+		}
 		results, err := v.Bot.readIssue(ctx, s.Repo, pr, pr.Head, mergewindow.BaseHeads(s)[pr.BaseRef], s.RequiredChecks)
 		if err != nil {
 			v.Bot.log().Warn("dispatch: merge bot: read the issue's results for the merge window", "repo", s.Repo, "number", pr.Number,
@@ -100,7 +189,15 @@ func (v View) WouldTake(ctx context.Context, s mergewindow.Snapshot, pr mergewin
 			return false, fmt.Sprintf("the Dispatch results of #%d's issue", pr.Number)
 		}
 		r = Ready(pr, free, results, s.RequiredChecks, s.DefaultBranch, s.ApprovalCheck)
+		if take, unread := takeOf(r, pr); cached && unread == "" {
+			v.Takes.keep(key, digest, take)
+		}
 	}
+	return takeOf(r, pr)
+}
+
+// takeOf is WouldTake's answer of r, Ready's answer of pr.
+func takeOf(r Readiness, pr mergewindow.PullRequest) (bool, string) {
 	switch {
 	case r.Ready:
 		return true, ""

@@ -38,7 +38,19 @@
 --                                  journal. Each insert wakes the evaluator.
 --
 -- Rollout: new tables, and triggers that write only them, which no released build reads; a
--- release before this one keeps posting as it does.
+-- release before this one keeps posting as it does. Such a release, after a rollback, neither
+-- journals nor prunes, so while it runs a window's Dispatch changes stay in
+-- merge_window_dispatch_changes; this release's next pass journals them, and its prune
+-- (mergewindow.RunJournalPrune) deletes those older than a day.
+--
+-- The create trigger statements lock events, design_gate_changes, workflow_nodes and
+-- merge_bot_stagings in that order, each held to the commit while the next is waited for, so
+-- every write of a locked table waits behind this migration. Half a second makes the migration
+-- give up first (55P03, nothing applied) rather than hold those writes or close a deadlock with a
+-- writer of two of them; the runner applies it again (pgmigrate.LockTimeoutAttempts), as
+-- 20261101182522_search_term_queue_triggers.up.sql explains.
+set local lock_timeout = '500ms';
+
 create table merge_window_events (
     id bigint generated always as identity primary key,
     repo text not null,
@@ -63,6 +75,8 @@ create table merge_window_events (
 create unique index merge_window_events_once on merge_window_events (repo, source, kind, number, head, source_id, event_at);
 create index merge_window_events_undecided on merge_window_events (repo, id) where decided_at is null;
 create index merge_window_events_day on merge_window_events (repo, event_at, id);
+-- The prune of rows past the journal's life, of every repository (mergewindow.PruneJournal).
+create index merge_window_events_age on merge_window_events (event_at);
 
 create table merge_window_decisions (
     repo text not null,
