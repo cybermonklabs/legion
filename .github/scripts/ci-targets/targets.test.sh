@@ -4,8 +4,11 @@
 # bazel-diff over a real git repository), so no Bazel runs here.
 #
 # select: each route's population (a merge group or the train selects every required test, whatever
-# the change reaches; a change to a file a run of ci.yaml executes, or to an option line of
-# .bazelrc, selects every test on pull_request, and no other file widens what the graph reaches; every route leaves out
+# the change reaches; on pull_request a change to a file a run of ci.yaml executes also selects the
+# tests no merge group runs, merge-group-excluded, and those that read a value a pull-request leg
+# alone gives them, directly or through a wrapper's inner, and still refuses an impacted set with no
+# test; a change to an option line of .bazelrc selects every test, and no other file widens what the
+# graph reaches; every route leaves out
 # graph-audit; the scheduled full run places every other test but the inners in
 # exactly one class population; pull_request leaves out
 # slow and merge-group-placement, which every other route keeps; merge-group, train and manual
@@ -110,14 +113,14 @@ FAKE_BAZEL = textwrap.dedent(r'''
             sys.exit(f"ERROR: no such target {unknown[0]}")
         return [label for label in labels if is_test(label)]
     match = re.fullmatch(r'let t = tests\((.*)\) in \$t except attr\(tags, "\\bci-inner\\b", \$t\) except attr\(tags, "\\bci-service-inner\\b", \$t\) except attr\(tags, "\\bci-step\\b", \$t\) except labels\(binaries, kind\("\^rig_binaries rule\$", //\.\.\.\)\)', text, re.S)
-    steps = re.fullmatch(r'attr\(tags, "\\bci-step\\b", tests\((.*)\)\)', text, re.S)
+    tagged = re.fullmatch(r'attr\(tags, "\\b([\w-]+)\\b", tests\((.*)\)\)', text, re.S)
     if match:
         labels = universe_tests(match.group(1))
         labels = [label for label in labels if not ({"ci-inner", "ci-service-inner", "ci-step"} & set(graph[label].get("tags", [])))]
         rig = {item for rule in graph.values() if rule["kind"] == "rig_binaries" for item in rule.get("binaries", [])}
         labels = [label for label in labels if label not in rig]
-    elif steps:
-        labels = [label for label in universe_tests(steps.group(1)) if "ci-step" in graph[label].get("tags", [])]
+    elif tagged:
+        labels = [label for label in universe_tests(tagged.group(2)) if tagged.group(1) in graph[label].get("tags", [])]
     elif text.startswith("set("):
         labels = listed(text)
         if any(not label.startswith("//") for label in labels):
@@ -602,16 +605,39 @@ class Routes(unittest.TestCase):
                                     [l for l in X86 if not l.endswith("e2e_ask_card")] + ["//x:x86_slow_test"], BROWSER,
                                     IMAGE)
 
-    def test_a_change_to_what_the_run_executes_selects_every_test(self):
-        # A change reaching only //a:arm_test through the graph selects every test the route can
-        # select when it touches a file a run of ci.yaml executes, on a pull request.
+    def test_a_change_to_what_the_run_executes_selects_the_tests_no_merge_group_runs(self):
+        # A change that touches a file a run of ci.yaml executes selects, on a pull request, the
+        # tests the graph says it reaches and the tests tagged merge-group-excluded, which no merge
+        # group runs (e2e_ask_card here): the merge group runs every other test under the change's
+        # own ci.yaml. No other test: not the unreached x86_64, browser and image tests, which the
+        # rule selected before.
+        ask_card = "//packages/dispatch:e2e_ask_card"
         for path in [*EXECUTED, *EXECUTION_DATA]:
             graph = Graph()
             graph.change(path)
             self.assertEqual(graph.select("pull_request", impacted=["//a:arm_test"]).returncode, 0, graph.stderr)
-            self.assertIn("tests(//...)", graph.queries()[0], path)
+            self.assertTrue(any(query.startswith("let t = tests(//...) in") for query in graph.queries()), path)
+            population = next(query for query in graph.queries() if query.startswith("let t = tests(set("))
+            self.assertTrue(population.startswith(f'let t = tests(set("//a:arm_test" "{ask_card}"))'), population)
             self.assertIn(path, graph.stderr, path)
-            self.assertSelected(graph, ARM, X86_PR, BROWSER, IMAGE)
+            self.assertIn(f"1 of them not reached already: {ask_card}", graph.stderr, path)
+            self.assertSelected(graph, ["//a:arm_test"], [ask_card], [])
+        # Such a test that the change reaches anyway is selected once, and added by nothing.
+        reached = Graph()
+        reached.change(".github/scripts/ci-leg.sh")
+        self.assertEqual(reached.select("pull_request", impacted=["//a:arm_test", ask_card]).returncode, 0,
+                         reached.stderr)
+        self.assertSelected(reached, ["//a:arm_test"], [ask_card], [])
+        self.assertIn("0 of them not reached already", reached.stderr)
+        # The added tests are no answer of bazel-diff's: a change to what the run executes whose
+        # impacted targets hold no test is still UNKNOWN and refused, as any other change is.
+        blind = Graph()
+        blind.change(".github/scripts/ci-leg.sh")
+        result = blind.select("pull_request", impacted=["//a:lib"])
+        self.assertEqual(result.returncode, 1, blind.stderr)
+        self.assertIn("::error::UNKNOWN: the change touches 1 file(s) (.github/scripts/ci-leg.sh) and the impacted",
+                      blind.stderr)
+        self.assertFalse((blind.out / "selection.json").exists())
         # Any other file reaches only the targets the graph says it reaches: a script named in a
         # comment alone, a script's test, and another workflow with its own script.
         for path in NOT_EXECUTED:
@@ -619,7 +645,8 @@ class Routes(unittest.TestCase):
             graph.change(path)
             self.assertEqual(graph.select("pull_request", impacted=["//a:arm_test"]).returncode, 0, graph.stderr)
             self.assertSelected(graph, ["//a:arm_test"], [], [])
-            self.assertNotIn("every test is selected", graph.stderr, path)
+            self.assertFalse(any(query.startswith("let t = tests(//...) in") for query in graph.queries()), path)
+            self.assertNotIn("what a run of ci.yaml executes", graph.stderr, path)
         # No change at all widens nothing either.
         unchanged = Graph()
         self.assertEqual(unchanged.select("pull_request", impacted=["//a:arm_test"]).returncode, 0, unchanged.stderr)
@@ -628,6 +655,35 @@ class Routes(unittest.TestCase):
         self.assertEqual(missing.run(["select", "--route", "pull_request", "--impacted", str(missing.tmp / "x"),
                                       "--out", str(missing.out)]).returncode, 1)
         self.assertIn("pass --impacted and --base", missing.stderr)
+
+    def test_a_change_to_what_the_run_executes_selects_the_readers_of_pull_request_values(self):
+        # A test that reads a value a pull-request leg alone gives it (targets.py's
+        # PULL_REQUEST_VALUES: the fuzz and kept-property counts, the registry mode, the change
+        # base), in its own env_inherit or through a wrapper's inner, runs in a merge group with the
+        # group's value: a change to what the run executes selects it on the pull request, the one
+        # run before main with the pull request's value. A variable whose name only starts as one
+        # of them is no such value, and a change to any other file selects none of them.
+        ask_card = "//packages/dispatch:e2e_ask_card"
+        fixture = dict(GRAPH)
+        fixture["//d:fuzz_test"] = {"kind": "go_test", "tags": ["x86_64"], "env_inherit": ["LEGION_RUN_FUZZ_ITERS"]}
+        fixture["//d:kept_test"] = {"kind": "sh_test", "tags": ["x86_64", "deadline:1800"],
+                                    "data": ["//d:kept_test_inner"]}
+        fixture["//d:kept_test_inner"] = {"kind": "go_test", "tags": ["ci-inner", "manual"],
+                                          "env_inherit": ["LEGION_KEPT_PROPERTY_RUNS"]}
+        fixture["//d:registry_test"] = {"kind": "go_test", "env_inherit": ["REGISTRY_MODE", "REGISTRY_HEAD_SHA"]}
+        fixture["//d:base_test"] = {"kind": "sh_test", "env_inherit": ["LEGION_BASE_SHA"]}
+        fixture["//d:near_test"] = {"kind": "go_test", "env_inherit": ["REGISTRY_MODE_NAME", "LEGION_BASE"]}
+        graph = Graph(fixture)
+        graph.change(".github/workflows/ci.yaml")
+        self.assertEqual(graph.select("pull_request", impacted=["//a:arm_test"]).returncode, 0, graph.stderr)
+        self.assertSelected(graph, ["//a:arm_test", "//d:base_test", "//d:registry_test"],
+                            [ask_card, "//d:fuzz_test", "//d:kept_test"], [])
+        self.assertIn("5 of them not reached already: //d:base_test, //d:fuzz_test, //d:kept_test, //d:registry_test, "
+                      f"{ask_card}", graph.stderr)
+        other = Graph(fixture)
+        other.change("a/a_test.go")
+        self.assertEqual(other.select("pull_request", impacted=["//a:arm_test"]).returncode, 0, other.stderr)
+        self.assertSelected(other, ["//a:arm_test"], [], [])
 
     def test_a_change_to_an_option_line_of_bazelrc_selects_every_test(self):
         # .bazelrc sets the options of every Bazel command and no test's data holds it, so the graph

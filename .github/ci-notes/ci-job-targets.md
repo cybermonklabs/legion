@@ -84,10 +84,14 @@ A base with no MODULE.bazel or a different .bazelversion uses `//...` instead.
 On a pull request an empty answer is UNKNOWN, not green: every tracked file is data of a `//:tree` check, so a change always reaches a test.
 The selector refuses an impacted file whose lines name no target of this repository, and a change between the base and the head whose impacted targets hold no test; a pull request with no change selects nothing and passes.
 
-A change to a file that a run of ci.yaml executes also selects `//...` on a pull request.
-Those files are not inputs of the individual tests, so ordinary graph reach cannot select from them.
-`bazel run //tools/bazelci/cmd/ci-executed` prints them from `tools/bazelci/repositoryinputs/executed.go#ExecutedByCI`: ci.yaml's local calls and the scripts those steps execute, transitively, the files those steps read, and the Bazel tools they run; comments, messages and step names do not count.
+A change to a file that a run of ci.yaml executes reaches, on a pull request, the tests that hold it, as any change does: the harness that checks it and the `//:tree` checks.
+Beside them it selects the tests whose run under the change no merge group shows: those tagged `merge-group-excluded`, which no merge group runs, and those that read a value a pull-request leg alone gives them, in their `env_inherit` or that of a rule their data reaches (`PULL_REQUEST_VALUES` in `targets.py`: the fuzz and kept-property counts ci.yaml's test step sets on pull requests alone, the registry check's head mode, and the change base, which `edited-migrations-base.sh` chooses by the event), which a merge group runs with its own values.
+The merge group runs every other test under the change's own ci.yaml, with the values a pull request runs it with, so a fault the change makes in how CI runs a test still fails before main.
+`.github/scripts/ci-route.test.sh` holds `PULL_REQUEST_VALUES` to every variable a test step of ci.yaml sets apart on a pull request and a merge group; `ci-leg.test.sh` holds ci-leg.sh's registry mode and change base on each event.
+`bazel run //tools/bazelci/cmd/ci-executed` prints those files from `tools/bazelci/repositoryinputs/executed.go#ExecutedByCI`: ci.yaml's local calls and the scripts those steps execute, transitively, the files those steps read, and the Bazel tools they run; comments, messages and step names do not count.
 `.github/scripts/ci-targets/targets.py#execution_inputs` adds the source and BUILD files of those tools, from the deps of their labels.
+The added tests are no answer of bazel-diff's: a change whose impacted targets hold no test is still UNKNOWN and refused.
+A change to an option line of `.bazelrc` selects `//...`: such a line can change what any test runs, and no test's data holds the file.
 Another workflow, action or script selects only tests whose inputs declare it.
 Bazel's test cache still decides whether a selected test executes.
 
@@ -169,7 +173,7 @@ The command runs three checks, each to its end and each under its own ceiling, a
 - the test inventory, `bazel/test-inventory.sh`, 360 seconds: every test file in a target, each wrapper's inner, and the lock inputs of the Bun tests;
 - the graph-input audit, 600 seconds for `.github/scripts/graph_inputs.py` and then `.github/scripts/go_name_lists.py`.
 
-`graph_inputs.py` reads what CI executes from `bazel run //tools/bazelci/cmd/ci-executed`, the same list the selection widens on, never from a catalog.
+`graph_inputs.py` reads what CI executes from `bazel run //tools/bazelci/cmd/ci-executed`, the same list the selection reads, never from a catalog.
 Its cases: every executed or read file is read by a test target; each test that reads a directory whole holds every file there; no ignored directory holds a tracked file; Bazel's version pin and rc file are inputs of every test and Bun's version pin of every Bun test, each pin an executed file names is an input of some test, and bazel-diff's go.work answer names its tests; some CI unit runs each test target; and the tree aggregates are whole.
 No CI step names a `.bazelrc` configuration other than `ci`, so no case holds the tag configurations to a reader.
 A ceiling is a bound, not a measured time: a check past it is stopped and fails as incomplete, never given more time, and the command prints each check's seconds.
