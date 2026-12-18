@@ -232,10 +232,11 @@ func TestTheShortAnswerBesideAChartItsReadCannotFillGivesTheCounts(t *testing.T)
 // without it. A digit run joined to a word by a hyphen, either part of a decimal, and either end of
 // a range is such a number too. A title that writes the person's own number, such as the 7 of
 // "closed in the last 7 days", the weeks of "weeks 1-4" or a version the words write, as "Release
-// 1.2" beside "v1.2", an issue key, a date, a month, a time, or a count the read returned stands as
-// written. A part of the person's number is not theirs: beside "release 1.10" a title's 10, and
-// beside "weeks 1-4" its 4, are refused. Either way the block the run reports parses (ParseBlock),
-// so the server draws it.
+// 1.2" beside "v1.2", a range of numbers the words write on their own, as "weeks 1-4" beside
+// "weeks 1 to 4", an issue key, a date, a month, a time, or a count the read returned stands as
+// written; an en dash joins a range as a hyphen does. A part of the person's number is not theirs:
+// beside "release 1.10" a title's 10, and beside "weeks 1-4" or "weeks 1–4" its 4, are refused.
+// Either way the block the run reports parses (ParseBlock), so the server draws it.
 func TestTheCheckRefusesABlockWritingANumberNoReadReturned(t *testing.T) {
 	t.Parallel()
 	const (
@@ -271,6 +272,12 @@ func TestTheCheckRefusesABlockWritingANumberNoReadReturned(t *testing.T) {
 		{name: "a part of the person's version", title: "Top 10 DEMO statuses", words: "Chart the DEMO statuses for release 1.10.", asked: fmt.Sprintf(going.BlockNumber, 10, "title")},
 		{name: "an end of the person's range", title: "Top 4 DEMO statuses", words: "Chart the DEMO issues closed in weeks 1-4 by status.", asked: fmt.Sprintf(going.BlockNumber, 4, "title")},
 		{name: "a month", title: "DEMO issues by status since 2026-11"},
+		{name: "a range of the person's own numbers", title: "DEMO issues closed in weeks 1-4", words: "Chart the DEMO issues closed in weeks 1 to 4 by status."},
+		{name: "a range of the person's own numbers, one of them a count", title: "DEMO issues open 2-5 days by status", words: "Chart the DEMO issues open between 2 and 5 days by status."},
+		{name: "a range of the person's own years", title: "DEMO issues created 2026-2027 by status", words: "Chart the DEMO issues created in 2026 and 2027 by status."},
+		{name: "the person's own number with a leading zero", title: "DEMO issues closed in Week 07 by status", words: "Chart the DEMO issues closed in week 7 by status."},
+		{name: "the person's own range with an en dash", title: "DEMO issues closed in weeks 1–4", words: "Chart the DEMO issues closed in weeks 1-4 by status."},
+		{name: "an end of the person's range with an en dash", title: "Top 4 DEMO statuses", words: "Chart the DEMO issues closed in weeks 1–4 by status.", asked: fmt.Sprintf(going.BlockNumber, 4, "title")},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()

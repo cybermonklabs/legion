@@ -47,25 +47,31 @@ func answerNumbers(text string) iter.Seq[int64] {
 }
 
 // numberToken is a whole numeric token a block's words write (blockTokens): text is the token as
-// written, without its thousands' commas, and numbers the whole number each of its runs of digits
-// writes, in order.
+// written, without its thousands' commas and with an en dash written as a hyphen, numbers the
+// whole number each of its runs of digits writes, in order, and alone whether it is one run, a
+// number written on its own.
 type numberToken struct {
 	text    string
 	numbers []int64
+	alone   bool
 }
+
+// tokenText is a token's text as numberToken holds it: its thousands' commas left out, and an en
+// dash written as a hyphen, so "1–4" and "1-4" are one token.
+var tokenText = strings.NewReplacer(",", "", "–", "-")
 
 // blockTokens is each whole numeric token a block's words - its title or a label it shows
 // (Block.shownWords), or the words the block answers - write, in order: runs of digits, each with
-// its thousands grouped by commas or not, joined by a full stop, a hyphen, a slash or a colon
-// between two of them, such as 10, 1.2, 1-4 or 3/5. A token is one outside an issue key
-// (text.IssueKeyShape), a date such as 2026-11-30 or a month such as 2026-11, a time such as 07:31
-// (isoDates), and a date written with a month's name (wordDates); no letter, digit or underscore
-// comes right after it, and none right before it but a letter before a token of two runs or more,
-// such as the v of v1.2 or the go of go1.22: so the 1 of P1 writes none. A block shows only what
-// its read returned, so a token beside a hyphen is one too, where answerNumbers passes such a run
-// over: the 5 of "Top-5", 4.5 and "weeks 1-4". The words the block answers are read the same way,
-// so a block may write a token they write whole, such as 1.2 beside v1.2, and not a part of one,
-// such as the 10 of 1.10.
+// its thousands grouped by commas or not, joined by a full stop, a hyphen, an en dash, a slash or
+// a colon between two of them, such as 10, 1.2, 1-4, 1–4 or 3/5. A token is one outside an issue
+// key (text.IssueKeyShape), a date such as 2026-11-30 or a month such as 2026-11, a time such as
+// 07:31 (isoDates), and a date written with a month's name (wordDates); no letter, digit or
+// underscore comes right after it, and none right before it but a letter before a token of two
+// runs or more, such as the v of v1.2 or the go of go1.22: so the 1 of P1 writes none. A block
+// shows only what its read returned, so a token beside a hyphen is one too, where answerNumbers
+// passes such a run over: the 5 of "Top-5", 4.5 and "weeks 1-4". The words the block answers are
+// read the same way, so a block may write a token they write whole, such as 1.2 beside v1.2, or a
+// number they write on its own, and not a part of a token, such as the 10 of 1.10 (blockNumber).
 func blockTokens(text string) iter.Seq[numberToken] {
 	return func(yield func(numberToken) bool) {
 		// The skipped spans, in order, past each of which the tokens found move on.
@@ -83,10 +89,17 @@ func blockTokens(text string) iter.Seq[numberToken] {
 					numbers = append(numbers, number)
 				}
 				runs, end = runs+1, runEnd
-				if !digitAt(text, end+1) || !strings.ContainsRune(".-/:", rune(text[end])) {
+				// The joiner at end, where a run of digits follows it.
+				joiner := 0
+				if end < len(text) && strings.IndexByte(".-/:", text[end]) >= 0 {
+					joiner = 1
+				} else if strings.HasPrefix(text[end:], "–") {
+					joiner = len("–")
+				}
+				if joiner == 0 || !digitAt(text, end+joiner) {
 					break
 				}
-				end++
+				end += joiner
 			}
 			for len(spans) > 0 && spans[0][1] <= start {
 				spans = spans[1:]
@@ -95,7 +108,7 @@ func blockTokens(text string) iter.Seq[numberToken] {
 			after, _ := utf8.DecodeRuneInString(text[end:])
 			named := joinsDigits(before) && (runs < 2 || !unicode.IsLetter(before))
 			if !named && !joinsDigits(after) && (len(spans) == 0 || start < spans[0][0]) {
-				if !yield(numberToken{text: strings.ReplaceAll(text[start:end], ",", ""), numbers: numbers}) {
+				if !yield(numberToken{text: tokenText.Replace(text[start:end]), numbers: numbers, alone: runs == 1}) {
 					return
 				}
 			}

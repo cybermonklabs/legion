@@ -95,10 +95,10 @@ import (
 //     "closed in the last 7 days", which the reader wrote;
 //   - the server draws the block the reply writes (drawnBlock), and its title or a label it shows
 //     writes a whole numeric token (blockTokens), such as 5, 4.5 or 1-4, that the words do not
-//     write whole, with a number in it that no read the run made returned, such as the 5 of "Top 5
-//     statuses" or "Top-5 statuses", or the 10 of "Top 10" beside "release 1.10" (blockNumber):
-//     the block shows only what its read returned, and the reader would take that number for the
-//     read's;
+//     write whole, with a number in it that no read the run made returned and the words do not
+//     write on its own, such as the 5 of "Top 5 statuses" or "Top-5 statuses", or the 10 of "Top
+//     10" beside "release 1.10" (blockNumber): the block shows only what its read returned, and
+//     the reader would take that number for the read's;
 //   - the words name a chart or a table (chartKinds), the server draws no block beside the reply
 //     (no block, a block whose spec does not parse, one of a kind the words do not name, one
 //     filled by a read the request does not hold, or one the read the run made cannot fill:
@@ -583,24 +583,33 @@ func (r *answerRun) unbacked(answer string, drawn *Block, last bool) error {
 // blockNumber is unbacked's refusal of the block the server draws beside a reply (drawn) where
 // its title, or a label it shows beside its figures (Block.shownWords), writes a whole numeric
 // token (blockTokens) that the words do not write whole, with a number in it that no read the run
-// made returned (unreturnedNumber), such as the 5 of "Top 5 statuses" or of "Top-5 statuses": the
-// block shows only what its read returned, and the reader would take that number for the read's.
-// A number inside an issue key, such as the 12 of "Children of DEMO-12", a date, a month or a time
-// writes no token, and a token the words write whole, such as the 7 of "closed in the last 7
-// days", the 1-4 of "weeks 1-4" or the 1.2 of "v1.2", is the reader's own, which the block may
-// repeat; a part of one is not, such as the 4 of "weeks 1-4" or the 10 of "release 1.10". The
-// sentence names the number and where the block writes it, and asks for the block without it
-// (blockNumber). nil where drawn is nil or writes no such number.
+// made returned and the words do not write on its own (unreturnedNumber), such as the 5 of "Top 5
+// statuses" or of "Top-5 statuses": the block shows only what its read returned, and the reader
+// would take that number for the read's. A number inside an issue key, such as the 12 of "Children
+// of DEMO-12", a date, a month or a time writes no token. A token the words write whole, such as
+// the 1-4 of "weeks 1-4" or the 1.2 of "v1.2", and a number they write on its own, such as the 7
+// of "closed in the last 7 days" or either end of "weeks 1-4" beside "weeks 1 to 4", is the
+// reader's own, which the block may repeat; a part of a token is not, such as the 4 of "weeks 1-4"
+// or the 10 of "release 1.10". The words are read as a block's are, so an en dash joins their
+// range too. The sentence names the number and where the block writes it, and asks for the block
+// without it (blockNumber). nil where drawn is nil or writes no such number.
 func (r *answerRun) blockNumber(drawn *Block) error {
 	if drawn == nil {
 		return nil
+	}
+	// The numbers the words write on their own, as a block's words are read.
+	var alone []int64
+	for _, asked := range r.blockAsked {
+		if asked.alone {
+			alone = append(alone, asked.numbers...)
+		}
 	}
 	for field, words := range drawn.shownWords() {
 		for token := range blockTokens(words) {
 			if slices.ContainsFunc(r.blockAsked, func(asked numberToken) bool { return asked.text == token.text }) {
 				continue
 			}
-			if number, found := r.unreturnedNumber(slices.Values(token.numbers), nil); found {
+			if number, found := r.unreturnedNumber(slices.Values(token.numbers), alone); found {
 				return refuse(blockNumber, number, field)
 			}
 		}
@@ -672,11 +681,10 @@ func (r *answerRun) names(kinds []string) bool {
 // unreturnedNumber is the first of numbers - the whole numbers an answer writes on its own
 // (answerNumbers), or those of a numeric token a block's words write (blockTokens) - that is none
 // of the counts and totals the reads the run made returned (madeRead.counts) and none of asked,
-// the numbers the words write on their own, and false where there is none: a number no read
-// returned, or one worked out from those, such as a difference of two counts. A number the words
-// write, such as the 7 of "closed in the last 7 days", is the reader's own, which the answer may
-// repeat; a block repeats a token the words write whole (blockNumber), and its caller passes no
-// asked.
+// the numbers the words write on their own as the same reader reads them, and false where there
+// is none: a number no read returned, or one worked out from those, such as a difference of two
+// counts. A number the words write, such as the 7 of "closed in the last 7 days", is the reader's
+// own, which the answer and the block may repeat.
 func (r *answerRun) unreturnedNumber(numbers iter.Seq[int64], asked []int64) (int64, bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
