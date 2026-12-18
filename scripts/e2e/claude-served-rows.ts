@@ -590,7 +590,7 @@ const ROWS: Row[] = [
     procedure:
       "S5f: an agent's message behind a queued F; and decision 14(b)'s coalesced part, F queued beside Claude Code's own task notice",
     hooks:
-      "its coalesced part, by design: a project Stop hook of 8 s keeps F and the task notice in Claude Code's queue; the first part waits behind Claude Code's own turn",
+      "no: both parts wait behind Claude Code's own background-task turn, held at the stand-in, and the coalesced part's notice is a second task's",
     run: stopAgentBehind,
   },
   {

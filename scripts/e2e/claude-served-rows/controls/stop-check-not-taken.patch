@@ -1,9 +1,7 @@
 diff --git a/packages/daemon/internal/claudebridge/evidence.go b/packages/daemon/internal/claudebridge/evidence.go
-index 6c4f824f47..3561c9764d 100644
 --- a/packages/daemon/internal/claudebridge/evidence.go
 +++ b/packages/daemon/internal/claudebridge/evidence.go
-@@ -213,11 +213,6 @@ func (b *bridge) resultEvidence(in resultInputs) {
- 		h := b.handed[uuid]
+@@ -226,10 +226,5 @@ func (b *bridge) resultEvidence(in resultInputs) {
  		named := slices.Contains(in.named, uuid)
  		switch {
 -		case named && in.promptCheck && b.pendingStop != nil && slices.ContainsFunc(b.taking, func(d delivery) bool { return d.uuid == uuid }):
@@ -11,6 +9,6 @@ index 6c4f824f47..3561c9764d 100644
 -			// once that withdrawal is durable where the journal could hand it over later.
 -			b.leftQueue(cmp.Or(h.row, uuid), dropPromptCheck)
 -			delete(b.handed, uuid)
- 		case named && in.promptCheck:
- 			b.leftQueue(cmp.Or(h.row, uuid), dropPromptCheck)
- 			b.decideNotTaken(uuid, droppedAtPromptCheck, "a prompt_check result names it")
+ 		case named && in.promptCheck && h.stop != nil:
+ 			// The interrupt of the stop that cancelled it cut its turn at the prompt check, after
+ 			// Claude Code answered that cancel false, having taken it off its queue for that turn:

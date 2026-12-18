@@ -96,6 +96,14 @@ function withdrawals(session: Session, id: string): Record<string, unknown>[] {
     .filter((r) => r.kind === "withdrawn" && r.message === id && r.provisional !== true);
 }
 
+/** Whether a journal record is a withdrawn record of the person's Send `id`, provisional or not: a
+ *  Stop still waiting for its outcome records a withdrawal provisional, names the Send once that
+ *  record is durable, and confirms it after its answer, and a restart finds a provisional one
+ *  standing (claudebridge's withdrawalRecords, standingWithdrawals). */
+function withdrawalOf(id: string): (r: Record<string, unknown>) => boolean {
+  return (r) => r.kind === "withdrawn" && r.message === id;
+}
+
 /** The time a journal record names. */
 function recordAt(record: Record<string, unknown> | undefined): number | undefined {
   const at = record === undefined ? Number.NaN : Date.parse(String(record.at));
@@ -834,7 +842,9 @@ export async function heldStale(ctx: RowContext): Promise<void> {
  * session's count leaves H out until its take clears its hold. H's answer goes while the reads
  * still fail, so its echo takes it and nothing else is decided then: the count is the same before
  * and after that take. The restart's queue also holds frames the count does include, such as a
- * relay's notices.
+ * relay's notices. A take no sync of the transcript covers is answered take_unrecorded and keeps
+ * its attempt awaiting_take until its settled line goes out (claudebridge's holdUnsynced), so the
+ * hold is judged after that line, once the reads work again.
  */
 export async function heldStaleRestart(ctx: RowContext): Promise<void> {
   const { session, view } = await ctx.anchored();
@@ -917,6 +927,13 @@ export async function heldStaleRestart(ctx: RowContext): Promise<void> {
       await sleep(1_000);
     }
     await view.shot("held-stale-restart");
+    const settledAt =
+      hId === "" || liftedAt === undefined
+        ? undefined
+        : session.lines(
+            new RegExp(`the settled line of Envoy delivery ${literal(hId)} is acknowledged`),
+            liftedAt
+          )[0]?.at;
     // Dispatch keeps the earlier bridge's behind_undecided until the restart reports H again.
     const firstStale = reads.findIndex((read) => read.reason === "awaiting_take");
     const beforeTake =
@@ -935,7 +952,19 @@ export async function heldStaleRestart(ctx: RowContext): Promise<void> {
       /the restart hands Envoy delivery \S+ over once: an earlier bridge saved its frame/,
       restartedAt
     );
-    Object.assign(ctx.facts, { restartedAt, restored, reads, releasedAt, hTaken, liftedAt });
+    // Room for the settled line's report to reach Dispatch.
+    const afterSettled = reads.filter(
+      (read) => settledAt !== undefined && read.at >= settledAt + 2_000
+    );
+    Object.assign(ctx.facts, {
+      restartedAt,
+      restored,
+      reads,
+      releasedAt,
+      hTaken,
+      liftedAt,
+      settledAt,
+    });
     check(
       premise.fUndecided && premise.gHandedOver > 0 && premise.hHeld && premise.hHandedOver === 0,
       "before the kill F is undecided, G went past it to Claude Code, and H's frame is saved behind G, never handed over",
@@ -965,9 +994,11 @@ export async function heldStaleRestart(ctx: RowContext): Promise<void> {
       { hTaken, atTake, afterTake }
     );
     check(
-      afterTake.length > 0 && afterTake.every((read) => read.reason === null),
-      "H's take clears its hold",
-      { hTaken, afterTake }
+      settledAt !== undefined &&
+        afterSettled.length > 0 &&
+        afterSettled.every((read) => read.reason === null),
+      "H's take clears its hold: once its settled line goes out, after a read of the transcript covers its row, H is held no more",
+      { hTaken, liftedAt, settledAt, afterSettled }
     );
   } finally {
     readable?.();
@@ -1895,8 +1926,7 @@ async function killBeforeWithdrawal(
   );
   const { f, uuid } = queued;
   const { reply, ...press } = await pressAndCancel(session, view, queued, true);
-  const isWithdrawn = (r: Record<string, unknown>) =>
-    r.kind === "withdrawn" && r.message === f.id && r.provisional !== true;
+  const isWithdrawn = withdrawalOf(f.id);
   const atKill: { withdrawals?: { file: number; store: number }; attempt?: Delivery } = {};
   // Half a second at least, within the Stop's 4 s bound: a bridge that answers F's line withdrawn
   // before its record has its plugin post that meanwhile.
@@ -2009,8 +2039,7 @@ async function killAfterWithdrawal(
   );
   const { f } = queued;
   const { reply, ...press } = await pressAndCancel(session, view, queued, false);
-  const isWithdrawn = (r: Record<string, unknown>) =>
-    r.kind === "withdrawn" && r.message === f.id && r.provisional !== true;
+  const isWithdrawn = withdrawalOf(f.id);
   const recordedSeenAt = await waitFor(
     "F's withdrawal record in the journal's file and the store's row",
     async () =>
@@ -2090,7 +2119,7 @@ async function killWithFailedRead(
       session,
       (press.droppedAt ?? press.continuedAt) + 500,
       () => {
-        atKill.withdrawals = withdrawals(session, f.id).length;
+        atKill.withdrawals = session.journalFile().filter(withdrawalOf(f.id)).length;
         readable = poisonReads(session);
       }
     );
@@ -2169,7 +2198,7 @@ export async function stopKillResponse(ctx: RowContext): Promise<void> {
     session,
     (press.droppedAt ?? press.continuedAt) + 500,
     () => {
-      atKill.withdrawals = withdrawals(session, f.id).length;
+      atKill.withdrawals = session.journalFile().filter(withdrawalOf(f.id)).length;
     }
   );
   const stop = await reply;
@@ -2239,10 +2268,13 @@ export async function stopKillResponse(ctx: RowContext): Promise<void> {
  * S5f: a person's Send F handed over and queued behind Claude Code's own turn, then an agent's
  * message A: the bridge does not hand A over while F is queued and unstarted, the Stop cancels F,
  * F is withdrawn on cancelled: true, and A is delivered once after the Stop. Then, decision 14(b)'s
- * coalesced part: F queued, behind a person's turn's 8 s Stop hook, while Claude Code holds the
- * notice of its own background task queued: the bridge sends F's cancel; where Claude Code answers
- * it true, F is withdrawn and the notice reaches the agent once; either way the row records whether
- * F runs after the Stop and whether the notice reaches the agent.
+ * coalesced part: F queued while Claude Code holds the notice of its own background task queued:
+ * the bridge sends F's cancel; where Claude Code answers it true, F is withdrawn and the notice
+ * reaches the agent once; either way the row records whether F runs after the Stop and whether the
+ * notice reaches the agent. On 2.1.310 and 2.1.311 the bridge hands F over at a person's turn's
+ * result, which follows that turn's Stop hook, and Claude Code starts a notice it holds at once
+ * then, ahead of F; so F waits behind Claude Code's own turn for one task, and the notice that waits
+ * beside it is that of a second task, which ends after F's hand-over.
  */
 export async function stopAgentBehind(ctx: RowContext): Promise<void> {
   await agentBehindQueued(ctx);
@@ -2319,48 +2351,46 @@ async function agentBehindQueued(ctx: RowContext): Promise<void> {
 async function agentBehindNotice(ctx: RowContext): Promise<void> {
   const facts: Record<string, unknown> = {};
   ctx.facts.notice = facts;
-  const { session, view } = await ctx.anchored({ stopHookSeconds: STOP_HOOK_SECONDS });
-  const row = "Stop row S5f, coalesced";
+  const { session, view } = await ctx.anchored();
   const ended = session.turnsEnded();
-  // Its starter's turn ends only after the 8 s Stop hook, so the task outlasts that and X's send.
-  const task = await startBackgroundTask(ctx, view, { seconds: 20, ownTurn: { kind: "text" } });
+  // Started first and set to outlast the set-up of F behind the other task's turn.
+  const noticed = await startBackgroundTask(ctx, view, {
+    seconds: 45,
+    ownTurn: { kind: "text" },
+  });
   await waitFor(
-    "the background task's starter turn to end",
+    "the noticed task's starter turn to end",
     () => session.turnsEnded() > ended,
     60_000,
     100
   );
-  const x = await sendNamed(ctx, view, row, "X", { kind: "hold" });
-  await waitFor("the stand-in to hold X's answer", () => ctx.provider.holding(x.token), 60_000);
-  const f = await sendNamed(ctx, view, row, "F");
-  await waitFor("the background task to end", () => task.finished(), 60_000, 100);
+  const queued = await queuedBehindOwnTurn(ctx, session, view, "Stop row S5f, coalesced");
+  const { f, uuid } = queued;
+  const endedBeforeF = noticed.finished();
+  await waitFor("the noticed task to end", () => noticed.finished(), 90_000, 100);
   // Claude Code queues the task's notice once it reads the task's end.
   await sleep(1_500);
-  ctx.provider.release(x.token);
-  const handover = await waitFor(
-    "F's handover record at X's result",
-    () => handovers(session, f.id)[0],
-    60_000,
-    50
-  );
-  const uuid = String(handover.uuid);
-  await sleep(1_000);
-  const noticeAtPress = task.ownTurn() !== undefined;
-  await view.until("the view to offer Stop", () => view.stopOffered(), 5_000);
+  const premise = {
+    ...queued.premise.facts,
+    endedBeforeF,
+    noticeTurn: noticed.ownTurn() ?? null,
+    queuedInClaude: queuedInClaude(session),
+  };
+  await view.until("the view to offer Stop", () => view.stopOffered(), 10_000);
   const { pressedAt, reply } = pressStop(view);
   const stop = await reply;
+  queued.task?.release();
   await sleep(40_000);
   const fCancels = cancelsOf(session, uuid, pressedAt);
   const fAnswer = cancelAnswer(session, uuid, pressedAt);
-  const notices = ctx.provider.taskNotices().filter((r) => r.tokens.includes(task.token));
+  const notices = ctx.provider.taskNotices().filter((r) => r.tokens.includes(noticed.token));
   const fRan = {
     userRows: session.userRows(f.token).length,
     requests: ctx.provider.reaching(f.token).length,
   };
   Object.assign(facts, {
-    task: task.token,
-    handover,
-    noticeAtPress,
+    task: noticed.token,
+    premise,
     pressedAt,
     stop,
     fCancels: fCancels.map((line) => line.at),
@@ -2371,9 +2401,14 @@ async function agentBehindNotice(ctx: RowContext): Promise<void> {
     fRan,
   });
   check(
-    !noticeAtPress && fCancels.length >= 1,
+    queued.premise.holds && !endedBeforeF && premise.noticeTurn === null,
+    "at the press F waits in Claude Code's own queue behind its own turn, handed over, not taken, with no row and no model request, and the notice of a task that ended after F's hand-over waits there too, unrun",
+    premise
+  );
+  check(
+    fCancels.length >= 1,
     "decision 14(b): with Claude Code holding its own task notice queued, the bridge sends F's cancel",
-    { noticeAtPress, fCancels }
+    { fCancels }
   );
   if (fAnswer?.cancelled === true)
     check(
