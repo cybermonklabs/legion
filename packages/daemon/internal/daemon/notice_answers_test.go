@@ -19,10 +19,12 @@ import (
 
 // capturedNoticeOutcomes is what the notice core reads from each answer the Envoy listener's
 // publish route gives a role publish, as notify's captured fixtures hold them
-// (internal/notify/testdata/publish): a session took it; the holder's delivery mode, the listener's
-// grant or the listener's own limit refused it, which sends it on to the controller at once; or it
-// failed, which publishes it again on the row's backoff until Envoy's keep ends. Every answer the
-// fixtures hold is a row, so an answer the listener adds needs a row here before its fixture lands.
+// (internal/notify/testdata/publish): the stream stored it for the holder; the listener may have
+// stored it (503 maybe_stored), which holds the notice as a lost answer does; the holder's delivery
+// mode, the listener's grant or the listener's own limit refused it, which sends it on to the
+// controller at once; or it failed, which publishes it again on the row's backoff until the
+// core's bound. Every answer the fixtures hold is a row, so an answer the listener adds needs a
+// row here before its fixture lands.
 var capturedNoticeOutcomes = map[string]notice.Outcome{
 	"200-holder":                              {Kind: notice.Stored},
 	"200-duplicate":                           {Kind: notice.Stored},
@@ -41,9 +43,9 @@ var capturedNoticeOutcomes = map[string]notice.Outcome{
 	"503-starting":                            {Kind: notice.Failed},
 	"503-identity-unchecked":                  {Kind: notice.Failed},
 	"503-bus-unanswered":                      {Kind: notice.Failed},
-	"503-maybe-stored-in-process":             {Kind: notice.Failed},
+	"503-maybe-stored-in-process":             {Kind: notice.Held},
 	"503-stored-copy-unreadable":              {Kind: notice.Failed},
-	"503-stored-copy-unreadable-maybe-stored": {Kind: notice.Failed},
+	"503-stored-copy-unreadable-maybe-stored": {Kind: notice.Held},
 }
 
 // The notice core reads each captured answer of the listener's publish route as its row says

@@ -52,11 +52,13 @@ var ErrNoHolder = errors.New("no live session holds the role")
 // again rather than acting on a death: the session answers for itself once its heartbeats land.
 var ErrHolderUnresponsive = errors.New("the role's holder is unresponsive")
 
-// ErrAnswerLost is a kept publish (PublishKept) whose answer was lost: the request may have reached
-// the listener, and its connection closed before any answer, or the answer was cut off before its
-// end. The listener may have taken the message and kept it for the role's next session, so the
-// daemon's notice core reads it as held, never as a failure it publishes again. A publish that
-// asked to keep nothing loses no message the listener keeps, and is a plain failure.
+// ErrAnswerLost is a kept publish (PublishKept) whose answer was lost, or says the stream may hold
+// the message: the request may have reached the listener, and its connection closed before any
+// answer, or the answer was cut off before its end; or the listener answered 503 with code
+// maybe_stored (listenerwire.CodeMaybeStored), a forward it sent and never saw acknowledged. The
+// listener may have taken the message and stored or kept it, so the daemon's notice core reads it
+// as held, never as a failure it publishes again. A publish that asked to keep nothing is a plain
+// failure.
 var ErrAnswerLost = errors.New("the listener's answer to a kept publish was lost")
 
 // ReasonHolderLapsed is the listener's 404 reason for a role whose holder is past its live window,
@@ -335,7 +337,17 @@ func (p *HTTPPublisher) publish(ctx context.Context, topic, message string, payl
 		return Delivery{}, err
 	}
 	refusal := fmt.Errorf("publish notice to %s: listener returned %s: %s", topic, response.Status, excerpt(answered, cut))
+	if keep && maybeStored(response.StatusCode, answered) {
+		return Delivery{}, fmt.Errorf("%w: %w", ErrAnswerLost, refusal)
+	}
 	return Delivery{}, publishRefusal(response.StatusCode, answered, refusal)
+}
+
+// maybeStored reports whether a refusal is the listener's 503 with code maybe_stored, after which
+// the stream may hold the message (listenerwire.CodeMaybeStored).
+func maybeStored(status int, body []byte) bool {
+	var answer listenerwire.APIError
+	return status == http.StatusServiceUnavailable && json.Unmarshal(body, &answer) == nil && answer.Code == listenerwire.CodeMaybeStored
 }
 
 // storedFor is the session a publish's 200 names as the holder the listener stored the message
