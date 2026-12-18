@@ -120,7 +120,7 @@ func dispatchConnectionBudgetAccount(b *DispatchConnectionBudgetArgs, s dispatch
 	for term := range dispatchRoleConnectionTerms(s) {
 		key := term.budgetKey(s.hostname)
 		if len(s.roles) == 0 {
-			pods := dispatchRolePods(s.replicas, s.replicas, s.replaceUnderHold)
+			pods := dispatchRolePods(s.replicas, s.replicas, dispatchDefaultMaxSurge, s.replaceUnderHold)
 			var terms string
 			if pods.rolling == nil {
 				terms = connectionTerm{"pods", pods.replicas, term.ConnectionsPerPod}.String()

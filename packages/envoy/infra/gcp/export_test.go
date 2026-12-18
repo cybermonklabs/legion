@@ -241,7 +241,7 @@ func ResolveDispatch(args *DispatchArgs) (DispatchSettings, error) {
 	if err != nil {
 		return DispatchSettings{}, err
 	}
-	strategy := dispatchStrategyFor(s.replicas)
+	strategy := dispatchStrategyFor(s.replicas, dispatchDefaultMaxSurge)
 	budget := s.connectionBudgets[s.hostname]
 	settings := DispatchSettings{
 		DatabaseVersion:        s.databaseVersion,

@@ -424,6 +424,7 @@ func TestSchemaServesTheDispatchComponentWithItsSecrets(t *testing.T) {
 	require.Equal(t, "string", role.Properties["roles"].Items.Type)
 	require.Equal(t, "integer", role.Properties["replicas"].Type)
 	require.Equal(t, "integer", role.Properties["pdbMinAvailable"].Type)
+	require.Equal(t, "integer", role.Properties["maxSurge"].Type)
 	require.Equal(t, "string", role.Properties["cpu"].Type)
 	require.Equal(t, "string", role.Properties["memory"].Type)
 	require.Equal(t, "#/types/envoy-infra:gcp:DispatchAutoscaler", role.Properties["autoscaler"].Ref)

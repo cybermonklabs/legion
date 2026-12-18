@@ -21,6 +21,7 @@ type DispatchRoleArgs struct {
 	Cpu             *string                 `pulumi:"cpu,optional"`
 	Memory          *string                 `pulumi:"memory,optional"`
 	PdbMinAvailable *int                    `pulumi:"pdbMinAvailable,optional"`
+	MaxSurge        *int                    `pulumi:"maxSurge,optional"`
 	PoolSizes       *DispatchPoolSizesArgs  `pulumi:"poolSizes,optional"`
 }
 
@@ -54,6 +55,7 @@ type dispatchRole struct {
 	roles            roles.Set
 	autoscaler       *DispatchAutoscalerArgs
 	strategyReplicas int
+	maxSurge         int
 	pdbMinAvailable  int
 	cpu, memory      string
 	poolSizes        *DispatchPoolSizesArgs
@@ -95,7 +97,7 @@ func newDispatchRoles(entries []DispatchRoleArgs, s dispatchSettings) ([]dispatc
 			}
 			return nil, refuse("roles[%d]: %v", badWord, err)
 		}
-		r := dispatchRole{name: entry.Name, roles: mask, autoscaler: entry.Autoscaler}
+		r := dispatchRole{name: entry.Name, roles: mask, autoscaler: entry.Autoscaler, maxSurge: dispatchDefaultMaxSurge}
 		switch {
 		case r.hasAPI() && !mask.Has(roles.Rooms):
 			return nil, refuse("api requires rooms in the same entry")
@@ -109,6 +111,8 @@ func newDispatchRoles(entries []DispatchRoleArgs, s dispatchSettings) ([]dispatc
 			return nil, refuse("set exactly one of replicas or autoscaler")
 		}
 		covered |= mask
+		// Kubernetes holds a replica count and a surge in 32 bits, so a larger value could only fail
+		// at apply; the bound also keeps dispatchPodCounts.total exact.
 		var limit string
 		if a := entry.Autoscaler; a != nil {
 			switch {
@@ -116,17 +120,31 @@ func newDispatchRoles(entries []DispatchRoleArgs, s dispatchSettings) ([]dispatc
 				return nil, refuse("autoscaler.minReplicas %d must be at least %d", a.MinReplicas, minDispatchReplicas)
 			case a.MaxReplicas < a.MinReplicas:
 				return nil, refuse("autoscaler.maxReplicas %d must be at least minReplicas (%d)", a.MaxReplicas, a.MinReplicas)
+			case a.MaxReplicas > math.MaxInt32:
+				return nil, refuse("autoscaler.maxReplicas %d exceeds the maximum of %d", a.MaxReplicas, math.MaxInt32)
 			case a.TargetCpuUtilization < 1 || a.TargetCpuUtilization > 100:
 				return nil, refuse("autoscaler.targetCpuUtilization %d must be from 1 to 100", a.TargetCpuUtilization)
 			}
 			r.strategyReplicas = a.MinReplicas
 			limit = "autoscaler.minReplicas"
 		} else {
-			if *entry.Replicas < minDispatchReplicas {
-				return nil, refuse("replicas %d must be at least %d", *entry.Replicas, minDispatchReplicas)
+			switch replicas := *entry.Replicas; {
+			case replicas < minDispatchReplicas:
+				return nil, refuse("replicas %d must be at least %d", replicas, minDispatchReplicas)
+			case replicas > math.MaxInt32:
+				return nil, refuse("replicas %d exceeds the maximum of %d", replicas, math.MaxInt32)
 			}
 			r.strategyReplicas = *entry.Replicas
 			limit = "replicas"
+		}
+		if surge := entry.MaxSurge; surge != nil {
+			switch {
+			case *surge < 1:
+				return nil, refuse("maxSurge %d must be at least 1", *surge)
+			case *surge > math.MaxInt32:
+				return nil, refuse("maxSurge %d exceeds the maximum of %d", *surge, math.MaxInt32)
+			}
+			r.maxSurge = *surge
 		}
 		if budget := entry.PdbMinAvailable; budget != nil {
 			if *budget < 1 || *budget > r.strategyReplicas {
@@ -273,12 +291,12 @@ type dispatchRoleConnectionTerm struct {
 }
 
 // dispatchRolePods counts the replicas at their maximum and takes the update strategy from
-// their minimum. A rolling update can keep the terminating replicas and surge pods alive
-// beside the new replicas. Recreate (also under the writer hold) never overlaps old and new.
-func dispatchRolePods(minimum, maximum int, replaceUnderHold bool) dispatchPodCounts {
+// their minimum and maxSurge. A rolling update can keep the terminating replicas and surge pods
+// alive beside the new replicas. Recreate (also under the writer hold) never overlaps old and new.
+func dispatchRolePods(minimum, maximum, maxSurge int, replaceUnderHold bool) dispatchPodCounts {
 	strategy := heldReplacementStrategy
 	if !replaceUnderHold {
-		strategy = dispatchStrategyFor(minimum)
+		strategy = dispatchStrategyFor(minimum, maxSurge)
 	}
 	return dispatchPodCounts{replicas: maximum, rolling: strategy.rollingUpdate}
 }
@@ -293,18 +311,17 @@ func (p dispatchPodCounts) total() uint64 {
 	if p.rolling == nil {
 		return replicas
 	}
-	// maxSurge is 1, so even twice the largest int plus the surge fits in uint64.
+	// The legacy app's surge is 1, so even twice the largest int plus it fits in uint64; a roles
+	// entry's replicas and surge are each at most math.MaxInt32 (newDispatchRoles).
 	return 2*replicas + uint64(p.rolling.maxSurge)
 }
 
 // dispatchRoleConnectionTerms reports the peak pods and per-pod demand of each Deployment.
 func dispatchRoleConnectionTerms(s dispatchSettings) iter.Seq[dispatchRoleConnectionTerm] {
 	return func(yield func(dispatchRoleConnectionTerm) bool) {
-		peakPods := func(minimum, maximum int) uint64 {
-			return dispatchRolePods(minimum, maximum, s.replaceUnderHold).total()
-		}
 		if len(s.roles) == 0 {
-			yield(dispatchRoleConnectionTerm{s.hostname, peakPods(s.replicas, s.replicas), dispatchConnectionsPerPod})
+			pods := dispatchRolePods(s.replicas, s.replicas, dispatchDefaultMaxSurge, s.replaceUnderHold)
+			yield(dispatchRoleConnectionTerm{s.hostname, pods.total(), dispatchConnectionsPerPod})
 			return
 		}
 		for _, entry := range s.roles {
@@ -312,7 +329,8 @@ func dispatchRoleConnectionTerms(s dispatchSettings) iter.Seq[dispatchRoleConnec
 			if entry.autoscaler != nil {
 				maximum = entry.autoscaler.MaxReplicas
 			}
-			if !yield(dispatchRoleConnectionTerm{entry.name, peakPods(entry.strategyReplicas, maximum), dispatchRoleDemand(entry.roles, entry.poolSizes)}) {
+			pods := dispatchRolePods(entry.strategyReplicas, maximum, entry.maxSurge, s.replaceUnderHold)
+			if !yield(dispatchRoleConnectionTerm{entry.name, pods.total(), dispatchRoleDemand(entry.roles, entry.poolSizes)}) {
 				return
 			}
 		}

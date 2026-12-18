@@ -208,12 +208,23 @@ func TestDispatchRefusesARolesInputThatBreaksARule(t *testing.T) {
 		{"both replica modes", `roles[1] "dispatch-worker": set exactly one of replicas or autoscaler`, func(a *gcp.DispatchArgs) { a.Roles[1].Replicas = pulumi.IntRef(2) }},
 		{"no replica mode", `roles[1] "dispatch-worker": set exactly one of replicas or autoscaler`, func(a *gcp.DispatchArgs) { a.Roles[1].Autoscaler = nil }},
 		{"zero replicas", `roles[0] "dispatch": replicas 0 must be at least 1`, func(a *gcp.DispatchArgs) { a.Roles[0].Replicas = pulumi.IntRef(0) }},
+		{"replicas above the maximum", `roles[0] "dispatch": replicas 2147483648 exceeds the maximum of 2147483647`, func(a *gcp.DispatchArgs) {
+			a.Roles[0].Replicas = pulumi.IntRef(math.MaxInt32 + 1)
+		}},
 		{"zero minimum", `roles[1] "dispatch-worker": autoscaler.minReplicas 0 must be at least 1`, func(a *gcp.DispatchArgs) { a.Roles[1].Autoscaler.MinReplicas = 0 }},
+		{"maximum above the maximum", `roles[1] "dispatch-worker": autoscaler.maxReplicas 2147483648 exceeds the maximum of 2147483647`, func(a *gcp.DispatchArgs) {
+			a.Roles[1].Autoscaler.MaxReplicas = math.MaxInt32 + 1
+		}},
 		{"maximum below minimum", `roles[1] "dispatch-worker": autoscaler.maxReplicas 3 must be at least minReplicas (4)`, func(a *gcp.DispatchArgs) {
 			a.Roles[1].Autoscaler.MinReplicas, a.Roles[1].Autoscaler.MaxReplicas = 4, 3
 		}},
 		{"zero target", `roles[1] "dispatch-worker": autoscaler.targetCpuUtilization 0 must be from 1 to 100`, func(a *gcp.DispatchArgs) { a.Roles[1].Autoscaler.TargetCpuUtilization = 0 }},
 		{"target above 100", `roles[1] "dispatch-worker": autoscaler.targetCpuUtilization 101 must be from 1 to 100`, func(a *gcp.DispatchArgs) { a.Roles[1].Autoscaler.TargetCpuUtilization = 101 }},
+		{"zero surge on a rolled entry", `roles[0] "dispatch": maxSurge 0 must be at least 1`, func(a *gcp.DispatchArgs) { a.Roles[0].MaxSurge = pulumi.IntRef(0) }},
+		{"zero surge on a recreated entry", `roles[1] "dispatch-worker": maxSurge 0 must be at least 1`, func(a *gcp.DispatchArgs) { a.Roles[1].MaxSurge = pulumi.IntRef(0) }},
+		{"surge above the maximum", `roles[0] "dispatch": maxSurge 2147483648 exceeds the maximum of 2147483647`, func(a *gcp.DispatchArgs) {
+			a.Roles[0].MaxSurge = pulumi.IntRef(math.MaxInt32 + 1)
+		}},
 		{"zero budget", `roles[0] "dispatch": pdbMinAvailable 0 must be from 1 to replicas (2)`, func(a *gcp.DispatchArgs) { a.Roles[0].PdbMinAvailable = pulumi.IntRef(0) }},
 		{"budget above fixed replicas", `roles[0] "dispatch": pdbMinAvailable 3 must be from 1 to replicas (2)`, func(a *gcp.DispatchArgs) { a.Roles[0].PdbMinAvailable = pulumi.IntRef(3) }},
 		{"budget above autoscaler minimum", `roles[1] "dispatch-worker": pdbMinAvailable 2 must be from 1 to autoscaler.minReplicas (1)`, func(a *gcp.DispatchArgs) { a.Roles[1].PdbMinAvailable = pulumi.IntRef(2) }},
@@ -276,6 +287,18 @@ func TestDispatchRefusesARolesInputThatBreaksARule(t *testing.T) {
 		require.ErrorContains(t, err, `roles[0] "example-dispatch": pool shared (DISPATCH_POOL_SIZE_SHARED) size 0 is below its floor of 2`)
 		require.Empty(t, m.Types())
 	})
+	t.Run("Construct refuses a nested maxSurge below 1", func(t *testing.T) {
+		inputs := dispatchConstructBaseInputs()
+		inputs["roles"] = property.New(property.NewArray([]property.Value{
+			prodRenderObject(map[string]property.Value{
+				"name": property.New("example-dispatch"), "roles": prodRenderStrings("all"), "replicas": prodRenderInt(2),
+				"maxSurge": prodRenderInt(0),
+			}),
+		}))
+		m, _, err := constructDispatch(t, inputs, true)
+		require.ErrorContains(t, err, `roles[0] "example-dispatch": maxSurge 0 must be at least 1`)
+		require.Empty(t, m.Types())
+	})
 	t.Run("Construct refuses a nested fractional pool size", func(t *testing.T) {
 		inputs := dispatchConstructBaseInputs()
 		inputs["roles"] = property.New(property.NewArray([]property.Value{
@@ -321,6 +344,25 @@ func TestDispatchCountsEachEntrysPodsAtOneTime(t *testing.T) {
 			{Name: roleDispatchName, PodsAtOneTime: 2, ConnectionsPerPod: 89},
 			{Name: roleDispatchWorker, PodsAtOneTime: 5, ConnectionsPerPod: 125},
 		}, 803},
+		{"api entry surges two", func(a *gcp.DispatchArgs) {
+			a.Roles[0].MaxSurge = pulumi.IntRef(2)
+		}, []gcp.DispatchRoleConnectionTerm{
+			{Name: roleDispatchName, PodsAtOneTime: 6, ConnectionsPerPod: 89},
+			{Name: roleDispatchWorker, PodsAtOneTime: 4, ConnectionsPerPod: 125},
+		}, 1034},
+		{"a recreated entry counts no surge", func(a *gcp.DispatchArgs) {
+			a.Roles[1].MaxSurge = pulumi.IntRef(3)
+		}, []gcp.DispatchRoleConnectionTerm{
+			{Name: roleDispatchName, PodsAtOneTime: 5, ConnectionsPerPod: 89},
+			{Name: roleDispatchWorker, PodsAtOneTime: 4, ConnectionsPerPod: 125},
+		}, 945},
+		{"hold recreates a surging entry", func(a *gcp.DispatchArgs) {
+			a.Roles[0].MaxSurge = pulumi.IntRef(2)
+			a.ReplaceUnderHold = true
+		}, []gcp.DispatchRoleConnectionTerm{
+			{Name: roleDispatchName, PodsAtOneTime: 2, ConnectionsPerPod: 89},
+			{Name: roleDispatchWorker, PodsAtOneTime: 4, ConnectionsPerPod: 125},
+		}, 678},
 		{"all beside worker", func(a *gcp.DispatchArgs) {
 			a.Roles[0].Roles = []string{"all"}
 		}, []gcp.DispatchRoleConnectionTerm{
@@ -346,6 +388,51 @@ func TestDispatchCountsEachEntrysPodsAtOneTime(t *testing.T) {
 			require.NoError(t, err)
 			require.Equal(t, row.terms, terms)
 			require.Equal(t, row.total, total)
+		})
+	}
+}
+
+// An entry's maxSurge is one number for its roll, its pod count and the processes its pods are
+// told of. dispatch (api,rooms at 2 replicas) rolls with maxSurge 1 when it sets none and 2 when it
+// sets 2, with maxUnavailable 0, and counts its 2 new pods, its surge pods and 2 terminating pods
+// in both the connection count and DISPATCH_CONNECTION_PROCESSES. dispatch-worker, at an
+// autoscaler minimum of 1, is recreated whatever its maxSurge and counts its 4 pods alone. Each
+// role budget holds exactly its entry's pods, so a count one pod short or long fails a check.
+func TestDispatchRollsAndCountsAnEntryByItsMaxSurge(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name        string
+		maxSurge    *int
+		surge, pods int
+	}{
+		{"unset", nil, 1, 5},
+		{"two", pulumi.IntRef(2), 2, 6},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			args := dispatchRoleArgs()
+			args.Roles[0].MaxSurge = row.maxSurge
+			args.Roles[1].MaxSurge = pulumi.IntRef(3)
+			const workerPods = 4
+			api, worker := row.pods*89, workerPods*125
+			args.ConnectionBudget = &gcp.DispatchConnectionBudgetArgs{
+				MaxConnections: api + worker + 3, // PostgreSQL reserves 3.
+				Roles:          map[string]int{"server": api, roleDispatchWorker: worker},
+			}
+			terms, _, err := gcp.DispatchRoleConnections(args)
+			require.NoError(t, err)
+			require.Equal(t, []gcp.DispatchRoleConnectionTerm{
+				{Name: roleDispatchName, PodsAtOneTime: uint64(row.pods), ConnectionsPerPod: 89},
+				{Name: roleDispatchWorker, PodsAtOneTime: workerPods, ConnectionsPerPod: 125},
+			}, terms, "the count")
+
+			m := renderDispatchRoles(t, args)
+			require.Equal(t, map[string]any{
+				"type": "RollingUpdate", "rollingUpdate": map[string]any{"maxUnavailable": float64(0), "maxSurge": float64(row.surge)},
+			}, deploymentSpec(t, m, roleDispatchName)["strategy"], "the roll")
+			require.Equal(t, map[string]any{"type": "Recreate"}, deploymentSpec(t, m, roleDispatchWorker)["strategy"], "the worker's recreate")
+			for name, pods := range map[string]int{roleDispatchName: row.pods, roleDispatchWorker: workerPods} {
+				require.Equal(t, strconv.Itoa(pods), dispatchRoleEnv(t, m, name)["DISPATCH_CONNECTION_PROCESSES"], name)
+			}
 		})
 	}
 }

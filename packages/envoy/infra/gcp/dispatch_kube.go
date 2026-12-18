@@ -683,8 +683,9 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 	// creator is whether the workload's pods create JetStream consumers, which the app's and the
 	// listener's do and the front door's do not: a creator's Deployment takes the writer hold's
 	// update rule (heldReplacement) while replaceUnderHold is set, and every other Deployment keeps
-	// the strategy its replica count (or the autoscaler's minimum) gives it and is waited for.
-	deployment := func(name string, replicas int, autoscaled bool, pdbMinAvailable int, checksums map[string]*corev1.Secret, pod corev1.PodSpecArgs, creator bool, opts ...pulumi.ResourceOption) (*appsv1.Deployment, error) {
+	// the strategy its replica count (or the autoscaler's minimum) and maxSurge give it and is
+	// waited for.
+	deployment := func(name string, replicas, maxSurge int, autoscaled bool, pdbMinAvailable int, checksums map[string]*corev1.Secret, pod corev1.PodSpecArgs, creator bool, opts ...pulumi.ResourceOption) (*appsv1.Deployment, error) {
 		selector := &metav1.LabelSelectorArgs{MatchLabels: pulumi.StringMap{"app": pulumi.String(name)}}
 		pod.Affinity, pod.TopologySpreadConstraints = dispatchSpread(selector)
 		annotations := pulumi.StringMap{}
@@ -696,7 +697,7 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 		}
 		pod.PriorityClassName = priorityClassName
 		opts = append(opts, priorityClassWait...)
-		meta, strategy := metadata(name), dispatchStrategyFor(replicas)
+		meta, strategy := metadata(name), dispatchStrategyFor(replicas, maxSurge)
 		if creator && s.replaceUnderHold {
 			strategy = heldReplacement(meta)
 		}
@@ -781,7 +782,7 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 	// carries the fetch token it needs.
 	if args.MergeWindowImage != "" {
 		mergeWindowName := dispatchMergeWindowName(s)
-		if _, err := deployment(mergeWindowName, 1, false, 0, nil, dispatchMergeWindowPod(args.MergeWindowImage), false); err != nil {
+		if _, err := deployment(mergeWindowName, 1, dispatchDefaultMaxSurge, false, 0, nil, dispatchMergeWindowPod(args.MergeWindowImage), false); err != nil {
 			return dispatchAccountUIDs{}, err
 		}
 		if _, err := service(mergeWindowName, dispatchMergeWindowPort); err != nil {
@@ -826,7 +827,7 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 		if err != nil {
 			return dispatchAccountUIDs{}, err
 		}
-		tailnet, err := deployment(tailnetName, s.frontDoorReplicas, false, s.disruption.frontDoorPDBMinAvailable, checksums, frontDoorPod, false, frontDoorOpts...)
+		tailnet, err := deployment(tailnetName, s.frontDoorReplicas, dispatchDefaultMaxSurge, false, s.disruption.frontDoorPDBMinAvailable, checksums, frontDoorPod, false, frontDoorOpts...)
 		if err != nil {
 			return dispatchAccountUIDs{}, err
 		}
@@ -910,7 +911,7 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 	if nats.seeded {
 		listenerPod.InitContainers = corev1.ContainerArray{seedStatContainer(listenerContainer, natsMount)}
 	}
-	if _, err := deployment(listenerName, s.listenerReplicas, false, s.disruption.listenerPDBMinAvailable, map[string]*corev1.Secret{listenerName: listenerSecret}, listenerPod, true, frontDoor, listenerGrants); err != nil {
+	if _, err := deployment(listenerName, s.listenerReplicas, dispatchDefaultMaxSurge, false, s.disruption.listenerPDBMinAvailable, map[string]*corev1.Secret{listenerName: listenerSecret}, listenerPod, true, frontDoor, listenerGrants); err != nil {
 		return dispatchAccountUIDs{}, err
 	}
 	if _, err := service(listenerName, core.DefaultListenerPort); err != nil {
@@ -1266,7 +1267,7 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 	if len(s.roles) == 0 {
 		env := s.connectionBudgets[s.hostname].appendEnv(appEnv)
 		pod := appPod(s.appResources.appCPU, s.appResources.appMemory, env)
-		if _, err := deployment(s.hostname, s.replicas, false, s.disruption.appPDBMinAvailable, appChecksums, pod, true, waitForAppGrants, appTimeouts); err != nil {
+		if _, err := deployment(s.hostname, s.replicas, dispatchDefaultMaxSurge, false, s.disruption.appPDBMinAvailable, appChecksums, pod, true, waitForAppGrants, appTimeouts); err != nil {
 			return dispatchAccountUIDs{}, err
 		}
 	}
@@ -1289,7 +1290,7 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 			opts = append(opts, pulumi.DependsOn(others))
 		}
 		env := dispatchRoleEnv(appEnv, entry, s.connectionBudgets[entry.name])
-		workload, err := deployment(entry.name, entry.strategyReplicas, entry.autoscaler != nil, entry.pdbMinAvailable, appChecksums, appPod(entry.cpu, entry.memory, env), true, opts...)
+		workload, err := deployment(entry.name, entry.strategyReplicas, entry.maxSurge, entry.autoscaler != nil, entry.pdbMinAvailable, appChecksums, appPod(entry.cpu, entry.memory, env), true, opts...)
 		if err != nil {
 			return dispatchAccountUIDs{}, err
 		}

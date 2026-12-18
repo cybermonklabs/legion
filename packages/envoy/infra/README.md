@@ -1101,14 +1101,18 @@ Each entry takes:
   At least one entry must run `worker`.
   The component writes the canonical list to `DISPATCH_ROLES`.
 - Exactly one of `replicas` and `autoscaler`.
-  A fixed count must be at least one.
-  An autoscaler takes `minReplicas` of at least one, `maxReplicas` at least that minimum, and `targetCpuUtilization` from 1 to 100 percent of the pod's CPU request.
+  A fixed count must be from one through 2147483647, the most Kubernetes takes.
+  An autoscaler takes `minReplicas` of at least one, `maxReplicas` from that minimum through 2147483647, and `targetCpuUtilization` from 1 to 100 percent of the pod's CPU request.
   An autoscaled Deployment omits `spec.replicas`.
   The fixed count or the minimum determines the update strategy, unless `replaceUnderHold` applies.
 - Optional `cpu` and `memory`, which inherit `appCpu` and `appMemory` when omitted.
   Autopilot's pod resource checks include the shared `proxyCpu` and `proxyMemory` settings.
 - Optional `pdbMinAvailable`, from one through `replicas` or `autoscaler.minReplicas`, which creates a PodDisruptionBudget for that entry.
   Pods of entries without a budget keep the `safe-to-evict: "false"` annotation.
+- Optional `maxSurge`, from one through 2147483647, one by default: how many new pods a rolling update starts beside the old ones, with `maxUnavailable: 0`.
+  An entry rolls only above one replica, or above an autoscaler minimum of one, and outside `replaceUnderHold`.
+  A recreated entry starts no surge pod, but a `maxSurge` below one is refused on it too.
+  The connection budget and `DISPATCH_CONNECTION_PROCESSES` count the same surge pods.
 - Optional `poolSizes`: set any of `shared`, `rooms`, `roomAppends`, `compaction`, `eventHorizon`, `outbox`, `textTrees` and `leases`.
   The component renders only the `DISPATCH_POOL_SIZE_*` settings that the entry supplies.
   It refuses a size for a pool the entry's roles do not open or a size below that pool's floor.
@@ -1898,7 +1902,7 @@ The delivery hub and event stream relay open their listeners only while subscrib
 The listener and front door open none.
 With `roles`, each entry counts only its roles' pools and dedicated connections at their configured sizes.
 Use the fixed replica count or the autoscaler's maximum as the pod count for each entry.
-For a rolling update, count that many new and terminating pods plus one surge pod.
+For a rolling update, count that many new and terminating pods plus the entry's `maxSurge` pods (one by default).
 For `Recreate`, including under `replaceUnderHold`, count only the new pods.
 Multiply each entry's peak pod count by its per-pod demand and add the results.
 Choose a `databaseTier` whose `max_connections`, less PostgreSQL's three superuser-reserved slots,
@@ -2834,11 +2838,9 @@ delete of an app Deployment keeps the provider's default timeout, and so does ev
 Deployment. The timeouts are no part of the object: no Deployment and no pod template carries an
 annotation for them, so a change to them rolls no pod.
 
-A consumer's apply job must budget for that wait: its deadline must exceed the app's wait plus the
-job's Preview, its other work and the reserves it keeps after the apply.
-With `roles`, the Deployment of the entry that runs `api` waits for each other entry's Deployment, so its rollout wait starts only once theirs end: the deadline must cover the other entries' wait and then the `api` entry's, two of these waits in turn. Nothing bounds the rest
-of an apply, so a job with a finite deadline can still stop Pulumi in the middle of another
-operation and leave the stack's lock held.
+A consumer's apply job must budget for that wait: its deadline must exceed the app's wait plus the job's Preview, its other work and the reserves it keeps after the apply.
+With `roles`, the Deployment of the entry that runs `api` waits for each other entry's Deployment, so its rollout wait starts only once theirs end: the deadline must cover the other entries' wait and then the `api` entry's, two of these waits in turn.
+Nothing bounds the rest of an apply, so a job with a finite deadline can still stop Pulumi in the middle of another operation and leave the stack's lock held.
 
 Readiness is the other question. `envoy-dispatch` is ready while `curl -fsS` of its `/healthz`
 succeeds (every 10 seconds, three failures), which Postgres alone decides: the server serves while

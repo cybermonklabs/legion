@@ -62,6 +62,10 @@ const (
 	// default to, not the same rule.
 	minDispatchReplicas = 1
 
+	// dispatchDefaultMaxSurge is the surge of every rolling Deployment but a roles entry that sets
+	// its own maxSurge.
+	dispatchDefaultMaxSurge = 1
+
 	// dispatchStrategyRecreate stops every running pod before starting the new one;
 	// dispatchStrategyRollingUpdate starts new pods beside the old ones. dispatchStrategyFor picks
 	// between them.
@@ -1649,20 +1653,21 @@ type dispatchStrategy struct {
 	rollingUpdate *dispatchRollingUpdate
 }
 
-// dispatchStrategyFor turns a workload's replica count into its Deployment's update strategy; each
-// Deployment takes it from its own count. At minDispatchReplicas the Deployment is recreated,
-// stopping the old pod before starting the new one: a roll would run the outgoing and the incoming
-// builds together, which is safe only once the outgoing build follows the rules for two builds
-// running side by side and keeps its assets in the shared store, and a one-pod release cannot know
-// that of the build it replaces. Above that count the operator runs such builds and wants no gap in
-// service, so the Deployment rolls: one new pod comes up before any old one goes down.
-func dispatchStrategyFor(replicas int) dispatchStrategy {
+// dispatchStrategyFor turns a workload's replica count and surge into its Deployment's update
+// strategy; each Deployment takes it from its own count. At minDispatchReplicas the Deployment is
+// recreated, stopping the old pod before starting the new one, whatever its surge: a roll would run
+// the outgoing and the incoming builds together, which is safe only once the outgoing build follows
+// the rules for two builds running side by side and keeps its assets in the shared store, and a
+// one-pod release cannot know that of the build it replaces. Above that count the operator runs
+// such builds and wants no gap in service, so the Deployment rolls: maxSurge new pods come up
+// before any old one goes down.
+func dispatchStrategyFor(replicas, maxSurge int) dispatchStrategy {
 	if replicas <= minDispatchReplicas {
 		return dispatchStrategy{strategyType: dispatchStrategyRecreate}
 	}
 	return dispatchStrategy{
 		strategyType:  dispatchStrategyRollingUpdate,
-		rollingUpdate: &dispatchRollingUpdate{maxUnavailable: 0, maxSurge: 1},
+		rollingUpdate: &dispatchRollingUpdate{maxUnavailable: 0, maxSurge: maxSurge},
 	}
 }
 
@@ -3678,7 +3683,7 @@ func mebibytes(bytes *big.Rat) string {
 // roll above one replica the pods after the first, which run no migration; it does not grow with
 // the replica count. With roles, the Deployment of the entry that runs api waits for each other
 // entry's (newDispatchKubernetes), so its wait starts once theirs end, and an apply can wait two
-// of these waits in turn. A consumer's job deadline must budget for that wait plus its Preview,
+// of these waits in turn. A consumer's job deadline must budget for those waits plus its Preview,
 // its other work and the reserves it keeps after the apply. Nothing bounds the rest of an apply,
 // so a job with a finite deadline can still stop Pulumi in the middle of another operation and
 // leave the stack's lock held. A delete of the app's Deployment, and every other Deployment, keeps
