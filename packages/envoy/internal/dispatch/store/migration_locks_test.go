@@ -58,10 +58,10 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 	}
 
 	// The comment of 20261125125702_after_merge_states.up.sql was corrected after the fixture's
-	// commit: it printed the drops and the delete of its down file as separate statements to copy
-	// (INFRA-7885). A database of the older release recorded the identity the fixture lists and
-	// applied that text, and the runner accepts that row against the corrected file, through the
-	// file's replaces line (pgmigrate.Reconcile), so it applies the file nowhere. The test prepares
+	// commit: it printed the drops and the delete of its down file as separate statements to copy.
+	// A database of the older release recorded the identity the fixture lists and applied that text,
+	// and the runner accepts that row against the corrected file, through the file's replaces line
+	// (pgmigrate.Reconcile), so it applies the file nowhere. The test prepares
 	// the file with the rest rather than selecting it: selected, it would be missing from the
 	// preparation when 20261203074731_deploy_fan_out, which the fixture lists unchanged, alters its
 	// deploys. Only the reviewed corrected text, afterMergeStatesCorrected, is taken so; any other
