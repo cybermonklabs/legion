@@ -1035,6 +1035,14 @@ func (f *stallingForwarder) stallResponses() {
 	f.stallServer = true
 }
 
+// route points cfg at the forwarder. Everything sent on it has to cross the forwarder: a fallback
+// dials the address the URL named and would reach the server behind its back, and TLS over a
+// loopback hop buys nothing.
+func (f *stallingForwarder) route(cfg *pgx.ConnConfig) {
+	cfg.Host, cfg.Port = f.addr.IP.String(), uint16(f.addr.Port)
+	cfg.TLSConfig, cfg.Fallbacks = nil, nil
+}
+
 // holding reports whether the stall has taken bytes and passed them to nobody:
 // that something sent is waiting on this transport and waits on it still.
 func (f *stallingForwarder) holding() bool {
@@ -1209,11 +1217,7 @@ func TestDiagnoseHoldersReturnsWhenTheCleanupCannotFinish(t *testing.T) {
 	if err != nil {
 		t.Fatalf("parse the test database's URL: %v", err)
 	}
-	config.Host, config.Port = forwarder.addr.IP.String(), uint16(forwarder.addr.Port)
-	// Everything the diagnosis sends has to cross the forwarder: a fallback dials the address the
-	// URL named and would reach the server behind its back, and TLS over a loopback hop buys
-	// nothing.
-	config.TLSConfig, config.Fallbacks = nil, nil
+	forwarder.route(config)
 	tracer := &stallAtTheCleanup{forwarder: forwarder}
 	config.Tracer = tracer
 	dial := func(ctx context.Context) (*pgx.Conn, func(), error) {
@@ -2617,12 +2621,11 @@ create table asks (id int primary key)`); err != nil {
 	})
 }
 
-// watchQueryTracer calls onStart / onEnd for each query traced on a connection, and onEndErr with
-// the error the query ended with.
+// watchQueryTracer calls onStart and onEnd for each query traced on a connection, onEnd with the
+// error the query ended with.
 type watchQueryTracer struct {
-	onStart  func(sql string)
-	onEnd    func(sql string)
-	onEndErr func(sql string, err error)
+	onStart func(sql string)
+	onEnd   func(sql string, err error)
 }
 
 // countCancelReadings is a signIn that traces the lock watch's own connection, and a channel that
@@ -2632,7 +2635,7 @@ func countCancelReadings(n int32) (signIn func(context.Context, *pgx.ConnConfig)
 	var reads atomic.Int32
 	ch := make(chan struct{})
 	var once sync.Once
-	tracer := &watchQueryTracer{onEnd: func(sql string) {
+	tracer := &watchQueryTracer{onEnd: func(sql string, _ error) {
 		if strings.Contains(sql, "pg_cancel_backend") && reads.Add(1) >= n {
 			once.Do(func() { close(ch) })
 		}
@@ -2655,10 +2658,7 @@ func (t *watchQueryTracer) TraceQueryStart(ctx context.Context, _ *pgx.Conn, dat
 func (t *watchQueryTracer) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryEndData) {
 	sql, _ := ctx.Value(tracedSQLKey{}).(string)
 	if t.onEnd != nil {
-		t.onEnd(sql)
-	}
-	if t.onEndErr != nil {
-		t.onEndErr(sql, data.Err)
+		t.onEnd(sql, data.Err)
 	}
 }
 
@@ -2718,8 +2718,7 @@ func TestACutNamesTheWaitWhenTheCuttingScanFails(t *testing.T) {
 				return nil
 			}
 			direct = *cfg
-			cfg.Host, cfg.Port = forwarder.addr.IP.String(), uint16(forwarder.addr.Port)
-			cfg.TLSConfig, cfg.Fallbacks = nil, nil
+			forwarder.route(cfg)
 			cfg.DefaultQueryExecMode = pgx.QueryExecModeExec
 			cfg.Tracer = &watchQueryTracer{
 				onStart: func(sql string) {
@@ -2728,7 +2727,7 @@ func TestACutNamesTheWaitWhenTheCuttingScanFails(t *testing.T) {
 						forwarder.stallResponses()
 					}
 				},
-				onEnd: func(sql string) {
+				onEnd: func(sql string, _ error) {
 					if !strings.Contains(sql, "pg_cancel_backend") {
 						select {
 						case read <- struct{}{}:
@@ -2911,26 +2910,32 @@ func TestAPreCutReadingIsBoundedByTheCut(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		// preD carries nil once the pre-D reading's query has started and stalled, or the error of
-		// the dial through the forwarder. The stall arms no timer on the fake, so the test waits for
-		// it here before it reads any timer; a failed dial must be reported here too, or this wait
-		// would last until testwait gives up.
-		preD := make(chan error, 1)
-		reportPreD := func(err error) {
-			select {
-			case preD <- err:
-			default:
-			}
-		}
+		// preD is sent once the pre-D reading's query has started and stalled. The stall arms no
+		// timer on the fake, so the test waits for it here before it reads any timer.
+		preD := make(chan struct{}, 1)
 		// postDDone is sent once the post-D reading's query has ended, before that reading returns.
 		postDDone := make(chan struct{}, 1)
-		// The cutting reading's dial and query share one bound on the wall clock
-		// (deadlineCancelTimeout). A connect that took that bound up would leave the watch with an
-		// error and no query. So the direct connection is opened here, before the watch starts, and
-		// the bound covers only the query.
+		// Both connections are opened before the watch starts (handedConnections), so the cutting
+		// reading's bound on the wall clock covers only its query: the pre-D reading's goes
+		// through the forwarder, which stalls the answer to its query, and the cutting reading's
+		// goes straight to Postgres.
+		preDConfig := config.Copy()
+		forwarder.route(preDConfig)
+		preDConfig.DefaultQueryExecMode = pgx.QueryExecModeExec
+		preDConfig.Tracer = &watchQueryTracer{
+			onStart: func(sql string) {
+				if !strings.Contains(sql, "pg_cancel_backend") {
+					forwarder.stallResponses()
+					select {
+					case preD <- struct{}{}:
+					default:
+					}
+				}
+			},
+		}
 		directConfig := config.Copy()
 		directConfig.Tracer = &watchQueryTracer{
-			onEnd: func(sql string) {
+			onEnd: func(sql string, _ error) {
 				if strings.Contains(sql, "pg_cancel_backend") {
 					select {
 					case postDDone <- struct{}{}:
@@ -2939,55 +2944,7 @@ func TestAPreCutReadingIsBoundedByTheCut(t *testing.T) {
 				}
 			},
 		}
-		directConn, err := pgx.ConnectConfig(ctx, directConfig)
-		if err != nil {
-			t.Fatalf("open the direct connection for the post-D reading: %v", err)
-		}
-		direct := make(chan *pgx.Conn, 1)
-		direct <- directConn
-		// The watch closes the connection it was handed; close it here if it never was.
-		defer func() {
-			select {
-			case conn := <-direct:
-				_ = conn.Close(context.Background())
-			default:
-			}
-		}()
-		var dials atomic.Int32
-		dial := func(ctx context.Context) (*pgx.Conn, func(), error) {
-			if dials.Add(1) == 1 {
-				cfg := config.Copy()
-				cfg.Host, cfg.Port = forwarder.addr.IP.String(), uint16(forwarder.addr.Port)
-				cfg.TLSConfig, cfg.Fallbacks = nil, nil
-				cfg.DefaultQueryExecMode = pgx.QueryExecModeExec
-				cfg.Tracer = &watchQueryTracer{
-					onStart: func(sql string) {
-						if !strings.Contains(sql, "pg_cancel_backend") {
-							forwarder.stallResponses()
-							reportPreD(nil)
-						}
-					},
-				}
-				conn, err := pgx.ConnectConfig(ctx, cfg)
-				if err != nil {
-					reportPreD(fmt.Errorf("the pre-D reading's dial through the forwarder: %w", err))
-				}
-				return conn, nil, err
-			}
-			if err := ctx.Err(); err != nil {
-				// A pre-D tick taken after the move to D dials under the cut, which the fake has
-				// passed: it fails at once, as a connect would, and leaves the connection for the
-				// cutting reading. Were it handed over, that reading's failed query would close it
-				// (lock.go's read), and the cutting reading would find none.
-				return nil, nil, err
-			}
-			select {
-			case conn := <-direct:
-				return conn, nil, nil
-			default:
-				return nil, nil, errors.New("the watch dialed for a second direct connection; the test opened only one")
-			}
-		}
+		dial := handedConnections(t, ctx, preDConfig, directConfig)
 		start := time.Unix(0, 0).UTC()
 		fake := clocktest.New(start)
 		const (
@@ -3003,9 +2960,7 @@ func TestAPreCutReadingIsBoundedByTheCut(t *testing.T) {
 		// for the cut at D before the first move.
 		fake.AwaitArmedAt(t, "the attempt's cut", deadline)
 		fake.Advance(interval)
-		if err := testwait.Receive(t, "the pre-D reading to stall", preD); err != nil {
-			t.Fatal(err)
-		}
+		testwait.Receive(t, "the pre-D reading to stall", preD)
 		// A reading arms the watch's next tick only once it has returned, however it ended
 		// (clock.Ticker; lock.go's watch). So either both timers at D are armed with the stalled
 		// pre-D reading still in flight, or that reading has failed before D and armed its next
@@ -3051,20 +3006,12 @@ func TestAPreCutReadingIsBoundedByTheCut(t *testing.T) {
 	})
 }
 
-// A stop that arrives while a cutting reading is in flight does not lose the cancel. When
-// cancelWaitQuery cancels the runner's backend, Postgres answers the runner's statement at once and
-// watchExec stops the watch before the reading's row has come back; the reading, run on the watch's
-// own context, would fail with context.Canceled, never record that it signalled the backend, and
-// leave watchExec a plain 57014 with no lock named. Here the stop begins as the reading starts
-// (the watch's context ends while the query is in flight), and the reading must still finish and
-// say that it signalled the backend, with the wait it read.
-//
-// Control: run the cutting reading on a context derived from the watch's, and the query is
-// never sent, so the blocked statement is never cancelled and this fails.
-func TestAStopDuringACuttingReadingKeepsItsCancel(t *testing.T) {
-	t.Parallel()
-	ctx := testwait.Context(t)
-	url := testpg.URL(t)
+// waitBehindAReader makes a table t that another session reads in an open transaction, and starts
+// an ALTER TABLE that waits behind that reader for ACCESS EXCLUSIVE on t: the reader-holding wait a
+// cutting reading cancels. It returns once the wait shows in pg_locks, with the waiting backend's
+// pid and where the ALTER's error comes.
+func waitBehindAReader(t *testing.T, ctx context.Context, url string) (pid uint32, blockedErr <-chan error) {
+	t.Helper()
 	admin := connect(t, ctx, url)
 	if _, err := admin.Exec(ctx, "create table t (id int)"); err != nil {
 		t.Fatal(err)
@@ -3079,12 +3026,12 @@ func TestAStopDuringACuttingReadingKeepsItsCancel(t *testing.T) {
 		t.Fatal(err)
 	}
 	blocked := connect(t, ctx, url)
-	blockedErr := make(chan error, 1)
+	ended := make(chan error, 1)
 	go func() {
 		_, err := blocked.Exec(ctx, "alter table t add column c int")
-		blockedErr <- err
+		ended <- err
 	}()
-	pid := blocked.PgConn().PID()
+	pid = blocked.PgConn().PID()
 	testwait.Until(t, "the statement to wait for ACCESS EXCLUSIVE on t", func() (bool, bool) {
 		var waiting bool
 		if err := admin.QueryRow(ctx, `select exists(select 1 from pg_locks where pid = $1 and not granted and locktype = 'relation' and mode = 'AccessExclusiveLock')`, pid).Scan(&waiting); err != nil {
@@ -3092,6 +3039,24 @@ func TestAStopDuringACuttingReadingKeepsItsCancel(t *testing.T) {
 		}
 		return waiting, waiting
 	})
+	return pid, ended
+}
+
+// A stop that arrives while a cutting reading is in flight does not lose the cancel. When
+// cancelWaitQuery cancels the runner's backend, Postgres answers the runner's statement at once and
+// watchExec stops the watch before the reading's row has come back; the reading, run on the watch's
+// own context, would fail with context.Canceled, never record that it signalled the backend, and
+// leave watchExec a plain 57014 with no lock named. Here the stop begins as the reading starts
+// (the watch's context ends while the query is in flight), and the reading must still finish and
+// say that it signalled the backend, with the wait it read.
+//
+// Control: run the cutting reading on a context derived from the watch's, and the query is
+// never sent, so the blocked statement is never cancelled and this fails.
+func TestAStopDuringACuttingReadingKeepsItsCancel(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	url := testpg.URL(t)
+	pid, blockedErr := waitBehindAReader(t, ctx, url)
 
 	config, err := pgx.ParseConfig(url)
 	if err != nil {
@@ -3103,10 +3068,7 @@ func TestAStopDuringACuttingReadingKeepsItsCancel(t *testing.T) {
 			running.Load().cancel()
 		}
 	}}
-	dial := func(ctx context.Context) (*pgx.Conn, func(), error) {
-		conn, err := pgx.ConnectConfig(ctx, config)
-		return conn, nil, err
-	}
+	dial := handedConnections(t, ctx, config)
 	start := time.Unix(0, 0).UTC()
 	fake := clocktest.New(start)
 	deadline := start.Add(time.Second)
@@ -3190,33 +3152,7 @@ func TestAStopEndsACuttingReadingTakenAfterTheBackendWasSignalled(t *testing.T) 
 	t.Parallel()
 	ctx := testwait.Context(t)
 	url := testpg.URL(t)
-	admin := connect(t, ctx, url)
-	if _, err := admin.Exec(ctx, "create table t (id int)"); err != nil {
-		t.Fatal(err)
-	}
-	holderConn := connect(t, ctx, url)
-	holder, err := holderConn.Begin(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = holder.Rollback(context.Background()) })
-	if _, err := holder.Exec(ctx, "select count(*) from t"); err != nil {
-		t.Fatal(err)
-	}
-	blocked := connect(t, ctx, url)
-	blockedErr := make(chan error, 1)
-	go func() {
-		_, err := blocked.Exec(ctx, "alter table t add column c int")
-		blockedErr <- err
-	}()
-	pid := blocked.PgConn().PID()
-	testwait.Until(t, "the statement to wait for ACCESS EXCLUSIVE on t", func() (bool, bool) {
-		var waiting bool
-		if err := admin.QueryRow(ctx, `select exists(select 1 from pg_locks where pid = $1 and not granted and locktype = 'relation' and mode = 'AccessExclusiveLock')`, pid).Scan(&waiting); err != nil {
-			t.Fatal(err)
-		}
-		return waiting, waiting
-	})
+	pid, blockedErr := waitBehindAReader(t, ctx, url)
 
 	// The watch reads through the forwarder, in exec mode, which sends Parse, Bind and Execute in
 	// one write. As pgx traces the second cutting reading, before it writes a byte of it, the
@@ -3226,8 +3162,7 @@ func TestAStopEndsACuttingReadingTakenAfterTheBackendWasSignalled(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	config.Host, config.Port = forwarder.addr.IP.String(), uint16(forwarder.addr.Port)
-	config.TLSConfig, config.Fallbacks = nil, nil
+	forwarder.route(config)
 	config.DefaultQueryExecMode = pgx.QueryExecModeExec
 	var running atomic.Pointer[watch]
 	var cuttingReadings atomic.Int32
@@ -3239,7 +3174,7 @@ func TestAStopEndsACuttingReadingTakenAfterTheBackendWasSignalled(t *testing.T) 
 				running.Load().cancel()
 			}
 		},
-		onEndErr: func(sql string, err error) {
+		onEnd: func(sql string, err error) {
 			if strings.Contains(sql, "pg_cancel_backend") && cuttingReadings.Load() == 2 {
 				select {
 				case secondEnded <- err:
@@ -3298,33 +3233,7 @@ func TestACuttingReadingAfterAFailedOneKeepsItsScanPastTheStop(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
 	url := testpg.URL(t)
-	admin := connect(t, ctx, url)
-	if _, err := admin.Exec(ctx, "create table t (id int)"); err != nil {
-		t.Fatal(err)
-	}
-	holderConn := connect(t, ctx, url)
-	holder, err := holderConn.Begin(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = holder.Rollback(context.Background()) })
-	if _, err := holder.Exec(ctx, "select count(*) from t"); err != nil {
-		t.Fatal(err)
-	}
-	blocked := connect(t, ctx, url)
-	blockedErr := make(chan error, 1)
-	go func() {
-		_, err := blocked.Exec(ctx, "alter table t add column c int")
-		blockedErr <- err
-	}()
-	pid := blocked.PgConn().PID()
-	testwait.Until(t, "the statement to wait for ACCESS EXCLUSIVE on t", func() (bool, bool) {
-		var waiting bool
-		if err := admin.QueryRow(ctx, `select exists(select 1 from pg_locks where pid = $1 and not granted and locktype = 'relation' and mode = 'AccessExclusiveLock')`, pid).Scan(&waiting); err != nil {
-			t.Fatal(err)
-		}
-		return waiting, waiting
-	})
+	pid, blockedErr := waitBehindAReader(t, ctx, url)
 
 	// The first connection the watch is handed goes through the forwarder, which stops passing
 	// anything as pgx traces the first cutting reading, before it writes a byte of it, so that query
@@ -3353,7 +3262,7 @@ func TestACuttingReadingAfterAFailedOneKeepsItsScanPastTheStop(t *testing.T) {
 				close(secondStarted)
 			}
 		},
-		onEndErr: func(sql string, err error) {
+		onEnd: func(sql string, err error) {
 			if strings.Contains(sql, "pg_cancel_backend") && cuttingReadings.Load() == 1 {
 				select {
 				case firstEnded <- err:
@@ -3363,8 +3272,7 @@ func TestACuttingReadingAfterAFailedOneKeepsItsScanPastTheStop(t *testing.T) {
 		},
 	}
 	throughForwarder := direct.Copy()
-	throughForwarder.Host, throughForwarder.Port = forwarder.addr.IP.String(), uint16(forwarder.addr.Port)
-	throughForwarder.TLSConfig, throughForwarder.Fallbacks = nil, nil
+	forwarder.route(throughForwarder)
 	dial := handedConnections(t, ctx, throughForwarder, direct)
 	// An interval past the cut, so no reading before the cut names the wait first.
 	start := time.Unix(0, 0).UTC()
