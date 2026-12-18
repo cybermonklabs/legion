@@ -268,6 +268,7 @@ test("T2: the artifact header at a past version has version controls but no conn
           onShowDiffChange={onShowDiffChange}
           showVersionPicker
           toolbar={{
+            artifactId: projectDocument.id,
             connection: undefined,
             copyBlockLink: async () => false,
             isNamingVersion: false,

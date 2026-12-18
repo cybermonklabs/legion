@@ -104,12 +104,13 @@ export function ConnectionDot({
     pendingNotice(connection, pending?.read(), acknowledgementLate)
   );
   const label = connectionLabel(connection, notice);
-  // The store's report as it stands, for the counts the links read: a read-only document's rows
-  // and the rows this page keeps but cannot send.
-  const report = useSyncExternalStore(subscribe, () => pending?.read());
-  const readOnlyNotice = notice !== undefined && report?.readOnly === true;
-  const keptLink =
-    report !== undefined && report.kept > 0 ? <KeptEditsLink artifactId={artifactId} /> : null;
+  // What the links read of the store's report: whether the document is read-only, and whether
+  // the page keeps rows it cannot send. Each is read as a value of its own, so a count change
+  // alone redraws nothing here.
+  const readOnly = useSyncExternalStore(subscribe, () => pending?.read()?.readOnly === true);
+  const keepsRows = useSyncExternalStore(subscribe, () => (pending?.read()?.kept ?? 0) > 0);
+  const readOnlyNotice = notice !== undefined && readOnly;
+  const keptLink = keepsRows ? <KeptEditsLink artifactId={artifactId} /> : null;
   // Inside `NoTooltips` the dot is named by `aria-label`, not by a `title`: that surface draws
   // no tooltip (`components/tooltips.tsx`, the new issue page), and the indicator still has to
   // say which state it is in. The socket's state and the count of unacknowledged edits are
