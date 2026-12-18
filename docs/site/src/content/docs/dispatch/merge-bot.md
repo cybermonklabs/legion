@@ -408,7 +408,7 @@ staging departure. A stored notice claim likewise does not prove comment deliver
 
 ## Operator checks
 
-`merge-bot-check --help` lists its six subcommands. Each subcommand's `--help` describes its
+`merge-bot-check --help` lists its subcommands. Each subcommand's `--help` describes its
 inputs, evidence and refusal rules. Exit statuses are 0 PASS, 1 FAIL, 2 invalid arguments and
 3 UNKNOWN for unreadable or empty evidence. `--from-file` reads recorded JSON and `--record`
 retains the collected evidence, including an unsuccessful check.
@@ -421,6 +421,21 @@ retains the collected evidence, including an unsuccessful check.
 - `staging` checks the bound ref/SHA, attempt-1 jobs, required work and shared-cache evidence.
 - `github-groups` changes a separately named scratch repository to test merge-group behavior.
   It refuses the production repository. Never use this check as a read-only production query.
+- `github-stack` changes a separately named scratch repository to test how the bot lands a group of
+  one plain pull request and a native stack. An agent profile's token of an App other than App
+  5341240 opens the pull requests, App 5341240 approves each one at its tested head through its
+  `GITHUB_LEGION_REVIEWER` profile, and App 5341240 puts `merge-bot` on the plain pull request's
+  head before its squash merge, then on every layer's head before one squash `merge-async` call on
+  the top layer, each post after a read of `main`. It reads the three tokens from `GH_AUTHOR_TOKEN`,
+  `GH_REVIEWER_TOKEN` and `GH_TOKEN`, never from a flag. It also needs GitHub to refuse three negative
+  cases on their own stacks: no merge method, a lower layer without `merge-bot`, and a top head
+  moved after its test, which the pinned `sha` must refuse. When `main` requires a code owner's
+  review, it refuses before its first write if the CODEOWNERS GitHub applies gives any of its files
+  a code owner, or cannot be read: an App's approval cannot be a code owner's. It also refuses
+  before its first write unless `GH_TOKEN` reads `current_user_can_bypass` `never` on each ruleset
+  that applies `main`'s linear-history, `pull_request` or required-check rule: a bot token that may
+  bypass a ruleset merges past its rules. It refuses the production repository, and any `--repo`
+  that GitHub answers under another name. Never use this check as a read-only production query.
 - `writer` compares queue entry/removal evidence with the journal, and checks the bypass list as
   `required-set` does.
 - `goal` checks group timing, cancellations and new failures on exact landed trees.
