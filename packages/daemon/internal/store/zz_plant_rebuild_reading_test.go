@@ -119,11 +119,7 @@ func staleRebuildReading(t *testing.T, read activityReading) (failed, staleSaw s
 	holder := backendOf(t, ctx, holding)
 	writer := meteredStore(t, dsn, nil)
 	writerBackend := backendOf(t, ctx, writer.pool)
-	conn, err := pgx.Connect(ctx, dsn)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = conn.Close(context.Background()) })
+	conn := holdingSession(t, dsn, "legion test: reads what waits behind the open claim write")
 
 	database := st.pool.Config().ConnConfig.Database
 	before, release := make(chan int32, 1), make(chan struct{})
