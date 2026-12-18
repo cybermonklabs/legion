@@ -1,5 +1,3 @@
-//go:build twobuild
-
 // The supersede fixture a run of the two-build suite selects, and the one path its databases are
 // prepared in and its releases observed through. An ordinary run leaves all three of
 // DISPATCH_SUPERSEDE_MANIFEST, DISPATCH_SUPERSEDE_BUILDS and DISPATCH_SUPERSEDE_HISTORY unset or
@@ -19,6 +17,10 @@
 // runs that fixture's builds. A selection that is partial or does not hold to what it names fails
 // every row that reads it before any release of the fixture boots: it never falls back to an
 // ordinary run or to a fresh synthetic pair.
+//
+// The file carries no build tag and holds no test, as twobuild_harness_test.go, which reads the
+// selection, carries none: every build of the package's tests compiles the harness, the task
+// progress rollout rows' (taskprogressroll) and the untagged one among them.
 
 package main
 

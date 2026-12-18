@@ -321,8 +321,9 @@ func SupersedeSharedDifferences(base, head []pgmigrate.Migration) []string {
 
 // ExtractSupersedeSource writes packages/envoy of commit, as git archive answers it in repository,
 // under dir, a directory of the caller's own, and answers that packages/envoy: the base's own code,
-// its own real migrations and its own go.work, unchanged, so it builds as a module of its own, as
-// the server image builds it. The archive's own commit, from its global PAX header, is written to
+// its own real migrations and the go.work it holds, if any, unchanged, so it builds as a module of
+// its own (supersedeTreeEnv), as the server image builds it. The archive's own commit, from its
+// global PAX header, is written to
 // dir/COMMIT, outside that source tree, for Build's stamp and record. It names no working directory
 // of the caller's: git runs in repository and tar in dir.
 func ExtractSupersedeSource(repository, commit, dir string) (string, error) {
@@ -440,12 +441,21 @@ func ResolveSupersedeBase(root, base string) (commit, head string, err error) {
 	return commit, head, nil
 }
 
-// supersedeTreeEnv is the environment a build of tree, a packages/envoy holding its own go.work,
-// runs go in: environ with GOWORK naming that go.work. It answers an error unless go then reads
-// tree as its one module, so no inherited setting builds another tree in its place.
+// supersedeTreeEnv is the environment a build of tree, a packages/envoy, runs go in: environ with
+// GOWORK naming tree's own go.work where tree holds one, as a tree from before the workspace moved
+// to the repository root does, and GOWORK=off where it holds none, so go builds tree's module
+// alone from its go.mod, which carries the workspace's replace lines for a build with no
+// workspace. It answers an error unless go then reads tree as its one module, so no inherited
+// setting builds another tree in its place.
 func supersedeTreeEnv(tree string, environ []string) ([]string, error) {
 	env := slices.DeleteFunc(slices.Clone(environ), func(entry string) bool { return strings.HasPrefix(entry, "GOWORK=") })
-	env = append(env, "GOWORK="+filepath.Join(tree, "go.work"))
+	work := filepath.Join(tree, "go.work")
+	if _, err := os.Stat(work); errors.Is(err, fs.ErrNotExist) {
+		work = "off"
+	} else if err != nil {
+		return nil, fmt.Errorf("look for %s: %w", work, err)
+	}
+	env = append(env, "GOWORK="+work)
 	list := exec.Command("go", "list", "-m", "-f", "{{.Dir}}")
 	list.Dir, list.Env = tree, env
 	var stderr bytes.Buffer

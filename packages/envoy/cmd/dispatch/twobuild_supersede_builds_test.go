@@ -276,8 +276,8 @@ func migrationBase(t *testing.T) (string, string) {
 }
 
 // extractBase writes packages/envoy of commit, as git archive answers it, under a directory of the
-// test's own, and answers that packages/envoy (pgmigratetest.ExtractSupersedeSource). It holds its
-// own go.work, so it builds as a module of its own, as the server image builds it.
+// test's own, and answers that packages/envoy (pgmigratetest.ExtractSupersedeSource), which builds
+// as a module of its own, as the server image builds it.
 func extractBase(t *testing.T, root, commit string) string {
 	t.Helper()
 	started := time.Now()
