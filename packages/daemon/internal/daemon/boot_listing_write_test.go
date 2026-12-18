@@ -615,6 +615,40 @@ func TestABootListingsRequestNamesThePersonWhoseTodoTheLogShows(t *testing.T) {
 	}
 }
 
+// A todo child the boot's listing shows with no record of its own, under a parent the daemon
+// records in a live tree, is recorded only from a writer that sets a child todo, as its todo's own
+// event is (workflow's recordChildUnderLiveTree), so the listing reads who set it todo from its
+// event log (listedTodo). A person's todo records it; the todo of a session that is neither the
+// project's controller nor an architect of the tree records nothing.
+func TestABootListingRecordsAnUnrecordedTodoChildByWhoSetItTodo(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, by string
+		recorded bool
+	}{
+		{name: "a person's todo", by: "person", recorded: true},
+		{name: "another session's todo", by: "session"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w, client, _ := writeBoard(t, noIdentity, "", "todo", 2, []json.RawMessage{writeEvent(2, tc.by, "todo", "")}, nil)
+			if _, err := w.pool.Exec(context.Background(), `delete from issues where key = $1`, writeChild); err != nil {
+				t.Fatalf("take %s's record away: %v", writeChild, err)
+			}
+
+			if err := w.reconcile(context.Background()); err != nil {
+				t.Fatalf("reconcile: %v", err)
+			}
+
+			if got := client.logReads[writeChild]; got != 1 {
+				t.Fatalf("the event log of %s was read %d times, want once", writeChild, got)
+			}
+			if got := readIssue(t, w.pool, writeChild); (got != nil) != tc.recorded {
+				t.Fatalf("%s after the listing of %s = %+v, want recorded %t", writeChild, tc.name, got, tc.recorded)
+			}
+		})
+	}
+}
+
 // A person's backlog that the boot listing shows on a closed child whose merge the record cannot
 // prove confirms that the work never merged (workflow's closedHistoryMove), as the backlog's own
 // event would: the listing names the person whose status change the issue's event log shows

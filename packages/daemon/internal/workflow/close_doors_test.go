@@ -333,6 +333,10 @@ func TestAnotherSessionsTodoOnAnUnrecordedChildRecordsNothing(t *testing.T) {
 	if rows != 0 {
 		t.Fatalf("the daemon queued %d rows for %s after its tree's implementer's todo, want none", rows, waitChild)
 	}
+	notices := noticesOfKind(t, rig.pool, waitRoot, "child-not-recorded")
+	if len(notices) != 1 || !strings.Contains(notices[0].Reason, "session-implementer") || !strings.Contains(notices[0].Reason, waitChild) {
+		t.Fatalf("the child-not-recorded notices on %s = %+v, want one naming the session and %s, saying its todo was not taken", waitRoot, notices, waitChild)
+	}
 }
 
 // A todo on a child whose Dispatch parent the daemon holds no record of, under a live tree the
@@ -355,8 +359,9 @@ func TestATodoUnderAnUnrecordedParentTellsTheTreesArchitectWhy(t *testing.T) {
 		t.Fatalf("%s under the unrecorded %s = %+v, want no record", child, parent, got)
 	}
 	notices := noticesOfKind(t, rig.pool, waitRoot, "child-not-recorded")
-	if len(notices) != 1 || !strings.Contains(notices[0].Reason, child) || !strings.Contains(notices[0].Reason, parent) {
-		t.Fatalf("the child-not-recorded notices on %s = %+v, want one naming %s and its parent %s", waitRoot, notices, child, parent)
+	if len(notices) != 1 || !strings.Contains(notices[0].Reason, child) || !strings.Contains(notices[0].Reason, parent) ||
+		!strings.Contains(notices[0].Reason, "and "+child+" with it") {
+		t.Fatalf("the child-not-recorded notices on %s = %+v, want one naming %s and its parent %s, and saying %s is recorded with its parent", waitRoot, notices, child, parent, child)
 	}
 	other := "OTHER-5"
 	rig.fact(intake.DispatchIssue{Key: "LEGION-299", ResolvedRepo: waitRepo, Seq: 3, Type: "issue.updated", Status: "todo",
@@ -398,5 +403,79 @@ func TestAnArchitectAboveTheParentSetsAChildTodoThatEntersTheTree(t *testing.T) 
 		StatusChanged: true, Title: child, Parent: parent, Rank: "W", ActorSession: "session-middle-architect"})
 	if got := issueRecord(t, rig.pool, child); got == nil || got.Tree != waitRoot {
 		t.Fatalf("%s after the todo of %s's architect = %+v, want it recorded in %s's tree", child, middle, got, waitRoot)
+	}
+}
+
+// childWriteRig is the root running in implementing with its child waitChild recorded in
+// implementing, the child's implementer claim held by session-implementer, and the project
+// controller session-controller.
+func childWriteRig(t *testing.T) *waitRig {
+	t.Helper()
+	rig := newWaitRig(t, "")
+	rig.engine.cfg.Repositories = testRepositories
+	rig.seedRoot(phase.Implementing, "in_progress")
+	rig.seedChild(waitChild, phase.Implementing, "in_progress")
+	project, err := claim.ProjectToken("LEGION")
+	if err != nil {
+		t.Fatal(err)
+	}
+	implementer, err := claim.NewToken(project, waitChild, claim.RoleImplementer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := rig.pool.Exec(t.Context(), `insert into claims (token, project, tree, issue, role, generation, session, session_file,
+		state, launch_failures, prompt_failures, prompt_retires, uncertain_streak)
+		values ($1, 'LEGION', $2, $3, 'implementer', 3, 'session-implementer', '', 'working', 0, 0, 0, 0)`, string(implementer), waitRoot, waitChild); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := rig.pool.Exec(t.Context(), `insert into controllers (project, capability_hash, generation, session, secret_hash, registered_at)
+		values ('legion', 'x', 1, 'session-controller', 'x', now())`); err != nil {
+		t.Fatal(err)
+	}
+	return rig
+}
+
+// reassertsOf is the number of set-backs queued for issue.
+func reassertsOf(t *testing.T, rig *waitRig, issue string) int {
+	t.Helper()
+	var setBacks int
+	if err := rig.pool.QueryRow(t.Context(), `select count(*) from outbox where issue = $1 and kind = 'dispatch_status' and payload->>'kind' = 'reassert'`,
+		issue).Scan(&setBacks); err != nil {
+		t.Fatal(err)
+	}
+	return setBacks
+}
+
+// With the parent-status rule off for its project, Dispatch judges no status write on a child, so
+// an agent's done or backlog on a child the daemon records reaches the daemon with no word that
+// Dispatch judged it. The daemon sets it back as it sets back an agent's write on a root: the
+// record keeps its status and the daemon queues the set-back. The project controller's write of the
+// same status, which Dispatch takes where it judges, is taken: the child leaves the workflow and
+// nothing is set back.
+func TestAnAgentsWriteOnARecordedChildDispatchDidNotJudgeIsSetBack(t *testing.T) {
+	t.Parallel()
+	for _, status := range []string{"done", "backlog"} {
+		t.Run("the implementer's "+status, func(t *testing.T) {
+			rig := childWriteRig(t)
+			rig.fact(intake.DispatchIssue{Key: waitChild, ResolvedRepo: waitRepo, Seq: 2, Type: "issue.updated", Status: status,
+				StatusChanged: true, Title: waitChild, Parent: waitRoot, Rank: "V", ActorSession: "session-implementer"})
+			if got := issueRecord(t, rig.pool, waitChild); got == nil || got.Status != "in_progress" || got.Phase != phase.Implementing {
+				t.Fatalf("%s after its implementer's %s = %+v, want it kept in implementing at in_progress", waitChild, status, got)
+			}
+			if got := reassertsOf(t, rig, waitChild); got != 1 {
+				t.Fatalf("set-backs of %s after its implementer's %s = %d, want 1", waitChild, status, got)
+			}
+		})
+		t.Run("the controller's "+status, func(t *testing.T) {
+			rig := childWriteRig(t)
+			rig.fact(intake.DispatchIssue{Key: waitChild, ResolvedRepo: waitRepo, Seq: 2, Type: "issue.updated", Status: status,
+				StatusChanged: true, Title: waitChild, Parent: waitRoot, Rank: "V", ActorSession: "session-controller"})
+			if got := issueRecord(t, rig.pool, waitChild); got == nil || got.Status != status {
+				t.Fatalf("%s after the controller's %s = %+v, want the %s taken", waitChild, status, got, status)
+			}
+			if got := reassertsOf(t, rig, waitChild); got != 0 {
+				t.Fatalf("set-backs of %s after the controller's %s = %d, want none", waitChild, status, got)
+			}
+		})
 	}
 }

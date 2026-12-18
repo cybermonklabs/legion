@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -2369,6 +2370,54 @@ func TestDecodeDispatchIssueNamesASessionActor(t *testing.T) {
 	}
 	if elsewhere.Fact != nil {
 		t.Fatalf("fact = %#v, want no fact for an event of another project's issue", elsewhere.Fact)
+	}
+}
+
+// Dispatch records a session whose credential holds the person scope with its owner and an act
+// whose scopes name person, and counts it as that person for every right on a child's status, so
+// the decoder names that person as the event's author (DispatchIssue.PersonActor) and no session.
+// A session whose act holds no person scope stays a session, and so does one with an owner and no
+// act: a body named it, which proves nothing of whose it is.
+func TestDecodeDispatchIssueNamesAPersonsOwnSessionAsThePerson(t *testing.T) {
+	t.Parallel()
+	data, err := os.ReadFile("testdata/dispatch/issue-updated.json")
+	if err != nil {
+		t.Fatalf("read captured issue.updated envelope: %v", err)
+	}
+	var envelope map[string]any
+	if err := json.Unmarshal(data, &envelope); err != nil {
+		t.Fatalf("decode captured envelope: %v", err)
+	}
+	payload := envelope["payload"].(string)
+	for _, tc := range []struct {
+		name, actor, person, session string
+	}{
+		{name: "a session acting as its person",
+			actor:  `"actor":{"kind":"session","id":"ses-person","owner":"alice","act":{"session":"ses-person","session_proven":true,"scopes":["person","p0"]},"proven":true}`,
+			person: "alice"},
+		{name: "a session whose act holds no person scope",
+			actor:   `"actor":{"kind":"session","id":"ses-person","owner":"alice","act":{"session":"ses-person","session_proven":true,"scopes":["issue-create"]},"proven":true}`,
+			session: "ses-person"},
+		{name: "a session a body named, with an owner and no act",
+			actor:   `"actor":{"kind":"session","id":"ses-named","owner":"alice"}`,
+			session: "ses-named"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			event := maps.Clone(envelope)
+			event["payload"] = strings.Replace(payload, `"actor":{"kind":"user","id":"smoke"}`, tc.actor, 1)
+			raw, err := json.Marshal(event)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, err := decodeMessage("notifications.dispatch.issue.CAPTURE-3.issue.updated", "CAPTURE", capturedRepositories, nil, raw, nil)
+			if err != nil {
+				t.Fatalf("decode: %v", err)
+			}
+			issue, ok := got.Fact.(DispatchIssue)
+			if !ok || issue.PersonActor != tc.person || issue.ActorSession != tc.session {
+				t.Fatalf("fact = %#v, want person %q and session %q", got.Fact, tc.person, tc.session)
+			}
+		})
 	}
 }
 
