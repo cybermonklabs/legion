@@ -1978,15 +1978,17 @@ CONF
 
 # st_stage_meaning_graph stages in a restored fixture, running as postgres-start left it, its
 # project's meaning vector partition as the meaning cases' B2 takes it in (short-transactions.ts
-# STAGED_GRAPH, stagedGraphSwap), so no case builds the project's graph, a build of 45 to 50
-# minutes on 8 CPUs for SEED1's 569,046 vectors: public.short_transactions_meaning_graph with
-# meaning_vectors' columns as the head's migration makes them (--migrations, the tested tree's
-# store/migrations), the project's vectors with each owner as meaning_vectors_owner resolves it
-# (that migration's function, made in a schema of the stage's own and dropped after), the key and
-# the two btree indexes the attach takes as the partition's, a check on the project, so the attach
-# scans none of its rows, and the HNSW graph the server builds (m 48, ef_construction 400). It
-# writes nothing else in the fixture database and gives it back to its template state; the
-# fixture's fingerprint comment stands, so every drive takes the staged fixture as the fixture
+# STAGED_GRAPH, stagedGraphSwap), so no case builds the project's graph, which takes SEED1 more than
+# 30 minutes at the server's 64 MB maintenance_work_mem and took this stage 22 minutes on 8 CPUs with
+# 2560 MB and 7 workers. public.short_transactions_meaning_graph has meaning_vectors' columns as the
+# head's migration makes them (--migrations, the tested tree's store/migrations), the project's
+# vectors with each owner as meaning_vectors_owner resolves it (that migration's function, made in a
+# schema of the stage's own and dropped after), the key and the two btree indexes the attach takes
+# as the partition's, a check on the project, so the attach scans none of its rows, and the HNSW
+# graph the server builds (m 48, ef_construction 400). It prints the rows it staged, the project's
+# rows, and those it left out as another kind or with no vector yet (any rest have an owner outside
+# the project), writes nothing else in the fixture database and gives it back to its template state;
+# the fixture's fingerprint comment stands, so every drive takes the staged fixture as the fixture
 # fixture.json describes. checkpoint then packs it.
 st_stage_meaning_graph() {
   local admin_env="" fixture_dir="" migrations="" memory="2560MB" workers=7
@@ -2018,6 +2020,7 @@ st_stage_meaning_graph() {
   psql "$dsn" -X -v ON_ERROR_STOP=1 -v db="$database" -v project="$project" -v memory="$memory" \
     -v workers="$workers" <<SQL || st_die "could not stage $project's meaning vector graph in $database"
 alter database :"db" with allow_connections true;
+select current_database() as admin_db \gset
 \connect :"db"
 create schema short_transactions_stage;
 $owner
@@ -2047,7 +2050,14 @@ create index short_transactions_meaning_graph_hnsw on public.short_transactions_
   using hnsw (embedding_prefix public.halfvec_cosine_ops) with (m = 48, ef_construction = 400);
 drop schema short_transactions_stage cascade;
 analyze public.short_transactions_meaning_graph;
-select count(*) as staged_rows from public.short_transactions_meaning_graph;
+select (select count(*) from public.short_transactions_meaning_graph) as staged_rows,
+  count(*) as project_rows,
+  count(*) filter (where e.kind not in ('issue', 'document_block', 'comment_block', 'message_block', 'ask_part')) as other_kinds,
+  count(*) filter (where e.kind in ('issue', 'document_block', 'comment_block', 'message_block', 'ask_part')
+    and (e.embedding is null or e.model is null)) as no_vector
+from public.embeddings e where e.project_key = :'project';
+-- PostgreSQL refuses to disallow connections to the database the session is connected to.
+\connect :"admin_db"
 alter database :"db" with allow_connections false;
 SQL
 }
