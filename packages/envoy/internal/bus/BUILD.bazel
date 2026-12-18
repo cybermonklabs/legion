@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_tagged_test", "go_test", "go_test_part")
 
 go_library(
     name = "bus",
@@ -14,6 +14,7 @@ go_library(
         "conn_lives.go",
         "connect.go",
         "consumer_info_time.go",
+        "consumer_list.go",
         "consumer_names.go",
         "credential.go",
         "credential_wait.go",
@@ -42,6 +43,7 @@ go_library(
         "kv_refusals.go",
         "kv_stored_keys.go",
         "kv_stored_keys_observe.go",
+        "kv_watcher.go",
         "marker_gate.go",
         "nats.go",
         "no_stream.go",
@@ -108,21 +110,33 @@ go_test(
         "adoption_test.go",
         "async_error_test.go",
         "async_test.go",
+        "bound_jetstream_places_test.go",
+        "bound_kv_places_test.go",
+        "bound_watcher_stop_test.go",
         "bounded_beside_ready_test.go",
         "bounded_handshake_inbox_test.go",
         "bounded_handshake_test.go",
+        "bounded_panic_test.go",
         "bucket_grant_test.go",
         "callback_lines_test.go",
+        "callers_loss_recovery_test.go",
         "cas_conflict_replicated_test.go",
         "census_test.go",
         "ci_publish_test.go",
         "clock_options_test.go",
+        "close_answer_test.go",
+        "close_core_publish_test.go",
+        "close_lost_test.go",
         "close_settled_test.go",
         "close_socks5_test.go",
         "close_stopped_lock_test.go",
         "confirm_class_test.go",
         "confirm_reconnect_test.go",
         "conn_lives_check_test.go",
+        "conn_lives_handshake_test.go",
+        "conn_requester_loss_test.go",
+        "conn_status_closed_test.go",
+        "conn_status_test.go",
         "connect_background_test.go",
         "connect_deadline_test.go",
         "connect_trailing_wait_test.go",
@@ -160,9 +174,12 @@ go_test(
         "forced_order_bucket_test.go",
         "forced_order_families_test.go",
         "forced_order_mode_test.go",
+        "forced_order_pull_test.go",
         "forced_order_test.go",
         "fresh_subjects_test.go",
+        "giveup_census_origin_test.go",
         "giveup_census_test.go",
+        "handle_move_wait_test.go",
         "held_test.go",
         "hook_run_superseded_test.go",
         "hook_stall_test.go",
@@ -177,10 +194,12 @@ go_test(
         "keeper_test.go",
         "kept_cursor_test.go",
         "kept_expiry_test.go",
+        "kept_role_lanes_loss_test.go",
         "kept_test.go",
         "kv_catchup_test.go",
         "kv_create_missing_test.go",
         "kv_create_test.go",
+        "kv_default_wait_test.go",
         "kv_delete_at_read_test.go",
         "kv_delete_exact_test.go",
         "kv_delete_within_test.go",
@@ -191,6 +210,7 @@ go_test(
         "kv_message_reads_test.go",
         "kv_read_limit_test.go",
         "kv_revision_leader_read_test.go",
+        "kv_stored_keys_loss_test.go",
         "kv_stored_keys_test.go",
         "kv_stored_keys_visit_test.go",
         "kv_unanswered_test.go",
@@ -200,9 +220,12 @@ go_test(
         "kv_within_test.go",
         "legacy_subjects_test.go",
         "legion_wake_topic_test.go",
+        "life_drop_test.go",
         "listener_names_test.go",
         "listener_state_keys_test.go",
         "log_url_test.go",
+        "loss_at_once_test.go",
+        "lost_reply_before_wait_test.go",
         "lost_reply_test.go",
         "lost_stream_wait_test.go",
         "main_test.go",
@@ -246,11 +269,19 @@ go_test(
         "request_lost_test.go",
         "request_not_stored_test.go",
         "request_refused_send_test.go",
+        "request_state_cells_test.go",
+        "request_state_rig_test.go",
+        "request_state_rooms_cells_test.go",
         "request_state_table_test.go",
+        "request_state_watch_test.go",
+        "request_test.go",
+        "request_while_down_test.go",
+        "resend_order_test.go",
         "restart_test.go",
         "role_lane_limits_test.go",
         "role_lane_test.go",
         "rooms_connection_test.go",
+        "rooms_loss_test.go",
         "rooms_test.go",
         "send_core_reconnect_test.go",
         "server_bytes_test.go",
@@ -274,9 +305,11 @@ go_test(
         "session_pull_forged_test.go",
         "session_pull_interrupted_drain_test.go",
         "session_pull_late_confirm_test.go",
+        "session_pull_lost_state_test.go",
         "session_pull_observer_test.go",
         "session_pull_reconnect_drain_test.go",
         "session_reply_test.go",
+        "session_resume_closed_test.go",
         "session_resume_resend_test.go",
         "session_resume_restart_test.go",
         "settings_test.go",
@@ -286,6 +319,7 @@ go_test(
         "sever_test.go",
         "socks5_dialer_test.go",
         "socks5_test.go",
+        "stale_handle_send_test.go",
         "start_steps_test.go",
         "stop_during_dial_test.go",
         "stored_denial_test.go",
@@ -313,6 +347,7 @@ go_test(
         "takeover_claim_resend_test.go",
         "takeover_records_test.go",
         "takeover_resend_test.go",
+        "update_stream_loss_test.go",
         "window_pin_handshake_test.go",
         "window_request_life_test.go",
         "window_request_test.go",
@@ -324,12 +359,11 @@ go_test(
         "//packages/envoy:go.mod",  # keep
         "//packages/envoy:go_tree",  # keep
     ],
+    deadline = 1800,  # keep
     embed = [":bus"],
-    # Under --config=natslive its live tests start NATS containers through testcontainers.
-    tags = [
-        "no-sandbox",
-        "requires-network",
-    ],  # keep
+    race = "on",  # keep
+    # Its live tests, which start NATS containers through testcontainers, run in bus_natslive_test
+    # (the natslive tag); this build starts no container and runs in the sandbox.
     # forced-order.sh's runs of this package compile its tests (go_srcs of
     # //packages/envoy/scripts:forced_order_go_srcs).
     visibility = ["//packages/envoy/scripts:__pkg__"],  # keep
@@ -340,6 +374,7 @@ go_test(
         "//packages/envoy/internal/cipher/identity",
         "//packages/envoy/internal/cipher/identity/boot",
         "//packages/envoy/internal/cipher/natscallout",
+        "//packages/envoy/internal/cistore",
         "//packages/envoy/internal/clock",
         "//packages/envoy/internal/clock/clocktest",
         "//packages/envoy/internal/contracts",
@@ -350,6 +385,7 @@ go_test(
         "//packages/envoy/internal/jsapitap",
         "//packages/envoy/internal/kvwatch",
         "//packages/envoy/internal/kvwatch/kvwatchtest",
+        "//packages/envoy/internal/logging",
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/metrics/metricstest",
@@ -366,6 +402,7 @@ go_test(
         "//packages/envoy/servicedurables",
         "//packages/envoy/testnatscallout",
         "//packages/envoy/testparallel",
+        "//packages/envoy/topology",
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_go//jetstream",
         "@com_github_nats_io_nats_server_v2//server",
@@ -376,7 +413,21 @@ go_test(
     ],
 )
 
-# The one test the race build cannot run (//go:build !race), for envoy-go's race-impossible unit.
+# The tests of bus_test's //go:build natslive files, in its build with that tag.
+# keep
+go_tagged_test(
+    name = "bus_natslive_test",
+    of = "bus_test",
+    deadline = 600,
+    env_inherit = ["TESTCONTAINERS_RYUK_DISABLED"],
+    tag = "natslive",
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],
+)
+
+# The one test the race build cannot run (//go:build !race), in the plain build.
 # keep
 go_test_part(
     name = "bus_norace_test",
@@ -385,6 +436,8 @@ go_test_part(
         "-test.run",
         anchored(["TestHoldsSeedAllocatesAtMostOneCopyPerDecoding"]),
     ],
+    deadline = 480,
+    tags = [],
 )
 
 # The listener's own cases src/__tests__/stream-topics.test.ts of //packages/envoy-client reads.

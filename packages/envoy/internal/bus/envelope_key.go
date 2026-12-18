@@ -29,14 +29,14 @@ func TokenMsgID(route, senderID, topic string) string {
 	return route + ":token:" + SenderToken(senderID) + ":" + topic
 }
 
-// envelopeMsgID is the publication id publishJetStream stores item under, header being the other
-// headers the publish carries, for an envelope whose dedupe key names its upstream event: the
+// upstreamEnvelopeMsgID is the publication id envelopeMsgID gives an envelope whose dedupe key
+// names its upstream event, header being the other headers the publish carries: the
 // listener's key, ForwardMsgID over the dedupe key and the topic, wherever the whole header block
 // the publish sends under that key fits in maxHeaderBlock, so every key that fits is the one every
 // listener has published under; and for a GitHub or Slack envelope whose block would pass it, which
 // no server ever stored, its token key (TokenMsgID). DedupeKey and SourceEventID keep the raw id
 // either way.
-func envelopeMsgID(item contracts.Envelope, header nats.Header) string {
+func upstreamEnvelopeMsgID(item contracts.Envelope, header nats.Header) string {
 	key := ForwardMsgID(item.DedupeKey, item.Topic)
 	if item.Source != githubSource && item.Source != slackSource {
 		return key

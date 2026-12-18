@@ -110,17 +110,18 @@ func jetStreamObservedBy(bank *JetStreamAPIBank, conn *nats.Conn, opts ...nats.J
 // answer by its code. Every typed context this package builds is built here: a bucket handle's
 // (wrapKeyValue), whose KV handle and the legacy push context nats.go derives from it for each
 // watch copy the trace, and the census's (OpenCensus, StoredSubjects). On a connection whose client
-// counts nothing it is jetstream.New(conn).
-func NewJetStreamOn(conn *nats.Conn) (jetstream.JetStream, error) {
+// counts nothing it is jetstream.New(conn, opts...). opts come first, so the trace is the one the
+// context keeps.
+func NewJetStreamOn(conn *nats.Conn, opts ...jetstream.JetStreamOpt) (jetstream.JetStream, error) {
 	bank := JetStreamAPIBankOn(conn)
 	if bank == nil {
-		return jetstream.New(conn)
+		return jetstream.New(conn, opts...)
 	}
 	tb := traceBank(bank, conn)
-	return jetstream.New(conn, jetstream.WithClientTrace(&jetstream.ClientTrace{
+	return jetstream.New(conn, append(slices.Clip(opts), jetstream.WithClientTrace(&jetstream.ClientTrace{
 		RequestSent:      func(subject string, _ []byte) { tb.SDKAttempt(subject) },
 		ResponseReceived: tb.SDKAnswer,
-	}))
+	}))...)
 }
 
 // rawSend is the send of one raw request a request of the client's own makes on conn

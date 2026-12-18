@@ -13,7 +13,7 @@ import (
 // cachedRecord is what the store's copy keeps of one record of the bucket (decodeRecord): the
 // head, the fields the summary loop schedules and claims the record by, and two facts it derives
 // from the record's check runs, suites and commit statuses -- its snapshot (State.Hash) and whether
-// it can settle (settlementReady) -- but never those runs, suites and statuses themselves.
+// it can settle (SettlementReady) -- but never those runs, suites and statuses themselves.
 //
 // Those are nearly all of a record's bytes. A row is the same couple of hundred bytes whatever its
 // record holds, so the copy grows with the number of heads, not with their size. The loop reads a
@@ -57,7 +57,7 @@ type cachedRecord struct {
 	legacySchema   bool
 	SettledEmitted bool
 	Overflowed     bool
-	// ready is settlementReady of the record.
+	// ready is SettlementReady of the record.
 	ready bool
 	// waiting is waitsOnAnEnd of a record a webhook wrote (State.Webhook): it holds a check run
 	// that has not finished or a suite that holds it, the holds a lost end webhook leaves and a
@@ -172,7 +172,7 @@ func cachedOf(st State, revision uint64) cachedRecord {
 		legacySchema:   st.Schema == 0,
 		SettledEmitted: st.SettledEmitted,
 		Overflowed:     st.Overflowed,
-		ready:          settlementReady(st),
+		ready:          SettlementReady(st),
 		waiting:        waitsOnAnEnd(st) && st.Webhook,
 		stopped:        st.VerifyStopped != "" && st.VerifyStopped == hash,
 		resettled:      resettles(st.SettledHash, hash),
@@ -185,10 +185,10 @@ func (r cachedRecord) Hash() string {
 }
 
 // decodeRecord is the row a put record of the bucket leaves in the copy: the row of the state
-// decodeState keeps, and nothing for a record decodeState keeps nothing of. The decoded state is
+// DecodeState keeps, and nothing for a record DecodeState keeps nothing of. The decoded state is
 // garbage once its row is made, so the copy holds no record's runs, suites or statuses.
 func decodeRecord(entry kvwatch.Entry) (cachedRecord, bool, error) {
-	st, keep, err := decodeState(entry)
+	st, keep, err := DecodeState(entry)
 	if err != nil || !keep {
 		return cachedRecord{}, keep, err
 	}

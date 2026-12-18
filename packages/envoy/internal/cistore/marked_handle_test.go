@@ -308,7 +308,7 @@ func TestARequestDeleteNeverRemovesANewerRequest(t *testing.T) {
 				}
 				return encode(t, verifyRequest{Kind: verifyKeyPrefix, Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha, Generation: 2})
 			},
-			remove: func(t *testing.T, r *handleRig, revision uint64) { r.store.dropRequest(h.key(), revision) },
+			remove: func(t *testing.T, r *handleRig, revision uint64) { r.store.dropRequest(t.Context(), h.key(), revision) },
 		},
 		{
 			name: "Dispatch's DoneVerifying of a verify request",

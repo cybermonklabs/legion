@@ -24,7 +24,7 @@ func TestABufferedPipelinedRequestKeepsItsOriginalTimeBudget(t *testing.T) {
 		c.GitHubBound = 300 * time.Millisecond
 		c.Store = &recordingStore{publish: func(context.Context, *nats.Msg) (bool, error) { time.Sleep(200 * time.Millisecond); return false, nil }}
 	})
-	server.Ready(rig.handler, rig.receiver.RefusedHeaders, func() bool { return true }, nil)
+	server.Ready(rig.handler, rig.receiver.RefusedByServer, func() bool { return true }, nil)
 	defer func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
 		defer cancel()

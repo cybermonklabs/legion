@@ -300,6 +300,15 @@ var provocations = map[receiver.Reason]provocation{
 			return signedRequest(t, route, path, []byte("null"))
 		},
 	},
+	receiver.Malformed: {
+		status: http.StatusExpectationFailed, server: true,
+		request: func(t *testing.T, route delivery.Route, path string) *http.Request {
+			// net/http answers an Expect other than 100-continue 417 before any handler runs.
+			request := signedRequest(t, route, path, eventBody(t, route))
+			request.Header.Set("Expect", "x-intake-test")
+			return request
+		},
+	},
 	receiver.TooLarge: {
 		status: http.StatusRequestEntityTooLarge,
 		request: func(t *testing.T, route delivery.Route, path string) *http.Request {

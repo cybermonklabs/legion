@@ -38,8 +38,9 @@ const (
 	// PendingBytes and PendingMessages are the pending stream's byte and message limits.
 	PendingBytes    = 27 << 30
 	PendingMessages = 1_600_000
-	// LargestMessage is the streams' maximum message size and the held bucket's largest value.
-	LargestMessage = 1 << 20
+	// LargestMessage is the streams' maximum message size and the held bucket's largest value, the
+	// most a stored delivery's message takes (delivery.Message refuses a larger one).
+	LargestMessage = delivery.LargestMessage
 	// DuplicateWindow bounds stream-level deduplication.
 	DuplicateWindow = 2 * time.Minute
 	// The route and pending durables' bounds and acknowledgement wait.

@@ -71,7 +71,7 @@ func (state *startupState) prepareServer() {
 	// releases its hold through the pool, before the pool closes. DISPATCH_SEARCH_FILL=off starts
 	// no fill at all: the process says so once, with whether each table the fill writes holds a row
 	// (searchFillTableRows), and fillStopped is closed from the start, so nothing waits for it.
-	serving := make(chan struct{})
+	serving := state.serving
 	fillStopped := make(chan struct{})
 	if boot.SearchFillOff {
 		close(fillStopped)
@@ -150,7 +150,6 @@ func (state *startupState) prepareServer() {
 	state.waitFill = waitFill
 	state.waitCounts = waitCounts
 	state.exitAfterIntakes = exitAfterIntakes
-	state.serving = serving
 }
 
 func (state *startupState) serve() {

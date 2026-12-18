@@ -186,6 +186,66 @@ func TestReportRefusesAHeadWithOneParentWithoutBase(t *testing.T) {
 	}
 }
 
+// TestReportRefusesABaseTheCloneLacksAndFetchesNothing holds the report to the history its clone
+// holds. The pr-title job's history step leaves the base in its checkout, and a fetch by the
+// report would make a developer's whole clone shallow (with a depth) or hide a job whose history
+// step did not run (without one). The origin holds every commit each case names: a one-commit
+// clone of the merge lacks its first parent, the default base; a whole clone of main lacks a
+// commit of another branch named with --base; and a partial clone of main without file contents,
+// as the history step leaves a CI checkout, lacks that commit too, where git would fetch it from
+// origin the moment a read names it. Each is refused, naming the base, and leaves its clone
+// without that commit and as shallow or whole as it was.
+func TestReportRefusesABaseTheCloneLacksAndFetchesNothing(t *testing.T) {
+	useTools(t, &fakeTool{name: census.ShellCheck})
+	origin, mainTip := mergeRepo(t, map[string]string{"a.sh": "echo\n"})
+	testgit.Git(t, origin, "checkout", "-q", "-b", "side", mainTip)
+	side := testgit.Commit(t, origin, map[string]string{"b.sh": "echo\n"}, nil, "side")
+	testgit.Git(t, origin, "checkout", "-q", "main")
+	// The origin serves any commit reachable from a ref by its sha, and a filtered fetch, as
+	// GitHub does, so a fetch by the report would bring the base rather than fail.
+	testgit.Git(t, origin, "config", "uploadpack.allowReachableSHA1InWant", "true")
+	testgit.Git(t, origin, "config", "uploadpack.allowFilter", "true")
+	// stored is true when the clone's own object store holds the object; it reads no remote.
+	stored := func(clone, object string) bool {
+		all := testgit.Git(t, clone, "cat-file", "--batch-all-objects", "--batch-check=%(objectname)")
+		return slices.Contains(strings.Split(all, "\n"), object)
+	}
+	for _, c := range []struct {
+		name, filter, depth, base, missing, shallow string
+	}{
+		{name: "a one-commit clone, the merge's first parent", depth: "--depth=1", missing: mainTip, shallow: "true"},
+		{name: "a whole clone, a commit of another branch", base: side, missing: side, shallow: "false"},
+		{name: "a partial clone, a commit of another branch", filter: "--filter=blob:none", base: side, missing: side, shallow: "false"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			clone := t.TempDir()
+			args := []string{"clone", "-q", "--no-tags", "--single-branch", "--branch", "main"}
+			for _, arg := range []string{c.depth, c.filter} {
+				if arg != "" {
+					args = append(args, arg)
+				}
+			}
+			testgit.Git(t, clone, append(args, "file://"+origin, ".")...)
+			if stored(clone, c.missing) {
+				t.Fatalf("the fixture: the clone holds %s already, so no case could refuse it", c.missing)
+			}
+			if c.filter != "" && testgit.Git(t, clone, "config", "remote.origin.promisor") != "true" {
+				t.Fatalf("the fixture: the clone is not a partial clone of origin, so no lazy fetch could reach the base")
+			}
+			_, _, _, err := reportIn(t, clone, reportFlags{base: c.base}, noEnv, nil)
+			if err == nil || !strings.Contains(err.Error(), "the base "+c.missing+" is not in this clone, and the report fetches nothing") {
+				t.Fatalf("err = %v, want a refusal that names the base %s", err, c.missing)
+			}
+			if stored(clone, c.missing) {
+				t.Fatalf("the clone holds %s after the report: it fetched the base", c.missing)
+			}
+			if got := testgit.Git(t, clone, "rev-parse", "--is-shallow-repository"); got != c.shallow {
+				t.Fatalf("the clone's shallow state is %s after the report, want %s", got, c.shallow)
+			}
+		})
+	}
+}
+
 func TestReportExitsOneOnAFailedRow(t *testing.T) {
 	unreadable := func(context.Context, run.Env, run.Side, run.Plan) (run.Result, error) {
 		return run.Result{}, &run.Unreadable{Reason: "planted: cannot read"}
@@ -989,20 +1049,20 @@ func TestReportJobDeadlineCancelsMemoizedGitReads(t *testing.T) {
 	}
 }
 
-// TestReportWithNoJobStartSkipsTheWholeTreeTools: with neither the job's record nor its
-// Runner.Worker to read, nothing keeps a late job inside its limit, so the busy shed's tools are
-// skipped and the others run.
-func TestReportWithNoJobStartSkipsTheWholeTreeTools(t *testing.T) {
+// TestReportWithNoJobStartFailsTheWholeTreeTools: with neither the job's record nor its
+// Runner.Worker to read, nothing keeps a late job inside its limit, so the busy shed's tools do
+// not run, their rows are FAILED and fail the report, and the others run.
+func TestReportWithNoJobStartFailsTheWholeTreeTools(t *testing.T) {
 	useTools(t, &fakeTool{name: census.Golangci, units: []string{"."}}, &fakeTool{name: census.Ryl})
 	repo, _ := mergeRepo(t, map[string]string{"a.go": "package a\n", "b.yaml": "a: 1\n"})
 	stubWorker(t, time.Time{}, errors.New("no Runner.Worker process is among this process's parents"))
 	getenv, client := waitAPI(t, 0, http.StatusInternalServerError)
 	failedRow, _, r, err := reportIn(t, repo, reportFlags{jobTimeout: 30 * time.Minute}, getenv, client)
-	if err != nil || failedRow {
-		t.Fatalf("failed %v, err %v: a skipped row fails nothing", failedRow, err)
+	if err != nil || !failedRow || report.Conclusion(r) != report.ConclusionFailure {
+		t.Fatalf("failed %v, conclusion %q, err %v: a tool that could not run fails the report", failedRow, report.Conclusion(r), err)
 	}
-	if row := rowOf(t, r, census.Golangci); row.Status != run.StatusSkipped || !strings.Contains(row.Reason, "start is unknown") {
-		t.Fatalf("golangci-lint row %+v, want skipped naming the unknown start", row)
+	if row := rowOf(t, r, census.Golangci); row.Status != run.StatusFailed || row.Reason != "could not run: the job's start is unknown, so the time its limit leaves is too" {
+		t.Fatalf("golangci-lint row %+v, want FAILED: could not run, naming the unknown start", row)
 	}
 	if row := rowOf(t, r, census.Ryl); row.Status != run.StatusRan {
 		t.Fatalf("ryl row %+v, want ran", row)
@@ -1085,16 +1145,16 @@ func waitAPI(t *testing.T, wait time.Duration, status int) (func(string) string,
 	return func(k string) string { return env[k] }, srv.Client()
 }
 
-func TestBusyLimitSkipsTheWholeTreeToolsOnly(t *testing.T) {
+func TestBusyLimitFailsTheWholeTreeToolsOnly(t *testing.T) {
 	useTools(t, &fakeTool{name: census.Golangci, units: []string{"."}}, &fakeTool{name: census.Ryl})
 	repo, _ := mergeRepo(t, map[string]string{"a.go": "package a\n", "b.yaml": "a: 1\n"})
 	getenv, client := waitAPI(t, 7*time.Minute+12*time.Second, http.StatusOK)
 	failedRow, _, r, err := reportIn(t, repo, reportFlags{}, getenv, client)
-	if err != nil || failedRow {
-		t.Fatalf("failed %v, err %v: a skipped row fails nothing", failedRow, err)
+	if err != nil || !failedRow || report.Conclusion(r) != report.ConclusionFailure {
+		t.Fatalf("failed %v, conclusion %q, err %v: a tool that could not run fails the report", failedRow, report.Conclusion(r), err)
 	}
-	if row := rowOf(t, r, census.Golangci); row.Status != run.StatusSkipped || row.Reason != "lint waited 7m12s for a runner, above the 5m limit" {
-		t.Fatalf("golangci-lint row %+v, want skipped naming the wait", row)
+	if row := rowOf(t, r, census.Golangci); row.Status != run.StatusFailed || row.Reason != "could not run: the job waited 7m12s for a runner, above the 5m limit" {
+		t.Fatalf("golangci-lint row %+v, want FAILED: could not run, naming the wait", row)
 	}
 	if row := rowOf(t, r, census.Ryl); row.Status != run.StatusRan {
 		t.Fatalf("ryl row %+v, want ran: the busy limit sheds only the whole-tree tools", row)

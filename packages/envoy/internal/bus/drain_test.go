@@ -236,7 +236,7 @@ func TestDrainLetsARoleForwardInItsHandlerFinish(t *testing.T) {
 	}, "drain-test"); err != nil {
 		t.Fatalf("role subscribe: %v", err)
 	}
-	if err := client.Conn.Flush(); err != nil {
+	if err := client.Conn.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush role subscription: %v", err)
 	}
 	for _, body := range []string{"first", "second"} {
@@ -244,7 +244,7 @@ func TestDrainLetsARoleForwardInItsHandlerFinish(t *testing.T) {
 			t.Fatalf("publish %s: %v", body, err)
 		}
 	}
-	if err := publisher.Flush(); err != nil {
+	if err := publisher.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush publishes: %v", err)
 	}
 	testwait.Receive(t, "the first role message to reach its handler", started)

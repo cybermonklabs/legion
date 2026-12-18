@@ -5,9 +5,10 @@
 //
 //	go test -tags capture -run '^TestCaptureStreamInfoAnswers$' ./internal/bus/
 //
-// The lint job holds every JSON file of the repository to Biome's layout
-// (.github/scripts/check-biome-tree.sh), and the server sends an answer on one line, so the two
-// files are laid out before they are checked in, from the repository's root after `bun install`:
+// The test target //.github/scripts:check_biome_tree (.github/scripts/check-biome-tree.sh) holds
+// every JSON file of the repository to Biome's layout, and the server sends an answer on one line,
+// so the two files are laid out before they are checked in, from the repository's root after
+// `bun install`:
 //
 //	bunx biome format --write packages/envoy/internal/bus/testdata/stream-info-leader.json packages/envoy/internal/bus/testdata/stream-info-member.json
 //
