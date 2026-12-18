@@ -103,6 +103,25 @@ test("Go's white space, U+0085 among it, is taken off a line, its key and its va
   });
 });
 
+test("a line's length is its bytes in the file, before they are read as UTF-8", async () => {
+  // 30,001 bytes, under Go's 64 KiB: read as UTF-8, each 0xff byte becomes U+FFFD, three bytes
+  // again, which a count after decoding would refuse as too long.
+  const { HOME, path } = home();
+  await mkdir(dirname(path), { recursive: true });
+  await writeFile(
+    path,
+    Buffer.concat([
+      Buffer.from("#"),
+      Buffer.alloc(30_000, 0xff),
+      Buffer.from("\nAGENT_SECRETS_SIGNIN_CLIENT_ID=example-client\n"),
+    ]),
+    { mode: 0o600 }
+  );
+  expect(Object.fromEntries(await readSettingsFile({ HOME }))).toEqual({
+    AGENT_SECRETS_SIGNIN_CLIENT_ID: "example-client",
+  });
+});
+
 test("a file its group or others can write, or a path that is no regular file, is refused and nothing in it is read", async () => {
   const { HOME, path } = home();
   await settingsAt(path, "AGENT_SECRETS_SIGNIN_CLIENT_ID=example-client\n");

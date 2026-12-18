@@ -120,7 +120,7 @@ export async function readSettingsFile(
       `the settings file ${path} is not a regular file (${kindOf(named)}); nothing was read from it`
     );
   }
-  let text: string;
+  let data: Buffer;
   const file = await open(path, "r").catch((error: unknown) => {
     throw refuse(`read the settings file ${path}: ${readErrorCode(error)}`);
   });
@@ -143,7 +143,7 @@ export async function readSettingsFile(
         `the settings file ${path} can be written by its group or by others (mode ${mode.toString(8).padStart(4, "0")}), and it names the broker this machine proves its identity to; nothing in it was read: run chmod go-w ${path}`
       );
     }
-    text = await file.readFile("utf8");
+    data = await file.readFile();
   } catch (error) {
     if (error instanceof SettingsFileError) throw error;
     throw refuse(`read the settings file ${path}: ${readErrorCode(error)}`);
@@ -151,14 +151,21 @@ export async function readSettingsFile(
     await file.close();
   }
   const settings = new Map<string, string>();
-  // Go's line scanner ends a line at "\n" and drops one "\r" before it.
-  const lines = text.split("\n");
-  if (lines.at(-1) === "") lines.pop();
-  for (const [index, raw] of lines.entries()) {
+  // Go's line scanner ends a line at "\n" and drops one "\r" before it. A line's length is counted
+  // in the file's own bytes, before they are read as UTF-8: an invalid byte read as U+FFFD would
+  // count three.
+  const lines: Buffer[] = [];
+  for (let start = 0; start < data.length; ) {
+    const end = data.indexOf(0x0a, start);
+    lines.push(data.subarray(start, end < 0 ? data.length : end));
+    start = end < 0 ? data.length : end + 1;
+  }
+  for (const [index, bytes] of lines.entries()) {
     const n = index + 1;
-    if (Buffer.byteLength(raw, "utf8") + 1 > MAX_LINE_BYTES) {
+    if (bytes.length + 1 > MAX_LINE_BYTES) {
       throw refuse(`read the settings file ${path}: bufio.Scanner: token too long`);
     }
+    const raw = bytes.toString("utf8");
     const line = trimGoSpace(raw.replace(/\r$/, ""));
     if (line === "" || line.startsWith("#")) continue;
     const cut = line.indexOf("=");
