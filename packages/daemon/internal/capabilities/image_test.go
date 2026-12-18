@@ -483,6 +483,28 @@ func TestTheCommittedClaudeCodePinIsOneAPodCanInstall(t *testing.T) {
 	}
 }
 
+// The two pins of Claude Code name one version. `.claude-code-pin` is the release's, which the
+// real-binary tests and the Bazel tool fetch (MODULE.bazel), and
+// packages/daemon/docker/claude-code is the worker image's, which a pod installs from. A worker
+// that ran another binary than the tests held is a defect nothing else catches: each pin passes
+// its own checks, and the image build never reads the release's.
+func TestBothClaudeCodePinsNameOneVersion(t *testing.T) {
+	release, err := os.ReadFile(filepath.Join("..", "..", "..", "..", ".claude-code-pin"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := strings.TrimSpace(string(release))
+	dir := filepath.Join("..", "..", "docker", "claude-code")
+	version, err := ReadClaudeCodePin(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if version != want {
+		t.Errorf("the worker image's pin %s names Claude Code %s and .claude-code-pin names %s: a pod would run another binary than the tests hold. Pin both at one version: edit %s/package.json and run `npm install --package-lock-only --ignore-scripts` there",
+			dir, version, want, dir)
+	}
+}
+
 // claudeCodePinWith writes the test pin (capabilitiestest.ClaudeCodePin's files) under a fresh
 // directory, with change applied to its lockfile's packages first, and returns the directory.
 func claudeCodePinWith(t *testing.T, change func(packages map[string]map[string]any)) string {

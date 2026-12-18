@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  The worker image installs the Claude Code release `.claude-code-pin` names. Its own pin
+  (`packages/daemon/docker/claude-code`) stood at 2.1.310 while the release's stood at 2.1.311, so
+  a pod ran another binary than the tests held it to. Both now name 2.1.311, and
+  `TestBothClaudeCodePinsNameOneVersion` fails when they differ, naming the two versions and how
+  to pin them again.
+time: 2026-12-18T23:39:43Z
+custom:
+    Issue: INFRA-7852
