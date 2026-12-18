@@ -1008,6 +1008,665 @@ func TestAnAttestationWaitKeepsTheHeadOfItsLastOwnStepPass(t *testing.T) {
 	}
 }
 
+// C's pass carries its join's input, A at head-a, to C's passed head head-c, and C's pull request
+// merged at head-c. Neither proves that head-c contains A: C stays passed with a read of head-c
+// queued, and the read's answer alone is C's coverage at head-c.
+func TestAPassedHeadCountsOnlyTheInputsItsOwnReadFound(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name     string
+		contains bool
+	}{
+		{name: "the head lacks the input"},
+		{name: "the head contains the input", contains: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			// E keeps the issue in the workflow once C is done.
+			f := newAttestationFixture(t,
+				planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"impl-a"}, state: record.TaskDone, place: stepPlace(1)},
+				planTask{id: "c", steps: []string{"implementer"}, agents: []claim.Agent{"impl-c"}, needs: []string{"a"}, state: record.TaskPassed, place: stepPlace(1)},
+				planTask{id: "e", steps: []string{"implementer"}, agents: []claim.Agent{"impl-e"}, needs: []string{"c"}, state: record.TaskWaiting})
+			pr := f.pulls["c"]
+			pr.State = record.PullRequestMerged
+			seedPR(t, f.pool, pr)
+			applyInTx(t, f.pool, f.engine, func(ctx context.Context, tx pgx.Tx) error {
+				return f.engine.settleAttestations(ctx, tx, []string{f.issue.Key})
+			})
+			c := tasksOf(t, f.pool, f.engine, f.issue.Key)["c"]
+			if c.State != record.TaskPassed {
+				t.Fatalf("C was finalized at its merged head on coverage no read of that head found: %+v", c)
+			}
+			read, queued := f.queuedRead("c")
+			if !queued {
+				t.Fatal("no ancestry read of C's merged head was queued")
+			}
+			found := map[string]string{"head:c": "head-c"}
+			if tc.contains {
+				found["a"] = "head-a"
+			}
+			f.answerRead(read, "head-c", map[string]string{"a": "head-a"}, found)
+			want := record.TaskPassed
+			if tc.contains {
+				want = record.TaskDone
+			}
+			kept := maps.Clone(found)
+			kept[record.ReadInputsKey("c")] = record.ReadInputsDigest(map[string]string{"a": "head-a"})
+			if c := tasksOf(t, f.pool, f.engine, f.issue.Key)["c"]; c.State != want || !maps.Equal(c.JoinedInputs, kept) {
+				t.Fatalf("C after its read = %+v, want state %s and the read's coverage %v", c, want, kept)
+			}
+		})
+	}
+}
+
+// C's implementer passes C's last step at head-c, C's join head, where C's pull request stands
+// open. The pass records head-c and reads nothing there: C stays passed with a read of head-c
+// queued, and only that read's answer finishes C.
+//
+// The fault it catches is a pass that marks its own head as read (its control: the pass writes
+// head:c = head-c beside the inputs it carries, and C is done at its pass with no read queued).
+func TestAPassFinishesNoTaskBeforeTheReadOfItsHead(t *testing.T) {
+	t.Parallel()
+	// E keeps the issue in the workflow once C is done.
+	f := newAttestationFixture(t,
+		planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"impl-a"}, state: record.TaskDone, place: stepPlace(1)},
+		planTask{id: "c", steps: []string{"implementer"}, agents: []claim.Agent{"impl-c"}, needs: []string{"a"}, state: record.TaskRunning, place: stepPlace(1)},
+		planTask{id: "e", steps: []string{"implementer"}, agents: []claim.Agent{"impl-e"}, needs: []string{"c"}, state: record.TaskWaiting})
+	deliverStart(t, f.pool, f.issue.Key, "c", claim.RoleImplementer)
+	mustTake(t, "C's implementation", f.complete("c", claim.RoleImplementer, "impl-c", "", "c-implemented"))
+	c := tasksOf(t, f.pool, f.engine, f.issue.Key)["c"]
+	if c.State != record.TaskPassed || c.PassedHead != "head-c" || c.JoinedHead != "head-c" {
+		t.Fatalf("C after its implementer's pass = %+v, want it passed at head-c and not done", c)
+	}
+	read, queued := f.queuedRead("c")
+	if !queued {
+		t.Fatal("C's pass queued no ancestry read of its head")
+	}
+	f.answerRead(read, "head-c", map[string]string{"a": "head-a"}, map[string]string{"a": "head-a", "head:c": "head-c"})
+	if c := tasksOf(t, f.pool, f.engine, f.issue.Key)["c"]; c.State != record.TaskDone {
+		t.Fatalf("C after its read found its input at head-c = %+v, want done", c)
+	}
+}
+
+// C implements, passed at head-c, and the read of head-c found that head lacks A. The head cannot
+// change, so C goes back to its last implementation step through the ordinary start, one pass
+// counted, and the start names the input head-c lacks. C's own pull request did not merge. The move
+// is counted from the step C passed, testing, and a return into the step C stands at, its one
+// implementation step, counts the pass under no move pair, since no hook can name such a move.
+//
+// The faults it catches are a read that lacks an input leaving C passed, not done and not returned
+// with nothing that can change the answer, and a return counted from C's done standing, under a
+// pair no hook's move can name and the outbox refuses.
+func TestAPassedTaskWhoseReadLacksAnInputReturnsToItsImplementation(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		steps []string
+		agent []claim.Agent
+		place record.TaskPlace
+		moves map[string]int
+	}{
+		{name: "from its tester", steps: []string{"implementer", "tester"}, agent: []claim.Agent{"impl-c", "test-c"}, place: stepPlace(2),
+			moves: map[string]int{phase.Pair(phase.Testing, phase.Implementing): 1}},
+		{name: "from its one implementation step", steps: []string{"implementer"}, agent: []claim.Agent{"impl-c"}, place: stepPlace(1)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			f := newAttestationFixture(t,
+				planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"impl-a"}, state: record.TaskDone, place: stepPlace(1)},
+				planTask{id: "c", steps: tc.steps, agents: tc.agent, needs: []string{"a"}, state: record.TaskPassed, place: tc.place},
+				planTask{id: "e", steps: []string{"implementer"}, agents: []claim.Agent{"impl-e"}, needs: []string{"c"}, state: record.TaskWaiting})
+			applyInTx(t, f.pool, f.engine, func(ctx context.Context, tx pgx.Tx) error {
+				return f.engine.settleAttestations(ctx, tx, []string{f.issue.Key})
+			})
+			read, queued := f.queuedRead("c")
+			if !queued {
+				t.Fatal("no ancestry read of C's passed head was queued")
+			}
+			f.answerRead(read, "head-c", map[string]string{"a": "head-a"}, map[string]string{"head:c": "head-c"})
+			c := tasksOf(t, f.pool, f.engine, f.issue.Key)["c"]
+			if c.State != record.TaskRunning || c.Place != stepPlace(1) || c.Counts.Pass != 1 || !maps.Equal(c.Counts.BackwardMoves, tc.moves) {
+				t.Fatalf("C after its read lacked A = %+v, want it running at its implementation step, one pass counted under the moves %v",
+					c, tc.moves)
+			}
+			if starts := taskStarts(t, f.pool, f.issue.Key, "c"); len(starts) != 1 || starts[0].Role != claim.RoleImplementer ||
+				!strings.Contains(starts[0].Task, "a=head-a") || !strings.Contains(starts[0].Task, "head-c") {
+				t.Fatalf("C's starts after its return = %+v, want one implementer start naming head-c and the input it lacks", starts)
+			}
+		})
+	}
+}
+
+// D merges and waits at the merge's gate at head-d, its passed head, and the read of head-d found
+// that head lacks A. The gate cannot open on that read, so D leaves the gate for its last
+// implementation step through the ordinary start, one pass counted, and the start names the input
+// head-d lacks.
+//
+// The fault it catches is a task that merges waiting at the gate on a read no later read of the
+// same head can change.
+func TestATaskThatMergesWhoseReadLacksAnInputLeavesTheGateForItsImplementation(t *testing.T) {
+	t.Parallel()
+	f := newAttestationFixture(t,
+		planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"impl-a"}, state: record.TaskDone, place: stepPlace(1)},
+		planTask{id: "d", steps: []string{"implementer", "acceptance:owner"}, agents: []claim.Agent{"impl-d", "owner"}, needs: []string{"a"}, state: record.TaskRunning, place: stepPlace(2)})
+	seedRecord(t, f.pool, func(tx pgx.Tx) error {
+		if err := f.engine.store.SetPassedHead(t.Context(), tx, f.issue.Key, 1, "d", "head-d"); err != nil {
+			return err
+		}
+		since := stepClock
+		return f.engine.store.SetStepWait(t.Context(), tx, f.issue.Key, 1, "d", record.StepWaitAttestation, &since)
+	})
+	pr := f.pulls["d"]
+	onTask(t, f.pool, f.engine, f.issue.Key, "d", func(ctx context.Context, tx pgx.Tx, s TaskScope) error {
+		return f.engine.transition(ctx, tx, s, TriggerSignOff, record.TaskPlace{}, record.PhaseRow{}, &pr, "")
+	})
+	read, queued := f.queuedRead("d")
+	if !queued {
+		t.Fatal("no ancestry read of D's head was queued at the merge's gate")
+	}
+	f.answerRead(read, "head-d", map[string]string{"a": "head-a"}, map[string]string{"head:d": "head-d"})
+	d := tasksOf(t, f.pool, f.engine, f.issue.Key)["d"]
+	if d.State != record.TaskRunning || d.Place != stepPlace(1) || d.StepWait != record.StepWaitNone || d.Counts.Pass != 1 {
+		t.Fatalf("D after its read lacked A = %+v, want it running at its implementation step, one pass counted", d)
+	}
+	if starts := startsOfTask(t, f.pool, f.issue.Key, claim.RoleImplementer, "d"); len(starts) != 1 ||
+		!strings.Contains(starts[0].Task, "a=head-a") || !strings.Contains(starts[0].Task, "head-d") {
+		t.Fatalf("D's implementer starts after its return = %+v, want one naming head-d and the input it lacks", starts)
+	}
+}
+
+// M merges and reaches the merge's gate at head-m while X, a task M needs through Y, runs again
+// after Y was done. M's own needs are done, so the read of head-m is asked at once: a read that
+// lacks an input sends M back while X still runs, rather than after X is done.
+//
+// The fault it catches is a gate that asks the read of M's head only once every other task is done.
+func TestTheTaskThatMergesHasItsHeadReadAtTheGateWhileAnotherTaskRuns(t *testing.T) {
+	t.Parallel()
+	f := newAttestationFixture(t,
+		planTask{id: "x", steps: []string{"implementer"}, agents: []claim.Agent{"impl-x"}, state: record.TaskRunning, place: stepPlace(1)},
+		planTask{id: "y", steps: []string{"implementer"}, agents: []claim.Agent{"impl-y"}, needs: []string{"x"}, state: record.TaskDone, place: stepPlace(1)},
+		planTask{id: "m", steps: []string{"implementer", "acceptance:owner"}, agents: []claim.Agent{"impl-m", "owner"}, needs: []string{"y"}, state: record.TaskRunning, place: stepPlace(2)})
+	seedRecord(t, f.pool, func(tx pgx.Tx) error {
+		if err := f.engine.store.SetPassedHead(t.Context(), tx, f.issue.Key, 1, "m", "head-m"); err != nil {
+			return err
+		}
+		since := stepClock
+		return f.engine.store.SetStepWait(t.Context(), tx, f.issue.Key, 1, "m", record.StepWaitAttestation, &since)
+	})
+	pr := f.pulls["m"]
+	onTask(t, f.pool, f.engine, f.issue.Key, "m", func(ctx context.Context, tx pgx.Tx, s TaskScope) error {
+		return f.engine.transition(ctx, tx, s, TriggerSignOff, record.TaskPlace{}, record.PhaseRow{}, &pr, "")
+	})
+	if _, queued := f.queuedRead("m"); !queued {
+		t.Fatal("no ancestry read of M's head was queued at the merge's gate while X runs")
+	}
+	if m := tasksOf(t, f.pool, f.engine, f.issue.Key)["m"]; m.State != record.TaskRunning || m.StepWait != record.StepWaitAttestation {
+		t.Fatalf("M at the gate while X runs = %+v, want it waiting for attestation", m)
+	}
+}
+
+// C's own pull request merged at head-c, its passed head, and the read of head-c found that head
+// lacks A. C's work is merged, so no return can bring A in: C stands as merged. It is not
+// returned and not done, its head is not read again, and it holds no task that needs it: E, which
+// needs C, has its own head read and is done on that read.
+//
+// The faults it catches are a return of merged work, a read of C's head asked again after the one
+// that stands, and a C that holds E because C is not done.
+func TestATaskWhoseOwnPullRequestMergedStandsAndHoldsNoDependent(t *testing.T) {
+	t.Parallel()
+	// Z keeps the issue in the workflow once E is done.
+	f := newAttestationFixture(t,
+		planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"impl-a"}, state: record.TaskDone, place: stepPlace(1)},
+		planTask{id: "c", steps: []string{"implementer"}, agents: []claim.Agent{"impl-c"}, needs: []string{"a"}, state: record.TaskPassed, place: stepPlace(1)},
+		planTask{id: "e", steps: []string{"implementer"}, agents: []claim.Agent{"impl-e"}, needs: []string{"c"}, state: record.TaskPassed, place: stepPlace(1)},
+		planTask{id: "z", steps: []string{"implementer"}, agents: []claim.Agent{"impl-z"}, needs: []string{"e"}, state: record.TaskWaiting})
+	pr := f.pulls["c"]
+	pr.State = record.PullRequestMerged
+	seedPR(t, f.pool, pr)
+	settle := func() {
+		t.Helper()
+		applyInTx(t, f.pool, f.engine, func(ctx context.Context, tx pgx.Tx) error {
+			return f.engine.settleAttestations(ctx, tx, []string{f.issue.Key})
+		})
+	}
+	settle()
+	read, queued := f.queuedRead("c")
+	if !queued {
+		t.Fatal("no ancestry read of C's merged head was queued")
+	}
+	f.answerRead(read, "head-c", map[string]string{"a": "head-a"}, map[string]string{"head:c": "head-c"})
+	c := tasksOf(t, f.pool, f.engine, f.issue.Key)["c"]
+	if c.State != record.TaskPassed || c.Place != stepPlace(1) || c.Counts.Pass != 0 || len(taskStarts(t, f.pool, f.issue.Key, "c")) != 0 {
+		t.Fatalf("C, merged at a head that lacks A, = %+v, want it standing passed and not returned", c)
+	}
+	if _, err := f.pool.Exec(t.Context(), `delete from outbox where issue = $1 and kind = $2`, f.issue.Key, string(record.OutboxKindTaskBranch)); err != nil {
+		t.Fatal(err)
+	}
+	settle()
+	if again, queued := f.queuedRead("c"); queued {
+		t.Fatalf("C's head was asked a second read after the one that stands: %+v", again)
+	}
+	readE, queued := f.queuedRead("e")
+	if !queued {
+		t.Fatal("no ancestry read of E's head was queued: C, which stands as merged, holds E")
+	}
+	f.answerRead(readE, "head-e", map[string]string{"c": "head-c"}, map[string]string{"c": "head-c", "head:e": "head-e"})
+	if e := tasksOf(t, f.pool, f.engine, f.issue.Key)["e"]; e.State != record.TaskDone {
+		t.Fatalf("E after its read found C at head-e = %+v, want done though C is not", e)
+	}
+}
+
+// D merges and waits at the merge's gate at head-d, and D's own pull request merged at head-d. Its
+// work is merged, so no read of head-d can send it back: D stands as merged at its gate, and the
+// gate opens on the other tasks alone, so D goes on to its merge whatever a read of head-d finds,
+// and the merge that took its work moves the issue to verifying.
+//
+// The fault it catches is a task that merges, merged at its gate, waiting there for ever on a read
+// that lacks an input: not returned, since its work is merged, and its gate shut.
+func TestATaskThatMergesWhoseOwnPullRequestMergedStandsAtTheGateAndGoesOn(t *testing.T) {
+	t.Parallel()
+	f := newAttestationFixture(t,
+		planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"impl-a"}, state: record.TaskDone, place: stepPlace(1)},
+		planTask{id: "d", steps: []string{"implementer", "acceptance:owner"}, agents: []claim.Agent{"impl-d", "owner"}, needs: []string{"a"}, state: record.TaskRunning, place: stepPlace(2)})
+	seedRecord(t, f.pool, func(tx pgx.Tx) error {
+		if err := f.engine.store.SetPassedHead(t.Context(), tx, f.issue.Key, 1, "d", "head-d"); err != nil {
+			return err
+		}
+		since := stepClock
+		return f.engine.store.SetStepWait(t.Context(), tx, f.issue.Key, 1, "d", record.StepWaitAttestation, &since)
+	})
+	pr := f.pulls["d"]
+	pr.State = record.PullRequestMerged
+	seedPR(t, f.pool, pr)
+	onTask(t, f.pool, f.engine, f.issue.Key, "d", func(ctx context.Context, tx pgx.Tx, s TaskScope) error {
+		return f.engine.transition(ctx, tx, s, TriggerSignOff, record.TaskPlace{}, record.PhaseRow{}, &pr, "")
+	})
+	if d := tasksOf(t, f.pool, f.engine, f.issue.Key)["d"]; d.Place == stepPlace(2) && d.StepWait == record.StepWaitAttestation {
+		if read, queued := f.queuedRead("d"); queued {
+			f.answerRead(read, "head-d", map[string]string{"a": "head-a"}, map[string]string{"head:d": "head-d"})
+		}
+	}
+	d := tasksOf(t, f.pool, f.engine, f.issue.Key)["d"]
+	if d.Place == stepPlace(2) || d.Place == stepPlace(1) || d.Counts.Pass != 0 {
+		t.Fatalf("D, whose own pull request merged at head-d, = %+v, want it past the merge's gate, not returned", d)
+	}
+	issueStandsIn(t, f.pool, f.issue.Key, phase.Verifying)
+}
+
+// D merges and waits at the merge's gate, and D's own pull request merged, so D stands as merged at
+// its gate. X, a task D needs, runs again after it passed: D's gate stays shut until X is done, so
+// the merge does not move the issue on while work of its plan runs.
+//
+// The fault it catches is a gate that opens for a merged D before it checks the other tasks.
+func TestTheGateOfATaskThatMergesMergedStaysShutWhileAnotherTaskRuns(t *testing.T) {
+	t.Parallel()
+	f := newAttestationFixture(t,
+		planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"impl-a"}, state: record.TaskDone, place: stepPlace(1)},
+		planTask{id: "x", steps: []string{"implementer"}, agents: []claim.Agent{"impl-x"}, state: record.TaskRunning, place: stepPlace(1)},
+		planTask{id: "d", steps: []string{"implementer", "acceptance:owner"}, agents: []claim.Agent{"impl-d", "owner"}, needs: []string{"a", "x"}, state: record.TaskRunning, place: stepPlace(2)})
+	seedRecord(t, f.pool, func(tx pgx.Tx) error {
+		if err := f.engine.store.SetPassedHead(t.Context(), tx, f.issue.Key, 1, "d", "head-d"); err != nil {
+			return err
+		}
+		since := stepClock
+		return f.engine.store.SetStepWait(t.Context(), tx, f.issue.Key, 1, "d", record.StepWaitAttestation, &since)
+	})
+	pr := f.pulls["d"]
+	pr.State = record.PullRequestMerged
+	seedPR(t, f.pool, pr)
+	onTask(t, f.pool, f.engine, f.issue.Key, "d", func(ctx context.Context, tx pgx.Tx, s TaskScope) error {
+		return f.engine.transition(ctx, tx, s, TriggerSignOff, record.TaskPlace{}, record.PhaseRow{}, &pr, "")
+	})
+	if d := tasksOf(t, f.pool, f.engine, f.issue.Key)["d"]; d.Place != stepPlace(2) || d.StepWait != record.StepWaitAttestation {
+		t.Fatalf("D, merged, while X runs = %+v, want it waiting at the merge's gate", d)
+	}
+	if at := issueAt(t, f.pool, f.issue.Key); at == phase.Verifying {
+		t.Fatalf("%s stands in verifying while X runs", f.issue.Key)
+	}
+}
+
+// C implements, and its own pull request merged into the issue's base. C's own tester fails C: the
+// failure names only merged work, which no return can take back, so it is refused as the failure
+// of main (FAILED_INPUTS_ON_MAIN), unspent, and C is not returned.
+//
+// The fault it catches is the refusal reaching only a task with no implementation step, so the
+// own tester of merged work sends that work back.
+func TestAnOwnTestersFailureOfMergedWorkIsTheFailureOfMain(t *testing.T) {
+	t.Parallel()
+	f := newAttestationFixture(t,
+		planTask{id: "c", steps: []string{"implementer", "tester"}, agents: []claim.Agent{"impl-c", "test-c"}, state: record.TaskRunning, place: stepPlace(2)})
+	pr := f.pulls["c"]
+	pr.State = record.PullRequestMerged
+	seedPR(t, f.pool, pr)
+	seedRecord(t, f.pool, func(tx pgx.Tx) error {
+		return f.engine.store.SetPassedHead(t.Context(), tx, f.issue.Key, 1, "c", "head-c")
+	})
+	deliverStart(t, f.pool, f.issue.Key, "c", claim.RoleTester)
+	result := f.complete("c", claim.RoleTester, "test-c", "fail", "c-failed")
+	if result.Refusal == nil || result.Refusal.Code != "FAILED_INPUTS_ON_MAIN" || !result.Unspent {
+		t.Fatalf("C's own tester's failure of merged C = %+v (refusal %+v), want FAILED_INPUTS_ON_MAIN, unspent", result, result.Refusal)
+	}
+	if c := tasksOf(t, f.pool, f.engine, f.issue.Key)["c"]; c.Place != stepPlace(2) || c.Counts.Pass != 0 {
+		t.Fatalf("C after its own tester's refused failure = %+v, want it at its tester step, not returned", c)
+	}
+}
+
+// C's pull request merged, but into another issue's branch (record.PullRequest.MergedIntoIssueBase),
+// so C's work is not merged as its own (record.IssueMerged): C does not stand as merged, and a read
+// of its head that lacks A sends it back to its implementation step.
+//
+// The fault it catches is a merge into another issue's branch read as C's own merge, under which C
+// stands and holds nothing while its work is not on main.
+func TestATaskMergedIntoAnotherIssuesBranchDoesNotStandAsMerged(t *testing.T) {
+	t.Parallel()
+	f := newAttestationFixture(t,
+		planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"impl-a"}, state: record.TaskDone, place: stepPlace(1)},
+		planTask{id: "c", steps: []string{"implementer"}, agents: []claim.Agent{"impl-c"}, needs: []string{"a"}, state: record.TaskPassed, place: stepPlace(1)},
+		planTask{id: "e", steps: []string{"implementer"}, agents: []claim.Agent{"impl-e"}, needs: []string{"c"}, state: record.TaskWaiting})
+	pr := f.pulls["c"]
+	pr.State, pr.MergedIntoIssueBase = record.PullRequestMerged, true
+	seedPR(t, f.pool, pr)
+	applyInTx(t, f.pool, f.engine, func(ctx context.Context, tx pgx.Tx) error {
+		return f.engine.settleAttestations(ctx, tx, []string{f.issue.Key})
+	})
+	read, queued := f.queuedRead("c")
+	if !queued {
+		t.Fatal("no ancestry read of C's head was queued")
+	}
+	f.answerRead(read, "head-c", map[string]string{"a": "head-a"}, map[string]string{"head:c": "head-c"})
+	if c := tasksOf(t, f.pool, f.engine, f.issue.Key)["c"]; c.State != record.TaskRunning || c.Place != stepPlace(1) || c.Counts.Pass != 1 {
+		t.Fatalf("C, merged into another issue's branch at a head that lacks A, = %+v, want it returned to its implementation step", c)
+	}
+}
+
+// C tests A and B. A's own pull request merged, so A's work is merged and no return can take it
+// back. A failure that names A alone is refused as the failure of main (FAILED_INPUTS_ON_MAIN),
+// unspent, and nothing changes; a failure that names A and B returns B alone, and D, which builds
+// on A, is told nothing of A's failure, since A stands and will not change.
+//
+// The faults it catches are a failure that sends back merged work, after that work released the
+// tasks that need it, and a notice to A's dependents that A failed and has a head to decide on.
+func TestAFailureOfMergedWorkSendsNothingBack(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		failed []string
+	}{
+		{name: "it names only merged work", failed: []string{"a"}},
+		{name: "it names merged work and other work", failed: []string{"a", "b"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			f := newAttestationFixture(t,
+				planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"impl-a"}, state: record.TaskPassed, place: stepPlace(1)},
+				planTask{id: "b", steps: []string{"implementer"}, agents: []claim.Agent{"impl-b"}, state: record.TaskPassed, place: stepPlace(1)},
+				planTask{id: "c", steps: []string{"tester"}, agents: []claim.Agent{"test-c"}, needs: []string{"a", "b"}, state: record.TaskRunning, place: stepPlace(1)},
+				planTask{id: "d", steps: []string{"implementer"}, agents: []claim.Agent{"impl-d"}, needs: []string{"a"}, state: record.TaskRunning, place: stepPlace(1)})
+			pr := f.pulls["a"]
+			pr.State = record.PullRequestMerged
+			seedPR(t, f.pool, pr)
+			deliverStart(t, f.pool, f.issue.Key, "c", claim.RoleTester)
+			result := f.complete("c", claim.RoleTester, "test-c", "fail", "failed-"+strings.Join(tc.failed, "-"), tc.failed...)
+			tasks := tasksOf(t, f.pool, f.engine, f.issue.Key)
+			if a := tasks["a"]; a.State != record.TaskPassed || a.Counts.Pass != 0 {
+				t.Fatalf("A, whose own pull request merged, after a failure naming it = %+v, want it passed and not returned", a)
+			}
+			if len(tc.failed) == 1 {
+				if result.Refusal == nil || result.Refusal.Code != "FAILED_INPUTS_ON_MAIN" || !result.Unspent {
+					t.Fatalf("a failure naming only merged work = %+v (refusal %+v), want FAILED_INPUTS_ON_MAIN, unspent", result, result.Refusal)
+				}
+				return
+			}
+			mustTake(t, "a failure naming merged work and other work", result)
+			if b := tasks["b"]; b.State != record.TaskRunning || b.Counts.Pass != 1 {
+				t.Fatalf("B after a failure naming it beside merged A = %+v, want it returned once", b)
+			}
+			for _, message := range attestationMessages(t, f.pool, f.issue.Key) {
+				if message.Claim == agentClaim(t, f.issue.Key, "impl-d") {
+					t.Fatalf("D, which builds on merged A, was told of A's failure: %+v", message)
+				}
+			}
+		})
+	}
+}
+
+// C reviews A alone, and A's own pull request merged. A maintainer requests changes on C's review.
+// The failure names only merged work, which no return can take back, so it is main's: A is not
+// returned, C does not wait for an attestation, C's reviewer is told once that the failure is
+// main's, and its report of that failure is refused FAILED_INPUTS_ON_MAIN. A's implementer is told
+// nothing, and the reviewer is not started again.
+//
+// The faults it catches are a rejection of merged work that leaves C waiting for an attestation no
+// return will bring, a late report that tells A's implementer of a failure it was never returned
+// for, and a rejoin that starts the reviewer again with no word that the failure is main's.
+func TestARejectedReviewOfMergedWorkIsTheFailureOfMain(t *testing.T) {
+	t.Parallel()
+	f := newAttestationFixture(t,
+		planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"impl-a"}, state: record.TaskPassed, place: stepPlace(1)},
+		planTask{id: "c", steps: []string{"reviewer"}, agents: []claim.Agent{"rev-c"}, needs: []string{"a"}, state: record.TaskRunning, place: stepPlace(1)})
+	merged := f.pulls["a"]
+	merged.State = record.PullRequestMerged
+	seedPR(t, f.pool, merged)
+	reviewers := len(startsOfTask(t, f.pool, f.issue.Key, claim.RoleReviewer, "c"))
+	pr := f.pulls["c"]
+	rejection := intake.PullRequestReview{Repo: pr.Repo, Number: pr.Number, State: "changes_requested",
+		CommitID: "head-c", HeadSHA: "head-c", Author: "maintainer", AuthorCanWrite: true, Body: "A fails."}
+	mustTake(t, "the rejection of merged work", applyFactsRaw(t, f.pool, f.engine)("rejection", rejection))
+	tasks := tasksOf(t, f.pool, f.engine, f.issue.Key)
+	if a := tasks["a"]; a.State != record.TaskPassed || a.Counts.Pass != 0 {
+		t.Fatalf("A, whose own pull request merged, after the rejection = %+v, want it passed and not returned", a)
+	}
+	if c := tasks["c"]; c.StepWait == record.StepWaitAttestation {
+		t.Fatalf("C after the rejection of merged work = %+v, want no wait for an attestation no return will bring", c)
+	}
+	told := func(when string) {
+		t.Helper()
+		messages := attestationMessages(t, f.pool, f.issue.Key)
+		if len(messages) != 1 || messages[0].Claim != agentClaim(t, f.issue.Key, "rev-c") || !strings.Contains(messages[0].Body, "failure is main's") {
+			t.Fatalf("the messages %s = %+v, want one to C's reviewer that the failure is main's", when, messages)
+		}
+	}
+	told("after the rejection")
+	report := f.complete("c", claim.RoleReviewer, "rev-c", "", "review-report")
+	if report.Refusal == nil || report.Refusal.Code != "FAILED_INPUTS_ON_MAIN" || !report.Unspent {
+		t.Fatalf("the reviewer's report of the failure of merged A = %+v (refusal %+v), want FAILED_INPUTS_ON_MAIN, unspent", report, report.Refusal)
+	}
+	applyInTx(t, f.pool, f.engine, func(ctx context.Context, tx pgx.Tx) error {
+		return f.engine.settleAttestations(ctx, tx, []string{f.issue.Key})
+	})
+	told("after the report and a settle")
+	if again := len(startsOfTask(t, f.pool, f.issue.Key, claim.RoleReviewer, "c")); again != reviewers {
+		t.Fatalf("C's reviewer starts went from %d to %d: the reviewer was started again on the failure of main", reviewers, again)
+	}
+}
+
+// C passed, and the read of head-c found head-c holds A at head-a. E, which attests C, has not
+// passed, so C waits. Then the input C needs is A at head-a2: the read that stands compared head-a,
+// not head-a2, so it answers nothing of head-a2. C is read again, not sent back on an answer the
+// read never gave.
+//
+// The fault it catches is a read taken to answer for inputs it never compared, under which C goes
+// back to its implementer though head-c may hold head-a2.
+func TestATaskIsReadAgainWhenTheInputsItNeedsChangeAfterItsRead(t *testing.T) {
+	t.Parallel()
+	f := newAttestationFixture(t,
+		planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"impl-a"}, state: record.TaskDone, place: stepPlace(1)},
+		planTask{id: "c", steps: []string{"implementer"}, agents: []claim.Agent{"impl-c"}, needs: []string{"a"}, state: record.TaskPassed, place: stepPlace(1)},
+		planTask{id: "e", steps: []string{"tester"}, agents: []claim.Agent{"test-e"}, needs: []string{"c"}, state: record.TaskWaiting})
+	settle := func() {
+		t.Helper()
+		applyInTx(t, f.pool, f.engine, func(ctx context.Context, tx pgx.Tx) error {
+			return f.engine.settleAttestations(ctx, tx, []string{f.issue.Key})
+		})
+	}
+	settle()
+	read, queued := f.queuedRead("c")
+	if !queued {
+		t.Fatal("no ancestry read of C's head was queued")
+	}
+	f.answerRead(read, "head-c", map[string]string{"a": "head-a"}, map[string]string{"a": "head-a", "head:c": "head-c"})
+	seedRecord(t, f.pool, func(tx pgx.Tx) error {
+		return f.engine.store.SetPassedHead(t.Context(), tx, f.issue.Key, 1, "a", "head-a2")
+	})
+	if _, err := f.pool.Exec(t.Context(), `delete from outbox where issue = $1 and kind = $2`, f.issue.Key, string(record.OutboxKindTaskBranch)); err != nil {
+		t.Fatal(err)
+	}
+	settle()
+	if c := tasksOf(t, f.pool, f.engine, f.issue.Key)["c"]; c.State != record.TaskPassed || c.Counts.Pass != 0 {
+		t.Fatalf("C after the input it needs moved to head-a2 = %+v, want it passed and not returned", c)
+	}
+	if _, queued := f.queuedRead("c"); !queued {
+		t.Fatal("C's head was not read again for the input it now needs, A at head-a2")
+	}
+}
+
+// C passed, but the record holds no run of its place (a plan carried into a generation that ran
+// none of it). No read of its head can be fenced on a run's entry, so no read can ever finish it:
+// C goes back to its implementation step through the ordinary start, as a task whose read lacks an
+// input does, and the implementer's next run gives it a head and a read. The settle, and so the
+// fact that ran it, goes on.
+//
+// The faults it catches are the missing run failing the settle, which refuses every fact of the
+// issue, and C waiting passed for a read nothing can ask.
+func TestAPassedTaskWithNoStoredRunReturnsToItsImplementation(t *testing.T) {
+	t.Parallel()
+	f := newAttestationFixture(t,
+		planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"impl-a"}, state: record.TaskDone, place: stepPlace(1)},
+		planTask{id: "c", steps: []string{"implementer"}, agents: []claim.Agent{"impl-c"}, needs: []string{"a"}, state: record.TaskPassed, place: stepPlace(1)},
+		planTask{id: "e", steps: []string{"implementer"}, agents: []claim.Agent{"impl-e"}, needs: []string{"c"}, state: record.TaskWaiting})
+	if _, err := f.pool.Exec(t.Context(), `delete from step_starts where issue = $1 and task = 'c'`, f.issue.Key); err != nil {
+		t.Fatal(err)
+	}
+	applyInTx(t, f.pool, f.engine, func(ctx context.Context, tx pgx.Tx) error {
+		return f.engine.settleAttestations(ctx, tx, []string{f.issue.Key})
+	})
+	if _, queued := f.queuedRead("c"); queued {
+		t.Fatal("a read of C's head was queued with no run to fence it")
+	}
+	if c := tasksOf(t, f.pool, f.engine, f.issue.Key)["c"]; c.State != record.TaskRunning || c.Place != stepPlace(1) || c.Counts.Pass != 1 {
+		t.Fatalf("C with no stored run = %+v, want it running at its implementation step, one pass counted", c)
+	}
+	if starts := taskStarts(t, f.pool, f.issue.Key, "c"); len(starts) != 1 || starts[0].Role != claim.RoleImplementer ||
+		!strings.Contains(starts[0].Task, "head-c") || !strings.Contains(starts[0].Task, "no run") {
+		t.Fatalf("C's starts after its return = %+v, want one implementer start naming head-c and its missing run", starts)
+	}
+}
+
+// D merges and waits at the merge's gate at head-d, its own pull request open, but the record holds
+// no run of its place, so no read of head-d can be fenced on a run's entry and the gate can never
+// open. D leaves the gate for its last implementation step through the ordinary start, as a gate
+// task whose read lacks an input does, one pass counted, and the start names head-d.
+//
+// The fault it catches is a task that merges waiting at its gate for a read nothing can ask.
+func TestATaskThatMergesWithNoStoredRunLeavesTheGateForItsImplementation(t *testing.T) {
+	t.Parallel()
+	f := newAttestationFixture(t,
+		planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"impl-a"}, state: record.TaskDone, place: stepPlace(1)},
+		planTask{id: "d", steps: []string{"implementer", "acceptance:owner"}, agents: []claim.Agent{"impl-d", "owner"}, needs: []string{"a"}, state: record.TaskRunning, place: stepPlace(2)})
+	seedRecord(t, f.pool, func(tx pgx.Tx) error {
+		if err := f.engine.store.SetPassedHead(t.Context(), tx, f.issue.Key, 1, "d", "head-d"); err != nil {
+			return err
+		}
+		since := stepClock
+		return f.engine.store.SetStepWait(t.Context(), tx, f.issue.Key, 1, "d", record.StepWaitAttestation, &since)
+	})
+	if _, err := f.pool.Exec(t.Context(), `delete from step_starts where issue = $1 and task = 'd'`, f.issue.Key); err != nil {
+		t.Fatal(err)
+	}
+	applyInTx(t, f.pool, f.engine, func(ctx context.Context, tx pgx.Tx) error {
+		return f.engine.settleAttestations(ctx, tx, []string{f.issue.Key})
+	})
+	d := tasksOf(t, f.pool, f.engine, f.issue.Key)["d"]
+	if d.State != record.TaskRunning || d.Place != stepPlace(1) || d.StepWait != record.StepWaitNone || d.Counts.Pass != 1 {
+		t.Fatalf("D at its gate with no stored run = %+v, want it running at its implementation step, one pass counted", d)
+	}
+	if starts := startsOfTask(t, f.pool, f.issue.Key, claim.RoleImplementer, "d"); len(starts) != 1 ||
+		!strings.Contains(starts[0].Task, "head-d") || !strings.Contains(starts[0].Task, "no run") {
+		t.Fatalf("D's implementer starts after its return = %+v, want one naming head-d and its missing run", starts)
+	}
+}
+
+// C tests A and merges: it implements nothing, and it waits at the merge's gate, its own pull
+// request open, but the record holds no run of its place, so no read of its head can be fenced on a
+// run's entry and the gate can never open. C has no implementation step to return to: it is joined
+// again, so its own step runs again and gives it a run and a read.
+//
+// The fault it catches is a task that merges and implements nothing waiting at its gate for a read
+// nothing can ask.
+func TestATaskThatMergesWithNoImplementationAndNoStoredRunJoinsAgain(t *testing.T) {
+	t.Parallel()
+	f := newAttestationFixture(t,
+		planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"impl-a"}, state: record.TaskDone, place: stepPlace(1)},
+		planTask{id: "c", steps: []string{"tester"}, agents: []claim.Agent{"test-c"}, needs: []string{"a"}, state: record.TaskRunning, place: stepPlace(1)})
+	seedRecord(t, f.pool, func(tx pgx.Tx) error {
+		since := stepClock
+		return f.engine.store.SetStepWait(t.Context(), tx, f.issue.Key, 1, "c", record.StepWaitAttestation, &since)
+	})
+	if _, err := f.pool.Exec(t.Context(), `delete from step_starts where issue = $1 and task = 'c'`, f.issue.Key); err != nil {
+		t.Fatal(err)
+	}
+	before := tasksOf(t, f.pool, f.engine, f.issue.Key)["c"].JoinAttempt
+	applyInTx(t, f.pool, f.engine, func(ctx context.Context, tx pgx.Tx) error {
+		return f.engine.settleAttestations(ctx, tx, []string{f.issue.Key})
+	})
+	if c := tasksOf(t, f.pool, f.engine, f.issue.Key)["c"]; c.StepWait == record.StepWaitAttestation || c.Place != stepPlace(1) ||
+		c.Counts.Pass != 1 || c.JoinAttempt <= before {
+		t.Fatalf("C, a task that merges and implements nothing, at its gate with no stored run, after a settle = %+v, want it joined again at its step, one pass counted", c)
+	}
+}
+
+// C tests A and passed, but the record holds no run of its place, so no read of its head can be
+// fenced on a run's entry and C can never be done. C implements nothing, so it has no
+// implementation step to return to: it is joined again, so its own step runs again and gives it a
+// run and a read.
+//
+// The fault it catches is an attester waiting passed for a read nothing can ask.
+func TestAPassedAttesterWithNoStoredRunJoinsAgain(t *testing.T) {
+	t.Parallel()
+	// E keeps the issue in the workflow once C is done.
+	f := newAttestationFixture(t,
+		planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"impl-a"}, state: record.TaskDone, place: stepPlace(1)},
+		planTask{id: "c", steps: []string{"tester"}, agents: []claim.Agent{"test-c"}, needs: []string{"a"}, state: record.TaskPassed, place: stepPlace(1)},
+		planTask{id: "e", steps: []string{"implementer"}, agents: []claim.Agent{"impl-e"}, needs: []string{"c"}, state: record.TaskWaiting})
+	if _, err := f.pool.Exec(t.Context(), `delete from step_starts where issue = $1 and task = 'c'`, f.issue.Key); err != nil {
+		t.Fatal(err)
+	}
+	before := tasksOf(t, f.pool, f.engine, f.issue.Key)["c"].JoinAttempt
+	applyInTx(t, f.pool, f.engine, func(ctx context.Context, tx pgx.Tx) error {
+		return f.engine.settleAttestations(ctx, tx, []string{f.issue.Key})
+	})
+	if c := tasksOf(t, f.pool, f.engine, f.issue.Key)["c"]; c.State == record.TaskPassed || c.State == record.TaskDone ||
+		c.Place != stepPlace(1) || c.Counts.Pass != 1 || c.JoinAttempt <= before {
+		t.Fatalf("C, an attester with no stored run, after a settle = %+v, want it joined again at its step, one pass counted", c)
+	}
+}
+
+// queuedRead is the ancestry read the engine queued for task id, and whether it queued one.
+func (f *attestationFixture) queuedRead(id string) (record.TaskBranch, bool) {
+	f.t.Helper()
+	for _, row := range issueOutboxOf(f.t, f.pool, f.issue.Key, string(record.OutboxKindTaskBranch)) {
+		payload, err := record.DecodeOutboxPayload(record.OutboxRow{ID: row.id, Kind: record.OutboxKindTaskBranch, Issue: f.issue.Key, Payload: row.payload})
+		if err != nil {
+			f.t.Fatal(err)
+		}
+		if read := payload.(record.TaskBranch); read.ReadAttestations && read.Task == id {
+			return read, true
+		}
+	}
+	return record.TaskBranch{}, false
+}
+
+// answerRead delivers the answer to read: its task's head holds found of the inputs it compared,
+// whose source heads are sources.
+func (f *attestationFixture) answerRead(read record.TaskBranch, head string, sources, found map[string]string) {
+	f.t.Helper()
+	task := tasksOf(f.t, f.pool, f.engine, f.issue.Key)[read.Task]
+	fact := intake.TaskJoined{Issue: f.issue.Key, Generation: read.Generation, Task: read.Task, Branch: task.BranchOf(f.issue.Key), Needs: task.Needs,
+		Attempt: read.Attempt, Head: head, Inputs: found, SourceHeads: sources,
+		ReadAttestations: true, AttestationPosition: read.AttestationPosition, AttestationEntry: read.AttestationEntry}
+	mustTake(f.t, "the ancestry read of "+read.Task, applyFactsRaw(f.t, f.pool, f.engine)("read-"+read.Task, fact))
+}
+
 // A step of the type implementation before the implementer passes with no commit. The root's
 // one task a, which needs none, walks `coder implementer` (a plan plan/validate.go accepts) under a
 // deployment that defines the coder as a role of the type implementation, on a run that selects
@@ -1056,5 +1715,197 @@ func TestAnImplementationTypeStepBeforeTheImplementerPassesWithNoCommit(t *testi
 	stepReports(t, pool, engine, root.Key, claim.RoleImplementer, "built", "impl-1")
 	if passed := taskOf(t, pool, engine, root.Key).PassedHead; passed != stepHead {
 		t.Fatalf("the implementer's pass recorded the passed head %q, want its commit %s", passed, stepHead)
+	}
+}
+
+// C tests and reviews A together, a joined step, and A's own pull request merged. A maintainer
+// requests changes on C's review: the failure names only merged work, so it is main's on the
+// joined path too. A is not returned, C neither waits for an attestation nor is joined again, and
+// C's reviewer is told once that the failure is main's.
+//
+// The faults it catches are a joined report of the rejection that skips merged A and then joins C
+// again at once, and no word to the reviewer that the failure is main's.
+func TestARejectedJoinedReviewOfMergedWorkIsTheFailureOfMain(t *testing.T) {
+	t.Parallel()
+	f := newAttestationFixture(t,
+		planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"impl-a"}, state: record.TaskPassed, place: stepPlace(1)},
+		planTask{id: "c", steps: []string{"tester", plan.JoinMark + "reviewer"}, agents: []claim.Agent{"test-c", "rev-c"}, needs: []string{"a"},
+			state: record.TaskRunning, place: stepPlace(1)})
+	merged := f.pulls["a"]
+	merged.State = record.PullRequestMerged
+	seedPR(t, f.pool, merged)
+	before := tasksOf(t, f.pool, f.engine, f.issue.Key)["c"]
+	pr := f.pulls["c"]
+	rejection := intake.PullRequestReview{Repo: pr.Repo, Number: pr.Number, State: "changes_requested",
+		CommitID: "head-c", HeadSHA: "head-c", Author: "maintainer", AuthorCanWrite: true, Body: "A fails."}
+	mustTake(t, "the joined rejection of merged work", applyFactsRaw(t, f.pool, f.engine)("rejection", rejection))
+	applyInTx(t, f.pool, f.engine, func(ctx context.Context, tx pgx.Tx) error {
+		return f.engine.settleAttestations(ctx, tx, []string{f.issue.Key})
+	})
+	tasks := tasksOf(t, f.pool, f.engine, f.issue.Key)
+	if a := tasks["a"]; a.State != record.TaskPassed || a.Counts.Pass != 0 {
+		t.Fatalf("A, whose own pull request merged, after the joined rejection = %+v, want it passed and not returned", a)
+	}
+	if c := tasks["c"]; c.StepWait == record.StepWaitAttestation || c.JoinAttempt != before.JoinAttempt || c.Counts.Pass != 0 {
+		t.Fatalf("C after the joined rejection of merged work = %+v, want no attestation wait and no join again", c)
+	}
+	told := 0
+	for _, message := range attestationMessages(t, f.pool, f.issue.Key) {
+		if message.Claim == agentClaim(t, f.issue.Key, "rev-c") && strings.Contains(message.Body, "failure is main's") {
+			told++
+		}
+	}
+	if told != 1 {
+		t.Fatalf("C's reviewer was told %d times that the failure is main's, want once: %+v", told, attestationMessages(t, f.pool, f.issue.Key))
+	}
+}
+
+// C implements, and its own reviewer reviews it. A maintainer requests changes on C's pull request.
+// While C's pull request is open, C goes back to its implementer. Once C's own pull request merged
+// into the issue's base, the failure names only merged work, so it is main's: C is not sent back,
+// and C's reviewer is told once that the failure is main's.
+//
+// The fault it catches is the review path asking whether a failure is main's only for a task that
+// implements nothing, so an implementing task's own review sends merged work back.
+func TestAnOwnReviewRejectionOfMergedWorkIsTheFailureOfMain(t *testing.T) {
+	t.Parallel()
+	for _, merged := range []bool{false, true} {
+		name := "its pull request open"
+		if merged {
+			name = "its pull request merged"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			f := newAttestationFixture(t,
+				planTask{id: "c", steps: []string{"implementer", "reviewer"}, agents: []claim.Agent{"impl-c", "rev-c"}, state: record.TaskRunning, place: stepPlace(2)})
+			pr := f.pulls["c"]
+			if merged {
+				pr.State = record.PullRequestMerged
+				seedPR(t, f.pool, pr)
+			}
+			// C's implementer passed at the pull request's head, so its reviewer's report has a recorded input.
+			seedRecord(t, f.pool, func(tx pgx.Tx) error {
+				return f.engine.store.SetPassedHead(t.Context(), tx, f.issue.Key, 1, "c", pr.HeadSHA)
+			})
+			deliverStart(t, f.pool, f.issue.Key, "c", claim.RoleReviewer)
+			rejection := intake.PullRequestReview{Repo: pr.Repo, Number: pr.Number, State: "changes_requested",
+				CommitID: pr.HeadSHA, HeadSHA: pr.HeadSHA, Author: "maintainer", AuthorCanWrite: true, Body: "C fails."}
+			mustTake(t, "the rejection of C's own review", applyFactsRaw(t, f.pool, f.engine)("rejection", rejection))
+			c := tasksOf(t, f.pool, f.engine, f.issue.Key)["c"]
+			returned := c.Place == stepPlace(1) || c.Counts.Pass > 0
+			told := 0
+			for _, message := range attestationMessages(t, f.pool, f.issue.Key) {
+				if message.Claim == agentClaim(t, f.issue.Key, "rev-c") && strings.Contains(message.Body, "failure is main's") {
+					told++
+				}
+			}
+			if !merged && (!returned || told != 0) {
+				t.Fatalf("C, its pull request open, after its own review's rejection = %+v, told %d times; want it returned, told nothing", c, told)
+			}
+			if merged && (returned || told != 1) {
+				t.Fatalf("C, its own pull request merged, after its own review's rejection = %+v, told %d times; want it not sent back, told once", c, told)
+			}
+			if merged {
+				report := f.complete("c", claim.RoleReviewer, "rev-c", "", "review-report")
+				if report.Refusal == nil || report.Refusal.Code != "FAILED_INPUTS_ON_MAIN" || !report.Unspent {
+					t.Fatalf("C's own reviewer's report of the failure of merged C = %+v (refusal %+v), want FAILED_INPUTS_ON_MAIN, unspent", report, report.Refusal)
+				}
+				applyInTx(t, f.pool, f.engine, func(ctx context.Context, tx pgx.Tx) error {
+					return f.engine.settleAttestations(ctx, tx, []string{f.issue.Key})
+				})
+				again := 0
+				for _, message := range attestationMessages(t, f.pool, f.issue.Key) {
+					if message.Claim == agentClaim(t, f.issue.Key, "rev-c") && strings.Contains(message.Body, "failure is main's") {
+						again++
+					}
+				}
+				if c := tasksOf(t, f.pool, f.engine, f.issue.Key)["c"]; again != 1 || c.Counts.Pass != 0 {
+					t.Fatalf("after the refused report and a settle, C = %+v, its reviewer told %d times; want C not sent back, told once", c, again)
+				}
+			}
+		})
+	}
+}
+
+// C is the task that merges, its issue links the pull request L, and C's own pull request merged. A
+// maintainer requests changes on L, through the review round that works the issue's links.
+//
+//   - C implements, its own pull request approved first by C's reviewer at its head or not decided
+//     at all: L is work that is not C's own, so C's merge says nothing of it. The rejection is
+//     applied, C goes back to its implementer to work L, and nobody is told of main.
+//   - C implements nothing, its own pull request approved, and reviews A, whose own pull request
+//     merged: C fails its inputs, never itself, and every input it fails is merged, so the failure
+//     is main's. A is not sent back, C does not wait for an attestation, and C's reviewer is told
+//     once, of L.
+//
+// The faults it catches are a linked rejection judged by C's own merged pull request, under which
+// unmerged L is called the failure of main, a linked rejection that skips the failure-of-main check
+// of a task that implements nothing, under which C waits for an attestation no return brings, and a
+// notice that names C's own approved pull request as the one rejected.
+func TestALinkedPullRequestsRejectionIsJudgedByWhatTheTaskFails(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name       string
+		implements bool
+		approved   bool
+	}{
+		{name: "a task that implements, its own pull request approved", implements: true, approved: true},
+		{name: "a task that implements, its own pull request not decided", implements: true},
+		{name: "a task that implements nothing, its own pull request approved", approved: true},
+	} {
+		implements := tc.implements
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var f *attestationFixture
+			if implements {
+				f = newAttestationFixture(t,
+					planTask{id: "c", steps: []string{"implementer", "reviewer"}, agents: []claim.Agent{"impl-c", "rev-c"}, state: record.TaskRunning, place: stepPlace(2)})
+			} else {
+				f = newAttestationFixture(t,
+					planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"impl-a"}, state: record.TaskPassed, place: stepPlace(1)},
+					planTask{id: "c", steps: []string{"reviewer"}, agents: []claim.Agent{"rev-c"}, needs: []string{"a"}, state: record.TaskRunning, place: stepPlace(1)})
+				merged := f.pulls["a"]
+				merged.State = record.PullRequestMerged
+				seedPR(t, f.pool, merged)
+			}
+			apply := applyFactsRaw(t, f.pool, f.engine)
+			linkDeploy(t, f.pool, apply, f.issue.Key, "", 2, "fix/deploy")
+			own := f.pulls["c"]
+			if implements {
+				seedRecord(t, f.pool, func(tx pgx.Tx) error {
+					return f.engine.store.SetPassedHead(t.Context(), tx, f.issue.Key, 1, "c", own.HeadSHA)
+				})
+			}
+			deliverStart(t, f.pool, f.issue.Key, "c", claim.RoleReviewer)
+			before := tasksOf(t, f.pool, f.engine, f.issue.Key)["c"]
+			if tc.approved {
+				mustTake(t, "the approval of C's own pull request", apply("approve-own", intake.PullRequestReview{Repo: own.Repo, Number: own.Number,
+					State: "approved", CommitID: own.HeadSHA, HeadSHA: own.HeadSHA, Author: "maintainer", AuthorCanWrite: true, Body: "C is right."}))
+			}
+			own.State = record.PullRequestMerged
+			seedPR(t, f.pool, own)
+			mustTake(t, "the request for changes on L", apply("reject-linked", intake.PullRequestReview{Repo: deployLink.Repo, Number: deployLink.Number,
+				State: "changes_requested", CommitID: "head-6990", HeadSHA: "head-6990", Author: "maintainer", AuthorCanWrite: true, Body: "L fails."}))
+			tasks := tasksOf(t, f.pool, f.engine, f.issue.Key)
+			told, namesL := 0, true
+			for _, message := range attestationMessages(t, f.pool, f.issue.Key) {
+				if message.Claim == agentClaim(t, f.issue.Key, "rev-c") && strings.Contains(message.Body, "failure is main's") {
+					told++
+					namesL = namesL && strings.Contains(message.Body, linkedPR) && !strings.Contains(message.Body, "task c's pull request")
+				}
+			}
+			if c := tasks["c"]; implements && (c.Place != stepPlace(1) || c.Counts.Pass <= before.Counts.Pass || told != 0) {
+				t.Fatalf("C, which implements, after the request for changes on L = %+v, told %d times; want it sent back to its implementer, told nothing", c, told)
+			}
+			if implements {
+				return
+			}
+			if a := tasks["a"]; a.State != record.TaskPassed || a.Counts.Pass != 0 {
+				t.Fatalf("A, whose own pull request merged, after the request for changes on L = %+v, want it passed and not returned", a)
+			}
+			if c := tasks["c"]; c.StepWait == record.StepWaitAttestation || told != 1 || !namesL {
+				t.Fatalf("C, which implements nothing, after the request for changes on L = %+v, told %d times, naming L %t; want no attestation wait, told once of L", c, told, namesL)
+			}
+		})
 	}
 }

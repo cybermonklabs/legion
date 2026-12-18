@@ -7,6 +7,8 @@ These packages of `packages/envoy` hold to [the rule above](a-test-in-a-package-
   `internal/dispatch/mergebot/mergebotstore`,
   `internal/dispatch/processes`, `internal/dispatch/redeliver`,
   `internal/dispatch/routes`, `internal/dispatch/sessionanswers`, `internal/dispatch/startup`,
+  `internal/dispatch/store/dpopreplay`, `internal/dispatch/store/peoplestore`,
+  `internal/dispatch/store/projectowners`,
   `internal/dispatch/textversions`;
 
 - `internal/cmdtest`, `internal/contracts`, `internal/integration`, `internal/pglisten`,
@@ -14,7 +16,7 @@ These packages of `packages/envoy` hold to [the rule above](a-test-in-a-package-
 
 - `natsversion`, `natsversion/cmd/natsfloor`.
 
-Those whose tests open a database (architecture, duty, events, files, mergebotstore, processes, redeliver, routes, sessionanswers, startup, textversions and pglisten) run 4 at once:
+Those whose tests open a database (architecture, duty, events, files, mergebotstore, processes, redeliver, routes, sessionanswers, startup, dpopreplay, peoplestore, projectowners, textversions and pglisten) run 4 at once:
 each `TestMain` calls `storetest.SetDefaultParallel` before `storetest.Main`, `storetest.MainEager`, `storetest.MainEagerBuilt`, `storetest.Run`, `storetest.RunEager` or `storetest.RunEagerBuilt`, and `storetest.DefaultParallel` says why it is 4.
 Each test has a database of its own (`storetest.Open`), a NATS account of its own (`testnats`, in redeliver), or nothing it shares.
 In textversions the first test to open a database is `TestTheFillWritesNothingUntilTheServerListens` (`hold_test.go`), which stays serial for its span of real time:

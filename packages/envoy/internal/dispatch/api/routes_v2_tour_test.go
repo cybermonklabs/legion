@@ -461,7 +461,7 @@ func TestV2RouteTour(t *testing.T) {
 
 // writtenTables is the tour database's fingerprint without the DPoP replay store: a step whose
 // credential is a broker-issued token presents a proof with every request, and the verifier spends
-// that proof by recording it, whatever the route then answers (store.NewDPoPProofs). That row is
+// that proof by recording it, whatever the route then answers (dpopreplay.NewDPoPProofs). That row is
 // the credential's, not the route's write, so a subtest that holds a refused request to writing
 // nothing leaves it out.
 func writtenTables(t *testing.T, tour *routeTour) map[string]string {

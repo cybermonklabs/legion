@@ -60,6 +60,7 @@ func searchTimingDescription() string {
 	meaning, keyword := (&server{}).searchBoundsAtACut()
 	return fmt.Sprintf(
 		"A regular search statement has a %d-second limit. At a cut the meaning statement has %s. "+
+			"A search at a cut of only comments, documents or both runs no meaning statement, and its keyword statement has the regular limit. "+
 			"Search scans check every %s whether the client disconnected. When a "+
 			"meaning statement times out, the server logs it and tries one keyword query while the request still "+
 			"waits. The fallback has up to %s, or %s at a cut. ",

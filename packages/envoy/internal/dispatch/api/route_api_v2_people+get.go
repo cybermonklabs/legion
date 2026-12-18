@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"net/http"
 
-	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 )
 
 var _ = declareRow(func(s *server) routeRow {
@@ -17,7 +17,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"A page beyond the end retains the exact total. Each item has email and nullable name. "+
 			"Name is null until a sign-in supplies a name claim. A stored name keeps at most %d Unicode code points "+
 			"after control characters and invisible format characters other than the zero-width joiner and non-joiner are removed. "+
-			"A later sign-in without a name keeps the stored name for the same account.", store.MaxPersonNameRunes),
+			"A later sign-in without a name keeps the stored name for the same account.", peoplestore.MaxPersonNameRunes),
 		Handler:  s.listPeopleV2,
 		Resource: "people", Kind: kindCollection,
 		Query:    peopleV2Query{},
