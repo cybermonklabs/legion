@@ -396,6 +396,28 @@ func TestAnImplementerHandoffOnAPullRequestClosedWithoutMergingLeavesTheIssueInI
 	}
 }
 
+// A pull request merged can change no more, so it holds no completion: the implementer's completion at
+// another head than the merged one is refused HANDOFF_NO_PULL_REQUEST with words that name the merged
+// head, records nothing, and leaves the issue in implementing, with no worker started.
+func TestAnImplementerHandoffAtAnotherHeadThanTheMergedOneLeavesTheIssueInImplementing(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	ctx := context.Background()
+	seedAt(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "U"}, phase.Implementing)
+	seedPR(t, pool, record.PullRequest{State: record.PullRequestMerged, Issue: "LEGION-208", Repo: "sjawhar/legion", Number: 42, Branch: "legion/LEGION-208", HeadSHA: "merged-0", Failing: []string{}})
+	engine := testEngine(config.DesignGateRootIssues, nil)
+	result, err := intake.ApplyFact(ctx, countedFixturePool(pool), "api", "implement-0", intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: wakeTokenOf(t, "LEGION-208", claim.RoleImplementer), Commit: "handoff-0", HandoffRecord: "implement-record-0", HandoffVersion: 1}, completion(pool, engine, "implement-0"), engine, admissionStub{})
+	if err != nil {
+		t.Fatalf("ApplyFact handoff: %v", err)
+	}
+	if result.Refusal == nil || result.Refusal.Status != 409 || result.Refusal.Code != "HANDOFF_NO_PULL_REQUEST" ||
+		!strings.Contains(result.Refusal.Message, "is merged at head merged-0, not at this completion's commit handoff-0") {
+		t.Fatalf("handoff answered %+v, want 409 HANDOFF_NO_PULL_REQUEST naming the merged head merged-0", result.Refusal)
+	}
+	assertPhase(t, pool, phase.Implementing)
+	assertOutboxKinds(t, pool, []string{})
+}
+
 // A pull request merged while its issue is in implementing tells the architect (pr-merged), and
 // the workflow runs on: the implementer's completion that follows moves the issue to testing on
 // the merged record, where holding it for an open pull request would stall it on a branch whose

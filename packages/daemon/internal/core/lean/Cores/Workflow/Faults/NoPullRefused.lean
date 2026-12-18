@@ -11,7 +11,7 @@ without merging is refused. The Go of #10082 took the refusal in patch (a), and 
 
 - `todayAttestationOf` is that copy's rule 14c, verbatim but for the names of its site (i) clause and its words. It
   refuses HANDOFF_NO_PULL_REQUEST at `noPullCase`, where the state holds no pull request, so it breaks
-  `HeldCompletion.ClosedRefusalRule` (`refutes_attestation`).
+  `HeldCompletion.SettledRefusalRule` (`refutes_attestation`).
 - `todayStep` is `Workflow.step` except at `noPullCase` and the implementer's completion at `h2`, where it answers as
   c777f042's `step` did: that one refusal, with nothing recorded. The completion is valid and still there, so it
   breaks `HeldCompletion.HeldRule` (`refutes_held`) and clause 16 of `valid_report_advances` (`refutes_report`): both
@@ -91,16 +91,16 @@ def todayStep (s : State) (e : Event) : State × List Effect :=
 theorem today_at : todayStep noPullCase (NewReport 200 implementer) = todayOut := by
   simp only [todayStep, and_self, ↓reduceIte]
 
-/-- The facts the refutations read: the completion is valid and still on a plan that does not attest, its task's pull
-request lets no implementation move and is neither open nor closed; today's answer leaves the rows as they were, which
-are not the rows the completion's taking writes; today's rule 14c refuses it HANDOFF_NO_PULL_REQUEST, and today's
+/-- The facts the refutations read: the completion is valid and still on a plan that does not attest, no pull request
+applies it and its pull request is neither open nor settled against it; today's answer leaves the rows as they were,
+which are not the rows the completion's taking writes; today's rule 14c refuses it HANDOFF_NO_PULL_REQUEST, and today's
 answer is the refusal that code and words make. -/
 theorem facts :
     Valid noPullCase implementer ∧ Case.stands noPullCase implementer = Implementing ∧
-      letsImplementationMove noPullCase.pullRequest = false ∧ noPullCase.pullRequest.state ≠ PullRequestOpen ∧
+      appliesImplementation noPullCase.pullRequest = false ∧ noPullCase.pullRequest.state ≠ PullRequestOpen ∧
       noPullCase.attests = false ∧ Still noPullCase 200 implementer ∧
       todayOut.1.rows ≠ takenRows noPullCase 200 implementer ∧
-      noPullCase.pullRequest.state ≠ PullRequestClosed ∧
+      ¬ AttestRules.Settled noPullCase.pullRequest implementer ∧
       todayAttestationOf noPullCase (Case.task noPullCase implementer) (Case.row noPullCase implementer)
           (Case.entry noPullCase implementer) implementer (Case.current noPullCase implementer)
           (Case.late noPullCase implementer) =
@@ -108,8 +108,8 @@ theorem facts :
       Case.current noPullCase implementer = true := by
   decide +kernel
 
-/-- Today's rule 14c refuses a completion whose pull request is not closed. -/
-theorem refutes_attestation : ¬ ClosedRefusalRule todayAttestationOf := by
+/-- Today's rule 14c refuses a completion whose pull request is not settled against it. -/
+theorem refutes_attestation : ¬ SettledRefusalRule todayAttestationOf := by
   intro h
   obtain ⟨-, -, -, -, -, -, -, hnc, hcode, -⟩ := facts
   have := (h noPullCase (Case.task noPullCase implementer) (Case.row noPullCase implementer)

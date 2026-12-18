@@ -251,17 +251,19 @@ func ownOnMainFailure(t Task, row Row, r Report) bool {
 	return onMain(t) && returnsTask(t, row, r)
 }
 
-// implementsOnClosedPullRequest says whether the current report is the completion of t's
-// implementation while t's own pull request, as the state holds it, is closed without merging
-// (PullRequestClosed: a merged pull request's state is merged). Such a completion is refused, with
-// its reason, and the issue stays in implementing (LEGION's ruling of 2026-12-18 09:36Z on its
-// progress decision of 2026-12-17 23:07Z, INFRA-3570; the completion route refuses it as
-// HANDOFF_NO_PULL_REQUEST too). A completion with no pull request known yet, or one merged into
-// another issue's branch, is not refused: it is taken and held, as on main, where the implementer's
-// row records it, t stays in implementing, and the pull request event that brings a pull request to
-// the commit it reports moves t on (report, pullRequestEvent).
-func implementsOnClosedPullRequest(s State, t Task) bool {
-	return standing(t) == Implementing && s.PullRequest.State == PullRequestClosed
+// implementsOnSettledPullRequest says whether the current report r is the completion of t's
+// implementation while t's own pull request, as the state holds it, can change no more and does not
+// hold r's commit: it is closed without merging (PullRequestClosed), or merged, into any branch, at
+// another head than r.Commit. Such a completion is refused, with its reason, and the issue stays in
+// implementing (LEGION's rulings of 2026-12-18 09:36Z and 15:40Z on its progress decision of
+// 2026-12-17 23:07Z, INFRA-3570). A completion is held only while its pull request can still change:
+// with no pull request known yet, the implementer's row records it, t stays in implementing, and the
+// pull request event that brings a pull request to the commit it reports moves t on (report,
+// pullRequestEvent). A completion at a merged pull request's head applies (appliesImplementation).
+func implementsOnSettledPullRequest(s State, t Task, r Report) bool {
+	pr := s.PullRequest
+	return standing(t) == Implementing &&
+		(pr.State == PullRequestClosed || pr.State == PullRequestMerged && pr.Head != r.Commit)
 }
 
 // implementationInputs is each task that implements whose work t reads: t's needs, through each
@@ -575,13 +577,13 @@ func lastRunOfRole(runs []Run, task, role string) (Run, bool) {
 // taking keeps, and the code and words of its refusal, "" where none. Before every other clause, a
 // current report that would send back a task whose own pull request merged to main is refused
 // (ownOnMainFailure), and so is a current completion of an implementation whose own pull request is
-// closed without merging (implementsOnClosedPullRequest).
+// closed without merging, or merged at another head (implementsOnSettledPullRequest).
 func attestationOf(s State, t Task, row Row, entry Run, r Report, current, late bool) ([]Attestation, string, string) {
 	if current && ownOnMainFailure(t, row, r) {
 		return nil, "FAILED_INPUTS_ON_MAIN", ownOnMainWords(t.ID)
 	}
-	if current && implementsOnClosedPullRequest(s, t) {
-		return nil, "HANDOFF_NO_PULL_REQUEST", closedPullRequestWords(t.ID, s.PullRequest)
+	if current && implementsOnSettledPullRequest(s, t, r) {
+		return nil, "HANDOFF_NO_PULL_REQUEST", settledPullRequestWords(t.ID, r.Commit, s.PullRequest)
 	}
 	if !current || !s.Attests || !isStepPlace(t, t.At) {
 		if len(r.FailedTasks) > 0 {

@@ -190,17 +190,25 @@ func heldSequences() []sequence {
 			},
 		},
 		{
-			// LEGION 2026-12-18 09:36Z (INFRA-3570): only a pull request closed without merging refuses the
-			// completion; one merged into another issue's branch holds it, as no pull request does.
-			name:    "the implementer's completion on a pull request merged into another issue's branch is recorded and moves nothing",
-			control: "MergedIntoIssueBase is not read, so a merge into another issue's branch moves the implementation on; or the completion is refused",
+			// LEGION 2026-12-18 15:40Z (INFRA-3570): a pull request merged, into any branch, holds no
+			// completion; at its merged head the completion applies.
+			name:    "the implementer's completion at the head of a pull request merged into another issue's branch moves on to testing",
+			control: "a merge into another issue's branch holds the completion forever; or the completion is refused",
 			start:   atPullRequest(heldAt("h2"), stacked),
 			steps: []step{
 				{NewReport(200, implementerReport()), with(atPullRequest(heldAt("h2"), stacked), func(s *State) {
 					s.Applied = []Applied{{Key: "implementer", Report: implBody}}
 					s.Rows = append(s.Rows, implementerRow(200))
 					s.MovedAt = 200
-				}), nil},
+					s.Tasks[0].At = 3
+					s.Runs = append(s.Runs, run(3, Tester, cTester, 1))
+					s.Owed = []Owed{{Effect: 1, Claim: cTester, Task: "a", Place: 3, Role: Tester, Entry: 1}}
+					s.LastEffect = 4
+				}), []Effect{{ID: 1, Kind: EffectOweTask, Owe: Owe{Claim: cTester, Role: Tester, Task: "a", Place: 3, Phase: Testing, Entry: 1,
+					Report: Handoff{Word: "implement", Version: 1, Role: Implementer, Session: "s-impl", Head: "h2", Summary: "implemented", Body: implBody}}},
+					openStep(2, "LEG-7/a/3/tester/1", 1), finished(3, "a", 2, Implementer, Implementing, "implemented", ""),
+					stepEnd(4, StepRecord{Task: "a", Place: 2, Role: Implementer, Claim: cImplementer, Entry: 1, Result: ResultPassed,
+						Record: "rec-impl", Commit: "h2"})}},
 			},
 		},
 	}

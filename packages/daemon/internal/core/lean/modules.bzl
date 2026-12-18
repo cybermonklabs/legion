@@ -503,6 +503,7 @@ MODULES = {
         "Cores.Workflow.Faults.MergedGateUnloaded",
         "Cores.Workflow.Faults.MergedGateWaits",
         "Cores.Workflow.Faults.MergedHeadProves",
+        "Cores.Workflow.Faults.MergedHeld",
         "Cores.Workflow.Faults.MergedRejection",
         "Cores.Workflow.Faults.MergedReturns",
         "Cores.Workflow.Faults.MergedSentBack",
@@ -783,6 +784,9 @@ MODULES = {
     "Cores.Workflow.Faults.MergedHeadProves": [
         "Cores.Workflow.OwnHeadRead",
         "Cores.Workflow.Witnesses.OwnHeadRead",
+    ],
+    "Cores.Workflow.Faults.MergedHeld": [
+        "Cores.Workflow.HeldCompletion",
     ],
     "Cores.Workflow.Faults.MergedRejection": [
         "Cores.Workflow.MergedRejectionRules",

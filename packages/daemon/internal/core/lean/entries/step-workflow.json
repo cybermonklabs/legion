@@ -5395,14 +5395,19 @@
       "test": "TestLean_HeldCompletion_held_rule"
     },
     {
+      "name": "Workflow.HeldCompletion.merged_head_passing",
+      "module": "Cores.Workflow.HeldCompletion",
+      "test": "TestLean_HeldCompletion_merged_head_passing"
+    },
+    {
       "name": "Workflow.HeldCompletion.applies_at_own_head",
       "module": "Cores.Workflow.HeldCompletion",
       "test": "TestLean_HeldCompletion_applies_at_own_head"
     },
     {
-      "name": "Workflow.HeldCompletion.closed_refused_rule",
+      "name": "Workflow.HeldCompletion.settled_refused_rule",
       "module": "Cores.Workflow.HeldCompletion",
-      "test": "TestLean_HeldCompletion_closed_refused_rule"
+      "test": "TestLean_HeldCompletion_settled_refused_rule"
     },
     {
       "name": "Workflow.HeldCompletion.Cases.held_then_applied",
@@ -5420,6 +5425,16 @@
       "test": "TestLean_HeldCompletion_Cases_closed_refused"
     },
     {
+      "name": "Workflow.HeldCompletion.Cases.merged_own_head_applies",
+      "module": "Cores.Workflow.HeldCompletion",
+      "test": "TestLean_HeldCompletion_Cases_merged_own_head_applies"
+    },
+    {
+      "name": "Workflow.HeldCompletion.Cases.merged_other_head_refused",
+      "module": "Cores.Workflow.HeldCompletion",
+      "test": "TestLean_HeldCompletion_Cases_merged_other_head_refused"
+    },
+    {
       "name": "Workflow.Faults.NoPullRefused.facts",
       "module": "Cores.Workflow.Faults.NoPullRefused",
       "test": "TestLean_Faults_NoPullRefused_facts"
@@ -5428,6 +5443,16 @@
       "name": "Workflow.Faults.NoPullRefused.controls",
       "module": "Cores.Workflow.Faults.NoPullRefused",
       "test": "TestLean_Faults_NoPullRefused_controls"
+    },
+    {
+      "name": "Workflow.Faults.MergedHeld.facts",
+      "module": "Cores.Workflow.Faults.MergedHeld",
+      "test": "TestLean_Faults_MergedHeld_facts"
+    },
+    {
+      "name": "Workflow.Faults.MergedHeld.controls",
+      "module": "Cores.Workflow.Faults.MergedHeld",
+      "test": "TestLean_Faults_MergedHeld_controls"
     },
     {
       "name": "Workflow.Faults.MergedReturns.facts",
@@ -7184,6 +7209,36 @@
       "test": "TestLean_Faults_NoPullRefused_refutes_attestation",
       "valid": "Workflow.Faults.NoPullRefused.controls",
       "valid_test": "TestLean_Faults_NoPullRefused_controls"
+    },
+    {
+      "id": "merged-other-head-held-settled",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.MergedHeld",
+      "refutes": "Workflow.HeldCompletion.settled_refused_rule",
+      "witness": "Workflow.Faults.MergedHeld.refutes_settled",
+      "test": "TestLean_Faults_MergedHeld_refutes_settled",
+      "valid": "Workflow.Faults.MergedHeld.controls",
+      "valid_test": "TestLean_Faults_MergedHeld_controls"
+    },
+    {
+      "id": "merged-other-head-held-report",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.MergedHeld",
+      "refutes": "Workflow.valid_report_advances",
+      "witness": "Workflow.Faults.MergedHeld.refutes_report",
+      "test": "TestLean_Faults_MergedHeld_refutes_report",
+      "valid": "Workflow.Faults.MergedHeld.controls",
+      "valid_test": "TestLean_Faults_MergedHeld_controls"
+    },
+    {
+      "id": "merged-other-head-held-attestation",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.MergedHeld",
+      "refutes": "Workflow.HeldCompletion.attestationOf_rule",
+      "witness": "Workflow.Faults.MergedHeld.refutes_attestation",
+      "test": "TestLean_Faults_MergedHeld_refutes_attestation",
+      "valid": "Workflow.Faults.MergedHeld.controls",
+      "valid_test": "TestLean_Faults_MergedHeld_controls"
     },
     {
       "id": "merged-input-rejection-returns",

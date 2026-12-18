@@ -2952,6 +2952,12 @@ func stepCases() []stepCase {
 	closedPull := caseAt(2, false)
 	closedPull.PullRequest = workflow.PullRequest{State: workflow.PullRequestClosed, Repo: genRepo, Number: 42}
 	implemented := caseReport("implementer", workflow.Implementer, 1, "", "implemented", caseImplBody)
+	mergedOther := caseAt(2, false)
+	mergedOther.PullRequest = workflow.PullRequest{State: workflow.PullRequestMerged, Head: "h7", Repo: genRepo, Number: 42,
+		MergedIntoIssueBase: true}
+	mergedInto := caseAt(2, false)
+	mergedInto.PullRequest = workflow.PullRequest{State: workflow.PullRequestMerged, Head: "h2", Repo: genRepo, Number: 42,
+		MergedIntoIssueBase: true}
 
 	testingOpen := caseAt(3, false)
 	testingOpen.OpenChildren = []workflow.OpenChild{{Key: "LEG-8", Status: "todo"}}
@@ -3223,6 +3229,38 @@ func stepCases() []stepCase {
 			},
 		},
 		{
+			// LEGION 2026-12-18 15:40Z, the copy's HeldCompletion.Cases.merged_other_head_refused: a pull request merged
+			// into another issue's branch at h7 holds no completion at h2; it is refused with words naming h7.
+			name:   "merged_other_head_refused",
+			start:  mergedOther,
+			events: []workflow.Event{workflow.NewReport(200, implemented)},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				wantKinds(t, "the completion at another head than the merged one", effects[0], workflow.EffectRefuse)
+				want := mergedOther
+				want.LastEffect = 1
+				words := "pull request " + genRepo + "#42 of task a is merged at head h7, not at this completion's commit h2, so this completion cannot move the task; nothing was recorded. " +
+					"If h7 holds your work, complete again with a report whose head is h7; otherwise your architect decides this issue's phase."
+				if r := effects[0][0].Refuse; r.Status != 409 || r.Code != "HANDOFF_NO_PULL_REQUEST" || r.Words != words || !reflect.DeepEqual(states[0], want) {
+					t.Fatalf("the completion was answered %+v and left %+v; want 409 HANDOFF_NO_PULL_REQUEST %q and the state as it was but for LastEffect 1",
+						r, states[0], words)
+				}
+			},
+		},
+		{
+			// LEGION 2026-12-18 15:40Z, the copy's HeldCompletion.Cases.merged_own_head_applies: at the merged head the
+			// completion applies, whichever branch the pull request merged into.
+			name:   "merged_into_issue_branch_applies",
+			start:  mergedInto,
+			events: []workflow.Event{workflow.NewReport(200, implemented)},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				wantKinds(t, "the completion at the merged head", effects[0], workflow.EffectOweTask, workflow.EffectOpen,
+					workflow.EffectNotice, workflow.EffectEndStep)
+				if states[0].Tasks[0].At != 3 {
+					t.Fatalf("the completion at the merged head left a at %d, want 3", states[0].Tasks[0].At)
+				}
+			},
+		},
+		{
 			name:   "tree_open_child_holds_start",
 			start:  testingOpen,
 			events: []workflow.Event{workflow.NewReport(200, testerFail)},
@@ -3273,6 +3311,21 @@ func stepCases() []stepCase {
 			events: []workflow.Event{workflow.NewSettle(100)},
 			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
 				wantKinds(t, "the settle of a merged head whose read lacks an input", effects[0])
+				if c := states[0].Tasks[1]; c.State != workflow.TaskPassed || c.Pass != 0 {
+					t.Fatalf("the settle left c %s at Pass %d; want it passed, not returned", c.State, c.Pass)
+				}
+			},
+		},
+		{
+			// LEGION 2026-12-18 00:51Z and 03:00Z, the copy's onMain: the same as merged_outside_stands, but c's own pull
+			// request is open and a person put its passed head on main by another route (PassedHeadOnMain). c's work
+			// is on main, so it stands: neither done nor returned. The comparison sees the field only where the codec
+			// writes it: with a false placeholder the copy returns c while Go keeps it.
+			name:   "on_main_outside_pull_request_stands",
+			start:  onMainOutsideHead(),
+			events: []workflow.Event{workflow.NewSettle(100)},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				wantKinds(t, "the settle of a head on main by another route whose read lacks an input", effects[0])
 				if c := states[0].Tasks[1]; c.State != workflow.TaskPassed || c.Pass != 0 {
 					t.Fatalf("the settle left c %s at Pass %d; want it passed, not returned", c.State, c.Pass)
 				}
@@ -3417,6 +3470,14 @@ func lackingReadHead(pull string) workflow.State {
 	s := mergedUnreadHead()
 	s.Tasks[1].JoinedInputs = []workflow.Input{{Key: "head:c", Head: "head-c"}}
 	s.Tasks[1].PullState = pull
+	return s
+}
+
+// onMainOutsideHead: lackingReadHead with c's pull request open and c's passed head on main by another
+// route (PassedHeadOnMain), the case R7 calls "a person merged it outside Legion's merge".
+func onMainOutsideHead() workflow.State {
+	s := lackingReadHead(workflow.PullRequestOpen)
+	s.Tasks[1].PassedHeadOnMain = true
 	return s
 }
 

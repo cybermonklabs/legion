@@ -248,7 +248,7 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 		switch {
 		case r.GitHubUnread && pr.State == PullRequestOpen && pr.Head != r.Commit:
 			st.tellPullRequestAtAnotherHead(t, r.Commit, pr)
-		case letsImplementationMove(pr):
+		case appliesImplementation(pr):
 			st.moveOn(ti, carried, ended, worked)
 		}
 	case Testing, StepPhase:

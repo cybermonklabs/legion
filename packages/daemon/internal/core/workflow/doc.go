@@ -519,11 +519,11 @@
 //     row that requested changes), whether or not Attests and whatever inputs it names: no step
 //     changes a task whose work is on main except to close it (LEGION 2026-12-17 22:52Z, read as one
 //     fact at 2026-12-18 00:51Z); and HANDOFF_NO_PULL_REQUEST where T stands at implementing and its
-//     own pull request is closed without merging (PullRequest's State closed), with that reason, the
-//     issue staying in implementing, as the completion route refuses it before the fact (LEGION
-//     2026-12-18 09:36Z). A completion with no pull request known yet, or one merged into another
-//     issue's branch, is taken and held (rule 17) until a pull request at the commit it reports moves
-//     T on.
+//     own pull request can change no more and does not hold r.Commit: closed without merging, or
+//     merged, into any branch, at another Head; the words give the reason and name the merged head,
+//     and the issue stays in implementing, as the completion route refuses it before the fact (LEGION
+//     2026-12-18 09:36Z and 15:40Z). A completion with no pull request known yet is taken and held
+//     (rule 17) until a pull request at the commit it reports moves T on.
 //     Then the inputs r attests, where current, Attests and T is at a step place; otherwise none, and
 //     r.FailedTasks named refuses 409 FAILED_TASKS_UNEXPECTED. fails says r fails them: its Verdict
 //     is fail, or r.Role is the reviewer and it named failed tasks or its row requested changes.
@@ -569,9 +569,10 @@
 //     Record; nothing moves. Otherwise, current, by phase(T):
 //     planning and retro move on, the retro's Rating written (rate_retro) where r rates the plan;
 //     implementing moves on where PullRequest lets an implementation move (open, or merged other
-//     than into another issue's branch; any other was refused at 14c), but where GitHubUnread and it
-//     is open at another head than r.Commit, T is held: notice (pull-request-missing) to Owner, and a
-//     pull request event moves it on;
+//     than into another issue's branch) or is merged into another issue's branch (a merged one at
+//     another head than r.Commit was refused at 14c), but where GitHubUnread and it is open at
+//     another head than r.Commit, T is held: notice (pull-request-missing) to Owner, and a pull
+//     request event moves it on;
 //     testing and step move on at pass and return at fail;
 //     reviewing settles the round (below);
 //     any other phase moves nothing.
@@ -720,7 +721,7 @@
 // 2026-12-17 22:52Z), and row, the implementer's row at rolePlace(T, implementer), holds a
 // completion (a Commit or a Record): at p's Head equal to row's Commit, T moves on as a report's
 // move does, carrying row's report under the implement word, telling Owner phase-finished and
-// ending row's run, where the tree does not linger and PullRequest lets an implementation move, and
+// ending row's run, where the tree does not linger and PullRequest lets an implementation move or is merged, and
 // MovedAt is t; at another head, where p.Tells and PullRequest is open, notice
 // (pull-request-missing) to Owner. Anything else changes nothing more.
 //
