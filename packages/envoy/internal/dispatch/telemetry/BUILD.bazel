@@ -28,7 +28,6 @@ CONTAINERS = [
     "TestADispatchRowOfNoProjectCarriesItsOwnerAndParties",
     "TestALaterBootsSnapshotOutranksAnEarlierOneAtTheSameEventID",
     "TestAPrivateProjectsRowsReachNoViewLegionReaderReads",
-    "TestLegionReaderReadsNoGitHubOrCIRowOfAPrivateProjectsRepository",
     "TestLegionReaderReadsNoLaneRowOfAProjectNotMarkedPublic",
     "TestOneRecord",
     "TestTheBusWriterReachesEveryTypedTableThroughBusIn",
@@ -58,7 +57,6 @@ go_test(
     embed = [":telemetry"],
     deps = [
         "//packages/envoy/internal/clock",
-        "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/outbox",
         "//packages/envoy/internal/dispatch/telemetry/telemetrytest",

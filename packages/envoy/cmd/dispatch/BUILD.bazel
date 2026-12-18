@@ -46,12 +46,13 @@ MERGE_BOT_RUNTIME = [
     "TestMergeBotStagingRuntimeRecoveryOnTheNextPoll",
 ]
 
-# The boot test of the event store (event_store_boot_test.go): Dispatch on the store's ClickHouse,
-# NATS server and reader and on a Postgres, each in a container of the test's own. It needs Docker,
-# so event_store_containers_test runs it.
+# The event store's tests in this package (event_store_boot_test.go, event_store_repositories_test.go):
+# Dispatch, or its Postgres, on the store's ClickHouse, NATS server and reader, each in a container
+# of the test's own. They need Docker, so event_store_containers_test runs them.
 # keep
 EVENT_STORE = [
     "TestDispatchAppliesTheEventStoreAtBoot",
+    "TestLegionReaderReadsNoGitHubOrCIRowOfAPrivateProjectsRepository",
 ]
 
 # The stamped builds of envoy-dispatch that the tests of dispatch_test and of the targets that take
