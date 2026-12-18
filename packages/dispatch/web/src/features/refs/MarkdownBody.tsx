@@ -40,7 +40,7 @@ function markFirstTextBlock(root: HTMLElement, marker: string): void {
 
 /** Tags `built`, a piece of a paint not yet on the page, and every text holder in it with the
  *  body's identifier (`INBOX_OPEN_PAINTED_HOLDERS`), so each holder's first paint is timed. */
-function tagHolders(built: Node, identifier: string | undefined): void {
+export function tagHolders(built: Node, identifier: string | undefined): void {
   if (identifier === undefined || !(built instanceof Element)) return;
   if (built.matches(INBOX_OPEN_PAINTED_HOLDERS)) built.setAttribute("elementtiming", identifier);
   for (const holder of built.querySelectorAll(INBOX_OPEN_PAINTED_HOLDERS)) {

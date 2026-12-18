@@ -25,6 +25,7 @@ import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api } from "../../api/client";
 import { useEventFeed } from "../../api/event-feed";
 import { eventRefreshTargets } from "../../api/event-refresh";
+import { type EventsHandlers, liveSocketFor } from "../../api/live-socket";
 import { inboxThreadsQuery, issueQuery, myAsksKey } from "../../api/queries";
 import { refreshQueries } from "../../api/query-refresh";
 import type {
@@ -48,6 +49,7 @@ import type {
   Version,
 } from "../../api/types";
 import { beginNamedPress, identifyBrowserUser, startBrowserVisit } from "../../lib/browser-timings";
+import { INBOX_OPEN_PAINTED_HOLDERS, inboxOpenPrefix } from "../../lib/inbox-open-end";
 import { INBOX_OPEN_NAMING_ATTRIBUTE, PRESS_LIMIT_MS } from "../../lib/timing-contract";
 import { CHANGED_BLOCK_CLASS, type ChangeBaseline, changeMarksAgainst } from "../doc/change-marks";
 import type { CreateEditor, EditorHandle } from "../doc/editor";
@@ -3918,6 +3920,37 @@ test("a decision settlement marked invalid draws its reason and no card, though 
   }
 });
 
+// The watcher ends an open only on a paint of each body in view, so the malformed block's own
+// content, which its early form draws in a body of its own, builds every text holder tagged.
+test("a malformed decision's early form builds each text holder of its block's content tagged as its open's result", async () => {
+  const ask = decisionAsk();
+  const readiness = spyOn(api, "blockReadiness").mockResolvedValue(
+    readinessOf({ state: "writable" }, { invalid: "The question is longer than a decision holds." })
+  );
+  const asks = mockAskReads([ask]);
+  getArtifact.mockImplementation(() => new Promise(() => {}));
+  const { view } = renderPane({ ask });
+  const prefix = inboxOpenPrefix("0", ask.id);
+  try {
+    const early = await earlyDecision(view.container);
+    await waitFor(() => expect(early).toHaveTextContent("Release it"));
+    const content = early.querySelector<HTMLElement>(".dispatch-markdown[data-inbox-open-body]");
+    if (content === null) throw new Error("the early form drew no block content");
+    const holders = [...content.querySelectorAll(INBOX_OPEN_PAINTED_HOLDERS)];
+    expect(holders.map((holder) => holder.textContent)).toContain("Ship behind a flag?");
+    for (const holder of holders) {
+      expect(holder.getAttribute("elementtiming") ?? "").toStartWith(prefix);
+    }
+    for (const body of early.querySelectorAll("[data-inbox-open-body]")) {
+      expect(body.querySelector(`[elementtiming^="${prefix}"]`)).not.toBeNull();
+    }
+  } finally {
+    view.unmount();
+    readiness.mockRestore();
+    asks.mockRestore();
+  }
+});
+
 test("a decision whose readiness read fails draws no early form and opens its document as the column always did", async () => {
   const ask = decisionAsk();
   const { runtime, view } = renderPane({ ask, seed: (client) => seedDocument(client, document()) });
@@ -4008,6 +4041,85 @@ test("placement moves the early footer under its block: one card, the same answe
     expect(view.container.querySelectorAll("[data-ask-card]")).toHaveLength(1);
   } finally {
     view.unmount();
+    readiness.mockRestore();
+    asks.mockRestore();
+  }
+});
+
+// happy-dom lays nothing out, so the column is laid out here: its box 300 px tall at the top of
+// the window; the early form's question at the top of its content and its footer 60 px down, with
+// the answer box 140 px into the footer; and, once placed, the block's question 500 px down the
+// content with its footer 120 px under it, each moved by the column's scroll. A reader who has
+// scrolled the early question out of view reads the footer, whose answer box they type in, and
+// placement keeps that box where it stood, not the question they left.
+test("a reader who scrolled the early question out of view and typed in the answer box keeps the box where it stood through placement", async () => {
+  const ask = decisionAsk();
+  const readiness = spyOn(api, "blockReadiness").mockResolvedValue(
+    readinessOf({ state: "writable" })
+  );
+  const asks = mockAskReads([ask]);
+  const real = Element.prototype.getBoundingClientRect;
+  const rect = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
+    this: Element
+  ) {
+    const scroller = globalThis.document.querySelector<HTMLElement>(
+      '[data-testid="inbox-pane-scroller"]'
+    );
+    const scrolled = scroller?.scrollTop ?? 0;
+    const footerTop = (inFooter: Element) =>
+      (inFooter.closest("[data-dispatch-ask-block]") === null ? 60 : 620) - scrolled;
+    if (this === scroller) return new DOMRect(0, 0, 400, 300);
+    if (this.matches("[data-inbox-pane-early] [data-ask-question]")) {
+      return new DOMRect(0, -scrolled, 400, 40);
+    }
+    if (this.matches("[data-dispatch-ask-block] > [data-proof-block-content] > :first-child")) {
+      return new DOMRect(0, 500 - scrolled, 400, 40);
+    }
+    if (this.matches("[data-inbox-decision-footer]"))
+      return new DOMRect(0, footerTop(this), 400, 300);
+    if (this.matches("[data-inbox-decision-footer] textarea")) {
+      return new DOMRect(0, footerTop(this) + 140, 400, 60);
+    }
+    return real.call(this);
+  });
+  // The fake editor fills no content hole, so the block's question is drawn into it here, as the
+  // editor draws it.
+  const drawWithQuestion: (inner: CreateEditor) => CreateEditor =
+    (inner) => async (root, options) => {
+      const handle = await drawLiveAskBlock(SHIP_IT_BLOCK)(inner)(root, options);
+      const question = globalThis.document.createElement("p");
+      question.textContent = "Ship behind a flag?";
+      root
+        .querySelector("[data-dispatch-ask-block] > [data-proof-block-content]")
+        ?.append(question);
+      return handle;
+    };
+  const { runtime, view } = renderPane({
+    ask,
+    createEditor: drawWithQuestion,
+    seed: (client) => seedDocument(client, document()),
+  });
+  try {
+    const early = await earlyDecision(view.container);
+    const box = await within(early).findByRole<HTMLTextAreaElement>("textbox", ANSWER_BOX);
+    const scroller = screen.getByTestId("inbox-pane-scroller");
+    const user = userEvent.setup();
+    await user.click(box);
+    act(() => {
+      scroller.scrollTop = 100;
+    });
+    await user.paste("Ship it after the fix");
+    const before = box.getBoundingClientRect().top;
+    expect(before).toBe(100);
+    await placeDecision({ runtime, view }, ask.id);
+    expect(view.container.querySelector("[data-inbox-pane-early]")).toBeNull();
+    expect(screen.getByRole("textbox", ANSWER_BOX)).toBe(box);
+    expect(Math.abs(box.getBoundingClientRect().top - before)).toBeLessThanOrEqual(1);
+    expect(box.value).toBe("Ship it after the fix");
+    expect(globalThis.document.activeElement).toBe(box);
+  } finally {
+    view.unmount();
+    rect.mockRestore();
     readiness.mockRestore();
     asks.mockRestore();
   }
@@ -5329,13 +5441,9 @@ test("a decision whose document is retired after its live editor drew the block 
   }
 });
 
-/** Marks stale in `client` what the page's feed marks for its event `type` on CORE-1. */
-async function feedEvent(
-  client: QueryClient,
-  type: DispatchEvent["type"],
-  payload: Record<string, unknown>
-): Promise<void> {
-  const incoming = {
+/** The page feed's event `type` on CORE-1, with `payload`. */
+function coreEvent(type: DispatchEvent["type"], payload: Record<string, unknown>): DispatchEvent {
+  return {
     actor: { id: "planner", kind: "session" },
     created_at: "2026-10-26T00:00:00Z",
     id: 12,
@@ -5346,7 +5454,17 @@ async function feedEvent(
     seq: 4,
     type,
   } as DispatchEvent;
-  await act(async () => refreshQueries(client, eventRefreshTargets(incoming, "alice")));
+}
+
+/** Marks stale in `client` what the page's feed marks for its event `type` on CORE-1. */
+async function feedEvent(
+  client: QueryClient,
+  type: DispatchEvent["type"],
+  payload: Record<string, unknown>
+): Promise<void> {
+  await act(async () =>
+    refreshQueries(client, eventRefreshTargets(coreEvent(type, payload), "alice"))
+  );
 }
 
 // A readiness answer says what the document admitted when it was read. The document's retirement
@@ -5580,6 +5698,188 @@ test("a decision's readiness read out when the feed reports a second version dra
     watch.disconnect();
     view.unmount();
     readiness.mockRestore();
+    asks.mockRestore();
+  }
+});
+
+// The early form drawn on an earlier selection of a decision went with that selection, so back on
+// the decision after the feed reports a change, the column draws nothing of the answer read
+// before, though no other decision's early form drew in between.
+test("a decision selected again, after a decision whose readiness never answered and a version the feed reports, draws nothing of the answer read before it, and draws the answer read again", async () => {
+  const ask = decisionAsk();
+  const other = decisionAsk({
+    block_id: "hold_it",
+    id: "ask-other",
+    question: "Hold the rollout?",
+  });
+  const again = Promise.withResolvers<BlockReadiness>();
+  let shipReads = 0;
+  const readiness = spyOn(api, "blockReadiness").mockImplementation((_artifact, blockId) => {
+    if (blockId === "hold_it") return new Promise(() => {});
+    shipReads += 1;
+    return shipReads === 1 ? Promise.resolve(readinessOf({ state: "writable" })) : again.promise;
+  });
+  const asks = mockAskReads([ask, other]);
+  getArtifact.mockImplementation(() => new Promise(() => {}));
+  const { client, rerender, view } = renderPane({ ask });
+  let selectedAgain = false;
+  const drawnStale: string[] = [];
+  const watch = new MutationObserver(() => {
+    const early = view.container.querySelector(
+      '[data-inbox-pane-early] section[aria-label="Decision"]'
+    );
+    if (selectedAgain && early?.textContent?.includes("Ship behind a flag?")) {
+      drawnStale.push(early.textContent);
+    }
+  });
+  watch.observe(view.container, { characterData: true, childList: true, subtree: true });
+  try {
+    expect(await earlyDecision(view.container)).toHaveTextContent("Ship behind a flag?");
+    rerender(other);
+    await waitFor(() =>
+      expect(readiness.mock.calls.some(([, blockId]) => blockId === "hold_it")).toBe(true)
+    );
+    expect(view.container.querySelector("[data-inbox-pane-early]")).toBeNull();
+    await feedEvent(client, "artifact.version", { artifact_id: "artifact-1", name: "spec.md" });
+    selectedAgain = true;
+    rerender(ask);
+    await waitFor(() => expect(shipReads).toBe(2));
+    await act(async () =>
+      again.resolve(
+        readinessOf(
+          { state: "writable" },
+          {},
+          ":::ask{#ship_it}\nShip behind a canary?\n\n- Ship: Release it\n- Hold\n:::\n"
+        )
+      )
+    );
+    expect(await earlyDecision(view.container)).toHaveTextContent("Ship behind a canary?");
+    expect(drawnStale).toEqual([]);
+  } finally {
+    watch.disconnect();
+    view.unmount();
+    readiness.mockRestore();
+    asks.mockRestore();
+  }
+});
+
+// The feed hands an event's refresh over at the end of its batch window, and an answer already
+// read when the event arrived is no newer than one that lands inside the window: the column, its
+// owner's read answering inside the window, draws nothing of it, and draws the read after.
+test("a decision whose readiness answer is already read when the feed hears its block's version draws nothing of it inside the batch window, and draws the answer read after the version", async () => {
+  const ask = decisionAsk();
+  const owner = Promise.withResolvers<IssueDetails>();
+  getIssue.mockImplementation(() => owner.promise);
+  const readiness = spyOn(api, "blockReadiness")
+    .mockResolvedValueOnce(readinessOf({ state: "writable" }))
+    .mockResolvedValue(
+      readinessOf(
+        { state: "writable" },
+        {},
+        ":::ask{#ship_it}\nShip behind a canary?\n\n- Ship: Release it\n- Hold\n:::\n"
+      )
+    );
+  const asks = mockAskReads([ask]);
+  getArtifact.mockImplementation(() => new Promise(() => {}));
+  const { client, view } = renderPane({ ask });
+  let receive: EventsHandlers["onEvent"] | undefined;
+  const subscription = spyOn(liveSocketFor(client), "subscribeEvents").mockImplementation(
+    (handlers) => {
+      receive = handlers.onEvent;
+      return () => {};
+    }
+  );
+  function Feed(): ReactNode {
+    useEventFeed();
+    return null;
+  }
+  const feed = render(
+    <QueryClientProvider client={client}>
+      <Feed />
+    </QueryClientProvider>
+  );
+  const drawnStale: string[] = [];
+  const watch = new MutationObserver(() => {
+    const early = view.container.querySelector(
+      '[data-inbox-pane-early] section[aria-label="Decision"]'
+    );
+    if (early?.textContent?.includes("Ship behind a flag?")) drawnStale.push(early.textContent);
+  });
+  watch.observe(view.container, { characterData: true, childList: true, subtree: true });
+  try {
+    await waitFor(() =>
+      expect(
+        client.getQueryState(decisionReadinessQuery("artifact-1", "ship_it").queryKey)?.status
+      ).toBe("success")
+    );
+    const onEvent = receive;
+    if (onEvent === undefined) throw new Error("the feed did not subscribe");
+    const version = coreEvent("artifact.version", { artifact_id: "artifact-1", name: "spec.md" });
+    act(() => onEvent(String(version.id), version));
+    await act(async () => owner.resolve({ closed_at: null } as unknown as IssueDetails));
+    await waitFor(
+      () =>
+        expect(
+          view.container.querySelector('[data-inbox-pane-early] section[aria-label="Decision"]')
+        ).toHaveTextContent("Ship behind a canary?"),
+      { timeout: 3_000 }
+    );
+    expect(drawnStale).toEqual([]);
+  } finally {
+    watch.disconnect();
+    feed.unmount();
+    subscription.mockRestore();
+    view.unmount();
+    readiness.mockRestore();
+    asks.mockRestore();
+  }
+});
+
+// The read a version is owed, sent once an answer read before the version lands, can fail. That
+// answer is no more current for it: the early stage ends as a failed read ends it, drawing
+// nothing of the answer.
+test("a decision whose readiness read owed after a version fails draws nothing of the answer read before the version, and ends its early stage as a failed read does", async () => {
+  const ask = decisionAsk();
+  const owner = Promise.withResolvers<IssueDetails>();
+  getIssue.mockImplementation(() => owner.promise);
+  const first = Promise.withResolvers<BlockReadiness>();
+  const readiness = spyOn(api, "blockReadiness")
+    .mockImplementationOnce(() => first.promise)
+    .mockRejectedValue(new ApiError(500, { code: "INTERNAL", error: "readiness failed" }));
+  const retirement = spyOn(api, "artifactRetired").mockResolvedValue(false);
+  const asks = mockAskReads([ask]);
+  getArtifact.mockImplementation(() => new Promise(() => {}));
+  const { client, view } = renderPane({ ask });
+  const drawnStale: string[] = [];
+  const watch = new MutationObserver(() => {
+    const early = view.container.querySelector(
+      '[data-inbox-pane-early] section[aria-label="Decision"]'
+    );
+    if (early?.textContent?.includes("Ship behind a flag?")) drawnStale.push(early.textContent);
+  });
+  watch.observe(view.container, { characterData: true, childList: true, subtree: true });
+  try {
+    await waitFor(() => expect(readiness).toHaveBeenCalledTimes(1));
+    await feedEvent(client, "artifact.version", { artifact_id: "artifact-1", name: "spec.md" });
+    await act(async () => first.resolve(readinessOf({ state: "writable" })));
+    await waitFor(
+      () =>
+        expect(
+          client.getQueryState(decisionReadinessQuery("artifact-1", "ship_it").queryKey)?.status
+        ).toBe("error"),
+      { timeout: 3_000 }
+    );
+    expect(readiness).toHaveBeenCalledTimes(2);
+    await act(async () => owner.resolve({ closed_at: null } as unknown as IssueDetails));
+    await waitFor(() => expect(retirement).toHaveBeenCalled());
+    await act(async () => {});
+    expect(view.container.querySelector("[data-inbox-pane-early]")).toBeNull();
+    expect(drawnStale).toEqual([]);
+  } finally {
+    watch.disconnect();
+    view.unmount();
+    readiness.mockRestore();
+    retirement.mockRestore();
     asks.mockRestore();
   }
 });

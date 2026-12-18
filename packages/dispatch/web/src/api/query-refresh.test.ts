@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, expect, jest, test } from "bun:test";
+import { afterEach, beforeEach, expect, jest, spyOn, test } from "bun:test";
 import {
   focusManager,
   type InfiniteData,
@@ -16,9 +16,13 @@ import { ApiError } from "./client";
 import { GITHUB } from "./queries";
 import { replaceQueryData } from "./query-client";
 import {
+  hearRefresh,
   MIN_REFETCH_INTERVAL_MS,
+  owesRefresh,
   ownQuery,
   refreshQueries,
+  settleHeardRefreshes,
+  subscribeHeardRefreshes,
   trackQueryFetches,
 } from "./query-refresh";
 
@@ -576,6 +580,69 @@ test("ownQuery hears each refresh of its query, one already stale included, and 
   refreshQueries(queryClient, [{ exact: true, queryKey: ["issue", "CORE-1", "steps"] }]);
   refreshQueries(queryClient);
   expect(heard).toBe(3);
+});
+
+// A replay hands the feed many events at once, and each arrival records the reads its targets
+// reach: one pass over the cache for the event, however many targets it names. A target with a
+// test of the data is the flush's to judge, so the arrival records nothing for it.
+test("an event's arrival reads the cache once for all its targets, and records as heard each read they reach and no other", () => {
+  const queryClient = newClient();
+  const keys: readonly QueryKey[] = [
+    ["issue", "CORE-1"],
+    ["comments", "CORE-1"],
+    ["asks", "CORE-1"],
+    ["issue", "CORE-2"],
+    ["projects"],
+  ];
+  for (const queryKey of keys) queryClient.setQueryData(queryKey, "answer");
+  const cache = queryClient.getQueryCache();
+  const reads = spyOn(cache, "getAll");
+  try {
+    hearRefresh(queryClient, [
+      { exact: true, queryKey: ["issue", "CORE-1"] },
+      { queryKey: ["comments"] },
+      { queryKey: ["asks", "CORE-1"] },
+      { queryKey: ["issue", "CORE-2"], when: () => true },
+    ]);
+    expect(reads).toHaveBeenCalledTimes(1);
+  } finally {
+    reads.mockRestore();
+  }
+  expect(
+    cache
+      .getAll()
+      .filter((query) => owesRefresh(queryClient, query, true))
+      .map((query) => query.queryKey)
+  ).toEqual([
+    ["issue", "CORE-1"],
+    ["comments", "CORE-1"],
+    ["asks", "CORE-1"],
+  ]);
+  expect(cache.getAll().filter((query) => owesRefresh(queryClient, query))).toEqual([]);
+  settleHeardRefreshes(queryClient);
+  expect(cache.getAll().filter((query) => owesRefresh(queryClient, query, true))).toEqual([]);
+});
+
+// The debts an arrival records mark nothing on the reads, so the cache tells no reader of them:
+// the scheduler tells its own readers as an arrival records more and as the batch hands them over.
+test("a reader of the heard debts is told as an arrival records one and as its batch hands them over, and not for an arrival that records nothing new", () => {
+  const queryClient = newClient();
+  queryClient.setQueryData(["issue", "CORE-1"], "answer");
+  let told = 0;
+  const stop = subscribeHeardRefreshes(queryClient, () => {
+    told += 1;
+  });
+  hearRefresh(queryClient, [{ queryKey: ["issue"] }]);
+  expect(told).toBe(1);
+  hearRefresh(queryClient, [{ queryKey: ["issue", "CORE-1"] }, { queryKey: ["projects"] }]);
+  expect(told).toBe(1);
+  settleHeardRefreshes(queryClient);
+  expect(told).toBe(2);
+  settleHeardRefreshes(queryClient);
+  expect(told).toBe(2);
+  stop();
+  hearRefresh(queryClient, [{ queryKey: ["issue"] }]);
+  expect(told).toBe(2);
 });
 
 test("whole-cache refresh leaves GitHub answers fresh but refreshes Dispatch answers", async () => {
