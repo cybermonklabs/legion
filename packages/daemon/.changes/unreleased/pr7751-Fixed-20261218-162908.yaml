@@ -1,10 +1,12 @@
 kind: Fixed
 body: |-
   The controller's prompt says that where `admission.rank.unread` says Dispatch has no
-  delivery-rank route, the daemon still starts its waiting line, in the order it used before the
-  reader release: one band for each priority, no priority last, and in each band the work that came
-  back, then the new work by the board rank of its tree root and then its own. Before, the prompt
-  said only that the daemon starts nothing from the line while Dispatch's decision is not current.
+  delivery-rank route, the daemon still starts work from its waiting line, in the line's order
+  before the reader release: one band for each priority (the priority Dispatch resolves for the
+  issue, else its own, else its tree root's), no priority last, and in each band the work that came
+  back first, then new work by the board rank of its tree root and then by its own. Before, the
+  prompt said only that the daemon starts nothing from the line while Dispatch's decision is not
+  current.
 time: 2026-12-18T16:29:08Z
 custom:
     Issue: pr7751
