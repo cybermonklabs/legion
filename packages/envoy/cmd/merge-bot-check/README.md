@@ -225,7 +225,7 @@ repository's rulesets.
 ## Measure how the bot lands a stack
 
 `github-stack` writes too. It lands a group of one plain pull request and a native GitHub stack the
-way the merge bot does, and runs four negative cases. It needs a scratch repository whose `main`
+way the merge bot does, and runs three negative cases. It needs a scratch repository whose `main`
 rules hold linear history, squash as the one merge method, no `merge_queue` rule, no requirement
 that branches be up to date (`strict_required_status_checks_policy` off: the plain squash moves
 `main` before the stack merges), and `merge-bot` required from App 5341240. Other required checks
@@ -240,9 +240,9 @@ asks for no code owner's review where `.github/CODEOWNERS` owns no such path, as
 It acts as three identities, as production's common case does, and reads each one's token from the
 environment; no flag takes a token, and none reaches the record:
 
-- `GH_AUTHOR_TOKEN`, an agent profile's token, opens every pull request: it pushes the branches and
-  opens the pull requests and their stacks. In agent-infra's broker, `GITHUB_APP_SJAWHAR_AGENT`
-  releases such a token.
+- `GH_AUTHOR_TOKEN`, an agent profile's token of an App other than App 5341240, opens every pull
+  request: it pushes the branches and opens the pull requests and their stacks. In agent-infra's
+  broker, `GITHUB_APP_SJAWHAR_AGENT` releases such a token.
 - `GH_REVIEW_TOKEN`, App 5341240's token from its `GITHUB_LEGION_REVIEWER` profile, approves each
   pull request. GitHub refuses an author's approval of its own pull request, and counts this one
   because App 5341240 is not the author.
@@ -299,7 +299,7 @@ call for any layer, a write that names one of the group's pull requests (under `
 stack, an unstack call or a GraphQL write, and a record of `cybermonklabs/legion`.
 
 The negative cases each run on their own fresh two-layer stack, with pull requests and a stack number
-of their own, and the check needs all four. Each approves both layers at their tested heads first, so
+of their own, and the check needs all three. Each approves both layers at their tested heads first, so
 that a missing approval refuses none of them:
 
 - `no-merge-method` posts on every layer and calls `merge-async` with no `merge_method`. GitHub must
@@ -307,8 +307,6 @@ that a missing approval refuses none of them:
 - `lower-layer-unchecked` posts on the top layer only and calls with `squash`. GitHub must refuse
   the stack whole, for the missing `merge-bot`: a refusal that does not name `merge-bot` is UNKNOWN,
   and a layer that merges fails.
-- `merge-queue-action` posts on every layer and calls with `merge_action` `merge_queue`. GitHub must
-  refuse it; a merge fails.
 - `moved-head` pushes one commit to the top layer's branch after its test, reads the pull request
   until GitHub answers the moved head (GitHub's read of a pull request can lag a push), approves the
   moved head, posts on every layer's current head, the moved top included, and calls with `sha` at

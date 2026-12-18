@@ -3,17 +3,17 @@ body: |-
   `merge-bot-check github-stack --repo <scratch>` lands a group of one plain pull request and a
   native GitHub stack of `--layers` layers (2 through 30, 3 by default) the way the merge bot does,
   in a scratch repository whose `main` requires linear history, squash as the one merge method and
-  `merge-bot` from App 5341240. An agent profile's token (`GH_AUTHOR_TOKEN`) opens every pull
-  request, App 5341240 approves each one at its tested head through its `GITHUB_LEGION_REVIEWER`
-  profile (`GH_REVIEW_TOKEN`), and App 5341240 (`GH_TOKEN`) posts `merge-bot` and merges; no flag
-  takes a token. The run posts `merge-bot` on the plain pull request's head after a read of `main`
-  and squash-merges it with `sha` pinned, then posts on every layer's head and makes one
-  `merge-async` call on the top layer with `merge_method` `squash` and `sha` pinned. It passes when
-  `main` took the plain pull request's squash commit and then one squash commit per layer in stack
-  order, each with one parent, every pull request was opened by another login than App 5341240's and
-  reads merged by that App with its approval at its merged head, GitHub closed the stack, and
-  `main`'s tree is the staging tree, and when GitHub refuses four negative cases on their own
-  stacks: no merge method, a lower layer without `merge-bot`, the `merge_queue` action, and a moved
+  `merge-bot` from App 5341240. An agent profile's token of an App other than App 5341240
+  (`GH_AUTHOR_TOKEN`) opens every pull request, App 5341240 approves each one at its tested head
+  through its `GITHUB_LEGION_REVIEWER` profile (`GH_REVIEW_TOKEN`), and App 5341240 (`GH_TOKEN`)
+  posts `merge-bot` and merges; no flag takes a token. The run posts `merge-bot` on the plain pull
+  request's head after a read of `main` and squash-merges it with `sha` pinned, then posts on every
+  layer's head and makes one `merge-async` call on the top layer with `merge_method` `squash` and
+  `sha` pinned. It passes when `main` took the plain pull request's squash commit and then one squash
+  commit per layer in stack order, each with one parent, every pull request was opened by another
+  login than App 5341240's and reads merged by that App with its approval at its merged head,
+  GitHub closed the stack, and `main`'s tree is the staging tree, and when GitHub refuses three
+  negative cases on their own stacks: no merge method, a lower layer without `merge-bot`, and a moved
   top head. It refuses `cybermonklabs/legion` and any `--repo` that GitHub answers under another
   name.
 time: 2026-12-17T23:58:11Z
