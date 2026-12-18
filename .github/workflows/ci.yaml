@@ -970,6 +970,37 @@ jobs:
     permissions:
       contents: read
     uses: ./.github/workflows/ci-job-daily-report.yaml
+
+  # The BuildBuddy Cloud pilot (.github/scripts/buildbuddy_pilot.py), on the pilot branch's pull
+  # request alone, draft or ready. No job needs it, so it decides no verdict.
+  buildbuddy-pilot:
+    if: github.event_name == 'pull_request' && github.event.pull_request.head.ref == 'INFRA-6469-buildbuddy-pilot'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    permissions:
+      contents: read
+    steps:
+      - *checkout
+      - uses: ./.github/actions/setup-bazel
+      - name: Write the BuildBuddy API key for the credential helper
+        env:
+          BUILDBUDDY_API_KEY: ${{ secrets.BUILDBUDDY_API_KEY }}
+        run: python3 .github/scripts/buildbuddy_pilot.py key
+      - run: python3 .github/scripts/buildbuddy_pilot.py select
+      - run: python3 .github/scripts/buildbuddy_pilot.py run first
+      - run: python3 .github/scripts/buildbuddy_pilot.py run again
+      - run: python3 .github/scripts/buildbuddy_pilot.py run tests-again --nocache_test_results
+      - if: always()
+        run: python3 .github/scripts/buildbuddy_pilot.py report first again tests-again
+      - name: Keep the runs' build events and execution logs
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: buildbuddy-pilot
+          path: ${{ runner.temp }}/pilot
+          if-no-files-found: warn
+          retention-days: 30
+
   # The verdict: success only where every job it needs succeeded, or was skipped while `targets`
   # succeeded, so that its skip came from its own `if:`, which reads the event alone. It runs on
   # every route that starts every job, and on no dispatch that names a job or a release. A

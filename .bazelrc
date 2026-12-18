@@ -144,3 +144,27 @@ build:pulumilive --@rules_go//go/config:tags=pulumilive
 build:serverchange --@rules_go//go/config:tags=serverchange
 build:smoke --@rules_go//go/config:tags=smoke
 build:twobuild --@rules_go//go/config:tags=twobuild
+
+# BuildBuddy Cloud's remote cache and remote execution, with its build event service for the
+# invocation's page: `bazel test --config=ci --config=buildbuddy <target>`. The API key comes from
+# bazel/buildbuddy-credentials.sh, which reads the file BUILDBUDDY_API_KEY_FILE names, so no key is
+# on a command line, in this file or in the client environment Bazel writes into its build events.
+# Every action runs in the image of CI's browser legs (.github/ci-images.yaml, built from
+# .github/docker/browser.Dockerfile): Ubuntu 24.04 with glibc 2.39, which the PostgreSQL trees of
+# //bazel/postgres need, gcc, git, jq and python3 with PyYAML, as user pwuser (uid 1001, the
+# runner's), since initdb refuses root. The strategy names remote first, since the spawn strategy
+# setup-bazel's sandbox.bazelrc writes into ~/.bazelrc names no remote; an action Bazel cannot send
+# runs in the sandbox, and the execution log shows it as a spawn of the client.
+build:buildbuddy --remote_executor=grpcs://remote.buildbuddy.io
+build:buildbuddy --remote_cache=grpcs://remote.buildbuddy.io
+build:buildbuddy --bes_backend=grpcs://remote.buildbuddy.io
+build:buildbuddy --bes_results_url=https://app.buildbuddy.io/invocation/
+build:buildbuddy --credential_helper=remote.buildbuddy.io=%workspace%/bazel/buildbuddy-credentials.sh
+build:buildbuddy --remote_default_exec_properties=OSFamily=Linux
+build:buildbuddy --remote_default_exec_properties=container-image=docker://ghcr.io/cybermonklabs/legion/ci@sha256:00afad01cb4d021602e558d1bc83bdfd3565a2289014e4adbb01333df01a67e4
+build:buildbuddy --remote_default_exec_properties=dockerUser=pwuser
+build:buildbuddy --spawn_strategy=remote,linux-sandbox,local
+build:buildbuddy --jobs=100
+build:buildbuddy --remote_timeout=600
+build:buildbuddy --remote_download_minimal
+build:buildbuddy --remote_cache_compression
