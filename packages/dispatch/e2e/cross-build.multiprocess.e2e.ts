@@ -3781,6 +3781,16 @@ async function returningTab(browser: Browser, restored: boolean): Promise<void> 
         timeout: 60_000,
       })
       .toContain("409 EARLIER_PAGE_REFUSED");
+    // The page's own read of the text once it came back online: its open editor reads it again on
+    // the focus above. A page of these builds reads a document's text by its id only from an open
+    // editor once its lists no longer name the document.
+    await expect
+      .poll(() => answered(olderReads).length, {
+        message: `${builds.b}'s reads of the text after it came back online`,
+        timeout: 30_000,
+      })
+      .toBeGreaterThan(1);
+    await rowsStay(older, document.id, olderRows, "the saved rows stay");
     const editRefusal = restored ? "409 EARLIER_PAGE_REFUSED" : "410 ARTIFACT_DELETED";
     await expect
       .poll(() => answered(olderEdits), {
@@ -3788,18 +3798,6 @@ async function returningTab(browser: Browser, restored: boolean): Promise<void> 
         timeout: 60_000,
       })
       .toContain(editRefusal);
-    if (!restored) {
-      // The page's own read of the text once it came back online: its open editor reads it again
-      // on the focus above. A page of these builds reads a document's text by its id only from an
-      // open editor once its lists no longer name the document.
-      await expect
-        .poll(() => answered(olderReads).length, {
-          message: `${builds.b}'s reads of the text after it came back online`,
-          timeout: 30_000,
-        })
-        .toBeGreaterThan(1);
-    }
-    await rowsStay(older, document.id, olderRows, "the saved rows stay");
     if (!restored) {
       expect(answered(olderReads).slice(1), `${builds.b}'s text read on its return`).toContain(
         "410 ARTIFACT_DELETED"
@@ -4160,8 +4158,11 @@ test(`safe delete: earlier page keeps its rows: a page of ${builds.b} typing thr
         listReadsAt.push(Date.now());
       }
     });
-    const listsStale = () =>
-      page.waitForTimeout(Math.max(0, (listReadsAt.at(-1) ?? 0) + 31_000 - Date.now()));
+    const listsStale = async () => {
+      for (let wait = 1; wait > 0; wait = (listReadsAt.at(-1) ?? 0) + 31_000 - Date.now()) {
+        await page.waitForTimeout(Math.max(1, wait));
+      }
+    };
     // The close codes the server sent the page's document sockets, as the proxy relayed them.
     const documentCloses = async () =>
       (await socketsProxied())
