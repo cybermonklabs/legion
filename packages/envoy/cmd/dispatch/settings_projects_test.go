@@ -98,7 +98,7 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		for _, value := range []string{"Operator@example.com", "operator", "operator@", "@example.com", "operator@example.com,carol@example.com", "op erator@example.com"} {
 			refusedWith(t, map[string]string{"DISPATCH_PROJECT_OWNER_FALLBACK": value}, "DISPATCH_PROJECT_OWNER_FALLBACK must be a lowercase email")
 		}
-		// Its reader, the boot's owner check (store.EnsureProjectOwners), is
+		// Its reader, the boot's owner check (projectowners.EnsureProjectOwners), is
 		// TestTheOwnerFallbackGrantsAnOwnerAtBoot, whose two process boots run beside the
 		// package's other tests.
 	},

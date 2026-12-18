@@ -463,19 +463,23 @@ func TestAProjectScopedTokenChangesNoAccess(t *testing.T) {
 }
 
 // A restricted member's broker token that names one project is held to it where a write judges
-// other issues by that one project with a credential that is not restricted (access/credential.go):
-// a status change's cascade, and the children a 409 FOREIGN_CHILD_OPEN lists. The member is listed
-// on BRK and on OTHER, both public, and its token names BRK alone. Resolve narrows a restricted
-// member's viewer to its credential's list, and both places read that viewer beside the credential
-// (the cascade's left-out rule, seenByViewer), so:
+// other issues by that one project: a status change's cascade, and the children a 409
+// FOREIGN_CHILD_OPEN lists. The member is listed on BRK and on OTHER, both public, and its token
+// names BRK alone. Two things hold it there, each alone enough: the credential those checks build
+// is restricted (api's listedCredential sets Restricted from the viewer's member kind, so its list
+// narrows every project), and Resolve narrows a restricted member's viewer to its credential's
+// list, which both places read beside the credential (the cascade's left-out rule, seenByViewer).
+// So:
 //   - include_children into work over a child in OTHER: the parent moves, the child stays in
 //     triage under it, and the answer names it in no entry of changed;
 //   - an acceptance write over an open child in OTHER: 409 FOREIGN_CHILD_OPEN listing no child, and
 //     nothing written.
 //
 // A full member's token naming BRK moves the child and lists it, as a full member's list narrows
-// the private projects alone. Control: drop the viewer from the cascade's left-out rule and let
-// seenByViewer keep every item, and both restricted subtests fail.
+// the private projects alone. Control: run 50034036835 dropped the viewer from the cascade's
+// left-out rule and let seenByViewer keep every item, on a base whose credential was not yet
+// restricted, and both restricted subtests failed. Since listedCredential, a control has to break
+// both the viewer's rule and the credential's Restricted for this test to fail.
 func TestARestrictedMembersTokenIsHeldToItsProjectInACascadeAndAnOpenChildRefusal(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateProjectRig(t, testServerOptions{settle: time.Hour})
