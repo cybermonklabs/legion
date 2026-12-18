@@ -835,14 +835,18 @@ export function databaseCopies(url: string, kept: readonly string[] = []): Datab
   let carried: string | undefined;
   // What each template holds, read in this worker's first restore of it: a copy of it holds the
   // same, so a restore carries only the tables of `kept` whose rows have changed since the
-  // template, and moves only the sequences that have moved past it. Carrying every table cost 18
-  // to 20 ms of each restore's 55 to 59 ms copy, 12 to 14 ms of it the load into the copy just
-  // swapped in, whose new session reads each table's catalog anew (INFRA-8839 B0's runs
-  // bj-20261218t222216-5b6a8141-ef17 and the one beside it).
+  // template, and moves only the sequences that have moved past it. Carrying every table took 18
+  // to 19 ms of whole-text-input's 55 to 59 ms copy, 12 to 14 ms of it the load into the copy just
+  // swapped in, on a session new to it (INFRA-8839 B0's runs bj-20261218t222216-5b6a8141-ef17 and
+  // bj-20261218t222219-5b6a8141-da09, averages of 100 restores each).
   const templateFacts = new Map<string, DatabaseFacts>();
   return {
     async freeze(template) {
       templates.add(harnessDatabase(template));
+      await making;
+      // Each copy of the template reads as the template was left, so its tables' planner
+      // statistics, hint bits and visibility map are set once here, not left for every copy.
+      await inSession("vacuum (freeze, analyze)");
       await copyTo(template);
       makeBeside(copyOf(template));
     },
@@ -1080,6 +1084,8 @@ export interface ImportSteps {
   readonly load: number;
   /** The copy of the template that the stack's first restore takes. */
   readonly next: number;
+  /** The template vacuumed and analyzed, before that copy. */
+  readonly vacuum: number;
 }
 
 /** Makes the template `template` of the server `url` names: a copy of that stack's own database
@@ -1126,8 +1132,12 @@ export async function importBlockTemplate(options: {
     databaseOn(url, template),
   ]);
   const load = lap();
+  // As `DatabaseCopies.freeze` leaves a template: its planner statistics, hint bits and visibility
+  // map set once, for every copy of it.
+  await sqlAt(databaseOn(url, template), ["vacuum (freeze, analyze)"]);
+  const vacuum = lap();
   await sqlAt(admin, [
     `create database ${harnessDatabase(`${template}_next`)} template ${harnessDatabase(template)} strategy file_copy`,
   ]);
-  return { copy, load, next: lap() };
+  return { copy, load, next: lap(), vacuum };
 }

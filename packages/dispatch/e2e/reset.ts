@@ -948,8 +948,9 @@ export interface BlockStateHarness {
    *  the report times each. */
   readonly step: <T>(title: string, body: () => Promise<T>) => Promise<T>;
   /** Puts a note on the row's report (a Playwright annotation): each restore notes how long each
-   *  part of its copy took (`DatabaseCopies.restore`), which costs the row nothing, where a step
-   *  for each part cost it about 12 ms. */
+   *  part of its copy took (`DatabaseCopies.restore`). A step for each part made whole-text-input's
+   *  copy 12 to 13 ms longer than its parts (INFRA-8839 B0's runs
+   *  bj-20261218t222216-5b6a8141-ef17 and bj-20261218t222219-5b6a8141-da09). */
   readonly note?: (type: string, description: string) => void;
 }
 
