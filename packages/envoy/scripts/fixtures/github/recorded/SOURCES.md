@@ -82,7 +82,7 @@ That test reads the four named `workflow_job` files and every `check_run-*.json`
 Those sizes are observed sizes of examples, not a bound on GitHub deliveries.
 The processor and its CI measurement test are provided by INFRA-8421's pull request.
 
-Each entry under "The typed mappers' examples" and "Captures of the legion-envoy App's deliveries" is kept by its golden under `packages/contracts/fixtures/github-envelopes/recorded/`, which `TestGithubEnvelopeGoldens` (`packages/envoy/internal/contracts/golden_test.go`) holds to the envelopes it maps from the entry's payload.
+Each entry under "The typed mappers' examples", "The authority events' examples" and "Captures of the legion-envoy App's deliveries" is kept by its golden under `packages/contracts/fixtures/github-envelopes/recorded/`, which `TestGithubEnvelopeGoldens` (`packages/envoy/internal/contracts/golden_test.go`) holds to the envelopes it maps from the entry's payload.
 
 ## Payloads
 
@@ -509,6 +509,113 @@ Each entry under "The typed mappers' examples" and "Captures of the legion-envoy
 - Committed SHA256: `0dd780e3357b279a4d4e9cc11342cf1b4ed6083f073c95c62e8f967d32333ea9`
 - Redactions: 2 logins (`scrubbed-login-1` to `scrubbed-login-2`), 8 numeric ids (`1000001` to `1000008`), 6 node ids; ids mapped inside 15 string fields (`avatar_url`, `href`, `html_url`, `url`); hosts in 272 fields; no email addresses.
 - Use: the golden `packages/contracts/fixtures/github-envelopes/recorded/pull_request_review_comment-edited.json` of `TestGithubEnvelopeGoldens`.
+
+## The authority events' examples
+
+These 12 entries are the recorded payloads of the GitHub authority events (`repository`, `installation`, `installation_repositories` and `github_app_authorization`), whose mappers are declared in `packages/envoy/internal/contracts/github_<event>.go`.
+They come from the same pinned commit as the octokit examples above.
+Nine source URLs were fetched with `curl -fsSL` on 2026-12-18, between 09:37:24Z and 09:37:26Z.
+GitHub publishes no example of `repository` `archived`, `unarchived` or `deleted`, so each of those three raw bodies is the `privatized` example with its action set, `jq --arg a <action> '.action = $a' privatized.json`, as `main`'s own `packages/envoy/internal/contracts/testdata/github-events/repository.deleted.mutated.json` is; its entry gives that command, and its raw SHA256 is of jq 1.7's output.
+On 2026-12-18, between 09:37:26Z and 09:37:35Z, the scrub command whose SHA256 is `59f7f3815f7342ecca2c486612b89ff862383b010e609c216b464d4935ce5134`, with the corpus generator of the same tree named by `WEBHOOK_CORPUS`, wrote each committed file from its raw body, under jq 1.7.
+Every invocation exited 0 with empty standard error.
+The eight raw bodies of the published examples are byte for byte the `.provider-example.json` files of `packages/envoy/internal/contracts/testdata/github-events/`.
+The redaction counts are read from each committed file.
+
+### github_app_authorization-revoked.json
+
+- Source: https://raw.githubusercontent.com/octokit/webhooks/aa80c24a3f55354465b8b1438d33dd5602956d0d/payload-examples/api.github.com/github_app_authorization/revoked.payload.json
+- Raw SHA256: `11fc2a3e51813eca5031978d66ef03b6b59c430ec5e18d4bd02a0cecc8c98aac`
+- Committed SHA256: `df23fdaca60fa0d81a6515239a769270ed6cbc28b8b22308065bdbceb538ecfb`
+- Redactions: 1 login (`scrubbed-login-1`), 1 numeric id (`1000001`), 1 node id; hosts in 12 fields; no email addresses.
+- Use: the golden `packages/contracts/fixtures/github-envelopes/recorded/github_app_authorization-revoked.json` of `TestGithubEnvelopeGoldens`.
+
+### installation-deleted.json
+
+- Source: https://raw.githubusercontent.com/octokit/webhooks/aa80c24a3f55354465b8b1438d33dd5602956d0d/payload-examples/api.github.com/installation/deleted.payload.json
+- Raw SHA256: `f0abcca486a57a321aa1b740696003848fa8b7ccbc636226cc11e56d8ee84fa8`
+- Committed SHA256: `3998f6747668c28783b726c38cdef2ea5b7340796501383ebd2145fa27eba72f`
+- Redactions: 1 login (`scrubbed-login-1`), 5 numeric ids (`1000001` to `1000005`), 2 node ids; ids mapped inside 2 string fields (`access_tokens_url`, `html_url`); hosts in 27 fields; no email addresses.
+- Use: the golden `packages/contracts/fixtures/github-envelopes/recorded/installation-deleted.json` of `TestGithubEnvelopeGoldens`.
+
+### installation-suspend.json
+
+- Source: https://raw.githubusercontent.com/octokit/webhooks/aa80c24a3f55354465b8b1438d33dd5602956d0d/payload-examples/api.github.com/installation/suspend.payload.json
+- Raw SHA256: `9d49aa312ba51a71783798606a81c3454aee5e9c3af283bc17b6264b44b315e7`
+- Committed SHA256: `0fb1eddb271a388a48a48486adc4b0922374b3f7a55303cada9fee6ede390603`
+- Redactions: 1 login (`scrubbed-login-1`), 3 numeric ids (`1000001` to `1000003`), 1 node id; ids mapped inside 5 string fields (`access_tokens_url`, `avatar_url`, `html_url`); hosts in 39 fields; no email addresses.
+- Use: the golden `packages/contracts/fixtures/github-envelopes/recorded/installation-suspend.json` of `TestGithubEnvelopeGoldens`.
+
+### installation_repositories-removed.json
+
+- Source: https://raw.githubusercontent.com/octokit/webhooks/aa80c24a3f55354465b8b1438d33dd5602956d0d/payload-examples/api.github.com/installation_repositories/removed.payload.json
+- Raw SHA256: `92a8731c5f773d030db373a2e7a860cef6fcda91faeacf651f300965102693ce`
+- Committed SHA256: `4e21201f07fc682a624d92d541ecb03085b3990ecbaeb4a9f8d98a617320d4b9`
+- Redactions: 1 login (`scrubbed-login-1`), 5 numeric ids (`1000001` to `1000005`), 2 node ids; ids mapped inside 2 string fields (`access_tokens_url`, `html_url`); hosts in 27 fields; no email addresses.
+- Use: the golden `packages/contracts/fixtures/github-envelopes/recorded/installation_repositories-removed.json` of `TestGithubEnvelopeGoldens`.
+
+### repository-archived.json
+
+- Source: https://raw.githubusercontent.com/octokit/webhooks/aa80c24a3f55354465b8b1438d33dd5602956d0d/payload-examples/api.github.com/repository/privatized.payload.json, with its action set to `archived`: `jq --arg a archived '.action = $a'`.
+- Raw SHA256: `8119e6c68f02f06cf1776547b424d52c7df75773940c661367b3fe63cdad4705`
+- Committed SHA256: `b1308599204b68c88a72aae1459138f33da16a7520ef720c52d52433733f41a8`
+- Redactions: 1 login (`scrubbed-login-1`), 2 numeric ids (`1000001` to `1000002`), 2 node ids; ids mapped inside 2 string fields (`avatar_url`); hosts in 66 fields; no email addresses.
+- Use: the golden `packages/contracts/fixtures/github-envelopes/recorded/repository-archived.json` of `TestGithubEnvelopeGoldens`.
+
+### repository-created.json
+
+- Source: https://raw.githubusercontent.com/octokit/webhooks/aa80c24a3f55354465b8b1438d33dd5602956d0d/payload-examples/api.github.com/repository/created.payload.json
+- Raw SHA256: `e1f8b0ea6444ca88bc833ae6314ba71fdd3f0333d9b30f0b4139a5517b6799a2`
+- Committed SHA256: `f184f7b4e213d777fe856fd7e4191026ca6c9eb244f3b3c743f344fd5556561c`
+- Redactions: 2 logins (`scrubbed-login-1` to `scrubbed-login-2`), 3 numeric ids (`1000001` to `1000003`), 3 node ids; ids mapped inside 3 string fields (`avatar_url`); hosts in 74 fields; no email addresses.
+- Use: the golden `packages/contracts/fixtures/github-envelopes/recorded/repository-created.json` of `TestGithubEnvelopeGoldens`.
+
+### repository-deleted.json
+
+- Source: https://raw.githubusercontent.com/octokit/webhooks/aa80c24a3f55354465b8b1438d33dd5602956d0d/payload-examples/api.github.com/repository/privatized.payload.json, with its action set to `deleted`: `jq --arg a deleted '.action = $a'`.
+- Raw SHA256: `4a6fcf441ec8818a6ebe18e882d6a83784ccf00aba608c482e25e7c31c9d3ea9`
+- Committed SHA256: `5b395ae74027d3476ed0c4f21f1234ba259ca90b8e1c9aca546ff8fd1d80359c`
+- Redactions: 1 login (`scrubbed-login-1`), 2 numeric ids (`1000001` to `1000002`), 2 node ids; ids mapped inside 2 string fields (`avatar_url`); hosts in 66 fields; no email addresses.
+- Use: the golden `packages/contracts/fixtures/github-envelopes/recorded/repository-deleted.json` of `TestGithubEnvelopeGoldens`.
+
+### repository-privatized.json
+
+- Source: https://raw.githubusercontent.com/octokit/webhooks/aa80c24a3f55354465b8b1438d33dd5602956d0d/payload-examples/api.github.com/repository/privatized.payload.json
+- Raw SHA256: `ac5edc9cac942f55df4c579b463d21c2ed5af600b7291afebe67f955cb109539`
+- Committed SHA256: `c51d405f46d666a59c2b94946e22858a4ca25ff9ee296f8c86a22b6bad168d1a`
+- Redactions: 1 login (`scrubbed-login-1`), 2 numeric ids (`1000001` to `1000002`), 2 node ids; ids mapped inside 2 string fields (`avatar_url`); hosts in 66 fields; no email addresses.
+- Use: the golden `packages/contracts/fixtures/github-envelopes/recorded/repository-privatized.json` of `TestGithubEnvelopeGoldens`.
+
+### repository-publicized.json
+
+- Source: https://raw.githubusercontent.com/octokit/webhooks/aa80c24a3f55354465b8b1438d33dd5602956d0d/payload-examples/api.github.com/repository/publicized.payload.json
+- Raw SHA256: `b5506580d8ccc706bbd08439d4232231f6e7dd654b27de6ea2e856d2f2b82144`
+- Committed SHA256: `5b3eb9a1813bdb6163299b2d46f6f0c01215de9cd58389b7a7d9164b768f7af5`
+- Redactions: 1 login (`scrubbed-login-1`), 2 numeric ids (`1000001` to `1000002`), 2 node ids; ids mapped inside 2 string fields (`avatar_url`); hosts in 66 fields; no email addresses.
+- Use: the golden `packages/contracts/fixtures/github-envelopes/recorded/repository-publicized.json` of `TestGithubEnvelopeGoldens`.
+
+### repository-renamed.json
+
+- Source: https://raw.githubusercontent.com/octokit/webhooks/aa80c24a3f55354465b8b1438d33dd5602956d0d/payload-examples/api.github.com/repository/renamed.payload.json
+- Raw SHA256: `6ba2ed56cf24f20f4f120cc385fce45af4a2688c91e0faaeb03ae04a8dca605d`
+- Committed SHA256: `3b69185f138c0ed61e6cdce5bc7cf7a6f6431430bd9234d64352ade86d9608ed`
+- Redactions: 2 logins (`scrubbed-login-1` to `scrubbed-login-2`), 4 numeric ids (`1000001` to `1000004`), 4 node ids; ids mapped inside 3 string fields (`avatar_url`); hosts in 74 fields; no email addresses.
+- Use: the golden `packages/contracts/fixtures/github-envelopes/recorded/repository-renamed.json` of `TestGithubEnvelopeGoldens`.
+
+### repository-transferred.json
+
+- Source: https://raw.githubusercontent.com/octokit/webhooks/aa80c24a3f55354465b8b1438d33dd5602956d0d/payload-examples/api.github.com/repository/transferred.payload.json
+- Raw SHA256: `ab45092b8db4eafc28bd3289bba301c31672660a8eebbdc37a6525dff7076d83`
+- Committed SHA256: `2b6dea7335b497f15778bc99e35c5722fa9affb375b7ae154f7d1bf2a6d96b1a`
+- Redactions: 3 logins (`scrubbed-login-1` to `scrubbed-login-3`), 4 numeric ids (`1000001` to `1000004`), 4 node ids; ids mapped inside 2 string fields (`avatar_url`); hosts in 78 fields; no email addresses.
+- Use: the golden `packages/contracts/fixtures/github-envelopes/recorded/repository-transferred.json` of `TestGithubEnvelopeGoldens`.
+
+### repository-unarchived.json
+
+- Source: https://raw.githubusercontent.com/octokit/webhooks/aa80c24a3f55354465b8b1438d33dd5602956d0d/payload-examples/api.github.com/repository/privatized.payload.json, with its action set to `unarchived`: `jq --arg a unarchived '.action = $a'`.
+- Raw SHA256: `e259f7aac6a01a6a0c337ebec512d794ff8c16a708f8e4d4a440ff6a8e7a2c92`
+- Committed SHA256: `fd5b82a007a35ffa3397e1208dc4f70442f93cda02b67f6dae7f090728a35bf4`
+- Redactions: 1 login (`scrubbed-login-1`), 2 numeric ids (`1000001` to `1000002`), 2 node ids; ids mapped inside 2 string fields (`avatar_url`); hosts in 66 fields; no email addresses.
+- Use: the golden `packages/contracts/fixtures/github-envelopes/recorded/repository-unarchived.json` of `TestGithubEnvelopeGoldens`.
 
 ## Captures of the legion-envoy App's deliveries
 
