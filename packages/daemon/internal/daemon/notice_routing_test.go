@@ -526,6 +526,101 @@ func TestANoticeForASubArchitectWhoseSessionEndedWaitsForItsNextStart(t *testing
 	}
 }
 
+// A child's architect whose session ended, here by its own exit, which leaves its claim queued
+// with that session kept and no process, holds no role for its child's notices while no start
+// that brings it work is queued: a worker-stalled of the child goes on up to the architect above,
+// here the tree root's, which is ready. Held for the child's own architect, the notice would wait
+// with no bound (errNoticeWaits), since nothing starts that architect before its child's next
+// phase start, and would hold back every later notice to it (earlierNoticeFor). The controls keep
+// the child's own architect as the addressee where it still is one: a start of it that brings it
+// work is queued, so the notice waits for it; a catch-up of the child goes to the child's own
+// architect alone (noticeArchitect) and waits for it however its claim stands; and a claim that
+// never launched, which records no session, holds its role still.
+func TestANoticeOfAChildWhoseArchitectExitedGoesToTheArchitectAbove(t *testing.T) {
+	t.Parallel()
+	stalled := func(uint64) record.Notice {
+		return record.Notice{Kind: "worker-stalled", Role: claim.RolePlanner, Phase: phase.Planning, Reason: "the planner of LEGION-2 stopped stepping"}
+	}
+	catchUp := func(launch uint64) record.Notice {
+		return record.Notice{Kind: "catch-up", Role: claim.RoleArchitect, Reason: "the child's architect relaunched",
+			CatchUp: &record.CatchUp{Generation: 1, Launch: launch, Issues: []record.CatchUpIssue{}}}
+	}
+	for _, tc := range []struct {
+		name        string
+		exited      bool
+		startQueued bool
+		notice      func(launch uint64) record.Notice
+		// delivered is the issue whose architect the notice is published to, or "" for a notice
+		// that waits for the child's own architect.
+		delivered string
+	}{
+		{name: "an exited architect no start brings back", exited: true, notice: stalled, delivered: "LEGION-1"},
+		{name: "an exited architect whose start is queued", exited: true, startQueued: true, notice: stalled},
+		{name: "a catch-up of the child of an exited architect", exited: true, notice: catchUp},
+		{name: "an architect that never launched", notice: stalled},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			pool := isolatedOutboxPool(t)
+			records := record.NewStore()
+			noticeTree(t, pool, records, false)
+			sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+			architectClaim(t, sup, "LEGION-1", supervise.StateReady)
+			child := architectClaim(t, sup, "LEGION-2", supervise.StateQueued)
+			machine, _ := sup.Machine(child)
+			if tc.exited {
+				sup.deps.Conns.(*fake.Conns).Register(child, fake.NewConn())
+				if err := machine.Handle(ctx, supervise.RequestSpawn{Claim: child}); err != nil {
+					t.Fatalf("spawn the child's architect: %v", err)
+				}
+				generation := machine.Claim().Generation
+				for _, ev := range []supervise.Event{
+					supervise.StreamHello{Claim: child, Generation: generation},
+					supervise.RequestRegister{Claim: child, Generation: generation, Session: "ses-child", SessionFile: "/tmp/child.jsonl"},
+					supervise.RequestReady{Claim: child, Generation: generation, Session: "ses-child"},
+					supervise.RequestExit{Claim: child, Generation: generation, Session: "ses-child", Reason: "its work is done"},
+				} {
+					if err := machine.Handle(ctx, ev); err != nil {
+						t.Fatalf("handle %T: %v", ev, err)
+					}
+				}
+				machine.Wait()
+			}
+			held, wantSession := machine.View(), ""
+			if tc.exited {
+				wantSession = "ses-child"
+			}
+			if held.State != supervise.StateQueued || held.Session != wantSession || held.Locator != nil || held.Stopping {
+				t.Fatalf("premise: the child's architect is %s on session %q with process %+v, stopping %v; want it queued on session %q with no process",
+					held.State, held.Session, held.Locator, held.Stopping, wantSession)
+			}
+			if tc.startQueued {
+				issue := readIssue(t, pool, "LEGION-2")
+				enqueueOutbox(t, pool, records, mustOutboxRow(t, issue.Key, record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: claim.RoleArchitect,
+					Generation: issue.GenerationOf("start", claim.RoleArchitect), Task: "plan the child"}, time.Now().Add(time.Hour)))
+			}
+			publisher := &holderPublisher{}
+			publisher.setAbsent(architectTopic(t, "LEGION-2"))
+			row := leasedOutboxRow(t, pool, records, mustOutboxRow(t, "LEGION-2", tc.notice(held.Generation), time.Now()))
+			runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, notices: publisher, supervisor: sup, project: "legion", now: time.Now}
+
+			err := runner.execute(ctx, row)
+			attempts, delivered := publisher.snapshot()
+			if tc.delivered == "" {
+				if !errors.Is(err, errNoticeWaits) || attempts != 1 || len(delivered) != 0 {
+					t.Fatalf("the notice ran to %v after %d publishes, delivered %+v; want it held for the child's own architect (errNoticeWaits) after one publish to that architect's topic",
+						err, attempts, delivered)
+				}
+				return
+			}
+			if err != nil || len(delivered) != 1 || delivered[0].topic != architectTopic(t, tc.delivered) || delivered[0].key != record.OutboxKey(row.ID) {
+				t.Fatalf("the notice ran to %v, delivered %+v; want it published once to %s under the row's key", err, delivered, architectTopic(t, tc.delivered))
+			}
+		})
+	}
+}
+
 // A notice whose owning architect has ended waits on nobody: a claim that retired or failed comes
 // back only through a new start (an operator's retry, a re-admission, or for a child's architect
 // its child's next phase start), whose ready queues a catch-up of its own, and a lingering tree's
