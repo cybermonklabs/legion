@@ -5,6 +5,17 @@ api_norace_counted_test's tests run in place of building it within their deadlin
 come from @go_module_proxy, the declared GOPROXY=file:// tree of every module go.work's modules
 require."""
 
+# The memory the build reserves from Bazel's local resources, which reserves 250 MB for an action
+# that names none. The build compiles this package with its 1,730 files, whose compile alone was
+# measured at 7.4 GB, and 8.1 GB in CI (patches/rules_go-action-memory.patch, which reserves
+# 8,500 MB for it), with the packages it imports compiling beside it: built inside the test, the
+# build's compile stood at 5.2 GB and still growing when the test's deadline stopped it (CI run
+# 50317733907, test-arm64 (2)). That is more than .bazelrc's build:ci
+# --local_resources=memory=8000, so the action runs with no other local action beside it. A
+# resource_set callback must be a top-level function.
+def _counted_walk_memory(_os, _inputs_size):
+    return {"cpu": 1, "memory": 8500}
+
 def _counted_walk_binary_impl(ctx):
     sources = {}
     for file in ctx.files.srcs:
@@ -26,6 +37,7 @@ def _counted_walk_binary_impl(ctx):
         env = {"PATH": "/usr/bin:/bin"},
         # CI's linux-sandbox gives an action with block-network a network namespace of its own.
         execution_requirements = {"block-network": "1"},
+        resource_set = _counted_walk_memory,
         mnemonic = "CountedWalkBinary",
         progress_message = "Building the counted test binary of %{label}",
     )
