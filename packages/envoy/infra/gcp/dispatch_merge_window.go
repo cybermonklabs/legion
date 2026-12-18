@@ -150,6 +150,30 @@ func dispatchMergeBotGroupSizes(sizes map[string]int) string {
 	return dispatchMergeWindowQueueCaps(sizes)
 }
 
+// refuseDispatchMergeBotStacks refuses a mergeBotStacks the app would refuse at startup: a
+// repository that is not one of repos, compared without case as the app compares them, or one
+// repository named twice in two cases.
+func refuseDispatchMergeBotStacks(stacks, repos []string) error {
+	named := map[string]bool{}
+	for i, repo := range stacks {
+		lower := strings.ToLower(repo)
+		switch {
+		case !slices.ContainsFunc(repos, func(r string) bool { return strings.ToLower(r) == lower }):
+			return core.InputErrorf("mergeBotStacks", "mergeBotStacks[%d] %q: %s is not a repository mergeWindowRepos names", i, repo, repo)
+		case named[lower]:
+			return core.InputErrorf("mergeBotStacks", "mergeBotStacks names %s twice", lower)
+		}
+		named[lower] = true
+	}
+	return nil
+}
+
+// dispatchMergeBotStacks is stacks as the app's DISPATCH_MERGE_BOT_STACKS: the names in their
+// order, joined by commas.
+func dispatchMergeBotStacks(stacks []string) string {
+	return strings.Join(slices.Sorted(slices.Values(stacks)), ",")
+}
+
 // dispatchMergeWindowPod is the worker's pod: the image's own non-root user, no account token,
 // no Dispatch secret and no writable path but its clones. The clones live on a generic ephemeral
 // volume of 20 GiB, created and deleted with the pod, because Autopilot rejects a pod whose
