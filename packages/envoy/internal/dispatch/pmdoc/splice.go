@@ -308,9 +308,11 @@ func (d ValidDocument) BlockIndexes(target Range) (first, last int, err error) {
 }
 
 // InsertTableRows inserts a pipe-table row fragment beside the row containing target, its rows
-// padded to the table's width on budget, the caller write's. It reports inserted=false when target
-// is outside a table or markdown is not exclusively table rows.
-func (d ValidDocument) InsertTableRows(target Range, markdown string, after bool, budget *WriteBudget) (*Node, bool, error) {
+// padded to the table's width on budget, the caller write's. A row's reference to one of labels,
+// the footnote labels the document or the write's batch defines outside markdown, is a reference
+// to that definition (parseTableRows). It reports inserted=false when target is outside a table or
+// markdown is not exclusively table rows.
+func (d ValidDocument) InsertTableRows(target Range, markdown string, after bool, labels []string, budget *WriteBudget) (*Node, bool, error) {
 	doc := d.doc
 	if doc == nil {
 		return nil, false, wantsDocument("InsertTableRows")
@@ -341,7 +343,7 @@ func (d ValidDocument) InsertTableRows(target Range, markdown string, after bool
 	// markdown that is not rows alone goes to the block path, which parses it again on budget,
 	// and the elements and padding it costs are charged once.
 	trial := *budget
-	rows, supported, err := parseTableRows(markdown, width, &trial)
+	rows, supported, err := parseTableRows(markdown, width, labels, &trial)
 	if err != nil || !supported {
 		return nil, supported, err
 	}

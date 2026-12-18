@@ -1051,8 +1051,10 @@ func textOutside(paragraph ast.Node, source []byte) string {
 // parseTableRows reads markdown as body rows of a table width cells wide, under a header it writes
 // itself, and reports false when it is not table rows alone. Whether a row is too wide is decided
 // by the parse, as for a whole document (markWideRows), so one row gets one answer on every write
-// path; here that refusal is ErrTableWidth.
-func parseTableRows(markdown string, width int, budget *WriteBudget) ([]*Node, bool, error) {
+// path; here that refusal is ErrTableWidth. A row's reference to one of labels, the footnote labels
+// the document or its batch defines outside markdown, is read as a reference, as in an insert's
+// other markdown (parseReferring, INFRA-4345 R5).
+func parseTableRows(markdown string, width int, labels []string, budget *WriteBudget) ([]*Node, bool, error) {
 	if width == 0 {
 		return nil, false, nil
 	}
@@ -1088,14 +1090,31 @@ func parseTableRows(markdown string, width int, budget *WriteBudget) ([]*Node, b
 	// element budget nothing, and no refusal of its elements names one.
 	header := syntheticTableHeader(width)
 	firstLine := 1 + strings.Count(markdown[:start], "\n") - strings.Count(header, "\n")
-	parsed, err := parseStampedAt(header+markdown[start:end]+"\n", origin{line: firstLine, server: len(header)}, keepLeadingMark, budget, mintBlockID)
-	// The parse opens with the header written above, so the table under it is the one document-level
-	// table with nothing before it; any other is the fragment's own and keeps its own refusal.
+	parse := func(rows string, budget *WriteBudget) (*Node, error) {
+		return parseStampedAt(header+rows+"\n", origin{line: firstLine, server: len(header)}, keepLeadingMark, budget, mintBlockID)
+	}
+	// The rows are read alone on budget. Where they refer to labels of labels, they are read again
+	// with a stand-in definition of each after them (WithStandInDefinitions), on a copy of the
+	// budget as it stood before; that reading is taken, and pays instead, only where its stand-ins
+	// come back as definitions of their own (withoutStandIns) and it differs from the first in
+	// nothing but `[^label]` text read as a reference (sameButReferences).
+	before := *budget
+	parsed, err := parse(markdown[start:end], budget)
+	// The parse opens with the header written above, so the table under it is the one
+	// document-level table with nothing before it; any other is the fragment's own and keeps its own
+	// refusal.
 	if wide := (wideRow{}); errors.As(err, &wide) && wide.firstBlock {
 		return nil, true, fmt.Errorf("%w: got %d cells, table has %d", ErrTableWidth, wide.cells, wide.width)
 	}
 	if err != nil {
 		return nil, false, err
+	}
+	if referred := referredLabels(markdown[start:end], labels); len(referred) > 0 {
+		if doc, err := parse(WithStandInDefinitions(markdown[start:end], referred), &before); err == nil {
+			if kept, ok := withoutStandIns(doc, referred); ok && sameButReferences(parsed.Children, kept.Children) {
+				parsed, *budget = kept, before
+			}
+		}
 	}
 	if len(parsed.Children) != 1 || parsed.Children[0].Type != "table" {
 		return nil, false, nil
