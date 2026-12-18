@@ -959,12 +959,21 @@ func (b *liveDispatch) lastSeq(key string) int64 {
 	return seq
 }
 
-// nextSeq is the sequence Dispatch gives key's next event: the one after the newest every reader
-// answers (lastSeq), the daemon's own status writes and posts included (appendEvent).
-func (b *liveDispatch) nextSeq(key string) int64 {
+// sequenceNext gives key, which the board holds, the board rank and the sequence Dispatch gives
+// its next event, in one hold of the lock: atLeast or the one after the newest every reader answers
+// (lastSeq), whichever is later, the daemon's own status writes and posts included (appendEvent).
+// A daemon write that appends after it takes the sequence after this one. It answers the sequence.
+func (b *liveDispatch) sequenceNext(key, rank string, atLeast int64) int64 {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	return b.lastSeq(key) + 1
+	issue, held := b.issues[key]
+	if !held {
+		b.t.Fatalf("sequence %s, an issue the Dispatch stand-in does not hold", key)
+	}
+	seq := max(atLeast, b.lastSeq(key)+1)
+	issue.rank, issue.seq = rank, seq
+	b.issues[key] = issue
+	return seq
 }
 
 // appendEvent is Dispatch's append of one event of kind by actor to key, which the board holds: a

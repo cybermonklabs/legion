@@ -1264,7 +1264,6 @@ func (r *markLive) priorityEvent(t *testing.T, key string, priority *liveDispatc
 	seq := r.nextSeq(key)
 	payload, at := priorityPayload(r.board, key, seq, priority, changed...)
 	payload["resolved_repo"] = gatewayClassKindRepository.String()
-	r.board.sequence(key, "U", int64(seq))
 	high := false
 	if priority != nil {
 		high = resolvesToP0(*priority)
@@ -1288,7 +1287,6 @@ func (r *markLive) olderPriorityEvent(t *testing.T, key string, own int) time.Ti
 	payload, at := priorityPayload(r.board, key, seq, nil, "priority")
 	payload["priority"] = own
 	payload["resolved_repo"] = gatewayClassKindRepository.String()
-	r.board.sequence(key, "U", int64(seq))
 	r.setClass(key, seq, own == 0)
 	sent := r.publish(t, key, issueUpdatedEvent(r.cfg.Project, key, seq, payload, at))
 	r.observe("event issue=%s seq=%d priority=own:P%d,no-resolved_priority changed=[priority] sent=%s", key, seq, own, stamp(sent))
@@ -1318,12 +1316,14 @@ func (r *markLive) publish(t *testing.T, key string, event map[string]any) time.
 	return sent
 }
 
-// nextSeq is key's next Dispatch sequence, as Dispatch numbers each event of an issue after the one
-// before it, whoever wrote it: 2 for an issue the run has sent no event of, as a Dispatch issue's
-// first event after its creation is, else one past the run's last, and in each case past the
-// newest the board answers (liveDispatch.nextSeq), which the daemon's own status writes and posts
-// move on (appendEvent). An event numbered at or below that would read as one the daemon had
-// already read where a catch-up after case 7's restart took the board's sequence for the issue's.
+// nextSeq takes key's next Dispatch sequence and gives the board that sequence and rank U in one
+// step (liveDispatch.sequenceNext), as Dispatch numbers each event of an issue after the one before
+// it, whoever wrote it: 2 for an issue the run has sent no event of, as a Dispatch issue's first
+// event after its creation is, else one past the run's last, and in each case past the newest the
+// board answers, which the daemon's own status writes and posts move on (appendEvent). An event
+// numbered at or below that would read as one the daemon had already read where a catch-up after
+// case 7's restart took the board's sequence for the issue's, and a daemon write that appends after
+// the board took this one takes the sequence after it.
 func (r *markLive) nextSeq(key string) int {
 	r.mu.Lock()
 	own := r.seq[key] + 1
@@ -1331,7 +1331,7 @@ func (r *markLive) nextSeq(key string) int {
 		own = 2
 	}
 	r.mu.Unlock()
-	return max(own, int(r.board.nextSeq(key)))
+	return int(r.board.sequenceNext(key, "U", int64(own)))
 }
 
 // setClass keeps that key's record is at seq and resolves to P0 where high is.

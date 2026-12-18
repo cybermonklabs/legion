@@ -50,6 +50,7 @@ const (
 	markLostLine       = "sandbox runtime: the gateway-class mark's write got no answer; a fresh write of the target follows"
 	markGoneLine       = "sandbox runtime: the Sandbox the gateway-class write was for is gone"
 	markReadFailedLine = "sandbox runtime: the read of the Sandbox for the gateway-class mark's write failed; a fresh write of the target follows"
+	markRowEndedLine   = "sandbox runtime: the gateway-class mark's write reached its bound in a store call; a fresh write of the target follows"
 	// markUnneededLine takes the counter the target wants, which the template already carries or
 	// passes: "the template already carries the mark the record needs (counter n)".
 	markUnneededLine = "sandbox runtime: the template already carries the mark the record needs (counter %d)"
@@ -422,10 +423,17 @@ func (r *Runtime) logMarkGone(name, uid, found string) {
 }
 
 // warnMarkReadFailed logs one Warn line (markReadFailedLine) for a read of target's Sandbox name
-// that Kubernetes refused, naming its code and answer, or whose answer was lost, naming the error:
-// the Sandbox, the uid target names, and the issue or the controller target names.
+// that Kubernetes refused, naming its code and answer, or whose answer was lost, naming the error
+// (warnMarkFailed).
 func (r *Runtime) warnMarkReadFailed(name string, target runtime.GatewayClassTarget, err error) {
-	fields := []any{"sandbox", name, "uid", target.SandboxUID}
+	r.warnMarkFailed(markReadFailedLine, name, target.SandboxUID, target, err)
+}
+
+// warnMarkFailed logs line at Warn for a step of target's write over the Sandbox name of uid that
+// ended in err: the Sandbox, the uid, the issue or the controller target names, and Kubernetes'
+// code and answer where err is its answer, else the error.
+func (r *Runtime) warnMarkFailed(line, name, uid string, target runtime.GatewayClassTarget, err error) {
+	fields := []any{"sandbox", name, "uid", uid}
 	switch {
 	case target.Controller:
 		fields = append(fields, "controller", true)
@@ -438,7 +446,20 @@ func (r *Runtime) warnMarkReadFailed(name string, target runtime.GatewayClassTar
 	} else {
 		fields = append(fields, "error", err.Error())
 	}
-	r.log.Warn(markReadFailedLine, fields...)
+	r.log.Warn(line, fields...)
+}
+
+// markRowEnded answers a write whose read of the record, raise of its counter or other store call
+// returned err (markWantOf, writeMark). Where the row's bound ended it (bounded done while ctx is
+// not), the write logs one Warn line (markRowEndedLine) naming the target and err, and answers
+// refused, so its follow-up comes at the outbox's fixed pace as every other refusal's does, not at
+// the backoff of a row's error. Otherwise err is the write's.
+func (r *Runtime) markRowEnded(ctx, bounded context.Context, name string, target runtime.GatewayClassTarget, refused runtime.GatewayClassWrite, err error) (runtime.GatewayClassWrite, error) {
+	if bounded.Err() == nil || ctx.Err() != nil {
+		return runtime.GatewayClassWrite{}, err
+	}
+	r.warnMarkFailed(markRowEndedLine, name, refused.SandboxUID, target, err)
+	return refused, nil
 }
 
 // testFailed is whether err is the API server's answer to a JSON patch whose test failed. A
@@ -623,11 +644,11 @@ func (r *Runtime) WriteGatewayClass(ctx context.Context, target runtime.GatewayC
 		}
 		want, err := r.markWantOf(bounded, target, s)
 		if err != nil {
-			return runtime.GatewayClassWrite{}, err
+			return r.markRowEnded(ctx, bounded, name, target, refused, err)
 		}
 		attempt, err := r.writeMark(bounded, s, want)
 		if err != nil {
-			return runtime.GatewayClassWrite{}, err
+			return r.markRowEnded(ctx, bounded, name, target, refused, err)
 		}
 		fenced = nil
 		switch attempt.outcome {

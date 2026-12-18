@@ -932,6 +932,81 @@ func TestARowWriteEndsWithinItsBound(t *testing.T) {
 	}
 }
 
+// heldMarkStore holds the record's read (GatewayClass) or the raise of its counter
+// (RaiseGatewayClass) until the call's context ends, while hold names that call, and otherwise
+// answers as the fake store it wraps.
+type heldMarkStore struct {
+	*fakeStore
+	hold atomic.Value // string: "read", "raise" or ""
+}
+
+func (s *heldMarkStore) held(ctx context.Context, call string) error {
+	if held, _ := s.hold.Load().(string); held != call {
+		return nil
+	}
+	<-ctx.Done()
+	return ctx.Err()
+}
+
+func (s *heldMarkStore) GatewayClass(ctx context.Context, project, issue string) (runtime.GatewayClass, error) {
+	if err := s.held(ctx, "read"); err != nil {
+		return runtime.GatewayClass{}, err
+	}
+	return s.fakeStore.GatewayClass(ctx, project, issue)
+}
+
+func (s *heldMarkStore) RaiseGatewayClass(ctx context.Context, project, issue string, templateSeq int64, templateHigh bool) (runtime.GatewayClass, error) {
+	if err := s.held(ctx, "raise"); err != nil {
+		return runtime.GatewayClass{}, err
+	}
+	return s.fakeStore.RaiseGatewayClass(ctx, project, issue, templateSeq, templateHigh)
+}
+
+// A row's bound that ends inside a store call, the read of the record or the raise of its counter
+// (markWantOf, writeMark), answers refused for the uid the write read, after one Warn line naming
+// the target and the error (markRowEndedLine), so the outbox's follow-up comes at its fixed pace
+// and not at a row error's backoff; and the next write lands. The template's counter (5) is above
+// the record's (2) in the raise case, so the write raises the record before it writes.
+func TestARowWriteWhoseBoundEndsInAStoreCallAnswersRefused(t *testing.T) {
+	t.Parallel()
+	const uid = "uid-sandbox-store-bound"
+	const bound = 300 * time.Millisecond
+	for name, counter := range map[string]string{"read": "1", "raise": "5"} {
+		t.Run("the "+name, func(t *testing.T) {
+			t.Parallel()
+			var logs testlog.Buffer
+			key, sandboxName, labels := markTargetOf(t, "issue")
+			inner := newFakeStore()
+			inner.setGatewayClass(key, p0(2))
+			held := &heldMarkStore{fakeStore: inner}
+			held.hold.Store(name)
+			g := newRig(t, []k8sruntime.Object{markSandbox(t, sandboxName, uid, modeSuspended, labels, "", counter)},
+				withoutController(), withJSONLog(&logs), withOptions(func(o *Options) { o.Store = held }))
+			g.r.markRowBound = bound
+			target := runtime.GatewayClassTarget{Issue: key, SandboxUID: uid}
+			started := time.Now()
+			got := writeMarkOf(t, g, target)
+			took := time.Since(started)
+			if got != (runtime.GatewayClassWrite{Outcome: runtime.GatewayClassRefused, SandboxUID: uid}) || took > bound+2*time.Second {
+				t.Fatalf("the write answered %+v after %s, want refused for %s within its bound of %s", got, took, uid, bound)
+			}
+			lines := markLines(t, &logs)
+			if len(lines) == 0 {
+				t.Fatal("the write logged no line of its own")
+			}
+			last := lines[len(lines)-1]
+			if last.msg() != markRowEndedLine || last.level() != "WARN" || last.str("issue") != key || last.str("sandbox") != sandboxName ||
+				last.str("uid") != uid || last.str("error") == "" {
+				t.Fatalf("the write's last line is %v, want the Warn line of its bound naming %s, %s, %s and the error", last, key, sandboxName, uid)
+			}
+			held.hold.Store("")
+			if again := writeMarkOf(t, g, target); again.Outcome != runtime.GatewayClassWritten {
+				t.Fatalf("the next write answered %+v, want written", again)
+			}
+		})
+	}
+}
+
 // Every attempt of a row's write ends in one line of its own, read from testlog.Buffer: each send
 // is one attempt with the mark's fields, each fresh write reads the Sandbox and the record before
 // it sends, so no send repeats an earlier request, and no generic resend line is logged; a write
@@ -2064,10 +2139,10 @@ func markLines(t *testing.T, logs *testlog.Buffer) []logLine {
 // unneededPrefix is the part of markUnneededLine before its counter.
 var unneededPrefix = strings.TrimSuffix(markUnneededLine, "%d)")
 
-// isMarkLine is whether msg is one of the seven lines an attempt of the mark's write ends in.
+// isMarkLine is whether msg is one of the eight lines an attempt of the mark's write ends in.
 func isMarkLine(msg string) bool {
 	switch msg {
-	case markWrittenLine, markRefusedLine, markOverloadedLine, markLostLine, markGoneLine, markReadFailedLine:
+	case markWrittenLine, markRefusedLine, markOverloadedLine, markLostLine, markGoneLine, markReadFailedLine, markRowEndedLine:
 		return true
 	}
 	return strings.HasPrefix(msg, unneededPrefix)

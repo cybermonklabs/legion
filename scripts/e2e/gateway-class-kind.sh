@@ -195,9 +195,9 @@ build_drivers() {
   # (b) A row's write of the mark on a started pod answers written and sends no patch.
   copy_checkout copy-b
   new=$'\t\tif s.mode() == modeRunning { return runtime.GatewayClassWrite{Outcome: runtime.GatewayClassWritten, SandboxUID: string(s.UID)}, nil } // the negative control (b): a write on a started pod returns before its patch'
-  sed -i 's|^\t\tattempt, err := r\.writeMark(ctx, s, want)$|\t\tif s.mode() == modeRunning { return runtime.GatewayClassWrite{Outcome: runtime.GatewayClassWritten, SandboxUID: string(s.UID)}, nil } // the negative control (b): a write on a started pod returns before its patch\n&|' "$work/copy-b/$sandbox/gateway_class.go"
+  sed -i 's|^\t\tattempt, err := r\.writeMark(bounded, s, want)$|\t\tif s.mode() == modeRunning { return runtime.GatewayClassWrite{Outcome: runtime.GatewayClassWritten, SandboxUID: string(s.UID)}, nil } // the negative control (b): a write on a started pod returns before its patch\n&|' "$work/copy-b/$sandbox/gateway_class.go"
   planted copy-b "$sandbox/gateway_class.go" "$new" ""
-  [ "$(grep -A1 -xF -- "$new" "$work/copy-b/$sandbox/gateway_class.go" | tail -1)" = $'\t\tattempt, err := r.writeMark(ctx, s, want)' ] ||
+  [ "$(grep -A1 -xF -- "$new" "$work/copy-b/$sandbox/gateway_class.go" | tail -1)" = $'\t\tattempt, err := r.writeMark(bounded, s, want)' ] ||
     fail "copy-b's planted line is not the one before WriteGatewayClass's write of the mark"
   build_driver "$work/copy-b" control-b
 
