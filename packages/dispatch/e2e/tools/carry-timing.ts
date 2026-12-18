@@ -3,9 +3,15 @@
  *
  *  It times one full alignment at the alignment's size bound (999 by 999 and 9 by 99,999 tokens,
  *  1,000,000 entries each) and the band's attempts up to its cell limit on two independent random
- *  texts (1,000 by 1,000 and 600 by 1,800 tokens), each 15 times after one run it does not time,
- *  and the fallback's whole `planCarry` on a 1,048,000-character item, the largest element a
- *  server write makes, 7 times. The page side is `CARRY_TIMING_PAGE` of
+ *  texts (1,000 by 1,000 and 600 by 1,800 tokens), each 15 times after one run it does not time.
+ *  It times three whole `planCarry` cases 7 times each: an item of 999 letters, one of which the
+ *  page deleted deliberately beside an equal one, so the evidence path places it by the unique
+ *  embedding of the copy into the item's 999 members, a table of 1,000,000 entries, beside the
+ *  alignment's 999,000; and the fallback on a 1,048,000-character item, the largest element a
+ *  server write makes, where the page typed KEPT, and again where it typed 1,000 letters under
+ *  the authorship mark, each of which the plan looks for among the update's spare characters.
+ *  Beside them it measures `explainLogged` alone on that 999-letter item, 15 times after one run
+ *  it does not time, against no gate. The page side is `CARRY_TIMING_PAGE` of
  *  `@legion/proof-editor/testing`, which this bundles in memory with `Bun.build`.
  *
  *  Who runs it: a builds-linux Job of the class its gates are set for (gVisor, 4 CPUs requested
@@ -13,12 +19,12 @@
  *  an issue pod: the load other work puts on those machines would read as the carry's.
  *
  *  It prints one line, `CARRY-TIMING <json>`: each case with its sizes, each run's time, the
- *  median and the slowest, in milliseconds, and its gate; the browser and its version;
- *  `navigator.hardwareConcurrency`; and the user agent. It exits 1, naming on stderr each case
- *  whose median is over its gate (50 ms for each alignment and band case, 1,000 ms for the
- *  fallback) or whose slowest run is over 1.5 times it, and 0 otherwise. A page that throws, as
- *  it does for a case that did not run as the row needs, fails the run before the line. It writes
- *  nothing.
+ *  median and the slowest, in milliseconds, and its gate; each ungated measurement the same way
+ *  with no gate; the browser and its version; `navigator.hardwareConcurrency`; and the user agent.
+ *  It exits 1, naming on stderr each case whose median is over its gate (50 ms for each alignment
+ *  and band case, 1,000 ms for each whole `planCarry`) or whose slowest run is over 1.5 times it,
+ *  and 0 otherwise. A page that throws, as it does for a case that did not run as the row needs,
+ *  fails the run before the line. It writes nothing.
  */
 import { CARRY_TIMING_PAGE, type CarryTimingPage } from "@legion/proof-editor/testing";
 import { chromium } from "@playwright/test";
@@ -30,16 +36,25 @@ const ALIGNMENTS = [
   { alignment: "band", m: 1_000, n: 1_000 },
   { alignment: "band", m: 600, n: 1_800 },
 ] as const;
-/** The timed runs of each alignment case, each after one run it does not time, and of the
- *  fallback, which times every run: odd counts, so the middle run is the median. */
+/** The timed runs of each alignment case, each after one run it does not time, and of each whole
+ *  `planCarry`, which times every run: odd counts, so the middle run is the median. */
 export const ALIGNMENT_RUNS = 15;
+export const PLAN_RUNS = 7;
+
+/** The letters of the item at the bound whose deleted letter the evidence path places: its
+ *  embedding's (999 + 1)² entries are the alignment's bound. */
+const EVIDENCE_LETTERS = 999;
 
 const FALLBACK_CHARACTERS = 1_048_000;
-export const FALLBACK_RUNS = 7;
+/** The fallback cases: the page's KEPT, and its letters under the authorship mark. */
+const FALLBACKS = [
+  { authored: undefined, name: "fallback" },
+  { authored: 1_000, name: "fallback with 1000 authored letters" },
+] as const;
 
 /** The most a case's median run may take, in milliseconds: the carry's own speed. */
 export const ALIGNMENT_GATE_MS = 50;
-export const FALLBACK_GATE_MS = 1_000;
+export const PLAN_GATE_MS = 1_000;
 
 /** The most a case's slowest run may take, as a multiple of its gate: a few runs that other load
  *  on the node slowed pass while the median holds, and none of them may pass 1.5 times the gate. */
@@ -53,16 +68,53 @@ export interface Over {
   readonly bound_ms: number;
 }
 
-/** One case as the line records it, its times to a hundredth of a millisecond. */
-export interface CaseTiming {
+/** A measurement as the line records it, its times to a hundredth of a millisecond. */
+export interface Measured {
   readonly name: string;
   readonly sizes: Readonly<Record<string, number>>;
   readonly times_ms: readonly number[];
   readonly median_ms: number;
   readonly slowest_ms: number;
+}
+
+/** One case as the line records it: its measurement and its gates. */
+export interface CaseTiming extends Measured {
   readonly gate_ms: number;
   readonly slowest_gate_ms: number;
   readonly over: readonly Over[];
+}
+
+/** `times`, an odd count of runs, as the line records them, with the median and the slowest run
+ *  unrounded. */
+function measure(
+  name: string,
+  sizes: Readonly<Record<string, number>>,
+  times: readonly number[]
+): { readonly measured: Measured; readonly median: number; readonly slowest: number } {
+  if (times.length % 2 === 0) {
+    throw new Error(`${name}: ${times.length} runs, not an odd count with a middle run`);
+  }
+  const round = (time: number) => Math.round(time * 100) / 100;
+  const sorted = [...times].sort((a, b) => a - b);
+  const median = sorted[Math.floor(sorted.length / 2)];
+  const slowest = sorted[sorted.length - 1];
+  const measured = {
+    median_ms: round(median),
+    name,
+    sizes,
+    slowest_ms: round(slowest),
+    times_ms: times.map(round),
+  };
+  return { measured, median, slowest };
+}
+
+/** `times`, an odd count of runs, as the line records them, judged against no gate. */
+export function measured(
+  name: string,
+  sizes: Readonly<Record<string, number>>,
+  times: readonly number[]
+): Measured {
+  return measure(name, sizes, times).measured;
 }
 
 /** `times`, an odd count of runs, as the line records them, judged against `gate`. */
@@ -72,27 +124,12 @@ export function caseTiming(
   gate: number,
   times: readonly number[]
 ): CaseTiming {
-  if (times.length % 2 === 0) {
-    throw new Error(`${name}: ${times.length} runs, not an odd count with a middle run`);
-  }
-  const round = (time: number) => Math.round(time * 100) / 100;
-  const sorted = [...times].sort((a, b) => a - b);
-  const median = sorted[Math.floor(sorted.length / 2)];
-  const slowest = sorted[sorted.length - 1];
+  const { measured, median, slowest } = measure(name, sizes, times);
   const slowestGate = gate * SLOWEST_PER_GATE;
   const over: Over[] = [];
   if (median > gate) over.push({ bound_ms: gate, ms: median, run: "median" });
   if (slowest > slowestGate) over.push({ bound_ms: slowestGate, ms: slowest, run: "slowest" });
-  return {
-    gate_ms: gate,
-    median_ms: round(median),
-    name,
-    over,
-    sizes,
-    slowest_gate_ms: slowestGate,
-    slowest_ms: round(slowest),
-    times_ms: times.map(round),
-  };
+  return { ...measured, gate_ms: gate, over, slowest_gate_ms: slowestGate };
 }
 
 if (import.meta.main) {
@@ -108,11 +145,13 @@ if (import.meta.main) {
   const script = await build.outputs[0].text();
   const browser = await chromium.launch();
   const cases: CaseTiming[] = [];
+  const ungated: Measured[] = [];
   try {
     const page = await browser.newPage();
     await page.addScriptTag({ content: script });
+    // In each call below, one answer is the row: the page times every run inside the call and
+    // keeps nothing after.
     for (const { alignment, m, n } of ALIGNMENTS) {
-      // One answer is the row: the page times every run inside this call and keeps nothing after.
       const times = await page.evaluate(
         (input) => {
           const { carryTiming } = globalThis as unknown as CarryTimingPage;
@@ -123,21 +162,52 @@ if (import.meta.main) {
       const sizes = { entries: (m + 1) * (n + 1), target: n, unit: m };
       cases.push(caseTiming(`${alignment} ${m} by ${n}`, sizes, ALIGNMENT_GATE_MS, times));
     }
-    // One answer is the row: the page times every run inside this call and keeps nothing after.
-    const { times, tokens } = await page.evaluate(
+    const letters = EVIDENCE_LETTERS;
+    const evidenceSizes = {
+      embedding_entries: (letters + 1) * (letters + 1),
+      entries: letters * (letters + 1),
+      members: letters,
+      target: letters,
+      unit: letters - 1,
+    };
+    const embedding = await page.evaluate(
       (input) => {
         const { carryTiming } = globalThis as unknown as CarryTimingPage;
-        return carryTiming.fallback(input.characters, input.runs);
+        return carryTiming.embedding(input.letters, input.runs);
       },
-      { characters: FALLBACK_CHARACTERS, runs: FALLBACK_RUNS }
+      { letters, runs: ALIGNMENT_RUNS }
     );
-    const sizes = { characters: FALLBACK_CHARACTERS, target: tokens[1], unit: tokens[0] };
-    cases.push(caseTiming("fallback", sizes, FALLBACK_GATE_MS, times));
+    ungated.push(measured(`embedding ${letters} by ${letters}`, evidenceSizes, embedding));
+    const evidence = await page.evaluate(
+      (input) => {
+        const { carryTiming } = globalThis as unknown as CarryTimingPage;
+        return carryTiming.evidence(input.letters, input.runs);
+      },
+      { letters, runs: PLAN_RUNS }
+    );
+    const evidenceName = `evidence ${letters - 1} by ${letters}`;
+    cases.push(caseTiming(evidenceName, evidenceSizes, PLAN_GATE_MS, evidence));
+    for (const { authored, name } of FALLBACKS) {
+      const { times, tokens } = await page.evaluate(
+        (input) => {
+          const { carryTiming } = globalThis as unknown as CarryTimingPage;
+          return carryTiming.fallback(input.characters, input.runs, input.authored);
+        },
+        { authored, characters: FALLBACK_CHARACTERS, runs: PLAN_RUNS }
+      );
+      const sizes = {
+        ...(authored === undefined ? {} : { authored }),
+        characters: FALLBACK_CHARACTERS,
+        target: tokens[1],
+        unit: tokens[0],
+      };
+      cases.push(caseTiming(name, sizes, PLAN_GATE_MS, times));
+    }
     const machine = await page.evaluate(() => ({
       hardwareConcurrency: navigator.hardwareConcurrency,
       userAgent: navigator.userAgent,
     }));
-    const line = { browser: `chromium ${browser.version()}`, ...machine, cases };
+    const line = { browser: `chromium ${browser.version()}`, ...machine, cases, ungated };
     console.log(`CARRY-TIMING ${JSON.stringify(line)}`);
   } finally {
     await browser.close();

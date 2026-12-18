@@ -5,8 +5,9 @@ import {
   ALIGNMENT_GATE_MS,
   ALIGNMENT_RUNS,
   caseTiming,
-  FALLBACK_GATE_MS,
-  FALLBACK_RUNS,
+  measured,
+  PLAN_GATE_MS,
+  PLAN_RUNS,
 } from "../tools/carry-timing";
 
 /** `count` runs that each take `ms`. */
@@ -19,27 +20,42 @@ function over(gate: number, times: readonly number[]): readonly string[] {
   return caseTiming("case", {}, gate, times).over.map(({ run }) => run);
 }
 
+/** The page's cases, which its import puts on `globalThis`. */
+async function carryTiming(): Promise<CarryTimingPage["carryTiming"]> {
+  await import(CARRY_TIMING_PAGE);
+  return (globalThis as unknown as CarryTimingPage).carryTiming;
+}
+
 /** Each case kind's gate and its count of timed runs, with Verification v38's bounds for its median
  *  and its slowest run, written out so that the rows hold the tool to them. */
 const KINDS = [
   [ALIGNMENT_GATE_MS, ALIGNMENT_RUNS, 50, 75],
-  [FALLBACK_GATE_MS, FALLBACK_RUNS, 1_000, 1_500],
+  [PLAN_GATE_MS, PLAN_RUNS, 1_000, 1_500],
 ] as const;
 
-test("each alignment case times 15 runs after one it does not time, and the fallback times each of its 7 runs, Verification v38's counts", async () => {
+test("each alignment case and the embedding time 15 runs after one they do not time, and each whole planCarry times each of its 7 runs, Verification v38's counts", async () => {
   const page = (await import(CARRY_TIMING_PAGE)) as {
     timed: (runs: number, work: () => number) => { readonly times: readonly number[] };
   };
   let calls = 0;
   expect(page.timed(ALIGNMENT_RUNS, () => ++calls).times).toHaveLength(15);
   expect(calls).toBe(16);
-  const { carryTiming } = globalThis as unknown as CarryTimingPage;
-  expect(carryTiming.full(9, 9, ALIGNMENT_RUNS)).toHaveLength(15);
+  const cases = await carryTiming();
+  expect(cases.full(9, 9, ALIGNMENT_RUNS)).toHaveLength(15);
+  expect(cases.embedding(99, ALIGNMENT_RUNS)).toHaveLength(15);
+  expect(cases.evidence(99, PLAN_RUNS)).toHaveLength(7);
   // Enough characters that the band's first width needs more cells than the bound: each run takes the fallback.
-  expect(carryTiming.fallback(120_000, FALLBACK_RUNS).times).toHaveLength(7);
+  expect(cases.fallback(120_000, PLAN_RUNS).times).toHaveLength(7);
+  expect(cases.fallback(120_000, PLAN_RUNS, 10).times).toHaveLength(7);
 });
 
-test("a case whose median is at its bound and whose slowest run is at its bound passes, 50 and 75 ms for an alignment and 1 and 1.5 s for the fallback, and a hundredth of a millisecond over either fails that bound alone", () => {
+test("the cases of the evidence path refuse an item whose embedding's table is above the bound, where explainLogged decides without one", async () => {
+  const cases = await carryTiming();
+  expect(() => cases.embedding(1_000, 1)).toThrow("1000 by 1000 members is above the bound");
+  expect(() => cases.evidence(1_000, 1)).toThrow("1000 by 1000 members is above the bound");
+});
+
+test("a case whose median is at its bound and whose slowest run is at its bound passes, 50 and 75 ms for an alignment and 1 and 1.5 s for a whole planCarry, and a hundredth of a millisecond over either fails that bound alone", () => {
   for (const [gate, count, median, slowest] of KINDS) {
     expect(over(gate, [...runs(count - 1, median), slowest])).toEqual([]);
     expect(over(gate, [...runs(count - 1, median + 0.01), slowest])).toEqual(["median"]);
@@ -75,4 +91,15 @@ test("a statistic over its bound keeps its time unrounded, and a case of an even
   ]);
   expect(() => caseTiming("case", {}, 50, [])).toThrow("not an odd count");
   expect(() => caseTiming("case", {}, 50, [10, 20])).toThrow("not an odd count");
+});
+
+test("an ungated measurement records its runs, its median and its slowest run as a case does, with no gate, and refuses an even count", () => {
+  expect(measured("embedding", { entries: 9 }, [30, 10.004, 20, 50.006, 40])).toEqual({
+    median_ms: 30,
+    name: "embedding",
+    sizes: { entries: 9 },
+    slowest_ms: 50.01,
+    times_ms: [30, 10, 20, 50.01, 40],
+  });
+  expect(() => measured("embedding", {}, [10, 20])).toThrow("not an odd count");
 });

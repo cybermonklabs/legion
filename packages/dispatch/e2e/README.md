@@ -346,10 +346,15 @@ demo's in every line of text.
 
 `bun e2e/tools/carry-timing.ts` times the structural carry of `@legion/proof-editor` in headless Chromium.
 Its page side is `packages/proof-editor/tests/carry-timing-page.ts`, whose path (`CARRY_TIMING_PAGE`) and type (`CarryTimingPage`) it takes from `@legion/proof-editor/testing`, and which it bundles in memory with `Bun.build`.
-It times one full alignment at the alignment's size bound (999 by 999 and 9 by 99,999 tokens) and the band's attempts up to its cell limit (1,000 by 1,000 and 600 by 1,800 tokens of two independent random texts), 15 times each after a run it does not time, and the fallback's whole `planCarry` on a 1,048,000-character item, the largest a server write makes, 7 times.
+It times one full alignment at the alignment's size bound (999 by 999 and 9 by 99,999 tokens) and the band's attempts up to its cell limit (1,000 by 1,000 and 600 by 1,800 tokens of two independent random texts), 15 times each after a run it does not time.
+It times three whole `planCarry` cases 7 times each, every run building its documents anew:
+an item of 999 letters at the bound, one of which the page deleted deliberately beside an equal one, so the carry's evidence path places it by the unique embedding of the copy into the item's 999 members (1,000,000 entries, beside the alignment's 999,000);
+the fallback on a 1,048,000-character item, the largest a server write makes, where the page typed `KEPT`;
+and the same fallback where the page typed 1,000 letters under the authorship mark, each of which the plan looks for among the update's spare characters.
+Beside them it measures `explainLogged` alone on that 999-letter item, 15 times after a run it does not time, against no gate.
 It runs only in a builds-linux Job of the class its gates are set for (gVisor, 4 CPUs requested and 8 as the limit, 8 GiB, the Chromium of `@playwright/test` 1.64), never in CI or an issue pod, where the load of other work would read as the carry's.
-It prints one line, `CARRY-TIMING <json>`, with each case's sizes, every run's time, the median and the slowest, the browser and its version, `navigator.hardwareConcurrency` and the user agent.
-It exits 1 naming each case whose median is over its gate, 50 ms for each alignment and band case and 1,000 ms for the fallback, or whose slowest run is over 1.5 times its gate, and 0 otherwise; it writes nothing.
+It prints one line, `CARRY-TIMING <json>`, with each case's sizes, every run's time, the median and the slowest, the ungated measurement in the same form under `ungated`, the browser and its version, `navigator.hardwareConcurrency` and the user agent.
+It exits 1 naming each case whose median is over its gate, 50 ms for each alignment and band case and 1,000 ms for each whole `planCarry`, or whose slowest run is over 1.5 times its gate, and 0 otherwise; it writes nothing.
 
 Playwright's own `--workers <n>` runs the suite in parallel, and the config's
 default is 1. `e2e/global-setup.ts` starts one stack
