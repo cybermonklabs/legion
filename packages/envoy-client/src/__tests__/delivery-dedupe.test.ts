@@ -310,7 +310,10 @@ test("a key that does not name its event never makes another frame pending", () 
 // the agent the first frame and drops the second. The control is a host that never took the
 // first frame, which hands the agent the second.
 const lateForwardDuplicates = JSON.parse(
-  readFileSync(new URL("../../../contracts/fixtures/late-forward-duplicates.json", import.meta.url), "utf8")
+  readFileSync(
+    new URL("../../../contracts/fixtures/late-forward-duplicates.json", import.meta.url),
+    "utf8"
+  )
 ) as { case: string; frames: DedupeIdentity[] }[];
 
 test("a frame the listener's late-forward rows hand a holder again is one the host drops", () => {
