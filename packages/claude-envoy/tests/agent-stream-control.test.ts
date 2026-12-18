@@ -4038,8 +4038,8 @@ test("a reported row whose transcript line comes long after the report goes out 
     } finally {
       jest.useRealTimers()
     }
-    // It went out where it arrived: after the newest row out, the step that answers it.
-    expect(placesById(live.frames(SESSION)).get("e:note")).toEqual([1_501])
+    // It went out where it arrived: below the step that answers it, reported after it.
+    expect(placesById(live.frames(SESSION)).get("e:note")).toEqual([1_099])
     await waitFor(
       async () => (await identityPlaces(identities, ["answer-row"])).length === 1,
       "the step's row noted without a place",
@@ -4066,7 +4066,7 @@ test("a reported row whose transcript line comes long after the report goes out 
       ["answer-row", 1_500],
     ])
     const places = placesById(live.frames(SESSION))
-    expect(places.get("e:note")).toEqual([1_501, 1_101])
+    expect(places.get("e:note")).toEqual([1_099, 1_101])
     expect(places.get("a:turn:0")).toEqual([1_500])
     expect(idsAndPlaces((await replayOf(live, "_INBOX.live")).frames)).toEqual(expected)
   } finally {
@@ -4082,9 +4082,9 @@ function reportedPrompt(uuid: string, at: number): Extract<ModEvent, { kind: "ap
   return { ...prompt(uuid, `The prompt ${uuid}.`), at }
 }
 
-// The rows that wait for the follower's place are bounded: past the cap, the oldest goes out at the
-// publisher's own place, and the rest wait.
-test("more than the cap of rows waiting for their place sends the oldest at the publisher's place", async () => {
+// The rows that wait for the follower's place are bounded: past the cap, the oldest goes out where
+// it arrived, and the rest wait.
+test("more than the cap of rows waiting for their place sends the oldest where it arrived", async () => {
   const { options, path } = await followedSession()
   const live = running(undefined, SESSION, options)
   try {
@@ -4109,7 +4109,7 @@ test("more than the cap of rows waiting for their place sends the oldest at the 
 })
 
 // No follower places a row once the session moves to a new id: a row still waiting for its place
-// goes out at the publisher's own place, under the id it was reported under.
+// goes out where it arrived, under the id it was reported under.
 test("a row waiting for its place when the session moves goes out under the id it was reported under", async () => {
   const { options, path } = await followedSession()
   const live = running(undefined, SESSION, options)
@@ -4129,7 +4129,7 @@ test("a row waiting for its place when the session moves goes out under the id i
 })
 
 // A follower whose search for the transcript fails places no row: what waits for a place goes out
-// at the publisher's own place, and a row reported after waits for none.
+// where it arrived, and a row reported after waits for none.
 test("a follower that cannot find the transcript sends the rows waiting for it and holds no more", async () => {
   const configDir = await transcriptState()
   const discovery = Promise.withResolvers<string>()
@@ -4201,9 +4201,9 @@ test("a note reported as its turn starts and written only at the turn's Stop goe
 
 // A row the mod reports that Claude Code never writes - a note its turn's Stop cut, with no row of
 // that turn written after it - waits past the turn's end until the follower reads a row reported
-// after it, which Claude Code writes after it: here the next turn's. It goes out then, once, at the
-// publisher's own place, just before that row.
-test("a reported row the transcript never holds goes out at the publisher's place once the follower reads a row reported after it", async () => {
+// after it, which Claude Code writes after it: here the next turn's. It goes out then, once, where
+// it arrived, below that row.
+test("a reported row the transcript never holds goes out where it arrived once the follower reads a row reported after it", async () => {
   const { options, path } = await followedSession()
   const next = "A note of the next turn."
   const live = running(undefined, SESSION, options)
@@ -4236,9 +4236,10 @@ test("a reported row the transcript never holds goes out at the publisher's plac
 
 // No row waits for its place past the bound (`AGENT_STREAM_HELD_ROW_MS`), whether Claude Code
 // writes it late or never: once the bound passes, a held prompt and a held engine attachment go
-// out where they arrived, the attachment with its sender and none of the mod's words. When the
-// attachment's line comes after all, the row moves once, to the place that line takes, with the
-// public words of the transcript's own event.
+// out where they arrived, below the step the mod reported after them, live and in a replay, the
+// attachment with its sender and none of the mod's words. When the attachment's line comes after
+// all, the row moves once, to the place that line takes, with the public words of the
+// transcript's own event.
 test("a held row goes out where it arrived once the bound passes, without the mod's words, and moves once when its line comes", async () => {
   const { options, path } = await followedSession()
   const live = running(undefined, SESSION, { ...options, heldRowMs: AGENT_STREAM_HELD_ROW_MS })
@@ -4266,12 +4267,18 @@ test("a held row goes out where it arrived once the bound passes, without the mo
     } finally {
       jest.useRealTimers()
     }
-    // Each goes out where it arrived: after the newest row out, the step.
+    // Each goes out where it arrived: below the step, which went out first.
     expect(idsAndPlaces(live.frames(SESSION))).toEqual([
       { at: 1_000, id: "e:ready" },
       { at: 1_003, id: "a:turn:0" },
-      { at: 1_004, id: "e:held" },
-      { at: 1_005, id: "u:prompt" },
+      { at: 1_001, id: "e:held" },
+      { at: 1_002, id: "u:prompt" },
+    ])
+    expect(idsAndPlaces((await replayOf(live, "_INBOX.bound")).frames)).toEqual([
+      { at: 1_000, id: "e:ready" },
+      { at: 1_001, id: "e:held" },
+      { at: 1_002, id: "u:prompt" },
+      { at: 1_003, id: "a:turn:0" },
     ])
     expect(lastShown(live.frames(SESSION), "e:held")).toEqual(["e:held", "Claude Code:"])
     await appendFile(path, attachment("held", 1_002).line)
@@ -4279,7 +4286,7 @@ test("a held row goes out where it arrived once the bound passes, without the mo
       async () => placesById(live.frames(SESSION)).get("e:held")?.length === 2,
       "the held row at the place its line takes",
     )
-    expect(placesById(live.frames(SESSION)).get("e:held")).toEqual([1_004, 1_002])
+    expect(placesById(live.frames(SESSION)).get("e:held")).toEqual([1_001, 1_002])
     expect(lastShown(live.frames(SESSION), "e:held")).toEqual([...attachment("held", 1_002).shown])
     expect(JSON.stringify(live.frames(SESSION))).not.toContain(PRIVATE_WORDS)
   } finally {
@@ -4376,9 +4383,9 @@ test("with no follower, an engine attachment shows its sender and no word of the
 // Two rows in flight at once can be reported in one order and written in the other: the mod
 // reports another plugin's note as it enters the hook, and a composer prompt only once it is
 // stored.
-// The note, reported first, goes out at the publisher's place when the follower reads the prompt
-// written before it; when the follower then reads the note's own line, the note moves to the place
-// that line takes, so live it ends where a restart's replay and a later process's page draw it.
+// The note, reported first, goes out where it arrived when the follower reads the prompt written
+// before it; when the follower then reads the note's own line, the note moves to the place that
+// line takes, so live it ends where a restart's replay and a later process's page draw it.
 test("a row reported before a row written ahead of it ends at its transcript place live, in a restart's replay and in a page", async () => {
   const { identities, options, path } = await followedSession()
   const words = "A plugin's note."
@@ -4508,20 +4515,25 @@ test("a page from a cursor at a row the follower read before its report answers 
 })
 
 // A row the follower places at or above the place a streamed step went out at, before the step's
-// first row, moves the step to just above it before the row goes out, so no two rows stand at one
-// place at any moment; the step's first row then keeps the step there.
+// first row, moves the step to just above it before the row goes out, and the arrival of a row
+// reported after the step to just above the step; a row reported after that move arrives above
+// both. So no two rows stand at one place at any moment; the step's first row then keeps the step
+// there.
 test("a row placed at a streamed step's place moves the step above it first, so no two rows share an `at` at any moment live", async () => {
   const { identities, options, path } = await followedSession()
   const live = running(undefined, SESSION, options)
   try {
     await watchThenWrite(live, path, contextLine("ready", null, 1_000), "e:ready")
-    live.mod.push(stepAt("turn", "A draft.", 5_000, false), responseRow("answer-row", "An answer."))
-    await waitFor(async () => placesById(live.frames(SESSION)).has("a:turn:0"), "the step")
-    await appendFile(
-      path,
-      contextLine("between", "ready", 5_000) +
-        responseLine("answer-row", "between", 5_100, "An answer."),
+    live.mod.push(
+      stepAt("turn", "A draft.", 5_000, false),
+      reportedPrompt("held", 5_000),
+      responseRow("answer-row", "An answer."),
     )
+    await waitFor(async () => placesById(live.frames(SESSION)).has("a:turn:0"), "the step")
+    await appendFile(path, contextLine("between", "ready", 5_000))
+    await waitFor(async () => placesById(live.frames(SESSION)).has("e:between"), "the row between")
+    live.mod.push(reportedPrompt("later", 5_000))
+    await appendFile(path, responseLine("answer-row", "between", 5_100, "An answer."))
     await waitFor(
       async () =>
         /"uuid":"answer-row".*"place"/.test(await readFile(identities, "utf8").catch(() => "")),
@@ -4529,12 +4541,18 @@ test("a row placed at a streamed step's place moves the step above it first, so 
     )
     live.mod.push(stepAt("turn", "An answer.", 5_000, true))
     await settle()
+    live.mod.close()
+    await waitFor(async () => placesById(live.frames(SESSION)).has("u:later"), "the later row")
     expect(neverShared(live.frames(SESSION))).toBe(true)
     expect(placesById(live.frames(SESSION)).get("a:turn:0")).toEqual([5_000, 5_001])
+    expect(placesById(live.frames(SESSION)).get("u:held")).toEqual([5_002])
+    expect(placesById(live.frames(SESSION)).get("u:later")).toEqual([5_003])
     expect(idsAndPlaces((await replayOf(live, "_INBOX.live")).frames)).toEqual([
       { at: 1_000, id: "e:ready" },
       { at: 5_000, id: "e:between" },
       { at: 5_001, id: "a:turn:0" },
+      { at: 5_002, id: "u:held" },
+      { at: 5_003, id: "u:later" },
     ])
   } finally {
     live.runner.stop()

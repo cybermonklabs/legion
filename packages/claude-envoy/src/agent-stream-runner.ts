@@ -347,8 +347,8 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
   let primed = false
 
   /** Stops the follower. No follower places a row after it, so the rows that wait for one, for a
-   *  place or for a read through the journal head, go out first at the publisher's own place, under
-   *  the session they were reported in; once the stream has stopped none goes out, and a later
+   *  place or for a read through the journal head, go out first, each where it arrived, under the
+   *  session they were reported in; once the stream has stopped none goes out, and a later
    *  process's replay draws each row Claude Code wrote at its place. */
   const stopTranscript = (): void => {
     const owner = transcript
