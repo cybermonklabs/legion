@@ -21,6 +21,7 @@ import (
 	"regexp"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -54,6 +55,14 @@ var routePassViewerSinks = []any{
 // into, schema-qualified or not.
 var routePassTable = regexp.MustCompile(`(?i)\b(?:from|join|update|into)\s+(?:only\s+)?(?:public\.)?"?([a-z_][a-z0-9_]*)`)
 
+// routePassFromList is a from list of several tables, each with an alias of its own:
+// `from user_agent_reply_read r, messages m`, whose later names routePassTable does not reach.
+var routePassFromList = regexp.MustCompile(`(?i)\bfrom\s+((?:public\.)?"?[a-z_][a-z0-9_]*"?(?:\s+(?:as\s+)?[a-z_][a-z0-9_]*)?(?:\s*,\s*(?:public\.)?"?[a-z_][a-z0-9_]*"?(?:\s+(?:as\s+)?[a-z_][a-z0-9_]*)?)+)`)
+
+// routePassBuiltName is a table name a statement does not hold: from, join, update or into
+// followed by a format verb, or ending the constant, so the name arrives at run time.
+var routePassBuiltName = regexp.MustCompile(`(?i)\b(?:from|join|update|into)\s*(?:%(?:\[\d+\])?[a-z]|\z)`)
+
 // routePass is this package's program in SSA form, and what the walk of each handler reads off
 // it, each function's and each package-level variable's part computed once. One goroutine walks
 // it.
@@ -77,8 +86,15 @@ type routePass struct {
 	implementers map[string][]types.Type
 	// implementations is each such method's implementations, by the interface's method.
 	implementations map[*types.Func][]*ssa.Function
-	// dataFreeOf is dataFree's answer, by the interface's method.
-	dataFreeOf map[*types.Func]string
+	// dataFreeOf is dataFree's answer, by the interface's method; dataFreeBusy holds the methods
+	// whose answer is being computed, and dataFreeAssumed says a computation read one of those as
+	// "nothing", which dataFree's fixpoint then settles.
+	dataFreeOf      map[*types.Func]string
+	dataFreeBusy    map[*types.Func]bool
+	dataFreeAssumed bool
+	// genericMethods holds the name of each method of a generic type of the module, whose
+	// implementations the pass does not read.
+	genericMethods map[string]bool
 
 	nodes   map[*ssa.Function]*routePassNode
 	globals map[*ssa.Global]*routePassNode
@@ -95,11 +111,27 @@ var routePassDispatches = map[string][]string{
 
 // routePassBoundaries are the functions besides the caller's resolution that no walk enters, each
 // written as a value so that a rename fails the build: the rewrite of a caller's statement to read
-// its own tables at a past cut (asof.Bind, asof.Shadows), whose shadow definitions name every table
-// the cut can read, though the rewritten statement reads only the tables the caller's text names.
+// its own tables at a past cut (asof.Bind, asof.Shadows), whose text holds the shadow definition of
+// every shadowed table, not of the ones the caller names. What a cut adds to a caller's own reading
+// is added instead by routePassShadowReads, table by table.
 var routePassBoundaries = []any{
 	asof.Bind,
 	asof.Shadows,
+}
+
+// routePassShadowReads is each classed table besides table that the as-of shadow of table reads:
+// a statement that names table at a cut reads them too, since asof.Bind puts that shadow in front
+// of it (asof/shadows.go). It is empty for a table no shadow covers.
+func routePassShadowReads(table string) []string {
+	var reads []string
+	for _, match := range routePassTable.FindAllStringSubmatch(asof.Shadows(asof.Cut{}, table), -1) {
+		name := strings.ToLower(match[1])
+		if _, classed := store.RowSecurityClasses[name]; classed && name != table && !slices.Contains(reads, name) {
+			reads = append(reads, name)
+		}
+	}
+	slices.Sort(reads)
+	return reads
 }
 
 // routePassDispatchers are the functions of net/http that hand a request to a handler a value
@@ -120,6 +152,17 @@ type routePassNode struct {
 	tables     []string
 	globals    []*ssa.Global
 	unresolved []string
+	// invokes is each call of a method of an interface the module declares, which the walk
+	// resolves for itself (routePass.dataFree): a node holds no answer of dataFree's, whose own
+	// walks would otherwise cache an answer that is still being computed.
+	invokes []routePassInvoke
+}
+
+// routePassInvoke is one call of a method of an interface the module declares: the method, and
+// where the call is.
+type routePassInvoke struct {
+	method *types.Func
+	at     string
 }
 
 // routePassModulePrefix is the import path prefix of the module's packages: the walk follows calls
@@ -180,6 +223,7 @@ func loadRoutePass(t *testing.T) *routePass {
 		dispatches:      map[*ssa.Function][]string{},
 		implementations: map[*types.Func][]*ssa.Function{},
 		dataFreeOf:      map[*types.Func]string{},
+		dataFreeBusy:    map[*types.Func]bool{},
 		nodes:           map[*ssa.Function]*routePassNode{},
 		globals:         map[*ssa.Global]*routePassNode{},
 		inits:           map[*ssa.Package]map[*ssa.Global][]ssa.Instruction{},
@@ -198,6 +242,10 @@ func loadRoutePass(t *testing.T) *routePass {
 	pass.stops[callerResolution] = true
 	for _, value := range routePassBoundaries {
 		pass.stops[pass.packageFunc(t, value)] = true
+	}
+	// The expansion a cut adds has to find a shadow's own reads: the shadow of issues reads events.
+	if reads := routePassShadowReads("issues"); !slices.Contains(reads, "events") {
+		t.Fatalf("the as-of shadow of issues reads %v, which does not hold events; routePassShadowReads reads no shadow", reads)
 	}
 	for name, routes := range routePassDispatches {
 		fn, err := pass.method(name)
@@ -259,6 +307,14 @@ func (pass *routePass) row(route apiRoute) (routePassRow, error) {
 	}
 	row := routePassRow{pattern: route.Pattern, handler: handler.String(), tables: map[string]string{}, sinks: map[string]string{}}
 	row.unresolved, row.composes = pass.walk(handler, row.tables, row.sinks)
+	// A statement that names a shadowed table reads, at a cut, what that table's shadow reads.
+	for _, table := range slices.Sorted(maps.Keys(row.tables)) {
+		for _, shadowed := range routePassShadowReads(table) {
+			if _, held := row.tables[shadowed]; !held {
+				row.tables[shadowed] = "the as-of shadow of " + table
+			}
+		}
+	}
 	row.checked, row.vacuous, row.why = routePassVerdict(route, row.tables, row.sinks)
 	return row, nil
 }
@@ -381,8 +437,20 @@ func (pass *routePass) walk(root *ssa.Function, tables, sinks map[string]string)
 		}
 		if routes, dispatch := pass.dispatches[current.fn]; dispatch {
 			composes = append(composes, routes...)
+			// Only the mux call is the dispatch; what else its node leaves unfollowed is the
+			// route's own.
+			for _, entry := range current.node.unresolved {
+				if !strings.HasPrefix(entry, "(*net/http.ServeMux).ServeHTTP") {
+					unresolved = append(unresolved, entry)
+				}
+			}
 		} else {
 			unresolved = append(unresolved, current.node.unresolved...)
+		}
+		for _, invoke := range current.node.invokes {
+			if why := pass.dataFree(invoke.method); why != "" {
+				unresolved = append(unresolved, invoke.at+", "+why)
+			}
 		}
 		for _, fn := range current.node.next {
 			if !seenFns[fn] {
@@ -453,8 +521,23 @@ func (pass *routePass) read(node *routePassNode, instructions []ssa.Instruction)
 				pass.reach(node, value)
 			case *ssa.Const:
 				if value.Value != nil && value.Value.Kind() == constant.String {
-					for _, match := range routePassTable.FindAllStringSubmatch(constant.StringVal(value.Value), -1) {
-						name := strings.ToLower(match[1])
+					text := constant.StringVal(value.Value)
+					names := []string{}
+					for _, match := range routePassTable.FindAllStringSubmatch(text, -1) {
+						names = append(names, match[1])
+					}
+					for _, match := range routePassFromList.FindAllStringSubmatch(text, -1) {
+						for _, listed := range strings.Split(match[1], ",") {
+							names = append(names, strings.Fields(strings.TrimPrefix(strings.TrimSpace(listed), "public."))[0])
+						}
+					}
+					// A name the statement does not hold is a read the walk cannot see.
+					if routePassBuiltName.MatchString(text) {
+						node.unresolved = append(node.unresolved,
+							pass.site(instruction, "a table name built at run time in "+strconv.Quote(routePassTrim(text))))
+					}
+					for _, name := range names {
+						name = strings.ToLower(strings.Trim(name, `"`))
 						if _, classed := store.RowSecurityClasses[name]; classed && !tables[name] {
 							tables[name] = true
 							node.tables = append(node.tables, name)
@@ -510,10 +593,10 @@ func (pass *routePass) call(node *routePassNode, call ssa.CallInstruction) {
 		case method.FullName() == "(net/http.Handler).ServeHTTP":
 			node.unresolved = append(node.unresolved, pass.site(call, method.FullName()))
 		case routePassAnswerWriter(common.Value, map[ssa.Value]bool{}):
-		case routePassModuleInterface(method):
-			if why := pass.dataFree(method); why != "" {
-				node.unresolved = append(node.unresolved, pass.site(call, method.FullName()+", "+why))
-			}
+		case routePassModuleInterface(method) || routePassModuleInterfaceValue(common.Value):
+			// Its answer is the walk's, not the node's: dataFree walks implementations itself, and
+			// a node that kept its answer would keep one that was still being computed.
+			node.invokes = append(node.invokes, routePassInvoke{method: method, at: pass.site(call, method.FullName())})
 		}
 	default:
 		pass.reachValue(node, call, common.Value)
@@ -534,17 +617,50 @@ func (pass *routePass) reachValue(node *routePassNode, at ssa.Instruction, value
 
 // dataFree is why a call of method, a method of an interface the module declares, may read a
 // project's rows, and empty where every implementation the program holds reads no table outside
-// class N and leaves no call the walk cannot follow. An interface no type of the program implements
-// has its implementations outside what the pass loads, which it cannot read.
+// class N and leaves no call the walk cannot follow. An interface no type of the program
+// implements has its implementations outside what the pass loads, which it cannot read, and one a
+// generic type of the module may implement has implementations the pass does not read.
+//
+// A computation that meets a method whose own answer is still being computed reads it as nothing
+// and marks the answer assumed; the outermost call then recomputes every answer until none
+// changes, so no answer rests on an assumption. An answer only ever moves from nothing to a
+// reason, so the recomputation settles.
 func (pass *routePass) dataFree(method *types.Func) string {
+	if pass.dataFreeBusy[method] {
+		pass.dataFreeAssumed = true
+		return ""
+	}
 	if why, ok := pass.dataFreeOf[method]; ok {
 		return why
 	}
-	pass.dataFreeOf[method] = "" // a call of method within its own implementations adds nothing more
+	outermost := len(pass.dataFreeBusy) == 0
+	why := pass.readDataFree(method)
+	for outermost && pass.dataFreeAssumed {
+		pass.dataFreeAssumed = false
+		for _, other := range slices.SortedFunc(maps.Keys(pass.dataFreeOf), func(a, b *types.Func) int {
+			return strings.Compare(a.FullName(), b.FullName())
+		}) {
+			if pass.dataFreeOf[other] == "" {
+				delete(pass.dataFreeOf, other)
+				pass.readDataFree(other)
+			}
+		}
+		why = pass.dataFreeOf[method]
+	}
+	return why
+}
+
+// readDataFree computes and records dataFree's answer for method.
+func (pass *routePass) readDataFree(method *types.Func) string {
+	pass.dataFreeBusy[method] = true
+	defer delete(pass.dataFreeBusy, method)
 	why := ""
 	implementations := pass.implementationsOf(method)
 	if len(implementations) == 0 {
 		why = "which no type the pass loads implements"
+	}
+	if pass.genericMethods[method.Name()] {
+		why = "which a generic type of the module may implement, whose implementations the pass does not read"
 	}
 	for _, fn := range implementations {
 		tables, sinks := map[string]string{}, map[string]string{}
@@ -618,6 +734,15 @@ func routePassModuleInterface(method *types.Func) bool {
 	return method.Pkg() != nil && strings.HasPrefix(method.Pkg().Path()+"/", routePassModulePrefix)
 }
 
+// routePassModuleInterfaceValue reports whether value's own type is an interface a package of the
+// module declares: a call of a method promoted from an interface it embeds is that interface's
+// call, whatever package declares the method.
+func routePassModuleInterfaceValue(value ssa.Value) bool {
+	named, ok := types.Unalias(value.Type()).(*types.Named)
+	return ok && types.IsInterface(named) && named.Obj().Pkg() != nil &&
+		strings.HasPrefix(named.Obj().Pkg().Path()+"/", routePassModulePrefix)
+}
+
 // implementationsOf is each method of a type of the module that implements the interface method
 // belongs to, for method.
 func (pass *routePass) implementationsOf(method *types.Func) []*ssa.Function {
@@ -626,24 +751,35 @@ func (pass *routePass) implementationsOf(method *types.Func) []*ssa.Function {
 	}
 	if pass.implementers == nil {
 		pass.implementers = map[string][]types.Type{}
-		for _, pkg := range pass.prog.AllPackages() {
+		pass.genericMethods = map[string]bool{}
+		packages := pass.prog.AllPackages()
+		slices.SortFunc(packages, func(a, b *ssa.Package) int { return strings.Compare(a.Pkg.Path(), b.Pkg.Path()) })
+		for _, pkg := range packages {
 			if !strings.HasPrefix(pkg.Pkg.Path()+"/", routePassModulePrefix) {
 				continue
 			}
-			for _, member := range pkg.Members {
-				declared, ok := member.(*ssa.Type)
+			for _, name := range slices.Sorted(maps.Keys(pkg.Members)) {
+				declared, ok := pkg.Members[name].(*ssa.Type)
 				if !ok {
 					continue
 				}
 				named, ok := declared.Type().(*types.Named)
-				if !ok || named.TypeParams().Len() > 0 || types.IsInterface(named) {
+				if !ok || types.IsInterface(named) {
+					continue
+				}
+				if named.TypeParams().Len() > 0 {
+					// A generic type is instantiated per call site, so the pass reads no
+					// implementation of its methods.
+					for index := range named.NumMethods() {
+						pass.genericMethods[named.Method(index).Name()] = true
+					}
 					continue
 				}
 				for _, typ := range []types.Type{named, types.NewPointer(named)} {
 					set := pass.prog.MethodSets.MethodSet(typ)
 					for index := range set.Len() {
-						name := set.At(index).Obj().Name()
-						pass.implementers[name] = append(pass.implementers[name], typ)
+						method := set.At(index).Obj().Name()
+						pass.implementers[method] = append(pass.implementers[method], typ)
 					}
 				}
 			}
@@ -663,8 +799,18 @@ func (pass *routePass) implementationsOf(method *types.Func) []*ssa.Function {
 			}
 		}
 	}
+	slices.SortFunc(fns, func(a, b *ssa.Function) int { return strings.Compare(a.String(), b.String()) })
 	pass.implementations[method] = fns
 	return fns
+}
+
+// routePassTrim is text in one line, shortened for a message.
+func routePassTrim(text string) string {
+	text = strings.Join(strings.Fields(text), " ")
+	if len(text) > 120 {
+		return text[:120] + "..."
+	}
+	return text
 }
 
 // routePassFuncValue reports whether value is a function value.
@@ -841,9 +987,13 @@ func routePassTypeKey(typ types.Type) string {
 }
 
 // indexStores reads, once, every store of a function value in the module's code (routePass.stored)
-// and every closure it makes (routePass.closures).
+// and every closure it makes (routePass.closures). It reads the module's functions in name order,
+// so that two runs credit the same function for each table.
 func (pass *routePass) indexStores() {
-	for fn := range ssautil.AllFunctions(pass.prog) {
+	functions := slices.SortedFunc(maps.Keys(ssautil.AllFunctions(pass.prog)), func(a, b *ssa.Function) int {
+		return strings.Compare(a.String(), b.String())
+	})
+	for _, fn := range functions {
 		if fn.Pkg == nil || !strings.HasPrefix(fn.Pkg.Pkg.Path()+"/", routePassModulePrefix) {
 			continue
 		}
