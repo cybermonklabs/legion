@@ -168,8 +168,8 @@ func refuseDispatchMergeBotStacks(stacks, repos []string) error {
 	return nil
 }
 
-// dispatchMergeBotStacks is stacks as the app's DISPATCH_MERGE_BOT_STACKS: the names in their
-// order, joined by commas.
+// dispatchMergeBotStacks is stacks as the app's DISPATCH_MERGE_BOT_STACKS: the names in name
+// order, joined by commas, so the rendered value does not change with the order of the input.
 func dispatchMergeBotStacks(stacks []string) string {
 	return strings.Join(slices.Sorted(slices.Values(stacks)), ",")
 }
