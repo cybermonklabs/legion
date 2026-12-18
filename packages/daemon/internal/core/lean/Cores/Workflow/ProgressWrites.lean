@@ -21,6 +21,9 @@ pull request and whether the set holds its close), or the write gives what the t
 - the start of a run opens the run its task, running idle at that step, carries (`OpenRunAt`, `ledger_startRun`);
 - the end of a run that is over leaves its idle task owed a new start there (`RunOver`, `ledger_runEnd`);
 - an engine move to finished leaves its task verifying or done, waiting for nothing (`ledger_engineMove`);
+- a re-admission that is not an orphan's leaves every task unstarted, at place 0 waiting for nothing, which carries
+  what it must in any state (`carried_unstarted`, `ledger_readmitFresh`);
+- the engine's ancestry read writes `passedHeadOnMain` alone, which no clause of `Carried` reads (`keeps_ancestry`);
 - no clause of `Carried` reads the running steps or the issue's place in the workflow (`Keeps`).
 -/
 
@@ -510,6 +513,46 @@ theorem ledger_readmit {P : List (String × Int64)} {s s' : State} (h : Readmitt
     · exact absurd ⟨hs, Or.inr ha'⟩ (hout hr')
     · rw [ha'] at hw0; exact absurd hw0 (by decide)
 
+/-! ## A re-admission that is not an orphan's, and the ancestry read -/
+
+theorem stepAt_zero (t : Task) : stepAt t 0 = (default, false) := by
+  unfold stepAt; simp
+
+/-- A task that has not started (running at place 0, waiting for nothing) carries what it must in any state: it stands
+at no step, so it is at no merge, waits for no agent, and carries that it has not started (`IdleCarried`). -/
+theorem carried_unstarted {s : State} {t : Task} (h : Unstarted t) : Carried s t := by
+  obtain ⟨hs, hw, h0⟩ := h
+  have hna : t.wait ≠ WaitAgent := by rw [hw]; decide
+  have hph : phaseAt t ≠ Merging := by
+    unfold phaseAt; rw [h0, stepAt_zero]; decide
+  refine (carried_iff s t).2 ⟨?_, fun _ hm => absurd hm hph, fun _ => Or.inr (Or.inr (Or.inr (Or.inr h0))),
+    fun _ ha => absurd ha hna⟩
+  unfold Local
+  simp [hs, hw, h0, TaskRunning, TaskPassed, TaskVerifying, TaskDone, WaitAgent, WaitJoin, WaitAttestation]
+
+/-- A re-admission that is not an orphan's leaves every task unstarted, each of which carries what it must; the held
+starts of the old generation it keeps are read by no unstarted task, which waits for no agent. -/
+theorem ledger_readmitFresh {P : List (String × Int64)} {s s' : State} (h : ReadmittedFresh s s') :
+    Ledger ((P ++ []).filter fun p => p ∉ ([] : List (String × Int64))) s' := by
+  obtain ⟨-, -, hlen, ht, -⟩ := h
+  have hU : ∀ u ∈ s'.tasks, Unstarted u := by
+    intro u hu
+    obtain ⟨k, hk, rfl⟩ := mem_getD hu
+    have he := ht k (hlen ▸ hk)
+    dsimp only at he
+    exact he.2.2.2.1
+  refine ledger_intro (fun u hu => passedEnd_of_ne ?_) (fun u hu _ => carried_unstarted (hU u hu))
+  rw [(hU u hu).1]; decide
+
+/-- The engine's ancestry read writes each task's `passedHeadOnMain` alone. -/
+theorem keeps_ancestry {s : State} {tasks : List Task} (h : AncestryWrite s tasks) : Keeps [] s { s with tasks } := by
+  obtain ⟨hlen, ht⟩ := h
+  refine ⟨rfl, rfl, rfl, rfl, rfl, rfl, fun h1 h2 => ⟨h1, h2⟩, fun _ _ _ _ _ h => h, hlen, fun k => ?_⟩
+  show Same (tasks.getD k default) (s.tasks.getD k default)
+  by_cases hk : k < tasks.length
+  · rw [(ht k hk).1]; exact ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩
+  · rw [getD_ge (by omega), getD_ge (by omega)]; exact Same.refl _
+
 /-! ## Every write -/
 
 end Writes
@@ -535,6 +578,8 @@ theorem writeKeeps : WriteKeeps := by
     exact Writes.ledger_keeps (Writes.keeps_gitHub hgh) (fun _ hx => Writes.not_mem_append_filter hx) hL
   | snapshot ra _ => exact Writes.ledger_keeps (Writes.keeps_snapshot _ ra) hnil hL
   | readmit _ hre => exact Writes.ledger_readmit hre hL
+  | readmitFresh _ hre => exact Writes.ledger_readmitFresh hre
+  | ancestry tasks hanc => exact Writes.ledger_keeps (Writes.keeps_ancestry hanc) hnil hL
   | engineMove i t hi hid _ hcase => exact Writes.ledger_engineMove hN hi hid hcase hL
   | wanted out => exact Writes.ledger_keeps (Writes.keeps_wanted _ out) hnil hL
 
