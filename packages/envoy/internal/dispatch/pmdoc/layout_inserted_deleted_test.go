@@ -177,7 +177,7 @@ func spliceGuardOf(old *Node, layout *Layout, change blockChange) string {
 				mark = leadingMarkReference
 			}
 			if strings.HasPrefix(oldMarkdown[layout.start(from):], mark) {
-				return "G9: a kept block starting with a content U+FEFF moved to or from the first place"
+				return "G10: a kept block starting with a content U+FEFF moved to or from the first place"
 			}
 		}
 	}

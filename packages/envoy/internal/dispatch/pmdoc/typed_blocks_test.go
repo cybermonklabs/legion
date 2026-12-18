@@ -855,6 +855,49 @@ func TestSetBlockAttributesChangesOnlyTheRequestedTypedBlock(t *testing.T) {
 	}
 }
 
+// A plain tree's caller has validated none of it, so a typed block written beside a block the
+// schema refuses is refused with that block's own refusal, as Validate gives it of the whole tree;
+// the block is found before anything is validated, so an id the tree does not hold is refused as
+// missing.
+func TestATypedBlockWrittenBesideAnInvalidBlockIsRefused(t *testing.T) {
+	t.Parallel()
+	doc, err := Parse(":::ask{#ask-1 multiple=\"false\" state=\"open\" urgency=\"med\"}\nQuestion?\n:::\n")
+	if err != nil {
+		t.Fatalf("parse ask: %v", err)
+	}
+	doc.Children = append(doc.Children, &Node{
+		Type:     "callout",
+		Attrs:    Attrs{BlockID: Some("block-1"), Block: BlockValues{"kind": "note", "title": "T", "foo": "x", "bar": "y"}},
+		Children: []*Node{{Type: "paragraph", Children: []*Node{{Type: "text", Text: "Body."}}}},
+	})
+	want := doc.Validate()
+	if want == nil {
+		t.Fatal("the fixture's callout validates, and the test needs a block the schema refuses")
+	}
+	for _, row := range []struct {
+		name  string
+		write func(id string) (*Node, error)
+	}{
+		{"SetBlockAttributes", func(id string) (*Node, error) {
+			return SetBlockAttributes(doc, id, map[string]any{"urgency": "high"})
+		}},
+		{"SetBlockBody", func(id string) (*Node, error) {
+			return SetBlockBody(doc, id, doc.Children[0].Children, map[string]any{"urgency": "high"})
+		}},
+	} {
+		out, err := row.write("ask-1")
+		if err == nil || !errors.Is(err, ErrSchema) || err.Error() != want.Error() {
+			t.Errorf("%s of the ask beside the invalid callout = %v, want the whole tree's refusal %q", row.name, err, want)
+		}
+		if out != nil {
+			t.Errorf("%s answered a tree beside its refusal", row.name)
+		}
+		if _, err := row.write("no-such-block"); !errors.Is(err, ErrTargetNotFound) {
+			t.Errorf("%s of a block the tree does not hold = %v, want ErrTargetNotFound", row.name, err)
+		}
+	}
+}
+
 func TestTypedStringArrayAttributesRoundTripThroughYjs(t *testing.T) {
 	t.Parallel()
 	const markdown = ":::ask{#ask-1 urgency=\"med\" multiple=\"false\" state=\"answered\" selected=\"[&#x22;REST&#x22;]\"}\nQuestion?\n:::\n"
