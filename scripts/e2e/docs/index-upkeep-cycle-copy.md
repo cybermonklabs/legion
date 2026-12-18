@@ -27,6 +27,9 @@ Then the writer runs `--mix` at `--scale` for the whole run, `sampler.py` reads 
 The server's own cycle must rebuild each HNSW index and complete its cleanup within `--cycle-limit` of the cycle's due time, which the record holds once the first rebuild starts (`cycle_within_limit`), and the writer must commit every row it offered over the run (`writer_rates`).
 The run records each rebuild's and the cleanup's line, the indexes' sizes, the table's counters, the database's size and the write-ahead log's position before and after the cycle, the writer's rates and the sampler's readings.
 Size the PostgreSQL sidecar's data disk for the copy, its graphs rebuilt beside the old ones and the write-ahead log, and its memory for the server's build setting; a run at a lower `--live-rows` on a smaller sidecar passes `--build-workers 0` and a `--build-memory` that fits.
+A build with workers takes one shared-memory segment of its whole build memory, whatever the index's size, so at the measured setting (4 workers and 44 GB) the sidecar must hold a 44 GiB segment: give it `--postgres-setting dynamic_shared_memory_type=sysv` and memory for the segment, since the runner's default `posix` keeps those segments in a `/dev/shm` of 1 GiB and every build would end at once with SQLSTATE 53100.
+A run of 2026-12-18 held a 47,241,564,000-byte System V segment with 4 workers on a sidecar of 72 GiB (probe run `20261218T012037Z-3a453ddd9e79-3a52`).
+The driver reads the server's `dynamic_shared_memory_type` and its `/dev/shm` before it builds the copy and refuses a server that cannot hold the segment, naming both.
 
 Then the same run, on a fresh copy each, against two servers that must not complete the cycle, and each must fail `cycle_within_limit` with no rebuild started within the limit:
 

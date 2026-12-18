@@ -276,6 +276,36 @@ func TestACycleCopyWhoseBuildSegmentTheServerCannotHoldIsAPrerequisiteFailure(t 
 	}
 }
 
+// The control of the test above: on the same server, a build setting whose segment that server can
+// hold is admitted, and so is one with no workers, which takes no segment. Both go on to the copy,
+// which needs python3 with numpy and psycopg2 and minutes of work, so each is stopped at once by a
+// context already ended: the refusal above comes before anything is built, so a run that reaches
+// the copy answers that context's error instead, and a check that refused every server would still
+// answer its own refusal here.
+func TestACycleCopyWhoseBuildSegmentTheServerHoldsIsAdmitted(t *testing.T) {
+	t.Parallel()
+	h := upkeepHarness(t, 1)
+	requirePosixSharedMemory(t, h.DB)
+	for _, row := range []struct{ name, workers, memory string }{
+		{"a segment the /dev/shm holds", "2", "16MB"},
+		{"no workers, so no segment", "0", ""},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			ended, cancel := context.WithCancel(testwait.Context(t))
+			cancel()
+			err := h.CycleCopy(ended, upkeeptest.CycleCopyOptions{
+				Copy: upkeeptest.CopyOptions{Root: t.TempDir(), Dir: t.TempDir(), LiveRows: 1000, Parts: 1, SetupMemory: "64MB",
+					Migrated: true, Output: io.Discard},
+				Mix: "today", Scale: 1, CycleLimit: time.Minute,
+				BuildWorkers: row.workers, BuildMemory: row.memory})
+			if !errors.Is(err, context.Canceled) {
+				t.Fatalf("a cycle copy at %s answered %v, want the ended context's error: the check admitted the server and the copy began", row.name, err)
+			}
+		})
+	}
+}
+
 func TestIndexUpkeepLetsARebuildRunPastTheCycleDeadline(t *testing.T) {
 	t.Parallel()
 	upkeepScenario(t, "p")

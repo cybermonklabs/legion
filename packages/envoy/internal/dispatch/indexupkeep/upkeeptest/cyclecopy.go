@@ -1,12 +1,14 @@
 package upkeeptest
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/indexupkeep"
@@ -41,6 +43,9 @@ func (h Harness) CycleCopy(ctx context.Context, o CycleCopyOptions) (err error) 
 	}
 	if o.CycleLimit <= 0 {
 		return errors.New("cf-cycle-copy needs a positive cycle limit")
+	}
+	if err = h.holdsBuildSegment(ctx, o.BuildWorkers, o.BuildMemory); err != nil {
+		return err
 	}
 	summary, err := BuildCopy(ctx, o.Copy)
 	if err != nil {
@@ -124,6 +129,53 @@ func (h Harness) CycleCopy(ctx context.Context, o CycleCopyOptions) (err error) 
 		return errors.Join(judged, waitErr)
 	}
 	return errors.Join(stopErr, ratesErr, readErr, recordErr)
+}
+
+// holdsBuildSegment refuses, before anything is built, a scratch server that cannot hold the
+// shared-memory segment the build setting asks for: a parallel HNSW build takes one segment of its
+// maintenance_work_mem whatever the index's size, and a server whose dynamic shared memory goes to a
+// /dev/shm smaller than that refuses every build at once with SQLSTATE 53100. The copy would then
+// report its cycle as never completed, which is the wrong build's behaviour, not the head's. workers
+// and memory are the run's build setting as the server reads them, empty for the server's defaults
+// (4 workers and 44 GB). A build with no workers takes no segment and is always held. A server
+// whose segments go anywhere but /dev/shm (dynamic_shared_memory_type sysv or mmap) is admitted:
+// the kernel's shared-memory limits bound it, which this read cannot see, and the builds Job's
+// route for a production-sized setting is sysv with PostgreSQL memory for the segment
+// (scripts/e2e/docs/index-upkeep-cycle-copy.md).
+func (h Harness) holdsBuildSegment(ctx context.Context, workers, memory string) error {
+	count := indexupkeep.DefaultBuildWorkers
+	if workers != "" {
+		parsed, err := strconv.Atoi(workers)
+		if err != nil {
+			return fmt.Errorf("the build workers %q: %w", workers, err)
+		}
+		count = parsed
+	}
+	if count <= 0 {
+		return nil
+	}
+	bytes, err := indexupkeep.ParseMemory(cmp.Or(memory, indexupkeep.DefaultBuildMemory))
+	if err != nil {
+		return err
+	}
+	var dsm string
+	if err = h.DB.Pool.QueryRow(ctx, `select current_setting('dynamic_shared_memory_type')`).Scan(&dsm); err != nil {
+		return err
+	}
+	if dsm != "posix" {
+		return nil
+	}
+	shm, err := h.serverShm(ctx)
+	if err != nil {
+		return err
+	}
+	if shm >= bytes {
+		return nil
+	}
+	return fmt.Errorf("cf-cycle-copy's build setting, %d workers and %s, asks each build for a shared-memory segment of %d bytes, "+
+		"and the scratch server keeps its dynamic shared memory in a /dev/shm of %d bytes (dynamic_shared_memory_type %q): "+
+		"every rebuild would end at once with SQLSTATE 53100. Give the server dynamic_shared_memory_type sysv with memory for the "+
+		"segment, or run with fewer build workers", count, cmp.Or(memory, indexupkeep.DefaultBuildMemory), bytes, shm, dsm)
 }
 
 // migratedHNSW is the HNSW index names setup.json recorded of the migrated table.
