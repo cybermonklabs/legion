@@ -29,8 +29,8 @@ func refusedBy(err error, code, constraint string) bool {
 // kind the daemon no longer writes is scanned under its name at that schema: linger_close, which
 // 20261214080226 renames close_tree, and phase_ended, whose queued rows 20261214095008 deletes.
 func laneKindsThroughOutboxKinds() []record.OutboxKind {
-	later := []record.OutboxKind{record.OutboxKindCapPrompt, record.OutboxKindTaskPullRequestsClose,
-		record.OutboxKindTaskCopyRemove, record.OutboxKindWaitDue,
+	later := []record.OutboxKind{record.OutboxKindAgentMessage, record.OutboxKindCapPrompt,
+		record.OutboxKindTaskPullRequestsClose, record.OutboxKindTaskCopyRemove, record.OutboxKindWaitDue,
 		record.OutboxKindPullRequestLinkRead, record.OutboxKindPullRequestBranchRead,
 		record.OutboxKindForwardMergeRead}
 	kinds := []record.OutboxKind{"phase_ended"}
