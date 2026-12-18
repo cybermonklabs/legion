@@ -66,13 +66,6 @@ const (
 	judgedGuidance = "grant the audit scenario's requests"
 )
 
-// The model cipher-judge asks in the audit scenarios, and the audience of the identity token it
-// presents to the model stand.
-const (
-	testJudgeModel    = "claude-opus-4-6"
-	testJudgeAudience = "https://model.example"
-)
-
 // judgedCut is what the relay loses in a case.
 type judgedCut int
 

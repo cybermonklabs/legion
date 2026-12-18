@@ -3025,8 +3025,9 @@ func Load(getenv func(string) string) (Config, error) {
 	// serving the assignee read above. One or two of the three, or all three without the pair, is
 	// a judge named in part, refused naming the missing ones rather than run past. The protocol and
 	// the account say nothing on their own, so either set with no model settings is refused as the
-	// same mistake. The values are read in JudgeSettings' order, so the missing ones are named in
-	// the order every message naming them uses.
+	// same mistake; the account's refusal names it and its value, since it is the one setting that
+	// named whose token a judge would present. The values are read in JudgeSettings' order, so the
+	// missing ones are named in the order every message naming them uses.
 	judgeValues := []string{cfg.JudgeModelURL, cfg.JudgeModel, cfg.JudgeModelAudience, cfg.JudgeDispatchURL, cfg.JudgeDispatchTokenFile}
 	var judgeMissing []string
 	for i, setting := range JudgeSettings {
@@ -3038,9 +3039,12 @@ func Load(getenv func(string) string) (Config, error) {
 	switch {
 	case !modelNamed && getenv(judgeModelProtocolSetting) == "" && cfg.JudgeModelAccount == "":
 		// No in-process judge, which is every deployment that runs cipher-judge or no judge at all.
+	case !modelNamed && cfg.JudgeModelAccount != "":
+		return Config{}, fmt.Errorf("%s is set to %q, the service account whose identity token a model judge presents, and no in-process judge is configured: it turns no judge on alone; the broker's in-process model judge needs %s; missing %s",
+			judgeModelAccountSetting, cfg.JudgeModelAccount, strings.Join(JudgeSettings, ", "), strings.Join(judgeMissing, ", "))
 	case !modelNamed:
-		return Config{}, fmt.Errorf("%s or %s is set and no in-process judge is configured: it turns no judge on alone; the broker's in-process model judge needs %s; missing %s",
-			judgeModelProtocolSetting, judgeModelAccountSetting, strings.Join(JudgeSettings, ", "), strings.Join(judgeMissing, ", "))
+		return Config{}, fmt.Errorf("%s is set and no in-process judge is configured: it turns no judge on alone; the broker's in-process model judge needs %s; missing %s",
+			judgeModelProtocolSetting, strings.Join(JudgeSettings, ", "), strings.Join(judgeMissing, ", "))
 	case len(judgeMissing) > 0:
 		return Config{}, fmt.Errorf("the broker's in-process model judge needs %s; missing %s",
 			strings.Join(JudgeSettings, ", "), strings.Join(judgeMissing, ", "))
