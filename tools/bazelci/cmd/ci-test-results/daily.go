@@ -112,10 +112,11 @@ func newCollector(client *gh.Client, repository, scratch string) *collector {
 }
 
 // collect writes into out the collection of the reading whose cutoff is until, and returns its
-// record. With runs, it reads those runs alone into one interval, a diagnosis. It reads its own
-// intervals oldest first, so a run's owed legs (settleRun) can be held by a report an older interval
-// read. It writes what it read whatever stopped it, so a reading cut at its deadline publishes its
-// progress and names what it left unread.
+// record. With runs, it reads those runs alone into one interval, a diagnosis. It reads the
+// sources of each of its own intervals, then settles each run they admitted, so a run's owed legs
+// (settleRun) can be held by a report any interval of the collection read. It writes what it read
+// whatever stopped it, so a reading cut at its deadline publishes its progress and names what it
+// left unread.
 func (co *collector) collect(ctx context.Context, rec collectionRecord, runs []int64, out string) (collectionRecord, error) {
 	until := rec.Until
 	rec.Schema, rec.Repository, rec.Since, rec.Diagnostic = intervalSchema, co.repository, until.Add(-24*time.Hour), len(runs) > 0
@@ -161,15 +162,26 @@ func (co *collector) collect(ctx context.Context, rec collectionRecord, runs []i
 	}
 	held := func(job int64) bool {
 		return slices.ContainsFunc(intervals, func(iv loadedInterval) bool {
-			return slices.ContainsFunc(iv.Record.Held, func(h heldSource) bool { return h.Job == job })
+			return slices.ContainsFunc(iv.held(), func(h heldSource) bool { return h.Job == job })
 		})
 	}
+	pending := func(run int64) bool {
+		return slices.ContainsFunc(intervals, func(iv loadedInterval) bool {
+			return slices.ContainsFunc(iv.Record.Unread, func(u unreadSource) bool {
+				return !u.Final && u.Run == run && strings.HasPrefix(u.Source, kindReport+":")
+			})
+		})
+	}
+	admitted := map[int][]catalogSource{}
 	for _, i := range slices.Backward(own) {
 		iv := &intervals[i]
 		if !iv.Catalog.Discovery {
 			co.discover(ctx, iv)
 		}
-		co.process(ctx, iv, held)
+		admitted[i] = co.process(ctx, iv)
+	}
+	for _, i := range slices.Backward(own) {
+		co.settle(ctx, &intervals[i], admitted[i], held, pending)
 	}
 	for _, i := range own {
 		rec.Own = append(rec.Own, stamp(intervals[i].Record.Until))
@@ -182,6 +194,9 @@ func (co *collector) collect(ctx context.Context, rec collectionRecord, runs []i
 	rec.Readings = co.client.Readings()
 	if rec.Readings == nil {
 		rec.Readings = []gh.RateReading{}
+	}
+	if first, ok := co.client.First(); ok {
+		rec.FirstRate = &first
 	}
 	rec.Complete = len(rec.Problems) == 0 && !slices.ContainsFunc(intervals, func(iv loadedInterval) bool { return !iv.complete() })
 	return rec, writeCollection(out, &rec, intervals)
@@ -336,23 +351,24 @@ func (co *collector) discover(ctx context.Context, iv *loadedInterval) {
 	for attempt := 1; attempt <= reportAttempts; attempt++ {
 		names = append(names, reportPrefix+strconv.Itoa(attempt))
 	}
-	iv.Record.ListingDisorderSeconds = 0
+	var worst time.Duration
+	defer func() { iv.Record.ListingDisorderSeconds = int64((worst + time.Second - 1) / time.Second) }()
 	for _, name := range names {
 		listed, err := co.client.NamedArtifacts(ctx, name, from)
+		worst = max(worst, listed.Disorder)
 		if err != nil {
 			iv.Record.Unread = append(iv.Record.Unread, unreadSource{Source: discoverySource, Reason: fmt.Sprintf("discovery stopped: %v", err)})
 			return
 		}
-		iv.Record.ListingDisorderSeconds = max(iv.Record.ListingDisorderSeconds, int64(listed.Disorder/time.Second))
 		for _, a := range listed.Artifacts {
 			if !fork(a) && !a.CreatedAt.Before(from) && a.CreatedAt.Before(to) {
 				iv.catalogArtifact(a)
 			}
 		}
 	}
-	if d := time.Duration(iv.Record.ListingDisorderSeconds) * time.Second; d > gh.ListingDisorderLimit {
+	if worst > gh.ListingDisorderLimit {
 		iv.Record.Unread = append(iv.Record.Unread, unreadSource{Source: discoverySource,
-			Reason: fmt.Sprintf("a name listing gave an artifact %s newer than one on an earlier page, more than the %s its margin is held to", d, gh.ListingDisorderLimit)})
+			Reason: fmt.Sprintf("a name listing gave an artifact %s newer than one on an earlier page, more than the %s its margin is held to", worst, gh.ListingDisorderLimit)})
 		return
 	}
 	iv.Catalog.Discovery = true
@@ -401,10 +417,10 @@ func owesLeg(j gh.Job) bool {
 
 // process reads each catalog source the interval has not read, resolved or named unread: first
 // each run's inventory (admitRun), which says whether the reading reads its results; then each
-// report; then each leg that no report the interval read holds with its id and digest; then each
-// admitted run's owed legs (settleRun), which held, a report read in any interval of the
-// collection, can hold. Once ctx ends it reads nothing more and names each source left unread.
-func (co *collector) process(ctx context.Context, iv *loadedInterval, held func(job int64) bool) {
+// report; then each leg that no report the interval read holds with its id and digest. It returns
+// the runs it admitted, which settle resolves once every interval's sources are read. Once ctx
+// ends it reads nothing more and names each source left unread.
+func (co *collector) process(ctx context.Context, iv *loadedInterval) []catalogSource {
 	handled := iv.processed()
 	skip := map[int64]string{}
 	for _, u := range iv.Record.Unread {
@@ -418,13 +434,7 @@ func (co *collector) process(ctx context.Context, iv *loadedInterval, held func(
 			skip[r.Run] = ""
 		}
 	}
-	stopped := func(s catalogSource) bool {
-		if err := ctx.Err(); err != nil {
-			iv.unread(s, false, fmt.Sprintf("the reading stopped before it read this source: %v", err))
-			return true
-		}
-		return false
-	}
+	stopped := func(s catalogSource) bool { return iv.stopped(ctx, s) }
 	var admitted []catalogSource
 	for _, s := range slices.Clone(iv.Catalog.Sources) {
 		if s.Kind != kindRun || handled[s.ID] {
@@ -460,8 +470,29 @@ func (co *collector) process(ctx context.Context, iv *loadedInterval, held func(
 			}
 		}
 	}
+	return admitted
+}
+
+// stopped names the source unread when ctx has ended.
+func (iv *loadedInterval) stopped(ctx context.Context, s catalogSource) bool {
+	if err := ctx.Err(); err != nil {
+		iv.unread(s, false, fmt.Sprintf("the reading stopped before it read this source: %v", err))
+		return true
+	}
+	return false
+}
+
+// settle resolves each run the interval admitted with the legs it owes (settleRun), after every
+// interval of the collection read its sources, so held, a report read in any of them, can hold
+// one. A run with a report that some interval left unread and a later reading can read, pending,
+// is left unread itself: the next reading settles it with that report.
+func (co *collector) settle(ctx context.Context, iv *loadedInterval, admitted []catalogSource, held func(job int64) bool, pending func(run int64) bool) {
 	for _, s := range admitted {
-		if !stopped(s) {
+		switch {
+		case iv.stopped(ctx, s):
+		case pending(s.Run):
+			iv.unread(s, false, "a report of its run is unread, so the legs it owes wait for the reading that reads it")
+		default:
 			co.settleRun(iv, s, held)
 		}
 	}
@@ -901,6 +932,9 @@ func collectCommand(ctx context.Context, args []string) (int, error) {
 	rec, err = co.collect(ctx, rec, runs, *out)
 	if err != nil {
 		return 1, err
+	}
+	if r := rec.FirstRate; r != nil {
+		fmt.Printf("ci-test-results collect: the token's first answer, %s: limit %d an hour, %d remaining\n", r.At.Format(time.RFC3339), r.Limit, r.Remaining)
 	}
 	for _, r := range rec.Readings {
 		warning := ""

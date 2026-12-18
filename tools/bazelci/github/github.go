@@ -98,6 +98,7 @@ type Client struct {
 
 	mu       sync.Mutex
 	readings []RateReading
+	first    *RateHeaders
 }
 
 // NewClient is a client of the repository repo (owner/name) at the REST API base, whose requests
@@ -129,6 +130,13 @@ type RateReading struct {
 // Low says the hour's lowest remaining fell below a fifth of its limit.
 func (r RateReading) Low() bool { return r.Limit > 0 && r.Lowest*5 < r.Limit }
 
+// RateHeaders are the rate headers of one answer: the token's hourly limit and what remained of it.
+type RateHeaders struct {
+	At        time.Time `json:"at"`
+	Limit     int       `json:"limit"`
+	Remaining int       `json:"remaining"`
+}
+
 // Readings are the hours of the client's calls, oldest first.
 func (c *Client) Readings() []RateReading {
 	c.mu.Lock()
@@ -136,16 +144,30 @@ func (c *Client) Readings() []RateReading {
 	return append([]RateReading(nil), c.readings...)
 }
 
-// observe keeps an answer's rate headers in its hour's reading.
+// First is the rate headers of the client's first answer that carried them.
+func (c *Client) First() (RateHeaders, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.first == nil {
+		return RateHeaders{}, false
+	}
+	return *c.first, true
+}
+
+// observe keeps an answer's rate headers in its hour's reading, and the first answer's whole.
 func (c *Client) observe(h http.Header) {
 	limit, errLimit := strconv.Atoi(h.Get("X-RateLimit-Limit"))
 	remaining, errRemaining := strconv.Atoi(h.Get("X-RateLimit-Remaining"))
 	if errLimit != nil || errRemaining != nil {
 		return
 	}
-	hour := c.now().UTC().Truncate(time.Hour)
+	now := c.now().UTC()
+	hour := now.Truncate(time.Hour)
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if c.first == nil {
+		c.first = &RateHeaders{At: now, Limit: limit, Remaining: remaining}
+	}
 	if n := len(c.readings); n > 0 && c.readings[n-1].Hour.Equal(hour) {
 		r := &c.readings[n-1]
 		r.Calls++

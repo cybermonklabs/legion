@@ -169,9 +169,16 @@ func (iv loadedInterval) processed() map[string]bool {
 	return done
 }
 
+// held are the interval's held legs whose report it read; faults names any other.
+func (iv loadedInterval) held() []heldSource {
+	return slices.DeleteFunc(slices.Clone(iv.Record.Held), func(h heldSource) bool {
+		return !slices.ContainsFunc(iv.Record.Reports, func(r artifactIdentity) bool { return r.ID == h.Report })
+	})
+}
+
 // holds says a report the interval read holds the leg, with its id and digest.
 func (iv loadedInterval) holds(a gh.Artifact) bool {
-	return slices.ContainsFunc(iv.Record.Held, func(h heldSource) bool { return h.Artifact.ID == a.ID && h.Artifact.Digest == a.Digest })
+	return slices.ContainsFunc(iv.held(), func(h heldSource) bool { return h.Artifact.ID == a.ID && h.Artifact.Digest == a.Digest })
 }
 
 // complete says the interval's discovery was whole and it left no source and no invocation unread.
@@ -186,7 +193,8 @@ func (iv loadedInterval) complete() bool {
 // faults names what makes the interval no whole reading of its catalog: a catalog whose bytes are
 // not the ones interval.json names or that is of another interval, a source both read and unread,
 // a catalog source neither read nor unread, a read or unread source the catalog does not hold, a
-// row of no source read, or a completeness it does not have.
+// held leg of no report it read or held with two digests, a row of no source read, or a
+// completeness it does not have.
 func (iv loadedInterval) faults() []string {
 	name := "the interval ending " + stamp(iv.Record.Until)
 	var faults []string
@@ -233,6 +241,16 @@ func (iv loadedInterval) faults() []string {
 		if !known[id] {
 			faults = append(faults, fmt.Sprintf("%s: the read %s is no source of its catalog", name, id))
 		}
+	}
+	digests := map[int64]string{}
+	for _, h := range iv.Record.Held {
+		if !slices.ContainsFunc(iv.Record.Reports, func(r artifactIdentity) bool { return r.ID == h.Report }) {
+			faults = append(faults, fmt.Sprintf("%s: leg %d is held by report %d, which it did not read", name, h.Artifact.ID, h.Report))
+		}
+		if d, ok := digests[h.Artifact.ID]; ok && d != h.Artifact.Digest {
+			faults = append(faults, fmt.Sprintf("%s: leg %d is held with the digests %s and %s", name, h.Artifact.ID, d, h.Artifact.Digest))
+		}
+		digests[h.Artifact.ID] = h.Artifact.Digest
 	}
 	for _, s := range iv.Catalog.Sources {
 		if !done[s.ID] && !unread[s.ID] {
@@ -325,6 +343,7 @@ func loadInterval(dir string) (loadedInterval, error) {
 // collectionRecord is collection.json. Since and Until are the new interval's; CatalogSHA256 is
 // its catalog's. Own are the intervals this collection read any source of; the others it took
 // whole from earlier readings or found before the producer. Run and Attempt are the reading's.
+// FirstRate is its token's hourly limit and what remained of it, from GitHub's first answer.
 type collectionRecord struct {
 	Schema        int              `json:"schema"`
 	Repository    string           `json:"repository"`
@@ -336,6 +355,7 @@ type collectionRecord struct {
 	CatalogSHA256 string           `json:"catalog_sha256"`
 	Commits       []string         `json:"main_commits"`
 	Own           []string         `json:"own_intervals"`
+	FirstRate     *gh.RateHeaders  `json:"first_rate,omitempty"`
 	Readings      []gh.RateReading `json:"rate_readings"`
 	Complete      bool             `json:"complete"`
 	Problems      []string         `json:"problems"`

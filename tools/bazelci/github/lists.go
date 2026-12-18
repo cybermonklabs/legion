@@ -121,20 +121,25 @@ func (c *Client) BranchCommits(ctx context.Context, branch string, since, until 
 // NamedArtifacts lists the repository's artifacts named name, of every run, created at or after
 // since, under the listing contract above. A walk that reaches the list's end must hold as many
 // distinct ids as GitHub counts: a cap, a lost page or an id repeated in place of another leaves
-// the walk unsettled, as a disagreeing pair does.
+// the walk unsettled, as a disagreeing pair does. What every walk gave counts, a retried or
+// unsettled one's too: each artifact of the window it gave must be in the settled pair, and its
+// Disorder is the largest of all, which comes with an unsettled listing's error too.
 func (c *Client) NamedArtifacts(ctx context.Context, name string, since time.Time) (NamedListing, error) {
 	began := c.now()
 	seen := map[int64]bool{}
+	var disorder time.Duration
 	var last error
 	for range 2 {
 		var walks [2]NamedListing
 		var err error
 		for i := range walks {
-			if walks[i], err = c.walkNamed(ctx, name, since); err != nil {
-				break
-			}
+			walks[i], err = c.walkNamed(ctx, name, since)
+			disorder = max(disorder, walks[i].Disorder)
 			for _, id := range createdBefore(walks[i].Artifacts, began) {
 				seen[id] = true
+			}
+			if err != nil {
+				break
 			}
 		}
 		if err != nil {
@@ -144,8 +149,7 @@ func (c *Client) NamedArtifacts(ctx context.Context, name string, since time.Tim
 			last = err
 			continue
 		}
-		first, second := walks[0], walks[1]
-		a, b := createdBefore(first.Artifacts, began), createdBefore(second.Artifacts, began)
+		a, b := createdBefore(walks[0].Artifacts, began), createdBefore(walks[1].Artifacts, began)
 		if !slices.Equal(a, b) {
 			last = fmt.Errorf("%w: two walks gave %d and %d artifacts created between %s and %s", errUnsettled, len(a), len(b),
 				since.UTC().Format(time.RFC3339), began.UTC().Format(time.RFC3339))
@@ -156,10 +160,9 @@ func (c *Client) NamedArtifacts(ctx context.Context, name string, since time.Tim
 				since.UTC().Format(time.RFC3339), began.UTC().Format(time.RFC3339))
 			break
 		}
-		second.Disorder = max(first.Disorder, second.Disorder)
-		return second, nil
+		return NamedListing{Artifacts: walks[1].Artifacts, Disorder: disorder}, nil
 	}
-	return NamedListing{}, fmt.Errorf("GET /repos/%s/actions/artifacts?name=%s: %w", c.repo, url.QueryEscape(name), last)
+	return NamedListing{Disorder: disorder}, fmt.Errorf("GET /repos/%s/actions/artifacts?name=%s: %w", c.repo, url.QueryEscape(name), last)
 }
 
 // createdBefore are the sorted distinct ids of the artifacts created before t.
@@ -174,8 +177,8 @@ func createdBefore(artifacts []Artifact, t time.Time) []int64 {
 }
 
 // walkNamed is one walk of the name's list: its artifacts created at or after since, each once, and
-// the largest disorder it saw. It stops after a whole page created before since minus
-// ListingMargin, or at the list's end.
+// the largest disorder it saw, which an unsettled walk returns with its error. It stops after a
+// whole page created before since minus ListingMargin, or at the list's end.
 func (c *Client) walkNamed(ctx context.Context, name string, since time.Time) (NamedListing, error) {
 	var out NamedListing
 	seen := map[int64]bool{}
@@ -216,7 +219,7 @@ func (c *Client) walkNamed(ctx context.Context, name string, since time.Time) (N
 			return out, nil
 		case len(list.Artifacts) < listingPage || page*listingPage >= list.TotalCount:
 			if len(seen) != list.TotalCount {
-				return NamedListing{}, fmt.Errorf("%w: the list of %s ended at %d distinct of the %d artifacts GitHub counts", errUnsettled, name, len(seen), list.TotalCount)
+				return out, fmt.Errorf("%w: the list of %s ended at %d distinct of the %d artifacts GitHub counts", errUnsettled, name, len(seen), list.TotalCount)
 			}
 			return out, nil
 		}

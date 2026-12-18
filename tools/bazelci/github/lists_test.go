@@ -269,6 +269,70 @@ func TestEachNameIsWalkedTwiceAndAnArtifactThatVanishesIsAnError(t *testing.T) {
 	}
 }
 
+// What every walk gave counts: the disorder a walk saw before a retry is the listing's even when
+// the settled pair saw less, and an artifact of the window that an unsettled walk gave must be in
+// the settled pair.
+func TestEveryWalkCountsTowardTheListing(t *testing.T) {
+	t.Parallel()
+	since := time.Date(2026, 12, 17, 0, 0, 0, 0, time.UTC)
+	// Walk 0 lists an old artifact (id 1001, 5 hours before the start) on page 1 and report 500,
+	// an hour after the start, on page 2: 6 hours newer. Walk 1 lacks page 2, so the pair is tried
+	// again; walks 2 and 3 list 1001 an hour before the start, and settle 2 hours apart.
+	retried := listServer(t, 101, func(walk, page int) []map[string]any {
+		if page == 1 {
+			times := repeat(100, since.Add(-time.Hour))
+			if walk == 0 {
+				times[99] = since.Add(-5 * time.Hour)
+			}
+			return artifactsAt(1100, times...)
+		}
+		if walk == 1 {
+			return nil
+		}
+		return artifactsAt(500, since.Add(time.Hour))
+	})
+	got, err := retried.NamedArtifacts(context.Background(), "ci-results-1", since)
+	if err != nil || len(got.Artifacts) != 1 || got.Disorder != 6*time.Hour {
+		t.Errorf("a retried listing: %d artifacts, disorder %s, %v; want report 500 and walk 0's disorder of 6h", len(got.Artifacts), got.Disorder, err)
+	}
+	// Walk 0 is unsettled (51 distinct ids of 50 counted) and gives id 99, which no later walk gives.
+	in := since.Add(time.Hour)
+	vanished := listServer(t, 50, func(walk, page int) []map[string]any {
+		list := artifactsAt(50, repeat(50, in)...)
+		if walk == 0 {
+			list = append(artifactsAt(99, in), list...)
+		}
+		return list
+	})
+	if _, err := vanished.NamedArtifacts(context.Background(), "ci-results-1", since); err == nil || !strings.Contains(err.Error(), "that an earlier walk gave are gone") {
+		t.Errorf("an artifact only an unsettled walk gave: %v, want an error naming it gone", err)
+	}
+}
+
+func TestTheFirstAnswersRateHeadersAreKept(t *testing.T) {
+	t.Parallel()
+	remaining := 1000
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		remaining--
+		w.Header().Set("X-RateLimit-Limit", "1000")
+		w.Header().Set("X-RateLimit-Remaining", strconv.Itoa(remaining))
+		json.NewEncoder(w).Encode(map[string]any{"id": 5})
+	}))
+	t.Cleanup(server.Close)
+	client := NewClient(server.URL, "o/r", "")
+	if _, ok := client.First(); ok {
+		t.Fatal("a client that asked nothing has a first answer")
+	}
+	for range 3 {
+		if _, err := client.Run(context.Background(), 5); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if first, ok := client.First(); !ok || first.Limit != 1000 || first.Remaining != 999 {
+		t.Errorf("first answer %+v, %v; want limit 1,000 and 999 remaining", first, ok)
+	}
+}
+
 func TestADownloadIsHeldToItsListedDigest(t *testing.T) {
 	t.Parallel()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.Write([]byte("abc")) }))

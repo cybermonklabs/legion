@@ -440,7 +440,8 @@ func (a *analysis) addProblems(problems ...string) {
 
 // readingManifest is the reading's manifest.json. ListingDisorderSeconds is the largest disorder
 // any interval's name listings saw (github.NamedListing), which github.ListingDisorderLimit holds
-// a complete interval to.
+// a complete interval to. FirstRate is the reading token's hourly limit and what remained of it,
+// from GitHub's first answer to the collection.
 type readingManifest struct {
 	Schema                 int              `json:"schema"`
 	Repository             string           `json:"repository"`
@@ -455,6 +456,7 @@ type readingManifest struct {
 	ListingDisorderSeconds int64            `json:"listing_disorder_seconds"`
 	Intervals              []intervalRecord `json:"intervals"`
 	Own                    []string         `json:"own_intervals"`
+	FirstRate              *gh.RateHeaders  `json:"first_rate,omitempty"`
 	Readings               []gh.RateReading `json:"rate_readings"`
 }
 
@@ -571,7 +573,7 @@ func analyzeCommand(args []string) (int, error) {
 		return 1, err
 	}
 	manifest := readingManifest{Schema: outputSchema, Repository: c.Repository, Cutoff: c.Until, Run: rec.Run, Attempt: rec.Attempt, Hours: w.hours, Days: w.days,
-		Diagnostic: c.Diagnostic, Complete: a.Complete, Problems: a.Problems, Intervals: []intervalRecord{}, Own: rec.Own, Readings: rec.Readings}
+		Diagnostic: c.Diagnostic, Complete: a.Complete, Problems: a.Problems, Intervals: []intervalRecord{}, Own: rec.Own, FirstRate: rec.FirstRate, Readings: rec.Readings}
 	if manifest.Problems == nil {
 		manifest.Problems = []string{}
 	}
