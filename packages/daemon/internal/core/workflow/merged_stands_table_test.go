@@ -159,8 +159,10 @@ func msPassedAt(pull string, line []LineStep) State {
 	return s
 }
 
+// msPullEvent is a pull request event of b's own pull request, the one s holds: the core reads it as
+// b's own (ownPullRequest), as the event names nothing of its own (INFRA-3570 S1).
 func msPullEvent(s State) Event {
-	return NewPullRequest(200, PullRequestEvent{Task: "b", PullRequest: s.PullRequest, Own: true})
+	return NewPullRequest(200, PullRequestEvent{Task: "b", PullRequest: s.PullRequest})
 }
 
 // msLateTwo: Go only. c reviews a and b; its request for changes at c1 failed both (evidence of entry 1,
