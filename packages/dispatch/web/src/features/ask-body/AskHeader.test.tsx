@@ -303,25 +303,19 @@ const longAsker = {
 } as const;
 
 /** A block's header as an Inbox result draws it, under `generation`, or as any other surface
- *  does where `generation` is undefined, inside a column `width` wide. */
-function blockHeader(
-  queryClient: QueryClient,
-  generation: string | undefined,
-  width: string
-): ReactNode {
+ *  does where `generation` is undefined. */
+function blockHeader(queryClient: QueryClient, generation: string | undefined): ReactNode {
   const header = <AskHeader ask={{ ...ask, author: longAsker }} place="block" />;
   return (
     <MemoryRouter>
       <QueryClientProvider client={queryClient}>
-        <div style={{ width }}>
-          {generation === undefined ? (
-            header
-          ) : (
-            <InboxOpenGenerationContext value={generation}>
-              <InboxOpenPaintScope threadId="ask-1">{header}</InboxOpenPaintScope>
-            </InboxOpenGenerationContext>
-          )}
-        </div>
+        {generation === undefined ? (
+          header
+        ) : (
+          <InboxOpenGenerationContext value={generation}>
+            <InboxOpenPaintScope threadId="ask-1">{header}</InboxOpenPaintScope>
+          </InboxOpenGenerationContext>
+        )}
       </QueryClientProvider>
     </MemoryRouter>
   );
@@ -329,43 +323,36 @@ function blockHeader(
 
 // "Asked by" cuts its one line. Inside an Inbox result the name is a box of its own, which the
 // line's ellipsis would hide whole, so the line is a row that draws as `main` draws the line
-// (`expectCutByline`). A column's own width picks the block's layout by container queries, which
-// happy-dom does not apply, so each width reads the classes that carry them.
-test.each([
-  ["narrow", "20rem"],
-  ["wide", "60rem"],
-])(
-  "inside an Inbox result a block's long \"Asked by\" name in a %s column is cut in a box of its own, in the header's ink, its words in the link's colour and underline, from the same first letters, and the link keeps its element and focus through a reselection",
-  (_name, width) => {
-    listAgents.mockResolvedValue([]);
-    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-    const base = render(blockHeader(queryClient, undefined, width));
-    const view = render(blockHeader(queryClient, "1", width));
-    try {
-      const named = (root: HTMLElement) =>
-        within(header(root)).getByRole("link", { name: longAsker.origin.session_title });
-      const link = named(view.container);
-      const box = expectCutByline({
-        baseLink: named(base.container),
-        ink: CUT_LINE_INK_MUTED_STRONG,
-        link,
-        words: `${ASK_LINE_WORDS.asked_by} `,
-      });
-      // The header's words are drawn in the ink the row hands the box's ellipsis.
-      expect(header(view.container).className).toContain("text-ink-muted-strong");
+// (`expectCutByline`).
+test("inside an Inbox result a block's long \"Asked by\" name is cut in a box of its own, in the header's ink, its words in the link's colour and underline, from the same first letters, and the link keeps its element and focus through a reselection", () => {
+  listAgents.mockResolvedValue([]);
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const base = render(blockHeader(queryClient, undefined));
+  const view = render(blockHeader(queryClient, "1"));
+  try {
+    const named = (root: HTMLElement) =>
+      within(header(root)).getByRole("link", { name: longAsker.origin.session_title });
+    const link = named(view.container);
+    const box = expectCutByline({
+      baseLink: named(base.container),
+      ink: CUT_LINE_INK_MUTED_STRONG,
+      link,
+      words: `${ASK_LINE_WORDS.asked_by} `,
+    });
+    // The header's words are drawn in the ink the row hands the box's ellipsis.
+    expect(header(view.container).className).toContain("text-ink-muted-strong");
 
-      act(() => link.focus());
-      view.rerender(blockHeader(queryClient, "2", width));
-      // A new generation builds the box again, tagged for it, inside the link the reader holds.
-      expect(named(view.container) === link).toBe(true);
-      expect(document.activeElement === link).toBe(true);
-      const rebuilt = link.querySelector<HTMLElement>(`[${INBOX_OPEN_TEXT_BOX_ATTRIBUTE}]`);
-      expect(rebuilt === box).toBe(false);
-      expect(rebuilt?.getAttribute("elementtiming")).toStartWith(inboxOpenPrefix("2", "ask-1"));
-    } finally {
-      base.unmount();
-      view.unmount();
-      queryClient.clear();
-    }
+    act(() => link.focus());
+    view.rerender(blockHeader(queryClient, "2"));
+    // A new generation builds the box again, tagged for it, inside the link the reader holds.
+    expect(named(view.container) === link).toBe(true);
+    expect(document.activeElement === link).toBe(true);
+    const rebuilt = link.querySelector<HTMLElement>(`[${INBOX_OPEN_TEXT_BOX_ATTRIBUTE}]`);
+    expect(rebuilt === box).toBe(false);
+    expect(rebuilt?.getAttribute("elementtiming")).toStartWith(inboxOpenPrefix("2", "ask-1"));
+  } finally {
+    base.unmount();
+    view.unmount();
+    queryClient.clear();
   }
-);
+});

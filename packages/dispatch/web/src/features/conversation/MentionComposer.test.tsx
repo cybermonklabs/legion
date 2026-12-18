@@ -6005,9 +6005,7 @@ for (const mounted of [true, false]) {
         await answer.promise;
       });
       await within(screen.getByRole("list", { name: "Thread replies" })).findByText(
-        "My saved reply",
-        {},
-        { timeout: 1_000 }
+        "My saved reply"
       );
     } finally {
       view.unmount();

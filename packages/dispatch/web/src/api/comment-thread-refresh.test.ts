@@ -210,9 +210,7 @@ test("an event replayed after reconnect refreshes a legacy focused thread", asyn
       handlers?.onStart("1", true, true);
       handlers?.onEvent("1", eventOf(cases[2]));
     });
-    await waitFor(() => expect(observer.getCurrentResult().data).toEqual(after), {
-      timeout: 1_000,
-    });
+    await waitFor(() => expect(observer.getCurrentResult().data).toEqual(after));
     expect(handlers?.since()).toBe("1");
   } finally {
     view.unmount();

@@ -6,11 +6,10 @@
  *  start, so it runs only where `DISPATCH_E2E_PG_BIN` names a Postgres installation and psql is
  *  on the PATH, and is skipped elsewhere. */
 import { expect, test } from "bun:test";
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { setTimeout as sleep } from "node:timers/promises";
 import { hostTool } from "@legion/test-fixtures/host-tools";
+import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 
 import {
   pgBinVariable,
@@ -20,7 +19,9 @@ import {
   stackPostgres,
 } from "../harness-postgres";
 import { sqlAt } from "../psql";
-import { rowLimit } from "./bounded-subprocess";
+import { rowLimit, watch, whether } from "./bounded-subprocess";
+
+const directories = temporaryDirectories("pg-diagnosis");
 
 test("a diagnosed run is refused without the binaries provider, which alone writes its record", () => {
   for (const provider of [{ [pgImageVariable]: "example.invalid/postgres@sha256:0" }, {}]) {
@@ -52,100 +53,123 @@ if (missing.length > 0) {
 test.skipIf(missing.length > 0)(
   "a diagnosed stack's server logs a lock wait and samples it, into a directory the run leaves",
   async () => {
-    const run = mkdtempSync(join(tmpdir(), "pg-diagnosis-run-"));
-    const kept = mkdtempSync(join(tmpdir(), "pg-diagnosis-"));
-    const diagnostics = join(kept, "postgres");
+    const run = directories("run");
+    const diagnostics = join(directories("kept"), "postgres");
+    const logFile = join(diagnostics, "postgres-0.log");
+    const samplesFile = join(diagnostics, "pg-activity-0.tsv");
+    const samples = () =>
+      existsSync(samplesFile)
+        ? readFileSync(samplesFile, "utf8")
+            .trimEnd()
+            .split("\n")
+            .map((line) => line.split("\t"))
+        : [];
+    const isWait = (row: readonly string[]) =>
+      row[12] === "select count(*) from held" && row[5] === "Lock";
+    const postgres = stackPostgres({
+      dir: run,
+      run: "diagnosis-row",
+      env: {
+        ...process.env,
+        [pgBinVariable]: bin,
+        [pgConnectionsVariable]: "20",
+        [pgDiagnosticsVariable]: diagnostics,
+      },
+    });
+    if (postgres === undefined) throw new Error("the binaries provider was not made");
+    const stack = await postgres.start(0);
+    let holderPid = "";
+    let settings = "";
     try {
-      const postgres = stackPostgres({
-        dir: run,
-        run: "diagnosis-row",
-        env: {
-          ...process.env,
-          [pgBinVariable]: bin,
-          [pgConnectionsVariable]: "20",
-          [pgDiagnosticsVariable]: diagnostics,
-        },
-      });
-      if (postgres === undefined) throw new Error("the binaries provider was not made");
-      const stack = await postgres.start(0);
-      let holderPid = "";
-      let settings = "";
-      try {
-        settings = await sqlAt(stack.url, [
-          "show log_lock_waits",
-          "show deadlock_timeout",
-          "show log_min_duration_statement",
-          "show log_autovacuum_min_duration",
-          "show log_checkpoints",
-          "show track_io_timing",
-        ]);
-        await sqlAt(stack.url, ["create table held (id int)"]);
-        // The holder keeps the table's lock for a second; the waiter starts once the lock is
-        // granted, so it waits past the 50 ms that logs the wait and the 100 ms that logs the
-        // statement.
-        const holder = sqlAt(stack.url, [
-          "begin",
-          "lock table held in access exclusive mode",
-          "select pg_sleep(1)",
-          "commit",
-        ]);
-        for (;;) {
-          holderPid = await sqlAt(stack.url, [
-            "select coalesce(string_agg(pid::text, ','), '') from pg_locks " +
-              "where relation = 'held'::regclass and mode = 'AccessExclusiveLock' and granted",
-          ]);
-          if (holderPid !== "") break;
-          await sleep(20);
-        }
-        await sqlAt(stack.url, ["select count(*) from held"]);
-        await holder;
-      } finally {
-        await stack.stop(false);
-        rmSync(run, { force: true, recursive: true });
-      }
-      expect(settings.split("\n")).toEqual(["on", "50ms", "100ms", "0", "on", "on"]);
-      expect(existsSync(run)).toBe(false);
-
-      const log = readFileSync(join(diagnostics, "postgres-0.log"), "utf8");
-      expect(log).toMatch(
-        /still waiting for AccessShareLock on relation \d+ of database \d+ after \d+\.\d+ ms/
-      );
-      expect(log).toContain(`Process holding the lock: ${holderPid}.`);
-      expect(log).toMatch(/duration: \d+\.\d+ ms {2}statement: select count\(\*\) from held/);
-
-      const [header, ...rows] = readFileSync(join(diagnostics, "pg-activity-0.tsv"), "utf8")
-        .trimEnd()
-        .split("\n")
-        .map((line) => line.split("\t"));
-      expect(header).toEqual([
-        "at",
-        "pid",
-        "backend_type",
-        "application_name",
-        "state",
-        "wait_event_type",
-        "wait_event",
-        "backend_xid",
-        "backend_xmin",
-        "xact_start",
-        "query_start",
-        "blocked_by",
-        "query",
+      settings = await sqlAt(stack.url, [
+        "show log_lock_waits",
+        "show deadlock_timeout",
+        "show log_min_duration_statement",
+        "show log_autovacuum_min_duration",
+        "show log_checkpoints",
+        "show track_io_timing",
       ]);
-      expect(rows.every((row) => row.length === header?.length)).toBe(true);
-      const own = rows.filter((row) => row[12] === "sampler");
-      expect(own.length).toBeGreaterThan(20);
-      expect(own.every((row) => row[3] === "dispatch-e2e-pg-activity")).toBe(true);
-      const waits = rows.filter(
-        (row) => row[12] === "select count(*) from held" && row[5] === "Lock"
-      );
-      expect(waits.length).toBeGreaterThan(5);
-      expect(waits.every((row) => row[6] === "relation" && row[11] === `{${holderPid}}`)).toBe(
-        true
-      );
+      await sqlAt(stack.url, ["create table held (id int)", "create table released (id int)"]);
+      // The holder keeps the table's lock until the row writes into `released`, which it does
+      // only once the waiter has waited past the 50 ms that logs the wait and the 100 ms that
+      // logs the statement, and the sampler has sampled the wait twice.
+      const holder = sqlAt(stack.url, [
+        "begin",
+        "lock table held in access exclusive mode",
+        "do $$ begin while not exists (select from released) loop perform pg_sleep(0.01); end loop; end $$",
+        "commit",
+      ]);
+      const holderEnded = watch(holder);
+      const lockHeld = async () => {
+        holderPid = await sqlAt(stack.url, [
+          "select coalesce(string_agg(pid::text, ','), '') from pg_locks " +
+            "where relation = 'held'::regclass and mode = 'AccessExclusiveLock' and granted",
+        ]);
+        return holderPid !== "";
+      };
+      if (!(await whether(lockHeld, holderEnded))) {
+        if (holderEnded()) await holder;
+        throw new Error("pg_locks never showed the holder's lock on `held` granted");
+      }
+      const waiter = sqlAt(stack.url, ["select count(*) from held"]);
+      const waiterEnded = watch(waiter);
+      const waitedOn = async () =>
+        (await sqlAt(stack.url, [
+          "select count(*) from pg_stat_activity where query = 'select count(*) from held' " +
+            "and wait_event_type = 'Lock' and clock_timestamp() - query_start > interval '100 ms'",
+        ])) === "1" &&
+        existsSync(logFile) &&
+        readFileSync(logFile, "utf8").includes("still waiting for AccessShareLock") &&
+        samples().filter(isWait).length >= 2;
+      const ended = () => holderEnded() || waiterEnded();
+      if (!(await whether(waitedOn, ended))) {
+        for (const [done, child] of [
+          [holderEnded, holder],
+          [waiterEnded, waiter],
+        ] as const)
+          if (done()) await child;
+        throw new Error(
+          "the waiter never waited 100 ms on the holder's lock with the wait logged and sampled " +
+            `twice${ended() ? ": the holder or the waiter ended first" : ""}`
+        );
+      }
+      await sqlAt(stack.url, ["insert into released values (1)"]);
+      await waiter;
+      await holder;
     } finally {
-      rmSync(kept, { force: true, recursive: true });
+      await stack.stop(false);
     }
+    expect(settings.split("\n")).toEqual(["on", "50ms", "100ms", "0", "on", "on"]);
+
+    const log = readFileSync(logFile, "utf8");
+    expect(log).toMatch(
+      /still waiting for AccessShareLock on relation \d+ of database \d+ after \d+\.\d+ ms/
+    );
+    expect(log).toContain(`Process holding the lock: ${holderPid}.`);
+    expect(log).toMatch(/duration: \d+\.\d+ ms {2}statement: select count\(\*\) from held/);
+
+    const [header, ...rows] = samples();
+    expect(header).toEqual([
+      "at",
+      "pid",
+      "backend_type",
+      "application_name",
+      "state",
+      "wait_event_type",
+      "wait_event",
+      "backend_xid",
+      "backend_xmin",
+      "xact_start",
+      "query_start",
+      "blocked_by",
+      "query",
+    ]);
+    expect(rows.every((row) => row.length === header?.length)).toBe(true);
+    const own = rows.filter((row) => row[12] === "sampler");
+    const waits = rows.filter(isWait);
+    expect(own.length).toBeGreaterThanOrEqual(waits.length);
+    expect(own.every((row) => row[3] === "dispatch-e2e-pg-activity")).toBe(true);
+    expect(waits.every((row) => row[6] === "relation" && row[11] === `{${holderPid}}`)).toBe(true);
   },
-  rowLimit("short", "short")
+  rowLimit("short", "short", "short", "short")
 );

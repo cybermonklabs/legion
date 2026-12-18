@@ -463,36 +463,6 @@ function lateWords(): { readonly load: () => void; readonly renderText: AskTextR
   };
 }
 
-test("an option row's text box drawn before its words is built again once they come, though no open is timed", async () => {
-  const words = lateWords();
-  const view = renderWithQueries(
-    <InboxOpenPaintScope threadId={THREAD}>
-      <AskChoiceRow
-        checked={false}
-        multiple={false}
-        name="option"
-        onChange={() => {}}
-        option={{ label: "Ship the first reading" }}
-        renderText={words.renderText}
-      />
-    </InboxOpenPaintScope>
-  );
-  try {
-    const input = view.getByRole("radio");
-    const [empty] = textBoxes(view.container);
-    expect(empty?.textContent).toBe("");
-    await act(async () => words.load());
-    const [completed] = textBoxes(view.container);
-    expect(completed?.textContent).toBe("Ship the first reading");
-    expect(completed === undefined || completed === empty).toBe(false);
-    expect(completed?.getAttribute("elementtiming")).toStartWith(inboxOpenPrefix("0", THREAD));
-    expect(view.getByRole("radio")).toBe(input);
-    expect(input.nextElementSibling === completed).toBe(true);
-  } finally {
-    view.unmount();
-  }
-});
-
 const reactGlobals = globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean };
 
 // The box is built again in the microtask that sees its words attach, so no later task, and no
@@ -529,6 +499,10 @@ test("an option row's text box drawn before its words is built again in the micr
     expect(atTheOption?.hasAttribute(INBOX_OPEN_TEXT_BOX_ATTRIBUTE)).toBe(true);
     expect(atTheOption?.textContent).toBe("Ship the first reading");
     expect(atTheOption?.getAttribute("elementtiming")).toStartWith(inboxOpenPrefix("0", THREAD));
+    reactGlobals.IS_REACT_ACT_ENVIRONMENT = acting;
+    await act(async () => {});
+    expect(input.nextElementSibling === atTheOption, "the box once React has committed").toBe(true);
+    expect(view.getByRole("radio")).toBe(input);
   } finally {
     reactGlobals.IS_REACT_ACT_ENVIRONMENT = acting;
     await act(async () => {});

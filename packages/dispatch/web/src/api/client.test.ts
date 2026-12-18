@@ -1,6 +1,7 @@
-import { expect, spyOn, test } from "bun:test";
+import { expect, test } from "bun:test";
 import { NO_ROUTE_ROLLING_RELEASE_MESSAGE, type Sleep, sleep } from "@legion/contracts";
 
+import { spyOnRum } from "../__tests__/first-screen-timing";
 import { runningPage } from "../__tests__/running-page";
 import {
   beginNamedPress,
@@ -8,7 +9,6 @@ import {
   type NamedPress,
   startBrowserVisit,
 } from "../lib/browser-timings";
-import * as rum from "../lib/rum";
 import {
   ApiError,
   createApiClient,
@@ -277,8 +277,9 @@ test("a page with no build names none", async () => {
 
 for (const kind of ["comment", "message"] as const) {
   test(`a focused ${kind} read times only an Inbox press and preserves its answer`, async () => {
-    const tracking = spyOn(rum, "rumTracking").mockReturnValue(true);
-    const startView = spyOn(rum, "startRumView").mockImplementation(() => {});
+    // `setRumUser` must answer a change for `identifyBrowserUser` below to end the visit the row
+    // starts.
+    const rumSpies = spyOnRum("changed");
     const originalURL = location.href;
     const hidden = Object.getOwnPropertyDescriptor(document, "hidden");
     Object.defineProperty(document, "hidden", { configurable: true, value: false });
@@ -293,7 +294,7 @@ for (const kind of ["comment", "message"] as const) {
             "Dispatch-Timing-Id": "6b8adbc8-9422-4055-9250-4d858c646d17",
           },
         }),
-      () => Response.json({ code: "NOT_FOUND", error: "missing" }, { status: 404 }),
+      () => Response.json(answer),
     ]);
     const client = createApiClient(stub.fetch);
     try {
@@ -318,23 +319,19 @@ for (const kind of ["comment", "message"] as const) {
         request_id: "6b8adbc8-9422-4055-9250-4d858c646d17",
         request_route: route,
       });
+      expect(await read()).toEqual(answer);
       expect(
-        stub.requests
-          .slice(0, 2)
-          .map(({ init }) => new Headers(init?.headers).get("Dispatch-Timing"))
-      ).toEqual([null, "1"]);
-      expect(stub.requests.map(({ path }) => path)).toEqual([
-        kind === "comment" ? "/api/v1/comments/root" : "/api/v1/issues/CORE-1/messages/root",
-        kind === "comment" ? "/api/v1/comments/root" : "/api/v1/issues/CORE-1/messages/root",
-      ]);
-      await expect(read()).rejects.toMatchObject({ status: 404 });
+        stub.requests.map(({ init }) => new Headers(init?.headers).get("Dispatch-Timing"))
+      ).toEqual([null, "1", null]);
+      const path =
+        kind === "comment" ? "/api/v1/comments/root" : "/api/v1/issues/CORE-1/messages/root";
+      expect(stub.requests.map((request) => request.path)).toEqual([path, path, path]);
     } finally {
       identifyBrowserUser(undefined);
       history.replaceState(null, "", originalURL);
       if (hidden === undefined) Reflect.deleteProperty(document, "hidden");
       else Object.defineProperty(document, "hidden", hidden);
-      startView.mockRestore();
-      tracking.mockRestore();
+      rumSpies.mockRestore();
     }
   });
 }

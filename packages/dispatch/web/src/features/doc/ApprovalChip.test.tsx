@@ -709,7 +709,7 @@ test.each(
       await user.keyboard("{Enter}");
       await waitFor(() => expect(createArtifactReview).toHaveBeenCalledTimes(1));
       column = layOutColumn(view.container, at);
-      let target: Element | null;
+      let target: HTMLElement;
       if (way === "a refusal of a header drawn again") {
         view.rerender(header(2, awaiting));
         await act(async () => written.reject(specFormRefusal()));
@@ -732,11 +732,9 @@ test.each(
             version: 3,
           })
         );
-        await waitFor(() => expect(document.activeElement?.localName).toBe("button"));
-        target = document.activeElement;
+        target = screen.getByRole("button", { name: "Approved v3" });
       }
       await waitFor(() => expect(target).toHaveFocus());
-      if (target === null) throw new Error("No control took the focus.");
       expect(column.landing(target)).toEqual(landingFrom(at));
       expect(moves.focused.filter((move) => move.target === target).at(-1)?.options).toEqual({
         preventScroll: true,

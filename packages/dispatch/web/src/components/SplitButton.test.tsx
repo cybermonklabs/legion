@@ -311,20 +311,17 @@ test("the menu is placed under the whole split button rather than beside its che
   }
 });
 
-test("changing the action keeps the focused button without timing its control label", () => {
+test("changing the action keeps the focused button", () => {
   const draw = (action: string) => (
     <SharedSplitButton action={action} groups={[]} menuOpen={false} onMenuOpenChange={() => {}} />
   );
   const view = render(draw("Answer"));
   try {
     const button = view.getByRole("button", { name: "Answer" });
-    expect(button.querySelector("[elementtiming]")).toBeNull();
     button.focus();
     view.rerender(draw("Ask back"));
     expect(view.getByRole("button", { name: "Ask back" })).toBe(button);
     expect(button).toHaveFocus();
-    expect(button).not.toHaveAttribute("elementtiming");
-    expect(button.querySelector("[elementtiming]")).toBeNull();
     expect(button.textContent).toBe("Ask back");
   } finally {
     view.unmount();

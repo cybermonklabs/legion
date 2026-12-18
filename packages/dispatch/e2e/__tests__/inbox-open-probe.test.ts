@@ -166,19 +166,25 @@ test("the probe observes element paints alone and makes no profile, trace or use
     "base"
   );
   const made: string[] = [];
-  for (const name of ["mark", "measure"] as const) {
-    Object.defineProperty(page.performance, name, {
-      configurable: true,
-      value: () => made.push(`performance.${name}`),
-    });
-  }
-  for (const name of ["profile", "profileEnd", "time", "timeStamp"] as const) {
-    Object.defineProperty(page.console, name, {
-      configurable: true,
-      value: () => made.push(`console.${name}`),
-    });
-  }
+  // happy-dom's window hands out the process's own `performance`, so the stubs come off in the
+  // `finally` and leave behind exactly what was there.
+  const timing = page.performance;
+  const kept = (["mark", "measure"] as const).map(
+    (name) => [name, Object.getOwnPropertyDescriptor(timing, name)] as const
+  );
   try {
+    for (const [name] of kept) {
+      Object.defineProperty(timing, name, {
+        configurable: true,
+        value: () => made.push(`performance.${name}`),
+      });
+    }
+    for (const name of ["profile", "profileEnd", "time", "timeStamp"] as const) {
+      Object.defineProperty(page.console, name, {
+        configurable: true,
+        value: () => made.push(`console.${name}`),
+      });
+    }
     probe.arm(RESULT, PREFIX);
     get(RESULT).insertAdjacentHTML(
       "beforeend",
@@ -191,6 +197,10 @@ test("the probe observes element paints alone and makes no profile, trace or use
     expect(asked).toEqual([{ type: "element" }]);
     expect(made).toEqual([]);
   } finally {
+    for (const [name, descriptor] of kept) {
+      if (descriptor === undefined) Reflect.deleteProperty(timing, name);
+      else Object.defineProperty(timing, name, descriptor);
+    }
     await page.happyDOM.abort();
   }
 });
@@ -463,35 +473,35 @@ test("on the base, whose mark is sent at its decision moment, the probe asks for
  * React owner's part is drawn on `main` with no box of its own: an option's text in its row's
  * flex item, a failed picture's words in the Markdown block that holds its link, the deletion
  * line in its turn's body box, a byline's name in its host's box, Send and Approve in their
- * buttons.
+ * buttons. `#holder` is the element that holds the words.
  */
 const MAIN_MARKUP: Readonly<Record<string, { readonly html: string; readonly words: string }>> = {
   approval: {
-    html: `<button class="min-h-11 rounded-lg" data-approval-request-approve="" type="button">Approve</button>`,
+    html: `<button class="min-h-11 rounded-lg" data-approval-request-approve="" id="holder" type="button">Approve</button>`,
     words: "Approve",
   },
   byline: {
-    html: `<div data-inbox-thread-turn="reply-1"><p class="mb-1 flex flex-wrap"><span><span class="min-w-0" data-agent-name="planner" data-agent-state="running"><span class="mr-1 inline-block h-2 w-2" role="img"></span><a href="/agents/planner">Planner</a></span> · <time>2 minutes ago</time></span></p></div>`,
+    html: `<div data-inbox-thread-turn="reply-1"><p class="mb-1 flex flex-wrap"><span id="holder"><span class="min-w-0" data-agent-name="planner" data-agent-state="running"><span class="mr-1 inline-block h-2 w-2" role="img"></span><a href="/agents/planner">Planner</a></span> · <time>2 minutes ago</time></span></p></div>`,
     words: "Planner",
   },
   composer: {
-    html: `<form><fieldset class="flex flex-col"><textarea aria-label="Reply"></textarea><p class="text-xs">Paste or drop a picture to show it inline.</p><button class="rounded" type="submit">Send</button></fieldset></form>`,
+    html: `<form><fieldset class="flex flex-col"><textarea aria-label="Reply"></textarea><p class="text-xs">Paste or drop a picture to show it inline.</p><button class="rounded" id="holder" type="submit">Send</button></fieldset></form>`,
     words: "Send",
   },
   deletion: {
-    html: `<div data-inbox-thread-turn="reply-2"><div class="text-primary"><span class="italic" data-post-deleted="">Deleted · <time>yesterday</time></span></div></div>`,
+    html: `<div data-inbox-thread-turn="reply-2"><div class="text-primary" id="holder"><span class="italic" data-post-deleted="">Deleted · <time>yesterday</time></span></div></div>`,
     words: "Deleted",
   },
   markdown: {
-    html: `<div class="dispatch-markdown"><p>The body's words</p></div>`,
+    html: `<div class="dispatch-markdown"><p id="holder">The body's words</p></div>`,
     words: "The body's words",
   },
   option: {
-    html: `<fieldset><label class="flex min-h-11 items-start gap-3"><input class="mt-0.5 size-4 shrink-0" name="ask-1" type="radio"><span class="min-w-0"><span class="font-medium">Ship it</span></span></label></fieldset><ul><li class="flex min-h-11" data-selected="true"><span aria-label="Selected" role="img">✓</span><span class="min-w-0"><span class="font-medium">Hold it</span></span></li></ul>`,
+    html: `<fieldset><label class="flex min-h-11 items-start gap-3"><input class="mt-0.5 size-4 shrink-0" name="ask-1" type="radio"><span class="min-w-0" id="holder"><span class="font-medium">Ship it</span></span></label></fieldset><ul><li class="flex min-h-11" data-selected="true"><span aria-label="Selected" role="img">✓</span><span class="min-w-0"><span class="font-medium">Hold it</span></span></li></ul>`,
     words: "Ship it",
   },
   picture: {
-    html: `<div class="dispatch-markdown"><p><a data-dispatch-picture="dispatch://CORE-1/artifact/shot-png" data-picture-caption="shot.png" href="/issues/CORE-1/artifacts/shot-png"><span>shot.png</span></a></p></div>`,
+    html: `<div class="dispatch-markdown"><p id="holder"><a data-dispatch-picture="dispatch://CORE-1/artifact/shot-png" data-picture-caption="shot.png" href="/issues/CORE-1/artifacts/shot-png"><span>shot.png</span></a></p></div>`,
     words: "shot.png",
   },
 };
@@ -507,8 +517,8 @@ const CANDIDATE_MARKUP: Readonly<Record<string, string>> = {
   picture: `<p><a data-dispatch-picture="dispatch://CORE-1/artifact/shot-png"><span class="inline-block" data-inbox-open-text=""><span>shot.png</span></span></a></p>`,
 };
 
-/** What the probe tags of `html` put into the result of a page of the build `side`, and its
- *  record. */
+/** What the probe tags of `html` put into the result of a page of the build `side`: each tagged
+ *  element no other tagged element holds, by its id and words, and the probe's record. */
 async function taggedIn(html: string, side: BuildSide) {
   const { get, page, probe, settle } = probedPage(
     `<section data-inbox-thread="thread-1"></section>`,
@@ -520,11 +530,13 @@ async function taggedIn(html: string, side: BuildSide) {
     await settle();
     const tagged = [...page.document.querySelectorAll(`[elementtiming^="${PREFIX}"]`)];
     return {
+      outermost: tagged
+        .filter((element) => !tagged.some((other) => other !== element && other.contains(element)))
+        .map((element) => ({ id: element.id, words: element.textContent ?? "" })),
       record: probe.stop(null),
       textBoxes: [...page.document.querySelectorAll("[data-inbox-open-text]")].map((box) =>
         box.getAttribute("elementtiming")
       ),
-      words: tagged.map((element) => element.textContent ?? ""),
     };
   } finally {
     await page.happyDOM.abort();
@@ -539,9 +551,9 @@ test("each entry of the shared list tags the element that holds its part's words
     const found = await taggedIn(html, "base");
     expect(found.record?.tagged[part] ?? 0, part).toBeGreaterThan(0);
     expect(
-      found.words.some((text) => text.includes(words)),
+      found.outermost.filter((element) => element.words.includes(words)).map(({ id }) => id),
       part
-    ).toBe(true);
+    ).toEqual(["holder"]);
   }
 });
 
