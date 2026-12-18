@@ -190,6 +190,12 @@ func TestNewRefusesInvalidIssueCreateEntries(t *testing.T) {
 			entry: with(controller, func(e *kubernetes.AccountEntry) { e.Session = fixedSession })},
 		{name: "pod name that is no DNS name",
 			entry: with(controller, func(e *kubernetes.AccountEntry) { e.IssueCreatePod = "Example_Controller" })},
+		{name: "pod name with two dots together",
+			entry: with(controller, func(e *kubernetes.AccountEntry) { e.IssueCreatePod = "a..b" })},
+		{name: "pod name with a label that begins with -",
+			entry: with(controller, func(e *kubernetes.AccountEntry) { e.IssueCreatePod = "a.-b" })},
+		{name: "pod name with a label that ends with -",
+			entry: with(controller, func(e *kubernetes.AccountEntry) { e.IssueCreatePod = "a-.b" })},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			p, err := kubernetes.New(kubernetes.Config{Accounts: []kubernetes.AccountEntry{tc.entry}})
@@ -200,6 +206,11 @@ func TestNewRefusesInvalidIssueCreateEntries(t *testing.T) {
 				t.Errorf("kubernetes.New(%s) refused with %q, which does not name %q", tc.name, err, tc.entry.Account)
 			}
 		})
+	}
+	// The control: a dotted pod name, dot-joined DNS labels, is taken.
+	if _, err := kubernetes.New(kubernetes.Config{Accounts: []kubernetes.AccountEntry{
+		with(controller, func(e *kubernetes.AccountEntry) { e.IssueCreatePod = "example.a-controller" })}}); err != nil {
+		t.Errorf("kubernetes.New with the dotted pod name example.a-controller = %v, want it taken", err)
 	}
 }
 
