@@ -1075,14 +1075,15 @@ func (r *Reconciler) takeUpHead(ctx context.Context, writer Writer, head unreadH
 	}
 	// The head is stamped once its records carry it on by itself (cistore's CarriesHead), which
 	// the bucket decides and keeps across a restart. A head whose records carry nothing is stamped
-	// too, beside a listener that marks records and with no verify stop read before the read or
-	// after its writes, where the read was whole and its own answer shows later CI reaching the head
-	// with no read of the pass: the record under the writes' key waits on no end, no status GitHub
-	// answered is pending, and the answer names the head's pull request in the repository read
-	// (namesPull), so the listener's webhooks of that repository bring the head's later check runs,
-	// or GitHub answered nothing at all (empty). Its deadline is when the pass reads it again
-	// (stampAnswered). A stop is the stop machinery's to end (reactivateHead), at a take-up that
-	// reads it before the read.
+	// too, beside a listener that marks records, where the read was whole and its own answer shows
+	// later CI reaching the head with no read of the pass: no verify stop was read before the read,
+	// the record under the writes' key, read after the look below, holds no stop and waits on no
+	// end, no status GitHub answered is pending, and the answer names the head's pull request in
+	// the repository read (namesPull), so the listener's webhooks of that repository bring the
+	// head's later check runs, or GitHub answered nothing at all (empty). Its deadline is when the
+	// pass reads it again (stampAnswered). A stop is the stop machinery's to end (reactivateHead),
+	// at a take-up that reads it before the read; that record's read comes after the look, so it
+	// sees any stop the look saw.
 	// Otherwise the head is left unread for the pass to read again (waits.go), and a stamp a pass
 	// wrote before, at a read whose records carried the head, is cleared: nothing else reads such a
 	// head again beside a listener that marks records.
@@ -1090,7 +1091,7 @@ func (r *Reconciler) takeUpHead(ctx context.Context, writer Writer, head unreadH
 	if !ok {
 		return nil
 	}
-	candidate := !carried && c.marks && !first.Stopped && !last.Stopped
+	candidate := !carried && c.marks && !first.Stopped
 	// after is the record under the writes' key once they landed (cistore's ReadHead), read where
 	// a write changed it and before was read, for the repair line, and where the head is a
 	// candidate for a stamp from its answer, whether that record waits on an end: a read that fails
