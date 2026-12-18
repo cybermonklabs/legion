@@ -492,7 +492,8 @@ func TestStatementTimerOwnerWalkSkipRules(t *testing.T) {
 //  2. every forwarding method outside store (Query, QueryRow, Exec, SendBatch, CopyFrom taking a
 //     context, SQL string and args, or pgx batch/copy parameters), and no method outside store
 //     with one of those names and other parameters, which owns what it sends;
-//  3. every named free function of decision 2 and of docs's write layer.
+//  3. every named free function that only passes on its caller's SQL or batch, and docs's write
+//     layer.
 func checkWrapperAndForwarderInventory(t *testing.T) {
 	t.Helper()
 	envoyRoot, err := filepath.Abs("../../..")
@@ -616,7 +617,7 @@ func checkWrapperAndForwarderInventory(t *testing.T) {
 		}
 	}
 
-	// Verify every named free function of decision 2 is skipped.
+	// Verify every named free function that only passes on its caller's SQL or batch is skipped.
 	for _, fn := range []string{
 		storePkgPath + ".queryAtCut",
 		storePkgPath + ".queryRowAtCut",

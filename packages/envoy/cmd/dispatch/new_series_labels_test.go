@@ -53,11 +53,14 @@ type labelScale struct{ issues, sessions, roles, people int }
 // a session id, an email or a role's route or topic.
 var identityValue = regexp.MustCompile(`(?i)\bLBL-[0-9]+\b|\blabels-session-[0-9]+\b|@example\.com|\blabels-role-[0-9]+\b|role:|notifications\.role\.`)
 
-// The series this change adds carry the same label sets whether a server's data holds 3 issues,
+// The series of newSeries carry the same label sets whether a server's data holds 3 issues,
 // 2 sessions, 1 role and 1 person or 30, 20, 10 and 5, each label key is one of newSeriesLabels
 // (and `le` only on a histogram's buckets, each a bound the registry writes), and no label value
 // names an issue, a session, a person or a role. A label that took a value from the data would
-// give the larger run more label sets, or a value that names one of them.
+// give the larger run more label sets, or a value that names one of them. The statement timer's
+// label sets are left out of the count: they grow with the code paths a run reaches, its
+// background loops' included, and the longer run reaches more; TestStatementNamesDoNotGrowWithTheData
+// proves that one statement keeps one name whatever the data.
 func TestNewSeriesLabelsAreBounded(t *testing.T) {
 	t.Parallel()
 	// The smaller run's process still runs when the larger run starts its own.
@@ -66,7 +69,14 @@ func TestNewSeriesLabelsAreBounded(t *testing.T) {
 	large := newSeriesLabelSets(t, labelScale{issues: 30, sessions: 20, roles: 10, people: 5})
 	for name := range newSeries {
 		if _, ok := large[name]; !ok {
+			if why, ok := undrivenSeries[name]; ok {
+				t.Logf("%s has no sample here: %s", name, why)
+				continue
+			}
 			t.Errorf("the larger run's /metrics has no sample of %s", name)
+			continue
+		}
+		if name == "envoy_dispatch_db_statement_seconds" {
 			continue
 		}
 		if got, want := sortedKeys(large[name]), sortedKeys(small[name]); !slices.Equal(got, want) {
@@ -74,6 +84,15 @@ func TestNewSeriesLabelsAreBounded(t *testing.T) {
 				name, len(got), len(want), without(got, want))
 		}
 	}
+}
+
+// undrivenSeries are the new series the labels scenario cannot give a sample, each with why and
+// the test that reads its labels instead. Every other series must have one.
+var undrivenSeries = map[string]string{
+	"envoy_dispatch_ci_oldest_unread_head_seconds": "the server has no GitHub App, so it runs no CI reconcile; the series carries no label (TestOldestUnreadHeadAgeIsServedByEveryProcess)",
+	"envoy_dispatch_ci_unread_undated_heads":       "the server has no GitHub App, so it runs no CI reconcile; the series carries no label (TestOldestUnreadHeadAgeIsServedByEveryProcess)",
+	"envoy_dispatch_webhook_projection_seconds":    "no GitHub message reaches the delivery intake; its event and projection labels are closed sets (TestEveryWebhookProjectionWriteIsTimed)",
+	"envoy_dispatch_room_round_trip_seconds":       "no document socket sends an update; its outcome label is applied or refused (TestRoomRoundTripEndsWhenTheEditorIsAnswered)",
 }
 
 // newSeriesLabelSets runs the labels scenario at scale on a server of its own and answers, for each
