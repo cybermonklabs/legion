@@ -15,7 +15,7 @@ import { DocumentRuntime } from "../doc/runtime";
 import { framesByHand, waitInAct } from "../issue-page/outline-fixtures";
 import { MarginProvider } from "../margin/margin-context";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { DOCUMENT_SETTLE_MS } from "./column-limit";
+import { COLUMN_QUIET_MS, DOCUMENT_SETTLE_MS } from "./column-limit";
 import { installInboxApiMocks } from "./inbox-fixture";
 import { ThreadPane } from "./ThreadPane";
 
@@ -160,11 +160,11 @@ const MARK_HEIGHT = 20;
 
 /**
  * Lays the column out as happy-dom does not: its box `COLUMN_HEIGHT` tall at the top of the
- * window, the heading `HEADING_AT` and the mark `MARK_AT` down its content, each moved by the
- * column's `scrollTop`. Every other element keeps happy-dom's own box. Answers the function that
- * gives happy-dom its own boxes back.
+ * window, the heading where `headingAt` says, `HEADING_AT` unless a row moves it, and the mark
+ * `MARK_AT` down its content, each moved by the column's `scrollTop`. Every other element keeps
+ * happy-dom's own box. Answers the function that gives happy-dom its own boxes back.
  */
-function layOutColumn(): () => void {
+function layOutColumn(headingAt: () => number = () => HEADING_AT): () => void {
   const real = Element.prototype.getBoundingClientRect;
   const rect = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
     this: Element
@@ -175,7 +175,7 @@ function layOutColumn(): () => void {
       return new DOMRect(0, 0, 400, COLUMN_HEIGHT);
     }
     if (this.matches('[data-block-id="rollout"]')) {
-      return new DOMRect(0, HEADING_AT - scrolled, 400, 24);
+      return new DOMRect(0, headingAt() - scrolled, 400, 24);
     }
     if (this.matches('[data-id="mark-1"]')) {
       return new DOMRect(0, MARK_AT - scrolled, 120, MARK_HEIGHT);
@@ -372,6 +372,92 @@ test("the changes of one frame are placed by one pass, at the frame", async () =
     frames.restore();
     view.unmount();
     restoreLayout();
+  }
+});
+
+/** The pane over `issueThread()` on the fake clock, with frames run by hand, once its document is
+ *  drawn and the passes its drawing asked for have run: every write of the column's scroll, and
+ *  the paragraph a row changes. `headingAt` says where the section's heading stands. */
+async function placedOnFakeClock(headingAt: () => number) {
+  jest.useFakeTimers();
+  const restoreLayout = layOutColumn(headingAt);
+  const frames = framesByHand();
+  const { runtime, view } = renderPane(issueThread(), drawDocument([]));
+  const restore = () => {
+    frames.restore();
+    realClock();
+    view.unmount();
+    restoreLayout();
+  };
+  try {
+    const writes = recordScrollWrites(screen.getByTestId("inbox-pane-scroller"));
+    await tick(DOCUMENT_SETTLE_MS);
+    for (let pass = 0; runtime.connections.length === 0; pass += 1) {
+      if (pass === 50) throw new Error("the document never connected");
+      await tick(1);
+    }
+    act(() => runtime.sync());
+    let budget = view.container.querySelector<HTMLElement>('[data-block-id="budget"]');
+    for (let pass = 0; budget === null; pass += 1) {
+      if (pass === 50) throw new Error("the document is never drawn");
+      await tick(1);
+      budget = view.container.querySelector<HTMLElement>('[data-block-id="budget"]');
+    }
+    for (let pass = 0; frames.asked().length > 0; pass += 1) {
+      if (pass === 20) throw new Error("the placement never settled");
+      await frames.run();
+      await tick(0);
+    }
+    return { budget, frames, restore, writes };
+  } catch (error) {
+    restore();
+    throw error;
+  }
+}
+
+/** Where the column's scroll is written once the heading stands at `at`: the heading at the
+ *  column's top, then the mark, which that leaves below the column's foot, brought up to it. */
+function placedAt(at: number): number[] {
+  return [at, MARK_AT + MARK_HEIGHT - COLUMN_HEIGHT];
+}
+
+// The column is put back at its section until its drawing has been quiet for `COLUMN_QUIET_MS`.
+// A change of the drawn document tells the hold it is drawing as it happens, so a change just
+// before the quiet runs out is placed, though the frame that places it comes after.
+test("a change just before the drawing goes quiet is placed at its frame", async () => {
+  let headingAt = HEADING_AT;
+  const pane = await placedOnFakeClock(() => headingAt);
+  try {
+    const before = pane.writes.length;
+    // `tick(n)` moves the clock n + 1 ms: the change lands 4 ms before the quiet runs out.
+    await tick(COLUMN_QUIET_MS - 6);
+    headingAt = HEADING_AT + 400;
+    act(() => pane.budget.append(" More."));
+    await tick(0);
+    // The quiet the drawing before the change set has run out; the change's frame comes now.
+    await tick(10);
+    await pane.frames.run();
+    expect(pane.writes.slice(before)).toEqual(placedAt(HEADING_AT + 400));
+  } finally {
+    pane.restore();
+  }
+});
+
+// A hidden tab runs no frame, and the hold's clocks run on there: its changes are placed as they
+// happen.
+test("a hidden tab's change is placed as it happens", async () => {
+  let headingAt = HEADING_AT;
+  const pane = await placedOnFakeClock(() => headingAt);
+  Object.defineProperty(document, "visibilityState", { configurable: true, get: () => "hidden" });
+  try {
+    const before = pane.writes.length;
+    headingAt = HEADING_AT + 400;
+    act(() => pane.budget.append(" More."));
+    await tick(0);
+    expect(pane.writes.slice(before)).toEqual(placedAt(HEADING_AT + 400));
+  } finally {
+    Reflect.deleteProperty(document, "visibilityState");
+    pane.restore();
   }
 });
 

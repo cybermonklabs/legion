@@ -320,26 +320,35 @@ function useDocumentAtBlock({
       placement.current?.hold.release();
       placement.current = { hold: holdSection(column), item };
     }
-    const place = () => {
-      // The ref owns the hold, so each pass reads it rather than closing over one: an item the
-      // reader has moved on from leaves no hold here to write this column with.
-      const hold = placement.current?.hold;
+    // Tells the hold that the document is drawing - where it stands drawn, or holds the block -
+    // and answers the block, null where the drawn document does not hold it, or undefined while
+    // the document is still being drawn without it. It reads no box, so the hold hears of each
+    // change as it happens, and its quiet clock runs from the change and not from the frame that
+    // places it (`changed` below).
+    const heard = (): HTMLElement | null | undefined => {
       const block = blockElement(drawn, blockId);
+      // A document still being drawn says nothing about the block: the editor builds it a batch
+      // of blocks at a time, from the top, so a block deep in the document is missing for as
+      // long as the build has not reached it. Only the drawn document - every block of it in the
+      // editor - says the block is not there (`DOCUMENT_DRAWN_ATTRIBUTE`).
+      if (block === null && drawn.querySelector(`[${DOCUMENT_DRAWN_ATTRIBUTE}]`) === null) {
+        return undefined;
+      }
+      // The ref owns the hold, so each change reads it rather than closing over one: an item the
+      // reader has moved on from leaves no hold here to write this column with. The document
+      // stands drawn in the column, which is what the clocks are of, even where the block the
+      // column was opened at is not one of its blocks.
+      placement.current?.hold.drawing();
+      return block;
+    };
+    const place = () => {
+      const block = heard();
+      if (block === undefined) return;
       if (block === null) {
-        // A document still being drawn says nothing about the block: the editor builds it a
-        // batch of blocks at a time, from the top, so a block deep in the document is missing
-        // for as long as the build has not reached it. Only the drawn document - every block
-        // of it in the editor - says the block is not there (`DOCUMENT_DRAWN_ATTRIBUTE`).
-        if (drawn.querySelector(`[${DOCUMENT_DRAWN_ATTRIBUTE}]`) === null) {
-          return;
-        }
-        // The document stands drawn in the column, which is what the clocks are of, even where
-        // the block the column was opened at is not one of its blocks.
-        hold?.drawing();
         setBlockFound(false);
         return;
       }
-      hold?.drawing();
+      const hold = placement.current?.hold;
       setBlockFound(true);
       const headingId = sectionHeadingId(drawn, blockId);
       // One lookup of the heading for the pass, since `place()` runs on every drawing batch:
@@ -375,22 +384,29 @@ function useDocumentAtBlock({
     // where a node view already stood changes no child of `drawn`, so attributes and text are
     // watched beside them. A pass measures the column, which lays out the whole document, so the
     // changes of one frame - a build's batch, every title the references' answers redraw - are
-    // placed by one pass at the frame, never by one in the task of each change.
+    // placed by one pass at the frame, never by one in the task of each change; the hold hears of
+    // each change at once (`heard`). A hidden tab runs no frame while the hold's clocks run on, so
+    // there each change is placed as it happens: no reader sees the layout a pass forces there.
     let frame: number | undefined;
-    const placeAtFrame = () => {
+    const changed = () => {
+      if (document.visibilityState === "hidden") {
+        place();
+        return;
+      }
+      heard();
       frame ??= requestAnimationFrame(() => {
         frame = undefined;
         place();
       });
     };
-    const drawing = new MutationObserver(placeAtFrame);
+    const drawing = new MutationObserver(changed);
     drawing.observe(drawn, {
       attributes: true,
       characterData: true,
       childList: true,
       subtree: true,
     });
-    const resizing = new ResizeObserver(placeAtFrame);
+    const resizing = new ResizeObserver(changed);
     resizing.observe(drawn);
     return () => {
       if (frame !== undefined) cancelAnimationFrame(frame);
