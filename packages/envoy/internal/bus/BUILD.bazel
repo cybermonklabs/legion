@@ -291,6 +291,7 @@ go_test(
         "stream_cap_reconnect_test.go",
         "stream_config_test.go",
         "stream_ensure_lost_test.go",
+        "stream_exists_hooks_test.go",
         "stream_exists_test.go",
         "stream_flap_request_test.go",
         "stream_flap_second_reconnect_test.go",

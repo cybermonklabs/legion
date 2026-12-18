@@ -15,15 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// The two versions TestTheSizingReadsAVersionOfATypeOnlyTheStoreDeclares writes of its document: a
-// claim, a typed block the store declares and the file this binary embeds does not, holding two
-// paragraphs beside one of the document's own; then the same document with the claim's second
-// paragraph moved out of it.
-const (
-	claimVersion1 = ":::claim{#c1}\nInside.\n\nMoving.\n:::\n\nStays.\n"
-	claimVersion2 = ":::claim{#c1}\nInside.\n:::\n\nMoving.\n\nStays.\n"
-)
-
 // The sizing's replay parses each version against the block schema the store's type nodes build,
 // as the block index that indexed it did, and not against the file this binary embeds: a type the
 // store holds and the file lacks would read as unreadable, and the replay would count none of the

@@ -1309,3 +1309,12 @@ func TestTheSizingRunsOnADatabaseWithNoStore(t *testing.T) {
 		t.Errorf("with the store taken out the sizing reads %+v, want what it read with the store there, %+v", now, was)
 	}
 }
+
+// The two versions TestTheSizingReadsAVersionOfATypeOnlyTheStoreDeclares writes of its document: a
+// claim, a typed block the store declares and the file this binary embeds does not, holding two
+// paragraphs beside one of the document's own; then the same document with the claim's second
+// paragraph moved out of it.
+const (
+	claimVersion1 = ":::claim{#c1}\nInside.\n\nMoving.\n:::\n\nStays.\n"
+	claimVersion2 = ":::claim{#c1}\nInside.\n:::\n\nMoving.\n\nStays.\n"
+)

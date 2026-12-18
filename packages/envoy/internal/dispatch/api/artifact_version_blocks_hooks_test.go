@@ -2,21 +2,24 @@
 
 package api
 
-//ci:reads packages/contracts/fixtures/dispatch-version-blocks/* TestAVersionsBlocksCarryTheParentOfATaskBlock and TestAVersionsBlocksCarryTheOwnerOfATaskBlock
-
 import (
 	"encoding/json"
+	"fmt"
+	"maps"
 	"net/http"
 	"reflect"
 	"slices"
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
+
+//ci:reads packages/contracts/fixtures/dispatch-version-blocks/* TestAVersionsBlocksCarryTheParentOfATaskBlock and TestAVersionsBlocksCarryTheOwnerOfATaskBlock
 
 // A version written by a build that creates merges lists the attribute when this build reads it.
 func TestAVersionReadListsATaskThatMerges(t *testing.T) {
@@ -290,4 +293,92 @@ func TestAVersionsBlocksCarryTheOwnerOfATaskBlock(t *testing.T) {
 	expectRefusal(t, "a build of the release before reading version 1 of the plan", newerContent, http.StatusConflict, "DOC_NEWER_CONTENT", "owner")
 
 	requireCommittedFixture(t, versionBlocksFixtures, "plan-with-owner.json", read.Body.Bytes(), sameVersionRead)
+}
+
+// Each read that lists a typed block's attributes gives a task's size as the JSON number of whole
+// minutes the plan document spells (size="90"), and every other attribute as a JSON string: GET
+// /api/v1/artifacts/{id}/blocks, GET /api/v1/artifacts/{id}/versions/{n}?blocks=true, and /api/v2's
+// version and document reads with include=blocks. This build, at block schema version 18, reads
+// size from version 16 and creates it in the integer form only from 19 (pmdoc/schema/blocks.json),
+// so it takes an upload of a size as the version-16 build of the release before does, 1h30m among
+// them, and writes it as that build does (size="90m"). The same server, once the process creates
+// what its manifest stages (pmdoc.CreateStagedForTest), as the build that creates size would,
+// refuses a size that is no whole number of minutes from 1 to contracts.MinutesAttributeMax, the
+// unit form among them, and writes the plain integer.
+func TestAVersionReadListsTaskSizeSkillsAndDocs(t *testing.T) {
+	// Not parallel: the hook that lets the second upload create size is process-wide.
+	handler := newTestHandler(t)
+	issue := createArtifactIssue(t, handler)
+	want := map[string]string{"size": `90`, "skills": `"[\"developing-ci\"]"`, "docs": `"[\"README.md\"]"`}
+	before := createIssueDocument(t, handler, issue.Key, "plan-before-the-raise.md", sizedPlanText("1h30m"))
+	if live, _ := documentTexts(t, handler, before.ID); !strings.Contains(live, ` size="90m" `) {
+		t.Errorf("the text read of the plan uploaded with size=\"1h30m\" answers:\n%s\nwant the size written as size=\"90m\"", live)
+	}
+	for _, target := range []string{
+		"/api/v1/artifacts/" + before.ID + "/blocks",
+		"/api/v1/artifacts/" + before.ID + "/versions/1?blocks=true",
+	} {
+		if got := servedTaskAttributes(t, handler, target); !maps.Equal(got, want) {
+			t.Errorf("GET %s lists the task's attributes %v, want %v", target, got, want)
+		}
+	}
+	testcleanup.Add(t, pmdoc.CreateStagedForTest())
+	for _, size := range []string{"90m", "1h30m", "30s", "1.5", "-1", "+5", "0", fmt.Sprint(contracts.MinutesAttributeMax + 1)} {
+		refused := postUpload(t, handler, issue.Key, map[string]any{"name": "plan.md", "content": sizedPlanText(size)})
+		expectRefusal(t, "the upload of a task of size "+size, refused, http.StatusBadRequest, "INVALID_MARKDOWN", fmt.Sprintf("must be a whole number of minutes from 1 to %d", contracts.MinutesAttributeMax))
+	}
+	plan := createIssueDocument(t, handler, issue.Key, "plan.md", sizedPlanText("90"))
+	for _, target := range []string{
+		"/api/v1/artifacts/" + plan.ID + "/blocks",
+		"/api/v1/artifacts/" + plan.ID + "/versions/1?blocks=true",
+		"/api/v2/artifacts/" + plan.ID + "/versions/1?include=blocks",
+		"/api/v2/artifacts/" + plan.ID + "?include=blocks",
+	} {
+		if got := servedTaskAttributes(t, handler, target); !maps.Equal(got, want) {
+			t.Errorf("GET %s lists the task's attributes %v, want %v", target, got, want)
+		}
+	}
+}
+
+// A plan a build of block schema version 16 of the release before stored, at renderer version 9,
+// holds its task's size as the total minutes followed by one `m` (size="90m"), any whole count
+// (pmdoc's parseStoredTypedAttributeValue). Each read of that version lists the size as the JSON
+// number of the count it spells, a count outside 1 to contracts.MinutesAttributeMax among them: GET
+// /api/v1/artifacts/{id}/versions/{n}?blocks=true and /api/v2's version read with include=blocks.
+// This build cannot create size yet, so it writes a size the document holds back in that stored
+// form, and the document's text read spells it so, whether it serves the stored text or renders
+// the document.
+func TestAStoredUnitFormSizeReadsAsTheCountItSpells(t *testing.T) {
+	// Not parallel: the hook that lets the upload create size is process-wide.
+	handler, database, _ := newTestServer(t, testServerOptions{})
+	issue := createArtifactIssue(t, handler)
+	stamp := pmdoc.RendererVersion
+	for _, count := range []string{"90", "0", "12000"} {
+		// Only a build that creates size writes one; the reads below are this build's.
+		restore := pmdoc.CreateStagedForTest()
+		testcleanup.Add(t, restore)
+		plan := createIssueDocument(t, handler, issue.Key, "plan-"+count+".md", sizedPlanText("90"))
+		restore()
+		written := versionText(t, database, plan.ID, 1)
+		stored := strings.Replace(written, `size="90"`, `size="`+count+`m"`, 1)
+		if stored == written {
+			t.Fatalf("version 1 of the plan holds no size=\"90\" to store in the unit form:\n%s", written)
+		}
+		storeVersionAs(t, database, plan.ID, 1, stored, &stamp)
+		want := map[string]string{"size": count, "skills": `"[\"developing-ci\"]"`, "docs": `"[\"README.md\"]"`}
+		for _, target := range []string{
+			"/api/v1/artifacts/" + plan.ID + "/versions/1?blocks=true",
+			"/api/v2/artifacts/" + plan.ID + "/versions/1?include=blocks",
+		} {
+			if got := servedTaskAttributes(t, handler, target); !maps.Equal(got, want) {
+				t.Errorf("GET %s of the version stored with size=\"%sm\" lists the task's attributes %v, want %v", target, count, got, want)
+			}
+		}
+		if count != "90" {
+			continue
+		}
+		if live, _ := documentTexts(t, handler, plan.ID); !strings.Contains(live, ` size="90m" `) {
+			t.Errorf("the text read of the plan stored with size=\"90m\" answers:\n%s\nwant the size written back as size=\"90m\"", live)
+		}
+	}
 }

@@ -1,5 +1,3 @@
-//go:build testhooks
-
 package docs
 
 // The commit classification tests: every commit a live room makes is classified once, by room

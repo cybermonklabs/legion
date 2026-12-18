@@ -24,6 +24,7 @@ go_test(
     name = "texttreefill_test",
     srcs = [
         "pacing_test.go",
+        "retention_builds_hooks_test.go",
         "retention_builds_test.go",
         "texttreefill_test.go",
     ],

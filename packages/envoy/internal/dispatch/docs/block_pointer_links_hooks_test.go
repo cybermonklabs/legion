@@ -9,13 +9,10 @@ import (
 	"sort"
 	"strings"
 	"testing"
-	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // A change of an attribute's targets reaches the pointers a document already stores at once, with
@@ -64,43 +61,6 @@ func TestATargetsChangeReachesStoredPointersAtOnce(t *testing.T) {
 	}
 	requirePointerTargets(t, database, "the attribute gone", "CORE-1/checks#c1", "serves", nil)
 	requireLinksTo(t, database, "the attribute gone", "CORE-1/target#r1", "serves CORE-1/checks#c1")
-}
-
-// stateAttributeOf appends an attribute_of tuple from typeName's attrName attribute to its
-// supertag, asserting or retracting it, as a schema change that adds or removes the attribute from
-// the type does.
-func stateAttributeOf(t *testing.T, database *store.Store, typeName, attrName string, asserted bool) {
-	t.Helper()
-	ctx := context.Background()
-	tx, err := database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin the attribute_of write: %v", err)
-	}
-	defer tx.Rollback(ctx)
-	if err := graphstore.Write(ctx, tx, nil, []graphstore.Tuple{{
-		FromKind: "attribute", FromID: typeName + "/" + attrName, Kind: "attribute_of", ToKind: "supertag", ToID: typeName,
-		At: time.Now(), Who: model.Actor{Kind: "system", ID: "block-schema-seed"}, SourceEvent: graphstore.NoEvent, Asserted: asserted,
-	}}); err != nil {
-		t.Fatalf("state the attribute_of of %s/%s %t: %v", typeName, attrName, asserted, err)
-	}
-	if err := tx.Commit(ctx); err != nil {
-		t.Fatalf("commit the attribute_of write: %v", err)
-	}
-}
-
-// requirePointerTargets fails unless block_pointer_targets answers want for the pointer attribute
-// of the block at nodeID: the targets graph_edges' tuple arm holds that block's links to, nil for
-// no limit.
-func requirePointerTargets(t *testing.T, database *store.Store, stage, nodeID, attribute string, want []string) {
-	t.Helper()
-	var targets []string
-	if err := database.Pool.QueryRow(context.Background(),
-		`select block_pointer_targets($1, $2)`, nodeID, attribute).Scan(&targets); err != nil {
-		t.Fatalf("%s: read the targets of %s's %s: %v", stage, nodeID, attribute, err)
-	}
-	if !reflect.DeepEqual(targets, want) {
-		t.Fatalf("%s: block_pointer_targets(%s, %s) = %#v, want %#v", stage, nodeID, attribute, targets, want)
-	}
 }
 
 // A browser's write is never refused: a settled browser tree holding a pointer to a block of a type
