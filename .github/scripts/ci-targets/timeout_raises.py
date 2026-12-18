@@ -85,17 +85,23 @@ def direct_timeout(lines, start):
     opens on lines[start] (0-based), or None. Starlark's strings and comments are Python's, so
     Python's tokenizer reads them: a bracket inside a string, or a `timeout =` inside a nested
     call (`struct(timeout = ...)`), is not the call's. The reason is a comment token on the setter's
-    line, or a line above it that holds only a comment."""
+    line, or a line above it that holds only a comment, with text after its `#`."""
     source = io.StringIO("\n".join(lines[start:]) + "\n")
     depth = 0
     pending = None
     setter_row = None
+    closed = False
     comments = {}
     try:
         for token in tokenize.generate_tokens(source.readline):
             kind, text, (row, _), _, _ = token
             if kind == tokenize.COMMENT:
                 comments[row] = text
+                continue
+            if closed:
+                # Past the closing bracket, only that line's comment is read: its end stops the read.
+                if kind in (tokenize.NL, tokenize.NEWLINE):
+                    break
                 continue
             if kind in (tokenize.NL, tokenize.NEWLINE, tokenize.INDENT, tokenize.DEDENT):
                 continue
@@ -107,16 +113,19 @@ def direct_timeout(lines, start):
                 depth += 1
             elif kind == tokenize.OP and text in ")]}":
                 depth -= 1
-                if depth == 0:
-                    break
+                closed = depth == 0
             elif depth == 1 and kind == tokenize.NAME and text == "timeout":
                 pending = row
     except (tokenize.TokenError, IndentationError, SyntaxError):
         return None
     if setter_row is None:
         return None
+
+    def says(row):
+        return bool(comments.get(row, "").lstrip("#").strip())
+
     above = setter_row - 1
-    reason = setter_row in comments or (above in comments and lines[start + above - 1].lstrip().startswith("#"))
+    reason = says(setter_row) or (says(above) and lines[start + above - 1].lstrip().startswith("#"))
     return start + setter_row, reason
 
 

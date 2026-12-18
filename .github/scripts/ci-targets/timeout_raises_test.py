@@ -243,6 +243,30 @@ class Check(unittest.TestCase):
         self.assertEqual(status, 1)
         self.assertIn("::error file=b/BUILD.bazel,line=3:://b:hash_test", out)
 
+    def test_a_comment_after_a_one_line_call_is_its_reason(self):
+        self.write("b/BUILD.bazel", """\
+            harness_test(name = "one_line_test", timeout = "long")  # load needs 400 seconds
+            """)
+        status, out, _ = self.run_check(
+            [rule("//b:one_line_test", "short")],
+            [rule("//b:one_line_test", "long", location=f"{self.root}/b/BUILD.bazel:1:1")])
+        self.assertEqual(status, 0, out)
+        self.assertIn("with its reason at b/BUILD.bazel:1", out)
+
+    def test_a_bare_hash_is_no_reason(self):
+        self.write("b/BUILD.bazel", """\
+            sh_test(
+                name = "bare_test",
+                #
+                timeout = "long",  #
+            )
+            """)
+        status, out, _ = self.run_check(
+            [rule("//b:bare_test", "short")],
+            [rule("//b:bare_test", "long", location=f"{self.root}/b/BUILD.bazel:1:1")])
+        self.assertEqual(status, 1)
+        self.assertIn("::error file=b/BUILD.bazel,line=4:://b:bare_test", out)
+
 
 if __name__ == "__main__":
     unittest.main()
