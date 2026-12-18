@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 # Tests for `check-private-names.sh` and `check-pr-text.sh`: every spelling the guard refuses, the
-# identifiers and the English word it must pass, the hosts, tailnet addresses and bucket paths it
-# must pass too, what it skips, its two modes (the repository, and named paths such as the built
-# site), file names, and a pull request's title, body, branch name, commits (each one's message),
-# issue comments, reviews and review comments; and `pr-title-check.sh`, the pr-title step, on a
-# merge group behind an entry whose title fails, and beside a check of a text that reads stdin. The
-# deployment's own term list, the script's third rule, has a harness of its own,
-# check-private-names-terms.test.sh; the fixtures, the name pieces and the stand-in GitHub API both
-# read are check-private-names-test-lib.sh's.
+# identifiers and the English word it must pass, the hosts, tailnet addresses, bucket paths and
+# token audiences it must pass too, what it skips, its two modes (the repository, and named paths
+# such as the built site), file names, and a pull request's title, body, branch name, commits
+# (each one's message), issue comments, reviews and review comments; and `pr-title-check.sh`,
+# the pr-title step, on a merge group behind an entry whose title fails, and beside a check of a
+# text that reads stdin. The deployment's own term list, the script's third rule, has a harness of
+# its own, check-private-names-terms.test.sh; the fixtures, the name pieces and the stand-in
+# GitHub API both read are check-private-names-test-lib.sh's.
 #
 # Every case names itself by an index or a neutral label, never the assembled form, since
 # `check`'s PASS/FAIL line is this script's own stdout — the CI log; the last case runs the guard
@@ -136,16 +136,18 @@ printf '%s\n' "${tailnet_hosts[@]}" > "$root/docs/notes.md"
 run_check "$root"
 check "every one of the ${#tailnet_hosts[@]} lines passes" "$(is "$status" 0)"
 
-echo "case: a host, a tailnet address and a bucket path pass, in the tree and in a pull request's" \
-  "body, while a term and the first two rules' names beside them still fail"
-# The four public lines: a made-up host below .internal., a made-up host ending in .internal, a
-# made-up machine of a made-up tailnet, and a path in a made-up bucket. The three private lines: a
-# placeholder term of the list every case runs under, the deployment repository and the company.
+echo "case: a host, a tailnet address, a bucket path and a token audience pass, in the tree and in a" \
+  "pull request's body, while a term and the first two rules' names beside them still fail"
+# The five public lines: a made-up host below .internal., a made-up host ending in .internal, a
+# made-up machine of a made-up tailnet, a path in a made-up bucket and a made-up token audience. The
+# three private lines: a placeholder term of the list every case runs under, the deployment
+# repository and the company.
 public_lines=(
   "https://listener.$internal.$private_host_suffix/health"
   "Point it at wobble.$internal:4000 now."
   "https://mossy-lantern.$tailnet_label.$tailnet_suffix:4222"
   "gs://quiet-ledger-archive/runs/7/log.txt"
+  "audience: https://broker.quietforge.dev and aud=agent-secrets"
 )
 private_lines=(
   "See the ${planted^^} runbook."
@@ -160,14 +162,14 @@ private_labels=(
 root=$(fixture public-and-private)
 printf '%s\n' "${public_lines[@]}" > "$root/docs/notes.md"
 run_check "$root"
-check "in the tree, the four public lines alone pass" "$(is "$status" 0)"
+check "in the tree, the five public lines alone pass" "$(is "$status" 0)"
 printf '%s\n' "${private_lines[@]}" >> "$root/docs/notes.md"
 run_check "$root"
 check "in the tree, with the three private lines after them, the run fails" "$(is "$status" 1)"
 check "in the tree, it counts three findings" "$(contains "$out" '^check-private-names: 3 finding(s)')"
 for index in "${!private_lines[@]}"; do
   check "in the tree, private line $index is named at its line" \
-    "$(contains "$out" "docs/notes.md:$((index + 5)): ${private_labels[index]}")"
+    "$(contains "$out" "docs/notes.md:$((index + 6)): ${private_labels[index]}")"
 done
 for index in "${!public_lines[@]}"; do
   check "in the tree, public line $index is not named" \
@@ -176,7 +178,7 @@ done
 check "in the tree, the log prints no spelling of the term" "$(is "$(names_planted "$out")" false)"
 write_pr_text "fix(dispatch): keep the inbox order" "$(printf '%s\n' "${public_lines[@]}")" "fix: keep the order"
 run_pr_text
-check "in a pull request's body, the four public lines alone pass" "$(is "$status" 0)"
+check "in a pull request's body, the five public lines alone pass" "$(is "$status" 0)"
 write_pr_text "fix(dispatch): keep the inbox order" \
   "$(printf '%s\n' "${public_lines[@]}" "${private_lines[@]}")" "fix: keep the order"
 run_pr_text
@@ -185,7 +187,7 @@ check "in a pull request's body, it counts three findings" \
   "$(contains "$out" '^check-private-names: 3 finding(s)')"
 for index in "${!private_lines[@]}"; do
   check "in a pull request's body, private line $index is named at its line" \
-    "$(contains "$out" "body:$((index + 5)): ${private_labels[index]}")"
+    "$(contains "$out" "body:$((index + 6)): ${private_labels[index]}")"
 done
 for index in "${!public_lines[@]}"; do
   check "in a pull request's body, public line $index is not named" \

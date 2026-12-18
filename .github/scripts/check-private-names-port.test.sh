@@ -430,13 +430,15 @@ for index in "${!tailnet_hosts[@]}"; do
   check "tailnet-$index: both engines pass it" "$(is "$frozen_status:$door_status" 0:0)"
 done
 
-echo "rule case 7: an example tailnet and a bucket path pass on both sides"
+echo "rule case 7: an example tailnet, a bucket path and a token audience pass on both sides"
 compare example-tailnet "$(printf 'https://nats.%s.%s:4222\nhttps://%s.%s.%s\nnats://<tailnet>.%s:4222\nnats://<name>.<tailnet>.%s:4222\nhost.%s.%swork, a longer word the boundary must not mistake for one' \
   "$tailnet_example" "$tailnet_suffix" "$tailnet_machine" "$tailnet_example" "$tailnet_suffix" \
   "$tailnet_suffix" "$tailnet_suffix" "$tailnet_label" "$tailnet_suffix")"
 check "example-tailnet: both engines pass it" "$(is "$frozen_status:$door_status" 0:0)"
 compare bucket-path "gs://quiet-ledger-archive/runs/7/log.txt"
 check "bucket-path: both engines pass it" "$(is "$frozen_status:$door_status" 0:0)"
+compare token-audience "audience: https://broker.quietforge.dev and aud=agent-secrets"
+check "token-audience: both engines pass it" "$(is "$frozen_status:$door_status" 0:0)"
 
 echo "rule case 8: identifiers that merely start with those letters, and the English word, pass"
 compare lookalikes "$(printf 'agentCursor AgentConversationPage subagentContext agentCount agentCalls agentCard\nleaveAgentComposer AGENT_COMPOSER_SELECTOR agent-composer agent-cursor agent-card agent-credentials\nagent cards, an agent class, the agents C and D\nThe models may take a different %s in tool calling; %s, plotted. %sPlot.' \

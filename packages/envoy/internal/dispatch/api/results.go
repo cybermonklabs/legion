@@ -1167,10 +1167,10 @@ func holdsLink(word string) bool {
 // recorded result's line carries (checkResultLine) and the check's words a CI result's line
 // carries (ciVerdictLine). The line is written into a pull request unchanged, and a pull request
 // can be public, so it keeps only a plain word (plainWord), and drops every word that holds `://`
-// (holdsLink), a private host (privateHost, tailnetHost), a host of this Dispatch's own, or an
-// issue key of a project this Dispatch holds. Each run of consecutive dropped words leaves one
-// `…` in its place. No line is stored: each is written when the record, its dry run or the results
-// read answers it, by the projects Dispatch holds then.
+// (holdsLink), an internal or MagicDNS host (privateHost, tailnetHost), a host of this
+// Dispatch's own, or an issue key of a project this Dispatch holds. Each run of consecutive
+// dropped words leaves one `…` in its place. No line is stored: each is written when the
+// record, its dry run or the results read answers it, by the projects Dispatch holds then.
 type lineWords struct {
 	// issueKey matches a word holding an issue key of a project this Dispatch holds; nil when it
 	// holds no project (lineWordsFor).
@@ -1225,19 +1225,15 @@ func plainWord(word, punctuation string) bool {
 	return true
 }
 
-// privateHost and tailnetHost are the two host rules of .github/scripts/check-private-names.sh,
-// read in any case as that script reads them: a host below `.internal.`, and a Tailscale MagicDNS
-// host, a DNS label then `.ts.net` with no ASCII letter or digit after it. privateHost also takes
-// a host that ends in `.internal` with no ASCII letter or digit after it (a full stop, a
-// parenthesis or a hyphen included). Both read case-insensitively, so the Kelvin sign U+212A and
-// the long s U+017F, which fold to `k` and `s`, count as letters after a host too, while `é` does
-// not. privateHost's trailing `.internal` is what the script refuses only in a pull request's own
-// text (check-pr-text.sh turns it on there), where it still lets metadata.google.internal and
-// host.docker.internal pass: over the whole repository it reads no such ending, since those names
-// are well known and not private there. The line is pasted into public text with no reader in
-// between, so it is stricter than either on purpose. The line drops every word holding one,
-// written without a scheme too, the two well-known names and the script's reserved example hosts
-// with them, since no line needs such a host.
+// privateHost and tailnetHost are the host names the line drops: a host below `.internal.` or one
+// that ends in `.internal` with no ASCII letter or digit after it (a full stop, a parenthesis or a
+// hyphen included), and a Tailscale MagicDNS host, a DNS label then `.ts.net` with no ASCII letter
+// or digit after it. Both read case-insensitively, so the Kelvin sign U+212A and the long s
+// U+017F, which fold to `k` and `s`, count as letters after a host too, while `é` does not. They
+// are this line's own filter, not a rule of any repository check: the line is pasted into a pull
+// request's body with no reader in between, and no results line needs a host, so the line drops
+// every word holding one, written without a scheme too, metadata.google.internal,
+// host.docker.internal and reserved example hosts with them.
 var (
 	privateHost = regexp.MustCompile(`(?i)[[:alnum:]-]+[.]internal([^[:alnum:]]|$)`)
 	tailnetHost = regexp.MustCompile(`(?i)[[:alnum:]-]+[.]ts[.]net([^[:alnum:]]|$)`)
@@ -1287,8 +1283,8 @@ func (w lineWords) drops(word string) bool {
 	return !plainWord(word, w.punctuation) || w.holds(word) || w.holds(norm.NFKC.String(word))
 }
 
-// holds reports whether word holds `://`, a private host, a host of this Dispatch's own or an
-// issue key of a project this Dispatch holds.
+// holds reports whether word holds `://`, an internal or MagicDNS host, a host of this Dispatch's
+// own or an issue key of a project this Dispatch holds.
 func (w lineWords) holds(word string) bool {
 	return holdsLink(word) || privateHost.MatchString(word) || tailnetHost.MatchString(word) ||
 		w.holdsHost(word) || (w.issueKey != nil && w.issueKey.MatchString(word))
