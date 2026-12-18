@@ -508,14 +508,18 @@ const (
 // and what it does with the transcript: the last last-prompt row's leafUuid, moved on to the file's
 // last main row where that row's parents reach it, unless the last-prompt row is explicit and no
 // main row follows it; with no last-prompt row, the file's last main row, moved on to the newest
-// main row whose parents reach it; then the nearest user or assistant row at or above that. Where
-// the last last-prompt row is explicit and names no row, and no main row follows it, Claude Code
-// resumes no earlier row (resumesEmpty); where the walk from the leaf must step back from a row
-// whose time does not parse (walk), it exits (resumeExits). The leaf is "" in both, and where the
-// climb finds no user or assistant row, which leaves a repair to name the leaf itself.
+// main row whose parents reach it (newestReaching); then the nearest user or assistant row at or
+// above that. Where the last last-prompt row is explicit and names no row, and no main row follows
+// it, Claude Code resumes no earlier row (resumesEmpty); where the row it would resume from has no
+// time that parses, or the walk from it must step back from a row whose time does not parse
+// (walk), it exits (resumeExits). The leaf is "" in both, and where the climb finds no user or
+// assistant row, which leaves a repair to name the leaf itself. In the newest-row pass that decides
+// whether the last main row moves on, a row whose time does not parse ranks above every row whose
+// time does, the first of two such rows above the second.
 func (c *claudeResume) leaf() (string, resumeOutcome) {
 	var last, newest, checkpoint string
 	var newestMs int64
+	var untimedNewest bool
 	var named, explicit, withdrawn bool
 	next := 0
 	prompts := func(upTo int) {
@@ -537,7 +541,11 @@ func (c *claudeResume) leaf() (string, resumeOutcome) {
 			continue
 		}
 		last = r.UUID
-		if c.timed[i] && (newest == "" || c.ms[i] > newestMs) {
+		switch {
+		case untimedNewest:
+		case !c.timed[i]:
+			newest, untimedNewest = r.UUID, true
+		case newest == "" || c.ms[i] > newestMs:
 			newest, newestMs = r.UUID, c.ms[i]
 		}
 		explicit, withdrawn = false, false
@@ -564,7 +572,7 @@ func (c *claudeResume) leaf() (string, resumeOutcome) {
 		}
 		seen[r.UUID] = true
 		if r.Type == "user" || r.Type == "assistant" {
-			if c.walk(r.UUID) == nil {
+			if !c.timed[i] || c.walk(r.UUID) == nil {
 				return "", resumeExits
 			}
 			return r.UUID, resumesRows
@@ -590,8 +598,9 @@ func (c *claudeResume) reaches(from, to string) bool {
 	return false
 }
 
-// newestReaching is the main row of the newest time that parses, the later in the map on a tie,
-// other than to, whose parents reach to; to where none does.
+// newestReaching is the main row other than to whose parents reach to, ranked newest: a row whose
+// time does not parse above every row whose time does, then the latest time, the later in the map
+// of two of one rank or one time; to where none reaches it.
 func (c *claudeResume) newestReaching(to string) string {
 	known := map[string]bool{to: true}
 	reach := func(u string) bool {
@@ -615,12 +624,23 @@ func (c *claudeResume) newestReaching(to string) string {
 		}
 		return got
 	}
-	best, bestMs, found := to, int64(0), false
+	best, bestMs, found, untimedBest := to, int64(0), false, false
 	for _, first := range c.order {
 		i := c.at[c.rows[first].UUID]
 		r := c.rows[i]
-		if !r.IsSidechain && r.UUID != to && c.timed[i] && (!found || c.ms[i] >= bestMs) && reach(r.UUID) {
-			best, bestMs, found = r.UUID, c.ms[i], true
+		if r.IsSidechain || r.UUID == to {
+			continue
+		}
+		var ranks bool
+		switch {
+		case !c.timed[i]:
+			ranks = true
+		case untimedBest:
+		default:
+			ranks = !found || c.ms[i] >= bestMs
+		}
+		if ranks && reach(r.UUID) {
+			best, bestMs, found, untimedBest = r.UUID, c.ms[i], true, !c.timed[i]
 		}
 	}
 	return best

@@ -263,13 +263,18 @@ func TestTheStartWritesALastPromptRowOnlyWhereClaudeCodeWouldResumeBeforeTheLate
 // ends the file, Claude Code takes the next Send in a fresh conversation, as after a person's clear.
 const claudeWithdrawn = `{"type":"last-prompt","leafUuid":null,"explicit":true,"sessionId":"` + sessionID + `"}` + "\n"
 
+// timelessSendRow is Claude Code's user row of the later Send with no parent and no time that
+// parses: a resume from it holds no step back, so only its own time can end the resume.
+const timelessSendRow = `{"parentUuid":null,"isSidechain":false,"userType":"external","cwd":"/work/repo","sessionId":"` + sessionID +
+	`","gitBranch":"main","type":"user","message":{"role":"user","content":[{"type":"text","text":"the later Send"}]},"uuid":"` + laterSend + `","timestamp":""}` + "\n"
+
 // Where Claude Code's resume of the restored file holds no conversation, the start writes the turn
 // back and leaves that as it is. A file that ends with Claude Code's last-prompt row naming no row
 // starts a fresh conversation, as after a person's own clear: the start writes no gap row and no
 // last-prompt row naming a row, and after the turn, whose rows would end that clear, Legion's
-// last-prompt row naming none. A file whose resume exits, as where the later Send's row names a
-// missing parent and has no time to step back from, gets no row a resume reads: no gap row and no
-// last-prompt row.
+// last-prompt row naming none. A file whose resume exits, as where the row Claude Code would resume
+// from has no time, or the later Send's row names a missing parent and has no time to step back
+// from, gets no row a resume reads: no gap row and no last-prompt row.
 func TestTheStartLeavesAResumeThatHoldsNoConversation(t *testing.T) {
 	for _, row := range []struct {
 		name, restored string
@@ -277,7 +282,8 @@ func TestTheStartLeavesAResumeThatHoldsNoConversation(t *testing.T) {
 		want           resumeOutcome
 	}{
 		{"a fresh conversation", claudeRow(repairParent, "") + claudeWithdrawn, 1, resumesEmpty},
-		{"an exit", claudeRow(repairParent, "") + laterSendRow("") + claudeLastPrompt(laterSend), 2, resumeExits},
+		{"an exit from a row with no time past a missing parent", claudeRow(repairParent, "") + laterSendRow("") + claudeLastPrompt(laterSend), 2, resumeExits},
+		{"an exit from a row with no time", claudeRow(repairParent, "") + timelessSendRow + claudeLastPrompt(laterSend), 2, resumeExits},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			r := lostRig(t, nil, observedSeed(t), func(config string) { writeRestored(t, restoredTranscript(config), row.restored) })

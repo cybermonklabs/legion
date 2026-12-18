@@ -456,7 +456,7 @@ func (l *lostRows) continuity(logf func(string, ...any), f transcriptFileRows, t
 	}
 	switch _, outcome := newClaudeResume(f, nil).leaf(); {
 	case outcome == resumeExits:
-		logf("Claude Code's resume of %s finds no conversation and exits, since its walk would step back from a row whose time does not parse, so the start writes no gap row and no last-prompt row, which only a resume reads", f.path)
+		logf("Claude Code's resume of %s finds no conversation and exits, since the row it would resume from, or a row its walk would step back from, has no time that parses, so the start writes no gap row and no last-prompt row, which only a resume reads", f.path)
 		return nil, nil
 	case outcome == resumesEmpty && len(planned) == 0:
 		return nil, nil

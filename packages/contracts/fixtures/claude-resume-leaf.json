@@ -593,6 +593,100 @@
       "chain": ["question", "answer", "lost-send", "repaired-answer"]
     },
     {
+      "name": "the row Claude Code resumes from has no time, though its parent is in the file: Claude Code exits",
+      "measured_on": ["2.1.310", "2.1.311"],
+      "rows": [
+        {
+          "type": "user",
+          "uuid": "question",
+          "parentUuid": null,
+          "timestamp": "2026-01-01T00:00:00.000Z"
+        },
+        {
+          "type": "assistant",
+          "uuid": "answer",
+          "parentUuid": "question",
+          "timestamp": "2026-01-01T00:00:00.100Z"
+        },
+        { "type": "user", "uuid": "later-send", "parentUuid": "answer" },
+        { "type": "last-prompt", "leafUuid": "later-send" }
+      ],
+      "outcome": "exits",
+      "leaf": null,
+      "chain": []
+    },
+    {
+      "name": "no last-prompt row and a row below the file's last row whose time does not parse: it ranks newest, and Claude Code exits",
+      "measured_on": ["2.1.310", "2.1.311"],
+      "rows": [
+        {
+          "type": "user",
+          "uuid": "question",
+          "parentUuid": null,
+          "timestamp": "2026-01-01T00:00:00.000Z"
+        },
+        {
+          "type": "user",
+          "uuid": "lost-send",
+          "parentUuid": "answer",
+          "timestamp": "2026-01-01T00:00:05.000Z",
+          "legion": { "parent": "observed", "repair": "lost_row", "row": "echo" }
+        },
+        {
+          "type": "assistant",
+          "uuid": "repaired-answer",
+          "parentUuid": "lost-send",
+          "timestamp": "not-a-time",
+          "legion": { "parent": "observed", "repair": "lost_row", "row": "assistant" }
+        },
+        {
+          "type": "assistant",
+          "uuid": "answer",
+          "parentUuid": "question",
+          "timestamp": "2026-01-01T00:00:00.100Z"
+        }
+      ],
+      "outcome": "exits",
+      "leaf": null,
+      "chain": []
+    },
+    {
+      "name": "no last-prompt row and a row off the last row's chain whose time does not parse: it ranks newest, but no row below the last row does, so from the last row",
+      "measured_on": ["2.1.310", "2.1.311"],
+      "rows": [
+        {
+          "type": "user",
+          "uuid": "question",
+          "parentUuid": null,
+          "timestamp": "2026-01-01T00:00:00.000Z"
+        },
+        {
+          "type": "assistant",
+          "uuid": "answer",
+          "parentUuid": "question",
+          "timestamp": "2026-01-01T00:00:00.100Z"
+        },
+        { "type": "assistant", "uuid": "tie", "parentUuid": "answer", "timestamp": "not-a-time" },
+        {
+          "type": "user",
+          "uuid": "lost-send",
+          "parentUuid": "answer",
+          "timestamp": "2026-01-01T00:00:05.000Z",
+          "legion": { "parent": "observed", "repair": "lost_row", "row": "echo" }
+        },
+        {
+          "type": "assistant",
+          "uuid": "repaired-answer",
+          "parentUuid": "lost-send",
+          "timestamp": "2026-01-01T00:00:05.100Z",
+          "legion": { "parent": "observed", "repair": "lost_row", "row": "assistant" }
+        }
+      ],
+      "outcome": "resumes",
+      "leaf": "repaired-answer",
+      "chain": ["question", "answer", "lost-send", "repaired-answer"]
+    },
+    {
       "name": "a row whose parent the walk took already goes on from the closest row before it",
       "measured_on": ["2.1.310", "2.1.311"],
       "rows": [

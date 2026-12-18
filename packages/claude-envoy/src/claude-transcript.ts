@@ -844,8 +844,9 @@ function reaches(rows: ReadonlyMap<string, NativeRow>, from: NativeRow, to: stri
   return false
 }
 
-/** Of the rows other than `of` whose parent links reach it, the one of the latest time, the later
- *  in the file of two of one time; `of` where none has a time. */
+/** Of the rows other than `of` whose parent links reach it, the newest: a row whose time does not
+ *  parse ranks above every row whose time does, and of two of one rank or one time the later in the
+ *  file wins; `of` where no row reaches it. */
 function newestDescendant(rows: ReadonlyMap<string, NativeRow>, of: NativeRow): NativeRow {
   const known = new Map<string, boolean>([[of.uuid, true]])
   const descends = (row: NativeRow): boolean => {
@@ -865,24 +866,30 @@ function newestDescendant(rows: ReadonlyMap<string, NativeRow>, of: NativeRow): 
     return found
   }
   let newest = of
+  let untimed = false
   let latest = Number.NEGATIVE_INFINITY
   for (const row of rows.values()) {
-    if (row.uuid === of.uuid || row.time === undefined || row.time < latest || !descends(row)) {
-      continue
+    if (row.uuid === of.uuid) continue
+    if (row.time === undefined) {
+      if (descends(row)) {
+        newest = row
+        untimed = true
+      }
+    } else if (!untimed && row.time >= latest && descends(row)) {
+      newest = row
+      latest = row.time
     }
-    newest = row
-    latest = row.time
   }
   return newest
 }
 
-/** The row of the latest time, the earlier in the file of two of one time. */
+/** The newest row: a row whose time does not parse ranks above every row whose time does, and of
+ *  two of one rank or one time the earlier in the file wins. */
 function newestRow(rows: ReadonlyMap<string, NativeRow>): NativeRow | undefined {
   let newest: NativeRow | undefined
   for (const row of rows.values()) {
-    if (row.time !== undefined && (newest?.time === undefined || row.time > newest.time)) {
-      newest = row
-    }
+    if (row.time === undefined) return row
+    if (newest?.time === undefined || row.time > newest.time) newest = row
   }
   return newest
 }
@@ -908,8 +915,10 @@ function nearestTurn(rows: ReadonlyMap<string, NativeRow>, from: NativeRow): Nat
  * - the checkpoint (`Checkpoint`'s `leaf`), where it names a row of the timeline, but the file's
  *   last row where parent links from it reach the checkpoint and the checkpoint is not explicit;
  * - with no such row, the file's last row, or where no `last-prompt` row was read and the newest
- *   row is another, the newest row whose parent links reach the last row (`newestDescendant`);
- * - from there, the nearest user or assistant row (`nearestTurn`).
+ *   row is another, the newest row whose parent links reach the last row (`newestDescendant`), a
+ *   row whose time does not parse ranking newest;
+ * - from there, the nearest user or assistant row (`nearestTurn`), or none where that row has no
+ *   time that parses: Claude Code then finds no conversation to resume, and exits.
  * So a stale checkpoint with the rows the Legion bridge's repair wrote back after it resumes the
  * last of them, and a later row whose parent is missing is resumed only from a `last-prompt` row
  * naming it, which the repair writes where Claude Code's own rows would resume elsewhere. Where no
@@ -933,7 +942,9 @@ function resumedLeaf(native: JsonlIndex<NativeRow>): NativeRow | undefined {
         ? newestDescendant(rows, last)
         : last
   }
-  return nearestTurn(rows, from) ?? from
+  const turn = nearestTurn(rows, from)
+  if (turn === undefined) return from
+  return turn.time === undefined ? undefined : turn
 }
 
 /**
