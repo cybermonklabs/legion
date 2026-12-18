@@ -1128,8 +1128,10 @@ func (s *server) storeArtifact(
 		// A file's text is written here, from the bytes the upload holds, after the insert whose
 		// trigger owes it (migration 20261218080735) and in the same transaction, so a reader of
 		// file_text never waits on the extractor (store.ExtractFileTexts) for this build's uploads;
-		// the extractor reads the versions the release before this one inserts. An image has none.
-		if kind == "file" {
+		// the extractor reads the versions the release before this one inserts. An image has none,
+		// and so has a file an agent's conversation owns, whose version the trigger owes nothing:
+		// search reads the files of issues and projects alone.
+		if kind == "file" && target.Session == "" {
 			state, text := store.FileTextColumns(input.content)
 			if err := queueExec(ledger, store.WriteFileText, artifact.ID, version.Number, state, text); err != nil {
 				s.writeHandlerError(w, r, err)

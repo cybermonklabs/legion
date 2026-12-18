@@ -231,3 +231,30 @@ func TestTheFileTextExtractorWritesTheTextOfAVersionThePreviousBuildInserted(t *
 		})
 	}
 }
+
+// TestAFileAnAgentsConversationOwnsHasNoFileText: search reads the files of issues and projects
+// alone (INFRA-9261's decision d-scope), so a text file uploaded to an agent's conversation is
+// stored and served as before and has no file_text row, while the same bytes uploaded to an issue
+// have their text.
+func TestAFileAnAgentsConversationOwnsHasNoFileText(t *testing.T) {
+	t.Parallel()
+	handler, database, _ := newTestServer(t, testServerOptions{files: filestest.NewMemory()})
+	issue := fileIssue(t, handler)
+	content := []byte("a note a person put in front of an agent\n")
+	response := multipartRequest(t, handler, "/api/v1/agents/"+agentSession+"/artifacts", map[string]string{"name": "note.txt"}, "note.txt", "text/plain", content, "alice")
+	if response.Code != http.StatusCreated {
+		t.Fatalf("upload to the conversation: status=%d body=%s", response.Code, response.Body.String())
+	}
+	conversation := decodeBody[struct {
+		Artifact model.Artifact `json:"artifact"`
+	}](t, response).Artifact
+	served := dispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+conversation.ID+"/versions/1", nil, "alice")
+	if served.Code != http.StatusOK || !bytes.Equal(served.Body.Bytes(), content) {
+		t.Fatalf("download from the conversation: status=%d with %d bytes, want 200 with the %d bytes uploaded", served.Code, served.Body.Len(), len(content))
+	}
+	if row, ok := readFileTextState(t, database, conversation.ID); ok {
+		t.Fatalf("the conversation's file has the file_text row %+v, want none", row)
+	}
+	onIssue, number := uploadFileVersion(t, handler, issue, "note.txt", "text/plain", content)
+	requireFileTextState(t, database, "the issue's file", onIssue, number, "text", string(content))
+}

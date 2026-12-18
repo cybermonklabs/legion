@@ -10,10 +10,10 @@ import (
 )
 
 // file_text (migrations 20261218080734 and 20261218080735) holds the file text of the latest
-// version of each file: owed (pending) from the version's insert, by the trigger on
-// artifact_versions, until an upload of this build or the extractor writes it, in state text or
-// not_text. Every write of a result goes through WriteFileText, so a result is written only for
-// the version the row still owes.
+// version of each file an issue or a project owns: owed (pending) from the version's insert, by
+// the trigger on artifact_versions, until an upload of this build or the extractor writes it, in
+// state text or not_text. Every write of a result goes through WriteFileText, so a result is
+// written only for the version the row still owes.
 
 // WriteFileText writes the text test's result for version $2 of file $1: state $3, text or
 // not_text, and the file text $4 in state text, null otherwise (FileTextColumns). It writes only a
@@ -41,18 +41,20 @@ func FileTextColumns(content []byte) (state string, text *string) {
 // claim's minute (claimFileTextsQuery) even for files near that size.
 const FileTextBatch = 16
 
-// claimFileTextsQuery claims up to $1 owed rows in key order, in one statement and so in one short
-// transaction of its own: a row is owed (state pending) and unclaimed, or claimed more than a
-// minute ago, by a process that stopped or whose read failed. `for update skip locked` passes over
-// a row another claim or a version's insert holds, so two processes' batches claim no row in
-// common, and a claim's time keeps every other batch from taking the row for a minute. It answers
-// each row's file and the version it owes.
+// claimFileTextsQuery claims up to $1 owed rows, the latest owed first and then in key order, in
+// one statement and so in one short transaction of its own: a row is owed (state pending) and
+// unclaimed, or claimed more than a minute ago, by a process that stopped or whose read failed.
+// Latest owed first, through file_text_pending, so a version owed while the extractor reads the
+// files stored before migration 20261218080735 is claimed by the next batch rather than after them
+// all. `for update skip locked` passes over a row another claim or a version's insert holds, so two
+// processes' batches claim no row in common, and a claim's time keeps every other batch from
+// taking the row for a minute. It answers each row's file and the version it owes.
 const claimFileTextsQuery = `
 	update file_text set claimed_at = now()
 	 where artifact_id in (
 	       select artifact_id from file_text
 	        where state = 'pending' and (claimed_at is null or claimed_at < now() - interval '1 minute')
-	        order by artifact_id
+	        order by owed_at desc, artifact_id
 	        limit $1
 	          for update skip locked)
 	returning artifact_id::text, number`

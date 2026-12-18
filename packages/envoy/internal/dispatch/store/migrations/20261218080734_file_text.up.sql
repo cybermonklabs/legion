@@ -4,7 +4,9 @@
 -- uploaded text file (a .sql, .txt or .json file, a log) as it reads a Markdown document of the
 -- same text (INFRA-9261). A file is text when all of its bytes are valid UTF-8 and none is NUL,
 -- whatever type its client declared, and its file text is its first 1 MiB, cut back to the last
--- whole character (files.Text). One row for each artifact of kind file that has a version:
+-- whole character (files.Text). One row for each artifact of kind file that an issue or a project
+-- owns and that has a version; a file an agent session owns has none, since search reads the files
+-- of issues and projects alone (INFRA-9261's decision d-scope):
 --
 --   artifact_id  the file's artifacts row, whose delete takes this row with it.
 --   number       the version the row is about: the file's latest, as far as the row knows.
@@ -13,6 +15,8 @@
 --   text         the file text, in state text alone (file_text_text_in_state_text). It is not
 --                put in artifact_versions.markdown, which other readers take as a document's
 --                (api's serveArtifactVersion).
+--   owed_at      when the row last became owed: the transaction that inserted its version, or
+--                20261218080735's for the files stored before it (the column's default).
 --   claimed_at   when an extractor last claimed the row to read its version's bytes; null where
 --                none has, or where a write since moved the row.
 --
@@ -24,8 +28,10 @@
 -- from the file store, and writes the text only where the row still owes that version, so a late
 -- write never puts back the text of an older version.
 --
--- file_text_pending is the extractor's claim of the owed rows in key order: an owed row is rare
--- once the first pass is done, so a batch that finds none reads one page of the index.
+-- file_text_pending is the extractor's claim of the owed rows, latest owed first and then in key
+-- order, so a version owed during the first pass over the files stored before 20261218080735 is
+-- claimed by the next batch rather than after that whole pass. An owed row is rare once that pass
+-- is done, so a batch that finds none reads one page of the index.
 --
 -- A new table and its index. Its foreign key takes SHARE ROW EXCLUSIVE on artifacts, which waits
 -- for the writers of artifacts in flight and for no read, until this transaction commits, bounded
@@ -41,10 +47,11 @@ create table file_text (
     number integer not null, -- artifact_versions.number is an integer.
     state text not null check (state in ('pending', 'text', 'not_text')),
     text text,
+    owed_at timestamptz not null default now(),
     claimed_at timestamptz,
     constraint file_text_text_in_state_text check ((state = 'text') = (text is not null))
 );
 
 -- This migration creates the table; no released binary writes it.
 -- squawk-ignore require-concurrent-index-creation
-create index file_text_pending on file_text (artifact_id) where state = 'pending';
+create index file_text_pending on file_text (owed_at desc, artifact_id) where state = 'pending';

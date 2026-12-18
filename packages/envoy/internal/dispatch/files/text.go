@@ -34,8 +34,9 @@ const textReadBuffer = 32 << 10
 //
 // It stops at the first NUL byte or invalid character and answers not text without reading the
 // rest, so for such a file the reader's own check of the whole body against its hash
-// (VerifyingReader) never runs, and the answer rests on the bytes read. A read that fails answers
-// its error, which is no answer about the file.
+// (VerifyingReader) never runs, and the answer rests on the bytes read. That is accepted: the text
+// test checks no file's integrity, and every download of the file still checks its hash. A read
+// that fails answers its error, which is no answer about the file.
 func ReadText(r io.Reader, size int64) (string, bool, error) {
 	head := make([]byte, 0, min(max(size, 0), TextLimit+1))
 	buffer := make([]byte, textReadBuffer)

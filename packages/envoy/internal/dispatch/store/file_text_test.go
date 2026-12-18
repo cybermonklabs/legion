@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sync"
 	"testing"
 
@@ -83,6 +84,30 @@ func seedFileTextArtifact(t *testing.T, store *Store, kind, name string) string 
 		returning id::text
 	`, name, kind).Scan(&id); err != nil {
 		t.Fatalf("seed the %s %s: %v", kind, name, err)
+	}
+	return id
+}
+
+// seedFileTextFileWithID stores a file named name on FT-1 under id, so a test sets where the
+// file falls in key order.
+func seedFileTextFileWithID(t *testing.T, store *Store, id, name string) {
+	t.Helper()
+	seedSearchItemsExec(t, store, "the file "+name, `
+		insert into artifacts (id, issue_key, project_key, slug, name, kind, created_by)
+		values ($1, 'FT-1', 'FT', $2, $2, 'file', '{"kind":"user","id":"alice@d.example"}')`, id, name)
+}
+
+// seedSessionFile stores a file named name that the agent session session owns, the third owner
+// of an artifact beside an issue and a project (migration 0071), and answers its id.
+func seedSessionFile(t *testing.T, store *Store, session, name string) string {
+	t.Helper()
+	var id string
+	if err := store.Pool.QueryRow(context.Background(), `
+		insert into artifacts (session_id, slug, name, kind, created_by)
+		values ($1, $2, $2, 'file', jsonb_build_object('kind', 'session', 'id', $1::text))
+		returning id::text
+	`, session, name).Scan(&id); err != nil {
+		t.Fatalf("seed the session file %s: %v", name, err)
 	}
 	return id
 }
@@ -284,4 +309,74 @@ func TestAClaimedFileTextIsTakenAgainOnlyAfterItsClaimLapses(t *testing.T) {
 		t.Fatalf("a batch after the claim lapsed claimed %d rows, want 1", claimed)
 	}
 	requireFileText(t, store, "the row taken again", file, 1, "text", string(body))
+}
+
+// TestAVersionOwedNowIsClaimedBeforeTheBackfill: while the rows the migration owes for files
+// stored before it are still pending, more of them than one batch claims, a version inserted now
+// by the release before this one is claimed by the extractor's next batch and gets its text,
+// though its file comes after every one of them in key order: an upload during the first deploy's
+// backfill waits for one batch, not for the whole backfill.
+func TestAVersionOwedNowIsClaimedBeforeTheBackfill(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store := openMigratedTestStore(t, fileTextTableVersion-1)
+	objects := filestest.NewMemory()
+	seedFileTextIssue(t, store)
+	backfill := FileTextBatch + 4
+	for index := range backfill {
+		id := fmt.Sprintf("00000000-0000-4000-8000-%012d", index+1)
+		seedFileTextFileWithID(t, store, id, fmt.Sprintf("old-%02d.txt", index))
+		insertFileVersion(t, store, objects, id, 1, []byte(fmt.Sprintf("a file stored before the change, number %d\n", index)), true)
+	}
+	if err := store.migrate(ctx, migrationsThrough(t, fileTextTriggerVersion)); err != nil {
+		t.Fatalf("migrate through %d: %v", fileTextTriggerVersion, err)
+	}
+	const last = "ffffffff-ffff-4fff-bfff-ffffffffffff"
+	seedFileTextFileWithID(t, store, last, "new.txt")
+	insertFileVersion(t, store, objects, last, 1, []byte("a version the previous build stored during the backfill\n"), true)
+
+	if claimed := extractFileTexts(t, store, objects); claimed != FileTextBatch {
+		t.Fatalf("the first batch claimed %d rows, want a full batch of %d of the %d owed", claimed, FileTextBatch, backfill+1)
+	}
+	requireFileText(t, store, "the version owed after the migration", last, 1, "text", "a version the previous build stored during the backfill\n")
+	var pending int
+	if err := store.Pool.QueryRow(ctx, `select count(*) from file_text where state = 'pending'`).Scan(&pending); err != nil {
+		t.Fatal(err)
+	}
+	if pending != backfill+1-FileTextBatch {
+		t.Fatalf("%d rows are still owed after the first batch, want %d", pending, backfill+1-FileTextBatch)
+	}
+}
+
+// TestAFileAnAgentSessionOwnsHasNoFileText: search reads the files of issues and projects alone
+// (INFRA-9261's decision d-scope), so a file an agent session owns is owed no file text, neither
+// by the migration, for one stored before it, nor by the trigger, for a version inserted after it,
+// while a project's file stored beside it is.
+func TestAFileAnAgentSessionOwnsHasNoFileText(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store := openMigratedTestStore(t, fileTextTableVersion-1)
+	objects := filestest.NewMemory()
+	seedFileTextIssue(t, store)
+	session := seedSessionFile(t, store, "01a2b3c4-session", "notes.txt")
+	insertFileVersion(t, store, objects, session, 1, []byte("a session's note\n"), true)
+	var project string
+	if err := store.Pool.QueryRow(ctx, `
+		insert into artifacts (project_key, slug, name, kind, created_by)
+		values ('FT', 'report.txt', 'report.txt', 'file', '{"kind":"user","id":"alice@d.example"}')
+		returning id::text
+	`).Scan(&project); err != nil {
+		t.Fatalf("seed the project's file: %v", err)
+	}
+	insertFileVersion(t, store, objects, project, 1, []byte("a project's report\n"), true)
+	if err := store.migrate(ctx, migrationsThrough(t, fileTextTriggerVersion)); err != nil {
+		t.Fatalf("migrate through %d: %v", fileTextTriggerVersion, err)
+	}
+	requireFileText(t, store, "the project's file stored before the migration", project, 1, "pending", "")
+	insertFileVersion(t, store, objects, session, 2, []byte("a session's second note\n"), true)
+	insertFileVersion(t, store, objects, project, 2, []byte("a project's second report\n"), true)
+	requireFileText(t, store, "the project's file after its version 2", project, 2, "pending", "")
+	if row, ok := readFileTextRow(t, store, session); ok {
+		t.Fatalf("the session's file has the file_text row %+v, want none", row)
+	}
 }
