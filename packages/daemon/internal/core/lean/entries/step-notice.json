@@ -90,6 +90,11 @@
       "test": "TestLean_kept_within_bound"
     },
     {
+      "name": "Notice.keep_in_grains",
+      "module": "Cores.Notice.Proofs",
+      "test": "TestLean_keep_in_grains"
+    },
+    {
       "name": "Notice.nat_get_put",
       "module": "Cores.Notice.Wire",
       "test": "TestLean_nat_get_put"
@@ -248,6 +253,11 @@
       "name": "Notice.ExpiryRows.controller_republish_keeps_time_left",
       "module": "Cores.Notice.ExpiryRows",
       "test": "TestLean_ExpiryRows_controller_republish_keeps_time_left"
+    },
+    {
+      "name": "Notice.ExpiryRows.grain_boundary",
+      "module": "Cores.Notice.ExpiryRows",
+      "test": "TestLean_ExpiryRows_grain_boundary"
     },
     {
       "name": "Notice.ExactlyOne.two_clock_case",
@@ -635,6 +645,26 @@
       "test": "TestLean_Faults_K1FullKeepRepublish_refutes_ctl",
       "valid": "Notice.Faults.K1FullKeepRepublish.control_ctl",
       "valid_test": "TestLean_Faults_K1FullKeepRepublish_control_ctl"
+    },
+    {
+      "id": "g1-sub-grain-keep",
+      "kind": "lean",
+      "module": "Cores.Notice.Faults.G1SubGrainKeep",
+      "refutes": "Notice.keep_in_grains",
+      "witness": "Notice.Faults.G1SubGrainKeep.refutes",
+      "test": "TestLean_Faults_G1SubGrainKeep_refutes",
+      "valid": "Notice.Faults.G1SubGrainKeep.control",
+      "valid_test": "TestLean_Faults_G1SubGrainKeep_control"
+    },
+    {
+      "id": "g1-sub-grain-keep-floor",
+      "kind": "lean",
+      "module": "Cores.Notice.Faults.G1SubGrainKeep",
+      "refutes": "Notice.keep_in_grains",
+      "witness": "Notice.Faults.G1SubGrainKeep.refutes",
+      "test": "TestLean_Faults_G1SubGrainKeep_refutes",
+      "valid": "Notice.Faults.G1SubGrainKeep.control_floor",
+      "valid_test": "TestLean_Faults_G1SubGrainKeep_control_floor"
     }
   ]
 }

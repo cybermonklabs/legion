@@ -14,7 +14,8 @@ var proofs = leanlink.NewTheorems(project, "Cores.Notice.Proofs",
 	"Notice.notice_reaches_someone", "Notice.controller_only_when_due", "Notice.no_notice_dropped",
 	"Notice.upgrade_notice_never_to_controller", "Notice.no_start_for_ineligible", "Notice.ids_unique",
 	"Notice.escalated_at_most_once", "Notice.exactly_one_on_expiry", "Notice.exactly_one_at_controller",
-	"Notice.no_escalation_after_take", "Notice.no_move_while_awaiting", "Notice.kept_within_bound")
+	"Notice.no_escalation_after_take", "Notice.no_move_while_awaiting", "Notice.kept_within_bound",
+	"Notice.keep_in_grains")
 
 func TestLean_notice_reaches_someone(t *testing.T) { proofs.Check(t, "Notice.notice_reaches_someone") }
 
@@ -53,6 +54,8 @@ func TestLean_no_move_while_awaiting(t *testing.T) {
 }
 
 func TestLean_kept_within_bound(t *testing.T) { proofs.Check(t, "Notice.kept_within_bound") }
+
+func TestLean_keep_in_grains(t *testing.T) { proofs.Check(t, "Notice.keep_in_grains") }
 
 var wire = leanlink.NewTheorems(project, "Cores.Notice.Wire",
 	"Notice.nat_get_put", "Notice.target_get_put", "Notice.holder_get_put", "Notice.notice_get_put",
@@ -127,7 +130,7 @@ var expiryRows = leanlink.NewTheorems(project, "Cores.Notice.ExpiryRows",
 	"Notice.ExpiryRows.taken_at_controller", "Notice.ExpiryRows.dead_letter_while_awaiting",
 	"Notice.ExpiryRows.holder_receipt_ends", "Notice.ExpiryRows.holder_dead_letter_escalates",
 	"Notice.ExpiryRows.republish_keeps_time_left", "Notice.ExpiryRows.no_publish_without_keep_left",
-	"Notice.ExpiryRows.controller_republish_keeps_time_left")
+	"Notice.ExpiryRows.controller_republish_keeps_time_left", "Notice.ExpiryRows.grain_boundary")
 
 func TestLean_ExpiryRows_dead_letter_in_time(t *testing.T) {
 	expiryRows.Check(t, "Notice.ExpiryRows.dead_letter_in_time")
@@ -179,6 +182,10 @@ func TestLean_ExpiryRows_no_publish_without_keep_left(t *testing.T) {
 
 func TestLean_ExpiryRows_controller_republish_keeps_time_left(t *testing.T) {
 	expiryRows.Check(t, "Notice.ExpiryRows.controller_republish_keeps_time_left")
+}
+
+func TestLean_ExpiryRows_grain_boundary(t *testing.T) {
+	expiryRows.Check(t, "Notice.ExpiryRows.grain_boundary")
 }
 
 var exactlyOne = leanlink.NewTheorems(project, "Cores.Notice.ExactlyOne",
@@ -239,6 +246,7 @@ var (
 	h1HolderReached           = fault("H1HolderReached", "refutes_reach", "control_reach")
 	k1FullKeepRepublish       = fault("K1FullKeepRepublish", "control_no_publish", "refutes_ctl",
 		"control_ctl")
+	g1SubGrainKeep = fault("G1SubGrainKeep", "control_floor")
 )
 
 func TestLean_Faults_F1UnheldWaits_refutes(t *testing.T) {
@@ -526,4 +534,16 @@ func TestLean_Faults_K1FullKeepRepublish_refutes_ctl(t *testing.T) {
 
 func TestLean_Faults_K1FullKeepRepublish_control_ctl(t *testing.T) {
 	k1FullKeepRepublish.Check(t, "Notice.Faults.K1FullKeepRepublish.control_ctl")
+}
+
+func TestLean_Faults_G1SubGrainKeep_refutes(t *testing.T) {
+	g1SubGrainKeep.Check(t, "Notice.Faults.G1SubGrainKeep.refutes")
+}
+
+func TestLean_Faults_G1SubGrainKeep_control(t *testing.T) {
+	g1SubGrainKeep.Check(t, "Notice.Faults.G1SubGrainKeep.control")
+}
+
+func TestLean_Faults_G1SubGrainKeep_control_floor(t *testing.T) {
+	g1SubGrainKeep.Check(t, "Notice.Faults.G1SubGrainKeep.control_floor")
 }

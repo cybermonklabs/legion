@@ -38,7 +38,8 @@ theorem dec_moveOn (l : Limits) (σ : State) (x : Notice) : Dec σ x (moveOn l �
     obtain ⟨rfl, -, -, -, he⟩ := moveOn_some hy
     refine Or.inr ?_
     unfold Sends; rw [toController_target, he]
-    exact ⟨.escalate x.id (x.attempts + 1) l.keep, List.mem_append_left _ (List.mem_singleton_self _),
+    exact ⟨.escalate x.id (x.attempts + 1) (l.floor l.keep),
+      List.mem_append_left _ (List.mem_singleton_self _),
       by simp [Effect.escalatesAttempt, toController]⟩
 
 theorem sendTo_not (l : Limits) (σ : State) (x : Notice) (m : Id) :
