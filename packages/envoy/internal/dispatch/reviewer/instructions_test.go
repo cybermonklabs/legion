@@ -21,7 +21,12 @@ var instructionRules = []RuleSet{RuleNoslop, RuleReaderWords}
 // stand-in, and answers the parts of the user turn and the system prompt of its one request.
 func rewriteMarkers(t *testing.T, answer Answer, instructions string) ([]userPart, string) {
 	t.Helper()
-	stand := modeltest.New(t, modeltest.Rule{Reply: modeltest.Reply{Text: asJSON(t, map[string]any{"body": "MARK-TEXT, again."})}})
+	reply := map[string]any{"body": "MARK-TEXT, again."}
+	if instructions != "" {
+		// The reply schema of a call with instructions has every reply name the rules it kept.
+		reply["kept"] = []string{}
+	}
+	stand := modeltest.New(t, modeltest.Rule{Reply: modeltest.Reply{Text: asJSON(t, reply)}})
 	if _, err := Rewrite(t.Context(), anthropicModel(stand.URL, "rewriter"), instructionRules, markerRecord(), answer, instructions, nil); err != nil {
 		t.Fatal(err)
 	}
@@ -107,12 +112,17 @@ func keptReply(t *testing.T, kept []string) string {
 }
 
 // A rewrite with instructions names the rules of what a rewrite keeps that an instruction asked
-// it to change and it kept: the rules of its text's kind that the reply named, each once, in
-// Keep's order, and no name that is no such rule. Its reply schema asks for them; a rewrite with
-// no instructions has the reply schema of a call that names none, and names no rule.
+// it to change and it kept, in Keep's order; its reply schema asks for them, and holds them to
+// the names of the rules of its text's kind. keptOf drops a name of no such rule and a repeat. A
+// rewrite with no instructions has the reply schema of the text alone and names no rule.
 func TestARewriteNamesTheRulesItKeptAgainstAnInstruction(t *testing.T) {
-	named := []string{"option_labels", "no_such_rule", "comment_first_line", "first_line", "option_labels"}
-	stand := modeltest.New(t, modeltest.Rule{Reply: modeltest.Reply{Text: keptReply(t, named)}})
+	named := []string{"no_such_rule", "comment_first_line", "first_line", "option_labels", "first_line"}
+	if got, want := keptOf(KindAsk, named), []Keep{KeepOptionLabels, KeepFirstLine}; !slices.Equal(got, want) {
+		t.Fatalf("keptOf an ask's names %v = %v, want %v", named, got, want)
+	}
+	stand := modeltest.New(t,
+		modeltest.Rule{Contains: "<reader_instructions>", Reply: modeltest.Reply{Text: keptReply(t, []string{"first_line", "option_labels"})}},
+		modeltest.Rule{Reply: modeltest.Reply{Text: rewriteReply(t, keptRewrite())}})
 	m := anthropicModel(stand.URL, "rewriter")
 	with, err := Rewrite(t.Context(), m, DefaultRules, askRecord(), Answer{}, "Rename the option Ship to Release now.", nil)
 	if err != nil {
