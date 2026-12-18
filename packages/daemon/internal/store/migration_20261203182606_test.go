@@ -16,7 +16,7 @@ const releaseSuspendsClaimsVersion = 20261203182606
 const releaseSuspendsClaimsRelease = "the release that marks a release's claims by their tokens"
 
 // 20261203182606 marks each release by the tokens of the claims it suspended, not by their roles:
-// two claims of one issue can hold one role (record.WorkerClaim), so a set of roles named claims the
+// two claims of one issue can hold one role, so a set of roles named claims the
 // release never suspended. The backfill rewrites each mark in flight, whose suspended set holds
 // roles, to the tokens of the issue's claims that hold those roles, and adds pod_releases.claims.
 // The way back, the last paragraph of the migration's header (migrations.WayBack), writes each mark
@@ -72,8 +72,8 @@ func TestTheReleaseSuspendsClaimsBackfillsTokensAndTheWayBackWritesTheRoles(t *t
 		t.Fatalf("the mark's suspended set after the migration = %v, want the tokens of the claims of its roles", got)
 	}
 
-	// The two stored implementer claims collapse to one role. The absent prober-2 claim keeps
-	// its historical suffix reading, in first occurrence order despite repeated tokens.
+	// Two stored implementer claims collapse to one role. An absent claim keeps its historical
+	// suffix, in first occurrence order despite repeated tokens.
 	if _, err := store.Pool().Exec(ctx, `update issue_releases set suspended = $1`,
 		[]string{"legion-legion-legion-208-prober-2", "legion-legion-legion-208-implementer-2",
 			"legion-legion-legion-208-implementer", "legion-legion-legion-208-prober-2",

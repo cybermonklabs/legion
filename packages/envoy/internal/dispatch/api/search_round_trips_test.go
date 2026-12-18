@@ -16,7 +16,7 @@ import (
 // searchPlainRoundTrips is what a plain search of the present sends to Postgres once the server
 // has read search_items ready (prepareSearchOfThePresent reads that once a process): the
 // viewer's projects, the query's reading with its numnode (searchEngine.nodes), the transaction's
-// begin, its settings with the bm25 read's plan settings (beginSearchRead), the bm25
+// begin, its settings with the bm25 read's plan settings (searchParameters.readScan), the bm25
 // read, the reset of the plan settings with the bound the read left (readBM25), the page
 // statement, the rollback, the marks of the page's posts, their authors and the search's record.
 const searchPlainRoundTrips = 11

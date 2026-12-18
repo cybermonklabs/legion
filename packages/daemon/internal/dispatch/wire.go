@@ -21,6 +21,7 @@ type issueSummaryResponse struct {
 	PriorityFrom     *string         `json:"priority_from"`
 	Labels           []string        `json:"labels"`
 	LastSeq          int64           `json:"last_seq"`
+	RankRevision     *int64          `json:"rank_revision"`
 	ResolvedRepo     *string         `json:"resolved_repo"`
 	BlockedBy        []string        `json:"blocked_by"`
 	Claim            *claimResponse  `json:"claim"`
@@ -42,6 +43,7 @@ func (r issueSummaryResponse) summary() IssueSummary {
 		Labels:            r.Labels,
 		PrimaryArtifactID: r.PrimaryArtifactID,
 		LastSeq:           r.LastSeq,
+		RankRevision:      r.RankRevision,
 		ResolvedRepo:      deref(r.ResolvedRepo),
 		BlockedBy:         r.BlockedBy,
 		ClaimedBy:         r.Claim.holder(),
@@ -63,6 +65,7 @@ type issueResponse struct {
 	PrimaryArtifactID      string          `json:"primary_artifact_id"`
 	VerificationArtifactID string          `json:"verification_artifact_id"`
 	LastSeq                int64           `json:"last_seq"`
+	RankRevision           *int64          `json:"rank_revision"`
 	ResolvedRepo           *string         `json:"resolved_repo"`
 	BlockedBy              []string        `json:"blocked_by"`
 	Claim                  *claimResponse  `json:"claim"`
@@ -89,6 +92,7 @@ func (r issueResponse) issue() Issue {
 		PrimaryArtifactID:      r.PrimaryArtifactID,
 		VerificationArtifactID: r.VerificationArtifactID,
 		LastSeq:                r.LastSeq,
+		RankRevision:           r.RankRevision,
 		ResolvedRepo:           deref(r.ResolvedRepo),
 		BlockedBy:              r.BlockedBy,
 		Claim:                  r.Claim.claim(),
