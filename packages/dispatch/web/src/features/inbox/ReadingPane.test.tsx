@@ -5970,6 +5970,109 @@ test("a decision whose readiness read is out when the feed hears its block's ver
   }
 });
 
+// The record a pressed decision's early form draws is its ask's own read, which an answer written
+// elsewhere leaves owing a read, as it leaves the block's readiness. With the readiness read still
+// out when the feed hears that answer, the column waits for the newer answer too, and reads it
+// itself at once: the open completes on the answer as it now stands, inside the second the
+// scheduler holds its own read to, and neither read is sent again.
+test("a decision whose ask the feed hears answered while its readiness read is out completes its open on the newer answer, read at once, before the scheduler's interval", async () => {
+  jest.useFakeTimers();
+  const ask = decisionAsk({
+    answer: {
+      at: "2026-10-25T00:00:00Z",
+      selected: ["Ship"],
+      text: "Ship on Friday.",
+      user: "alice",
+    },
+    options: [{ description: "Release it", label: "Ship" }, { label: "Hold" }],
+    state: "answered",
+  });
+  const newer: InboxRow = {
+    ...ask,
+    answer: {
+      at: "2026-10-26T00:00:00Z",
+      selected: ["Hold"],
+      text: "Changed in another tab.",
+      user: "alice",
+    },
+  };
+  const first = Promise.withResolvers<BlockReadiness>();
+  const readiness = spyOn(api, "blockReadiness")
+    .mockImplementationOnce(() => first.promise)
+    .mockResolvedValue(readinessOf({ state: "writable" }));
+  const asks = mockAskReads([ask]);
+  getArtifact.mockImplementation(() => new Promise(() => {}));
+  const timed = timedOpen();
+  const { client, view } = renderPane({
+    ask,
+    openTiming: timed.open,
+    seed: (seeded) => trackQueryFetches(seeded),
+  });
+  const sentAt = Date.now();
+  let receive: EventsHandlers["onEvent"] | undefined;
+  const subscription = spyOn(liveSocketFor(client), "subscribeEvents").mockImplementation(
+    (handlers) => {
+      receive = handlers.onEvent;
+      return () => {};
+    }
+  );
+  function Feed(): ReactNode {
+    useEventFeed();
+    return null;
+  }
+  const feed = render(
+    <QueryClientProvider client={client}>
+      <Feed />
+    </QueryClientProvider>
+  );
+  // The early form as the open's completion drew it: the commit that completes it draws it.
+  let completedOn: string | null | undefined;
+  const watch = new MutationObserver(() => {
+    if (completedOn !== undefined || timed.open.ready === 0) return;
+    completedOn =
+      view.container.querySelector('[data-inbox-pane-early] section[aria-label="Decision"]')
+        ?.textContent ?? null;
+  });
+  watch.observe(view.container, { characterData: true, childList: true, subtree: true });
+  const newerRead = Promise.withResolvers<void>();
+  try {
+    await tick(0);
+    expect(readiness).toHaveBeenCalledTimes(1);
+    const askReadsBefore = asks.mock.calls.length;
+    asks.mockImplementation(async () => {
+      await newerRead.promise;
+      return { ask: newer, ...newer.thread };
+    });
+    const onEvent = receive;
+    if (onEvent === undefined) throw new Error("the feed did not subscribe");
+    const answered = coreEvent("ask.answered", { ...newer });
+    act(() => onEvent(String(answered.id), answered));
+    await act(async () => first.resolve(readinessOf({ state: "writable" })));
+    // Past the batch's refresh, with the ask's read still out.
+    await tick(150, 50);
+    expect(readiness).toHaveBeenCalledTimes(2);
+    await act(async () => newerRead.resolve());
+    await onRealTurns(() => timed.open.ready > 0, "the open completed", {
+      each: () => act(() => jest.advanceTimersByTime(1)),
+    });
+    expect(Date.now() - sentAt).toBeLessThan(MIN_REFETCH_INTERVAL_MS);
+    expect(completedOn).toContain("Changed in another tab.");
+    expect(completedOn).not.toContain("Ship on Friday.");
+    await tick(2 * MIN_REFETCH_INTERVAL_MS);
+    expect(readiness).toHaveBeenCalledTimes(2);
+    expect(asks).toHaveBeenCalledTimes(askReadsBefore + 1);
+  } finally {
+    watch.disconnect();
+    feed.unmount();
+    subscription.mockRestore();
+    view.unmount();
+    realClock();
+    timed.restore();
+    readiness.mockRestore();
+    asks.mockRestore();
+  }
+});
+
 // Events can keep coming while the early form waits. Each read the column sends lands older than
 // the event heard after it began, so the column sends the next, one at a time, and the scheduler
 // sends none beside it. The answer that lands with no newer event completes the open, inside the

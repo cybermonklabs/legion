@@ -1035,50 +1035,27 @@ function earlyDecisionOf(
  * reported. An event's refresh marks the reads it can change stale and records the read it owes
  * them (`refreshQueries`, `owesRefresh`), and the debt holds from the event's arrival, before the
  * feed's batch hands the refresh over (`hearRefresh`, read with `heard`). An answer is superseded
- * while it is marked or owed, whenever it was read, and when it lands while that read is still
- * owed: a read already out when the event came lands composed before it, and its success clears
- * the mark, as it does after a second event that came while a read was out and marked nothing
- * more. It stays superseded until a read begun after the event lands - the one owed, or the
- * column's own -, whose answer settles the event's debt; a read that fails leaves the query marked
- * (TanStack marks a failed fetch invalidated).
+ * while it is marked or owed, whenever it was read: a read already out when the event came lands
+ * composed before it, and its success clears the mark but not the debt. It stays superseded until
+ * a read begun after the event lands - the one owed, or the column's own -, whose answer settles
+ * the event's debt; a read that fails leaves the query marked (TanStack marks a failed fetch
+ * invalidated).
  */
 function useSupersededAnswer(queryKey: QueryKey): boolean {
   const client = useQueryClient();
   const hash = hashKey(queryKey);
   const store = useMemo(() => {
     const cache = client.getQueryCache();
-    let owedAt: number | undefined;
     return {
       read: () => {
         const query = cache.get(hash);
         if (query?.state.data === undefined) return false;
-        const { dataUpdatedAt, fetchStatus, isInvalidated } = query.state;
-        // Once the scheduler owes nothing and no read is out, no read is coming to replace the
-        // answer, so it stands.
-        return (
-          isInvalidated ||
-          owesRefresh(client, query, true) ||
-          (dataUpdatedAt === owedAt && fetchStatus !== "idle")
-        );
+        return query.state.isInvalidated || owesRefresh(client, query, true);
       },
       subscribe: (changed: () => void) => {
         const stopHearing = subscribeHeardRefreshes(client, changed);
         const stopWatching = cache.subscribe((event) => {
-          if (event.type !== "updated" || event.query.queryHash !== hash) return;
-          const { action, query } = event;
-          if (action.type === "success") {
-            // Judged once every listener of this notification has run, the scheduler's own
-            // among them in whichever order they subscribed: the read a debt asks for starts on
-            // a timer of its own (`driveAfter`), so no debt is paid before this runs, and until
-            // then the debt itself keeps the answer superseded.
-            const at = query.state.dataUpdatedAt;
-            queueMicrotask(() => {
-              if (query.state.dataUpdatedAt !== at || !owesRefresh(client, query, true)) return;
-              owedAt = at;
-              changed();
-            });
-          }
-          changed();
+          if (event.type === "updated" && event.query.queryHash === hash) changed();
         });
         return () => {
           stopHearing();
@@ -1243,23 +1220,41 @@ const DocumentPaneBody = memo(function DocumentPaneBody({
     ...decisionReadinessQuery(artifactId, blockId),
     enabled: decision !== undefined,
   });
-  // An answer composed before a change of the block's facts is read again: until the item's early
-  // form has drawn on this visit, the column takes it as still out, so no footer is chosen and no
-  // result is completed from facts already gone. A form already drawn stays until the newer answer
-  // lands.
-  const superseded = useSupersededAnswer(decisionReadinessQuery(artifactId, blockId).queryKey);
-  const readinessAnswer =
-    superseded && !(visit.item === item && visit.drawn) && keptFooter === undefined
-      ? undefined
-      : readiness.data;
-  // An early form waiting on that newer answer reads it itself, at once, rather than when the
-  // second the scheduler holds its own read to ends: a read begun after the change settles the
-  // change's debt as it lands (`owesRefresh`). Not once a read has failed, which ends the early
-  // stage instead, nor where the block drew its own card first.
+  // The ask as the Inbox's own read of its thread holds it, which the card's answer and reply
+  // writes update, over the row it was opened from: older data never replaces an early answer.
+  // The key is shared, so this observer keeps the read's own function and sends it only for an
+  // early form that waits on its newer answer (below): a `skipToken` here would replace the
+  // function every other reader's refresh runs.
+  const askThread = useQuery({
+    ...askThreadQuery(decision?.ask.id ?? item),
+    enabled: false,
+    initialData: decision?.initialThread,
+  });
+  const decisionAsk = decision === undefined ? undefined : (askThread.data?.ask ?? decision.ask);
+  // The early form draws the block's facts from its readiness and the ask's record from that read
+  // of the ask, and an event can change either. An answer of either composed before such a change
+  // is read again: until the item's early form has drawn on this visit, the column takes the
+  // decision as still out, so no footer is chosen and no result is completed from facts already
+  // gone. A form already drawn stays until the newer answer lands. An ask whose read has failed
+  // holds nothing, since no newer answer of it is coming.
+  const readinessSuperseded = useSupersededAnswer(
+    decisionReadinessQuery(artifactId, blockId).queryKey
+  );
+  const askSuperseded = useSupersededAnswer(askThreadQuery(decision?.ask.id ?? item).queryKey);
+  const formUndrawn =
+    decision !== undefined && !(visit.item === item && visit.drawn) && keptFooter === undefined;
+  const readinessHeld = formUndrawn && readinessSuperseded;
+  const askHeld = formUndrawn && askSuperseded && !askThread.isError;
+  const readinessAnswer = readinessHeld || askHeld ? undefined : readiness.data;
+  // An early form waiting on a newer answer reads it itself, at once, rather than when the second
+  // the scheduler holds its own read to ends: a read begun after the change settles the change's
+  // debt as it lands (`owesRefresh`). Each read is sent only while its own answer is superseded: a
+  // current one would land no newer, and the form, still waiting on the other, would send it
+  // again as each landed. Not once the readiness read has failed, which ends the early stage
+  // instead, nor where the block drew its own card first.
   const readsAgain =
-    decision !== undefined &&
+    readinessHeld &&
     readiness.data !== undefined &&
-    readinessAnswer === undefined &&
     !readiness.isError &&
     readiness.fetchStatus === "idle" &&
     lateItem !== item;
@@ -1267,6 +1262,15 @@ const DocumentPaneBody = memo(function DocumentPaneBody({
   useEffect(() => {
     if (readsAgain) void refetch({ cancelRefetch: false });
   }, [readsAgain, refetch]);
+  const asksAgain =
+    askHeld &&
+    askThread.data !== undefined &&
+    askThread.fetchStatus === "idle" &&
+    lateItem !== item;
+  const { refetch: readAskAgain } = askThread;
+  useEffect(() => {
+    if (asksAgain) void readAskAgain({ cancelRefetch: false });
+  }, [asksAgain, readAskAgain]);
   // A retired document whose disposition and block the readiness gives is drawn with no room,
   // so nothing it draws waits for the settle that keeps a held key from opening rooms.
   const roomFree =
@@ -1293,16 +1297,6 @@ const DocumentPaneBody = memo(function DocumentPaneBody({
     roomFree,
   });
   const { artifact, blockFound, failed, user } = document;
-  // The ask as the Inbox's own read of its thread holds it, which the card's answer and reply
-  // writes update, over the row it was opened from: older data never replaces an early answer.
-  // The key is shared, so this observer keeps the read's own function and only declines to send
-  // it: a `skipToken` here would replace the function every other reader's refresh runs.
-  const askThread = useQuery({
-    ...askThreadQuery(decision?.ask.id ?? item),
-    enabled: false,
-    initialData: decision?.initialThread,
-  });
-  const decisionAsk = decision === undefined ? undefined : (askThread.data?.ask ?? decision.ask);
   // Where the readiness read fails, the document's present read says whether it is retired: the
   // server's own fact, with no room. A refusal of that read says nothing of retirement.
   const retirementRead = useQuery({
@@ -1383,9 +1377,10 @@ const DocumentPaneBody = memo(function DocumentPaneBody({
     decision !== undefined &&
     (keptFooter !== undefined || (earlyItem === item && earlyForm?.kind === "ready"));
   // A decision whose document fails while its early form's reads are still out waits for every one
-  // of them - its readiness, the newer answer a superseded one waits for, and its owner's closed
-  // state: its readiness says whether the question takes the base's fall-back or completes as a
-  // retired one with no room, so neither that fall-back nor a result comes before they are in.
+  // of them - its readiness, the newer answer a superseded readiness or ask waits for, and its
+  // owner's closed state: its readiness says whether the question takes the base's fall-back or
+  // completes as a retired one with no room, so neither that fall-back nor a result comes before
+  // they are in.
   const fallsBack =
     !retired && !unreadable && !earlyReadsOut && (failed || (hasThread && blockFound === false));
   // Where the column stood as the fall-back's first render began: its commit takes the document
