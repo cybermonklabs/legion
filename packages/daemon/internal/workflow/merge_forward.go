@@ -682,9 +682,10 @@ func recordAskEnd(ctx context.Context, store record.Store, tx pgx.Tx, issue reco
 // owedAskClause is the clause the notice of role's failed claim, token, names the merge owed to
 // role with (claimFailed): the merge of the head, owed to role, which is asked again at the ready
 // of role's next launch (askAgainAtLaunch), and the worker held for it, which stays held, since the
-// head still conflicts and the merge is still owed; "" where no merge is owed to role. So the
-// architect, who can start the role again, is told once, in that notice. The hold it names is the
-// hold decision every start makes (holdOf): an agent making its own merge is not held.
+// head still conflicts and the merge is still owed; "" where no merge is owed to role, and where the
+// claim's run is of a task the plan no longer holds, whose merge nobody owes, which a WARN line
+// says. So the architect, who can start the role again, is told once, in that notice. The hold it
+// names is the hold decision every start makes (holdOf): an agent making its own merge is not held.
 func (e *Engine) owedAskClause(ctx context.Context, tx pgx.Tx, s TaskScope, role claim.Role, token claim.Token) (string, error) {
 	issue := s.issue
 	task, err := agentTask(ctx, e.store, tx, issue, s.plan, role, token)
@@ -693,7 +694,9 @@ func (e *Engine) owedAskClause(ctx context.Context, tx pgx.Tx, s TaskScope, role
 	}
 	target, ok := scopeOrNoPlan(issue, s.plan, task)
 	if !ok {
-		return "", fmt.Errorf("read the merge owed by task %s of %s: the plan holds no such task", task, issue.Key)
+		e.warnOnCommit(ctx, "workflow: a failed claim's notice names no merge forward: the plan no longer holds the task of its claim's run",
+			"issue", issue.Key, "tree", issue.Tree, "role", role, "claim", factClaim(issue, role, token), "task", task)
+		return "", nil
 	}
 	s = target
 	pr, err := e.scopePullRequest(ctx, tx, s)
