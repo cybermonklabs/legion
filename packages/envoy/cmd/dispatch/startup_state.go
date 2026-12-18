@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
@@ -114,6 +115,7 @@ type startupState struct {
 	sweeper             *redeliver.Sweeper
 	ciReconcileInterval time.Duration
 	ciInstance          *registeredInstance
+	ciVerifyWatch       *cistore.VerifyWatch
 	reconciler          *cireconcile.Reconciler
 	windowRecords       delivery.CIRecords
 	reconcile           *delivery.Reconcile

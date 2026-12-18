@@ -1061,7 +1061,7 @@ func (m *sessionDelivery) consumerFor(ctx context.Context, body listenerwire.Sub
 		return sessionDeliveryOutcome{}, &deliveryRefusal{
 			status: http.StatusServiceUnavailable,
 			Error:  "the session consumer of " + body.SessionID + " could not be read or created: another call held the session's lock for the whole of the consumer call's budget",
-			Reason: deliveryReasonConsumerError,
+			Reason: refusedConsumerError,
 		}, noUnlock
 	}
 	ensure := m.consumers.Ensure

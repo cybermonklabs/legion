@@ -12,11 +12,11 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 func requireOutboxUnresolved(t *testing.T, logs *logtest.Recorder, subject, msgID string, want int) {
@@ -156,7 +156,7 @@ func TestOutboxPartialEventUnresolvedAtEndHoldIsNotRecoveredByLaterHold(t *testi
 	o := New(deps)
 	turn := func(during func()) {
 		t.Helper()
-		ctx, cancel := context.WithCancel(store.WithTransactionTracking(context.Background()))
+		ctx, cancel := context.WithCancel(poolguard.WithTransactionTracking(context.Background()))
 		defer cancel()
 		hold, _ := o.tryHold(ctx)
 		if hold == nil {

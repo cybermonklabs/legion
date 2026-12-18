@@ -7,11 +7,11 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 func TestAnOrphanFallbackReportsItsUnresolvedOutcomeWithoutAnotherLogicalPublish(t *testing.T) {
@@ -30,7 +30,7 @@ func TestAnOrphanFallbackReportsItsUnresolvedOutcomeWithoutAnotherLogicalPublish
 	met := metrics.New()
 	deps := rig.deps()
 	deps.Publishes = bus.NewPublishes(met)
-	ctx := store.WithTransactionTracking(context.Background())
+	ctx := poolguard.WithTransactionTracking(context.Background())
 	commentID := seedHeldFallbackCopy(ctx, t, deps)
 	requireOutboxPublishes(t, met, "jetstream", 1, 2, 0)
 	copies := map[string]uint64{

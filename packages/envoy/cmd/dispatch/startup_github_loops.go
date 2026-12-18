@@ -118,7 +118,7 @@ func (startup *startupState) startGitHubLoops() {
 		if reconciler != nil {
 			view := coverageAsks(natsClient, boot.NATSMachineID)
 			reconciler.Covered = view.Covered
-			reconciler.Open = fallbackOpen(natsClient, ciVerifyWatch)
+			reconciler.Open = fallbackOpen(natsClient, startup.ciVerifyWatch)
 			slog.Info("dispatch: CI reconcile and verify of the repositories the intake processor does not cover, under DISPATCH_CI_LOOPS=intake", "client_id", appCfg.ClientID, "interval", ciReconcileInterval)
 			if view != nil {
 				go view.Run(ctx)
@@ -128,7 +128,7 @@ func (startup *startupState) startGitHubLoops() {
 		hold := &ciLoopsHold{
 			leases:            [3]duty.Leases{ciReconcileLeases, ciVerifyLeases, redeliverLeases},
 			pool:              database.Pool,
-			instance:          ciInstance.get,
+			instance:          startup.ciInstance.get,
 			writeMarker:       stoppedMarkerWriter(natsClient, boot.NATSReplicas),
 			reconciler:        reconciler,
 			reconcileInterval: ciReconcileInterval,

@@ -540,7 +540,7 @@ type sessionRelays struct {
 	// framesMu guards frames, each relay's outstanding and unanswered frames, refusedLoggedAt
 	// and refusedHeld: when onReply last wrote its line for a reply naming another session than
 	// its frame's, and how many such replies it has held back since (relayRefusedReplyLogEvery);
-	// refusals with each run's returned (relayRun.returned); and each relay's identity record
+	// refusals with each run's refusalsSettled (relayRun.refusalsSettled); and each relay's identity record
 	// (delivery_identity.go): records, forgotten, the relays' totals openReceipts and
 	// awaitingReceipts, and each run's relay and returned.
 	framesMu sync.Mutex
@@ -844,7 +844,7 @@ func (m *sessionRelays) takeOwnedRefusalsLocked(run *relayRun) map[relayRefusal]
 	refusals := m.refusals[run.sessionID]
 	var taken map[relayRefusal]relayRefused
 	for key, refused := range refusals {
-		if owner := refused.owner; owner != nil && owner != run && (!owner.returned || !relayRunAtLeastAsNew(run, owner)) {
+		if owner := refused.owner; owner != nil && owner != run && (!owner.refusalsSettled || !relayRunAtLeastAsNew(run, owner)) {
 			continue
 		}
 		if taken == nil {
@@ -919,7 +919,7 @@ func (m *sessionRelays) pruneRefusals(run *relayRun, start bus.SessionConsumerSt
 // for the loop (endReturnedRefusals).
 func (m *sessionRelays) settleRefusals(ctx context.Context, run *relayRun, lost bool, reason relayCancelReason) {
 	m.framesMu.Lock()
-	run.returned = true
+	run.refusalsSettled = true
 	if !lost && ctx.Err() != nil {
 		reason = relayCancelledFor(ctx)
 		lost = reason != relayCancelNewEpoch
@@ -934,13 +934,13 @@ func (m *sessionRelays) settleRefusals(ctx context.Context, run *relayRun, lost 
 
 // endReturnedRefusals ends the refused messages of run's session that run owns, or that a returned
 // run owns, for reason, once the loop has cancelled run because the session left the relay, when
-// run had already returned (relayRun.returned): it returned with the session still this
+// run had already returned (relayRun.refusalsSettled): it returned with the session still this
 // listener's and left them, and nothing else ends them now. A run still going ends them itself as
 // it returns (settleRefusals), and the cancellation hands it the same reason.
 func (m *sessionRelays) endReturnedRefusals(run *relayRun, reason relayCancelReason) {
 	m.framesMu.Lock()
 	var refusals map[relayRefusal]relayRefused
-	if run.returned {
+	if run.refusalsSettled {
 		refusals = m.takeOwnedRefusalsLocked(run)
 	}
 	m.framesMu.Unlock()
@@ -1173,11 +1173,13 @@ type relayRun struct {
 	// message moves only to a run at least as new as the one that owns it (relayRunAtLeastAsNew).
 	// Set by start before the run's goroutine starts, and read-only after.
 	startID uint64
-	// returned is set, under sessionRelays.framesMu, once the run's goroutine has settled its
-	// session's refused messages as it returned (settleRefusals). The loop reads it under that lock
-	// after it cancels the run for a session that left the relay (endReturnedRefusals), so whether
-	// the run returned before or after that cancellation, one of the two ends them.
-	returned bool
+	// refusalsSettled is set, under sessionRelays.framesMu, once the run's goroutine has settled
+	// its session's refused messages as it returned (settleRefusals); returned, beside relay above,
+	// is set when that goroutine has returned (sessionRelays.runExited). The loop reads
+	// refusalsSettled under that lock after it cancels the run for a session that left the relay
+	// (endReturnedRefusals), so whether the run returned before or after that cancellation, one of
+	// the two ends them.
+	refusalsSettled bool
 	// exitMu orders the run's return against the loop's wakes. exiting is set under it once the
 	// run returns, and a wake the loop sends after that is refused (relayRun.wake), so the loop starts
 	// a run in its place; a wake sent before it is taken by the exit (relayRun.exit), which asks the
@@ -1356,11 +1358,6 @@ type relayFrame struct {
 	// summary is none), or once NATS refused the frame as too large to relay (publishFrame), under
 	// framesMu.
 	answered bool
-	// streamID and streamSeq name the stored message the frame carries (publishFrame). A redelivery
-	// of it is another frame with another token, so the message's refusals are kept by these
-	// (sessionRelays.refusals).
-	streamID  string
-	streamSeq uint64
 	// summaryHeard is set, under framesMu, once onReply has logged a refusal summary sent on the
 	// frame's reply subject, so a frame has one summary logged whatever is sent after it.
 	summaryHeard bool
@@ -2015,14 +2012,14 @@ func (m *sessionRelays) relay(ctx context.Context, run *relayRun) relayCancelRea
 			// relay restarts as after any loss, and the restart says which.
 			bus.Reconnected(ctx, lost)
 			if ctx.Err() != nil {
-				return
+				return relayCancelUnknown
 			}
 			if !quickLoss {
 				retry = relayRetryFirst
 				break
 			}
 			if !run.waitRetry(ctx, m.clk(), retry) {
-				return
+				return relayCancelUnknown
 			}
 			retry = min(retry*2, relayRetryMax)
 		case relayPaused:
