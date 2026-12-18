@@ -1927,7 +1927,7 @@ func (t *batchTree) inlineFootnoteLabels(markdown string, r pmdoc.Range, spelled
 	}
 	anchors, spans := pmdoc.MarksCovering(t.node, r)
 	for _, mark := range slices.Concat(anchors, pmdoc.WithoutWholeLinkWrittenAsItsText(t.node, pmdoc.WithoutQuotedMarkup(spans, spelled), r)) {
-		if mark.Type == "code" {
+		if mark.Type == "inlineCode" {
 			return nil
 		}
 	}
