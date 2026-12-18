@@ -195,6 +195,49 @@ func dispatchTriggers() []triggerListing {
 	for _, table := range []string{"delivery_pull_requests", "delivery_runs", "delivery_run_jobs", "delivery_session_groups", "delivery_settings"} {
 		add(table, table+"_changed", table+"_changed", "delivery")
 	}
+	// The meaning-vector copies (migrations 20261212052521 to 20261212052526): each write of a
+	// vector row of embeddings syncs its copy in meaning_vectors, and each write of an owner that
+	// moves its project queues the owner's repair.
+	add("embeddings", "meaning_vectors_insert", "meaning_vectors_embedding_insert", "meaning vectors")
+	add("embeddings", "meaning_vectors_update", "meaning_vectors_embedding_update", "meaning vectors")
+	add("embeddings", "meaning_vectors_relabel", "meaning_vectors_embedding_update", "meaning vectors")
+	add("embeddings", "meaning_vectors_clear", "meaning_vectors_embedding_clear_stmt", "meaning vectors")
+	add("embeddings", "meaning_vectors_delete", "meaning_vectors_embedding_delete_stmt", "meaning vectors")
+	add("embeddings", "meaning_vectors_truncate", "meaning_vectors_embedding_truncate", "meaning vectors")
+	for table, owner := range map[string]string{"issues": "issue", "artifacts": "artifact", "comments": "comment", "messages": "message", "asks": "ask"} {
+		for _, event := range []string{"changed", "deleted", "insert"} {
+			add(table, "meaning_vectors_"+owner+"_"+event, "meaning_vectors_owner_changed", "meaning vectors")
+		}
+	}
+	// The check states owed (migrations 20261206090017 to 20261206090024 and 20261216210824).
+	add("check_results", "check_states_owe_check_results", "check_states_owe_result", "check states")
+	add("check_result_retractions", "check_states_owe_check_result_retractions", "check_states_owe_retraction", "check states")
+	add("check_states_owed", "check_states_owed_notify_later", "check_states_owed_notify_later", "check states")
+	for _, event := range []string{"insert", "update", "delete"} {
+		add("document_blocks", "check_states_owe_check_block_"+event, "check_states_owe_check_block", "check states")
+		add("pull_request_heads", "check_states_owe_head_"+event, "check_states_owe_head", "check states")
+	}
+	add("issue_external_links", "check_states_owe_external_link_write", "check_states_owe_external_link", "check states")
+	add("issue_external_links", "check_states_owe_external_link_update", "check_states_owe_external_link", "check states")
+	add("issues", "check_states_owe_issue_tree", "check_states_owe_issue_tree", "check states")
+	add("projects", "check_states_owe_project", "check_states_owe_project", "check states")
+	add("pull_request_former_heads", "check_states_owe_former_head", "check_states_owe_former_head", "check states")
+	// The pull request heads' lifetime (migrations 20261206090013 to 20261206090015).
+	add("pull_request_heads", "pull_request_heads_ci_record_expiry", "pull_request_heads_ci_record_expiry", "GitHub")
+	add("pull_request_heads", "pull_request_heads_closed_at", "pull_request_heads_closed_at", "GitHub")
+	add("pull_request_heads", "pull_request_former_heads_close", "pull_request_former_heads_close", "GitHub")
+	// The delivery rank's revisions (migrations 20261212070505 to 20261212092902).
+	add("issues", "delivery_rank_issue_revision", "delivery_rank_issue_revision", "delivery")
+	add("issue_links", "delivery_rank_link_revision", "delivery_rank_link_revision", "delivery")
+	add("project_rank_orders", "delivery_rank_setting_revision", "delivery_rank_setting_revision", "delivery")
+	add("projects", "delivery_rank_visibility_revision", "delivery_rank_visibility_revision", "delivery")
+	// The comment list's guards (migration 20261213074229).
+	add("comment_watermarks", "comment_watermarks_guard", "comment_watermarks_guard", "inbox")
+	add("comment_list_marks", "comment_list_marks_guard", "comment_list_marks_guard", "inbox")
+	add("people", "people_signin_epoch_advance", "people_signin_epoch_advance", "access")
+	add("request_keys", "request_keys_wire_answer", "request_keys_wire_answer", "keyed writes")
+	add("merge_bot_stagings", "merge_bot_staging_prefix_index", "merge_bot_index_staging_prefixes", "merge bot")
+	add("merge_bot_tells", "merge_bot_notice_told", "merge_bot_mark_notice_told", "merge bot")
 	return list
 }
 

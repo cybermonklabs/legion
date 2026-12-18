@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/upkeep"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 const gateInterval = time.Second
@@ -88,11 +89,11 @@ func runHeld(parent context.Context, deps Deps, hold *duty.Hold) error {
 		cancel(nil)
 		wg.Wait()
 	}()
-	coverageCtx, err := store.ForConcurrentRead(ctx)
+	coverageCtx, err := poolguard.ForConcurrentRead(ctx)
 	if err != nil {
 		return err
 	}
-	scanCtx, err := store.ForConcurrentRead(ctx)
+	scanCtx, err := poolguard.ForConcurrentRead(ctx)
 	if err != nil {
 		return err
 	}
@@ -203,7 +204,7 @@ func scan(ctx context.Context, deps Deps) error {
 			if err != nil {
 				firstErr, stop = err, true
 			} else if len(rows) != 0 {
-				batchCtx, err := store.ForConcurrentRead(ctx)
+				batchCtx, err := poolguard.ForConcurrentRead(ctx)
 				if err != nil {
 					firstErr, stop = err, true
 					continue

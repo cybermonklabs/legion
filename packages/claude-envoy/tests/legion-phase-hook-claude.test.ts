@@ -1,5 +1,5 @@
 import { afterAll, afterEach, expect, test } from "bun:test"
-import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
+import { cp, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
 import { consumerDelivery } from "@legion/envoy-client/test/subscribe-answer"
@@ -147,13 +147,14 @@ function serveStandin(answer: (url: URL, body: Record<string, unknown>) => Respo
 // name, which a skill loads its siblings by, scripts a skill runs by their path that run, and no
 // question tool.
 //
-// LEGION_TEST_CLAUDE names the binary: the one the worker image installs from this branch's
-// `packages/daemon/docker/claude-code/package-lock.json`
+// LEGION_TEST_CLAUDE names the binary: on a dev box, the one the worker image installs from this
+// branch's `packages/daemon/docker/claude-code/package-lock.json`
 // (`node_modules/@anthropic-ai/claude-code-linux-x64/claude`; the `node_modules/.bin/claude`
-// symlink is a `.exe` shim that does not exec on Linux). A run without one skips the whole file.
-// Unlike `packages/pi-legion/extensions/legion-phase-stall-omp.test.ts`, which also runs on
-// GitHub Actions because CI's pi-envoy job installs the Oh My Pi pin, nothing in CI installs the
-// Claude Code binary, so there is no host where a skip here would hide the only run of the check.
+// symlink is a `.exe` shim that does not exec on Linux); in CI, the declared claude tool of
+// bun_test_alone (bazel/tools/defs.bzl), the release .claude-code-pin names. A run without one
+// skips the whole file, except on GitHub Actions, where only the targets that declare the tool
+// set LEGION_TEST_CLAUDE: there a skip would hide the only run of the check, so the file fails
+// instead (GITHUB_ACTIONS, not CI: agent harnesses on the devbox export CI=true).
 //
 // What runs is real: a fresh `scripts/build.ts --out` build of this tree, whose generated `legion/`
 // plugin tree and built `dist/envoy-channel.js` (the pane's `legion` MCP server) are what main's
@@ -164,11 +165,12 @@ function serveStandin(answer: (url: URL, body: Record<string, unknown>) => Respo
 // Two of the four facts are read out of Claude Code's own `--debug` log, which is the one flag
 // this file adds to Legion's invocation shape (it changes nothing but the logging): which hooks
 // Claude Code ran, what each answered, and that each reached `legion/legion_phase_hook`. Its line
-// shapes are Claude Code 2.1.310's. The third source is the pane's own log, which is the MCP
+// shapes are those of the release .claude-code-pin pins. The third source is the pane's own log, which is the MCP
 // server's stderr: Claude Code keeps only what a server writes around its startup, so the MCP
 // document runs the real server under `sh -c exec` with its stderr redirected to a file — the
 // server stays Claude Code's own child, and nothing but the redirection differs.
 const claude = process.env["LEGION_TEST_CLAUDE"]
+const skipped = claude === undefined && process.env["GITHUB_ACTIONS"] !== "true"
 
 /** The pane's session, the form `--session-id` takes (`claudelaunch.NewSessionID`). */
 const SESSION = "6f1c2d3e-4a5b-4c6d-8e7f-9a0b1c2d3e4f"
@@ -240,6 +242,27 @@ const cleanup: (() => Promise<void>)[] = []
 afterEach(async () => {
   for (const step of cleanup.splice(0).reverse()) await step()
 })
+
+/**
+ * Claude Code's whole `--debug` log of one run, read from every log file of `configDir`'s `debug`
+ * directory in the order they were written. The binary logs to a file named for a session id of
+ * its own until `--session-id` takes effect, then to `<session>.txt`, and where that switch falls
+ * in its startup varies from run to run: in 12 runs of scratch PR #10294 the first line of
+ * `<session>.txt` was any of four startup lines. In run 50173856003 the switch came just after
+ * "Read hooks.json for plugin legion", so that line was in the other file, and a read of
+ * `<session>.txt` alone did not find it. The directory is this run's own, so every file in it is
+ * this run's log. The `latest` link names one of those files again, and is not read.
+ */
+async function debugLog(configDir: string): Promise<string> {
+  const directory = join(configDir, "debug")
+  const files = (await readdir(directory, { withFileTypes: true })).filter(
+    (entry) => entry.isFile() && entry.name.endsWith(".txt"),
+  )
+  const texts = await Promise.all(files.map(({ name }) => readFile(join(directory, name), "utf8")))
+  // Each line starts with its ISO-8601 time, so the file whose first line sorts first was written
+  // first.
+  return texts.sort().join("")
+}
 
 /** One hook Claude Code ran, as its `--debug` log records it: the matcher it logs the hook under
  * (`PostToolUse:Bash`), the event, and the answer it parsed out of the hook's output. */
@@ -551,7 +574,7 @@ async function runWorker(options: {
   }
   await child.exited
 
-  const debug = await readFile(join(configDir, "debug", `${SESSION}.txt`), "utf8")
+  const debug = await debugLog(configDir)
   const paneLog = (await readFile(paneLogFile, "utf8").catch(() => "")).split("\n").filter(Boolean)
   const record = await readFile(phaseStallFile(configDir, SESSION), "utf8")
     .then((text): unknown => JSON.parse(text))
@@ -599,10 +622,10 @@ function syntheticMessages(run: WorkerRun): string[] {
   })
 }
 
-test.skipIf(claude === undefined)(
+test.skipIf(skipped)(
   "the generated hook entries arm on the real binary: a Stop answered with a block carries the reminder into one more turn of the same session",
   async () => {
-    if (claude === undefined) throw new Error("LEGION_TEST_CLAUDE is unset")
+    if (claude === undefined) throw new Error("LEGION_TEST_CLAUDE is unset on GitHub Actions")
     const run = await runWorker({
       binary: claude,
       prompts: ["Seed the session.", `Implement ${ISSUE}.`],
@@ -674,10 +697,10 @@ test.skipIf(claude === undefined)(
   180_000,
 )
 
-test.skipIf(claude === undefined)(
+test.skipIf(skipped)(
   "PostToolUse fires for the model's own tool call and for no call the hook itself makes",
   async () => {
-    if (claude === undefined) throw new Error("LEGION_TEST_CLAUDE is unset")
+    if (claude === undefined) throw new Error("LEGION_TEST_CLAUDE is unset on GitHub Actions")
     const run = await runWorker({
       binary: claude,
       prompts: ["Seed the session.", `Implement ${ISSUE}.`],
@@ -727,10 +750,10 @@ test.skipIf(claude === undefined)(
 // of a reminder, and the task's own result starts the next turn with nothing prompting it. Only
 // the real binary shows all three: that the substitution reaches an `mcp_tool` hook's input at
 // all, that the run then ends rather than continuing, and that Claude Code wakes itself.
-test.skipIf(claude === undefined)(
+test.skipIf(skipped)(
   "a turn that ends with a background task running earns no reminder, and the task's result starts the next turn",
   async () => {
-    if (claude === undefined) throw new Error("LEGION_TEST_CLAUDE is unset")
+    if (claude === undefined) throw new Error("LEGION_TEST_CLAUDE is unset on GitHub Actions")
     const run = await runWorker({
       binary: claude,
       prompts: ["Seed the session.", `Implement ${ISSUE}.`],
@@ -790,10 +813,10 @@ test.skipIf(claude === undefined)(
 // and every role runs `-p`, so a role reaches its person through Dispatch alone. No `-p` launch can
 // offer the tool, so that absence has no control here: the row reads it again at each Claude Code
 // pin.
-test.skipIf(claude === undefined)(
+test.skipIf(skipped)(
   "each role loads its own generated plugins: the skills of its row under each source's own plugin name, and no question tool",
   async () => {
-    if (claude === undefined) throw new Error("LEGION_TEST_CLAUDE is unset")
+    if (claude === undefined) throw new Error("LEGION_TEST_CLAUDE is unset on GitHub Actions")
     const prefixes = SKILL_SOURCES.map((source) => `${source}:`)
     const offered = async (role: Role) => {
       const run = await runWorker({
@@ -856,10 +879,10 @@ test.skipIf(claude === undefined)(
 // by its absolute path, as that skill says, and task-start runs subagent-driven-development's
 // scripts/task-brief by its path: a build that left either without its execute bit answers
 // "Permission denied" and prints no brief and no base.
-test.skipIf(claude === undefined)(
+test.skipIf(skipped)(
   "a role loads a community skill by its package's plugin name, and a skill's script runs its sibling skill's script by its path",
   async () => {
-    if (claude === undefined) throw new Error("LEGION_TEST_CLAUDE is unset")
+    if (claude === undefined) throw new Error("LEGION_TEST_CLAUDE is unset on GitHub Actions")
     const plugin = await builtPlugin()
     const own = join(plugin, "legion", "roles", "implementer", "superpowers", "skills")
     const taskStart = join(own, "executing-plans", "scripts", "task-start")
@@ -923,10 +946,10 @@ test.skipIf(claude === undefined)(
 
 // Claude Code refuses a model's Skill call when the pinned release's explicit-invocation mark
 // survives packaging. Checking skill discovery alone would miss that refusal.
-test.skipIf(claude === undefined)(
+test.skipIf(skipped)(
   "the tester's row loads ce-dogfood and the implementer's row refuses it",
   async () => {
-    if (claude === undefined) throw new Error("LEGION_TEST_CLAUDE is unset")
+    if (claude === undefined) throw new Error("LEGION_TEST_CLAUDE is unset on GitHub Actions")
     const asks = async (role: Role): Promise<string> => {
       const run = await runWorker({
         binary: claude,

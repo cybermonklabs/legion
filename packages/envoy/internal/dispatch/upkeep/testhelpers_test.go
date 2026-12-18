@@ -32,6 +32,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/kepttriggers"
+	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/upkeep"
@@ -77,7 +78,7 @@ func (f *fixture) registerAPI(t *testing.T, configure ...func(*api.DepsInput)) {
 			t.Errorf("shut down the document service: %v", err)
 		}
 	})
-	people := store.NewPgPeopleStore(f.Pool, auth.SingleSigningKey("signing-key"), nil)
+	people := peoplestore.NewPgPeopleStore(f.Pool, auth.SingleSigningKey("signing-key"), nil)
 	must(t, people.Record(t.Context(), "alice"))
 	tokens, err := auth.ParseSharedAgentTokens("agent-token")
 	must(t, err)

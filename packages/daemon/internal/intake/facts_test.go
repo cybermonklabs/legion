@@ -2,6 +2,7 @@ package intake
 
 import (
 	"context"
+	"slices"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -45,6 +46,13 @@ func TestLegionSessionFindsTheLastFooterInAReviewsBody(t *testing.T) {
 		},
 		{name: "an empty session field", body: "<!-- legion: {\"session\":\"\",\"phase\":\"review\"} -->", want: ""},
 		{name: "the body is exactly the footer", body: "<!-- legion: {\"session\":\"only-thing-here\",\"phase\":\"review\"} -->", want: "only-thing-here"},
+		{
+			// The daemon's answer loop adds the answer key to a stopped agent's footer
+			// (internal/ghtool); the session is still the agent's.
+			name: "a footer carrying the answer loop's answer key",
+			body: "Approved at the head.\n\n<!-- legion: {\"session\":\"stopped-reviewer\",\"phase\":\"review\",\"answer\":\"dispatch:m-1.2\"} -->",
+			want: "stopped-reviewer",
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			review := PullRequestReview{Body: tc.body}
@@ -237,20 +245,23 @@ func TestApplyHandlersCarriesTheStartedRole(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name  string
-		roles []claim.Role
-		want  claim.Role
+		roles [][]claim.Role
+		want  []claim.Role
 	}{
-		{name: "no start", roles: []claim.Role{"", ""}},
-		{name: "the first start survives later handlers", roles: []claim.Role{"", claim.RoleImplementer, "", claim.RoleTester}, want: claim.RoleImplementer},
+		{name: "no start", roles: [][]claim.Role{nil, nil}},
+		{name: "the first start survives later handlers", roles: [][]claim.Role{nil, {claim.RoleImplementer}, nil, {claim.RoleTester}},
+			want: []claim.Role{claim.RoleImplementer}},
+		{name: "the roles of a join stay one list", roles: [][]claim.Role{{claim.RoleTester, claim.RoleReviewer}, {claim.RoleImplementer}},
+			want: []claim.Role{claim.RoleTester, claim.RoleReviewer}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			handlers := make([]Handler, len(tc.roles))
-			for i, role := range tc.roles {
-				handlers[i] = handlerFunc(func(context.Context, pgx.Tx, Fact) (Result, error) { return Result{Started: role}, nil })
+			for i, roles := range tc.roles {
+				handlers[i] = handlerFunc(func(context.Context, pgx.Tx, Fact) (Result, error) { return Result{Started: roles}, nil })
 			}
 			got, err := ApplyHandlers(t.Context(), nil, HandoffComplete{}, handlers)
-			if err != nil || got.Started != tc.want {
-				t.Fatalf("ApplyHandlers = started %q, error %v; want %q and no error", got.Started, err, tc.want)
+			if err != nil || !slices.Equal(got.Started, tc.want) {
+				t.Fatalf("ApplyHandlers = started %v, error %v; want %v and no error", got.Started, err, tc.want)
 			}
 		})
 	}

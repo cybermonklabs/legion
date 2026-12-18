@@ -584,8 +584,26 @@ func reserveBackgroundTokens(ctx context.Context, deps Deps, texts []string) {
 	reserveTokens(ctx, deps, embed.EstimateTokens(texts), deps.Embedder.Limits().BackgroundTokensPerMinute)
 }
 
-func commitEmbeddings(ctx context.Context, deps Deps, rows []pendingRow, vectors [][]float32) (int, []pendingRow, error) {
-	var permanent, valid []pendingRow
+// commitChunkRows is the most rows one store transaction writes (storeQueued). Each stored row of
+// a searchable kind is copied into its project's meaning-vector partition by the row's trigger
+// (store migration 20261212052520), and once that partition's HNSW graph is built each copy is
+// also a graph insert inside the store's transaction, which holds its rows' owner, slot and vector
+// row locks to its commit: about 59 ms a vector on the 149,057-row INFRA graph of the
+// production-count prototype, and about 276 ms (median) on a 149,057-row graph of random vectors
+// on a loaded test server, where a full batch of 96 in one statement took 26.5 s and a statement
+// of three rows 0.85 s (p90 0.91 s). The store README's meaning-vector section has the
+// measurement.
+const commitChunkRows = 3
+
+// commitEmbeddings stores each row whose vector is finite, commitChunkRows rows per store, and
+// answers how many the database recorded. Each chunk is a store of its own (storeQueued): its own
+// transaction, fenced by the hold and the gate, which takes only that chunk's locks and releases
+// them at its commit, so a write of an item waits on at most one chunk's graph inserts. A failed
+// chunk leaves the earlier chunks stored and its own rows and the later chunks' queued, for the
+// next scan. A row whose vector came back non-finite (NaN or +/-Inf) is answered as permanent,
+// unstored.
+func commitEmbeddings(ctx context.Context, deps Deps, rows []pendingRow, vectors [][]float32) (succeeded int, permanent []pendingRow, err error) {
+	var valid []pendingRow
 	literals := make([]string, 0, len(rows))
 	for i, row := range rows {
 		vector := vectors[i]
@@ -607,8 +625,15 @@ func commitEmbeddings(ctx context.Context, deps Deps, rows []pendingRow, vectors
 	if len(permanent) == 0 {
 		valid = rows
 	}
-	n, err := storeQueued(ctx, deps, valid, literals, false)
-	return n, permanent, err
+	for start := 0; start < len(valid); start += commitChunkRows {
+		end := min(start+commitChunkRows, len(valid))
+		n, err := storeQueued(ctx, deps, valid[start:end], literals[start:end], false)
+		succeeded += n
+		if err != nil {
+			return succeeded, permanent, err
+		}
+	}
+	return succeeded, permanent, nil
 }
 
 // nextAttempt is the attempt count a retry of row records and how long after the retry is written

@@ -19,6 +19,7 @@ import (
 // Simulate the three steps of a relaunch under launchMu: forget the old pane, write the
 // new role's bundle, and track the new pane. The refresh must not write for the forgotten pane.
 func TestARefreshOfALetGoPaneLeavesTheRelaunchsBundle(t *testing.T) {
+	t.Parallel()
 	for _, name := range []string{"before the refresh snapshot", "during the refresh render"} {
 		t.Run(name, func(t *testing.T) {
 			ctx := context.Background()
@@ -32,11 +33,11 @@ func TestARefreshOfALetGoPaneLeavesTheRelaunchsBundle(t *testing.T) {
 				}
 				relaunched = true
 			}
-			r.newGitHubBundles = appauth.BundlesOf(func(ctx context.Context, role claim.Role, repo ghrepo.Repository) (ghconfig.Bundle, error) {
+			r.newGitHubBundles = appauth.BundlesOf(func(ctx context.Context, issue string, role claim.Role, repo ghrepo.Repository) (ghconfig.Bundle, error) {
 				if !relaunched {
 					relaunch()
 				}
-				return staticCredential(ctx, role, repo)
+				return staticCredential(ctx, issue, role, repo)
 			})
 			if name == "before the refresh snapshot" {
 				relaunch()
@@ -52,6 +53,7 @@ func TestARefreshOfALetGoPaneLeavesTheRelaunchsBundle(t *testing.T) {
 
 // Once the refresh is writing a watched pane's bundle, a relaunch must wait for it and write last.
 func TestARelaunchAtTheMomentOfARefreshsWriteWaitsForItAndWritesLast(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	r, old, next, repo := credentialRelaunchRig(t)
 	writing, held := make(chan struct{}), make(chan struct{})
@@ -119,7 +121,7 @@ func credentialRelaunchRig(t *testing.T) (*Runtime, runtime.Locator, runtime.Loc
 		tracked:              map[string]*trackedProcess{},
 		writeBundle:          ghconfig.WriteBundle,
 	}
-	bundle, err := staticCredential(context.Background(), claim.RoleImplementer, repo)
+	bundle, err := staticCredential(context.Background(), "", claim.RoleImplementer, repo)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -132,7 +134,7 @@ func credentialRelaunchRig(t *testing.T) (*Runtime, runtime.Locator, runtime.Loc
 
 func replaceCredentialPane(ctx context.Context, r *Runtime, old, next runtime.Locator, repo ghrepo.Repository) error {
 	r.untrack(old)
-	bundle, err := staticCredential(ctx, claim.RoleTester, repo)
+	bundle, err := staticCredential(ctx, "", claim.RoleTester, repo)
 	if err != nil {
 		return err
 	}

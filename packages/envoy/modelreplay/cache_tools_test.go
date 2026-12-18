@@ -40,9 +40,9 @@ func TestCacheKeysExecutableContents(t *testing.T) {
 				t.Fatalf("initial tool produced %d traces, want one", len(first))
 			}
 			if tool.name == "Quint executable" {
-				writeProgram(t, replaced, fmt.Sprintf("#!/bin/sh\n[ \"$1\" = run ] && exit 29\nexec %q \"$@\"\n", installed.binary))
+				replaceProgram(t, replaced, fmt.Sprintf("#!/bin/sh\n[ \"$1\" = run ] && exit 29\nexec %q \"$@\"\n", installed.binary))
 			} else {
-				writeProgram(t, replaced, "#!/bin/sh\nexit 29\n")
+				replaceProgram(t, replaced, "#!/bin/sh\nexit 29\n")
 			}
 			// A replaced file has a new identity, so the next cached call hashes it again.
 			changed := Quint(t)

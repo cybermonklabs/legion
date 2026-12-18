@@ -32,7 +32,7 @@
 // from the document's owed row (Process.ExcerptsOwedByDocument, migration 20261205112557), which a
 // version write that owes its document reads (ExcerptsOwedByRow); server_process_search_upkeep
 // records whether it does search upkeep after the writer's commit (Process.SearchUpkeep, migration
-// 20261202065151), which the search upkeep's fleet gate reads, so the upkeep queue and counts
+// 20261218065151), which the search upkeep's fleet gate reads, so the upkeep queue and counts
 // activate only once the release before, which writes only the old shape, is gone; and
 // server_process_mergeable_barriers holds a print-enabled process's mergeability cutoff
 // (Instance.MergeableReadSince, migration 20261210080924).
@@ -167,7 +167,7 @@ type Process struct {
 	// that migration writes no such row (ExcerptsOwedByRow).
 	ExcerptsOwedByDocument bool
 	// SearchUpkeep is whether the process registered a row in server_process_search_upkeep
-	// (migration 20261202065151): true for a process of this build, for which admit writes it, and
+	// (migration 20261218065151): true for a process of this build, for which admit writes it, and
 	// false for a process with no such row: the release before writes none, so the search
 	// upkeep's fleet gate counts such a live process as one of the release before
 	// (upkeep.ReadGateInTx).
@@ -541,7 +541,7 @@ func tryRegister(ctx context.Context, pool *pgxpool.Pool, id string, instance In
 // The search upkeep row must be written by this statement and not a later one: the trigger
 // server_processes_search_upkeep_off fires after each row this statement inserts into
 // server_processes, once the whole statement has run, and turns search upkeep's marking off unless
-// it finds the inserted process's row in server_process_search_upkeep (migration 20261202065703).
+// it finds the inserted process's row in server_process_search_upkeep (migration 20261218065703).
 // A stamped heartbeat is an update, which fires no insert trigger.
 func admit(ctx context.Context, tx pgx.Tx, id string, instance Instance) (refusal error, err error) {
 	live, err := Live(ctx, tx)

@@ -19,7 +19,7 @@ import (
 )
 
 // enqueueEachWindow is the window write of 20b6bc97, unchanged at 93e7d50d: the function for one
-// window that migration 20261202065246 created there, byte for byte, which that build's
+// window that migration 20261218065246 created there, byte for byte, which that build's
 // windowsStatement called once for each kept window of an owner. embedding_windows_enqueue
 // replaced it with one call for an owner's windows, and it is the oracle that call is held to.
 // A test creates it in its own database under a name of its own (createEachWindowFunction). The

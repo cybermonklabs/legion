@@ -4,12 +4,14 @@ package upkeep_test
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"os"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
@@ -114,7 +116,15 @@ func TestAPlainSQLWriteOfAVectorRowIsCountedOnce(t *testing.T) {
 	assert("inserted a window")
 	exec(t, f.Pool, `update embeddings set model=$1 where kind='document_block'`, dev.Identity())
 	assert("updated the stored window")
+	// A change of a vector row's model under REPEATABLE READ is refused by the meaning-vector
+	// copy's trigger (25001), so a plain SQL write makes that change under READ COMMITTED.
 	tx := begin(t, f, pgx.RepeatableRead)
+	_, err := tx.Exec(t.Context(), `update embeddings set model='older-model' where kind='document_block' and id=$1`, first)
+	if pgErr := (*pgconn.PgError)(nil); !errors.As(err, &pgErr) || pgErr.Code != "25001" {
+		t.Fatalf("a vector row's model changed under REPEATABLE READ: %v, want SQLSTATE 25001", err)
+	}
+	must(t, tx.Rollback(t.Context()))
+	tx = begin(t, f, pgx.ReadCommitted)
 	exec(t, tx, `update embeddings set model='older-model' where kind='document_block' and id=$1`, first)
 	must(t, tx.Commit(t.Context()))
 	requireCoverageRoutes(t, f, dev.Identity())

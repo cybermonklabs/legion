@@ -1,5 +1,5 @@
 /** @stack stub
- *  The Inbox's thread rows (INFRA-450): the Reply and Agent rows that stand in the one list
+ *  The Inbox's thread rows: the Reply and Agent rows that stand in the one list
  *  beside the reader's open asks and approvals, and what the Type filter makes of them.
  *
  *  Each row reads what the page draws over one fixed list, so each runs against a recording
@@ -25,6 +25,7 @@ import {
   asSession,
   compactInboxLink,
   expectSidebarInboxCount,
+  holdReadMarks,
   replyRowId,
   seedAgentThread,
   seedCommentThread,
@@ -81,6 +82,11 @@ const repliesList = stubbed(async () => {
 repliesList(
   "the old Replies address opens the Inbox on its Reply rows, under one Inbox count @pr",
   async ({ page, scene }) => {
+    // The reading pane picks a Reply row and draws its thread, whose newest reply a second on
+    // screen marks read (`useMarkThreadRead`), which would take one of the three unread threads
+    // out of the count this row reads. The marks are held (`holdReadMarks`), before the load, so
+    // a slow run counts what a fast one does; they are the subject of `inbox-read-state.e2e.ts`.
+    await holdReadMarks(page);
     await page.goto("/replies");
 
     // The address is the Inbox narrowed to Comment and Message, and the filter says so in a token

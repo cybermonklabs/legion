@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/upkeep"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // This file holds the upkeep recount (RunUpkeepRecount), which repairs search upkeep's base, and
@@ -233,7 +234,7 @@ func RunUpkeepRecount(ctx context.Context, deps CountsDeps) {
 		return
 	case <-deps.Serving:
 	}
-	ctx = store.ForConcurrentWorker(ctx)
+	ctx = poolguard.ForConcurrentWorker(ctx)
 	c := deps.clock()
 	random, backoff := orFloat64(deps.recountRandom), deps.backoff()
 	failures := 0
@@ -278,7 +279,7 @@ func (d CountsDeps) recountUpkeep(parent context.Context) (bool, error) {
 	// The guard locks the input relations through correction; the measurement
 	// needs its own repeatable-read snapshot. Give the reader its own pool mark
 	// before either transaction opens.
-	readCtx, err := store.ForConcurrentRead(ctx)
+	readCtx, err := poolguard.ForConcurrentRead(ctx)
 	if err != nil {
 		return false, err
 	}

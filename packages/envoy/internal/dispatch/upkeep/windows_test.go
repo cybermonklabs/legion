@@ -43,11 +43,16 @@ func TestTwoWritersOfOneWindowCountItOnce(t *testing.T) {
 						values ('document_block', $1, 'A queued text', 'new')`, id)
 						return err
 					}
+					// The meaning-vector copy refuses a write of a vector row under REPEATABLE READ
+					// (25001), so the vector writer runs at READ COMMITTED and the queue writer at
+					// the level under test.
 					firstWrite, secondWrite := vectorWrite, queueWrite
+					firstLevel, secondLevel := pgx.ReadCommitted, level
 					if firstKind == "queued" {
 						firstWrite, secondWrite = queueWrite, vectorWrite
+						firstLevel, secondLevel = level, pgx.ReadCommitted
 					}
-					first, second := begin(t, f, level), begin(t, f, level)
+					first, second := begin(t, f, firstLevel), begin(t, f, secondLevel)
 					exec(t, second, `select pg_current_snapshot()`)
 					must(t, firstWrite(first))
 					secondPID := txPID(t, second)
@@ -60,10 +65,10 @@ func TestTwoWritersOfOneWindowCountItOnce(t *testing.T) {
 						waitForLocked(t, f, secondPID)
 						must(t, first.Commit(t.Context()))
 						err := testwait.Receive(t, "the second window writer to acquire its slot", finished)
-						if level == pgx.RepeatableRead {
+						if secondLevel == pgx.RepeatableRead {
 							sqlState(t, err, "40001")
 							must(t, second.Rollback(t.Context()))
-							second = begin(t, f, level)
+							second = begin(t, f, secondLevel)
 							must(t, secondWrite(second))
 						} else {
 							must(t, err)

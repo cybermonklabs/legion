@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/upkeep"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // The release before's coverage counts are kept by triggers as delta rows (migration
@@ -352,7 +353,7 @@ func RunCounts(ctx context.Context, deps CountsDeps) {
 		return
 	case <-deps.Serving:
 	}
-	ctx = store.ForConcurrentWorker(ctx)
+	ctx = poolguard.ForConcurrentWorker(ctx)
 	c := deps.clock()
 	foldRandom, recountRandom, backoff := orFloat64(deps.foldRandom), orFloat64(deps.recountRandom), deps.backoff()
 	filledAt, ok := deps.fillUnlessFilled(ctx)

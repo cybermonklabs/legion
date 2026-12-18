@@ -107,6 +107,11 @@ var envoySupportList = []supportListEntry{
 	},
 	{
 		kind:   entryNamedMain,
+		entry:  "cmd/dispatch-freeze-test",
+		reason: "Drives real-server HNSW freeze scenarios, seed measurements and wrong-build controls.",
+	},
+	{
+		kind:   entryNamedMain,
 		entry:  "internal/dispatch/store/cmd/connections",
 		reason: "Computes CI's Postgres connection budget for .github/scripts/pg-connection-ceiling.sh.",
 	},
@@ -160,7 +165,7 @@ var envoyRequiredTestSupport = []string{
 	"internal/dispatch/answerswindow",
 	"internal/dispatch/testlimits",
 	"internal/dispatch/horizontest",
-	"internal/dispatch/githubapp/githubapptest",
+	"internal/githubtest",
 	"internal/dispatch/legion/legiontest",
 	"internal/dispatch/api/apitest",
 	"internal/dispatch/pmdoc/pmdoctest/crafted",

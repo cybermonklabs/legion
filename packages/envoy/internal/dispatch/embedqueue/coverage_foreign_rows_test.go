@@ -24,7 +24,7 @@ const foreignRowsOracle = `
 	)`
 
 // The two indexes foreignRows' probes read: the vector arm's on embeddings (migration
-// 20261204071104) and the dead arm's on embedding_queue (migration 20261202065012).
+// 20261204071104) and the dead arm's on embedding_queue (migration 20261218065012).
 const (
 	vectorModelIndex = "embeddings_vector_model"
 	deadModelIndex   = "embedding_queue_dead_model"
