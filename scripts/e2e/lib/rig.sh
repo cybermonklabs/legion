@@ -34,36 +34,38 @@
 # launches run with HOME relocated to the run's own isolated home (make_omp_home,
 # lib/omp-home.sh), which hides mise's global config from the dotfiles jj shim: it searches PATH
 # for mise's own shim first and, under a HOME mise has no pin for, gets handed the call straight
-# back — jj is unusable inside a pane until this is worked around. A caller prepends this
-# directory to the daemon's own PATH before launching it, so the daemon and every pane it spawns
-# use it: `PATH="$(real_bin_path "$work/realbin" gh jj tmux):$PATH"`. PATH reaches every pane
-# (paneEnvAllowList, packages/daemon/internal/runtime/tmux/environment.go). gh still needs this
+# back — jj is unusable inside a pane until this is worked around. A caller puts this directory on
+# the daemon's own PATH behind the daemon's launcher directory, which must lead it (legion_path),
+# so the daemon and every pane it spawns use it:
+# `PATH="$(legion_path "$state_dir" "$(real_bin_path "$work/realbin" gh jj tmux):$PATH")"`. PATH reaches
+# every pane, which inherits the daemon's own environment less the names Legion owns
+# (PaneEnvironment, packages/daemon/internal/runtime/tmux/environment.go). gh still needs this
 # directory too: resolveTools runs in the daemon's own process, under the same relocated HOME, and
 # the dotfiles gh shim hits mise's own shim-recursion guard there the same way jj's shim loops —
 # without this, the daemon itself has no real gh to resolve at all. A pane's own gh is the daemon's
-# wrapper (legion gh, LEGION_GH_PATH), which resolves "the real gh" by walking its own PATH the
-# same way (resolveTools, packages/daemon/internal/daemon/tools.go) — so this directory's gh is
-# what LEGION_GH_PATH ends up naming, one step removed from a pane's own PATH lookup, not instead
-# of it. jj has no such wrapper and keeps resolving through this directory directly. tmux needs it
-# for the daemon itself: the tmux runtime looks tmux up on the pane PATH at boot and runs it with
-# the pane environment's allow-list alone, which moves the XDG directories under the state
-# directory. Run from a directory under the operator's real HOME, a dotfiles or mise shim's tmux
-# then finds that HOME's mise config as a parent directory's config with no trust record and exits
-# with status 1. The daemon's boot reads that as a failed scrub of its private server's environment,
-# so boot refuses.
+# wrapper (legion gh, LEGION_GH_PATH), which resolves "the real gh" by walking its own PATH past
+# the launcher directory (resolveTools, packages/daemon/internal/daemon/tools.go) — so this
+# directory's gh is what LEGION_GH_PATH ends up naming, one step removed from a pane's own PATH
+# lookup, not instead of it. jj has no such wrapper and keeps resolving through this directory
+# directly. tmux needs it for the daemon itself: the daemon runs the tmux LEGION_TMUX_PATH names,
+# else the first tmux on its own PATH past the launcher directory, and it runs it with the pane
+# environment, which carries the run's own relocated HOME. Run from a directory under the
+# operator's real HOME, a dotfiles or mise shim's tmux then finds that HOME's mise config as a
+# parent directory's config with no trust record and exits with status 1. The daemon's boot reads
+# that as a failed scrub of its private server's environment, so boot refuses.
 # Where mise pins no NAME, as on a host whose mise pins none of these tools, such as a Legion issue
 # pod, DEST/NAME links to the first NAME on PATH that is the program itself (first_native,
 # lib/process-tree.sh). Such a host's real binaries are on PATH behind wrapper scripts of the same
-# name (a pod's /opt/legion/bin/gh and jj), and a script first on the daemon's PATH is what this
-# directory keeps from it: boot refuses a gh that is a script (RefuseScriptGH,
-# packages/daemon/internal/daemon/tools.go). mise pins no NAME where `mise which NAME` fails saying
-# "NAME is not a mise bin" and `mise ls --current --missing` names no pin mise has not installed:
-# mise (2026.8.12) says the same words for a pin it has not installed, which may be NAME's. Every
-# other failure of `mise which NAME`, as under a config mise does not trust or cannot read, stops
-# the run naming NAME and mise's own words, and so does a pin not installed, with no link made: a
-# host whose mise pins NAME never takes another NAME. mise's stderr goes to $work/real-bin-path.err,
-# never into a link, whose target is what mise prints on stdout. It fails, naming both reasons,
-# where mise pins no NAME and no NAME on PATH is the program itself.
+# name (a pod's /opt/legion/bin/gh and jj), and a script first on the daemon's PATH past its
+# launcher directory is what this directory keeps from it: boot refuses a gh that is a script
+# (RefuseScriptGH, packages/daemon/internal/daemon/tools.go). mise pins no NAME where `mise which
+# NAME` fails saying "NAME is not a mise bin" and `mise ls --current --missing` names no pin mise
+# has not installed: mise (2026.8.12) says the same words for a pin it has not installed, which may
+# be NAME's. Every other failure of `mise which NAME`, as under a config mise does not trust or
+# cannot read, stops the run naming NAME and mise's own words, and so does a pin not installed,
+# with no link made: a host whose mise pins NAME never takes another NAME. mise's stderr goes to
+# $work/real-bin-path.err, never into a link, whose target is what mise prints on stdout. It fails,
+# naming both reasons, where mise pins no NAME and no NAME on PATH is the program itself.
 real_bin_path() {
   local dest=$1 name target said missing
   shift
@@ -84,6 +86,21 @@ real_bin_path() {
     ln -sfn "$target" "$dest/$name"
   done
   printf '%s\n' "$dest"
+}
+
+# legion_path STATE_DIR [PATH] prints the PATH a daemon whose `state_dir` is STATE_DIR starts
+# under: the launcher directory under it, `<state_dir>/bin`, and then PATH, the caller's own $PATH
+# where it names none. A tmux daemon's boot refuses a PATH that does not lead with that directory,
+# and so does `legion config check` (tmux.CheckLauncherFirst,
+# packages/daemon/internal/runtime/tmux/launcherpath.go): every pane's gh, git and jj are the
+# wrappers the daemon writes there, and an agent finds them on PATH. The directory need not exist
+# yet — the first boot of a deployment writes it — so this makes nothing.
+#
+# A `runtime.tmux.pane_env` PATH is held to the same rule, so a proof that writes one writes it
+# from here too. Every other entry is kept as it is, this run's real binaries among them
+# (real_bin_path), which stay ahead of the machine's own.
+legion_path() {
+  printf '%s\n' "$1/bin:${2-$PATH}"
 }
 
 # until_true SECONDS DESCRIPTION COMMAND... — all synchronization has a bounded named wait. It
@@ -297,6 +314,18 @@ start_kept() {
 # shellcheck source-path=SCRIPTDIR source=report-port.sh
 . "$root/scripts/e2e/lib/report-port.sh"
 
+# report_address LOG PATTERN prints the address a process that bound port 0 itself reported, as
+# HOST:PORT: the word right after the first match of the extended regular expression PATTERN in
+# LOG, which ends at the space before it (natsd: 'Listening for client connections on ', on a
+# loopback address natsd claimed for itself, so never 127.0.0.1 on Linux). It fails while LOG
+# holds no such line, so it is also the poll that waits for one.
+report_address() {
+  local _match
+  _match=$(grep -m1 -oE -- "$2[^ ]+:[0-9]+" "$1" 2>/dev/null) || return 1
+  _match=${_match%%$'\n'*}
+  printf '%s\n' "${_match##* }"
+}
+
 # port_answers PORT succeeds when something accepts a connection on 127.0.0.1:PORT.
 port_answers() {
   (exec 3<>"/dev/tcp/127.0.0.1/$1") 2>/dev/null
@@ -439,6 +468,19 @@ start_process() {
   printf -v "${name}_pid" '%s' "$!"
   set +m
   record_start "$!" || started_at[$!]=gone
+}
+
+# provision_fixture_buckets BIN URL [LOG] runs BIN, a build of envoy's fixturebuckets command, on
+# the run's own NATS server at URL, which then holds every bucket a listener copies: no listener
+# creates one, so a run provisions its server after it starts and before any listener
+# does. Its output goes to LOG, or its standard output nowhere without one, and a failure fails the
+# run naming URL, and LOG when there is one.
+provision_fixture_buckets() {
+  if [ -n "${3:-}" ]; then
+    "$1" -url "$2" >"$3" 2>&1 || fail "fixturebuckets could not provision $2 with the buckets a listener copies; see $3"
+  else
+    "$1" -url "$2" >/dev/null || fail "fixturebuckets could not provision $2 with the buckets a listener copies"
+  fi
 }
 
 # shellcheck source-path=SCRIPTDIR source-path=SCRIPTDIR/lib source=process-tree.sh

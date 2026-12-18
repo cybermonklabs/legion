@@ -617,11 +617,11 @@ func (r *configMapRolloutLive) seed(sessionDSN string) {
 	repo := burstableLiveRepository.String()
 	var assignments []record.Assignment
 	if err := store.Transact(r.ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		if err := records.PutIssue(ctx, tx, record.Issue{
+		if _, err := seedIssueAt(ctx, tx, records, record.Issue{
 			Key: key, Repo: repo, DefaultBranch: "master", GitHubRepo: repo, Tree: key, Project: cfg.Project,
 			Title: "the ConfigMap rollout proof's issue", Phase: phase.Implementing, Generation: 1, Status: "in_progress",
 			DispatchStatus: "in_progress", Rank: "U", LastDispatchSeq: 1, HandedOver: true,
-		}); err != nil {
+		}, phase.Implementing); err != nil {
 			return err
 		}
 		if err := experiment.DrawAndRecord(ctx, tx, records, key, cfg.ExperimentsDeclared(), config.ExperimentTree, experiment.CryptoSource, time.Now()); err != nil {

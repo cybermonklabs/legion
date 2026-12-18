@@ -6,11 +6,12 @@
 # but for the one container --project-access runs (below), no container runtime:
 # cmd/dev-oidc-issuer (the local stand-in for a cluster's ServiceAccount token issuer and for the
 # identity provider a person signs in at), cmd/cipherd on a memory secrets file,
-# internal/testnats/cmd/natsd (one throwaway NATS with JetStream), cmd/listener on that NATS, and
-# cmd/dispatch, the real Dispatch server, pointed at that broker and that listener. It is
-# dev-broker.sh's broker with the two things that script has no room for -- a real Dispatch and a
-# real Envoy listener -- so a session on it gets a broker access token, writes to Dispatch with it
-# and sends an Envoy message, all against the processes production runs.
+# internal/testnats/cmd/natsd (one throwaway NATS with JetStream, given the buckets a listener
+# copies by internal/testnats/cmd/fixturebuckets, since no listener creates one), cmd/listener on
+# that NATS, and cmd/dispatch, the real Dispatch server, pointed at that broker and that listener.
+# It is dev-broker.sh's broker with the two things that script has no room for -- a real Dispatch
+# and a real Envoy listener -- so a session on it gets a broker access token, writes to Dispatch
+# with it and sends an Envoy message, all against the processes production runs.
 #
 # It takes one input, the URL of a Postgres server it may create databases on: --database-url,
 # else LEGION_TEST_PG_DSN (a Legion pod has one), else DATABASE_URL. With none it refuses, naming
@@ -26,11 +27,13 @@
 # --binaries <dir> names a directory that already holds them, built elsewhere: a Legion pod sends
 # a Go build out to the builds farm rather than running it itself. Then it runs those in place of
 # its go build, and needs no go on PATH. It requires each of them in that directory, broker,
-# dev-oidc-issuer, dispatch, listener, agent-secrets, agent-secrets-helper, natsd and natsprobe,
-# and dev-airlock-stands as well under --project-access, each an executable file, and refuses
-# before it creates or starts anything -- no database, no port, no process -- when one is missing
-# or is not, naming each such file. It copies them into this run's own bin directory, where a
-# build would have put them, so everything after that step is the same either way.
+# dev-oidc-issuer, dispatch, listener, agent-secrets, agent-secrets-helper, natsd, natsprobe and
+# fixturebuckets, and dev-airlock-stands as well under --project-access, each an executable file,
+# and refuses before it creates or starts anything -- no database, no port, no process -- when one
+# is missing or is not, naming each such file. It copies them into this run's own bin directory,
+# where a build would have put them, so everything after that step is the same either way. They
+# must be built from this revision: natsd above all, which this script starts with -claim-for
+# (below), a flag a natsd built before it existed refuses at its start ("flag provided but not defined").
 #
 # With --project-access the broker asks this run's Dispatch whether a project is private and who
 # may see it, and the stack runs the airlock beside it: the broker's own proxy, and
@@ -45,16 +48,19 @@
 # "issuer listening url=", the broker's JSON "broker listening" addr, natsd's "Listening for
 # client connections on", the listener's JSON "envoy-listener listening" addr, and Dispatch's
 # "dispatch: listening" addr. So a URL this script prints can only ever name this run's own
-# process, never one left over from another. Two of the five are the exceptions to "bind, then
-# report", and both serve on a socket a keeper (scripts/e2e/lib/held-port.py keep) opened on a
-# port the kernel chose and holds for the whole run (as docs/site/media/broker/rig.sh does):
-# Dispatch, because the broker must name its machine-login page before it starts while Dispatch
-# must name the broker's URL before it starts, so Dispatch serves on a copy of its keeper's socket
-# (DISPATCH_LISTEN_FD); and the listener, because it must be told its own public origin before it
-# starts, the origin a DPoP proof's target URI is checked against (ENVOY_PUBLIC_URL), so it serves
-# on a copy of its keeper's socket (ENVOY_LISTEN_FD) and that port goes in that one variable,
-# which a restart (below) serves again. Each still reports its port in its own listening line, and
-# those lines are what this script reads.
+# process, never one left over from another. natsd's line also names the address it listens on: a
+# loopback address of its own, claimed for this script, on Linux, and 127.0.0.1 elsewhere ("The
+# bus", below), so no client of another stack on this machine reaches it. Two of the five are the
+# exceptions to "bind, then report", and both serve on a socket a keeper
+# (scripts/e2e/lib/held-port.py keep) opened on a port the kernel chose and holds for the whole run
+# (as docs/site/media/broker/rig.sh does): Dispatch, because the broker must name its
+# machine-login page before it starts while Dispatch must name the broker's URL before it starts,
+# so Dispatch serves on a copy of its keeper's socket (DISPATCH_LISTEN_FD); and the listener,
+# because it must be told its own public origin before it starts, the origin a DPoP proof's target
+# URI is checked against (ENVOY_PUBLIC_URL), so it serves on a copy of its keeper's socket
+# (ENVOY_LISTEN_FD) and that port goes in that one variable, which a restart (below) serves again.
+# Each still reports its port in its own listening line, and those lines are what this script
+# reads.
 #
 # Dispatch runs on its dev sign-in route (DISPATCH_DEV_SIGNIN=1), so a browser on this machine is
 # signed in as any person it names with no sign-in pool, and the broker's approval page signs a
@@ -110,14 +116,14 @@
 #
 # It then stays in the foreground until it is interrupted or any process it started stops, and
 # restarts two of them in place when it is asked, for a proof that a client keeps receiving across
-# a restart (scripts/e2e/nats-callout-sessions.sh): SIGUSR1 restarts natsd on the client port it
-# served, its monitor port with --callout, the same JetStream store and the same callout keys;
-# SIGUSR2 restarts the listener on its keeper's socket, so on the same port. Each stops the old
-# process by its pid, keeps its log as <name>.log.<n>, and prints "dev-stack: natsd restarted (pid
-# <old> -> <new>) <url>" or "dev-stack: listener restarted (pid <old> -> <new>) <url>" once the new
-# one serves; a process that comes back on another port stops the whole stack, naming both ports,
-# since every client of the stack was told the old one. The banner exports DEV_STACK_PID, this
-# script's pid, which those signals go to.
+# a restart (scripts/e2e/nats-callout-sessions.sh): SIGUSR1 restarts natsd on the address and
+# client port it served, its monitor port with --callout, the same JetStream store and the same
+# callout keys; SIGUSR2 restarts the listener on its keeper's socket, so on the same port. Each
+# stops the old process by its pid, keeps its log as <name>.log.<n>, and prints "dev-stack: natsd
+# restarted (pid <old> -> <new>) <url>" or "dev-stack: listener restarted (pid <old> -> <new>)
+# <url>" once the new one serves; a process that comes back on another address or port stops the
+# whole stack, naming both, since every client of the stack was told the old one. The banner
+# exports DEV_STACK_PID, this script's pid, which those signals go to.
 #
 # One trap stops every process by the pid this script started it as, drops the two databases it
 # created and nothing else, and leaves the logs; it runs on a normal exit, on Ctrl-C, on SIGTERM
@@ -156,7 +162,7 @@ set -euo pipefail
 # VERSION, where MAJOR.MINOR is older than 5.1. The wait at the end (`wait -n -p`, which names the
 # process that stopped) is bash 5.1's: an older bash refuses -p there, and the loop around it never
 # sees a process stop and spins at once forever. So the first command hands it this bash's own
-# version, before anything is created or started; scripts/dev-stack.test.sh runs it with others.
+# version, before anything is created or started.
 refuse_old_bash() {
   if (($1 < 5 || ($1 == 5 && $2 < 1))); then
     echo "dev-stack: needs bash 5.1 or newer (for wait -n -p), and this is bash $3" >&2
@@ -178,8 +184,7 @@ HELD_PORT="$REPO_ROOT/scripts/e2e/lib/held-port.py"
 . "$SCRIPT_DIR/lib/exec-env.sh"
 
 # The stop's grace and a readiness request's bound when the caller sets neither
-# DEV_STACK_STOP_GRACE_SECONDS nor DEV_STACK_READINESS_REQUEST_SECONDS (usage, below). Each is a
-# line of its own: scripts/dev-stack.test.sh reads both here rather than copying the numbers.
+# DEV_STACK_STOP_GRACE_SECONDS nor DEV_STACK_READINESS_REQUEST_SECONDS (usage, below).
 DEFAULT_STOP_GRACE_SECONDS=10
 DEFAULT_READINESS_REQUEST_SECONDS=5
 
@@ -197,9 +202,11 @@ variable to the option for a URL that holds a password: a process's arguments ar
 list for any user of the machine to read, and its environment is not.
 
 With --binaries, run the prebuilt broker, dev-oidc-issuer, dispatch, listener, agent-secrets,
-agent-secrets-helper, natsd and natsprobe in <dir> in place of building them, and
+agent-secrets-helper, natsd, natsprobe and fixturebuckets in <dir> in place of building them, and
 dev-airlock-stands too under --project-access; a directory short of any of them, or holding one
 that is not an executable file, is refused, naming each, before anything is created or started.
+Build them from this revision: a natsd built before -claim-for existed refuses it, and this run
+passes it at the first start, then -a and -p at each restart.
 
 With --callout, run the hub behind the NATS auth service in two brokers, and the listener and
 Dispatch with NATS service tokens rather than no credential.
@@ -330,7 +337,7 @@ fi
 # created: a value bash arithmetic cannot read would end the stop between the kills and the drops,
 # and one with a leading zero it reads as octal. A variable that is set is checked even when
 # empty, which would otherwise read as unset. The stop reads its grace where it runs
-# (stop_bounded), so scripts/dev-stack.test.sh can run it alone. ---
+# (stop_bounded). ---
 for bound in DEV_STACK_STOP_GRACE_SECONDS DEV_STACK_READINESS_REQUEST_SECONDS; do
   if [[ -v $bound ]] && ! [[ ${!bound} =~ ^[1-9][0-9]{0,3}$ ]]; then
     echo "dev-stack: $bound must be a whole number of seconds from 1 to 9999, not '${!bound}'" >&2
@@ -367,7 +374,8 @@ POSTGRES_QUERY="${BASH_REMATCH[3]:-}"
 # the airlock's stands. ---
 STACK_ENTRIES=(broker=./cmd/cipherd dev-oidc-issuer=./cmd/dev-oidc-issuer dispatch=./cmd/dispatch
   listener=./cmd/listener agent-secrets=./cmd/cipher agent-secrets-helper=./cmd/cipher-helper
-  natsd=./internal/testnats/cmd/natsd natsprobe=./cmd/natsprobe)
+  natsd=./internal/testnats/cmd/natsd natsprobe=./cmd/natsprobe
+  fixturebuckets=./internal/testnats/cmd/fixturebuckets)
 if [ "$PROJECT_ACCESS" = true ]; then
   STACK_ENTRIES+=(dev-airlock-stands=./cmd/dev-proxy-stands)
 fi
@@ -430,6 +438,8 @@ mkdir -p "$BIN_DIR" "$LOG_DIR" "$WORK_DIR/keys" "$WORK_DIR/dispatch-home"
 ISSUER_LOG="$LOG_DIR/dev-oidc-issuer.log"
 BROKER_LOG="$LOG_DIR/broker.log"
 NATS_LOG="$LOG_DIR/natsd.log"
+NATS_BUCKETS_LOG="$LOG_DIR/natsd-buckets.log"
+FIXTUREBUCKETS_LOG="$LOG_DIR/fixturebuckets.log"
 LISTENER_LOG="$LOG_DIR/listener.log"
 DISPATCH_LOG="$LOG_DIR/dispatch.log"
 KEEPER_LOG="$LOG_DIR/dispatch-port-keeper.log"
@@ -814,9 +824,9 @@ answered_at() { curl -sf --max-time "$READINESS_REQUEST_SECONDS" "$1" >/dev/null
 
 issuer_url_in() { grep -o 'issuer listening url=[^ ]*' "$1" | head -n1 | cut -d= -f2-; }
 broker_addr_in() { jq -Rnr '[inputs | fromjson? | select(.message == "broker listening") | .addr][0] // empty' "$1"; }
-nats_port_in() {
+nats_address_in() {
   grep -q 'Server is ready' "$1" || return 1
-  sed -n 's/.*Listening for client connections on 127\.0\.0\.1:\([0-9][0-9]*\)$/\1/p' "$1" | head -n1
+  sed -n 's/.*Listening for client connections on \([^ ]*:[0-9][0-9]*\)$/\1/p' "$1" | head -n1
 }
 listener_addr_in() { jq -Rnr '[inputs | fromjson? | select(.msg == "envoy-listener listening") | .addr][0] // empty' "$1"; }
 dispatch_addr_in() { sed -n 's/.*msg="dispatch: listening" addr=\([^ ]*\).*/\1/p' "$1" | head -n1; }
@@ -874,30 +884,68 @@ echo "dev-stack: dev-oidc-issuer $ISSUER_URL" >&2
 # nats-server's own "choose a port". With --callout it runs behind the auth callout, whose seeds
 # it makes before it serves, so it starts before the brokers that read them.
 #
+# natsd listens on a loopback address of its own (127.0.0.1 off Linux), so no client of another
+# stack on this machine reaches it, and every URL here is built from the address it reports. The
+# first start claims that address for this script (-claim-for $$), so the claim outlasts a restart
+# and no other stack's natsd takes the address while this one is down. Nothing removes the claim's
+# file: it names this script's process, so once this script has exited the address is free, and
+# the next claim on this machine sweeps the file (internal/testport's Claim).
+#
 # start_natsd PORT MONITOR starts it on the client port PORT and, with --callout, the monitor port
 # MONITOR in place of callout_natsd_args's -1: -1 both at the start, and at a restart the ports it
-# reported then, since every client of the stack was told them. The store and the callout seeds
-# are the same at every start, and natsd keeps the seeds it finds (internal/testnats/cmd/natsd), so
-# the brokers' auth service still answers a restarted server. It sets NATS_PID, and NATS_PORT to
-# the client port the server itself reported; callout_after_natsd, after it, waits for the monitor
-# port. ---
+# reported then, on the address it reported then (NATS_HOST, -a), since every client of the stack
+# was told them. The store and the callout seeds are the same at every start, and natsd keeps the
+# seeds it finds (internal/testnats/cmd/natsd), so the brokers' auth service still answers a
+# restarted server. It sets NATS_PID, and NATS_HOST and NATS_PORT to the client address the server
+# itself reported; callout_after_natsd, after it, waits for the monitor port. ---
+NATS_HOST=""
 start_natsd() {
-  local natsd_args=("${callout_natsd_args[@]}") at
+  local natsd_args=("${callout_natsd_args[@]}") at address_args=(-claim-for "$$")
   for at in "${!natsd_args[@]}"; do
     [ "${natsd_args[$at]}" != -m ] || natsd_args[at + 1]=$2
   done
+  [ -z "$NATS_HOST" ] || address_args=(-a "$NATS_HOST")
   : >"$NATS_LOG"
-  env -i PATH="$PATH" "$BIN_DIR/natsd" -p "$1" -store_dir "$WORK_DIR/nats-store" "${natsd_args[@]}" \
-    >"$NATS_LOG" 2>&1 &
+  env -i PATH="$PATH" "$BIN_DIR/natsd" "${address_args[@]}" -p "$1" -store_dir "$WORK_DIR/nats-store" \
+    "${natsd_args[@]}" >"$NATS_LOG" 2>&1 &
   NATS_PID=$!
-  await natsd "$NATS_PID" "$NATS_LOG" "$NATS_LOG" 'its client port' nats_port_in
-  NATS_PORT="$awaited"
+  await natsd "$NATS_PID" "$NATS_LOG" "$NATS_LOG" 'its client address' nats_address_in
+  NATS_HOST="${awaited%:*}"
+  NATS_PORT="${awaited##*:}"
+}
+# provision_buckets URL gives the natsd at URL every bucket a listener copies, which no listener
+# creates (fixturebuckets), or stops the run naming fixturebuckets' log.
+provision_buckets() {
+  if ! env -i PATH="$PATH" "$BIN_DIR/fixturebuckets" -url "$1" >"$FIXTUREBUCKETS_LOG" 2>&1; then
+    echo "dev-stack: fixturebuckets could not provision $1; see $FIXTUREBUCKETS_LOG" >&2
+    exit 1
+  fi
 }
 echo "dev-stack: starting natsd..." >&2
+# natsd's store holds those buckets before the listener starts. With --callout natsd admits no
+# client but the auth service's own user, and the brokers that run that service start after natsd,
+# so fixturebuckets, which presents no credential, would wait out the authorization timeout and be
+# refused. So with --callout the buckets are made first, by a natsd on the same store without the
+# callout (its log natsd-buckets.log), stopped before the one behind the callout starts and reads
+# them back from the store: both servers place every client in the global account, $G
+# (testnats.CalloutConfig), whose streams the store keeps. Without --callout fixturebuckets
+# provisions the run's one natsd once it serves.
+if [ "$CALLOUT" = true ]; then
+  : >"$NATS_BUCKETS_LOG"
+  env -i PATH="$PATH" "$BIN_DIR/natsd" -claim-for "$$" -p -1 -store_dir "$WORK_DIR/nats-store" >"$NATS_BUCKETS_LOG" 2>&1 &
+  NATS_PID=$!
+  await natsd "$NATS_PID" "$NATS_BUCKETS_LOG" "$NATS_BUCKETS_LOG" 'its client address' nats_address_in
+  NATS_HOST="${awaited%:*}"
+  provision_buckets "nats://$awaited"
+  stop_bounded natsd "$NATS_PID"
+fi
 start_natsd -1 -1
-NATS_URL="nats://127.0.0.1:$NATS_PORT"
+NATS_URL="nats://$NATS_HOST:$NATS_PORT"
 echo "dev-stack: natsd $NATS_URL" >&2
 callout_after_natsd
+if [ "$CALLOUT" != true ]; then
+  provision_buckets "$NATS_URL"
+fi
 
 # --- The broker, on a memory store holding one agent-tier secret its owner's sessions get
 # without asking, one human-tier secret its owner approves — both owned by the person the issuer
@@ -1032,9 +1080,9 @@ fi
 # start_listener starts it on the keeper's socket and sets LISTENER_PID, and LISTENER_ADDRESS to
 # the address it reported, once its /readyz answers 200: the listener answers that only once its
 # /v1 gate is open and its bus answers (readyzHandler, cmd/listener/starting_gate.go). /healthz is
-# no such word: it answers 200 "starting" from the listener's first answer, while the gate still
-# answers every /v1 request 503 "service starting". So the first start and each restart report a
-# listener whose /v1 serves a send. ---
+# no such word: it answers 200 "starting" from the listener's first answer (its server holds the
+# copied buckets, so no 503 "waiting"), while the gate still answers every /v1 request 503 "service
+# starting". So the first start and each restart report a listener whose /v1 serves a send. ---
 echo "dev-stack: holding a port for the listener..." >&2
 python3 "$HELD_PORT" keep --host 127.0.0.1 --port-file "$LISTENER_KEEPER_PORT_FILE" \
   --socket "$LISTENER_KEEPER_SOCKET" >"$LISTENER_KEEPER_LOG" 2>&1 &
@@ -1420,18 +1468,18 @@ stop_process() {
 natsd_restarts=0
 restart_natsd() {
   # The monitor port is callout_monitor_url's (callout_after_natsd), and none without --callout.
-  local old="$NATS_PID" port="$NATS_PORT" monitor="${callout_monitor_url:-}" came_back
+  local old="$NATS_PID" host="$NATS_HOST" port="$NATS_PORT" monitor="${callout_monitor_url:-}" came_back
   monitor="${monitor##*:}"
   natsd_restarts=$((natsd_restarts + 1))
-  echo "dev-stack: restarting natsd (pid $old) on port $port..." >&2
+  echo "dev-stack: restarting natsd (pid $old) on $host:$port..." >&2
   stop_process "$old"
   mv "$NATS_LOG" "$NATS_LOG.$natsd_restarts"
   start_natsd "$port" "$monitor"
   callout_after_natsd
   came_back="${callout_monitor_url:-}"
   came_back="${came_back##*:}"
-  if [ "$NATS_PORT" != "$port" ] || [ "$came_back" != "$monitor" ]; then
-    echo "dev-stack: natsd came back on port $NATS_PORT (monitor ${came_back:-none}), not port $port (monitor ${monitor:-none}) it served before the restart; stopping" >&2
+  if [ "$NATS_HOST" != "$host" ] || [ "$NATS_PORT" != "$port" ] || [ "$came_back" != "$monitor" ]; then
+    echo "dev-stack: natsd came back on $NATS_HOST:$NATS_PORT (monitor ${came_back:-none}), not $host:$port (monitor ${monitor:-none}) it served before the restart; stopping" >&2
     return 1
   fi
   echo "dev-stack: natsd restarted (pid $old -> $NATS_PID) $NATS_URL" >&2

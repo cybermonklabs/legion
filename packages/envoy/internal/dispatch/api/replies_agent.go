@@ -368,8 +368,8 @@ func (s *server) readMyAgentRows(
 			return nil, 0, fmt.Errorf("decode my agent reply author: %w", err)
 		}
 		row.Ref = "/agents/" + session + "/live"
-		row.Subject = refs.FirstLine(subject, s.deps.Origins)
-		row.Reply.FirstLine = refs.FirstLine(body, s.deps.Origins)
+		row.Subject, row.SubjectPiece = refs.FirstLine(subject, s.deps.Origins)
+		row.Reply.FirstLine, _ = refs.FirstLine(body, s.deps.Origins)
 		row.Unread = row.UnreadCount > 0
 		row.Session = &model.MyReplySession{ID: session}
 		read = append(read, row)

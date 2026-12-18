@@ -9,14 +9,11 @@ body: |-
     agent in a session of its own; a claim of an issue that left the workflow, which no start has run
     against, is retired at its start. Every daemon on one database moves to this release together: the
     release before refuses a queued `supervise` row that carries the key `agent` or `releaseResume`, and
-    a rollback first runs `20261203182606_release_suspends_claims`, then
-    `20261203182604_pod_resume_claim`, then `20261203131223_step_suspension_and_delivery_agent`,
-    which takes `releaseResume` off each such row and drops `claims.step_suspended` and
-    `pending_task_deliveries.agent`. It then runs `20261207001429_production_check_of_each_merge`,
-    `20261205212853_claim_launch_failure_times`, release
-    holds, claim start, cap prompt and the older releases' ways back in the guide's order;
-    `20261203110224_claim_session_agent`, which takes `agent` off each such row, follows those newer
-    releases. Newest means the newest to reach main, not the largest migration stamp.
+    a rollback runs each migration's header way back in the order printed by the command in
+    `docs/kubernetes.md`, "The ways back a rollback runs", with every daemon on the database stopped.
+    The way back of `20261203131223_step_suspension_and_delivery_agent` takes `releaseResume` off
+    queued starts and drops `claims.step_suspended` and `pending_task_deliveries.agent`;
+    `20261203110224_claim_session_agent` takes `agent` off queued starts.
 time: 2026-12-03T03:21:39Z
 custom:
     Issue: INFRA-4377

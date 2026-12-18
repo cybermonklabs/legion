@@ -905,7 +905,13 @@ func openSession(ctx context.Context, opts secretstore.WriterOptions, stderr io.
 	return s, nil
 }
 
-// openSecretBackend opens the writer of the store settings.Store names, from the store registry
+// openSecretBackend opens the writer of the store the broker's settings name (openStoreWriter).
+// Nothing in this program replaces it: onepassword_rig_test.go does, wrapping the 1Password writer
+// so its rig counts and refuses the forms' value reads, which on that store answer the item a
+// read of its tags just kept and so make no call the rig's client sees.
+var openSecretBackend = openStoreWriter
+
+// openStoreWriter opens the writer of the store settings.Store names, from the store registry
 // (backends.Lookup), AWS Secrets Manager where the settings name none (secretstore.DefaultName): a
 // broker that predates `store` names none. Each store's OpenWriter checks the settings before any
 // call of its store, and signs in from the environment, not a flag; every child it starts runs
@@ -913,7 +919,7 @@ func openSession(ctx context.Context, opts secretstore.WriterOptions, stderr io.
 // and so is a development store (Backend.Development, the memory store) named by a broker not on
 // this machine: such a store is a local stack's, and its settings would have this command write a
 // file a remote broker chose.
-func openSecretBackend(ctx context.Context, opts secretstore.WriterOptions, base cipheraddr.Address, settings Settings) (secretstore.Writer, error) {
+func openStoreWriter(ctx context.Context, opts secretstore.WriterOptions, base cipheraddr.Address, settings Settings) (secretstore.Writer, error) {
 	backend, err := backends.Lookup(cmp.Or(settings.Store, secretstore.DefaultName))
 	if err != nil {
 		return nil, fmt.Errorf("the broker's settings name an unknown secret store %s", settings.words(strconv.Quote(settings.Store)))
@@ -1202,6 +1208,8 @@ type secretView struct {
 	// Versions maps each version id to its AWS staging labels, or each GCP version number to its
 	// one-element state (ENABLED, DISABLED, DESTROYED). Only show answers it.
 	Versions map[string][]string `json:"versions,omitempty"`
+	// Duplicates names every active source sharing this name; the broker serves none.
+	Duplicates []string `json:"duplicates,omitempty"`
 }
 
 // withTags is v with the fields a secret's tags (AWS tags, or Secret Manager annotations) give.
@@ -1228,7 +1236,7 @@ func viewOf(l secretstore.Listing, prefix string) secretView {
 		Name: policy.DisplayName(prefix, l.ID), SecretName: l.ID, HasValue: l.HasCurrentValue,
 		Created: timeOrNil(l.Created), LastChanged: timeOrNil(l.LastChanged),
 		Deleted: timeOrNil(l.Deleted), EarliestPurge: timeOrNil(l.EarliestPurge), PurgeWindow: l.PurgeWindow,
-		Versions: l.Versions,
+		Versions: l.Versions, Duplicates: l.Duplicates,
 	}.withTags(l.Tags)
 }
 
@@ -1308,6 +1316,11 @@ func cmdSecretList(opts secretstore.WriterOptions, args []string, stdout, stderr
 	// secret for a script. The source names the one store every row was read from, since a
 	// machine can hold another secrets CLI listing other secrets under the same names.
 	fmt.Fprintf(stderr, "Every row is a secret in %s.\n", s.storeName())
+	for _, v := range views {
+		if len(v.Duplicates) > 0 {
+			fmt.Fprintf(stderr, "%s: name-duplicated (%s); the broker serves none of these items.\n", v.Name, strings.Join(v.Duplicates, ", "))
+		}
+	}
 	// The legend names the store's own recovery window, so it is printed only for a row that has
 	// one (EarliestPurge, which a store sets beside the words for its window: AWS alone today, since
 	// GCP's expire_time is the exact purge moment, with no separate recovery window to explain).
@@ -1362,6 +1375,9 @@ func cmdSecretShow(opts secretstore.WriterOptions, args []string, stdout, stderr
 		view.Name, view.Store, view.SecretName, orDash(view.Owner), orDash(view.Tier), orDash(view.Type), orDash(view.GitHubOwners), orDash(view.Requesters), orDash(view.Scopes), orDash(view.Admin), orDashPtr(view.Project), orDashPtr(view.ProjectChannels), rollbackGuard, orDash(view.MaxGrant), orDash(view.DefaultGrant), formatTime(view.Created), formatTime(view.LastChanged))
 	fmt.Fprintf(stdout, "judge: %s\nguidance: %s\ndecides: %s\n", orDash(view.Judge), orDash(view.Guidance), whoDecides(view, s.settings))
 	fmt.Fprintf(stdout, "proxy: %s\nproxy_narrowed: %s\nkinds_rollback_guard: %s\n", orDash(view.Proxy), orDash(view.ProxyNarrowed), kindsGuard)
+	if len(view.Duplicates) > 0 {
+		fmt.Fprintf(stdout, "refused: name-duplicated\nduplicates: %s\n", strings.Join(view.Duplicates, ", "))
+	}
 	switch {
 	case view.EarliestPurge != nil:
 		fmt.Fprintf(stdout, "deleted: %s\nearliest_purge: %s (the deletion plus %s: restorable at least until then; the window the delete chose may be longer)\n",
@@ -1551,6 +1567,15 @@ func cmdSecretSet(opts secretstore.WriterOptions, args []string, stdout, stderr 
 		return secretFailIn(stderr, form, s, err)
 	}
 	if err := s.backend.Set(s.ctx, s.id(slug), value); err != nil {
+		if secretstore.Landed(err) {
+			// The new value was written, and the store then found another write between this
+			// write's read and the write, which it may have undone (secretstore.TagsLanded;
+			// 1Password through op): the broker is asked to reread the value that stands, and the
+			// form exits 1.
+			fmt.Fprintf(stderr, "agent-secrets %s: the new value of %s stands in %s, but %v\n", form, name, s.storeName(), s.refusedAs(err))
+			rereadValue(s, stdout, stderr, form, name, secretType)
+			return 1
+		}
 		return failWrite(s, stdout, stderr, form, name, err, true)
 	}
 	fmt.Fprintf(stdout, "set a new value of %s in %s\n", name, s.storeName())

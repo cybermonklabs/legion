@@ -498,18 +498,10 @@ const edgesProbeDocuments = 100
 // true, which runs no probe.
 const edgesWholeDocumentRead = "whole document"
 
-// edgesProbeCarryingReads is the list "The in reads that carry heldByABlock's probe" of the plan of
-// the graph read's one-hop change: refs.Edges' in read of a node of every kind nodeRegistry
-// resolves, whose first arm carries the probe for every kind, and the whole-document read, which
-// carries none. The kinds case compares it with nodeKinds first, so a kind a later build resolves
-// fails it until it is listed here, and the fixture writes a node of each. The store's own kinds
-// (graphstore.KindPerson and its three siblings) are read as an issue is, by the node's address,
-// and so are the kinds of the store cybermonklabs/legion#4193 registers: an interaction, a lens, a
-// finding of a lens (lens_block), a kind of the lens catalogue, a risk and a constraint.
 var edgesProbeCarryingReads = []string{
 	"artifact", "ask", "ask_block", "block", "comment", "comment_block", "component",
 	graphstore.KindConstraint, graphstore.KindInteraction, "issue", graphstore.KindLens, graphstore.KindLensBlock,
-	graphstore.KindLensKind, "message", "message_block", "page", "person", graphstore.KindRisk, "role", "session",
+	graphstore.KindLensKind, "message", "message_block", "page", "person", ResultNodeKind, graphstore.KindRisk, "role", "session",
 	edgesWholeDocumentRead,
 }
 
@@ -1244,8 +1236,14 @@ func planScans(t *testing.T, plan json.RawMessage) string {
 }
 
 // requireBlockRefsTargetIndex holds block_refs' indexes to the index case: block_refs_to_source is
-// the B-tree on (to_kind, to_id, ((artifact_id)::text)), and no other index of block_refs starts
-// with to_kind, so block_refs keeps one index of targets.
+// the B-tree on (to_kind, to_id, ((artifact_id)::text)), block_refs' one index of targets, which the
+// edge read and every equality read of block_refs by its target read. The one other index of
+// block_refs that starts with to_kind it admits is block_refs_to_block_range, by its name and its
+// exact definition, the B-tree on (to_kind, to_id COLLATE "C") partial on the block kinds of
+// to_kind: the range index of the closure's in statement (linksInQuery, migration 20261215080458),
+// which reads the links into the blocks of each of the issue's own documents and items by a range
+// of their node ids in "C", and which an equality in the database's collation cannot read. Any
+// other index of block_refs that starts with to_kind is refused.
 func requireBlockRefsTargetIndex(t *testing.T, q store.Queryer) {
 	t.Helper()
 	rows, err := q.Query(context.Background(), `
@@ -1264,10 +1262,17 @@ func requireBlockRefsTargetIndex(t *testing.T, q store.Queryer) {
 	found := false
 	for _, index := range definitions {
 		name, definition := index[0], index[1]
-		if name == "block_refs_to_source" {
+		switch name {
+		case "block_refs_to_source":
 			found = true
 			if !strings.HasSuffix(definition, ".block_refs USING btree (to_kind, to_id, ((artifact_id)::text))") {
 				t.Errorf("block_refs_to_source is %q; want the B-tree on (to_kind, to_id, ((artifact_id)::text))", definition)
+			}
+			continue
+		case "block_refs_to_block_range":
+			if !strings.HasSuffix(definition, `.block_refs USING btree (to_kind, to_id COLLATE "C") WHERE `+
+				`(to_kind = ANY (ARRAY['block'::text, 'comment_block'::text, 'message_block'::text, 'ask_block'::text]))`) {
+				t.Errorf("block_refs_to_block_range is %q; want the B-tree on (to_kind, to_id COLLATE \"C\") where to_kind is a block kind", definition)
 			}
 			continue
 		}
@@ -1989,7 +1994,7 @@ func (w *edgesFixtureWriter) kindsComponent() Target {
 // block of n in the same two ways. Each read is the Query GET /api/v1/references?to=<n> sends with
 // no ?kind= (api.parseReferencesQuery), a session's, which no reference names, with no filter, and
 // the whole-document read as refs.ReferencedBy sends it. Each is held to main's statement for that
-// Query: mainEdgesInIssue with n's kind bound as $1 for the thirteen kinds with no arm over
+// Query: mainEdgesInIssue with n's kind bound as $1 for kinds with no arm over
 // blocks, and the held text of its read for a document, an ask, a comment, a message and the whole
 // document. Main lists E's mentions and those of D's block, and hides D's own behind its block's,
 // which a probe of D's block links found; the whole-document read lists D and E by their own
@@ -2015,7 +2020,8 @@ func (w *edgesFixtureWriter) kindsMembers(t *testing.T) []edgesRead {
 		case "component":
 			node = w.kindsComponent()
 		case graphstore.KindSession, graphstore.KindPerson, graphstore.KindRole, graphstore.KindPage,
-			graphstore.KindConstraint, graphstore.KindInteraction, graphstore.KindLens, graphstore.KindLensKind, graphstore.KindRisk:
+			graphstore.KindConstraint, graphstore.KindInteraction, graphstore.KindLens, graphstore.KindLensKind,
+			ResultNodeKind, graphstore.KindRisk:
 			node = Target{Kind: name, ID: name + "-kinds"}
 		case graphstore.KindLensBlock:
 			// A finding is addressed by its lens and its block id (graphstore.ParseFindingID).
@@ -2072,4 +2078,43 @@ func (w *edgesFixtureWriter) kindsMembers(t *testing.T) []edgesRead {
 		members = append(members, member)
 	}
 	return members
+}
+
+func TestEdgesKeepTheirExcerptSourcesOffTheWire(t *testing.T) {
+	t.Parallel()
+	edge := Edge{GraphEdge: model.GraphEdge{Kind: "mentions", Direction: "in",
+		Node: model.GraphNode{Kind: "artifact", ID: "origin"}}}
+	head := model.GraphExcerpt{Text: "The document name"}
+	edge.ReplaceExcerpt(&head, ExcerptSource{Head: head.Text})
+	if edge.Excerpt != &head || edge.Source().Head != head.Text {
+		t.Fatalf("the edge lost its head or source: %+v, %+v", edge.GraphEdge, edge.Source())
+	}
+	held := edge
+	stored := model.GraphExcerpt{BlockID: "task", Text: "- [ ] <!-- -->"}
+	edge.ReplaceExcerpt(&stored, ExcerptSource{})
+	if edge.Excerpt != &stored || edge.Source() != (ExcerptSource{}) {
+		t.Fatalf("replacing the excerpt retained its head's proof: %+v, %+v", edge.GraphEdge, edge.Source())
+	}
+	if held.Excerpt != &head || held.Source().Head != head.Text {
+		t.Fatalf("replacing one edge changed a copy's excerpt or proof: %+v, %+v", held.GraphEdge, held.Source())
+	}
+	written := held
+	other := model.GraphExcerpt{Text: "Another head"}
+	written.Excerpt = &other
+	if written.Source() != (ExcerptSource{}) {
+		t.Fatalf("an excerpt written without ReplaceExcerpt kept the earlier excerpt's proof: %+v", written.Source())
+	}
+	for _, read := range []Edge{held, edge} {
+		got, err := json.Marshal(read)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want, err := json.Marshal(read.GraphEdge)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(got) != string(want) {
+			t.Fatalf("the edge's source changed its JSON:\n%s\nwant model.GraphEdge's JSON:\n%s", got, want)
+		}
+	}
 }
