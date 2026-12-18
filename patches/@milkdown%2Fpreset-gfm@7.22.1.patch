@@ -2,19 +2,23 @@ diff --git a/lib/index.js b/lib/index.js
 index ab0e21c0f2408c7790ba08fc9696dcda1ccd42ce..9922b11f3b76e663d38a3abfac82b12d17b59731 100644
 --- a/lib/index.js
 +++ b/lib/index.js
-@@ -90,9 +90,9 @@ var originalSchema = tableNodes({
+@@ -90,9 +90,12 @@ var originalSchema = tableNodes({
  	cellContent: "paragraph",
  	cellAttributes: { alignment: {
- 		default: "left",
+-		default: "left",
 -		getFromDOM: (dom) => dom.style.textAlign || "left",
-+		getFromDOM: (dom) => dom.dataset.proofTextAlign || dom.style.textAlign || "left",
++		default: "none",
++		getFromDOM: (dom) => {
++			const value = dom.dataset.proofTextAlign || dom.style.textAlign;
++			return value === "left" || value === "center" || value === "right" ? value : "none";
++		},
  		setDOMAttr: (value, attrs) => {
 -			attrs.style = `text-align: ${value || "left"}`;
-+			attrs["data-proof-text-align"] = value || "left";
++			if (value) attrs["data-proof-text-align"] = value;
  		}
  	} }
  });
-@@ -565,7 +565,10 @@ var tablePasteRule = $pasteRule((ctx) => ({ run: (slice, _view, isPlainText) =>
+@@ -565,7 +568,10 @@ var tablePasteRule = $pasteRule((ctx) => ({ run: (slice, _view, isPlainText) =>
  	if (isPlainText) return slice;
  	function fixTable(node) {
  		const rowsCount = node.childCount;

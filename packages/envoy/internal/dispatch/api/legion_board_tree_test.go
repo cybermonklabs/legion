@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/legion/metrics"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 // TestAnIssueThatLeftTheDaemonsStateStaysTheTopOfItsTree is the reviewer's probe of
@@ -482,7 +483,7 @@ func TestAFailedLegionReadLeavesTheDeliveryFeedRunning(t *testing.T) {
 	board, timeline := newFakeLiveConn(), newFakeLiveConn()
 	rig.hub.Subscribe(board, subscribeFrame("board", legionView("INFRA")))
 	rig.hub.Subscribe(timeline, subscribeFrame("timeline", presetView(deliveryLiveTimeline, 7, "")))
-	t.Cleanup(func() {
+	testcleanup.Add(t, func() {
 		rig.hub.Close(board)
 		rig.hub.Close(timeline)
 	})

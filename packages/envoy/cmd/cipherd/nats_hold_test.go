@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus/signedrecord"
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest/podclient"
 	"github.com/sjawhar/envoy/internal/cipher/config"
+	identityboot "github.com/sjawhar/envoy/internal/cipher/identity/boot"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -72,7 +73,7 @@ func TestTheStartRefusesTheHoldReadWithoutItsOperator(t *testing.T) {
 	)
 	key := []ed25519.PublicKey{make(ed25519.PublicKey, ed25519.PublicKeySize)}
 	parse := func(raw string) []config.NATSService {
-		services, err := config.ParseNATSServices(raw)
+		services, err := config.ParseNATSServices(raw, identityboot.Settings{})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -198,21 +199,20 @@ func TestTheBrokerStartsWithNoVerifiedRow(t *testing.T) {
 		conn.Close()
 		t.Fatal("a listener entry connected while the broker holds no hold row that verifies; want it refused hold_unknown")
 	}
-	holdUnknown := func() float64 {
+	// The broker counts a refusal only after it has sent it (natscallout's answer), so the count
+	// can trail the refused connect.
+	testwait.Until(t, "broker_nats_callout_decisions_total to count the listener's hold_unknown refusal", func() (float64, bool) {
 		var n float64
 		for labels, value := range scrapeMetric(t, broker.MetricsAddr(t), "broker_nats_callout_decisions_total") {
 			if strings.Contains(labels, `reason="hold_unknown"`) {
 				n += value
 			}
 		}
-		return n
-	}
-	if n := holdUnknown(); n < 1 {
-		t.Fatalf("broker_nats_callout_decisions_total counts %v hold_unknown refusals after the listener's, want at least 1", n)
-	}
+		return n, n >= 1
+	})
 
 	t.Log("--- the secrets broker serves a pod its grant meanwhile")
-	pods := podclient.Pods{T: t, Base: base, Token: podclient.IssuerTokens(t, issuer, signer, podAudience)}
+	pods := testPods(t, base, podclient.IssuerTokens(t, issuer, signer, podAudience))
 	pod := pods.Enroll(pods.LogIn(service, loginAccount), "pod-a", podAccount)
 	reply := pods.Ask(pod, secretName)
 	if reply.State != "granted" || reply.GrantID == nil {
@@ -235,18 +235,21 @@ func TestTheBrokerStartsWithNoVerifiedRow(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	request, err := http.NewRequest(http.MethodPost, base+"/v1/nats-hold/restore", bytes.NewReader(body))
+	request, err := http.NewRequestWithContext(testwait.Context(t), http.MethodPost, base+"/v1/nats-hold/restore", bytes.NewReader(body))
 	if err != nil {
 		t.Fatal(err)
 	}
 	request.Header.Set("Authorization", "Bearer "+natsToken(operatorAccount))
 	request.Header.Set("Content-Type", "application/json")
-	response, err := http.DefaultClient.Do(request)
+	response, err := brokerHTTP.Do(request)
 	if err != nil {
 		t.Fatal(err)
 	}
-	answer, _ := io.ReadAll(response.Body)
-	response.Body.Close()
+	defer response.Body.Close()
+	answer, err := io.ReadAll(response.Body)
+	if err != nil {
+		t.Fatalf("read POST /v1/nats-hold/restore: %v", err)
+	}
 	if response.StatusCode != http.StatusOK {
 		t.Fatalf("POST /v1/nats-hold/restore = %d %s, want 200", response.StatusCode, answer)
 	}

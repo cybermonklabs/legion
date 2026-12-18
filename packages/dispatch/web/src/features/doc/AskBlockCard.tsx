@@ -1,4 +1,4 @@
-import { type ReactNode, useLayoutEffect } from "react";
+import { memo, type ReactNode, useLayoutEffect } from "react";
 import { createPortal } from "react-dom";
 import { Link } from "react-router-dom";
 
@@ -13,7 +13,7 @@ import { AskCard } from "../inbox/AskCard";
 import { blockFragment } from "../refs/block-reference";
 import { type DocumentOwner, parseNodeReference, referenceHref, shortForm } from "../refs/routes";
 import { Timestamp } from "../refs/Timestamp";
-import { textSourceOf } from "../refs/text-references";
+import { askTextSource } from "../refs/text-references";
 import {
   type AskBlockFacts,
   type AskBlockHost,
@@ -65,8 +65,9 @@ export interface AskBlockCardProps {
  * source's state, and the header links to the document where that ask is answered. Under all of
  * that, a block standing in a body a reader reads (`inBody`) draws one line: the question is
  * text, and it must be opened as an ask before anyone can answer it. The question itself is the
- * editor's content, so no part of this card repeats it. */
-export function AskBlockCard({
+ * editor's content, so no part of this card repeats it. It draws again only when its own props
+ * change: its document draws again at each title of a reference that answers. */
+export const AskBlockCard = memo(function AskBlockCard({
   ask,
   detached = false,
   host,
@@ -185,7 +186,7 @@ export function AskBlockCard({
       )}
     </>
   );
-}
+});
 
 /** The read-only card a body shows, for a decision block in a text body (a comment, ask or
  *  message): what the app provides as `TextAskCard`, so `useRenderedMarkdown` mounts it into
@@ -265,12 +266,14 @@ function AttributeRecord({
     <div className="mt-3 space-y-2" data-dispatch-ask-record="">
       {/* The block's own attributes, read from the document's text: where the server has indexed
           the block into an ask, that ask is the record a `#id` in an option resolves against, as
-          on its own card; a block with no ask row behind it has none, and its `#id`s stay text. */}
+          on its own card; a block with no ask row behind it has none, and its `#id`s stay text.
+          The ask names the document its block stands on, whose map a `#id` reads with no read
+          of the ask's own (`TextSource.document`). */}
       <AskOptionList
         options={facts.options}
         rowClassName={surfaceBg}
         selected={facts.selected}
-        source={textSourceOf("ask", ask?.id, ask?.issue_key)}
+        source={ask === undefined ? undefined : askTextSource(ask)}
       />
       {otherText === "" ? null : (
         <p className={`text-sm font-medium ${textPrimaryOnSurface}`}>Other</p>

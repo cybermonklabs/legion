@@ -30,18 +30,27 @@ func closedWithin(ctx context.Context, done <-chan struct{}) bool {
 
 // inflight counts work in flight, as a sync.WaitGroup does, and can also say how much is left, so
 // a wait that its context ends reads whether any of it still runs rather than whether a goroutine
-// waiting on a WaitGroup has been scheduled yet. The zero value is ready to use.
+// waiting on a WaitGroup has been scheduled yet. CloseAdmission prevents new TryGo admissions;
+// previously admitted work stays counted until it returns, even if its goroutine starts later.
+// The zero value is ready to use.
 type inflight struct {
 	mu sync.Mutex
 	n  int
 	// idle is closed when n falls to 0, and made again when n rises from 0.
 	idle chan struct{}
+	// closed is set by CloseAdmission, and refuses every later TryGo.
+	closed bool
 }
 
 // Add counts one more piece of work.
 func (f *inflight) Add() {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.addLocked()
+}
+
+// addLocked counts one more piece of work, for a caller holding mu.
+func (f *inflight) addLocked() {
 	if f.n == 0 {
 		f.idle = make(chan struct{})
 	}
@@ -69,6 +78,33 @@ func (f *inflight) Go(work func()) {
 		defer f.Done()
 		work()
 	}()
+}
+
+// TryGo is Go unless admission has closed, and reports whether it admitted work. Admission and
+// the count are one step under the mutex that wait reads the count under. After CloseAdmission
+// returns, no new work is admitted through TryGo, and every earlier admission is already counted
+// until it returns, even if its goroutine starts later.
+func (f *inflight) TryGo(work func()) bool {
+	f.mu.Lock()
+	if f.closed {
+		f.mu.Unlock()
+		return false
+	}
+	f.addLocked()
+	f.mu.Unlock()
+	go func() {
+		defer f.Done()
+		work()
+	}()
+	return true
+}
+
+// CloseAdmission refuses every later TryGo. Add and Go still count work: a caller of those
+// answers for its own admission.
+func (f *inflight) CloseAdmission() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.closed = true
 }
 
 // Wait blocks until no work is left.

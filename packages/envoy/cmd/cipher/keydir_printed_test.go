@@ -183,7 +183,7 @@ func TestKeygenNamesKeyPemByItsFlagNeverItsPath(t *testing.T) {
 // refused naming key.pem in the machine cache, never its path. A cache that holds a session still
 // signs, and one that can be written still keeps the key (the controls).
 func TestTheMachineCacheKeyIsNamedByTheCacheNeverItsPath(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (t.Setenv at keydir_printed_test.go:191); it signals the test process or changes its signal handling (main.runIn, main.run, main.cmdLogin, signal.NotifyContext at login.go:48); it sets a package variable the package's other tests read (main.useBareEnvironment, passwdHome set at cli_printed_test.go:52); it holds code to an upper bound on a measured time, which the load of the package's parallel tests could push past (main.requireOnTime, onTimeWithin at waits_test.go:64).
+	// Not parallel: it sets environment variables of the whole process (t.Setenv at keydir_printed_test.go:191); it signals the test process or changes its signal handling (main.runIn, main.run, main.cmdLogin, signal.NotifyContext at login.go:48); it sets a package variable the package's other tests read (main.useBareEnvironment, passwdHome set at cli_printed_test.go:52); it holds code to an upper bound on a measured time, which the load of the package's parallel tests could push past (main.requireOnTime, main.onTimeWithin).
 	const secret = "hunter2pw-statehome-9d61c2"
 	useCache := func(t *testing.T) string {
 		t.Helper()

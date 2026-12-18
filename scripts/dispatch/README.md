@@ -170,6 +170,15 @@ appended as one JSONL line as it lands, and a pass started again skips every uni
 so an outage an hour in costs the hour and not the pass. INFRA-172's first pass lost 689 requests
 to an outage and was discarded.
 
+The census never decodes as JSON a version the route answers as an attachment (a stored file's
+bytes), whatever the bytes spell: it records the version with no text and `"served":"file"`. A
+version read as JSON records `"served":"markdown"`, and a version whose read failed records
+neither, with its error and no text. A version unit with a text and no `served` may hold a stored
+file's bytes as its text, which nothing in the text tells apart. The next run that fetches reads
+each such unit again and keeps every other unit, an empty version and a failed read among them.
+No run reads the texts of a corpus that still holds one (`--no-fetch`, the classing after a
+fetch, `--check-no-stored-text`): it stops and names how many there are.
+
 Both readings come from the readers themselves, through the pmdoc differential's harnesses
 (`packages/envoy/internal/dispatch/pmdoc/gen/differential.ts` and that package's
 `TestDifferentialDump`): a document version is held to the editing engine in `DisplayVersion`, and
@@ -336,9 +345,16 @@ A pair is judged from its status in `receipts.tsv`:
      `mention`, joined with `+`.
   3. `mention-failed:<error>`: the newest attempt of a mention to the pair failed. The error is
      `session-not-live`, `receipt-timeout` or `other`.
-  4. `mention-queued`: the newest attempt of a mention to the pair is `queued`. The Envoy
-     listener took the mention and stored it for the session, which it knows and which was not
-     running; the session reads it when it runs again, within the 72 hours the stream keeps it.
+  4. `mention-queued`: the newest attempt of a mention to the pair is `queued`, and the pair is a
+     session or that attempt names one (`mention_attempt_session_id`). The Envoy listener took the
+     mention and stored it for the session, which it knows and which was not running; the session
+     reads it when it runs again, within the 72 hours the stream keeps it. `mention-kept`: the
+     newest attempt of a mention to the pair is `queued` and names no session, and the pair is a
+     role. Dispatch published the mention for the role's first holder, and the listener keeps it
+     on the role's kept lane for the first session that holds the role live, within one hour; when
+     no session takes it, Dispatch records the attempt `failed`, and a person can retry it. The
+     session that the mention resolved to when the comment was created (`mention_session_id`)
+     does not decide either: a later attempt can name another session, or none.
   5. `not-running`: the comment's `published_at` is not between the session's
      `target_started_at` and `target_ended_at`. These are the transcript store's recorded start
      and end of the session's transcript file, not the times that the session's process was up.

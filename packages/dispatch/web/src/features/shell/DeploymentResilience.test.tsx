@@ -849,6 +849,7 @@ function keptWrite(state: KeptState): KeptWrite {
     kind: "write",
     label: "CORE-1 set to done",
     login: KEPT_LOGIN,
+    made: "made",
     presentation: "indicator",
     pressedAt: KEPT_AT,
     request: { body: { status: "done" }, method: "PATCH", path: "/api/v1/issues/CORE-1" },
