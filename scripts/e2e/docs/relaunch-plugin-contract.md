@@ -4,7 +4,7 @@
 
   a relaunch of a claim registers on this daemon's plugin contract, and a relaunch into a pod whose plugins already speak that contract installs nothing, driven through the daemon package's idle rig with real processes under the real Sandbox runtime:
   eight rows, each on a claim of its own issue, read what the runtime's install decision did by what really ran, the start wrapper, the files bun installed, the plugins Oh My Pi loaded and the contract its pi-legion registered on.
-  Needs an Oh My Pi (`LEGION_OMP_PATH`), `bun` with the checkout's `node_modules`, `node`, `flock`, `jj`, and Docker or a nats-server named in both `LEGION_TEST_NATS_*` variables; no cluster and no tmux
+  Needs an Oh My Pi (`LEGION_OMP_PATH`), `bun` with the checkout's `node_modules`, `node`, `flock` and `jj`; the helper starts NATS for the run; no Docker, no cluster and no tmux
 
 ```sh
 LEGION_OMP_PATH=/opt/omp/bin/omp \
@@ -49,9 +49,11 @@ Every role runs Oh My Pi in an Oh My Pi home and profile of the run's own, with 
 Every role's memory overlay turns Hindsight on at a stand-in of the driver's own, which a row has hold the recall of the next prompt carrying that row's marker past the daemon's wait for the turn.
 Every role's Dispatch URL names a front of the driver's own over the rig's Dispatch board stand-in (`dispatch_board_test.go`): it answers the reads the real plugins make beside the rig's work, `whoami`, open asks, delivered answers and an issue's references, graph and coverage, as Dispatch answers them for a board that holds no ask, answer, document or reference, and hands every other request to the board, which fails the test on a route it does not serve.
 With `prompt_failure_limit` at 1, that one acknowledged prompt that starts no turn retires the process, and the retirement keeps the claim's session, so its relaunch asks the runtime a Resume of that session.
-The rig's NATS comes from `internal/testnats`, which holds the server to nats-server 2.15.3 or later: on a host with Docker it starts `testnats.Image`, and elsewhere both `LEGION_TEST_NATS_URL` and `LEGION_TEST_NATS_MONITOR_URL` name a server of 2.15.3 or later.
-The driver prints the version of the server it connected to.
-The nats-server [`lib/live-daemon-proof.sh`](./lib/live-daemon-proof.md) starts for its own broker check is not the rig's.
+[`lib/live-daemon-proof.sh`](./lib/live-daemon-proof.md) starts one nats-server with JetStream and HTTP monitoring for the run, by default nats-server v2.15.4.
+It gives the driver that server's client and monitoring endpoints in `LEGION_TEST_NATS_URL` and `LEGION_TEST_NATS_MONITOR_URL`, which `internal/testnats` uses for the rig.
+The helper clears inherited `LEGION_TEST_NATS_URLS` and `LEGION_TEST_NATS_MONITOR_URLS` for the driver so a test pool cannot override the run's server.
+`internal/testnats` requires nats-server 2.15.3 or later, and the driver prints the version it connected to.
+No Docker or separate broker is needed; the helper stops the server and removes its store when the run ends.
 
 ## What each row reads
 

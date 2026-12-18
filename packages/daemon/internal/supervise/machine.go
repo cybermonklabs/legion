@@ -4802,6 +4802,10 @@ func timesADelivery(kind TimerKind) bool {
 // and with the task held, nothing would retire it; an answer that ran none took the task back,
 // and the task may go from here.
 //
+// A result can also answer a send after a refused claim write forgot it. lastSend keeps that
+// attempt, so promptResulted marks it answered too. Its late acknowledgement must not wait on
+// another result, even where the result ran no turn and left no Delivery.Ran mark.
+//
 // The outcome of a send this machine no longer holds is moot the same way where it names the
 // pending delivery and that delivery holds its result (Delivery.Ran): a send that a rebuild from
 // the store forgot (giveBackHeld) after its task's clean result was stored, or that a let-go
@@ -4846,7 +4850,7 @@ func (m *Machine) fenceOutcome(ctx context.Context, event string, generation uin
 		return false, nil
 	}
 	own := m.send != nil && m.send.id == deliveryID && m.send.generation == generation
-	resulted := own && m.send.resulted
+	resulted := (send != nil && send.resulted) || (own && m.send.resulted)
 	if own {
 		m.send = nil
 	}
@@ -4866,7 +4870,7 @@ func (m *Machine) fenceOutcome(ctx context.Context, event string, generation uin
 		m.dropStale(event, "generation", fmt.Sprint(generation), fmt.Sprint(m.claim.Generation))
 	case ran:
 		m.dropStale(event, "result", deliveryID, "ran")
-	case forgotUnsent:
+	case resulted || forgotUnsent:
 		m.dropStale(event, "answered", deliveryID, pendingID(p))
 	default:
 		m.dropStale(event, "delivery", deliveryID, pendingID(p))

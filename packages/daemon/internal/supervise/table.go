@@ -2658,8 +2658,14 @@ func lateRefused(m *Machine, ctx context.Context, ev Event) error {
 	// refusal of an earlier send answers nothing of this one: one that came on an older connection
 	// or from the shim's backlog (answersAnEarlierSend), and one naming a send whose outcome the
 	// machine has already read (readSend), since the send in flight has not had its outcome read.
+	// A send a refused claim write forgot is still the latest attempt (lastSend), and its late
+	// acknowledgement must be fenced the same way, or it would wait on a refused prompt's turn.
 	earlier := m.answersAnEarlierSend(r) || m.readSend(r)
-	if send := m.send; send != nil && send.id == r.DeliveryID && !earlier {
+	send := m.send
+	if send == nil {
+		send = m.lastSend
+	}
+	if send != nil && send.id == r.DeliveryID && send.generation == m.claim.Generation && !earlier {
 		send.resulted = true
 	}
 	if done, err := refusedElsewhere(m, ctx, r); done {
@@ -3347,7 +3353,14 @@ func issueTurnEnded(m *Machine, ctx context.Context, _ Event) error { return m.s
 // before the turn's end retires the task reads no mark back from the store.
 func promptResulted(m *Machine, ctx context.Context, ev Event) error {
 	r := ev.(StreamPromptResult)
-	if send := m.send; send != nil && send.id == r.DeliveryID {
+	// A refused claim write can forget a send before its result arrives. lastSend still holds
+	// that attempt, so its late acknowledgement must be fenced by the answer too: a no-turn
+	// result leaves no durable Ran mark for fenceOutcome to read.
+	send := m.send
+	if send == nil {
+		send = m.lastSend
+	}
+	if send != nil && send.id == r.DeliveryID && send.generation == m.claim.Generation {
 		send.resulted = true
 	}
 	if !r.AgentInvoked {

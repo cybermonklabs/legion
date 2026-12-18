@@ -4,7 +4,7 @@
 
   a worker that acknowledges prompts and neither answers them nor takes a turn is retired, relaunched on its session and, at the retirement bound, stopped, and an answer and a started turn each end its run of silent prompt failures, driven through the daemon package's idle rig with real processes under the real Sandbox runtime:
   four rows, each on a claim of its own issue, read the claim's counters from the daemon's API at each prompt's arrival and at each charge, the processes by their pids and the session each one resumed.
-  Needs `jj`, `node`, and Docker or a nats-server named in both `LEGION_TEST_NATS_*` variables; no Oh My Pi, no bun, no cluster and no tmux
+  Needs `jj` and `node`; the helper starts NATS for the run; no Oh My Pi, no bun, no Docker, no cluster and no tmux
 
 ```sh
 LEGION_TEST_PG_DSN=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable \
@@ -33,9 +33,11 @@ The shim starts the scripted agent (`internal/daemon/testdata/silent-worker-agen
 The daemon runs the shipped limits, `prompt_failure_limit` 3 and `prompt_retire_limit` 2, on its real clock.
 The driver sets `worker_rpc_timeout_seconds` to 8, which is also the daemon's wait for an acknowledged prompt's turn, `probe_interval_seconds` to 2, the sweep that sends a task again after a charge or a refusal, and `worker_wakes_per_minute` to 12 at a burst of 1, which paces each relaunch as a deployment does; it prints each value it sets.
 Nothing hooks the daemon's budgets, timers or launches: only the agent's inputs to the protocol are scripted.
-The rig's NATS comes from `internal/testnats`, which holds the server to nats-server 2.15.3 or later: on a host with Docker it starts `testnats.Image`, and elsewhere both `LEGION_TEST_NATS_URL` and `LEGION_TEST_NATS_MONITOR_URL` name a server of 2.15.3 or later.
-The driver prints the version of the server it connected to.
-The nats-server [`lib/live-daemon-proof.sh`](./lib/live-daemon-proof.md) starts for its own broker check is not the rig's.
+[`lib/live-daemon-proof.sh`](./lib/live-daemon-proof.md) starts one nats-server with JetStream and HTTP monitoring for the run, by default nats-server v2.15.4.
+It gives the driver that server's client and monitoring endpoints in `LEGION_TEST_NATS_URL` and `LEGION_TEST_NATS_MONITOR_URL`, which `internal/testnats` uses for the rig.
+The helper clears inherited `LEGION_TEST_NATS_URLS` and `LEGION_TEST_NATS_MONITOR_URLS` for the driver so a test pool cannot override the run's server.
+`internal/testnats` requires nats-server 2.15.3 or later, and the driver prints the version it connected to.
+No Docker or separate broker is needed; the helper stops the server and removes its store when the run ends.
 
 ## The scripted agent
 

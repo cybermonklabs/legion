@@ -1333,7 +1333,7 @@ func TestTheFirstPromptsResultDecidesTheTaskWhileItsResendIsInFlight(t *testing.
 				if again.DeliveryID != first {
 					t.Fatalf("sent %+v after the resend's moot outcome, want the task again under %s", again, first)
 				}
-				h.wantBudgets(Budgets{PromptFailures: 1})
+				h.wantBudgets(Budgets{})
 			case tc.status != 0:
 				if p := h.pending(); p.ID != first || p.SendFailures != 0 || !p.ConfirmedAt.IsZero() || !h.armed(TimerPromptRetry) {
 					t.Fatalf("pending after the provider error and resend refusal = %+v, want the task waiting under its id on the retry ladder", p)
@@ -2442,9 +2442,7 @@ func TestAForgottenSendsRefusalAfterANewerAcknowledgement(t *testing.T) {
 		if p := h.pending(); p.ID != id || !p.ConfirmedAt.IsZero() || p.SendFailures != 1 {
 			t.Fatalf("after the only send's refusal, pending = %+v, want %s unconfirmed with one send failure", p, id)
 		}
-		if got := h.budgets(); got.PromptFailures != 1 {
-			t.Fatalf("after the only send's refusal, budgets = %+v, want one prompt failure", got)
-		}
+		h.wantBudgets(Budgets{})
 	})
 }
 

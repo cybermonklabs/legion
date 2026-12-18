@@ -52,10 +52,11 @@
 # LEGION_TEST_OMP, the name the driver reads, since the daemon package's TestMain keeps no other
 # LEGION_* variable (internal/fixtureenv). LEGION_TEST_PG_DSN is required and names the PostgreSQL
 # the daemon migrates and runs on, on a loopback host (lib/live-daemon-proof.sh refuses any other
-# with exit 2). The rig's NATS is internal/testnats's, which holds the server to nats-server 2.15.3
-# or later: on a host with Docker it starts testnats.Image, and elsewhere both
-# LEGION_TEST_NATS_URL and LEGION_TEST_NATS_MONITOR_URL name a server of 2.15.3 or later. The
-# nats-server lib/live-daemon-proof.sh starts for its own broker check is not the rig's.
+# with exit 2). lib/live-daemon-proof.sh starts the run's nats-server with JetStream and HTTP
+# monitoring, by default nats-server v2.15.4. It gives the driver that server's client and
+# monitoring endpoints in LEGION_TEST_NATS_URL and LEGION_TEST_NATS_MONITOR_URL, so
+# internal/testnats lends the rig the same server (2.15.3 or later), with no Docker or separate
+# broker. The helper stops the server when the run ends.
 # The run's work directory, TMPDIR for the driver, must be outside /legion, /opt/legion and
 # /var/run/legion: the launch adapter moves every path under those, and the driver refuses to start
 # where its own files would be one (newLaunchAdapterRig). RELAUNCH_PLUGIN_CONTRACT_EVIDENCE_DIR

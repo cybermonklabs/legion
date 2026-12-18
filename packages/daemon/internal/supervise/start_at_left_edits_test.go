@@ -182,63 +182,81 @@ func TestAStartSurvivesANoTurnResultBeforeItsAcknowledgement(t *testing.T) {
 }
 
 // A claim write refused during a send forgets the send and rebuilds the pending task from its
-// row. A no-turn result then takes that task back before the acknowledgement arrives. The start's
-// answer stays on its task even though neither late outcome can keep it: startRan keeps it when
-// the start runs and carries it across the rebuild. A refusal before the start answers also
-// replaces the pending task's pointer, so startRan must match the rebuilt task by its id and start.
+// row. A no-turn result, or a late refusal of the prompt, then takes that task back before the
+// acknowledgement arrives. Either answer marks the forgotten send answered (sending.resulted), so
+// its late acknowledgement leaves no prompt outstanding and arms no turn wait, and the next sweep
+// sends the task. The start's answer stays on its task even though neither late outcome can keep
+// it: startRan keeps it when the start runs and carries it across the rebuild. A refusal before
+// the start answers also replaces the pending task's pointer, so startRan must match the rebuilt
+// task by its id and start.
 func TestAStartIsKeptWhereARefusedClaimWriteRebuildsTheClaimDuringTheSend(t *testing.T) {
+	answers := []struct {
+		name   string
+		answer func(h *harness, sent string) Event
+	}{
+		{name: "a no-turn result", answer: func(h *harness, sent string) Event {
+			return StreamPromptResult{Claim: h.token, DeliveryID: sent, Outcome: runtime.OutcomeNoTurnRun, Error: "the command ran locally"}
+		}},
+		{name: "a late refusal", answer: func(h *harness, sent string) Event {
+			return StreamLateRefusal{Claim: h.token, DeliveryID: sent, Outcome: runtime.OutcomePromptRefused, Error: "the model provider refused the request"}
+		}},
+	}
 	for _, at := range []string{"mark write", "mark read"} {
-		t.Run(at, func(t *testing.T) {
-			mark := &branchMark{}
-			h := identityHarness(t, mark.wire)
-			s := &refusingStore{memStore: h.store, err: checkRefusal(), now: h.clock.Now}
-			h.m.deps.Store = s
-			var refused error
-			refuse := func() {
-				s.refuseWhere(func(string, Claim) bool { return true })
-				refused = h.m.Handle(h.ctx, StreamTurnStart{Claim: h.token})
-				s.refuseWhere(nil)
-			}
-			if at == "mark read" {
-				mark.oweAtRead = refuse
-			} else {
-				mark.owe = refuse
-			}
-			h.rt.ScriptStartAtBranch(movedTo)
-			gated := newGatedConn()
-			h.conns.Register(h.token, gated)
-			if err := h.m.Handle(h.ctx, startedTask("outbox:88")); err != nil {
-				t.Fatal(err)
-			}
-			sent := waitFor(t, "the prompt following the successful reread", gated.entered)
-			if refused == nil {
-				t.Fatal("control: the turn's write was not refused")
-			}
-			// The reread already landed. Its probe-length window withholds every claim write,
-			// including the take-back below, so it must end for the no-turn result's take-back to
-			// land before the acknowledgement. advance would wait for the gated send.
-			h.clock.Advance(testProbe)
-			if err := h.m.Handle(h.ctx, StreamPromptResult{Claim: h.token, DeliveryID: sent,
-				Outcome: runtime.OutcomeNoTurnRun, Error: "the command ran locally"}); err != nil {
-				t.Fatal(err)
-			}
-			next := h.pending()
-			h.m.mu.Lock()
-			unsaved := h.m.unsaved
-			h.m.mu.Unlock()
-			if next.ID != sent || unsaved {
-				t.Fatalf("control: the no-turn result left the task at %s with its write unsaved = %t, want its one id %s written back before the acknowledgement", next.ID, unsaved, sent)
-			}
-			h.conns.Register(h.token, h.conn)
-			gated.release <- struct{}{}
-			h.m.Wait()
-			h.observe(runtime.Alive)
-			h.wantCalls("StartAtBranch", 1)
-			h.wantStartKept(next.ID, "after successful reread and early result")
-			if retry := h.wantPrompts(1)[0]; retry.DeliveryID != next.ID || retry.Message != startedPrompt(nextChangeTask().Task) {
-				t.Fatalf("the next prompt was %+v, want id %s with the one start's moved sentence", retry, next.ID)
-			}
-		})
+		for _, answer := range answers {
+			t.Run(at+", "+answer.name, func(t *testing.T) {
+				mark := &branchMark{}
+				h := identityHarness(t, mark.wire)
+				s := &refusingStore{memStore: h.store, err: checkRefusal(), now: h.clock.Now}
+				h.m.deps.Store = s
+				var refused error
+				refuse := func() {
+					s.refuseWhere(func(string, Claim) bool { return true })
+					refused = h.m.Handle(h.ctx, StreamTurnStart{Claim: h.token})
+					s.refuseWhere(nil)
+				}
+				if at == "mark read" {
+					mark.oweAtRead = refuse
+				} else {
+					mark.owe = refuse
+				}
+				h.rt.ScriptStartAtBranch(movedTo)
+				gated := newGatedConn()
+				h.conns.Register(h.token, gated)
+				if err := h.m.Handle(h.ctx, startedTask("outbox:88")); err != nil {
+					t.Fatal(err)
+				}
+				sent := waitFor(t, "the prompt following the successful reread", gated.entered)
+				if refused == nil {
+					t.Fatal("control: the turn's write was not refused")
+				}
+				// The reread already landed. Its probe-length window withholds every claim write,
+				// including the take-back below, so it must end for the answer's take-back to land
+				// before the acknowledgement. advance would wait for the gated send.
+				h.clock.Advance(testProbe)
+				if err := h.m.Handle(h.ctx, answer.answer(h, sent)); err != nil {
+					t.Fatal(err)
+				}
+				next := h.pending()
+				h.m.mu.Lock()
+				unsaved := h.m.unsaved
+				h.m.mu.Unlock()
+				if next.ID != sent || unsaved {
+					t.Fatalf("control: %s left the task at %s with its write unsaved = %t, want its one id %s written back before the acknowledgement", answer.name, next.ID, unsaved, sent)
+				}
+				h.conns.Register(h.token, h.conn)
+				gated.release <- struct{}{}
+				h.m.Wait()
+				if outstanding := h.outstanding(); len(outstanding) != 0 || h.armed(TimerTurn) {
+					t.Fatalf("the answered send's acknowledgement left %v outstanding and its turn wait armed = %t, want neither", outstanding, h.armed(TimerTurn))
+				}
+				h.observe(runtime.Alive)
+				h.wantCalls("StartAtBranch", 1)
+				h.wantStartKept(next.ID, "after successful reread and early answer")
+				if retry := h.wantPrompts(1)[0]; retry.DeliveryID != next.ID || retry.Message != startedPrompt(nextChangeTask().Task) {
+					t.Fatalf("the next prompt was %+v, want id %s with the one start's moved sentence", retry, next.ID)
+				}
+			})
+		}
 	}
 }
 
