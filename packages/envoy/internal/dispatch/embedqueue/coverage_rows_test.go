@@ -164,21 +164,30 @@ func seedRouteState(t *testing.T, state coverageRouteState, size int) *store.Sto
 	return database
 }
 
-// explainRead explains the report's statement for identity as Coverage runs it - in a read-only
-// transaction, under its statement_timeout and the settings planCoverage sets - with ANALYZE and
-// BUFFERS when analyze, and answers its plan.
-func explainRead(t *testing.T, database *store.Store, statement string, args []any, analyze bool) []byte {
+// beginCoverageRead begins a read-only transaction set as Coverage sets its own: under its
+// statement_timeout and the settings planCoverage sets. The caller rolls it back; a cleanup rolls
+// it back as well, so a failure inside this helper leaves no transaction open.
+func beginCoverageRead(t *testing.T, ctx context.Context, database *store.Store) pgx.Tx {
 	t.Helper()
-	ctx := context.Background()
 	tx, err := database.Pool.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
 	if err != nil {
-		t.Fatalf("begin the explain: %v", err)
+		t.Fatalf("begin a read as Coverage does: %v", err)
 	}
-	defer func() { _ = tx.Rollback(ctx) }()
+	t.Cleanup(func() { _ = tx.Rollback(context.Background()) })
 	mustExec(t, tx, store.StatementTimeoutSetting(coverageStatementTimeout))
 	if err := planCoverage(ctx, tx); err != nil {
 		t.Fatalf("plan the statement as Coverage does: %v", err)
 	}
+	return tx
+}
+
+// explainRead explains the report's statement for identity as Coverage runs it
+// (beginCoverageRead), with ANALYZE and BUFFERS when analyze, and answers its plan.
+func explainRead(t *testing.T, database *store.Store, statement string, args []any, analyze bool) []byte {
+	t.Helper()
+	ctx := testwait.Context(t)
+	tx := beginCoverageRead(t, ctx, database)
+	defer func() { _ = tx.Rollback(ctx) }()
 	options := "format json"
 	if analyze {
 		options = "analyze, buffers, format json"
@@ -319,7 +328,7 @@ func unkeyedScansOfGrowingTables(t *testing.T, plan []byte, tables map[string]st
 // both plans Postgres can run it by as Coverage runs it: the plan for its values (explainRead),
 // made for the configured identity and for none, and the generic plan a prepared statement settles
 // on (explaintest.GenericPlan, with the configured identity written in as its literal,
-// benchtime.PreparedArguments), read in a transaction that planCoverage set as Coverage's is. The
+// benchtime.PreparedArguments), read in a transaction set as Coverage's is (beginCoverageRead). The
 // generic plan is made with no value bound, so one identity reads it. Each state runs on a
 // database of its own, whose statistics alone its plans are made from, beside the others.
 func TestTheCoverageReadScansNoTableWithoutAnIndexCondition(t *testing.T) {
@@ -341,15 +350,8 @@ func TestTheCoverageReadScansNoTableWithoutAnIndexCondition(t *testing.T) {
 				check(explainRead(t, database, coverageReadStatement, []any{identity}, false),
 					fmt.Sprintf("identity %q, the plan for its values", identity))
 			}
-			tx, err := database.Pool.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
-			if err != nil {
-				t.Fatalf("begin the generic plan's transaction: %v", err)
-			}
+			tx := beginCoverageRead(t, ctx, database)
 			defer func() { _ = tx.Rollback(ctx) }()
-			mustExec(t, tx, store.StatementTimeoutSetting(coverageStatementTimeout))
-			if err := planCoverage(ctx, tx); err != nil {
-				t.Fatalf("plan the statement as Coverage does: %v", err)
-			}
 			parameters, literals := benchtime.PreparedArguments(t, "the report's statement", configuredIdentity)
 			check(explaintest.GenericPlan(t, ctx, tx, "coverage_read", coverageReadStatement,
 				parameters, literals), "the generic plan")
