@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 	"time"
 
@@ -258,20 +259,35 @@ func TestATakeoverRecordWriteThatLosesToAReplicatingWriteIsMoved(t *testing.T) {
 // until a stream takes it (testnats.AwaitWrite), and returns the sequence it stored. These rows
 // send it just after the move of the stream's leader, around which a write can draw no answer at
 // all. A send again after a first that landed unanswered finds the subject holding that first
-// write, and is refused as moved (moved); the newest message on subject is then read back, and
-// when it holds data, it is the write this sent, and its sequence is returned.
+// write, or still writing it, and is refused as moved (moved): the newest message on subject is
+// then read back until a read answers, within the send's wait. A message that holds data is the
+// write this sent, and its sequence is returned; any other message leaves the refusal standing.
+// A read-back that answered nothing by the send's end ends the send as one with no answer, which
+// AwaitWrite sends again.
 func firstWrite(t *testing.T, client *Client, what, subject string, data []byte, write func(context.Context) (uint64, error), moved error) uint64 {
 	t.Helper()
 	var sequence uint64
 	if err := testnats.AwaitWrite(t, what, func(ctx context.Context) error {
 		stored, err := write(ctx)
-		if errors.Is(err, moved) {
-			if last, readErr := client.LastStoredMessage(ctx, subject); readErr == nil && bytes.Equal(last.Data, data) {
-				stored, err = last.Sequence, nil
+		if !errors.Is(err, moved) {
+			sequence = stored
+			return err
+		}
+		for {
+			last, readErr := client.LastStoredMessage(ctx, subject)
+			if readErr == nil {
+				if !bytes.Equal(last.Data, data) {
+					return err
+				}
+				sequence = last.Sequence
+				return nil
+			}
+			select {
+			case <-ctx.Done():
+				return fmt.Errorf("%w: the send was refused as moved (%w), and no read-back of the subject answered: %w", ctx.Err(), err, readErr)
+			case <-time.After(testwait.Poll):
 			}
 		}
-		sequence = stored
-		return err
 	}); err != nil {
 		t.Fatalf("%s: %v", what, err)
 	}

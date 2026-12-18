@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"sync"
 	"testing"
+	"time"
 
 	natsserver "github.com/nats-io/nats-server/v2/server"
 	natsgo "github.com/nats-io/nats.go"
@@ -80,11 +81,18 @@ func (c *Cluster) MoveStreamLeader(t testing.TB, stream string, i int) {
 // (MoveStreamLeader), and a read waits too, since any copy may be the one that answers a direct get
 // (a Create that lost reads the key back, and that read can wait out its JetStream MaxWait). The
 // hold returns only once the leader answers a write of subject with 10164, so the next write meets
-// the held one. A follower that hears no heartbeat while the routes are frozen campaigns, and the
-// stream's lead then changes: the hold fails the test by name when its probe or its release sees
-// a copy of the stream's Raft group at a later term than the one the hold began at (leaderChange),
-// whether or not the held write was answered, rather than let a test read the answer of a race
-// that is no longer the one it set up.
+// the held one.
+//
+// A follower that hears no heartbeat while the routes are frozen campaigns at a later term. The
+// raced write's answer still comes from the hold's leader, at the hold's term, since nothing of
+// the campaign reaches that leader before the thaw; but once the routes thaw, the leader steps
+// down, the held write may be lost, and another member may take the lead, where a later write of
+// the test, sent through the leader's member, then needs a route. So the release fails the test
+// by name when the held write draws no answer within readWait of a change of the lead
+// (leaderChange), and when, once it is answered, member leader no longer leads the stream; a
+// change after which the held write landed and the same member leads again is only logged. The
+// probe fails by name when member leader's own copy stops leading, the one change that keeps the
+// probe from being answered.
 func (c *Cluster) HoldReplicatingWrite(t testing.TB, stream, subject string) func() {
 	t.Helper()
 	info := AwaitSettledStream(t, c.JetStream(t), stream)
@@ -105,22 +113,20 @@ func (c *Cluster) HoldReplicatingWrite(t testing.TB, stream, subject string) fun
 	if err != nil {
 		t.Fatalf("read the last message of %s in %s: %v", subject, stream, err)
 	}
-	// The term the leader leads the stream's Raft group at as the hold begins. A follower that
-	// hears no heartbeat for its election timeout, 4 to 9 s in nats-server v2.15.4
-	// (minElectionTimeoutDefault, maxElectionTimeoutDefault), campaigns at a later term, and the
-	// routes this hold freezes carry the heartbeats; a loaded machine can keep them frozen that
-	// long. The leader then steps down once the routes thaw, and the held write it had proposed
-	// may be lost or answered by the new leader. Either way the race the hold set up is not the
-	// one the test reads, so the hold fails by name (leaderChange) rather than leaving a test to
-	// read whatever answer that leaves.
+	// The term member leader leads the stream's Raft group at as the hold begins: a copy at a later
+	// term is a follower that campaigned while the routes were frozen (leaderChange).
 	group := info.Cluster.RaftGroup
 	led := c.raftGroup(leader, group)
-	if led == nil {
-		t.Fatalf("member %s, which leads stream %s, lists no Raft group %s", info.Cluster.Leader, stream, group)
+	if led == nil || led.State != natsserver.Leader.String() {
+		t.Fatalf("member %s, which stream %s named its leader, no longer leads its Raft group %s as the hold begins: %+v", info.Cluster.Leader, stream, group, led)
 	}
 	term := led.Term
-	moved := func(change string) string {
-		return fmt.Sprintf("the lead of stream %s changed while the hold of %s froze the cluster's routes: %s, past term %d, at which %s led it as the hold began; a follower campaigned, so the held write may be lost, and the race the hold set up is not the one the test reads", stream, subject, change, term, info.Cluster.Leader)
+	leads := func() bool {
+		g := c.raftGroup(leader, group)
+		return g != nil && g.State == natsserver.Leader.String()
+	}
+	moved := func(what string) string {
+		return fmt.Sprintf("the lead of stream %s changed while the hold of %s froze the cluster's routes, past term %d, at which %s led it as the hold began: %s", stream, subject, term, info.Cluster.Leader, what)
 	}
 	thaws := make([]func(), 0, len(c.routes))
 	for _, route := range c.routes {
@@ -154,7 +160,8 @@ func (c *Cluster) HoldReplicatingWrite(t testing.TB, stream, subject string) fun
 		once.Do(func() {
 			thaw()
 			var refused error
-			var change string
+			var changedAt time.Time
+			lost := false
 			until(t, boundOf(t), fmt.Sprintf("the held write of %s in %s to be answered once released", subject, stream), func() (string, bool) {
 				select {
 				case <-ack.Ok():
@@ -163,21 +170,30 @@ func (c *Cluster) HoldReplicatingWrite(t testing.TB, stream, subject string) fun
 					return fmt.Sprintf("refused: %v", refused), true
 				default:
 				}
-				if change = c.leaderChange(group, term); change != "" {
-					return "the lead changed: " + change, true
+				change := c.leaderChange(group, term)
+				if change == "" {
+					return "no answer yet", false
 				}
-				return "no answer yet", false
+				if changedAt.IsZero() {
+					changedAt = time.Now()
+				}
+				lost = time.Since(changedAt) > readWait
+				return "no answer yet, and the lead changed: " + change, lost
 			})
-			if change == "" {
-				change = c.leaderChange(group, term)
+			if lost {
+				t.Errorf("%s", moved(fmt.Sprintf("%s, and the held write drew no answer within %s of it: it may be lost", c.leaderChange(group, term), readWait)))
+				return
 			}
-			if change != "" {
-				t.Errorf("%s", moved(change))
+			if !leads() {
+				t.Errorf("%s", moved(fmt.Sprintf("%s, and member %s no longer leads it, so a later write of the test through its member needs a route (the held write was answered %v)", c.leaderChange(group, term), info.Cluster.Leader, refused)))
 				return
 			}
 			if refused != nil {
 				t.Errorf("the held write of %s in %s did not land: %v", subject, stream, refused)
 				return
+			}
+			if change := c.leaderChange(group, term); change != "" {
+				t.Logf("testnats: the held write of %s landed and %s leads stream %s again, after a change of its lead while the routes were frozen: %s", subject, info.Cluster.Leader, stream, change)
 			}
 			c.awaitApplied(t, stream, group, leader)
 		})
@@ -190,8 +206,8 @@ func (c *Cluster) HoldReplicatingWrite(t testing.TB, stream, subject string) fun
 	// server's own fact (until, testDeadline). A hold whose wait reaches that end is released by the
 	// cleanup registered above.
 	until(t, boundOf(t), fmt.Sprintf("the leader of %s to hold the write of %s in process (a probe answered 10164)", stream, subject), func() (error, bool) {
-		if change := c.leaderChange(group, term); change != "" {
-			t.Fatalf("%s", moved(change))
+		if !leads() {
+			t.Fatalf("%s", moved(fmt.Sprintf("member %s stopped leading it before it held the write in process (%s)", info.Cluster.Leader, c.leaderChange(group, term))))
 		}
 		_, err := js.Publish(subject, last.Data, natsgo.ExpectLastSequencePerSubject(last.Sequence+1), natsgo.AckWait(readWait))
 		return err, errors.Is(err, wrongLastSequenceReplicated)

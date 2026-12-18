@@ -47,7 +47,7 @@ func AwaitWrite(t testing.TB, what string, write func(context.Context) error) er
 	return AwaitReply(t, what, func(wait time.Duration) error {
 		sends++
 		if sends > 1 {
-			t.Logf("testnats: sending %s again (send %d): the one before it drew no answer within %s: %v", what, sends, wait, last)
+			t.Logf("testnats: sending %s again (send %d) after the one before it ended: %v", what, sends, last)
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), wait)
 		defer cancel()

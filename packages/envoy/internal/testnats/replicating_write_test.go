@@ -8,20 +8,54 @@ import (
 	"strings"
 	"testing"
 
+	natsserver "github.com/nats-io/nats-server/v2/server"
 	natsgo "github.com/nats-io/nats.go"
 )
 
-// A hold whose routes stay frozen until a follower campaigns fails by name when it is released,
-// since the race it set up is no longer the one a test reads; a hold released before any follower
-// campaigns records nothing.
+// A hold fails by name when the lead of its stream changed while its routes were frozen and that
+// change matters to the test: its leader's member stopped, so the held write draws no answer or
+// another member leads. A hold released before anything changed records nothing, and one whose
+// follower campaigned records the change only when its leader does not lead again once the held
+// write is answered.
 func TestAHoldWhoseLeadChangedWhileItsRoutesWereFrozenFailsByName(t *testing.T) {
 	t.Parallel()
+	const named = "the lead of stream KV_held changed while the hold of $KV.held.k froze the cluster's routes"
+	// byOutcome judges a release whose leader may lead again: nothing recorded while no copy is at
+	// a later term than the hold's, and otherwise the change named, or nothing with member 0
+	// leading. A loaded machine can let a follower campaign in any hold, the one released at once
+	// among them.
+	byOutcome := func(t *testing.T, cluster *Cluster, group string, term uint64, errs []string) {
+		if change := cluster.leaderChange(group, term); change == "" && len(errs) != 0 {
+			t.Fatalf("the release recorded %q, and no copy of the stream's group is past term %d", errs, term)
+		}
+		if len(errs) > 1 || len(errs) == 1 && !strings.Contains(errs[0], named) {
+			t.Fatalf("the release recorded %q, want the lead change named or nothing", errs)
+		}
+		if g := cluster.raftGroup(0, group); len(errs) == 0 && (g == nil || g.State != natsserver.Leader.String()) {
+			t.Fatalf("the release recorded nothing, but member %s does not lead the stream: %+v", cluster.Name(0), g)
+		}
+	}
 	for _, row := range []struct {
-		name     string
-		campaign bool
+		name string
+		// meanwhile runs between the hold and its release.
+		meanwhile func(t *testing.T, cluster *Cluster, group string, term uint64)
+		// check judges what the release recorded.
+		check func(t *testing.T, cluster *Cluster, group string, term uint64, errs []string)
 	}{
-		{"released at once", false},
-		{"released once a follower campaigned", true},
+		{"released at once", nil, byOutcome},
+		{"released after its leader's member stopped", func(t *testing.T, cluster *Cluster, _ string, _ uint64) {
+			cluster.Servers[0].Stop(t)
+		}, func(t *testing.T, _ *Cluster, _ string, _ uint64, errs []string) {
+			if len(errs) != 1 || !strings.Contains(errs[0], named) {
+				t.Fatalf("the release recorded %q, want the lead change named", errs)
+			}
+		}},
+		{"released once a follower campaigned", func(t *testing.T, cluster *Cluster, group string, term uint64) {
+			until(t, boundOf(t), "a follower of the frozen stream to campaign past term "+strconv.FormatUint(term, 10), func() (string, bool) {
+				change := cluster.leaderChange(group, term)
+				return change, change != ""
+			})
+		}, byOutcome},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -42,28 +76,22 @@ func TestAHoldWhoseLeadChangedWhileItsRoutesWereFrozenFailsByName(t *testing.T) 
 			}
 			info := AwaitSettledStream(t, cluster.JetStream(t), "KV_held")
 			group := info.Cluster.RaftGroup
-			led := cluster.raftGroup(cluster.Member(info.Cluster.Leader), group)
+			led := cluster.raftGroup(0, group)
 			if led == nil {
-				t.Fatalf("the leader %s lists no Raft group %s", info.Cluster.Leader, group)
+				t.Fatalf("member %s lists no Raft group %s", cluster.Name(0), group)
 			}
 
 			recorder := &errorRecorder{TB: t}
 			release := cluster.HoldReplicatingWrite(recorder, "KV_held", "$KV.held.k")
-			if row.campaign {
-				until(t, boundOf(t), "a follower of the frozen stream to campaign past term "+strconv.FormatUint(led.Term, 10), func() (string, bool) {
-					change := cluster.leaderChange(group, led.Term)
-					return change, change != ""
-				})
+			if row.meanwhile != nil {
+				row.meanwhile(t, cluster, group, led.Term)
 			}
 			release()
 
 			recorder.mu.Lock()
 			errs := recorder.errors
 			recorder.mu.Unlock()
-			named := len(errs) == 1 && strings.Contains(errs[0], "the lead of stream KV_held changed while the hold of $KV.held.k froze the cluster's routes")
-			if row.campaign && !named || !row.campaign && len(errs) != 0 {
-				t.Fatalf("the release recorded %q, want the lead change named: %t", errs, row.campaign)
-			}
+			row.check(t, cluster, group, led.Term, errs)
 		})
 	}
 }
