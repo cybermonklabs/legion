@@ -986,7 +986,10 @@ func tasksWaitingOn(tasks []Task, task string) []string {
 // again (rejoinAttester); and a task that waits for attestation at a step whose work stands passes
 // it. A task whose own pull request merged to main stands as on main: it is not rejoined, and its
 // wait is not held for its review (LEGION 2026-12-17 22:52Z, INFRA-3570: no step changes such a
-// task except to close it).
+// task except to close it). A running task that has not started (At 0, its first step not yet
+// entered) is not rejoined either: its first start reads its inputs, and a rejoin in its place would
+// count a pass and move a start back that never ran (the copy's FirstStartRejoin, LEGION
+// 2026-12-18 18:11Z).
 //
 // Obligations (C5): it opens, closes and withdraws only what the moves it makes do. A task sent back
 // (rejoinAttester) has each task still owed for it withdrawn as entry superseded. A task moved on
@@ -1003,7 +1006,7 @@ func (st *stepping) settleAttestations() {
 		ti, _ := taskIndex(st.s.Tasks, t.ID)
 		_, ready := joinInputs(settled.Tasks, t)
 		if !implements(t) && !onMain(t) && ready &&
-			(t.State == TaskPassed || t.State == TaskRunning && t.Wait == "" && !t.JoinBlocked) &&
+			(t.State == TaskPassed || t.State == TaskRunning && t.At != 0 && t.Wait == "" && !t.JoinBlocked) &&
 			!joinedCurrent(settled.Tasks, t) {
 			st.rejoinAttester(ti)
 			continue

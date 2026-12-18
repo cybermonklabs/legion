@@ -718,13 +718,14 @@
 // reviewer's own approval. One that implements nothing and whose own pull request did not merge to
 // main goes back to its first attesting place, running, its Pass and JoinAttempt raised, its owed
 // tasks mooted as entry superseded, and its join asked (join), where its join is no longer current
-// and it is passed or runs with no wait and an unblocked join, or where it waits for attestation at
-// a step whose work stands and that work failed or requested changes or its join is no longer
-// current. Any other task that waits for attestation at a step whose work stands moves on, carrying
-// its row's report, at reviewing only on an approval of its pull request's head unless its own pull
-// request's work is on main. A task whose work is on main is not rejoined and its wait
-// is not held for its review: no step changes such a task except to close it (LEGION 2026-12-17
-// 22:52Z).
+// and it is passed or runs, started (At above 0), with no wait and an unblocked join, or where it
+// waits for attestation at a step whose work stands and that work failed or requested changes or
+// its join is no longer current. A running task not yet started is not rejoined: its first start
+// reads its inputs (LEGION 2026-12-18 18:11Z). Any other task that waits for attestation at a step
+// whose work stands moves on, carrying its row's report, at reviewing only on an approval of its
+// pull request's head unless its own pull request's work is on main. A task whose work is on main
+// is not rejoined and its wait is not held for its review: no step changes such a task except to
+// close it (LEGION 2026-12-17 22:52Z).
 //
 // A PullRequest event p at time t changes nothing where p is not Own. Otherwise PullRequest becomes
 // p's, the write its handler made, and T, the task p.Task names, is judged where it stands in

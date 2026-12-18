@@ -3425,6 +3425,27 @@ func stepCases() []stepCase {
 			},
 		},
 		{
+			// LEGION's decision with CHECK of 2026-12-18 15:28Z (INFRA-3570), the copy's Faults/FirstStartRejoin.lean
+			// waits: a first start is a start, not a return. a passed with its head ha; d needs a, attests it, and
+			// waits before its first step. The settle's first rejoin clause leaves d (t.At != 0, attest.go:967-969),
+			// so d stays at place 0 for the engine's start (workflow.startReady), at Pass 0, and no join names it.
+			// A Go without the guard (3e5132c7) rejoins d at its testing place with Pass 1.
+			name:   "first_start_not_rejoined",
+			start:  firstStartWaits(),
+			events: []workflow.Event{workflow.NewSettle(100)},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				if d := states[0].Tasks[1]; d.At != 0 || d.State != workflow.TaskRunning || d.Wait != "" || d.Pass != 0 {
+					t.Fatalf("the settle left d %s at %d waiting %q with Pass %d; want it running at 0, waiting for nothing, Pass 0",
+						d.State, d.At, d.Wait, d.Pass)
+				}
+				for _, e := range effects[0] {
+					if e.Kind == workflow.EffectJoin && e.Join.Task == "d" {
+						t.Fatalf("the settle asked a join of d (attempt %d, reason %q); want none", e.Join.Attempt, e.Join.Reason)
+					}
+				}
+			},
+		},
+		{
 			// LEGION 2026-12-17 06:33Z, the copy's Witnesses/UnreadReturn.lean no_run_returns: c passed with its
 			// pull request open, no read of head-c, and no run of c in the current generation (a re-admission
 			// carried it): its read can never be asked, so the settle returns c to its implementation step.
@@ -3656,6 +3677,24 @@ func gateMergedUnread(shut bool) workflow.State {
 		s.Tasks = append(s.Tasks, workflow.Task{ID: "o", Line: []workflow.LineStep{impl}, At: 1, State: workflow.TaskRunning})
 	}
 	return s
+}
+
+// firstStartWaits is Faults/FirstStartRejoin.lean's firstStartCase "ha": on a plan that attests, a implements and
+// passed at ha; d needs a, attests it (its one step tests), and waits before its first step.
+func firstStartWaits() workflow.State {
+	impl := workflow.LineStep{Phase: workflow.Implementing, Role: workflow.Implementer, Claim: "ia", Implements: true}
+	test := workflow.LineStep{Phase: workflow.Testing, Role: workflow.Tester, Claim: "t", Attests: true}
+	return workflow.State{
+		Issue: "L-13", Generation: 3, Attests: true,
+		Tasks: []workflow.Task{
+			{ID: "a", At: 1, State: workflow.TaskPassed, PassedHead: "ha", Line: []workflow.LineStep{impl}},
+			{ID: "d", State: workflow.TaskRunning, Needs: []string{"a"}, Line: []workflow.LineStep{test}},
+		},
+		Runs: []workflow.Run{{Task: "a", Place: 1, Role: workflow.Implementer, Claim: "ia", Entry: 1, Given: true}},
+		Rows: []workflow.Row{{Task: "a", Place: 1, Role: workflow.Implementer, Claim: "ia", Commit: "ha",
+			Verdict: workflow.VerdictPass, Completed: 50}},
+		LastEffect: 10,
+	}
 }
 
 // noRunHead is mergedUnreadHead with c's pull request in state pull and no run of c: the plan
