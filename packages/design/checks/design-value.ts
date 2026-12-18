@@ -33,8 +33,69 @@ function constantOf(source: ts.SourceFile, name: string): ts.Expression | undefi
   return byName.get(name);
 }
 
-/** The initializer of the `const` that a name imported into `source` is in the module it comes
- *  from, through a named import and any `export { … } from` that re-exports it. */
+/** The module that `import * as name` brings into `source`, among the run's scripts. */
+function namespaceOf(
+  source: ts.SourceFile,
+  name: string,
+  scripts: ScriptIndex
+): ts.SourceFile | undefined {
+  for (const statement of source.statements) {
+    if (!ts.isImportDeclaration(statement) || !ts.isStringLiteral(statement.moduleSpecifier)) {
+      continue;
+    }
+    const bindings = statement.importClause?.namedBindings;
+    if (bindings !== undefined && ts.isNamespaceImport(bindings) && bindings.name.text === name) {
+      return scripts.imported(source.fileName, statement.moduleSpecifier.text);
+    }
+  }
+  return undefined;
+}
+
+/** The expression a module exports under `name` (`default` for its default export): its own
+ *  `const`, or one it names in `export { … }`, `export { … } from`, `export default` or
+ *  `export * from`, followed through the modules it imports from. */
+function exported(
+  target: ts.SourceFile,
+  name: string,
+  scripts: ScriptIndex,
+  seen: Set<string>
+): ts.Expression | undefined {
+  const key = `${target.fileName}\0export ${name}`;
+  if (seen.has(key)) return undefined;
+  seen.add(key);
+  const local = name === "default" ? undefined : constantOf(target, name);
+  if (local !== undefined) return local;
+  for (const statement of target.statements) {
+    if (name === "default" && ts.isExportAssignment(statement) && !statement.isExportEquals) {
+      return statement.expression;
+    }
+    if (!ts.isExportDeclaration(statement) || statement.isTypeOnly) continue;
+    const specifier = statement.moduleSpecifier;
+    const from =
+      specifier !== undefined && ts.isStringLiteral(specifier)
+        ? scripts.imported(target.fileName, specifier.text)
+        : undefined;
+    const clause = statement.exportClause;
+    if (clause === undefined) {
+      // `export * from`: the first module that exports the name gives it.
+      const found = from === undefined ? undefined : exported(from, name, scripts, seen);
+      if (found !== undefined) return found;
+      continue;
+    }
+    if (!ts.isNamedExports(clause)) continue;
+    const element = clause.elements.find((each) => each.name.text === name);
+    if (element === undefined) continue;
+    const original = (element.propertyName ?? element.name).text;
+    if (specifier !== undefined) {
+      return from === undefined ? undefined : exported(from, original, scripts, seen);
+    }
+    return constantOf(target, original) ?? importedConstant(target, original, scripts, seen);
+  }
+  return undefined;
+}
+
+/** The expression a name imported into `source` stands for in the module it comes from, through
+ *  a named or a default import. */
 function importedConstant(
   source: ts.SourceFile,
   name: string,
@@ -42,34 +103,40 @@ function importedConstant(
   seen: Set<string>
 ): ts.Expression | undefined {
   for (const statement of source.statements) {
-    if (!ts.isImportDeclaration(statement) && !ts.isExportDeclaration(statement)) continue;
-    const from = ts.isImportDeclaration(statement)
-      ? statement.importClause?.namedBindings
-      : statement.exportClause;
-    const specifier = statement.moduleSpecifier;
-    if (
-      from === undefined ||
-      !(ts.isNamedImports(from) || ts.isNamedExports(from)) ||
-      specifier === undefined ||
-      !ts.isStringLiteral(specifier)
-    ) {
+    if (!ts.isImportDeclaration(statement) || !ts.isStringLiteral(statement.moduleSpecifier)) {
       continue;
     }
-    const element = from.elements.find((each) => each.name.text === name);
-    if (element === undefined) continue;
-    const target = scripts.imported(source.fileName, specifier.text);
-    const original = (element.propertyName ?? element.name).text;
-    const key = `${target?.fileName}\0${original}`;
-    if (target === undefined || seen.has(key)) return undefined;
-    seen.add(key);
-    return constantOf(target, original) ?? importedConstant(target, original, scripts, seen);
+    const clause = statement.importClause;
+    if (clause === undefined || clause.isTypeOnly) continue;
+    const bindings = clause.namedBindings;
+    const element =
+      bindings !== undefined && ts.isNamedImports(bindings)
+        ? bindings.elements.find((each) => each.name.text === name)
+        : undefined;
+    const original =
+      clause.name?.text === name
+        ? "default"
+        : element === undefined
+          ? undefined
+          : (element.propertyName ?? element.name).text;
+    if (original === undefined) continue;
+    const target = scripts.imported(source.fileName, statement.moduleSpecifier.text);
+    return target === undefined ? undefined : exported(target, original, scripts, seen);
   }
   return undefined;
 }
 
-/** The expression a name, or a member of a `const` object or array, stands for: followed through
- *  the `const` bindings of its file and, with `scripts`, the named imports among the run's
- *  scripts. Undefined where it stands for anything the source does not write down. */
+/** A member's key: a property access's name, or an element access's literal key. */
+function memberKey(node: ts.PropertyAccessExpression | ts.ElementAccessExpression) {
+  if (ts.isPropertyAccessExpression(node)) return node.name.text;
+  const key = bare(node.argumentExpression);
+  return ts.isStringLiteralLike(key) || ts.isNumericLiteral(key) ? key.text : undefined;
+}
+
+/** The expression a name, or a member of a `const` object or array or of a module imported as a
+ *  namespace, stands for: followed through the `const` bindings of its file and, with `scripts`,
+ *  the imports among the run's scripts. Undefined where it stands for anything the source does
+ *  not write down. */
 function resolved(
   value: ts.Expression,
   scripts: ScriptIndex | undefined,
@@ -86,16 +153,19 @@ function resolved(
     return scripts === undefined ? undefined : importedConstant(source, node.text, scripts, seen);
   }
   if (ts.isPropertyAccessExpression(node) || ts.isElementAccessExpression(node)) {
+    const key = memberKey(node);
+    if (key === undefined) return undefined;
+    const object = bare(node.expression);
+    const namespace =
+      scripts !== undefined && ts.isIdentifier(object)
+        ? namespaceOf(object.getSourceFile(), object.text, scripts)
+        : undefined;
+    if (namespace !== undefined && scripts !== undefined) {
+      return exported(namespace, key, scripts, seen);
+    }
     const holder = resolved(node.expression, scripts, seen);
     const container = holder === undefined ? undefined : bare(holder);
     if (container === undefined) return undefined;
-    const key = ts.isPropertyAccessExpression(node)
-      ? node.name.text
-      : ts.isStringLiteralLike(bare(node.argumentExpression)) ||
-          ts.isNumericLiteral(bare(node.argumentExpression))
-        ? (bare(node.argumentExpression) as ts.StringLiteralLike | ts.NumericLiteral).text
-        : undefined;
-    if (key === undefined) return undefined;
     if (ts.isArrayLiteralExpression(container)) return container.elements[Number(key)];
     if (!ts.isObjectLiteralExpression(container)) return undefined;
     for (const property of container.properties) {

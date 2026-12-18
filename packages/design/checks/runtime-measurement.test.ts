@@ -19,6 +19,7 @@ const theme = themeTokens(
 const MEASURED: readonly [string, string][] = [
   [
     "viewport.ts",
+    // biome-ignore lint/suspicious/noTemplateCurlyInString: the row's text is source that writes a template.
     "const viewport = window.visualViewport!;\nel.style.height = `${viewport.height}px`;\n",
   ],
   [

@@ -174,19 +174,39 @@ const PIXELS_PER: Readonly<Record<string, number>> = {
 };
 const ABSOLUTE_LENGTH = /(?<![\w-])-?\d*\.?\d+(px|rem|pt|pc|cm|mm|in|q)\b/i;
 /** A share of the page's room, or a length that follows the text: a percentage, a viewport or
- *  container unit, a fraction, an em, or a custom property other than the spacing tokens. */
+ *  container unit, a fraction or an em. */
 const ROOM =
-  /%|\d(vw|vh|dvh|svh|lvh|dvw|svw|lvw|vi|vb|vmin|vmax|cqw|cqh|cqi|cqb|fr|em|ex|ch|lh)\b|var\(--(?!spacing\b|spacing-indent\b)/i;
+  /%|\d(vw|vh|dvh|svh|lvh|dvw|svw|lvw|vi|vb|vmin|vmax|cqw|cqh|cqi|cqb|fr|em|ex|ch|lh)\b/i;
+/** A safe-area inset, a measurement of the device, with no fallback but 0. */
+const SAFE_AREA = /^env\(safe-area-inset-(top|right|bottom|left)(, ?0(px)?)?\)$/;
+
+/** The fallback of a `var()` that is the whole value: null for one with no fallback, and
+ *  undefined where the value is no lone `var()`. */
+function varFallback(text: string): string | null | undefined {
+  const open = /^var\( ?--[\w-]+ ?(,|\))/.exec(text);
+  if (open === null) return undefined;
+  let depth = 0;
+  for (let at = 3; at < text.length; at += 1) {
+    if (text[at] === "(") depth += 1;
+    if (text[at] === ")" && --depth === 0 && at !== text.length - 1) return undefined;
+  }
+  return open[1] === ")" ? null : text.slice(open[0].length, -1).trim();
+}
 
 /** The px a fixed length renders, or undefined where the value takes its length from the page's
- *  room or from the text, or is a keyword. A fixed length that no single form below reads (a
- *  `calc()` of absolute lengths) is NaN: fixed, and on no scale. */
+ *  room or from the text, is a safe-area inset, or is a keyword. A lone custom property, with no
+ *  fallback, is judged where it is defined (`hiddenLength`), and one with a fallback by its
+ *  fallback. A fixed length that no single form below reads (a `calc()` that holds an absolute
+ *  length, beside a custom property or not) is NaN: fixed, and on no scale. */
 export function fixedPixels(value: string): number | undefined {
   const text = value.trim().replace(/\s+/g, " ");
-  if (ROOM.test(text)) return undefined;
+  if (ROOM.test(text) || SAFE_AREA.test(text)) return undefined;
   if (/^-?0(px)?$/.test(text)) return 0;
   if (text === "var(--spacing)") return 4;
   if (text === "var(--spacing-indent)") return 28;
+  const fallback = varFallback(text);
+  if (fallback === null) return undefined;
+  if (fallback !== undefined) return fixedPixels(fallback);
   const step =
     /^calc\(var\(--spacing\) ?\* ?(-?\d*\.?\d+)\)$/.exec(text)?.[1] ??
     /^calc\((-?\d*\.?\d+) ?\* ?var\(--spacing\)\)$/.exec(text)?.[1] ??
@@ -213,11 +233,16 @@ export function sizeOffSheet(property: string, value: string): boolean {
 export const isScaleToken = (property: string) =>
   /^--(spacing|radius|text|leading|font-weight|font|tracking|layer|color)(-|$)/.test(property);
 
-/** Whether a custom property outside the theme holds a fixed length, which a size or a space can
- *  read through `var()` and so hide from the rules: a px or rem length but 0 and 1 px. Tailwind's
- *  own `--tw-*` properties and the scale tokens, which the token rule holds, are none. */
-export function hiddenLength(property: string, value: string): boolean {
-  if (!property.startsWith("--") || property.startsWith("--tw-") || isScaleToken(property)) {
+/** Whether a custom property holds a fixed length, which a size or a space can read through
+ *  `var()` and so hide from the rules: a px or rem length but 0 and 1 px. The scale tokens, which
+ *  the token rule holds, are none; so is a `--tw-*` property where Tailwind writes it from a
+ *  utility (`fromUtility`), but not one an author writes. */
+export function hiddenLength(property: string, value: string, fromUtility: boolean): boolean {
+  if (
+    !property.startsWith("--") ||
+    (fromUtility && property.startsWith("--tw-")) ||
+    isScaleToken(property)
+  ) {
     return false;
   }
   const pixels = fixedPixels(value);

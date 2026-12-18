@@ -14,6 +14,7 @@ import {
   withoutFallbacks,
 } from "./css";
 import { isDesignValue } from "./design-value";
+import { inertRanges, within } from "./inert-text";
 import type { DesignRule, RuleDeclaration } from "./rule";
 import { ScriptIndex } from "./script-index";
 import type { SourceFile } from "./source";
@@ -147,9 +148,11 @@ type Push = (violation: Omit<DesignViolation, "says">) => void;
 
 /** Compiles every class the scripts hold with Tailwind against `stylesheet`, as the build does,
  *  and checks each declaration a class compiles to. The stylesheet comes in as a reference, so a
- *  class compiles to its value in the build and emits no theme. */
+ *  class compiles to its value in the build and emits no theme. A candidate in a comment or in a
+ *  string of SVG path data draws nothing, so it is no class. */
 async function checkClasses(
   scripts: readonly SourceFile[],
+  index: ScriptIndex,
   stylesheet: string,
   tokens: ThemeTokens,
   rules: ReadonlyMap<string, DesignRule>,
@@ -159,11 +162,14 @@ async function checkClasses(
   const classes = new Map<string, { file: string; line: number }[]>();
   for (const file of scripts) {
     const lineOf = lineIndex(file.text);
+    const source = index.source(file.path);
+    const inert = source === undefined ? [] : inertRanges(source);
     const scanned = scanner.getCandidatesWithPositions({
       content: file.text,
       extension: extname(file.path).slice(1),
     });
     for (const { candidate, position } of scanned) {
+      if (within(inert, position)) continue;
       const where = classes.get(candidate) ?? [];
       if (where.length === 0) classes.set(candidate, where);
       where.push({ file: file.path, line: lineOf(position) });
@@ -316,11 +322,11 @@ export async function designViolations(
     if (!found.has(key)) found.set(key, { ...violation, text, says });
   };
   const scripts = files.filter((file) => /\.[cm]?[jt]sx?$/.test(file.path));
-  await checkClasses(scripts, stylesheet, theme, loaded, push);
+  const index = new ScriptIndex(scripts);
+  await checkClasses(scripts, index, stylesheet, theme, loaded, push);
   for (const file of files.filter((each) => each.path.endsWith(".css"))) {
     checkStylesheet(file, themeFiles.includes(file.path), theme, loaded, push);
   }
-  const index = new ScriptIndex(scripts);
   for (const file of scripts) checkScript(file, index, loaded, push);
 
   const marks = new Map(files.map((file) => [file.path, marksOf(file.text)]));
