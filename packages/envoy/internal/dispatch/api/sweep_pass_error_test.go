@@ -140,3 +140,35 @@ func (c *cutoffAtStatementTimeout) TraceBatchQuery(_ context.Context, _ *pgx.Con
 }
 
 func (c *cutoffAtStatementTimeout) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
+
+// A settlement statement's 55P03 or 57014 is the pass's cutoff only once the cutoff is reached,
+// since settlementTx bounds each statement by the time left (settlementBoundHit). The same codes
+// while time is left come from another bound, such as the role's default statement_timeout on the
+// comment read before the settlement, and stay failures the pass logs and goes past.
+func TestASettlementTimeoutIsTheCutoffOnlyOnceTheCutoffIsReached(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name    string
+		elapsed time.Duration
+		err     error
+		cutoff  bool
+	}{
+		{"a statement timeout with time left", time.Second, &pgconn.PgError{Code: "57014"}, false},
+		{"a lock timeout with time left", time.Second, &pgconn.PgError{Code: "55P03"}, false},
+		{"a statement timeout at the cutoff", MaintenanceSweepInterval, &pgconn.PgError{Code: "57014"}, true},
+		{"a lock timeout at the cutoff", MaintenanceSweepInterval, &pgconn.PgError{Code: "55P03"}, true},
+		{"the cutoff's own stop", time.Second, errSweepCutoff, true},
+		{"another failure at the cutoff", MaintenanceSweepInterval, &pgconn.PgError{Code: "23505"}, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			ticks := clocktest.New(time.Now())
+			pass, stop := withSweepCutoff(t.Context(), ticks, MaintenanceSweepInterval)
+			defer stop()
+			ticks.Advance(row.elapsed)
+			if got := settlementBoundHit(pass, fmt.Errorf("load the comment: %w", row.err)); got != row.cutoff {
+				t.Errorf("settlementBoundHit after %s of %s = %v, want %v", row.elapsed, MaintenanceSweepInterval, got, row.cutoff)
+			}
+		})
+	}
+}

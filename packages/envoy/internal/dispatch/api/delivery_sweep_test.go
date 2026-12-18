@@ -1044,7 +1044,7 @@ func startResumeSweep(t *testing.T, ticks *clocktest.Fake, interval time.Duratio
 	t.Helper()
 	ctx, stop := context.WithCancel(context.Background())
 	finished := make(chan struct{})
-	t.Cleanup(func() {
+	testcleanup.Add(t, func() {
 		stop()
 		testwait.Receive(t, "the single resume pass to release its lease", finished)
 	})

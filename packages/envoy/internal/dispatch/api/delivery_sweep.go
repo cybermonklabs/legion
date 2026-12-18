@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"strconv"
 	"sync"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -692,8 +693,11 @@ func settlementBoundHit(ctx context.Context, err error) bool {
 		return true
 	}
 	var pgErr *pgconn.PgError
-	// lock_not_available or query_canceled, from the limits set for this statement.
-	return errors.As(err, &pgErr) && (pgErr.Code == "55P03" || pgErr.Code == "57014")
+	// lock_not_available or query_canceled from the bounds settlementTx sets to the time left, which
+	// fire only once the cutoff is reached. The same codes while time is left come from another
+	// bound, such as the role's default statement_timeout on a read outside the settlement, and are
+	// failures for the pass to log.
+	return errors.As(err, &pgErr) && (pgErr.Code == "55P03" || pgErr.Code == "57014") && sweepStopped(ctx)
 }
 
 type settlementTx struct {
@@ -706,7 +710,9 @@ func (t *settlementTx) before(ctx context.Context) error {
 	if left <= 0 || ctx.Err() != nil {
 		return errSweepCutoff
 	}
-	ms := strconv.FormatInt(max(1, left.Milliseconds()), 10)
+	// Rounded up, so each bound fires at or after the cutoff, where settlementBoundHit reads it as
+	// the cutoff (sweepStopped).
+	ms := strconv.FormatInt(int64((left+time.Millisecond-1)/time.Millisecond), 10)
 	// set_config(..., true) is SET LOCAL: these settings disappear at commit or rollback.
 	if _, err := t.Tx.Exec(ctx, `select set_config('lock_timeout', $1, true), set_config('statement_timeout', $1, true)`, ms); err != nil {
 		return err
