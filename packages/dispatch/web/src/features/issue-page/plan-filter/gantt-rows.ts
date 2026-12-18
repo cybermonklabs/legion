@@ -13,7 +13,7 @@ import { drawnLine, firstLineOf } from "../first-line";
 import { artifactsBySlug, documentOfNode } from "../issue-artifacts";
 import { nodeWords, type TreeNode } from "../issue-tree";
 import { PLAN_WORDS } from "../page-words";
-import { type GanttRow, neededId } from "./plan-order";
+import { type GanttRow, neededIds } from "./plan-order";
 
 /**
  * Pure adapters for the chart's rows. Plan tasks get estimates from their plan blocks and
@@ -86,23 +86,7 @@ export interface PlanTaskReads {
   readonly tasks: readonly TreeNode[];
 }
 
-const DEFAULT_TASK = "default";
-
-/**
- * Needs chips name tasks in the node's own document. A pin or the reference's spelling of its
- * document changes no target: block ids are unique within the document alone. Other chips
- * (citations and also-under, for example) give no dependency. Each target occurs once.
- */
-export function neededIds(task: TreeNode): readonly string[] {
-  return [
-    ...new Set(
-      task.chips.flatMap((chip) => {
-        const id = neededId(task, chip);
-        return id === undefined ? [] : [id];
-      })
-    ),
-  ];
-}
+export const DEFAULT_TASK = "default";
 
 /** The earliest start of a task's records, where one has started. */
 function startOf(task: StepTask): string | undefined {

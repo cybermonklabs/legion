@@ -1,8 +1,5 @@
 import {
-  type CSSProperties,
-  memo,
   type ReactNode,
-  type RefObject,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -17,10 +14,6 @@ import {
   pageGanttLinkFocused,
   pageGanttLinkWarning,
   pageGanttPlanned,
-  pageGuideLineBg,
-  pageInkBg,
-  pageInkBorder,
-  pageMarkBg,
   pagePaperBg,
   pageWaitingBg,
 } from "../../../theme/classes";
@@ -30,20 +23,14 @@ import {
   pageMutedText,
   pageQuietText,
 } from "../../../theme/shell-classes";
-import { useKeymap } from "../../shell/keymap";
-import { authorText, pageChrome } from "../page-structure";
+import { useReleaseFocus } from "../IssueTree";
+import { useRowOnScreen } from "../NodeRow";
+import { pageChrome } from "../page-structure";
 import { CONTROL_LABELS, PLAN_WORDS } from "../page-words";
-import { moveToRow, treeEnterKey } from "../useTreeKeymap";
-import type {
-  GanttArrow,
-  GanttAxis,
-  GanttBars,
-  GanttCycle,
-  GanttLayout,
-  GanttLine,
-  GanttRow,
-  GanttSpan,
-} from "./plan-order";
+import { AxisGrid, AxisHead, iso, spanStyle, TimeMarks } from "./GanttTimeMarks";
+import { CHART_ROW, type DrawnPlace, useGanttKeys } from "./gantt-keys";
+import type { GanttAxis } from "./gantt-time";
+import type { GanttArrow, GanttBars, GanttCycle, GanttLayout, GanttRow } from "./plan-order";
 
 /**
  * The Gantt chart draws rows of its own type (`GanttRow`) on one time axis, as `planChart`
@@ -51,9 +38,8 @@ import type {
  * The Plan view draws the plan's tasks with it (`PlanFilterBody.tsx`). Its caller hands it
  * the words of each row (`renderLabel`, `renderFacts`, `renderCycle` and `third`), the handlers
  * of a row's focus and Enter (`onFocusRow`, `onEnterRow`), the landing on the row the address
- * names (`land`, `onLand`), and two hooks: `placeRow`, which each row calls to place itself on
- * screen, and `releaseFocus`, which the chart calls with its own leave to let go of the focused
- * row as the focus leaves the chart.
+ * names (`land`, `onLand`). Its keys are `useGanttKeys` (`gantt-keys.ts`), and its axis's words
+ * and time marks are drawn by `GanttTimeMarks.tsx`.
  *
  * The chart draws its head row, then its rows in the layout's order, with the arrows over them.
  * The head row's groups are, in this order: the heading over the rows' labels; the axis, with
@@ -96,13 +82,13 @@ import type {
  * a row - the row's own, or a link of it that a pointer went down on - is the focus on that row:
  * the row takes the mark, the heavier arrows, the caller's `onFocusRow` and the Tab stop, and the
  * keys, which find the row that holds the focus, move from there. The focus leaving the chart lets
- * go of its row by the caller's rule (`releaseFocus`).
+ * go of its row as the outline's rows do (`IssueTree.tsx`'s `useReleaseFocus`).
  *
  * A cycle's row takes the focus too, as a bar row does, and stands for one of its rows: the one
  * the address names (`reveal`), else its first. The one Tab stop is the row the reader last stood
  * on, else the row the address names, else the first bar row, else the first cycle's. Each row
- * places itself on screen by the caller's hook (`placeRow`), so the keys move the focus without
- * the browser's own scroll.
+ * places itself on screen as an outline row does (`NodeRow.tsx`'s `useRowOnScreen`), so the keys
+ * move the focus without the browser's own scroll.
  *
  * At 761 px and above each group is a column of the chart (`CHART_COLUMNS`). At 760 px and below
  * the head row and the arrows are not drawn, and each row is one card on which its groups wrap:
@@ -116,17 +102,6 @@ import type {
 export function axisTicksFor(width: number): number {
   return Math.min(12, Math.floor(width / 48));
 }
-
-/** The caller's hook that places a focused row on screen: each row calls it once, with its
- *  element and whether it holds the focus, and hands what it answers to the row's
- *  `onPointerDown`. */
-export type PlaceRow = (row: RefObject<HTMLElement | null>, focused: boolean) => () => void;
-
-/** The caller's hook that lets go of the chart's row as the focus leaves the chart: the chart
- *  calls it once with its own `onLeave`, and its answer is the tree's blur handler. */
-export type ReleaseFocus = (
-  onLeave: () => void
-) => (event: { currentTarget: HTMLElement; relatedTarget: EventTarget | null }) => void;
 
 /** What the chart is drawn from: its layout, the words of its rows, and its caller's handlers. */
 export interface GanttChartProps {
@@ -151,8 +126,6 @@ export interface GanttChartProps {
   readonly onFocusRow: (key: string) => void;
   /** Lands on `row`, the element of the row the address names (`land`), by that row's key. */
   readonly onLand: (row: HTMLElement, key: string) => void;
-  readonly placeRow: PlaceRow;
-  readonly releaseFocus: ReleaseFocus;
   /** A cycle's line, which its row draws in place of a label, facts and a track. */
   readonly renderCycle: (rows: readonly GanttRow[]) => ReactNode;
   /** A row's line of facts. */
@@ -195,20 +168,8 @@ const CAP = `text-xs leading-4 font-semibold tracking-[0.08em] uppercase ${pageQ
 const FOCUSED =
   "bg-page-step-tint shadow-[inset_3px_0_0_var(--color-page-step)] max-[761px]:bg-page-paper max-[761px]:shadow-[0_0_0_2px_var(--color-page-paper),0_0_0_4px_var(--color-page-ink)]";
 
-/** Every row of the chart, a bar row and a cycle's, in the order it is drawn. */
-const CHART_ROW = "[data-plan-bar-row], [data-plan-cycle-row]";
-
 /** The shapes an arrow may meet, in the order one is looked for where several meet it. */
 const SHAPES = ["data-plan-bar", "data-plan-overrun", "data-plan-actual"] as const;
-
-/** One place the chart draws: its line, the key its focus and its tab stop are held under, and
- *  the key of the row it stands for, which is the row's own, or for a cycle the row its row gives
- *  to the caller's handlers. */
-interface DrawnPlace {
-  readonly key: string;
-  readonly line: GanttLine;
-  readonly stands: string;
-}
 
 /** One arrow as the browser laid out the shapes it joins. */
 interface DrawnLink {
@@ -224,35 +185,6 @@ interface DrawnLinks {
 }
 
 const NO_LINKS: DrawnLinks = { height: 0, paths: [], width: 0 };
-
-/** An instant as the chart's marks write it. */
-function iso(at: number): string {
-  return new Date(at).toISOString();
-}
-
-/** Where `at` stands on `axis`, as a percentage of the column that holds it. */
-function placeOn(axis: GanttAxis, at: number): number {
-  return ((at - axis.from) / (axis.to - axis.from)) * 100;
-}
-
-/** A shape from `span.from` to `span.to` on `axis`. */
-function spanStyle(axis: GanttAxis, span: GanttSpan): CSSProperties {
-  const left = placeOn(axis, span.from);
-  return { left: `${left}%`, width: `${placeOn(axis, span.to) - left}%` };
-}
-
-/** A line one pixel wide at `at` on `axis`: one at the axis's end is drawn against the column's
- *  right edge, so every line stands inside the column; at `left: 100%` it would be one pixel past
- *  it. */
-function lineStyle(axis: GanttAxis, at: number): CSSProperties {
-  const left = placeOn(axis, at);
-  return left >= 100 ? { right: 0 } : { left: `${left}%` };
-}
-
-/** Words that end at `at` on `axis`, so two of them stand apart wherever their lines do. */
-function endsAt(axis: GanttAxis, at: number): CSSProperties {
-  return { right: `${100 - placeOn(axis, at)}%` };
-}
 
 /** The box of the first shape of `row` whose `side` is `at`, where one is drawn. */
 function shapeAt(
@@ -290,8 +222,6 @@ export function GanttChart({
   onEnterRow,
   onFocusRow,
   onLand,
-  placeRow,
-  releaseFocus,
   renderCycle,
   renderFacts,
   renderLabel,
@@ -348,7 +278,7 @@ export function GanttChart({
   // The chart lets go of its focused row by its caller's rule: its mark and its heavier arrows go
   // as the outline's row lets go of its look. A focus moving within the chart is no leave.
   const leave = useCallback(() => setFocused(undefined), []);
-  const blur = releaseFocus(leave);
+  const blur = useReleaseFocus({ editing: false, onLeave: leave });
   // The row the address names takes the focus by the caller's landing, once it is drawn.
   useEffect(() => {
     if (land === undefined) return;
@@ -417,152 +347,7 @@ export function GanttChart({
     return () => resized.disconnect();
   }, [arrows, places]);
 
-  /** The chart's rows as the browser holds them, bar rows and cycles, in the order of `places`. */
-  const items = (): HTMLElement[] => [
-    ...(chart.current?.querySelectorAll<HTMLElement>(CHART_ROW) ?? []),
-  ];
-  /** Which of `held` the reader is on, a link inside it included, or -1 when on none. */
-  const at = (held: readonly HTMLElement[]): number => {
-    const active = document.activeElement;
-    return active === null ? -1 : held.findIndex((row) => row === active || row.contains(active));
-  };
-  /** Whether the reader is reading: on the page itself, or on a row of the chart. */
-  const reading = (): boolean =>
-    document.activeElement === null ||
-    document.activeElement === document.body ||
-    at(items()) !== -1;
-  /** The first bar row of `held` past `from`, going `by` rows at a time, or `from` itself where
-   *  there is none, so a move key at the chart's end stays on the row it is on, as the outline's
-   *  move keys stop at its ends: the keys that move the reader pass over a cycle's row. */
-  const barFrom = (held: readonly HTMLElement[], from: number, by: 1 | -1): number => {
-    for (let index = from + by; index >= 0 && index < held.length; index += by) {
-      if (held[index]?.hasAttribute("data-plan-bar-row") === true) return index;
-    }
-    return from;
-  };
-  /** The outline's move to the `index`th of `held` (`useTreeKeymap.ts`'s `moveToRow`). */
-  const moveTo = (held: readonly HTMLElement[], index: number): void => {
-    const target = held[index];
-    if (target !== undefined) moveToRow(target, { preventScroll: true });
-  };
-  useKeymap("issue", [
-    // The chart is one tab stop: Tab from the page itself enters it at that stop, the row the
-    // reader last stood on, by the outline's own key (`useTreeKeymap.ts`'s `treeEnterKey`), so
-    // after Escape the same Tab goes back to the row under either drawing.
-    treeEnterKey({ moveTo: (index) => moveTo(items(), index), rows: items }),
-    {
-      effect: "moves the reader",
-      id: "tree-next",
-      keys: ["j", "ArrowDown"],
-      label: "Move to the next row",
-      palette: false,
-      run: () => {
-        const held = items();
-        moveTo(held, barFrom(held, at(held), 1));
-      },
-      when: () => reading() && items().length > 0,
-    },
-    {
-      // Up from the page itself goes to the first bar row, as down does.
-      effect: "moves the reader",
-      id: "tree-previous",
-      keys: ["k", "ArrowUp"],
-      label: "Move to the previous row",
-      palette: false,
-      run: () => {
-        const held = items();
-        const on = at(held);
-        moveTo(held, on === -1 ? barFrom(held, -1, 1) : barFrom(held, on, -1));
-      },
-      when: () => reading() && items().length > 0,
-    },
-    {
-      effect: "moves the reader",
-      id: "tree-first",
-      keys: "Home",
-      label: "Move to the first row",
-      palette: false,
-      run: () => {
-        const held = items();
-        moveTo(held, barFrom(held, -1, 1));
-      },
-      when: () => at(items()) !== -1,
-    },
-    {
-      effect: "moves the reader",
-      id: "tree-last",
-      keys: "End",
-      label: "Move to the last row",
-      palette: false,
-      run: () => {
-        const held = items();
-        moveTo(held, barFrom(held, held.length, -1));
-      },
-      when: () => at(items()) !== -1,
-    },
-    {
-      // The links of a row - a statement a step serves, a task a cycle lists - are in no tab
-      // order of their own and the chart is one tab stop, so a key reaches them; Enter on the
-      // link it left the focus on is the browser's own. The link is focused as the outline's f
-      // focuses one, letting the browser bring it on screen, so a row the reader scrolled away
-      // does not keep its link off screen.
-      effect: "moves the reader",
-      id: "tree-link",
-      keys: "f",
-      label: "Move to the next link on the focused row",
-      palette: false,
-      run: () => {
-        const held = items();
-        const links = [...(held[at(held)]?.querySelectorAll<HTMLElement>("a[href]") ?? [])];
-        const on = links.indexOf(document.activeElement as HTMLElement);
-        links[(on + 1) % links.length]?.focus();
-      },
-      when: () => {
-        const held = items();
-        return (held[at(held)]?.querySelector("a[href]") ?? null) !== null;
-      },
-    },
-    {
-      // Enter on a row is the caller's, by the row it stands for: the Plan view goes to a task in
-      // the conversation, where it is edited, and nowhere from any other row. On a link inside
-      // the row Enter is the link's own.
-      effect: "moves the reader",
-      id: "tree-edit",
-      keys: "Enter",
-      label: "Go to the focused step in the conversation",
-      palette: false,
-      run: () => {
-        const place = places[items().indexOf(document.activeElement as HTMLElement)];
-        if (place !== undefined) onEnterRow(place.stands);
-      },
-      when: () => items().includes(document.activeElement as HTMLElement),
-    },
-    {
-      // From a link the reader reached inside a row, Escape gives the row back, since the row
-      // is where the keys that move through the chart are; from the row itself it leaves the
-      // chart, once the page has taken Escape for itself, which comes first in the key table's
-      // order. The outline's own Escape, under its id (`useTreeKeymap.ts`'s `tree-leave`).
-      effect: "moves the reader",
-      id: "tree-leave",
-      keys: "Escape",
-      label: "Leave the control, then the tree",
-      palette: false,
-      run: () => {
-        const held = items();
-        const active = document.activeElement as HTMLElement | null;
-        if (active !== null && held.includes(active)) {
-          active.blur();
-          return;
-        }
-        moveTo(held, at(held));
-      },
-      when: () => {
-        const held = items();
-        const onRow = held.includes(document.activeElement as HTMLElement);
-        return at(held) !== -1 && !(holdsEscape && onRow);
-      },
-    },
-  ]);
+  useGanttKeys({ chart, holdsEscape, onEnterRow, places });
 
   const { axis, due, now } = layout;
   const dueDate = useMemo(
@@ -591,7 +376,7 @@ export function GanttChart({
           {heading}
         </span>
         <div className="relative min-w-0 self-stretch" ref={axisColumn}>
-          <AxisHead axis={axis} due={due} now={now} timeZone={timeZone} />
+          <AxisHead axis={axis} due={due} dueDate={dueDate} now={now} timeZone={timeZone} />
         </div>
         {third === undefined ? null : (
           <span className={`px-3.5 ${CAP}`} {...pageChrome}>
@@ -609,7 +394,6 @@ export function GanttChart({
               key={place.key}
               marks={rowMarks(place.stands)}
               onFocus={() => takeFocus(place)}
-              placeRow={placeRow}
               renderCycle={renderCycle}
               tabStop={tabStop === place.key}
             />
@@ -625,7 +409,6 @@ export function GanttChart({
               marks={rowMarks(place.stands)}
               now={now}
               onFocus={() => takeFocus(place)}
-              placeRow={placeRow}
               renderFacts={renderFacts}
               renderLabel={renderLabel}
               tabStop={tabStop === place.key}
@@ -670,116 +453,14 @@ export function GanttChart({
   );
 }
 
-/** The axis's faint lines, one at each tick, across a row's track and the head row: decoration,
- *  not drawn at 760 px and below, where a card's track is a strip. */
-const AxisGrid = memo(function AxisGrid({ axis }: { axis: GanttAxis }): ReactNode {
-  return (
-    <span aria-hidden="true" className="absolute inset-0 block max-[761px]:hidden">
-      {axis.ticks.map((tick) => (
-        <i
-          className={`absolute inset-y-0 w-px ${pageGuideLineBg}`}
-          key={tick.at}
-          style={lineStyle(axis, tick.at)}
-        />
-      ))}
-    </span>
-  );
-});
-
-/** The head row's axis (the prototype's `.grid-l`): its lines; the words of each tick, a tick at
- *  the start of a day by its date (`Nov 25`) and each other by its hour (`12:00`) in the reader's
- *  zone, along its foot; the due mark's words, "Due" and the date of the day it ends, along its
- *  top; and "Now" under them. Each of the three is a line of its own, and each word ends at its
- *  line, so no two words stand on one another: the caller allows one tick for each 48 px. A date
- *  and an hour are values the browser writes in the reader's locale, not the page's own words, so
- *  they carry `authorText`, and "Due" and "Now" `pageChrome`. */
-const AxisHead = memo(function AxisHead({
-  axis,
-  due,
-  now,
-  timeZone,
-}: {
-  axis: GanttAxis;
-  due: number | undefined;
-  now: number;
-  timeZone: string;
-}): ReactNode {
-  const date = useMemo(
-    () => new Intl.DateTimeFormat(undefined, { day: "numeric", month: "short", timeZone }),
-    [timeZone]
-  );
-  const hour = useMemo(
-    () =>
-      new Intl.DateTimeFormat(undefined, {
-        hour: "2-digit",
-        hourCycle: "h23",
-        minute: "2-digit",
-        timeZone,
-      }),
-    [timeZone]
-  );
-  const words = `absolute z-10 pr-1 text-[11px] leading-4 whitespace-nowrap ${pagePaperBg}`;
-  return (
-    <span className="absolute inset-0 block">
-      <AxisGrid axis={axis} />
-      <span aria-hidden="true" className="absolute inset-0 block">
-        {axis.ticks.map((tick) => (
-          <span
-            className={`${words} bottom-0.5 ${pageQuietText}`}
-            data-at={iso(tick.at)}
-            data-plan-tick=""
-            key={tick.at}
-            style={endsAt(axis, tick.at)}
-            {...authorText}
-          >
-            {(tick.day ? date : hour).format(tick.at)}
-          </span>
-        ))}
-      </span>
-      {due === undefined ? null : (
-        <>
-          <i
-            aria-hidden="true"
-            className={`absolute inset-y-0 w-0 border-l border-dashed ${pageInkBorder}`}
-            style={lineStyle(axis, due)}
-          />
-          <span
-            className={`${words} top-0.5 font-semibold ${pageInkText}`}
-            data-at={iso(due)}
-            data-plan-due=""
-            style={endsAt(axis, due)}
-          >
-            <span {...pageChrome}>{PLAN_WORDS.due}</span>{" "}
-            <span {...authorText}>{date.format(due - 1)}</span>
-          </span>
-        </>
-      )}
-      <i
-        aria-hidden="true"
-        className={`absolute inset-y-0 w-px ${pageInkBg}`}
-        style={lineStyle(axis, now)}
-      />
-      <span
-        className={`${words} top-[19px] font-semibold ${pageInkText}`}
-        data-at={iso(now)}
-        data-plan-now=""
-        style={endsAt(axis, now)}
-        {...pageChrome}
-      >
-        {PLAN_WORDS.now}
-      </span>
-    </span>
-  );
-});
-
 /**
  * One cycle's row of the chart: the caller's line for the rows that depend on each other, and a
  * row the focus stands on as it does on a bar row. It stands for one of its rows - the one the
  * address names where it is one of the cycle's, else its first - whose marks it spreads
  * (`marks`), so the page's `[data-node-row]` readers reach it as any row.
  * `data-plan-cycle-row` holds every row's key, one space between two (`cycleKey`). It places
- * itself on screen as every row does (`placeRow`), and its focus is marked as a bar row's is,
- * not by colour alone.
+ * itself on screen as an outline row does (`useRowOnScreen`), and its focus is marked as a bar
+ * row's is, not by colour alone.
  */
 function CycleRow({
   cycle,
@@ -787,7 +468,6 @@ function CycleRow({
   focused,
   marks,
   onFocus,
-  placeRow,
   renderCycle,
   tabStop,
 }: {
@@ -796,12 +476,11 @@ function CycleRow({
   focused: boolean;
   marks: Readonly<Record<string, string>>;
   onFocus: () => void;
-  placeRow: PlaceRow;
   renderCycle: GanttChartProps["renderCycle"];
   tabStop: boolean;
 }): ReactNode {
   const ref = useRef<HTMLDivElement | null>(null);
-  const press = placeRow(ref, focused);
+  const press = useRowOnScreen(ref, focused);
   return (
     <div
       aria-level={1}
@@ -818,60 +497,6 @@ function CycleRow({
     >
       {renderCycle(cycle.rows)}
     </div>
-  );
-}
-
-/** A row's now line and due mark across its track; at 760 px and below, where no head row names
- *  the due mark, its words stand in a band of their own under the bars, so no bar covers them. */
-function TimeMarks({
-  axis,
-  due,
-  dueDate,
-  now,
-}: {
-  axis: GanttAxis;
-  due: number | undefined;
-  dueDate: string | undefined;
-  now: number;
-}): ReactNode {
-  const duePosition = due === undefined ? 0 : placeOn(axis, due);
-  return (
-    <>
-      <i
-        aria-hidden="true"
-        className={`absolute inset-y-0 w-px ${pageInkBg}`}
-        data-at={iso(now)}
-        data-plan-now=""
-        style={lineStyle(axis, now)}
-      />
-      {due === undefined ? null : (
-        <>
-          <i
-            aria-hidden="true"
-            className={`absolute inset-y-0 w-0 border-l border-dashed ${pageInkBorder}`}
-            data-at={iso(due)}
-            data-plan-due=""
-            style={lineStyle(axis, due)}
-          />
-          <span
-            className={`relative hidden pt-7 pb-0.5 text-[11px] leading-4 ${pageInkText} max-[761px]:grid`}
-            style={{ gridTemplateColumns: `${duePosition}% minmax(0, 1fr)` }}
-          >
-            <span
-              className={`min-w-0 max-w-full font-semibold break-words ${pageMarkBg}`}
-              data-at={iso(due)}
-              data-plan-due-label=""
-              style={{
-                gridColumn: duePosition < 50 ? 2 : 1,
-                justifySelf: duePosition < 50 ? "start" : "end",
-              }}
-            >
-              <span {...pageChrome}>{PLAN_WORDS.due}</span> <span {...authorText}>{dueDate}</span>
-            </span>
-          </span>
-        </>
-      )}
-    </>
   );
 }
 
@@ -914,7 +539,8 @@ function Reason({
  *
  * A focus inside the row, on one of its links as well as on the row, takes the focus for it
  * (`GanttChart`). The focused row places itself on screen, clear of the band that stays at the
- * top, by the caller's hook, and a press on it is left where the reader pressed (`placeRow`).
+ * top, and a press on it is left where the reader pressed, as on an outline row
+ * (`NodeRow.tsx`'s `useRowOnScreen`).
  */
 function BarRow({
   axis,
@@ -926,7 +552,6 @@ function BarRow({
   marks,
   now,
   onFocus,
-  placeRow,
   renderFacts,
   renderLabel,
   tabStop,
@@ -942,7 +567,6 @@ function BarRow({
   marks: Readonly<Record<string, string>>;
   now: number;
   onFocus: () => void;
-  placeRow: PlaceRow;
   renderFacts: GanttChartProps["renderFacts"];
   renderLabel: GanttChartProps["renderLabel"];
   tabStop: boolean;
@@ -952,7 +576,7 @@ function BarRow({
 }): ReactNode {
   const { actual, end, overrun, planned, reason, row } = bars;
   const ref = useRef<HTMLDivElement | null>(null);
-  const press = placeRow(ref, focused);
+  const press = useRowOnScreen(ref, focused);
   return (
     <div
       aria-level={1}

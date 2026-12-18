@@ -38,9 +38,9 @@ opening a thread uses a full-height view with a bottom-pinned composer. Below th
 is coarse. A touch screen is a coarse pointer. With only a mouse, each control keeps the size set
 by its own classes.
 
-The issue page's Plan view uses `plan-filter/GanttChart.tsx` for its time chart.
+The issue page's Plan view uses `plan-filter/GanttChart.tsx` for its time chart; `gantt-keys.ts` holds its keys and `GanttTimeMarks.tsx` its axis words and time marks.
 `gantt-rows.ts` reads task estimates from the plan blocks and actual times from Legion's step records.
-`plan-order.ts` orders the rows and computes their bars, dependencies and shared time axis.
+`plan-order.ts` orders the rows and computes their bars and dependencies; `gantt-time.ts` lays out their shared time axis in the reader's time zone.
 The chart marks now and the issue's due date in the reader's time zone, with cards at phone widths.
 The due mark keeps its date label on phone cards.
 A retro runs independently of the merge: it neither ends a task nor reopens it.

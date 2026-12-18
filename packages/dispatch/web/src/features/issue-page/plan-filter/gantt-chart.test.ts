@@ -22,8 +22,8 @@ import {
   issueRows,
   planTaskRows,
 } from "./gantt-rows";
+import type { GanttAxis } from "./gantt-time";
 import {
-  type GanttAxis,
   type GanttLayout,
   type GanttOptions,
   type GanttReason,

@@ -2213,8 +2213,6 @@ function renderChart(
       onEnterRow={() => {}}
       onFocusRow={() => {}}
       onLand={() => {}}
-      placeRow={() => () => {}}
-      releaseFocus={() => () => {}}
       renderCycle={() => null}
       renderFacts={() => null}
       renderLabel={(row) => row.label}

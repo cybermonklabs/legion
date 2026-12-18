@@ -30,9 +30,8 @@ import { parseNodeReference, referenceHref } from "../../refs/routes";
 import { conversationPath } from "../decisions-filter/decisions-parts";
 import { chipName } from "../first-line";
 import { useSetFocusedNode } from "../focused-node";
-import { focusedNodeOf, IssueTree, landOnRow, useReleaseFocus } from "../IssueTree";
+import { focusedNodeOf, IssueTree, landOnRow } from "../IssueTree";
 import { heldBy, type NodeChip, type NodeFact, type TreeNode } from "../issue-tree";
-import { useRowOnScreen } from "../NodeRow";
 import { lineOrKindWord, useNodeLine } from "../node-line";
 import type { OutlineReads } from "../outline-reads";
 import { authorText, pageChrome } from "../page-structure";
@@ -41,10 +40,11 @@ import { FailedLineLeaves, FailedReadLine } from "../slots/failed-read-line";
 import type { FailedRead } from "../tree-read-state";
 import { GanttChart, type GanttChartProps } from "./GanttChart";
 import { useMinute } from "./gantt-clock";
-import { estimateWords, neededIds, planTaskRows } from "./gantt-rows";
+import { DEFAULT_TASK, estimateWords, planTaskRows } from "./gantt-rows";
 import {
   type GanttEntry,
   type GanttRow,
+  neededIds,
   needsChip,
   planChart,
   planOrder,
@@ -363,9 +363,7 @@ export function PlanFilterBody({
   const label = (row: GanttRow): ReactNode => {
     const task = tasks.get(row.key);
     if (task !== undefined) return <TaskLine task={task} />;
-    return (
-      <span {...(row.label === PLAN_WORDS.legion_run ? pageChrome : authorText)}>{row.label}</span>
-    );
+    return <span {...(row.key === DEFAULT_TASK ? pageChrome : authorText)}>{row.label}</span>;
   };
 
   const drawnBody = (
@@ -472,8 +470,6 @@ export function PlanFilterBody({
           onEnterRow={enterRow}
           onFocusRow={focusRow}
           onLanded={setTaken}
-          placeRow={useRowOnScreen}
-          releaseFocus={useChartRelease}
           renderCycle={(rows) => (
             <CycleLine inChart tasks={rows.flatMap((row) => tasks.get(row.key) ?? [])} />
           )}
@@ -552,16 +548,6 @@ function PlanChart({
     [addressActs, onLanded]
   );
   return <GanttChart {...chart} layout={layout} onLand={land} />;
-}
-
-/** The chart's release of its focused row, the outline's own (`IssueTree.tsx`'s
- *  `useReleaseFocus`), which the chart calls once with its own leave: the focus leaving the chart
- *  with no press under way runs `leave` at once, and a press that takes it elsewhere runs it once
- *  that press has ended, unless the focus is back in the chart by then, and Details goes back to
- *  the issue's own facts as the focus leaves. The chart edits no row (Enter goes to the
- *  conversation), so no edit holds the focus. */
-function useChartRelease(onLeave: () => void) {
-  return useReleaseFocus({ editing: false, onLeave });
 }
 
 /** What the body says of each read that failed before it first answered: the outline's own
