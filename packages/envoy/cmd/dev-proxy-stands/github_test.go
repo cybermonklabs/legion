@@ -144,6 +144,35 @@ func TestStandTokenLifetimeIsTheFlag(t *testing.T) {
 	}
 }
 
+// TestAStandTokenIsRefusedPastItsLifetime: --github-token-lifetime is how long each installation
+// token the GitHub stand mints lasts (its usage text, packages/envoy/scripts/README.md and
+// INFRA-3663 W2-P0's "the lifetime of the installation tokens the stand mints"), so a token is
+// answered while its expires_at is ahead and refused 401 once it has passed, as GitHub refuses
+// an installation token past its hour with "Bad credentials". A stand that honors a token past
+// its expiry cannot show a proof that a broker kept serving a token GitHub would refuse.
+func TestAStandTokenIsRefusedPastItsLifetime(t *testing.T) {
+	t.Parallel()
+	out := startStands(t, "--dir", t.TempDir(), "--installation", "acme=7", "--github-token-lifetime", "3s")
+	plain := out.Stands[standGitHub].URL
+	status, body := mintAt(t, plain, 7, `{"repositories":["widget"],"permissions":{"contents":"read"}}`)
+	var minted struct {
+		Token     string    `json:"token"`
+		ExpiresAt time.Time `json:"expires_at"`
+	}
+	if err := json.Unmarshal([]byte(body), &minted); err != nil || status != http.StatusCreated || minted.Token == "" {
+		t.Fatalf("the token request answered %d %s (%v); want 201, a token and an expiry", status, body, err)
+	}
+	if status, body := callGitHub(t, http.DefaultClient, plain, http.MethodGet, "/repos/acme/widget", minted.Token); status != http.StatusOK {
+		t.Fatalf("the read before the token's expires_at %s answered %d %s; want 200", minted.ExpiresAt.Format(time.RFC3339), status, body)
+	}
+	time.Sleep(time.Until(minted.ExpiresAt) + 2*time.Second)
+	status, body = callGitHub(t, http.DefaultClient, plain, http.MethodGet, "/repos/acme/widget", minted.Token)
+	if status != http.StatusUnauthorized {
+		t.Errorf("the read at %s, after the token's expires_at %s, answered %d %s; want 401, as GitHub refuses an installation token past its lifetime",
+			time.Now().UTC().Format(time.RFC3339), minted.ExpiresAt.Format(time.RFC3339), status, body)
+	}
+}
+
 // TestAStandBoundToAnAddressNamesItInItsCertificate: a stand --address binds to an address of
 // its own is reached there by IP literal, as S is by the GitHub stand's redirect of a job's log,
 // so its certificate names that address beside the names --host gives it; a stand bound nowhere
