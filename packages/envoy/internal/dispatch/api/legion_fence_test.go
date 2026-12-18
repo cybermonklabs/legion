@@ -1807,7 +1807,7 @@ func TestARaiseBetweenTwoTransactionsKeepsTheFirst(t *testing.T) {
 	rig.requireChecksCounted(t, "the close", checks, map[string]int64{"request/passed": 1, "transaction/passed": 1, "transaction/stale_epoch": 1})
 }
 
-// TestTheFenceStepOutlivesWithoutBeforeCommit: the two transactions that a write opens with the
+// TestTheFenceStepOutlivesWithoutBeforeCommit: the transactions that a write opens with the
 // commit mark taken off (store.WithoutBeforeCommit) still run the fence's step.
 //
 //   - admitConditionalEdit's (docs' AcquireConditionalEdit), the first transaction of a document
@@ -1815,14 +1815,14 @@ func TestARaiseBetweenTwoTransactionsKeepsTheFirst(t *testing.T) {
 //     after the first check, the fence raised from 2 to 3, the admission's transaction is refused
 //     at its step, so the edit answers 409 STALE_EPOCH, the document is as it was and the queue
 //     holds no row of it.
-//   - insertRelatedChecks', the record of the related-item check an issue create runs once its
-//     own transaction has committed, POST /api/v1/issues by FENCEA's daemon: the create's
-//     transaction held at afterFenceGate makes a raise from 3 to 4 wait on the gate, which it takes
-//     the moment the create commits, so the record's transaction, which asks for the gate after,
-//     reads 4 and is refused at its step: the issue is created and no related_checks row records its
-//     check.
+//   - writeNearCopyCheckApart's and insertRelatedChecks', the records of the near-copy gate and of
+//     the related-item check that an issue create writes once its own transaction has committed,
+//     POST /api/v1/issues by FENCEA's daemon: the create's transaction held at afterFenceGate makes
+//     a raise from 3 to 4 wait on the gate, which it takes the moment the create commits, so each
+//     record's transaction, which asks for the gate after, reads 4 and is refused at its step: the
+//     issue is created, and no near_copy_checks row and no related_checks row records its checks.
 //
-// A control of each at the fence's own epoch, with no raise, stores the edit and the record, so
+// A control of each at the fence's own epoch, with no raise, stores the edit and the records, so
 // each refusal is the fence's.
 func TestTheFenceStepOutlivesWithoutBeforeCommit(t *testing.T) {
 	t.Parallel()
@@ -1875,13 +1875,20 @@ func TestTheFenceStepOutlivesWithoutBeforeCommit(t *testing.T) {
 		t.Helper()
 		return countRows(t, rig.database, `select count(*) from related_checks where source_issue_key = $1`, key)
 	}
+	gated := func(key string) int64 {
+		t.Helper()
+		return countRows(t, rig.database, `select count(*) from near_copy_checks where issue_key = $1`, key)
+	}
 	awaitBackgroundWrites(t, rig.served)
 	checks = rig.checkCounts(t)
 	control := createdIssue(t, "the daemon's create at the fence", rig.serve(create(t, "A create whose check is recorded", 3)))
 	if rows := recorded(control.Key); rows != 1 {
 		t.Fatalf("the daemon's create at the fence left %d related_checks rows of %s, want its check's one", rows, control.Key)
 	}
-	rig.requireChecksCounted(t, "the daemon's create at the fence", checks, map[string]int64{"request/passed": 1, "transaction/passed": 2})
+	if rows := gated(control.Key); rows != 1 {
+		t.Fatalf("the daemon's create at the fence left %d near_copy_checks rows of %s, want the gate's one", rows, control.Key)
+	}
+	rig.requireChecksCounted(t, "the daemon's create at the fence", checks, map[string]int64{"request/passed": 1, "transaction/passed": 3})
 	awaitBackgroundWrites(t, rig.served)
 	checks = rig.checkCounts(t)
 	raiseServer, raisePID := rig.oneConnectionServer(t)
@@ -1896,9 +1903,12 @@ func TestTheFenceStepOutlivesWithoutBeforeCommit(t *testing.T) {
 	if rows := recorded(overtaken.Key); rows != 0 {
 		t.Errorf("the record of %s's check committed %d related_checks rows after the raise to 4 returned, want none", overtaken.Key, rows)
 	}
+	if rows := gated(overtaken.Key); rows != 0 {
+		t.Errorf("the near-copy gate's record of %s committed %d near_copy_checks rows after the raise to 4 returned, want none", overtaken.Key, rows)
+	}
 	awaitBackgroundWrites(t, rig.served)
 	rig.requireChecksCounted(t, "the create a raise overtakes", checks,
-		map[string]int64{"request/passed": 1, "transaction/passed": 1, "transaction/stale_epoch": 1})
+		map[string]int64{"request/passed": 1, "transaction/passed": 1, "transaction/stale_epoch": 2})
 }
 
 // TestAKeyedDaemonWriteKeepsItsCommitMark: with FENCEA's fence at 2, a keyed

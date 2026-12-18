@@ -999,8 +999,11 @@ func execInOneTransaction(t *testing.T, database *store.Store, issue string, sta
 }
 
 // seedRoleHoldersBeforeTheTriggers writes holders as issue's set the way a set stood when the
-// migration of issue_role_holder_revisions applied: rows of issue_role_holders that no trigger of
-// the table saw. The triggers are off for this transaction alone.
+// migration of issue_role_holder_revisions applied, as the later migrations carried it: rows of
+// issue_role_holders that no revision trigger saw, and their copy in issue_role_session_holders,
+// which the reads fold. Only the insert's revision trigger is off, for this transaction alone, so
+// the mirror trigger (role_holders_mirror) writes that copy as migration
+// 20261203183106_issue_role_holders_by_session's backfill wrote it.
 func seedRoleHoldersBeforeTheTriggers(t *testing.T, database *store.Store, issue string, holders []issueRoleHolder) {
 	t.Helper()
 	ctx := context.Background()
@@ -1009,8 +1012,8 @@ func seedRoleHoldersBeforeTheTriggers(t *testing.T, database *store.Store, issue
 		t.Fatalf("begin the seed of %s: %v", issue, err)
 	}
 	defer tx.Rollback(ctx)
-	if _, err := tx.Exec(ctx, `alter table issue_role_holders disable trigger user`); err != nil {
-		t.Fatalf("turn the triggers of issue_role_holders off: %v", err)
+	if _, err := tx.Exec(ctx, `alter table issue_role_holders disable trigger issue_role_holders_revise_insert`); err != nil {
+		t.Fatalf("turn the revision trigger of issue_role_holders off: %v", err)
 	}
 	for _, holder := range holders {
 		if _, err := tx.Exec(ctx, `insert into issue_role_holders (issue_key, role, session) values ($1, $2, $3)`,
@@ -1018,8 +1021,8 @@ func seedRoleHoldersBeforeTheTriggers(t *testing.T, database *store.Store, issue
 			t.Fatalf("seed %s %s on %s: %v", holder.Role, holder.Session, issue, err)
 		}
 	}
-	if _, err := tx.Exec(ctx, `alter table issue_role_holders enable trigger user`); err != nil {
-		t.Fatalf("turn the triggers of issue_role_holders on: %v", err)
+	if _, err := tx.Exec(ctx, `alter table issue_role_holders enable trigger issue_role_holders_revise_insert`); err != nil {
+		t.Fatalf("turn the revision trigger of issue_role_holders on: %v", err)
 	}
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatalf("commit the seed of %s: %v", issue, err)
