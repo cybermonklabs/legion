@@ -84,10 +84,9 @@ func goalLandings(r *goalRecord) (landings []goalLanding, others, problems []str
 		if !row.receipt() {
 			continue
 		}
+		// A layer with no commit is never looked up: a merge with no merge commit is refused first.
 		for _, layer := range row.Layers {
-			if layer.Commit != "" {
-				byCommit[layer.Commit] = append(byCommit[layer.Commit], receiptLayer{row, layer})
-			}
+			byCommit[layer.Commit] = append(byCommit[layer.Commit], receiptLayer{row, layer})
 		}
 	}
 	for _, pr := range r.PullRequests {

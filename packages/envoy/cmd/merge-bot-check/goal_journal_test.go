@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 )
 
 // goalJournalWeek is a recorded week, name in testdata/goal, changed by edit and written to a new
@@ -122,6 +124,11 @@ func TestGoalLinksEachLandedCommitThroughTheJournal(t *testing.T) {
 			fixtureCase{"no run", 3, "its staging run cannot be read: staging " + staging + " has no exact-tree evidence run"}},
 		{"an evidence run of no jobs", "week", func(t *testing.T, r *goalRecord) { r.Landed[0].Evidence.Jobs = nil },
 			fixtureCase{"no jobs", 3, "landed commit landed-c evidence enumerated no jobs"}},
+		// With no landed record, since no landing binds: the one fault is the merges main lacks.
+		{"a staging's merges not on main's first-parent history", "week", func(t *testing.T, r *goalRecord) {
+			r.MainHistory.Commits = slices.DeleteFunc(r.MainHistory.Commits, func(c goalCommit) bool { return c.Number >= 1 && c.Number <= 3 })
+			r.Landed = nil
+		}, fixtureCase{"not on history", 3, "staging " + staging + "'s merges #1, #2, #3 are not on main's first-parent history at origin/main"}},
 		{"a staging pushed twice reads its last push's run", "week", func(t *testing.T, r *goalRecord) {
 			r.Stagings[0].Pushes = append([]struct {
 				N   int   `json:"n"`
@@ -130,6 +137,17 @@ func TestGoalLinksEachLandedCommitThroughTheJournal(t *testing.T) {
 		}, fixtureCase{"week", 0, ""}},
 		{"the evidence rule fails through the receipt", "new-failed-test", func(*testing.T, *goalRecord) {},
 			fixtureCase{"failed test", 1, "landed commit landed-c, the last merge of staging " + staging + " (#1, #2, #3), added failed target //tests:new"}},
+		// A failed job's targets count only from its complete failed-target file of the current
+		// version, and only for a job that failed, not one that timed out: anything else is UNKNOWN.
+		{"an incomplete failed-target file", "new-failed-test", func(t *testing.T, r *goalRecord) {
+			r.Landed[0].Evidence.FailedTargets["31"].Complete = false
+		}, fixtureCase{"incomplete", 3, "landed commit landed-c evidence job test-x86_64 (2) has no complete failed-target file"}},
+		{"a failed-target file of another version", "new-failed-test", func(t *testing.T, r *goalRecord) {
+			r.Landed[0].Evidence.FailedTargets["31"].Version = mergebot.FailedTargetsVersion + 1
+		}, fixtureCase{"version", 3, "landed commit landed-c evidence job test-x86_64 (2) has no complete failed-target file"}},
+		{"a job that timed out", "new-failed-test", func(t *testing.T, r *goalRecord) {
+			r.Landed[0].Evidence.Jobs[0].Conclusion = "timed_out"
+		}, fixtureCase{"timed out", 3, "landed commit landed-c evidence job test-x86_64 (2) has no complete failed-target file"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

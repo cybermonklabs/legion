@@ -378,7 +378,11 @@ func TestGoalLiveSelectsHistoricalExactTreeEvidence(t *testing.T) {
 							mergedAt = nil
 						}
 					}
-					_ = json.NewEncoder(w).Encode(map[string]any{"number": pr.Number, "head": map[string]string{"sha": pr.Head}, "base": map[string]string{"ref": pr.Base}, "created_at": pr.CreatedAt, "merged_at": mergedAt, "merge_commit_sha": pr.MergeCommitSHA})
+					var mergedBy any
+					if pr.MergedBy != "" {
+						mergedBy = map[string]string{"login": pr.MergedBy}
+					}
+					_ = json.NewEncoder(w).Encode(map[string]any{"number": pr.Number, "head": map[string]string{"sha": pr.Head}, "base": map[string]string{"ref": pr.Base}, "merged_by": mergedBy, "created_at": pr.CreatedAt, "merged_at": mergedAt, "merge_commit_sha": pr.MergeCommitSHA})
 					return
 				}
 			}
@@ -478,6 +482,14 @@ func TestGoalLiveSelectsHistoricalExactTreeEvidence(t *testing.T) {
 	if len(collected.PullRequests) != 4 || collected.PullRequests[3].Number != 4 || !slices.Equal(collected.MergedBefore, fixture.MergedBefore) || len(collected.Groups) != 3 || collected.Groups[0].ID != "older" || len(collected.Stagings) != 1 {
 		t.Fatalf("collected pull requests %+v, merged the week before %v, groups %+v and %d stagings; want the 3 merged and #4, %v, older, prior and ready, and 1",
 			collected.PullRequests, collected.MergedBefore, collected.Groups, len(collected.Stagings), fixture.MergedBefore)
+	}
+	// goal reads who merged each pull request from the facts it fetches: each recorded merged_by is
+	// GitHub's merged_by.login.
+	for _, pr := range collected.PullRequests {
+		i := slices.IndexFunc(fixture.PullRequests, func(f pullRequest) bool { return f.Number == pr.Number })
+		if i < 0 || pr.MergedBy != fixture.PullRequests[i].MergedBy {
+			t.Fatalf("#%d recorded merged_by %q; GitHub's facts give %q", pr.Number, pr.MergedBy, fixture.PullRequests[max(i, 0)].MergedBy)
+		}
 	}
 	// The journal's rows are recorded once each, and the landing is linked through them to its
 	// staging: the staging's last merge, #3's commit, carries the evidence.
