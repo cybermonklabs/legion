@@ -702,7 +702,19 @@ func (s *Service) authorize(r *http.Request) (websocket.ConnectionConfig, bool) 
 	if s.srv.GetDoc(room) != nil {
 		s.awarenessRelay.query(room)
 	}
-	return websocket.ConnectionConfig{ReadOnly: true}, true
+	return websocket.ConnectionConfig{ReadOnly: true, AwarenessWhileReadOnly: sharesPresenceReadOnly(connection)}, true
+}
+
+// sharesPresenceReadOnly is whether connection, read-only, still shares its presence and cursors
+// (awareness) with the room's other connections, as it already sees theirs: only when its caller is
+// no person, the session a broker-issued token names, whose connection is read-only for its whole
+// life. ygo drops a read-only peer's awareness unless its ConnectionConfig keeps it
+// (AwarenessWhileReadOnly), and awareness carries no document content, so sharing it opens no write
+// path: the peer's document updates are still dropped. A person's browser read-only for a closed
+// issue or a page the fleet does not admit keeps ygo's rule, as before. ygo takes the config of the
+// token answer in place of authorize's, so both set it (authorizeSchemaVersion).
+func sharesPresenceReadOnly(connection *connectionState) bool {
+	return connection != nil && connection.caller.Actor.Kind != "user"
 }
 
 // authorizeSchemaVersion is ygo's OnTokenAuthContext: the answer to the Hocuspocus token a
@@ -728,10 +740,14 @@ func (s *Service) authorize(r *http.Request) (websocket.ConnectionConfig, bool) 
 // which the removal closes (documentRemoved).
 func (s *Service) authorizeSchemaVersion(ctx context.Context, room, token string) (websocket.ConnectionConfig, error) {
 	var admission *schemaAdmission
-	if connection, ok := ctx.Value(connectionContextKey{}).(*connectionState); ok {
+	connection, _ := ctx.Value(connectionContextKey{}).(*connectionState)
+	if connection != nil {
 		admission = connection.admission
 	}
-	return websocket.ConnectionConfig{ReadOnly: !s.schemaAdmissions.writable(admission, room, token)}, nil
+	return websocket.ConnectionConfig{
+		ReadOnly:               !s.schemaAdmissions.writable(admission, room, token),
+		AwarenessWhileReadOnly: sharesPresenceReadOnly(connection),
+	}, nil
 }
 
 // requestCaller is who a document connection is (SocketCaller). The api package decides

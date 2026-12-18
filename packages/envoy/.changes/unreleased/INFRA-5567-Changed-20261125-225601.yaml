@@ -8,7 +8,8 @@ body: |-
   and an approve-only token `403 APPROVE_ONLY_TOKEN`. The connection is the session that the
   token names, recorded as an API write with the same token records it. A token's connection is
   read-only for its whole life, whatever the token may write: its token message is answered
-  `readonly`, and the room takes no update it sends. A program writes a document through
+  `readonly`, and the room takes no update it sends. Its presence and cursors still reach the
+  document's other readers, and theirs reach it. A program writes a document through
   `POST /api/v1/artifacts/{id}/edits`, the one write path that holds every document rule. A
   person's sign-in opens the socket as before: writable where the issue is open and the live
   servers admit the page.

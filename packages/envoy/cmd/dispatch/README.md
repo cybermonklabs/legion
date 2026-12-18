@@ -74,6 +74,8 @@ With no such header, it is answered as the API answers it: `401 NO_IDENTITY`, or
 Each refusal is JSON, names nothing of the credential, and carries `X-Dispatch-Process` (Which process served a socket, below).
 A broker token's socket reads the room's project as `GET /api/v1/artifacts/{id}` reads it for the same token, with the token's own list and never as the browser of the token's person, so a room of a project the token does not see answers `404` as a room no document has (`404 ARTIFACT_NOT_FOUND`, Document errors below).
 A broker token's socket is read-only for its whole life, whatever the token may write: the room registers it as the session the token names, answers its token message `readonly`, and takes no update it sends (`docs.SocketCaller`).
+Its presence and cursors (awareness) still reach the document's other readers, as a writable socket's do, and theirs reach it.
+A read-only socket, a token's or a browser's, is never credited with an edit, since it sends none.
 A program writes a document through `POST /api/v1/artifacts/{id}/edits`, the one write path that holds every document rule.
 A sign-in's socket is writable where the document service's own conditions let it: an open issue and a fleet that admits the page (Two builds at once, below).
 
