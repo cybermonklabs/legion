@@ -21,10 +21,10 @@ Their complete arms require a different instruction set.
 An absent manifest makes `rig.sh label-tree` fail.
 An empty manifest, a no-op patch or a partial recipe is not a replacement control.
 
-`ctl-thread` has no committed manifest either: its manifest is generated, `revert <commit>` lines, newest first.
-They name the one commit of the label checkout's first-parent history whose subject is `docs(prompts): at the retro, a review thread that needs a fix is reported, not sent back`, and each exact `fixup! <subject>` commit of it.
-`rig.sh label-tree` applies them with `git revert --no-commit` in a fresh worktree.
-A failed revert refuses the label before a run starts.
+`ctl-thread` has no committed manifest either: the caller that builds its tree writes the manifest, `revert <commit>` lines, newest first, before it runs `rig.sh label-tree`.
+It reads the last 400 commits of the label checkout's first-parent history, requires exactly one commit whose subject is `docs(prompts): at the retro, a review thread that needs a fix is reported, not sent back`, and takes that commit and every exact `fixup! <subject>` commit of it.
+A missing or duplicate subject refuses the label before a run starts.
+`rig.sh label-tree` applies the lines with `git revert --no-commit` in a fresh worktree, and a failed revert refuses the label too.
 A successful construction is usable only when it removes the corresponding rule from the label's actual instructions.
 
 ### Retained drop inputs

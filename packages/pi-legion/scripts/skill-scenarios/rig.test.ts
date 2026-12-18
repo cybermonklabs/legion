@@ -2770,6 +2770,251 @@ describe("install_provider_route's two new forms", () => {
   });
 });
 
+describe("install_provider_route over the pinned Oh My Pi's registry", () => {
+  const omp = process.env.LEGION_TEST_OMP;
+  const skipOmp = omp === undefined && process.env.GITHUB_ACTIONS !== "true";
+  if (skipOmp)
+    console.error(
+      "UNKNOWN: rig.test.ts's route row runs the real Oh My Pi and needs LEGION_TEST_OMP (the runner's --omp sets it); it does not run here"
+    );
+
+  /** A stand-in for the model gateway on 127.0.0.1 that answers every request 404, its model list
+   * among them, so a provider keeps the catalog it bundles, and records each request it received. */
+  function gatewayStandIn() {
+    const calls: { path: string; status: number }[] = [];
+    const server = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch(request) {
+        calls.push({ path: `${request.method} ${new URL(request.url).pathname}`, status: 404 });
+        return Response.json({ error: { message: "not found" } }, { status: 404 });
+      },
+    });
+    return { url: `http://127.0.0.1:${server.port}`, calls, stop: () => server.stop(true) };
+  }
+
+  /** The profile rig.sh's provider route builds for a FAMILY run on MODEL from a providers file in
+   * the model gateway's shape, with the gateway's root at GATEWAY: `anthropic` at the root, its
+   * api anthropic-messages, or `openai` at the root's /v1, its model naming openai-responses and
+   * that baseUrl of its own, and no api on the provider. Its key is `!<the command under DIR>`,
+   * which prints `stand-in-key`. */
+  function providerProfile(dir: string, family: "claude" | "gpt", model: string, gateway: string) {
+    const key = path.join(dir, "model-key");
+    writeFileSync(key, "#!/bin/sh\necho stand-in-key\n", { mode: 0o755 });
+    const provider = family === "claude" ? "anthropic" : "openai";
+    const base = family === "claude" ? gateway : `${gateway}/v1`;
+    const block =
+      family === "claude"
+        ? {
+            baseUrl: base,
+            api: "anthropic-messages",
+            apiKey: `!${key}`,
+            authHeader: true,
+            models: [{ id: model }],
+          }
+        : {
+            baseUrl: base,
+            apiKey: `!${key}`,
+            authHeader: true,
+            models: [{ id: model, api: "openai-responses", baseUrl: base }],
+          };
+    const file = path.join(dir, "providers.yml");
+    writeFileSync(file, `${JSON.stringify({ providers: { [provider]: block } })}\n`);
+    const profile = profileDir();
+    const built = route(
+      profile,
+      {
+        LEGION_E2E_MODEL_ROUTE: "provider",
+        LEGION_E2E_MODEL_PROVIDER_FILE: file,
+        LEGION_E2E_MODEL_PROVIDER: provider,
+      },
+      model
+    );
+    expect({ code: built.code, stderr: built.code === 0 ? "" : built.stderr }).toEqual({
+      code: 0,
+      stderr: "",
+    });
+    const agent = path.join(profile, "home/.omp/profiles/skills-test/agent");
+    return { profile, agent, provider, runs: model };
+  }
+
+  /** An Oh My Pi extension that, as the process ends, writes each model of the registry of the
+   * provider ROUTE_PROBE_PROVIDER names to ROUTE_PROBE_OUT: its id, kind, api and baseUrl, which
+   * `omp models --json` does not print, and whether its key is the profile's (`stand-in-key`).
+   * It writes the rows before it reads the keys, so a key read that the 2-second budget of
+   * `session_shutdown` cuts short leaves each row's key `unread`, never a row missing. */
+  const routeProbe = `import { writeFileSync } from "node:fs";
+const out = process.env.ROUTE_PROBE_OUT;
+const provider = process.env.ROUTE_PROBE_PROVIDER;
+export default function routeProbe(pi) {
+  pi.on("session_shutdown", async (_event, ctx) => {
+    const models = ctx.modelRegistry.getAll("all").filter((model) => model.provider === provider);
+    const row = (model, key) => ({ id: model.id, kind: model.kind ?? "chat", api: model.api, baseUrl: model.baseUrl ?? "", key });
+    writeFileSync(out, JSON.stringify(models.map((model) => row(model, "unread"))));
+    const keys = await Promise.all(
+      models.map((model) =>
+        ctx.modelRegistry.getApiKey(model).then(
+          (key) => (key === "stand-in-key" ? "gateway" : key === undefined ? "none" : "other"),
+          (error) => "error: " + error
+        )
+      )
+    );
+    writeFileSync(out, JSON.stringify(models.map((model, i) => row(model, keys[i]))));
+  });
+}
+`;
+  interface RouteRow {
+    id: string;
+    kind: string;
+    api: string;
+    baseUrl: string;
+    key: string;
+  }
+  /** What the pinned omp (BIN) holds of PROVIDER under PROFILE: the selectors that
+   * `omp models PROVIDER --json --kind all` lists, and the registry's rows of that provider from
+   * routeProbe, loaded in the same process. DIR holds the probe and its rows. */
+  async function registryRows(bin: string, dir: string, profile: string, provider: string) {
+    const probe = path.join(dir, "route-probe.js");
+    const out = path.join(dir, "route-rows.json");
+    writeFileSync(probe, routeProbe);
+    rmSync(out, { force: true });
+    const listing = Bun.spawn(
+      [bin, "models", provider, "--json", "--kind", "all", "--no-extensions", "-e", probe],
+      {
+        cwd: dir,
+        env: {
+          HOME: path.join(profile, "home"),
+          OMP_PROFILE: "skills-test",
+          PATH: "/usr/local/bin:/usr/bin:/bin",
+          PI_NOTIFICATIONS: "off",
+          PI_NO_TITLE: "1",
+          ROUTE_PROBE_OUT: out,
+          ROUTE_PROBE_PROVIDER: provider,
+        },
+        stdout: "pipe",
+        stderr: "pipe",
+        timeout: 120_000,
+      }
+    );
+    const [code, stdout, stderr] = await Promise.all([
+      listing.exited,
+      new Response(listing.stdout).text(),
+      new Response(listing.stderr).text(),
+    ]);
+    let listed: string[] = [];
+    try {
+      const parsed = JSON.parse(stdout) as { models: { selector: string }[] };
+      listed = parsed.models.map((model) => model.selector);
+    } catch {
+      // A listing that printed no JSON lists nothing, which the row's floors refuse.
+    }
+    const rows: RouteRow[] = existsSync(out) ? JSON.parse(readFileSync(out, "utf8")) : [];
+    return { code, stderr, listed, rows };
+  }
+
+  // No model of the built-in provider a providers file's block replaces goes to the vendor's host,
+  // since the block's key reaches every one of them. Oh My Pi scopes a provider block's baseUrl to
+  // the apis its listed models inherit it with, or to its provider-level api, and a model of any
+  // other api keeps the catalog's host (model-registry.ts, `baseUrlApis`). The row builds each
+  // family's profile with rig.sh's provider route from a providers file in the gateway's shape
+  // (providerProfile), lists every model kind of the provider with the pinned omp, and reads each
+  // row's baseUrl from the same registry (routeProbe). Its control is built first and listed beside
+  // them: the GPT profile with the api moved back onto the provider and off each model, which must
+  // leave rows off the gateway's root, with the same row count as the profile itself. The control
+  // is the shape install_provider_route refuses (an openai-responses model with no baseUrl of its
+  // own), written into the built profile after the route took the file.
+  //
+  // Catches: a provider block that leaves a model of its provider's catalog on the vendor's host
+  // with the gateway key, and a listing that read nothing.
+  test.skipIf(skipOmp)(
+    "every model of the built-in provider a providers file replaces has its baseUrl under the gateway's root, where a provider-level api leaves catalog models on the vendor's host",
+    async () => {
+      if (omp === undefined) throw new Error("LEGION_TEST_OMP is unset on GitHub Actions");
+      const gateways: { stop: () => void }[] = [];
+      /** A reading's profile, built at once, its models file in `shape`, under a directory and a
+       *  gateway stand-in of its own; and the listing that reads it, which runs when called. */
+      const profiled = (
+        family: "claude" | "gpt",
+        model: string,
+        shape: "file" | "provider-level api"
+      ) => {
+        const dir = freshDir(`route-${family}-${shape === "file" ? "file" : "control"}`);
+        const gateway = gatewayStandIn();
+        gateways.push(gateway);
+        const { profile, agent, provider, runs } = providerProfile(dir, family, model, gateway.url);
+        const root = family === "claude" ? gateway.url : `${gateway.url}/v1`;
+        const file = path.join(agent, "models.yml");
+        const models = JSON.parse(readFileSync(file, "utf8"));
+        const block: { api?: string; models: { id: string; api?: string; baseUrl?: string }[] } =
+          models.providers[provider];
+        if (shape === "provider-level api") {
+          block.api = "openai-responses";
+          block.models = block.models.map(({ api: _a, baseUrl: _b, ...entry }) => entry);
+          writeFileSync(file, `${JSON.stringify(models, null, 2)}\n`);
+        }
+        return async () => {
+          const read = await registryRows(omp, dir, profile, provider);
+          const off = read.rows.filter(
+            (row) => row.baseUrl !== root && !row.baseUrl.startsWith(`${root}/`)
+          );
+          const apis = [...new Set(read.rows.map((row) => row.api))].sort();
+          console.error(
+            `route reading, ${family} file, ${shape === "file" ? "in the gateway's shape" : "control: api on the provider"}: omp models ${provider} --json --kind all listed ${read.listed.length}, the registry holds ${read.rows.length} (apis ${apis.join(", ")}); off the gateway's root ${off.length}${off.map((row) => `\n  ${provider}/${row.id} (${row.kind}, ${row.api}) at ${row.baseUrl || "no baseUrl"}, key ${row.key}`).join("")} (listing exit ${read.code}; gateway calls: ${gateway.calls.map((call) => `${call.path} ${call.status}`).join(", ") || "none"})`
+          );
+          expect({ code: read.code, stderr: read.code === 0 ? "" : read.stderr }).toEqual({
+            code: 0,
+            stderr: "",
+          });
+          // The probe read the registry the listing printed: each listed model is one of its rows.
+          const ids = new Set(read.rows.map((row) => `${provider}/${row.id}`));
+          expect(read.listed.filter((selector) => !ids.has(selector))).toEqual([]);
+          return { read, off, root, runs };
+        };
+      };
+      // Every profile is built before any listing starts: providerProfile runs rig.sh through
+      // spawnSync, which holds the event loop the gateway stand-ins answer on. The three listings
+      // then run at once, each in its own directory under its own home against its own gateway.
+      // Every reading is taken before any is judged, so a file that fails one still shows the rest.
+      const [control, gpt, claude] = await (async () => {
+        try {
+          const listings = [
+            profiled("gpt", "gpt-6.1-sol", "provider-level api"),
+            profiled("gpt", "gpt-6.1-sol", "file"),
+            profiled("claude", "claude-opus-5-5", "file"),
+          ];
+          const readings = listings.map((list) => list());
+          await Promise.allSettled(readings);
+          return await Promise.all(readings);
+        } finally {
+          for (const gateway of gateways) gateway.stop();
+        }
+      })();
+      expect(control.off.length).toBeGreaterThan(0);
+      // A listing that read nothing passes no reading: OpenAI's catalog at the pin is 79 models, and
+      // the control lists and holds as many as the file does.
+      expect(gpt.read.listed.length).toBeGreaterThanOrEqual(70);
+      expect({
+        listed: gpt.read.listed.length,
+        rows: gpt.read.rows.length,
+        off: gpt.off,
+      }).toEqual({
+        listed: control.read.listed.length,
+        rows: control.read.rows.length,
+        off: [],
+      });
+      // The runs' model keeps the Responses API at the gateway's /v1.
+      const row = gpt.read.rows.find((entry) => entry.id === gpt.runs);
+      expect({ api: row?.api, baseUrl: row?.baseUrl }).toEqual({
+        api: "openai-responses",
+        baseUrl: gpt.root,
+      });
+      // Anthropic's catalog at the pin is 21 models, each of anthropic-messages, the block's own api.
+      expect(claude.read.listed.length).toBeGreaterThanOrEqual(18);
+      expect(claude.off).toEqual([]);
+    }
+  );
+});
+
 /** The sentence of a clause of the guidance stage, by its id. */
 const sentence = (id: string): string => {
   const found = OWNER_WALK_STAGES.guidance?.clauses.find((each) => each.id === id);
@@ -3208,7 +3453,9 @@ scored_attempt forward-only head retro-defect 1`,
 
   // Catches: a check that takes a case's count from a line no rig command prints, so every case
   // of a Job that ran rig.sh reads as having no count, or one that reads a count from no line at
-  // all. The control is the same log without the `rig.sh cell` line, whose case has no count.
+  // all; and a change of the line `rig.sh cell` prints that the check no longer reads. The cell
+  // line is real `rig.sh cell`'s, over the pod's map. The control is the same log without it,
+  // whose case has no count.
   test("rig.sh check-stored takes a case's count from the `rig.sh cell` line of it in the Job's logs", () => {
     const store = plantStore();
     const pod = freshDir("check-count-pod");
@@ -3243,9 +3490,18 @@ scored_attempt forward-only head retro-defect 1`,
     };
     const nocount =
       "UNKNOWN: the Job's logs name no count for head root-B-claude, so its cell is measured against nothing";
-    const counted = check(
-      "cell owner-walk head root-B-claude: 1 runs, 0 scored, 1 rig errors, count 1; each clause: read 0 of 0; runs passed 0 of 0; verdict UNKNOWN\n"
+    const cellRun = childSpawn(
+      { ...RIG_STEP, part: "rig.sh cell" },
+      ["bash", path.join(scenarios, "rig.sh"), "cell", "owner-walk", "head", "root-B-claude", "1"],
+      { SKILL_SCENARIOS_WORK: pod }
     );
+    const cellLine = cellRun.stdout.toString();
+    expect({
+      code: cellRun.exitCode,
+      stderr: cellRun.exitCode === 0 ? "" : cellRun.stderr.toString(),
+    }).toEqual({ code: 0, stderr: "" });
+    expect(cellLine).toMatch(/^cell owner-walk head root-B-claude: .* count 1; .*\n$/);
+    const counted = check(cellLine);
     expect(counted[0]).toBe(`checked ${run(1)}: as stored`);
     expect(counted).not.toContain(nocount);
     expect(check("")).toContain(nocount);
