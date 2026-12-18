@@ -394,8 +394,17 @@ def StartMatches (s : State) (start : Owe) : Prop :=
     (stepAt t start.place).2 = true ∧ (stepAt t start.place).1.role = start.role ∧
       (stepAt t start.place).1.phase = start.phase ∧ claimOf s t start.place = start.claim
 
-/-- The room the id allocator needs, which `HandOffEndsWait.handOff_backed` reads: the effects, the owes and the held
-starts a state holds cannot carry the counter past the store's id column. -/
+/-- **Loader contract** (it replaced the exclusion `HandOffNotStale` when LEGION's rule of 2026-12-18 08:34Z made the
+free branch of `awaitAgent` end the wait): the id allocator has room, which `HandOffEndsWait.handOff_backed` reads. Its
+two halves are of different kinds (Go at daemon-cutover 3e5132c7):
+- `0 ≤ lastEffect` holds of every state Go loads: the counter is `core.EffectID` (`int64`, `core/core.go:15`), stored as
+  `core_subjects.minted bigint not null check (minted >= 0)` (`store/migrations/20261217002203_core_runner.up.sql:40`),
+  loaded as `LastEffect: kept.Minted` (`corerun/workflowcore/load.go:85`), and never lowered: `mintedInOrder`
+  (`corerun/apply.go:295-309`) refuses a step whose ids do not rise from the stored one.
+- The upper bound is not guaranteed by Go and is no invariant (the counter rises with every effect, `core/workflow/
+  step.go:56`): it is a capacity assumption. It fails only for a subject that has minted about 2^63 effects; there Go's
+  `LastEffect++` wraps and `mintedInOrder` refuses the step, so the fact fails loudly rather than storing a wrapped id.
+It excludes no state of the stale hand-off that the old exclusion did: `handOff_backed` covers every hand-off with room. -/
 def IdsRoom (s : State) : Prop :=
   0 ≤ s.lastEffect.toInt ∧ s.lastEffect.toInt + s.owed.length + s.agentWaiters.length < 2 ^ 63 - 1
 
