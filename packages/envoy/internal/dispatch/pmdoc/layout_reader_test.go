@@ -3,6 +3,7 @@ package pmdoc
 import (
 	"errors"
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -88,16 +89,14 @@ func TestALayoutKeepsNoNode(t *testing.T) {
 // blocks the layout records: a reader answering a block as another version holds it (a ticked
 // task box, the same length), a reader answering another document's blocks (one more first
 // block) and a reader answering a block no edit read (a stand-in) are each refused, a reader that
-// panics is answered as an error, and none of them leaves records behind. The control: the
-// document's own reader measures, and the layout then counts its task.
+// panics is answered as an error, and none of them leaves records behind. Each row measures a
+// layout of its own, so each refusal is seen apart. The control: each document's own reader
+// measures, one whose opening rule the render writes `***` among them (renderBlocks), and the
+// layout then counts its tasks.
 func TestMeasureBlocksHoldsItsReaderToTheLayoutsBlocks(t *testing.T) {
 	t.Parallel()
 	const source = "- [ ] first task\n\nA paragraph.\n\nThe last paragraph.\n"
 	doc, err := Parse(source)
-	if err != nil {
-		t.Fatal(err)
-	}
-	markdown, _, layout, err := RenderWithLayout(doc)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -124,21 +123,46 @@ func TestMeasureBlocksHoldsItsReaderToTheLayoutsBlocks(t *testing.T) {
 		}, ErrStandIn},
 		{"a reader that panics", func(int) (*Node, error) { panic("the reader fails") }, nil},
 	} {
-		err := layout.MeasureBlocks(markdown, row.read)
-		switch {
-		case err == nil:
-			t.Errorf("%s: MeasureBlocks answers nil", row.name)
-		case row.want != nil && !errors.Is(err, row.want):
-			t.Errorf("%s: MeasureBlocks answers %v, want %v", row.name, err, row.want)
-		}
-		if layout.BlocksMeasured() {
-			t.Fatalf("%s: MeasureBlocks kept records after refusing the reader", row.name)
-		}
+		t.Run(row.name, func(t *testing.T) {
+			markdown, _, layout, err := RenderWithLayout(doc)
+			if err != nil {
+				t.Fatal(err)
+			}
+			err = layout.MeasureBlocks(markdown, row.read)
+			switch {
+			case err == nil:
+				t.Error("MeasureBlocks answers nil")
+			case row.want != nil && !errors.Is(err, row.want):
+				t.Errorf("MeasureBlocks answers %v, want %v", err, row.want)
+			}
+			if layout.BlocksMeasured() {
+				t.Error("MeasureBlocks kept records after refusing the reader")
+			}
+		})
 	}
-	if err := layout.MeasureBlocks(markdown, func(index int) (*Node, error) { return doc.Children[index], nil }); err != nil || !layout.BlocksMeasured() {
-		t.Fatalf("the document's own reader: MeasureBlocks answers %v, measured %v", err, layout.BlocksMeasured())
-	}
-	if progress, ok := layout.TasksRecorded(); !ok || progress != (TaskProgress{Total: 1}) {
-		t.Errorf("the measured layout counts the tasks %+v (%v), want one open task", progress, ok)
+	for _, own := range []struct {
+		source, opens string
+		tasks         TaskProgress
+	}{
+		{source, "- [ ]", TaskProgress{Total: 1}},
+		{"***\n\n- [x] done\n", "***", TaskProgress{Total: 1, Done: 1}},
+	} {
+		doc, err := Parse(own.source)
+		if err != nil {
+			t.Fatal(err)
+		}
+		markdown, _, layout, err := RenderWithLayout(doc)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.HasPrefix(markdown, own.opens) {
+			t.Fatalf("UNKNOWN: %q renders %q, which does not open with %q, so the row tests nothing", own.source, markdown, own.opens)
+		}
+		if err := layout.MeasureBlocks(markdown, func(index int) (*Node, error) { return doc.Children[index], nil }); err != nil || !layout.BlocksMeasured() {
+			t.Fatalf("%q, the document's own reader: MeasureBlocks answers %v, measured %v", own.source, err, layout.BlocksMeasured())
+		}
+		if progress, ok := layout.TasksRecorded(); !ok || progress != own.tasks {
+			t.Errorf("%q: the measured layout counts the tasks %+v (%v), want %+v", own.source, progress, ok, own.tasks)
+		}
 	}
 }

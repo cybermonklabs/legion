@@ -167,9 +167,15 @@ func (l *Layout) MeasureBlocks(markdown string, read func(index int) (*Node, err
 // written, source being the block as the tree given to the render held it, writes own, the bytes
 // l's rendering holds for that block, when it is written alone at its place: in the context the
 // whole render wrote it in - the document's footnote labels, the other list marker its flags
-// record, the span budget it held (charge being the cells its own tables' spans charged) and the
-// empty code blocks' spelling the render chose - after the separator that gives its inline
-// writers a document's context, as a splice writes a block it renders.
+// record, the span budget it held (charge being the cells its own tables' spans charged), the
+// empty code blocks' spelling the render chose and the spelling of a rule opening the document -
+// after the separator that gives its inline writers a document's context, as a splice writes a
+// block it renders.
+//
+// The whole render writes a rule opening the document `***` where `---` would be misread, a
+// choice it makes from the whole document after writing every block (renderBlocks), and no
+// other first block is written `***` alone: a first rule the layout holds as `***` is written so
+// here.
 func (l *Layout) readsItsBytes(index int, written, source *Node, own string, charge int) bool {
 	r := &renderer{
 		footnoteLabels:  l.footnotes.set,
@@ -177,6 +183,7 @@ func (l *Layout) readsItsBytes(index int, written, source *Node, own string, cha
 		otherListMarker: l.flags[index]&blockOtherListMarker != 0,
 		bareEmptyCode:   l.bareEmptyCode,
 		spanBudget:      maxSpanCells - l.spanCells + charge,
+		asteriskRule:    index == 0 && written.Type == "hr" && own == "***",
 	}
 	if index > 0 {
 		r.b.WriteString("\n\n")
