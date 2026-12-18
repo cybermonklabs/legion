@@ -97,14 +97,16 @@ var VisibleProjectsSQL = Marker + "VisibleProjectsSQL */ " + `
 			from viewer, public.projects p
 		)
 		select
-			coalesce((select jsonb_agg(judged.key order by judged.key collate "C") from judged where judged.seen), '[]'::jsonb),
+			coalesce(jsonb_agg(judged.key order by judged.key collate "C") filter (where judged.seen), '[]'::jsonb),
 			viewer.restricted,
 			viewer.private,
 			viewer.listed and (not $2::boolean or viewer.private or viewer.restricted),
-			coalesce((select jsonb_agg(judged.key order by judged.key collate "C") from judged
-				where judged.visibility = 'private' and not judged.seen), '[]'::jsonb),
-			not exists (select from judged where not judged.seen)
-		from viewer`
+			coalesce(jsonb_agg(judged.key order by judged.key collate "C")
+				filter (where judged.visibility = 'private' and not judged.seen), '[]'::jsonb),
+			coalesce(bool_and(judged.seen), true)
+		from viewer
+		left join judged on true
+		group by viewer.restricted, viewer.listed, viewer.private`
 
 // The clauses below test one row against the viewer a statement binds as jsonb at viewerParam,
 // in the shape of "the visibility argument": {"person", "session", "open", "all", "sees",
@@ -554,9 +556,8 @@ func Resolve(ctx context.Context, q store.Queryer, actor model.Actor) (model.Vie
 	if actor.Kind == "session" {
 		viewer.Session = actor.ID
 	}
-	var held bool
-	if err := q.QueryRow(ctx, VisibleProjectsSQL, person, broker, agent, listed).
-		Scan(&viewer.Sees, &viewer.Restricted, &viewer.AnyPrivate, &held, &viewer.Hidden, &viewer.EveryProject); err != nil {
+	held, err := readVisibleProjects(ctx, q, &viewer, person, broker, agent, listed)
+	if err != nil {
 		return model.Viewer{}, fmt.Errorf("resolve what the caller sees: %w", err)
 	}
 	if held {
@@ -606,11 +607,17 @@ func RecordedViewer(ctx context.Context, q store.Queryer, recorded model.Actor) 
 	if recorded.Kind == "session" {
 		viewer.Session = recorded.ID
 	}
-	var held bool
-	if err := q.QueryRow(ctx, VisibleProjectsSQL, person, false, false, []string(nil)).
-		Scan(&viewer.Sees, &viewer.Restricted, &viewer.AnyPrivate, &held, &viewer.Hidden, &viewer.EveryProject); err != nil {
+	if _, err := readVisibleProjects(ctx, q, &viewer, person, false, false, nil); err != nil {
 		return model.Viewer{}, fmt.Errorf("resolve what a recorded author sees: %w", err)
 	}
 	viewer.Open = !viewer.Restricted
 	return viewer, nil
+}
+
+// readVisibleProjects reads VisibleProjectsSQL's one row into viewer for its four parameters, and
+// answers whether the credential's list is held (its fourth column).
+func readVisibleProjects(ctx context.Context, q store.Queryer, viewer *model.Viewer, person *string, broker, agent bool, listed []string) (held bool, err error) {
+	err = q.QueryRow(ctx, VisibleProjectsSQL, person, broker, agent, listed).
+		Scan(&viewer.Sees, &viewer.Restricted, &viewer.AnyPrivate, &held, &viewer.Hidden, &viewer.EveryProject)
+	return held, err
 }

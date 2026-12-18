@@ -324,7 +324,7 @@ var MemberKinds = []MemberKind{MemberFull, MemberRestricted}
 // token's, whose list is answered only while some project is private or its person is a restricted
 // member, as before projects could be private - and nil otherwise: which projects it would see
 // were its person to see them, which tells a read whether the credential read a project before a
-// change took it away. A later slice's whoami answers it.
+// change took it away.
 type Viewer struct {
 	Person, Session string
 	Restricted      bool

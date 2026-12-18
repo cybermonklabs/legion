@@ -84,11 +84,10 @@ type Pool struct {
 	compaction   *pgxpool.Pool
 	textTrees    *pgxpool.Pool
 	horizon      *pgxpool.Pool
-	// requests is the request pools opened beside this one and not closed, which Close closes and
-	// Use counts, so a shutdown that waits for this pool's connections waits for theirs too.
-	requests []*pgxpool.Pool
-	// requestRoles is the facts each of requests read of its role, for RequestRole.
-	requestRoles map[*pgxpool.Pool]RequestRoleFacts
+	// requests is the request pools opened beside this one and not closed, which Close closes,
+	// Use counts and RequestRole reads, so a shutdown that waits for this pool's connections waits
+	// for theirs too.
+	requests []*Pool
 	// sizes is what Sizes answers.
 	sizes PoolSizes
 	// closed refuses every separate pool but the health probe's from the moment Close begins
@@ -130,7 +129,7 @@ func (p *Pool) Sizes() PoolSizes { return p.sizes }
 // issue's row lock, a read of an unrelated issue waited the whole seventeen seconds the lock
 // was held, where sixteen connections served 3,853 such reads at a four-millisecond median.
 // The ceilings are picked here rather than derived from the task's CPU allotment or read out of
-// the DSN another repository's URL builder writes. Their sum is 64, from 16, since 2026-10-27: a
+// the DSN another repository's URL builder writes. Their sum is 64: a
 // request takes a connection per statement one after another (an issue read once took six
 // statements, two more when the issue had documents, two more when it had open asks, and one per
 // artifact; it now takes two batches),
@@ -1051,7 +1050,10 @@ func (p *Pool) Close() {
 		return
 	}
 	p.closed = true
-	separates := append([]*pgxpool.Pool{p.rooms, p.roomAppends, p.listen, p.leases, p.outbox, p.compaction, p.textTrees, p.horizon}, p.requests...)
+	separates := []*pgxpool.Pool{p.rooms, p.roomAppends, p.listen, p.leases, p.outbox, p.compaction, p.textTrees, p.horizon}
+	for _, request := range p.requests {
+		separates = append(separates, request.pool)
+	}
 	leaseCallers, leaseExit := p.leaseCallers, p.leaseExit
 	// The registry goes with the pool its reservations were on: a caller after the close is
 	// told the pool is closed rather than handed a reservation on a pool nothing serves.
@@ -1068,7 +1070,7 @@ func (p *Pool) Close() {
 	}
 	p.pool.Close()
 	if p.request != nil {
-		p.request.system.forgetRequestPool(p.pool)
+		p.request.system.forgetRequestPool(p)
 	}
 	p.mu.Lock()
 	p.healthClosed = true
@@ -1079,30 +1081,23 @@ func (p *Pool) Close() {
 	}
 }
 
-// adoptRequestPool records request, and role, the facts it read of its role (nil for none), for
-// Close, Use and RequestRole. It refuses once Close has begun, since nothing would close request.
-func (p *Pool) adoptRequestPool(request *pgxpool.Pool, role *RequestRoleFacts) error {
+// adoptRequestPool records request for Close, Use and RequestRole. It refuses once Close has
+// begun, since nothing would close request.
+func (p *Pool) adoptRequestPool(request *Pool) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.closed {
 		return ErrPoolClosed
 	}
 	p.requests = append(p.requests, request)
-	if role != nil {
-		if p.requestRoles == nil {
-			p.requestRoles = make(map[*pgxpool.Pool]RequestRoleFacts)
-		}
-		p.requestRoles[request] = *role
-	}
 	return nil
 }
 
 // forgetRequestPool drops request, which has closed itself, from what adoptRequestPool recorded.
-func (p *Pool) forgetRequestPool(request *pgxpool.Pool) {
+func (p *Pool) forgetRequestPool(request *Pool) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	p.requests = slices.DeleteFunc(p.requests, func(held *pgxpool.Pool) bool { return held == request })
-	delete(p.requestRoles, request)
+	p.requests = slices.DeleteFunc(p.requests, func(held *Pool) bool { return held == request })
 }
 
 // Config returns a copy of the pool's configuration.
@@ -1123,7 +1118,10 @@ type ConnectionUse struct {
 // Use reports ConnectionUse for p, its document-rooms and room-appends pools and its request pools.
 func (p *Pool) Use() ConnectionUse {
 	p.mu.Lock()
-	pools := append([]*pgxpool.Pool{p.pool, p.rooms, p.roomAppends}, p.requests...)
+	pools := []*pgxpool.Pool{p.pool, p.rooms, p.roomAppends}
+	for _, request := range p.requests {
+		pools = append(pools, request.pool)
+	}
 	p.mu.Unlock()
 	var use ConnectionUse
 	for _, pool := range pools {
@@ -1181,7 +1179,7 @@ func (p *Pool) route(ctx context.Context, asOwner bool) (*Pool, *viewerSettings,
 		return nil, nil, viewed.err
 	}
 	settings := &viewed.settings[p.request.form]
-	if asOwner && settings.runsAsRequestRole() && !settings.readsEveryRow() {
+	if asOwner && settings.needsOwnerSwitch() {
 		settings = &viewed.settings[asOwnerRead]
 	}
 	return p, settings, nil
@@ -1404,11 +1402,7 @@ func (p *Pool) Begin(ctx context.Context) (pgx.Tx, error) {
 	if err := p.guard(ctx); err != nil {
 		return nil, err
 	}
-	target, settings, err := p.route(ctx, false)
-	if err != nil {
-		return nil, err
-	}
-	return target.begin(ctx, settings, pgx.TxOptions{})
+	return p.beginRouted(ctx, pgx.TxOptions{})
 }
 
 // BeginTx opens a transaction with options and marks the request as holding one.
@@ -1416,6 +1410,12 @@ func (p *Pool) BeginTx(ctx context.Context, options pgx.TxOptions) (pgx.Tx, erro
 	if err := p.guard(ctx); err != nil {
 		return nil, err
 	}
+	return p.beginRouted(ctx, options)
+}
+
+// beginRouted begins the transaction on the pool ctx routes it to (route), once the exported
+// method has guarded it.
+func (p *Pool) beginRouted(ctx context.Context, options pgx.TxOptions) (pgx.Tx, error) {
 	target, settings, err := p.route(ctx, false)
 	if err != nil {
 		return nil, err

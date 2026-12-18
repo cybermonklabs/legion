@@ -82,23 +82,12 @@ func RequireViewer(ctx context.Context) error {
 	return nil
 }
 
-// viewerSeesSetting starts the first viewer setting, which every settings statement carries, and
-// so does every begin with the settings written in (beginWith).
-const viewerSeesSetting = `set_config('dispatch.viewer_sees', `
-
 // viewerSettingsSelect sets the viewer's settings, each local to the transaction. The reader
 // functions (dispatch_viewer_projects and the rest) are their only readers, and a transaction that
 // set none reads each one's fail-closed default.
-const viewerSettingsSelect = viewerSeesSetting + `$1, true), set_config('dispatch.viewer_person', $2, true), ` +
+const viewerSettingsSelect = `set_config('dispatch.viewer_sees', $1, true), set_config('dispatch.viewer_person', $2, true), ` +
 	`set_config('dispatch.viewer_open', $3, true), set_config('dispatch.viewer_session', $4, true), ` +
 	`set_config('dispatch.viewer_hidden', $5, true), set_config('dispatch.viewer_every_project', $6, true)`
-
-// ViewerSettingsStatement reports whether sql sends a viewer's settings: a settings statement in
-// any form, or a begin with them written in (beginWith). A test that reads what a request pool
-// sent finds the settings by it, so what it finds moves with the statement.
-func ViewerSettingsStatement(sql string) bool {
-	return strings.Contains(sql, viewerSeesSetting)
-}
 
 // The index of each viewer setting among its settings statement's values, $1 to $6 in order.
 const (
@@ -126,11 +115,7 @@ const ownerSettingsSQL = `select ` + viewerSettingsSelect
 // checks nothing: the pools that send it refuse a viewer it cannot carry (checkSettingValues).
 func ViewerSettingsSQL(viewer model.Viewer) (string, []any) {
 	values := settingValues(viewer)
-	args := make([]any, settingCount)
-	for index, value := range values {
-		args[index] = value
-	}
-	return requestSettingsSQL, args
+	return requestSettingsSQL, settingArgs(&values)
 }
 
 // settingsForm is which settings statement a request pool's transactions begin with.
@@ -150,10 +135,12 @@ var settingsSQL = [settingsForms]string{
 }
 
 // viewerSettings is one viewer's settings statement in one form, sent first in each transaction a
-// pool opens under that viewer.
+// pool opens under that viewer. args are values as the statement's arguments, made once a viewer:
+// pgx reads them and copies nothing back, so every statement of the viewer's request shares them.
 type viewerSettings struct {
 	form     settingsForm
 	values   [settingCount]string
+	args     []any
 	everyRow bool
 }
 
@@ -172,11 +159,19 @@ func newViewerContext(viewer model.Viewer) *viewerContext {
 		viewed.err = err
 		return viewed
 	}
-	everyRow := viewer.ReadsEveryRow()
+	args, everyRow := settingArgs(&values), viewer.ReadsEveryRow()
 	for form := range settingsForms {
-		viewed.settings[form] = viewerSettings{form: form, values: values, everyRow: everyRow}
+		viewed.settings[form] = viewerSettings{form: form, values: values, args: args, everyRow: everyRow}
 	}
 	return viewed
+}
+
+func settingArgs(values *[settingCount]string) []any {
+	args := make([]any, settingCount)
+	for index, value := range values {
+		args[index] = value
+	}
+	return args
 }
 
 func settingValues(viewer model.Viewer) [settingCount]string {
@@ -213,9 +208,7 @@ func checkSettingValues(viewer model.Viewer, values *[settingCount]string) error
 }
 
 func (s *viewerSettings) queue(batch *pgx.Batch) {
-	values := &s.values
-	batch.Queue(settingsSQL[s.form], values[settingSees], values[settingPerson], values[settingOpen],
-		values[settingSession], values[settingHidden], values[settingEveryProject])
+	batch.Queue(settingsSQL[s.form], s.args...)
 }
 
 // beginWith is the begin query of a transaction under these settings, each value written in as a
@@ -296,11 +289,11 @@ func BeginViewed(ctx context.Context, pool *Pool, viewer model.Viewer, options p
 	if err := pool.guard(ctx); err != nil {
 		return nil, err
 	}
-	settings := &viewerSettings{form: asRequestRole, values: settingValues(viewer), everyRow: viewer.ReadsEveryRow()}
-	if err := checkSettingValues(viewer, &settings.values); err != nil {
-		return nil, err
+	viewed := newViewerContext(viewer)
+	if viewed.err != nil {
+		return nil, viewed.err
 	}
-	return pool.begin(ctx, settings, options)
+	return pool.begin(ctx, &viewed.settings[asRequestRole], options)
 }
 
 // A request pool runs each statement of Query, QueryRow and Exec, and each batch of SendBatch,
@@ -630,10 +623,10 @@ type statementBatch struct {
 
 func (b *statementBatch) next() error {
 	if b.pipeline.ended {
-		return errors.New("batch already closed")
+		return errBatchClosed
 	}
 	if b.unread == 0 {
-		return errors.New("no more results in batch")
+		return errBatchExhausted
 	}
 	b.unread--
 	return nil
@@ -667,15 +660,29 @@ func (b *statementBatch) Close() error {
 // Tx is nil: the batch begins no transaction of its own (sendBatchViewed).
 func (b *statementBatch) Tx() pgx.Tx { return nil }
 
-// runsAsRequestRole reports whether a transaction begun with s runs as RequestRole.
-func (s *viewerSettings) runsAsRequestRole() bool {
-	return s != nil && s.form == asRequestRole
+// needsOwnerSwitch reports whether a rule run on a transaction begun with s switches to the owner:
+// the transaction runs as RequestRole under a viewer that does not read every row
+// (model.Viewer.ReadsEveryRow), since every policy passes such a viewer every row and the owner
+// would read what it reads.
+func (s *viewerSettings) needsOwnerSwitch() bool {
+	return s != nil && s.form == asRequestRole && !s.everyRow
 }
 
-// readsEveryRow reports whether the viewer of a transaction begun with s reads every row
-// (model.Viewer.ReadsEveryRow): every policy passes it every row, so the owner reads what it reads.
-func (s *viewerSettings) readsEveryRow() bool {
-	return s != nil && s.everyRow
+// The two statements of an owner section: the switch to the owner, role none falling back to the
+// session user that owns the tables, and the switch back, which reads the role it leaves
+// (switchedBack).
+const (
+	switchToOwnerSQL = `select set_config('role', 'none', true)`
+	switchBackSQL    = `select set_config('role', $1, true), current_user::text`
+)
+
+// switchedBack is the refusal of a switch back that left the transaction as back rather than
+// RequestRole, after what ran as the owner, or nil.
+func switchedBack(back, what string) error {
+	if back == RequestRole {
+		return nil
+	}
+	return fmt.Errorf("store: after %s run as the owner the transaction runs as %q, not %s; it is rolled back", what, back, RequestRole)
 }
 
 // trackedOf returns the *trackedTx carried by tx (unwrapping a cutTx when present), or nil when tx
@@ -715,7 +722,7 @@ func asOwner(ctx context.Context, tx pgx.Tx, fn func(tx pgx.Tx) error) error {
 		return fn(tx)
 	}
 	tracked := trackedOf(tx)
-	if _, err := tx.Exec(ctx, `select set_config('role', 'none', true)`); err != nil {
+	if _, err := tx.Exec(ctx, switchToOwnerSQL); err != nil {
 		return fmt.Errorf("store: run a rule as the owner: %w", err)
 	}
 	if tracked != nil {
@@ -726,13 +733,13 @@ func asOwner(ctx context.Context, tx pgx.Tx, fn func(tx pgx.Tx) error) error {
 		tracked.inOwner = false
 	}
 	var back string
-	if err := tx.QueryRow(ctx, `select set_config('role', $1, true), current_user::text`, RequestRole).Scan(nil, &back); err != nil {
+	if err := tx.QueryRow(ctx, switchBackSQL, RequestRole).Scan(nil, &back); err != nil {
 		rollbackBounded(ctx, tx)
 		return errors.Join(ruleErr, fmt.Errorf("store: put %s back after a rule run as the owner: %w; the transaction is rolled back", RequestRole, err))
 	}
-	if back != RequestRole {
+	if err := switchedBack(back, "a rule"); err != nil {
 		rollbackBounded(ctx, tx)
-		return errors.Join(ruleErr, fmt.Errorf("store: after a rule run as the owner the transaction runs as %q, not %s; it is rolled back", back, RequestRole))
+		return errors.Join(ruleErr, err)
 	}
 	return ruleErr
 }
@@ -742,7 +749,7 @@ func asOwner(ctx context.Context, tx pgx.Tx, fn func(tx pgx.Tx) error) error {
 // settings, sending nothing; any other is asked for current_user.
 func switchesToOwner(ctx context.Context, tx pgx.Tx) (bool, error) {
 	if tracked := trackedOf(tx); tracked != nil {
-		return !tracked.inOwner && tracked.settings.runsAsRequestRole() && !tracked.settings.readsEveryRow(), nil
+		return !tracked.inOwner && tracked.settings.needsOwnerSwitch(), nil
 	}
 	var user string
 	if err := tx.QueryRow(ctx, `select current_user::text`).Scan(&user); err != nil {

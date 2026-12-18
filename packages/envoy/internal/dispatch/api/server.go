@@ -1305,8 +1305,8 @@ func register(mux RouteMux, lifetime context.Context, deps Deps) *server {
 		// of the document's project (signInStillReadsRoom), and the check of the document's project
 		// at the upgrade reads that same sign-in (seenDocumentSocket). The sight gate in front of it
 		// reads what that cookie's person sees (browserViewer) and refuses a restricted member,
-		// since what the socket relays is held to no viewer yet; E3 replaces both checks. The room
-		// is read under that person's viewer (viewSocket), at the upgrade and at each heartbeat.
+		// since what the socket relays is held to no viewer yet. The room is read under that
+		// person's viewer (viewSocket), at the upgrade and at each heartbeat.
 		pattern := documentSocketPath.Pattern()
 		documentSocketPath.Handle(mux, accesslog.HandlerOn(pattern, s.whileCallerResolves(s.signInStillReadsRoom,
 			trackTransactions(s.holdUntilPrivate("GET "+pattern, s.browserViewer, s.refuseDocumentSocket(websocket),
@@ -1565,24 +1565,29 @@ func (s *server) liveSocketHandler(serve http.HandlerFunc) http.Handler {
 				s.refuseUnstorableParameters(liveSocketPattern, viewSocket(serve))))))), s.clock(), s.deps.Logger)
 }
 
-// trackTransactions marks the request's context for the pool's nested-acquire check
-// (poolguard.WithTransactionTracking), for a mount beside the route table: the websockets. It clears
-// the system-work mark (store.WithoutSystemWork), as routeContext does: a request is never the
-// server's own work, so a statement it sends with no viewer is refused.
+// requestContext is a request's context for the store: marked for the pool's nested-acquire check
+// (poolguard.WithTransactionTracking), with the system-work mark cleared (store.WithoutSystemWork),
+// since a request is never the server's own work, so a statement it sends with no viewer is
+// refused.
+func requestContext(ctx context.Context) context.Context {
+	return poolguard.WithTransactionTracking(store.WithoutSystemWork(ctx))
+}
+
+// trackTransactions gives a mount beside the route table, the websockets, its request context
+// (requestContext).
 func trackTransactions(handler http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		handler(w, r.WithContext(poolguard.WithTransactionTracking(store.WithoutSystemWork(r.Context()))))
+		handler(w, r.WithContext(requestContext(r.Context())))
 	}
 }
 
 // routeContext is the request context of a row of the route table, made in one copy of the
-// request: transaction tracking, as trackTransactions marks it, the system-work mark cleared, as
-// there, and every call to GitHub the row makes tagged as the API's (GitHubCaller), as
-// TagGitHubCalls tags it. The results read tags its own calls narrower (resultsCaller,
-// deriveCIResults).
+// request: its request context (requestContext), and every call to GitHub the row makes tagged as
+// the API's (GitHubCaller), as TagGitHubCalls tags it. The results read tags its own calls narrower
+// (resultsCaller, deriveCIResults).
 func routeContext(handler http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		handler(w, r.WithContext(githubrate.WithCaller(poolguard.WithTransactionTracking(store.WithoutSystemWork(r.Context())), GitHubCaller)))
+		handler(w, r.WithContext(githubrate.WithCaller(requestContext(r.Context()), GitHubCaller)))
 	}
 }
 
@@ -1726,8 +1731,7 @@ func (s *server) signInStillReadsRoom(r *http.Request) error {
 	}
 	// The heartbeat's request was copied before the gate read the person's viewer, so it reads
 	// that viewer once here and the room under it (roomReadBy reads the same read).
-	r = requestWithViewer(r, model.BrowserActor(login))
-	viewer, err := s.requestViewer(r.Context())
+	r, viewer, err := s.loginViewer(r, login)
 	if err != nil {
 		return err
 	}

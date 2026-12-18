@@ -12,10 +12,7 @@ import (
 // and none hears a write that did not: a project's owner, visibility or access list, or a group
 // (the access package's writes, AnnounceAccessChange), and a person's member kind or a token's
 // projects (their tables' triggers, migrations 20261218185814 and 20261218185815). It carries no
-// payload: a listener reads what it needs afresh. Later slices add its listeners: the document
-// service, which closes each socket whose person no longer reads its room and moves the access
-// epoch on which its sockets ask their rule again, as it does on events.SessionAccessChannel, and
-// the live delivery hub, which resolves each subscriber's reader again.
+// payload: a listener reads what it needs afresh.
 const AccessChangedChannel = "dispatch_access_changed"
 
 // AnnounceAccessChange notifies AccessChangedChannel in tx, which Postgres delivers if tx commits.

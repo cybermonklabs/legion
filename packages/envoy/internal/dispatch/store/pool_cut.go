@@ -275,12 +275,19 @@ type cutBatchResults struct {
 	closed bool
 }
 
+// errBatchClosed and errBatchExhausted answer a read of one of the store's own batches that is
+// closed or has no result left, in pgx's words for its own batches.
+var (
+	errBatchClosed    = errors.New("batch already closed")
+	errBatchExhausted = errors.New("no more results in batch")
+)
+
 func (b *cutBatchResults) statement() (cutStatement, error) {
 	if b.err != nil {
 		return cutStatement{}, b.err
 	}
 	if b.closed {
-		return cutStatement{}, errors.New("batch already closed")
+		return cutStatement{}, errBatchClosed
 	}
 	if b.rows != nil {
 		b.rows.Close()
@@ -291,7 +298,7 @@ func (b *cutBatchResults) statement() (cutStatement, error) {
 		}
 	}
 	if b.next == len(b.statements) {
-		return cutStatement{}, errors.New("no more results in batch")
+		return cutStatement{}, errBatchExhausted
 	}
 	statement := b.statements[b.next]
 	b.next++

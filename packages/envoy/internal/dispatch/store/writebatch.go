@@ -39,9 +39,8 @@ type WriteBatch struct {
 	// included, which Send checks before it sends anything.
 	rules []OwnerRule
 	// owning is true while QueueAsOwner queues a section, so a nested one is part of it.
-	owning   bool
-	run      string
-	everyRow bool
+	owning bool
+	run    string
 }
 
 // ownerSection is the indexes of an owner section's two switches among the batch's statements.
@@ -67,7 +66,7 @@ func QueueAsOwner(b *WriteBatch, rule OwnerRule, queue func(*WriteBatch)) {
 	}
 	b.owning = true
 	section := ownerSection{to: b.batch.Len()}
-	b.Queue("run a write's derived rows as the owner", `select set_config('role', 'none', true)`)
+	b.Queue("run a write's derived rows as the owner", switchToOwnerSQL)
 	queue(b)
 	b.owning = false
 	if b.batch.Len() == section.to+1 {
@@ -75,15 +74,12 @@ func QueueAsOwner(b *WriteBatch, rule OwnerRule, queue func(*WriteBatch)) {
 		return
 	}
 	section.back = b.batch.Len()
-	b.Queue("", `select set_config('role', $1, true), current_user::text`, RequestRole).QueryRow(func(row pgx.Row) error {
+	b.Queue("", switchBackSQL, RequestRole).QueryRow(func(row pgx.Row) error {
 		var back string
 		if err := row.Scan(nil, &back); err != nil {
 			return fmt.Errorf("store: put %s back after a write's derived rows run as the owner: %w", RequestRole, err)
 		}
-		if back != RequestRole {
-			return fmt.Errorf("store: after a write's derived rows run as the owner the transaction runs as %q, not %s; it is rolled back", back, RequestRole)
-		}
-		return nil
+		return switchedBack(back, "a write's derived rows")
 	})
 	b.sections = append(b.sections, section)
 }
@@ -110,22 +106,11 @@ func RunOf(ctx context.Context) string {
 // NewWriteBatch is an empty write phase built for ctx: its writes are made for the run ctx
 // carries (RunOf), which the batch keeps for every statement queued on it (Run).
 func NewWriteBatch(ctx context.Context) WriteBatch {
-	batch := WriteBatch{run: RunOf(ctx)}
-	if viewed, ok := ctx.Value(viewerKey{}).(*viewerContext); ok {
-		// Every form carries the same answer; a viewer whose settings cannot be sent answers false.
-		batch.everyRow = viewed.settings[asRequestRole].readsEveryRow()
-	}
-	return batch
+	return WriteBatch{run: RunOf(ctx)}
 }
 
 // Run is the run of the command bar the batch's writes are made for, the empty string for none.
 func (b *WriteBatch) Run() string { return b.run }
-
-// ReadsEveryRow is whether the batch is built for a context whose viewer reads every row, to whom
-// every policy passes every row. Send then switches no owner section, so a writer that puts rows in
-// an owner section only so that no policy filters them can queue them with its other statements.
-// The zero WriteBatch, and a batch built with no viewer, answers false.
-func (b *WriteBatch) ReadsEveryRow() bool { return b.everyRow }
 
 // LatestEventID is the SQL expression for the id of the event this session appended last: the
 // events id sequence's currval, which the event's insert set (events.Broker.QueueAppend). A

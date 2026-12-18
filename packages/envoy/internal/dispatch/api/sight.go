@@ -121,7 +121,9 @@ func holdListedProject(r *http.Request, viewer model.Viewer, listed string) *htt
 		return r
 	}
 	viewer.Sees = slices.Insert(slices.Clone(viewer.Sees), at, listed)
-	viewer.Hidden = slices.DeleteFunc(slices.Clone(viewer.Hidden), func(hidden string) bool { return hidden == listed })
+	if slices.Contains(viewer.Hidden, listed) {
+		viewer.Hidden = slices.DeleteFunc(slices.Clone(viewer.Hidden), func(hidden string) bool { return hidden == listed })
+	}
 	lazy.hold.Store(&viewer)
 	return r.WithContext(store.WithViewer(r.Context(), viewer))
 }
@@ -483,7 +485,7 @@ func viewerReadRefusal(err error) error {
 // decision and outside every layer that reads a row. A caller that does not resolve - no
 // credential, a credential refused, a read that failed - is served under model.Viewer{}, which
 // sees no project, so its statements read no row a policy holds; this layer refuses nothing, and
-// the layer or the handler that needs a caller refuses it as before.
+// the layer or the handler that needs a caller refuses it.
 func (s *server) viewRequest(handler http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		r, viewer, _, _ := s.requestViewerOf(r)
@@ -670,12 +672,19 @@ func (s *server) browserViewer(r *http.Request) (*http.Request, model.Viewer, bo
 	if err != nil {
 		return r, model.Viewer{}, false, signInFailure{err: err}
 	}
-	r = requestWithViewer(r, model.BrowserActor(login))
-	viewer, err := s.requestViewer(r.Context())
+	r, viewer, err := s.loginViewer(r, login)
 	if err != nil {
 		return r, model.Viewer{}, false, err
 	}
 	return r, viewer, true, nil
+}
+
+// loginViewer is r carrying the viewer of login at a browser (requestWithViewer), read once, and
+// that viewer.
+func (s *server) loginViewer(r *http.Request, login string) (*http.Request, model.Viewer, error) {
+	r = requestWithViewer(r, model.BrowserActor(login))
+	viewer, err := s.requestViewer(r.Context())
+	return r, viewer, err
 }
 
 // signInFailure is browserViewer's failure to read a request's sign-in.

@@ -275,7 +275,7 @@ func ConnConfig(databaseURL string) (*pgx.ConnConfig, error) {
 // on one of its connections pass checkRequestRole. system closes it with itself, counts its
 // connections in Use and answers its facts (Pool.RequestRole).
 func OpenRequestPool(ctx context.Context, system *Pool) (*Pool, error) {
-	return openRequestPool(ctx, system, asRequestRole, requestPoolSizeFor(system), requestPoolMinConns)
+	return openRequestPool(ctx, system, asRequestRole, false)
 }
 
 // OpenRequestPoolForTest is OpenRequestPool for a test's own database (storetest.Request): the
@@ -285,48 +285,33 @@ func OpenRequestPool(ctx context.Context, system *Pool) (*Pool, error) {
 // place of requestPoolMinConns, since a test's pool keeps none open (testdb) and a test's server
 // then holds no connection its test did not take. Nothing that serves calls it.
 func OpenRequestPoolForTest(ctx context.Context, system *Pool) (*Pool, error) {
-	return openRequestPool(ctx, system, asRequestRole, testRequestPoolSize(system), 0)
+	return openRequestPool(ctx, system, asRequestRole, true)
 }
 
 // OpenRequestPoolAsOwnerForTest is OpenRequestPoolForTest on connections that run as the table
-// owner: the same viewer settings, met by no policy, and no role facts. It is for tests whose
-// baseline server answers as Dispatch did before row security (storetest.RequestAsOwner).
+// owner: the same viewer settings, met by no policy, and no role facts (storetest.RequestAsOwner).
 func OpenRequestPoolAsOwnerForTest(ctx context.Context, system *Pool) (*Pool, error) {
-	return openRequestPool(ctx, system, asOwnerForTest, testRequestPoolSize(system), 0)
+	return openRequestPool(ctx, system, asOwnerForTest, true)
 }
 
-// requestPoolSizeFor is the size OpenRequestPool opens beside system, scaled to the process's
-// budget where WithPoolBudget opened it. openRequestPool refuses a system that is no system pool.
-func requestPoolSizeFor(system *Pool) int32 {
-	if system == nil || system.IsRequest() {
-		return requestPoolSize
-	}
-	return system.Sizes().Request
-}
-
-// testRequestPoolSize is requestPoolSizeFor kept within system's own MaxConns: a system pool pinned
-// to one connection gets a request pool pinned the same way.
-func testRequestPoolSize(system *Pool) int32 {
-	size := requestPoolSizeFor(system)
-	if system == nil || system.IsRequest() {
-		return size
-	}
-	return min(size, system.Config().MaxConns)
-}
-
-// openRequestPool opens a request pool of size connections beside system whose transactions begin
-// with the settings statement of form: the request role's, which runs as RequestRole on connections
-// set to it and checked at the open, or the owner's, which changes no role and checks none. It
-// keeps idleFloor of them open while idle, or system's own floor where that is larger, and never
-// more than size.
-func openRequestPool(ctx context.Context, system *Pool, form settingsForm, size, idleFloor int32) (*Pool, error) {
+// openRequestPool opens a request pool beside system whose transactions begin with the settings
+// statement of form: the request role's, which runs as RequestRole on connections set to it and
+// checked at the open, or the owner's, which changes no role and checks none. It is
+// system.Sizes().Request connections (requestPoolSize, scaled where WithPoolBudget opened system)
+// keeping requestPoolMinConns of them open while idle, or system's own floor where that is larger;
+// a test's (forTest) holds no more than system's MaxConns and keeps system's floor alone.
+func openRequestPool(ctx context.Context, system *Pool, form settingsForm, forTest bool) (*Pool, error) {
 	if system == nil || system.IsRequest() {
 		return nil, errors.New("store: a request pool opens beside the system pool (store.Open), not beside another request pool")
 	}
 	asRole := form == asRequestRole
 	config := system.Config()
+	size, floor := system.Sizes().Request, int32(requestPoolMinConns)
+	if forTest {
+		size, floor = min(size, config.MaxConns), 0
+	}
 	config.MaxConns = size
-	config.MinConns = min(max(config.MinConns, idleFloor), size)
+	config.MinConns = min(max(config.MinConns, floor), size)
 	config.MinIdleConns = min(config.MinIdleConns, size)
 	config.AfterConnect = scanTimestampsInUTC
 	if asRole {
@@ -348,11 +333,12 @@ func openRequestPool(ctx context.Context, system *Pool, form settingsForm, size,
 		}
 		role = &facts
 	}
-	if err := system.adoptRequestPool(opened, role); err != nil {
+	pool := &Pool{pool: opened, request: &requestPart{system: system, form: form, role: role}, sizes: system.Sizes()}
+	if err := system.adoptRequestPool(pool); err != nil {
 		opened.Close()
 		return nil, fmt.Errorf("store: open the request pool: %w", err)
 	}
-	return &Pool{pool: opened, request: &requestPart{system: system, form: form, role: role}, sizes: system.Sizes()}, nil
+	return pool, nil
 }
 
 // runAsRequestRole is the request pool's AfterConnect: set role RequestRole for the session, so a
@@ -394,7 +380,7 @@ func (p *Pool) RequestRole() (RequestRoleFacts, bool) {
 		return RequestRoleFacts{}, false
 	}
 	for _, request := range slices.Backward(p.requests) {
-		if facts, ok := p.requestRoles[request]; ok {
+		if facts, ok := request.RequestRole(); ok {
 			return facts, true
 		}
 	}
