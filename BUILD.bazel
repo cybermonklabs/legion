@@ -953,6 +953,7 @@ filegroup(
         "//packages/envoy/internal/dispatch/events:all_files",
         "//packages/envoy/internal/dispatch/files:all_files",
         "//packages/envoy/internal/dispatch/files/filestest:all_files",
+        "//packages/envoy/internal/dispatch/filetext:all_files",
         "//packages/envoy/internal/dispatch/githubapi:all_files",
         "//packages/envoy/internal/dispatch/githubapp:all_files",
         "//packages/envoy/internal/dispatch/githubapp/ratelimit:all_files",
