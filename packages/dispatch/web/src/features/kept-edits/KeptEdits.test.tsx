@@ -27,7 +27,11 @@ import {
   typeInto,
   Y,
 } from "@legion/proof-editor/testing";
-import type { ConnectionCallbacks, PendingState } from "@legion/proof-editor/transport";
+import type {
+  ConnectionCallbacks,
+  PendingState,
+  RefusalOutcome,
+} from "@legion/proof-editor/transport";
 import * as transport from "@legion/proof-editor/transport";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
@@ -473,6 +477,48 @@ test("when a remote edit makes the live document hold an entry's edits, the entr
     );
     expect(within(panel).queryByRole("button", { name: "Apply to this document" })).toBeNull();
   } finally {
+    getArtifactText.mockRestore();
+  }
+});
+
+// The server refused an update the panel's connection sent - a row Apply saved again can carry
+// one - and closed its socket: the panel offers no Apply on that connection from then on, and once
+// the store has parked the refused rows (the outcome `onUpdateRefused` hands it) it reads the rows
+// again.
+test("a panel whose connection the server closes for a refused update offers no Apply and reads the rows again once the drop commits", async () => {
+  const artifactId = documentId();
+  const server = serverWith("shared", 100);
+  await saveChanges(
+    artifactId,
+    alice,
+    server,
+    [(browser) => typeInto(browser, " typed before the delete")],
+    0
+  );
+  const transport = scriptedTransport(server);
+  const getArtifactText = spyOn(api, "getArtifactText").mockResolvedValue(live(1));
+  const reads = spyOn(pendingStore, "readKeptRows");
+  try {
+    renderSignedIn("alice", <KeptEditsPanel artifactId={artifactId} />, transport.runtime);
+    const panel = await screen.findByTestId("kept-edits");
+    await waitFor(() => expect(transport.connections).toHaveLength(1));
+    admitWritable(transport.connections[0]);
+    await within(panel).findByRole("button", { name: "Apply to this document" });
+    const dropped = Promise.withResolvers<RefusalOutcome>();
+
+    act(() => transport.connections[0]?.callbacks.onUpdateRefused(dropped.promise));
+
+    await waitFor(() =>
+      expect(within(panel).queryByRole("button", { name: "Apply to this document" })).toBeNull()
+    );
+    const readsBefore = reads.mock.calls.length;
+    await act(async () => {
+      dropped.resolve({ changed: true, dropped: 1, kept: 1 });
+      await dropped.promise;
+    });
+    await waitFor(() => expect(reads.mock.calls.length).toBeGreaterThan(readsBefore));
+  } finally {
+    reads.mockRestore();
     getArtifactText.mockRestore();
   }
 });
