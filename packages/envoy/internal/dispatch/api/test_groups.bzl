@@ -756,7 +756,7 @@ GROUPS = [
         "TestAPersonsCommentOnADocumentReachesTheSessionsThatWroteIt",
         "TestAPersonsPageTitlesCarryTheirTreesOnlyUnderTheHeader",
         "TestAPhraseSearchAtACutReadsItsKeywordLegsWithinTheBoundOfThePresent",
-        "TestAPlainSearchOfThePresentCostsElevenRoundTrips",
+        "TestAPlainSearchOfThePresentCostsTwelveRoundTrips",
         "TestAPointerAndAProseCitationOfOneTargetAreTwoEdges",
         "TestAPointersFromAtAnOwedSpecsBlockReadsItsDecisionAndRefusesItsOtherBlocks",
         "TestAPreventedByAppendedWhileItsChecksDocumentIsRetiredIsNotLeftStanding",
