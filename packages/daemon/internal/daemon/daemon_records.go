@@ -70,6 +70,10 @@ import (
 // makes once it has queued the row (publishRecordStates). wake is nil where there is no workflow
 // to wake, or where the writer wakes its own lanes once it commits: the API-only daemon, the state
 // route's reads, the stranded report and the project's pause (projectPause.stopped).
+// A gateway_class row that record.Postgres.PutStanding queues when a write moves an issue's gateway
+// class wakes that key's LaneGatewayClass on commit here too (PutStanding and
+// PutStandingNotingGatewayClass, which answers the row's key), only when the write actually queued
+// a row, so no other issue write wakes a lane.
 //
 // And it is where the refresher learns that the live records may have changed: each write that can
 // add a record to the live set or take one out of it — PutStanding, which writes an issue's status
@@ -101,11 +105,23 @@ func ProjectRecords(project string) record.Store {
 }
 
 func (s projectRecords) PutStanding(ctx context.Context, tx pgx.Tx, issue record.Issue, stands record.PhaseCopy) error {
-	if err := s.Store.PutStanding(ctx, tx, issue, stands); err != nil {
-		return err
+	_, err := s.PutStandingNotingGatewayClass(ctx, tx, issue, stands)
+	return err
+}
+
+// PutStandingNotingGatewayClass writes issue through the records it wraps and, once tx commits,
+// wakes the lane of the gateway_class row the write queued, where it queued one, and asks for a
+// read of the live records. PutStanding writes through it, so a caller of either method runs both.
+func (s projectRecords) PutStandingNotingGatewayClass(ctx context.Context, tx pgx.Tx, issue record.Issue, stands record.PhaseCopy) (string, error) {
+	gatewayKey, err := s.Store.PutStandingNotingGatewayClass(ctx, tx, issue, stands)
+	if err != nil {
+		return "", err
+	}
+	if gatewayKey != "" {
+		s.wakeOnCommit(ctx, record.OutboxRow{Issue: gatewayKey, Kind: record.OutboxKindGatewayClass})
 	}
 	s.liveOnCommit(ctx)
-	return nil
+	return gatewayKey, nil
 }
 
 func (s projectRecords) ReleaseSlot(ctx context.Context, tx pgx.Tx, issue string) error {
