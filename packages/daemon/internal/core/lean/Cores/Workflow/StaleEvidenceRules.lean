@@ -68,14 +68,16 @@ theorem ownEvidenceStale_iff (s : State) (t : Task) : ownEvidenceStale s t = tru
 /-! ## (i) -/
 
 /-- One pass of the settle rejoins every attester that implements nothing, whose own work is not on main, whose join is
-ready, that passed or waits for its attestation where its work stands (`WaitsSettled`), and that holds stale own
-evidence for an input it reads (`HoldsStaleEvidence`), at its first attesting place, its join asked (`AsksJoin`). -/
+ready, that passed, is done (LEGION 2026-12-18 08:34Z), or waits for its attestation where its work stands
+(`WaitsSettled`), and that holds stale own evidence for an input it reads (`HoldsStaleEvidence`), at its first attesting
+place, its join asked (`AsksJoin`). -/
 theorem pass_rejoins_stale (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) (ha : st.s.attests = true)
     (hlin : st.s.lingers = false) :
     ∃ m, (settlePass st).effects = st.effects ++ m ∧ ∀ j, j < st.s.tasks.length →
       implements (st.s.tasks.getD j default) = false → onMain (st.s.tasks.getD j default) = false →
       JoinReady st.s (st.s.tasks.getD j default) →
-      ((st.s.tasks.getD j default).state = TaskPassed ∨ WaitsSettled st.s (st.s.tasks.getD j default)) →
+      ((st.s.tasks.getD j default).state = TaskPassed ∨ (st.s.tasks.getD j default).state = TaskDone ∨
+        WaitsSettled st.s (st.s.tasks.getD j default)) →
       HoldsStaleEvidence st.s (st.s.tasks.getD j default) →
       (stepAt (st.s.tasks.getD j default) (firstAttesting (st.s.tasks.getD j default))).2 = true →
       (settlePass st).s.tasks.getD j default = Rejoined (st.s.tasks.getD j default) ∧
@@ -86,17 +88,22 @@ theorem pass_rejoins_stale (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup)
   have hA := hR j hj
   unfold AttestRule at hA
   refine hA.2.1 ?_ hok
-  rcases hs with hp | hw
-  · exact Or.inl ⟨hi, hmn, hjr, Or.inr ⟨hp, hst'⟩, Or.inl hp⟩
+  rcases hs with hp | hd | hw
+  · exact Or.inl ⟨hi, hmn, hjr, Or.inr ⟨Or.inl hp, hst'⟩, Or.inl hp⟩
+  · exact Or.inl ⟨hi, hmn, hjr, Or.inr ⟨Or.inr hd, hst'⟩, Or.inr (Or.inr ⟨hd, hst'⟩)⟩
   · exact Or.inr ⟨hi, hmn, hw, Or.inr (Or.inr hst')⟩
 
-/-- A rejoined task is neither passed nor waiting for its attestation where its work stands. -/
+/-- A rejoined task is neither passed, nor done, nor waiting for its attestation where its work stands. -/
 theorem rejoined_not_settled {s : State} {T : Task} (h : T = Rejoined T)
-    (hs : T.state = TaskPassed ∨ WaitsSettled s T) : False := by
-  rcases hs with hp | hw
+    (hs : T.state = TaskPassed ∨ T.state = TaskDone ∨ WaitsSettled s T) : False := by
+  rcases hs with hp | hd | hw
   · have h2 := congrArg Task.state h
     simp only [Rejoined] at h2
     rw [hp] at h2
+    exact absurd h2 (by decide)
+  · have h2 := congrArg Task.state h
+    simp only [Rejoined] at h2
+    rw [hd] at h2
     exact absurd h2 (by decide)
   · have h2 := congrArg Task.wait h
     simp only [Rejoined] at h2
@@ -116,14 +123,15 @@ theorem passes_effects : ∀ (k : Nat) (x : Stepping), (x.s.tasks.map (·.id)).N
     rw [hm2, hm1, List.append_assoc]
 
 /-- **(i)** The whole settle of the attestations asks the join of every attester of its input that implements nothing,
-whose own work is not on main, whose join is ready, that passed or waits for its attestation where its work stands,
-and that holds stale own evidence for an input it reads: its attesting step runs again. -/
+whose own work is not on main, whose join is ready, that passed, is done, or waits for its attestation where its work
+stands, and that holds stale own evidence for an input it reads: its attesting step runs again. -/
 theorem settle_rejoins_stale (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) (ha : st.s.attests = true)
     (hlin : st.s.lingers = false) :
     ∃ m, (settleAttestations st).effects = st.effects ++ m ∧ ∀ j, j < st.s.tasks.length →
       implements (st.s.tasks.getD j default) = false → onMain (st.s.tasks.getD j default) = false →
       JoinReady st.s (st.s.tasks.getD j default) →
-      ((st.s.tasks.getD j default).state = TaskPassed ∨ WaitsSettled st.s (st.s.tasks.getD j default)) →
+      ((st.s.tasks.getD j default).state = TaskPassed ∨ (st.s.tasks.getD j default).state = TaskDone ∨
+        WaitsSettled st.s (st.s.tasks.getD j default)) →
       HoldsStaleEvidence st.s (st.s.tasks.getD j default) →
       (stepAt (st.s.tasks.getD j default) (firstAttesting (st.s.tasks.getD j default))).2 = true →
       AsksJoin (st.s.tasks.getD j default) m := by
@@ -148,14 +156,16 @@ theorem settle_rejoins_stale (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodu
       exact ⟨f, List.mem_append_left _ hf, hf'⟩
 
 /-- **(i)** After the settle of the attestations no attester that implements nothing, whose own work is not on main,
-whose join is ready, and that passed or waits for its attestation where its work stands holds stale own evidence for
-an input it reads: the settle's result is a fixpoint of its pass (`settle_fixpoint`), and the pass would rejoin it. -/
+whose join is ready, and that passed, is done, or waits for its attestation where its work stands holds stale own
+evidence for an input it reads: the settle's result is a fixpoint of its pass (`settle_fixpoint`), and the pass would
+rejoin it. -/
 theorem settle_leaves_no_stale (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) (ha : st.s.attests = true)
     (hlin : st.s.lingers = false) (j : Nat) (hj : j < (settleAttestations st).s.tasks.length)
     (hi : implements ((settleAttestations st).s.tasks.getD j default) = false)
     (hmn : onMain ((settleAttestations st).s.tasks.getD j default) = false)
     (hjr : JoinReady (settleAttestations st).s ((settleAttestations st).s.tasks.getD j default))
     (hs : ((settleAttestations st).s.tasks.getD j default).state = TaskPassed ∨
+      ((settleAttestations st).s.tasks.getD j default).state = TaskDone ∨
       WaitsSettled (settleAttestations st).s ((settleAttestations st).s.tasks.getD j default))
     (hok : (stepAt ((settleAttestations st).s.tasks.getD j default)
       (firstAttesting ((settleAttestations st).s.tasks.getD j default))).2 = true) :

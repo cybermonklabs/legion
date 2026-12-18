@@ -375,7 +375,7 @@ func TestLean_Faults_QueueReversed_agent_available(t *testing.T) {
 var awaitLosesSince = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.AwaitLosesSince",
 	"Workflow.Faults.AwaitLosesSince.refutes", "Workflow.Faults.AwaitLosesSince.unchanged",
 	"Workflow.Faults.AwaitLosesSince.fires", "Workflow.Faults.AwaitLosesSince.refutes_kept_legacy",
-	"Workflow.Faults.AwaitLosesSince.fires_kept_legacy")
+	"Workflow.Faults.AwaitLosesSince.fires_kept_legacy", "Workflow.Faults.AwaitLosesSince.control")
 
 func TestLean_Faults_AwaitLosesSince_refutes(t *testing.T) {
 	awaitLosesSince.Check(t, "Workflow.Faults.AwaitLosesSince.refutes")
@@ -391,6 +391,9 @@ func TestLean_Faults_AwaitLosesSince_refutes_kept_legacy(t *testing.T) {
 }
 func TestLean_Faults_AwaitLosesSince_fires_kept_legacy(t *testing.T) {
 	awaitLosesSince.Check(t, "Workflow.Faults.AwaitLosesSince.fires_kept_legacy")
+}
+func TestLean_Faults_AwaitLosesSince_control(t *testing.T) {
+	awaitLosesSince.Check(t, "Workflow.Faults.AwaitLosesSince.control")
 }
 
 var staleDropsStarts = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.StaleDropsStarts",
@@ -623,10 +626,19 @@ func TestLean_Faults_OpenOnResend_refutes(t *testing.T) {
 }
 
 var openTwice = &leanlink.Theorems{Project: "../../lean", Module: "Cores.Workflow.Faults.OpenTwice",
-	Names: []string{"Workflow.Faults.OpenTwice.refutes"}}
+	Names: []string{"Workflow.Faults.OpenTwice.refutes", "Workflow.Faults.OpenTwice.unchanged",
+		"Workflow.Faults.OpenTwice.control"}}
 
 func TestLean_Faults_OpenTwice_refutes(t *testing.T) {
 	openTwice.Check(t, "Workflow.Faults.OpenTwice.refutes")
+}
+
+func TestLean_Faults_OpenTwice_unchanged(t *testing.T) {
+	openTwice.Check(t, "Workflow.Faults.OpenTwice.unchanged")
+}
+
+func TestLean_Faults_OpenTwice_control(t *testing.T) {
+	openTwice.Check(t, "Workflow.Faults.OpenTwice.control")
 }
 
 var closeEarly = &leanlink.Theorems{Project: "../../lean", Module: "Cores.Workflow.Faults.CloseEarly",

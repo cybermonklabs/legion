@@ -13,7 +13,9 @@ statements the hand-off must meet, over every state, beside the repeat rule
 - `NoLostStart` (b): a hand-off whose task runs at its place, on its step, that the core neither owes nor holds a
   wait for, is answered: it owes the start or it holds it. The step is silent only in the three cases the rule
   names (the guard refuses it, a valid wait of it stands, or the core owes it already).
-- `OwedStartNotCheckedAgain` (d): a hand-off of a start the core already owes, on that claim, changes nothing.
+- `OwedStartNotCheckedAgain` (d): a hand-off of a start the core already owes, on that claim, changes nothing but the
+  task's wait, which it ends (LEGION's rule of 2026-12-18 08:34Z, the free branch ends the wait): where the task waits
+  for nothing, as after the hand-off that owed the start, it changes nothing.
 
 The merge is left out of (a) and (b): a start at a merge place reserves no agent (`agentBusyUnder`), and what the
 core does with a merge already made is row 5's rule (`takeMerge`), not this one's.
@@ -46,14 +48,15 @@ def NoLostStart (stepFn : State → Event → State × List Effect) : Prop :=
       ∃ g ∈ (stepFn s e).2, g.kind = EffectOweTask ∨ g.kind = EffectAwaitAgent
 
 /-- (d) An owed start is not checked again: where the core owes a start of that task at that place and role on
-that claim and the agent is free, the hand-off changes nothing. -/
+that claim and the agent is free, the hand-off changes nothing but the task's wait, which it ends
+(`AwaitAgentRepeat.endWait`); where the task waits for nothing, it changes nothing. -/
 def OwedStartNotCheckedAgain (stepFn : State → Event → State × List Effect) : Prop :=
   ∀ (s : State) (e : Event), e.kind = EventAwaitAgent →
     ∀ (ti : Nat) (step : LineStep), AwaitAgentRepeat.Takes s e.agentStart ti step → AwaitAgentRepeat.Free s e.agentStart ti step →
       AwaitAgentRepeat.Owing s e.agentStart ti step →
       (∀ w ∈ s.agentWaiters, w.generation = s.generation → w.task = e.agentStart.task →
         w.place = e.agentStart.place → w.episode ≠ 0 → invalidAgentWait s w ≠ "") →
-      stepFn s e = (s, [])
+      stepFn s e = (AwaitAgentRepeat.endWait s ti, []) ∧ ((s.tasks.getD ti default).wait = "" → stepFn s e = (s, []))
 
 /-- A taken start makes one start of its task and none of any other. -/
 theorem held_starts_le (id : String) (s : State) (at_ : Core.Time) (start : Owe) (ti : Nat) (step : LineStep)
@@ -71,8 +74,9 @@ theorem held_starts_le (id : String) (s : State) (at_ : Core.Time) (start : Owe)
 theorem no_double_start : NoDoubleStart step := by
   intro s e he ti step hT hm
   rw [step_awaitAgent_eq he]
-  rcases AwaitAgentRepeat.awaitAgent_cases s e.«at» e.agentStart with h | ⟨ti', step', hT', hF', hO', h⟩ |
-    ⟨ti', step', since, hT', hb', h⟩ <;> rw [h]
+  rcases AwaitAgentRepeat.awaitAgent_cases s e.«at» e.agentStart with h | ⟨ti', step', -, -, -, h⟩ |
+    ⟨ti', step', hT', hF', hO', h⟩ | ⟨ti', step', since, hT', hb', h⟩ <;> rw [h]
+  · simp [startsOf]
   · simp [startsOf]
   · refine Nat.le_trans (Rows.starts_enterReady_le _ _ _ _ _ _ _ _ _ _ _) ?_
     simp only [Rows.starts, Rows.count, Rows.one]
@@ -82,7 +86,8 @@ theorem no_double_start : NoDoubleStart step := by
 theorem owed_start_not_checked_again : OwedStartNotCheckedAgain step := by
   intro s e he ti step hT hF hO hn
   rw [step_awaitAgent_eq he]
-  exact AwaitAgentRepeat.awaitAgent_owing s e.«at» e.agentStart ti step hT hF hO hn
+  exact ⟨AwaitAgentRepeat.awaitAgent_owing s e.«at» e.agentStart ti step hT hF hO hn,
+    AwaitAgentRepeat.awaitAgent_owing_idle s e.«at» e.agentStart ti step hT hF hO hn⟩
 
 theorem no_lost_start : NoLostStart step := by
   intro s e he ti step hT hm hn hO

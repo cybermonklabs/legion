@@ -1589,27 +1589,33 @@ def SettleStep (st : Stepping) (k : Nat) (X Y : Stepping) : Prop :=
 
 theorem idle_c1 {s : State} {T : Task} (h : RejoinsIdle s T) :
     (!implements T && !onMain T && (joinInputs s.tasks T).2 &&
-      (T.state == TaskPassed || T.state == TaskRunning && T.wait == "" && !T.joinBlocked) &&
-      (!joinedCurrent s.tasks T || T.state == TaskPassed && ownEvidenceStale s T)) = true := by
+      (T.state == TaskPassed || T.state == TaskRunning && T.wait == "" && !T.joinBlocked ||
+        T.state == TaskDone && ownEvidenceStale s T) &&
+      (!joinedCurrent s.tasks T || (T.state == TaskPassed || T.state == TaskDone) && ownEvidenceStale s T)) = true := by
   obtain ⟨hi, hm, hj, hc, hs⟩ := h
   unfold JoinReady at hj
   simp only [hi, hm, hj, Bool.not_false, Bool.true_and]
-  have hc' : (!joinedCurrent s.tasks T || T.state == TaskPassed && ownEvidenceStale s T) = true := by
-    rcases hc with hc | ⟨hp, he⟩
+  have hc' : (!joinedCurrent s.tasks T || (T.state == TaskPassed || T.state == TaskDone) && ownEvidenceStale s T) =
+      true := by
+    rcases hc with hc | ⟨hp | hp, he⟩
     · simp [hc]
     · simp [hp, he]
+    · simp [hp, he]
   rw [hc', Bool.and_true]
-  rcases hs with hs | ⟨hs, hw, hb⟩
+  rcases hs with hs | ⟨hs, hw, hb⟩ | ⟨hs, he⟩
   · simp [hs]
   · simp [hs, hw, hb]
+  · simp [hs, he]
 
 theorem waiting_c1 {s : State} {T : Task} (hr : T.state = TaskRunning) (hw : T.wait = WaitAttestation) :
     (!implements T && !onMain T && (joinInputs s.tasks T).2 &&
-      (T.state == TaskPassed || T.state == TaskRunning && T.wait == "" && !T.joinBlocked) &&
-      (!joinedCurrent s.tasks T || T.state == TaskPassed && ownEvidenceStale s T)) = false := by
+      (T.state == TaskPassed || T.state == TaskRunning && T.wait == "" && !T.joinBlocked ||
+        T.state == TaskDone && ownEvidenceStale s T) &&
+      (!joinedCurrent s.tasks T || (T.state == TaskPassed || T.state == TaskDone) && ownEvidenceStale s T)) = false := by
   have h1 : (TaskRunning == TaskPassed) = false := by decide
   have h2 : (WaitAttestation == "") = false := by decide
-  simp [hr, hw, h1, h2]
+  have h3 : (TaskRunning == TaskDone) = false := by decide
+  simp [hr, hw, h1, h2, h3]
 
 theorem settled_guard {s : State} {T : Task} (h : WaitsSettled s T) :
     (T.state != TaskRunning || T.wait != WaitAttestation || !(joinInputs s.tasks T).2 || !(stepAt T T.«at»).2) =
@@ -1668,14 +1674,17 @@ theorem moves_r3 {s : State} {T : Task} (h : MovesOn s T) :
 
 theorem idle_of_c1 {s : State} {T : Task}
     (h : (!implements T && !onMain T && (joinInputs s.tasks T).2 &&
-      (T.state == TaskPassed || T.state == TaskRunning && T.wait == "" && !T.joinBlocked) &&
-      (!joinedCurrent s.tasks T || T.state == TaskPassed && ownEvidenceStale s T)) = true) : RejoinsIdle s T := by
+      (T.state == TaskPassed || T.state == TaskRunning && T.wait == "" && !T.joinBlocked ||
+        T.state == TaskDone && ownEvidenceStale s T) &&
+      (!joinedCurrent s.tasks T || (T.state == TaskPassed || T.state == TaskDone) && ownEvidenceStale s T)) = true) :
+    RejoinsIdle s T := by
   simp only [Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', beq_iff_eq] at h
   obtain ⟨⟨⟨⟨hi, hm⟩, hj⟩, hs⟩, hc⟩ := h
   refine ⟨hi, hm, hj, hc, ?_⟩
-  rcases hs with hs | ⟨⟨hs, hw⟩, hb⟩
+  rcases hs with (hs | ⟨⟨hs, hw⟩, hb⟩) | ⟨hs, he⟩
   · exact Or.inl hs
-  · exact Or.inr ⟨hs, hw, hb⟩
+  · exact Or.inr (Or.inl ⟨hs, hw, hb⟩)
+  · exact Or.inr (Or.inr ⟨hs, he⟩)
 
 theorem guard_parts {s : State} {T : Task}
     (h : (T.state != TaskRunning || T.wait != WaitAttestation || !(joinInputs s.tasks T).2 ||
@@ -1926,12 +1935,13 @@ theorem DoneInv.move {st x : Stepping} {n : Nat} (h : DoneInv st x) (hX : x = se
       rw [← finishAttested_tasks, ← hX, ← h1]
       exact hd
 
-/-- The settle's loop after `n` tasks: `Inv` of ProofsSettle.lean, the tasks made done kept, the rows of the tasks
-still to come kept, each task before `n` gone back or moved on by the rule, the stepping `settleAt` names, each task
-before `n` settled by its step, and each task made done with its origin. -/
+/-- The settle's loop after `n` tasks: `Inv` of ProofsSettle.lean, the tasks made done kept unless the rule rejoins
+them (a done attester whose own evidence is stale, LEGION 2026-12-18 08:34Z), the rows of the tasks still to come
+kept, each task before `n` gone back or moved on by the rule, the stepping `settleAt` names, each task before `n`
+settled by its step, and each task made done with its origin. -/
 def LoopQ (st : Stepping) (n : Nat) (x : Stepping) : Prop :=
   Inv st (finishAttested st).s.tasks n x ∧
-  (∀ k, ((finishAttested st).s.tasks.getD k default).state = TaskDone →
+  (∀ k, ((finishAttested st).s.tasks.getD k default).state = TaskDone → ¬ RejoinsIdle st.s (st.s.tasks.getD k default) →
     x.s.tasks.getD k default = (finishAttested st).s.tasks.getD k default) ∧
   (∀ k, n ≤ k → k < st.s.tasks.length → RowsOf (st.s.tasks.getD k default).id st x) ∧
   (∀ k, k < n → Good st k x) ∧ x = settleAt st n ∧
@@ -1956,12 +1966,13 @@ theorem LoopQ.skip {st x : Stepping} {n : Nat} (h : LoopQ st n x) (hg : Good st 
 
 theorem LoopQ.step {st x y : Stepping} {n : Nat} (h : LoopQ st n x) (hI : Inv st (finishAttested st).s.tasks (n + 1) y)
     (hF : Frame n x y) (hR : ∀ k, n + 1 ≤ k → k < st.s.tasks.length → RowsOf (st.s.tasks.getD k default).id x y)
-    (hd : ((finishAttested st).s.tasks.getD n default).state ≠ TaskDone) (hg : Good st n y)
-    (hy : y = settleAt st (n + 1)) (hs : SettleStep st n x y) (hD : DoneInv st y) : LoopQ st (n + 1) y := by
-  refine ⟨hI, fun k hk => ?_, fun k hk hkl => (h.2.2.1 k (by omega) hkl).trans (hR k hk hkl), fun k hk => ?_, hy,
+    (hd : ((finishAttested st).s.tasks.getD n default).state = TaskDone → RejoinsIdle st.s (st.s.tasks.getD n default))
+    (hg : Good st n y) (hy : y = settleAt st (n + 1)) (hs : SettleStep st n x y) (hD : DoneInv st y) :
+    LoopQ st (n + 1) y := by
+  refine ⟨hI, fun k hk hnr => ?_, fun k hk hkl => (h.2.2.1 k (by omega) hkl).trans (hR k hk hkl), fun k hk => ?_, hy,
     h.chain hy hs, hD⟩
-  · have hkn : k ≠ n := fun e => hd (e ▸ hk)
-    have hx := h.2.1 k hk
+  · have hkn : k ≠ n := fun e => by subst e; exact hnr (hd hk)
+    have hx := h.2.1 k hk hnr
     rw [← hx]
     exact (hF.2 k hkn).of_ne (by rw [hx, hk]; exact done_ne_passed)
   · by_cases hkn : k = n
@@ -1991,7 +2002,7 @@ theorem settle_loop (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) (ha : 
   have hids : (finishAttested st).s.tasks.map (·.id) = st.s.tasks.map (·.id) := hW.1.2.2.1
   have hlen : (finishAttested st).s.tasks.length = st.s.tasks.length := length_of_ids hids
   have h0 : LoopQ st 0 (finishAttested st) := by
-    refine ⟨?_, fun _ _ => rfl, fun k _ _ => RowsOf.of_eq hRows, fun k hk => absurd hk (Nat.not_lt_zero _), rfl,
+    refine ⟨?_, fun _ _ _ => rfl, fun k _ _ => RowsOf.of_eq hRows, fun k hk => absurd hk (Nat.not_lt_zero _), rfl,
       fun k hk => absurd hk (Nat.not_lt_zero _), DoneInv.start st⟩
     obtain ⟨⟨ha', hm, hid, l, hl⟩, hd⟩ := hW
     refine ⟨⟨ha', hm, hid, l, hl, fun j => ?_⟩, fun k _ => DoneOrSame.refl _⟩
@@ -2057,35 +2068,40 @@ theorem settle_loop (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) (ha : 
   have asks : ∀ {l : List Effect}, AsksJoin T l → AsksJoin T (mx ++ l) := fun ⟨f, hf, h⟩ =>
     ⟨f, List.mem_append_right _ hf, h⟩
   have idleNo : RejoinsIdle st.s T → T.state = TaskRunning → T.wait = WaitAttestation → False := fun c hr hw => by
-    rcases c.2.2.2.2 with hp | ⟨-, hw', -⟩
+    rcases c.2.2.2.2 with hp | ⟨-, hw', -⟩ | ⟨hd, -⟩
     · rw [hr] at hp; exact absurd hp (by decide)
     · rw [hw] at hw'; exact absurd hw' (by decide)
+    · rw [hr] at hd; exact absurd hd (by decide)
   have hSx : ∀ k, DoneOrSame (st.s.tasks.getD k default) ((finishAttested st).s.tasks.getD k default) := hW.2
   have hrun : T.state = TaskRunning → U = T := fun h => hTU.of_ne (by rw [h]; exact running_ne_passed')
   have hidle : RejoinsIdle st.s T → U = T := fun h => by
-    rcases h.2.2.2.2 with hp | ⟨hr, -⟩
+    rcases h.2.2.2.2 with hp | ⟨hr, -⟩ | ⟨hd, -⟩
     · rcases h.2.2.2.1 with hc | ⟨-, hs⟩
       · exact hkeep hc
       · exact hkeepS hs
     · exact hrun hr
+    · exact hTU.of_ne (by rw [hd]; decide)
   have hwaits : WaitsSettled st.s T → U = T := fun h => hrun h.1
   split at hy
   · rename_i hc1
     injection hy with hy
     subst hy
-    have hd : U.state ≠ TaskDone := by
-      intro h
-      have h1 : (TaskDone == TaskPassed) = false := by decide
-      have h2 : (TaskDone == TaskRunning) = false := by decide
-      simp [h, h1, h2] at hc1
+    -- The rejoined task is the one the finish left: a task the finish made done is covered, so its own evidence is not
+    -- stale (`stale_not_covered`), and the rule rejoins a done task only for stale evidence (LEGION 08:34Z).
     have hUT1 : U = T := by
       rcases hTU with h | ⟨-, h⟩
       · exact h
-      · rw [h] at hd; exact absurd rfl hd
+      · rw [h] at hc1
+        simp only [Bool.and_eq_true, Bool.or_eq_true, beq_iff_eq] at hc1
+        obtain ⟨⟨-, hst⟩, -⟩ := hc1
+        rcases hst with (hp | ⟨⟨hr, -⟩, -⟩) | ⟨-, he⟩
+        · exact absurd hp (by decide)
+        · exact absurd hr (by decide)
+        · exact hkeepS he
     have hRI : RejoinsIdle st.s T := idle_of_c1 (by rw [← hUT1]; exact hc1)
     have hxT : DoneOrSame T (x.s.tasks.getD n default) := by rw [← hUT1]; exact hUx
     obtain ⟨hF, -⟩ := rejoin_frame x n
-    refine hQ.step (rejoin_step hQ.1) hF (fun k _ _ => RowsOf.of_eq (rows_rejoin x n)) (by rw [hU]; exact hd)
+    refine hQ.step (rejoin_step hQ.1) hF (fun k _ _ => RowsOf.of_eq (rows_rejoin x n)) (fun _ => by rw [hT]; exact hRI)
       (hGood _ (fun c hok => ?_) (fun c => ?_)) hyAt
       (hStep _ (fun _ => ⟨fun hok => ?_, fun hok => ?_⟩) (fun c => ?_) (fun hn _ => absurd (Or.inl hRI) hn))
       (DoneInv.rejoin hQ.2.2.2.2.2.2 hxl ((twin hxT []).1.trans hRI.1))
@@ -2147,8 +2163,9 @@ theorem settle_loop (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) (ha : 
       have hrow : rowAt x.s.rows T.id T.«at» (stepAt T T.«at»).1.role = stepRow st.s T :=
         rowAt_of hRx _ _
       rw [hrow] at hy
-      have hdn : ((finishAttested st).s.tasks.getD n default).state ≠ TaskDone := by
-        rw [hU, hUT, hr]; decide
+      have hdn : ((finishAttested st).s.tasks.getD n default).state = TaskDone →
+          RejoinsIdle st.s (st.s.tasks.getD n default) := fun h => by
+        rw [hU, hUT, hr] at h; exact absurd h (by decide)
       split at hy
       · rename_i hr1
         injection hy with hy
@@ -2405,6 +2422,16 @@ theorem settle_reads (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) (ha :
   rw [hL.2.2.2.2.1]
   exact (finishPass_reads st j hj hp hd).grow ((grows_finish st).trans (grows_settleAt st _))
 
+/-- A task whose attestation is complete is not one the settle's first rejoin takes: its join is current, and it is
+covered, so its own evidence is not stale (`stale_not_covered`). -/
+theorem not_idle_of_complete {s : State} {T : Task} (hc : AttestationComplete s T) : ¬ RejoinsIdle s T := fun h => by
+  rcases h.2.2.2.1 with hj | ⟨-, hs⟩
+  · rw [hc.2.1] at hj
+    exact Bool.noConfusion hj
+  · have hcov := hc.2.2.2.1
+    rw [DoneOnly.stale_not_covered hs] at hcov
+    exact Bool.noConfusion hcov
+
 /-- doc.go lines 651-660 for the task `T` at index `j` of the settle's input `st`, left as `outT` with `m` the effects
 added: made done where it passed and its attestation is complete; back at its first attesting place, running, its
 Pass and JoinAttempt raised and its join asked, where it implements nothing and its join is no longer current, passed
@@ -2418,7 +2445,9 @@ ends with its row's claim and record; where the gate is read and shut there, `T`
 passed.
 
 The fifth clause is the making done read whole: the rounds of lines 651-652 repeated until a round makes none
-(`finishedTasks`), a task one of them makes done is that done task at the end. The sixth is the ask of lines 320-322
+(`finishedTasks`), a task one of them makes done is that done task at the end, unless the rule rejoins it (a done
+attester whose own evidence is stale, LEGION 2026-12-18 08:34Z; a task the rounds make done is never one,
+`not_idle_of_complete`). The sixth is the ask of lines 320-322
 and 569-570: a passed task whose ancestry read is due has that read asked in the step. The last bounds the making
 done: a task done at the end and not in the input was made done where its attestation was complete by the rounds'
 reading, by its own move, or by the rounds the merge's gate runs at another task's move (`DoneOrigin`).
@@ -2435,7 +2464,7 @@ def AttestRule (st : Stepping) (j : Nat) (outT : Task) (m : List Effect) : Prop 
     EndsStep s T m ∧ MovedOn st j outT (st.effects ++ m)) ∧
   (MovesOn s T → GateRead T → ¬ GateOpensAt (settleAt st j) j →
     outT.wait = WaitAttestation ∧ outT.state ≠ TaskPassed) ∧
-  (((finishedTasks s).getD j default).state = TaskDone → outT = (finishedTasks s).getD j default) ∧
+  (((finishedTasks s).getD j default).state = TaskDone → ¬ RejoinsIdle s T → outT = (finishedTasks s).getD j default) ∧
   (T.state = TaskPassed → ReadDue s T → AsksRead s T (st.effects ++ m)) ∧
   (outT.state = TaskDone → T.state ≠ TaskDone → DoneOrigin st j)
 
@@ -2612,10 +2641,10 @@ theorem settle_rule (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) (ha : 
   have hlen : (finishAttested st).s.tasks.length = st.s.tasks.length :=
     length_of_ids (whole_finishAttested st).1.2.2.1
   obtain ⟨m, hm, -⟩ := hL.1.1.2.2.2
-  refine ⟨m, hm, fun j hj => ⟨fun hp hc => ?_, fun c hok => ?_, fun c hg => ?_, fun c g1 g2 => ?_, fun hd => ?_,
+  refine ⟨m, hm, fun j hj => ⟨fun hp hc => ?_, fun c hok => ?_, fun c hg => ?_, fun c g1 g2 => ?_, fun hd hnr => ?_,
     fun hp hd => ?_, fun hd hnd => hL.2.2.2.2.2.2 j hd hnd⟩⟩
   · have hS := finishAttested_done st hj hp hc
-    rw [hL.2.1 j (by rw [hS])]
+    rw [hL.2.1 j (by rw [hS]) (not_idle_of_complete hc)]
     exact hS
   · obtain ⟨h1, l, hl, hj'⟩ := (hL.2.2.2.1 j (by rw [hlen]; exact hj)).1 c hok
     rw [hm] at hl
@@ -2629,7 +2658,7 @@ theorem settle_rule (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) (ha : 
     exact ⟨he, hmv⟩
   · exact ((hL.2.2.2.1 j (by rw [hlen]; exact hj)).2 c).2 g1 g2
   · rw [← finishAttested_tasks] at hd ⊢
-    exact hL.2.1 j hd
+    exact hL.2.1 j hd hnr
   · rw [← hm]
     exact settle_reads st hN ha hlin j hj hp hd
 

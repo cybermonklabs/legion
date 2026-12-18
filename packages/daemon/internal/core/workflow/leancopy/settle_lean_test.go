@@ -163,7 +163,7 @@ func TestLean_Faults_StartAlwaysWaits_refutes(t *testing.T) {
 
 var startWhileBusy = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.StartWhileBusy",
 	"Workflow.Faults.StartWhileBusy.fires", "Workflow.Faults.StartWhileBusy.control",
-	"Workflow.Faults.StartWhileBusy.refutes")
+	"Workflow.Faults.StartWhileBusy.refutes", "Workflow.Faults.StartWhileBusy.control_stale")
 
 func TestLean_Faults_StartWhileBusy_fires(t *testing.T) {
 	startWhileBusy.Check(t, "Workflow.Faults.StartWhileBusy.fires")
@@ -173,6 +173,9 @@ func TestLean_Faults_StartWhileBusy_control(t *testing.T) {
 }
 func TestLean_Faults_StartWhileBusy_refutes(t *testing.T) {
 	startWhileBusy.Check(t, "Workflow.Faults.StartWhileBusy.refutes")
+}
+func TestLean_Faults_StartWhileBusy_control_stale(t *testing.T) {
+	startWhileBusy.Check(t, "Workflow.Faults.StartWhileBusy.control_stale")
 }
 
 var settleRules = leanlink.NewTheorems("../../lean", "Cores.Workflow.SettleRules",
@@ -227,13 +230,17 @@ func TestLean_Faults_RunEndLeavesOwed_unchanged(t *testing.T) {
 }
 
 var awaitAgentAgain = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.AwaitAgentAgain",
-	"Workflow.Faults.AwaitAgentAgain.refutes", "Workflow.Faults.AwaitAgentAgain.unchanged")
+	"Workflow.Faults.AwaitAgentAgain.refutes", "Workflow.Faults.AwaitAgentAgain.unchanged",
+	"Workflow.Faults.AwaitAgentAgain.control")
 
 func TestLean_Faults_AwaitAgentAgain_refutes(t *testing.T) {
 	awaitAgentAgain.Check(t, "Workflow.Faults.AwaitAgentAgain.refutes")
 }
 func TestLean_Faults_AwaitAgentAgain_unchanged(t *testing.T) {
 	awaitAgentAgain.Check(t, "Workflow.Faults.AwaitAgentAgain.unchanged")
+}
+func TestLean_Faults_AwaitAgentAgain_control(t *testing.T) {
+	awaitAgentAgain.Check(t, "Workflow.Faults.AwaitAgentAgain.control")
 }
 
 var settleStartRetro = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.SettleStartRetro",

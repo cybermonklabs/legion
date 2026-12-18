@@ -162,7 +162,9 @@ def OldSettleStep (st : Stepping) (k : Nat) (X Y : Stepping) : Prop :=
   (SettleAttest.MovesOn st.s T → OldMovedStep st k X Y) ∧
   (¬ (RejoinsIdle st.s T ∨ RejoinsWaiting st.s T) → ¬ SettleAttest.MovesOn st.s T → Y = X)
 
-/-- `AttestRule` before the restatement. -/
+/-- `AttestRule` before the restatement of the move (`OldMovedOn`). Its fifth clause reads the rule as `AttestRule`
+does since LEGION's 08:34Z decision: a done attester whose own evidence is stale is rejoined, so a done task is kept
+only where the first rejoin does not take it (`¬ RejoinsIdle`). That is the rule's change, not the restatement. -/
 def OldAttestRule (st : Stepping) (j : Nat) (outT : Task) (m : List Effect) : Prop :=
   let s := st.s
   let T := st.s.tasks.getD j default
@@ -173,7 +175,7 @@ def OldAttestRule (st : Stepping) (j : Nat) (outT : Task) (m : List Effect) : Pr
     EndsStep s T m ∧ OldMovedOn st j outT (st.effects ++ m)) ∧
   (SettleAttest.MovesOn s T → GateRead T → ¬ GateOpensAt (settleAt st j) j →
     outT.wait = WaitAttestation ∧ outT.state ≠ TaskPassed) ∧
-  (((finishedTasks s).getD j default).state = TaskDone → outT = (finishedTasks s).getD j default) ∧
+  (((finishedTasks s).getD j default).state = TaskDone → ¬ RejoinsIdle s T → outT = (finishedTasks s).getD j default) ∧
   (T.state = TaskPassed → ReadDue s T → AsksRead s T (st.effects ++ m)) ∧
   (outT.state = TaskDone → T.state ≠ TaskDone → DoneOrigin st j)
 

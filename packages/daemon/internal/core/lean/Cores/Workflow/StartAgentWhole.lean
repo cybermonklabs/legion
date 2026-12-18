@@ -15,13 +15,17 @@ namespace Workflow
 
 open AwaitAgentRepeat StartAgent StartAgentStep
 
-/-- A hand-off keeps the tasks' ids: it changes nothing, owes the start, or sets the task's wait. -/
+/-- A hand-off keeps the tasks' ids: it changes nothing, ends the task's wait, owes the start, or sets the task's
+wait. -/
 theorem awaitAgent_ids (s : State) (at_ : Core.Time) (start : Owe) (hm : start.phase ≠ Merging)
     (hk : s.runningAgentsKnown = true) :
     (awaitAgent s at_ start).1.tasks.map (·.id) = s.tasks.map (·.id) := by
-  rcases awaitAgent_cases s at_ start with h | ⟨ti, stp, hT, -, -, h⟩ | ⟨ti, stp, since, hT, -, h⟩ <;> rw [h]
+  rcases awaitAgent_cases s at_ start with h | ⟨ti, -, -, -, -, h⟩ | ⟨ti, stp, hT, -, -, h⟩ |
+      ⟨ti, stp, since, hT, -, h⟩ <;> rw [h]
+  · exact endWait_ids s ti
   · have hstp : stp.phase ≠ Merging := by rw [hT.2.2.2.2.2.1]; exact hm
     rw [(owes_fields s at_ start ti stp hstp).1]
+    exact endWait_ids s ti
   · rw [(held_fields s at_ start ti stp since hT hk).1, List.map_set]
     have hti : ti < s.tasks.length := by
       have h := C5Frames.taskIndex_found (show (taskIndex s.tasks start.task).2 = true by rw [hT.1])

@@ -185,8 +185,9 @@ def settleBody (settled : State) (t : Task) (st : Stepping) : Id (ForInStep Step
   let (ti, _) := taskIndex st.s.tasks t.id
   let (_, ready) := joinInputs settled.tasks t
   if !implements t && !onMain t && ready &&
-      (t.state == TaskPassed || t.state == TaskRunning && t.wait == "" && !t.joinBlocked) &&
-      (!joinedCurrent settled.tasks t || t.state == TaskPassed && ownEvidenceStale settled t) then
+      (t.state == TaskPassed || t.state == TaskRunning && t.wait == "" && !t.joinBlocked ||
+        t.state == TaskDone && ownEvidenceStale settled t) &&
+      (!joinedCurrent settled.tasks t || (t.state == TaskPassed || t.state == TaskDone) && ownEvidenceStale settled t) then
     return .yield (rejoinAttester st ti)
   let (step, ok) := stepAt t t.«at»
   if t.state != TaskRunning || t.wait != WaitAttestation || !ready || !ok then
@@ -253,11 +254,13 @@ def ReviewLets (s : State) (t : Task) : Prop :=
 /-- doc.go lines 654-657: a task that implements nothing and whose own pull request did not merge to main (LEGION
 2026-12-17 22:52Z: a stale join does not rejoin a merged task), its join ready, passed or running with no wait and an
 unblocked join, and its join no longer current, or, where it passed, its own evidence for an input it reads stale
-(`ownEvidenceStale`, LEGION 2026-12-18 07:39Z). -/
+(`ownEvidenceStale`, LEGION 2026-12-18 07:39Z); or done with its own evidence stale (LEGION 2026-12-18 08:34Z): a done
+attester is rejoined for stale evidence, never for a stale join alone. -/
 def RejoinsIdle (s : State) (t : Task) : Prop :=
   implements t = false ∧ onMain t = false ∧ JoinReady s t ∧
-    (joinedCurrent s.tasks t = false ∨ t.state = TaskPassed ∧ ownEvidenceStale s t = true) ∧
-    (t.state = TaskPassed ∨ t.state = TaskRunning ∧ t.wait = "" ∧ t.joinBlocked = false)
+    (joinedCurrent s.tasks t = false ∨ (t.state = TaskPassed ∨ t.state = TaskDone) ∧ ownEvidenceStale s t = true) ∧
+    (t.state = TaskPassed ∨ t.state = TaskRunning ∧ t.wait = "" ∧ t.joinBlocked = false ∨
+      t.state = TaskDone ∧ ownEvidenceStale s t = true)
 
 /-- doc.go lines 652-653 and 657-658: a task running and waiting for attestation at a place of its line whose work
 stands, its join ready. -/

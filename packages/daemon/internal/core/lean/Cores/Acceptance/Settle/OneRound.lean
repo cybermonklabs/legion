@@ -48,7 +48,8 @@ theorem not_one_round (out : Stepping) (m : List Effect) (h : AttestRule chainCa
   unfold AttestRule at h
   obtain ⟨-, -, -, -, h5, -⟩ := h
   have hd : ((finishedTasks chainCase.s).getD 1 default).state = TaskDone := by decide +kernel
-  have h6 := congrArg Task.state (h5 hd)
+  have hnr : ¬ RejoinsIdle chainCase.s (chainCase.s.tasks.getD 1 default) := by decide +kernel
+  have h6 := congrArg Task.state (h5 hd hnr)
   rw [hd, ho] at h6
   exact absurd h6 (by decide)
 

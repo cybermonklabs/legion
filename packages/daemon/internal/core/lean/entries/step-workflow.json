@@ -5723,7 +5723,107 @@
     { "name": "Workflow.Faults.ProgressLinkedRejection.round1", "module": "Cores.Workflow.Faults.ProgressLinkedRejection", "test": "TestLean_Faults_ProgressLinkedRejection_round1" },
     { "name": "Workflow.Faults.ProgressLinkedRejection.round2", "module": "Cores.Workflow.Faults.ProgressLinkedRejection", "test": "TestLean_Faults_ProgressLinkedRejection_round2" },
     { "name": "Workflow.Faults.ProgressLinkedRejection.each_round_has_a_move", "module": "Cores.Workflow.Faults.ProgressLinkedRejection", "test": "TestLean_Faults_ProgressLinkedRejection_each_round_has_a_move" },
-    { "name": "Workflow.Faults.ProgressLinkedRejection.control", "module": "Cores.Workflow.Faults.ProgressLinkedRejection", "test": "TestLean_Faults_ProgressLinkedRejection_control" }
+    { "name": "Workflow.Faults.ProgressLinkedRejection.control", "module": "Cores.Workflow.Faults.ProgressLinkedRejection", "test": "TestLean_Faults_ProgressLinkedRejection_control" },
+    {
+      "name": "Workflow.Faults.FinishedAttesterUncovered.facts",
+      "module": "Cores.Workflow.Faults.FinishedAttesterUncovered",
+      "test": "TestLean_Faults_FinishedAttesterUncovered_facts"
+    },
+    {
+      "name": "Workflow.HandOffEndsWait.mem_set_id",
+      "module": "Cores.Workflow.HandOffEndsWait",
+      "test": "TestLean_HandOffEndsWait_mem_set_id"
+    },
+    {
+      "name": "Workflow.HandOffEndsWait.handOff_ends_wait",
+      "module": "Cores.Workflow.HandOffEndsWait",
+      "test": "TestLean_HandOffEndsWait_handOff_ends_wait"
+    },
+    {
+      "name": "Workflow.HandOffEndsWait.handOff_backed",
+      "module": "Cores.Workflow.HandOffEndsWait",
+      "test": "TestLean_HandOffEndsWait_handOff_backed"
+    },
+    {
+      "name": "Workflow.HandOffEndsWait.stale_moves",
+      "module": "Cores.Workflow.HandOffEndsWait",
+      "test": "TestLean_HandOffEndsWait_stale_moves"
+    },
+    {
+      "name": "Workflow.HandOffEndsWait.owed_moves",
+      "module": "Cores.Workflow.HandOffEndsWait",
+      "test": "TestLean_HandOffEndsWait_owed_moves"
+    },
+    {
+      "name": "Workflow.Faults.HandOffKeepsWait.facts",
+      "module": "Cores.Workflow.Faults.HandOffKeepsWait",
+      "test": "TestLean_Faults_HandOffKeepsWait_facts"
+    },
+    {
+      "name": "Workflow.Faults.HandOffKeepsWait.stall",
+      "module": "Cores.Workflow.Faults.HandOffKeepsWait",
+      "test": "TestLean_Faults_HandOffKeepsWait_stall"
+    },
+    {
+      "name": "Workflow.Faults.HandOffKeepsWait.refutes_rule",
+      "module": "Cores.Workflow.Faults.HandOffKeepsWait",
+      "test": "TestLean_Faults_HandOffKeepsWait_refutes_rule"
+    },
+    {
+      "name": "Workflow.Faults.OwedKeepsWait.facts",
+      "module": "Cores.Workflow.Faults.OwedKeepsWait",
+      "test": "TestLean_Faults_OwedKeepsWait_facts"
+    },
+    {
+      "name": "Workflow.Faults.OwedKeepsWait.stall",
+      "module": "Cores.Workflow.Faults.OwedKeepsWait",
+      "test": "TestLean_Faults_OwedKeepsWait_stall"
+    },
+    {
+      "name": "Workflow.Faults.OwedKeepsWait.refutes_rule",
+      "module": "Cores.Workflow.Faults.OwedKeepsWait",
+      "test": "TestLean_Faults_OwedKeepsWait_refutes_rule"
+    },
+    {
+      "name": "Workflow.Witnesses.HandOffLegacy.stale_is_legacy",
+      "module": "Cores.Workflow.Witnesses.HandOffLegacy",
+      "test": "TestLean_Witnesses_HandOffLegacy_stale_is_legacy"
+    },
+    {
+      "name": "Workflow.Witnesses.HandOffLegacy.boot_then_handoff",
+      "module": "Cores.Workflow.Witnesses.HandOffLegacy",
+      "test": "TestLean_Witnesses_HandOffLegacy_boot_then_handoff"
+    },
+    {
+      "name": "Workflow.Witnesses.HandOffLegacy.handoff_then_boot",
+      "module": "Cores.Workflow.Witnesses.HandOffLegacy",
+      "test": "TestLean_Witnesses_HandOffLegacy_handoff_then_boot"
+    },
+    {
+      "name": "Workflow.Faults.AwaitAgentAgain.control",
+      "module": "Cores.Workflow.Faults.AwaitAgentAgain",
+      "test": "TestLean_Faults_AwaitAgentAgain_control"
+    },
+    {
+      "name": "Workflow.Faults.AwaitLosesSince.control",
+      "module": "Cores.Workflow.Faults.AwaitLosesSince",
+      "test": "TestLean_Faults_AwaitLosesSince_control"
+    },
+    {
+      "name": "Workflow.Faults.OpenTwice.unchanged",
+      "module": "Cores.Workflow.Faults.OpenTwice",
+      "test": "TestLean_Faults_OpenTwice_unchanged"
+    },
+    {
+      "name": "Workflow.Faults.OpenTwice.control",
+      "module": "Cores.Workflow.Faults.OpenTwice",
+      "test": "TestLean_Faults_OpenTwice_control"
+    },
+    {
+      "name": "Workflow.Faults.StartWhileBusy.control_stale",
+      "module": "Cores.Workflow.Faults.StartWhileBusy",
+      "test": "TestLean_Faults_StartWhileBusy_control_stale"
+    }
   ],
   "faults": [
     {
@@ -7522,6 +7622,36 @@
       "test": "TestLean_Faults_ProgressMergedGateWaits_refutes_excluded",
       "valid": "Workflow.Faults.ProgressMergedGateWaits.control",
       "valid_test": "TestLean_Faults_ProgressMergedGateWaits_control"
+    },
+    {
+      "id": "finished-attester-uncovered-settle-keeps-done",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.FinishedAttesterUncovered",
+      "refutes": "Workflow.Faults.StaleEvidenceStalls.rejoin_rule",
+      "witness": "Workflow.Faults.FinishedAttesterUncovered.refutes",
+      "test": "TestLean_Faults_FinishedAttesterUncovered_refutes",
+      "valid": "Workflow.Faults.FinishedAttesterUncovered.controls",
+      "valid_test": "TestLean_Faults_FinishedAttesterUncovered_controls"
+    },
+    {
+      "id": "handoff-free-keeps-wait",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.HandOffKeepsWait",
+      "refutes": "Workflow.HandOffEndsWait.handOff_backed",
+      "witness": "Workflow.Faults.HandOffKeepsWait.refutes",
+      "test": "TestLean_Faults_HandOffKeepsWait_refutes",
+      "valid": "Workflow.Faults.HandOffKeepsWait.keeps_differs",
+      "valid_test": "TestLean_Faults_HandOffKeepsWait_keeps_differs"
+    },
+    {
+      "id": "handoff-owed-keeps-wait",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.OwedKeepsWait",
+      "refutes": "Workflow.HandOffEndsWait.handOff_backed",
+      "witness": "Workflow.Faults.OwedKeepsWait.refutes",
+      "test": "TestLean_Faults_OwedKeepsWait_refutes",
+      "valid": "Workflow.Faults.OwedKeepsWait.owed_differs",
+      "valid_test": "TestLean_Faults_OwedKeepsWait_owed_differs"
     }
   ]
 }

@@ -1,13 +1,14 @@
-import Cores.Workflow.C5Answers
+import Cores.Workflow.HandOffEndsWait
 
 /-!
 # AwaitLosesSince: an `AwaitAgent` whose held start loses its place in the queue
 
-`awaitAgent` here is the copy's `awaitAgent` with one change: it does not take the Since of the wait of no episode the
-engine kept for the start's task, place and generation, so the held start and its `await_agent` wait from the event's
-time, and the held start stands behind every held start older than the event. `step` is the copy's but at an
-`AwaitAgent`, where it calls it. The held start and its `await_agent` carry the same Since, so the clause that ties
-one to the other holds of it. `refutes` shows that `AwaitAgentHoldsStart` does not hold of it, by the clause from
+`awaitAgent` here is the copy's `awaitAgent` (the free branch ending the task's wait, LEGION 2026-12-18 08:34Z) with one
+change: it does not take the Since of the wait of no episode the engine kept for the start's task, place and
+generation, so the held start and its `await_agent` wait from the event's time, and the held start stands behind every
+held start older than the event. `step` is the copy's but at an `AwaitAgent`, where it calls it. The held start and its
+`await_agent` carry the same Since, so the clause that ties one to the other holds of it. `refutes` shows that
+`AwaitAgentHoldsStart` does not hold of it, by the clause from
 `doc.go:398-400` ("from the Since of a wait of no episode the engine kept for that task, place and Generation, which
 keeps its place in the queue and leaves, and from t where none is"): on `legacyQ`, task `a`'s kept wait of no episode
 has Since 100, and the fault holds `a`'s start from the event's time 300, behind task `c`'s held start of Since 200
@@ -17,13 +18,16 @@ has Since 100, and the fault holds `a`'s start from the event's time 300, behind
 episode stay in `AgentWaiters` beside it. On `legacyQ` every wait it leaves is the copy's or one of the input's
 (`fires_kept_legacy`), which the statement's last clause allows; `refutes_kept_legacy` shows that the clause from
 `doc.go:398` ("its earlier waits withdrawn") refuses it.
+
+`control`: where no kept wait of no episode stands (a busy and a free hand-off, and the two stale traces of
+`HandOffEndsWait`, whose free branch ends the task's wait), the plant is the copy.
 -/
 
 namespace Workflow.Faults.AwaitLosesSince
 
 open C5Witness
 
-/-- The copy's `awaitAgent` without `since = w.Since`: the held start waits from the event's time. -/
+/-- The copy's `awaitAgent` without `since := w.Since`: the held start waits from the event's time. -/
 def awaitAgent (s : State) (at_ : Core.Time) (start : Owe) : State × List Effect := Id.run do
   let (ti, ok) := taskIndex s.tasks start.task
   if !ok then return (s, [])
@@ -32,15 +36,23 @@ def awaitAgent (s : State) (at_ : Core.Time) (start : Owe) : State × List Effec
   if !ok || t.«at» != start.place || t.state != TaskRunning || step.role != start.role || step.phase != start.phase ||
       claimOf s t start.place != start.claim then
     return (s, [])
+  let since := at_
   for w in s.agentWaiters do
     if w.generation != s.generation || w.task != t.id || w.place != t.«at» then
       continue
     if w.episode != 0 && invalidAgentWait s w == "" then
       return (s, [])
   let mut st : Stepping := { s, effects := [], «at» := at_ }
+  if !startBusy s t step start.claim then
+    let t := { t with wait := "" }
+    st := { st with s.tasks := putTask st.s.tasks ti t }
+    if s.owed.any (fun o => o.task == t.id && o.place == t.«at» && o.role == step.role && o.claim == start.claim) then
+      return (st.s, st.effects)
+    st := enterReady st t step start.claim start.movedBack start.report start.reason default true start.failed
+    return (st.s, st.effects)
   st := mootOwed st (fun o => o.task == t.id && o.place == t.«at» && o.role == step.role) Core.EntrySuperseded
   st := forgetRunningAgent st t.id
-  st := waitAgent st t step start at_
+  st := waitAgent st t step start since
   return (st.s, st.effects)
 
 def step (s : State) (e : Event) : State × List Effect :=
@@ -102,6 +114,17 @@ theorem fires :
     (step legacyQ handed).2.map (·.kind) = (Workflow.step legacyQ handed).2.map (·.kind) := by
   decide +kernel
 
+/-- The control: where no kept wait of no episode stands, the plant is the copy, on a busy and a free hand-off and on
+the two stale traces, whose free branch ends the task's wait. -/
+theorem control :
+    step busyAt2 (NewAwaitAgent 300 implStart) = Workflow.step busyAt2 (NewAwaitAgent 300 implStart) ∧
+      step (C5Witness.at_ 2) (NewAwaitAgent 300 implStart) =
+        Workflow.step (C5Witness.at_ 2) (NewAwaitAgent 300 implStart) ∧
+      step HandOffEndsWait.stale1 HandOffEndsWait.hand = Workflow.step HandOffEndsWait.stale1 HandOffEndsWait.hand ∧
+      step HandOffEndsWait.owedStale1 HandOffEndsWait.hand =
+        Workflow.step HandOffEndsWait.owedStale1 HandOffEndsWait.hand := by
+  decide +kernel
+
 theorem refutes : ¬ AwaitAgentHoldsStart step := by
   intro h
   obtain ⟨-, -, -, -, -, -, -, -, -, w, hw, -, -, -, -, -, -, -, -, -, -, -, -, htask, -, -, -, -, -, -, -, -, hsince,
@@ -148,6 +171,8 @@ theorem refutes_kept_legacy : ¬ AwaitAgentHoldsStart keepsLegacy := by
 #guard_msgs in #print axioms fires
 /-- info: 'Workflow.Faults.AwaitLosesSince.refutes' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms refutes
+/-- info: 'Workflow.Faults.AwaitLosesSince.control' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms control
 /--
 info: 'Workflow.Faults.AwaitLosesSince.fires_kept_legacy' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/
