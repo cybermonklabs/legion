@@ -1655,28 +1655,6 @@ go_srcs(
     ],
 )
 
-# What envoy-go-build's edited-migrations step builds with Bazel
-# (//.github/ci/jobs:envoy-go-build_steps): the edited-migrations command's sources.
-# keep
-go_srcs(
-    name = "edited_migrations_go_srcs",
-    visibility = ["//.github/ci/jobs:__pkg__"],
-    deps = [
-        "//packages/envoy/internal/pgmigrate/cmd/edited-migrations",
-    ],
-)
-
-# What envoy-go-race's cold-migration timing step builds with `go build -race`
-# (//.github/ci/jobs:envoy-go-race_steps): the coldmigration command's sources.
-# keep
-go_srcs(
-    name = "cold_migration_go_srcs",
-    visibility = ["//.github/ci/jobs:__pkg__"],
-    deps = [
-        "//packages/envoy/internal/dispatch/store/cmd/coldmigration",
-    ],
-)
-
 # What go_tree's globs miss: the files the Go packages under this directory outside a Go module
 # of its own below it embed, and the sources of every package of this repository they import.
 # bazel/tree-aggregates.sh writes the list, and bazel/test-inventory.sh holds it to those
