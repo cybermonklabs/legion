@@ -13,7 +13,16 @@ import {
 import { SortableContext, useSortable, verticalListSortingStrategy } from "@dnd-kit/sortable";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { CSSProperties, ReactNode, RefObject } from "react";
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import {
+  memo,
+  useCallback,
+  useEffect,
+  useEffectEvent,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { Link } from "react-router-dom";
 
 import { projectIssuesQuery, projectIssuesQueryKey, userStateQuery } from "../../api/queries";
@@ -577,12 +586,14 @@ export function IssueBoard({
   // focus on the body.
   //
   // `held` is the element the board last gave the focus to for this move: the card, the control
-  // inside it the claim started on, or the rail. The effect runs on the `columns`/`boardLanes`
-  // render - the announcement's own render comes first, before the query observer has notified,
-  // and would focus the doomed node - and moves the focus while it still stands on `held`, or on
-  // the body where `held` went away with the card, and then holds the node it moved it to. A
-  // focus the reader puts anywhere else ends the claim, since neither test holds again. That
-  // focus asks for no scroll (`preventScroll`) where the window, or the card's own sideways box
+  // inside it the claim started on, or the rail. The effect runs on the board's draws - a new
+  // `columns` or `boardLanes`, or Icebox and Done turned into rails or columns, which another
+  // tab's toggle does while the focus stays here - not on every render: the announcement's own
+  // render comes first, before the query observer has notified, and would focus the doomed
+  // node. It moves the focus while it still stands on `held`, or on the body where `held` went
+  // away with the card, and then holds the node it moved it to. A focus the reader puts
+  // anywhere else ends the claim, since neither test holds again. That focus asks for no
+  // scroll (`preventScroll`) where the window, or the card's own sideways box
   // (`data-layout-scroll="board"`), moved by more than 1 px between the press and the move's
   // placing of the card - the reader scrolled while the dry run was out - so they stay where
   // they scrolled; else it scrolls as the browser's own focus does, which brings a card moved
@@ -610,8 +621,9 @@ export function IssueBoard({
     laneId === null
       ? `[data-board-column="${status}"]`
       : `[data-board-column="${status}"][data-board-lane="${laneId}"]`;
-  // The claim is a ref, and `columns`/`boardLanes` are the draw this effect answers, not a read.
-  useEffect(() => {
+  /** Gives the claimed focus to where the claim's card stands at this draw, and ends the claim
+   *  once its move and the read it ends with are over. */
+  const handFocusToClaimedCard = useEffectEvent(() => {
     const claim = moveFocus.current;
     if (claim === null) return;
     const stands =
@@ -642,7 +654,11 @@ export function IssueBoard({
       else landing.focus();
     }
     if (claim.ended && !reading) moveFocus.current = null;
-  }, [columns, boardLanes]);
+  });
+  // biome-ignore lint/correctness/useExhaustiveDependencies: the board's draws are the trigger - `columns` and `boardLanes` draw the cards, `isCollapsed` draws Icebox and Done as rails or as columns - and the hand-off reads the claim from its ref and the rest as that draw left it
+  useEffect(() => {
+    handFocusToClaimedCard();
+  }, [columns, boardLanes, isCollapsed]);
   /** The columns `j`/`k`/`h`/`l` and `Shift+J/K/H/L` act on: the swimlane holding the current
    *  focus (by its `data-board-lane` key) while lanes are on, the board's flat columns
    *  otherwise. */

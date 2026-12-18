@@ -121,19 +121,25 @@ function renderBoard(
   });
   const getMyState = spyOn(api, "getMyState").mockResolvedValue(state);
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  const view = render(
+  const tree = (edges: boolean | undefined) => (
     <MemoryRouter initialEntries={[initialEntry]}>
       <QueryClientProvider client={queryClient}>
         <KeymapProvider>
           <CurrentRoute />
-          <IssueBoard lanes={lanes} project="CORE" showEdges={showEdges} />
+          <IssueBoard lanes={lanes} project="CORE" showEdges={edges} />
         </KeymapProvider>
       </QueryClientProvider>
     </MemoryRouter>
   );
+  const view = render(tree(showEdges));
   return {
     listIssues,
     queryClient,
+    /** Draws the same board with `edges` as its `showEdges`, as the page does when the reader's
+     *  stored choice changes. */
+    setShowEdges(edges: boolean) {
+      view.rerender(tree(edges));
+    },
     cleanup() {
       view.unmount();
       listIssues.mockRestore();
@@ -628,6 +634,35 @@ test("a keyboard move into a collapsed rail that the server refuses gives the fo
     await waitFor(() =>
       expect(within(backlog).getByRole("article", { name: "CORE-1 Alpha" })).toHaveFocus()
     );
+  } finally {
+    cleanup();
+    patchIssue.mockRestore();
+  }
+});
+
+// Another tab's Hide Icebox & Done draws Icebox as a rail while the focus stays here, on a card
+// a keyboard move put in Icebox and whose answer is still out. The card's node goes away and
+// the focus goes to the rail, as it does for a card moved into a collapsed rail.
+test("Icebox hidden while a keyboard move's card stands in it gives the focus to its rail", async () => {
+  const user = userEvent.setup();
+  const patchIssue = patchInFlight();
+  const { cleanup, setShowEdges } = renderBoard({}, true, [
+    issue({ key: "CORE-1", rank: "a", status: "backlog", title: "Alpha" }),
+    issue({ key: "CORE-2", rank: "b", status: "backlog", title: "Bravo" }),
+  ]);
+  try {
+    const board = await screen.findByRole("region", { name: "Project board" });
+    act(() => within(board).getByRole("article", { name: "CORE-1 Alpha" }).focus());
+    await user.keyboard("{Shift>}H{/Shift}");
+    const icebox = within(board).getByRole("region", { name: "Icebox" });
+    await waitFor(() =>
+      expect(within(icebox).getByRole("article", { name: "CORE-1 Alpha" })).toHaveFocus()
+    );
+    act(() => setShowEdges(false));
+    await waitFor(() =>
+      expect(within(board).getByRole("region", { name: "Icebox (collapsed)" })).toHaveFocus()
+    );
+    expect(patchIssue).toHaveBeenCalledTimes(1);
   } finally {
     cleanup();
     patchIssue.mockRestore();
