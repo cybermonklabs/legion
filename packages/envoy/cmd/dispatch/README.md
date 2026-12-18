@@ -7975,6 +7975,8 @@ A counter or histogram has a sample only once what it counts has happened, and e
 
 - `envoy_dispatch_access_lines_total{outcome}` counts each access line by its writer's outcome (Access log, above).
 
+- The GitHub calls by installation are the calls GitHub charges: `sum by (installation) (envoy_dispatch_github_requests_total{status_class!="error"})`, since that counter counts no `304` and no `GET /rate_limit`, and counts a call GitHub never answered under `status_class="error"` (`cmd/dispatch/doc.go`).
+
 ## Dispatch topics
 
 Document events publish retained envelopes on `notifications.dispatch.document.<PROJECT>.<slug>.<type>`.
