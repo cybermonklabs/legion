@@ -270,8 +270,11 @@ until_true 120 Dispatch sh -c "curl -fsS --max-time 2 '$dispatch_url/healthz' | 
 start_process provider bun "$root/scripts/e2e/upgrade-row.ts" provider --log "$evidence/provider.jsonl" --port-file "$work/provider.port"
 until_true 30 "the Messages stand-in" test -s "$work/provider.port"
 provider_url=http://127.0.0.1:$(cat "$work/provider.port")
+# Each case's LEGION_BUN_PATH, the wrapper case_setup writes, which the monitor passes over until it
+# runs bun.
+plugin_wrapper='plugin-bun'
 start_process monitor bun "$root/scripts/e2e/upgrade-row.ts" monitor --out "$evidence/processes.jsonl" --mark "$work" \
-  --legion "$work/bin/legion,$work/old/legion" --claude "$claude_bin"
+  --legion "$work/bin/legion,$work/old/legion" --claude "$claude_bin" --plugin-wrapper "$plugin_wrapper"
 note "NATS $nats_url, listener $envoy_url, Dispatch $dispatch_url, Messages stand-in $provider_url"
 
 # ---- one case's rig -----------------------------------------------------------------------------
@@ -310,6 +313,16 @@ case_setup() {
   )
   printf '#!/bin/sh\necho upgrade-row-stand-in-key\n' >"$cdir/claude-key-command"
   chmod 0700 "$cdir/claude-key-command"
+  # Every daemon runs the claude-envoy server as LEGION_BUN_PATH with the plugin's
+  # dist/envoy-channel.js (claudelaunch.MCPConfig). This wrapper, named there, copies each server's
+  # stderr (its envoy-channel: lines) into plugin-stderr-gen<generation>-<pid>.log beside the case's
+  # other evidence, by the pane's LEGION_GENERATION and the server's pid as processes.jsonl records
+  # it; the server's stderr stays a pipe that Claude Code reads. With -p the copy goes on once
+  # Claude Code has exited, so the lines of a stop that outlasts it are kept too.
+  # shellcheck disable=SC2016 # the wrapper expands these, not this shell
+  printf '#!/usr/bin/env bash\nexec %q "$@" 2> >(tee -p -a %q/plugin-stderr-gen"$LEGION_GENERATION"-$$.log >&2)\n' \
+    "$bun_bin" "$cev" >"$cdir/$plugin_wrapper"
+  chmod 0755 "$cdir/$plugin_wrapper"
   mkdir -p "$state/claude/$token"
   jq -n --arg helper "$cdir/claude-key-command" --arg model claude-sonnet-4-5 '{apiKeyHelper: $helper, model: $model}' \
     >"$state/claude/$token/settings.json"
@@ -434,7 +447,7 @@ start_daemon() {
   cli=$binary
   start_kept "$name" "keeper_$case_name" LEGION_LISTEN_FD -- env -i PATH="$(legion_path "$state" "$PATH")" LEGION_E2E_RUN="$work" \
     LEGION_LISTEN_FD=3 HOME="$cdir/home" TERM=dumb TMPDIR="$cdir/tmp" TMUX_TMPDIR="$cdir/tmux" XDG_STATE_HOME="$cdir/xdg" \
-    LEGION_OMP_PATH="$cdir/stub/omp" LEGION_TMUX_PATH="$tmux_bin" LEGION_CLAUDE_PATH="$claude_bin" LEGION_BUN_PATH="$bun_bin" \
+    LEGION_OMP_PATH="$cdir/stub/omp" LEGION_TMUX_PATH="$tmux_bin" LEGION_CLAUDE_PATH="$claude_bin" LEGION_BUN_PATH="$cdir/$plugin_wrapper" \
     LEGION_CLAUDE_PLUGIN_DIR="$plugin_live" "$binary" start --config "$cdir/legion.yaml"
   pid=${name}_pid
   await_start "$name" "${!pid}" 300 "the daemon $name to answer /healthz" curl -fsS --max-time 5 "http://127.0.0.1:$daemon_port/healthz"

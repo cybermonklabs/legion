@@ -96,7 +96,10 @@ Every pane calls a Messages stand-in of the helper's own (`provider`) as its `AN
 Each daemon runs `legion start` under `runtime: tmux` with `worker_backends: {implementer: claude}`.
 The root architect is [`lib/pane-stub.py`](./lib/pane-stub.md#libpane-stubpy), with the two plugin manifests its boot gate reads declaring the contract of the daemon it runs under.
 The pane reaches Dispatch through `DISPATCH_URL` and `DISPATCH_TOKEN_FILE` given as `provider_keys`.
+Each case's daemons get a wrapper of the case's own as `LEGION_BUN_PATH`, which every daemon runs the claude-envoy server with (`claudelaunch.MCPConfig`).
+The wrapper execs the real `bun` with the server's stderr still a pipe Claude Code reads, and `tee -p` copies that stream into the case's evidence, the lines written after Claude Code has exited among them.
 A `/proc` monitor (`monitor`) records each process of the run: each `legion` with its subcommand, Claude Code with its session, and the plugin with the manifest of the directory it runs from.
+It records the plugin once the wrapper has exec'd `bun`, so the record names `bun`, and it records nothing of the wrapper's `tee`.
 
 ## Inputs
 
@@ -128,6 +131,7 @@ Three cases with their builds ran in about 12 minutes in such a Job, and one cas
 
 ## Evidence
 
-`UPGRADE_ROW_EVIDENCE` holds `table.md`, `table.json` and `table.txt`; `provider.jsonl`, every model request with its newest user text and each block of it that carries a token; `processes.jsonl`; `build-sha256.txt` and `legacy-sha256.txt`; `logs/`, each daemon's log among them; and per case `case-<name>/`: `case.json`, `sends/`, `watch/`, `claim-*.json` at each generation, `claims.json`, `transcript.jsonl`, `dispatch-thread.json`, `bridge-journal/`, `plugin-data/`, `pane-*.log`, `legion.yaml.txt`, and for F and O `staging.json`.
+`UPGRADE_ROW_EVIDENCE` holds `table.md`, `table.json` and `table.txt`; `provider.jsonl`, every model request with its newest user text and each block of it that carries a token; `processes.jsonl`; `build-sha256.txt` and `legacy-sha256.txt`; `logs/`, each daemon's log among them; and per case `case-<name>/`: `case.json`, `sends/`, `watch/`, `claim-*.json` at each generation, `claims.json`, `transcript.jsonl`, `dispatch-thread.json`, `bridge-journal/`, `plugin-data/`, `pane-*.log`, `plugin-stderr-gen<generation>-<pid>.log`, `legion.yaml.txt`, and for F and O `staging.json`.
+Each `plugin-stderr-gen<generation>-<pid>.log` is the stderr of one claude-envoy server, its `envoy-channel:` lines, named by the pane's `LEGION_GENERATION` and the server's pid as `processes.jsonl` records it.
 
 Exit status: 0 when every gate passes, 1 when one fails or a step fails (`FAIL <step>: …`).

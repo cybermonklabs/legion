@@ -35,7 +35,7 @@ import {
   statSync,
   writeFileSync,
 } from "node:fs";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 
 const TOKEN = /UR[A-Z][A-Z0-9]*-[0-9a-f]{10}/g;
 const MODEL = "claude-sonnet-4-5";
@@ -369,6 +369,7 @@ async function monitor(args: string[]) {
   const mark = flag(args, "--mark");
   const legions = new Set(flag(args, "--legion").split(","));
   const claude = flag(args, "--claude");
+  const wrapper = flag(args, "--plugin-wrapper");
   const live = new Map<string, Proc & { lastSeen: number }>();
   const ignored = new Set<string>();
   // A process caught between its fork and the end of its exec shows Claude Code's binary with an
@@ -393,8 +394,12 @@ async function monitor(args: string[]) {
         ignored.add(key);
         continue;
       }
-      const exe = exeOf(pid);
       const words = argv(pid);
+      // The plugin's stderr wrapper carries the MCP server's argv until it execs bun, and so does
+      // the tee it forks until that tee's own exec: such a process is read again at the next pass
+      // and recorded as what it runs then, so the plugin's record names bun and its tee none.
+      if (words.some((word) => basename(word) === wrapper)) continue;
+      const exe = exeOf(pid);
       const facts = summary(pid, exe, words, env, legions, claude);
       if (!facts) {
         ignored.add(key);
