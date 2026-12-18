@@ -3456,7 +3456,7 @@ func TestALockedKeywordFillTableEndsItsReadAtTheServerAndTheBootGoesOn(t *testin
 	lockKeywordFillCursorTable(t, database)
 	const fields = `search_text_versions_rows=none search_text_versions_fill_rows=unknown search_text_versions_fill_rows_error=ERROR: canceling statement due to lock timeout (SQLSTATE 55P03)`
 
-	if got := deferralFields(searchFillTableRows(testwait.Context(t), database.Pool, clocktest.New(time.Now()), quickSearchFill)); got != fields {
+	if got := deferralFields(searchFillTableRows(testwait.Context(t), database.Pool, clocktest.New(time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC)), quickSearchFill)); got != fields {
 		t.Errorf("under the lock, the deferral's fields are\n  %s\nwant\n  %s", got, fields)
 	}
 	requireTheServerEndsTheRead(t, benchtime.EveryRun, database, "search_text_versions_fill", "55P03", "lock timeout", quickSearchFill)
@@ -3490,7 +3490,7 @@ func TestASlowKeywordFillTableReadEndsAtTheServerAndTheBootGoesOn(t *testing.T) 
 	database := storetest.Open(t)
 	slowKeywordFillCursorTable(t, database)
 	const fields = `search_text_versions_rows=none search_text_versions_fill_rows=unknown search_text_versions_fill_rows_error=ERROR: canceling statement due to statement timeout (SQLSTATE 57014)`
-	if got := deferralFields(searchFillTableRows(testwait.Context(t), database.Pool, clocktest.New(time.Now()), quickSearchFill)); got != fields {
+	if got := deferralFields(searchFillTableRows(testwait.Context(t), database.Pool, clocktest.New(time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC)), quickSearchFill)); got != fields {
 		t.Errorf("with a read that runs on, the deferral's fields are\n  %s\nwant\n  %s", got, fields)
 	}
 	requireTheServerEndsTheRead(t, benchtime.EveryRun, database, "search_text_versions_fill", "57014", "statement timeout", quickSearchFill)
