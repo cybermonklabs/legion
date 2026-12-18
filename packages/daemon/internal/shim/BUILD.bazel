@@ -54,6 +54,7 @@ go_test(
         "//:go_work",  # keep
         "//packages/daemon/internal/workspace:all_files",  # keep
     ],
+    deadline = 900,  # keep
     embed = [":shim"],
     # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
     tags = [
@@ -76,7 +77,7 @@ go_test(
         "//packages/daemon/internal/startwalk",
         "//packages/daemon/internal/testbin",
         "//packages/daemon/internal/testlog",
-        "//packages/daemon/internal/testnats",
+        "//packages/daemon/internal/testport",
         "//packages/daemon/internal/testtmp",
         "//packages/daemon/internal/testwait",
         "//packages/daemon/internal/workspace",

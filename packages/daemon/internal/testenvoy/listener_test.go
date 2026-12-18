@@ -27,9 +27,10 @@ func TestMain(m *testing.M) {
 
 // startCheckoutListener runs this checkout's listener rather than the pinned release. The
 // listener does not create copied buckets, so the test provisions its server before startup.
+// The server is the in-process pool's, which runs in the test's own process.
 func startCheckoutListener(t *testing.T, options testenvoy.Options) *testenvoy.Listener {
 	t.Helper()
-	url := testnats.URL(t)
+	url := testnats.InProcessURL(t)
 	testbuild.ProvisionFixtureBuckets(t, url)
 	return testenvoy.Start(t, testbuild.EnvoyBinary(t, "./cmd/listener"), url, options)
 }
@@ -106,7 +107,7 @@ func TestAListenerThatExitsIsStartedAgainOnItsAddress(t *testing.T) {
 	dir := t.TempDir()
 	starts := filepath.Join(dir, "starts")
 	binary := filepath.Join(dir, "listener")
-	url := testnats.URL(t)
+	url := testnats.InProcessURL(t)
 	testbuild.ProvisionFixtureBuckets(t, url)
 	script := fmt.Sprintf("#!/bin/sh\nprintf '%%s\\n' \"$$\" >> %q\nexec %q\n", starts, testbuild.EnvoyBinary(t, "./cmd/listener"))
 	if err := testexec.WriteFile(binary, []byte(script), 0o700); err != nil {

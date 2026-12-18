@@ -222,6 +222,7 @@ func dispatchArgsFromValues(t *testing.T, path string) dispatchOracleCase {
 		Image:                   image,
 		EcsExec:                 true,
 		DatabaseTls:             "require",
+		DatabaseClientImage:     "postgres:16.11-alpine",
 		WebDist:                 v.str(t, "config.dispatchWebDist"),
 		NatsUrl:                 pulumi.String(v.str(t, "refs.get.envoy_nats_internal_url")),
 		EnvoyUrl:                pulumi.String(v.str(t, "refs.get.envoy_listener_internal_url")),

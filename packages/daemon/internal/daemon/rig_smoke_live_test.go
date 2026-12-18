@@ -503,7 +503,19 @@ func (r *rig) smokeFront(token claim.Token) {
 	r.note("the listener read %s's registration at %s, after the front let it through at %s", session, clockAt(time.UnixMilli(seen)), clockAt(unblocked))
 }
 
-// A notice received during a turn can wait until that turn ends to reach the transcript.
+// smokeController reads the project's controller, which the daemon launched through the rig's
+// runtime: its launch in the window and the working directory the tmux runtime gives it, and the
+// session of its claim once the listener names that session the live holder of the controller's
+// role. It holds that one session through all its reads: the session the daemon records for the
+// claim is that session, live in the listener's own session list and seen since the daemon's
+// latest boot (registered); the first tick the daemon published to the role (record.TickNotice,
+// the admission's tickWake) is stored once for that session (noticesFor), not for whoever holds
+// the role by then; and that session's transcript shows the tick once, where a claim that names
+// another session by then fails the step. A tick carries nothing that tells one tick from the
+// next, so both the stored copy and the delivery are matched by the listener's event id of the
+// stored envelope: a controller's plugin shows the tick as Envoy delivered it, so its card names
+// that event id (pi-envoy's deliver). The delivery is given 10 minutes, since a message that
+// arrives during a turn is shown when that turn ends.
 func (r *rig) smokeController(token claim.Token) {
 	var launch *localPane
 	if !testwait.Holds(paneReady, time.Second, func() bool {
@@ -563,7 +575,6 @@ func (r *rig) smokeController(token claim.Token) {
 	if copies != 1 {
 		r.fails("tick-notice", "the listener stored %d copies of the first tick, event %s, for %s", copies, first, session)
 	}
-	// Controller cards identify the notice authenticated by the daemon, not its transport envelope.
 	key := ticks[0].key
 	if _, ok := record.ParseOutboxKey(key); !ok {
 		r.fails("tick-notice", "the first tick stored for %s, event %s, names an invalid outbox key %q", session, first, key)
@@ -572,9 +583,9 @@ func (r *rig) smokeController(token claim.Token) {
 	r.note("the first tick is event %s under %s, stored once for %s at sequence %d at %s, of %d ticks stored so far",
 		first, key, session, ticks[0].seq, clockAt(ticks[0].at), len(ticks))
 	var (
-		cards            []string
-		moved            bool
-		now, sessionFile string
+		cards []string
+		moved bool
+		now   string
 	)
 	if !testwait.Holds(10*time.Minute, 5*time.Second, func() bool {
 		current, ok := r.heldClaim(token)
@@ -585,22 +596,20 @@ func (r *rig) smokeController(token claim.Token) {
 			now = current.Session
 			return true
 		}
-		sessionFile = current.SessionFile
-		cards = rigCards(sessionFile, `id: "`+key+`"`)
+		cards = rigCards(current.SessionFile, first)
 		return len(cards) > 0
 	}) {
-		r.fails("tick-delivery", "no Envoy card of the transcript of %s's session %s names the tick %s (event %s) within 10m", token, session, key, first)
+		r.fails("tick-delivery", "no Envoy card of the transcript of %s's session %s names the tick's event %s (outbox key %s) within 10m", token, session, first, key)
 	}
 	if moved {
-		r.fails("tick-delivery", "%s's claim names the session %q now, not %s, the session that held its role and was stored the tick %s, so its transcript is not that session's",
-			token, now, session, key)
+		r.fails("tick-delivery", "%s's claim names the session %q now, not %s, the session that held its role and was stored the tick's event %s, so its transcript is not that session's",
+			token, now, session, first)
 	}
 	if len(cards) != 1 {
-		r.fails("tick-delivery", "%d Envoy cards of the transcript of %s's session %s name the tick %s, want one:\n%s",
-			len(cards), token, session, key, strings.Join(cards, "\n---\n"))
+		r.fails("tick-delivery", "%d Envoy cards of the transcript of %s's session %s name the tick's event %s, want one:\n%s",
+			len(cards), token, session, first, strings.Join(cards, "\n---\n"))
 	}
-	r.note("the transcript of %s's session %s shows tick %s once; its wire event %s matches %d cards:\n%s",
-		token, session, key, first, len(rigCards(sessionFile, `id: "`+first+`"`)), indentOutput(cards[0]))
+	r.note("the transcript of %s's session %s shows the tick once:\n%s", token, session, indentOutput(cards[0]))
 }
 
 // smokeTeardownReader runs the read the script's teardown makes, marked_processes of

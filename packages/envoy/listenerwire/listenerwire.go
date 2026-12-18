@@ -331,7 +331,7 @@ type DispatchPost struct {
 // request presents one; the key-taken answer, for a request that names ReadsKeyTaken
 // (ReadsHeader); and the envelope the listener built for this request, for any other, which no
 // stored message carries. A copy that names no session is whole only for its own request (the
-// same event_id). A verdict that names this request's own copy, which a resend after a closed
+// same event_id). A verdict that names this request's own copy, which a resend after a lost
 // connection can, answers that copy with no Duplicate. A copy that cannot be read is the 503 with
 // Retry-After: 1 that the listener writes under its storedCopyUnreadablePrefix, never an envelope
 // the stream does not hold.
@@ -342,7 +342,7 @@ type DispatchPost struct {
 // minted once for its message, which @legion/envoy-client mints for every send that names none,
 // so a repeat of either gets it. The listener's sender limit reads the same verdict and charges
 // such a repeat nothing (its senderCharge.published), unless the verdict answers the bus's resend
-// after a closed connection (bus.StoredAck.Resent). A send handed to a stopped Legion agent's
+// after a lost connection (bus.StoredAck.Resent). A send handed to a stopped Legion agent's
 // daemon (the listener's handOffToLegion) answers the verdict of that hand-off's publish instead,
 // whose MsgId comes from the envelope's dedupe key whatever that key names, so a repeat under one
 // idempotency key gets it whoever minted the key. Its envelope then comes from the hand-off the
@@ -928,8 +928,9 @@ type LegionAgentEntry struct {
 	LegionProject string `json:"legion_project"`
 	// Issue is the Dispatch issue key the session works, upper case.
 	Issue string `json:"issue"`
-	// Role is one of the six workflow roles (legionclaim.Roles) or a role the deployment defines
-	// in its settings: a name of the role grammar ^[a-z][a-z0-9-]{0,31}$ but controller.
+	// Role is one of the six workflow roles (legionclaim.Roles), a role the deployment defines in
+	// its settings or a role the issue's plan defines: a name of the role grammar
+	// ^[a-z][a-z0-9-]{0,31}$ but controller.
 	Role string `json:"role"`
 	// RoleToken is legion-<legion_project>-<issue lower-cased>-<role>, byte for byte what
 	// claim.NewToken and roleToken build.

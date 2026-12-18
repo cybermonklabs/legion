@@ -15,7 +15,7 @@ import (
 	"github.com/sjawhar/envoy/testcheckout"
 	"github.com/sjawhar/legion/daemon/internal/shim"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
-	"github.com/sjawhar/legion/daemon/internal/testnats"
+	"github.com/sjawhar/legion/daemon/internal/testport"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -113,7 +113,7 @@ func buildAgentSecrets(t *testing.T) string {
 
 func silentBroker(t *testing.T, enrollment string) (string, <-chan time.Time) {
 	t.Helper()
-	ln, err := testnats.ListenLoopback()
+	ln, err := testport.ListenLoopback()
 	if err != nil {
 		t.Fatal(err)
 	}

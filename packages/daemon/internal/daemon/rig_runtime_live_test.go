@@ -62,7 +62,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
-	"github.com/sjawhar/legion/daemon/internal/testnats"
+	"github.com/sjawhar/legion/daemon/internal/testport"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -412,20 +412,30 @@ func (c relayConn) firstFrame(typ string) (relayFrame, bool) {
 
 // ---- the listener's front ------------------------------------------------------------------------
 
+// rigFront is the address every pane and the daemon reach the listener at: a reverse proxy that
+// carries every request to the real listener unchanged, but where a check blocks a session's
+// registrations (blockRegistrations): its registration and its role claim
+// (`/v1/interests/subscribe`, `/v1/roles/set`, each naming the session in its body) end with the
+// connection closed and no answer, as a listener the session cannot reach ends them, while every
+// other session and every read go through. A check can instead hold a role claim without closing
+// its connection (blockRole), until it releases the request.
+//
 // The front can leave requests unanswered without changing the listener, so a proof exercises
 // the client's own deadlines and recovery rather than an HTTP error supplied by a stand-in.
 type rigFront struct {
 	url   string
 	proxy *httputil.ReverseProxy
 
-	mu        sync.Mutex
-	blocked   map[string]bool
-	refused   []rigFrontRefusal
-	roleReset *rigRoleReset
-	arrived   []rigFrontArrival
-	hangs     map[string]time.Duration
-	held      chan struct{}
-	closing   chan struct{}
+	mu           sync.Mutex
+	blocked      map[string]bool
+	blockedRoles map[string]chan struct{}
+	roleSeen     map[string]bool
+	refused      []rigFrontRefusal
+	roleReset    *rigRoleReset
+	arrived      []rigFrontArrival
+	hangs        map[string]time.Duration
+	held         chan struct{}
+	closing      chan struct{}
 }
 
 // rigFrontRefusal is one request the front ended for a blocked session.
@@ -481,7 +491,7 @@ func (f *rigFront) conditionalClaims(r *rigRoleReset) []rigFrontRefusal {
 	return slices.Clone(r.conditionals)
 }
 
-// newRigFront serves the front at a loopback address of its own (testnats.ListenLoopback,
+// newRigFront serves the front at a loopback address of its own (testport.ListenLoopback,
 // docs/testing.md) until the test ends.
 func newRigFront(t *testing.T, listenerURL string) *rigFront {
 	t.Helper()
@@ -489,11 +499,11 @@ func newRigFront(t *testing.T, listenerURL string) *rigFront {
 	if err != nil {
 		t.Fatalf("parse the listener's address %s: %v", listenerURL, err)
 	}
-	listener, err := testnats.ListenLoopback()
+	listener, err := testport.ListenLoopback()
 	if err != nil {
 		t.Fatalf("listen for the rig's front to the listener: %v", err)
 	}
-	f := &rigFront{proxy: httputil.NewSingleHostReverseProxy(target), blocked: map[string]bool{},
+	f := &rigFront{proxy: httputil.NewSingleHostReverseProxy(target), blocked: map[string]bool{}, blockedRoles: map[string]chan struct{}{}, roleSeen: map[string]bool{},
 		hangs: map[string]time.Duration{}, closing: make(chan struct{})}
 	server := httptest.NewUnstartedServer(f)
 	// The unstarted server has bound 127.0.0.1 itself, which a stray client of another test can
@@ -502,6 +512,7 @@ func newRigFront(t *testing.T, listenerURL string) *rigFront {
 	server.Listener = listener
 	server.Start()
 	t.Cleanup(server.Close)
+	t.Cleanup(f.unblockAllRoles)
 	t.Cleanup(func() {
 		close(f.closing)
 	})
@@ -573,7 +584,7 @@ func (f *rigFront) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	}
 	if observed {
 		f.mu.Lock()
-		blocked := f.blocked[named.SessionID]
+		blocked, roleHold := f.blocked[named.SessionID], f.blockedRoles[named.Role]
 		var first, injected *rigRoleReset
 		if reset := f.roleReset; !blocked && reset != nil && (req.URL.Path == "/v1/roles/set" || req.URL.Path == "/v1/roles/set-if-holder") && named.Role == reset.role && reset.remaining > 0 {
 			blocked, injected = true, reset
@@ -592,7 +603,17 @@ func (f *rigFront) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 				first.first <- refusal
 			}
 		}
+		if roleHold != nil {
+			f.roleSeen[named.Role] = true
+		}
 		f.mu.Unlock()
+		if roleHold != nil && !blocked {
+			select {
+			case <-roleHold:
+			case <-req.Context().Done():
+				return
+			}
+		}
 		if first != nil {
 			select {
 			case <-first.release:
@@ -713,6 +734,38 @@ func (f *rigFront) unblock(session string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	delete(f.blocked, session)
+}
+
+// blockRole holds claims of role until the proof lets them through.
+func (f *rigFront) blockRole(role claim.Token) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.blockedRoles[string(role)] = make(chan struct{})
+	delete(f.roleSeen, string(role))
+}
+
+func (f *rigFront) unblockRole(role claim.Token) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if held := f.blockedRoles[string(role)]; held != nil {
+		delete(f.blockedRoles, string(role))
+		close(held)
+	}
+}
+
+func (f *rigFront) unblockAllRoles() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for role, held := range f.blockedRoles {
+		delete(f.blockedRoles, role)
+		close(held)
+	}
+}
+
+func (f *rigFront) heldRole(role claim.Token) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.roleSeen[string(role)]
 }
 
 // refusals is every request the front ended for session, oldest first.

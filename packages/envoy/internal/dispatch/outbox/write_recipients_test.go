@@ -70,7 +70,7 @@ func TestWriteRecipientSelectionKeepsAgentAnswerPartiesWithoutNotify(t *testing.
 		Payload: map[string]any{"named_targets": []any{"session:recipient", "role:reviewer"}},
 	}}}
 	item.item.Topic = "notifications.dispatch.issue.T-1"
-	selected, err := selectEventDestinations(item, newWanted())
+	selected, err := selectEventDestinations(item, &lookups{})
 	if err != nil {
 		t.Fatal(err)
 	}

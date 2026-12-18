@@ -1,0 +1,11 @@
+kind: Removed
+body: |-
+  The BM25 word counts of each long search item, and the fill and triggers that wrote them, are
+  gone. The read that was to score candidates from them never shipped, so every write of a search
+  item over 4096 bytes paid to tokenize its text for a table nothing read: on production the table
+  held 2,410 MB over 142,024 rows. Search scores each candidate from its text, or from the scan
+  that found it, as it already did. A process of the older build that still runs the fill during a
+  roll stops it on its first read of the dropped tables and logs that it cannot resume.
+time: 2026-12-17T07:40:55Z
+custom:
+  Issue: INFRA-8556

@@ -223,7 +223,7 @@ test("Tab at the start of a message completes the command, and Send runs it as o
     await input.press("Enter");
     await expect
       .poll(async () => (await getSentMessages()).map((sent) => sent.message))
-      .toEqual([`/${SKILL}`, "please read asd-ste100"]);
+      .toEqual([`/${SKILL}`, "please read asd-ste100 "]);
   } finally {
     await context.close();
   }

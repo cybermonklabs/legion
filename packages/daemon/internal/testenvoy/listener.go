@@ -33,7 +33,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/testlog"
-	"github.com/sjawhar/legion/daemon/internal/testnats"
+	"github.com/sjawhar/legion/daemon/internal/testport"
 )
 
 // readyTimeout bounds the wait for a started listener to report healthy: NATS connected, its
@@ -63,6 +63,8 @@ type Options struct {
 	// SessionAge is ENVOY_SESSION_MAX_AGE: how long the session bucket keeps a registration
 	// record at all. Zero leaves the bucket's own maximum age.
 	SessionAge time.Duration
+	// Env holds the listener settings needed by a proof.
+	Env []string
 }
 
 // Listener is a running Envoy listener of one test: one process, started by Start and stopped by
@@ -133,7 +135,7 @@ func (l *Listener) Output() string { return l.output.String() }
 func Start(t testing.TB, binary, natsURL string, options Options) *Listener {
 	t.Helper()
 
-	host, port := testnats.LoopbackIP().String(), strconv.Itoa(ReservePort(t))
+	host, port := testport.LoopbackIP().String(), strconv.Itoa(ReservePort(t))
 	address := net.JoinHostPort(host, port)
 	held, err := net.Listen("tcp", address)
 	if err != nil {
@@ -158,6 +160,7 @@ func Start(t testing.TB, binary, natsURL string, options Options) *Listener {
 	if options.SessionAge > 0 {
 		environment = append(environment, "ENVOY_SESSION_MAX_AGE="+options.SessionAge.String())
 	}
+	environment = append(environment, options.Env...)
 	if run := os.Getenv(runMarkEnv); run != "" {
 		environment = append(environment, runMarkEnv+"="+run)
 	}

@@ -7,8 +7,8 @@ body: >-
   same-process evidence and correlate each head run's terminal watchdog record
   with its original launch. Accept exact-source prebuilt base CLI and real Cipher
   inputs so repeated cases need no Go compilation. Refresh the configured listener
-  fixture pin. Match controller smoke cards to their authenticated outbox key
-  while retaining the listener's original wire ID. Write driver status and outcomes
+  fixture pin. Keep the controller smoke's stored tick as evidence and check its
+  outbox key. Write driver status and outcomes
   before the final verdict so a metadata failure cannot follow PASS. Provision
   copied buckets before the pinned listener starts, using its own fixture command
   when available, while older listener releases keep their bucket creation.
