@@ -100,7 +100,12 @@ func copyStoredMessage(t *testing.T, conn *natsgo.Conn, stream, from, key string
 
 // freshDelivery is a listener's session-consumer connection in the fresh naming mode on uri over
 // a selection bucket whose cutover is done, and register asks it for sessionID's consumer as a
-// registration does.
+// registration does. These rows assert what a registration selects or refuses, not how soon, so
+// its calls wait until the give-up, as a rig's do: the connection takes heldClient's bounds (each
+// stream read and consumer request in place of the bus's 5 s), and each registration's consumer
+// calls take what is left of the binary's deadline (budgetsUntilTheDeadline's budget) in place of
+// the 5 s a deployment gives them (registrationCallBudgetOr). On a loaded machine the consumer's
+// create can take longer than 5 s.
 func freshDelivery(t *testing.T, uri string) (*sessionDelivery, func(sessionID string) (*deliveryRefusal, sessionDeliveryOutcome)) {
 	t.Helper()
 	client, err := bus.ConnectOwningStream([]string{uri}, bus.WithConsumerNames(consumernames.ModeFresh))
@@ -108,11 +113,12 @@ func freshDelivery(t *testing.T, uri string) (*sessionDelivery, func(sessionID s
 		t.Fatalf("connect the listener's client: %v", err)
 	}
 	t.Cleanup(client.Close)
-	delivery, err := connectSessionDelivery([]string{uri}, bus.SessionConsumerInactiveThreshold, client, logging.NewWithWriter("test", io.Discard))
+	delivery, err := connectSessionDelivery([]string{uri}, bus.SessionConsumerInactiveThreshold, client, logging.NewWithWriter("test", io.Discard), heldClient(t)...)
 	if err != nil {
 		t.Fatalf("open the session-consumer connection: %v", err)
 	}
 	t.Cleanup(delivery.close)
+	delivery.registrationCallBudget = testwait.Remaining(t, budgetsUntilTheDeadlineMargin)
 	return delivery, func(sessionID string) (*deliveryRefusal, sessionDeliveryOutcome) {
 		outcome, refusal, unlock := delivery.consumerFor(context.Background(), listenerwire.SubscribeRequest{
 			SessionID: sessionID,
