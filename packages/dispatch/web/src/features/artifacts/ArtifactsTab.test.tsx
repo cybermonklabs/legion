@@ -14,7 +14,6 @@ import { expectSameElements } from "../../__tests__/same-elements";
 import { api } from "../../__tests__/shared-api";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, REQUEST_DEADLINE_MS } from "../../api/client";
-import { eventRefreshTargets } from "../../api/event-refresh";
 import { DispatchQueryClient } from "../../api/query-client";
 import type {
   Artifact,

@@ -260,7 +260,9 @@ async function answerSingleRead(read: string, reader: DispatchApiClient): Promis
       case "reference-targets":
         return reader.getReferenceTargets(query.getAll("ref"));
       case "references":
-        return reader.getReferences(query.get("to") ?? "", { kind: query.get("kind") ?? undefined });
+        return reader.getReferences(query.get("to") ?? "", {
+          kind: query.get("kind") ?? undefined,
+        });
       case "references/questions": {
         const kind = query.get("kind") as Parameters<DispatchApiClient["getReferenceQuestions"]>[0];
         return reader.getReferenceQuestions(kind, query.get("id") ?? "");

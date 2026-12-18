@@ -369,7 +369,13 @@ export class ReadsTogether {
       most === undefined || shared === undefined ? undefined : most.reader.reading(shared.context);
     let members: readonly ReadMember[];
     try {
-      members = (await this.#readSeveral(batch.map((read) => read.path), reader)).items ?? [];
+      members =
+        (
+          await this.#readSeveral(
+            batch.map((read) => read.path),
+            reader
+          )
+        ).items ?? [];
     } catch (error) {
       shared?.end();
       if (shared?.withdrawn(error) === true) {

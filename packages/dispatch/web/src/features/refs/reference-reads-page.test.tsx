@@ -1,5 +1,5 @@
 import { expect, setSystemTime, spyOn, test } from "bun:test";
-import { type Query, QueryClientProvider, useQuery } from "@tanstack/react-query";
+import { type Query, type QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { act, type RenderResult, render, waitFor, within } from "@testing-library/react";
 import { type ReactNode, StrictMode } from "react";
 
