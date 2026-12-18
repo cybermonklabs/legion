@@ -37,6 +37,7 @@ go_test(
         "identity_test.go",
         "marked_log_helpers_test.go",
         "membership_database_test.go",
+        "membership_pass_test.go",
         "membership_test.go",
         "person_test.go",
         "principal_test.go",
