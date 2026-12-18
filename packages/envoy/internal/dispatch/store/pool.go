@@ -246,6 +246,9 @@ type Pool struct {
 	compaction   *pgxpool.Pool
 	textTrees    *pgxpool.Pool
 	horizon      *pgxpool.Pool
+	// counted is every pool PoolConnectionsMetric reads beside the shared pool, in the order each
+	// came: each separate pool as openSeparateLocked opens it, and each pool handed to Track.
+	counted []*countedPool
 	// sizes is what Sizes answers.
 	sizes PoolSizes
 	// closed refuses every separate pool but the health probe's from the moment Close begins
@@ -1145,6 +1148,7 @@ func (p *Pool) openSeparateLocked(field **pgxpool.Pool, size int32, name, applic
 		return nil, fmt.Errorf("open %s pool: %w", name, err)
 	}
 	*field = opened
+	p.counted = append(p.counted, &countedPool{name: name, pool: opened})
 	return opened, nil
 }
 

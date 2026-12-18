@@ -64,6 +64,7 @@ func (startup *startupState) prepareServices() {
 		Events:      broker,
 		Identity:    requestIdentity,
 		BuildCommit: buildCommit,
+		Metrics:     startup.met,
 	})
 	// The restoration main runs after this stage (restoreDecidedWordings) schedules settlements,
 	// whose version writes carry approvals, before the API is built: the form of The Spec is built
@@ -233,6 +234,7 @@ func (startup *startupState) configureRuntime() {
 	// commits and is stamped, and a frame written then still finds its stamp, until the
 	// shutdown's final step is over.
 	database.Pool.ObserveAcquires(met)
+	database.Pool.ObserveConnections(met)
 	liveDelivery := startup.liveDelivery
 	stamps, stopStamps := context.WithCancel(context.Background())
 	var stamping sync.WaitGroup

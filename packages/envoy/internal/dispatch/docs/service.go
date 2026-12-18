@@ -39,6 +39,8 @@ import (
 
 import "github.com/sjawhar/envoy/internal/clock"
 
+import "github.com/sjawhar/envoy/internal/metrics"
+
 var (
 	// ErrIssueClosed rejects a document mutation after its issue is closed.
 	ErrIssueClosed = errors.New("issue is closed")
@@ -169,6 +171,10 @@ type Deps struct {
 	// Persistence the caller hands, which keeps its builder's), the ygo server's lines
 	// (Server.Logger) and the lease lines of the service's duty loops.
 	Logger *slog.Logger
+	// Metrics is the registry the service registers its rooms' series on (roomMetrics.register):
+	// cmd/dispatch's, which /metrics serves. Nil registers none, as most of this package's tests
+	// build their services.
+	Metrics *metrics.Registry
 	// NoCompactionQueue builds the service with its compaction queue shut as New starts it, as
 	// Shutdown leaves it: no load or commit of the service notes a document there, so the service
 	// schedules no compaction of its own, on its clock or at its Shutdown (SchedulesCompaction). A
@@ -689,6 +695,9 @@ type Service struct {
 	// reported its unload keeps its own; two ended rooms that unload out of order each end the
 	// other's, and the total is exact once both have run (roomUnloaded).
 	residentBytes atomic.Int64
+	// metered counts the document sockets and holds the series the service registered on
+	// Deps.Metrics (room_metrics.go).
+	metered roomMetrics
 	// appendFigures counts what the rooms' browser append transactions did (room_appends.go), for
 	// the room figures, as settlementWakeups counts the wakes of the waits for a room's appends
 	// (settlementWoke).
@@ -1217,6 +1226,7 @@ func New(deps Deps) *Service {
 	}
 	service.log().Info("dispatch: document rooms' limits", "read_budget_bytes", readBudget,
 		"max_live_rooms", roomCap, "max_doc_connections", connectionCap)
+	service.metered.register(deps.Metrics, service)
 	service.catchUps = newRoomCatchUps(service)
 	service.roomSyncSender = newRoomSyncSender(service)
 	service.awarenessRelay = newAwarenessRelay(service)
@@ -1239,11 +1249,12 @@ func New(deps Deps) *Service {
 	if deps.NoCompactionQueue {
 		service.compactions.shutDown()
 	}
-	// The store tells the queue of every append it commits and every load it reads; a store that
-	// wraps a PgVersioned - a test's, to fail or hold one of its calls - tells it through the one
-	// it wraps.
+	// The store tells the queue of every append it commits and every load it reads, and counts the
+	// room-sync announcements its own transactions commit; a store that wraps a PgVersioned - a
+	// test's, to fail or hold one of its calls - does both through the one it wraps.
 	note := service.noteStoredUpdates
 	persist.pgVersioned().noteStored.Store(&note)
+	persist.pgVersioned().roomSyncSends.Store(service.metered.syncSends)
 	adapter := &servicePersistenceAdapter{store: persist, service: service}
 	srv := websocket.NewServerWithPersistence(adapter)
 	srv.HocuspocusFraming = true
@@ -1370,8 +1381,9 @@ func socketWriteTimeout(end clock.Deadline, production time.Duration) time.Durat
 //   - ResidentRooms, the rooms ygo holds (the loads among reserveRoom's places), RoomRecords, the
 //     room records the service keeps, and Connections, the browsers registered on them and the
 //     sockets that reserved a connection while they are admitted (reserveConnection's count);
-//   - PendingUpdates, the updates the rooms' persistence has yet to take, PendingUpdateBytes, the
-//     bytes of the updates the rooms' queues hold, and DurableAppends, the appends not landed;
+//   - PendingUpdates, the updates the rooms' persistence has yet to take, LargestAppendQueue, the
+//     most of them one room holds, PendingUpdateBytes, the bytes of the updates the rooms' queues
+//     hold, and DurableAppends, the appends not landed;
 //   - AppendBatches, AppendedUpdates and AppendRoundTrips, what the rooms' browser append
 //     transactions committed and the round trips they sent, and BatchSizes, how many committed
 //     batches stored how many updates, by bucket ("1", "2", "3-4", ... "129-256");
@@ -1388,6 +1400,7 @@ type RoomFigures struct {
 	RoomRecords        int               `json:"room_records"`
 	Connections        int64             `json:"connections"`
 	PendingUpdates     int               `json:"pending_updates"`
+	LargestAppendQueue int               `json:"largest_append_queue"`
 	PendingUpdateBytes int               `json:"pending_update_bytes"`
 	DurableAppends     int64             `json:"durable_appends"`
 	AppendBatches      uint64            `json:"append_batches"`
@@ -1453,6 +1466,7 @@ func (s *Service) RoomFigures() RoomFigures {
 		if !state.released {
 			figures.RoomRecords++
 			figures.PendingUpdates += state.pendingUpdates
+			figures.LargestAppendQueue = max(figures.LargestAppendQueue, state.pendingUpdates)
 			figures.PendingUpdateBytes += state.queuedBytes
 			figures.DurableAppends += state.durableAppends.Load()
 		}
@@ -2330,6 +2344,7 @@ func (s *Service) commitSettlement(ctx context.Context, tx pgx.Tx, ledger *Ledge
 	if err := s.commitConsuming(ctx, tx, captures, ended); err != nil {
 		return advanced, err
 	}
+	ledger.countRoomSyncSends()
 	// The settlement's own transaction commits here rather than through Ledger.Commit, so the
 	// display tree of the version it wrote is stored here too: a settlement's version is a text
 	// a reader is shown like any other, and its markdown is this write's own, not the markdown of

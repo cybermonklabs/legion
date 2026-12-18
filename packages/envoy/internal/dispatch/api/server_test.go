@@ -389,9 +389,16 @@ type testServerOptions struct {
 	// mention's send waits for the earlier events of its owner the outbox still owes its session.
 	// False is the deployment with no outbox, which every test that runs none is.
 	outboxPublishes bool
-	// metrics is the registry the server adds its held-send gauges to (Deps.Metrics); nil is
-	// none, as every test that reads no gauge leaves it.
+	// metrics is the registry the server adds its held-send gauges and its instruments to
+	// (Deps.Metrics), and the document service its room series (docs.Deps.Metrics); nil is none,
+	// as every test that reads no gauge leaves it.
 	metrics *metrics.Registry
+	// horizonClock is Deps.HorizonClock: what the server's event horizon stamps its observations
+	// and reads its lag on, and what its 5 s observation ticks on. Nil is the real clock.
+	horizonClock clock.Clock
+	// documentRoomIdle is the document service's docs.Deps.RoomIdleTimeout: how long a room no
+	// socket holds stays resident. Zero keeps the service's minute.
+	documentRoomIdle time.Duration
 	// issueCreateScope is Deps.IssueCreateScope; false keeps the default create behavior.
 	issueCreateScope bool
 	// parentStatusRule turns DISPATCH_PARENT_STATUS_RULE on for the server (Deps.ParentStatusRule).
@@ -577,7 +584,8 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 	}
 	documentService := docs.New(docs.Deps{
 		Store: database, Persistence: documentPersistence, Events: broker, Settle: settle, Clock: options.documentClock, Identity: socketIdentity,
-		Origins: origins, Logger: options.documentLogger, DeferBlockIndexBlocks: options.deferBlockIndexBlocks,
+		Origins: origins, Logger: options.documentLogger, DeferBlockIndexBlocks: options.deferBlockIndexBlocks, Metrics: options.metrics,
+		RoomIdleTimeout: options.documentRoomIdle,
 	})
 	// The shutdown runs through the shared wait, on a context that ends where that wait gives up:
 	// Shutdown's drain budget runs on the service's clock, which a test that passed a fake
@@ -673,6 +681,7 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 	deps.LiveSocketPingClock = options.liveSocketPingClock
 	deps.GoingStreamPollClock = options.goingStreamPollClock
 	deps.BodyDrainClock = options.bodyDrainClock
+	deps.HorizonClock = options.horizonClock
 	if options.noMergeBot {
 		deps.MergeBot = nil
 	}

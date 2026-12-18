@@ -117,7 +117,7 @@ type deleteFence struct {
 func (s *Service) refuseDeletedSinceOpened(w http.ResponseWriter, r *http.Request, room string, carried, deletes int64) {
 	s.log().Info("dispatch: refuse a document socket whose page read the document before a delete; the page reads it again",
 		"room", room, "carried_deletes", carried, "deletes", deletes)
-	closeRefusedSocket(w, r, documentDeletedCloseCode, contracts.DocumentDeletedCloseReason, s.srv.CloseFrameTimeout)
+	s.closeRefusedSocket(w, r, documentDeletedCloseCode, contracts.DocumentDeletedCloseReason)
 }
 
 // refuseStaleRoom completes the upgrade only to close it with documentAdmissionRevokedCloseCode
@@ -128,7 +128,7 @@ func (s *Service) refuseDeletedSinceOpened(w http.ResponseWriter, r *http.Reques
 func (s *Service) refuseStaleRoom(w http.ResponseWriter, r *http.Request, room string, deletes int64) {
 	s.log().Info("dispatch: refuse a document socket whose room is behind the document's deletes or has dropped an update; the page connects again to a room loaded from the store",
 		"room", room, "deletes", deletes)
-	closeRefusedSocket(w, r, documentAdmissionRevokedCloseCode, contracts.DocumentAdmissionRevokedCloseReason, s.srv.CloseFrameTimeout)
+	s.closeRefusedSocket(w, r, documentAdmissionRevokedCloseCode, contracts.DocumentAdmissionRevokedCloseReason)
 }
 
 // closeSocketBehindRoom closes connection's socket, whose token has just arrived, when the room it

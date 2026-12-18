@@ -147,6 +147,9 @@ func (p *PgVersioned) appendUpdatesTx(ctx context.Context, tx pgx.Tx, room strin
 	if err := plan.send(ctx, tx); err != nil {
 		return 0, 0, err
 	}
+	if plan.announcesChange() {
+		noteDocumentChanges(ctx, tx, 1)
+	}
 	// A queued statement writes nothing until the write phase runs, so the history its queue
 	// leaves is recorded for the reads of this transaction that follow it (pendingRoom): a later
 	// append of the same document in the same transaction goes after this one, and a read of the

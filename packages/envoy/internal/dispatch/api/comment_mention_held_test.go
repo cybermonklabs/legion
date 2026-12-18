@@ -61,16 +61,17 @@ func TestAHeldMentionSendIsCountedAndReportedOnce(t *testing.T) {
 	logs, logger := serverLog()
 	database := storetest.Open(t)
 	sent := &storetest.SentStatements{}
-	registry := metrics.New()
 	listener, state := newMentionListener(t)
 	handler, _, deps, served := newRegisteredTestServer(t, testServerOptions{
-		envoyURL: listener.URL, envoyTimeout: 30 * time.Second, outboxPublishes: true, metrics: registry,
+		envoyURL: listener.URL, envoyTimeout: 30 * time.Second, outboxPublishes: true,
 		store: storetest.SentStore(t, database, sent), logger: logger,
 	})
 	// A sender whose claim refresh cannot tick while the test runs, with the held gauges read off
-	// it on a registry of its own (the server's read the sender it replaces).
+	// it on a registry of the test's own. The server is given none, so it reads no gauge off the
+	// sender this replaces, and its horizon's own observation (registerInstruments), which sends
+	// on a copy of the traced pool, does not run inside the strict windows below.
 	withMentionClaimRefresh(t, served, time.Hour)
-	registry = metrics.New()
+	registry := metrics.New()
 	served.registerHeldGauges(registry)
 	// The sender's park timer: until the test steps the lane, each park's timer starts as the
 	// sender starts it; from then each park hands its timer's run to the test instead.

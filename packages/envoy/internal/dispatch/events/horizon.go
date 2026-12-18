@@ -391,6 +391,15 @@ func (h *Horizon) SetStallWarning(stallAfter, warnEvery time.Duration) {
 	}
 }
 
+// SetClock replaces the clock the Horizon reads each observation's moment on, waits between
+// observations on and measures Lag against; a nil c keeps clock.Real. Call it before the Horizon
+// is shared.
+func (h *Horizon) SetClock(c clock.Clock) {
+	if c != nil {
+		h.clock = c
+	}
+}
+
 // Persisted answers the H some process persisted (PersistProven), when it is a value of the event
 // log as it stands now, and 0 when none is. Every event at or below it is final: finality is
 // permanent, whichever process proved it. It runs one statement and waits on no transaction.
@@ -565,6 +574,19 @@ func (h *Horizon) ProvenEvent() (int64, time.Time) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	return h.safe, h.safeAt
+}
+
+// Lag is how long the oldest observation H has not yet passed has waited, read on the Horizon's
+// clock, running no observation: 0 when none is pending. Only a later observation proves a pending
+// one, so a caller that reads Lag where no reader observes keeps observing on a cadence of its own
+// (Safe), or a writer that has ended would read as holding for ever.
+func (h *Horizon) Lag() time.Duration {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if len(h.pending) == 0 {
+		return 0
+	}
+	return h.clock.Now().Sub(h.pending[0].at)
 }
 
 // HeldBack reports whether a reader that read the log up to safe, the H a Safe, Await or

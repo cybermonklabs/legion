@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/pglisten"
 )
 
@@ -357,6 +358,9 @@ type roomSyncSender struct {
 	turn   chan struct{}
 	conn   *pgx.Conn
 	closed bool
+	// sent counts each notification Postgres took, by channel
+	// (envoy_dispatch_room_sync_sends_total); nil counts none.
+	sent *metrics.Counter
 }
 
 func newRoomSyncSender(service *Service) *roomSyncSender {
@@ -366,6 +370,7 @@ func newRoomSyncSender(service *Service) *roomSyncSender {
 			return service.store.Pool.Dedicated(ctx, name)
 		},
 		turn: make(chan struct{}, 1),
+		sent: service.metered.syncSends,
 	}
 }
 
@@ -389,6 +394,9 @@ func (s *roomSyncSender) Notify(ctx context.Context, channel, payload string) er
 		// The connection failed rather than Postgres refusing the send (send keeps the
 		// connection for a refusal), so this is the first anyone heard of its death.
 		err = s.send(ctx, channel, payload)
+	}
+	if err == nil {
+		countRoomSyncSends(s.sent, channel, 1)
 	}
 	return err
 }
@@ -518,7 +526,8 @@ const announceDocumentRemovedStatement = `select pg_notify('` + documentRemovedC
 // Inside that transaction, for the first of the two reasons announceDocumentChange gives:
 // Postgres delivers a notification only if the transaction that sent it commits, so a delete
 // refused, or one whose commit failed, closes nobody's room - nothing announces the delete of a
-// document whose row is still live.
+// document whose row is still live. For the same reason the joined ledger's commit counts it
+// (noteRoomSyncSends), and a removal that rolls back counts nothing.
 //
 // The deleting process hears its own announcement, and that is wanted rather than merely
 // tolerated: it needs no process id in the payload and no filter, and the delete closes its own
@@ -527,5 +536,52 @@ const announceDocumentRemovedStatement = `select pg_notify('` + documentRemovedC
 // and either one that runs after the document's restore has committed leaves its room open unless
 // it is still retired (Service.CloseDeletedRoom, which both go through).
 func AnnounceDocumentRemoved(ctx context.Context, tx pgx.Tx, artifactID string) error {
-	return writeExec(ctx, tx, "announce the document's removal", announceDocumentRemovedStatement, artifactID)
+	if err := writeExec(ctx, tx, "announce the document's removal", announceDocumentRemovedStatement, artifactID); err != nil {
+		return err
+	}
+	noteRoomSyncSends(ctx, tx, documentRemovedChannel, 1)
+	return nil
+}
+
+// noteRoomSyncSends records n notifications on channel that tx sends on the ledger that knows tx -
+// a caller's joined transaction (Service.Join), or a settlement's or the block-id backfill's own -
+// whose commit counts them once tx has committed (Ledger.countRoomSyncSends): Postgres delivers a
+// transaction's notifications only at its commit. A transaction no ledger knows is committed, and
+// counted, by its own writer (PgVersioned.countDocumentChange).
+func noteRoomSyncSends(ctx context.Context, tx pgx.Tx, channel string, n int) {
+	ledger := ledgerFrom(ctx)
+	if ledger == nil || tx == nil || (ledger.tx != tx && ledger.writer != tx) {
+		return
+	}
+	ledger.noteRoomSyncSends(channel, n)
+}
+
+// noteRoomSyncSends records n notifications on channel this ledger's transaction sends.
+func (l *Ledger) noteRoomSyncSends(channel string, n int) {
+	if l.roomSyncSends == nil {
+		l.roomSyncSends = make(map[string]int)
+	}
+	l.roomSyncSends[channel] += n
+}
+
+// noteDocumentChanges is noteRoomSyncSends of documents announcements of a stored change: each a
+// documentHeadChannel notification and its documentChangedChannel twin (announceDocumentHead).
+func noteDocumentChanges(ctx context.Context, tx pgx.Tx, documents int) {
+	noteRoomSyncSends(ctx, tx, documentHeadChannel, documents)
+	noteRoomSyncSends(ctx, tx, documentChangedChannel, documents)
+}
+
+// countDocumentChange counts one announcement of a stored change that a transaction of this
+// store's own committed, in the service's counter (roomMetrics.syncSends), which New hands it.
+func (p *PgVersioned) countDocumentChange() {
+	counter := p.roomSyncSends.Load()
+	countRoomSyncSends(counter, documentHeadChannel, 1)
+	countRoomSyncSends(counter, documentChangedChannel, 1)
+}
+
+// announcesChange is whether the plan's insert announces its document's change itself
+// (appendUpdatesStatement): an append outside a joined transaction, which its commit sends. A
+// joined transaction's append leaves that to the ledger's commit (Ledger.announceAppends).
+func (p *appendPlan) announcesChange() bool {
+	return len(p.statements) > 0 && p.statements[0].sql == appendUpdatesStatement
 }

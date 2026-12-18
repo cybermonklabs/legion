@@ -106,6 +106,9 @@ type Ledger struct {
 	// in the order it first appended to each: what its commit announces to every process, once
 	// per document (announceAppends), rather than once per append (appendUpdateTxClass).
 	announced []ledgerAnnouncement
+	// roomSyncSends is how many notifications to the other processes this transaction sends, by
+	// channel (noteRoomSyncSends), which its commit counts (countRoomSyncSends).
+	roomSyncSends map[string]int
 	// flushes are the room updates this transaction stored ahead of its own appends, one flush
 	// per document (flushThrough), which its commit marks stored.
 	flushes []*RoomFlush
@@ -1135,6 +1138,8 @@ func (l *Ledger) announceAppends(ctx context.Context) error {
 		heads = append(heads, int64(announced.head))
 	}
 	l.announced = nil
+	l.noteRoomSyncSends(documentHeadChannel, len(rooms))
+	l.noteRoomSyncSends(documentChangedChannel, len(rooms))
 	return writeExec(ctx, l.tx, "announce the documents the transaction appended to", `
 		select `+announceDocumentHead("announced.room", "announced.head", "$3::text")+`
 		from unnest($1::text[], $2::bigint[]) with ordinality as announced(room, head, position)
@@ -1419,6 +1424,7 @@ func (l *Ledger) commitReading(ctx context.Context, read func(context.Context, p
 		}
 	}
 	l.noteAppended()
+	l.countRoomSyncSends()
 	l.flushes = nil
 	l.creditRooms()
 	return nil
@@ -1455,6 +1461,15 @@ func (l *Ledger) noteAppended() {
 			l.service.noteStoredUpdates(flush.room, int64(appended[len(appended)-1]))
 		}
 	}
+}
+
+// countRoomSyncSends counts the notifications the committed transaction sent to the other
+// processes (noteRoomSyncSends) in the service's counter: Postgres delivered them at the commit.
+func (l *Ledger) countRoomSyncSends() {
+	for channel, sent := range l.roomSyncSends {
+		countRoomSyncSends(l.service.metered.syncSends, channel, sent)
+	}
+	l.roomSyncSends = nil
 }
 
 // takeRoomCursors records on each room instance a write was made on, and on the room instance its

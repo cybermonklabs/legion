@@ -98,6 +98,9 @@ type schemaAdmission struct {
 	documentSince int
 	writable      bool
 	revoked       bool
+	// editor is whether the answer to the socket's last token made it writable
+	// (Service.authorizeSchemaVersion): with revoked, what the editors gauge counts (editors).
+	editor bool
 	// cancel ends the socket's own context. Cancelling it with errSchemaRevoked makes ygo send
 	// the peer that cause's close frame and close the connection (sjawhar/ygo
 	// provider/websocket/server.go, ServeHTTP's context watcher).
@@ -140,6 +143,31 @@ func (a *schemaAdmissions) writable(admission *schemaAdmission, room, token stri
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	return admission.writable && !admission.revoked && admission.key == schemaAdmissionKey{room: room, token: token}
+}
+
+// answered records the answer to admission's socket's token: writable or read-only. A nil
+// admission, a socket that never joined, records nothing.
+func (a *schemaAdmissions) answered(admission *schemaAdmission, writable bool) {
+	if admission == nil {
+		return
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	admission.editor = writable
+}
+
+// editors is how many document sockets this process serves that may write: answered writable
+// (answered) and not revoked since, one for each socket.
+func (a *schemaAdmissions) editors() int64 {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	var editors int64
+	for admission := range a.sockets {
+		if admission.editor && !admission.revoked {
+			editors++
+		}
+	}
+	return editors
 }
 
 // revokeUnless closes every writable socket that fleet no longer admits: it cancels the socket's

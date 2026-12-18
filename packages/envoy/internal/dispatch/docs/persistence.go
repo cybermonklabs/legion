@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/metrics"
 )
 
 // misreadWarning is the shared prefix a compaction (compactRoom) and a load (stateThrough,
@@ -107,6 +108,10 @@ type PgVersioned struct {
 	// gives the version it committed and each load the head it read (noteStoredUpdates), so the
 	// Service's compaction queue checks the room. Nil for a store no Service took.
 	noteStored atomic.Pointer[func(room string, head int64)]
+	// roomSyncSends is the room-sync counter of the Service that took this store last (New),
+	// where it registered one: each announcement a transaction of this store's own commits is
+	// counted there (countDocumentChange). Nil counts none.
+	roomSyncSends atomic.Pointer[metrics.Counter]
 }
 
 // pgVersioned is p itself, the PgVersioned New hands the Service's note of each append and load
@@ -727,6 +732,7 @@ func (p *PgVersioned) PruneAfter(ctx context.Context, room string, target persis
 		if err := tx.Commit(ctx); err != nil {
 			return fmt.Errorf("commit checkpoint document prune: %w", err)
 		}
+		p.countDocumentChange()
 
 		tx, err = conn.Begin(ctx)
 		if err != nil {
@@ -748,6 +754,7 @@ func (p *PgVersioned) PruneAfter(ctx context.Context, room string, target persis
 		if err := tx.Commit(ctx); err != nil {
 			return fmt.Errorf("commit document prune: %w", err)
 		}
+		p.countDocumentChange()
 		return nil
 	})
 }
@@ -808,6 +815,7 @@ func (p *PgVersioned) RebuildTx(ctx context.Context, tx pgx.Tx, room string, loa
 	}); err != nil {
 		return RebuildReport{}, err
 	}
+	noteDocumentChanges(ctx, tx, 1)
 	if pending != nil {
 		*pending = pendingRoom{head: report.Head, deletes: pending.deletes, rebuilt: true, appended: 1, changed: true}
 	}
@@ -868,6 +876,7 @@ func (p *PgVersioned) Delete(ctx context.Context, room string) error {
 		if err := tx.Commit(ctx); err != nil {
 			return fmt.Errorf("commit delete document: %w", err)
 		}
+		p.countDocumentChange()
 		return nil
 	})
 }

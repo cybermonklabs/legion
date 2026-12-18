@@ -345,6 +345,9 @@ func (p *PgVersioned) appendRoomTx(ctx context.Context, room string, flush *Room
 	}
 	last := plan.last
 	open, stored = false, int64(last)
+	if plan.announcesChange() {
+		p.countDocumentChange()
+	}
 	if p.afterAppendCommit != nil {
 		for version := head + 1; version <= int64(last); version++ {
 			p.afterAppendCommit(room, persistence.Version(version))
