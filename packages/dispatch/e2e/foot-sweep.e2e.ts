@@ -716,23 +716,19 @@ function liveSession(): FakeSession {
 }
 
 /** The live view's two rows' state, as the live view row of `e2e/issues-table.e2e.ts` seeds it:
- *  the refused move, and the live session's transcript at the stream's limit. The session is the
- *  fake Envoy's, which each row's reset of the fakes clears, so it is listed again for each row;
- *  its transcript is the server's own stream's, which the reset leaves. */
+ *  the refused move, and the live session's transcript at the stream's limit. Only the move is in
+ *  the database the copy carries. The session is the fake Envoy's, which each row's reset of the
+ *  fakes clears, and its transcript is the replay the server's agent stream answers a viewer
+ *  with, which no copy of the database carries either: both are published again for each row,
+ *  after its copy (`fakes`). */
 const liveSeed: BlockSeed<{ readonly refused: string }> = {
-  fakes: () => setLiveSessions([liveSession()]),
+  fakes: async () => {
+    await setLiveSessions([liveSession()]);
+    await seedAgentStreamConversations([LIVE_SESSION]);
+  },
   name: "foot-sweep live view",
   params: {},
-  run: async () => {
-    const [refused] = await Promise.all([
-      seedRefusedMove(),
-      (async () => {
-        await setLiveSessions([liveSession()]);
-        await seedAgentStreamConversations([LIVE_SESSION]);
-      })(),
-    ]);
-    return { refused: refused.key };
-  },
+  run: async () => ({ refused: (await seedRefusedMove()).key }),
 };
 
 /** Reads an agent's live view, its transcript at the stream's limit, at `sizes` (`sweepSurface`). */

@@ -147,24 +147,15 @@ test.skipIf(!live)(
       // Each row is given a copy of the ids, never the object the seed returned or another row's.
       expect(second).not.toBe(first);
       expect(await sql(`select title from issues where id = ${second.issues[0]}`)).toBe("alpha");
-      // One reset and one seed for the block; for every copy, the documents closed, the server
-      // held and released around it, and the harness's own session closed before it: release
-      // comes after each copy is in place, which is when the server forgets what it kept of the
-      // database before (forgetDatabaseReads, database_test_hooks.go).
+      // One reset and one seed for the block, whose row takes the database the seed left; for
+      // every copy, the template's and the next row's, the documents closed, the server held and
+      // released around it, and the harness's own session closed before it: release comes after
+      // each copy is in place, which is when the server forgets what it kept of the database
+      // before (forgetDatabaseReads, database_test_hooks.go).
       const [seedTitle] = seedSteps();
       const restoreTitle = `blockState restore ${seedTitle?.slice("blockState seed ".length)}`;
       const copy = ["quiesce", "hold", "closeSessions", "release"];
-      expect(calls).toEqual([
-        seedTitle,
-        "reset",
-        ...copy,
-        restoreTitle,
-        ...copy,
-        "afterCopy",
-        restoreTitle,
-        ...copy,
-        "afterCopy",
-      ]);
+      expect(calls).toEqual([seedTitle, "reset", ...copy, restoreTitle, ...copy, "afterCopy"]);
     } finally {
       await states.dispose();
     }

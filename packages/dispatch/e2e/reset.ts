@@ -955,12 +955,14 @@ function plainCopy<Ids extends SeededIds>(seed: BlockSeed<Ids>, ids: Ids): Ids {
  * One seeded state for each describe block, cloned for each row. For the worker's first row of a
  * block: the reset, as every row has today; the seed, through the product API; the ids recorded;
  * then the Dispatch server held off its database and the harness's sessions closed, and the
- * database copied as the block's template (`freezeDatabase`, e2e/harness-postgres.ts). For each
- * row of the block, the first included: the server held again, the database replaced by a new copy
- * of the template (`restoreDatabase`), the server released - which drops the answers it kept by
- * the old database's ids and counts - then the fake services and the harness's logins cleared, as
- * the reset clears them, the seed's own writes to them put back (`BlockSeed.fakes`), and the row
- * given a copy of the recorded ids. A failure after the hold still releases the server.
+ * database copied as the block's template (`freezeDatabase`, e2e/harness-postgres.ts). That row
+ * takes the database as the seed left it, which is what the template holds, with the fake
+ * services as the seed wrote them. For each later row of the block: the server held again, the
+ * database replaced by a new copy of the template (`restoreDatabase`), the server released -
+ * which drops the answers it kept by the old database's ids and counts - then the fake services
+ * and the harness's logins cleared, as the reset clears them, the seed's own writes to them put
+ * back (`BlockSeed.fakes`), and the row given a copy of the recorded ids. A failure after the
+ * hold still releases the server.
  *
  * Each row still opens its own browser contexts and pages: what the block shares is the seeded
  * database, never a page. In two-process mode each process holds its own pool, and the hold acts
@@ -995,6 +997,7 @@ export function blockStates(harness: BlockStateHarness): BlockStates {
           await swapped(() => freezeDatabase(url, template));
           seeded.set(template, ids);
         });
+        return plainCopy(seed, seeded.get(template) as Ids);
       }
       const ids = seeded.get(template) as Ids;
       await harness.step(`blockState restore ${title}`, async () => {
