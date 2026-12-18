@@ -250,38 +250,6 @@ test("a scroll the page itself made while a press is held is not the press's mov
   }
 });
 
-// A record of where the page left a box says only that the page made the scroll it records. A
-// press held on the box whose scroll stands on a record from before that press began, or on one
-// axis of a record alone, is the reader's movement: a sideways drag that keeps the line the page
-// left the box on, and a jump back to where the page left the box before the press.
-test("a reader's sideways drag, or jump back to where the page once left a box, while a press is held moves the reader", () => {
-  const box = document.createElement("div");
-  document.body.append(box);
-  const read: string[] = [];
-  box.addEventListener("scroll", (scroll) => read.push(whatItDoes(scroll)));
-  const scrolled = () => box.dispatchEvent(new Event("scroll"));
-  const releaseThePress = followThePress();
-  try {
-    moveTheBox(box, 120);
-    window.dispatchEvent(pointerdown("mouse"));
-
-    box.scrollLeft = 40;
-    scrolled();
-    box.scrollLeft = 0;
-    box.scrollTop = 300;
-    box.scrollTop = 120;
-    scrolled();
-    moveTheBox(box, 60);
-    scrolled();
-
-    expect(read).toEqual(["moves the reader", "moves the reader", "moves nothing"]);
-  } finally {
-    window.dispatchEvent(new Event("pointerup"));
-    releaseThePress();
-    box.remove();
-  }
-});
-
 // An input that moves the reader opens the keepers' window before anything has scrolled, and
 // some of them scroll nothing after all: a wheel at the end of the page, a zoom with Control
 // held, Tab to a control already on screen, PageDown at the end. Dropping what grew while that

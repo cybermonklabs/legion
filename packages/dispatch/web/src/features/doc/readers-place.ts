@@ -236,12 +236,10 @@ export function changeTheBoxRange(scroller: HTMLElement, change: () => void): vo
 }
 
 // The table of the reader's inputs reads a scroll while a press is held as the press's first
-// movement, and this record is what says which scrolls the page made itself since the press
-// began: a box's scroll is told at the box, the page's own at the document, on both axes.
-knowThePagesOwnScroll(
-  (scroll, since) =>
-    thePageLeftItThereSince(scroll.target instanceof HTMLElement ? scroll.target : null, since),
-  thePagesOwnScrollCount
+// movement, and this record is what says which scrolls the page made itself: a box's scroll is
+// told at the box, the page's own at the document.
+knowThePagesOwnScroll((scroll) =>
+  thePageLeftItThere(scroll.target instanceof HTMLElement ? scroll.target : null)
 );
 
 /** Records that the page's own place-keeping has just left `scroller` - the page itself where
