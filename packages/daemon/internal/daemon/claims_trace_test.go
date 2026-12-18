@@ -357,12 +357,12 @@ func TestClaimsReadCallers(t *testing.T) {
 	}
 }
 
-// projectReads identifies callers whose plan rows read a project, a page or the whole database.
+// projectReads identifies callers whose plan rows read a project or a page of it.
 // A call stack cannot establish a query's selectivity.
 func projectReads(reads []claimsRead) []claimsRead {
 	return slices.DeleteFunc(slices.Clone(reads), func(read claimsRead) bool {
 		return !slices.ContainsFunc(read.methods, func(method claimsMethod) bool {
-			return method.kind == "project" || method.kind == "project-page" || method.kind == "boot-database"
+			return method.kind == "project" || method.kind == "project-page"
 		})
 	})
 }
