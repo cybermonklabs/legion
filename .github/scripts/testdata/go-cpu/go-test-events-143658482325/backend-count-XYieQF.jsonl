@@ -1,0 +1,3 @@
+{"Time":"2026-12-02T18:11:43.653158674Z","Action":"start","Package":"github.com/sjawhar/envoy/cmd/cipher"}
+{"Time":"2026-12-02T18:11:43.707559139Z","Action":"pass","Package":"github.com/sjawhar/envoy/internal/cipher/api","Elapsed":0.054}
+{"Time":"2026-12-02T18:11:46.836764619Z","Action":"pass","Package":"github.com/sjawhar/envoy/cmd/cipher","Elapsed":3.184}

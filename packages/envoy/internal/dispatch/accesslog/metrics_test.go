@@ -105,7 +105,7 @@ func newObservedRig() observedRig {
 
 // serve serves request through route's line, observed, on w.
 func (rig observedRig) serve(w http.ResponseWriter, request *http.Request, route string, handler http.HandlerFunc) {
-	Observed(rig.observer, HandlerOn(route, handler, rig.clock)).ServeHTTP(w, request)
+	Observed(rig.observer, HandlerOn(route, handler, rig.clock, nil)).ServeHTTP(w, request)
 }
 
 // The state table of the request series (envoy_dispatch_http_request_duration_seconds): each
@@ -247,7 +247,7 @@ func TestEachAnsweredRequestIsObservedOnceAtItsBoundary(t *testing.T) {
 	})
 	t.Run("a request no observer serves is timed by nothing", func(t *testing.T) {
 		rig := newObservedRig()
-		HandlerOn("/r", http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("x")) }), rig.clock).
+		HandlerOn("/r", http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("x")) }), rig.clock, nil).
 			ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/r", nil))
 		if text := string(rig.registry.Text(RequestDurationMetric)); strings.Contains(text, "_count") {
 			t.Fatalf("an unobserved request was observed:\n%s", text)

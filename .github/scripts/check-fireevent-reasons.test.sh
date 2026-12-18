@@ -24,7 +24,6 @@ trap 'rm -rf "$work"' EXIT
 # shellcheck source=.github/scripts/test-lib.sh
 source "$script_dir/test-lib.sh"
 
-# fixture <name>: a tree the script can scan, holding one test file. Echoes its root.
 fixture() {
   local root="$work/$1"
   if [ -e "$root" ]; then
@@ -36,7 +35,6 @@ fixture() {
   echo "$root"
 }
 
-# the fixture's one file, written from this harness's stdin.
 rows() {
   cat > "$1/packages/dispatch/web/src/rows.test.tsx"
 }
@@ -113,8 +111,6 @@ run_check "$root"
 check "fails" "$(is "$status" 1)"
 check "counts the call" "$(contains "$out" '1 of 1 fireEvent calls')"
 
-# The window's own version of the same bypass: the `//` of a URL on the line above satisfied a
-# substring test for a comment, which is how `const n = 3 * 2;` and this shape both passed.
 echo "case: a URL string on the line above is not a reason"
 root=$(fixture url_above)
 rows "$root" <<'EOF'

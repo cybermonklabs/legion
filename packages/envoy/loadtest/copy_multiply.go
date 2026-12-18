@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/rank"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/text/mentions"
 )
 
 // The copy's progress (Part B of the plan: `loadgen copy` is resumable). Every step writes its row
@@ -447,10 +448,10 @@ func multiplyCopy(ctx context.Context, database *store.Store, rec *copyRecord, o
 	if err := mp.maps(ctx, tables); err != nil {
 		return err
 	}
-	if err := mp.shiftTimes(ctx); err != nil {
+	if err := mp.dropEmbeddingsIndexes(ctx); err != nil {
 		return err
 	}
-	if err := mp.dropEmbeddingsIndex(ctx); err != nil {
+	if err := mp.shiftTimes(ctx); err != nil {
 		return err
 	}
 	for r := 1; r < mp.rec.Multiple; r++ {
@@ -468,7 +469,7 @@ func multiplyCopy(ctx context.Context, database *store.Store, rec *copyRecord, o
 			return fmt.Errorf("seed rooms of replica %d: %w", r, err)
 		}
 	}
-	if err := mp.buildEmbeddingsIndex(ctx); err != nil {
+	if err := mp.buildEmbeddingsIndexes(ctx); err != nil {
 		return err
 	}
 	if err := mp.numbers(ctx); err != nil {
@@ -504,33 +505,77 @@ func (mp *copyMultiplier) runStep(ctx context.Context, step, table string, repli
 	return true, nil
 }
 
-// dropEmbeddingsIndex drops the HNSW index embeddings_cosine before the embeddings' replicas are
-// written, and buildEmbeddingsIndex rebuilds it once every replica is written. Writing each
-// replica's embeddings under the live index puts pgvector back on the per-row on-disk insertions
-// that dominate the copy's run time at ten times production, the same reason cmd/dispatch-seed's
-// writeEmbeddings drops the index around its own vector writes; both steps are resumable rows of
-// public.loadtest_copy_progress, so a copy resumed between them rebuilds the index once, and
-// checkCopyComplete refuses a copy whose buildindex row is missing.
-func (mp *copyMultiplier) dropEmbeddingsIndex(ctx context.Context) error {
+// copyHNSWIndexesSQL records every HNSW index of embeddings, read from the catalog by its access
+// method, with its name and its definition (pg_get_indexdef), in the copy's own schema, which the
+// maps step made before the drop step runs.
+const copyHNSWIndexesSQL = `create table loadtest_copy.hnsw_indexes as
+	select i.relname::text as name, pg_get_indexdef(i.oid) as definition
+	from pg_index x
+	join pg_class i on i.oid = x.indexrelid
+	join pg_am a on a.oid = i.relam
+	where x.indrelid = 'public.embeddings'::regclass and a.amname = 'hnsw'`
+
+// dropEmbeddingsIndexes drops every HNSW index of embeddings before the time shift and replica
+// writes, and buildEmbeddingsIndexes rebuilds each once every replica is written. The shift updates
+// next_attempt_at, indexed by embeddings_pending, so it cannot use HOT updates and would maintain
+// every live HNSW index row by row too. A vector goes into each HNSW index whose predicate it meets:
+// embeddings_cosine holds every kind's vectors, and migrations 20261206023335 to 20261206023337 add
+// partial indexes for issue, ask and message windows. Dropping them avoids per-row HNSW insertions
+// during both the shift and replication. The separate cmd/dispatch-seed writer drops only its
+// original embeddings_cosine index around its own vector writes.
+//
+// The drop reads every HNSW index of embeddings from the catalog, so one a later migration adds is
+// dropped and rebuilt too. It records each name and definition in loadtest_copy.hnsw_indexes in the
+// transaction that drops them. Both steps are resumable rows of public.loadtest_copy_progress, so a
+// copy resumed between them rebuilds the recorded definitions once, and checkCopyComplete refuses
+// a copy whose buildindex row is missing.
+func (mp *copyMultiplier) dropEmbeddingsIndexes(ctx context.Context) error {
 	_, err := mp.runStep(ctx, copyStepDropIndex, "", 0, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, `drop index if exists embeddings_cosine`); err != nil {
-			return fmt.Errorf("drop the HNSW index: %w", err)
+		if _, err := tx.Exec(ctx, copyHNSWIndexesSQL); err != nil {
+			return fmt.Errorf("record the HNSW indexes of embeddings: %w", err)
+		}
+		rows, err := tx.Query(ctx, `select name from loadtest_copy.hnsw_indexes order by name`)
+		if err != nil {
+			return fmt.Errorf("read the HNSW indexes of embeddings: %w", err)
+		}
+		names, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
+			return fmt.Errorf("read the HNSW indexes of embeddings: %w", err)
+		}
+		for _, name := range names {
+			if _, err := tx.Exec(ctx, `drop index public.`+quoteIdent(name)); err != nil {
+				return fmt.Errorf("drop the HNSW index %s: %w", name, err)
+			}
 		}
 		return nil
 	})
 	return err
 }
 
-// buildEmbeddingsIndex rebuilds embeddings_cosine with the same statement cmd/dispatch-seed's
-// writeEmbeddings uses, serial (max_parallel_maintenance_workers = 0) so the build holds its graph
-// in the backend's own memory and asks the host's shared memory for nothing.
-func (mp *copyMultiplier) buildEmbeddingsIndex(ctx context.Context) error {
+// buildEmbeddingsIndexes rebuilds each HNSW index the drop step recorded from its recorded
+// definition, serial (max_parallel_maintenance_workers = 0) so each build holds its graph in the
+// backend's own memory and asks the host's shared memory for nothing.
+func (mp *copyMultiplier) buildEmbeddingsIndexes(ctx context.Context) error {
 	_, err := mp.runStep(ctx, copyStepBuildIndex, "", 0, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, `set local max_parallel_maintenance_workers = 0`); err != nil {
 			return err
 		}
-		if _, err := tx.Exec(ctx, `create index embeddings_cosine on embeddings using hnsw (embedding vector_cosine_ops) where (embedding is not null)`); err != nil {
-			return fmt.Errorf("build the HNSW index: %w", err)
+		rows, err := tx.Query(ctx, `select name, definition from loadtest_copy.hnsw_indexes order by name`)
+		if err != nil {
+			return fmt.Errorf("read the HNSW indexes the drop step recorded: %w", err)
+		}
+		var name, definition string
+		var indexes [][2]string
+		if _, err := pgx.ForEachRow(rows, []any{&name, &definition}, func() error {
+			indexes = append(indexes, [2]string{name, definition})
+			return nil
+		}); err != nil {
+			return fmt.Errorf("read the HNSW indexes the drop step recorded: %w", err)
+		}
+		for _, index := range indexes {
+			if _, err := tx.Exec(ctx, index[1]); err != nil {
+				return fmt.Errorf("build the HNSW index %s: %w", index[0], err)
+			}
 		}
 		return nil
 	})
@@ -704,6 +749,13 @@ func populateIssueRankMap(ctx context.Context, tx pgx.Tx, multiple int) error {
 // shiftTimes moves every time column of every row the copy keeps forward by the time from the
 // clone's recovery point to the copy's start, before any replica is written, so each replica
 // copies its source's shifted times and a row a trigger writes for a replica takes them too.
+// The shift relabels times and states no new fact, so each kept table moves its own time columns
+// exactly once, by its own update, and no trigger fires during it: each table's update runs with
+// that table's enabled triggers disabled, and enabled again, in the update's own transaction
+// (shiftTableTimes). A trigger that derives a time of another table from this one's would add the
+// shift to that table a second time: events_issue_sessions_updated recomputes issue_sessions'
+// first_at from the shifted events.created_at, and the update of issue_sessions then moves it too.
+// The replicas are written after the shift, with every trigger on.
 func (mp *copyMultiplier) shiftTimes(ctx context.Context) error {
 	shift := mp.rec.TimeShiftSeconds
 	names := make([]string, 0, len(mp.meta))
@@ -727,13 +779,41 @@ func (mp *copyMultiplier) shiftTimes(ctx context.Context) error {
 		}
 		if _, err := mp.runStep(ctx, copyStepShift, table, 0, func(tx pgx.Tx) error {
 			if shift >= 1 || shift <= -1 {
-				if _, err := tx.Exec(ctx, fmt.Sprintf("update %s set %s", quoteIdent(table), strings.Join(sets, ", ")), shift); err != nil {
-					return fmt.Errorf("shift times of %s: %w", table, err)
-				}
+				return shiftTableTimes(ctx, tx, table, sets, shift)
 			}
 			return nil
 		}); err != nil {
 			return err
+		}
+	}
+	return nil
+}
+
+// shiftTableTimes runs the shift's update of table, sets, inside tx with each of table's triggers
+// that fires in an ordinary session disabled, and enables them again before tx commits, so that a
+// failure rolls the triggers' state back with the update. It takes only the user triggers that are
+// enabled as ordinary triggers (pg_trigger.tgenabled 'O'): one already disabled, or set to fire on
+// a replica or always, stays as it is, and so does every constraint's internal trigger.
+func shiftTableTimes(ctx context.Context, tx pgx.Tx, table string, sets []string, shift float64) error {
+	rows, err := tx.Query(ctx, `select tgname from pg_trigger where tgrelid = $1::regclass and not tgisinternal and tgenabled = 'O' order by tgname`, quoteIdent(table))
+	if err != nil {
+		return fmt.Errorf("read the triggers of %s: %w", table, err)
+	}
+	triggers, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return fmt.Errorf("read the triggers of %s: %w", table, err)
+	}
+	for _, trigger := range triggers {
+		if _, err := tx.Exec(ctx, fmt.Sprintf("alter table %s disable trigger %s", quoteIdent(table), quoteIdent(trigger))); err != nil {
+			return fmt.Errorf("disable trigger %s of %s for the shift: %w", trigger, table, err)
+		}
+	}
+	if _, err := tx.Exec(ctx, fmt.Sprintf("update %s set %s", quoteIdent(table), strings.Join(sets, ", ")), shift); err != nil {
+		return fmt.Errorf("shift times of %s: %w", table, err)
+	}
+	for _, trigger := range triggers {
+		if _, err := tx.Exec(ctx, fmt.Sprintf("alter table %s enable trigger %s", quoteIdent(table), quoteIdent(trigger))); err != nil {
+			return fmt.Errorf("enable trigger %s of %s after the shift: %w", trigger, table, err)
 		}
 	}
 	return nil
@@ -1263,7 +1343,7 @@ func (mp *copyMultiplier) loadRemapper(ctx context.Context, tx pgx.Tx) error {
 }
 
 // copyRemapper rewrites the references of a copied text for its replica: it finds each with the
-// server's reference grammar (text.Mentions, the reader refs.Reader runs every write's text
+// server's reference grammar (mentions.Mentions, the reader refs.Reader runs every write's text
 // through), resolving bare keys against the copy's own issues, and rewrites the issue key, the
 // project document's slug, the uuid and the session id in it as the replica's rule maps them.
 type copyRemapper struct {
@@ -1273,7 +1353,7 @@ type copyRemapper struct {
 	projectDocs map[string]struct{}
 }
 
-// Issues is text.Resolver's: a bare key the copy holds is a mention.
+// Issues is mentions.Resolver's: a bare key the copy holds is a mention.
 func (x *copyRemapper) Issues(keys []string) (map[string]bool, error) {
 	out := make(map[string]bool, len(keys))
 	for _, k := range keys {
@@ -1283,16 +1363,16 @@ func (x *copyRemapper) Issues(keys []string) (map[string]bool, error) {
 	return out, nil
 }
 
-// Questions is text.Resolver's: the copy rewrites no `#id`, which names a block of the text's own
+// Questions is mentions.Resolver's: the copy rewrites no `#id`, which names a block of the text's own
 // document and so stays inside the replica as written.
 func (x *copyRemapper) Questions() (map[string]text.Ref, error) { return nil, nil }
 
-// Items is text.Resolver's: a short id stays as written.
-func (x *copyRemapper) Items([]text.Prefix) (map[int]string, error) { return nil, nil }
+// Items is mentions.Resolver's: a short id stays as written.
+func (x *copyRemapper) Items([]mentions.Prefix) (map[int]string, error) { return nil, nil }
 
 // remapText is body with each reference the reader finds in it rewritten for replica r.
 func (x *copyRemapper) remapText(body string, r int) string {
-	located, err := text.Mentions(body, text.Origins{}, x)
+	located, err := mentions.Mentions(body, text.Origins{}, x)
 	if err != nil || len(located) == 0 {
 		return body
 	}

@@ -143,9 +143,9 @@ func newMainPathRig(t *testing.T, wired bool) *mainPathRig {
 			log: quietLogger(), pool: pool, dispatchProject: mainPathProject, records: records, supervisor: sup,
 			notices: &outboxPublisher{}, handlers: []intake.Handler{engine, admission},
 			tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(), now: time.Now,
-			provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
+			acts: outboxActs{provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
 				return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/" + mainPathRoot}, nil
-			},
+			}},
 		},
 	}
 }
@@ -182,10 +182,7 @@ func (r *mainPathRig) nextSeq() int64 {
 // keyed by its id.
 func (r *mainPathRig) apply(id string, fact intake.Fact) {
 	r.t.Helper()
-	result, err := intake.ApplyFact(r.ctx, r.pool, "test", id, fact, r.engine, r.admission)
-	if err != nil || result.Refusal != nil {
-		r.t.Fatalf("apply %s = %#v, %v", id, result, err)
-	}
+	applyFact(r.t, r.pool, "test", id, fact, r.engine, r.admission)
 }
 
 // admitPass is one admission pass, the controller's tick: it reconciles the roots waiting on a

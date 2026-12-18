@@ -39,9 +39,9 @@ func TestCountTasks(t *testing.T) {
 // `- ` (render.go), so the live tree's count agrees with its stored rendering's: zero.
 func TestCountTasksSkipsAnEmptyTaskItem(t *testing.T) {
 	t.Parallel()
-	doc := &Node{Type: "doc", Children: []*Node{{Type: "bullet_list", Attrs: Attrs{"spread": false}, Children: []*Node{
-		{Type: "list_item", Attrs: Attrs{"label": "•", "listType": "bullet", "checked": true, "spread": false}, Children: []*Node{{Type: "paragraph"}}},
-		{Type: "list_item", Attrs: Attrs{"label": "•", "listType": "bullet", "checked": false, "spread": false}, Children: []*Node{{Type: "paragraph", Children: []*Node{{Type: "text", Text: "real"}}}}},
+	doc := &Node{Type: "doc", Children: []*Node{{Type: "bullet_list", Attrs: Attrs{Core: BulletListAttrs{Spread: Some(false)}}, Children: []*Node{
+		{Type: "list_item", Attrs: Attrs{Core: ListItemAttrs{Label: Some("•"), ListType: Some("bullet"), Checked: Some(true), Spread: Some(false)}}, Children: []*Node{{Type: "paragraph"}}},
+		{Type: "list_item", Attrs: Attrs{Core: ListItemAttrs{Label: Some("•"), ListType: Some("bullet"), Checked: Some(false), Spread: Some(false)}}, Children: []*Node{{Type: "paragraph", Children: []*Node{{Type: "text", Text: "real"}}}}},
 	}}}}
 	if got := CountTasks(doc); got != (TaskProgress{Done: 0, Total: 1}) {
 		t.Fatalf("CountTasks = %+v, want 0/1: the empty checked item renders as a plain item", got)
@@ -56,6 +56,35 @@ func TestCountTasksSkipsAnEmptyTaskItem(t *testing.T) {
 	}
 	if got := CountTasks(back); got != (TaskProgress{Done: 0, Total: 1}) {
 		t.Fatalf("CountTasks of the rendering %q = %+v, want 0/1", markdown, got)
+	}
+}
+
+// A task item emptied of its words that holds a block after it renders as a plain item too
+// (render.go), so the live tree's count skips it as its stored rendering's does, and counts the
+// tasks it holds.
+func TestCountTasksSkipsAnEmptiedTaskHoldingBlocks(t *testing.T) {
+	t.Parallel()
+	doc := &Node{Type: "doc", Children: []*Node{bulletList(false,
+		taskItem(true, paragraph(""), bulletList(false, taskItem(true, paragraph("C")), taskItem(false, paragraph("D")))),
+		taskItem(false, paragraph("S")),
+	)}}
+	want := TaskProgress{Done: 1, Total: 3}
+	if got := CountTasks(doc); got != want {
+		t.Fatalf("CountTasks = %+v, want %+v: the emptied checked item renders as a plain item", got, want)
+	}
+	markdown, err := Render(doc)
+	if err != nil {
+		t.Fatalf("render: %v", err)
+	}
+	back, err := ParseRendering(markdown)
+	if err != nil {
+		t.Fatalf("parse rendering %q: %v", markdown, err)
+	}
+	if got := CountTasks(back); got != want {
+		t.Fatalf("CountTasks of the rendering %q = %+v, want %+v", markdown, got, want)
+	}
+	if got, err := CountTasksMarkdown(markdown); err != nil || got != want {
+		t.Fatalf("CountTasksMarkdown(%q) = %+v, %v, want %+v", markdown, got, err, want)
 	}
 }
 
@@ -126,6 +155,35 @@ func TestCountTasksMarkdownAgreesWithCountTasks(t *testing.T) {
 	}
 	if _, err := CountTasksMarkdown(strings.Repeat("> ", 200) + "- [x] deep\n"); err == nil {
 		t.Fatal("CountTasksMarkdown read markdown nested past the reader's bound")
+	}
+}
+
+// A stored version that starts with a byte order mark has its task items counted as Parse counts
+// them, past the mark: `\ufeff- [x] x` holds one task, done, and front matter behind the mark is
+// front matter, so the count is that of the version without the mark. A second mark is the first
+// character of a paragraph, which holds no task, to both reads.
+func TestCountTasksMarkdownDropsOneLeadingByteOrderMark(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		markdown string
+		want     TaskProgress
+	}{
+		{"- [x] x", TaskProgress{Done: 1, Total: 1}},
+		{"---\ntitle: Spec\n---\n\n- [x] after front matter\n- [ ] two\n", TaskProgress{Done: 1, Total: 2}},
+		{"\ufeff- [x] x", TaskProgress{}},
+	} {
+		markdown := "\ufeff" + test.markdown
+		got, err := CountTasksMarkdown(markdown)
+		if err != nil || got != test.want {
+			t.Errorf("CountTasksMarkdown(%q) = %+v, %v, want %+v", markdown, got, err, test.want)
+		}
+		doc, err := Parse(markdown)
+		if err != nil {
+			t.Fatalf("Parse(%q): %v", markdown, err)
+		}
+		if fromTree := CountTasks(doc); fromTree != got {
+			t.Errorf("CountTasksMarkdown(%q) = %+v, CountTasks of Parse's tree = %+v", markdown, got, fromTree)
+		}
 	}
 }
 

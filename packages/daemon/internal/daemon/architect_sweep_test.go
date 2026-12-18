@@ -277,7 +277,7 @@ func TestTheArchitectSweepsStallArmsAreServedOnTheStateWhetherOrNotTheController
 		store: st, records: records, project: quietStallProject, projectToken: project, runtime: "tmux", admissionCap: 1,
 		startedAt: time.Now(), deployment: func([]sandbox.CacheStatus) capabilities.Deployment { return capabilities.Deployment{} },
 		reports:         func() map[claim.Token]capabilities.Report { return nil },
-		architectStalls: admission.ArchitectStallArms,
+		architectStalls: admission,
 	}
 	served := func() []record.ArchitectStallArm {
 		t.Helper()

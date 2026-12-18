@@ -98,9 +98,10 @@ func checkCopyComplete(ctx context.Context, database *store.Store, copyID string
 	}
 
 	// Walk the copy's steps in the order it writes them; the first with no row is where the copy
-	// stopped. census, the private-text scrub and the maps run once; the HNSW index is dropped; then,
-	// per replica, each replicate table and that replica's rooms, as multiplyCopy writes them; then
-	// the index is rebuilt and the project numbers and the rebuild run once.
+	// stopped. census, the private-text scrub and the maps run once; every embeddings HNSW index
+	// is dropped before the time shift; then, per replica, each replicate table and that replica's
+	// rooms, as multiplyCopy writes them; then every recorded HNSW index is rebuilt and the project
+	// numbers and the rebuild run once.
 	var missing *copyProgressStep
 	need := func(step, table string, replica int) {
 		if missing != nil {

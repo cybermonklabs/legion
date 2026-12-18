@@ -129,8 +129,8 @@ func newLeftSessionClaimsLive(t *testing.T) *leftSessionClaimsLive {
 	if daemonLog != "" {
 		logs = filepath.Dir(daemonLog)
 	}
-	// The listener first, as approved-version-news.sh's part two starts the two on one broker:
-	// Dispatch reconciles the ENVOY_NOTIFICATIONS stream there once it connects.
+	// The listener first, as approved-version-news.sh's part two starts the two on one broker.
+	// The listener provisions ENVOY_NOTIFICATIONS; the scratch Dispatch fixture ensures it exists.
 	listener := startSessionsListener(t, logs, natsURL)
 	board := scratchDispatchOptions{natsURL: natsURL, root: checkout, env: []string{"ENVOY_URL=" + listener}}
 	if daemonLog != "" {
@@ -665,7 +665,9 @@ func (r *leftSessionClaimsLive) dispatchHolder(key string) *scratchActor {
 func (r *leftSessionClaimsLive) claimLeftServed(key string, contract int) (map[string]any, string, bool) {
 	t := r.t
 	t.Helper()
-	request, err := http.NewRequest(http.MethodGet, r.d.base+"/legion/v1/issues/"+url.PathEscape(key)+"/record", nil)
+	replies, cancel := replyContext(t)
+	defer cancel()
+	request, err := http.NewRequestWithContext(replies, http.MethodGet, r.d.base+"/legion/v1/issues/"+url.PathEscape(key)+"/record", nil)
 	if err != nil {
 		t.Fatal(err)
 	}

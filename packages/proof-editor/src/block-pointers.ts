@@ -34,6 +34,7 @@ import { blockIdOf } from "./editor/schema/block-ids";
 const PROJECT_KEY = PROJECT_KEY_PATTERN.source.slice(1, -1);
 const ISSUE_KEY = `${PROJECT_KEY}-[1-9][0-9]*`;
 const ISSUE_KEY_ONLY = new RegExp(`^${ISSUE_KEY}$`);
+const ISSUE_REFERENCE = new RegExp(`^dispatch://${ISSUE_KEY}$`);
 // An ask of an issue, `dispatch://<ISSUE>/ask/<id>`, and a part of one, which a `#b-` fragment
 // follows. The id holds no `/`, `?`, `#` or whitespace, as Go's `itemSegment` reads it, and no
 // character a reference ends at (`referenceEnd`: quotes, angle and square brackets, a backtick,
@@ -74,7 +75,7 @@ export function askReferenceIssue(value: string): string | undefined {
  * `%q`), or undefined when it is one. A part of an ask is refused with a reason of its own: it
  * names a block of the ask's text, not the ask a decision settles.
  */
-export function askReferenceProblem(value: string): string | undefined {
+function askReferenceProblem(value: string): string | undefined {
   if (ASK_PART_REFERENCE.test(value)) {
     return `${JSON.stringify(value)} is a part of an ask: an ask attribute names the ask itself, dispatch://<ISSUE>/ask/<id>`;
   }
@@ -82,6 +83,36 @@ export function askReferenceProblem(value: string): string | undefined {
     return `${JSON.stringify(value)} is not an ask of an issue as Dispatch writes one: dispatch://<ISSUE>/ask/<id>`;
   }
   return undefined;
+}
+
+/** Why a value is not exactly one canonical issue address, as pmdoc validates it. An issue
+ *  scalar may name another issue; it grants no execution assignment. */
+function issueReferenceProblem(value: string): string | undefined {
+  if (!ISSUE_REFERENCE.test(value)) {
+    return `${JSON.stringify(value)} is not an issue as Dispatch writes one: dispatch://<KEY>`;
+  }
+  return undefined;
+}
+
+/** Why an ask or issue scalar is invalid, including a command's non-string value. */
+function scalarReferenceProblem(kind: "ask" | "issue", value: unknown): string | undefined {
+  if (typeof value !== "string") return `must be an ${kind} reference`;
+  return kind === "issue" ? issueReferenceProblem(value) : askReferenceProblem(value);
+}
+
+/** Throws when the typed block `typeName`'s ask or issue attribute `name` may not hold `value`. */
+export function assertScalarReference(
+  typeName: string,
+  name: string,
+  kind: "ask" | "issue",
+  value: unknown
+): void {
+  const problem = scalarReferenceProblem(kind, value);
+  if (problem !== undefined) {
+    throw new Error(
+      `typed block ${JSON.stringify(typeName)} attribute ${JSON.stringify(name)}: ${problem}`
+    );
+  }
 }
 
 /**
@@ -181,11 +212,15 @@ export function blockPointerRefusal(
 /**
  * Why a typed block of `type` holding the attribute values `attrs` may not stand in the document
  * `documentRef` (its unversioned reference), or undefined when it may: it names something of
- * another issue than the document's own. A `block[]` attribute with no `targets` (a decision's or
- * an ask's `shaped`) points at a block of any document of the document's own issue, and an `ask`
- * attribute (a decision's `from_ask`) names an ask of that issue. A command and a paste are both
- * held to it, so neither builds a tie to another issue. Without `documentRef`, or for a document
- * no issue owns, nothing is refused here.
+ * another issue than the document's own. The document service refuses such a tie on every write
+ * that takes markdown - an upload, an editor operation, an issue's first document, a rebuild -
+ * quoting the attribute and the value (pmdoc.CheckIssueTies); a browser's write it never refuses,
+ * and settlement stores the block with no tuple and no row for the tie to the other issue, while
+ * a tie of the same block inside the issue stands. A `block[]` attribute with no `targets` (a
+ * decision's or an ask's `shaped`) points at a block of any document of the document's own issue,
+ * and an `ask` attribute (a decision's `from_ask`) names an ask of that issue. A command and a
+ * paste are both held to it, so neither builds a document the service refuses or a tie it drops.
+ * Without `documentRef`, or for a document no issue owns, nothing is refused here.
  */
 export function otherIssueRefusal(
   type: BlockTypeSchema,

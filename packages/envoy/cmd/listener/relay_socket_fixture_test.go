@@ -92,8 +92,8 @@ type relaySocketRig struct {
 type relaySocketRigOption func(*relaySocketRigConfig)
 
 type relaySocketRigConfig struct {
-	// natsLatency is the round trip the socket replica's own connection is given (a
-	// testnats.Proxy with ProxyLatency), so a row can tell a subscribe that reached the server
+	// natsLatency is the round trip the socket replica's own connection is given once it has
+	// connected (testnats.Proxy.SetLatency), so a row can tell a subscribe that reached the server
 	// from one that has not yet; none by default.
 	natsLatency time.Duration
 	// proxied puts the socket replica's connection behind a proxy with no added latency
@@ -182,15 +182,17 @@ func newRelaySocketRig(t *testing.T, options ...relaySocketRigOption) *relaySock
 
 	url := owner.url
 	var proxy *testnats.Proxy
-	switch {
-	case config.natsLatency > 0:
-		proxy = testnats.StartProxy(t, url, testnats.ProxyLatency(config.natsLatency))
-		url = proxy.URL()
-	case config.proxied:
+	if config.natsLatency > 0 || config.proxied {
 		proxy = testnats.StartProxy(t, url)
 		url = proxy.URL()
 	}
 	rig := newRelaySocketReplica(t, url, config)
+	// The replica connects (newRelaySocketReplica) before its link slows: through the latency, its
+	// CONNECT would reach nats-server a round trip after the server sent its INFO, against the
+	// server's auth timeout (Proxy.SetLatency).
+	if config.natsLatency > 0 {
+		proxy.SetLatency(config.natsLatency)
+	}
 	rig.owner, rig.proxy = owner, proxy
 	return rig
 }
@@ -728,6 +730,8 @@ type heldWrites struct {
 	gate chan struct{}
 	// waiting counts the writes waiting at the gate.
 	waiting atomic.Int32
+	// dataOnly leaves control frames alone, so a ping cannot reach the gate before the data write.
+	dataOnly bool
 }
 
 // listen is newRelaySocketRig's: every connection the server accepts writes through the gate.
@@ -735,9 +739,9 @@ func (held *heldWrites) listen(listener net.Listener) net.Listener {
 	return heldListener{Listener: listener, held: held}
 }
 
-// hold makes every write the server starts from now on wait at the gate until release, however
-// long the row takes to release it. The row's cleanup releases it, ahead of the rig's, so no
-// socket's writer is left waiting at the gate.
+// hold makes selected writes wait until release, however long the row takes. By default every
+// write waits; dataOnly holds the first fragment of a text message. Cleanup releases the gate
+// ahead of the rig's cleanup, so no writer is left waiting.
 func (held *heldWrites) hold(t *testing.T) {
 	t.Helper()
 	held.mu.Lock()
@@ -814,7 +818,7 @@ func (c *heldConn) setWriteDeadline(at time.Time) {
 }
 
 func (c *heldConn) Write(p []byte) (int, error) {
-	if gate := c.held.current(); gate != nil {
+	if gate := c.held.current(); gate != nil && (!c.held.dataOnly || len(p) > 0 && p[0]&0x0f == websocket.TextMessage) {
 		reached := time.Now()
 		c.held.waiting.Add(1)
 		<-gate

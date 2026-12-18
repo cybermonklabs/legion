@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"reflect"
 	"strings"
@@ -21,8 +22,7 @@ const stepRecordsRelease = "the roll forward of the release that records each st
 // migration's way back (migrations.WayBack) from the embedded migration, which is that file's
 // bytes as the binary ships them; what names the release a failure to read it is about. A header
 // with no way back stops the test by name: a block this cannot find is a block it would pass
-// while running nothing. Where internal/textcheck holds a block to the one docs/kubernetes.md
-// gives, the block an operator runs is the one these tests run.
+// while running nothing.
 func wayBackOf(t *testing.T, version int, what string) string {
 	t.Helper()
 	block, err := migrations.WayBack(version)
@@ -30,6 +30,68 @@ func wayBackOf(t *testing.T, version int, what string) string {
 		t.Fatalf("read the way back of %s: %v", what, err)
 	}
 	return block
+}
+
+// droppedColumn is a table column a way back removes: the table it belonged to and its name.
+type droppedColumn struct {
+	table, column string
+}
+
+// checkWayBackTakesKeyOff holds store to the way back of version, named by release: it queues a
+// supervise start (start) and a notice that both carry key, runs the way back, and checks that the
+// way back strips key from the start and keeps every other key, leaves the notice's key since its
+// update touches supervise rows alone, drops each column, and deletes the version row. The stripped
+// start still decodes under DecodeOutboxPayload; the key-set equality is what shows its keys are
+// among those the release before, which decodes strictly, knows.
+func checkWayBackTakesKeyOff(t *testing.T, store *Store, version int, release, key, start string, columns []droppedColumn) {
+	t.Helper()
+	ctx := context.Background()
+	notice := `{"kind":"task-stopped","role":"implementer","` + key + `":true}`
+	var startID, noticeID int64
+	for _, row := range []struct {
+		kind, payload string
+		id            *int64
+	}{{"supervise", start, &startID}, {"notice", notice, &noticeID}} {
+		if err := store.Pool().QueryRow(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error, lease_token)
+			values ($1, 'LEGION-208', $2, 0, now(), '', '') returning id`, row.kind, row.payload).Scan(row.id); err != nil {
+			t.Fatalf("queue the %s row: %v", row.kind, err)
+		}
+	}
+
+	if _, err := store.Pool().Exec(ctx, wayBackOf(t, version, release)); err != nil {
+		t.Fatalf("run the way back: %v", err)
+	}
+
+	for _, c := range columns {
+		if got := rowsAsText(t, store, `select column_name::text from information_schema.columns where table_name = $1 and column_name = $2`, c.table, c.column); len(got) != 0 {
+			t.Fatalf("the columns of %s after the way back hold %v, want no %s", c.table, got, c.column)
+		}
+	}
+
+	var payload []byte
+	if err := store.Pool().QueryRow(ctx, `select payload from outbox where id = $1`, startID).Scan(&payload); err != nil {
+		t.Fatalf("read the start after the way back: %v", err)
+	}
+	var before, after map[string]any
+	if err := json.Unmarshal([]byte(start), &before); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(payload, &after); err != nil {
+		t.Fatal(err)
+	}
+	delete(before, key)
+	if !reflect.DeepEqual(before, after) {
+		t.Fatalf("the start after the way back = %v, want %v: %s taken off and every other key kept", after, before, key)
+	}
+	if _, err := record.DecodeOutboxPayload(record.OutboxRow{ID: startID, Kind: record.OutboxKind("supervise"), Payload: payload}); err != nil {
+		t.Fatalf("decode the start after the way back: %v", err)
+	}
+	if got := rowsAsText(t, store, `select jsonb_exists(payload, $2)::text from outbox where id = $1`, noticeID, key); !reflect.DeepEqual(got, []string{"true"}) {
+		t.Fatalf("the notice after the way back = %v, want it as it was: the way back takes the key off supervise rows alone", got)
+	}
+	if got := rowsAsText(t, store, `select count(*)::text from schema_version where version = $1`, version); !reflect.DeepEqual(got, []string{"0"}) {
+		t.Fatalf("the version rows of the migration after the way back = %v, want none", got)
+	}
 }
 
 // rowsAsText is each row query answers on store, with args bound to its parameters, as text, in the
@@ -140,10 +202,18 @@ func (s rollBackStore) recordID(place string) string {
 }
 
 // wayBack runs the way back an operator runs with the daemon stopped. A rollback past the release
-// that keys a phases row by its step runs that migration's way back first
-// (docs/rollbacks/20261203085337_phase_step_key.md), which writes the key (issue, role) again: the
-// earlier release's upsert of a phases row names it, and no unique index of the newer key answers
-// it.
+// that keys a phases row by its step runs that migration's way back before this one
+// (the last paragraph of its header), and after the way back of each migration
+// above it that the store recorded, since a rollback undoes the newest migration first. It writes
+// the key (issue, role) again: the earlier release's upsert of a phases row names it, and no
+// unique index of the newer key answers it. Each migration above the key by step is recorded here
+// too, and wayBack leaves its way back out, since the two ways back here, the roll forward and
+// each test of rollBackStore read only issues, phases, step_starts, step_starts_rollback and the
+// outbox's step records, and the roll forward applies only the two migrations these ways back
+// re-arm (rollForward). Of the ways back left out, the tree run's (20261204000400_tree_run) writes
+// back a function the two here read, step_run_witness, as 20261117004117_step_starts wrote it:
+// left out, the witness the step records' way back keeps and the one the roll forward reads are
+// both the tree run's step_run_witness.
 func (s rollBackStore) wayBack() {
 	s.t.Helper()
 	s.exec(wayBackOf(s.t, phaseStepKeyVersion, phaseStepKeyRelease))
@@ -280,10 +350,13 @@ func TestTheRollForwardMarksUncountedEachIssueTheEarlierReleaseMoved(t *testing.
 	s.exec(`update issues set phase = 'testing' where key = 'LEGION-203'`)
 	s.entry("LEGION-203", "tester")
 	s.wayBack()
-	s.exec(`update issues set generation = 2 where key = 'LEGION-210'`)
+	// A re-admission raises the tree's run beside the generation on the schema this test migrates
+	// to (tree_generation, which step_run_witness's root_generation reads), as a rerun of the whole
+	// tree writes it (record.Postgres.ClearTreeGeneration).
+	s.exec(`update issues set generation = 2, tree_generation = 2 where key = 'LEGION-210'`)
 	s.exec(`update issues set linger_until = now() + interval '1 hour' where key = 'LEGION-220'`)
 	s.exec(`update issues set phase = 'testing', held_from = null where key = 'LEGION-230'`)
-	s.exec(`update issues set generation = 2 where key = 'LEGION-240'`)
+	s.exec(`update issues set generation = 2, tree_generation = 2 where key = 'LEGION-240'`)
 
 	s.rollForward()
 	runs := s.starts()
@@ -355,7 +428,7 @@ func TestTheRollForwardKeepsAMembersMergeOpenUntilItsMergerStartsAgain(t *testin
 	}
 	// The earlier release re-admits each root; the promotion of LEGION-260's tree starts
 	// LEGION-261's merger again.
-	s.exec(`update issues set generation = 2, linger_until = null, phase = 'admitted' where key in ('LEGION-250', 'LEGION-260', 'LEGION-270')`)
+	s.exec(`update issues set generation = 2, tree_generation = 2, linger_until = null, phase = 'admitted' where key in ('LEGION-250', 'LEGION-260', 'LEGION-270')`)
 	s.entry("LEGION-261", "merger")
 	s.rollForward()
 
@@ -553,8 +626,8 @@ func TestTheRollForwardEndsTheMergeALingersCloseRetired(t *testing.T) {
 }
 
 // A rollback to a release before 20261111225552_phase_entry drops the phase entries
-// (docs/kubernetes.md, the phase entry's block: the eleven statements of the rollback to contract
-// 87), and that migration numbers them again at the roll forward, from 1, so an entry then is no
+// (the way back in the header of 20261111225552_phase_entry.up.sql), and that migration numbers
+// them again at the roll forward, from 1, so an entry then is no
 // count of the starts the earlier release made. The roll forward reads no such entry: a running
 // step of an issue the earlier release did not move stands open, and where the issue or its root
 // moved, every place of it reads as one that release may have started again, as it reads where no

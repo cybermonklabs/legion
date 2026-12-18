@@ -1,9 +1,12 @@
 package daemon
 
 import (
+	"fmt"
 	"reflect"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -15,8 +18,10 @@ import (
 // twoTaskAgents records the rig's root at step with two running tasks of one plan, written as plan
 // rows since register_plan refuses a plan of two tasks in this release: task a at its step 1, the
 // checker's, worked by agent p, and task b at its step 1, the critic's, worked by agent q. Each
-// role's phases row names its agent's claim at entry 1, and each agent's claim is idle and was given
-// that entry. It answers each agent's claim token.
+// step runs on its role's own claim, so p's record is the checker's and q's the critic's, by
+// claim.Agent of the role. Each role's phases row names its agent's claim at entry 1, and each
+// agent's claim is idle and was given that entry. It answers each agent's claim token, by the
+// plan's name.
 func (r *newsReconcileRig) twoTaskAgents() map[claim.Agent]claim.Token {
 	r.t.Helper()
 	tokens := r.agentPlan(map[string][]agentStep{"a": {{"checker", "p"}}, "b": {{"critic", "q"}}})
@@ -26,19 +31,21 @@ func (r *newsReconcileRig) twoTaskAgents() map[claim.Agent]claim.Token {
 }
 
 // Two agents of two running tasks of one issue each get the approved design's news. Agent p works
-// task a and agent q task b, both live and idle, each with its own record of the spec at version 4,
-// beside the issue's own record at 4, and version 5 stands approved. The reconcile queues one
-// news-only start for p and one for q. p's task tells p version 5 on p's own record; its turn
-// confirms it and its result comes, which raises p's record alone. q's start then hands q version 5
-// since version 4, and p, which took it, is handed nothing again. With one record for the issue,
+// task a on the checker's claim and agent q task b on the critic's, both live and idle, each with
+// its own record of the spec at version 4 under its claim's name, beside the issue's own record at
+// 4, and version 5 stands approved. The reconcile queues one news-only start for p and one for q.
+// p's task tells p version 5 on the checker's record; its turn confirms it and its result comes,
+// which raises the checker's record alone. q's start then hands q version 5 since version 4 on the
+// critic's record, and p, which took it, is handed nothing again. With one record for the issue,
 // p's credit would raise the record q is weighed on, and q would be handed nothing.
 func TestTwoTaskAgentsOfOneIssueEachGetTheApprovedDesignNews(t *testing.T) {
 	t.Parallel()
 	r := newNewsReconcileRig(t)
 	tokens := r.twoTaskAgents()
+	checker, critic := claim.Agent("checker"), claim.Agent("critic")
 	r.told(reconcileRoot, record.AudienceHolder, 4)
-	r.toldAgent(reconcileRoot, record.AudienceHolder, "p", 4)
-	r.toldAgent(reconcileRoot, record.AudienceHolder, "q", 4)
+	r.toldAgent(reconcileRoot, record.AudienceHolder, checker, 4)
+	r.toldAgent(reconcileRoot, record.AudienceHolder, critic, 4)
 	r.record(reconcilePair, "")
 
 	if err := r.reconcile(0); err != nil {
@@ -61,25 +68,25 @@ func TestTwoTaskAgentsOfOneIssueEachGetTheApprovedDesignNews(t *testing.T) {
 	if err := r.runner.execute(r.ctx, starts[0].row); err != nil {
 		t.Fatalf("run p's news-only start: %v", err)
 	}
-	if _, news := pendingNews(t, machines["p"]); !reflect.DeepEqual(news.Items, []record.DeliveryNewsItem{agentItem("p")}) {
-		t.Fatalf("p's task carries %+v, want the spec from 4 to 5 on p's record", news.Items)
+	if _, news := pendingNews(t, machines["p"]); !reflect.DeepEqual(news.Items, []record.DeliveryNewsItem{agentItem(checker)}) {
+		t.Fatalf("p's task carries %+v, want the spec from 4 to 5 on the checker's record", news.Items)
 	}
 	ran := *machines["p"].Claim().Pending
 	ran.Carried, ran.ConfirmedAt, ran.Ran = ran.News, time.Now().UTC(), true
 	if err := outboxTreeStore(t, r.pool).PutDelivery(r.ctx, tokens["p"], ran); err != nil {
 		t.Fatalf("confirm p's task and record that its turn ran: %v", err)
 	}
-	for agent, want := range map[claim.Agent]int{"p": 5, "q": 4} {
+	for agent, want := range map[claim.Agent]int{checker: 5, critic: 4} {
 		if took, _ := r.recordOf(reconcileRoot, record.AudienceHolder, agent).Took(record.DesignStepSpec); took != want {
-			t.Fatalf("after p's turn the record of %s took version %d, want %d: p's credit raises p's record alone", agent, took, want)
+			t.Fatalf("after p's turn the record of %s took version %d, want %d: p's credit raises the checker's record alone", agent, took, want)
 		}
 	}
 
 	if err := r.runner.execute(r.ctx, starts[1].row); err != nil {
 		t.Fatalf("run q's news-only start: %v", err)
 	}
-	if _, news := pendingNews(t, machines["q"]); !reflect.DeepEqual(news.Items, []record.DeliveryNewsItem{agentItem("q")}) {
-		t.Fatalf("q's task carries %+v, want the spec from 4 to 5 on q's record: p took it, q did not", news.Items)
+	if _, news := pendingNews(t, machines["q"]); !reflect.DeepEqual(news.Items, []record.DeliveryNewsItem{agentItem(critic)}) {
+		t.Fatalf("q's task carries %+v, want the spec from 4 to 5 on the critic's record: p took it, q did not", news.Items)
 	}
 	issue := readIssue(t, r.pool, reconcileRoot)
 	again, err := r.runner.newsForStart(r.ctx, *issue, record.SuperviseRequest{Op: "start", Tree: reconcileRoot, Role: "checker",
@@ -192,5 +199,84 @@ func TestAFreshAgentStartsFromTheAgentBeforeItOnItsTask(t *testing.T) {
 				t.Fatalf("the reviewer's phase task carries %+v, want version 5 handed %t: a fresh agent starts from what the tester took", items, want)
 			}
 		})
+	}
+}
+
+// On a multi-task plan where task a runs in implementing (so the issue's own phase is implementing)
+// and task b runs on its own branch in reviewing, settleNews queues a news-only start for b's
+// reviewer naming b's phase, plan task, and task branch rather than failing nameStartBranch with
+// the issue's phase.
+func TestANewsOnlyStartOfATaskInAnotherPhaseNamesItsTasksBranch(t *testing.T) {
+	t.Parallel()
+	r := newNewsReconcileRig(t)
+	r.member(reconcileRoot, "", phase.Implementing)
+
+	implToken := r.stepToken(claim.RoleImplementer)
+	revToken := r.stepToken(claim.RoleReviewer)
+	const taskBBranch = "legion/" + reconcileRoot + ".b"
+	r.inTx(func(tx pgx.Tx) error {
+		v := record.PlanVersion{Issue: reconcileRoot, Generation: 1, Version: 1, ArtifactID: "plan-artifact", Source: record.PlanSourceOwner,
+			GivenBy: mustClaimToken(t, reconcileRoot, claim.RoleArchitect), GivenAt: time.Now().UTC()}
+		tasks := []record.PlanTask{
+			{Issue: reconcileRoot, Generation: 1, Task: "a", PlanVersion: 1, BlockText: "Work task a.", State: record.TaskWaiting},
+			{Issue: reconcileRoot, Generation: 1, Task: "b", PlanVersion: 1, BlockText: "Work task b.", State: record.TaskWaiting},
+		}
+		steps := []record.PlanStep{
+			{Issue: reconcileRoot, Generation: 1, Task: "a", Position: 1, Role: string(claim.RoleImplementer), Type: "implementation",
+				Agent: claim.Agent(claim.RoleImplementer)},
+			{Issue: reconcileRoot, Generation: 1, Task: "b", Position: 1, Role: string(claim.RoleReviewer), Type: "review",
+				Agent: claim.Agent(claim.RoleReviewer)},
+		}
+		if err := r.records.PutPlan(r.ctx, tx, v, tasks, steps); err != nil {
+			return err
+		}
+		if _, err := r.records.AssignTaskBranch(r.ctx, tx, reconcileRoot, 1, "a"); err != nil {
+			return err
+		}
+		if branch, err := r.records.AssignTaskBranch(r.ctx, tx, reconcileRoot, 1, "b"); err != nil {
+			return err
+		} else if branch != taskBBranch {
+			return fmt.Errorf("task b branch = %q, want %q", branch, taskBBranch)
+		}
+		for _, holder := range []struct {
+			role  claim.Role
+			token claim.Token
+		}{
+			{claim.RoleImplementer, implToken},
+			{claim.RoleReviewer, revToken},
+		} {
+			if _, err := tx.Exec(r.ctx, `insert into claims (token, project, tree, issue, role, generation, session, session_file, state,
+				serving_generation, launch_failures, prompt_failures, prompt_retires, uncertain_streak, given_entry, suspended_by)
+				values ($1, 'legion', $2, $2, $3, 1, $4, '/sessions/agent.jsonl', 'idle', 1, 0, 0, 0, 0, 1, '')`,
+				string(holder.token), reconcileRoot, string(holder.role), "ses-"+string(holder.role)); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	r.runStep("a", 1, claim.RoleImplementer, implToken, 1)
+	r.runStep("b", 1, claim.RoleReviewer, revToken, 1)
+	if issue := readIssue(t, r.pool, reconcileRoot); issue.Phase != phase.Implementing {
+		t.Fatalf("the issue stands in %s, want %s: the test's own premise", issue.Phase, phase.Implementing)
+	}
+	r.told(reconcileRoot, record.AudienceHolder, 4)
+	r.toldAgent(reconcileRoot, record.AudienceHolder, claim.Agent(claim.RoleImplementer), 4)
+	r.toldAgent(reconcileRoot, record.AudienceHolder, claim.Agent(claim.RoleReviewer), 4)
+	r.record(reconcilePair, "")
+
+	if err := r.reconcile(0); err != nil {
+		t.Fatalf("reconcile the tree's news: %v", err)
+	}
+	starts := r.newsStarts()
+	want := []record.SuperviseRequest{
+		{Op: "start", Tree: reconcileRoot, Role: claim.RoleImplementer, Generation: 1, Phase: phase.Implementing, PlanTask: "a", News: true},
+		{Op: "start", Tree: reconcileRoot, Role: claim.RoleReviewer, Generation: 1, Phase: phase.Reviewing, PlanTask: "b", Branch: taskBBranch, News: true},
+	}
+	got := make([]record.SuperviseRequest, len(starts))
+	for i, start := range starts {
+		got[i] = start.request
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("the news-only starts = %+v,\nwant %+v", got, want)
 	}
 }

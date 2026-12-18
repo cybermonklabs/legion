@@ -2,13 +2,13 @@
 // ParseTypedDirectiveOpen, parseDirectiveAttributes and quotedTypedBlockID
 // (packages/envoy/internal/dispatch/pmdoc/directive.go). The server keeps one reader of this
 // grammar, and this module is this package's one copy of it: the reader of the frame of that line
-// (the fence, the name, the `{` and the `}` that ends the line), and the reader of the attributes
-// between the two braces. The ask gate (askgate-new-asks.ts) gives typedOpenerAt to the block
-// reader in @legion/contracts (readAskBlocks), so an ask block opens only where the server opens
-// one, and it reads a line here to name the block by the id the server reads. The stored-spelling
-// check (dispatch-commands/stored-spelling.ts) reads a line here to find each attribute as
-// written. So the two read a line alike, and alike with the server: each rule here is the
-// server's, and a line the server refuses opens nothing.
+// (the fence, the name, the `{` and the `}` that ends the line but for spaces and tabs after it),
+// and the reader of the attributes between the two braces. The ask gate (askgate-new-asks.ts)
+// gives typedOpenerAt to the block reader in @legion/contracts (readAskBlocks), so an ask block
+// opens only where the server opens one, and it reads a line here to name the block by the id the
+// server reads. The stored-spelling check (dispatch-commands/stored-spelling.ts) reads a line here
+// to find each attribute as written. So the two read a line alike, and alike with the server: each
+// rule here is the server's, and a line the server refuses opens nothing.
 
 import { directiveNameChar, runOf, TYPED_BLOCK_ID_SHORTCUT_EXCLUDED } from "@legion/contracts";
 
@@ -32,7 +32,8 @@ interface DirectiveAttributes {
 }
 
 /** A typed block's opening line as the server reads it (typedOpenerAt): the count of its fence's
- *  colons, the block's name, and the attributes between its `{` and the `}` that ends the line. */
+ *  colons, the block's name, and the attributes between its `{` and the `}` that ends the line but
+ *  for spaces and tabs after it. */
 export interface TypedOpener extends DirectiveAttributes {
   readonly name: string;
   readonly colons: number;
@@ -53,15 +54,21 @@ export function typedFenceBrace(text: string, at: number): number {
 
 /**
  * directive.go's `ParseTypedDirectiveOpen`, read from index `at` of `text`: the fence there
- * (typedFenceBrace), and the line ends with `}`, the attributes between the `{` and that `}` read
- * as the server reads them (directiveAttributes). Undefined where no fence stands at `at`, where
- * the line does not end with `}`, and where the server refuses the attributes.
+ * (typedFenceBrace), and the line ends with `}` and then nothing but spaces and tabs, the
+ * attributes between the `{` and that `}` read as the server reads them (directiveAttributes).
+ * Undefined where no fence stands at `at`, where the line does not end so, and where the server
+ * refuses the attributes.
  */
 export function typedOpenerAt(text: string, at: number): TypedOpener | undefined {
   const brace = typedFenceBrace(text, at);
-  // The `{` is no `}`, so the `}` that ends the line stands after it.
-  if (brace === -1 || !text.endsWith("}")) return undefined;
-  const attributes = directiveAttributes(text.slice(brace + 1, -1));
+  if (brace === -1) return undefined;
+  // The spaces and tabs after the `}`, stepped over one at a time: a pattern anchored at the
+  // line's end would try each run of them from each of its places.
+  let end = text.length;
+  while (end > brace + 1 && (text.charAt(end - 1) === " " || text.charAt(end - 1) === "\t")) end--;
+  // The `{` stands at `end - 1` where nothing but spaces and tabs follow it, and it is no `}`.
+  if (text.charAt(end - 1) !== "}") return undefined;
+  const attributes = directiveAttributes(text.slice(brace + 1, end - 1));
   if (attributes === undefined) return undefined;
   const colons = runOf(text, at, ":");
   return { ...attributes, name: text.slice(at + colons, brace), colons };

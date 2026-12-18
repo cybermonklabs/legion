@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -70,8 +71,9 @@ func TestTheShutdownWritesEveryAccessLineBeforeTheFinalMetrics(t *testing.T) {
 	final := finalMetricsStep(true, nil, registry, slog.New(slog.NewJSONHandler(log, nil)))
 	served := make(chan error, 1)
 	go func() {
-		served <- serveUntilStopped(ctx, cancel, &http.Server{Handler: http.NotFoundHandler()}, listener, documentService, database.Pool,
-			func() {}, func() {}, func() {}, nil, nil, httpDrainBeforeDocuments, lines, final)
+		_, err := serveUntilStopped(ctx, cancel, &http.Server{Handler: http.NotFoundHandler()}, listener, documentService, database.Pool,
+			func(time.Time) {}, func() {}, func() {}, func() {}, nil, nil, httpDrainBeforeDocuments, shutdownProbes(0), lines, final)
+		served <- err
 	}()
 	cancel()
 	testwait.Until(t, "the stop's last step to close the access writer", func() (string, bool) {

@@ -81,10 +81,9 @@ func rulesStandIn(t *testing.T, routes map[string]rulesAnswer) (*httptest.Server
 	}
 }
 
-// appliedRead applies GitHub's read of CAPTURE-1's pull request 86 at head code on base, its
-// `mergeable` as given, through applyMergeability with the implement App's client of acme/widgets
-// at api, as every read of the daemon applies it, and answers the one fact the read applied as the
-// workflow's handler receives it, with the log the read wrote.
+// appliedRead applies GitHub's non-merged answer for CAPTURE-1's pull request 86 at head code on
+// base, its `mergeable` as given, through applyMergeabilityAnswer with the implement App's client
+// of acme/widgets at api, and answers the fact the workflow's handler receives and the read's log.
 func appliedRead(t *testing.T, pool *store.Pool, api, base string, mergeable bool, eventID string) (intake.PullRequestMergeability, string) {
 	t.Helper()
 	logs := &syncBuffer{}
@@ -95,7 +94,7 @@ func appliedRead(t *testing.T, pool *store.Pool, api, base string, mergeable boo
 	pull.Base.Ref, pull.Head.Ref, pull.Head.SHA = base, "legion/CAPTURE-1", "code"
 	github := githubrest.Client{Token: "outbox-token", API: githubrest.RepositoryAPI(api, ghrepo.MustParse("acme/widgets"))}
 	pr := record.PullRequest{State: record.PullRequestOpen, Issue: "CAPTURE-1", Repo: "acme/widgets", Number: 86, Base: base, HeadSHA: "code"}
-	if _, err := w.applyMergeability(context.Background(), github, pr, pull, time.Now().UTC(), eventID); err != nil {
+	if _, err := w.applyMergeabilityAnswer(context.Background(), github, pr, pull, time.Now().UTC(), eventID); err != nil {
 		t.Fatalf("apply the read: %v", err)
 	}
 	applied := facts.facts()
@@ -230,6 +229,8 @@ func TestAConflictSecondReadCarriesTheBaseRules(t *testing.T) {
 func secondReadRunner(w *workflowRuntime) *outbox {
 	return &outbox{pool: w.pool, records: record.NewStore(), handlers: w.handlers, dispatchProject: w.dispatchProject, log: w.log,
 		readPullRequest: w.readPullRequest, applyMergeability: w.applyMergeability, mergeStateWait: w.mergeStateWait,
+		followHead:             w.followHead,
+		readMergeabilityAnswer: w.readMergeabilityAnswer, applyMergeabilityAnswer: w.applyMergeabilityAnswer,
 		queueMergeStateFollow: w.queueMergeStateFollow, now: time.Now}
 }
 
@@ -283,6 +284,7 @@ type readRig struct {
 	runner     *outbox
 	logs       *syncBuffer
 	reads      atomic.Int32
+	requests   pathReads
 	refuseREST atomic.Bool
 }
 
@@ -298,7 +300,7 @@ func newReadRig(t *testing.T, seed func(*testing.T, *store.Pool), answer func(re
 	t.Helper()
 	rig := &readRig{pool: isolatedOutboxPool(t), logs: &syncBuffer{}}
 	seed(t, rig.pool)
-	api := githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
+	api := githubtest.Server(t, githubtest.Spec{Record: func(r *http.Request) { rig.requests.add(r.URL.Path) }, Handle: func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/repos/acme/widgets/pulls/86":
 			read := rig.reads.Add(1)
@@ -398,14 +400,19 @@ var (
 // same head a minute on (record.ConflictConfirm), and that row reads GitHub again. It reads once
 // when GitHub answers, and its answer decides: CONFLICTING again confirms the conflict, which R0
 // decides on with the base's rules that read carried, asking the implementer of an issue in
-// implementing to merge the base forward (captureInImplementing). GitHub's UNKNOWN is read again,
+// implementing to merge the base forward (captureInImplementing). There the decision reads the
+// head's checks, so the read's CONFLICTING REST answer takes the whole
+// answer, GitHub's GraphQL answer with the head's rollup (applyMergeability), which the rig counts
+// as a second read of GitHub. GitHub's UNKNOWN is read again,
 // the runtime's wait later, five attempts in all, and so is a read that failed; after the last, the
 // row releases the first read, so the next conflicting read starts the two reads again. A row whose
 // head the record has left, or whose first read a later read already released, reads nothing.
 func TestAConflictSecondReadRowReadsTheHeadAgain(t *testing.T) {
 	t.Parallel()
-	// The record keeps the times to the microsecond.
-	first := time.Now().UTC().Truncate(time.Microsecond)
+	// The record keeps the times to the microsecond. The first read stands minutes in the past, so
+	// the rows' clock stands before the real clock that times a whole answer (queryChunk), as it
+	// does where the daemon runs.
+	first := time.Now().UTC().Add(-3 * time.Minute).Truncate(time.Microsecond)
 
 	t.Run("a first read queues it a minute on, and it reads once", func(t *testing.T) {
 		rig := newReadRig(t, captureInImplementing, func(int32) pullAnswer { return conflictingPull })
@@ -419,8 +426,8 @@ func TestAConflictSecondReadRowReadsTheHeadAgain(t *testing.T) {
 		if ran := runSecondReads(t, rig.runner, first.Add(time.Minute)); ran != 1 {
 			t.Fatalf("%d second reads ran a minute after the first read, want one", ran)
 		}
-		if got := rig.reads.Load(); got != 1 {
-			t.Fatalf("GitHub was read %d times, want once: its first answer decided", got)
+		if got := rig.reads.Load(); got != 2 {
+			t.Fatalf("GitHub was read %d times, want twice: its first answer decided, with the whole answer that reads the head's checks", got)
 		}
 		if _, _, found := secondReadRow(t, rig.pool); found {
 			t.Fatalf("the second read's row is still queued, want it finished on GitHub's answer")
@@ -527,14 +534,17 @@ func TestAConflictSecondReadRowReadsTheHeadAgain(t *testing.T) {
 // row then reads nothing and leaves the newer first read standing: neither the read it would make
 // nor the release its last attempt applies is about that first read. The newer first read's own
 // row reads GitHub a minute after it, and GitHub's CONFLICTING then confirms the conflict, which
-// R0 decides on: the issue stands in implementing (captureInImplementing), so the implementer is
+// the daemon decides on: the issue stands in implementing (captureInImplementing), so the read
+// takes the whole answer, which reads the head's checks, and the implementer is
 // asked to merge the base forward.
 func TestAConflictSecondReadOfAReleasedFirstReadLeavesTheNewerFirstReadStanding(t *testing.T) {
 	t.Parallel()
 	// The reads are timed below the microsecond, as the daemon's clock times them: the row and the
 	// record keep a first read's time in jsonb, whole, so the newer first read's own row still
-	// finds the record holding its first read.
-	first := time.Now().UTC().Truncate(time.Microsecond).Add(789 * time.Nanosecond)
+	// finds the record holding its first read. They stand minutes in the past, so the rows' clock
+	// stands before the real clock that times the whole answer (queryChunk), as it does where the
+	// daemon runs.
+	first := time.Now().UTC().Add(-3 * time.Minute).Truncate(time.Microsecond).Add(789 * time.Nanosecond)
 	rig := newReadRig(t, captureInImplementing, func(read int32) pullAnswer {
 		if read == 1 {
 			return unknownPull
@@ -597,8 +607,8 @@ func TestAConflictSecondReadOfAReleasedFirstReadLeavesTheNewerFirstReadStanding(
 		t.Fatalf("the record holds merge forward %+v, want one asked of code in implementing for %s: lint is required and green nowhere",
 			asked, record.ConflictCheckNotGreen)
 	}
-	if got := rig.reads.Load(); got != 2 {
-		t.Fatalf("GitHub was read %d times, want the released first read's one attempt and the newer first read's second read", got)
+	if got := rig.reads.Load(); got != 3 {
+		t.Fatalf("GitHub was read %d times, want the released first read's one attempt and the newer first read's second read with its whole answer", got)
 	}
 }
 

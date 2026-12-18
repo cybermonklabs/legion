@@ -8,7 +8,7 @@ import { measured } from "./measure";
  *  The first sign-in of alice or bob since the last reset carries the cookie e2e/api.ts already
  *  holds for that login into the context (`reusableSessionCookie`), rather than asking the
  *  harness server for one: the reset re-created the `user_sessions` row that cookie names
- *  (e2e/seed.ts), so it authenticates again, and one cache serves both the row's API seeds and
+ *  (e2e/reset.ts), so it authenticates again, and one cache serves both the row's API seeds and
  *  its browser contexts, which therefore act as the same session. The row still starts clean: the
  *  cookie names a login and a generation the emptied database holds again, and no row, document
  *  or fake state of the row before reaches this one.

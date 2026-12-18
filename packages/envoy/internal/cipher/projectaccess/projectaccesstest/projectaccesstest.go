@@ -45,9 +45,9 @@ type Row struct {
 	Owner string
 	// Listed are the lowercase logins the project's access list names.
 	Listed []string
-	// Repositories are the "owner/name" repositories Dispatch maps to the project. No answer of
-	// this stand-in carries them, as no answer of Dispatch does; a test sets them to show the
-	// repository answer never answers this list.
+	// Repositories are "owner/name" repositories a test gives the project beside Resolved. No
+	// answer of this stand-in carries them, as no answer of Dispatch carries such a list; a test
+	// sets them to show the repository answer never answers this list.
 	Repositories []string
 	// Resolved are the "owner/name" repositories the project's issues resolve to, which the
 	// repository answer carries, sorted.
@@ -305,7 +305,7 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		if repositories {
 			// Dispatch's repository answer: the project and the list its issues resolve to,
-			// sorted byte-wise, [] for none. No answer carries the mapped list.
+			// sorted byte-wise, [] for none. No answer carries the list Repositories holds.
 			resolved := append([]string{}, row.Resolved...)
 			slices.Sort(resolved)
 			writeJSON(w, http.StatusOK, map[string]any{"project": key, "repositories": resolved})

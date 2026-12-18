@@ -1,11 +1,22 @@
 #!/usr/bin/env bash
 # answers-check.test.sh: proves answers-check.sh's behaviour without Dispatch. A fake `dispatch` on
 # PATH answers every handoff-read, doc-read and read call from fixture files this test writes, so no
-# call reaches a server; the keys and ids are made up (ACME-1). It covers one case each: a passing
-# table; a missing id; a doubled id; a row with no evidence; a row naming an absent spec block
-# (#b-r-nonesuch); a rejected row with no rejected_by; the default read of the table from the
-# implement handoff; a failed read (which exits 2); and a row with no entry (reported by its index).
-# Each case asserts the exit status and the line that names the fault.
+# call reaches a server; the keys and ids are made up (ACME-1, ACME-2). It answers a doc-read by
+# issue, artifact and version, and fails (exit 1) for a version it has no fixture for. ACME-1's
+# findings document is answered only at version 3 and its proposals document only at version 2
+# (the --findings-version 2 case alone adds a findings fixture at version 2), so the passing case
+# proves the script reads those versions.
+#
+# It covers one case each: a passing table; a missing id; a doubled id; a row with no evidence; a
+# row naming an absent spec block (#b-r-nonesuch@v3); a rejected row with no rejected_by; the
+# default read of the table from the implement handoff; a failed findings read (which exits 2 and
+# names --version 3); a failed spec read (which exits 2); a row with no entry (reported by its
+# index); a holder with no version; a spec holder at a version that exists but does not hold the
+# block (v2; the block is in v3); a spec holder at a version newer than the approved one (v4, the
+# approved is v3); an artifact holder (ACME-2's findings-md at v2) that passes inside a passing
+# table; the same entry at a version that does not hold it (v1); --findings-version 2, which reads
+# version 2's different ids; and --findings-version x, a usage error (exit 2). Each case asserts
+# the exit status and the line that names the fault.
 #
 # Run it with `bash loadtest/answers-check.test.sh` from packages/envoy.
 set -uo pipefail
@@ -30,8 +41,9 @@ pass() { printf 'PASS: %s\n' "$1"; }
 
 printf '#!%s\n' "$BASH" >"$bin/dispatch"
 cat >>"$bin/dispatch" <<'EOF'
-# The fake dispatch: answers each read from a file under $FIX, named for the call. It never
-# reaches a server and holds no credential.
+# The fake dispatch: answers each read from a file under $FIX, named for the call. A doc-read is
+# answered from $FIX/<issue>.<artifact>.v<version>.txt and fails (exit 1, naming the artifact and
+# version) when there is no such file. It never reaches a server and holds no credential.
 set -u
 sub=${1-}; shift || true
 issue= artifact= version= phase=
@@ -45,7 +57,7 @@ while [ $# -gt 0 ]; do
   esac
 done
 FAKE_FAIL=${FAKE_FAIL-}
-: "$issue" "$version" "$phase"
+: "$phase"
 case $sub in
   handoff-read)
     [ "$FAKE_FAIL" != handoff ] || { echo "fake dispatch: handoff-read forced failure" >&2; exit 1; }
@@ -55,16 +67,13 @@ case $sub in
     [ "$FAKE_FAIL" != spec-read ] || { echo "fake dispatch: spec read forced failure" >&2; exit 1; }
     cat "$FIX/spec-read.txt" ;;
   doc-read)
-    case $artifact in
-      findings-md)
-        [ "$FAKE_FAIL" != findings ] || { echo "fake dispatch: findings read forced failure" >&2; exit 1; }
-        cat "$FIX/findings.txt" ;;
-      proposals-md) cat "$FIX/proposals.txt" ;;
-      spec)
-        [ "$FAKE_FAIL" != spec-doc ] || { echo "fake dispatch: spec doc read forced failure" >&2; exit 1; }
-        cat "$FIX/spec.txt" ;;
-      *) echo "fake dispatch: no doc for artifact $artifact" >&2; exit 2 ;;
-    esac ;;
+    [ "$FAKE_FAIL" != "$artifact" ] || { echo "fake dispatch: $artifact read forced failure" >&2; exit 1; }
+    doc=$FIX/$issue.$artifact.v$version.txt
+    if [ -z "$version" ] || [ ! -f "$doc" ]; then
+      echo "fake dispatch: no $artifact of $issue at version ${version:-(none)}" >&2
+      exit 1
+    fi
+    cat "$doc" ;;
   *) echo "fake dispatch: no subcommand $sub" >&2; exit 2 ;;
 esac
 EOF
@@ -73,7 +82,8 @@ export PATH="$bin:$PATH"
 
 # ---- the fixtures (made-up keys and ids) ----------------------------------------------------
 
-cat >"$fix/findings.txt" <<'EOF'
+# ACME-1's findings at version 3 only; the --findings-version 2 case adds version 2 for its run.
+cat >"$fix/ACME-1.findings-md.v3.txt" <<'EOF'
 # Findings routed to this issue
 
 ### F-acme-01: the first finding
@@ -87,7 +97,8 @@ cat >"$fix/findings.txt" <<'EOF'
 Document token: sha256:deadbeef
 EOF
 
-cat >"$fix/proposals.txt" <<'EOF'
+# ACME-1's proposals at version 2 only.
+cat >"$fix/ACME-1.proposals-md.v2.txt" <<'EOF'
 # Proposals of this issue
 
 ### P-acme-01: the first proposal
@@ -97,6 +108,7 @@ cat >"$fix/proposals.txt" <<'EOF'
 Document token: sha256:feedface
 EOF
 
+# ACME-1's spec: approved at v3; v2 does not yet hold r-good; v4 holds it but nobody approved v4.
 cat >"$fix/spec-read.txt" <<'EOF'
 Issue ACME-1: a made-up issue
 
@@ -105,21 +117,70 @@ Artifacts:
 Approval: approved v3 by nobody@example.com, content sha256:0000
 EOF
 
-cat >"$fix/spec.txt" <<'EOF'
+cat >"$fix/ACME-1.spec.v2.txt" <<'EOF'
+# Spec
+
+::::requirement{#r-early}
+An earlier block; the good block comes in version 3.
+::::
+
+Document token: sha256:0ddba11
+EOF
+
+cat >"$fix/ACME-1.spec.v3.txt" <<'EOF'
 # Spec
 
 ::::requirement{#r-good}
 The spec holds this block.
 ::::
 
-Document token: sha256:0ddba11
+Document token: sha256:0ddba12
 Approval: approved v3 by nobody@example.com
 EOF
 
+cat >"$fix/ACME-1.spec.v4.txt" <<'EOF'
+# Spec
+
+::::requirement{#r-good}
+The spec holds this block.
+::::
+
+::::requirement{#r-later}
+A block added after the approval.
+::::
+
+Document token: sha256:0ddba13
+EOF
+
+# ACME-2, an issue outside the tree: its findings hold F-other-01 at v2, not at v1.
+cat >"$fix/ACME-2.findings-md.v1.txt" <<'EOF'
+# Findings of the other issue
+
+### F-other-02: a finding the other issue had first
+
+- **What is wrong:** something.
+
+Document token: sha256:cafef00d
+EOF
+
+cat >"$fix/ACME-2.findings-md.v2.txt" <<'EOF'
+# Findings of the other issue
+
+### F-other-01: the finding a row names
+
+- **What is wrong:** something.
+
+### F-other-02: a finding the other issue had first
+
+- **What is wrong:** something.
+
+Document token: sha256:cafef00e
+EOF
+
 # The passing rows: one per id, each with an answer, evidence, and (for F-acme-01) a holder the
-# fixtures hold. The handoff's body is `{"answers": <these rows>}`.
+# fixtures hold at the version it names. The handoff's body is `{"answers": <these rows>}`.
 pass_rows='[
-  {"entry":"F-acme-01","parent_answer":"fix","answer":"fix","evidence":"TestOne","holders":["dispatch://ACME-1/spec#b-r-good"],"rejected_by":null},
+  {"entry":"F-acme-01","parent_answer":"fix","answer":"fix","evidence":"TestOne","holders":["dispatch://ACME-1/spec#b-r-good@v3"],"rejected_by":null},
   {"entry":"F-acme-02","parent_answer":"fix","answer":"fix","evidence":"TestTwo","holders":[],"rejected_by":null},
   {"entry":"P-acme-01","parent_answer":"adopt","answer":"adopt","evidence":"c-series","holders":[],"rejected_by":null}
 ]'
@@ -141,13 +202,31 @@ jq -c '. + [.[0]]' <<<"$pass_rows" >"$fix/doubled.json"
 jq -c '[.[] | if .entry == "F-acme-02" then .evidence = "" else . end]' <<<"$pass_rows" >"$fix/noevidence.json"
 
 # A table whose F-acme-01 row names a spec block the spec does not hold.
-jq -c '[.[] | if .entry == "F-acme-01" then .holders = ["dispatch://ACME-1/spec#b-r-nonesuch"] else . end]' <<<"$pass_rows" >"$fix/badholder.json"
+jq -c '[.[] | if .entry == "F-acme-01" then .holders = ["dispatch://ACME-1/spec#b-r-nonesuch@v3"] else . end]' <<<"$pass_rows" >"$fix/badholder.json"
 
 # A table whose P-acme-01 row is rejected but carries no rejected_by.
 jq -c '[.[] | if .entry == "P-acme-01" then (.answer = "rejected" | .parent_answer = "reject" | .rejected_by = null) else . end]' <<<"$pass_rows" >"$fix/rejected.json"
 
 # A table with a fourth row that has no entry (entry null).
 jq -c '. + [{entry: null, parent_answer: "x", answer: "x", evidence: "x", holders: [], rejected_by: null}]' <<<"$pass_rows" >"$fix/noentry.json"
+
+# A table whose F-acme-01 holder names no version.
+jq -c '[.[] | if .entry == "F-acme-01" then .holders = ["dispatch://ACME-1/spec#b-r-good"] else . end]' <<<"$pass_rows" >"$fix/noversion.json"
+
+# A table whose F-acme-01 holder names spec v2, which exists but does not hold r-good.
+jq -c '[.[] | if .entry == "F-acme-01" then .holders = ["dispatch://ACME-1/spec#b-r-good@v2"] else . end]' <<<"$pass_rows" >"$fix/oldspec.json"
+
+# A table whose F-acme-01 holder names spec v4, which holds r-good but is newer than the approved v3.
+jq -c '[.[] | if .entry == "F-acme-01" then .holders = ["dispatch://ACME-1/spec#b-r-good@v4"] else . end]' <<<"$pass_rows" >"$fix/newspec.json"
+
+# A table whose F-acme-02 row names ACME-2's entry F-other-01 at v2, which holds it.
+jq -c '[.[] | if .entry == "F-acme-02" then .holders = ["dispatch://ACME-2/artifact/findings-md#F-other-01@v2"] else . end]' <<<"$pass_rows" >"$fix/artifact.json"
+
+# The same entry at v1, which does not hold it.
+jq -c '[.[] | if .entry == "F-acme-02" then .holders = ["dispatch://ACME-2/artifact/findings-md#F-other-01@v1"] else . end]' <<<"$pass_rows" >"$fix/oldartifact.json"
+
+# A table that matches ACME-1's findings at version 2 (F-acme-01, F-acme-03) and proposals at v2.
+jq -c '[.[] | if .entry == "F-acme-02" then .entry = "F-acme-03" else . end]' <<<"$pass_rows" >"$fix/findings-v2.json"
 
 export FIX=$fix
 
@@ -185,8 +264,8 @@ assert "the default table is read from the implement handoff" 0 "answers-check: 
   -- --issue ACME-1
 
 # A failed read exits 2 (the header's promise), not a quiet "0 ids, 0 wrong" nor a wrong row.
-export FAKE_FAIL=findings
-assert "a failed findings read exits 2, not a clean 0 ids" 2 "dispatch doc-read --issue ACME-1 --artifact findings-md --version 2 failed" \
+export FAKE_FAIL=findings-md
+assert "a failed findings read exits 2, not a clean 0 ids" 2 "dispatch doc-read --issue ACME-1 --artifact findings-md --version 3 failed" \
   -- --issue ACME-1 --table "$fix/pass.json"
 export FAKE_FAIL=spec-read
 assert "a failed spec read in a holder check exits 2, not a wrong row" 2 "dispatch read --issue ACME-1 --artifact spec failed" \
@@ -195,6 +274,39 @@ unset FAKE_FAIL
 # A row with no entry is reported by its index, not silently dropped.
 assert "a row with no entry is reported by its index" 1 "row 3: has no entry" \
   -- --issue ACME-1 --table "$fix/noentry.json"
+
+# Each holder names the version the row read, and that version must hold what it names.
+assert "a holder with no version is refused" 1 "holder dispatch://ACME-1/spec#b-r-good names no version" \
+  -- --issue ACME-1 --table "$fix/noversion.json"
+assert "a spec holder at a version without the block is refused" 1 "holder dispatch://ACME-1/spec#b-r-good@v2 names no block" \
+  -- --issue ACME-1 --table "$fix/oldspec.json"
+assert "a spec holder newer than the approved version is refused" 1 "names v4, newer than the approved v3" \
+  -- --issue ACME-1 --table "$fix/newspec.json"
+assert "an artifact holder at a version that holds the entry passes" 0 "answers-check: 3 ids, 0 wrong" \
+  -- --issue ACME-1 --table "$fix/artifact.json"
+assert "an artifact holder at a version without the entry is refused" 1 "holder dispatch://ACME-2/artifact/findings-md#F-other-01@v1 names no entry" \
+  -- --issue ACME-1 --table "$fix/oldartifact.json"
+
+# --findings-version reads that version: only version 2 holds F-acme-03. The fixture exists for
+# this case alone, so every other case proves the default read is version 3.
+cat >"$fix/ACME-1.findings-md.v2.txt" <<'EOF'
+# Findings routed to this issue
+
+### F-acme-01: the first finding
+
+- **What is wrong:** something.
+
+### F-acme-03: a finding version 3 dropped
+
+- **What is wrong:** something old.
+
+Document token: sha256:deadbeee
+EOF
+assert "--findings-version 2 reads version 2's ids" 0 "F-acme-03: ok" \
+  -- --issue ACME-1 --table "$fix/findings-v2.json" --findings-version 2
+rm -f -- "$fix/ACME-1.findings-md.v2.txt"
+assert "--findings-version x is a usage error" 2 "--findings-version must be a positive whole number" \
+  -- --issue ACME-1 --table "$fix/pass.json" --findings-version x
 
 if [ "$fails" -ne 0 ]; then
   printf '%s: %d case(s) failed\n' "answers-check.test" "$fails" >&2

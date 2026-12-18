@@ -10,8 +10,10 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
 // providerErrorTaskText is the work the cases below give the claim, so a prompt's own sentence is
@@ -97,6 +99,126 @@ func TestAProviderErrorTurnKeepsItsTaskAndSendsItAgainOnAGrowingLadder(t *testin
 	if state := h.state(); state != StateWorking {
 		t.Fatalf("the claim is %s after eight provider errors, want it still working its task", state)
 	}
+}
+
+// The Claude Code bridge numbers a prompt's result with its turn report's sequence
+// (StreamPromptResult.TurnSequence), and the daemon orders the result by it against the reports it
+// already holds. An errorless result, completed or aborted, whose turn ended before another turn's
+// refusal ends no run that refusal is part of, and an error result whose turn ended before another
+// turn's clean report adds nothing to the run when the daemon already holds that report, and counts
+// like any other when it arrives first, while its task is still kept on its own retry count. A
+// result numbered after the other report, or naming none as every Oh My Pi result does, ends or
+// counts the run.
+func TestAPromptResultIsOrderedByItsTurnReport(t *testing.T) {
+	const completed = shimwire.PromptStatusCompleted
+	for _, tc := range []struct {
+		name          string
+		status        string
+		reportRefused bool
+		turnSequence  uint64
+		resultFirst   bool
+		wantRun       int
+	}{
+		{"clean before a later refusal, the refusal first", completed, true, 1, false, 1},
+		{"clean before a later refusal, the result first", completed, true, 1, true, 1},
+		{"aborted before a later refusal, the refusal first", "aborted", true, 1, false, 1},
+		{"clean after the refusal", completed, true, 3, false, 0},
+		{"clean naming no report", completed, true, 0, false, 0},
+		{"error after the clean report", "error", false, 3, false, 1},
+		{"error naming no report", "error", false, 0, false, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := workingClaim(t)
+			result := StreamPromptResult{Claim: h.token, AgentInvoked: true, DeliveryID: h.pending().ID, Status: tc.status,
+				TurnSequence: tc.turnSequence}
+			if tc.status == "error" {
+				result.Error, result.HTTPStatus = "overloaded_error", 529
+			}
+			answer := func() {
+				h.mustQuiet(StreamTurnEnd{Claim: h.token})
+				h.must(result)
+			}
+			status := 0
+			if tc.reportRefused {
+				status = 529
+			}
+			if tc.resultFirst {
+				answer()
+				h.pluginTurn(2, tc.reportRefused, status)
+			} else {
+				h.pluginTurn(2, tc.reportRefused, status)
+				answer()
+			}
+			if live, stored := h.claim().ProviderErrorRun, h.store.load(h.token).ProviderErrorRun; live != tc.wantRun || stored != tc.wantRun {
+				t.Fatalf("provider-error run live=%d stored=%d, want %d", live, stored, tc.wantRun)
+			}
+			if tc.status == "error" {
+				if p := h.claim().Pending; p == nil || p.ProviderErrorRetries != 1 {
+					t.Fatalf("the failed prompt's task is %+v, want it kept with one send counted", p)
+				}
+			} else if p := h.claim().Pending; p != nil {
+				t.Fatalf("the prompt's task is %+v, want it retired", p)
+			}
+		})
+	}
+}
+
+// An error result numbered before another turn's clean report counts in no run when the daemon
+// already holds that clean report, and counts like any other when it arrives first. Either way its
+// task keeps its own effect: one that can clear is recorded, kept with one send counted and sent
+// again on the ladder, and one that cannot fails the claim.
+func TestAnErrorResultBeforeACleanReportKeepsItsTasksOwnEffect(t *testing.T) {
+	const keptLine = "supervise: the turn this task's prompt ran ended in a provider error; the task is kept and sent again"
+	for _, resultFirst := range []bool{false, true} {
+		name := map[bool]string{false: "clean report first", true: "error result first"}[resultFirst]
+		t.Run(name, func(t *testing.T) {
+			h := workingClaim(t)
+			numbered := StreamPromptResult{Error: "overloaded_error", HTTPStatus: 529, Status: "error", TurnSequence: 1}
+			if resultFirst {
+				h.errorTurn(numbered)
+				h.pluginTurn(2, false, 0)
+			} else {
+				h.pluginTurn(2, false, 0)
+				h.errorTurn(numbered)
+			}
+			if live, stored := h.claim().ProviderErrorRun, h.store.load(h.token).ProviderErrorRun; live != 0 || stored != 0 {
+				t.Fatalf("provider-error run live=%d stored=%d, want 0", live, stored)
+			}
+			if p := h.pending(); p.ProviderErrorRetries != 1 {
+				t.Fatalf("the task is %+v, want it kept with one send counted", p)
+			}
+			lines := h.records.of(keptLine)
+			if len(lines) != 1 {
+				t.Fatalf("%d records of %q, want 1", len(lines), keptLine)
+			}
+			if status, ok := lines[0].attr("httpStatus"); !ok || status.Int64() != 529 {
+				t.Fatalf("the recorded error's status is %v (%v), want 529", status, ok)
+			}
+			// The error counts only when it reaches the daemon before the clean report.
+			wantRun := map[bool]int64{false: 0, true: 1}[resultFirst]
+			if run, ok := lines[0].attr("providerErrorRun"); !ok || run.Int64() != wantRun {
+				t.Fatalf("the error was recorded at provider-error run %v (%v), want %d", run, ok, wantRun)
+			}
+			if message := h.climbs(1, promptRetryFirst); !strings.HasSuffix(message, providerErrorTaskText) {
+				t.Fatalf("after %s the claim sent %q, want the task again", promptRetryFirst, message)
+			}
+			if state := h.state(); state != StateWorking {
+				t.Fatalf("the claim is %s, want working", state)
+			}
+		})
+	}
+	t.Run("cannot clear", func(t *testing.T) {
+		h := workingClaim(t)
+		h.pluginTurn(2, false, 0)
+		h.errorTurn(StreamPromptResult{Error: "invalid_request_error", HTTPStatus: 400, Status: "error", TurnSequence: 1})
+		h.wantState(StateFailed)
+		if live := h.claim().ProviderErrorRun; live != 0 {
+			t.Fatalf("provider-error run %d, want 0: the error is numbered before the clean report", live)
+		}
+		if failure := h.claim().Failure; !strings.Contains(failure, "HTTP 400") {
+			t.Fatalf("the claim's failure is %q, want it to name HTTP 400", failure)
+		}
+	})
 }
 
 // promptRetryDelay is read by nothing else, and the step it is asked for comes from a persisted
@@ -239,12 +361,14 @@ func TestARefusalThenAMalformedRequestHoldsTheIssue(t *testing.T) {
 	h.wantPrompts(2)
 }
 
-// OpenAI's cyber-policy refusal holds the issue whatever status it came with, under a cause word
-// of its own, and nothing is sent again, however long the claim waits. Each re-send would be a
-// prompt from outside the session, which ends Oh My Pi's own hold, and would send the refused
-// content to OpenAI again. A gateway relays such a refusal as a 503, which on its status alone
-// would climb the ladder, and a request Oh My Pi held after one carries no status at all.
-func TestACyberPolicyRefusalHoldsTheIssueWhateverItsStatus(t *testing.T) {
+// OpenAI's cyber-policy refusal keeps the task and sends it again on the ladder whatever status it
+// came with, as every refusal the plugin falls back from does: the plugin has moved the session to
+// the next model of its chain, so the next send goes to another model. A gateway relays such a
+// refusal as a 503 or a 400, which on its status alone would climb the ladder or fail the claim,
+// and a request Oh My Pi held after one carries no status at all. The task goes again behind a
+// sentence that names the refusal. A daemon before this one failed the claim here instead and
+// sent nothing again.
+func TestACyberPolicyRefusalIsSentAgainOnTheLadderWhateverItsStatus(t *testing.T) {
 	for _, status := range []int{0, 400, 503} {
 		t.Run(fmt.Sprintf("HTTP %d", status), func(t *testing.T) {
 			h := workingClaim(t)
@@ -252,13 +376,15 @@ func TestACyberPolicyRefusalHoldsTheIssueWhateverItsStatus(t *testing.T) {
 			h.errorTurn(StreamPromptResult{Error: "503 cyber_policy: synthetic refusal text", HTTPStatus: status,
 				Provider: "openai", Model: "gpt-5.5", Code: codeCyberPolicy})
 
-			h.wantHeldForCyberPolicy()
-			if h.claim().Pending == nil {
-				t.Error("the failed claim holds no task; the work is still owed and the architect decides it")
+			h.wantNoFailure()
+			if p := h.pending(); p.ProviderErrorRetries != 1 {
+				t.Fatalf("pending %+v, want the task kept and counted one send", p)
 			}
-			// Past the ladder's top step twice over: the task itself is the one prompt.
-			h.advance(2 * promptRetryMax)
-			h.wantPrompts(1)
+			message := h.climbs(1, 30*time.Second)
+			if !strings.Contains(message, "cyber_policy") || !strings.HasSuffix(message, providerErrorTaskText) ||
+				strings.Contains(message, "synthetic refusal text") {
+				t.Fatalf("the task went again as %q, want it behind a sentence naming cyber_policy and none of the provider's own words", message)
+			}
 		})
 	}
 }
@@ -276,7 +402,7 @@ func TestACostCapClimbsTheLadderAndIsNamed(t *testing.T) {
 
 	sent := 1
 	for turn := range providerErrorRunTold {
-		h.errorTurn(StreamPromptResult{Error: refusal, Code: codeCostCap})
+		h.errorTurn(StreamPromptResult{Error: refusal, Code: fault.CostCap})
 		message := h.climbs(sent, promptRetryDelay(turn+1))
 		sent++
 		if !strings.Contains(message, "the session's cost cap") {
@@ -288,6 +414,82 @@ func TestACostCapClimbsTheLadderAndIsNamed(t *testing.T) {
 	}
 	if len(reasons) != 1 || !strings.Contains(reasons[0], "cost_cap") {
 		t.Fatalf("the controller was told %q, want one notice naming cost_cap", reasons)
+	}
+}
+
+// A route stop as the wire carries it: the result of the daemon's prompt whose run Oh My Pi ended
+// because no model the session may use can serve the turn (`code: "no_route"`, retryable false, no
+// status, its route stop's own text), and pi-legion's report of the same run, which wrote no reply
+// and sent no request: refused, in the plugin's own words, since the pinned Oh My Pi gives an
+// extension no route stop (packages/pi-legion/src/turn-outcome.ts).
+const (
+	noRouteCode = "no_route"
+	noRouteStop = "No model this turn can use may serve it: anthropic/claude-opus-5-5 and the models of its chain " +
+		"are passed over by the turn (spent usage, a usage reserve the policy keeps, a model the turn holds back), " +
+		"and none is cooling, so the turn ends without a request."
+	noRouteReport = "Oh My Pi ended this run with no reply and sent no provider request for it"
+)
+
+// A turn that no model the session may use can serve is named by its class, as the cost cap is,
+// so the sentence the task goes behind and the controller's notice say that no model may serve the
+// session, and none of the stop's own text. It fails nothing: a usage limit or reserve that held
+// the models back clears with time, so the task climbs the ladder.
+func TestANoRouteStopIsNamedByItsClassAndFailsNothing(t *testing.T) {
+	const want = "no model this session may use can serve its turn (no_route)"
+	if class := classifyProviderError(0, noRouteCode); class.cause != want || class.fails != "" {
+		t.Fatalf("classifyProviderError(0, %q) = %+v, want cause %q and no failure", noRouteCode, class, want)
+	}
+
+	h := workingClaim(t)
+	h.errorTurn(StreamPromptResult{Error: noRouteStop, Code: noRouteCode})
+
+	h.wantNoFailure()
+	if p := h.pending(); p.ProviderErrorRetries != 1 {
+		t.Fatalf("pending %+v, want the task kept and counted one send", p)
+	}
+	message := h.climbs(1, 30*time.Second)
+	if !strings.Contains(message, want) || !strings.HasSuffix(message, providerErrorTaskText) ||
+		strings.Contains(message, "passed over by the turn") {
+		t.Fatalf("the task went again as %q, want it behind a sentence naming %q and none of the stop's own words", message, want)
+	}
+}
+
+// Six turns in a row that no model may serve, each with pi-legion's refused report of the same
+// run, which reaches the daemon before the prompt's result or after it: each turn counts once in
+// the run of provider errors, since its prompt's result judges it and its report, marked prompted,
+// is judged by nothing. So the run reaches six at the sixth turn, not the third, and is handed on
+// once, naming the class. pi-legion reported such a run clean before, and that report ended the
+// run, so the notice never came while the task went again on the ladder.
+func TestSixNoRouteTurnsWithThePluginsRefusedReportsAreToldOnceAtTheSixth(t *testing.T) {
+	var reasons []string
+	h := workingClaim(t, func(d *Deps) {
+		d.ProviderErrorRunReached = func(_ Claim, reason string) { reasons = append(reasons, reason) }
+	})
+
+	for turn := 1; turn <= providerErrorRunTold; turn++ {
+		result := StreamPromptResult{Error: noRouteStop, Code: noRouteCode}
+		if turn%2 == 1 {
+			h.report(uint64(turn), true, noRouteReport)
+			h.errorTurn(result)
+		} else {
+			h.errorTurn(result)
+			h.report(uint64(turn), true, noRouteReport)
+		}
+		if got := h.claim().ProviderErrorRun; got != turn {
+			t.Fatalf("after turn %d the run of provider errors is %d, want %d: one turn counts once", turn, got, turn)
+		}
+		if want := turn / providerErrorRunTold; len(reasons) != want {
+			t.Fatalf("after turn %d the run was handed on %d times, want %d", turn, len(reasons), want)
+		}
+		h.climbs(turn, promptRetryDelay(turn))
+	}
+
+	h.wantNoFailure()
+	if state := h.state(); state != StateWorking {
+		t.Fatalf("the claim is %s after %d no_route turns, want it working the task it was sent again", state, providerErrorRunTold)
+	}
+	if !strings.Contains(reasons[0], "no model this session may use can serve its turn (no_route)") {
+		t.Fatalf("the controller was told %q, want the notice to name the no_route class", reasons[0])
 	}
 }
 

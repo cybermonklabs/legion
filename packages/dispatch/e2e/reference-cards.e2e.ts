@@ -1,5 +1,15 @@
-import { baseUrl, createAsk, createComment, createMessage, getAsk } from "./api";
+/** @stack real opens the spec's live editor and its margin thread */
+import {
+  baseUrl,
+  createAsk,
+  createComment,
+  createIssue,
+  createMessage,
+  createProject,
+  getAsk,
+} from "./api";
 import { openSpec } from "./editor";
+import { seedFakeGithub } from "./fake-github-helpers";
 import {
   ANCHOR,
   conversationTurn,
@@ -346,6 +356,52 @@ test("a reply that is only a GitHub pull request shows its card, and one that is
       await expect(person.getByRole("link", { name: PERSON_LOGIN })).toHaveCount(0);
       await expect(person.getByRole("region", { name: "References" })).toHaveCount(0);
     });
+  } finally {
+    await context.close();
+  }
+});
+
+/** Pull request 7 of o/r, written with the slash a copied address often ends in. The fake GitHub
+ *  holds it under a title and a body no other row seeds, so a card that reads as them read
+ *  GitHub's answer for that pull request: the card asks GitHub's issues read,
+ *  `/repos/o/r/issues/7`, which answers for a pull request too and which the fake answers only
+ *  for a pull request it was seeded with. */
+const SLASHED_PULL_REQUEST = "https://github.com/o/r/pull/7/";
+const SLASHED_PULL_TITLE = "Read the address past its last slash";
+const SLASHED_PULL_BODY = "The card reads the pull request through the issues read.";
+
+// SLOW(>=2s): A load of the Conversation, and the card's GitHub read through Dispatch's proxy.
+test("a Conversation message that is only a GitHub pull request's address ending in a slash shows that pull request's card, as GitHub answers it", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "Slashed pull request" });
+  await seedFakeGithub({
+    "o/r": {
+      contents: "read",
+      installation_id: 707,
+      pulls: {
+        "7": {
+          body: SLASHED_PULL_BODY,
+          head_sha: "7".repeat(40),
+          state: "open",
+          title: SLASHED_PULL_TITLE,
+        },
+      },
+    },
+  });
+  const message = await createMessage(issue.key, { body: SLASHED_PULL_REQUEST }, referenceAgent);
+
+  const context = await asUser(browser, "alice");
+  try {
+    const page = await context.newPage();
+    await page.goto(`/issues/${issue.key}/conversation`);
+    const turn = conversationTurn(page, "message", message.id);
+    // One card, linked to the address as the message wrote it, slash and all, and reading as
+    // the seeded pull request's title over its body.
+    await expectCards(turn, [{ href: SLASHED_PULL_REQUEST, title: SLASHED_PULL_TITLE }]);
+    const card = turn.getByRole("region", { name: "References" }).getByRole("link");
+    await expect(card).toContainText(SLASHED_PULL_BODY);
   } finally {
     await context.close();
   }

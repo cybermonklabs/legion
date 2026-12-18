@@ -28,11 +28,16 @@ export function patchAnswer(issue: IssueDetails, input: UpdateIssueInput): Issue
     advances_revision: _advancesRevision,
     status,
     title,
+    blocked_by,
+    needs,
     ...update
   } = input;
+  const nextDeps = needs ?? blocked_by ?? issue.blocked_by;
   return narrowIssue({
     ...issue,
     ...update,
+    blocked_by: nextDeps,
+    needs: nextDeps,
     status: status ?? issue.status,
     title: title ?? issue.title,
   });

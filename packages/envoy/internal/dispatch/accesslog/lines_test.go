@@ -442,7 +442,7 @@ func TestTheLineKeepsItsCompletionTime(t *testing.T) {
 	before := time.Now()
 	HandlerOn("/r", http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
 		requests.Advance(30 * time.Millisecond)
-	}), requests).ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/r", nil))
+	}), requests, nil).ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/r", nil))
 	after := time.Now()
 	rig.output.held(t)
 	testwait.Span(t, 200*time.Millisecond, "the line's time is stamped when the request ends, so no state a wait reads tells that from a stamp made at the write: only a write later than the request does")

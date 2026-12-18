@@ -247,6 +247,49 @@ func (s *Server) DropName(name string) {
 	s.dropAccess(name)
 }
 
+// boundResult belongs to one forwarded call. The transport records the service's status
+// before a conditional response can replace it. The body reader finishes the cache result
+// before serveBound writes the call's line.
+type boundResult struct {
+	upstreamStatus int
+	cache          string
+}
+
+type boundStatusTransport struct {
+	base   http.RoundTripper
+	result *boundResult
+}
+
+func (t *boundStatusTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	answer, err := t.base.RoundTrip(r)
+	if answer != nil {
+		t.result.upstreamStatus = answer.StatusCode
+	}
+	return answer, err
+}
+
+// connectionHeaders belong to one connection, not to the forwarded representation.
+// ReverseProxy removes them from requests and responses before forwarding.
+var connectionHeaders = []string{
+	"Connection", "Keep-Alive", "Proxy-Authenticate", "Proxy-Authorization", "Proxy-Connection",
+	"Te", "Trailer", "Transfer-Encoding", "Upgrade",
+}
+
+// removeConnectionHeaders removes the fixed connection fields and each field
+// nominated by Connection.
+func removeConnectionHeaders(header http.Header) {
+	for _, value := range header.Values("Connection") {
+		for name := range strings.SplitSeq(value, ",") {
+			if name = strings.TrimSpace(name); name != "" {
+				header.Del(name)
+			}
+		}
+	}
+	for _, name := range connectionHeaders {
+		header.Del(name)
+	}
+}
+
 // serveBound answers one request on a connection the proxy decrypted: the whole of what the
 // airlock does to a request, in the order the refusals have to run in. The grant is read again
 // for each of them, so that what a connection may carry is what the grant holds now and not
@@ -477,13 +520,30 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if holdsPlaceholder && secret.GitHubValue == githubname.ValueApp &&
-		(request.ConnectHost != s.gitHubAPIHost ||
-			(request.Method != http.MethodGet && request.Method != http.MethodHead) ||
-			!proxyrules.PathUnder("/app", request)) {
-		s.refuse(w, r, info.callFor(chosen), http.StatusForbidden, codeAppTokenRefused,
-			"the App's JSON Web Token goes into GET and HEAD under /app on "+s.gitHubAPIHost+" alone")
-		return
+	if holdsPlaceholder && secret.GitHubValue == githubname.ValueApp {
+		allowed := request.ConnectHost == s.gitHubAPIHost
+		var reason string
+		switch secret.GitHubOperations {
+		case "":
+			allowed = allowed &&
+				(request.Method == http.MethodGet || request.Method == http.MethodHead) &&
+				proxyrules.PathUnder("/app", request)
+			if !allowed {
+				reason = "the App's JSON Web Token goes into GET and HEAD under /app on " + s.gitHubAPIHost + " alone"
+			}
+		case githubname.OperationsWebhookDeliveries:
+			allowed = allowed && webhookDeliveryAllowed(r, request)
+			if !allowed {
+				reason = "the App's JSON Web Token with operations " + githubname.OperationsWebhookDeliveries + " goes only into GET /app/hook/deliveries with per_page, cursor and status query keys, or bodyless POST /app/hook/deliveries/<decimal-id>/attempts with no query on " + s.gitHubAPIHost
+			}
+		default:
+			allowed = false
+			reason = "the App's JSON Web Token has unsupported operations " + secret.GitHubOperations
+		}
+		if !allowed {
+			s.refuse(w, r, info.callFor(chosen), http.StatusForbidden, codeAppTokenRefused, reason)
+			return
+		}
 	}
 	if secret.Limited && way != proxyrules.WaySwap {
 		// A Limited name is spent only on a Slack post, which is a header swap. A binding of
@@ -673,6 +733,12 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 		// the transport above.
 		transport = &mintedTransport{key: s.dpopKey, origin: "https://" + info.host, base: transport}
 	}
+	result := &boundResult{}
+	transport = &boundStatusTransport{base: transport, result: result}
+	if info.host == s.gitHubAPIHost && r.Method == http.MethodGet {
+		result.cache = "none"
+		transport = &githubConditionalTransport{base: transport, cache: &s.githubCache, clock: s.clock, result: result, credential: value}
+	}
 	proxy := &httputil.ReverseProxy{
 		Transport: transport,
 		// httputil's own lines - a body copy that failed, which quotes what the service sent -
@@ -718,12 +784,9 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 		},
-		// The one thing read of an answer is whether it has a body at all (statusWriter.whole).
-		// It is streamed back as it came otherwise: nothing of it is read, buffered or
-		// decompressed, because this design changes no answer from an API service - what it
-		// guards is what leaves, not what comes back. The one change is the two headers that
-		// say the answer is the service's and not the proxy's own (ownAnswer): the service's own
-		// Cipher-Proxy-Code goes, so a service cannot pass for the proxy.
+		// Answers stream to the command. The GitHub transport alone retains a bounded
+		// candidate while it streams, or replaces our 304 with the validated cached body.
+		// These headers distinguish the service's answer from the proxy's own refusal.
 		ModifyResponse: func(answer *http.Response) error {
 			if !toCommand.start() {
 				// The watcher ended the call between the service's answer and here, so
@@ -761,7 +824,60 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 	if refusedByCut {
 		return
 	}
-	s.log.Info(callMessage, s.callFields(id, info.callFor(chosen), r, served.status, "")...)
+	fields := s.callFields(id, info.callFor(chosen), r, served.status, "")
+	if result.upstreamStatus != 0 {
+		fields = append(fields, "upstream_status", result.upstreamStatus)
+	}
+	if result.cache != "" {
+		fields = append(fields, "cache", result.cache)
+	}
+	s.log.Info(callMessage, fields...)
+}
+
+// webhookDeliveryAllowed checks the webhook operations selected in place of the default App scope.
+// POST bodies are refused by their actual HTTP framing, including unknown-length chunked bodies.
+// No body is read or buffered.
+func webhookDeliveryAllowed(r *http.Request, request *proxyrules.Request) bool {
+	const deliveries = "/app/hook/deliveries"
+	if !proxyrules.PathUnder(deliveries, request) {
+		return false
+	}
+	switch request.Method {
+	case http.MethodGet:
+		if request.Path != deliveries {
+			return false
+		}
+		query, err := url.ParseQuery(request.Query)
+		if err != nil {
+			return false
+		}
+		for key := range query {
+			if key != "per_page" && key != "cursor" && key != "status" {
+				return false
+			}
+		}
+		return true
+	case http.MethodPost:
+		if request.Query != "" || r.URL.ForceQuery || r.ContentLength != 0 || len(r.TransferEncoding) != 0 {
+			return false
+		}
+		id, found := strings.CutPrefix(request.Path, deliveries+"/")
+		if !found {
+			return false
+		}
+		id, found = strings.CutSuffix(id, "/attempts")
+		if !found || id == "" {
+			return false
+		}
+		for i := range len(id) {
+			if id[i] < '0' || id[i] > '9' {
+				return false
+			}
+		}
+		return true
+	default:
+		return false
+	}
 }
 
 // commandSide is the command's side of one carried call, which the call's watcher ends as well

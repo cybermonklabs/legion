@@ -1,7 +1,5 @@
 package api
 
-//ci:reads packages/contracts/fixtures/hash-gate/** hashGateApproval reads the GET bodies through dispatch's own client
-
 import (
 	"context"
 	"encoding/json"

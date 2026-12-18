@@ -1,16 +1,18 @@
-/** The search palette as the page draws one fixed answer: the control that opens it and the
+/** @stack stub
+ *  The search palette as the page draws one fixed answer: the control that opens it and the
  *  focus it hands back, the touch targets and the width a phone gives its rows, the lines it
  *  writes when it has nothing to list, and the group each owner row names.
  *
  *  Each reads what the browser does, so each runs against a recording rather than against a
- *  harness (packages/dispatch/README.md, "The stubbed layer"). The rows whose claim is what the
- *  index found - the grouped hits, their marks, an ask hit's answer, and the two routes a hit
- *  opens - stayed in `search.e2e.ts`, with the keyboard-hints row, which is read in the desktop
- *  and the phone configurations at once.
+ *  harness (packages/dispatch/e2e/stub/README.md, "The stubbed layer"). The rows whose claim is
+ *  what the index found - the grouped hits, their marks, an ask hit's answer, and the two routes
+ *  a hit opens - stayed in `search.e2e.ts`, with the keyboard-hints row, which is read in the
+ *  desktop and the phone configurations at once.
  */
 import { expect } from "@playwright/test";
 
 import { answerAsk, createAsk, createIssue, createProject } from "./api";
+import { modKey } from "./keyboard-palette";
 import { openSearchFromRail, searchSession, searchTerm, seedSearchFixture } from "./search";
 import { stubbed } from "./stub/stub-test";
 
@@ -138,7 +140,7 @@ groupTest("each palette group is named by its owner row @pr", async ({ page, sce
   await page.goto("/");
   await expect(page.getByRole("button", { name: /^search/i })).toBeVisible();
   await page.locator("body").focus();
-  await page.keyboard.press("Control+k");
+  await page.keyboard.press(`${await modKey(page)}+k`);
   await page.getByRole("combobox", { name: "Search" }).fill("conversation");
   const group = page.getByRole("group", { name: new RegExp(`^${scene.issue}: `) });
   await expect(group).toBeVisible();

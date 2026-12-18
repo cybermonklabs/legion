@@ -1,0 +1,34 @@
+load("//bazel/go:defs.bzl", "go_test")
+
+# TestRegistryMoves reads the checkout's git history (each registry directory the head adds over
+# its base), so it runs outside the sandbox, in the directory its test file's link resolves to
+# (TestMain). A move's map is a file of this package, so a change to one reaches the target through
+# its all_files. A CI run names the mode and the range it checks: REGISTRY_MODE and
+# REGISTRY_HEAD_SHA, which bazel-shards passes to every Bazel run from the plan, and
+# REGISTRY_BASE_SHA, which text-checks' step before the Bazel run sets to the commit the run's tree
+# lands onto and fetches. The values name the mode and the two commits the test reads, so they
+# repeat exactly when the range does. The history between the two commits is no declared input, so
+# the target stays outside the sandbox and the cache. CI_COMPARISON_KIND=none, the no-base
+# fact, skips the check of the maps against a base (registry_test.go says why).
+go_test(
+    name = "registry_test",
+    srcs = [
+        "registry_test.go",
+        "report_test.go",
+    ],
+    env_inherit = [
+        "CI_COMPARISON_KIND",
+        "REGISTRY_BASE_SHA",
+        "REGISTRY_HEAD_SHA",
+        "REGISTRY_MODE",
+    ],  # keep
+    tags = ["no-sandbox"],  # keep
+    deps = [
+        "//tools/internal/testcheckout",
+        "//tools/moves/internal/check",
+        "//tools/moves/internal/gitx",
+        "//tools/moves/internal/manifest",
+        "//tools/moves/internal/refuse",
+        "//tools/moves/internal/testrepo",
+    ],
+)

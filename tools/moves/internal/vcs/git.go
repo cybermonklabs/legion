@@ -28,7 +28,7 @@ func (g *gitCheckout) git(ctx context.Context, args ...string) (string, error) {
 	return run(ctx, g.root, "git", append([]string{"-C", g.root}, args...)...)
 }
 
-func (g *gitCheckout) quotedRoot() string { return shellQuoted(g.root) }
+func (g *gitCheckout) quotedRoot() string { return ShellQuoted(g.root) }
 
 // undo is how to return the tree after a failure once the carry began writing: it began from a
 // tree with no change at all (Refuse), so a hard reset drops only what it wrote, the merge state
@@ -105,19 +105,19 @@ func (g *gitCheckout) Refuse(ctx context.Context) error {
 			Kind:    "dirty-tree",
 			Subject: g.root,
 			Reason:  "the tree holds changes, and the carry starts from a tree nobody has touched:\n" + summary,
-			Next:    fmt.Sprintf("commit them, or stash them with `git -C %s stash -u`, then run legion-carry again", g.quotedRoot()),
+			Next:    fmt.Sprintf("commit them, or stash them with `git -C %s stash -u`, then %s", g.quotedRoot(), refuse.Retry(ctx)),
 		}
 	}
 	return nil
 }
 
 func (g *gitCheckout) inProgress(ctx context.Context) error {
-	root := g.quotedRoot()
+	root, retry := g.quotedRoot(), refuse.Retry(ctx)
 	rebasing := &refuse.Refusal{
 		Kind:    "rebase-in-progress",
 		Subject: g.root,
 		Reason:  "a rebase is in progress, and a rebase's index stages hold the target where a merge's hold the branch, so a carry now would take the target's side for the branch's",
-		Next:    fmt.Sprintf("`git -C %s rebase --abort`, then run legion-carry again", root),
+		Next:    fmt.Sprintf("`git -C %s rebase --abort`, then %s", root, retry),
 	}
 	for _, state := range []string{"rebase-merge", "rebase-apply"} {
 		p, err := g.gitPath(ctx, state)
@@ -131,11 +131,11 @@ func (g *gitCheckout) inProgress(ctx context.Context) error {
 	for _, op := range []struct{ ref, kind, reason, next string }{
 		{"REBASE_HEAD", rebasing.Kind, rebasing.Reason, rebasing.Next},
 		{"MERGE_HEAD", "merge-in-progress", "a merge is in progress, and the carry makes the merge itself",
-			fmt.Sprintf("`git -C %s merge --abort` (a resolution already made in that merge is lost), then run legion-carry again", root)},
+			fmt.Sprintf("`git -C %s merge --abort` (a resolution already made in that merge is lost), then %s", root, retry)},
 		{"CHERRY_PICK_HEAD", "cherry-pick-in-progress", "a cherry-pick is in progress, and the carry starts from a tree nobody has touched",
-			fmt.Sprintf("finish it with `git -C %s cherry-pick --continue` or end it with `git -C %s cherry-pick --abort`, then run legion-carry again", root, root)},
+			fmt.Sprintf("finish it with `git -C %s cherry-pick --continue` or end it with `git -C %s cherry-pick --abort`, then %s", root, root, retry)},
 		{"REVERT_HEAD", "revert-in-progress", "a revert is in progress, and the carry starts from a tree nobody has touched",
-			fmt.Sprintf("finish it with `git -C %s revert --continue` or end it with `git -C %s revert --abort`, then run legion-carry again", root, root)},
+			fmt.Sprintf("finish it with `git -C %s revert --continue` or end it with `git -C %s revert --abort`, then %s", root, root, retry)},
 	} {
 		in, err := g.repo.Exists(ctx, op.ref)
 		if err != nil {
@@ -159,9 +159,9 @@ func (g *gitCheckout) Heads(ctx context.Context, target string) (string, string,
 	}
 	upstream, err := g.repo.Commit(ctx, target)
 	if err != nil {
-		next := "name a branch, tag or commit this checkout holds, and run legion-carry again"
+		next := "name a branch, tag or commit this checkout holds, and " + refuse.Retry(ctx)
 		if strings.HasPrefix(target, "origin/") {
-			next = fmt.Sprintf("`git -C %s fetch origin`, then run legion-carry again", g.quotedRoot())
+			next = fmt.Sprintf("`git -C %s fetch origin`, then %s", g.quotedRoot(), refuse.Retry(ctx))
 		}
 		return "", "", &refuse.Refusal{Kind: "unknown-target", Subject: target, Reason: "it names no commit this checkout holds", Next: next}
 	}
@@ -188,14 +188,25 @@ func (g *gitCheckout) sameHead(ctx context.Context, head string) error {
 }
 
 // mergeState records m's merge for git commit to finish: MERGE_HEAD, so the commit's parents are
-// HEAD then m.Upstream, and MERGE_MSG, its message. MERGE_HEAD is written as the file git merge
-// writes: git 2.45 and later refuse `git update-ref MERGE_HEAD` ("refusing to update pseudoref").
+// HEAD then m.Upstream; MERGE_MODE holding no-ff, as `git merge --no-ff` writes it, so git commit
+// keeps both parents where HEAD is an ancestor of m.Upstream (without it, git commit drops HEAD
+// and makes a commit whose one parent is m.Upstream); and MERGE_MSG, its message. MERGE_HEAD is
+// written as the file git merge writes: git 2.45 and later refuse `git update-ref MERGE_HEAD`
+// ("refusing to update pseudoref"). git commit, `git merge --abort` and `git reset --hard` remove
+// all three.
 func (g *gitCheckout) mergeState(ctx context.Context, m Merge, conflicted []string) error {
 	head, err := g.gitPath(ctx, "MERGE_HEAD")
 	if err != nil {
 		return err
 	}
 	if err := os.WriteFile(head, []byte(m.Upstream+"\n"), 0o644); err != nil {
+		return err
+	}
+	mode, err := g.gitPath(ctx, "MERGE_MODE")
+	if err != nil {
+		return err
+	}
+	if err := os.WriteFile(mode, []byte("no-ff"), 0o644); err != nil {
 		return err
 	}
 	branch, _ := g.git(ctx, "symbolic-ref", "--short", "-q", "HEAD")
@@ -295,10 +306,18 @@ func (g *gitCheckout) Next(o Outcome, m Merge) string {
 	case Staged:
 		return fmt.Sprintf("the merge is staged: commit it with `git -C %s commit --no-edit`", root)
 	case Conflicted:
-		return fmt.Sprintf("in each file's markers the first side (<<<<<<<) is %s, the middle (|||||||) the merge base with the moves applied, and the last (>>>>>>>) your branch with the moves applied (in the index, stage 2 is your branch and stage 3 is %s); resolve the listed paths, `git -C %s add` each one, then `git -C %s commit --no-edit`; to drop the carry, `git -C %s merge --abort`",
-			m.Target, m.Target, root, root, root)
+		var split strings.Builder
+		for _, id := range m.Unsplit {
+			// A resolution that holds no entry leaves apply nothing to write, and git commit refuses
+			// to commit nothing unless it is told it may.
+			fmt.Fprintf(&split, " && legion-carry -C %s apply %s && git -C %s commit --allow-empty -m 'legion-carry apply %s'", root, id, root, id)
+		}
+		return fmt.Sprintf("in each file's markers the first side (<<<<<<<) is %s, the middle (|||||||) the merge base with the moves applied, and the last (>>>>>>>) your branch with the moves applied (in the index, stage 2 is your branch and stage 3 is %s); resolve the listed paths, `git -C %s add` each one, then `git -C %s commit --no-edit%s`%s; to drop the carry, `git -C %s merge --abort`",
+			m.Target, m.Target, root, root, split.String(), unsplitNote(m), root)
 	case Applied:
 		return fmt.Sprintf("review the moved files, then commit them with `git -C %s commit`", root)
+	case ByHand:
+		return fmt.Sprintf("merge %s by hand (`git -C %s merge %s`) and resolve the conflicts", m.Target, root, ShellQuoted(m.Target))
 	}
 	return ""
 }

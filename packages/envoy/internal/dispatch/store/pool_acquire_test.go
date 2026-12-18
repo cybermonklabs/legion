@@ -172,8 +172,15 @@ func TestEveryPoolHasItsOwnPoolLabel(t *testing.T) {
 			if err != nil {
 				t.Fatalf("open the lease pool: %v", err)
 			}
-			pool, err := callers.For("the pool label test")
-			return held(t, pool, err)
+			leases, err := callers.For("the pool label test")
+			if err != nil {
+				t.Fatalf("reserve the lease pool: %v", err)
+			}
+			conn, err := leases.Acquire(ctx)
+			if err != nil {
+				t.Fatalf("acquire: %v", err)
+			}
+			return conn.Release
 		},
 		"events outbox": func(t *testing.T, p *Pool) func() {
 			outbox, err := p.Outbox()

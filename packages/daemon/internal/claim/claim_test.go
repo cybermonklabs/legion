@@ -1,7 +1,5 @@
 package claim
 
-//ci:reads packages/contracts/fixtures/project-tokens.json TestProjectTokenIsTheShippedSpelling
-
 import (
 	"encoding/json"
 	"errors"
@@ -461,6 +459,27 @@ func TestATokenEndsInItsAgent(t *testing.T) {
 	}
 	if _, agent, ok := ControllerToken("legion").Cut(); ok {
 		t.Errorf("Cut of the controller's token = %q, want none: it names no issue", agent)
+	}
+}
+
+// A claim's token names the Dispatch key of its issue whole, whatever its agent's name: the key's
+// project, which the token lowercases, reads back upper-cased, and the token of an agent of any key
+// gives that key again. The controller's token names no issue.
+func TestATokenNamesTheKeyOfItsIssue(t *testing.T) {
+	t.Parallel()
+	for _, key := range []string{"INFRA-12", "LEGION-208", "A2B-1"} {
+		for _, agent := range []Agent{"implementer", "implementer-2", "security-reviewer"} {
+			token, err := AgentToken("legion", key, agent)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got, ok := token.IssueKey(); !ok || got != key {
+				t.Errorf("IssueKey of %s = %q, %v; want %s", token, got, ok, key)
+			}
+		}
+	}
+	if key, ok := ControllerToken("legion").IssueKey(); ok {
+		t.Errorf("IssueKey of the controller's token = %q, want none: it names no issue", key)
 	}
 }
 

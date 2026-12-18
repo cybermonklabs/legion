@@ -37,6 +37,18 @@ func TestABundleOfTheOldShapeStillDecodes(t *testing.T) {
 	if err := os.CopyFS(filepath.Join(out, bundleRawDir), os.DirFS(filepath.Join(oldShapeBundle, bundleRawDir))); err != nil {
 		t.Fatal(err)
 	}
+	// This build reads a cached version only as <n>.document.json, since a <n>.json may hold a
+	// stored file's bytes (docText); every version the fixture caches is a document's, so the copy
+	// names each as this build would have.
+	cached, err := filepath.Glob(filepath.Join(out, bundleRawDir, "versions", "*", "*.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range cached {
+		if err := os.Rename(path, strings.TrimSuffix(path, ".json")+".document.json"); err != nil {
+			t.Fatal(err)
+		}
+	}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		t.Errorf("the reconstruction asked for %s, which the fixture's cache holds", r.URL.Path)
 		http.Error(w, "no", http.StatusNotFound)

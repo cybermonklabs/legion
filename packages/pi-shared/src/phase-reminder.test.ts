@@ -9,7 +9,12 @@ import {
 } from "@legion/envoy-client/transport";
 import { createLegionDaemonClient, type OwedInput } from "./daemon-client";
 import type { ClaimCapability } from "./legion-phase-ops";
-import { createPhaseReminder, type EnvoyPublish, type PhaseReminder } from "./phase-reminder";
+import {
+  createPhaseReminder,
+  type EnvoyPublish,
+  ompReminderSender,
+  type PhaseReminder,
+} from "./phase-reminder";
 import { type PhaseStallEntry, phaseStallEntryFrom, reminderText } from "./phase-stall";
 import { DEFAULT_STALL_LIMITS } from "./stall-limits";
 
@@ -129,6 +134,20 @@ test("the owed check asks one route: the answer names the work, a transport fail
   expect(await failed.reminder.settle(said("Pushed."))).toBeUndefined();
   expect(failed.routes).toEqual(["/legion/v1/claims/owed"]);
   expect(failed.warned).toEqual([UNREAD_LINE]);
+});
+
+test("a retired claim's empty owed answer causes no warning, unlike a live claim's 403", async () => {
+  const retired = overDaemon((async (_input, _init) =>
+    Response.json(OWES_NOTHING)) as typeof fetch);
+  expect(await retired.reminder.settle(said("Pushed."))).toBeUndefined();
+  expect(retired.routes).toEqual(["/legion/v1/claims/owed"]);
+  expect(retired.warned).toEqual([]);
+
+  const live = overDaemon((async (_input, _init) =>
+    Response.json({ error: "Invalid session secret" }, { status: 403 })) as typeof fetch);
+  expect(await live.reminder.settle(said("Pushed."))).toBeUndefined();
+  expect(live.routes).toEqual(["/legion/v1/claims/owed"]);
+  expect(live.warned).toEqual([UNREAD_LINE]);
 });
 
 interface ArmedTimer {
@@ -804,6 +823,35 @@ test("the architect notice names the work the daemon gave", async () => {
     reminders: 2,
     lastMessage: "Still pushing the change.",
   });
+});
+
+// Oh My Pi's `pi.sendMessage` resolves only once the turn the reminder starts ends, and the runner
+// awaits what the sender returns before it tells the architect (GPT-6.1 Sol's finding 1 on
+// cybermonklabs/legion#6963 at c77f4e04,
+// dispatch://LINUX-2309/comment/97c3cb77-6db0-4866-b5dc-25b0d189c80c). Oh My Pi's sender sends and
+// returns nothing, so the notice at the threshold goes out while that turn still runs.
+test("Oh My Pi's sender returns nothing, so the notice at the threshold does not wait for the turn its reminder starts", async () => {
+  const sends: unknown[] = [];
+  const sendReminder = ompReminderSender({
+    sendMessage: (message, options) => {
+      sends.push({ message, options });
+      // The reminder's whole turn, which does not end within this row.
+      return new Promise<void>(() => {});
+    },
+  });
+  const run = rig({ sendReminder });
+  expect(await run.reminder.settle(said("Pushed."))).toBeString();
+  expect(await run.reminder.settle(said("Still pushing the change."))).toBeUndefined();
+  await fireLast(run.timers);
+
+  expect(sends).toEqual([
+    {
+      message: { customType: "legion-phase-reminder", content: run.sent[0], display: true },
+      options: { deliverAs: "steer", triggerTurn: true },
+    },
+  ]);
+  expect(run.published).toHaveLength(1);
+  expect(run.published[0]?.topic).toBe("notifications.role.legion-legion-legion-208-architect");
 });
 
 /** The settles of a run that, were every one of them reminded, reaches `architectAfter` (2 in the

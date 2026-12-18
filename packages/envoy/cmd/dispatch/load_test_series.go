@@ -19,8 +19,8 @@ import (
 	"github.com/sjawhar/envoy/internal/pglisten"
 )
 
-// The four series a load test judges this server by (cmd/dispatch/README.md, "/metrics"), in the
-// order its final lines write them.
+// The four series a load test judges this server by (cmd/dispatch/README.md, "The load test's
+// series"), in the order its final lines write them.
 var loadTestSeries = []string{
 	accesslog.RequestDurationMetric,
 	store.PoolAcquireMetric,

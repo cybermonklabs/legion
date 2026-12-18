@@ -1,0 +1,32 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "verdict",
+    srcs = [
+        "explored.go",
+        "go.go",
+        "lean.go",
+        "search.go",
+        "verdict.go",
+    ],
+    importpath = "github.com/sjawhar/legion/tools/models/internal/verdict",
+    visibility = ["//tools/models:__subpackages__"],
+    deps = [
+        "//tools/models/internal/checker",
+        "//tools/models/internal/manifest",
+    ],
+)
+
+go_test(
+    name = "verdict_test",
+    srcs = [
+        "explored_test.go",
+        "search_test.go",
+        "verdict_test.go",
+    ],
+    embed = [":verdict"],
+    deps = [
+        "//tools/models/internal/checker",
+        "//tools/models/internal/manifest",
+    ],
+)

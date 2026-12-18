@@ -1,7 +1,6 @@
 package main
 
-//ci:reads packages/envoy/internal/dispatch/routes/router.go TestEveryMountBesideTheRouteTableIsDeclared parses routes.mount for the mounts beside the API's table
-//ci:reads packages/envoy/cmd/dispatch/main.go TestEveryMountBesideTheRouteTableIsDeclared parses dispatchHandler for the probes and /metrics
+//ci:reads packages/envoy/cmd/dispatch/mounted_paths.go TestEveryMountBesideTheRouteTableIsDeclared parses the process's routing.Mount declarations for the probes and /metrics
 
 import (
 	"go/ast"
@@ -9,10 +8,13 @@ import (
 	"go/token"
 	"net/http"
 	"strconv"
+	"strings"
 	"testing"
 
 	dispatchapi "github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapi"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
+	_ "github.com/sjawhar/envoy/internal/dispatch/routes"
 )
 
 // Every route the server mounts is in one family: each workload route in exactly one row of the
@@ -106,62 +108,64 @@ func TestEveryMountedRouteHasOneFamily(t *testing.T) {
 	}
 }
 
-// Every mount the router and the process make beside the API's table, as their source writes it,
-// is a member of api.DeclaredRoutes, which lists those mounts by hand: the sign-in routes and the
-// GitHub proxy of routes.mount, and the probes and the metrics of cmd/dispatch's dispatchHandler.
+// Every mount the router and the process make beside the API's table is a member of
+// api.DeclaredRoutes, which lists those mounts by hand. Each such mount is declared through
+// routing.Mount: the router's (internal/dispatch/routes/mounted_paths.go) fill routing.All once the
+// routes package is linked, and the process's (cmd/dispatch/mounted_paths.go), in a package main no
+// test links, are read from their source.
 func TestEveryMountBesideTheRouteTableIsDeclared(t *testing.T) {
 	declared := map[string]bool{}
 	for _, route := range dispatchapi.DeclaredRoutes() {
 		declared[mountPattern(route)] = true
 	}
-	for _, source := range []struct{ file, function string }{
-		{"../internal/dispatch/routes/router.go", "mount"},
-		{"../cmd/dispatch/main.go", "dispatchHandler"},
-	} {
-		fset := token.NewFileSet()
-		file, err := parser.ParseFile(fset, source.file, nil, parser.SkipObjectResolution)
-		if err != nil {
-			t.Fatalf("parse %s: %v", source.file, err)
+	mounts := map[string]string{}
+	for _, row := range routing.All() {
+		mounts[mountPattern(dispatchapi.MountedRoute{Method: row.Method, Pattern: row.Pattern})] = row.Package
+	}
+	const process = "../cmd/dispatch/mounted_paths.go"
+	fset := token.NewFileSet()
+	file, err := parser.ParseFile(fset, process, nil, parser.SkipObjectResolution)
+	if err != nil {
+		t.Fatalf("parse %s: %v", process, err)
+	}
+	ast.Inspect(file, func(node ast.Node) bool {
+		call, ok := node.(*ast.CallExpr)
+		if !ok {
+			return true
 		}
-		found := 0
-		for _, decl := range file.Decls {
-			fn, ok := decl.(*ast.FuncDecl)
-			if !ok || fn.Name.Name != source.function {
-				continue
+		if selector, ok := call.Fun.(*ast.SelectorExpr); !ok || selector.Sel.Name != "Mount" || len(call.Args) != 4 {
+			return true
+		}
+		var method string
+		switch arg := call.Args[1].(type) {
+		case *ast.SelectorExpr:
+			method = strings.ToUpper(strings.TrimPrefix(arg.Sel.Name, "Method"))
+		case *ast.BasicLit:
+			if method, err = strconv.Unquote(arg.Value); err != nil {
+				t.Fatalf("%s: %v", fset.Position(arg.Pos()), err)
 			}
-			ast.Inspect(fn.Body, func(node ast.Node) bool {
-				call, ok := node.(*ast.CallExpr)
-				if !ok || len(call.Args) != 2 {
-					return true
-				}
-				selector, ok := call.Fun.(*ast.SelectorExpr)
-				if !ok || (selector.Sel.Name != "Handle" && selector.Sel.Name != "HandleFunc") {
-					return true
-				}
-				var pattern string
-				switch arg := call.Args[0].(type) {
-				case *ast.BasicLit:
-					pattern, err = strconv.Unquote(arg.Value)
-					if err != nil {
-						t.Fatalf("%s: %v", fset.Position(arg.Pos()), err)
-					}
-				case *ast.SelectorExpr:
-					if arg.Sel.Name != "Prefix" {
-						t.Fatalf("%s: a mount whose pattern this test cannot read", fset.Position(arg.Pos()))
-					}
-					pattern = githubapi.Prefix
-				default:
-					t.Fatalf("%s: a mount whose pattern this test cannot read", fset.Position(call.Pos()))
-				}
-				found++
-				if !declared[pattern] {
-					t.Errorf("%s mounts %q, which api.DeclaredRoutes does not list", fset.Position(call.Pos()), pattern)
-				}
-				return true
-			})
+		default:
+			t.Fatalf("%s: a mount whose method this test cannot read", fset.Position(call.Pos()))
 		}
-		if found == 0 {
-			t.Fatalf("UNKNOWN: %s's %s mounts nothing this test reads", source.file, source.function)
+		literal, ok := call.Args[2].(*ast.BasicLit)
+		if !ok {
+			t.Fatalf("%s: a mount whose pattern this test cannot read", fset.Position(call.Pos()))
+		}
+		pattern, err := strconv.Unquote(literal.Value)
+		if err != nil {
+			t.Fatalf("%s: %v", fset.Position(literal.Pos()), err)
+		}
+		mounts[mountPattern(dispatchapi.MountedRoute{Method: method, Pattern: pattern})] = process
+		return true
+	})
+	for _, want := range []string{"/", "GET /healthz", "GET /auth/start"} {
+		if _, ok := mounts[want]; !ok {
+			t.Fatalf("UNKNOWN: the mounts read hold no %q, so neither the router's nor the process's were all read: %v", want, mounts)
+		}
+	}
+	for pattern, from := range mounts {
+		if !declared[pattern] {
+			t.Errorf("%s mounts %q, which api.DeclaredRoutes does not list", from, pattern)
 		}
 	}
 	if !declared[http.MethodGet+" /ws/live"] || !declared[http.MethodGet+" /ws/doc/{room}"] {

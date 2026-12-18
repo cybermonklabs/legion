@@ -94,8 +94,6 @@ if [[ "$python" != /* || ! -x "$python" ]]; then
 fi
 ln -s "$python" "$work/bin/python3"
 
-# run_watch <arguments...>: runs the script under test with that bare PATH, leaving its merged
-# output in $out and its status in $status.
 run_watch() {
   set +e
   out=$(env -i PATH="$work/bin" HOME="$work" TMPDIR="$work" "$watch" "$@" 2>&1)
@@ -103,7 +101,6 @@ run_watch() {
   set -e
 }
 
-# field <state file> <name>: one value of the state file, or '' when it has no such name.
 field() {
   python3 -c '
 import json, sys
@@ -111,7 +108,6 @@ print(json.load(open(sys.argv[1])).get(sys.argv[2], ""))
 ' "$1" "$2"
 }
 
-# alive <pid>: true/false for check.
 alive() { kill -0 "$1" 2>/dev/null && echo true || echo false; }
 
 # state_of <pid>: the state the kernel gives the process (`T` for stopped), read straight from
@@ -125,14 +121,8 @@ state_of() {
   echo "${stat%% *}"
 }
 
-# line_of <text> <regex>: the number of the first line that matches, or '' when none does. The
-# cases that read it are about the order the report prints its lines in, not their wording. It
-# is `check-release-credentials.test.sh`'s helper of the same name, over text rather than a file.
 line_of() { grep -n -m1 -- "$2" <<<"$1" | cut -d: -f1 || true; }
 
-# stamps <series file>: the second each tick of the series carries, as whole epoch seconds, one
-# to a line and in the order they were written. The cases that read it are about which seconds
-# the series holds and in what order, which is arithmetic rather than text.
 stamps() {
   python3 -c '
 import calendar, sys, time
@@ -143,9 +133,6 @@ for line in open(sys.argv[1]):
 ' "$1"
 }
 
-# The shapes the sampler writes and the report prints back: a time is RFC 3339 in UTC to the
-# second, and a tick carries three readings, each a number or the `unknown` of a reading this
-# kernel would not give.
 when_shape='[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9]Z'
 tick_shape="^machine: $when_shape free \([0-9][0-9]*\|unknown\) kB, available memory \([0-9][0-9]*\|unknown\) kB, load \([0-9][0-9]*\.[0-9][0-9]*\|unknown\)$"
 
@@ -361,8 +348,6 @@ check "the sampler is gone" "$(is "$(alive "$pid")" false)"
 pid=""
 
 echo "case: report prints the series, then the three worst readings, then the disk line"
-# The sampler the case above stopped leaves its state and its series behind, so this second
-# report reads the same run and prints it in the order a person reads the log in.
 run_watch report --state "$state"
 check "exits 0" "$(is "$status" 0)"
 check "prints the ticks of the series" "$(contains "$out" "$tick_shape")"

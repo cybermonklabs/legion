@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -237,29 +238,29 @@ func projectDesignNotes(t *testing.T, fixture itemRowFixture, spec string) model
 	return document
 }
 
-// readyArtifactRemoval drives DELETE /api/v1/artifacts/{id} on an untouched document of the
-// issue, which removes it under the issue's owner lock beginArtifactWrite takes before the
-// document's room (removeArtifact, requireOpenOwnerStatus).
+// readyArtifactRemoval drives DELETE /api/v1/artifacts/{id} on a document of the issue, which
+// marks it deleted under the issue's owner lock beginDocumentMarkWrite takes before the document's
+// room (deleteArtifactAs).
 func readyArtifactRemoval(t *testing.T, base routeFixture) lockedItemWrite {
 	t.Helper()
 	fixture := base.issue(t, "Removal")
 	document := emptyDocument(t, fixture.handler, fixture.issueKey, "Scratch")
-	return fixture.routeWrite(t, "the document it removes",
+	return fixture.routeWrite(t, "the document it deletes",
 		func(handler http.Handler) *httptest.ResponseRecorder {
 			return removeDocument(t, handler, document.ID)
 		},
 		func(t *testing.T, answer *httptest.ResponseRecorder) {
 			if answer.Code != http.StatusNoContent {
-				t.Fatalf("remove the document once the lock was released: status=%d body=%s",
+				t.Fatalf("delete the document once the lock was released: status=%d body=%s",
 					answer.Code, answer.Body.String())
 			}
-			var left bool
+			var marked bool
 			if err := fixture.database.Pool.QueryRow(context.Background(),
-				`select exists (select 1 from artifacts where id = $1)`, document.ID).Scan(&left); err != nil {
-				t.Fatalf("read whether the document is left: %v", err)
+				`select coalesce(d.deleted_at is not null and d.deleted_by is not null, false) from artifacts a left join artifact_deletions d on d.artifact_id = a.id where a.id = $1`, document.ID).Scan(&marked); err != nil {
+				t.Fatalf("read the document's mark: %v", err)
 			}
-			if left {
-				t.Fatal("the document is still there after its removal answered 204")
+			if !marked {
+				t.Fatal("the document is not marked deleted after its delete answered 204")
 			}
 		})
 }
@@ -509,17 +510,18 @@ func readyDesignGates(t *testing.T, base routeFixture) lockedItemWrite {
 		})
 }
 
-// readyRoleHolders drives PUT /api/v1/issues/{key}/role-holders. The route takes the issue's owner
-// lock with its read of the issue, reads the set it replaces under that lock, then deletes the
-// stored pair, inserts the new one and appends issue.role_holders_changed.
-func readyRoleHolders(t *testing.T, base routeFixture) lockedItemWrite {
+// roleHolderRouteWrite drives a role-holder write route at path, its {key} filled with the issue's
+// key, as its owner-lock and xid-window fixtures ask of it: it seeds the issue's tester with ses-a
+// through the route, publishes ses-b, and asserts the one fold row and that ses-b holds the tester.
+// holder builds the body's one holder from a session, the shape the route's PUT takes.
+func roleHolderRouteWrite(t *testing.T, base routeFixture, path string, holder func(session string) any) lockedItemWrite {
 	t.Helper()
-	fixture := base.issue(t, "Role holders")
-	project, _, _ := strings.Cut(fixture.issueKey, "-")
+	fixture := base.issue(t, "Role holder "+path)
+	project := legionProjectOf(fixture.issueKey)
+	url := strings.ReplaceAll(path, "{key}", fixture.issueKey)
 	publish := func(handler http.Handler, session string) *httptest.ResponseRecorder {
-		return putRoleHoldersAs(t, handler, fixture.issueKey, map[string]any{
-			"holders": []issueRoleHolder{{Role: "tester", Session: session}}, "actor": daemonSessionOf(project),
-		})
+		return bearerRequest(t, handler, http.MethodPut, url,
+			map[string]any{"holders": []any{holder(session)}, "actor": daemonSessionOf(project)})
 	}
 	if seeded := publish(fixture.handler, "ses-a"); seeded.Code != http.StatusOK {
 		t.Fatalf("seed the issue's tester: status=%d body=%s", seeded.Code, seeded.Body.String())
@@ -536,6 +538,15 @@ func readyRoleHolders(t *testing.T, base routeFixture) lockedItemWrite {
 			}
 			requireHeldRole(t, fixture.database, fixture.issueKey, "ses-b", "tester")
 		})
+}
+
+// readyRoleHolders drives PUT /api/v1/issues/{key}/role-holders, which takes the issue's owner lock
+// with its read of the issue, reads the set it replaces under that lock, then rewrites both
+// role-holder tables and appends issue.role_holders_changed (roleHolderRouteWrite).
+func readyRoleHolders(t *testing.T, base routeFixture) lockedItemWrite {
+	t.Helper()
+	return roleHolderRouteWrite(t, base, "/api/v1/issues/{key}/role-holders",
+		func(session string) any { return map[string]any{"role": "tester", "session": session} })
 }
 
 // readyProjectDefaultAssignee drives PUT /api/v1/projects/{key}/default-assignee, which updates
@@ -756,7 +767,7 @@ func TestADeliverySettleWaitsForItsReceiptOwnersLockHoldingNoTransactionID(t *te
 			w.WriteHeader(http.StatusNotFound)
 		}
 	}))
-	t.Cleanup(listener.Close)
+	testcleanup.Add(t, listener.Close)
 	var released bool
 	defer func() {
 		if !released {

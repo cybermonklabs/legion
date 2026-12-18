@@ -38,12 +38,14 @@ const (
 
 // childWorkingPhases are the phases "from planning to awaiting merge": a root with a child in one
 // of them is waiting on its children (segment 4), `step` among them, where a role the deployment
-// defines works a step of the child's task. `awaiting_children`, which dispatch://INFRA-3320
-// added, is one of them too: a child enters it from one of planning through accepting, and waits
-// there on children of its own, which are still at work, so its root waits on it. `done` is none
-// of them: a child in `done` before its close is out of the workflow, whose hours are outside its
-// own work time too (the spec's "Out of the workflow before the close", outOfWorkflowSpans), so
-// its root waits on it through none.
+// defines works a step of the child's task. `awaiting_children`, which dispatch://INFRA-3320 added,
+// is one of them too: a child enters it from one of planning through accepting, and waits there on
+// children of its own, which are still at work, so its root waits on it. `done` is none of them: a
+// child in `done` before its close is out of the workflow, whose hours are outside its own work
+// time too (the spec's "Out of the workflow before the close", outOfWorkflowSpans), so its root
+// waits on it through none. `verifying`, where a merged child waits for its checks, is none of them
+// either, as `held` is none: nothing of that child is at work, so the hours are its own wait, which
+// its own facts count under its own part, and a root over it is not waiting on a working child.
 var childWorkingPhases = []string{
 	legion.PhasePlanning, legion.PhaseImplementing, legion.PhaseTesting, legion.PhaseReviewing, legion.PhaseStep,
 	legion.PhaseAccepting, legion.PhaseRetro, legion.PhaseMerging, legion.PhaseAwaitingMerge,

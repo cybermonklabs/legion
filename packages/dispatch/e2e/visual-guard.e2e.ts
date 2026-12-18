@@ -14,7 +14,12 @@
  *  These rows run on the full lane: in the merge queue, and on pull requests that select it
  *  under `lane:dispatch_browser`.
  *  They carry no `@pr` tag because the pull-request lane's real-stack budget is already full
- *  (`e2e/__tests__/pull-request-lane.test.ts`). */
+ *  (`e2e/__tests__/pull-request-lane.test.ts`).
+ *
+ *  @stack real the writes the guard must stop go to the real API and the live document room, and a
+ *  second page reads the server back */
+import { LIVE_SOCKET_WEB_BUILD_PARAM } from "@legion/contracts/dispatch-api-limits";
+
 import {
   baseUrl,
   createIssue,
@@ -142,8 +147,10 @@ test("the visual review's guard stops a planted live-socket frame and a planted 
     // The server refuses an unsubscribe with no sub after it reads all earlier frames on this
     // socket. That reply lets the row check for a refusal of the planted frame without a timer.
     const refusals = await page.evaluate(
-      async ({ frame, unsubscribeRefusal }) => {
-        const socket = new WebSocket(new URL("/ws/live", location.href));
+      async ({ frame, unsubscribeRefusal, webBuildParam }) => {
+        const url = new URL("/ws/live", location.href);
+        url.searchParams.set(webBuildParam, "dev");
+        const socket = new WebSocket(url);
         try {
           const { promise, resolve, reject } = Promise.withResolvers<string[]>();
           const refusals: string[] = [];
@@ -166,7 +173,7 @@ test("the visual review's guard stops a planted live-socket frame and a planted 
           socket.close();
         }
       },
-      { frame, unsubscribeRefusal }
+      { frame, unsubscribeRefusal, webBuildParam: LIVE_SOCKET_WEB_BUILD_PARAM }
     );
     const logout = await page.evaluate(async () => {
       try {

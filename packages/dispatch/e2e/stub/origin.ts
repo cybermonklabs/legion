@@ -6,7 +6,7 @@
  *  nothing the harness starts can be given it by accident: every harness listener binds port 0 and
  *  takes what the kernel hands it (e2e/harness-start.ts).
  *
- *  One server serves every worker. It holds no state - it answers files out of `web/dist` and
+ *  One server serves every worker. It holds no state - it answers files out of this tree's dist and
  *  nothing else - so four workers reading it at once is contention on the kernel's accept queue
  *  and nothing more.
  *

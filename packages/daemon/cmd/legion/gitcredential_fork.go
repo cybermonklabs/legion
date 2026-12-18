@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"fmt"
-	"os"
 	"path/filepath"
 	"strings"
 	"time"
@@ -49,8 +48,8 @@ func init() {
 // whose upstream that answers, its parent or else its source, routes nowhere (a parent that does
 // leaves the source untried), and a fork whose parent's and source's owners the bundle holds no
 // directory for. No second read is made, and no error holds a token.
-func forkUpstreamDir(ctx context.Context, ownersDir string, repo ghrepo.Repository, refused error) (dir, route string, err error) {
-	dir, route, err = readForkUpstream(ctx, ownersDir, repo)
+func forkUpstreamDir(ctx context.Context, call *ghCallRecord, ownersDir string, repo ghrepo.Repository, refused error) (dir, route string, err error) {
+	dir, route, err = readForkUpstream(ctx, call, ownersDir, repo)
 	if err != nil {
 		// A line break in the reason, such as one of curl's own, would make git show the refusal
 		// as two lines.
@@ -65,17 +64,19 @@ func forkUpstreamDir(ctx context.Context, ownersDir string, repo ghrepo.Reposito
 // (hangupCancels), so a pane that closes while git waits on the helper stops curl's process group,
 // as `legion gh` and `legion leak-check` stop theirs, rather than killing the helper and leaving
 // curl running until its --max-time.
-func readForkUpstream(ctx context.Context, ownersDir string, repo ghrepo.Repository) (dir, route string, err error) {
+func readForkUpstream(ctx context.Context, call *ghCallRecord, ownersDir string, repo ghrepo.Repository) (dir, route string, err error) {
 	ctx, stopHangup := hangupCancels(ctx)
 	defer stopHangup()
 	ctx, cancel := context.WithTimeout(ctx, programbound.Of(&forkReadBound))
 	defer cancel()
-	token, err := forkReadToken(ownersDir, repo)
+	token, err := forkReadToken(ownersDir, call.env["GH_CONFIG_DIR"], repo)
 	if err != nil {
 		return "", "", err
 	}
-	ghNoteForkRead(ctx, repo)
-	response, err := leakguard.New(leakguard.Options{Curl: leakguardCurl}).CurlGet(ctx, "repos/"+repo.String(), token, leakguard.DirectoryToken)
+	call.repository, call.owner = repo.String(), ghCallOwner(call.env, call.env["GH_CONFIG_DIR"], "")
+	response, err := leakguard.New(leakguard.Options{
+		Curl: leakguardCurl, BeforeCurl: call.curlRead(ghKindCredential),
+	}).CurlGet(ctx, "repos/"+repo.String(), token, leakguard.DirectoryToken)
 	if err != nil {
 		return "", "", fmt.Errorf("the helper could not read %s from GitHub: %w", repo, err)
 	}
@@ -92,8 +93,7 @@ func readForkUpstream(ctx context.Context, ownersDir string, repo ghrepo.Reposit
 // root, so the read carries a lease of the role's own App and no other credential the environment
 // names. An unset GH_CONFIG_DIR, one outside the bundle, and a hosts.yml that cannot be read or
 // names no token are each an error naming which, and no read is made.
-func forkReadToken(ownersDir string, repo ghrepo.Repository) (string, error) {
-	configDir := os.Getenv("GH_CONFIG_DIR")
+func forkReadToken(ownersDir, configDir string, repo ghrepo.Repository) (string, error) {
 	if configDir == "" {
 		return "", fmt.Errorf("GH_CONFIG_DIR is unset, so there is no token to read %s from GitHub with", repo)
 	}

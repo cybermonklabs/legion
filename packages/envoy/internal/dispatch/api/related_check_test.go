@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -19,12 +20,14 @@ import (
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -207,7 +210,7 @@ func TestRelatedCheckRanksMoreChosenWordsAboveOneRepeated(t *testing.T) {
 			deps := deps
 			deps.Embedder = stage.embedder
 			suggestions := awaitRelatedCheck(t, directServer(deps),
-				relatedInput{project: "COORD", text: "Zymurgy ledger quokka marmot"})
+				relatedInput{project: "COORD", text: "Zymurgy ledger quokka marmot", viewer: fixedRelatedViewer(everyProjectViewer)})
 			if suggestions.Search != stage.search {
 				t.Fatalf("suggestions = %+v, want searched by %s", suggestions, stage.search)
 			}
@@ -297,7 +300,7 @@ func binaryDeadlineGuard(t *testing.T) <-chan time.Time {
 		return ch
 	}
 	stop := context.AfterFunc(testwait.Context(t), func() { ch <- end })
-	t.Cleanup(func() { stop() })
+	testcleanup.Add(t, func() { stop() })
 	return ch
 }
 
@@ -337,7 +340,7 @@ func TestRelatedCheckMeaningListsASameMeaningItemWithNoSharedWord(t *testing.T) 
 	key := createSearchIssue(t, handler, "MEAN", title, spec)
 	processAllPending(t, database, embedder)
 
-	suggestions := awaitRelatedCheck(t, onHeldClock(srv), relatedInput{project: "MEAN", text: text})
+	suggestions := awaitRelatedCheck(t, onHeldClock(srv), relatedInput{project: "MEAN", text: text, viewer: fixedRelatedViewer(everyProjectViewer)})
 	if suggestions.Outcome != "found" || suggestions.Search != "meaning_and_keywords" || suggestions.SearchNote != "" {
 		t.Fatalf("suggestions = %+v, want found by meaning and keywords", suggestions)
 	}
@@ -389,7 +392,7 @@ func TestRelatedCheckMeaningListsASameMeaningItemBehindAFullKeywordPage(t *testi
 	refreshTermStats(t, database, "CROWD")
 	processAllPending(t, database, embedder)
 
-	crowded := awaitRelatedCheck(t, srv, relatedInput{project: "CROWD", text: text, keywordsOnly: true})
+	crowded := awaitRelatedCheck(t, srv, relatedInput{project: "CROWD", text: text, keywordsOnly: true, viewer: fixedRelatedViewer(everyProjectViewer)})
 	if crowded.Outcome != "found" || crowded.Search != "keywords_only" || len(crowded.Related) != suggestionRelatedCount {
 		t.Fatalf("the keyword-only check = %+v, want %d items found by keywords only", crowded, suggestionRelatedCount)
 	}
@@ -400,7 +403,7 @@ func TestRelatedCheckMeaningListsASameMeaningItemBehindAFullKeywordPage(t *testi
 		}
 	}
 
-	suggestions := awaitRelatedCheck(t, srv, relatedInput{project: "CROWD", text: text})
+	suggestions := awaitRelatedCheck(t, srv, relatedInput{project: "CROWD", text: text, viewer: fixedRelatedViewer(everyProjectViewer)})
 	if suggestions.Outcome != "found" || suggestions.Search != "meaning_and_keywords" || suggestions.SearchNote != "" {
 		t.Fatalf("suggestions = %+v, want found by meaning and keywords", suggestions)
 	}
@@ -428,7 +431,7 @@ func TestRelatedCheckMeaningLeavesExcludedIssuesOutOfItsWindow(t *testing.T) {
 	keys := seedRelatedTitles(t, database, "MWIN", append(titles, keeperTitle))
 	seedRelatedVectors(t, database, embedder, keys, append(vectors, relatedArcVector(0.8)))
 	excluded, keeper := keys[:len(titles)], keys[len(titles)]
-	crowded := awaitRelatedCheck(t, srv, relatedInput{project: "MWIN", text: text})
+	crowded := awaitRelatedCheck(t, srv, relatedInput{project: "MWIN", text: text, viewer: fixedRelatedViewer(everyProjectViewer)})
 	if crowded.Outcome != relatedFound || crowded.Search != relatedMeaningAndKeywords ||
 		crowded.SearchNote != "" || len(crowded.Related) != suggestionRelatedCount {
 		t.Fatalf("the check with nothing excluded = %+v, want %d nearer issues found by meaning and keywords: an empty keyword fallback would prove nothing about the meaning window", crowded, suggestionRelatedCount)
@@ -436,7 +439,7 @@ func TestRelatedCheckMeaningLeavesExcludedIssuesOutOfItsWindow(t *testing.T) {
 	if owners := relatedOwnerKeys(crowded.Related); slices.Contains(owners, keeper) {
 		t.Fatalf("related owners with nothing excluded = %v, want %s behind the %d nearer issues", owners, keeper, len(excluded))
 	}
-	suggestions := awaitRelatedCheck(t, srv, relatedInput{project: "MWIN", text: text, excludeIssues: excluded})
+	suggestions := awaitRelatedCheck(t, srv, relatedInput{project: "MWIN", text: text, excludeIssues: excluded, viewer: fixedRelatedViewer(everyProjectViewer)})
 	if suggestions.Outcome != "found" || suggestions.Search != "meaning_and_keywords" {
 		t.Fatalf("suggestions = %+v, want found by meaning and keywords", suggestions)
 	}
@@ -453,7 +456,7 @@ func TestRelatedCheckMeaningEmbedderFailingSearchesByKeywordsOnly(t *testing.T) 
 	createSuggestionProject(t, handler, "MFAIL")
 	key := createSearchIssue(t, handler, "MFAIL", "Nightly backups overrun their window", "")
 
-	suggestions := awaitRelatedCheck(t, onHeldClock(srv), relatedInput{project: "MFAIL", text: "Nightly snapshots finish late"})
+	suggestions := awaitRelatedCheck(t, onHeldClock(srv), relatedInput{project: "MFAIL", text: "Nightly snapshots finish late", viewer: fixedRelatedViewer(everyProjectViewer)})
 	if suggestions.Outcome != "found" || suggestions.Search != "keywords_only" ||
 		suggestions.SearchNote != "the text could not be embedded for meaning search" {
 		t.Fatalf("suggestions = %+v, want found by keywords only, the embedding having failed", suggestions)
@@ -482,7 +485,7 @@ func TestRelatedCheckMeaningEmbedderPastThreeSecondsSearchesByKeywordsOnly(t *te
 	started := fakeClockEpoch.Add(-time.Second)
 	answered := make(chan *model.Suggestions, 1)
 	go func() {
-		answer, _ := srv.runRelatedCheck(request, relatedInput{project: "MSLOW", text: "Nightly snapshots finish late"}, started)
+		answer, _ := srv.runRelatedCheck(request, relatedInput{project: "MSLOW", text: "Nightly snapshots finish late", viewer: fixedRelatedViewer(everyProjectViewer)}, started)
 		answered <- answer
 	}()
 	embedding := testwait.Receive(t, "the meaning stage to call the embedder", embedder.called)
@@ -590,7 +593,7 @@ func TestRelatedCheckMeaningFindsAProjectsItemBeyondOtherProjectsNearerVectors(t
 	indexDeps.Store = indexStore
 	indexDeps.Embedder = embedder
 
-	suggestions := awaitRelatedCheck(t, directServer(indexDeps), relatedInput{project: "MINE", text: text})
+	suggestions := awaitRelatedCheck(t, directServer(indexDeps), relatedInput{project: "MINE", text: text, viewer: fixedRelatedViewer(everyProjectViewer)})
 	if suggestions.Search != "meaning_and_keywords" {
 		t.Fatalf("suggestions = %+v, want the meaning search to have answered", suggestions)
 	}
@@ -615,11 +618,11 @@ func TestRelatedCheckBoundsCompletesBehindAOneSecondLock(t *testing.T) {
 	if err != nil {
 		t.Fatalf("begin lock tx: %v", err)
 	}
-	t.Cleanup(func() { _ = lockTx.Rollback(context.Background()) })
+	testcleanup.Add(t, func() { _ = lockTx.Rollback(context.Background()) })
 	if _, err := lockTx.Exec(context.Background(), "lock table search_term_stats in access exclusive mode"); err != nil {
 		t.Fatalf("lock search_term_stats: %v", err)
 	}
-	answered := checkOnTheSide(srv, t.Context(), relatedInput{project: "SLOW", text: "Zymurgy ledger totals drift"})
+	answered := checkOnTheSide(srv, t.Context(), relatedInput{project: "SLOW", text: "Zymurgy ledger totals drift", viewer: fixedRelatedViewer(everyProjectViewer)})
 	waitForDatabaseLocks(t, lockTx, 1)
 	checkEnd := fakeClockEpoch.Add(relatedCheckAllowance)
 	clk.AwaitArmedAt(t, "the related check's allowance", checkEnd)
@@ -657,12 +660,12 @@ func TestRelatedCheckBoundsPastTheAllowanceIsNotMadeAndRecorded(t *testing.T) {
 	if err != nil {
 		t.Fatalf("begin lock tx: %v", err)
 	}
-	t.Cleanup(func() { _ = lockTx.Rollback(context.Background()) })
+	testcleanup.Add(t, func() { _ = lockTx.Rollback(context.Background()) })
 	if _, err := lockTx.Exec(context.Background(), "lock table search_term_stats in access exclusive mode"); err != nil {
 		t.Fatalf("lock search_term_stats: %v", err)
 	}
 	answered := checkOnTheSide(srv, t.Context(), relatedInput{
-		project: "STUCK", text: "Zymurgy ledger totals drift",
+		project: "STUCK", text: "Zymurgy ledger totals drift", viewer: fixedRelatedViewer(everyProjectViewer),
 		source: suggestionSource{kind: "issue", issueKey: source, actor: model.Actor{Kind: "user", ID: "alice"}},
 		record: true,
 	})
@@ -706,14 +709,14 @@ func TestRelatedCheckBoundsARequestThatEndsFirstIsRecordedCancelled(t *testing.T
 	if err != nil {
 		t.Fatalf("begin lock tx: %v", err)
 	}
-	t.Cleanup(func() { _ = lockTx.Rollback(context.Background()) })
+	testcleanup.Add(t, func() { _ = lockTx.Rollback(context.Background()) })
 	if _, err := lockTx.Exec(context.Background(), "lock table search_term_stats in access exclusive mode"); err != nil {
 		t.Fatalf("lock search_term_stats: %v", err)
 	}
 	request, endRequest := context.WithCancel(context.Background())
 	defer endRequest()
 	answered := checkOnTheSide(srv, request, relatedInput{
-		project: "GONE", text: "Zymurgy ledger totals drift",
+		project: "GONE", text: "Zymurgy ledger totals drift", viewer: fixedRelatedViewer(everyProjectViewer),
 		source: suggestionSource{kind: "issue", issueKey: source, actor: model.Actor{Kind: "user", ID: "alice"}},
 		record: true,
 	})
@@ -733,6 +736,63 @@ func TestRelatedCheckBoundsARequestThatEndsFirstIsRecordedCancelled(t *testing.T
 			reasons[index] = deref(row.Reason)
 		}
 		t.Fatalf("not-made related_checks rows for %s have reasons %q, want one cancelled", source, reasons)
+	}
+}
+
+// An edit resolves its caller once for all blocks. If that read reaches the edit's shared
+// allowance, each block records timeout, not search_failed or cancelled.
+func TestDecisionBlockViewerTimeoutIsSharedAndRecorded(t *testing.T) {
+	t.Parallel()
+	handler, database, deps, _ := newRegisteredTestServer(t, testServerOptions{clock: clocktest.Held()})
+	createSuggestionProject(t, handler, "VTO")
+	spec := "# Spec\n\nPlanning notes.\n"
+	issue := createAdviceIssue(t, handler, "VTO", "Quarterly planning", &spec)
+	clk := clocktest.New(fakeClockEpoch)
+	deps.Clock = clk
+	srv := directServer(deps)
+	srv.suggestionTimeout = 500 * time.Millisecond
+	blocks := []docs.AddedAskBlock{
+		{ID: "one", Question: "Who owns the ledger?"},
+		{ID: "two", Question: "When does the ledger close?"},
+	}
+	artifact := model.Artifact{ID: issue.PrimaryArtifactID, IssueKey: &issue.Key, Project: "VTO"}
+	var calls atomic.Int32
+	entered := make(chan struct{})
+	answered := make(chan []decisionBlockCheck, 1)
+	go func() {
+		answered <- srv.decisionBlockChecks(t.Context(), artifact, blocks, model.Actor{Kind: "user", ID: "alice"},
+			func(ctx context.Context) (model.Viewer, error) {
+				calls.Add(1)
+				close(entered)
+				<-ctx.Done()
+				return model.Viewer{}, ctx.Err()
+			})
+	}()
+	testwait.Receive(t, "the caller access read to start", entered)
+	clk.AwaitArmedAt(t, "the edit's shared allowance", fakeClockEpoch.Add(srv.suggestionTimeout))
+	clk.Set(fakeClockEpoch.Add(srv.suggestionTimeout))
+	checks := testwait.Receive(t, "the checks after the caller access read timed out", answered)
+	if got := calls.Load(); got != 1 {
+		t.Fatalf("caller access resolved %d times, want once", got)
+	}
+	if len(checks) != len(blocks) {
+		t.Fatalf("checks = %+v, want one per block", checks)
+	}
+	for _, check := range checks {
+		if check.Suggestions == nil || check.Suggestions.Outcome != "not_made" ||
+			check.Suggestions.Missing != "the read of the caller's access did not answer within 500ms" {
+			t.Fatalf("block %s suggestions = %+v, want caller access timeout", check.BlockID, check.Suggestions)
+		}
+	}
+	rows := map[string]decisionBlockRow{}
+	for _, row := range readDecisionBlockRows(t, database) {
+		rows[row.BlockID] = row
+	}
+	for _, block := range blocks {
+		row, ok := rows[block.ID]
+		if !ok || row.Outcome != "not_made" || deref(row.Reason) != "timeout" || row.ActorID != "alice" {
+			t.Fatalf("block %s row = %+v, want timeout recorded for alice", block.ID, row)
+		}
 	}
 }
 
@@ -761,7 +821,7 @@ func TestRelatedCheckBoundsDecisionBlocksPastTheAllowanceAreRecordedTimeout(t *t
 	if err != nil {
 		t.Fatalf("begin lock tx: %v", err)
 	}
-	t.Cleanup(func() { _ = lockTx.Rollback(context.Background()) })
+	testcleanup.Add(t, func() { _ = lockTx.Rollback(context.Background()) })
 	if _, err := lockTx.Exec(context.Background(), "lock table search_term_stats in access exclusive mode"); err != nil {
 		t.Fatalf("lock search_term_stats: %v", err)
 	}
@@ -772,7 +832,9 @@ func TestRelatedCheckBoundsDecisionBlocksPastTheAllowanceAreRecordedTimeout(t *t
 	artifact := model.Artifact{ID: issue.PrimaryArtifactID, IssueKey: &issue.Key, Project: "DBTO"}
 	answered := make(chan []decisionBlockCheck, 1)
 	go func() {
-		answered <- srv.decisionBlockChecks(t.Context(), artifact, blocks, model.Actor{Kind: "user", ID: "alice"}, false)
+		answered <- srv.decisionBlockChecks(t.Context(), artifact, blocks, model.Actor{Kind: "user", ID: "alice"}, func(ctx context.Context) (model.Viewer, error) {
+			return srv.viewerOf(httptest.NewRequest(http.MethodGet, "/", nil).WithContext(ctx), model.BrowserActor("alice"))
+		})
 	}()
 	waitForDatabaseLocks(t, lockTx, 1)
 	moveToRelatedAllowance(t, clk, srv.suggestionTimeout)
@@ -834,12 +896,12 @@ func TestRelatedCheckRecordBlockedPastItsSecondIsWrittenOnceTheLockIsReleased(t 
 	if err != nil {
 		t.Fatalf("begin lock tx: %v", err)
 	}
-	t.Cleanup(func() { _ = lockTx.Rollback(context.Background()) })
+	testcleanup.Add(t, func() { _ = lockTx.Rollback(context.Background()) })
 	if _, err := lockTx.Exec(context.Background(), "lock table asks in access exclusive mode"); err != nil {
 		t.Fatalf("lock asks: %v", err)
 	}
 	suggestions := expireRelatedRecord(t, srv, clk, lockTx, relatedInput{
-		project: "MIGR", text: "Zymurgy ledger totals drift",
+		project: "MIGR", text: "Zymurgy ledger totals drift", viewer: fixedRelatedViewer(everyProjectViewer),
 		source: suggestionSource{kind: "issue", issueKey: source, actor: model.Actor{Kind: "user", ID: "alice"}},
 		record: true,
 	})
@@ -925,15 +987,17 @@ func TestRelatedCheckRecordRetryStartedWhileShutdownWaitsIsWaitedFor(t *testing.
 	if err != nil {
 		t.Fatalf("begin lock tx: %v", err)
 	}
-	t.Cleanup(func() { _ = lockTx.Rollback(context.Background()) })
+	testcleanup.Add(t, func() { _ = lockTx.Rollback(context.Background()) })
 	if _, err := lockTx.Exec(context.Background(), "lock table asks in access exclusive mode"); err != nil {
 		t.Fatalf("lock asks: %v", err)
 	}
 
 	// A keyed handler still in flight when shutdown begins its wait.
-	srv.detached.start()
-	handlerDone := sync.OnceFunc(srv.detached.done)
-	t.Cleanup(handlerDone)
+	if !srv.detached.Begin(1) {
+		t.Fatal("the server's background work refused the keyed handler; nothing stops it")
+	}
+	handlerDone := sync.OnceFunc(srv.detached.Done)
+	testcleanup.Add(t, handlerDone)
 	waited := make(chan any, 1)
 	go func() {
 		defer func() { waited <- recover() }()
@@ -941,7 +1005,7 @@ func TestRelatedCheckRecordRetryStartedWhileShutdownWaitsIsWaitedFor(t *testing.
 	}()
 
 	expireRelatedRecord(t, srv, clk, lockTx, relatedInput{
-		project: "SHUT", text: "Zymurgy ledger totals drift",
+		project: "SHUT", text: "Zymurgy ledger totals drift", viewer: fixedRelatedViewer(everyProjectViewer),
 		source: suggestionSource{kind: "issue", issueKey: source, actor: model.Actor{Kind: "user", ID: "alice"}},
 		record: true,
 	})
@@ -950,11 +1014,12 @@ func TestRelatedCheckRecordRetryStartedWhileShutdownWaitsIsWaitedFor(t *testing.
 	}
 	handlerDone()
 	// The shutdown wait returns only once the background work it counts falls to nothing
-	// (backgroundWork.wait): with the keyed handler done, the record's retry is the one piece of
-	// that work left while the lock holds it, so the wait cannot have returned and cannot return
-	// before the retry ends. A retry counted anywhere else leaves nothing here, and the wait free.
-	if running := detachedRunning(srv); running != 1 {
-		t.Fatalf("background work the shutdown wait counts once the keyed handler ended = %d, want 1: the record's retry, still held by the lock", running)
+	// (duty.Work.Wait): with the keyed handler done, the record's retry is the one piece of that
+	// work left while the lock holds it, so the wait cannot have returned and cannot return before
+	// the retry ends. A retry counted anywhere else leaves nothing here, and the wait free. The
+	// wait's return once the lock alone is released below shows that nothing else was counted.
+	if !detachedWorkRuns(srv) {
+		t.Fatal("the shutdown wait counts no background work once the keyed handler ended; want the record's retry, still held by the lock")
 	}
 	select {
 	case recovered := <-waited:
@@ -983,7 +1048,7 @@ func TestRelatedCheckBoundsBlankTextIsNotMade(t *testing.T) {
 	createSearchIssue(t, handler, "BLANK", "Is it to be or not to be", "")
 	srv := directServer(deps)
 	for _, text := range []string{"   \n\t", "Is it to be or not to be?"} {
-		suggestions := awaitRelatedCheck(t, srv, relatedInput{project: "BLANK", text: text})
+		suggestions := awaitRelatedCheck(t, srv, relatedInput{project: "BLANK", text: text, viewer: fixedRelatedViewer(everyProjectViewer)})
 		if suggestions.Outcome != "not_made" || suggestions.Missing != "the text holds no word to search for" ||
 			suggestions.Related == nil || len(suggestions.Related) != 0 || suggestions.SearchQuery != "" {
 			t.Fatalf("check of %q = %+v, want not made for a blank text", text, suggestions)
@@ -1116,14 +1181,11 @@ func checkThroughJSON(t *testing.T, srv *server, input relatedInput) testSuggest
 	return decoded
 }
 
-// An ask whose answer was replaced shows its latest answer, who gave it, when and the options
-// chosen, on the item the ask route's check lists. Only the person who gave the current answer
-// may change it, so both answers are alice's; the time, the option and the text tell them apart.
-func TestRelatedCheckShowsTheLatestAnswer(t *testing.T) {
+func TestRelatedCheckShowsAnsweredStateAfterAnAnswerIsReplaced(t *testing.T) {
 	t.Parallel()
 	fixture := newAskStateFixture(t, "LATEST")
 	first := fixture.answer(t, "twice", "alice", map[string]any{"selected": []string{"Brass"}, "text": "Keep the brass one."})
-	latest := fixture.answer(t, "twice", "alice", map[string]any{
+	fixture.answer(t, "twice", "alice", map[string]any{
 		"selected": []string{"Steel"}, "text": "Steel after all.", "expected_answer_at": timestampValue(first.Answer.At),
 	})
 
@@ -1136,43 +1198,14 @@ func TestRelatedCheckShowsTheLatestAnswer(t *testing.T) {
 	}
 	suggestions := issueSuggestions(t, "the new ask", response)
 	item := relatedAsk(t, suggestions, fixture.asks["twice"])
-	if item.Ask == nil || item.Ask.State != "answered" || item.Ask.Answer == nil {
+	if item.Ask == nil || item.Ask.State != "answered" {
 		t.Fatalf("ask state = %+v, want answered", item.Ask)
 	}
-	answer := item.Ask.Answer
-	if answer.User != "alice" || !answer.At.Equal(latest.Answer.At) || answer.At.Equal(first.Answer.At) ||
-		!slices.Equal(answer.Selected, []string{"Steel"}) || answer.Text == nil || *answer.Text != "Steel after all." {
-		t.Fatalf("answer = %+v, want alice's latest Steel answer at %s", answer, latest.Answer.At)
+	if body := response.Body.String(); strings.Contains(body, "Steel after all.") || strings.Contains(body, "Keep the brass one.") {
+		t.Fatal("ask creation copied an earlier answer into the related items")
 	}
 }
 
-// An answer that chose no option says so with an empty list, never null.
-func TestRelatedCheckShowsAnAnswerWithNoOptionChosen(t *testing.T) {
-	t.Parallel()
-	fixture := newAskStateFixture(t, "NOOPT")
-	fixture.answer(t, "no-option", "alice", map[string]any{"selected": []string{}, "text": "Neither; use enamel."})
-
-	encoded, err := json.Marshal(awaitRelatedCheck(t, fixture.srv, relatedInput{
-		project: "NOOPT", text: "Which lacquer for the dirigible gondolas?",
-	}))
-	if err != nil {
-		t.Fatalf("encode the check's result: %v", err)
-	}
-	if !strings.Contains(string(encoded), `"selected":[]`) {
-		t.Fatalf("check result = %s, want the answer's selected as an empty list", encoded)
-	}
-	var decoded testSuggestions
-	if err := json.Unmarshal(encoded, &decoded); err != nil {
-		t.Fatalf("decode the check's result: %v", err)
-	}
-	item := relatedAsk(t, decoded, fixture.asks["no-option"])
-	if item.Ask == nil || item.Ask.State != "answered" || item.Ask.Answer == nil || len(item.Ask.Answer.Selected) != 0 ||
-		item.Ask.Answer.Text == nil || *item.Ask.Answer.Text != "Neither; use enamel." {
-		t.Fatalf("ask state = %+v, want answered with no option chosen", item.Ask)
-	}
-}
-
-// An ask closed with no answer carries its resolution and no answer.
 func TestRelatedCheckShowsAnAskClosedWithNoAnswer(t *testing.T) {
 	t.Parallel()
 	fixture := newAskStateFixture(t, "CLOSED")
@@ -1182,11 +1215,10 @@ func TestRelatedCheckShowsAnAskClosedWithNoAnswer(t *testing.T) {
 		t.Fatalf("resolve: status=%d body=%s", response.Code, response.Body.String())
 	}
 
-	suggestions := checkThroughJSON(t, fixture.srv, relatedInput{project: "CLOSED", text: "Who pilots the airship?"})
+	suggestions := checkThroughJSON(t, fixture.srv, relatedInput{project: "CLOSED", text: "Who pilots the airship?", viewer: fixedRelatedViewer(everyProjectViewer)})
 	item := relatedAsk(t, suggestions, fixture.asks["closed"])
-	if item.Ask == nil || item.Ask.State != "resolved" || item.Ask.Answer != nil || item.Ask.Resolution == nil ||
-		item.Ask.Resolution.Kind != "resolved" || item.Ask.Resolution.Reason != "The roster settles it." {
-		t.Fatalf("ask state = %+v, want resolved with its resolution and no answer", item.Ask)
+	if item.Ask == nil || item.Ask.State != "resolved" {
+		t.Fatalf("ask state = %+v, want resolved", item.Ask)
 	}
 }
 
@@ -1194,22 +1226,18 @@ func TestRelatedCheckShowsAnAskClosedWithNoAnswer(t *testing.T) {
 func TestRelatedCheckShowsAnOpenAsk(t *testing.T) {
 	t.Parallel()
 	fixture := newAskStateFixture(t, "OPENASK")
-	suggestions := checkThroughJSON(t, fixture.srv, relatedInput{project: "OPENASK", text: "Should the balloon cross the fjord?"})
+	suggestions := checkThroughJSON(t, fixture.srv, relatedInput{project: "OPENASK", text: "Should the balloon cross the fjord?", viewer: fixedRelatedViewer(everyProjectViewer)})
 	item := relatedAsk(t, suggestions, fixture.asks["open"])
-	if item.Ask == nil || item.Ask.State != "open" || item.Ask.Answer != nil || item.Ask.Resolution != nil {
-		t.Fatalf("ask state = %+v, want open with no answer or resolution", item.Ask)
+	if item.Ask == nil || item.Ask.State != "open" {
+		t.Fatalf("ask state = %+v, want open", item.Ask)
 	}
 }
 
-// A failure partway through reading the asks' states leaves no item an ask state. An ask answered
-// and then retracted keeps its answer only in its events, read after every row's state; with
-// events locked past the read's deadline, keeping the states already read would show that ask as
-// closed with no answer.
-func TestRelatedCheckCarriesNoAskStateWhenTheAnswersCannotBeRead(t *testing.T) {
+func TestRelatedCheckDoesNotNeedAnswerHistoryForAskState(t *testing.T) {
 	t.Parallel()
 	fixture := newAskStateFixture(t, "PARTIAL")
 	fixture.answer(t, "twice", "alice", map[string]any{"selected": []string{"Brass"}})
-	retractedAnswer := fixture.answer(t, "closed", "alice", map[string]any{"selected": []string{"Steel"}, "text": "Steel pilots."})
+	fixture.answer(t, "closed", "alice", map[string]any{"selected": []string{"Steel"}, "text": "Steel pilots."})
 	// The retraction a release before's document settlement wrote, as the decisions step's
 	// catch-up states it (asks.Recorded): on the ask's node, which every read of an answer reads,
 	// and on its row, with the answer left only in its ask.answered event.
@@ -1222,89 +1250,37 @@ func TestRelatedCheckCarriesNoAskStateWhenTheAnswersCannotBeRead(t *testing.T) {
 	retracted := asks.Recorded(asks.StateResolved, nil, &retraction)
 	retracted.Who, retracted.At, retracted.Event = retraction.Actor, retraction.At, graphstore.NoEvent
 	settleAskAsTheCatchUp(t, fixture.database, fixture.asks["closed"], retracted)
-	var results []model.SearchResult
+	var results []displaymodel.SearchResult
 	for _, name := range []string{"twice", "closed"} {
 		var issueKey string
 		if err := fixture.database.Pool.QueryRow(context.Background(),
 			`select issue_key from asks where id = $1`, fixture.asks[name]).Scan(&issueKey); err != nil {
 			t.Fatalf("read the %s ask's issue: %v", name, err)
 		}
-		results = append(results, model.SearchResult{
+		results = append(results, displaymodel.SearchResult{
 			Kind: "ask", ID: fixture.asks[name], Owner: model.SearchOwner{Kind: "issue", Key: issueKey, Status: "todo"},
 		})
 	}
-	fill := func(ctx context.Context) model.Suggestions {
-		suggestions := model.Suggestions{}
-		fixture.srv.fillRelatedItems(ctx, relatedInput{project: "PARTIAL"}, slices.Clone(results), &suggestions)
-		return suggestions
+	lockTx, err := fixture.database.Pool.Begin(t.Context())
+	if err != nil {
+		t.Fatalf("begin lock tx: %v", err)
 	}
-	relatedByID := func(t *testing.T, suggestions model.Suggestions) map[string]map[string]json.RawMessage {
-		t.Helper()
-		encoded, err := json.Marshal(suggestions)
-		if err != nil {
-			t.Fatalf("encode the related items: %v", err)
-		}
-		var wire struct {
-			Related []map[string]json.RawMessage `json:"related"`
-		}
-		if err := json.Unmarshal(encoded, &wire); err != nil {
-			t.Fatalf("decode the related items: %v", err)
-		}
-		byID := map[string]map[string]json.RawMessage{}
-		for _, item := range wire.Related {
-			byID[rawString(t, item["id"])] = item
-		}
-		return byID
+	testcleanup.Add(t, func() { _ = lockTx.Rollback(context.Background()) })
+	if _, err := lockTx.Exec(t.Context(), "lock table events in access exclusive mode"); err != nil {
+		t.Fatalf("lock events: %v", err)
 	}
-
-	t.Run("answers read", func(t *testing.T) {
-		suggestions := fill(t.Context())
-		wire := relatedByID(t, suggestions)
-		if _, ok := wire[fixture.asks["closed"]]["ask"]; !ok {
-			t.Fatalf("related = %v, want the retracted ask's state", wire)
+	ctx := testwait.Context(t)
+	suggestions := model.Suggestions{}
+	fixture.srv.fillRelatedItems(ctx, relatedInput{project: "PARTIAL"}, results, &suggestions)
+	states := make(map[string]string, 2)
+	for _, item := range suggestions.Related {
+		if item.Ask != nil {
+			states[item.ID] = item.Ask.State
 		}
-		for _, item := range suggestions.Related {
-			if item.ID != fixture.asks["closed"] {
-				continue
-			}
-			if item.Ask == nil || item.Ask.State != "resolved" || item.Ask.Answer == nil ||
-				!item.Ask.Answer.At.Equal(retractedAnswer.Answer.At) || !slices.Equal(item.Ask.Answer.Selected, []string{"Steel"}) {
-				t.Fatalf("ask state = %+v, want resolved with alice's Steel answer", item.Ask)
-			}
-		}
-	})
-
-	t.Run("answers locked", func(t *testing.T) {
-		lockTx, err := fixture.database.Pool.Begin(context.Background())
-		if err != nil {
-			t.Fatalf("begin lock tx: %v", err)
-		}
-		t.Cleanup(func() { _ = lockTx.Rollback(context.Background()) })
-		if _, err := lockTx.Exec(context.Background(), "lock table events in access exclusive mode"); err != nil {
-			t.Fatalf("lock events: %v", err)
-		}
-		ctx, cancel := context.WithCancel(t.Context())
-		defer cancel()
-		answered := make(chan model.Suggestions, 1)
-		go func() { answered <- fill(ctx) }()
-		waitForDatabaseLocks(t, lockTx, 1)
-		cancel()
-		suggestions := testwait.Receive(t, "the related items after cancelling their answers read", answered)
-		wire := relatedByID(t, suggestions)
-		if len(suggestions.Related) != 2 {
-			t.Fatalf("related = %+v, want both asks listed", suggestions.Related)
-		}
-		for _, item := range suggestions.Related {
-			if item.Ask != nil {
-				t.Fatalf("ask %s state = %+v, want none once the answers could not be read", item.ID, item.Ask)
-			}
-		}
-		for id, item := range wire {
-			if _, ok := item["ask"]; ok {
-				t.Fatalf("related item %s = %v, want no ask key", id, item)
-			}
-		}
-	})
+	}
+	if states[fixture.asks["twice"]] != "answered" || states[fixture.asks["closed"]] != "resolved" {
+		t.Fatalf("related states = %v, want answered and resolved without reading the locked events table", states)
+	}
 }
 
 // An issue matched through its title and through its spec fills one place, so the other places go
@@ -1315,7 +1291,7 @@ func TestRelatedCheckListsOneItemPerOwner(t *testing.T) {
 	createSuggestionProject(t, handler, "OWNER")
 	key := createSearchIssue(t, handler, "OWNER", "Zymurgy ledger drifts", "The zymurgy ledger drifts every quarter.")
 
-	suggestions := awaitRelatedCheck(t, directServer(deps), relatedInput{project: "OWNER", text: "zymurgy ledger drift"})
+	suggestions := awaitRelatedCheck(t, directServer(deps), relatedInput{project: "OWNER", text: "zymurgy ledger drift", viewer: fixedRelatedViewer(everyProjectViewer)})
 	if keys := relatedOwnerKeys(suggestions.Related); !slices.Equal(keys, []string{key}) {
 		t.Fatalf("related = %+v, want %s once, though its title and its spec both match", suggestions.Related, key)
 	}
@@ -1428,7 +1404,7 @@ func TestRelatedCheckListsTheIssueItselfAndNotItsOwnDocument(t *testing.T) {
 	refreshTermStats(t, database, "OWNROW")
 
 	suggestions := awaitRelatedCheck(t, onHeldClock(srv),
-		relatedInput{project: "OWNROW", text: text, keywordsOnly: true})
+		relatedInput{project: "OWNROW", text: text, keywordsOnly: true, viewer: fixedRelatedViewer(everyProjectViewer)})
 	if suggestions.Outcome != "found" {
 		t.Fatalf("suggestions = %+v, want the issue found by its own words", suggestions)
 	}
@@ -1482,7 +1458,7 @@ func TestRelatedCheckKeepsAnOpenAskOverTheIssueThatOwnsIt(t *testing.T) {
 	refreshTermStats(t, database, "ASKROW")
 
 	suggestions := awaitRelatedCheck(t, onHeldClock(srv),
-		relatedInput{project: "ASKROW", text: text, keywordsOnly: true})
+		relatedInput{project: "ASKROW", text: text, keywordsOnly: true, viewer: fixedRelatedViewer(everyProjectViewer)})
 	if suggestions.Outcome != "found" {
 		t.Fatalf("suggestions = %+v, want the issue's rows found by their own words", suggestions)
 	}
@@ -1578,7 +1554,7 @@ func TestRelatedCheckKeepsAnOpenAskWhoseDocumentRowArrivesFirst(t *testing.T) {
 	}
 
 	suggestions := awaitRelatedCheck(t, onHeldClock(srv),
-		relatedInput{project: "DOCROW", text: text, keywordsOnly: true})
+		relatedInput{project: "DOCROW", text: text, keywordsOnly: true, viewer: fixedRelatedViewer(everyProjectViewer)})
 	if suggestions.Outcome != "found" {
 		t.Fatalf("suggestions = %+v, want the issue's rows found by their own words", suggestions)
 	}
@@ -1672,7 +1648,7 @@ func TestRelatedCheckKeepsTheBetterRankedOfAnIssuesTwoDocuments(t *testing.T) {
 	}
 
 	suggestions := awaitRelatedCheck(t, onHeldClock(srv),
-		relatedInput{project: "TWODOC", text: text, keywordsOnly: true})
+		relatedInput{project: "TWODOC", text: text, keywordsOnly: true, viewer: fixedRelatedViewer(everyProjectViewer)})
 	if suggestions.Outcome != "found" {
 		t.Fatalf("suggestions = %+v, want the issue's documents found by their own words", suggestions)
 	}
@@ -1738,9 +1714,9 @@ func TestRelatedCheckKeepsOneRowPerOwnerInEveryArrivalOrder(t *testing.T) {
 			"the comment is the owner's only row that is not a document, and it carries what the document row does not"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			results := make([]model.SearchResult, len(test.arrived))
+			results := make([]displaymodel.SearchResult, len(test.arrived))
 			for index, kind := range test.arrived {
-				results[index] = model.SearchResult{
+				results[index] = displaymodel.SearchResult{
 					Kind: kind,
 					// One owner for every row, as an issue and everything it owns share one.
 					Owner: model.SearchOwner{Kind: "issue", Key: "SWEEP-1", Title: "Sweep", Status: "open", Project: "SWEEP"},

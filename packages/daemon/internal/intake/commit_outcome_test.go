@@ -222,3 +222,61 @@ func TestAFactWhoseOutcomeTheStoreCannotSayRunsItsHooksOnceItCan(t *testing.T) {
 		t.Errorf("%d writes committed, want the fact's one", n)
 	}
 }
+
+// A fact whose commit's outcome the store cannot say runs the hooks it registered for that case
+// (store.OnCommitOutcomeUnknown) while it still holds its pool's fact turn, before ApplyFact
+// returns, and hands the turn on as ApplyFact returns, while its commit hooks still wait for the
+// store's answer: what such a hook records is there for the next fact to read under the fact lock,
+// and the next fact does not wait for the store.
+func TestAFactWhoseOutcomeIsUnknownRunsItsUncertaintyHooksBeforeItHandsItsTurnOn(t *testing.T) {
+	t.Parallel()
+	rig := newFactFaultRig(t)
+	pool := store.NewPool(rig.faulted)
+	var ran, unsure atomic.Int32
+	var heldTurn atomic.Bool
+	handler := handlerFunc(func(ctx context.Context, tx pgx.Tx, fact Fact) (Result, error) {
+		if _, err := hooked(&ran).Apply(ctx, tx, fact); err != nil {
+			return Result{}, err
+		}
+		store.OnCommitOutcomeUnknown(ctx, func() {
+			unsure.Add(1)
+			taking, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+			defer cancel()
+			release, err := pool.FactTurn(taking)
+			if err == nil {
+				release()
+			}
+			heldTurn.Store(err != nil)
+		})
+		return Result{}, nil
+	})
+
+	fired := rig.fault.Cut(factCommitMatch, testdb.CutAfterCommitRefusing)
+	_, err := ApplyFact(context.Background(), pool, "dispatch", "event-outcome-unknown", DispatchIssue{Key: "LEGION-208"}, handler)
+	testdb.Met(t, fired)
+	if !errors.Is(err, store.ErrCommitOutcomeUnknown) {
+		t.Fatalf("the fact whose commit landed while the store refused = %v, want store.ErrCommitOutcomeUnknown", err)
+	}
+	if n := unsure.Load(); n != 1 {
+		t.Fatalf("the fact's uncertainty hook ran %d times before ApplyFact returned, want once", n)
+	}
+	if !heldTurn.Load() {
+		t.Fatal("the fact's uncertainty hook ran after the fact handed its turn on, want it run while the fact holds the turn")
+	}
+	taking, cancel := context.WithTimeout(context.Background(), testwait.Bounded(t, 10*time.Second, time.Second))
+	defer cancel()
+	release, err := pool.FactTurn(taking)
+	if err != nil {
+		t.Fatalf("the next fact's turn after ApplyFact returned: %v, want it free while the store cannot say the outcome", err)
+	}
+	release()
+	if n := ran.Load(); n != 0 {
+		t.Fatalf("the fact's commit hook ran %d times before the store could say it committed, want none", n)
+	}
+
+	rig.fault.Refuse(false)
+	testwait.Eventually(t, "the fact's commit hook to run once the store says it committed", func() bool { return ran.Load() == 1 })
+	if n := unsure.Load(); n != 1 {
+		t.Errorf("the fact's uncertainty hook ran %d times once the store answered, want still once", n)
+	}
+}

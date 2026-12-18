@@ -4,7 +4,6 @@ import (
 	"context"
 	"maps"
 	"slices"
-	"sync"
 	"testing"
 	"time"
 
@@ -94,10 +93,11 @@ func TestAnOpenIssueThatIsWorkingHasNoClaimStopped(t *testing.T) {
 		githubAPI: newBranchGitHub(t, nil, branchExists).url,
 		dispatch:  &outboxDispatch{issue: dispatch.Issue{Key: root, Status: "in_progress", Labels: []string{"legion"}}},
 		notices:   &outboxPublisher{}, handlers: []intake.Handler{engine, admission}, log: quietLogger(), now: time.Now,
-		provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
-			return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/" + root}, nil
+		acts: outboxActs{
+			provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
+				return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/" + root}, nil
+			},
 		},
-		remove: func(context.Context, workspace.Workspace, sync.Locker) error { return nil },
 	}
 
 	claims := make(map[claim.Token]struct{})
@@ -110,7 +110,8 @@ func TestAnOpenIssueThatIsWorkingHasNoClaimStopped(t *testing.T) {
 		if issue != root {
 			session = "ses-" + issue + "-" + string(role)
 		}
-		token := launchedClaimAs(t, sup, root, issue, role, session)
+		token := mustClaimToken(t, issue, role)
+		launchedClaimAs(t, sup, root, issue, role, session, token)
 		claims[token] = struct{}{}
 		return token
 	}
@@ -151,6 +152,7 @@ func TestAnOpenIssueThatIsWorkingHasNoClaimStopped(t *testing.T) {
 		if result, err := intake.ApplyFact(ctx, pool, "test", id, fact, engine, admission); err != nil || result.Refusal != nil {
 			t.Fatalf("apply %s = %#v, %v", id, result, err)
 		}
+		settleOwedPasses(t, pool, engine, admission)
 	}
 	assertOpen := func(stage string) {
 		t.Helper()

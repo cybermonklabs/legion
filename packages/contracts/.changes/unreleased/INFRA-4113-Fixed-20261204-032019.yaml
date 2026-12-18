@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  The doc comment of `startWaitsForPod` in `src/legion-api.ts` now says what the daemon serves:
+  a start on a task's own branch waits for the issue's pod too where a daemon whose shim cannot
+  adopt that branch made the pod, and its role is listed beside the roles the pod was built
+  without. The schema does not change.
+time: 2026-12-04T03:20:19Z
+custom:
+    Issue: INFRA-4113

@@ -1,10 +1,9 @@
-// flight.go holds the shared sync the callers of one architecture source join: the counter Close
-// waits on, what a flight hands every caller that joined it, the newest ended flight of each
-// source while a call of it runs, the flight itself — the contexts it runs on and its
-// errSuperseded retry chain — and each attempt the flight makes (syncOnce), with the record of
-// its failure on the source row (failed). The Importer type, Sync and Close stay in
-// importer.go: they are the type's own surface, beside the row locks and projection writes an
-// attempt calls.
+// flight.go holds the shared sync the callers of one architecture source join: what a flight
+// hands every caller that joined it, the newest ended flight of each source while a call of it
+// runs, the flight itself — the contexts it runs on and its errSuperseded retry chain — and each
+// attempt the flight makes (syncOnce), with the record of its failure on the source row (failed).
+// The Importer type, Sync and Close stay in importer.go: they are the type's own surface, beside
+// the row locks and projection writes an attempt calls.
 
 package architecture
 
@@ -21,63 +20,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
-
-// syncCount counts the flights and the push workers (push.go) running and
-// waits for none to be left. It has the shape of backgroundWork in
-// api/server.go, and for its reason: a sync.WaitGroup is not it, because a
-// flight may start while a wait is already waiting, and Add after Wait began
-// is what a WaitGroup forbids. begin refuses once Close has begun, so a flight
-// whose goroutine starts after Close took its decision does nothing rather
-// than write into a closing pool, and a push recorded then starts no worker.
-type syncCount struct {
-	mu      sync.Mutex
-	closing bool
-	running int
-	// idle is closed when running last fell to zero, and replaced when a
-	// flight or a push worker starts again.
-	idle chan struct{}
-}
-
-func (c *syncCount) begin() bool {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.closing {
-		return false
-	}
-	if c.running == 0 {
-		c.idle = make(chan struct{})
-	}
-	c.running++
-	return true
-}
-
-func (c *syncCount) done() {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.running--
-	if c.running == 0 {
-		close(c.idle)
-	}
-}
-
-func (c *syncCount) stop() {
-	c.mu.Lock()
-	c.closing = true
-	c.mu.Unlock()
-	c.wait()
-}
-
-func (c *syncCount) wait() {
-	for {
-		c.mu.Lock()
-		running, idle := c.running, c.idle
-		c.mu.Unlock()
-		if running == 0 {
-			return
-		}
-		<-idle
-	}
-}
 
 // syncFlight is one shared sync of one source: what the flight hands every
 // caller that joined it, with the flight's error. Every write to it happens
@@ -96,6 +38,9 @@ type syncFlight struct {
 	// moved in between. A retry round stamps it again.
 	headAt time.Time
 	source model.ArchitectureSource
+	// eventID is assigned only after the accepted attempt commits and publishes its event.
+	// Shared waiters observe this identity, never the starter's response collector.
+	eventID int64
 	// err is the error the flight ended with, which every caller it answers
 	// takes beside its source.
 	err error
@@ -187,10 +132,10 @@ func (e *endedFlights) record(key string, flight *syncFlight) {
 // it. ctx is whichever caller started it, and only its values are kept.
 func (i *Importer) flight(ctx context.Context, project, repo string) (*syncFlight, error) {
 	flight := &syncFlight{startedAt: time.Now()}
-	if !i.running.begin() {
+	if !i.running.Begin(1) {
 		return flight, i.owner.Err()
 	}
-	defer i.running.done()
+	defer i.running.Done()
 	// The starter is one of several callers and may leave before the others,
 	// so its cancellation is dropped: one hang-up fails nobody else's sync.
 	detached := context.WithoutCancel(ctx)
@@ -265,13 +210,13 @@ func (i *Importer) syncOnce(ctx, parent context.Context, project, repo string, f
 		// over notes.MaxFileSize, notes.Parse, the projection) is no GitHub read: last_error
 		// records it, and the attempt does not.
 		githubreads.NoteFailure(ctx, importErr)
-		return i.failed(ctx, parent, source, importErr)
+		return i.failed(ctx, parent, source, importErr, flight)
 	}
 	flight.headAt = time.Now()
 	commit, importErr := i.github.Ref(ctx, token, owner, name, source.Branch)
 	if importErr != nil {
 		githubreads.NoteFailure(ctx, importErr)
-		return i.failed(ctx, parent, source, importErr)
+		return i.failed(ctx, parent, source, importErr, flight)
 	}
 	if source.LastError == nil && source.LastCommit != nil && *source.LastCommit == commit {
 		return i.touch(ctx, source, commit)
@@ -279,7 +224,7 @@ func (i *Importer) syncOnce(ctx, parent context.Context, project, repo string, f
 	listing, importErr := i.github.Dir(ctx, token, owner, name, commit, SourceDir, notes.IsNote)
 	if importErr != nil {
 		githubreads.NoteFailure(ctx, importErr)
-		return i.failed(ctx, parent, source, importErr)
+		return i.failed(ctx, parent, source, importErr, flight)
 	}
 	if source.LastError == nil && source.LastTreeSha != nil && *source.LastTreeSha == listing.SHA {
 		return i.touch(ctx, source, commit)
@@ -296,19 +241,19 @@ func (i *Importer) syncOnce(ctx, parent context.Context, project, repo string, f
 		if !errors.Is(importErr, notes.ErrFileTooLarge) && !errors.Is(importErr, notes.ErrSetTooLarge) {
 			githubreads.NoteFailure(ctx, importErr)
 		}
-		return i.failed(ctx, parent, source, importErr)
+		return i.failed(ctx, parent, source, importErr, flight)
 	}
 	parsed, importErr := notes.Parse(files)
 	if importErr != nil {
-		return i.failed(ctx, parent, source, importErr)
+		return i.failed(ctx, parent, source, importErr, flight)
 	}
-	updated, importErr := i.project(ctx, source, commit, listing.SHA, files, parsed)
+	updated, importErr := i.project(ctx, source, commit, listing.SHA, files, parsed, flight)
 	// A projection PostgreSQL refused, or one whose ids another source of the project holds, is
 	// recorded like any other import failure. A source that moved or was deleted while the sync
 	// ran has nothing to record it on, and one another sync recorded first is retried.
 	if importErr != nil && !errors.Is(importErr, errSourceMoved) && !errors.Is(importErr, ErrNoSource) &&
 		!errors.Is(importErr, errSuperseded) {
-		return i.failed(ctx, parent, source, importErr)
+		return i.failed(ctx, parent, source, importErr, flight)
 	}
 	return updated, importErr
 }
@@ -323,12 +268,12 @@ func (i *Importer) syncOnce(ctx, parent context.Context, project, repo string, f
 // still listening does not come into it: a flight has no single caller, and
 // nobody being there was never a reason to lose the fact that GitHub timed
 // out.
-func (i *Importer) failed(ctx, parent context.Context, source loadedSource, importErr error) (model.ArchitectureSource, error) {
+func (i *Importer) failed(ctx, parent context.Context, source loadedSource, importErr error, flight *syncFlight) (model.ArchitectureSource, error) {
 	recordCtx := ctx
 	if ctx.Err() != nil {
 		recordCtx = parent
 	}
-	updated, err := i.recordFailure(recordCtx, source, importErr)
+	updated, err := i.recordFailure(recordCtx, source, importErr, flight)
 	if err != nil {
 		return model.ArchitectureSource{}, err
 	}

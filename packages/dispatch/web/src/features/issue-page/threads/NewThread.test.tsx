@@ -160,7 +160,10 @@ describe("New thread (R10, R11, R15)", () => {
       await openNewThread(user);
       const stopped = option(STOPPED_ROLE);
       expect(stopped).toHaveAccessibleName(`${REVIEWER_TOKEN} reviewer · not running, not told`);
-      const filter = inPanel().getByRole("textbox", { name: THREADS_WORDS.chooser_filter });
+      const filter = inPanel().getByRole("combobox", { name: THREADS_WORDS.chooser_filter });
+      const chooser = inPanel().getByRole("listbox", { name: THREADS_WORDS.chooser });
+      expect(chooser.id).not.toBe("");
+      expect(filter).toHaveAttribute("aria-controls", chooser.id);
       expect(filter).toHaveAttribute("placeholder", THREADS_WORDS.chooser_filter);
       await user.type(filter, "running");
       expect(partiesOffered(), "the filter kept a party whose words do not hold it").toEqual([
@@ -172,6 +175,22 @@ describe("New thread (R10, R11, R15)", () => {
         PLANNER_ROLE,
         PLANNER_SESSION,
       ]);
+    } finally {
+      at.done();
+    }
+  });
+
+  test("Tab from the filter reaches a matching party and Enter chooses it", async () => {
+    const at = drawWithParties();
+    const user = userEvent.setup();
+    try {
+      await openNewThread(user);
+      const filter = inPanel().getByRole("combobox", { name: THREADS_WORDS.chooser_filter });
+      await user.type(filter, "not running");
+      await user.tab();
+      expect(option(STOPPED_ROLE)).toHaveFocus();
+      await user.keyboard("{Enter}");
+      expect(option(STOPPED_ROLE)).toHaveAttribute("aria-selected", "true");
     } finally {
       at.done();
     }

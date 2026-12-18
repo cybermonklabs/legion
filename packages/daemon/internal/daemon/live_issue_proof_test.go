@@ -3,15 +3,18 @@
 // The harness of this package's live proofs of one issue on an open pull request, whose roles the
 // fake runtime launches and the driver plays over the daemon's worker stream and HTTP routes:
 // behind_entry_fence_live_test.go, conflict_no_takeover_live_test.go,
-// conflict_merger_live_test.go, phase_entry_converge_live_test.go and parent_waits_live_test.go,
+// conflict_merger_live_test.go, phase_entry_converge_live_test.go, parent_waits_live_test.go and
+// held_merge_close_live_test.go,
 // each built with `-tags e2e` by the script under scripts/e2e/ that bears its name. Each driver
-// embeds liveIssueProof, liveProof (live_proof_test.go) grown for that one issue: the issue's seed
-// and the daemon's boot over the fake runtime; the reads of a claim's token, its launch and the
-// issue's state; each role's agent, as the registered session it is over HTTP (liveSession) and as
-// the turns a step plays on the shim (liveClaimant); GitHub's REST API for the pull request at the
-// head the driver last pushed (liveGitHub); and a push to the issue's branch with GitHub's
-// synchronize, and a push onto the base. firstLine, the cut of a prompt a note prints, is here too,
-// for these drivers and the other e2e ones. What one proof alone drives stays in its driver.
+// embeds liveIssueProof, liveProof (live_proof_test.go) grown for that one issue: the issue's seed,
+// alone (seedImplementing) or as a root whose children run (seedGatedRoot), and the daemon's boot
+// over the fake runtime; the reads of a claim's token, its launch and the issue's state; each
+// role's agent, as the registered session it is over HTTP (liveSession) and as the turns a step
+// plays on the shim (liveClaimant); GitHub's REST API for the pull request at the head the driver
+// last pushed, and the create of a branch (liveGitHub); and a push to the issue's branch with
+// GitHub's synchronize, and a push onto the base. firstLine, the cut of a prompt a note prints, is
+// here too, for these drivers and the other e2e ones. What one proof alone drives stays in its
+// driver.
 package daemon
 
 import (
@@ -126,6 +129,33 @@ func (p *liveIssueProof) seedImplementing(head string) {
 	}
 }
 
+// seedGatedRoot records the issue as seedImplementing does, on an open pull request at head, as a
+// root whose children run: its design gate is approved, in the store and on the board, so a child
+// under it starts its phases; and its architect's claim is a launch a previous daemon began and
+// never recorded, which the boot relaunches, with its prompt on disk as the daemon's own launch
+// writes it.
+func (p *liveIssueProof) seedGatedRoot(head string) {
+	t := p.t
+	t.Helper()
+	ctx := context.Background()
+	p.seedImplementing(head)
+	approved := 1
+	p.write("the root's approved design gate", func(tx pgx.Tx) error {
+		return p.records.PutGate(ctx, tx, record.DesignGate{
+			Issue: p.key, ArtifactID: "spec-" + p.key, LatestVersion: 1, ApprovedVersion: &approved, EverOpened: true,
+		})
+	})
+	p.board.approve("spec-"+p.key, approved, 1)
+	architect := p.token(claim.RoleArchitect)
+	if _, err := p.st.AdmitClaim(ctx, supervise.Claim{
+		Token: architect, Project: p.project, Tree: p.key, Issue: p.key, Role: claim.RoleArchitect,
+		Generation: 1, State: supervise.StateLaunching, BootTokenHash: supervise.HashBootToken("interrupted-" + randomSuffix(t)),
+	}); err != nil {
+		t.Fatalf("record the architect's unfinished launch: %v", err)
+	}
+	writePrompt(t, p.cfg, architect)
+}
+
 // write runs body in one transaction against the daemon's own database, failing the test with what
 // it was seeding on an error.
 func (p *liveIssueProof) write(what string, body func(tx pgx.Tx) error) {
@@ -235,7 +265,7 @@ func (p *liveIssueProof) publishPush(from, to, headSubject, sender string) {
 	if err != nil {
 		p.t.Fatalf("encode the push payload: %v", err)
 	}
-	subject := fmt.Sprintf("notifications.github.%s.push.branch.legion/%s", p.subjectRepo(), p.key)
+	subject := fmt.Sprintf("%s.push.branch.legion/%s", p.githubSubjectPrefix(), p.key)
 	p.publish(subject, "github", fmt.Sprintf("push-%d-%s", p.number, to), string(payload))
 }
 
@@ -263,7 +293,7 @@ func (p *liveIssueProof) publishBasePush() {
 	if err != nil {
 		p.t.Fatalf("encode the base push payload: %v", err)
 	}
-	subject := fmt.Sprintf("notifications.github.%s.push.branch.%s", p.subjectRepo(), p.base)
+	subject := fmt.Sprintf("%s.push.branch.%s", p.githubSubjectPrefix(), p.base)
 	p.publish(subject, "github", fmt.Sprintf("base-push-%d-%d", p.number, p.seq), string(payload))
 }
 
@@ -407,13 +437,24 @@ func (p *liveIssueProof) claimant(role claim.Role, session string) *liveClaimant
 func (c *liveClaimant) takeTask(want string) shimwire.Prompt {
 	t := c.p.t
 	t.Helper()
-	prompt := c.sh.prompt()
-	if !strings.Contains(prompt.Message, want) {
-		t.Fatalf("the %s was prompted %q, want a task saying %q", c.role, prompt.Message, want)
+	for {
+		switch frame := c.sh.next().(type) {
+		case shimwire.NegotiateProtocol:
+			c.sh.send(shimwire.Response{ID: frame.ID, Command: shimwire.TypeNegotiateProtocol, Success: true})
+		case shimwire.GetState:
+			c.sh.send(shimwire.Response{ID: frame.ID, Command: shimwire.TypeGetState, Success: true,
+				Data: json.RawMessage(`{"isStreaming":false}`)})
+		case shimwire.Prompt:
+			if !strings.Contains(frame.Message, want) {
+				t.Fatalf("the %s was prompted %q, want a task saying %q", c.role, frame.Message, want)
+			}
+			c.sh.send(shimwire.Response{ID: frame.ID, Command: shimwire.TypePrompt, Success: true})
+			c.startTurn(frame.ID)
+			return frame
+		default:
+			t.Fatalf("the daemon sent %#v while the %s was idle, want a prompt", frame, c.role)
+		}
 	}
-	c.sh.send(shimwire.Response{ID: prompt.ID, Command: shimwire.TypePrompt, Success: true})
-	c.startTurn(prompt.ID)
-	return prompt
 }
 
 // startTurn is the agent beginning a turn, on the prompt id when the daemon sent one and on
@@ -454,11 +495,16 @@ func (c *liveClaimant) endTurn() {
 // sets (mergeState), and its reviews as none (readReviews). Its GraphQL endpoint answers a batch's
 // query of pull requests by number (the daemon's chunkQuery) with each it serves, as GraphQL
 // spells the same answer (liveBatchNode), null for any other, and every other query as knowing no
-// pull request. It also answers what a launch and a disarm read: any repository, with
-// the proof's base as its default branch. Anything else is answered 404 unless the proof's also
-// answers it, so a read the proof did not foresee fails the step that waited on it rather than
-// reaching github.com. A liveIssueProof starts it with serveGitHub; late_completion_live_test.go,
-// whose panes are real, starts one of its own.
+// pull request. It also answers what a launch and a disarm read: any repository, with the proof's
+// base as its default branch, and each branch of the proof's repository its also does not answer
+// at a commit (the issue's branch at the pull request's head, any other at liveBaseSHA), at which
+// no role file stands (404), which a launch reads before it composes the role
+// (repositoryRoles.fetch); and the create of a branch (POST /git/refs) with 201, as GitHub answers
+// a new ref (ghbranch.Create): the create of a child's issue branch, or of the branch of an issue
+// that runs again. Anything else is answered 404 unless the proof's also answers it, so a read the
+// proof did not foresee fails the step that waited on it rather than reaching github.com. A
+// liveIssueProof starts it with serveGitHub; late_completion_live_test.go, whose panes are real,
+// starts one of its own.
 type liveGitHub struct {
 	t      *testing.T
 	url    string
@@ -517,6 +563,11 @@ func (g *liveGitHub) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		_, _ = io.WriteString(w, `{"data":{"repository":{"pullRequest":null}}}`)
 		return
 	}
+	if req.Method == http.MethodPost && req.URL.Path == "/repos/"+liveRepo+"/git/refs" {
+		w.WriteHeader(http.StatusCreated)
+		_, _ = io.WriteString(w, `{}`)
+		return
+	}
 	if req.Method == http.MethodGet && g.answer(w, req.URL.Path) {
 		return
 	}
@@ -570,7 +621,7 @@ func (g *liveGitHub) answer(w http.ResponseWriter, path string) bool {
 	case rest == fmt.Sprintf("/pulls/%d", g.number):
 		pull := map[string]any{
 			"number": g.number, "state": "open", "mergeable": !g.conflicting,
-			"base": map[string]string{"ref": g.base},
+			"base": map[string]string{"ref": g.base, "sha": liveBaseSHA},
 			"head": map[string]string{"ref": "legion/" + g.key, "sha": g.sha},
 		}
 		if g.mergeState != "" {
@@ -578,14 +629,26 @@ func (g *liveGitHub) answer(w http.ResponseWriter, path string) bool {
 		}
 		g.write(w, pull)
 	default:
-		answer, answered := g.also[rest]
-		if !answered {
+		if answer, answered := g.also[rest]; answered {
+			g.write(w, answer)
+			return true
+		}
+		branch, isBranch := strings.CutPrefix(rest, "/git/ref/heads/")
+		if !isBranch {
 			return false
 		}
-		g.write(w, answer)
+		sha := liveBaseSHA
+		if branch == "legion/"+g.key {
+			sha = g.sha
+		}
+		g.write(w, map[string]any{"ref": "refs/heads/" + branch, "object": map[string]string{"sha": sha}})
 	}
 	return true
 }
+
+// liveBaseSHA is the commit the stand-in names for the base of its pull request and for every
+// branch of its repository but the issue's.
+const liveBaseSHA = "123456789abcdef0123456789abcdef012345678"
 
 // write encodes value as the answer.
 func (g *liveGitHub) write(w http.ResponseWriter, value any) {

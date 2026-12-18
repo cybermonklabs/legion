@@ -28,7 +28,9 @@ import (
 // the row logs which branch it took. This tree's own whoami of the token is the control: it
 // answers 200 naming read, so a 401 is the previous build's answer and not a token nothing knows.
 func TestAReadOnlyPersonalTokenWritesThroughNeitherBuild(t *testing.T) {
+	t.Parallel()
 	builds := newTwoBuilds(t)
+	dispatchSlots.reserve(t, 2)
 	previous := builds.startPrevious(t, nil)
 	current := builds.startCurrent(t, nil)
 	// The migration versions the database both builds share holds, logged before the first

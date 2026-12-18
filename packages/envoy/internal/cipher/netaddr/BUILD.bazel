@@ -1,0 +1,21 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "netaddr",
+    srcs = [
+        "destination.go",
+        "dial.go",
+        "netaddr.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/cipher/netaddr",
+    visibility = ["//packages/envoy:__subpackages__"],
+)
+
+go_test(
+    name = "netaddr_test",
+    srcs = [
+        "destination_test.go",
+        "netaddr_test.go",
+    ],
+    embed = [":netaddr"],
+)

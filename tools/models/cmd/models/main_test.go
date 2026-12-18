@@ -120,16 +120,35 @@ func TestListingAndToolsCommands(t *testing.T) {
 	}
 }
 
-func TestReadsReportsWrongModelShapeAsManifestError(t *testing.T) {
-	root := t.TempDir()
-	path := filepath.Join(root, manifest.Path)
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+// reads prints each model's paths with their roles, sorted by path, as the
+// models command reads them; a manifest of no model prints an empty object.
+func TestReadsPrintsEachModelsInputsAsJSON(t *testing.T) {
+	catalog := strings.Replace(lockCatalog, `"faults":[]`, `"faults":[{"name":"break-mutex","patch":"model/fault.patch","violates":"mutex"}]`, 1)
+	root := runRepo(t, catalog)
+	patch := "--- a/model/lock.qnt\n+++ b/model/lock.qnt\n@@ -1 +1 @@\n-module lock { invariant mutex = true }\n+module lock { invariant mutex = false }\n"
+	if err := os.WriteFile(filepath.Join(root, "model/fault.patch"), []byte(patch), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(path, []byte(`{"schema": 1, "models": [{"id":"fixture", "dir":"tests/models/fixture", "code":true}]}`), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	command(t, root, []string{"reads"}, 2, "", "manifest: models[0] (fixture): expected an array of code paths\n")
+	const want = `{
+  "lock": [
+    {
+      "path": "model",
+      "role": "model directory"
+    },
+    {
+      "path": "model/fault.patch",
+      "role": "fault patch"
+    },
+    {
+      "path": "model/lock.qnt",
+      "role": "fault patch target"
+    }
+  ]
+}
+`
+	command(t, root, []string{"reads"}, 0, want, "")
+	command(t, runRepo(t, `{"schema":1,"models":[]}`), []string{"reads"}, 0, "{}\n", "")
+	command(t, runRepo(t, `[]`), []string{"reads"}, 2, "", "manifest: expected an object\n")
 }
 
 func TestUsageErrorsExitTwo(t *testing.T) {
@@ -138,7 +157,7 @@ func TestUsageErrorsExitTwo(t *testing.T) {
 		want string
 	}{
 		{[]string{}, "command"}, {[]string{"misspelled"}, "misspelled"}, {[]string{"validate", "extra"}, "extra"}, {[]string{"list", "--unknown"}, "--unknown"},
-		{[]string{"--x=1", "validate"}, "--x"},
+		{[]string{"--x=1", "validate"}, "--x"}, {[]string{"reads", "extra"}, "extra"},
 	} {
 		var stdout, stderr bytes.Buffer
 		if code := execute(t.TempDir(), row.args, &stdout, &stderr); code != 2 || stdout.Len() != 0 || !strings.Contains(stderr.String(), row.want) {
