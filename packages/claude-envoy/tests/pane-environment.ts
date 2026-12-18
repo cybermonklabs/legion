@@ -4,6 +4,8 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { BROKER_VARIABLES } from "@legion/cipher-client/environment"
 import { captureEnvironment, type EnvironmentRestore } from "@legion/test-fixtures/environment"
+import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
+import type { Server } from "bun"
 
 // Every variable an in-process resolver reads that a Legion pane or the caller's own session
 // carries: sessionDispatchSettings (DISPATCH_URL; DISPATCH_TOKEN_FILE ahead of DISPATCH_TOKEN), the
@@ -75,4 +77,65 @@ export function isolatePaneEnvironment(): void {
   afterAll(() => {
     restoreBroker?.()
   })
+}
+
+// What a pod launched under `dispatch_token_broker` hands every process it starts: no bearer, and
+// a trade of the machine's own identity at the broker it names, with the key made in-process.
+const podBrokerSettings = [
+  "DISPATCH_TOKEN_BROKER",
+  "AGENT_SECRETS_URL",
+  "AGENT_SECRETS_MACHINE_IDENTITY",
+  "AGENT_SECRETS_MACHINE_TOKEN_FILE",
+  "AGENT_SECRETS_KEY_DIR",
+  "PERSON_SIGNIN_TRADE",
+]
+
+/**
+ * Stands in for the pod a file's run is in: a secrets broker of the file's own, which records each
+ * request, named by the settings such a pod hands every process, in place before
+ * `isolatePaneEnvironment`'s hooks run, as a pod's are when `bun test` starts. Call it above
+ * `isolatePaneEnvironment()`, and register `restore` as an `afterAll` below it, so the process's
+ * own settings are back after the isolation's own restore. A row that reaches this broker reached
+ * one it did not start.
+ */
+export function standInPodBroker(): {
+  readonly requests: readonly string[]
+  readonly restore: () => void
+} {
+  const requests: string[] = []
+  const restoreSettings = captureEnvironment(podBrokerSettings)
+  let broker: Server<undefined> | undefined
+  let directory: string | undefined
+  beforeAll(() => {
+    directory = mkdtempSync(join(tmpdir(), "claude-envoy-pod-broker-"))
+    writeFileSync(join(directory, "token"), `${fixtureSecret("proj")}\n`)
+    broker = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch: (request) => {
+        requests.push(`${request.method} ${new URL(request.url).pathname}`)
+        return Response.json({
+          access_token: fixtureSecret("access"),
+          credential_id: "cred-1",
+          expires_in: 600,
+          issued_token_type: "urn:ietf:params:oauth:token-type:access_token",
+          token_type: "DPoP",
+        })
+      },
+    })
+    process.env["DISPATCH_TOKEN_BROKER"] = "1"
+    process.env["AGENT_SECRETS_URL"] = `http://127.0.0.1:${broker.port}`
+    process.env["AGENT_SECRETS_MACHINE_IDENTITY"] = "kubernetes"
+    process.env["AGENT_SECRETS_MACHINE_TOKEN_FILE"] = join(directory, "token")
+    delete process.env["AGENT_SECRETS_KEY_DIR"]
+    process.env["PERSON_SIGNIN_TRADE"] = "off"
+  })
+  return {
+    requests,
+    restore: () => {
+      broker?.stop(true)
+      restoreSettings()
+      if (directory !== undefined) rmSync(directory, { force: true, recursive: true })
+    },
+  }
 }

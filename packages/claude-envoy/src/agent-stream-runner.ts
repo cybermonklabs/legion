@@ -232,13 +232,12 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
   })
   const publisher: AgentStreamPublisher = new AgentStreamPublisher({
     answerCursor: async (sessionID, body) => records?.answerCursor(sessionID, body),
-    describeTools: claudeToolDescriber(
-      {
-        planView: (toolCallId) => records?.planView(toolCallId),
-        resultView: (toolCallId) => records?.resultView(toolCallId),
-      },
-      (body) => publisher.mintCursor(body),
-    ),
+    describeTools: claudeToolDescriber({
+      planView: (toolCallId) => records?.planView(toolCallId),
+      resultStatus: (toolCallId) => records?.resultStatus(toolCallId),
+      resultView: (toolCallId) => records?.resultView(toolCallId),
+    }),
+    imageData: async (_sessionID, locator) => records?.imageData(locator),
     now,
     publish: (subject, payload) => control.publish(subject, payload),
   })
@@ -378,6 +377,7 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
       configDir: options.transcript.configDir,
       framesSubject,
       publisher,
+      readThrough: () => (current() ? owner?.flush() : undefined),
       sessionId: runtimeSession,
       warn,
     })

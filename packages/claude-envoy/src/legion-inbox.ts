@@ -170,8 +170,9 @@ export interface InboxNotifier extends ChannelNotifier {
   /** Opens the bridge's inputs watch until the disposer runs or `signal` aborts. */
   watchInputs(signal?: AbortSignal): () => void
   /** Who put in the row `uuid` names, by the bridge's report of its input and this plugin's record
-   *  of the line that report names. A line this plugin did not write, whatever it says, an input
-   *  no report names and a source this build does not know are all `unrecorded`. */
+   *  of the line that report names. A line this plugin did not write, whatever it says, a row
+   *  after the first a line's id was reported with, an input no report names and a source this
+   *  build does not know are all `unrecorded`. */
   senderOf(uuid: string): PaneRowSender
   /** Settles once the pane input `event` can be named: its report came, the watch was refused
    *  or closed, or `INPUT_REPORT_WAIT_MS` passed. Undefined where nothing is to wait for: a row of
@@ -187,7 +188,9 @@ export interface InboxNotifier extends ChannelNotifier {
  *
  * Each line goes under a fresh random id that only this process holds, never an Envoy event id or
  * a Dispatch message id, which any client of the bus can read and write to the inbox itself: so a
- * report naming the line is a report of this plugin's own line.
+ * report naming the line is a report of this plugin's own line. The bridge reports each line's id
+ * to every client that watches the inputs, which can write a line of its own under that id, so a
+ * line's record names the first row a report gives that id, and no later one.
  */
 export function createInboxNotifier(socketPath: string): InboxNotifier {
   interface Connection {
@@ -200,7 +203,9 @@ export function createInboxNotifier(socketPath: string): InboxNotifier {
     }[]
   }
   let current: Connection | undefined
-  const lines = new Map<string, PaneLine>()
+  /** What each line this plugin wrote was, and the uuid of the first row the bridge reported it
+   *  came with. */
+  const lines = new Map<string, { readonly line: PaneLine; row?: string }>()
   const reports = new Map<string, InputReport>()
   /** The pane inputs waiting for their report (`reported`), by the row's uuid. */
   const awaiting = new Map<string, { readonly promise: Promise<void>; readonly done: () => void }>()
@@ -250,7 +255,7 @@ export function createInboxNotifier(socketPath: string): InboxNotifier {
     record: PaneLine,
   ): Promise<ChannelNotificationOutcome> => {
     const id = randomUUID()
-    rememberBoundedEntry(lines, id, record, PANE_RECORDS_MAX)
+    rememberBoundedEntry(lines, id, { line: record }, PANE_RECORDS_MAX)
     const settle = Promise.withResolvers<ChannelNotificationOutcome>()
     const connection = connected()
     connection.waiting.push({
@@ -282,6 +287,10 @@ export function createInboxNotifier(socketPath: string): InboxNotifier {
           ? { line, source: "inbox" }
           : { source: "unknown" }
     rememberBoundedEntry(reports, uuid, report, PANE_RECORDS_MAX)
+    if (report.source === "inbox") {
+      const written = lines.get(report.line)
+      if (written !== undefined) written.row ??= uuid
+    }
     awaiting.get(uuid)?.done()
   }
 
@@ -368,8 +377,9 @@ export function createInboxNotifier(socketPath: string): InboxNotifier {
     senderOf(uuid) {
       const report = reports.get(uuid)
       if (report?.source === "bridge") return BRIDGE
-      if (report?.source === "inbox") return lines.get(report.line) ?? UNRECORDED
-      return UNRECORDED
+      if (report?.source !== "inbox") return UNRECORDED
+      const written = lines.get(report.line)
+      return written?.row === uuid ? written.line : UNRECORDED
     },
     reported(event) {
       if (!isPaneInput(event) || reports.has(event.uuid)) return undefined

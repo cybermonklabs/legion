@@ -52,6 +52,49 @@ test("the prompt row of a person's Send an idle session took is stamped with the
   )
 })
 
+// Claude Code gives a prompt any plugin submits the origin `plugin`, so another plugin's prompt of
+// the Send's words, or one that quotes them among words of its own, is no row of this mod's: only
+// the row whose whole text is the Send, under this plugin's name, is stamped with it.
+test("a prompt of another plugin, or one that holds the Send's words among others, is not stamped with the Send", async () => {
+  const { engine, written } = writer()
+  await written.writeMessage(engine, {
+    content,
+    message: { kind: "person", messageId: MESSAGE, text: WORDS },
+  })
+  const quoting: ModContentBlock[] = [{ text: `Earlier: ${WORDS}`, type: "text" }]
+
+  expect(written.claimRow(content, { asUser: true, kind: "plugin", name: "other-plugin" })).toBe(
+    undefined,
+  )
+  expect(written.claimRow(content, { kind: "plugin" })).toBeUndefined()
+  expect(
+    written.claimRow(quoting, { asUser: true, kind: "plugin", name: "claude-envoy" }),
+  ).toBeUndefined()
+  expect(written.claimRow(content, { asUser: true, kind: "plugin", name: "claude-envoy" })).toEqual(
+    { dispatchMessageId: MESSAGE, person: true, wrote: "message" },
+  )
+})
+
+// A card the idle session took as a prompt is written with Claude Code's frame in front of it, and
+// its row is that whole text.
+test("the prompt row of a card an idle session took is the card under Claude Code's frame, and the card's words alone are not it", async () => {
+  const { engine, written } = writer()
+  const card = "envoy:\n  from: alice\n  message: The card's words."
+  await written.writeMessage(engine, {
+    content: [{ text: card, type: "text" }],
+    message: { dispatchMessageId: MESSAGE, kind: "card", text: card },
+  })
+  const plugin = { kind: "plugin", name: "claude-envoy" } as const
+
+  expect(written.claimRow([{ text: card, type: "text" }], plugin)).toBeUndefined()
+  expect(
+    written.claimRow(
+      [{ text: `The claude-envoy plugin sent a message:\n${card}`, type: "text" }],
+      plugin,
+    ),
+  ).toEqual({ dispatchMessageId: MESSAGE, wrote: "message" })
+})
+
 test("the row a person's Send became in a running turn is stamped with the Send, and a card's is not the person's", async () => {
   const { engine, sent, written } = writer()
   written.turnStarted("turn-1")

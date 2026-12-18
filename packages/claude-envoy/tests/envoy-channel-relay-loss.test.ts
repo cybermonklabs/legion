@@ -120,7 +120,7 @@ test("a relay subscription the server ends with an error is told as an outage na
   } finally {
     await session.shutdown()
   }
-}, 30_000)
+})
 
 // The relay subject is taken again only once the server has answered a flush behind the
 // subscribe: a flush lost to a redial (rejected) or one that never comes back (timed out) says
@@ -210,7 +210,7 @@ for (const lost of [
     } finally {
       await session.shutdown()
     }
-  }, 30_000)
+  })
 }
 
 test("a connection closed for good between a /clear's deregistration and its registration tells the outage once, and the /clear completes on the new connection", async () => {
@@ -290,7 +290,7 @@ test("a connection closed for good between a /clear's deregistration and its reg
   } finally {
     await session.shutdown()
   }
-}, 30_000)
+})
 
 // The window a loaded machine opens (dispatch://INFRA-3904, the reopen row "a /clear while the NATS
 // connection is closed for good"): a heartbeat queued in the registry chain while the connection
@@ -592,4 +592,4 @@ test("a registration queued behind a held listener call as the session shuts dow
     held.resolve()
     await session.shutdown()
   }
-}, 30_000)
+})

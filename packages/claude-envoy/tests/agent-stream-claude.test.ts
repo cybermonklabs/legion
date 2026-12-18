@@ -39,13 +39,15 @@ import {
   type ClaudeRowIdentity,
   claudeAgentStreamCommands,
   createClaudeAgentStream,
-  PANE_SENDER_LEGION,
-  PANE_SENDER_NOT_RECORDED,
   writtenCardText,
 } from "../src/agent-stream-claude"
 import type { PaneRowSender } from "../src/legion-inbox"
 import { modSession } from "../src/mod-session"
-import { taskNotificationText } from "./agent-stream-harness"
+import {
+  PANE_SENDER_LEGION,
+  PANE_SENDER_NOT_RECORDED,
+  taskNotificationText,
+} from "./agent-stream-harness"
 
 const SESSION = "0c3b6f6e-0000-4000-8000-000000000001"
 const SUBJECT = agentStreamFramesSubject(SESSION)

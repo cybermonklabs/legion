@@ -6,7 +6,6 @@ import {
   type AgentStreamDiff,
   type AgentStreamDiffHunk,
   type AgentStreamDiffLine,
-  type AgentStreamImage,
   type AgentStreamPlan,
   type AgentStreamPlanEntry,
   type AgentStreamPlanStatus,
@@ -14,10 +13,13 @@ import {
   type AgentStreamToolCallView,
   type AgentStreamToolKind,
   type AgentStreamToolResultView,
+  type AgentStreamToolStatus,
+  capAgentStreamDiff,
   capAgentStreamList,
   capAgentStreamText,
 } from "@legion/contracts"
 import type {
+  AgentStreamHostImage,
   AgentStreamToolCallFields,
   AgentStreamToolDescriber,
 } from "@legion/pi-shared/agent-stream"
@@ -164,33 +166,6 @@ function replacementHunk(before: string, after: string): AgentStreamDiffHunk {
   }
 }
 
-/** A diff of one file, its lines past the contract's caps left out and counted: the lines it keeps
- *  are the diff's first ones. */
-function cappedDiff(path: string, hunks: readonly AgentStreamDiffHunk[]): AgentStreamDiff {
-  let lines = 0
-  let chars = 0
-  let omitted = 0
-  const kept: AgentStreamDiffHunk[] = []
-  for (const hunk of hunks) {
-    const keptLines: AgentStreamDiffLine[] = []
-    for (const diffLine of hunk.lines) {
-      if (
-        omitted > 0 ||
-        lines + 1 > AGENT_STREAM_TOOL_LIMITS.diffLines ||
-        chars + diffLine.text.length > AGENT_STREAM_TOOL_LIMITS.diffChars
-      ) {
-        omitted += 1
-        continue
-      }
-      keptLines.push(diffLine)
-      lines += 1
-      chars += diffLine.text.length
-    }
-    if (keptLines.length > 0) kept.push({ ...hunk, lines: keptLines })
-  }
-  return { files: [{ hunks: kept, path: line(path) }], ...(omitted === 0 ? {} : { omitted }) }
-}
-
 /** The diff an `Edit` or `MultiEdit` call's arguments give, where they give both texts of each
  *  replacement. */
 function argumentDiff(path: string, input: Record<string, unknown>): AgentStreamDiff | undefined {
@@ -203,27 +178,52 @@ function argumentDiff(path: string, input: Record<string, unknown>): AgentStream
     if (typeof before !== "string" || typeof after !== "string") return undefined
     hunks.push(replacementHunk(before, after))
   }
-  return hunks.length === 0 ? undefined : cappedDiff(path, hunks)
+  return capAgentStreamDiff([{ hunks, path }])
 }
 
-/** `AskUserQuestion`'s first question, `{question, options: [{label}], multiSelect}`: the view
- *  holds one form, and the first is the one the terminal shows first. */
-function questionOf(input: Record<string, unknown>): AgentStreamQuestion | undefined {
-  const questions = input["questions"]
-  const first = fieldsOf(Array.isArray(questions) ? questions[0] : undefined)
-  const text = stringOf(first?.["question"])
-  if (first === undefined || text === undefined) return undefined
-  const options = Array.isArray(first["options"]) ? first["options"] : []
-  const choices = options.flatMap((option) => {
+/** One question of `AskUserQuestion`'s form, `{question, options: [{label}], multiSelect}`, its
+ *  choices past the contract's cap counted as left out. */
+function questionOf(value: unknown): AgentStreamQuestion | undefined {
+  const asked = fieldsOf(value)
+  const text = stringOf(asked?.["question"])
+  if (asked === undefined || text === undefined) return undefined
+  const options = Array.isArray(asked["options"]) ? asked["options"] : []
+  const labels = options.flatMap((option) => {
     const label = stringOf(fieldsOf(option)?.["label"]) ?? stringOf(option)
     return label === undefined
       ? []
       : [capAgentStreamText(label, AGENT_STREAM_TOOL_LIMITS.entryChars)]
   })
+  const { items: choices, omitted } = capAgentStreamList(
+    labels,
+    AGENT_STREAM_TOOL_LIMITS.questionChoices,
+  )
   return {
-    choices: choices.slice(0, AGENT_STREAM_TOOL_LIMITS.questionChoices),
+    choices,
     question: capAgentStreamText(text, AGENT_STREAM_TOOL_LIMITS.entryChars),
-    ...(typeof first["multiSelect"] === "boolean" ? { multiple: first["multiSelect"] } : {}),
+    ...(typeof asked["multiSelect"] === "boolean" ? { multiple: asked["multiSelect"] } : {}),
+    ...(omitted === undefined ? {} : { omitted }),
+  }
+}
+
+/** `AskUserQuestion`'s whole form: its first question, which the terminal shows first and an older
+ *  viewer draws alone, and each later one in order, those past the contract's cap counted as left
+ *  out. */
+function questionsView(
+  input: Record<string, unknown>,
+): Extract<AgentStreamToolCallView, { kind: "question" }> | undefined {
+  const asked = Array.isArray(input["questions"]) ? input["questions"] : []
+  const { items, omitted } = capAgentStreamList(
+    asked.flatMap((value) => questionOf(value) ?? []),
+    AGENT_STREAM_TOOL_LIMITS.questions,
+  )
+  const [question, ...more] = items
+  if (question === undefined) return undefined
+  return {
+    kind: "question",
+    question,
+    ...(more.length === 0 ? {} : { more }),
+    ...(omitted === undefined ? {} : { omitted }),
   }
 }
 
@@ -326,10 +326,8 @@ export function claudeCallFields(
       })
     }
     case "AskUserQuestion": {
-      const question = questionOf(input)
-      return question === undefined
-        ? { kind }
-        : titled(firstLine(question.question), { kind: "question", question })
+      const view = questionsView(input)
+      return view === undefined ? { kind } : titled(firstLine(view.question.question), view)
     }
     default:
       return { kind }
@@ -377,7 +375,8 @@ export function claudeResultView(
       const patch = record["structuredPatch"]
       if (path === undefined || !Array.isArray(patch)) return undefined
       const hunks = patch.flatMap((hunk) => patchHunk(hunk) ?? [])
-      return hunks.length === 0 ? undefined : { diff: cappedDiff(path, hunks), kind: "edit" }
+      const diff = capAgentStreamDiff([{ hunks, path }])
+      return diff === undefined ? undefined : { diff, kind: "edit" }
     }
     case "subagent": {
       const agentId = stringOf(record["agentId"])
@@ -388,25 +387,18 @@ export function claudeResultView(
   }
 }
 
-/** Where one image's bytes are: the session's transcript row that holds it, the result block of
- *  that row by its call where a tool result holds it, and which image of that content it is. */
-export interface ClaudeImage {
-  readonly mimeType: string
-  readonly bytes: number
-  /** `<row uuid>:<tool call id, or empty>:<index among the content's images>`. */
-  readonly ref: string
-}
-
-/** Each base64 image block of `content`, a row's content or a result block's, as a `ClaudeImage`:
- *  its type and decoded size, never its bytes. */
+/** Each base64 image block of `content`, a row's content or a result block's, in its order: its
+ *  type, decoded size and where its bytes are, never the bytes. The locator is
+ *  `<row uuid>:<tool call id, or empty>:<index among the content's images>`: the session's
+ *  transcript row that holds it, the result block of that row by its call where a tool result
+ *  holds it, and which image of that content it is (`ClaudeSessionRecords`' `imageData`). */
 export function claudeImages(
   uuid: string,
   toolCallId: string | undefined,
   content: unknown,
-): ClaudeImage[] | undefined {
+): AgentStreamHostImage[] | undefined {
   if (!Array.isArray(content)) return undefined
-  const images: ClaudeImage[] = []
-  let index = 0
+  const images: AgentStreamHostImage[] = []
   for (const value of content) {
     const source = imageSource(value)
     if (source === undefined) continue
@@ -414,10 +406,9 @@ export function claudeImages(
     const padding = data.endsWith("==") ? 2 : data.endsWith("=") ? 1 : 0
     images.push({
       bytes: Math.max(0, Math.floor((data.length * 3) / 4) - padding),
+      locator: `${uuid}:${toolCallId ?? ""}:${images.length}`,
       mimeType,
-      ref: `${uuid}:${toolCallId ?? ""}:${index}`,
     })
-    index += 1
   }
   return images.length === 0 ? undefined : images
 }
@@ -434,17 +425,16 @@ export function imageSource(value: unknown): { data: string; mimeType: string } 
     : undefined
 }
 
-/** The body of the cursor of the piece of image `ref` that starts at base64 character `offset`
- *  (`ClaudeSessionRecords`' `answerCursor`). */
-export function claudeImageCursorBody(ref: string, offset: number): string {
-  return `i:${ref}:${offset}`
-}
-
 /** What the table reads from the session's own records: the view a result row recorded, which a
- *  live result's message does not carry, and the session's whole list after a to-do update. */
+ *  live result's message does not carry, the session's whole list after a to-do update, and the
+ *  status and end of a call whose work runs on in the background, which its result's row does not
+ *  say. */
 export interface ClaudeToolRecords {
   readonly resultView: (toolCallId: string) => AgentStreamToolResultView | undefined
   readonly planView: (toolCallId: string) => AgentStreamToolResultView | undefined
+  readonly resultStatus: (
+    toolCallId: string,
+  ) => { readonly status: AgentStreamToolStatus; readonly endedAt?: number } | undefined
 }
 
 /** The fields of a Claude stream message (`ClaudeStreamMessage`) the table reads. */
@@ -454,27 +444,18 @@ interface DescribedMessage {
   readonly toolName?: unknown
   readonly isError?: unknown
   readonly resultView?: AgentStreamToolResultView
-  readonly images?: readonly ClaudeImage[]
+  readonly images?: readonly AgentStreamHostImage[]
 }
 
 /**
  * The publisher's table of kinds for a Claude Code session (`AgentStreamToolDescriber`). A call is
  * `pending` while its step streams its arguments and `in_progress` once the step is done, from the
- * step's time; a result is `completed` or `failed` by its `is_error`, at its row's time. Each image
- * gets a cursor `mintCursor` signs, which the session's records answer with its bytes.
+ * step's time; a result is `completed` or `failed` by its `is_error`, at its row's time, but for a
+ * call whose work runs on in the background, which reads as the records say until that work ends
+ * (`resultStatus`). Each image is listed where the session's transcript holds it, and the
+ * session's records read its bytes from there.
  */
-export function claudeToolDescriber(
-  records: ClaudeToolRecords,
-  mintCursor: (body: string) => string | undefined,
-): AgentStreamToolDescriber {
-  const images = (refs: readonly ClaudeImage[] | undefined): AgentStreamImage[] | undefined => {
-    if (refs === undefined) return undefined
-    const minted = refs.flatMap(({ bytes, mimeType, ref }) => {
-      const cursor = mintCursor(claudeImageCursorBody(ref, 0))
-      return cursor === undefined ? [] : [{ bytes, cursor, mimeType: line(mimeType) }]
-    })
-    return minted.length === 0 ? undefined : minted.slice(0, AGENT_STREAM_TOOL_LIMITS.images)
-  }
+export function claudeToolDescriber(records: ClaudeToolRecords): AgentStreamToolDescriber {
   const at = (message: DescribedMessage): number | undefined =>
     typeof message.timestamp === "number" && Number.isFinite(message.timestamp)
       ? message.timestamp
@@ -492,21 +473,24 @@ export function claudeToolDescriber(
       const message = raw as DescribedMessage
       const toolCallId = typeof message.toolCallId === "string" ? message.toolCallId : undefined
       const toolName = typeof message.toolName === "string" ? message.toolName : undefined
-      const ended = at(message)
       const view =
         toolCallId === undefined
           ? undefined
           : claudeToolKind(toolName) === "plan"
             ? records.planView(toolCallId)
             : (message.resultView ?? records.resultView(toolCallId))
-      const shown = images(message.images)
+      const background =
+        toolCallId === undefined || message.isError === true
+          ? undefined
+          : records.resultStatus(toolCallId)
+      const ended = background === undefined ? at(message) : background.endedAt
       return {
-        status: message.isError === true ? "failed" : "completed",
+        status: message.isError === true ? "failed" : (background?.status ?? "completed"),
         ...(ended === undefined ? {} : { endedAt: ended }),
         ...(view === undefined ? {} : { view }),
-        ...(shown === undefined ? {} : { images: shown }),
+        ...(message.images === undefined ? {} : { images: message.images }),
       }
     },
-    images: (raw) => images((raw as DescribedMessage).images),
+    images: (raw) => (raw as DescribedMessage).images,
   }
 }

@@ -1,4 +1,4 @@
-import { beforeEach, expect, setDefaultTimeout, spyOn, test } from "bun:test"
+import { afterAll, afterEach, beforeEach, expect, spyOn, test } from "bun:test"
 import { closeSync, constants, existsSync, openSync, writeSync } from "node:fs"
 import { type FileHandle, mkdir, open, readFile, rename, writeFile } from "node:fs/promises"
 import { dirname, join, resolve } from "node:path"
@@ -85,22 +85,19 @@ import {
   waitFor,
 } from "./channel-session-harness"
 import { FakeNatsServer } from "./fake-nats-server"
-import { isolatePaneEnvironment } from "./pane-environment"
+import { isolatePaneEnvironment, standInPodBroker } from "./pane-environment"
 import { recordedTakes } from "./recorded-takes"
-import {
-  beforeTheGuard,
-  collected,
-  NAMED_BEFORE_GUARD_MS,
-  ROW_GUARD_MS,
-  rowStarted,
-} from "./row-deadline"
+import { beforeTheGuard, collected, NAMED_BEFORE_GUARD_MS, rowStarted } from "./row-deadline"
 import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
 
-// Every row's hang guard (`ROW_GUARD_MS`, 120 s, `./row-deadline.ts`), set above the first row:
-// Bun holds `setDefaultTimeout` only for the rows registered after it.
-setDefaultTimeout(ROW_GUARD_MS)
-
+// The pod this run is in names a broker of this file's own. A row's Dispatch calls read this
+// process's environment (`paneSendHarness`), so each row checks that none reached that broker.
+const pod = standInPodBroker()
 isolatePaneEnvironment()
+afterEach(() => {
+  expect(pod.requests).toEqual([])
+})
+afterAll(pod.restore)
 
 const scratchState = useScratchState()
 const temporaryHome = temporaryDirectories("claude-envoy-home")

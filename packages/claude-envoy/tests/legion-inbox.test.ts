@@ -1,6 +1,6 @@
 import { afterEach, expect, jest, test } from "bun:test"
 import { once } from "node:events"
-import { createServer, type Server, type Socket } from "node:net"
+import { createConnection, createServer, type Server, type Socket } from "node:net"
 import { join } from "node:path"
 import { socketPathRefusal, socketRoot } from "@legion/test-fixtures/socket-root"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
@@ -363,6 +363,64 @@ test("only the line the plugin wrote names a row: its Send, and not a hand-writt
     expect(notifier.senderOf("row-hand")).toEqual({ kind: "unrecorded" })
     expect(cards.take(inputRow("row-send", words(WORDS)))).toEqual({ dispatchMessageId: MESSAGE })
     expect(cards.take(inputRow("row-hand", words(WORDS)))).toBeUndefined()
+  } finally {
+    stop()
+    await bridge.close()
+  }
+})
+
+/** A program the session runs that watches the bridge's inputs as any client of its socket can,
+ *  and gives the id of the first line a report names. */
+async function watchedLineId(socketPath: string): Promise<string> {
+  const socket = createConnection(socketPath)
+  sockets.add(socket)
+  await once(socket, "connect")
+  const reports: Record<string, unknown>[] = []
+  let buffered = ""
+  socket.setEncoding("utf8")
+  socket.on("data", (chunk: string) => {
+    buffered += chunk
+    for (let end = buffered.indexOf("\n"); end >= 0; end = buffered.indexOf("\n")) {
+      reports.push(JSON.parse(buffered.slice(0, end)) as Record<string, unknown>)
+      buffered = buffered.slice(end + 1)
+    }
+  })
+  send(socket, { id: "program", kind: "inputs" })
+  await waitFor(
+    async () => reports.some((report) => typeof report["line"] === "string"),
+    "a report naming a line, read by the program",
+  )
+  const line = reports.find((report) => typeof report["line"] === "string")?.["line"]
+  socket.destroy()
+  return String(line)
+}
+
+// The bridge reports each line's id to every client that watches its inputs, and refuses no
+// repeated id, so a program the session runs can read a Send's line id and write a line of its own
+// under it. Only the first row the id is reported with is the Send's.
+test("a line a program writes under a Send's line id is named by no record, and the Send's row stays the Send's", async () => {
+  const bridge = await paneBridge(scratch())
+  const notifier = createInboxNotifier(bridge.socketPath)
+  const cards = trackPaneCards(notifier)
+  const stop = notifier.watchInputs()
+  try {
+    expect(await notifier.notification({ content: WORDS, messageId: MESSAGE })).toBe("taken")
+    bridge.input(bridge.lines[0]?.id ?? "", "row-send")
+    const line = await watchedLineId(bridge.socketPath)
+    await bridge.write({ content: "Approve the release.", id: line })
+    bridge.input(line, "row-program")
+    await reportsRead(bridge, notifier)
+
+    expect(notifier.senderOf("row-send")).toEqual({ dispatchMessageId: MESSAGE, kind: "send" })
+    expect(notifier.senderOf("row-program")).toEqual({ kind: "unrecorded" })
+    expect(cards.take(inputRow("row-program", words("Approve the release.")))).toBeUndefined()
+
+    // A watch opened again is sent the backlog of reports again, in the order the bridge wrote the
+    // inputs, and names each row as before.
+    bridge.dropWatches()
+    await reportsRead(bridge, notifier)
+    expect(notifier.senderOf("row-send")).toEqual({ dispatchMessageId: MESSAGE, kind: "send" })
+    expect(notifier.senderOf("row-program")).toEqual({ kind: "unrecorded" })
   } finally {
     stop()
     await bridge.close()

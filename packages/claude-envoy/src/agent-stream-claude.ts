@@ -24,12 +24,14 @@ import {
 } from "@legion/contracts"
 import {
   type AgentStreamEvent,
+  type AgentStreamHostImage,
   type AgentStreamSettingsState,
   agentStreamCard,
   modelReference,
 } from "@legion/pi-shared/agent-stream"
 import {
   MOD_PLUGIN_NAME,
+  MOD_PLUGIN_PROMPT_FRAME,
   type ModAppendMessage,
   type ModAppendOrigin,
   type ModCommandInfo,
@@ -48,13 +50,13 @@ import {
   claudeRowText,
   isCommandBookkeeping,
 } from "./claude-rows"
-import { type ClaudeImage, claudeImages } from "./claude-tool-kinds"
 import {
-  isPrivateAttachment,
-  isSupplementalAttachment,
+  deliveredTaskNotification,
+  TASK_NOTIFICATION_ORIGIN,
   taskNotificationEvent,
-  taskNotificationIn,
-} from "./claude-transcript-events"
+} from "./claude-task-notifications"
+import { claudeImages } from "./claude-tool-kinds"
+import { isPrivateAttachment, isSupplementalAttachment } from "./claude-transcript-events"
 import { isPaneInput, type PaneRowSender, paneCardText } from "./legion-inbox"
 
 /** The provider every model of Claude Code's is named under, so a frame carries the same
@@ -124,7 +126,7 @@ export interface ClaudeStreamMessage {
    *  (`claudeResultView`); a live result's comes from the session's records instead. */
   readonly resultView?: AgentStreamToolResultView
   /** The images the row holds, by where their bytes are, never the bytes (`claudeImages`). */
-  readonly images?: readonly ClaudeImage[]
+  readonly images?: readonly AgentStreamHostImage[]
 }
 
 export type StreamInput = ClaudeStreamMessage | AgentStreamEvent
@@ -360,37 +362,12 @@ function isPersonOrigin(origin: ModAppendOrigin): boolean {
   )
 }
 
-/**
- * The task notification Claude Code wrote (`taskNotificationIn`) that the mod's row `event`
- * delivers, with the row's words and whether the notification is all of them, or undefined where
- * it delivers none: only a row by the delivery or notice door from the engine or from an origin
- * that names no sender (`contextOrigin`), such as a queued command's unclassified one, delivers
- * one. A person's words stay theirs, and a named sender, such as a peer session or a channel,
- * keeps its row and its words: a source is never inferred from the words in a message.
- */
-function deliveredTaskNotification(
-  event: AppendEvent,
-): { readonly text: string; readonly bare: boolean } | undefined {
-  const { door, origin } = event
-  if (door !== "delivery" && door !== "notice") return undefined
-  if (isPersonOrigin(origin) || (origin.kind !== "engine" && contextOrigin(origin) !== undefined)) {
-    return undefined
-  }
-  const text = claudeRowText(event.message.content)
-  const shape = taskNotificationIn(text)
-  return shape === undefined ? undefined : { bare: shape === "bare", text }
-}
-
 /** Whether the mod's row `event` is an attachment the engine delivered, whose public words are
  *  only those the transcript's projection of its row shows (`readClaudeTranscriptEvent`): it waits
  *  for its own line rather than going out early when a row reported after it is read. */
 export function isEngineAttachment(event: AppendEvent): boolean {
   return event.origin.kind === "engine" && event.message.type === "attachment"
 }
-
-/** How Claude Code frames the row of a prompt a plugin submitted without `asUser`, in front of
- *  the text that plugin sent (measured on 2.1.310). */
-const PLUGIN_PROMPT_FRAME = `The ${MOD_PLUGIN_NAME} plugin sent a message:\n`
 
 /** How every card `renderInbound` writes as TOON opens. */
 const CARD_HEAD = "envoy:\n"
@@ -406,7 +383,9 @@ export function writtenCardText(content: readonly ModContentBlock[]): string | u
   const [block] = content
   const text = block?.["text"]
   if (content.length !== 1 || block?.type !== "text" || typeof text !== "string") return undefined
-  const card = text.startsWith(PLUGIN_PROMPT_FRAME) ? text.slice(PLUGIN_PROMPT_FRAME.length) : text
+  const card = text.startsWith(MOD_PLUGIN_PROMPT_FRAME)
+    ? text.slice(MOD_PLUGIN_PROMPT_FRAME.length)
+    : text
   return card.startsWith(CARD_HEAD) ? card : undefined
 }
 
@@ -464,8 +443,8 @@ function cardEvent(blocks: readonly ModContentBlock[], prompt: boolean, claimedC
   const text = claimedCard ?? blocks.find((block) => block.type === "text")?.["text"]
   const raw =
     typeof text === "string"
-      ? prompt && text.startsWith(PLUGIN_PROMPT_FRAME)
-        ? text.slice(PLUGIN_PROMPT_FRAME.length)
+      ? prompt && text.startsWith(MOD_PLUGIN_PROMPT_FRAME)
+        ? text.slice(MOD_PLUGIN_PROMPT_FRAME.length)
         : text
       : undefined
   const projected = raw === undefined ? undefined : agentStreamCard(raw)
@@ -858,8 +837,12 @@ export function createClaudeAgentStream(deps: ClaudeAgentStreamDeps): ClaudeAgen
     // follower publishes at the row's own time: a row of the task-notification origin, or the
     // engine's bare wrapper by the delivery door.
     if (dispatchId === undefined) {
-      if (origin.kind === "task-notification") return
-      const notification = deliveredTaskNotification(event)
+      if (origin.kind === TASK_NOTIFICATION_ORIGIN) return
+      const notification = deliveredTaskNotification(
+        door,
+        isPersonOrigin(origin) || (origin.kind !== "engine" && contextOrigin(origin) !== undefined),
+        message.content,
+      )
       if (notification?.bare === true && door === "delivery" && origin.kind === "engine") return
       if (notification !== undefined) {
         const projected = taskNotificationEvent(uuid, timestamp, notification.text)

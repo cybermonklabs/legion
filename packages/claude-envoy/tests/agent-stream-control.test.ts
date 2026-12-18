@@ -21,7 +21,6 @@ import { turnsUntil } from "@legion/test-fixtures/fake-clock"
 import { socketPathRefusal, socketRoot } from "@legion/test-fixtures/socket-root"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import type { ModContentBlock, ModEvent } from "../hooks/mod-protocol"
-import { PANE_SENDER_NOT_RECORDED } from "../src/agent-stream-claude"
 import { sessionAdmission } from "../src/channel-connection"
 import { AGENT_STREAM_HELD_ROW_MS, AGENT_STREAM_HELD_ROWS_MAX } from "../src/claude-placement"
 import type { ClaudeStop, ClaudeStopOutcome } from "../src/claude-stop"
@@ -35,6 +34,7 @@ import {
   CLEARED,
   conversationFrames,
   historyRequest,
+  PANE_SENDER_NOT_RECORDED,
   prompt,
   type Running,
   replayRequest,
@@ -3116,7 +3116,7 @@ test("a control subscription that ends on a live connection is taken again a sec
   await Bun.sleep(1_500)
   expect(takes(cleared)).toBe(1)
   expect(live.nats.liveSubscriptions(cleared)).toBe(0)
-}, 15_000)
+})
 
 test("Claude native event rows remain pageable after the bounded replay", async () => {
   const configDir = await transcriptState()
@@ -4345,8 +4345,10 @@ test("a held row goes out where it arrived once the session's events end", async
   }
 })
 
-// A stop closes the publisher before it stops the follower, so no held row goes out after it,
-// and a later process's replay draws each row Claude Code wrote at its place.
+// A stop closes the publisher before it stops the follower, so a row held for its place when the
+// stream stops goes out nowhere, and a later process's replay draws each row Claude Code wrote at
+// its place. Every frame a stopped stream publishes is dropped, so what this row can show is that
+// the row was held up to the stop, and where the restart draws it.
 test("no held row goes out after a stop, and a restart's replay draws each written row at its place", async () => {
   const { options, path } = await followedSession()
   const live = running(undefined, SESSION, options)
@@ -4354,12 +4356,11 @@ test("no held row goes out after a stop, and a restart's replay draws each writt
     await watchThenWrite(live, path, contextLine("ready", null, 1_000), "e:ready")
     live.mod.push(reportedPrompt("held", 1_002))
     await settle()
+    expect(placesById(live.frames(SESSION)).has("u:held")).toBe(false)
   } finally {
     live.runner.stop()
     live.mod.close()
   }
-  await settle()
-  expect(placesById(live.frames(SESSION)).has("u:held")).toBe(false)
   await appendFile(
     path,
     journalLine(SESSION, "held", 1_002, {
@@ -4758,4 +4759,130 @@ test("a row with two tool results keeps one place for both and for the next row,
   }
 
   await expectDrawnAfterRestart(path, options, expected, "after")
+})
+
+/** Every frame `frames` holds of the result of the call `toolCallId`, in the order they went out. */
+function resultFrames(frames: readonly AgentStreamFrame[], toolCallId: string) {
+  return frames.flatMap((frame) =>
+    frame.kind === "tool-result" && frame.result.toolCallId === toolCallId ? [frame.result] : [],
+  )
+}
+
+/** A `Bash` call Claude Code ran in the background as the task `task`, after the row `parent`: the
+ *  mod's report of its result's row, and the transcript's rows of the call and of that result. */
+function backgroundCommand(call: string, task: string, parent: string) {
+  const launched = [
+    {
+      content: `Command running in background with ID: ${task}.`,
+      tool_use_id: call,
+      type: "tool_result",
+    },
+  ]
+  const report: Extract<ModEvent, { kind: "append" }> = {
+    at: 60_000,
+    door: "tool-result",
+    kind: "append",
+    message: { content: launched, role: "user", type: "user" },
+    origin: { kind: "tool", tool: "Bash" },
+    uuid: `${call}-launched`,
+  }
+  const lines =
+    journalLine(SESSION, `${call}-call`, 1_000, {
+      message: {
+        content: [
+          {
+            id: call,
+            input: { command: "make all", run_in_background: true },
+            name: "Bash",
+            type: "tool_use",
+          },
+        ],
+        id: `msg_${call}`,
+        model: "claude-haiku-4-5",
+        role: "assistant",
+      },
+      parentUuid: parent,
+      type: "assistant",
+    }) +
+    journalLine(SESSION, `${call}-launched`, 1_000, {
+      message: { content: launched, role: "user" },
+      parentUuid: `${call}-call`,
+      toolUseResult: { backgroundTaskId: task, interrupted: false, stderr: "", stdout: "" },
+      type: "user",
+    })
+  return { lines, report }
+}
+
+// A command Claude Code runs in the background answers at once with its task's id
+// (`toolUseResult.backgroundTaskId`), and the command runs on until Claude Code's task notification
+// of that task. Its result reads in progress until then, and then as the notification ends it, at
+// the notification's time: live, and in a replay.
+test("a command run in the background reads in progress until its task notification, then as that notification ends it", async () => {
+  const { options, path } = await followedSession()
+  const live = running(undefined, SESSION, options)
+  const call = "toolu_background"
+  const { lines, report } = backgroundCommand(call, "b7", "ready")
+  try {
+    await watchThenWrite(live, path, contextLine("ready", null, 1_000), "e:ready")
+    live.mod.push(report)
+    await appendFile(path, lines)
+    await waitFor(
+      async () => resultFrames(live.frames(SESSION), call).length > 0,
+      "the background command's result",
+    )
+    expect(resultFrames(live.frames(SESSION), call)).toEqual([
+      expect.objectContaining({ status: "in_progress" }),
+    ])
+    expect(resultFrames(live.frames(SESSION), call)[0]?.endedAt).toBeUndefined()
+
+    await appendFile(
+      path,
+      journalLine(
+        SESSION,
+        "notified",
+        5_000,
+        taskNotificationRow(taskNotificationText("b7", "task-output-path", "The build passed.")),
+      ),
+    )
+    await waitFor(
+      async () => resultFrames(live.frames(SESSION), call).at(-1)?.status === "completed",
+      "the result the task notification ends",
+    )
+    expect(resultFrames(live.frames(SESSION), call).at(-1)).toMatchObject({
+      endedAt: 5_000,
+      status: "completed",
+    })
+    expect(
+      resultFrames((await replayOf(live, "_INBOX.notified")).frames, call).at(-1),
+    ).toMatchObject({ endedAt: 5_000, status: "completed" })
+  } finally {
+    live.runner.stop()
+    live.mod.close()
+  }
+})
+
+// The session's process can end while a command runs in the background, which no notification then
+// ends: its result reads incomplete.
+test("a command still running in the background when the session's events end reads incomplete", async () => {
+  const { options, path } = await followedSession()
+  const live = running(undefined, SESSION, options)
+  const call = "toolu_background_cut"
+  const { lines, report } = backgroundCommand(call, "b8", "ready")
+  try {
+    await watchThenWrite(live, path, contextLine("ready", null, 1_000), "e:ready")
+    live.mod.push(report)
+    await appendFile(path, lines)
+    await waitFor(
+      async () => resultFrames(live.frames(SESSION), call).at(-1)?.status === "in_progress",
+      "the background command's result",
+    )
+    live.mod.close()
+    await waitFor(
+      async () => resultFrames(live.frames(SESSION), call).at(-1)?.status === "incomplete",
+      "the result once the session's events end",
+    )
+  } finally {
+    live.runner.stop()
+    live.mod.close()
+  }
 })

@@ -87,6 +87,10 @@ const MOD_SOCKET_HOME_CONFIG = "/.claude"
  *  appended row from another installed mod's (`./mod.ts`, `../src/mod-session.ts`). */
 export const MOD_PLUGIN_NAME = "claude-envoy"
 
+/** How Claude Code frames the row of a prompt this plugin submitted without `asUser`, in front of
+ *  the text it sent (measured on 2.1.310); a prompt submitted with `asUser` is its text alone. */
+export const MOD_PLUGIN_PROMPT_FRAME = `The ${MOD_PLUGIN_NAME} plugin sent a message:\n`
+
 /** The directory under the base that holds this user's sockets, named for the plugin. No other
  *  local user can create anything inside a home or a run directory, which is where ssh's
  *  `ControlPath` and gpg-agent put theirs and is why no co-user can plant this directory and

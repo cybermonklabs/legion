@@ -11,11 +11,17 @@ import {
   temporaryDirectory,
 } from "@legion/test-fixtures/temporary-directories"
 import type { ModContentBlock, ModEvent } from "../hooks/mod-protocol"
-import { PANE_SENDER_LEGION, PANE_SENDER_NOT_RECORDED } from "../src/agent-stream-claude"
 import { modSession } from "../src/mod-session"
 import { createUserTurnRouter } from "../src/user-turn-router"
 import { type UserTurnState, userTurnState } from "../src/user-turn-state"
-import { running, SESSION, settle, watchRequest } from "./agent-stream-harness"
+import {
+  PANE_SENDER_LEGION,
+  PANE_SENDER_NOT_RECORDED,
+  running,
+  SESSION,
+  settle,
+  watchRequest,
+} from "./agent-stream-harness"
 import { waitFor } from "./channel-session-harness"
 import { type PaneInbox, paneInbox } from "./pane-bridge"
 

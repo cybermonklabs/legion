@@ -5,17 +5,17 @@
 import { open, readdir, readFile, stat } from "node:fs/promises"
 import { dirname, join } from "node:path"
 import {
-  AGENT_STREAM_LIMITS,
-  AGENT_STREAM_PROTOCOL,
   AGENT_STREAM_TOOL_LIMITS,
   type AgentStreamHistoryPage,
-  type AgentStreamImagePiece,
   type AgentStreamSubagent,
   type AgentStreamSubagentCall,
   type AgentStreamSubagentState,
   type AgentStreamToolResultView,
+  type AgentStreamToolStatus,
+  agentStreamSubagentToEvict,
   capAgentStreamText,
 } from "@legion/contracts"
+import { messageFor } from "@legion/envoy-client/errors"
 import type { AgentStreamPublisher } from "@legion/pi-shared/agent-stream"
 import type { ModContentBlock } from "../hooks/mod-protocol"
 import {
@@ -27,7 +27,7 @@ import {
   claudeRowStreamId,
   partOf,
 } from "./agent-stream-claude"
-import { rememberBoundedEntry } from "./bounded-set"
+import { rememberBounded, rememberBoundedEntry } from "./bounded-set"
 import { claudeRowText } from "./claude-rows"
 import {
   type ClaudeTaskChange,
@@ -36,9 +36,9 @@ import {
   storedPlan,
   taskId,
 } from "./claude-task-list"
+import { taskNotificationField, transcriptTaskNotification } from "./claude-task-notifications"
 import {
   claudeCallFields,
-  claudeImageCursorBody,
   claudeResultView,
   fieldsOf,
   firstLine,
@@ -59,10 +59,6 @@ const SUBAGENTS_POLL_MS = 500
 /** A subagent's id as Claude Code names its files with it (`a` and hex digits on 2.1.310). */
 const AGENT_ID = /^[\w-]{1,128}$/
 const META_FILE = /^agent-([\w-]{1,128})\.meta\.json$/
-
-/** The base64 characters of one image piece: a multiple of four, leaving room in the history
- *  page's budget for the piece's other fields and the next piece's cursor. */
-const IMAGE_PIECE_CHARS = Math.floor((AGENT_STREAM_LIMITS.historyBytes - 1024) / 4) * 4
 
 /** Where a row of the session's transcript is, in bytes. */
 export interface ClaudeRowAt {
@@ -102,6 +98,36 @@ interface ChildCall extends AgentStreamSubagentCall {
   readonly id: string
 }
 
+/** How a call's work that runs on in the background ended, and when. */
+interface BackgroundEnd {
+  readonly status: "completed" | "failed" | "incomplete"
+  readonly at: number | undefined
+}
+
+/**
+ * A call whose result says its work runs on in the background: a command's background task
+ * (`toolUseResult.backgroundTaskId`), which its task notification ends, or a subagent Claude Code
+ * launched to run on (`status: "async_launched"`, `isAsync`), which ends as its child's own
+ * records say. Its result reads `in_progress` until then.
+ */
+interface BackgroundCall {
+  /** The id the work's task notification names it by: the background task's, or the child's. */
+  readonly task: string
+  readonly subagent: boolean
+  /** Its result was read while this process watched: the work of an earlier process that no
+   *  record ended reads `incomplete`. */
+  readonly live: boolean
+  end: BackgroundEnd | undefined
+  /** The status and end its result last went out with, so only a change of them draws it again. */
+  drawn: string | undefined
+}
+
+/** A result's status and end, as `ClaudeSessionRecords`' `resultStatus` gives them. */
+export interface ClaudeResultStatus {
+  readonly status: AgentStreamToolStatus
+  readonly endedAt?: number
+}
+
 interface Child {
   readonly id: string
   toolCallId: string
@@ -115,6 +141,7 @@ interface Child {
   lastAt: number | undefined
   end: ChildEnd | undefined
   toolCount: number
+  /** The calls of the child's already counted, its newest `RECORDS_MAX`. */
   readonly seen: Set<string>
   recent: readonly ChildCall[]
   readonly calls: Map<string, CallRecord>
@@ -132,9 +159,12 @@ export interface ClaudeSessionRecordsOptions {
   readonly framesSubject: () => string
   readonly publisher: Pick<
     AgentStreamPublisher,
-    "adapterPage" | "mintCursor" | "setPlan" | "setSubagents"
+    "adapterPage" | "mintCursor" | "redrawResult" | "setPlan" | "setSubagents"
   >
   readonly warn: (text: string) => void
+  /** Reads the session's transcript through to its end, so every row of the session's written
+   *  before a subagent's row is read before that row's task is looked up in the store. */
+  readonly readThrough?: () => Promise<void> | undefined
   readonly pollMs?: number
 }
 
@@ -147,12 +177,20 @@ function textOf(value: unknown): string | undefined {
   return typeof value === "string" && value !== "" ? value : undefined
 }
 
-/** The value a task notification Claude Code wrote holds between `<tag>` and `</tag>`. */
-function notificationField(text: string, tag: string): string | undefined {
-  const open = `<${tag}>`
-  const from = text.indexOf(open)
-  const to = from === -1 ? -1 : text.indexOf(`</${tag}>`, from + open.length)
-  return to === -1 ? undefined : text.slice(from + open.length, to).trim()
+/** A child's state and the time it ended, as its own records say them. */
+function childState(child: Child): {
+  readonly state: AgentStreamSubagentState
+  readonly endedAt: number | undefined
+} {
+  return {
+    endedAt: child.end?.source === "meta" ? (child.end.at ?? child.lastAt) : child.end?.at,
+    state: child.end?.state ?? (child.live ? "running" : "incomplete"),
+  }
+}
+
+/** What a background call's result reads, as `BackgroundCall`'s `drawn` keeps it. */
+function drawnStatus({ endedAt, status }: ClaudeResultStatus): string {
+  return `${status}:${endedAt ?? ""}`
 }
 
 /** Whether a row's content holds an image block, itself or inside a tool result. */
@@ -287,7 +325,10 @@ async function rowAt(path: string, at: ClaudeRowAt): Promise<Record<string, unkn
  * the join of the two and nothing else of the child: its state, outcome and times are its own
  * records', and its call's result stays on the call's row. Its rows are followed while it runs. It
  * ends with its final response, its meta file's `finished`, or, where it runs in the background,
- * its task notification.
+ * its task notification, in whichever shape Claude Code writes that (`transcriptTaskNotification`).
+ *
+ * A call whose work runs on in the background (`BackgroundCall`) reads `in_progress` until the
+ * record of that work's end, and its result is drawn again whenever what it reads changes.
  */
 export class ClaudeSessionRecords {
   readonly #options: ClaudeSessionRecordsOptions
@@ -303,6 +344,11 @@ export class ClaudeSessionRecords {
   /** The store reads a subagent's creates wait on, one after another, so two creates of one
    *  subject never take one task. */
   #storeReads: Promise<void> = Promise.resolve()
+  /** A subagent's creates whose subject a create of the session's own still waits for its result
+   *  with, each read again once a result of the session's creates is read. */
+  readonly #waitingCreates: (() => Promise<void>)[] = []
+  readonly #background = new Map<string, BackgroundCall>()
+  readonly #followed = Promise.withResolvers<void>()
   #transcript: string | undefined
   #subagents: string | undefined
   #caughtUp = false
@@ -312,6 +358,9 @@ export class ClaudeSessionRecords {
   #scheduled = false
   #planChanged = false
   #childrenChanged = false
+  #backgroundChanged = false
+  /** How many children the records let go of past `AGENT_STREAM_TOOL_LIMITS.subagents`. */
+  #subagentsOmitted = 0
   /** How many times a live change has published the list, which a restore's store read that
    *  started before one of them must not undo. */
   #planPublished = 0
@@ -355,12 +404,12 @@ export class ClaudeSessionRecords {
       }
       return
     }
-    if (row["type"] !== "user") return
-    if (typeof content === "string") {
-      this.#notification(row, content, time)
+    const notification = transcriptTaskNotification(row)
+    if (notification !== undefined) {
+      this.#notification(notification, time)
       return
     }
-    if (!Array.isArray(content)) return
+    if (row["type"] !== "user" || !Array.isArray(content)) return
     const uuid = textOf(row["uuid"])
     if (uuid !== undefined && holdsImage(content)) {
       rememberBoundedEntry(this.#imageRows, uuid, at, RECORDS_MAX)
@@ -381,13 +430,15 @@ export class ClaudeSessionRecords {
   caughtUp(): void {
     if (this.#stopped || this.#caughtUp) return
     this.#caughtUp = true
+    this.#followed.resolve()
     void this.#restorePlan()
     this.#childrenChanged = true
     this.#schedule()
     void this.#scan()
   }
 
-  /** The session's process ended: a child with no end record reads `incomplete`. */
+  /** The session's process ended: a child or other background work with no end record reads
+   *  `incomplete`. */
   ended(): void {
     if (this.#stopped) return
     for (const child of this.#children.values()) {
@@ -396,11 +447,18 @@ export class ClaudeSessionRecords {
         this.#childrenChanged = true
       }
     }
+    for (const call of this.#background.values()) {
+      if (call.end === undefined) {
+        call.end = { at: undefined, status: "incomplete" }
+        this.#backgroundChanged = true
+      }
+    }
     this.#flush()
   }
 
   stop(): void {
     this.#stopped = true
+    this.#followed.resolve()
     clearInterval(this.#poll)
     this.#poll = undefined
     for (const child of this.#children.values()) {
@@ -414,6 +472,14 @@ export class ClaudeSessionRecords {
     return this.#resultViews.get(toolCallId)
   }
 
+  /** The status of the result of the call `toolCallId` whose work runs on in the background
+   *  (`BackgroundCall`), and when that work ended; undefined for any other call, whose result's own
+   *  row says how it ended. */
+  resultStatus(toolCallId: string): ClaudeResultStatus | undefined {
+    const call = this.#background.get(toolCallId)
+    return call === undefined ? undefined : this.#backgroundStatus(call)
+  }
+
   /** The session's whole list right after the update the call `toolCallId` made. */
   planView(toolCallId: string): AgentStreamToolResultView | undefined {
     const plan = this.#tasks.after(toolCallId)
@@ -422,17 +488,46 @@ export class ClaudeSessionRecords {
 
   /**
    * The answer to a cursor the session's publisher minted for these records: `s:<agentId>` and
-   * `s:<agentId>:<end>`, a page of a subagent's own rows, and `i:<image ref>:<offset>`, a piece of
-   * an image's bytes. The subagent and the image row are looked up among the ones the session's
-   * records hold, so a cursor names no file of its own.
+   * `s:<agentId>:<end>`, a page of a subagent's own rows. The subagent is looked up among the ones
+   * the session's records hold, so a cursor names no file of its own.
    */
-  async answerCursor(
-    sessionID: string,
-    body: string,
-  ): Promise<AgentStreamHistoryPage | AgentStreamImagePiece | undefined> {
-    if (body.startsWith("s:")) return this.#childPage(sessionID, body.slice(2))
-    if (body.startsWith("i:")) return this.#imagePiece(sessionID, body.slice(2))
-    return undefined
+  async answerCursor(sessionID: string, body: string): Promise<AgentStreamHistoryPage | undefined> {
+    return body.startsWith("s:") ? this.#childPage(sessionID, body.slice(2)) : undefined
+  }
+
+  /** The base64 bytes of the image `claudeImages` listed as `locator`, read again from the
+   *  transcript row that holds it, among the rows the records hold; undefined for any other. */
+  async imageData(locator: string): Promise<string | undefined> {
+    const [uuid, toolCallId, indexText, ...extra] = locator.split(":")
+    const at = uuid === undefined ? undefined : this.#imageRows.get(uuid)
+    const index = Number(indexText)
+    const path = this.#transcript
+    if (
+      uuid === undefined ||
+      toolCallId === undefined ||
+      at === undefined ||
+      path === undefined ||
+      extra.length > 0 ||
+      !Number.isSafeInteger(index) ||
+      index < 0
+    ) {
+      return undefined
+    }
+    const row = await rowAt(path, at)
+    if (row?.["uuid"] !== uuid) return undefined
+    const content = fieldsOf(row["message"])?.["content"]
+    const holder =
+      toolCallId === ""
+        ? content
+        : Array.isArray(content)
+          ? content
+              .map(fieldsOf)
+              .find(
+                (block) => block?.["type"] === "tool_result" && block["tool_use_id"] === toolCallId,
+              )?.["content"]
+          : undefined
+    if (!Array.isArray(holder)) return undefined
+    return holder.flatMap((block) => imageSource(block) ?? [])[index]?.data
   }
 
   #started(toolCallId: string, input: unknown): void {
@@ -464,6 +559,8 @@ export class ClaudeSessionRecords {
     if (call === undefined) return
     const record = fieldsOf(toolUseResult)
     if (!isClaudeSubagentTool(call.name)) {
+      const task = failed ? undefined : textOf(record?.["backgroundTaskId"])
+      if (task !== undefined) this.#runsOn(toolCallId, task, false)
       const created = taskId(fieldsOf(record?.["task"])?.["id"])
       this.#taskResult(
         call,
@@ -473,6 +570,9 @@ export class ClaudeSessionRecords {
         created,
         this.#caughtUp,
       )
+      if (call.name === "TaskCreate") {
+        for (const claim of this.#waitingCreates.splice(0)) this.#readStore(claim)
+      }
       return
     }
     // The call's result joins the call to its child, and says nothing of the child itself.
@@ -481,21 +581,57 @@ export class ClaudeSessionRecords {
     const agentId = textOf(record?.["agentId"])
     if (agentId !== undefined && AGENT_ID.test(agentId)) {
       this.#link(agentId, toolCallId, undefined, start)
+      if (!failed && (record?.["status"] === "async_launched" || record?.["isAsync"] === true)) {
+        this.#runsOn(toolCallId, agentId, true)
+      }
     }
   }
 
-  /** A task notification Claude Code delivered to the session: the background child it names, by
-   *  its call (`<tool-use-id>`) or its own id (`<task-id>`), ended as `<status>` says. */
-  #notification(row: Record<string, unknown>, text: string, at: number | undefined): void {
-    if (fieldsOf(row["origin"])?.["kind"] !== "task-notification") return
-    const toolCallId = notificationField(text, "tool-use-id")
-    const agentId = notificationField(text, "task-id")
+  /** Records that the work of the call `toolCallId` runs on in the background as `task`. Its
+   *  result goes out once this is known (`followClaudeTranscriptEvents`' `observe`), so it is
+   *  drawn again only once what it reads changes. */
+  #runsOn(toolCallId: string, task: string, subagent: boolean): void {
+    const call: BackgroundCall = {
+      drawn: undefined,
+      end: undefined,
+      live: this.#caughtUp,
+      subagent,
+      task,
+    }
+    call.drawn = drawnStatus(this.#backgroundStatus(call))
+    rememberBoundedEntry(this.#background, toolCallId, call, RECORDS_MAX)
+  }
+
+  /** What the result of the background call `call` reads now: a subagent's as its child's own
+   *  records say, other work's as its end record says, and `in_progress` before one. */
+  #backgroundStatus(call: BackgroundCall): ClaudeResultStatus {
+    const child = call.subagent ? this.#children.get(call.task) : undefined
+    if (child !== undefined) {
+      const { endedAt, state } = childState(child)
+      if (state === "pending" || state === "running") return { status: "in_progress" }
+      return endedAt === undefined ? { status: state } : { endedAt, status: state }
+    }
+    if (call.end === undefined) return { status: call.live ? "in_progress" : "incomplete" }
+    const { at, status } = call.end
+    return at === undefined ? { status } : { endedAt: at, status }
+  }
+
+  /** A task notification Claude Code delivered to the session: the background work it names, by
+   *  its call (`<tool-use-id>`) or its task's id (`<task-id>`), ended as `<status>` says. */
+  #notification(text: string, at: number | undefined): void {
+    const toolCallId = taskNotificationField(text, "tool-use-id")
+    const task = taskNotificationField(text, "task-id")
+    const ended = taskNotificationField(text, "status") === "completed" ? "completed" : "failed"
     const child = [...this.#children.values()].find(
-      (known) => known.toolCallId === toolCallId || known.id === agentId,
+      (known) => known.toolCallId === toolCallId || known.id === task,
     )
-    if (child === undefined) return
-    const status = notificationField(text, "status")
-    this.#end(child, status === "completed" ? "completed" : "failed", at, "notification")
+    if (child !== undefined) this.#end(child, ended, at, "notification")
+    for (const [id, call] of this.#background) {
+      if (call.end !== undefined || (id !== toolCallId && call.task !== task)) continue
+      call.end = { at, status: ended }
+      this.#backgroundChanged = true
+      this.#schedule()
+    }
   }
 
   /** What a task tool's result did to the list, the session's or a subagent's. `created` is a
@@ -525,7 +661,17 @@ export class ClaudeSessionRecords {
           return
         }
         const description = input?.["description"]
-        this.#storeReads = this.#storeReads.then(async () => {
+        const claim = async (): Promise<void> => {
+          await this.#followed.promise
+          await this.#options.readThrough?.()
+          if (this.#stopped) return
+          // A create of the session's own whose result is still to be read holds one of the
+          // store's tasks of its subject, and only that result says which.
+          if (this.#sessionCreating(subject)) {
+            this.#waitingCreates.push(claim)
+            if (this.#waitingCreates.length > RECORDS_MAX) this.#waitingCreates.shift()
+            return
+          }
           const stored = await readClaudeTaskStore(this.#options.configDir, this.#options.sessionId)
           if (this.#stopped || stored === undefined) return
           const claimed = this.#tasks.createdIds()
@@ -542,7 +688,8 @@ export class ClaudeSessionRecords {
             { activeForm, content: subject, id: task.id, kind: "create" },
             live,
           )
-        })
+        }
+        this.#readStore(claim)
         return
       }
       case "TaskUpdate": {
@@ -582,6 +729,25 @@ export class ClaudeSessionRecords {
     if (!live) return
     this.#planChanged = true
     this.#schedule()
+  }
+
+  /** Runs `claim` after every store read before it. One that fails loses its own create alone. */
+  #readStore(claim: () => Promise<void>): void {
+    this.#storeReads = this.#storeReads.then(claim).catch((error: unknown) => {
+      if (!this.#stopped) {
+        this.#options.warn(
+          `a subagent's task could not be read from Claude Code's task store — ${messageFor(error)}`,
+        )
+      }
+    })
+  }
+
+  /** Whether a create of the session's own of `subject` waits for its result. */
+  #sessionCreating(subject: string): boolean {
+    for (const call of this.#calls.values()) {
+      if (call.name === "TaskCreate" && fieldsOf(call.input)?.["subject"] === subject) return true
+    }
+    return false
   }
 
   /** The list a taken-up session pins: Claude Code's task store, where it keeps one for the
@@ -633,17 +799,32 @@ export class ClaudeSessionRecords {
     }
     this.#children.set(agentId, child)
     while (this.#children.size > AGENT_STREAM_TOOL_LIMITS.subagents) {
-      const oldest =
-        [...this.#children.values()].find((other) => other.end !== undefined) ??
-        this.#children.values().next().value
-      if (oldest === undefined) break
-      oldest.follower?.stop()
-      this.#children.delete(oldest.id)
+      const evicted = agentStreamSubagentToEvict(
+        [...this.#children.values()].map((known) => ({
+          child: known,
+          state: childState(known).state,
+        })),
+      )?.child
+      if (evicted === undefined) break
+      this.#forget(evicted)
+      this.#subagentsOmitted += 1
     }
     this.#follow(child)
     this.#childrenChanged = true
     this.#schedule()
     return child
+  }
+
+  /** Lets go of `child`, keeping the end its call's background result reads. */
+  #forget(child: Child): void {
+    child.follower?.stop()
+    this.#children.delete(child.id)
+    const call = this.#background.get(child.toolCallId)
+    if (call === undefined || !call.subagent || call.task !== child.id || call.end !== undefined) {
+      return
+    }
+    const { endedAt, state } = childState(child)
+    if (state !== "pending" && state !== "running") call.end = { at: endedAt, status: state }
   }
 
   /** Follows the child's file. The bytes it holds when the child is linked are its rows so far;
@@ -736,7 +917,7 @@ export class ClaudeSessionRecords {
           typeof name === "string"
         ) {
           if (child.seen.has(id)) continue
-          child.seen.add(id)
+          rememberBounded(child.seen, id, RECORDS_MAX)
           child.toolCount += 1
           const { kind, title } = claudeCallFields(name, input)
           const call: ChildCall = {
@@ -873,19 +1054,28 @@ export class ClaudeSessionRecords {
       const { plan, toolCallId } = this.#tasks.latest()
       this.#options.publisher.setPlan(subject, plan, toolCallId)
     }
+    const redraw = this.#childrenChanged || this.#backgroundChanged
     if (this.#childrenChanged) {
       this.#childrenChanged = false
-      this.#options.publisher.setSubagents(subject, this.#subagentList())
+      this.#options.publisher.setSubagents(subject, this.#subagentList(), this.#subagentsOmitted)
+    }
+    if (redraw) {
+      this.#backgroundChanged = false
+      for (const [toolCallId, call] of this.#background) {
+        const drawn = drawnStatus(this.#backgroundStatus(call))
+        if (drawn === call.drawn) continue
+        call.drawn = drawn
+        this.#options.publisher.redrawResult(subject, toolCallId)
+      }
     }
   }
 
   #subagentList(): AgentStreamSubagent[] {
     const { activityChars, entryChars, lineChars, outcomeChars } = AGENT_STREAM_TOOL_LIMITS
     return [...this.#children.values()].map((child) => {
-      const state = child.end?.state ?? (child.live ? "running" : "incomplete")
+      const { endedAt, state } = childState(child)
       const finished = state === "completed" || state === "failed"
       const transcript = this.#options.publisher.mintCursor(`s:${child.id}`)
-      const endedAt = child.end?.source === "meta" ? (child.end.at ?? child.lastAt) : child.end?.at
       return {
         id: child.id,
         toolCallId: child.toolCallId,
@@ -944,56 +1134,5 @@ export class ClaudeSessionRecords {
     return publisher.adapterPage(sessionID, messages.slice(0, end ?? messages.length), (start) =>
       publisher.mintCursor(`s:${child.id}:${start}`),
     )
-  }
-
-  async #imagePiece(sessionID: string, rest: string): Promise<AgentStreamImagePiece | undefined> {
-    const [uuid, toolCallId, indexText, offsetText, ...extra] = rest.split(":")
-    const at = uuid === undefined ? undefined : this.#imageRows.get(uuid)
-    const index = Number(indexText)
-    const offset = Number(offsetText)
-    const path = this.#transcript
-    if (
-      uuid === undefined ||
-      toolCallId === undefined ||
-      at === undefined ||
-      path === undefined ||
-      extra.length > 0 ||
-      !Number.isSafeInteger(index) ||
-      index < 0 ||
-      !Number.isSafeInteger(offset) ||
-      offset < 0
-    ) {
-      return undefined
-    }
-    const row = await rowAt(path, at)
-    if (row?.["uuid"] !== uuid) return undefined
-    const content = fieldsOf(row["message"])?.["content"]
-    const holder =
-      toolCallId === ""
-        ? content
-        : Array.isArray(content)
-          ? content
-              .map(fieldsOf)
-              .find(
-                (block) => block?.["type"] === "tool_result" && block["tool_use_id"] === toolCallId,
-              )?.["content"]
-          : undefined
-    if (!Array.isArray(holder)) return undefined
-    const data = holder.flatMap((block) => imageSource(block) ?? [])[index]?.data
-    if (data === undefined || (offset >= data.length && offset > 0)) return undefined
-    const following = offset + IMAGE_PIECE_CHARS
-    const next =
-      following < data.length
-        ? this.#options.publisher.mintCursor(
-            claudeImageCursorBody(`${uuid}:${toolCallId}:${index}`, following),
-          )
-        : undefined
-    return {
-      frames: [],
-      image: { data: data.slice(offset, following), ...(next === undefined ? {} : { next }) },
-      kind: "history",
-      session_id: sessionID,
-      v: AGENT_STREAM_PROTOCOL,
-    }
   }
 }

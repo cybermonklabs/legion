@@ -13,45 +13,17 @@ import {
   userTurnDispatchClient,
 } from "../src/envoy-channel-server"
 import { SessionIdentity } from "../src/session-identity"
-import { isolatePaneEnvironment } from "./pane-environment"
+import { isolatePaneEnvironment, standInPodBroker } from "./pane-environment"
 
 const root = temporaryDirectory("claude-envoy-pane-broker")
 const token = fixtureSecret("dsp")
-const brokerRequests: string[] = []
 const sent: { readonly path: string; readonly authorization: string | null }[] = []
-let broker: Server<undefined> | undefined
 let dispatch: Server<undefined> | undefined
 
-// What a pod launched under `dispatch_token_broker` hands every process it starts: no bearer, and
-// a trade of the machine's own identity at the broker it names, with the key made in-process. Here
-// that broker is this file's, which records every request, and the settings are in place before
-// isolatePaneEnvironment's hooks run, as a pod's are when `bun test` starts.
-const podBrokerSettings = [
-  "DISPATCH_TOKEN_BROKER",
-  "AGENT_SECRETS_URL",
-  "AGENT_SECRETS_MACHINE_IDENTITY",
-  "AGENT_SECRETS_MACHINE_TOKEN_FILE",
-  "AGENT_SECRETS_KEY_DIR",
-  "PERSON_SIGNIN_TRADE",
-]
-const restorePodBrokerSettings = captureEnvironment(podBrokerSettings)
+// The pod this run is in names a broker of this file's own, which records every request.
+const pod = standInPodBroker()
 
 beforeAll(async () => {
-  await writeFile(join(root, "token"), `${fixtureSecret("proj")}\n`)
-  broker = Bun.serve({
-    hostname: "127.0.0.1",
-    port: 0,
-    fetch: (request) => {
-      brokerRequests.push(`${request.method} ${new URL(request.url).pathname}`)
-      return Response.json({
-        access_token: fixtureSecret("access"),
-        issued_token_type: "urn:ietf:params:oauth:token-type:access_token",
-        token_type: "DPoP",
-        expires_in: 600,
-        credential_id: "cred-1",
-      })
-    },
-  })
   dispatch = Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
@@ -63,20 +35,12 @@ beforeAll(async () => {
       return Response.json({ kind: "agent", owner: null, service: null })
     }),
   })
-  await writeFile(
-    join(root, "envoy.json"),
-    JSON.stringify({ dispatch: { serverUrl: `http://127.0.0.1:${dispatch.port}`, token } }),
-  )
-  process.env["DISPATCH_TOKEN_BROKER"] = "1"
-  process.env["AGENT_SECRETS_URL"] = `http://127.0.0.1:${broker.port}`
-  process.env["AGENT_SECRETS_MACHINE_IDENTITY"] = "kubernetes"
-  process.env["AGENT_SECRETS_MACHINE_TOKEN_FILE"] = join(root, "token")
-  delete process.env["AGENT_SECRETS_KEY_DIR"]
-  process.env["PERSON_SIGNIN_TRADE"] = "off"
+  const serverUrl = `http://127.0.0.1:${dispatch.port}`
+  await writeFile(join(root, "envoy.json"), JSON.stringify({ dispatch: { serverUrl, token } }))
+  await writeFile(join(root, "no-bearer.json"), JSON.stringify({ dispatch: { serverUrl } }))
 })
 
 afterAll(() => {
-  broker?.stop(true)
   dispatch?.stop(true)
 })
 
@@ -92,16 +56,17 @@ afterEach(async () => {
   leftRunning = undefined
   if (work === undefined) return
   await work()
-  expect(brokerRequests).toEqual([])
+  expect(pod.requests).toEqual([])
 })
 
-afterAll(restorePodBrokerSettings)
+afterAll(pod.restore)
 
-/** The session and the envoy.json of a channel whose own Dispatch is this file's stand-in. */
-function channel() {
+/** The session and the envoy.json of a channel whose own Dispatch is this file's stand-in: with a
+ *  bearer of its own, or with none. */
+function channel(file = "envoy.json") {
   return {
     identity: new SessionIdentity("ses_claude", root),
-    configFile: sessionConfigFile("claude", { ENVOY_CONFIG_FILE: join(root, "envoy.json") }),
+    configFile: sessionConfigFile("claude", { ENVOY_CONFIG_FILE: join(root, file) }),
   }
 }
 
@@ -133,11 +98,26 @@ test("a row's Dispatch calls send its own envoy.json's token, and none reaches t
     CLAUDE_ENVOY_USER_AGENT,
   )
 
-  expect(brokerRequests).toEqual([])
+  expect(pod.requests).toEqual([])
   expect(sent.slice(before)).toEqual([
     { path: "/api/v1/whoami", authorization: `Bearer ${token}` },
     { path: replyPath, authorization: `Bearer ${token}` },
   ])
+})
+
+// A row whose envoy.json holds no bearer would trade at the broker the pane's `AGENT_SECRETS_*`
+// settings name, which needs no `DISPATCH_TOKEN_BROKER`: with those settings gone too, it has no
+// Dispatch rather than a traded one.
+test("a row whose envoy.json holds no bearer reaches no broker through its pane's secrets-broker settings", async () => {
+  const { identity, configFile } = channel("no-bearer.json")
+  const before = sent.length
+
+  const client = await userTurnDispatchClient(identity, configFile, 5_000).catch(() => undefined)
+  await client?.whoami().catch(() => undefined)
+
+  expect(pod.requests).toEqual([])
+  expect(client).toBeUndefined()
+  expect(sent.slice(before)).toEqual([])
 })
 
 // The afterEach above runs the work and checks the broker once this row has ended.

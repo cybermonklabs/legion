@@ -17,12 +17,14 @@ import {
   type AgentStreamHistoryPage,
   type AgentStreamImagePiece,
   type AgentStreamPart,
+  type AgentStreamPlan,
   type AgentStreamPlanEntry,
   type AgentStreamReplay,
   type AgentStreamSubagent,
   type AgentStreamToolResult,
 } from "@legion/contracts"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
+import { ClaudeSessionRecords } from "../src/claude-session-records"
 import {
   historyRequest,
   type Running,
@@ -136,9 +138,13 @@ function lastSubagents(live: Running): readonly AgentStreamSubagent[] {
   return stateFrames(live, "subagents").at(-1)?.subagents ?? []
 }
 
-async function replayNaming(live: Running, reply: string): Promise<AgentStreamReplay> {
+async function replayNaming(
+  live: Running,
+  reply: string,
+  session = SESSION_ID,
+): Promise<AgentStreamReplay> {
   await live.control(
-    SESSION_ID,
+    session,
     { frames: ["plan", "subagents"], type: "replay", v: AGENT_STREAM_PROTOCOL },
     reply,
   )
@@ -226,7 +232,7 @@ test("a taken-up 2.1.310 session draws each call by its kind and pins its task s
       startedAt: stepTime(rows, TOOL_SEARCH),
       status: "in_progress",
     })
-    expect(calls.get(TOOL_SEARCH)?.title).toBeUndefined()
+    expect(calls.get(TOOL_SEARCH)?.title).toBe("ToolSearch")
     expect(calls.get(FIRST_CREATE)).toMatchObject({
       kind: "plan",
       startedAt: stepTime(rows, FIRST_CREATE),
@@ -514,64 +520,87 @@ function chainRow(uuid: string, parentUuid: string | null, offset: number, field
   }
 }
 
-test("a background subagent runs once its rows grow and ends with its task notification", async () => {
-  const configDir = temp()
-  const project = join(configDir, "projects", "-work")
-  const call = "toolu_background"
-  const agentId = "a0123456789abcdef"
-  const rows = [
-    chainRow("prompt", null, 0, { message: { content: "start one", role: "user" }, type: "user" }),
-    chainRow("call", "prompt", 10, {
-      message: {
-        content: [
-          {
-            id: call,
-            input: { description: "Watch the build", prompt: "watch", run_in_background: true },
-            name: "Agent",
-            type: "tool_use",
-          },
-        ],
-        id: "msg_background",
-        model: "claude-haiku-4-5",
-        role: "assistant",
-      },
-      type: "assistant",
-    }),
-    chainRow("launched", "call", 20, {
-      message: {
-        content: [{ content: "launched", tool_use_id: call, type: "tool_result" }],
-        role: "user",
-      },
-      toolUseResult: { agentId, status: "async_launched" },
-      type: "user",
-    }),
-  ]
-  const child = (offset: number, uuid: string, fields: Row): Row => ({
-    agentId,
+const BACKGROUND_CALL = "toolu_background"
+const BACKGROUND_AGENT = "a0123456789abcdef"
+
+/** One row of the background child's own file (`backgroundSession`). */
+function backgroundChildRow(offset: number, uuid: string, fields: Row): Row {
+  return {
+    agentId: BACKGROUND_AGENT,
     isSidechain: true,
     sessionId: SESSION,
     timestamp: new Date(Date.parse("2026-12-18T09:00:00.000Z") + offset).toISOString(),
     uuid,
     ...fields,
+  }
+}
+
+/** A response of the background child's that says `text`. */
+function backgroundAnswer(offset: number, uuid: string, text: string): Row {
+  return backgroundChildRow(offset, uuid, {
+    message: {
+      content: [{ text, type: "text" }],
+      id: `msg_${uuid}`,
+      model: "claude-haiku-4-5",
+      role: "assistant",
+    },
+    type: "assistant",
   })
-  const answer = (offset: number, uuid: string, text: string): Row =>
-    child(offset, uuid, {
-      message: {
-        content: [{ text, type: "text" }],
-        id: `msg_${uuid}`,
-        model: "claude-haiku-4-5",
-        role: "assistant",
-      },
-      type: "assistant",
-    })
-  const childFile = join(project, SESSION, "subagents", `agent-${agentId}.jsonl`)
+}
+
+/**
+ * A session taken up after it started a subagent in the background (`run_in_background`), which
+ * Claude Code launched to run on (`status: "async_launched"`) and which has read its prompt and
+ * said one thing, followed live: the session's transcript and the child's file, and the latest
+ * subagents and result of the call that started it.
+ */
+async function backgroundSession() {
+  const configDir = temp()
+  const project = join(configDir, "projects", "-work")
+  const transcript = join(project, `${SESSION}.jsonl`)
+  const childFile = join(project, SESSION, "subagents", `agent-${BACKGROUND_AGENT}.jsonl`)
   await mkdir(dirname(childFile), { recursive: true })
-  await writeFile(join(project, `${SESSION}.jsonl`), jsonl(rows))
+  await writeFile(
+    transcript,
+    jsonl([
+      chainRow("prompt", null, 0, {
+        message: { content: "start one", role: "user" },
+        type: "user",
+      }),
+      chainRow("call", "prompt", 10, {
+        message: {
+          content: [
+            {
+              id: BACKGROUND_CALL,
+              input: { description: "Watch the build", prompt: "watch", run_in_background: true },
+              name: "Agent",
+              type: "tool_use",
+            },
+          ],
+          id: "msg_background",
+          model: "claude-haiku-4-5",
+          role: "assistant",
+        },
+        type: "assistant",
+      }),
+      chainRow("launched", "call", 20, {
+        message: {
+          content: [{ content: "launched", tool_use_id: BACKGROUND_CALL, type: "tool_result" }],
+          role: "user",
+        },
+        toolUseResult: { agentId: BACKGROUND_AGENT, isAsync: true, status: "async_launched" },
+        type: "user",
+      }),
+    ]),
+  )
   await writeFile(
     childFile,
     jsonl([
-      child(30, "child-prompt", { message: { content: "watch", role: "user" }, type: "user" }),
-      answer(40, "child-reading", "Reading the build log."),
+      backgroundChildRow(30, "child-prompt", {
+        message: { content: "watch", role: "user" },
+        type: "user",
+      }),
+      backgroundAnswer(40, "child-reading", "Reading the build log."),
     ]),
   )
   const live = running(undefined, SESSION, { transcript: { configDir, sessionId: SESSION } })
@@ -580,8 +609,10 @@ test("a background subagent runs once its rows grow and ends with its task notif
       .frames(SESSION)
       .filter((frame) => frame.kind === "subagents")
       .at(-1)?.subagents ?? []
+  const launch = () => toolResults(live.frames(SESSION)).get(BACKGROUND_CALL)
   try {
     await live.control(SESSION, watchRequest)
+    await replayNaming(live, "_INBOX.taken-up", SESSION)
     // Read as the session is taken up, the child has no end record: until a row of its own
     // reaches this process, it is no child this process saw run.
     await waitFor(
@@ -589,23 +620,46 @@ test("a background subagent runs once its rows grow and ends with its task notif
       "the taken-up background subagent",
     )
     expect(subagents()).toMatchObject([
-      { id: agentId, state: "incomplete", title: "Watch the build", toolCallId: call },
+      {
+        id: BACKGROUND_AGENT,
+        state: "incomplete",
+        title: "Watch the build",
+        toolCallId: BACKGROUND_CALL,
+      },
     ])
-    await appendFile(childFile, jsonl([answer(45, "child-answer", "The build passed.")]))
+    await appendFile(childFile, jsonl([backgroundAnswer(45, "child-answer", "The build passed.")]))
     await waitFor(
       async () => subagents()[0]?.activity === "The build passed.",
       "the running background subagent",
     )
     expect(subagents()[0]?.state).toBe("running")
+  } catch (error) {
+    live.runner.stop()
+    live.mod.close()
+    throw error
+  }
+  return { childFile, launch, live, subagents, transcript }
+}
+
+// The call that started a subagent in the background has its result at once, and the child runs
+// on: the result reads in progress while the child runs, and then as the child ended, when it did.
+test("a background subagent runs once its rows grow and ends with its task notification, and its call's result reads as the child", async () => {
+  const { launch, live, subagents, transcript } = await backgroundSession()
+  try {
+    let attempt = 0
+    await waitFor(async () => {
+      const replay = await replayNaming(live, `_INBOX.running-${attempt++}`, SESSION)
+      return toolResults(replay.frames).get(BACKGROUND_CALL)?.status === "in_progress"
+    }, "the launch's result while its child runs")
     await appendFile(
-      join(project, `${SESSION}.jsonl`),
+      transcript,
       jsonl([
         chainRow("notified", "launched", 50, {
           message: {
             content: [
               "<task-notification>",
-              `<task-id>${agentId}</task-id>`,
-              `<tool-use-id>${call}</tool-use-id>`,
+              `<task-id>${BACKGROUND_AGENT}</task-id>`,
+              `<tool-use-id>${BACKGROUND_CALL}</tool-use-id>`,
               "<status>completed</status>",
               "<summary>The build passed.</summary>",
               "</task-notification>",
@@ -624,6 +678,68 @@ test("a background subagent runs once its rows grow and ends with its task notif
       endedAt: Date.parse("2026-12-18T09:00:00.050Z"),
       outcome: "The build passed.",
     })
+    await waitFor(async () => launch()?.status === "completed", "the launch's result drawn again")
+    expect(launch()?.endedAt).toBe(Date.parse("2026-12-18T09:00:00.050Z"))
+  } finally {
+    live.runner.stop()
+    live.mod.close()
+  }
+})
+
+// A task a person stops mid-turn is notified as a command Claude Code queues, an attachment of the
+// transcript inside its system reminder, with no origin of the notification's own. That record
+// ends the child as it ended, and nothing follows the child's file after it.
+test("a background subagent stopped mid-turn reads failed from the notification Claude Code queued, and its file is followed no more", async () => {
+  const { childFile, launch, live, subagents, transcript } = await backgroundSession()
+  const queued = [
+    "<system-reminder>",
+    "[SYSTEM NOTIFICATION - NOT USER INPUT]",
+    "This is an automated background-task event, NOT a message from the user.",
+    "",
+    "<task-notification>",
+    `<task-id>${BACKGROUND_AGENT}</task-id>`,
+    `<tool-use-id>${BACKGROUND_CALL}</tool-use-id>`,
+    "<status>killed</status>",
+    "<summary>The build watch was stopped.</summary>",
+    "</task-notification>",
+    "</system-reminder>",
+  ].join("\n")
+  try {
+    await appendFile(
+      transcript,
+      jsonl([
+        chainRow("stopped", "launched", 60, {
+          attachment: { commandMode: "task-notification", prompt: queued, type: "queued_command" },
+          type: "attachment",
+        }),
+      ]),
+    )
+    await waitFor(async () => subagents()[0]?.state === "failed", "the stopped subagent")
+    expect(subagents()[0]?.endedAt).toBe(Date.parse("2026-12-18T09:00:00.060Z"))
+    await waitFor(async () => launch()?.status === "failed", "the launch's result drawn again")
+
+    // A row of the child's written after its end is not read, though the session's own row written
+    // after it is.
+    await appendFile(childFile, jsonl([backgroundAnswer(70, "child-late", "Still watching.")]))
+    await appendFile(
+      transcript,
+      jsonl([
+        chainRow("later", "stopped", 80, {
+          attachment: { type: "date" },
+          rendered: [{ content: "Today is the date." }],
+          renderedRole: "system",
+          type: "attachment",
+        }),
+      ]),
+    )
+    await waitFor(
+      async () =>
+        live
+          .frames(SESSION)
+          .some((frame) => frame.kind === "message" && frame.message.id === "e:later"),
+      "the session's row written after the child's",
+    )
+    expect(subagents()[0]?.activity).toBe("The build passed.")
   } finally {
     live.runner.stop()
     live.mod.close()
@@ -717,5 +833,205 @@ test("an image of a prompt and of a tool result goes out as its type, size and a
   } finally {
     live.runner.stop()
     live.mod.close()
+  }
+})
+
+/** A subagent's TaskCreate of `subject` that Claude Code ran as the call `id`, at `offset`: the
+ *  row of its call and of its result, in the background child's own file. */
+function childCreate(id: string, subject: string, offset: number): Row[] {
+  return [
+    backgroundChildRow(offset, `${id}-call`, {
+      message: {
+        content: [{ id, input: { subject }, name: "TaskCreate", type: "tool_use" }],
+        id: `msg_${id}`,
+        model: "claude-haiku-4-5",
+        role: "assistant",
+      },
+      type: "assistant",
+    }),
+    backgroundChildRow(offset + 1, `${id}-result`, {
+      message: {
+        content: [{ content: `Task created: ${subject}`, tool_use_id: id, type: "tool_result" }],
+        role: "user",
+      },
+      type: "user",
+    }),
+  ]
+}
+
+/**
+ * The records of a session, caught up on an empty transcript, whose publisher keeps each list it is
+ * handed; then the session's rows `sessionRows`, and its start of the background child, whose file
+ * holds `childRows`, over the store's tasks `stored`, each `[id, subject]`. `readThrough` stands
+ * in for the follower's read of the session's transcript through to its end.
+ */
+async function recordsWithChild(
+  stored: readonly (readonly [string, string])[],
+  childRows: readonly Row[],
+  readThrough: () => Promise<void> | undefined,
+  sessionRows: readonly Row[] = [],
+) {
+  const configDir = temp()
+  const project = join(configDir, "projects", "-work")
+  const transcript = join(project, `${SESSION}.jsonl`)
+  const childFile = join(project, SESSION, "subagents", `agent-${BACKGROUND_AGENT}.jsonl`)
+  await mkdir(dirname(childFile), { recursive: true })
+  await mkdir(join(configDir, "tasks", SESSION), { recursive: true })
+  for (const [id, subject] of stored) {
+    await writeFile(
+      join(configDir, "tasks", SESSION, `${id}.json`),
+      JSON.stringify({ blockedBy: [], blocks: [], id, status: "pending", subject }),
+    )
+  }
+  await writeFile(childFile, jsonl(childRows))
+  const plans: AgentStreamPlan[] = []
+  const lists: (readonly AgentStreamSubagent[])[] = []
+  const warnings: string[] = []
+  const records = new ClaudeSessionRecords({
+    configDir,
+    framesSubject: () => "frames",
+    publisher: {
+      adapterPage: (sessionID) => ({
+        frames: [],
+        kind: "history",
+        session_id: sessionID,
+        v: AGENT_STREAM_PROTOCOL,
+      }),
+      mintCursor: () => undefined,
+      redrawResult: () => {},
+      setPlan: (_subject, plan) => void plans.push(plan),
+      setSubagents: (_subject, subagents) => void lists.push(subagents),
+    },
+    readThrough,
+    sessionId: SESSION,
+    warn: (text) => void warnings.push(text),
+  })
+  const fed = (row: Row) => records.row(row, { length: 0, start: 0 })
+  records.transcript(transcript)
+  records.caughtUp()
+  for (const row of sessionRows) fed(row)
+  fed(
+    chainRow("call", null, 10, {
+      message: {
+        content: [
+          {
+            id: BACKGROUND_CALL,
+            input: { description: "Watch the build", prompt: "watch", run_in_background: true },
+            name: "Agent",
+            type: "tool_use",
+          },
+        ],
+        id: "msg_background",
+        role: "assistant",
+      },
+      type: "assistant",
+    }),
+  )
+  fed(
+    chainRow("launched", "call", 20, {
+      message: {
+        content: [{ content: "launched", tool_use_id: BACKGROUND_CALL, type: "tool_result" }],
+        role: "user",
+      },
+      toolUseResult: { agentId: BACKGROUND_AGENT, isAsync: true, status: "async_launched" },
+      type: "user",
+    }),
+  )
+  const created = (count: number) =>
+    lists
+      .at(-1)?.[0]
+      ?.recentCalls?.filter((call) => call.toolName === "TaskCreate" && call.status === "completed")
+      .length === count
+  return { created, fed, plans, records, warnings }
+}
+
+/** The session's own TaskCreate of `subject` as the call `id`: its call's row, and the row of its
+ *  result, which names the task `task` Claude Code created. */
+function sessionCreate(id: string, subject: string, task: string) {
+  return {
+    call: chainRow(`${id}-call`, null, 5, {
+      message: {
+        content: [{ id, input: { subject }, name: "TaskCreate", type: "tool_use" }],
+        id: `msg_${id}`,
+        role: "assistant",
+      },
+      type: "assistant",
+    }),
+    result: chainRow(`${id}-result`, `${id}-call`, 100, {
+      message: {
+        content: [{ content: `Task created: ${subject}`, tool_use_id: id, type: "tool_result" }],
+        role: "user",
+      },
+      toolUseResult: { task: { id: task, subject } },
+      type: "user",
+    }),
+  }
+}
+
+// A subagent's TaskCreate names no task of its own, so its task is looked up in the store by its
+// subject. The session's own create of that subject holds one of the store's tasks of it, which
+// only that create's result names: the subagent's waits for that result, and never takes it.
+test("a subagent's TaskCreate never takes the task the session's own create of its subject holds", async () => {
+  const own = sessionCreate("toolu_own", "Check the date", "1")
+  let readsThrough = 0
+  const { created, fed, plans, records } = await recordsWithChild(
+    [
+      ["1", "Check the date"],
+      ["2", "Check the date"],
+    ],
+    childCreate("toolu_child_create", "Check the date", 50),
+    () => {
+      readsThrough += 1
+      return Promise.resolve()
+    },
+    [own.call],
+  )
+  try {
+    await waitFor(async () => created(1), "the subagent's create read")
+    await waitFor(async () => readsThrough > 0, "the session's transcript read through")
+    fed(own.result)
+    // The store's own list goes out first, as a taken-up session's does; the fold of the
+    // creates, in the order Claude Code applied them, goes out after it.
+    const folded = () => plans.at(-1)?.entries.map(({ content, id }) => [id, content])
+    await waitFor(async () => folded()?.length === 2 && folded()?.[0]?.[0] === "2", "the fold")
+    expect(folded()).toEqual([
+      ["2", "Check the date"],
+      ["1", "Check the date"],
+    ])
+  } finally {
+    records.stop()
+  }
+})
+
+// The subagent creates wait on the store one after another. A read that fails loses its own create,
+// and says so, and the creates after it are still read.
+test("a subagent's create whose read fails is lost alone, and the creates after it are still read", async () => {
+  let readsThrough = 0
+  const { created, plans, records, warnings } = await recordsWithChild(
+    [
+      ["1", "Read the log"],
+      ["2", "Write the summary"],
+    ],
+    [
+      ...childCreate("toolu_first", "Read the log", 50),
+      ...childCreate("toolu_second", "Write the summary", 60),
+    ],
+    () => {
+      readsThrough += 1
+      return readsThrough === 1
+        ? Promise.reject(new Error("the transcript could not be read"))
+        : Promise.resolve()
+    },
+  )
+  try {
+    await waitFor(async () => created(2), "both creates read")
+    const folded = () => plans.at(-1)?.entries.map(({ content, id }) => [id, content])
+    await waitFor(async () => folded()?.length === 1, "the fold of the second create")
+    expect(folded()).toEqual([["2", "Write the summary"]])
+    expect(warnings).toEqual([
+      "a subagent's task could not be read from Claude Code's task store — the transcript could not be read",
+    ])
+  } finally {
+    records.stop()
   }
 })

@@ -157,6 +157,43 @@ test("a call whose arguments are still streaming takes its kind alone", () => {
   expect(claudeCallFields("Bash", '{"command": "da')).toEqual({ kind: "execute" })
 })
 
+// The form asks each of its questions: the first is the view's question, which an older viewer
+// draws alone, and the later ones follow in order. Each list past its cap keeps its first items and
+// counts the rest.
+test("a question call sends every question of its form, and counts the choices and questions past their caps", () => {
+  const { questionChoices, questions } = AGENT_STREAM_TOOL_LIMITS
+  const asked = (index: number, choices = 2) => ({
+    multiSelect: index % 2 === 1,
+    options: Array.from({ length: choices }, (_, choice) => ({ label: `Choice ${choice}` })),
+    question: `Question ${index}?`,
+  })
+  const labels = (count: number) => Array.from({ length: count }, (_, choice) => `Choice ${choice}`)
+
+  expect(described("AskUserQuestion", { questions: [asked(0), asked(1, 3)] })).toEqual({
+    kind: "question",
+    title: "Question 0?",
+    view: {
+      kind: "question",
+      more: [{ choices: labels(3), multiple: true, question: "Question 1?" }],
+      question: { choices: labels(2), multiple: false, question: "Question 0?" },
+    },
+  })
+
+  const crowded = described("AskUserQuestion", {
+    questions: Array.from({ length: questions + 2 }, (_, index) =>
+      asked(index, index === 0 ? questionChoices + 3 : 2),
+    ),
+  }).view
+  expect(crowded).toMatchObject({
+    kind: "question",
+    omitted: 2,
+    question: { choices: labels(questionChoices), omitted: 3, question: "Question 0?" },
+  })
+  expect(crowded?.kind === "question" ? crowded.more?.map(({ question }) => question) : []).toEqual(
+    Array.from({ length: questions - 1 }, (_, index) => `Question ${index + 1}?`),
+  )
+})
+
 test("TodoWrite's arguments hold the whole list, and a subagent call names its task", () => {
   expect(
     described("TodoWrite", {
