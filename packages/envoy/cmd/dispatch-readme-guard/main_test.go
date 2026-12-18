@@ -40,6 +40,9 @@ type guardFixture struct {
 	builds     int
 	built      []string
 	baseTooOld bool
+	// baseCommit is the base the command resolved through real git (gitWithFixtures), whose build
+	// the fixture answers with the base's tables; the fake git's base is base-sha.
+	baseCommit string
 }
 
 // newGuardFixture starts a fixture for a run of no merged range: REGISTRY_MODE,
@@ -74,10 +77,27 @@ func (f *guardFixture) revisionLikeHead(revision string) {
 	f.revisions[revision] = maps.Clone(f.head)
 }
 
-func (f *guardFixture) build(_, _, out string, _ commandRunner) error {
-	f.builds++
-	f.built = append(f.built, filepath.Base(out))
-	return nil
+// build opens the fixture's builds, whatever the command was handed: each revision resolves to a
+// path named as check names the build, "base", "head" or its commit, which runCommand answers for.
+func (f *guardFixture) build(_, _ string) (binaryResolver, error) {
+	return func(revision string) (string, error) {
+		label := revision
+		switch revision {
+		case "":
+			label = "head"
+		case "base-sha", f.baseCommit:
+			label = "base"
+		}
+		f.builds++
+		f.built = append(f.built, label)
+		return "/builds/" + label, nil
+	}, nil
+}
+
+// guardArgs is the command line CI gives the command (BUILD.bazel), with base as its base. The
+// fixture's opener ignores the two build paths.
+func guardArgs(base string) []string {
+	return []string{"--base", base, "--head", "/builds/head", "--builds", "/builds/manifest.json"}
 }
 
 func (f *guardFixture) runCommand(dir, name string, args ...string) ([]byte, string, int) {
@@ -168,7 +188,7 @@ func (f *guardFixture) addMountedPath(mux, method, pattern string) {
 
 func (f *guardFixture) check(wantCode int, wantText ...string) {
 	f.t.Helper()
-	assertRun(f.t, []string{"--base", "base-ref"}, f.runCommand, f.build, wantCode, wantText...)
+	assertRun(f.t, guardArgs("base-ref"), f.runCommand, f.build, wantCode, wantText...)
 }
 
 func (f *guardFixture) checkWithoutBuild(wantCode int, wantText ...string) {
@@ -179,10 +199,10 @@ func (f *guardFixture) checkWithoutBuild(wantCode int, wantText ...string) {
 	}
 }
 
-func assertRun(t *testing.T, args []string, command commandRunner, build binaryBuilder, wantCode int, wantText ...string) {
+func assertRun(t *testing.T, args []string, command commandRunner, open resolverOpener, wantCode int, wantText ...string) {
 	t.Helper()
 	var stdout, stderr bytes.Buffer
-	code := run(args, &stdout, &stderr, command, build)
+	code := run(args, &stdout, &stderr, command, open)
 	if code != wantCode {
 		t.Errorf("exit = %d, want %d\nstdout: %s\nstderr: %s", code, wantCode, &stdout, &stderr)
 	}
@@ -362,7 +382,11 @@ func commitScratch(t *testing.T, root, message string, files map[string]string) 
 func gitWithFixtures(f *guardFixture) commandRunner {
 	return func(dir, name string, args ...string) ([]byte, string, int) {
 		if name == "git" {
-			return execute(dir, name, args...)
+			out, detail, code := execute(dir, name, args...)
+			if code == 0 && slices.Contains(args, "--verify") {
+				f.baseCommit = strings.TrimSpace(string(out))
+			}
+			return out, detail, code
 		}
 		return f.runCommand(dir, name, args...)
 	}
@@ -372,9 +396,9 @@ func TestFindsREADMEEditFromEnvoyDirectory(t *testing.T) {
 	f := newGuardFixture(t)
 	f.addRoute("v1", "get", "/api/v1/new-route", map[string]any{})
 	base := scratchRepository(t)
-	assertRun(t, []string{"--base", base}, gitWithFixtures(f), f.build, 1, readme, "v1 GET /api/v1/new-route")
+	assertRun(t, guardArgs(base), gitWithFixtures(f), f.build, 1, readme, "v1 GET /api/v1/new-route")
 	gitForTest(t, "", "checkout", "--", "cmd/dispatch/README.md")
-	assertRun(t, []string{"--base", base}, gitWithFixtures(f), f.build, 0, "ok")
+	assertRun(t, guardArgs(base), gitWithFixtures(f), f.build, 0, "ok")
 	t.Log("control: an added route and a README edit fail; reverting the edit passes")
 }
 
@@ -391,7 +415,7 @@ func TestMergeGroupREADMEEditBehindAnEntryThatAddsARoute(t *testing.T) {
 	routeEntry := commitScratch(t, root, "entry 1: add a route", map[string]string{"packages/envoy/route.txt": "a route\n"})
 	f.revisionLikeHead(routeEntry)
 	commitScratch(t, root, "entry 2: edit the README", map[string]string{readme: "Edited README.\n"})
-	assertRun(t, []string{"--base", base}, gitWithFixtures(f), f.build, 0, "ok")
+	assertRun(t, guardArgs(base), gitWithFixtures(f), f.build, 0, "ok")
 	if len(f.built) != 0 {
 		t.Errorf("built %v, want none: the entry that edits the README changes nothing else", f.built)
 	}
@@ -411,7 +435,7 @@ func TestMergeGroupREADMEEntryIsHeldToItsOwnIdentities(t *testing.T) {
 		readme: "Edited README.\n", "packages/envoy/setting.txt": "a setting\n",
 	})
 	var stdout, stderr bytes.Buffer
-	if code := run([]string{"--base", base}, &stdout, &stderr, gitWithFixtures(f), f.build); code != 1 {
+	if code := run(guardArgs(base), &stdout, &stderr, gitWithFixtures(f), f.build); code != 1 {
 		t.Fatalf("exit = %d, want 1\nstdout: %s\nstderr: %s", code, &stdout, &stderr)
 	}
 	want := "dispatch-readme-guard: entry " + readmeEntry + " (entry 2: edit the README beside a setting): leave " +
@@ -432,7 +456,7 @@ func TestOneMemberGroupREADMEOnlyEntryBuildsNothing(t *testing.T) {
 	mergedRangeRun(t)
 	root, base := scratchHistory(t)
 	commitScratch(t, root, "the one entry: edit the README", map[string]string{readme: "Edited README.\n"})
-	assertRun(t, []string{"--base", base}, gitWithFixtures(f), f.build, 0, "ok")
+	assertRun(t, guardArgs(base), gitWithFixtures(f), f.build, 0, "ok")
 	if len(f.built) != 0 {
 		t.Errorf("built %v, want none: the one entry changes nothing but the README", f.built)
 	}
@@ -449,7 +473,7 @@ func TestOneMemberGroupRefusalNamesTheEntry(t *testing.T) {
 		readme: "Edited README.\n", "packages/envoy/setting.txt": "a setting\n",
 	})
 	var stdout, stderr bytes.Buffer
-	if code := run([]string{"--base", base}, &stdout, &stderr, gitWithFixtures(f), f.build); code != 1 {
+	if code := run(guardArgs(base), &stdout, &stderr, gitWithFixtures(f), f.build); code != 1 {
 		t.Fatalf("exit = %d, want 1\nstdout: %s\nstderr: %s", code, &stdout, &stderr)
 	}
 	want := "dispatch-readme-guard: entry " + entry + " (the one entry: edit the README beside a setting): leave " +
@@ -487,10 +511,10 @@ func TestOnlyAMergedRangeSplitsEntries(t *testing.T) {
 			f.revisionLikeHead(routeCommit)
 			commitScratch(t, root, "edit the README", map[string]string{readme: "Edited README.\n"})
 			if c.splits {
-				assertRun(t, []string{"--base", base}, gitWithFixtures(f), f.build, 0, "ok")
+				assertRun(t, guardArgs(base), gitWithFixtures(f), f.build, 0, "ok")
 				return
 			}
-			assertRun(t, []string{"--base", base}, gitWithFixtures(f), f.build, 1,
+			assertRun(t, guardArgs(base), gitWithFixtures(f), f.build, 1,
 				"dispatch-readme-guard: leave "+readme+" unchanged when adding these identities:\n  route v2 GET /api/v2/added-first\n")
 			if !slices.Equal(f.built, []string{"base", "head"}) {
 				t.Errorf("built %v, want [base head]: the whole range", f.built)
@@ -526,7 +550,7 @@ func TestBranchThatMergedMainIsOneChange(t *testing.T) {
 	f.addRoute("v2", "get", "/api/v2/main-route", map[string]any{})
 	f.base = maps.Clone(f.head)
 	f.revisions[branchCommit] = branchTables
-	assertRun(t, []string{"--base", mainCommit}, gitWithFixtures(f), f.build, 0, "ok")
+	assertRun(t, guardArgs(mainCommit), gitWithFixtures(f), f.build, 0, "ok")
 	if !slices.Equal(f.built, []string{"base", "head"}) {
 		t.Errorf("built %v, want [base head]: the whole range", f.built)
 	}
@@ -544,7 +568,7 @@ func TestSingleMergeCommitKeepsTheWholeChangeJudgment(t *testing.T) {
 	gitForTest(t, root, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "merge", "--quiet", "--no-ff", "--no-edit", "change")
 	f.addRoute("v2", "get", "/api/v2/new-route", map[string]any{})
 	var stdout, stderr bytes.Buffer
-	if code := run([]string{"--base", base}, &stdout, &stderr, gitWithFixtures(f), f.build); code != 1 {
+	if code := run(guardArgs(base), &stdout, &stderr, gitWithFixtures(f), f.build); code != 1 {
 		t.Fatalf("exit = %d, want 1\nstdout: %s\nstderr: %s", code, &stdout, &stderr)
 	}
 	want := "dispatch-readme-guard: leave " + readme + " unchanged when adding these identities:\n" +
@@ -569,7 +593,7 @@ func TestBasePredatesMountedPaths(t *testing.T) {
 func TestUnreadableBase(t *testing.T) {
 	f := newGuardFixture(t)
 	scratchRepository(t)
-	assertRun(t, []string{"--base", "no-such-commit"}, gitWithFixtures(f), f.build, 2, "no-such-commit")
+	assertRun(t, guardArgs("no-such-commit"), gitWithFixtures(f), f.build, 2, "no-such-commit")
 	if f.builds != 0 {
 		t.Errorf("invoked the builder %d times, want 0", f.builds)
 	}
@@ -603,9 +627,95 @@ func TestEmptyTableFailsClosed(t *testing.T) {
 }
 
 func TestBadArguments(t *testing.T) {
-	for _, args := range [][]string{nil, {"--base"}, {"--base", "base-ref", "extra"}, {"--unknown"}} {
+	for _, args := range [][]string{
+		nil, {"--base"}, {"--base", "base-ref", "extra"}, {"--unknown"},
+		// The two builds are required: the command builds nothing itself.
+		{"--base", "base-ref"},
+		{"--base", "base-ref", "--head", "/builds/head"},
+		{"--base", "base-ref", "--builds", "/builds/manifest.json"},
+		append(guardArgs("base-ref"), "extra"),
+	} {
 		t.Run(strings.Join(args, " "), func(t *testing.T) {
 			assertRun(t, args, nil, nil, 2)
 		})
 	}
+}
+
+// fakeBuild writes a program at dir/name that prints tables as envoy-dispatch prints its own, and
+// returns its path. The package's tests run one at a time and start each command from the test's
+// own goroutine, so os.WriteFile is safe here (docs/testing/a-file-a-test-runs.md).
+func fakeBuild(t *testing.T, dir, name string, tables map[string][]byte) string {
+	t.Helper()
+	data := filepath.Join(dir, name+".tables")
+	if err := os.MkdirAll(data, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for table, body := range tables {
+		if err := os.WriteFile(filepath.Join(data, table+".json"), body, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	script := "#!/bin/sh\ncase \"$*\" in\n" +
+		"settings) exec cat '" + data + "/settings.json' ;;\n" +
+		"'openapi --version 1 --out -') exec cat '" + data + "/openapi-v1.json' ;;\n" +
+		"'openapi --version 2 --out -') exec cat '" + data + "/openapi-v2.json' ;;\n" +
+		"mounted-paths) exec cat '" + data + "/mounted-paths.json' ;;\n" +
+		"esac\necho \"envoy-dispatch: unknown subcommand $*\" >&2\nexit 2\n"
+	path := filepath.Join(dir, name)
+	if err := os.WriteFile(path, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+// writeManifest writes the declared builds' manifest into dir, as revisions.bzl does, and returns
+// its path.
+func writeManifest(t *testing.T, dir string, declared manifest) string {
+	t.Helper()
+	data, err := json.Marshal(declared)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "manifest.json")
+	if err := os.WriteFile(path, data, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+// The command as CI runs it: the working tree's build and the base's declared build, named by the
+// manifest beside it, judged with real git and real programs. A manifest that holds no build of
+// the base fails the run as one the command could not judge, naming the revision and what the
+// repository was fetched for: the command builds nothing itself.
+func TestDeclaredBuildsJudgeTheRun(t *testing.T) {
+	f := newGuardFixture(t)
+	f.addRoute("v2", "get", "/api/v2/new-route", map[string]any{})
+	builds := t.TempDir()
+	head := fakeBuild(t, builds, "head", f.head)
+	base := scratchRepository(t)
+	fakeBuild(t, builds, base, f.base)
+	path := writeManifest(t, builds, manifest{State: "base", Base: base, Builds: map[string]string{base: base}})
+	args := []string{"--base", base, "--head", head, "--builds", path}
+	assertRun(t, args, execute, declaredBuilds, 1, "leave "+readme+" unchanged when adding these identities:\n  route v2 GET /api/v2/new-route\n")
+	f.head = maps.Clone(f.base)
+	fakeBuild(t, builds, "head", f.head)
+	assertRun(t, args, execute, declaredBuilds, 0, "dispatch-readme-guard: ok")
+
+	writeManifest(t, builds, manifest{State: "unset", Builds: map[string]string{}})
+	assertRun(t, args, execute, declaredBuilds, 2, "no declared build of "+base, `state "unset"`, "LEGION_BASE_SHA=<commit> bazel test")
+}
+
+func TestDeclaredBuildsUnreadableManifest(t *testing.T) {
+	dir := t.TempDir()
+	missing := filepath.Join(dir, "manifest.json")
+	assertRun(t, guardArgsWith("base-ref", missing), nil, declaredBuilds, 2, "read the declared builds")
+	if err := os.WriteFile(missing, []byte("not json"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	assertRun(t, guardArgsWith("base-ref", missing), nil, declaredBuilds, 2, "read the declared builds "+missing)
+}
+
+// guardArgsWith is guardArgs with the manifest at path.
+func guardArgsWith(base, path string) []string {
+	return []string{"--base", base, "--head", "/builds/head", "--builds", path}
 }
