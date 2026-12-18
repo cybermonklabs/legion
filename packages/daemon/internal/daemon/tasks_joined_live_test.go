@@ -731,7 +731,7 @@ func (j *joinedRun) mergerStart() {
 	if head := j.repo.Head(j.t, j.mergeStep.branch); j.mergeStep.branch != j.testStep.branch || head != j.reviewed {
 		j.t.Fatalf("c's merge was given on %s at %s, want c's branch %s at the approved head %s", j.mergeStep.branch, head, j.testStep.branch, j.reviewed)
 	}
-	j.mergeOf(j.mergeStep)
+	j.mergeOf(j.merger, j.mergeStep)
 	j.note("the merger %s, launched at call %d after the review's approval at call %d, merged c's branch at %s, and %s is done",
 		j.merger.token, launched, j.reviewedAt, j.reviewed, j.key)
 }

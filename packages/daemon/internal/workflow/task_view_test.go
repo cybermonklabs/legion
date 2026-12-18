@@ -18,10 +18,11 @@ import (
 
 // planTask is one task of a plan these tests write through the store: its id, each of its steps
 // as `role` or `role:key`, with a leading `+` (plan.JoinMark) on a step that runs together with
-// the step before it, the name of the step's agent beside it, the tasks it needs, and where it
-// stands. The agents are named as given, not by record.NameAgents: seedTasks calls record.PutPlan
-// directly, which writes each step's Agent exactly as the test gives it, so a plan of several
-// tasks of one role names each agent as the test needs.
+// the step before it, the name of the step's agent beside it, the tasks it needs, where it
+// stands, and whether its block says it merges. The agents are named as given, not by
+// record.NameAgents: seedTasks calls record.PutPlan directly, which writes each step's Agent
+// exactly as the test gives it, so a plan of several tasks of one role names each agent as the
+// test needs.
 type planTask struct {
 	id     string
 	steps  []string
@@ -29,6 +30,7 @@ type planTask struct {
 	needs  []string
 	state  record.TaskState
 	place  record.TaskPlace
+	merges bool
 }
 
 // seedTasks writes version 1 of the owner's plan of key at generation, holding tasks: each task's
@@ -44,7 +46,7 @@ func seedTasks(t *testing.T, pool *pgxpool.Pool, key string, generation uint64, 
 	var steps []record.PlanStep
 	for _, task := range tasks {
 		rows = append(rows, record.PlanTask{Issue: key, Generation: generation, Task: task.id, PlanVersion: 1, BlockText: "Do " + task.id + ".",
-			Needs: task.needs, State: task.state, Place: task.place})
+			Needs: task.needs, Merges: task.merges, State: task.state, Place: task.place})
 		for i, word := range task.steps {
 			role, agentKey, joined := stepWord(word)
 			steps = append(steps, record.PlanStep{Issue: key, Generation: generation, Task: task.id, Position: i + 1, Role: role, AgentKey: agentKey,

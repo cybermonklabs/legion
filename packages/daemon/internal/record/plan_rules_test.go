@@ -3,6 +3,7 @@ package record_test
 import (
 	"context"
 	"reflect"
+	"slices"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -11,33 +12,56 @@ import (
 	. "github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// The task that merges is one rule (StoredPlan.MergingTask): the one task no task needs, whatever
-// the plan's count of tasks, and none where no task, or more than one, is such a task. A task is
-// read by its id through one lookup (StoredPlan.TaskOf), which a plan that is not there answers
-// with no task.
-func TestTheTaskThatMergesAndATaskByItsIdAreOneRuleEach(t *testing.T) {
-	task := func(id string, needs ...string) PlanTask { return PlanTask{Task: id, Needs: needs} }
+// Which tasks merge is one rule (StoredPlan.MergingSet, R12): each task whose block says it merges
+// and each task that no task needs. The issue's merge is one rule too (StoredPlan.MergingTask): of
+// those tasks, the first in id order that is not done, since a merge before the last ends its own
+// task and not the issue, and where each is done the last of them; none where no task merges. A
+// task is read by its id through one lookup (StoredPlan.TaskOf), which a plan that is not there
+// answers with no task.
+//
+// The fault it catches is a plan of several merges read as one with no merge, as the release before
+// read two tasks no task needs, under which no task's line held a retro or a merge. Its control is
+// MergingTask and MergingSet of the release before (the one task no task needs, the block's merges
+// unread), under which the rows of two tasks that no task needs and of a needed task that says it
+// merges fail.
+func TestTheTasksThatMergeAndATaskByItsIdAreOneRuleEach(t *testing.T) {
+	task := func(id string, state TaskState, needs ...string) PlanTask {
+		return PlanTask{Task: id, State: state, Needs: needs}
+	}
+	running := func(id string, needs ...string) PlanTask { return task(id, TaskRunning, needs...) }
+	saysMerges := running("a")
+	saysMerges.Merges = true
 	for _, tc := range []struct {
-		name  string
-		tasks []PlanTask
-		want  string
-		ok    bool
+		name    string
+		tasks   []PlanTask
+		merging []string
+		want    string
+		ok      bool
 	}{
-		{"a plan of one task", []PlanTask{task("a")}, "a", true},
-		{"a plan of one task that needs a task it does not hold", []PlanTask{task("a", "z")}, "a", true},
-		{"b needs a", []PlanTask{task("a"), task("b", "a")}, "b", true},
-		{"c needs a and b", []PlanTask{task("a"), task("b"), task("c", "a", "b")}, "c", true},
-		{"two tasks no task needs", []PlanTask{task("a"), task("b")}, "", false},
-		{"no task", nil, "", false},
+		{"a plan of one task", []PlanTask{running("a")}, []string{"a"}, "a", true},
+		{"a plan of one task that needs a task it does not hold", []PlanTask{running("a", "z")}, []string{"a"}, "a", true},
+		{"b needs a", []PlanTask{running("a"), running("b", "a")}, []string{"b"}, "b", true},
+		{"c needs a and b", []PlanTask{running("a"), running("b"), running("c", "a", "b")}, []string{"c"}, "c", true},
+		{"two tasks no task needs", []PlanTask{running("a"), running("b")}, []string{"a", "b"}, "a", true},
+		{"two tasks no task needs, a done at its merge", []PlanTask{task("a", TaskDone), running("b")}, []string{"a", "b"}, "b", true},
+		{"two tasks no task needs, both done", []PlanTask{task("a", TaskDone), task("b", TaskDone)}, []string{"a", "b"}, "b", true},
+		{"a says it merges and b needs a", []PlanTask{saysMerges, running("b", "a")}, []string{"a", "b"}, "a", true},
+		{"no task", nil, nil, "", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got, ok := (&StoredPlan{Tasks: tc.tasks}).MergingTask()
+			stored := &StoredPlan{Tasks: tc.tasks}
+			got, ok := stored.MergingTask()
 			if got != tc.want || ok != tc.ok {
 				t.Fatalf("MergingTask = %q, %v, want %q, %v", got, ok, tc.want, tc.ok)
 			}
+			for _, row := range tc.tasks {
+				if want := slices.Contains(tc.merging, row.Task); stored.Merges(row.Task) != want {
+					t.Fatalf("Merges(%s) = %v, want %v: the tasks that merge are %v", row.Task, !want, want, tc.merging)
+				}
+			}
 		})
 	}
-	stored := &StoredPlan{Tasks: []PlanTask{task("a"), task("b", "a")}}
+	stored := &StoredPlan{Tasks: []PlanTask{running("a"), running("b", "a")}}
 	if got, ok := stored.TaskOf("b"); !ok || !reflect.DeepEqual(got, stored.Tasks[1]) {
 		t.Fatalf("TaskOf(b) = %+v, %v, want task b", got, ok)
 	}
@@ -180,11 +204,14 @@ func TestStartHeldByChildren(t *testing.T) {
 	}
 }
 
-// A plan whose tasks hold no one task that merges (two tasks no task needs, which plan.Supported
-// refuses at register_plan) has no pull request of its merge: each read of it answers none, and
-// the read of the merges of several issues answers the others' and none of its, rather than
-// failing for every issue it was asked with (the one rule, StoredPlan.MergingTask).
-func TestAPlanWithNoTaskThatMergesHasNoMergePullRequest(t *testing.T) {
+// A plan of two tasks no task needs, each of which merges by itself (R12), has the pull request of
+// its merge: the own pull request of the first of them that is not done (StoredPlan.MergingTask),
+// a's #41, which each read of the issue's merge answers, and the read of the merges of several
+// issues answers it beside the other issue's.
+//
+// Its control: MergingTask of the release before, under which the plan has no merge and each read
+// answers none.
+func TestAPlanOfTwoMergingTasksHasTheMergeOfTheFirstStillToLand(t *testing.T) {
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -211,16 +238,17 @@ func TestAPlanWithNoTaskThatMergesHasNoMergePullRequest(t *testing.T) {
 			t.Fatalf("the pull request of task a of %s = %+v, %v, want #%d", planIssue, got, err, a.Number)
 		}
 		got, err := records.MergePullRequest(ctx, tx, planIssue)
-		if err != nil || got != nil {
-			t.Fatalf("the merge pull request of %s, whose plan has two tasks no task needs = %+v, %v, want none", planIssue, got, err)
+		if err != nil || got == nil || got.Number != a.Number {
+			t.Fatalf("the merge pull request of %s, whose tasks a and b each merge = %+v, %v, want a's #%d", planIssue, got, err, a.Number)
 		}
 		row, err := records.MergePullRequestRow(ctx, tx, planIssue)
-		if err != nil || row != nil {
-			t.Fatalf("the row of the merge pull request of %s, whose plan has two tasks no task needs = %+v, %v, want none", planIssue, row, err)
+		if err != nil || row == nil || row.Number != a.Number {
+			t.Fatalf("the row of the merge pull request of %s = %+v, %v, want a's #%d", planIssue, row, err, a.Number)
 		}
 		merges, err := records.PullRequestsOf(ctx, tx, []string{planIssue, noPlan.Key})
-		if err != nil || len(merges) != 1 || merges[noPlan.Key].Number != alone.Number {
-			t.Fatalf("the merge pull requests of %s and %s = %+v, %v, want #%d of %s alone", planIssue, noPlan.Key, merges, err, alone.Number, noPlan.Key)
+		if err != nil || len(merges) != 2 || merges[noPlan.Key].Number != alone.Number || merges[planIssue].Number != a.Number {
+			t.Fatalf("the merge pull requests of %s and %s = %+v, %v, want #%d of %s and #%d of %s", planIssue, noPlan.Key, merges, err,
+				a.Number, planIssue, alone.Number, noPlan.Key)
 		}
 	})
 }

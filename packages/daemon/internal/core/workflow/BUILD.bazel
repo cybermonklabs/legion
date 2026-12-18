@@ -46,6 +46,7 @@ go_test(
         "revoke_table_test.go",
         "settle_gen0_test.go",
         "settle_workstands_test.go",
+        "several_merges_gate_test.go",
         "step_attest_test.go",
         "step_held_test.go",
         "step_merger_test.go",

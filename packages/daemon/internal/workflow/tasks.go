@@ -11,9 +11,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// needsDone says whether each need finished its own steps. Runs admitted before attestation
-// retain the earlier rule, which requires final done.
-func needsDone(stored *record.StoredPlan, task record.PlanTask) bool {
+// needsDone says whether each need finished its own steps, on stored, whose tasks that merge are
+// merging (record.StoredPlan.MergingSet), which this release does not read. Runs admitted before
+// attestation retain the earlier rule, which requires final done.
+func needsDone(stored *record.StoredPlan, _ map[string]bool, task record.PlanTask) bool {
 	for _, need := range task.Needs {
 		if row, ok := stored.TaskOf(need); !ok || row.State != record.TaskDone && !(stored.TaskAttestations && row.State == record.TaskPassed) {
 			return false
@@ -99,7 +100,7 @@ func (e *Engine) startReady(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 	}
 	var ready []string
 	for _, row := range stored.Tasks {
-		if row.State == record.TaskWaiting && needsDone(stored, row) {
+		if row.State == record.TaskWaiting && needsDone(stored, nil, row) {
 			ready = append(ready, row.Task)
 		}
 	}

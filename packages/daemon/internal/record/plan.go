@@ -558,6 +558,24 @@ func (p *StoredPlan) MergingTask() (string, bool) {
 	return "", false
 }
 
+// MergingSet is each task of p that merges: in this release the one task MergingTask names, none
+// otherwise.
+func (p *StoredPlan) MergingSet() map[string]bool {
+	if p == nil {
+		return nil
+	}
+	task, ok := p.MergingTask()
+	if !ok {
+		return map[string]bool{}
+	}
+	return map[string]bool{task: true}
+}
+
+// Merges says whether task id of p merges (MergingSet).
+func (p *StoredPlan) Merges(id string) bool {
+	return p.MergingSet()[id]
+}
+
 // BaseOf returns the base of a task's pull request: the default branch for a task with no needs,
 // the task that merges and a task with no step of the type implementation, the need's branch for a
 // task with one need, and the task's join branch (JoinBranchOf) for any other. A task the plan

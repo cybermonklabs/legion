@@ -481,7 +481,7 @@ func (e *Engine) startAtFirstStep(ctx context.Context, tx pgx.Tx, s TaskScope, r
 			return err
 		}
 	}
-	if !needsDone(s.plan, row) {
+	if !needsDone(s.plan, nil, row) {
 		if _, err := e.waitAtNoAct(ctx, tx, &s, reason); err != nil {
 			return err
 		}

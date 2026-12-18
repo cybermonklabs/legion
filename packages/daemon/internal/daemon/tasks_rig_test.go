@@ -1254,7 +1254,7 @@ func (r *tasksRig) workStep(c *stepClaimant, step taskStep) {
 	case phase.Retro:
 		r.retroOf(c, step)
 	case phase.Merging:
-		r.mergeOf(step)
+		r.mergeOf(c, step)
 	default:
 		r.t.Fatalf("%s was given task %s in %s, a phase the rig's plans run no step in: %q", c.token, step.task, step.phase, step.text)
 	}
@@ -1455,9 +1455,10 @@ func (r *tasksRig) retroOf(c *stepClaimant, step taskStep) {
 
 // mergeOf is the merge of the pull request of step's task, a task that merges: GitHub merges it
 // into main, closes it, and Envoy relays its merge. Before the last merge of the plan's tasks that
-// merge (merging), that task is then done and the issue is not (R22); at the last, the issue
-// reaches done.
-func (r *tasksRig) mergeOf(step taskStep) {
+// merge (merging), that task is then done and the issue is not (R22), and c, the merger, ends its
+// turn, so the merge of the next task that merges, which waits behind that turn, reaches it; at the
+// last, the issue reaches done.
+func (r *tasksRig) mergeOf(c *stepClaimant, step taskStep) {
 	t := r.t
 	t.Helper()
 	number := r.openPullOf(step.branch)
@@ -1491,6 +1492,7 @@ func (r *tasksRig) mergeOf(step taskStep) {
 		if stands := r.d.state().Issues[r.key].Phase; stands == phase.Done || stands == phase.Verifying {
 			t.Fatalf("%s stands in %s once task %s merged, the merge %d of %d: a merge ends its task, not the issue", r.key, stands, step.task, merges, r.merging)
 		}
+		c.endTurn()
 		return
 	}
 	r.waitPhase(phase.Done)

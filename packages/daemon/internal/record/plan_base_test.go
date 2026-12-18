@@ -94,3 +94,45 @@ func TestTheBaseOfATaskOrANeedThePlanDoesNotHoldIsAnError(t *testing.T) {
 		}
 	}
 }
+
+// A task that needs a task that merges by itself bases its pull request on that need's branch while
+// the need is unmerged, and on the default branch once the need's merge landed, the need done at it
+// (R12): A says it merges and b needs A, so b, which no task needs, merges too; t needs A and c needs
+// t, so t merges by nothing of its own. While A runs, b and t are based on A's branch, so neither's
+// pull request shows A's work as its own; once A is done, both are based on the default branch. A
+// task with two such needs unmerged, x needing A and B, each saying it merges, is based on the
+// default branch, since no one branch holds both: its pull request shows their work until they land.
+//
+// The fault it catches is a task that merges based on the default branch while a need of it is
+// unmerged, under which b's pull request shows A's work, and a base that stays on a merged need's
+// branch (its controls: BaseOf of the release before, under which b's base while A runs is main and
+// t's once A is done is A's branch).
+func TestTheBaseOfATaskThatNeedsATaskThatMergesByItself(t *testing.T) {
+	issue := Issue{Key: planIssue, DefaultBranch: "main"}
+	for _, aState := range []TaskState{TaskRunning, TaskDone} {
+		stored := basePlan(
+			baseTask{"a", nil, "legion/LEGION-208.a", []string{"implementer", "reviewer"}},
+			baseTask{"b", []string{"a"}, "legion/LEGION-208.b", []string{"implementer", "reviewer"}},
+			baseTask{"c", []string{"t"}, "legion/LEGION-208.c", []string{"implementer"}},
+			baseTask{"t", []string{"a"}, "legion/LEGION-208.t", []string{"implementer", "reviewer"}},
+			baseTask{"u", nil, "legion/LEGION-208.u", []string{"implementer"}},
+			baseTask{"x", []string{"a", "u"}, "legion/LEGION-208.x", []string{"implementer"}})
+		for i := range stored.Tasks {
+			switch stored.Tasks[i].Task {
+			case "a":
+				stored.Tasks[i].Merges, stored.Tasks[i].State = true, aState
+			case "u":
+				stored.Tasks[i].Merges = true
+			}
+		}
+		want := map[string]string{"b": "legion/LEGION-208.a", "t": "legion/LEGION-208.a", "x": "main"}
+		if aState == TaskDone {
+			want = map[string]string{"b": "main", "t": "main", "x": "legion/LEGION-208.u"}
+		}
+		for _, task := range []string{"b", "t", "x"} {
+			if base, err := stored.BaseOf(issue, task); err != nil || base != want[task] {
+				t.Errorf("with a %s, BaseOf(%s) = %s, %v, want %s", aState, task, base, err, want[task])
+			}
+		}
+	}
+}

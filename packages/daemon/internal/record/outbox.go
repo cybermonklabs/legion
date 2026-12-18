@@ -51,6 +51,9 @@ const (
 	// other tasks once the pull request of the task that merges has merged, and that of a task a
 	// later version of the plan removed (TaskPullRequestsClose).
 	OutboxKindTaskPullRequestsClose OutboxKind = "task_pull_requests_close"
+	// OutboxKindTaskPullRequestBase moves the open pull request of a task onto the base its task
+	// reads (TaskPullRequestBase). This release queues none.
+	OutboxKindTaskPullRequestBase OutboxKind = "task_pull_request_base"
 	// OutboxKindTaskCopyRemove removes the working copy of a task that a later version of the
 	// plan removed (TaskCopyRemove).
 	OutboxKindTaskCopyRemove OutboxKind = "task_copy_remove"
