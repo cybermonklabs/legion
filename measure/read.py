@@ -21,8 +21,9 @@ an extended-protocol statement included, lands in exactly one bucket:
 
 A template database is one whose name a helper gives its templates: dispatch_shared_v1_build_*
 (storetest's server template build), dispatch_template_* (storetest's binary templates, and the
-store package's per-version ladder), legion_store_test_template_* and legion_*_template_* (the
-daemon's testdb.Template), broker_template_* (the broker's storetest).
+store package's per-version ladder), dispatch_scratch_template_* (the daemon's scratch Dispatch,
+migrated by its boot), legion_*_template_* (the daemon's testdb.Template, testpg.Main's prefix and
+"_template"), broker_template_* (the broker's storetest).
 
 A checkpoint the log names as requested (its flags hold neither time, wal, shutdown nor
 end-of-recovery) is joined to each CREATE DATABASE, DROP DATABASE or CHECKPOINT whose execution
@@ -44,7 +45,7 @@ ENTRY = re.compile(
 )
 DURATION = re.compile(r"^duration: (\d+(?:\.\d+)?) ms(?:  (statement|execute|parse|bind|fastpath function call)(?: ([^:]*))?: ?(.*))?$", re.S)
 CHECKPOINT_START = re.compile(r"^checkpoint starting: (.*)$")
-TEMPLATE_DB = re.compile(r"^(dispatch_shared_v1_build_|dispatch_template_|legion_store_test_template_|legion_[a-z0-9_]*template_|broker_template_)")
+TEMPLATE_DB = re.compile(r"^(dispatch_shared_v1_build_|dispatch_template_|dispatch_scratch_template_|legion_[a-z0-9_]*_template_|broker_template_)")
 CLONE = re.compile(r"^\s*create\s+database\b.*\btemplate\b", re.I | re.S)
 CREATE = re.compile(r"^\s*create\s+database\b", re.I | re.S)
 DROP = re.compile(r"^\s*drop\s+database\b", re.I | re.S)
