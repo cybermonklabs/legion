@@ -17,17 +17,19 @@
 //     itself, which is no GitHub call: where it does, the pass stamps the head read; where it does
 //     not, the pass reads the head from GitHub whole and records what it read. Beside a listener
 //     that marks records, a read whose answer shows that later CI reaches the head without a read
-//     stamps it too, though no webhook marked its record (takeUpHead): the record waits on no end,
-//     the read was whole and holds no pending status, and GitHub lists the head's pull request of
-//     the repository read on a check run or a suite, or a suite on refs/pull/<number>/head, so the
-//     listener's webhooks of that repository bring the head's later check runs, or GitHub answered
-//     nothing at all. Its deadline is the record's expiry, or the database's now() plus the
-//     bucket's MaxAge where the bucket holds no record (stampAnswered), when the pass reads it
-//     again. Any other head whose record no webhook has marked (cistore's State.Webhook) -- a
-//     fork's head whose answer holds CI on no refs/pull/<number>/head suite, since its webhooks
-//     name no pull request, a head named only by another repository's pull request, a head whose
-//     CI still runs or posts statuses, and a head whose record a listener that does not mark
-//     records wrote last, until a webhook of the head marks it -- is
+//     stamps it too, though no webhook marked its record (takeUpHead): the record, read from the
+//     bucket's leader after the writes, waits on no end and holds no verify stop, the read was
+//     whole and holds no pending status, and every check run and suite GitHub answered names the
+//     head's pull request of the repository read (a suite lists it or is on
+//     refs/pull/<number>/head; a run lists it or is in such a suite), so the listener's webhooks of
+//     that repository bring the head's later check runs, or GitHub answered nothing at all. Its
+//     deadline is the record's expiry, or, where the bucket holds no record, the database's now()
+//     plus the bucket's MaxAge, seven days where the bucket keeps records for ever
+//     (stampAnswered), when the pass reads it again. Any other head whose record no webhook has
+//     marked (cistore's State.Webhook) -- a fork's head whose answer holds CI that names no pull
+//     request, a head named only by another repository's pull request, a head whose CI still runs
+//     or posts statuses, and a head whose record a listener that does not mark records wrote last,
+//     until a webhook of the head marks it -- is
 //     read again while its pull request is open at that commit (waits.go), on a schedule set by the
 //     listener the pass runs beside, which it tells by the newest webhook mark the CI bucket's
 //     records hold, with no setting (besideMarks). Beside a listener that marks records, which

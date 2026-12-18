@@ -162,6 +162,12 @@ func (r *Reconciler) stampRead(ctx context.Context, writer Writer, head unreadHe
 	}
 }
 
+// noRecordReadAgain is how long a head stamped from its read with no record waits for its next
+// read where the bucket keeps records for ever (stampAnswered): the seven days production's CI
+// bucket keeps a record (internal/bus/stream.go), so a fork's head GitHub answered nothing for
+// whose CI starts later with no push is read within that time.
+const noRecordReadAgain = 7 * 24 * time.Hour
+
 // stampAnswered stamps head read from what its read of GitHub answered (takeUpHead): an answer
 // that shows later CI reaching the head with no read of the pass, though the head's records carry
 // nothing. It answers the deadline the row now holds; ok is false where it wrote nothing, which
@@ -170,11 +176,12 @@ func (r *Reconciler) stampRead(ctx context.Context, writer Writer, head unreadHe
 // The deadline is when the pass reads the head again (checkExpired), and only moves later
 // (greatest, as stampRead's). Where the bucket holds a record of the head (HasRecord, under every
 // spelling of the repository's name), it is that record's expiry (recordExpiry), as stampRead
-// writes it. Where it holds none, it is the database's now() plus the bucket's MaxAge, or infinity
-// where the bucket keeps records for ever: dueHeadsQuery compares the deadline with the database's
-// clock, on which a deadline of the process's clock can already have passed, and it takes a stamp
-// with no deadline at once, which would read the head again at the next pass. On such a row the
-// deadline names no record's expiry: it is when the pass reads the head again
+// writes it. Where it holds none, it is the database's now() plus the bucket's MaxAge, or plus
+// noRecordReadAgain where the bucket keeps records for ever, since a head with no record has no
+// expiry to wait for and still needs a next read: dueHeadsQuery compares the deadline with the
+// database's clock, on which a deadline of the process's clock can already have passed, and it
+// takes a stamp with no deadline at once, which would read the head again at the next pass. On
+// such a row the deadline names no record's expiry: it is when the pass reads the head again
 // (packages/envoy/cmd/dispatch/README.md, "ci_record_expires_at"). The issues that hold the
 // pull request are marked first (markHead), as leftUnstamped marks them at a read that brings no
 // record, so the check states settler withdraws a state computed from a record that is gone. It
@@ -195,7 +202,8 @@ func (r *Reconciler) stampAnswered(ctx context.Context, writer Writer, head unre
 		return pgtype.Timestamptz{}, false
 	}
 	// deadline is the record's expiry, or infinity where the bucket keeps records for ever, and null
-	// where the row's deadline is the database's now() plus age.
+	// where the row's deadline is the database's now() plus age: when the pass reads a head with no
+	// record again.
 	var deadline pgtype.Timestamptz
 	var age time.Duration
 	if exists {
@@ -208,7 +216,7 @@ func (r *Reconciler) stampAnswered(ctx context.Context, writer Writer, head unre
 			return pgtype.Timestamptz{}, false
 		}
 		if age <= 0 {
-			deadline = pgtype.Timestamptz{InfinityModifier: pgtype.Infinity, Valid: true}
+			age = noRecordReadAgain
 		}
 		if ctx.Err() != nil || !r.markHead(ctx, r.Pool, head) {
 			return pgtype.Timestamptz{}, false
@@ -643,18 +651,20 @@ func (r *Reconciler) leaveUnread(ctx context.Context, head unreadHead) {
 // do. A head whose record no webhook has marked is stamped while that lasts only where its record
 // overflowed, which no read mends, where the pass gives the head up (below), or, beside a listener
 // that marks records, where the read was whole and its own answer shows later CI reaching the head
-// without a read: the record under the writes' key waits on no end, no status GitHub answered is
-// pending, and GitHub lists on a check run or a suite the head's pull request with the repository
-// read as its base, or a suite on refs/pull/<number>/head, so the listener's webhooks of that
-// repository bring its later check runs, or GitHub answered nothing at all (takeUpHead). That
-// stamp's deadline is the record's expiry, or the database's now() plus the bucket's MaxAge where
-// the bucket holds no record (stampAnswered), so such a head costs one read each MaxAge while its
-// pull request stays open at that commit (checkExpired). The heads it does not stamp are a fork's
-// head whose answer holds CI on no refs/pull/<number>/head suite, since its webhooks name no pull
-// request (a fork's head GitHub answered nothing for is stamped), a head named only by another
-// repository's pull request, a head whose CI still runs, whose status is pending or whose CI posts
-// statuses alone, a head whose status listing failed, and a head whose record a listener that does
-// not mark records wrote last, until a webhook of the head marks it. The pass cannot tell such a
+// without a read: the record under the writes' key, read from the bucket's leader, waits on no end
+// and holds no verify stop, no status GitHub answered is pending, and every check run and suite in
+// the answer names the head's pull request with the repository read as its base (a suite lists it
+// or is on refs/pull/<number>/head; a run lists it or is in such a suite), so the listener's
+// webhooks of that repository bring its later check runs, or GitHub answered nothing at all
+// (takeUpHead). That stamp's deadline is the record's expiry, or where the bucket holds no record
+// the database's now() plus the bucket's MaxAge, seven days where the bucket keeps records for
+// ever (stampAnswered), so such a head costs one read each such time while its pull request stays
+// open at that commit (checkExpired). The heads it does not stamp are a fork's head whose answer
+// holds a run or a suite that names no pull request, since its webhooks name none (a fork's head
+// GitHub answered nothing for is stamped), a head named only by another repository's pull request,
+// a head whose CI still runs, whose status is pending or whose CI posts statuses alone, a head
+// whose status listing failed, and a head whose record a listener that does not mark records wrote
+// last, until a webhook of the head marks it. The pass cannot tell such a
 // record from one only Dispatch's reads change, so it reads the head again, and when depends on the
 // listener it runs beside, which it tells, with no setting, by the newest webhook mark the
 // bucket's records hold as the pass begins (readMarks, besideMarks, waits.go). Beside a listener
@@ -897,7 +907,10 @@ func (r *Reconciler) takeUp(ctx context.Context, writer Writer, heads []unreadHe
 // landed and repaired the head's record is named at INFO (noteRepair). A head whose records still
 // carry nothing after its read is stamped from the read's answer where that answer shows later CI
 // reaching the head without a read of the pass, named at INFO, beside a listener that marks
-// records (stampAnswered). Any other such head is left unread to read again, a stamped one among
+// records: every run and suite GitHub answered names the head's pull request in the repository
+// read (headAnswer.namesPull), or GitHub answered nothing (headAnswer.empty), and the record under
+// the writes' key, read from the bucket's leader, waits on no end and holds no verify stop
+// (stampAnswered). Any other such head is left unread to read again, a stamped one among
 // them (leaveUnread): after a wait, named at INFO, beside a listener that marks records, and in
 // the round, named by no line of its own, beside the older listener, where such heads are some
 // hundreds a pass. A refused verify-stop clear instead leaves the head with no wait, so the next
@@ -1074,11 +1087,21 @@ func (r *Reconciler) takeUpHead(ctx context.Context, writer Writer, head unreadH
 			how = "empty"
 		}
 	}
+	// after is the record under the writes' key once they landed, read for the repair line and,
+	// where the answer could stamp the head, for the stamp's last checks: the record waits on no end
+	// and holds no verify stop. That read goes to the stream's leader (ReadHeadFromLeader), as the
+	// look before it (CarriesHead) does: a copy of the bucket can answer a direct get up to one
+	// write behind the leader, the record as it was before this pass's writes or with no stop that
+	// has landed since, which would stamp a head whose runs still run.
 	var after headRecord
 	afterRead := false
 	if (changed && judged) || how != "" {
+		read := writer.ReadHead
+		if how != "" {
+			read = writer.ReadHeadFromLeader
+		}
 		var err error
-		if after, err = writer.ReadHead(pull.owner, pull.repo, number, head.sha); err == nil {
+		if after, err = read(pull.owner, pull.repo, number, head.sha); err == nil {
 			afterRead = true
 			if changed && judged {
 				r.noteRepair(head, before, after)

@@ -504,6 +504,16 @@ func (w *answerWriter) ReadHead(owner, repo, number, sha string) (cistore.HeadRe
 	return record, err
 }
 
+// ReadHeadFromLeader is the record read that decides a stamp from the answer (takeUpHead), so the
+// fault armed after a RecordRuns fails it as it fails ReadHead; a lagging copy does not reach it.
+func (w *answerWriter) ReadHeadFromLeader(owner, repo, number, sha string) (cistore.HeadRecord, error) {
+	if w.failNextRead {
+		w.failNextRead = false
+		return cistore.HeadRecord{}, errors.New("the test fails the read of the record after the writes")
+	}
+	return w.Writer.ReadHeadFromLeader(owner, repo, number, sha)
+}
+
 // markAnotherHead has the listener's webhook route write a marked record of a head no row holds
 // (head 990), so a pass runs beside a listener that marks records (readMarks, besideMarks) while
 // the test's own head keeps a record no webhook marked. No pass takes the marking head up.
