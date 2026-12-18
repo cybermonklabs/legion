@@ -303,7 +303,7 @@ boardTest(
     await expect(writing.locator('li[data-enabled="true"]')).toHaveCount(15);
     for (const [label, keys] of [
       [
-        "With the cursor in or after a list item's words, end the line there and start the next item with the line's indent, quote marks and last marker: a number counts on, and a task gets an empty box. Shift+Enter in the live view's box and the new issue page's bottom box",
+        "With the cursor in or after a list item's words, end the line there and start the next item with the line's indent and quote marks, its outer markers written as spaces of their width, and its last marker: a number counts on, and a task gets an empty box. Shift+Enter in the live view's box and the new issue page's bottom box",
         ["Enter", "Shift+Enter"],
       ],
       [
