@@ -176,39 +176,24 @@ def AncestryWrite (s : State) (tasks : List Task) : Prop :=
         (t.passedHeadOnMain = true → t'.passedHeadOnMain = true)
 
 /-- The engine's settle of task `task`'s review round on the row the record holds, with no new decision
-(`settleRound`, `workflow/review.go:1733-1734`, its body `settleReview` at `:1737-1809`, at daemon-cutover 1f57adef):
-where the task's review round stands, a request for changes rejects the round (for a task that implements nothing, a
-fail of its input, then the return), and an approval passes the review step and moves the task on. The engine settles a
-round so after a push, a draft change or a merge (`reaskRound`, `workflow/pullrequest.go:799-830`, called at `:627`,
-`:629`, `:710`, `:739`, `:1067`, `:1134`), after a held batch (`settleRoundsAfter`, `pullrequest.go:873-905`, called at
-`:663`, `:1862` and `workflow/resume.go:195`), at the read of a merge state (`review.go:433`, `:1354`) and at a retry in
-reviewing (`workflow/engine_retry.go:496-517`). It is `reviewHandler` (`ReviewHandler.lean`) without the decision's
-write, with the copy's own `reviewRound`, `rejectedAttestation`, `returnWork`, `approveAttestation` and `moveOn`. -/
-def roundSettle (s : State) («at» : Core.Time) (task : String) : State × List Effect := Id.run do
+(`settleRound`, `workflow/review.go:1733-1734`, its body `settleReview` at `:1737-1809`, at daemon-cutover 1f57adef),
+on the engine's own copy of that body (`engineSettleReview`, `ReviewHandler.lean`, which says what `review.go` does, at
+`origin/infra-6532/review-handler` 5a82d00b): where the round is open, a request for changes rejects it (the engine's
+`rejectedAttestation` for an attester on an attesting plan, then the return), an approval passes the review step and
+moves the task on, and a stuck round writes its told marks or clears its deferral. The engine settles a round so after
+a push, a draft change or a merge (`reaskRound`, `workflow/pullrequest.go:799-830`, called at `:627`, `:629`, `:710`,
+`:739`, `:1067`, `:1134`), after a held batch (`settleRoundsAfter`, `pullrequest.go:873-905`, called at `:663`, `:1862`
+and `workflow/resume.go:195`), at the read of a merge state (`review.go:433`, `:1354`) and at a retry in reviewing
+(`workflow/engine_retry.go:496-517`). The round as the fact found it (`before`), who the notice says acted (`said`) and
+whether the reviewer answered (`answered`) are the caller's, so the write admits any. -/
+def roundSettle (s : State) («at» : Core.Time) (task : String) (before : Round) (said : String) (answered : Bool) :
+    State × List Effect :=
   let (ti, found) := taskIndex s.tasks task
+  if !found then (s, []) else
   let t := s.tasks.getD ti default
-  if !found || standing t != Reviewing then
-    return (s, [])
-  let row := rowAt s.rows t.id (rolePlace t Reviewer) Reviewer
-  let st : Stepping := { s, effects := [], «at» }
-  let carried : Handoff := { word := "", version := row.version, role := row.role, session := row.session,
-                             head := row.commit, verdict := row.verdict, summary := row.summary, body := row.report }
-  let r := reviewRound st.s t row «at»
-  if r.outcome == .roundRejected then
-    if s.lingers then
-      return (st.s, st.effects)
-    let (returns, st) := rejectedAttestation st t row
-    if !returns then
-      return (st.s, st.effects)
-    let st := returnWork st ti 0 carried r.body default default
-    return (st.s, st.effects)
-  else if r.outcome == .roundApproved then
-    let (approves, st) := approveAttestation st t row
-    if !approves then
-      return (st.s, st.effects)
-    let st := moveOn st ti carried default default
-    return (st.s, st.effects)
-  return (st.s, st.effects)
+  let st := engineSettleReview { s, effects := [], «at» } ti (rowAt s.rows t.id (rolePlace t Reviewer) Reviewer)
+    before said answered
+  (st.s, st.effects)
 
 /-- Every effect a step mints has an id above 0: the store's `check (id > 0)` on the effects the runner keeps. -/
 def IdsPositive (effects : List Effect) : Prop := ∀ f ∈ effects, 0 < f.id
@@ -320,9 +305,10 @@ inductive EngineWrite : State → State → List (String × Int64) → List (Str
   `settleRoundsAfter`, `:886`; `review.go:421`; `engine_retry.go:506`), which reads the task's standing
   (`workflow/scope.go:149-152`), done for a passed task (`record/plan.go:767-769`). Its effects' ids are above 0, as for
   `reviewHandler` (`core_runner.up.sql:40, 57`). -/
-  | roundSettle (s : State) («at» : Core.Time) (task : String) :
+  | roundSettle (s : State) («at» : Core.Time) (task : String) (before : Round) (said : String) (answered : Bool) :
       (s.tasks.getD (taskIndex s.tasks task).1 default).state ≠ TaskPassed →
-      IdsPositive (roundSettle s «at» task).2 → EngineWrite s (roundSettle s «at» task).1 [] []
+      IdsPositive (roundSettle s «at» task before said answered).2 →
+      EngineWrite s (roundSettle s «at» task before said answered).1 [] []
 
 /-! ## Acts, the close and the fact -/
 
