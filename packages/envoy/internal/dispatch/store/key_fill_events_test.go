@@ -66,6 +66,28 @@ var eventKeySeeds = []keySeed{
 			jsonb_build_object('message_id', m.id, 'attempt', 1, 'session_id', 'ses_free', 'target', m.target, 'state', 'sent', 'seed', 'delivery'), false
 		from messages m where m.body = 'Seed direct message'`,
 		keyNull, "person:alice", "{person:alice,person:bob,session:ses_free}"),
+	// A direct thread of 66 messages: alice's root to ses_free, a first reply ses_free writes, and 64
+	// replies of alice's after it, each answering the one before, as a reply may answer any message
+	// (api.messageReplyParent). The last reply's event takes the root's subject, alice's, which a walk
+	// that stopped short of the root would take from ses_free's first reply.
+	eventSeed("deep thread", `do $$
+		declare
+			parent uuid;
+		begin
+			insert into messages (issue_key, author, body, target)
+			values (null, '{"kind":"user","id":"alice"}', 'Seed deep thread', 'session:ses_free')
+			returning id into parent;
+			for reply in 1..65 loop
+				insert into messages (issue_key, author, body, target, in_reply_to)
+				values (null, case when reply = 1 then '{"kind":"session","id":"ses_free"}'::jsonb else '{"kind":"user","id":"alice"}'::jsonb end,
+					'Seed deep reply', 'session:ses_free', parent)
+				returning id into parent;
+			end loop;
+			insert into events (seq, type, actor, payload, notify)
+			values (0, 'message.created', '{"kind":"user","id":"alice"}',
+				jsonb_build_object('id', parent, 'target', 'session:ses_free', 'seed', 'deep thread'), false);
+		end $$`,
+		keyNull, "person:alice", "{person:alice,person:bob,session:ses_free}"),
 	eventSeed("references", `insert into events (seq, type, actor, payload, notify)
 		select 0, 'references.published', '{"kind":"user","id":"alice"}', jsonb_build_object('artifact_id', a.id, 'version', 1, 'seed', 'references'), false
 		from artifacts a where a.ref_key = 'PRIV/notes'`,
@@ -204,6 +226,33 @@ func TestTheKeyCensusCountsAnEventKeyedAgainstItsParent(t *testing.T) {
 		if rows != want[table] {
 			t.Errorf("the key census counts %d rows of %s, want %d", rows, table, want[table])
 		}
+	}
+}
+
+// TestADirectReplyTakesItsThreadRootsSubjectAtAnyDepth: dispatch_subject_of_message, which gives an
+// issue-less message's events their subject, walks a reply up to its thread's root however deep the
+// thread is, as main's own thread walk does (api.messageThreadCTE): the last reply of the seeded
+// 66-message thread (eventKeySeeds' "deep thread") is owned by person:alice, who wrote the root, not
+// by session:ses_free, who wrote the first reply. It reads the function itself, so the message arm
+// of dispatch_subject_of_event, which TestEveryKeyIsItsParents holds, does not stand in its way.
+//
+// Control: the walk stopped after 64 replies fails it, naming session:ses_free.
+func TestADirectReplyTakesItsThreadRootsSubjectAtAnyDepth(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database := openMigratedTestStore(t, latestVersion)
+	seedKeyWorld(t, ctx, database)
+	var owner string
+	var parties []string
+	if err := database.Pool.QueryRow(ctx, `
+		select coalesce(s.owner, '<null>'), coalesce(s.parties, '{}') from public.messages m
+		cross join lateral public.dispatch_subject_of_message(m.issue_key, m.author, m.target, m.in_reply_to) s
+		where m.body = 'Seed deep reply' and not exists (select 1 from public.messages c where c.in_reply_to = m.id)
+	`).Scan(&owner, &parties); err != nil {
+		t.Fatalf("read the subject of the deep thread's last reply: %v", err)
+	}
+	if want := []string{"person:alice", "person:bob", "session:ses_free"}; owner != "person:alice" || !slices.Equal(parties, want) {
+		t.Errorf("the deep thread's last reply is owned by %s with parties %v, want person:alice with %v, its root's", owner, parties, want)
 	}
 }
 

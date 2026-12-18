@@ -7,8 +7,7 @@ body: |-
   release's and the one before's alike, and the rows keyed from an event or its issue (marked status
   writes, a role's undelivered notes and kept copies' expiries, and access changes) gain theirs. The
   key fill keys the events stored before the migration, 500 a batch, and `envoy-dispatch key-census`
-  reads them. An issue moved to another project takes its events with it. No policy reads a key
-  yet, so no answer changes and no reader loses an event.
+  reads them. No policy reads a key yet, so no answer changes and no reader loses an event.
 
   The fill writes a new version of every stored event: before this release reaches production, an
   operator checks that the database's free disk is at least twice the size of `events` with its

@@ -37,7 +37,6 @@ declare
   root_author jsonb := message_author;
   root_target text := message_target;
   parent uuid := message_in_reply_to;
-  depth integer := 0;
   found_author jsonb;
   found_target text;
   found_parent uuid;
@@ -49,14 +48,15 @@ begin
     project_key := (select i.project_key from public.issues i where i.key = message_issue_key);
     return;
   end if;
-  while parent is not null and depth < 64 loop
+  -- in_reply_to is set once at insert and names an older message, so the walk to the root ends,
+  -- as main's own thread walk relies on (api.messageThreadCTE).
+  while parent is not null loop
     select m.author, m.target, m.in_reply_to into found_author, found_target, found_parent
     from public.messages m where m.id = parent;
     exit when not found;
     root_author := found_author;
     root_target := found_target;
     parent := found_parent;
-    depth := depth + 1;
   end loop;
   author_session := case when root_author ->> 'kind' = 'session' then nullif(root_author ->> 'id', '') end;
   author_party := case root_author ->> 'kind'

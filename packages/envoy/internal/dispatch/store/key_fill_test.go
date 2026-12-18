@@ -336,7 +336,8 @@ func checkEveryFillHasASeed(t *testing.T) {
 // derives the key again.
 //
 // Controls: issue_links' key trigger dropped fails it naming issue_links; dispatch_subject_of_event's
-// message.* arm removed fails it naming the direct message's event and its delivery's.
+// message.* arm removed fails it naming the direct message's event and its delivery's; the walk of
+// dispatch_subject_of_message stopped after 64 replies fails it naming the deep thread's event.
 func TestEveryKeyIsItsParents(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
