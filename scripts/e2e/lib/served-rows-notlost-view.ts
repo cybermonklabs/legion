@@ -289,6 +289,19 @@ class LinkDraws {
   }
 }
 
+/** Every object in `value`, at any depth, whose `id` is `id`: the stream messages of that id in a
+ *  live socket frame or a history page. */
+function messagesWithId(value: unknown, id: string, found: Rec[] = []): Rec[] {
+  if (Array.isArray(value)) {
+    for (const item of value) messagesWithId(item, id, found);
+  } else if (typeof value === "object" && value !== null) {
+    const object = value as Rec;
+    if (object.id === id) found.push(object);
+    for (const item of Object.values(object)) messagesWithId(item, id, found);
+  }
+  return found;
+}
+
 // ---- Stop-wait --------------------------------------------------------------------------------
 
 /** The bridge's answer to a Stop pressed at `since`, from its own line. */
@@ -420,8 +433,18 @@ async function givenBack(
 ): Promise<void> {
   const restart = variant === "plugin-restart";
   const part = restart ? "plugin restart" : "given back";
-  const { session, view } = await ctx.anchored({ pluginStderr: true });
+  const { session, view } = await ctx.anchored({ pluginStderr: true }, { socketFrames: true });
   const draws = await LinkDraws.install(view);
+  // A page reads earlier turns over HTTP and the rest on its live socket; either may carry the
+  // stream frame of F's new row.
+  const historyPages: { at: number; page: unknown }[] = [];
+  view.page.on("response", (response) => {
+    if (!new URL(response.url()).pathname.endsWith("/stream/history")) return;
+    void response.json().then(
+      (page: unknown) => historyPages.push({ at: Date.now(), page }),
+      () => undefined
+    );
+  });
   const row = `Stop-wait row (${variant})`;
   const { task, ahead } = await ownTurnAhead(ctx, session, view, async () => {
     const f = await sendNamed(ctx, view, row, "F");
@@ -642,12 +665,51 @@ async function givenBack(
       `${part}: Claude Code, continued after the Stop's answer, drops F at its cancel (cancelled true), so the Stop gives F back`,
       { dropped, answeredAt: stop.answeredAt, gaveBack }
     );
+    // Two draws of F name no message by design: the page's own row of the Send before Dispatch's
+    // answer gave it an id, and the stream row of F's new row that the page draws, as after a
+    // reload, until Dispatch's read names the message its frame is tagged with, when the stored row
+    // takes its place (AgentRuntimeThread's merge of a tagged turn). An untagged frame would stay
+    // beside that row.
+    const ownRow = rehand === undefined ? undefined : `u:${rehand.row}`;
+    const pending = (draw: Draw) =>
+      draw.testid === "agent-send-held" &&
+      draw.dispatchTurn === null &&
+      draw.messageId?.startsWith("send:") === true &&
+      draw.at <= f.sent.answeredAt;
+    const replaced = (draw: Draw) =>
+      ownRow !== undefined && draw.messageId === ownRow && draw.dispatchTurn === null;
+    const streamFrames =
+      ownRow === undefined
+        ? []
+        : [
+            ...view.socketFrames().map(({ at, frame }) => ({
+              via: "socket",
+              at,
+              tags: messagesWithId(frame, ownRow).map((m) => m.dispatchMessageId ?? null),
+            })),
+            ...historyPages.map(({ at, page }) => ({
+              via: "history",
+              at,
+              tags: messagesWithId(page, ownRow).map((m) => m.dispatchMessageId ?? null),
+            })),
+          ].filter((frame) => frame.tags.length > 0);
+    const tags = streamFrames.flatMap((frame) => frame.tags);
+    const streamTagged = tags.includes(f.id) && tags.every((tag) => tag === null || tag === f.id);
+    const excluded = drawn.draws
+      .filter((draw) => pending(draw) || replaced(draw))
+      .map((draw) => ({ ...draw, why: pending(draw) ? "pending Send row" : "tagged stream row" }));
+    const counted = drawn.draws.filter((draw) => !pending(draw) && !replaced(draw));
     const linked = (draw: Draw) =>
       draw.messageId === `dispatch:${f.id}` || draw.dispatchTurn === `dispatch:${f.id}`;
+    facts.linkage = { excluded, streamFrames, streamTagged };
     check(
-      ran !== undefined && drawn.draws.length > 0 && drawn.draws.every(linked) && drawn.most === 1,
-      `${part}: the live view shows F once, its row linked to its card from the first draw${restart ? ", across claude-envoy's restart and a reload" : ", and again after a reload"}: every row the page drew with F's words names F's message, and never two at once`,
-      { drawn, ran }
+      ran !== undefined &&
+        counted.length > 0 &&
+        counted.every(linked) &&
+        drawn.most === 1 &&
+        (!drawn.draws.some(replaced) || streamTagged),
+      `${part}: the live view shows F once, its row linked to its card from the first draw${restart ? ", across claude-envoy's restart and a reload" : ", and again after a reload"}: never two rows with F's words at once, and every row the page drew of F names F's message, but the page's own row of the Send before Dispatch's answer and the stream row of F's new row that the stored row replaces, whose stream frame names F's message`,
+      { drawn, excluded, streamFrames, ran }
     );
     const acknowledgedBeforeWrite =
       rehand !== undefined &&

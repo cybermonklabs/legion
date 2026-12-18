@@ -262,7 +262,10 @@ export interface PluginKill extends PluginRestart {
 /** Kills the claude-envoy server after the bridge's settled or refused line and before its
  *  acknowledgement: the server is stopped (SIGSTOP) now, so it reads and acknowledges nothing;
  *  once `sent` holds (the row's word that the bridge has sent its line, such as the durable take
- *  or refusal that line follows) it is killed (SIGKILL) and restarted (`mcp_reconnect`). */
+ *  or refusal that line follows) it is continued (SIGCONT) and killed (SIGKILL) back to back, and
+ *  restarted (`mcp_reconnect`). The session's process group must hold no stopped member when the
+ *  server exits: under gVisor that exit hangs up the whole group (SIGHUP), the bridge and Claude
+ *  Code with it. The kill follows the continue too closely for the server to act on what it reads. */
 export async function killPluginBeforeAck(
   ctx: RowContext,
   session: Session,
@@ -287,8 +290,17 @@ export async function killPluginBeforeAck(
   const ackedWhileFrozen = session
     .lines(/the \S+ line of Envoy delivery \S+ is acknowledged/, frozenAt)
     .map((line) => line.line);
-  session.signal(old, "SIGKILL", "claude-envoy");
+  if (!alive(old)) throw new Error("claude-envoy is not running");
+  process.kill(old.pid, "SIGCONT");
+  process.kill(old.pid, "SIGKILL");
   const killedAt = Date.now();
+  ctx.record.emit({
+    kind: "signal",
+    session: session.id,
+    what: "claude-envoy",
+    signal: "SIGCONT, then SIGKILL",
+    ...old,
+  });
   await waitFor("the killed claude-envoy server to end", () => !alive(old), 10_000, 50);
   return { ...(await reconnect(ctx, session, old, killedAt)), frozenAt, ackedWhileFrozen };
 }
