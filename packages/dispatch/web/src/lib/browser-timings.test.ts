@@ -2080,7 +2080,7 @@ test("an Inbox open whose bound is armed a fraction of a millisecond after its p
 test("a first screen whose watcher starts a fraction of a millisecond into its load ends over its bound no earlier than the bound", async () => {
   // A static import would share the page-lifetime observer across rows.
   const timings: typeof BrowserTimings = await import(
-    "./browser-timings.ts?first-screen-bound-fraction"
+    `./browser-timings.ts?first-screen-bound-${nativeOpenCase++}`
   );
   const main = document.createElement("main");
   main.id = "main-content";
@@ -2104,7 +2104,7 @@ test("a first screen whose watcher starts a fraction of a millisecond into its l
 test("a comment whose bound's timer fires while the clock reads short of the bound ends over its bound only at the bound", async () => {
   // A static import would share the page-lifetime state across rows.
   const timings: typeof BrowserTimings = await import(
-    "./browser-timings.ts?comment-bound-short-clock"
+    `./browser-timings.ts?comment-bound-${nativeOpenCase++}`
   );
   const main = document.createElement("main");
   main.id = "main-content";
