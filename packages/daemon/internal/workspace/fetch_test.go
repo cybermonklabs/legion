@@ -1727,9 +1727,22 @@ func TestTheCacheAndAnIssuesCloneTakeTheObjectFormatGitHubNames(t *testing.T) {
 			}
 			// The tmux runtime clones the whole repository from GitHub itself: its clone takes the
 			// format too, tracks the default branch at origin, and the issue's workspace starts there.
+			// jj, not git, writes the clone's files, as `jj git clone` did: a .gitattributes that asks
+			// git to rewrite a file on checkout (here CRLF line ends) leaves the bytes the blob holds,
+			// and the default workspace holds no change.
 			t.Run("the tmux runtime's provision", func(t *testing.T) {
 				t.Parallel()
 				run := &recordingRunner{t: t, remote: remoteInFormat(t, format), timeout: testTimeout, tools: testTools(t)}
+				seed := filepath.Join(t.TempDir(), "attributes")
+				runSetup(t, filepath.Dir(seed), "git", "clone", "--quiet", run.remote, seed)
+				for name, text := range map[string]string{".gitattributes": "* text eol=crlf\n", "a.txt": "hello\n"} {
+					if err := os.WriteFile(filepath.Join(seed, name), []byte(text), 0o644); err != nil {
+						t.Fatal(err)
+					}
+				}
+				runSetup(t, seed, "git", "add", ".gitattributes", "a.txt")
+				runSetup(t, seed, "git", "commit", "--quiet", "-m", "attributes")
+				runSetup(t, seed, "git", "push", "--quiet", "origin", "main")
 				working, err := Provision(testwait.Context(t), run, provisionRequest(t))
 				if err != nil {
 					t.Fatalf("Provision: %v", err)
@@ -1741,6 +1754,12 @@ func TestTheCacheAndAnIssuesCloneTakeTheObjectFormatGitHubNames(t *testing.T) {
 				}
 				if got := commitOf(t, working.Dir, "@-"); got != main {
 					t.Errorf("the issue's workspace starts at %q, want the remote's main %s", got, main)
+				}
+				if data, err := os.ReadFile(filepath.Join(working.Clone, "a.txt")); err != nil || string(data) != "hello\n" {
+					t.Errorf("the clone's a.txt holds %q, %v; want the blob's bytes %q", data, err, "hello\n")
+				}
+				if got := strings.TrimSpace(runSetup(t, working.Clone, "jj", "log", "--no-graph", "-r", "default@", "-T", "empty")); got != "true" {
+					t.Errorf("the clone's default workspace holds a change (empty = %q), want none", got)
 				}
 			})
 		})

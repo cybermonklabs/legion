@@ -748,13 +748,8 @@ const boundaryCacheToken = "the-repository-cache-token"
 // /tar the refs and packs (workspace.CacheEntry) of a bare clone of remote's default branch.
 func newCacheStandIn(t *testing.T, remote string) *httptest.Server {
 	t.Helper()
-	read := exec.Command("git", "--git-dir="+remote, "rev-parse", "HEAD")
-	read.Env = fixtureenv.Isolated(t.TempDir())
-	head, err := read.Output()
-	if err != nil {
-		t.Fatalf("read the head of %s: %v", remote, err)
-	}
-	health := `{"ready":true,"defaultBranchOnly":true,"repo":"sjawhar/legion-smoke","head":"` + strings.TrimSpace(string(head)) + `","bytes":1}`
+	head := fixturegit.Isolated(t, t.TempDir()).Out(filepath.Dir(remote), "git", "--git-dir="+remote, "rev-parse", "HEAD")
+	health := `{"ready":true,"defaultBranchOnly":true,"repo":"sjawhar/legion-smoke","head":"` + strings.TrimSpace(head) + `","bytes":1}`
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/healthz":

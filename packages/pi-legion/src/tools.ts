@@ -35,6 +35,7 @@ import {
   retryWhileDaemonRestarts,
   type StateReader,
 } from "@legion/pi-shared/daemon-client";
+import { RECORD_HEAD } from "@legion/pi-shared/handoff-record";
 import {
   type ClaimCapability,
   executePhaseOp,
@@ -1832,7 +1833,7 @@ export function createLegionTool(deps: {
               );
             }
             const head = requiredString(parameters, operation, "head");
-            if (!/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(head)) {
+            if (!RECORD_HEAD.test(head)) {
               throw new Error(
                 `${operation}'s head is the pull request's full head commit: 40 lower-case hex characters, or 64 in a SHA-256 repository`
               );
