@@ -1,6 +1,7 @@
 load("//bazel:controls.bzl", "go_control_test")  # keep
 load("//bazel/go:defs.bzl", "anchored", "go_binary", "go_library", "go_tagged_inner", "go_tagged_test", "go_test", "go_test_part")
 load("//bazel/go:srcs.bzl", "go_srcs")  # keep
+load("//bazel/images:tags.bzl", "IMAGE_TAGS")  # keep
 load("//bazel/sh:defs.bzl", "harness_test")  # keep
 load("//packages/envoy/scripts:defs.bzl", "dispatch_build_test")  # keep
 
@@ -34,6 +35,14 @@ CHECKOUT_BUILDS = [
 MERGE_BOT_RUNTIME = [
     "TestMergeBotStagingRuntime",
     "TestMergeBotStagingRuntimeRecoveryOnTheNextPoll",
+]
+
+# The boot test of the event store (event_store_boot_test.go): Dispatch on the store's ClickHouse,
+# NATS server and reader and on a Postgres, each in a container of the test's own. It needs Docker,
+# so event_store_containers_test runs it.
+# keep
+EVENT_STORE = [
+    "TestDispatchAppliesTheEventStoreAtBoot",
 ]
 
 # The stamped builds of envoy-dispatch that the tests of dispatch_test and of the targets that take
@@ -280,12 +289,12 @@ go_test(
     # Every _test.go file of the directory: a test file added later is in dispatch_test with no edit
     # here. Gazelle keeps the glob (keep) and still writes deps.
     srcs = glob(["*_test.go"]),  # keep
-    # The skip takes the rows dispatch_alone_test, dispatch_checkout_builds_test and
-    # dispatch_merge_bot_runtime_test run, all untagged, so a tagged run's --test_filter still
-    # selects its tag's rows.
+    # The skip takes the rows dispatch_alone_test, dispatch_checkout_builds_test,
+    # dispatch_merge_bot_runtime_test and event_store_containers_test run, all untagged, so a
+    # tagged run's --test_filter still selects its tag's rows.
     args = [
         "-test.skip",
-        anchored(ALONE + CHECKOUT_BUILDS + MERGE_BOT_RUNTIME),
+        anchored(ALONE + CHECKOUT_BUILDS + MERGE_BOT_RUNTIME + EVENT_STORE),
     ],  # keep
     data = glob(["testdata/**"]) + [
         ":dispatch_test_c1",  # keep
@@ -319,6 +328,8 @@ go_test(
         "//packages/envoy/internal/dispatch/pmdoc:files_testdata_corpus_any_md",  # keep
         "//packages/envoy/internal/dispatch/pmdoc:schema/blocks.json",  # keep
         "//packages/envoy/internal/dispatch/store:files_migrations_any",  # keep
+        # event_store_boot_test.go's cases of the event store.
+        "//packages/envoy/internal/dispatch/telemetry:testdata",  # keep
         "//packages/envoy/internal/dispatch/text:testdata/dispatch-href-references.json",  # keep
         "//packages/envoy/internal/dispatch/text:testdata/dispatch-text-references.json",  # keep
     ],
@@ -412,6 +423,7 @@ go_test(
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/storetest",
         "//packages/envoy/internal/dispatch/telemetry",
+        "//packages/envoy/internal/dispatch/telemetry/telemetrytest",
         "//packages/envoy/internal/dispatch/testlimits",
         "//packages/envoy/internal/dispatch/text",
         "//packages/envoy/internal/dispatch/texttrees",
@@ -437,6 +449,7 @@ go_test(
         "//packages/envoy/internal/store",
         "//packages/envoy/internal/testbaseline",
         "//packages/envoy/internal/testnats",
+        "//packages/envoy/internal/testpg",
         "//packages/envoy/internal/testpg/testdb",
         "//packages/envoy/internal/testport",
         "//packages/envoy/internal/testsocks5",
@@ -567,6 +580,36 @@ go_test_part(
         "go",
         "source_tree_git",
     ],
+)
+
+# EVENT_STORE, which starts the event store's ClickHouse, NATS server and reader and the Postgres
+# Dispatch boots on, from the images of .github/ci-images.yaml loaded under the tags
+# bazel/images/tags.bzl gives them (telemetrytest.EnvOptions, testpg): so it takes no service of
+# dispatch_test's, and dispatch_test's declared binaries and data.
+# keep
+go_test_part(
+    name = "event_store_containers_test",
+    of = "dispatch_test",
+    args = [
+        "-test.run",
+        anchored(EVENT_STORE),
+    ],
+    deadline = 1800,
+    env = {
+        "ENVOY_TEST_BINARIES": json.encode(_TEST_BINARIES),
+        "LEGION_TEST_PG_IMAGE": IMAGE_TAGS["//bazel/images:ci_pgvector_textsearch"],
+        "TELEMETRY_CLICKHOUSE_IMAGE": IMAGE_TAGS["//bazel/images:ci_clickhouse_server"],
+        "TELEMETRY_NATS_IMAGE": IMAGE_TAGS["//bazel/images:ci_nats_2_15_4_alpine"],
+        "TELEMETRY_READER_IMAGE": IMAGE_TAGS["//bazel/images:ci_redpanda_connect"],
+    },
+    images = [
+        "//bazel/images:ci_clickhouse_server",
+        "//bazel/images:ci_nats_2_15_4_alpine",
+        "//bazel/images:ci_pgvector_textsearch",
+        "//bazel/images:ci_redpanda_connect",
+    ],
+    services = [],
+    tags = ["requires-docker"],
 )
 
 # The runner resolves the checkout from the declared pin, and refuses missing or copied pins.
