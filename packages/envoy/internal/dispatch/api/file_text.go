@@ -28,10 +28,12 @@ const fileTextExtractorInterval = 250 * time.Millisecond
 // before inserts while the backlog lane works through the files stored before the migration, one
 // read of the file store each, is read by the fresh lane at once and never waits behind a backlog
 // batch. Each lane runs a batch every fileTextExtractorInterval and another at once while one
-// comes back full (store.FileTextBatch), and reads one file at a time, so the file store serves
-// this process at most two reads at once. objects is the file store a row with no bytes is read
-// from, nil where none is configured. The boot starts it in every process
-// (cmd/dispatch/startup_store_loops.go).
+// comes back full (store.FileTextBatch, store.FileTextBacklogBatch), and reads one file at a time,
+// so the file store serves this process at most two reads at once. The backlog lane also waits for
+// the search items worker to write the item of the file it last wrote and pauses by the text it
+// wrote (extractFileTexts), so the backlog's search items do not hold up a person's write. objects
+// is the file store a row with no bytes is read from, nil where none is configured. The boot
+// starts it in every process (cmd/dispatch/startup_store_loops.go).
 //
 // It takes no lease. A lease is a session lock held on one connection for the whole pass
 // (duty.Exclusive), and this pass waits on the network for as long as each read of the file store
@@ -87,12 +89,31 @@ func fileTextLanesStart(ctx context.Context, database *store.Store) (time.Time, 
 	}
 }
 
-// runFileTextLane runs lane's batches every fileTextExtractorInterval until ctx ends.
+// fileTextBacklogPausePerMiB is how long the backlog lane waits after a batch for each MiB of text
+// it wrote, before it claims again. A file's search item holds the search items lock, which every
+// search write's item waits for, for about 0.6 to 2.4 s per MiB of its text (the size of one item
+// in INFRA-9261's spec), and the backlog is thousands of files at once. The pause keeps the backlog
+// to a small share of that lock's time, so a person's write rarely meets a backlog item in the
+// worker's batch: TestTheSearchWorkerBringsEachWriteToTheTableWithinItsLatency holds the writes
+// to 2 s at p95 while the backlog reads 1 MiB logs. Two processes' backlog lanes may each add an
+// item at once, which doubles the share at most.
+const fileTextBacklogPausePerMiB = 10 * time.Second
+
+// runFileTextLane runs lane's batches every fileTextExtractorInterval until ctx ends, and waits
+// first for the pause a backlog batch answers (extractFileTexts).
 func runFileTextLane(ctx context.Context, database *store.Store, open store.FileObjectOpener, lane store.FileTextLane) {
 	tick := time.NewTicker(fileTextExtractorInterval)
 	defer tick.Stop()
+	var queued []string
 	for {
-		extractFileTexts(ctx, database, open, lane)
+		var pause time.Duration
+		if pause, queued = extractFileTexts(ctx, database, open, lane, queued); pause > 0 {
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(pause):
+			}
+		}
 		select {
 		case <-ctx.Done():
 			return
@@ -102,20 +123,46 @@ func runFileTextLane(ctx context.Context, database *store.Store, open store.File
 }
 
 // extractFileTexts runs lane's batches until one claims fewer than a full batch
-// (store.FileTextBatch), fails, or ctx ends.
-func extractFileTexts(ctx context.Context, database *store.Store, open store.FileObjectOpener, lane store.FileTextLane) {
+// (store.FileTextBatch, store.FileTextBacklogBatch), fails, or ctx ends. The backlog lane runs a
+// batch only once the search items worker has written the items of queued, the files its last
+// batch wrote (store.DocumentItemsQueued), so the backlog has at most one item of its own in the
+// queue, and people's writes beside it neither wait behind a queue of backlog items nor hold the
+// backlog back. After a batch that wrote text it answers the pause before its next one
+// (fileTextBacklogPausePerMiB), and the files it wrote; the fresh lane answers neither.
+func extractFileTexts(ctx context.Context, database *store.Store, open store.FileObjectOpener, lane store.FileTextLane, queued []string) (time.Duration, []string) {
+	full := store.FileTextBatch
+	if lane.Backlog {
+		full = store.FileTextBacklogBatch
+	}
 	for ctx.Err() == nil {
-		claimed, err := database.ExtractFileTexts(ctx, open, lane)
+		if lane.Backlog && len(queued) > 0 {
+			waiting, err := database.DocumentItemsQueued(ctx, queued)
+			if err != nil {
+				if ctx.Err() == nil {
+					slog.Error("dispatch: the file text extractor's backlog lane could not read the search items queue; it reads it again at its next batch", "error", err)
+				}
+				return 0, queued
+			}
+			if waiting {
+				return 0, queued
+			}
+			queued = nil
+		}
+		result, err := database.ExtractFileTexts(ctx, open, lane)
 		if err != nil {
 			if ctx.Err() == nil {
 				slog.Error("dispatch: a file text extractor batch failed; its claimed rows are claimed again once their claim lapses", "error", err)
 			}
-			return
+			return 0, queued
 		}
-		if claimed < store.FileTextBatch {
-			return
+		if lane.Backlog && len(result.Wrote) > 0 {
+			return time.Duration(result.TextBytes) * fileTextBacklogPausePerMiB / (1 << 20), result.Wrote
+		}
+		if result.Claimed < full {
+			return 0, queued
 		}
 	}
+	return 0, queued
 }
 
 // fileObjectOpener is the store's way to open the object objects holds under a hash

@@ -53,6 +53,14 @@ type FileObjectOpener func(ctx context.Context, sha string) (io.ReadCloser, int6
 // size.
 const FileTextBatch = 16
 
+// FileTextBacklogBatch is how many owed rows one batch of the backlog lane claims: one, so the
+// backlog adds one item at a time to the search items queue, and api's RunFileTextExtractor waits
+// for the worker to write that item and then pauses by the size of its text before the next. A
+// file's item costs the search items worker in proportion to its text, under the lock every search
+// write waits for, and the backlog of the files stored before migration 20261218080735 is
+// thousands of files at once.
+const FileTextBacklogBatch = 1
+
 // FileTextLane is the owed rows of file_text one lane of the extractor claims, by when each became
 // owed (owed_at, the database's now() of the version's insert): the rows owed at or after Since
 // (the fresh lane), or, with Backlog, the rows owed before it (the backlog lane). api's
@@ -131,13 +139,26 @@ type fileTextClaim struct {
 	number     int
 }
 
+// FileTextBatchResult is what one batch of the extractor did (ExtractFileTexts).
+type FileTextBatchResult struct {
+	// Claimed is how many rows the batch claimed, so the loop that calls it runs again at once
+	// while a batch comes back full.
+	Claimed int
+	// Wrote is the files whose row the batch wrote, text or not_text: each write queues the
+	// file's search item (migration 20261218181249), which the backlog lane waits for.
+	Wrote []string
+	// TextBytes is how many bytes of text the batch wrote, which the backlog lane's pause is
+	// measured by.
+	TextBytes int64
+}
+
 // ExtractFileTexts runs one batch of lane of the file text extractor: it claims up to FileTextBatch
-// owed rows of file_text on lane's side of its Since (FileTextLane), and for each one reads its
-// version's bytes as serving the version reads them - from the row where the row holds them, and
-// otherwise from objects by the row's hash - applies the text test (filetext.Text,
-// filetext.ReadText) and writes the result (WriteFileText), which writes nothing where the row has
-// moved to a newer version since the claim. It answers how many rows it claimed, so the loop that
-// calls it runs again at once while a batch comes back full.
+// owed rows of file_text on lane's side of its Since (FileTextLane), FileTextBacklogBatch for the
+// backlog lane, and for each one reads its version's bytes as serving the version reads them -
+// from the row where the row holds them, and otherwise from objects by the row's hash - applies
+// the text test (filetext.Text, filetext.ReadText) and writes the result (WriteFileText), which
+// writes nothing where the row has moved to a newer version since the claim. It answers what the
+// batch claimed and wrote (FileTextBatchResult).
 //
 // No transaction is open, and no connection held, while it reads a file: the claim is a statement
 // of its own, the read of the row's bytes another, and each write a third, and the read from the
@@ -147,16 +168,18 @@ type fileTextClaim struct {
 // batch from reading it again for 2^(n-1) minutes, at most a day (fileTextFailedQuery): its first failure is logged
 // as an error, and each later one as a warning. A failure of the claim or of a write is the
 // batch's, answered as its error.
-func (s *Store) ExtractFileTexts(ctx context.Context, objects FileObjectOpener, lane FileTextLane) (int, error) {
+func (s *Store) ExtractFileTexts(ctx context.Context, objects FileObjectOpener, lane FileTextLane) (FileTextBatchResult, error) {
+	var result FileTextBatchResult
 	claims, err := s.claimFileTexts(ctx, lane)
 	if err != nil {
-		return 0, err
+		return result, err
 	}
+	result.Claimed = len(claims)
 	for _, claim := range claims {
 		state, text, err := s.readFileText(ctx, objects, claim)
 		if err != nil {
 			if ctx.Err() != nil {
-				return len(claims), ctx.Err()
+				return result, ctx.Err()
 			}
 			var failures int
 			switch err := s.Pool.QueryRow(ctx, fileTextFailedQuery, claim.artifactID, claim.number).Scan(&failures); {
@@ -164,7 +187,7 @@ func (s *Store) ExtractFileTexts(ctx context.Context, objects FileObjectOpener, 
 				// The row owes a newer version since the claim: this read's failure is moot.
 				continue
 			case err != nil:
-				return len(claims), fmt.Errorf("record the failed read of version %d of %s: %w", claim.number, claim.artifactID, err)
+				return result, fmt.Errorf("record the failed read of version %d of %s: %w", claim.number, claim.artifactID, err)
 			}
 			log := slog.Warn
 			if failures <= 1 {
@@ -174,21 +197,31 @@ func (s *Store) ExtractFileTexts(ctx context.Context, objects FileObjectOpener, 
 				"artifact", claim.artifactID, "version", claim.number, "failures", failures, "error", err)
 			continue
 		}
-		if _, err := s.Pool.Exec(ctx, WriteFileText, claim.artifactID, claim.number, state, text); err != nil {
-			return len(claims), fmt.Errorf("write the file text of version %d of %s: %w", claim.number, claim.artifactID, err)
+		tag, err := s.Pool.Exec(ctx, WriteFileText, claim.artifactID, claim.number, state, text)
+		if err != nil {
+			return result, fmt.Errorf("write the file text of version %d of %s: %w", claim.number, claim.artifactID, err)
+		}
+		if tag.RowsAffected() == 0 {
+			// The row owes a newer version since the claim, and the write left it as it is.
+			continue
+		}
+		result.Wrote = append(result.Wrote, claim.artifactID)
+		if text != nil {
+			result.TextBytes += int64(len(*text))
 		}
 	}
-	return len(claims), nil
+	return result, nil
 }
 
 // claimFileTexts claims a batch of lane's owed rows (claimFreshFileTextsQuery,
-// claimBacklogFileTextsQuery).
+// claimBacklogFileTextsQuery): FileTextBatch of them, and FileTextBacklogBatch for the backlog
+// lane.
 func (s *Store) claimFileTexts(ctx context.Context, lane FileTextLane) ([]fileTextClaim, error) {
-	query := claimFreshFileTextsQuery
+	query, limit := claimFreshFileTextsQuery, FileTextBatch
 	if lane.Backlog {
-		query = claimBacklogFileTextsQuery
+		query, limit = claimBacklogFileTextsQuery, FileTextBacklogBatch
 	}
-	rows, err := s.Pool.Query(ctx, query, FileTextBatch, lane.Since)
+	rows, err := s.Pool.Query(ctx, query, limit, lane.Since)
 	if err != nil {
 		return nil, fmt.Errorf("claim the owed file texts: %w", err)
 	}

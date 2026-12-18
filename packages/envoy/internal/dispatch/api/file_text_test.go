@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -206,8 +207,8 @@ func TestSearchReadsTheLatestFileVersionOnly(t *testing.T) {
 	}
 	done := make(chan batch, 1)
 	go func() {
-		claimed, err := database.ExtractFileTexts(testwait.Context(t), fileObjectOpener(gated), store.FileTextLane{})
-		done <- batch{claimed, err}
+		result, err := database.ExtractFileTexts(testwait.Context(t), fileObjectOpener(gated), store.FileTextLane{})
+		done <- batch{result.Claimed, err}
 	}()
 	testwait.Receive(t, "the extractor's read of version 2 from the file store", gated.reached)
 	uploadFileVersion(t, handler, issue, "raced.txt", "application/octet-stream", binary)
@@ -220,11 +221,74 @@ func TestSearchReadsTheLatestFileVersionOnly(t *testing.T) {
 	searchFinds("previousquince", raced, false)
 }
 
+// TestTheBacklogLaneWaitsForItsOwnItemAndPausesByItsText: the extractor's backlog lane claims one
+// owed row from before its Since, though the search items queue holds people's writes, writes its
+// text, and answers the file it wrote and the pause that text's size gives
+// (fileTextBacklogPausePerMiB); while the queue still holds that file's item it claims nothing,
+// and once the worker has written the item it claims the next. The fresh lane claims a row owed
+// since Since whatever the queue holds, and answers no pause.
+func TestTheBacklogLaneWaitsForItsOwnItemAndPausesByItsText(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	handler, database, _ := newTestServer(t, testServerOptions{})
+	issue := fileIssue(t, handler)
+	text := strings.Repeat("a line of a log stored before\n", 1<<15)[:1<<19]
+	owe := func(name, body string) string {
+		t.Helper()
+		id, _ := uploadFileVersion(t, handler, issue, name, "text/plain", []byte("version one\n"))
+		insertFileVersionAsThePreviousBuild(t, database, nil, id, 2, []byte(body))
+		return id
+	}
+	textRows := func() int {
+		t.Helper()
+		var n int
+		if err := database.Pool.QueryRow(ctx, `select count(*) from file_text where number = 2 and state = 'text'`).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	first, second := owe("first.log", text), owe("second.log", text)
+	since, err := database.FileTextLaneStart(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	backlog := store.FileTextLane{Since: since, Backlog: true}
+	var queuedRows int
+	if err := database.Pool.QueryRow(ctx, `select count(*) from search_items_queue`).Scan(&queuedRows); err != nil || queuedRows == 0 {
+		t.Fatalf("the search items queue holds %d rows (%v), want the uploads' rows, which the lane must not wait for", queuedRows, err)
+	}
+
+	pause, queued := extractFileTexts(ctx, database, nil, backlog, nil)
+	if want := fileTextBacklogPausePerMiB / 2; pause != want || len(queued) != 1 || textRows() != 1 {
+		t.Fatalf("beside people's queued writes, the backlog lane paused %v, answered %v and wrote %d texts, want %v, one file and one text of 512 KiB", pause, queued, textRows(), want)
+	}
+	if queued[0] != second {
+		t.Errorf("the backlog lane wrote %s first, want the latest owed, %s", queued[0], second)
+	}
+	if pause, again := extractFileTexts(ctx, database, nil, backlog, queued); pause != 0 || !slices.Equal(again, queued) || textRows() != 1 {
+		t.Fatalf("with its own item in the queue, the backlog lane paused %v, answered %v and wrote %d texts, want to wait for %v", pause, again, textRows(), queued)
+	}
+	if _, err := database.Pool.Exec(ctx, `delete from search_items_queue where kind = 'document' and item_id = $1`, queued[0]); err != nil {
+		t.Fatal(err)
+	}
+	if pause, next := extractFileTexts(ctx, database, nil, backlog, queued); pause == 0 || !slices.Equal(next, []string{first}) || textRows() != 2 {
+		t.Fatalf("once its item was written, the backlog lane paused %v, answered %v and wrote %d texts, want the next file, %s", pause, next, textRows(), first)
+	}
+
+	fresh := owe("fresh.log", "a version owed since the lanes started\n")
+	if pause, wrote := extractFileTexts(ctx, database, nil, store.FileTextLane{Since: since}, nil); pause != 0 || wrote != nil {
+		t.Errorf("the fresh lane paused %v and answered %v, want neither", pause, wrote)
+	}
+	requireFileTextState(t, database, "the version owed since the lanes started", fresh, 2, "text", "a version owed since the lanes started\n")
+}
+
 // TestTheFileTextExtractorWritesTheTextOfAVersionThePreviousBuildInserted (INFRA-9261's check
 // c-existing, through the server): the worker the server runs (RunFileTextExtractor) writes the
 // text of a version the release before this one inserted, which writes none, from its row and from
 // the file store, with no search or other read asking for it, and a search then finds the file by
-// a phrase of that version.
+// a phrase of that version. The search items worker runs beside it, as the boot runs both: the
+// version may be owed before the extractor's lanes start, and the backlog lane claims its next row
+// only once that worker has written the item of the file it last wrote.
 func TestTheFileTextExtractorWritesTheTextOfAVersionThePreviousBuildInserted(t *testing.T) {
 	t.Parallel()
 	for _, withStore := range []bool{false, true} {
@@ -239,6 +303,7 @@ func TestTheFileTextExtractorWritesTheTextOfAVersionThePreviousBuildInserted(t *
 			handler, database, deps := newTestServer(t, options)
 			issue := fileIssue(t, handler)
 			file, _ := uploadFileVersion(t, handler, issue, "audit.sql", "application/x-sql", []byte("-- version one\n"))
+			startSearchItemsWorker(t, database)
 			ctx, cancel := context.WithCancel(context.Background())
 			stopped := make(chan struct{})
 			go func() {

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -23,6 +24,9 @@ import (
 const (
 	fileTextTableVersion   = 20261218080734
 	fileTextTriggerVersion = 20261218080735
+	// fileTextSearchQueueVersion is the migration that queues a file's search item when its file
+	// text changes, and queues the item of each file whose text was written before it.
+	fileTextSearchQueueVersion = 20261218181249
 )
 
 // fileTextRow is a file's row of file_text as a test reads it.
@@ -141,18 +145,19 @@ func insertFileVersion(t *testing.T, store *Store, objects *filestest.Memory, ar
 // and fails t if it fails.
 func extractFileTexts(t *testing.T, store *Store, objects files.Store) int {
 	t.Helper()
-	claimed, err := store.ExtractFileTexts(context.Background(), openerOf(objects), FileTextLane{})
+	result, err := store.ExtractFileTexts(context.Background(), openerOf(objects), FileTextLane{})
 	if err != nil {
 		t.Fatalf("a batch of the file text extractor: %v", err)
 	}
-	return claimed
+	return result.Claimed
 }
 
 // TestEachLaneClaimsItsOwnRowsAndNoRowTwice: the fresh lane (FileTextLane{Since}) claims only the
-// rows owed at or after Since, the backlog lane (Backlog) only the rows owed before it, and the
-// zero lane every owed row; and a row one lane claimed is claimed by no lane for a minute, though
-// two lanes' predicates, a fresh lane of one process and a backlog lane of another with a later
-// Since, both take it.
+// rows owed at or after Since, the backlog lane (Backlog) only the rows owed before it, one at a
+// time (FileTextBacklogBatch) and the latest owed first, and the zero lane every owed row; a row
+// owed at exactly Since is the fresh lane's alone; and a row one lane claimed is claimed by no lane
+// for a minute, though two lanes' predicates, a fresh lane of one process and a backlog lane of
+// another with a later Since, both take it.
 func TestEachLaneClaimsItsOwnRowsAndNoRowTwice(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -166,6 +171,7 @@ func TestEachLaneClaimsItsOwnRowsAndNoRowTwice(t *testing.T) {
 		return id
 	}
 	stored, owed := file("stored-before.txt", time.Hour), file("owed-now.txt", 0)
+	older := file("stored-long-before.txt", 2*time.Hour)
 	start, err := store.FileTextLaneStart(ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -184,13 +190,13 @@ func TestEachLaneClaimsItsOwnRowsAndNoRowTwice(t *testing.T) {
 		return ids
 	}
 	if got := claimed(FileTextLane{Since: since, Backlog: true}); !slices.Equal(got, []string{stored}) {
-		t.Errorf("the backlog lane claimed %v, want only the file owed before Since, %s", got, stored)
+		t.Errorf("the backlog lane claimed %v, want only the latest owed of the files owed before Since, %s", got, stored)
 	}
 	if got := claimed(FileTextLane{Since: since}); !slices.Equal(got, []string{owed}) {
 		t.Errorf("the fresh lane claimed %v, want only the file owed since Since, %s", got, owed)
 	}
-	if got := claimed(FileTextLane{}); len(got) != 0 {
-		t.Errorf("the zero lane claimed %v within a minute of both rows' claims, want none", got)
+	if got := claimed(FileTextLane{}); !slices.Equal(got, []string{older}) {
+		t.Errorf("the zero lane claimed %v within a minute of the lanes' claims, want only the row neither claimed, %s", got, older)
 	}
 
 	// A process that started later: its backlog lane's Since is after the row became owed, and
@@ -204,6 +210,16 @@ func TestEachLaneClaimsItsOwnRowsAndNoRowTwice(t *testing.T) {
 	}
 	if got := claimed(FileTextLane{}); len(got) != 0 {
 		t.Errorf("the zero lane claimed %v within the minute of their claims, want none", got)
+	}
+
+	// A row owed at exactly Since is on the fresh side, so one lane takes it and none strands it.
+	exact := file("owed-at-since.txt", 0)
+	seedSearchItemsExec(t, store, "the row owed at exactly Since", `update file_text set owed_at = $2 where artifact_id = $1`, exact, since)
+	if got := claimed(FileTextLane{Since: since, Backlog: true}); len(got) != 0 {
+		t.Errorf("the backlog lane claimed %v, want none: a row owed at Since is the fresh lane's", got)
+	}
+	if got := claimed(FileTextLane{Since: since}); !slices.Equal(got, []string{exact}) {
+		t.Errorf("the fresh lane claimed %v, want the row owed at exactly Since, %s", got, exact)
 	}
 }
 
@@ -225,9 +241,11 @@ func openerOf(objects files.Store) FileObjectOpener {
 // TestFileTextReachesFilesFromBeforeTheChange: files stored before the migration, one with its
 // bytes in its version rows (a server with no bucket) and one with them in the file store, are
 // owed the text of their latest version by the migration, and the extractor writes it, and
-// writes not_text for a binary file; an image and a document are owed nothing. After the
-// migration, a version the previous build inserts, writing no file text, is owed by the trigger,
-// and the extractor's next batch writes its text.
+// writes not_text for a binary file; an image and a document are owed nothing. The search queue's
+// migration, which runs after a release with the extractor may have written that text, puts both
+// text files in the search table and the binary file in none. After the migrations, a version the
+// previous build inserts, writing no file text, is owed by the trigger, and the extractor's next
+// batch writes its text, which the search table then holds.
 func TestFileTextReachesFilesFromBeforeTheChange(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -259,6 +277,10 @@ func TestFileTextReachesFilesFromBeforeTheChange(t *testing.T) {
 		}
 	}
 
+	// A running server's worker has drained what the files' stores queued long before, so nothing
+	// in the queue names them when the extractor of a release without the search queue's trigger
+	// writes their text.
+	drainSearchItems(t, store)
 	if claimed := extractFileTexts(t, store, objects); claimed != 3 {
 		t.Fatalf("the extractor's batch claimed %d rows, want the 3 the migration owed", claimed)
 	}
@@ -266,10 +288,30 @@ func TestFileTextReachesFilesFromBeforeTheChange(t *testing.T) {
 	requireFileText(t, store, "the file with its bytes in the file store", inStore, 1, "text", "{\"note\":\"a phrase kept in the bucket\"}\n")
 	requireFileText(t, store, "the binary file", binary, 1, "not_text", "")
 
+	if err := store.migrate(ctx, migrationsThrough(t, fileTextSearchQueueVersion)); err != nil {
+		t.Fatalf("migrate through %d: %v", fileTextSearchQueueVersion, err)
+	}
+	drainSearchItems(t, store)
+	for what, file := range map[string]struct{ id, text string }{
+		"the file with its bytes in its rows":       {inRow, "-- whose project label differs from its owner\n"},
+		"the file with its bytes in the file store": {inStore, "{\"note\":\"a phrase kept in the bucket\"}\n"},
+	} {
+		if text, _, ok := readSearchItemOf(t, store, file.id); !ok || !strings.Contains(text, file.text) {
+			t.Errorf("%s: search item %q (there: %v), want one holding its file text %q", what, text, ok, file.text)
+		}
+	}
+	if text, _, ok := readSearchItemOf(t, store, binary); ok {
+		t.Errorf("the binary file has the search item %q, want none", text)
+	}
+
 	insertFileVersion(t, store, objects, inStore, 2, []byte("a phrase the previous build stored\n"), false)
 	requireFileText(t, store, "the version the previous build inserted", inStore, 2, "pending", "")
 	extractFileTexts(t, store, objects)
 	requireFileText(t, store, "the version the previous build inserted", inStore, 2, "text", "a phrase the previous build stored\n")
+	drainSearchItems(t, store)
+	if text, _, ok := readSearchItemOf(t, store, inStore); !ok || !strings.Contains(text, "a phrase the previous build stored") {
+		t.Errorf("the version the previous build inserted: search item %q (there: %v), want its file text", text, ok)
+	}
 }
 
 // TestAFileTextRowTakesOnlyAVersionAtLeastItsOwn: the trigger owes a file the text of a version
@@ -341,8 +383,8 @@ func TestAnExtractorThatReadAnOlderVersionDoesNotWriteItsText(t *testing.T) {
 	}
 	done := make(chan batch, 1)
 	go func() {
-		claimed, err := store.ExtractFileTexts(testwait.Context(t), openerOf(objects), FileTextLane{})
-		done <- batch{claimed, err}
+		result, err := store.ExtractFileTexts(testwait.Context(t), openerOf(objects), FileTextLane{})
+		done <- batch{result.Claimed, err}
 	}()
 	testwait.Receive(t, "the extractor's read of version 1 from the file store", objects.reached)
 	insertFileVersion(t, store, objects.Memory, file, 2, []byte("\x00\x01 a binary version two"), true)

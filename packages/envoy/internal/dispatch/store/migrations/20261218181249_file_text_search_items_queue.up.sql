@@ -11,13 +11,16 @@
 -- and any other state, or no row, deletes it. An update of the claim alone (claimed_at, failures)
 -- queues nothing: the extractor claims each owed row every time it reads it.
 --
--- The files stored before 20261218080735 reach the table through this trigger too: each gets its
--- text from the extractor, whose write is an update of state, so the search items fill does not
--- run again.
+-- The files whose text a release without this trigger wrote (an upload, or the extractor over the
+-- files stored before 20261218080735) are queued here, once, after the trigger is created: create
+-- trigger holds every write of file_text from then to the commit, so no write falls between the
+-- two. A file whose text is still owed reaches the table through the trigger when the extractor
+-- writes it. So the search items fill does not run again.
 --
 -- Locks. create trigger takes SHARE ROW EXCLUSIVE on file_text, which waits for the file text
--- writes in flight and holds every later one until this transaction commits; this migration reads
--- and writes nothing else. lock_timeout is half a second, below deadlock_timeout, as
+-- writes in flight and holds every later one until this transaction commits; the insert then reads
+-- file_text and appends to search_items_queue, as every person's write does, and this migration
+-- touches nothing else. lock_timeout is half a second, below deadlock_timeout, as
 -- 20261201082432_search_items_queue's header gives the reason for.
 --
 -- The way back is an image rollback alone: the release before reads no file item, and the worker
@@ -45,3 +48,6 @@ $$;
 create trigger file_text_search_items_queue
   after insert or delete or update on file_text
   for each row execute function file_text_search_items_queue();
+
+insert into search_items_queue (kind, item_id)
+select 'document', artifact_id::text from file_text where state = 'text';
