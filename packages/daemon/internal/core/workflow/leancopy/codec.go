@@ -503,8 +503,9 @@ func PutTask(w *leancodec.Writer, t workflow.Task) {
 	w.Bool(t.AgentHeldByChildren)
 	// The copy's fields after AgentHeldByChildren, which this Task does not hold yet, so the state the Go
 	// holds gives each its zero value: passedHeadOnMain (Mark p+21), the ancestry fact the loader reads with
-	// each task, which no step of the copy writes; readCompared and readComparedKnown (p+22, p+23), the
-	// inputs the read of the task's own head compared (main's #9982).
+	// each task, whose one write in the copy (passAttested) only drops it, so from false it stays false and
+	// the comparison cannot see that write; readCompared and readComparedKnown (p+22, p+23), the inputs the
+	// read of the task's own head compared (main's #9982).
 	w.Bool(false)
 	leancodec.List(w, []workflow.Input(nil), PutInput)
 	w.Bool(false)

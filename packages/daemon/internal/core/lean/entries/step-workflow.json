@@ -5501,6 +5501,31 @@
       "test": "TestLean_run_merged_never_back"
     },
     {
+      "name": "Workflow.step_flag_at_loaded_head",
+      "module": "Cores.Workflow.MergedNeverBackStep",
+      "test": "TestLean_step_flag_at_loaded_head"
+    },
+    {
+      "name": "Workflow.run_flag_at_loaded_head",
+      "module": "Cores.Workflow.MergedNeverBackStep",
+      "test": "TestLean_run_flag_at_loaded_head"
+    },
+    {
+      "name": "Workflow.run_merged_stays",
+      "module": "Cores.Workflow.MergedNeverBackStep",
+      "test": "TestLean_run_merged_stays"
+    },
+    {
+      "name": "Workflow.Faults.FlagOutlivesHead.copy_rule",
+      "module": "Cores.Workflow.Faults.FlagOutlivesHead",
+      "test": "TestLean_Faults_FlagOutlivesHead_copy_rule"
+    },
+    {
+      "name": "Workflow.Faults.FlagOutlivesHead.fires",
+      "module": "Cores.Workflow.Faults.FlagOutlivesHead",
+      "test": "TestLean_Faults_FlagOutlivesHead_fires"
+    },
+    {
       "name": "Workflow.Faults.MergedSentBack.returns_fires",
       "module": "Cores.Workflow.Faults.MergedSentBack",
       "test": "TestLean_Faults_MergedSentBack_returns_fires"
@@ -7595,6 +7620,16 @@
       "test": "TestLean_Faults_LateReportTaken_refutes",
       "valid": "Workflow.Faults.LateReportTaken.controls",
       "valid_test": "TestLean_Faults_LateReportTaken_controls"
+    },
+    {
+      "id": "on-main-flag-outlives-head",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.FlagOutlivesHead",
+      "refutes": "Workflow.Faults.FlagOutlivesHead.copy_rule",
+      "witness": "Workflow.Faults.FlagOutlivesHead.refutes",
+      "test": "TestLean_Faults_FlagOutlivesHead_refutes",
+      "valid": "Workflow.Faults.FlagOutlivesHead.controls",
+      "valid_test": "TestLean_Faults_FlagOutlivesHead_controls"
     }
   ]
 }
