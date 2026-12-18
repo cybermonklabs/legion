@@ -1442,6 +1442,13 @@ Every repository in print, stage or land mode needs N: cybermonklabs/legion uses
 With every repository off, an empty map is allowed and renders no variable.
 GitHub's queue capacity, concurrent builds and the merge-window queue cap are separate settings; neither GitHub's maximum nor failed groups change N.
 
+`brokerUrl`, `brokerProxyUrl` and `brokerCaConfigMap` name the secrets broker the merge bot takes its GitHub tokens from, set together or not at all.
+The component renders `brokerUrl` in `DISPATCH_BROKER_URL` and `brokerProxyUrl` in `DISPATCH_BROKER_PROXY_URL`, as given.
+It mounts the key `ca.crt` of the ConfigMap `brokerCaConfigMap` names, in Dispatch's namespace, read-only at `/etc/dispatch/broker-ca/ca.crt`, and renders that path in `DISPATCH_BROKER_CA_FILE`: the airlock authority's certificate, which the proxy's certificate for each GitHub host chains to.
+Unset is the default: the component renders none of the three and mounts nothing.
+Each URL must be an absolute http(s) URL with no user, password, query or fragment, and the ConfigMap's name a Kubernetes object name; the component refuses a partial set, either URL or the name otherwise, and the three with `clusterOnly`, naming the input and never its value.
+Dispatch reads and checks the three settings at startup; the merge bot does not write with the broker yet.
+
 `mergeBotCI` is `staging` or `dispatch`, rendered as `DISPATCH_MERGE_BOT_CI`.
 Staging reads the run that a staging ref's push starts; dispatch starts `ci.yaml` by `workflow_dispatch` with `merge-bot-staging: true` and the staging base as `migration-base`, on each staging ref and on a final merge group whose tree no staging tested, and judges that run's `ci-ok (dispatch)`.
 Unset is the default: the component omits the variable and Dispatch uses staging.

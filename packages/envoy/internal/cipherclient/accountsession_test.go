@@ -1,0 +1,103 @@
+package cipherclient
+
+import (
+	"slices"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/require"
+
+	"github.com/sjawhar/envoy/cipheraddr"
+	"github.com/sjawhar/envoy/internal/cipherclient/accountsessiontest"
+)
+
+// sessionAccount is the account the rig's broker maps to accountsessiontest.WriterService.
+const sessionAccount = "account-session@example.iam.gserviceaccount.com"
+
+func newAccountSession(t *testing.T, rig *accountsessiontest.Rig) *AccountSession {
+	t.Helper()
+	session, err := NewAccountSession(AccountSessionConfig{
+		Broker: cipheraddr.New(rig.BrokerURL + "/"), Account: sessionAccount, Session: "account-session-test",
+		Reason: "the account session's test asks for this name", IAMCredentialsURL: rig.IAMURL,
+	})
+	require.NoError(t, err)
+	return session
+}
+
+// A release says Registered where its call registered the session: the first call, and the first
+// after the broker ended the session, whether the request or the renewal found that out, and
+// beside the error of a request that failed on the new session. A release from the live session
+// does not say it, renewed or not.
+func TestAnAccountSessionReleaseSaysWhetherItRegisteredTheSession(t *testing.T) {
+	// Not parallel: t.Setenv of GCE_METADATA_HOST through accountsessiontest.NewRig
+	const name = "PROFILE_A"
+	rig := accountsessiontest.NewRig(t, sessionAccount)
+	session := newAccountSession(t, rig)
+	renewalDue := func() {
+		session.mu.Lock()
+		defer session.mu.Unlock()
+		session.current.renewAt = time.Time{}
+	}
+
+	first, err := session.AirlockGrant(t.Context(), name)
+	require.NoError(t, err)
+	require.True(t, first.Registered, "the first release registered the session")
+	require.NotEmpty(t, first.Placeholder)
+	require.NotEmpty(t, first.ProxyPassword)
+	live, err := session.AirlockGrant(t.Context(), name)
+	require.NoError(t, err)
+	require.False(t, live.Registered, "a release from the live session")
+	renewalDue()
+	renewed, err := session.AirlockGrant(t.Context(), name)
+	require.NoError(t, err)
+	require.False(t, renewed.Registered, "a release from the live session, renewed first")
+	require.Equal(t, 1, rig.Trades())
+
+	rig.EndSessions()
+	afterRequest, err := session.AirlockGrant(t.Context(), name)
+	require.NoError(t, err)
+	require.True(t, afterRequest.Registered, "the release after the request found the session ended")
+	rig.EndSessions()
+	renewalDue()
+	afterRenewal, err := session.AirlockGrant(t.Context(), name)
+	require.NoError(t, err)
+	require.True(t, afterRenewal.Registered, "the release after the renewal found the session ended")
+	require.Equal(t, 3, rig.Trades())
+
+	rig.EndSessions()
+	rig.Refuse(name, "requester-not-listed")
+	refused, err := session.AirlockGrant(t.Context(), name)
+	require.ErrorContains(t, err, name+": requester-not-listed")
+	require.True(t, refused.Registered, "the refusal of a request on a session registered for it")
+	require.Equal(t, 4, rig.Trades())
+
+	requests := rig.Requests()
+	require.Len(t, requests, 6)
+	enrollments := make([]string, len(requests))
+	for i, request := range requests {
+		enrollments[i] = request.Enrollment
+	}
+	require.Equal(t, []string{enrollments[0], enrollments[0], enrollments[0]}, enrollments[:3], "the live session's requests")
+	require.Len(t, slices.Compact(enrollments), 4, "each later request on a session registered for it")
+}
+
+// A request the broker holds for an approver is cancelled by the session that made it, and the
+// grant is an error saying so; a request the broker grants is not cancelled.
+func TestAnAccountSessionCancelsARequestTheBrokerHoldsForAnApprover(t *testing.T) {
+	// Not parallel: t.Setenv of GCE_METADATA_HOST through accountsessiontest.NewRig
+	rig := accountsessiontest.NewRig(t, sessionAccount)
+	rig.Hold("PROFILE_HELD")
+	session := newAccountSession(t, rig)
+	_, err := session.AirlockGrant(t.Context(), "PROFILE_GRANTED")
+	require.NoError(t, err)
+	held, err := session.AirlockGrant(t.Context(), "PROFILE_HELD")
+	require.EqualError(t, err, "the broker held the request for an approver, so it was cancelled")
+	require.Empty(t, held.Placeholder)
+	requests := rig.Requests()
+	require.Len(t, requests, 2)
+	require.Equal(t, []string{"PROFILE_GRANTED"}, requests[0].Profiles)
+	require.False(t, requests[0].Cancelled, "a granted request is not cancelled")
+	require.Equal(t, []string{"PROFILE_HELD"}, requests[1].Profiles)
+	require.Equal(t, requests[0].Enrollment, requests[1].Enrollment)
+	require.True(t, requests[1].Cancelled, "the held request was cancelled by the session that made it")
+}
