@@ -271,27 +271,27 @@ func TestAPrivateProjectsObjectAnswersAsAMissingObjectToAnotherProjectsToken(t *
 //     answer and that nothing is written. The create's cases also send no title, which the create
 //     judges after foreignDependencyTargets.
 //
-// The same write with the token that names the private project is taken: its session is the
-// private issue's architect, since an agent session that holds no person scope moves work only into
-// its own tree (refuseReparentGiveAway).
+// The same blocked_by write with the token that names the private project is taken. The same
+// parent write is taken from the private project's owner: an agent session that holds no person
+// scope moves no work under another project's issue, which only a person or the child's project
+// controller does (refuseReparentGiveAway), and the controller's credential, which names the
+// child's project, does not name the private one.
 func TestAPrivateParentOrBlockedByTargetAnswersAsAMissingIssueToAnotherProjectsToken(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateProjectRig(t, testServerOptions{settle: time.Hour})
 	private := rig.issue(t, privateTestProject, "A private project's issue", map[string]any{"spec": "# Spec"})
-	requireTaken(t, "publish the tokens' session as the private issue's architect", putRoleHoldersAs(t, rig.handler, private,
-		map[string]any{"holders": []issueRoleHolder{architectOf(brokerTestSession)}, "actor": daemonSessionOf(privateTestProject)}), http.StatusOK)
 	// closer files an issue of the token's own project whose spec's decision block a close settles.
 	closer := func(title string) string {
 		return rig.issue(t, brokerTestProject, title, map[string]any{"spec": closeDecision})
 	}
 	closers := map[string][3]string{}
 	for _, field := range []string{"blocked_by", "parent"} {
-		closers[field] = [3]string{closer("Closed with a private " + field), closer("Closed with a missing " + field), closer("Closed by the naming token with a " + field)}
+		closers[field] = [3]string{closer("Closed with a private " + field), closer("Closed with a missing " + field), closer("Closed by a writer who sees it with a " + field)}
 	}
 	parents := [3]string{
 		rig.issue(t, brokerTestProject, "Put under a private parent", nil),
 		rig.issue(t, brokerTestProject, "Put under a missing parent", nil),
-		rig.issue(t, brokerTestProject, "Put under a parent by the naming token", nil),
+		rig.issue(t, brokerTestProject, "Put under a parent by the private project's owner", nil),
 	}
 	rig.makePrivate(t)
 	// value is what a write sends in field to name key.
@@ -316,8 +316,14 @@ func TestAPrivateParentOrBlockedByTargetAnswersAsAMissingIssueToAnotherProjectsT
 				rig.refusedAsMissing(t, []string{issues[0], issues[1], private}, http.StatusBadRequest, notFound[field], private, missingIssue,
 					close(scopedToken, issues[0], private, members), close(scopedToken, issues[1], missingIssue, members))
 			}
-			closed := close(namingToken, issues[2], private, nil)()
-			requireTaken(t, "the close of the token that names the private project", closed, http.StatusOK)
+			taken, what := close(namingToken, issues[2], private, nil), "the close of the token that names the private project"
+			if field == "parent" {
+				taken, what = func() *httptest.ResponseRecorder {
+					return rig.asPerson(t, http.MethodPatch, "/api/v1/issues/"+issues[2], map[string]any{"status": "done", field: private})
+				}, "the close of the private project's owner"
+			}
+			closed := taken()
+			requireTaken(t, what, closed, http.StatusOK)
 			if issue := decodeBody[model.Issue](t, closed); issue.Status != "done" {
 				t.Fatalf("the close left %s %s, want done", issue.Key, issue.Status)
 			}
@@ -357,8 +363,8 @@ func TestAPrivateParentOrBlockedByTargetAnswersAsAMissingIssueToAnotherProjectsT
 		}
 		rig.refusedAsMissing(t, []string{parents[0], private}, http.StatusBadRequest, "PARENT_INPUT", private, missingIssue,
 			reparent(scopedToken, parents[0], private), reparent(scopedToken, parents[1], missingIssue))
-		moved := reparent(namingToken, parents[2], private)()
-		requireTaken(t, "the PATCH of the token that names the private project", moved, http.StatusOK)
+		moved := rig.asPerson(t, http.MethodPatch, "/api/v1/issues/"+parents[2], map[string]any{"parent": private})
+		requireTaken(t, "the PATCH of the private project's owner", moved, http.StatusOK)
 		if issue := decodeBody[model.Issue](t, moved); issue.Parent == nil || *issue.Parent != private {
 			t.Fatalf("the PATCH left %s under %v, want it under %s", issue.Key, issue.Parent, private)
 		}
