@@ -1,4 +1,16 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
+
+# The history tests. Their variants each clone a database of their own, and they take most of the
+# package's time even beside each other, so asof_history_test runs them under a deadline of its own
+# and asof_test skips them.
+# keep
+HISTORY = [
+    "TestAHistoryRowCommitsWithItsWrite",
+    "TestAPickedEntityReadsItsHistoryAtACut",
+    "TestAProcessReadsHistoryWithinOneReReadOfAFillDone",
+    "TestAVersionBeforeTheHistoryAnswersAtItsCut",
+    "TestTheHistoryTakesEveryPayloadShapeProductionHolds",
+]
 
 go_library(
     name = "asof",
@@ -63,6 +75,10 @@ go_test(
         "shadows_test.go",
         "undated_writes_test.go",
     ],
+    args = [
+        "-test.skip",
+        anchored(HISTORY),
+    ],  # keep
     data = glob(["testdata/**"]) + [
         "//packages/envoy/internal/dispatch/store:files_migrations_any",  # keep
     ],
@@ -86,6 +102,17 @@ go_test(
         "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_jackc_pgx_v5//pgxpool",
     ],
+)
+
+# keep
+go_test_part(
+    name = "asof_history_test",
+    of = "asof_test",
+    args = [
+        "-test.run",
+        anchored(HISTORY),
+    ],
+    deadline = 900,
 )
 
 # Files the tests of other packages read, each named in the data of that test.
