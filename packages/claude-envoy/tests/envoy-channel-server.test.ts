@@ -104,6 +104,7 @@ isolatePaneEnvironment()
 
 const scratchState = useScratchState()
 const temporaryHome = temporaryDirectories("claude-envoy-home")
+const harnessDirectory = temporaryDirectories("claude-envoy-harness")
 const marketplaceEntries = marketplace.plugins.filter((entry) => entry.name === plugin.name)
 const DISPATCH_TOKEN = fixtureSecret("dsp")
 
@@ -360,7 +361,28 @@ function listenerSend(
   })
 }
 
-/** The real channel and router, with a local Dispatch endpoint and two gated host writes. */
+/**
+ * The real channel and router, with a local Dispatch endpoint and two gated host writes.
+ *
+ * Each harness is one channel-server process, so its Dispatch is its own: its envoy.json names its
+ * server and token, and its working directory holds no checkout's file, rather than the
+ * process-wide DISPATCH_URL the next harness would point at its own server. A refusal from a closed
+ * relay can outlive `stop()`: shutdown waits for the closing relays at most SHUTDOWN_SETTLE_MS,
+ * then for the turn file's writes with no bound (`idle()`), but never for a refusal's POST, and
+ * the refusal reads Dispatch's settings when it is sent (`postDispatchReply`). A later row may set
+ * DISPATCH_URL and DISPATCH_TOKEN, which outrank any envoy.json, and this harness's envoy.json is
+ * gone once its row ends. Like a process that ended, a stopped harness reaches no Dispatch:
+ *
+ * - A refusal that reads its settings after `stop()` finds Dispatch off. `stop()` empties the
+ *   handle of the settings file that the channel holds, and a handle that names no file turns
+ *   Dispatch off whatever those variables say (`sessionDispatchSettings`).
+ * - A refusal that read them before posts to this harness's stopped server. On a slow disk its
+ *   turn-file write holds the shutdown in `idle()`, and it reads its settings as that write ends,
+ *   just before `stop()` empties the handle. It tries the closed port again for up to 30 s
+ *   (`DISPATCH_WRITE_RETRY`), and no later row's server can take that port meanwhile: the stopped
+ *   server's own TIME-WAIT socket holds it for 60 s, and a port-0 bind does not choose a port that
+ *   another socket holds (`ip_autobind_reuse` 0, the kernel's default).
+ */
 async function paneSendHarness(
   options: {
     readonly host?: "Claude Code" | "Codex"
@@ -382,7 +404,8 @@ async function paneSendHarness(
   } = {},
 ) {
   const stateDirectory = options.stateDirectory ?? scratchState()
-  const identity = new SessionIdentity("ses_claude", "/tmp")
+  const ownDirectory = harnessDirectory()
+  const identity = new SessionIdentity("ses_claude", ownDirectory)
   const nats = options.nats ?? new FakeNats()
   const registrations: string[] = []
   const accepts: { messageId: string; request: unknown; handled: string[] }[] = []
@@ -450,9 +473,14 @@ async function paneSendHarness(
     ),
   })
   try {
-    process.env["DISPATCH_URL"] = `http://127.0.0.1:${server.port}`
-    process.env["DISPATCH_TOKEN"] = DISPATCH_TOKEN
-    const configFile = sessionConfigFile("claude", process.env)
+    const configPath = join(ownDirectory, "envoy.json")
+    await writeFile(
+      configPath,
+      JSON.stringify({
+        dispatch: { serverUrl: `http://127.0.0.1:${server.port}`, token: DISPATCH_TOKEN },
+      }),
+    )
+    const configFile = sessionConfigFile("claude", { ENVOY_CONFIG_FILE: configPath })
     const handoffPid = 781
     const handoff = sessionHandoffFile(stateDirectory, handoffPid)
     await writeSessionHandoff(handoff, identity.id)
@@ -562,6 +590,8 @@ async function paneSendHarness(
         try {
           await channel.shutdown()
         } finally {
+          // The channel reads this object at each Dispatch call, so it is ended in place.
+          Object.assign(configFile, { path: null, error: "the harness stopped" })
           server.stop(true)
           firstWrite.resolve()
           secondWrite.resolve()
@@ -1438,12 +1468,23 @@ for (const host of ["Claude Code", "Codex"] as const) {
         })
         await mkdir(dirname(restoredFile), { recursive: true })
         await writeFile(restoredFile, JSON.stringify(snapshot))
-      } finally {
+      } catch (error) {
         await live.stop()
+        throw error
       }
-
-      const resumed = await paneSendHarness({ host, stateDirectory, acceptedBody: "/compact" })
+      // Nothing orders a restart after the end of the process before it, whose close posts a
+      // refusal of the queued command of its own. Starting the restart first puts that refusal
+      // after it: the restart's record must hold only what the restart itself posts.
+      const resumed = await paneSendHarness({
+        host,
+        stateDirectory,
+        acceptedBody: "/compact",
+      }).catch(async (error: unknown) => {
+        await live.stop()
+        throw error
+      })
       try {
+        await live.stop()
         relayed(resumed.nats, 1, replay, recipient, 2)
         expect(await resumed.nats.settled("_INBOX.1")).toBe("done")
         relayed(resumed.nats, 2, replay, recipient, 3)
