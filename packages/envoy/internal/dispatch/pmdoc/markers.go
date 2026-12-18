@@ -137,14 +137,10 @@ func ContainingTextblock(doc *Node, position int) (TextblockAt, bool) {
 	return at, found
 }
 
-// BlockSpan is where one block stands in a tree: the block itself, the range it covers whole and
-// the range its content covers.
+// BlockSpan is where one block stands in a tree: the block itself and the range its content
+// covers, which is where its text stands.
 type BlockSpan struct {
-	Node *Node
-	// Whole is the block's own range, its opening and closing tokens included, so two blocks
-	// standing next to each other meet where one ends and the next begins.
-	Whole Range
-	// Content is the range the block's content covers, which is where its text stands.
+	Node    *Node
 	Content Range
 }
 
@@ -163,7 +159,7 @@ func TextblocksForRanges(tree *Node, ranges []Range) [][]BlockSpan {
 		if !isTextblock(node.Type) {
 			return true
 		}
-		span := BlockSpan{Node: node, Whole: Range{From: pos, To: end}, Content: Range{From: pos + 1, To: end - 1}}
+		span := BlockSpan{Node: node, Content: Range{From: pos + 1, To: end - 1}}
 		for index, r := range ranges {
 			switch {
 			case held[index]:
@@ -188,7 +184,7 @@ func BlockSpansOf(tree *Node, want map[*Node]struct{}) map[*Node]BlockSpan {
 	}
 	walk(tree, func(node *Node, _ []int, pos, end int) bool {
 		if _, wanted := want[node]; wanted {
-			spans[node] = BlockSpan{Node: node, Whole: Range{From: pos, To: end}, Content: Range{From: pos + 1, To: end - 1}}
+			spans[node] = BlockSpan{Node: node, Content: Range{From: pos + 1, To: end - 1}}
 		}
 		return true
 	})

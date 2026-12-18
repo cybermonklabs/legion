@@ -211,6 +211,169 @@ func TestAnUploadThatInsertsBlocksBeforeTypedBlocksKeepsTheIDsOfTheirParagraphs(
 	}
 }
 
+// A block an upload moves without change under another parent - into a typed block, or out of
+// one to the top level - keeps its id where no other block of either text holds its content, and
+// stands for its live block, so a comment on it keeps naming it.
+func TestAnUploadThatMovesABlockUnderAnotherParentKeepsItsIDAndItsComment(t *testing.T) {
+	t.Parallel()
+	callout := func(body string) string { return ":::callout{#c1 kind=\"note\" title=\"\"}\n" + body + "\n:::\n\n" }
+	service, artifactID := newTestService(t)
+	service.settle = time.Hour
+	seedServiceText(t, service, artifactID, "Intro paragraph.\n\nMover unique words.\n\n"+
+		callout("Inside one.\n\nLeaver unique words.")+"Outro paragraph.\n")
+	threads := []uploadThread{
+		{id: uploadThreadID(0), quote: "Mover unique", paragraph: "Mover unique words."},
+		{id: uploadThreadID(1), quote: "Leaver unique", paragraph: "Leaver unique words."},
+	}
+	for _, thread := range threads {
+		anchorUploadThread(t, service, artifactID, thread)
+	}
+	before := blockIDsByContent(t, liveTree(t, service, artifactID))
+
+	upload := "Intro paragraph.\n\n" + callout("Inside one.\n\nMover unique words.") + "Leaver unique words.\n\nOutro paragraph.\n"
+	if _, err := joinedReplaceText(service, artifactID, upload, model.Actor{Kind: "user", ID: "alice"}); err != nil {
+		t.Fatalf("the upload = %v, want it taken", err)
+	}
+	settleCurrentGeneration(t, service, artifactID)
+
+	after := liveTree(t, service, artifactID)
+	if inside := after.Children[1]; inside.Type != "callout" || len(inside.Children) != 2 || pmdoc.TextContent(inside.Children[1]) != "Mover unique words." {
+		t.Fatalf("block 1 after the upload is a %s holding %q, want the callout holding the moved paragraph", inside.Type, pmdoc.TextContent(inside))
+	}
+	// The intro, the two moved paragraphs, the callout's first paragraph and the outro: the
+	// callout itself holds other content now and keeps the id its markdown names.
+	requireUnchangedBlocksKeepTheirIDs(t, before, blockIDsByContent(t, after), 5)
+	if got := after.Children[1].ID(); got != "c1" {
+		t.Errorf("the callout has id %q, want the c1 its markdown names", got)
+	}
+	for _, thread := range threads {
+		requireThreadOnItsParagraph(t, service, after, thread)
+	}
+}
+
+// A typed block that keeps its id aligns its children within itself alone, so an upload that
+// moves a block past two plan tasks and changes one line of the first keeps the id of each line of
+// each task it leaves unchanged, also where the same line repeats in the other task.
+func TestAnUploadThatReordersTypedBlocksKeepsTheIDsOfTheirUnchangedChildren(t *testing.T) {
+	t.Parallel()
+	task := func(id, last string) string {
+		return ":::plan_task{#" + id + "}\nStatus: open.\n\n" + last + "\n:::\n\n"
+	}
+	service, artifactID := newTestService(t)
+	service.settle = time.Hour
+	seedServiceText(t, service, artifactID, "Intro paragraph.\n\nMover paragraph.\n\n"+task("t1", "Do X.")+task("t2", "Do Y."))
+	live := liveTree(t, service, artifactID)
+	if len(live.Children) != 4 || live.Children[2].ID() != "t1" || live.Children[3].ID() != "t2" {
+		t.Fatalf("the document holds %d top-level blocks, want the intro, the mover, t1 and t2", len(live.Children))
+	}
+
+	upload := "Intro paragraph.\n\n" + task("t1", "Do X now.") + "Mover paragraph.\n\n" + task("t2", "Do Y.")
+	if _, err := joinedReplaceText(service, artifactID, upload, model.Actor{Kind: "user", ID: "alice"}); err != nil {
+		t.Fatalf("the upload = %v, want it taken", err)
+	}
+	settleCurrentGeneration(t, service, artifactID)
+
+	after := liveTree(t, service, artifactID)
+	t1, mover, t2 := after.Children[1], after.Children[2], after.Children[3]
+	for _, pair := range []struct {
+		what      string
+		got, want *pmdoc.Node
+	}{
+		{"the intro", after.Children[0], live.Children[0]},
+		{"the mover", mover, live.Children[1]},
+		{"t1's unchanged first line", t1.Children[0], live.Children[2].Children[0]},
+		{"t2's first line", t2.Children[0], live.Children[3].Children[0]},
+		{"t2's last line", t2.Children[1], live.Children[3].Children[1]},
+	} {
+		if got, want := pair.got.ID(), pair.want.ID(); got == "" || got != want {
+			t.Errorf("%s (%q) has id %q after the upload, want the %q it held", pair.what, pmdoc.TextContent(pair.got), got, want)
+		}
+	}
+	if t1.ID() != "t1" || t2.ID() != "t2" {
+		t.Errorf("the plan tasks hold ids %q and %q, want t1 and t2", t1.ID(), t2.ID())
+	}
+	if changed := t1.Children[1].ID(); changed == live.Children[2].Children[1].ID() {
+		t.Errorf("t1's changed line kept the id %q of the line it replaced, want a fresh one", changed)
+	}
+}
+
+// A reupload of a large document keeps the id of each block it leaves unchanged: an unchanged
+// table of 2,000 rows whose second column repeats one value, and 6,000 equal paragraphs whose two
+// unique ends the upload swaps. Each reupload's time is logged, before the ids are held, as the
+// cost part of the check compares it with the base's in one Job.
+func TestAReuploadOfALargeDocumentKeepsTheIDsOfItsUnchangedBlocks(t *testing.T) {
+	t.Parallel()
+	var table strings.Builder
+	table.WriteString("| Item | Value |\n| --- | --- |\n")
+	for row := range 2_000 {
+		fmt.Fprintf(&table, "| item %d | same value |\n", row)
+	}
+	paragraphs := func(first, last string) string {
+		return first + "\n\n" + strings.Repeat("Same paragraph.\n\n", 6_000) + last + "\n"
+	}
+	for _, test := range []struct {
+		name, live, upload string
+		// swapped is the index of each top-level block of the upload by the live block it holds
+		// the content of, for the blocks whose place the upload changed.
+		swapped map[int]int
+	}{
+		{name: "an unchanged table of 2,000 rows", live: table.String(), upload: table.String()},
+		{
+			name:    "6,000 equal paragraphs, their unique ends swapped",
+			live:    paragraphs("Start unique.", "End unique."),
+			upload:  paragraphs("End unique.", "Start unique."),
+			swapped: map[int]int{0: 6_001, 6_001: 0},
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			service, artifactID := newTestService(t)
+			service.settle = time.Hour
+			seedServiceText(t, service, artifactID, test.live)
+			live := liveTree(t, service, artifactID)
+			started := time.Now()
+			if _, err := joinedReplaceText(service, artifactID, test.upload, model.Actor{Kind: "user", ID: "alice"}); err != nil {
+				t.Fatalf("the reupload = %v, want it taken", err)
+			}
+			t.Logf("the reupload took %s", time.Since(started))
+			after := liveTree(t, service, artifactID)
+			if len(after.Children) != len(live.Children) {
+				t.Fatalf("the document holds %d top-level blocks after the reupload, want %d", len(after.Children), len(live.Children))
+			}
+			liveIDs, afterIDs := map[int][]string{}, map[int][]string{}
+			for index := range live.Children {
+				from := index
+				if moved, swapped := test.swapped[index]; swapped {
+					from = moved
+				}
+				liveIDs[index] = blockIDsOfTree(live.Children[from])
+				afterIDs[index] = blockIDsOfTree(after.Children[index])
+			}
+			changed := 0
+			for index, ids := range afterIDs {
+				if strings.Join(ids, " ") != strings.Join(liveIDs[index], " ") {
+					changed++
+				}
+			}
+			if changed > 0 {
+				t.Errorf("%d of %d top-level blocks changed an id of their subtree in a reupload that leaves each unchanged", changed, len(live.Children))
+			}
+		})
+	}
+}
+
+// blockIDsOfTree is the id of node and of each block under it, in document order.
+func blockIDsOfTree(node *pmdoc.Node) []string {
+	var ids []string
+	pmdoc.Walk(node, func(child *pmdoc.Node) bool {
+		if id := child.ID(); id != "" {
+			ids = append(ids, id)
+		}
+		return true
+	})
+	return ids
+}
+
 func uploadThreadID(index int) string {
 	return fmt.Sprintf("00000000-0000-4000-8000-%012d", 900+index)
 }

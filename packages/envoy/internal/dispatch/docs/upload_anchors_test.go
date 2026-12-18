@@ -861,10 +861,12 @@ func TestAnUploadMarksAQuoteAgainOnlyAtTheOccurrenceThatStandsForIt(t *testing.T
 		service, artifactID := newUploadOccurrenceService(t, repeatedCalloutSeed)
 		repeatTheCalloutID(t, service, artifactID)
 		placed := markOccurrence(t, service, artifactID, uploadCommentID(0), "Q", nil)
-		// A writes A by the second rule, the uploaded callout writing #k is left out of the
-		// runs, and the marked callout faces no uploaded block.
+		// The callout holding A stands for its live block, and the uploaded callout writing #k a
+		// second time is left out of the runs, so the marked callout faces no uploaded block; its
+		// paragraph, unique in both texts, keeps its id under the uploaded callout and stands for
+		// its live block there.
 		uploadOver(t, service, artifactID, calloutHoldingText("k", "A")+"\n"+calloutHoldingText("k", "Q"))
-		requireClearedByTheUpload(t, service, artifactID, placed)
+		requireMarkedIn(t, service, artifactID, placed, "after the upload", "Q")
 	})
 
 	t.Run("an uploaded callout that names no id", func(t *testing.T) {

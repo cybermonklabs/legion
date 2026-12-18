@@ -3,7 +3,6 @@ package pmdoc
 import (
 	"slices"
 	"strconv"
-	"strings"
 )
 
 // StandInBlocks pairs each block of live with the one block of next, a whole document's markdown
@@ -25,18 +24,21 @@ import (
 //  1. A written id decides. An uploaded block whose markdown names an id stands for the live
 //     block of that id where exactly one live block holds it and exactly one uploaded block
 //     names it; where more hold or name it, it stands only for a live holder of that id at its
-//     own parent, by the second rule, and never by the third. A live block whose place an
+//     own parent, by the third rule, and never by the fourth. A live block whose place an
 //     uploaded block naming another id takes has no stand-in, as the carry treats a typed block
 //     whose written id differs as another block (carryKept).
-//  2. Unchanged blocks of one content stand for each other in order, where the live parent and
+//  2. A move decides next. An uploaded block that holds the content of one live block that no
+//     other block of either text holds (uniqueMoves), and that keeps that block's id, stands for
+//     it under whatever parent the upload put it.
+//  3. Unchanged blocks of one content stand for each other in order, where the live parent and
 //     the uploaded parent hold the same count of blocks of that content. Where the counts differ
 //     - two equal paragraphs, one of them deleted - no block of that content stands in.
-//  3. Between two neighbours that stand for each other, or a parent's start and end, the blocks
+//  4. Between two neighbours that stand for each other, or a parent's start and end, the blocks
 //     left form two runs. One live block against one uploaded block stands in whatever their
 //     types: that block changed in place. In a longer run two blocks stand for each other only
 //     where their type occurs once in each run, since a second block of that type could stand in
 //     the same place. An uploaded block whose markdown names an id is left out of these runs.
-//  4. The children of two blocks that stand for each other are paired again by the same rules.
+//  5. The children of two blocks that stand for each other are paired again by the same rules.
 //
 // live is compared with its anchor marks stripped, which the markdown never holds, as
 // carryBlockIDs compares it; the answer names the blocks of live itself.
@@ -51,6 +53,8 @@ func StandInBlocks(live, next *Node, written map[string]string) map[*Node]*Node 
 		holders:   map[string][]*Node{},
 		pairs:     map[*Node]*Node{},
 		stood:     map[*Node]struct{}{},
+		nextHash:  contentHashes(next),
+		liveHash:  contentHashes(compared),
 	}
 	search.readWritten(next, "", written)
 	search.readHolders(compared)
@@ -58,6 +62,11 @@ func StandInBlocks(live, next *Node, written map[string]string) map[*Node]*Node 
 		id := search.writtenID[block]
 		if holders := search.holders[id]; search.writers[id] == 1 && len(holders) == 1 {
 			search.stand(holders[0], block)
+		}
+	}
+	for _, move := range uniqueMoves(next, compared, search.nextHash, search.liveHash) {
+		if id, carried := storedBlockID(move.next); carried && id == move.live.ID() {
+			search.stand(move.live, move.next)
 		}
 	}
 	search.queue = append(search.queue, standInPair{live: compared, next: next})
@@ -95,6 +104,9 @@ type standIns struct {
 	pairs   map[*Node]*Node
 	stood   map[*Node]struct{}
 	queue   []standInPair
+	// nextHash and liveHash are the content hash of each node of the upload and of live
+	// (contentHashes), which bucket the blocks the third rule compares.
+	nextHash, liveHash map[*Node]uint64
 }
 
 // readWritten records each block of node whose markdown named an id, path being the path of node
@@ -122,7 +134,7 @@ func (s *standIns) readHolders(node *Node) {
 }
 
 // stand records that next stands for live, and leaves their children to be paired in turn (the
-// fourth rule). A block already paired keeps the pair it has: the rules run in their order, and
+// fifth rule). A block already paired keeps the pair it has: the rules run in their order, and
 // an earlier one decides.
 func (s *standIns) stand(live, next *Node) {
 	if _, paired := s.pairs[live]; paired {
@@ -136,8 +148,8 @@ func (s *standIns) stand(live, next *Node) {
 	s.queue = append(s.queue, standInPair{live: live, next: next})
 }
 
-// pairChildren pairs the block children of two blocks that stand for each other by the second
-// and third rules; the first has run over the whole document already.
+// pairChildren pairs the block children of two blocks that stand for each other by the third
+// and fourth rules; the first two have run over the whole document already.
 func (s *standIns) pairChildren(liveParent, nextParent *Node) {
 	liveKids, nextKids := blockChildren(liveParent), blockChildren(nextParent)
 	if len(liveKids) == 0 || len(nextKids) == 0 {
@@ -147,27 +159,58 @@ func (s *standIns) pairChildren(liveParent, nextParent *Node) {
 	s.standRuns(liveKids, nextKids)
 }
 
-// standUnchanged is the second rule: unchanged blocks of one content stand for each other in
+// standUnchanged is the third rule: unchanged blocks of one content stand for each other in
 // order, where both parents hold the same count of blocks of that content. The count is of the
 // parent's blocks, not of the ones still free, so a block the first rule took counts where it
 // stands.
+//
+// The blocks of one bucket (contentHashes) fall in classes of one content, and an uploaded block
+// is read against one block of each class, so a parent of many equal blocks costs one comparison
+// a block and not one a pair. An uploaded block whose markdown names an id holds that id to the
+// live block's, which a class does not share, so it is read against each live block of its bucket.
 func (s *standIns) standUnchanged(liveKids, nextKids []*Node) {
-	liveBuckets, nextBuckets := contentBuckets(liveKids), contentBuckets(nextKids)
+	liveBuckets, nextBuckets := blockBuckets(liveKids, s.liveHash), blockBuckets(nextKids, s.nextHash)
 	for bucket, nextIn := range nextBuckets {
 		liveIn, held := liveBuckets[bucket]
 		if !held {
 			continue
 		}
-		// How many blocks of each side hold the content of one block of the other. Blocks of one
-		// content are in one bucket, so the comparison runs inside a bucket alone and a parent of
-		// many unlike blocks costs one pass.
-		liveCounts, nextCounts := make([]int, len(liveIn)), make([]int, len(nextIn))
-		for live, liveAt := range liveIn {
-			for next, nextAt := range nextIn {
-				if s.unchanged(nextKids[nextAt], liveKids[liveAt]) {
-					liveCounts[live]++
-					nextCounts[next]++
+		classOf, reps := contentClasses(liveKids, liveIn)
+		// classNext is how many uploaded blocks naming no id hold each class's content, and
+		// matches the live blocks of the bucket each uploaded block holds the content of: its
+		// class's, or for one naming an id, those it holds the content of one by one.
+		classNext := make([]int, len(reps))
+		matches := make([][]int, len(nextIn))
+		named := make([]int, len(liveIn))
+		for next, nextAt := range nextIn {
+			uploaded := nextKids[nextAt]
+			if _, names := s.writtenID[uploaded]; names {
+				for live, liveAt := range liveIn {
+					if s.unchanged(uploaded, liveKids[liveAt]) {
+						matches[next] = append(matches[next], live)
+						named[live]++
+					}
 				}
+				continue
+			}
+			for class, rep := range reps {
+				if s.unchanged(uploaded, liveKids[rep]) {
+					classNext[class]++
+					for live := range liveIn {
+						if classOf[live] == class {
+							matches[next] = append(matches[next], live)
+						}
+					}
+					break
+				}
+			}
+		}
+		// Each live block takes the first free uploaded block holding its content, in order,
+		// where the two counts agree.
+		standing := make([][]int, len(liveIn))
+		for next, lives := range matches {
+			for _, live := range lives {
+				standing[live] = append(standing[live], next)
 			}
 		}
 		for live, liveAt := range liveIn {
@@ -175,12 +218,10 @@ func (s *standIns) standUnchanged(liveKids, nextKids []*Node) {
 			if _, paired := s.pairs[block]; paired {
 				continue
 			}
-			for next, nextAt := range nextIn {
-				uploaded := nextKids[nextAt]
-				if _, taken := s.stood[uploaded]; taken {
-					continue
-				}
-				if liveCounts[live] != nextCounts[next] || !s.unchanged(uploaded, block) {
+			count := classNext[classOf[live]] + named[live]
+			for _, next := range standing[live] {
+				uploaded := nextKids[nextIn[next]]
+				if _, taken := s.stood[uploaded]; taken || len(matches[next]) != count {
 					continue
 				}
 				s.stand(block, uploaded)
@@ -188,6 +229,28 @@ func (s *standIns) standUnchanged(liveKids, nextKids []*Node) {
 			}
 		}
 	}
+}
+
+// contentClasses partitions the live blocks of one bucket, by their indexes in kids, into classes
+// of one content, ids and a typed block's server state left out (unchangedContentAttrs): classOf
+// is each block's class, by its place in bucket, and reps the index in kids of the first block of
+// each class.
+func contentClasses(kids []*Node, bucket []int) (classOf []int, reps []int) {
+	classOf = make([]int, len(bucket))
+	for at, index := range bucket {
+		classOf[at] = -1
+		for class, rep := range reps {
+			if equalNode(kids[index], kids[rep], unchangedContentAttrs) {
+				classOf[at] = class
+				break
+			}
+		}
+		if classOf[at] < 0 {
+			classOf[at] = len(reps)
+			reps = append(reps, index)
+		}
+	}
+	return classOf, reps
 }
 
 // unchanged reports whether an uploaded block leaves a live block as it stands, holding its id
@@ -214,7 +277,7 @@ func (s *standIns) unchanged(next, live *Node) bool {
 	return unchangedNode(written, live)
 }
 
-// standRuns is the third rule: between two neighbours that stand for each other, or a parent's
+// standRuns is the fourth rule: between two neighbours that stand for each other, or a parent's
 // start and end, the blocks neither earlier rule paired form two runs, which stand in for each
 // other only where nothing else could.
 func (s *standIns) standRuns(liveKids, nextKids []*Node) {
@@ -281,7 +344,7 @@ func (s *standIns) freeBlocks(run []*Node) []*Node {
 	return free
 }
 
-// freeUploaded is the blocks of an uploaded run the third rule weighs: those no rule has paired,
+// freeUploaded is the blocks of an uploaded run the fourth rule weighs: those no rule has paired,
 // without the blocks whose markdown names an id, which that id alone places.
 func (s *standIns) freeUploaded(run []*Node) []*Node {
 	free := make([]*Node, 0, len(run))
@@ -316,30 +379,64 @@ func blockTypeCounts(run []*Node) map[string]int {
 	return counts
 }
 
-// contentBuckets groups the blocks that could be of one content, by their type and their text, so
-// the comparison that decides it (unchangedNode) runs inside a group alone.
-func contentBuckets(blocks []*Node) map[string][]int {
-	buckets := make(map[string][]int, len(blocks))
+// blockBuckets groups the blocks that could be of one content by their content hash
+// (contentHashes), so the comparison that decides it runs inside a group alone.
+func blockBuckets(blocks []*Node, hashes map[*Node]uint64) map[uint64][]int {
+	buckets := make(map[uint64][]int, len(blocks))
 	for index, block := range blocks {
-		key := blockTextKey(block)
+		key := hashes[block]
 		buckets[key] = append(buckets[key], index)
 	}
 	return buckets
 }
 
-// blockTextKey is a block's type and the text it holds, run by run: two blocks of one content
-// share it, and two that differ in their text or their type never do.
-func blockTextKey(block *Node) string {
-	var key strings.Builder
-	key.WriteString(block.Type)
-	Walk(block, func(node *Node) bool {
-		if node.Type == "text" {
-			key.WriteByte(0x1f)
-			key.WriteString(node.Text)
+// contentHashes is a hash of the content of each node of root, root included: its type, its text,
+// the types of its marks and its children's hashes, in order. The attributes are left out, so two
+// nodes unchangedNode holds equal share a hash whichever ids and server state each holds, and two
+// that share one may still differ in an attribute: a pairing compares two subtrees only where
+// their hashes agree.
+func contentHashes(root *Node) map[*Node]uint64 {
+	hashes := map[*Node]uint64{}
+	var read func(node *Node) uint64
+	read = func(node *Node) uint64 {
+		hash := hashString(fnvOffset, node.Type)
+		hash = hashString(hashByte(hash, 0), node.Text)
+		for _, mark := range node.Marks {
+			hash = hashString(hashByte(hash, 1), mark.Type)
 		}
-		return true
-	})
-	return key.String()
+		for _, child := range node.Children {
+			hash = hashUint64(hashByte(hash, 2), read(child))
+		}
+		hashes[node] = hash
+		return hash
+	}
+	if root != nil {
+		read(root)
+	}
+	return hashes
+}
+
+// FNV-1a, 64 bits (https://datatracker.ietf.org/doc/html/draft-eastlake-fnv), written out so a
+// hash of a whole document allocates nothing per node.
+const (
+	fnvOffset uint64 = 14695981039346656037
+	fnvPrime  uint64 = 1099511628211
+)
+
+func hashByte(hash uint64, b byte) uint64 { return (hash ^ uint64(b)) * fnvPrime }
+
+func hashString(hash uint64, text string) uint64 {
+	for index := 0; index < len(text); index++ {
+		hash = hashByte(hash, text[index])
+	}
+	return hashByte(hash, 0xff)
+}
+
+func hashUint64(hash, value uint64) uint64 {
+	for shift := 0; shift < 64; shift += 8 {
+		hash = hashByte(hash, byte(value>>shift))
+	}
+	return hash
 }
 
 // liveTwins translates pairs, keyed by the blocks of the comparison copy, to the blocks of live
@@ -458,15 +555,17 @@ func carryBlockIDs(next, live *Node) {
 		return
 	}
 	compared := StripAnchorMarks(live)
-	moves := uniqueMoves(next, compared)
 	carrier := blockIDCarrier{
-		named:   blockIDCounts(next),
-		moves:   moves,
-		moved:   make(map[*Node]bool, len(moves)),
-		carried: map[string]bool{},
+		named:    blockIDCounts(next),
+		moves:    map[*Node]*Node{},
+		moved:    map[*Node]bool{},
+		carried:  map[string]bool{},
+		nextHash: contentHashes(next),
+		liveHash: contentHashes(compared),
 	}
-	for _, block := range moves {
-		carrier.moved[block] = true
+	for _, move := range uniqueMoves(next, compared, carrier.nextHash, carrier.liveHash) {
+		carrier.moves[move.next] = move.live
+		carrier.moved[move.live] = true
 	}
 	carrier.carryChildren(next.Children, compared.Children)
 	carrier.carryMoves(next)
@@ -475,13 +574,15 @@ func carryBlockIDs(next, live *Node) {
 // blockIDCarrier carries live's ids onto next (carryBlockIDs). named counts every id next names
 // before any is carried, which no carried id may take. moves is each block of next that holds the
 // content of one live block that no other block of either text holds (uniqueMoves), and moved is
-// each of those live blocks: the positional pairing leaves both alone, and carryMoves gives the
-// one the other's ids wherever each stands. carried is each id carried so far.
+// each of those live blocks: the pairing of children leaves both out, and carryMoves gives the
+// one the other's ids wherever each stands. carried is each id carried so far, and nextHash and
+// liveHash the content hash of each node of next and of live (contentHashes).
 type blockIDCarrier struct {
-	named   map[string]int
-	moves   map[*Node]*Node
-	moved   map[*Node]bool
-	carried map[string]bool
+	named              map[string]int
+	moves              map[*Node]*Node
+	moved              map[*Node]bool
+	carried            map[string]bool
+	nextHash, liveHash map[*Node]uint64
 }
 
 // carryChildren pairs next with live, a block's children in each tree, and carries live's ids
@@ -493,37 +594,44 @@ type blockIDCarrier struct {
 //     around it.
 //  2. The children the subsequence left stand in runs, one between each two neighbouring pairs of
 //     it, and each run is paired as updateChildren pairs a fragment's children (carryRun), so a
-//     list that gained an item keeps its id and its unchanged items theirs. A child that is one
-//     side of a move (uniqueMoves) stays out of the runs: carryMoves pairs it once every parent
-//     is paired, wherever the upload put it.
+//     list that gained an item keeps its id and its unchanged items theirs.
 //
-// What is left unpaired takes fresh ids. An id lands only on a child a pass has already taken,
-// so nothing carried is compared again.
+// A child that is one side of a move (uniqueMoves) stays out of both passes: carryMoves pairs it
+// once every parent is paired, wherever the upload put it, and the run it stood in is not split
+// around it, so a typed block an upload edited and moved a block past is still paired with its
+// live block (carryNamed). What is left unpaired takes fresh ids. An id lands only on a child a
+// pass has already taken, so nothing carried is compared again.
 func (c blockIDCarrier) carryChildren(next, live []*Node) {
 	nextChildren := normalizePNodeContent(next)
 	liveChildren := normalizePNodeContent(live)
-	same := newChildMatcher(nextChildren, liveChildren)
-	common := commonSubsequence(len(nextChildren), len(liveChildren), same.unchanged)
 	nextTaken := make([]bool, len(nextChildren))
 	liveTaken := make([]bool, len(liveChildren))
-	for _, pair := range common {
-		c.carryUnchangedChild(nextChildren[pair.next], liveChildren[pair.live])
-		nextTaken[pair.next], liveTaken[pair.live] = true, true
-	}
+	nextAt := make([]int, 0, len(nextChildren))
 	for index, child := range nextChildren {
-		if child.isText() || c.moves[child.element] == nil {
+		if !child.isText() && c.moves[child.element] != nil {
+			nextTaken[index] = true
 			continue
 		}
-		if nextTaken[index] {
-			// The subsequence paired the move where it stood and carried its subtree.
-			delete(c.moves, child.element)
-		}
-		nextTaken[index] = true
+		nextAt = append(nextAt, index)
 	}
+	liveAt := make([]int, 0, len(liveChildren))
 	for index, child := range liveChildren {
 		if !child.isText() && c.moved[child.element] {
 			liveTaken[index] = true
+			continue
 		}
+		liveAt = append(liveAt, index)
+	}
+	nextKeys := childHashes(nextChildren, nextAt, c.nextHash)
+	liveKeys := childHashes(liveChildren, liveAt, c.liveHash)
+	common := commonSubsequence(len(nextAt), len(liveAt), func(next, live int) bool {
+		return nextKeys[next] == liveKeys[live] && unchangedChild(nextChildren[nextAt[next]], liveChildren[liveAt[live]])
+	})
+	for index, pair := range common {
+		pair = childPair{next: nextAt[pair.next], live: liveAt[pair.live]}
+		common[index] = pair
+		c.carryUnchangedChild(nextChildren[pair.next], liveChildren[pair.live])
+		nextTaken[pair.next], liveTaken[pair.live] = true, true
 	}
 	nextFrom, liveFrom := 0, 0
 	for _, pair := range append(common, childPair{next: len(nextChildren), live: len(liveChildren)}) {
@@ -535,13 +643,30 @@ func (c blockIDCarrier) carryChildren(next, live []*Node) {
 	}
 }
 
-// carryMoves gives each block of next that a move names (uniqueMoves) and the subsequence left
-// unpaired its live block's id, where neither next names that id nor a pairing carried it
-// already, and its live block's subtree's ids. It reads node's blocks from the top down, so a
-// moved container carries its whole subtree and its blocks are not weighed again. A typed block
-// whose markdown names its live block's id holds it already and carries its subtree's; one whose
-// markdown names another id is another block (carryKept), and an unchanged block inside it keeps
-// its own all the same.
+// childHashes is the content hash of each child of children at the indexes at, in their order: an
+// element's own (contentHashes), or for a run of text nodes, the hashes of its nodes in order.
+func childHashes(children []normalizedChild, at []int, hashes map[*Node]uint64) []uint64 {
+	keys := make([]uint64, len(at))
+	for index, child := range at {
+		if !children[child].isText() {
+			keys[index] = hashes[children[child].element]
+			continue
+		}
+		key := hashByte(fnvOffset, 3)
+		for _, run := range children[child].text {
+			key = hashUint64(key, hashes[run])
+		}
+		keys[index] = key
+	}
+	return keys
+}
+
+// carryMoves gives each block of next that a move names (uniqueMoves) its live block's id, where
+// neither next names that id nor a pairing carried it already, and its live block's subtree's
+// ids. It reads node's blocks from the top down, so a moved container carries its whole subtree and
+// its blocks are not weighed again. A typed block whose markdown names its live block's id holds
+// it already and carries its subtree's; one whose markdown names another id is another block
+// (carryKept), and an unchanged block inside it keeps its own all the same.
 func (c blockIDCarrier) carryMoves(node *Node) {
 	for _, block := range blockChildren(node) {
 		if live := c.moves[block]; live != nil {
@@ -556,50 +681,82 @@ func (c blockIDCarrier) carryMoves(node *Node) {
 	}
 }
 
-// uniqueMoves is each block of next, at any depth, that holds the content of exactly one block of
-// live, anywhere in it, where no other block of next holds that content either: a block no other
-// block of either text could be, wherever the upload put it. Blocks are compared within a bucket
-// of one type and one text (blockTextKey), by unchangedNode.
-func uniqueMoves(next, live *Node) map[*Node]*Node {
-	nextIn, liveIn := map[string][]*Node{}, map[string][]*Node{}
-	var read func(node *Node, into map[string][]*Node)
-	read = func(node *Node, into map[string][]*Node) {
+// movePair is a block of an upload and the one live block whose content it holds (uniqueMoves).
+type movePair struct{ next, live *Node }
+
+// uniqueMoves is each block of next, at any depth, in document order, that holds the content of
+// exactly one block of live, anywhere in it, where no other block of next holds that content
+// either: a block no other block of either text could be, wherever the upload put it.
+//
+// Blocks meet only within a bucket of one content hash (contentHashes), and inside a bucket the
+// uploaded blocks fall in classes of one content (unchangedNode against the first block of each
+// class), so each block is compared once with each class of its bucket, not with each block: a
+// document of many equal blocks costs a pass, where a comparison of every pair would cost the
+// square of their count.
+func uniqueMoves(next, live *Node, nextHash, liveHash map[*Node]uint64) []movePair {
+	var nextBlocks []*Node
+	liveIn := map[uint64][]*Node{}
+	var read func(node *Node, into func(*Node))
+	read = func(node *Node, into func(*Node)) {
 		for _, block := range blockChildren(node) {
-			key := blockTextKey(block)
-			into[key] = append(into[key], block)
+			into(block)
 			read(block, into)
 		}
 	}
-	read(next, nextIn)
-	read(live, liveIn)
-	moves := map[*Node]*Node{}
-	for key, uploaded := range nextIn {
-		held := liveIn[key]
-		if len(held) == 0 {
+	read(next, func(block *Node) { nextBlocks = append(nextBlocks, block) })
+	read(live, func(block *Node) { liveIn[liveHash[block]] = append(liveIn[liveHash[block]], block) })
+	// The classes of each bucket: the first uploaded block of each, how many uploaded blocks
+	// hold its content, and the live blocks that do.
+	type class struct {
+		rep   *Node
+		count int
+		live  []*Node
+	}
+	classes := map[uint64][]*class{}
+	classOf := make(map[*Node]*class, len(nextBlocks))
+	for _, block := range nextBlocks {
+		key := nextHash[block]
+		if len(liveIn[key]) == 0 {
 			continue
 		}
-		// nextFor counts, for each live block of the bucket, the uploaded blocks holding its
-		// content, and liveOf answers the one live block each uploaded block holds the content of.
-		nextFor := make(map[*Node]int, len(held))
-		liveOf := make(map[*Node]*Node, len(uploaded))
-		for _, block := range uploaded {
-			matches := 0
-			for _, candidate := range held {
-				if unchangedNode(block, candidate) {
-					nextFor[candidate]++
-					matches++
-					liveOf[block] = candidate
+		var found *class
+		for _, candidate := range classes[key] {
+			if unchangedNode(block, candidate.rep) {
+				found = candidate
+				break
+			}
+		}
+		if found == nil {
+			found = &class{rep: block}
+			classes[key] = append(classes[key], found)
+		}
+		found.count++
+		classOf[block] = found
+	}
+	// A live block of a bucket belongs to each class whose content it holds; one that belongs to
+	// two holds the content of two classes and pairs with neither.
+	ambiguous := map[*Node]bool{}
+	for key, bucket := range classes {
+		for _, held := range liveIn[key] {
+			belongs := 0
+			for _, candidate := range bucket {
+				if unchangedNode(candidate.rep, held) {
+					candidate.live = append(candidate.live, held)
+					belongs++
 				}
 			}
-			if matches != 1 {
-				delete(liveOf, block)
+			if belongs > 1 {
+				ambiguous[held] = true
 			}
 		}
-		for block, candidate := range liveOf {
-			if nextFor[candidate] == 1 {
-				moves[block] = candidate
-			}
+	}
+	var moves []movePair
+	for _, block := range nextBlocks {
+		found := classOf[block]
+		if found == nil || found.count != 1 || len(found.live) != 1 || ambiguous[found.live[0]] {
+			continue
 		}
+		moves = append(moves, movePair{next: block, live: found.live[0]})
 	}
 	return moves
 }
@@ -619,71 +776,16 @@ func untakenChildren(run []normalizedChild, taken []bool) []normalizedChild {
 // childPair is an uploaded child and a live child, each by its index in its run.
 type childPair struct{ next, live int }
 
-// childMatcher answers whether an uploaded child leaves a live child unchanged (unchangedChild),
-// for the children of one parent in each tree. Each child is read once into a bucket of the
-// children that could hold its content - its type and its text (childContentKey) - so two
-// children of different buckets are told apart by one comparison of two numbers, and the
-// comparison of two subtrees runs once for each pair of one bucket.
-type childMatcher struct {
-	next, live         []normalizedChild
-	nextKeys, liveKeys []int
-	read               map[childPair]bool
-}
-
-func newChildMatcher(next, live []normalizedChild) *childMatcher {
-	buckets := map[string]int{}
-	keysOf := func(children []normalizedChild) []int {
-		keys := make([]int, len(children))
-		for index, child := range children {
-			text := childContentKey(child)
-			key, seen := buckets[text]
-			if !seen {
-				key = len(buckets)
-				buckets[text] = key
-			}
-			keys[index] = key
-		}
-		return keys
-	}
-	return &childMatcher{next: next, live: live, nextKeys: keysOf(next), liveKeys: keysOf(live), read: map[childPair]bool{}}
-}
-
-func (m *childMatcher) unchanged(nextAt, liveAt int) bool {
-	if m.nextKeys[nextAt] != m.liveKeys[liveAt] {
-		return false
-	}
-	pair := childPair{next: nextAt, live: liveAt}
-	same, read := m.read[pair]
-	if !read {
-		same = unchangedChild(m.next[nextAt], m.live[liveAt])
-		m.read[pair] = same
-	}
-	return same
-}
-
-// childContentKey is the bucket of a child's content: a text run's text, or an element's type and
-// the text it holds (blockTextKey). Two children unchangedChild holds equal share it; two that
-// share it may still differ, in an attribute or a mark.
-func childContentKey(child normalizedChild) string {
-	if !child.isText() {
-		return blockTextKey(child.element)
-	}
-	var key strings.Builder
-	key.WriteString("\x00text")
-	for _, run := range child.text {
-		key.WriteByte(0x1f)
-		key.WriteString(run.Text)
-	}
-	return key.String()
-}
-
 // commonSubsequence is one longest common subsequence of two runs of n uploaded and m live
-// children under same, as the pairs of indexes it holds, in order. It is Hirschberg's algorithm
-// (https://doi.org/10.1145/360825.360861), which reads same O(n·m) times and holds O(m) numbers
-// at once, run on what is left once the common prefix and suffix are paired, which is all an
-// upload that changes one region leaves it.
+// children under same, as the pairs of indexes it holds, in order. It is Myers' difference
+// algorithm in its linear-space form (http://www.xmailserver.org/diff2.pdf, section 4b), which
+// reads same O((n+m)·d) times for a change of d children and holds O(n+m) numbers, so an upload
+// that changes a few children of a long run costs about a pass over it. The common prefix and
+// suffix of each part are paired before it is divided.
 func commonSubsequence(n, m int, same func(next, live int) bool) []childPair {
 	pairs := make([]childPair, 0, min(n, m))
+	limit := (n+m+1)/2 + 1
+	forward, backward := make([]int, 2*limit+2), make([]int, 2*limit+2)
 	var solve func(n0, n1, m0, m1 int)
 	solve = func(n0, n1, m0, m1 int) {
 		for n0 < n1 && m0 < m1 && same(n0, m0) {
@@ -695,62 +797,72 @@ func commonSubsequence(n, m int, same func(next, live int) bool) []childPair {
 			suffix++
 		}
 		n1, m1 = n1-suffix, m1-suffix
-		switch {
-		case n0 == n1 || m0 == m1:
-		case n1-n0 == 1:
-			for live := m0; live < m1; live++ {
-				if same(n0, live) {
-					pairs = append(pairs, childPair{next: n0, live: live})
-					break
-				}
+		if n0 < n1 && m0 < m1 {
+			x, y, u, v, d := middleSnake(n0, n1, m0, m1, same, forward, backward, limit)
+			if d > 1 {
+				solve(n0, n0+x, m0, m0+y)
 			}
-		default:
-			mid := (n0 + n1) / 2
-			forward := subsequenceLengths(n0, mid, m0, m1, same, false)
-			backward := subsequenceLengths(mid, n1, m0, m1, same, true)
-			split, longest := m0, -1
-			for k := 0; k <= m1-m0; k++ {
-				if length := forward[k] + backward[m1-m0-k]; length > longest {
-					split, longest = m0+k, length
-				}
+			for step := range u - x {
+				pairs = append(pairs, childPair{next: n0 + x + step, live: m0 + y + step})
 			}
-			solve(n0, mid, m0, split)
-			solve(mid, n1, split, m1)
+			if d > 1 {
+				solve(n0+u, n1, m0+v, m1)
+			}
 		}
-		for k := suffix; k > 0; k-- {
-			pairs = append(pairs, childPair{next: n1 + suffix - k, live: m1 + suffix - k})
+		for step := range suffix {
+			pairs = append(pairs, childPair{next: n1 + step, live: m1 + step})
 		}
 	}
 	solve(0, n, 0, m)
 	return pairs
 }
 
-// subsequenceLengths is the last row of the table of the lengths of the longest common
-// subsequences of the uploaded children [n0, n1) and the first k live children of [m0, m1), for
-// each k from 0 to m1-m0, or, reversed, of both runs read from their ends: the last k live
-// children against the uploaded ones read backwards.
-func subsequenceLengths(n0, n1, m0, m1 int, same func(next, live int) bool, reversed bool) []int {
-	width := m1 - m0
-	row, previous := make([]int, width+1), make([]int, width+1)
-	for i := range n1 - n0 {
-		nextAt := n0 + i
-		if reversed {
-			nextAt = n1 - 1 - i
-		}
-		previous, row = row, previous
-		for k := 1; k <= width; k++ {
-			liveAt := m0 + k - 1
-			if reversed {
-				liveAt = m1 - k
+// middleSnake is the middle snake of an edit script of the uploaded children [n0, n1) against
+// the live children [m0, m1), whose first and last children differ: the run of unchanged
+// children from (x, y) to (u, v), counted from n0 and m0, that the shortest script holds halfway,
+// and d, the length of that script. forward and backward hold the furthest reach of each diagonal
+// from each end, offset by offset, and are written before they are read. Where d is 1 the
+// snake holds every unchanged child, since the one edit stands at the start.
+func middleSnake(n0, n1, m0, m1 int, same func(next, live int) bool, forward, backward []int, offset int) (x, y, u, v, d int) {
+	n, m := n1-n0, m1-m0
+	delta := n - m
+	odd := delta%2 != 0
+	forward[offset+1], backward[offset+1] = 0, 0
+	for depth := 0; depth <= (n+m+1)/2; depth++ {
+		for k := -depth; k <= depth; k += 2 {
+			at := offset + k
+			reach := forward[at-1] + 1
+			if k == -depth || (k != depth && forward[at-1] < forward[at+1]) {
+				reach = forward[at+1]
 			}
-			if same(nextAt, liveAt) {
-				row[k] = previous[k-1] + 1
-			} else {
-				row[k] = max(previous[k], row[k-1])
+			startX, startY := reach, reach-k
+			endX, endY := startX, startY
+			for endX < n && endY < m && same(n0+endX, m0+endY) {
+				endX, endY = endX+1, endY+1
+			}
+			forward[at] = endX
+			if odd && k >= delta-(depth-1) && k <= delta+(depth-1) && endX+backward[offset+delta-k] >= n {
+				return startX, startY, endX, endY, 2*depth - 1
+			}
+		}
+		for k := -depth; k <= depth; k += 2 {
+			at := offset + k
+			reach := backward[at-1] + 1
+			if k == -depth || (k != depth && backward[at-1] < backward[at+1]) {
+				reach = backward[at+1]
+			}
+			startX, startY := reach, reach-k
+			endX, endY := startX, startY
+			for endX < n && endY < m && same(n1-1-endX, m1-1-endY) {
+				endX, endY = endX+1, endY+1
+			}
+			backward[at] = endX
+			if !odd && delta-k >= -depth && delta-k <= depth && endX+forward[offset+delta-k] >= n {
+				return n - endX, m - endY, n - startX, m - startY, 2 * depth
 			}
 		}
 	}
-	return row
+	return 0, 0, 0, 0, 0
 }
 
 // carryRun pairs a run of uploaded children with the run of live children standing between the

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"maps"
 	"math/rand/v2"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -345,14 +346,17 @@ func TestAnUploadKeepsTheIDsOfTheBlocksItLeavesUnchanged(t *testing.T) {
 				t.Errorf("unchanged paragraph %d (%q) has id %q, want live's %q", index, TextContent(after.Children[index]), got, want)
 			}
 		}
+		// Either copy of the shared text may keep either live id, but no id moves onto other
+		// content and none is held twice.
 		first, _ := storedBlockID(live.Children[1])
 		second, _ := storedBlockID(live.Children[3])
-		kept, _ := storedBlockID(after.Children[2])
-		if kept != first && kept != second {
-			t.Errorf("the paragraph that stands among its neighbours as before has id %q, want one of live's %q and %q", kept, first, second)
+		for _, index := range []int{2, 4} {
+			if id, _ := storedBlockID(after.Children[index]); slices.Contains(blockIDsOf(live), id) && id != first && id != second {
+				t.Errorf("the copy of the shared paragraph at %d has live id %q of another block", index, id)
+			}
 		}
-		if id, _ := storedBlockID(after.Children[4]); slices.Contains(blockIDsOf(live), id) {
-			t.Errorf("the moved paragraph has live id %q, want a fresh one: another block of each text holds its content", id)
+		if err := RepeatedBlockID(nil, after, after); err != nil {
+			t.Fatal(err)
 		}
 	})
 
@@ -406,6 +410,39 @@ func TestAnUploadKeepsTheIDsOfTheBlocksItLeavesUnchanged(t *testing.T) {
 		}
 		if id, _ := storedBlockID(after.Children[1]); slices.Contains(blockIDsOf(live), id) {
 			t.Fatalf("the retyped heading has live id %q, want a fresh one", id)
+		}
+	})
+
+	t.Run("typed blocks reordered, one edited, their children repeating lines", func(t *testing.T) {
+		task := func(id, last string) string {
+			return ":::plan_task{#" + id + "}\nStatus: open.\n\n" + last + "\n:::\n"
+		}
+		doc, frag, live, _ := liveMarkdown(t, "Intro.\n\nMover paragraph.\n\n"+task("t1", "Do X.")+"\n"+task("t2", "Do Y."))
+		if len(live.Children) != 4 || live.Children[2].Type != "plan_task" || live.Children[3].Type != "plan_task" {
+			t.Fatalf("the live document holds %d blocks, want the intro, the mover and two plan tasks", len(live.Children))
+		}
+		after, diff := uploadOver(t, doc, frag, live, "Intro.\n\n"+task("t1", "Do X now.")+"\nMover paragraph.\n\n"+task("t2", "Do Y."))
+		t.Logf("diff update %d bytes", diff)
+		liveT1, liveT2 := live.Children[2], live.Children[3]
+		t1, mover, t2 := after.Children[1], after.Children[2], after.Children[3]
+		for _, pair := range []struct {
+			what      string
+			got, want *Node
+		}{
+			{"the intro", after.Children[0], live.Children[0]},
+			{"the mover", mover, live.Children[1]},
+			{"t1", t1, liveT1},
+			{"t1's unchanged first line", t1.Children[0], liveT1.Children[0]},
+			{"t2", t2, liveT2},
+			{"t2's first line", t2.Children[0], liveT2.Children[0]},
+			{"t2's last line", t2.Children[1], liveT2.Children[1]},
+		} {
+			if got, want := blockIDOfNode(t, pair.got), blockIDOfNode(t, pair.want); got != want {
+				t.Errorf("%s (%q) has id %q, want live's %q", pair.what, TextContent(pair.got), got, want)
+			}
+		}
+		if id := blockIDOfNode(t, t1.Children[1]); slices.Contains(blockIDsOf(live), id) {
+			t.Errorf("t1's changed line has live id %q, want a fresh one", id)
 		}
 	})
 }
@@ -812,10 +849,11 @@ func blockPaths(tree *Node) map[*Node]string {
 }
 
 // An upload's block stands for a live block where no other block of the live document or of the
-// upload could stand in the same place: a written id decides first, then unchanged content of
-// which both parents hold the same count, and then one block against one between two neighbours
-// that stand for each other, or, in a longer run, a type that occurs once on each side. The
-// blocks of two that stand for each other are paired again by the same rules.
+// upload could stand in the same place: a written id decides first, then a block that keeps the
+// id of the one live block whose content it holds, unique in both texts, under any parent, then
+// unchanged content of which both parents hold the same count, and then one block against one
+// between two neighbours that stand for each other, or, in a longer run, a type that occurs once
+// on each side. The blocks of two that stand for each other are paired again by the same rules.
 func TestAnUploadedBlockStandsForALiveBlockOnlyWhereNoOtherCould(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
@@ -893,7 +931,9 @@ func TestAnUploadedBlockStandsForALiveBlockOnlyWhereNoOtherCould(t *testing.T) {
 		{
 			name: "a written id naming another block",
 			live: standInCallout("old", "Q"), upload: standInCallout("new", "Q"),
-			stands: map[string]string{},
+			// The callout is another block; its paragraph, unique in both texts, keeps its id and
+			// stands for its live block under the new callout.
+			stands: map[string]string{"0/0": "0/0"},
 		},
 		{
 			name: "a changed typed block naming no id",
@@ -909,6 +949,18 @@ func TestAnUploadedBlockStandsForALiveBlockOnlyWhereNoOtherCould(t *testing.T) {
 			name: "a typed block that moved across a changed block",
 			live: "P\n\n" + standInCallout("k", "K"), upload: standInCallout("k", "K") + "\nP!\n",
 			stands: map[string]string{"1": "0", "1/0": "0/0"},
+		},
+		{
+			name:   "an unchanged block of unique content moved into a callout",
+			live:   "Intro.\n\nMover unique words.\n\n" + standInCallout("c1", "Inside one.") + "\nOutro.\n",
+			upload: "Intro.\n\n" + standInCallout("c1", "Inside one.\n\nMover unique words.") + "\nOutro.\n",
+			stands: map[string]string{"0": "0", "1": "1/1", "2": "1", "2/0": "1/0", "3": "2"},
+		},
+		{
+			name:   "an unchanged block of unique content moved out of a callout",
+			live:   "Intro.\n\n" + standInCallout("c1", "Inside one.\n\nLeaver unique words.") + "\nOutro.\n",
+			upload: "Intro.\n\n" + standInCallout("c1", "Inside one.") + "\nLeaver unique words.\n\nOutro.\n",
+			stands: map[string]string{"0": "0", "1": "1", "1/0": "1/0", "1/1": "2", "2": "3"},
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -950,4 +1002,55 @@ func standInPaths(stands map[string]string) string {
 	}
 	slices.Sort(pairs)
 	return "[" + strings.Join(pairs, " ") + "]"
+}
+
+// The pairing an upload runs grows with the document and the size of its change, never with the
+// product of the two runs it pairs: an upload of many equal paragraphs whose two unique ends it
+// swaps pairs every paragraph again within memory in proportion to their count. The bytes are the
+// Go runtime's count, read while no parallel test of the package runs, since this test is not
+// one.
+func TestThePairingOfAnUploadGrowsWithTheDocumentNotItsSquare(t *testing.T) {
+	document := func(paragraphs int, first, last string) string {
+		var markdown strings.Builder
+		markdown.WriteString(first + "\n\n")
+		for range paragraphs {
+			markdown.WriteString("Same paragraph.\n\n")
+		}
+		markdown.WriteString(last + "\n")
+		return markdown.String()
+	}
+	allocated := func(paragraphs int) uint64 {
+		live, err := Parse(document(paragraphs, "Start unique.", "End unique."))
+		if err != nil {
+			t.Fatal(err)
+		}
+		next, err := parseUnstamped(document(paragraphs, "End unique.", "Start unique."), NewWriteBudget())
+		if err != nil {
+			t.Fatal(err)
+		}
+		var before, after runtime.MemStats
+		runtime.GC()
+		runtime.ReadMemStats(&before)
+		carryBlockIDs(next, live)
+		runtime.ReadMemStats(&after)
+		last := len(live.Children) - 1
+		for index := 1; index < last; index++ {
+			if got, want := next.Children[index].ID(), live.Children[index].ID(); got != want {
+				t.Fatalf("paragraph %d of %d has id %q, want live's %q", index, paragraphs, got, want)
+			}
+		}
+		if next.Children[0].ID() != live.Children[last].ID() || next.Children[last].ID() != live.Children[0].ID() {
+			t.Fatalf("the swapped ends hold %q and %q, want live's %q and %q",
+				next.Children[0].ID(), next.Children[last].ID(), live.Children[last].ID(), live.Children[0].ID())
+		}
+		return after.TotalAlloc - before.TotalAlloc
+	}
+	small, large := allocated(3_000), allocated(6_000)
+	t.Logf("the pairing allocates %d bytes for 3,000 paragraphs and %d for 6,000", small, large)
+	if large > 64<<20 {
+		t.Errorf("the pairing of 6,000 paragraphs allocates %d bytes, want at most 64 MiB", large)
+	}
+	if large > 3*small {
+		t.Errorf("the pairing allocates %d bytes for 6,000 paragraphs and %d for 3,000, want it to grow with their count, not its square", large, small)
+	}
 }
