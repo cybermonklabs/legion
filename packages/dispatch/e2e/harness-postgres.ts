@@ -289,8 +289,8 @@ async function stackOf(
  *  Interrupted names the server it waited for (`interruptedBefore`). A try that never returns, a
  *  server that takes the connection and never answers, is ended by that abort too, since the psql
  *  it runs takes the signal. It writes when the wait begins and ends (`announceWait`; `what`
- *  names the stack). Exported for e2e/__tests__/harness-postgres.test.ts. */
-export async function ready(
+ *  names the stack). */
+async function ready(
   url: string,
   what: string,
   gone: () => boolean,
@@ -344,8 +344,8 @@ export async function ready(
 /** Whether the postmaster of the cluster in `data` has ended: the pid its `postmaster.pid` names,
  *  read once here, after `pg_ctl -w start` returned, is no running process, or there was no
  *  file to read. The postmaster is no child of this process (`pg_ctl` starts it as a daemon), so
- *  its pid is the one handle there is. Exported for e2e/__tests__/harness-postgres-ends.test.ts. */
-export function postmasterGone(data: string): () => boolean {
+ *  its pid is the one handle there is. */
+function postmasterGone(data: string): () => boolean {
   let pid = Number.NaN;
   try {
     pid = Number(readFileSync(join(data, "postmaster.pid"), "utf8").split("\n")[0]);
@@ -414,7 +414,7 @@ function clusterKey(data: string): string {
 const logTailLines = 20;
 
 /** One process `startLogged` started: its pid, which the reaper is handed, and its end. */
-export interface LoggedStart {
+interface LoggedStart {
   readonly pid: number | undefined;
   /** Settles once the process has exited 0; rejects naming the command, its exit and the last
    *  lines of its log otherwise. */
@@ -437,7 +437,7 @@ export interface LoggedStart {
  *  stop` against no `postmaster.pid`, which fails (`PID file … does not exist`), and the
  *  postmaster runs on. A file has no reader to lose, so the start runs to its own end however
  *  this process ends, and the reaper's wait for it is a wait for the server. */
-export function startLogged(
+function startLogged(
   file: string,
   args: readonly string[],
   log: string,

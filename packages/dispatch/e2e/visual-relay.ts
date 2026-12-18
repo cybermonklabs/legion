@@ -38,7 +38,7 @@ import { join } from "node:path";
 
 /** The line `host` prints once every socket listens, which `e2e/visual-run.sh` reads before it
  *  starts the container. */
-export const readyLine = "visual-relay: ready";
+const readyLine = "visual-relay: ready";
 
 /** Joins two sockets into one stream, each way. An error or a close on either side destroys the
  *  other, so a connection the far end refused or reset ends the near one too, rather than
@@ -75,7 +75,7 @@ function listen(server: Server, address: number | string): Promise<void> {
 }
 
 /** The host half: a socket under `directory` for each port, carried to 127.0.0.1:<port>. */
-export async function relayPortsToSockets(
+async function relayPortsToSockets(
   directory: string,
   ports: readonly number[]
 ): Promise<Server[]> {

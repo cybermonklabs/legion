@@ -46,9 +46,9 @@ import type { LaunchOptions } from "@playwright/test";
 
 import { pipeBoth, relaySocketsToPorts } from "./visual-relay";
 
-export const browserNetworkVariable = "DISPATCH_E2E_BROWSER_NETWORK";
+const browserNetworkVariable = "DISPATCH_E2E_BROWSER_NETWORK";
 
-export type BrowserNetwork = "own" | "host";
+type BrowserNetwork = "own" | "host";
 
 /** The namespace's own setup, run as its root: the loopback device and the dummy link up, then
  *  the browser's command under a user namespace that maps this user's uid and gid back. Its
@@ -86,7 +86,7 @@ let probed: { readonly refusal: string | undefined } | undefined;
 
 /** Why this machine refuses this user the namespace, read by making one and running `true` in
  *  it exactly as the launcher runs the browser, once per process; undefined where it makes one. */
-export function namespaceRefusal(): string | undefined {
+function namespaceRefusal(): string | undefined {
   if (probed === undefined) {
     const [program, ...args] = inNamespace(["true"]);
     const made = spawnSync(program ?? "", args, { encoding: "utf8", timeout: 10_000 });
@@ -108,7 +108,7 @@ export function namespaceRefusal(): string | undefined {
  *  than probing again, so a worker cannot fall back on its own with no line said. The fallback
  *  is said on stderr: stdout carries what a `--list --reporter=json` run prints, which a line of
  *  its own there would make no JSON. Any other value is refused rather than read as either. */
-export function browserNetwork(
+function browserNetwork(
   env: NodeJS.ProcessEnv = process.env,
   refusal: () => string | undefined = namespaceRefusal
 ): BrowserNetwork {
@@ -142,7 +142,7 @@ export function browserNetwork(
 }
 
 /** The executable Playwright starts in place of Chromium for a namespace of its own. */
-export const browserLauncher = fileURLToPath(new URL("./browser-namespace.sh", import.meta.url));
+const browserLauncher = fileURLToPath(new URL("./browser-namespace.sh", import.meta.url));
 
 /** `options` as a Chromium project or row launches with them: started through the launcher
  *  where the browser gets a namespace of its own. Every Chromium launch of a local run goes
@@ -248,7 +248,7 @@ export function guardedChromium(): GuardedType {
 
 /** Where Chromium reaches its proxy inside its namespace. The namespace is the browser's alone,
  *  so no other listener can hold the port. */
-export const proxyPort = 1080;
+const proxyPort = 1080;
 
 /** A SOCKS5 reply with no bound address, as Chromium reads one: `code` 0 is success. */
 function reply(code: number): Buffer {
@@ -311,11 +311,11 @@ type MapRule = {
 };
 
 /** A `MAP` rule, or an `EXCLUDE <pattern>`, which keeps a host it matches from every `MAP`. */
-export type ResolverRule = MapRule | { readonly verb: "EXCLUDE"; readonly pattern: string };
+type ResolverRule = MapRule | { readonly verb: "EXCLUDE"; readonly pattern: string };
 
 /** The rules of each `--host-resolver-rules` in Chromium's own arguments, in their order. A
  *  rule Chromium would not read either - another verb, a word too many or too few - is left out. */
-export function resolverRules(args: readonly string[]): ResolverRule[] {
+function resolverRules(args: readonly string[]): ResolverRule[] {
   const rules: ResolverRule[] = [];
   for (const arg of args) {
     if (!arg.startsWith("--host-resolver-rules=")) continue;
@@ -358,7 +358,7 @@ function matchesPattern(text: string, pattern: string): boolean {
  *  host, or the host and port, names the host and, where it names one, the port, unless an
  *  `EXCLUDE` matches the host (`RewriteHost` in the file `MapRule` names); `localhost` is
  *  127.0.0.1. The host that results must be an IPv4 address in 127.0.0.0/8 or IPv6's ::1. */
-export function loopbackTarget(
+function loopbackTarget(
   host: string,
   port: number,
   rules: readonly ResolverRule[]
@@ -384,7 +384,7 @@ export function loopbackTarget(
 /** The host half of the proxy: a SOCKS5 server (no authentication, CONNECT alone) that opens
  *  each connection asked of it on the host's loopback, where Chromium's own resolver `rules` send
  *  it (`loopbackTarget`), and refuses the rest. */
-export function loopbackSocksServer(rules: readonly ResolverRule[]): Server {
+function loopbackSocksServer(rules: readonly ResolverRule[]): Server {
   return createServer({ allowHalfOpen: true }, (client) => {
     const ended = () => client.destroy();
     client.once("end", ended);
@@ -456,7 +456,7 @@ export function loopbackSocksServer(rules: readonly ResolverRule[]): Server {
 /** The Chromium executable Playwright would have started for these arguments: the headless shell
  *  for a headless launch, as Playwright picks it, else Chromium itself. Read from Playwright's own
  *  registry of the browsers it installed, through `@playwright/test`'s own dependencies. */
-export function chromiumExecutable(args: readonly string[]): string {
+function chromiumExecutable(args: readonly string[]): string {
   const name = args.includes("--headless") ? "chromium-headless-shell" : "chromium";
   const fromHere = createRequire(import.meta.url);
   const fromTest = createRequire(fromHere.resolve("@playwright/test/package.json"));
@@ -513,7 +513,7 @@ function runAsChild(command: readonly string[], then: () => void): void {
 }
 
 /** The prefix of each launch's directory under `tmpdir()`, which holds the proxy's socket. */
-export const launchPrefix = "dispatch-browser-net-";
+const launchPrefix = "dispatch-browser-net-";
 
 /** Whether a connection to the Unix socket `path` is refused: nothing listens there, so the
  *  launch that made it is gone. A socket that answers belongs to a launch still running. */
@@ -535,7 +535,7 @@ function socketRefuses(path: string): Promise<boolean> {
  *  failed close) leaves it. A directory is left alone while its socket answers, which a running
  *  launch's does, and while it is under a minute old, which a launch between making it and
  *  listening in it is. */
-export async function sweepStaleLaunches(root: string): Promise<void> {
+async function sweepStaleLaunches(root: string): Promise<void> {
   const now = Date.now();
   const stale = readdirSync(root)
     .filter((name) => name.startsWith(launchPrefix))
