@@ -28,19 +28,19 @@ import (
 
 // The broker's profiles of App 5341240 on cybermonklabs/legion that name dispatch-writer as their
 // requester, by the names its profiles file gives them. The *_WORKFLOWS profiles add workflows
-// write, which GitHub requires of a push or a queue entry that changes a workflow file.
+// write, which GitHub requires of a push or a merge that changes a workflow file.
 const (
 	GITHUB_MERGE_BOT_STAGE           = "GITHUB_MERGE_BOT_STAGE"
 	GITHUB_MERGE_BOT_STAGE_WORKFLOWS = "GITHUB_MERGE_BOT_STAGE_WORKFLOWS"
-	GITHUB_MERGE_BOT_QUEUE           = "GITHUB_MERGE_BOT_QUEUE"
-	GITHUB_MERGE_BOT_QUEUE_WORKFLOWS = "GITHUB_MERGE_BOT_QUEUE_WORKFLOWS"
+	GITHUB_MERGE_BOT_LAND            = "GITHUB_MERGE_BOT_LAND"
+	GITHUB_MERGE_BOT_LAND_WORKFLOWS  = "GITHUB_MERGE_BOT_LAND_WORKFLOWS"
 	GITHUB_DISPATCH_CHECKS           = "GITHUB_DISPATCH_CHECKS"
 	GITHUB_MERGE_WINDOW_LABEL        = "GITHUB_MERGE_WINDOW_LABEL"
 )
 
 // WriterAppID and WriterAppSlug name App 5341240, legion-implementer, whose installation token
 // each of the profiles above holds: GitHub names it as the actor of every push, check run and
-// queue entry made with one of them.
+// merge made with one of them.
 const (
 	WriterAppID   int64 = 5341240
 	WriterAppSlug       = "legion-implementer"

@@ -30,7 +30,7 @@ import (
 // everyProfile is each profile the package names, in the order the tests ask for them.
 var everyProfile = []string{
 	brokertokens.GITHUB_MERGE_BOT_STAGE, brokertokens.GITHUB_MERGE_BOT_STAGE_WORKFLOWS,
-	brokertokens.GITHUB_MERGE_BOT_QUEUE, brokertokens.GITHUB_MERGE_BOT_QUEUE_WORKFLOWS,
+	brokertokens.GITHUB_MERGE_BOT_LAND, brokertokens.GITHUB_MERGE_BOT_LAND_WORKFLOWS,
 	brokertokens.GITHUB_DISPATCH_CHECKS, brokertokens.GITHUB_MERGE_WINDOW_LABEL,
 }
 
@@ -74,20 +74,20 @@ func TestBrokerTokensGrantNothingToAnotherIdentity(t *testing.T) {
 	}{
 		{"an account the broker maps to another service", func(rig *accountsessiontest.Rig) {
 			rig.MapAccount(brokertokens.Account, "box")
-		}, "GITHUB_MERGE_BOT_QUEUE: requester-not-listed"},
+		}, "GITHUB_MERGE_BOT_LAND: requester-not-listed"},
 		{"an account the broker lists under no service", func(rig *accountsessiontest.Rig) {
 			rig.MapAccount(brokertokens.Account, "")
 		}, "no entry lists the Google account " + brokertokens.Account},
 		{"a profile the broker refuses", func(rig *accountsessiontest.Rig) {
-			rig.Refuse(brokertokens.GITHUB_MERGE_BOT_QUEUE, "requester-not-listed")
-		}, "GITHUB_MERGE_BOT_QUEUE: requester-not-listed"},
+			rig.Refuse(brokertokens.GITHUB_MERGE_BOT_LAND, "requester-not-listed")
+		}, "GITHUB_MERGE_BOT_LAND: requester-not-listed"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			rig := accountsessiontest.NewRig(t, brokertokens.Account)
 			row.setup(rig)
-			_, err := newClient(t, rig).Grant(t.Context(), brokertokens.GITHUB_MERGE_BOT_QUEUE)
+			_, err := newClient(t, rig).Grant(t.Context(), brokertokens.GITHUB_MERGE_BOT_LAND)
 			require.ErrorContains(t, err, row.want)
-			require.ErrorContains(t, err, brokertokens.GITHUB_MERGE_BOT_QUEUE)
+			require.ErrorContains(t, err, brokertokens.GITHUB_MERGE_BOT_LAND)
 		})
 	}
 }
@@ -124,7 +124,7 @@ func TestBrokerTokensDropTheGrantsOfASessionThatEnded(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, stage.Placeholder, held.Placeholder, "a held grant answers again")
 	rig.EndSessions()
-	_, err = client.Grant(t.Context(), brokertokens.GITHUB_MERGE_BOT_QUEUE)
+	_, err = client.Grant(t.Context(), brokertokens.GITHUB_MERGE_BOT_LAND)
 	require.NoError(t, err)
 	again, err := client.Grant(t.Context(), brokertokens.GITHUB_MERGE_BOT_STAGE)
 	require.NoError(t, err)
