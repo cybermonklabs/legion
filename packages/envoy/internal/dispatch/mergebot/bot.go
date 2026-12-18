@@ -473,8 +473,7 @@ func (b *Bot) recordGroup(ctx context.Context, repo string, seen evaluated) bool
 // issueResults is the issue results Build needs of seen's admission list: those of each pull
 // request that every other fact of Ready admits, since Ready asks the results last and no other
 // pull request's are read. A pull request with no Dispatch issue has nothing to fail. One whose
-// read fails is left out of the map, which Build reads as results not read, and logged. Each read
-// counts in the step's resultsReads, which the step logs once.
+// read fails is left out of the map, which Build reads as results not read, and logged.
 func (b *Bot) issueResults(ctx context.Context, log *slog.Logger, repo string, seen evaluated) map[int]IssueResults {
 	prs := make(map[int]mergewindow.PullRequest, len(seen.snapshot.PullRequests))
 	for _, p := range seen.snapshot.PullRequests {
