@@ -4235,11 +4235,15 @@ function watchReplacement<T>(
   return () => replaced;
 }
 
-/** What the writers other than Bob did to an element until Alice's write that replaced it. */
+/** What the writers other than Bob did to an element before each had its replacement. */
 interface OtherWrites {
-  /** Each item a write of Alice's or Carol's deleted that replaced no element, by its writer. */
+  /**
+   * Each item a write of Alice's or Carol's deleted that replaced no element, by its writer,
+   * written before her page had the write that replaced the element: Alice's own, or the frame
+   * that brought it to Carol.
+   */
   readonly deleters: ReadonlyMap<string, "Alice" | "Carol">;
-  /** Each item a frame Alice applied deleted. */
+  /** Each item a frame Alice applied deleted before her replacing write. */
   readonly aliceSaw: ReadonlySet<string>;
   /** Each item the room deleted by a frame that replaced no element. */
   readonly roomDeleted: ReadonlySet<string>;
@@ -4255,6 +4259,7 @@ function watchOtherWrites(room: Room, unitId: string): OtherWrites {
   const deleters = new Map<string, "Alice" | "Carol">();
   const aliceSaw = new Set<string>();
   const roomDeleted = new Set<string>();
+  const replacedOn = new Set<"Alice" | "Carol">();
   let at: ReturnType<OtherWrites["copy"]>;
   let copy: ReturnType<OtherWrites["copy"]>;
   const deletedBy = (transaction: Y.Transaction, record: (id: string) => void) =>
@@ -4277,13 +4282,14 @@ function watchOtherWrites(room: Room, unitId: string): OtherWrites {
     [room.carol, "Carol"],
   ] as const) {
     page?.doc.on("afterTransaction", (transaction: Y.Transaction) => {
-      if (copy !== undefined) return;
-      if (!transaction.local) {
-        if (name === "Alice") deletedBy(transaction, (id) => aliceSaw.add(id));
-      } else if (!replaces(transaction)) {
+      if (replacedOn.has(name)) return;
+      if (replaces(transaction)) {
+        replacedOn.add(name);
+        if (name === "Alice" && transaction.local) copy = at;
+      } else if (transaction.local) {
         deletedBy(transaction, (id) => deleters.set(id, name));
       } else if (name === "Alice") {
-        copy = at;
+        deletedBy(transaction, (id) => aliceSaw.add(id));
       }
     });
   }
@@ -4324,7 +4330,10 @@ describe("generated: Bob deletes letters and inserts or deletes hard breaks besi
   //     way leaves one place, past her copy of the next letter of his view, is lost;
   // and v34's second case, widened: in a trace a row writes out, a break of Bob's that Alice
   // deleted, or that Carol deleted in a way Alice saw or while Alice never had it, may come back
-  // once where that delete reaches his page in one frame with her copy.
+  // once where that delete reaches his page in one frame with her copy; and the late delete: "a
+  // character or inline node of the typist that the replacing writer never had comes back where
+  // another writer deletes it while the replacement is made and that delete reaches the page
+  // after the copy, since the late delete removes the original, not the carried one."
   // The letters that read once, Z included and but for those (b) lets back, keep Alice's order.
   // Each hard break stands between the letters of the word around a break of Bob's view, each of
   // which stands but for one he inserted that (e) pairs, that (f) refuses, that the fourth case
@@ -4385,6 +4394,8 @@ describe("generated: Bob deletes letters and inserts or deletes hard breaks besi
     | "the frame alone"
     | "a token she had"
     | "only deletes she saw"
+    | "the room unread"
+    | "no late delete"
     | "the refused place"
     | "the copy's break"
     | "the neighbours";
@@ -4468,6 +4479,7 @@ describe("generated: Bob deletes letters and inserts or deletes hard breaks besi
       judge: (_text: string): string[] => {
         throw new Error("the room judged no read");
       },
+      late: [] as string[],
       refused: [] as { readonly id: string; readonly place: number; readonly next: number }[],
       scenario: "",
       server: "",
@@ -4695,10 +4707,40 @@ describe("generated: Bob deletes letters and inserts or deletes hard breaks besi
           if (by === "Alice" || others.aliceSaw.has(id)) return [[id, "she saw it"]];
           if (without === "only deletes she saw") return [];
           const unknown = without === "a token she had" || clock >= had;
-          return unknown && replacement.after.roomDeleted.has(id) ? [[id, "she never had it"]] : [];
+          const reached = without === "the room unread" || replacement.after.roomDeleted.has(id);
+          return unknown && reached ? [[id, "she never had it"]] : [];
         })
       );
       judged.excused = [...excused.keys()];
+      // The late delete: "a character or inline node of the typist that the replacing writer never
+      // had comes back where another writer deletes it while the replacement is made and that
+      // delete reaches the page after the copy, since the late delete removes the original, not
+      // the carried one." Read by item: a token of Bob's that his page held right before the frame
+      // that replaced his element and that her state vector then did not cover; another writer
+      // deleted it before her page had the replacement; and the room had not deleted it before
+      // that frame, so her delete reaches him after it, where the second case, which needs that,
+      // does not name it. A character counts only where her copy has no equal letter: the oracle
+      // counts letters by seed source, so where the copy holds one, the case would also pass the
+      // copy's letter surviving the other writer's delete, a lost delete of R7; it fails closed.
+      const late = new Set(
+        without === "no late delete"
+          ? []
+          : [...others.deleters].flatMap(([id, by]) => {
+              const clock = Number(id.split(":")[1]);
+              const unknown = without === "a token she had" || clock >= had;
+              const token = live.find((each) => each.id === id);
+              const counted =
+                bobsBreaks.has(id) || (token?.letter !== undefined && !copy.includes(token.letter));
+              return by === "Carol" &&
+                counted &&
+                heldBefore.has(id) &&
+                unknown &&
+                !replacement.after.roomDeleted.has(id)
+                ? [id]
+                : [];
+            })
+      );
+      judged.late = [...late];
       const lettersAround = (view: readonly string[], at: number) => ({
         after: view.slice(at + 1).filter((each) => !each.endsWith("break")),
         before: view.slice(0, at).filter((each) => !each.endsWith("break")),
@@ -4712,9 +4754,9 @@ describe("generated: Bob deletes letters and inserts or deletes hard breaks besi
       // stand. Where her frame brought a collected struct, the match of a break every optimal
       // alignment pairs reads as her having held his client up to its clock, so a break of his
       // that the page aligns below that clock may go, as the fourth case lets. A break of his that
-      // another writer deleted and her copy lacks stands nowhere. The second case lets a break of
-      // his back once, needed nowhere and with no clock: at its place in his view, or, where she
-      // saw its delete, at the copy's.
+      // another writer deleted and her copy lacks stands nowhere. The second case and the late
+      // delete let a break of his back once, needed nowhere and with no clock: at its place in his
+      // view, or, where she saw its delete, at the copy's.
       const bounded = without !== "the one copy break";
       const anyClock = without === "a pairable clock";
       const copyPlace = (k: number) => ({
@@ -4744,7 +4786,7 @@ describe("generated: Bob deletes letters and inserts or deletes hard breaks besi
         ...bobView.flatMap((each, at) => {
           if (!each.endsWith("break")) return [];
           const id = bobIds[at];
-          const how = excused.get(id);
+          const how = excused.get(id) ?? (late.has(id) ? "a late delete" : undefined);
           const k = how === "she saw it" ? atFrame.onePlace(id) : undefined;
           const comesBack =
             how === undefined
@@ -4846,6 +4888,17 @@ describe("generated: Bob deletes letters and inserts or deletes hard breaks besi
           (hi >= word.length || z < alices.indexOf(`o${hi}`))
         );
       };
+      // A letter whose item in Bob's view a write of Carol's deleted: her page, of this release,
+      // logs that delete and deletes her copy's equal letter, so it reads nowhere but where the
+      // second case or the late delete lets it back.
+      const carolTook = new Map(
+        [...others.deleters].flatMap(([id, by]) => {
+          const source = bobSources.get(id);
+          return by === "Carol" && bobIds.includes(id) && source?.startsWith("o") === true
+            ? [[source, id] as const]
+            : [];
+        })
+      );
       const judge = (text: string): string[] => {
         const failures: string[] = [];
         // The read token by token: a letter, or undefined for a hard break.
@@ -4856,17 +4909,21 @@ describe("generated: Bob deletes letters and inserts or deletes hard breaks besi
         const count = (letter: string) => letters.filter((each) => each === letter).length;
         for (const [index, letter] of [...word].entries()) {
           const source = `o${index}`;
-          const [least, most] = !deleted.has(source)
-            ? [1, rewritten.has(source) ? 2 : 1]
-            : [
-                0,
-                betweenBreaks.has(source) ||
-                writtenAgain(source) ||
-                zBetween(source) ||
-                eleventhBack.has(source)
-                  ? 1
-                  : 0,
-              ];
+          const taken = carolTook.get(source);
+          const [least, most] =
+            taken !== undefined
+              ? [0, excused.has(taken) || late.has(taken) ? 1 : 0]
+              : !deleted.has(source)
+                ? [1, rewritten.has(source) ? 2 : 1]
+                : [
+                    0,
+                    betweenBreaks.has(source) ||
+                    writtenAgain(source) ||
+                    zBetween(source) ||
+                    eleventhBack.has(source)
+                      ? 1
+                      : 0,
+                  ];
           const reads = count(letter);
           if (reads < least || reads > most) {
             failures.push(`${text}: ${letter} reads ${reads}, not ${least} to ${most}`);
@@ -4943,14 +5000,14 @@ describe("generated: Bob deletes letters and inserts or deletes hard breaks besi
           failures.push(`${text}: the hard breaks stand otherwise than the trace allows`);
         return failures;
       };
-      const steps = shown === undefined ? [] : [...shown.before, ...(shown.after ?? [])];
+      const told = (steps: readonly Step[]) => steps.map((step) => step.told);
       const typing = [
-        `${shown?.edits ?? 0} of Bob's edits reach the pages online first`,
-        ...steps.map(({ told }) => told),
+        ...(shown === undefined
+          ? []
+          : [`${shown.edits} of Bob's edits reach the pages online first`, ...told(shown.before)]),
         typed ? `Alice types Z at ${zAt} and Tabs` : "Alice Tabs",
-      ]
-        .slice(shown === undefined ? 1 : 0)
-        .join("; ");
+        ...told([...stale, ...(shown?.after ?? [])]),
+      ].join("; ");
       judged.failures = [...room.pages.map((page) => page.doc), room.server].flatMap((doc) =>
         judge(textOf(elementById(doc, unitId)))
       );
@@ -5225,6 +5282,7 @@ describe("generated: Bob deletes letters and inserts or deletes hard breaks besi
     expect(together.failures, together.scenario).toEqual([]);
     expect(together.server).toBe("a<hardbreak>b<hardbreak>");
     expect(together.excused).toEqual(["3:0"]);
+    expect(together.late).toEqual([]);
     const seenOnly = await judgeBreaks(neverHad("a reconnect"), "only deletes she saw");
     expect(seenOnly.judge(together.server)).toEqual(fails(together.server));
     const earlier = await judgeBreaks(neverHad("separate frames"));
@@ -5232,6 +5290,53 @@ describe("generated: Bob deletes letters and inserts or deletes hard breaks besi
     expect(earlier.server).toBe("a<hardbreak>b");
     expect(earlier.excused).toEqual([]);
     expect(earlier.judge("a<hardbreak>b<hardbreak>")).toEqual(fails("a<hardbreak>b<hardbreak>"));
+  });
+
+  test("the late delete: a break of Bob's that Alice never had comes back where Carol deletes it while the replacement is made and her delete reaches his page after the copy, since the late delete removes the original, not the carried one: in a, a break and b, Bob puts a break after b, which reaches Carol while Alice is offline; Carol deletes it, and Alice, from the seed's view, Tabs; through the room relay her copy reaches Bob first and Carol's delete after it, his page carries his break, every page reads a, a break, b and a break, and the late delete names it, not the second case; with no late delete, as a control, that read blocks; with the room's deletes unread, as another, the second case names it from the frame's deletes of the replaced element's children; where Alice had his break, nothing names it, her copy's stands once and a read with it twice blocks, which, read as a token she never had, passes", async () => {
+    const late: BreakTrace = {
+      ...staleTab("ab", 1, [{ at: 3, kind: "break" }]),
+      relay: "room",
+      shown: { before: [deletes("carol", 3)], edits: 1, stale: true },
+    };
+    const judged = await judgeBreaks(late);
+    expect(judged.failures, judged.scenario).toEqual([]);
+    expect(judged.server).toBe("a<hardbreak>b<hardbreak>");
+    expect(judged.excused).toEqual([]);
+    expect(judged.late).toEqual(["3:0"]);
+    expect((await judgeBreaks(late, "no late delete")).judge(judged.server)).toEqual(
+      fails(judged.server)
+    );
+    expect((await judgeBreaks(late, "the room unread")).excused).toEqual(["3:0"]);
+    const had: BreakTrace = {
+      ...staleTab("bcd", 0, [
+        { at: 0, kind: "break" },
+        { at: 4, kind: "break" },
+      ]),
+      relay: "room",
+      shown: { before: [deletes("carol", 0)], edits: 1 },
+    };
+    const kept = await judgeBreaks(had);
+    expect(kept.failures, kept.scenario).toEqual([]);
+    expect(kept.server).toBe("<hardbreak>bcd<hardbreak>");
+    expect([...kept.excused, ...kept.late]).toEqual([]);
+    const twice = "<hardbreak><hardbreak>bcd<hardbreak>";
+    expect(kept.judge(twice)).toEqual(fails(twice));
+    const asNeverHad = await judgeBreaks(had, "a token she had");
+    expect(asNeverHad.late).toEqual(["3:0"]);
+    expect(asNeverHad.judge(twice)).toEqual([]);
+  });
+
+  test("the late delete names no letter of Bob's that Alice's copy holds an equal letter for, as the oracle counts letters by seed source: in bcd, Bob puts a break after b, which writes c and d again and reaches Carol while Alice is offline; Carol deletes his c, and Alice, from the seed's view, Tabs; through the room relay her copy reaches Bob first and Carol's delete after it; his page pairs his c with her copy's, which Carol's page then deletes, every page reads b and d, and nothing names it; a read that brings c back blocks", async () => {
+    const trace: BreakTrace = {
+      ...staleTab("bcd", 0, [{ at: 1, kind: "break" }]),
+      relay: "room",
+      shown: { before: [deletes("carol", 2)], edits: 1, stale: true },
+    };
+    const { excused, failures, judge, late, scenario, server } = await judgeBreaks(trace);
+    expect(failures, scenario).toEqual([]);
+    expect(server).toBe("bd");
+    expect([...excused, ...late]).toEqual([]);
+    expect(judge("bcd")).toEqual(["bcd: c reads 1, not 0 to 0"]);
   });
 
   test("the second case names no delete of a token Alice had and did not see deleted: in bcd Bob puts a break at the start, which every page has, then, offline, one at the end; Carol deletes his first, which Alice does not see before her Tab, and Bob's reconnect brings both in one frame; her copy holds his first, so it stands once as the carry decides, the server reads a break, bcd and a break, and nothing is excused: a read with his first twice, or without it, blocks; read as a token she never had, as a control, the case names it and the read with it twice passes", async () => {
@@ -13426,23 +13531,11 @@ describe("where Bob's own element holds, beside his hard break, a child it can r
               )?._item;
             expect(item?.left?.content).toBeInstanceOf(Y.ContentDeleted);
             expect(item?.right?.content).toBeInstanceOf(Y.ContentDeleted);
-            const replaced: boolean[] = [];
-            bob.doc.on("afterTransaction", (transaction: Y.Transaction) => {
-              const element = item?.parent;
-              const own = element instanceof Y.XmlElement ? element._item : null;
-              if (
-                transaction.local ||
-                own === null ||
-                !Y.isDeleted(transaction.deleteSet, own.id)
-              ) {
-                return;
-              }
-              replaced.push(broughtCollected(transaction));
-            });
+            const replaced = watchReplacement(room, bob, unitId, () => undefined);
             room.send(alice);
             room.send(bob);
             await room.settle();
-            expect(replaced).toEqual([false]);
+            expect(replaced()?.collected).toBe(false);
             expectConverged(room);
             for (const page of [...room.pages.map((each) => each.doc), room.server]) {
               expect(breakWriters(page, unitId)).toEqual([2]);
