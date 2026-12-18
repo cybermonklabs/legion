@@ -1,9 +1,0 @@
-{
-  "properties": {
-    "instructions": {
-      "description": "refused whenever present (400 INVALID_JSON): a Rewrite's instructions go to POST /asks/{id}/instructed-rewrites",
-      "type": "string"
-    }
-  },
-  "type": "object"
-}
