@@ -425,12 +425,21 @@ MODULES = {
         "Cores.Workflow.PullRequestMergeWitness",
     ],
     "Cores.Notice": [
+        "Cores.Notice.AwaitProofs",
         "Cores.Notice.Cases",
         "Cores.Notice.ConflictRows",
         "Cores.Notice.Escalate",
+        "Cores.Notice.ExactlyOne",
+        "Cores.Notice.ExpiryProofs",
+        "Cores.Notice.ExpiryRows",
+        "Cores.Notice.Faults.A1MoveWhileAwaiting",
         "Cores.Notice.Faults.C1NoControllerWaits",
         "Cores.Notice.Faults.C2ControllerWaits",
         "Cores.Notice.Faults.C3NoControllerDropped",
+        "Cores.Notice.Faults.E1KeepClock",
+        "Cores.Notice.Faults.E2ShortBound",
+        "Cores.Notice.Faults.E3ExpiredTwice",
+        "Cores.Notice.Faults.E4ControllerKeepClock",
         "Cores.Notice.Faults.F10CopiesSpent",
         "Cores.Notice.Faults.F11ListenerTook",
         "Cores.Notice.Faults.F12TableTellsLater",
@@ -449,10 +458,12 @@ MODULES = {
         "Cores.Notice.Faults.R3ConflictDropped",
         "Cores.Notice.Faults.RaiseTwice",
         "Cores.Notice.Faults.StartIneligible",
+        "Cores.Notice.Faults.T1TakeIgnored",
         "Cores.Notice.Faults.U1UpgradeToController",
         "Cores.Notice.Frame",
         "Cores.Notice.Lemmas",
         "Cores.Notice.Link",
+        "Cores.Notice.OnceProofs",
         "Cores.Notice.PerNotice",
         "Cores.Notice.Proofs",
         "Cores.Notice.RunProofs",
@@ -466,6 +477,9 @@ MODULES = {
         "Cores.Notice.UpgradeProofs",
         "Cores.Notice.Wire",
     ],
+    "Cores.Notice.AwaitProofs": [
+        "Cores.Notice.StepTrack",
+    ],
     "Cores.Notice.Cases": [
         "Cores.Notice.Spec",
     ],
@@ -475,6 +489,18 @@ MODULES = {
     "Cores.Notice.Escalate": [
         "Cores.Notice.StepTrack",
     ],
+    "Cores.Notice.ExactlyOne": [
+        "Cores.Notice.Cases",
+    ],
+    "Cores.Notice.ExpiryProofs": [
+        "Cores.Notice.RunProofs",
+    ],
+    "Cores.Notice.ExpiryRows": [
+        "Cores.Notice.Cases",
+    ],
+    "Cores.Notice.Faults.A1MoveWhileAwaiting": [
+        "Cores.Notice.Cases",
+    ],
     "Cores.Notice.Faults.C1NoControllerWaits": [
         "Cores.Notice.Cases",
     ],
@@ -482,6 +508,18 @@ MODULES = {
         "Cores.Notice.Cases",
     ],
     "Cores.Notice.Faults.C3NoControllerDropped": [
+        "Cores.Notice.Cases",
+    ],
+    "Cores.Notice.Faults.E1KeepClock": [
+        "Cores.Notice.Cases",
+    ],
+    "Cores.Notice.Faults.E2ShortBound": [
+        "Cores.Notice.Cases",
+    ],
+    "Cores.Notice.Faults.E3ExpiredTwice": [
+        "Cores.Notice.Cases",
+    ],
+    "Cores.Notice.Faults.E4ControllerKeepClock": [
         "Cores.Notice.Cases",
     ],
     "Cores.Notice.Faults.F10CopiesSpent": [
@@ -538,6 +576,9 @@ MODULES = {
     "Cores.Notice.Faults.StartIneligible": [
         "Cores.Notice.Cases",
     ],
+    "Cores.Notice.Faults.T1TakeIgnored": [
+        "Cores.Notice.Cases",
+    ],
     "Cores.Notice.Faults.U1UpgradeToController": [
         "Cores.Notice.Cases",
     ],
@@ -551,11 +592,16 @@ MODULES = {
         "Cores.Notice.Step",
         "Cores.Notice.Wire",
     ],
+    "Cores.Notice.OnceProofs": [
+        "Cores.Notice.RunProofs",
+    ],
     "Cores.Notice.PerNotice": [
         "Cores.Notice.Track",
     ],
     "Cores.Notice.Proofs": [
-        "Cores.Notice.RunProofs",
+        "Cores.Notice.AwaitProofs",
+        "Cores.Notice.ExpiryProofs",
+        "Cores.Notice.OnceProofs",
     ],
     "Cores.Notice.RunProofs": [
         "Cores.Notice.Escalate",

@@ -27,8 +27,9 @@ def before : State := after [ctlUp, role1 up, .raise 1 r1 .plain 0, .result 1 1 
   .result 1 2 .failed 2, .result 1 3 .failed 3]
 def failed : Event := .result 1 4 .failed 4
 
-/-- The notice `before` holds: published four times to role 1, its keep from 0. -/
-def waiting : Notice := ⟨1, r1, .plain, 0, 4, false, 0⟩
+/-- The notice `before` holds: published four times to role 1, its keep from 0, the fourth publish
+awaiting its answer. -/
+def waiting : Notice := ⟨1, r1, .plain, 0, 4, false, 0, true⟩
 
 /-- Clause 1 fails for the plant at the fourth `failed` answer: it removes the held notice with no
 session having taken it and with no outage write. -/

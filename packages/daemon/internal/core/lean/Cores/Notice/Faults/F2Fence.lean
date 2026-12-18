@@ -9,10 +9,11 @@ Prod: 8 rows behind BET-661's for 15 hours (`prod-triage.md:162`, `:214`).
 
 The plant: a notice raised while another notice to its target is held waits unpublished; it is
 published, with its keep starting then, once no earlier held notice waits at that target. It breaks
-`NoticeReachesSomeone` clause 6: notice 2, raised at 1 behind notice 1, is published at 11 and has
-not moved on at 11, its raise's time plus the keep, where the model sends it to the controller then.
-`refutes` proves that the plant breaks clause 6 in this run, and `control` that the model meets the
-same instance of it.
+`NoticeReachesSomeone` clause 6: in a run whose every publish is answered within 1 ms
+(`AnswersWithin`, `R` = 1), notice 2, raised at 1 behind notice 1, is published at 16 and has not
+moved on at 17, its raise's time plus the bound at its recipient plus `R`, where the model sends it
+to the controller at 16. `refutes` proves that the plant breaks clause 6 in this run, and `control`
+that the model meets the same instance of it.
 -/
 
 namespace Notice.Faults.F2Fence
@@ -33,15 +34,19 @@ def rules : Rules :=
 
 def step : StepFn := rules.step
 
-def evs : List Event := [ctlUp, role1 up, .raise 1 r1 .plain 0, .raise 2 r1 .plain 1, .tick 10, .tick 11]
+def evs : List Event :=
+  [ctlUp, role1 up, .raise 1 r1 .plain 0, .result 1 1 .held 1, .raise 2 r1 .plain 1,
+    .result 2 1 .held 2, .tick 15, .result 1 2 .held 16, .result 2 1 .held 17]
 
-/-- Clause 6 fails for the plant in `evs`: from the raise of notice 2 (event 3, at 1) to event 5 (at
-11, the raise's time plus the keep), no session takes notice 2 and the plant does not move it on. -/
+/-- Clause 6 fails for the plant in `evs`, whose every publish is answered within 1 ms: from the
+raise of notice 2 (event 4, at 1) to event 8 (at 17, the raise's time plus the bound plus 1), no
+session takes notice 2 and the plant does not move it on. -/
 theorem refutes : ¬ NoticeReachesSomeone step := by
   intro h
-  obtain ⟨m, hi, hj, hm⟩ := h.2.2.2.2.2.1 l evs 3 2 r1 .plain 1 5 (.tick 11)
+  obtain ⟨m, hi, hj, hm⟩ := h.2.2.2.2.2.1 l evs 1 4 2 r1 .plain 1 8 (.result 2 1 .held 17)
     (monotone_of_pairwise (by decide)) (by decide) (by decide) (by decide) (by decide) (by decide)
-  obtain rfl | rfl | rfl : m = 3 ∨ m = 4 ∨ m = 5 := by omega
+    (by decide)
+  obtain rfl | rfl | rfl | rfl | rfl : m = 4 ∨ m = 5 ∨ m = 6 ∨ m = 7 ∨ m = 8 := by omega
   all_goals exact absurd hm (by decide)
 
 /--
@@ -49,12 +54,12 @@ info: 'Notice.Faults.F2Fence.refutes' depends on axioms: [propext, Quot.sound]
 -/
 #guard_msgs in #print axioms refutes
 
-/-- The model meets the same instance of clause 6: it sends notice 2 to the controller at event 5.
-The plant takes no act on notice 2 until it delivers it at event 5. -/
-theorem control : heldAt Notice.step l evs 3 2 = none ∧
-    MovesOn 2 r1 .plain (effectsAt Notice.step l evs 5) ∧
-    effectsAt step l evs 3 = [] ∧ effectsAt step l evs 4 = [.escalate 1 2] ∧
-    effectsAt step l evs 5 = [.deliver 2 1 1] ∧ effectsAt Notice.step l evs 5 = [.escalate 2 2] := by
+/-- The model meets the same instance of clause 6: it sends notice 2 to the controller at event 7.
+The plant takes no act on notice 2 until it delivers it at event 7. -/
+theorem control : heldAt Notice.step l evs 4 2 = none ∧
+    MovesOn 2 r1 .plain (effectsAt Notice.step l evs 7) ∧
+    effectsAt step l evs 4 = [] ∧ effectsAt step l evs 6 = [.escalate 1 2] ∧
+    effectsAt step l evs 7 = [.deliver 2 1 1] ∧ effectsAt Notice.step l evs 7 = [.escalate 2 2] := by
   decide
 
 /--
