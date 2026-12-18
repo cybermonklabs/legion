@@ -88,8 +88,12 @@ func applyPatches(ctx context.Context, r *gitx.Repo, tree string, m manifest.Man
 			}
 			declared, err := r.ApplyPatch(ctx, preimage.tree, data)
 			if err != nil || !declared.Clean {
+				reason := fmt.Sprintf("the patch does not apply cleanly to its declared kind-transformed patches_base: %v", err)
+				if err == nil {
+					reason = "the patch does not apply cleanly to its declared kind-transformed patches_base: it conflicts at " + refuse.Paths(declared.Conflicted)
+				}
 				return "", &refuse.Refusal{Kind: "bad-move-map", Subject: m.ID + "/" + p,
-					Reason: fmt.Sprintf("the patch does not apply cleanly to its declared kind-transformed patches_base: %v", err),
+					Reason: reason,
 					Next:   "recreate the patch with git diff --full-index against the kind-transformed patches_base"}
 			}
 			preimage.data, preimage.patched = data, declared.Tree
@@ -208,8 +212,9 @@ func patchPreimages(ctx context.Context, r *gitx.Repo, m manifest.Manifest, stat
 		}
 	}
 	// Full-index preimages may be kind-generated blobs that no commit holds. Generate
-	// them even for strict one-off Apply calls. Do not record this transform's split entries.
-	seed, err := applyKind(WithSplitEntries(ctx, nil), r, m.PatchesBase+"^{tree}", m)
+	// them even for strict one-off Apply calls. Record neither this transform's split entries
+	// nor its split joins: the patches base's shared file is not the merge base's.
+	seed, err := applyKind(WithSplitJoins(WithSplitEntries(ctx, nil), nil), r, m.PatchesBase+"^{tree}", m)
 	if err != nil {
 		return nil, &refuse.Refusal{Kind: "bad-move-map", Subject: m.ID,
 			Reason: fmt.Sprintf("patches_base %s cannot take the kind transform: %v", m.PatchesBase, err),

@@ -276,9 +276,10 @@ func mergedModuleArgs(folded []*modfile.File, pairs []renamePair, m manifest.Man
 func mergeGo(ctx context.Context, dir string, args ...string) ([]byte, error) {
 	cmd := exec.CommandContext(ctx, "go", args...)
 	cmd.Dir = dir
-	// Proxy, cache, checksum and toolchain settings are the caller's. A workspace or
-	// -modfile from outside the scratch checkout must not select another module file.
-	cmd.Env = append(os.Environ(), "GOWORK=off", "GO111MODULE=on", "GOFLAGS=")
+	// Proxy, cache, checksum and toolchain settings are the caller's environment's. A workspace or
+	// -modfile from outside the scratch checkout must not select another module file. An empty
+	// GOFLAGS falls back to the go env file's, so that file is not read (GOENV=off).
+	cmd.Env = append(os.Environ(), "GOWORK=off", "GO111MODULE=on", "GOFLAGS=", "GOENV=off")
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()

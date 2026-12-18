@@ -57,7 +57,6 @@ printf 'common --repository_cache=%s\ncommon --disk_cache=%s\ncommon --incompati
 cd "$scratch/repo"
 for file in .bazelrc .bazelversion BUILD.bazel MODULE.bazel MODULE.bazel.lock REPO.bazel \
     .bun-version .github/ci-tools.yaml go.work go.work.sum \
-    patches/BUILD.bazel patches/pg_query_go-parser-headers.patch \
     packages/daemon/go.mod packages/daemon/go.sum packages/daemon/BUILD.bazel \
     packages/envoy/go.mod packages/envoy/go.sum packages/envoy/BUILD.bazel \
     packages/envoy/infra/go.mod packages/envoy/infra/go.sum packages/envoy/infra/BUILD.bazel \
@@ -66,6 +65,7 @@ for file in .bazelrc .bazelversion BUILD.bazel MODULE.bazel MODULE.bazel.lock RE
     cp "$source/$file" "$file"
 done
 cp -R "$source/bazel" bazel
+cp -R "$source/patches" patches
 mkdir -p packages/daemon/carryimage
 printf 'package carryimage\n\nconst Value = "base"\n' > packages/daemon/carryimage/carryimage.go
 printf 'untouched bytes\000and a second line\n' > untouched.txt

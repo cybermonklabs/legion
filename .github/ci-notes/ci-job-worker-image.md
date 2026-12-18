@@ -95,8 +95,8 @@ Its `:(exclude)` pathspecs exclude tools' test files, testdata and both helper p
 
 ## Why the image check runs native Gazelle
 
-The go-tools stage runs `CGO_ENABLED=0 GOPROXY=off GOSUMDB=off go -C /src/tools build -o /out/ tool` under the image's root go.work.
-The `tool` directives of `tools/go.mod` select buildozer and buildifier from the downloaded module cache.
+The go-tools stage runs `CGO_ENABLED=0 GOPROXY=off GOSUMDB=off go -C /src/tools build -o /out/ github.com/bazelbuild/buildtools/buildozer github.com/bazelbuild/buildtools/buildifier` under the image's root go.work.
+The `tool` directives of `tools/go.mod` require buildozer and buildifier, and the stage builds the two by package path from the downloaded module cache: in workspace mode the `tool` pattern builds the tools of every module of the workspace, the nats-server among them.
 That stage reads no source files or `LEGION_REVISION`, so a source change or daemon revision does not rebuild these tools.
 The runtime stage installs both beside `legion-carry` in `/opt/legion/bin`, and their licenses share the carry report from `go-third-party-notices.sh`.
 
@@ -117,7 +117,7 @@ Private repository, disk, launcher and Go caches, the Bazel server and all fixtu
 No check script, fixture or native source input ships in the image.
 
 The carry-native-inputs stage adds the root Bazel files (.bazelrc, .bazelversion, BUILD.bazel, MODULE.bazel, MODULE.bazel.lock and REPO.bazel), the bazel/ directory and tools/BUILD.bazel.
-It also keeps `patches/BUILD.bazel` and `patches/pg_query_go-parser-headers.patch`, the local patch that `MODULE.bazel` supplies to `go_deps.module_override`.
+It also keeps the whole `patches/` directory, whose patches `MODULE.bazel` applies to rules_go (`single_version_override`) and to Go modules (`go_deps.module_override`).
 It restores the original `go.work` rather than the image build's copy that drops envoy-infra.
 The root and module BUILD files export the module files the native Gazelle target reads.
 The context keeps only the go.mod, go.sum and BUILD.bazel of envoy-infra for this check; its source files stay excluded.

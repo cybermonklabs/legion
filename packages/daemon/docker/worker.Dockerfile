@@ -827,10 +827,13 @@ RUN --mount=type=bind,source=packages/daemon/docker/retry-fetch.sh,target=/tmp/r
     && rm -rf /gomodcache/cache/download/sumdb
 
 # ------------------------------------------------------------------------------------------------
-# go-tools: buildozer and buildifier from tools/go.mod's tool directives under the image's
-# go.work. Only module inputs reach this stage, so a source or revision change reuses its tools.
+# go-tools: buildozer and buildifier, which tools/go.mod's tool directives require, under the
+# image's go.work, named by package: in workspace mode `tool` builds every module's tools, the
+# nats-server too. Only module inputs reach this stage, so a source or revision change reuses its
+# tools.
 FROM go-modules AS go-tools
-RUN CGO_ENABLED=0 GOPROXY=off GOSUMDB=off go -C /src/tools build -o /out/ tool
+RUN CGO_ENABLED=0 GOPROXY=off GOSUMDB=off go -C /src/tools build -o /out/ \
+    github.com/bazelbuild/buildtools/buildozer github.com/bazelbuild/buildtools/buildifier
 
 # ------------------------------------------------------------------------------------------------
 # go-source: this checkout's daemon and Envoy modules and the carry command's tools source on
@@ -852,7 +855,7 @@ COPY .bazelrc .bazelversion BUILD.bazel MODULE.bazel MODULE.bazel.lock REPO.baze
 COPY bazel bazel
 COPY .github/ci-tools.yaml .github/ci-tools.yaml
 COPY tools/BUILD.bazel tools/BUILD.bazel
-COPY patches/BUILD.bazel patches/pg_query_go-parser-headers.patch patches/
+COPY patches patches
 
 # ------------------------------------------------------------------------------------------------
 # go-notices: the licenses of the Go modules `legion`, `agent-secrets`, `legion-carry`, buildozer

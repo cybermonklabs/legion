@@ -361,10 +361,11 @@ The union of the folded `tool` directives survives; tool paths inside a folded m
 A tool a branch adds is included when that branch is carried.
 
 `go mod tidy` then writes the final requirements and `go.sum`; old checksum files are not combined.
-The carry uses the caller's module proxy, module cache and checksum settings, so populate the cache first for an offline carry or supply a reachable proxy.
+The carry uses the module proxy, module cache and checksum settings of the caller's environment, so populate the cache first for an offline carry or supply a reachable proxy.
 A proxy/cache miss or checksum failure stops the carry with Go's diagnostics before writing the checkout.
 An enclosing or explicitly selected `go.work` does not affect this operation.
-The Go commands also ignore `GOFLAGS`, so an outside `-modfile` cannot redirect their writes.
+The Go commands also ignore `GOFLAGS` and read no `go env -w` file (`GOENV=off`), so an outside `-modfile` cannot redirect their writes.
+Set any proxy or checksum setting they need as an environment variable.
 
 Include every rewritten Go or non-Go path in `writes`, even an importer outside the folded directories.
 A tree with no remaining source `go.mod` is returned unchanged, so applying the same map to its folded result makes no further change.

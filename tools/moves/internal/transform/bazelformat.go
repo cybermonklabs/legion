@@ -353,8 +353,13 @@ func compareFreshNames(ctx context.Context, tools bazelTools, scratch string, m 
 		return err
 	}
 	for _, d := range renamed {
-		fresh, err := goRules(ctx, tools, scratch, d)
-		if err != nil {
+		// Gazelle writes no BUILD.bazel for a package it gives no rules, so that side lists none.
+		var fresh []string
+		if _, err := os.Stat(filepath.Join(scratch, filepath.FromSlash(d), buildFile)); err == nil {
+			if fresh, err = goRules(ctx, tools, scratch, d); err != nil {
+				return err
+			}
+		} else if !errors.Is(err, fs.ErrNotExist) {
 			return err
 		}
 		if !slices.Equal(carried[d], fresh) {
