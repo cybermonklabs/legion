@@ -84,10 +84,12 @@ func (s *server) rebuildDocument(w http.ResponseWriter, r *http.Request, actor m
 	// read before the transaction answers.
 	if errors.Is(err, docs.ErrDocumentDeleted) {
 		deleted, readErr := s.loadArtifact(r.Context(), tx, artifact.ID)
-		if readErr == nil {
-			if refusal := artifactDeletedError(deleted); refusal != nil {
-				err = refusal
-			}
+		if readErr != nil {
+			s.writeHandlerError(w, r, errors.Join(err, readErr))
+			return
+		}
+		if refusal := artifactDeletedError(deleted); refusal != nil {
+			err = refusal
 		}
 		s.writeHandlerError(w, r, err)
 		return

@@ -175,7 +175,8 @@ These writes read an access fact before their locks and stand on that read, each
 
 - The agent-token mint and its PATCH (`createAgentToken`, `updateAgentTokenScopes`) read the caller token's scopes at authentication, which is the request's admission.
 
-- A reasoning node is seen by its author alone, and no writer changes a node's author.
+- A reasoning node reserved for its author is seen by its author alone.
+  The write that makes a lens, a finding or a risk mints its id and sets its visibility and its author, and no later write changes either: a change of its state writes the node as the store holds it.
 
 A write that takes no advisory lock, such as the near-copy refusal and the CI result on a project, is outside the order this file publishes.
 
