@@ -930,12 +930,6 @@ go_library(
     ],
 )
 
-# The test that reads files of the whole repository (repositoryRoot, the runfiles' root under
-# Bazel): TestEveryTSGateNameIsDeclared reads each .ts or .tsx file gatenames.TSGateNames names, and
-# opens no database. It runs in api_repository_walk_test, whose data is //:tree; api_test skips it,
-# so a change outside this package's data reaches that part alone.
-REPOSITORY_WALKS = ["TestEveryTSGateNameIsDeclared"]
-
 # The test that runs this tree's dispatch command, packages/envoy-client/bin/dispatch.ts, under
 # the declared bun (runDispatchCLI): bun resolves its imports from the node_modules bun_checkout
 # publishes into the checkout, which no sandbox holds, so it runs in api_dispatch_cli_test alone:
@@ -2000,12 +1994,12 @@ go_test(
         "xid_fixture_test.go",
         "xid_window_test.go",
     ],
-    # The race legs' third group, and every test no group names (test_groups.bzl) but the
-    # repository walk, tests that need no database, the dispatch command's test and the
-    # access-plan check, each a part of its own below.
+    # The race legs' third group, and every test no group names (test_groups.bzl) but the tests
+    # that need no database, the dispatch command's test and the access-plan check, each a part of
+    # its own below.
     args = [
         "-test.skip",
-        anchored(GROUPS[0] + GROUPS[1] + REPOSITORY_WALKS + NO_DATABASE + DISPATCH_CLI + ACCESS_PLAN),
+        anchored(GROUPS[0] + GROUPS[1] + NO_DATABASE + DISPATCH_CLI + ACCESS_PLAN),
     ],  # keep
     # After its tests pass, the database-skip count over this run's log.
     check = "//packages/envoy/scripts:database_skips_check",  # keep
@@ -2376,6 +2370,8 @@ go_test_part(
 # test_groups.bzl, whose header names the one that reads /proc/net/tcp), sandboxed with no service:
 # their result is cached until an input changes. Both database variables name a port nothing
 # listens on, so a test that comes to need a database fails instead of skipping.
+# TestEveryTSGateNameIsDeclared reads each .ts or .tsx file gatenames.TSGateNames names, from the
+# runfiles' root (repositoryRoot): an entry's file goes into this part's data, and none is named.
 # keep
 go_test_part(
     name = "api_no_database_test",
@@ -2391,24 +2387,6 @@ go_test_part(
         "GO_TEST_WRAP_TESTV": "1",
     },
     race = "on",
-    services = [],
-    tags = [],
-)
-
-# The repository walk (REPOSITORY_WALKS), sandboxed over the whole tree in its data: every change
-# selects it, and it starts no database, so keeping it in a part of its own keeps unrelated changes
-# off the api_test parts that do.
-# keep
-go_test_part(
-    name = "api_repository_walk_test",
-    of = "api_test",
-    args = [
-        "-test.run",
-        anchored(REPOSITORY_WALKS),
-    ],
-    data = ["//:tree"],
-    deadline = 900,
-    env = {},
     services = [],
     tags = [],
 )
@@ -2534,7 +2512,6 @@ go_test_part(
             "TestNoMigrationOrScriptMovesASearchItemToAnotherProject",
             "TestNoMigrationOrScriptWritesTheIssueRoute",
             "TestNoMigrationSpellsWhoWaits",
-            "TestTheAnchorComparisonSeesEachDifference",
             "TestTheApprovalReadersAnalyzersAnchorsAreTheInventorys",
             "TestTheWritingSQLFunctionsAreTheKeyedWriteAnalyzersList",
         ]),

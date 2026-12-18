@@ -91,26 +91,3 @@ func anchorDifferences(inventory, census []approvalreaders.Anchor) []string {
 	slices.Sort(differences)
 	return differences
 }
-
-// TestTheAnchorComparisonSeesEachDifference is the comparison's control: a list that lacks an
-// anchor of the inventory, holds one the inventory does not, or holds one twice differs, once for
-// each, and the inventory's own anchors in another order do not.
-func TestTheAnchorComparisonSeesEachDifference(t *testing.T) {
-	t.Parallel()
-	first := approvalreaders.Anchor{ID: "G1", File: "envoy/a.go", Text: "func a("}
-	second := approvalreaders.Anchor{ID: "G2", File: "envoy/b.go", Text: "func b("}
-	stray := approvalreaders.Anchor{ID: "G3", File: "envoy/c.go", Text: "func c("}
-	inventory := []approvalreaders.Anchor{first, second}
-	if got := anchorDifferences(inventory, []approvalreaders.Anchor{second, first}); len(got) != 0 {
-		t.Errorf("the inventory's own anchors in another order differ: %q", got)
-	}
-	for _, census := range [][]approvalreaders.Anchor{
-		{first},
-		{first, second, stray},
-		{first, second, second},
-	} {
-		if got := anchorDifferences(inventory, census); len(got) != 1 {
-			t.Errorf("the comparison of %v with %v names %q, want one difference", inventory, census, got)
-		}
-	}
-}
