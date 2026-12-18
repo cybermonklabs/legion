@@ -559,12 +559,14 @@ func (l *listenerSender) requireGitHubRedelivery(t *testing.T) {
 // its CI lane stores each workflow_job delivery on ENVOY_CI_EVENTS, and the one way it logs the
 // stream differing from its row is the row's three copies, which a single test server holds as
 // one. A stream made from another copy of the row, with another byte limit or duplicate window,
-// shows here as a second difference.
+// shows here as a second difference. The listener logs its CI lane's line as it starts, before its
+// webhooks open, so a minute is ample: a listener whose lane is off logs none, and the wait fails
+// at its minute rather than at the test binary's deadline.
 func requireCIStreamAsFound(t *testing.T, listener *listenerProcess) {
 	t.Helper()
 	on := webhook.CILaneEnvVar + "=on: each workflow_job delivery is stored on " + topology.CIEventsStream
-	testwait.Until(t, "the listener to log that its CI lane stores on "+topology.CIEventsStream, func() (bool, bool) {
-		return true, strings.Contains(listener.Output.String(), on)
+	testwait.Eventually(t, "the listener to log that its CI lane stores each workflow_job delivery on "+topology.CIEventsStream+" ("+webhook.CILaneEnvVar+" on)", func() bool {
+		return strings.Contains(listener.Output.String(), on)
 	})
 	var differences []string
 	for line := range strings.SplitSeq(listener.Output.String(), "\n") {
