@@ -1,16 +1,18 @@
-package store
+package peoplestore
 
 import (
 	"context"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 func TestSignInPersistsAndKeepsProviderName(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	database := openTestStore(t)
-	people := NewPgPeopleStore(database.Pool, testSigningKey, nil)
+	database := storetest.Open(t)
+	people := NewPgPeopleStore(database.Pool, testSigningKey(), nil)
 	const email = "sam@example.com"
 	check := func(want *string) {
 		t.Helper()
@@ -47,8 +49,8 @@ func TestSignInPersistsAndKeepsProviderName(t *testing.T) {
 func TestSignInSanitizesProviderName(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	database := openTestStore(t)
-	people := NewPgPeopleStore(database.Pool, testSigningKey, nil)
+	database := storetest.Open(t)
+	people := NewPgPeopleStore(database.Pool, testSigningKey(), nil)
 	const email = "long-name@example.com"
 	input := "A\x00\x07\u202e\u2066\u200d" + strings.Repeat("界", 256)
 	if err := people.SignIn(ctx, email, "refresh", input); err != nil {
