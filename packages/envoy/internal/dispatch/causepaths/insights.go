@@ -148,7 +148,7 @@ type bucketShape struct {
 // the last bucket what lies at or above the last bound.
 func (s bucketShape) bounds(i int) (lower, upper float64, err error) {
 	var finite int
-	bound := func(int) float64 { return 0 }
+	var bound func(int) float64
 	switch {
 	case s.Exponential != nil:
 		e := s.Exponential

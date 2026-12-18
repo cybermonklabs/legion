@@ -269,6 +269,16 @@ func readRelayedTransactions(database *store.Store, relay *connectionRelay, sett
 	return rows.Err()
 }
 
+// backendPIDs is the process id of the backend of every connection the relay holds open.
+func (r *connectionRelay) backendPIDs() []int32 {
+	var pids []int32
+	r.backends.Range(func(pid, _ any) bool {
+		pids = append(pids, pid.(int32))
+		return true
+	})
+	return pids
+}
+
 // The migration 20261216010614 replaces the vector trigger's functions, so with the previous build
 // serving and this tree's process booted beside it, the database migrated forward, a write of the
 // previous build runs this tree's sync. A test session holds the attach key, which both builds' index

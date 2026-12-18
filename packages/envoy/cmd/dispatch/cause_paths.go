@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"cmp"
 	"context"
@@ -106,6 +107,27 @@ func writeJSON(w io.Writer, value any) error {
 	return encoder.Encode(value)
 }
 
+// reportWriter carries a text report to its output through a bufio.Writer, which keeps the first
+// error a write met and answers it again from Flush: writeText checks it once there, so no line's
+// own error is read.
+type reportWriter struct{ *bufio.Writer }
+
+func (w reportWriter) printf(format string, args ...any) {
+	_, _ = fmt.Fprintf(w.Writer, format, args...)
+}
+
+func (w reportWriter) println(args ...any) {
+	_, _ = fmt.Fprintln(w.Writer, args...)
+}
+
+// writeText writes a text report through write to out, and answers the first error a write or the
+// flush met, so a program answers no verdict over a report its output cut.
+func writeText(out io.Writer, write func(reportWriter)) error {
+	w := reportWriter{bufio.NewWriter(out)}
+	write(w)
+	return w.Flush()
+}
+
 // servingProcesses runs `envoy-dispatch serving-processes`: it lists every process that served or
 // stopped in the span (causepaths.Enumerate), from the rollout events of each --events file and the
 // lines of each log file, and prints each with its evidence, in text or as JSON, which cause-paths
@@ -151,12 +173,13 @@ func servingProcesses(_ context.Context, args []string, _ settingValues, stdout,
 		return 2
 	}
 	if *format == "json" {
-		if err := writeJSON(stdout, enumeration); err != nil {
-			fmt.Fprintf(stderr, "serving-processes: %v\n", err)
-			return 2
-		}
+		err = writeJSON(stdout, enumeration)
 	} else {
-		writeEnumeration(stdout, enumeration)
+		err = writeText(stdout, func(w reportWriter) { writeEnumeration(w, enumeration) })
+	}
+	if err != nil {
+		fmt.Fprintf(stderr, "serving-processes: write the report: %v\n", err)
+		return 2
 	}
 	if !enumeration.Logger {
 		return 1
@@ -164,11 +187,11 @@ func servingProcesses(_ context.Context, args []string, _ settingValues, stdout,
 	return 0
 }
 
-func writeEnumeration(w io.Writer, enumeration causepaths.Enumeration) {
+func writeEnumeration(w reportWriter, enumeration causepaths.Enumeration) {
 	for _, process := range enumeration.Processes {
-		fmt.Fprintf(w, "process %s logger=%t lifecycle=%d lines=%d running=%t: %s\n", process.Source, process.Logger, process.Lifecycle, process.Lines, process.Running, strings.Join(process.Evidence, "; "))
+		w.printf("process %s logger=%t lifecycle=%d lines=%d running=%t: %s\n", process.Source, process.Logger, process.Lifecycle, process.Lines, process.Running, strings.Join(process.Evidence, "; "))
 	}
-	fmt.Fprintf(w, "serving-processes: %d processes from %s to %s, every one writing the transaction log: %t\n",
+	w.printf("serving-processes: %d processes from %s to %s, every one writing the transaction log: %t\n",
 		len(enumeration.Processes), stampOf(enumeration.From), stampOf(enumeration.To), enumeration.Logger)
 }
 
@@ -260,12 +283,13 @@ func productionHour(_ context.Context, args []string, _ settingValues, stdout, s
 		return 2
 	}
 	if *format == "json" {
-		if err := writeJSON(stdout, load); err != nil {
-			fmt.Fprintf(stderr, "production-hour: %v\n", err)
-			return 2
-		}
+		err = writeJSON(stdout, load)
 	} else {
-		writeLoad(stdout, load)
+		err = writeText(stdout, func(w reportWriter) { writeLoad(w, load) })
+	}
+	if err != nil {
+		fmt.Fprintf(stderr, "production-hour: write the report: %v\n", err)
+		return 2
 	}
 	switch load.Status {
 	case causepaths.LoadQualified:
@@ -277,20 +301,20 @@ func productionHour(_ context.Context, args []string, _ settingValues, stdout, s
 	}
 }
 
-func writeLoad(w io.Writer, load causepaths.Load) {
-	fmt.Fprintf(w, "baseline %s to %s: %d requests, %.3f per second\n", stampOf(load.Baseline.From), stampOf(load.Baseline.To), load.Baseline.Requests, load.Baseline.PerSecond)
+func writeLoad(w reportWriter, load causepaths.Load) {
+	w.printf("baseline %s to %s: %d requests, %.3f per second\n", stampOf(load.Baseline.From), stampOf(load.Baseline.To), load.Baseline.Requests, load.Baseline.PerSecond)
 	for _, hour := range load.Hours {
-		fmt.Fprintf(w, "hour %s: %d requests, %.3f per second, %d processes, qualifies=%t", stampOf(hour.Rate.From), hour.Rate.Requests, hour.Rate.PerSecond, len(hour.Processes.Processes), hour.Qualifies)
+		w.printf("hour %s: %d requests, %.3f per second, %d processes, qualifies=%t", stampOf(hour.Rate.From), hour.Rate.Requests, hour.Rate.PerSecond, len(hour.Processes.Processes), hour.Qualifies)
 		if len(hour.Why) > 0 {
-			fmt.Fprintf(w, ": %s", strings.Join(hour.Why, "; "))
+			w.printf(": %s", strings.Join(hour.Why, "; "))
 		}
-		fmt.Fprintln(w)
+		w.println()
 	}
-	fmt.Fprintf(w, "production-hour: %s after the roll at %s", strings.ToUpper(load.Status), stampOf(load.Roll))
+	w.printf("production-hour: %s after the roll at %s", strings.ToUpper(load.Status), stampOf(load.Roll))
 	if !load.Chosen.IsZero() {
-		fmt.Fprintf(w, ": the first qualifying hour is %s", stampOf(load.Chosen))
+		w.printf(": the first qualifying hour is %s", stampOf(load.Chosen))
 	}
-	fmt.Fprintln(w)
+	w.println()
 }
 
 func stampOf(t time.Time) string { return t.UTC().Format(time.RFC3339Nano) }
@@ -399,19 +423,23 @@ func causePaths(_ context.Context, args []string, _ settingValues, stdout, stder
 	report := causepaths.Build(in)
 	if *text != "" {
 		var reportText bytes.Buffer
-		writeReport(&reportText, report)
-		if err := os.WriteFile(*text, reportText.Bytes(), 0o644); err != nil {
+		err := writeText(&reportText, func(w reportWriter) { writeReport(w, report) })
+		if err == nil {
+			err = os.WriteFile(*text, reportText.Bytes(), 0o644)
+		}
+		if err != nil {
 			fmt.Fprintf(stderr, "cause-paths: %v\n", err)
 			return 2
 		}
 	}
 	if *format == "json" {
-		if err := writeJSON(stdout, report); err != nil {
-			fmt.Fprintf(stderr, "cause-paths: %v\n", err)
-			return 2
-		}
+		err = writeJSON(stdout, report)
 	} else {
-		writeReport(stdout, report)
+		err = writeText(stdout, func(w reportWriter) { writeReport(w, report) })
+	}
+	if err != nil {
+		fmt.Fprintf(stderr, "cause-paths: write the report: %v\n", err)
+		return 2
 	}
 	if report.Verdict != causepaths.Pass {
 		return 1
@@ -479,60 +507,60 @@ func readRelease(healthz, merge, repo string) (causepaths.Release, error) {
 // writeReport prints a report as text: the release and the load, each process, the long
 // transactions by path, the coverage failures and gaps, the census, the reader's command and its
 // verdict, then the reasons and the verdict.
-func writeReport(w io.Writer, report causepaths.Report) {
+func writeReport(w reportWriter, report causepaths.Report) {
 	if report.Local {
-		fmt.Fprintln(w, "local: a local stack's logs, with no release, load or Query Insights to judge")
+		w.println("local: a local stack's logs, with no release, load or Query Insights to judge")
 	}
 	if release := report.Release; release != nil {
-		fmt.Fprintf(w, "release commit=%s merge=%s holds_merge=%t", release.Commit, release.Merge, release.HoldsMerge)
+		w.printf("release commit=%s merge=%s holds_merge=%t", release.Commit, release.Merge, release.HoldsMerge)
 		if release.Error != "" {
-			fmt.Fprintf(w, " error=%q", release.Error)
+			w.printf(" error=%q", release.Error)
 		}
-		fmt.Fprintln(w)
+		w.println()
 	}
 	if load := report.Load; load != nil {
-		fmt.Fprintf(w, "load %s: baseline %s to %s %.3f requests per second; first qualifying hour %s; %d hours read\n",
+		w.printf("load %s: baseline %s to %s %.3f requests per second; first qualifying hour %s; %d hours read\n",
 			load.Status, stampOf(load.Baseline.From), stampOf(load.Baseline.To), load.Baseline.PerSecond, longtx.Stamp(load.Chosen), len(load.Hours))
 	}
-	fmt.Fprintf(w, "hour rate %s to %s: %d requests, %.3f per second\n", stampOf(report.HourRate.From), stampOf(report.HourRate.To), report.HourRate.Requests, report.HourRate.PerSecond)
+	w.printf("hour rate %s to %s: %d requests, %.3f per second\n", stampOf(report.HourRate.From), stampOf(report.HourRate.To), report.HourRate.Requests, report.HourRate.PerSecond)
 	for _, process := range report.Processes {
-		fmt.Fprintf(w, "process %s enumerated=%t: %s", process.Source, process.Enumerated, strings.Join(process.Evidence, "; "))
+		w.printf("process %s enumerated=%t: %s", process.Source, process.Enumerated, strings.Join(process.Evidence, "; "))
 		for _, coverage := range process.Coverage {
-			fmt.Fprintf(w, "; observer %s started=%s stopped=%s covered=%d", coverage.Process, longtx.Stamp(coverage.Started), longtx.Stamp(coverage.Stopped), coverage.Covered)
+			w.printf("; observer %s started=%s stopped=%s covered=%d", coverage.Process, longtx.Stamp(coverage.Started), longtx.Stamp(coverage.Stopped), coverage.Covered)
 		}
 		for _, gap := range process.Gaps {
-			fmt.Fprintf(w, "; gap %s to %s: %s", longtx.Stamp(gap.From), longtx.Stamp(gap.To), gap.Reason)
+			w.printf("; gap %s to %s: %s", longtx.Stamp(gap.From), longtx.Stamp(gap.To), gap.Reason)
 		}
-		fmt.Fprintln(w)
+		w.println()
 	}
 	for _, path := range report.ByPath {
-		fmt.Fprintf(w, "path %s %s: %d long transactions, the longest at least %d ms\n", path.Role, path.ID, path.Count, path.LongestAgeMs)
+		w.printf("path %s %s: %d long transactions, the longest at least %d ms\n", path.Role, path.ID, path.Count, path.LongestAgeMs)
 		for _, tx := range path.Transactions {
-			fmt.Fprintf(w, "  long transaction %s %s tx=%s opened=%s age_ms=%d %s frame=%q path=%q\n", tx.Source, tx.Process, tx.Tx, longtx.Stamp(tx.Opened), tx.AgeMs, endText(tx.Transaction), tx.Class.Frame, tx.Path)
+			w.printf("  long transaction %s %s tx=%s opened=%s age_ms=%d %s frame=%q path=%q\n", tx.Source, tx.Process, tx.Tx, longtx.Stamp(tx.Opened), tx.AgeMs, endText(tx.Transaction), tx.Class.Frame, tx.Path)
 		}
 	}
 	for _, record := range report.CoverageFailures {
-		fmt.Fprintf(w, "coverage failure %s %s %s reason=%q from=%s tx=%s %s %s\n", record.Source, record.Process, longtx.Stamp(record.Time), record.Reason, longtx.Stamp(record.From), record.Tx, record.Class.Role, record.Class.ID)
+		w.printf("coverage failure %s %s %s reason=%q from=%s tx=%s %s %s\n", record.Source, record.Process, longtx.Stamp(record.Time), record.Reason, longtx.Stamp(record.From), record.Tx, record.Class.Role, record.Class.ID)
 	}
-	fmt.Fprintf(w, "acknowledgements %d, coverage failure records %d\n", report.Acknowledgements, len(report.CoverageFailures))
+	w.printf("acknowledgements %d, coverage failure records %d\n", report.Acknowledgements, len(report.CoverageFailures))
 	for _, path := range report.Census.Paths {
-		fmt.Fprintf(w, "census path %s: %d long transactions, the longest at least %d ms: %q\n", path.Class, path.Count, path.LongestAgeMs, path.Path)
+		w.printf("census path %s: %d long transactions, the longest at least %d ms: %q\n", path.Class, path.Count, path.LongestAgeMs, path.Path)
 	}
 	if report.Census.InsightsRead {
 		for _, family := range report.Census.Families {
-			fmt.Fprintf(w, "census family %s %s: %d calls, %d over 4 s, %d in a bucket that spans 4 s: %q\n", family.QueryHash, family.Status, family.Calls, family.Over, family.Spanning, family.Query)
+			w.printf("census family %s %s: %d calls, %d over 4 s, %d in a bucket that spans 4 s: %q\n", family.QueryHash, family.Status, family.Calls, family.Over, family.Spanning, family.Query)
 		}
-		fmt.Fprintf(w, "census: %d Query Insights families with calls over 4 s or unresolved\n", len(report.Census.Families))
+		w.printf("census: %d Query Insights families with calls over 4 s or unresolved\n", len(report.Census.Families))
 	}
-	fmt.Fprintf(w, "reader: %s (exit %d, pass %t)\n", strings.Join(report.Reader.Command, " "), report.Reader.Exit, report.Reader.Verdict.Pass)
+	w.printf("reader: %s (exit %d, pass %t)\n", strings.Join(report.Reader.Command, " "), report.Reader.Exit, report.Reader.Verdict.Pass)
 	writeVerdict(w, report.Reader.Verdict)
 	for _, reason := range report.Reasons {
-		fmt.Fprintf(w, "reason: %s\n", reason)
+		w.printf("reason: %s\n", reason)
 	}
 	long := 0
 	for _, path := range report.ByPath {
 		long += path.Count
 	}
-	fmt.Fprintf(w, "cause-paths: %s from %s to %s: %d long transactions, %d coverage failures, %d gaps, %d census paths, %d processes\n",
+	w.printf("cause-paths: %s from %s to %s: %d long transactions, %d coverage failures, %d gaps, %d census paths, %d processes\n",
 		strings.ToUpper(report.Verdict), stampOf(report.From), stampOf(report.To), long, len(report.CoverageFailures), len(report.Gaps), len(report.Census.Paths), len(report.Processes))
 }

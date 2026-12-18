@@ -151,22 +151,6 @@ func (t *statementTracer) lockedAppends(room string, since int) []int {
 	return appends
 }
 
-// statements is how many statements naming room, whose text contains text, were sent since mark,
-// a pipeline's counted one by one.
-func (t *statementTracer) statements(room, text string, since int) int {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	count := 0
-	for _, trip := range t.trips[since:] {
-		for _, statement := range trip.statements {
-			if strings.Contains(statement.sql, text) && statement.names(room) {
-				count++
-			}
-		}
-	}
-	return count
-}
-
 // storedVersionsAfter is every version of artifactID's stored updates past after, in order.
 func storedVersionsAfter(t *testing.T, database *store.Store, artifactID string, after int64) []int64 {
 	t.Helper()

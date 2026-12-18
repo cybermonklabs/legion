@@ -483,11 +483,10 @@ type refusalWalk struct {
 
 // refusedBlob is one stored blob of a document a refusal walks: kind "update" is the doc_updates
 // row of version, "checkpoint" the document's prune checkpoint, "snapshot" its doc_snapshots row
-// of name; size is its length, and kept the blob without the refused suffixes.
+// of name; size is its length.
 type refusedBlob struct {
 	kind, name    string
 	version, size int64
-	kept          []byte
 }
 
 // dropRefusedMarkersStatement drops room $1's markers of the refused clients ($2, each at its

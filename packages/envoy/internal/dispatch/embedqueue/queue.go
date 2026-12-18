@@ -1980,8 +1980,8 @@ const retryClaimStatement = `
 // embedded. Clearing a vector runs the clear trigger, which takes the row's meaning vector owner
 // key, so owned keeps a row holding a vector of a kind meaning_vectors copies only where the
 // statement holds that key too, tried without waiting (store.MeaningVectorOwnerTry). It answers, as
-// heldRows does, the rows still pending at their content_hash that another transaction held or
-// whose key it was refused, which it wrote nothing to.
+// two arrays, the kinds and ids of the rows still pending at their content_hash that another
+// transaction held or whose key it was refused, which it wrote nothing to.
 var deadStatement = `
 	with v as (
 		select * from unnest($1::text[], $2::text[], $3::text[], $4::int[], $5::int[])
@@ -2016,17 +2016,8 @@ var deadStatement = `
 	  and exists (select from embeddings e where e.kind = v.kind and e.id = v.id and e.content_hash = v.content_hash
 	    and e.embedded_hash is distinct from e.content_hash)`
 
-// heldRows ends a statement over v (kind, id, content_hash) that writes only the rows locked takes
-// FOR UPDATE SKIP LOCKED, so it waits for no row another transaction holds (an owner repair of a
-// build before 20261215120225 holds an owner's rows FOR SHARE): it answers, as two arrays, the
-// kinds and ids of v's rows that still hold their content_hash and that another transaction held,
-// which the statement wrote nothing to and leaves for the next pass.
-const heldRows = `select coalesce(array_agg(v.kind order by v.kind, v.id), '{}'), coalesce(array_agg(v.id order by v.kind, v.id), '{}') from v
-	where (v.kind, v.id) not in (select kind, id from locked)
-	  and exists (select from embeddings e where e.kind = v.kind and e.id = v.id and e.content_hash = v.content_hash)`
-
 // logHeldRows writes store.MeaningVectorOwnerBusy's line, with site, for each row a statement found
-// held and left for the next pass (heldRows).
+// held and left for the next pass (deadStatement's answer).
 func logHeldRows(site string, kinds, ids []string) {
 	for index, kind := range kinds {
 		slog.Info(store.MeaningVectorOwnerBusy, "site", site, "owner", meaningOwner(kind, ids[index]))

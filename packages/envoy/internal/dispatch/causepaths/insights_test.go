@@ -3,6 +3,7 @@ package causepaths
 import (
 	"encoding/json"
 	"io"
+	"math"
 	"strconv"
 	"strings"
 	"testing"
@@ -163,5 +164,35 @@ func TestInsightsRefusesCallsItCannotPlaceInTheSpan(t *testing.T) {
 	}
 	if _, err := ReadInsights([]io.Reader{strings.NewReader("[")}, from, to); err == nil {
 		t.Error("a page that is not JSON reads")
+	}
+}
+
+// Each form of bucketOptions bounds every bucket as Cloud Monitoring's Distribution does: the
+// underflow bucket from minus infinity to the first bound, each finite bucket between two
+// consecutive bounds, and the overflow bucket from the last bound on, so every bound of the form
+// bounds two buckets; a bucket past the overflow one is refused.
+func TestEachBucketFormBoundsEveryBucketWithEveryBound(t *testing.T) {
+	t.Parallel()
+	inf := math.Inf(1)
+	for _, row := range []struct {
+		options string
+		bounds  [][2]float64
+	}{
+		{`{"linearBuckets": {"numFiniteBuckets": 2, "width": 10, "offset": 5}}`, [][2]float64{{-inf, 5}, {5, 15}, {15, 25}, {25, inf}}},
+		{`{"exponentialBuckets": {"numFiniteBuckets": 2, "growthFactor": 2, "scale": 3}}`, [][2]float64{{-inf, 3}, {3, 6}, {6, 12}, {12, inf}}},
+		{`{"explicitBuckets": {"bounds": [1, 4, 16]}}`, [][2]float64{{-inf, 1}, {1, 4}, {4, 16}, {16, inf}}},
+	} {
+		var shape bucketShape
+		if err := json.Unmarshal([]byte(row.options), &shape); err != nil {
+			t.Fatal(err)
+		}
+		for i, want := range row.bounds {
+			if lower, upper, err := shape.bounds(i); err != nil || lower != want[0] || upper != want[1] {
+				t.Errorf("%s: bucket %d is [%v, %v), %v; want [%v, %v)", row.options, i, lower, upper, err, want[0], want[1])
+			}
+		}
+		if _, _, err := shape.bounds(len(row.bounds)); err == nil {
+			t.Errorf("%s: bucket %d, past the overflow bucket, has bounds", row.options, len(row.bounds))
+		}
 	}
 }

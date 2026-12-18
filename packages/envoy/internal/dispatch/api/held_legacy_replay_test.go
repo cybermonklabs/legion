@@ -528,9 +528,9 @@ func testEarlierBuildStatusChangePlan(t *testing.T) {
 // testEarlierBuildStatusChangeFinish sends a status change of a root whose child include_children
 // moves too, so its finish leaves a comment on the root under the root's owner lock; the test holds
 // the root's row once the last step has committed, before the finish begins. The finish waits for
-// the row outside its transaction and writes the comment once it is given back. leave makes the
-// client go away while the finish waits, which the finish, on the call's context that outlives its
-// client (statusChangeRun.outliving), outlasts.
+// the row outside its transaction, writes the comment once it is given back, and answers 200.
+// leave makes the client go away while the finish waits, which the finish, on the call's context
+// that outlives its client (statusChangeRun.outliving), outlasts, to the same answer.
 func testEarlierBuildStatusChangeFinish(t *testing.T, leave bool) {
 	handler, database, deps := newTestServer(t, testServerOptions{settle: time.Hour, store: earlierBuildStore(t)})
 	root := createInteractionIssue(t, handler, "LOCK", "A root whose finish waits", "A spec.\n")
@@ -584,9 +584,9 @@ func testEarlierBuildStatusChangeFinish(t *testing.T, leave bool) {
 			return <-answered
 		})
 		samples.RequireOutside(t, lock.Statement)
-		if answer.Code != http.StatusOK {
-			t.Fatalf("the status change once the row was released: status=%d body=%s", answer.Code, answer.Body.String())
-		}
+	}
+	if answer.Code != http.StatusOK {
+		t.Fatalf("the status change once the row was released (its client gone: %t): status=%d body=%s", leave, answer.Code, answer.Body.String())
 	}
 	if comments := countRows(t, database, `select count(*) from comments where issue_key = $1 and body like 'Dispatch changed the issues below%'`, root.Key); comments != 1 {
 		t.Fatalf("the root holds %d comments of the status change's finish, want one", comments)
