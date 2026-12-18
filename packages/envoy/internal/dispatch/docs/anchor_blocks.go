@@ -85,8 +85,8 @@ func (s *Service) backfillAnchorBlocks(ctx context.Context, table string, kind r
 // it is closed before the first of those transactions opens, which is what keeps the command to
 // one pooled connection at a time (poolguard.ErrNestedAcquire).
 //
-// A row holding cleared_block_id is left out: a refresh took that row's block id off because no
-// block of the document held it any longer (refreshAnchors), and this command is for the rows a
+// A row holding cleared_block_id is left out: a refresh took that row's block id off because it
+// could no longer name the row's block (refreshAnchors), and this command is for the rows a
 // release before the block identity existed left with no block at all. The stored orphaned flag
 // filters nothing, since a legacy row can say orphaned while its own mark is live again, and the
 // mark lookup below is what decides.

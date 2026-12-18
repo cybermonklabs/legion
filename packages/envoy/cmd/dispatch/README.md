@@ -2687,10 +2687,12 @@ Every change this build writes still notifies `dispatch_doc_changed`, which the 
 
 **Each process holds its own database connections.**
 The [operating limits](https://cybermonklabs.github.io/legion/dispatch/reference/limits/) give the pool sizes and maximum connections per process.
+
 Before scaling or rolling, size `max_connections` for every process that can hold connections at the same time.
 Include surge pods, terminating pods, PostgreSQL's reserved slots and other database clients.
 The [deployment component](../../infra/README.md#gcpdispatch) defines the rollout and shutdown controls.
 Increase database capacity before starting processes whose combined connection demand would exceed it.
+
 Those sizes are every deployment's.
 Only a test process given `DISPATCH_TEST_POOL_BUDGET`, which a real deployment's start refuses, runs smaller ones: it opens no more connections than that budget, each pool scaled toward the smallest size that still serves its callers (`store.ScaledPoolSizes`), so that the processes a test suite starts fit a test server smaller than production's sizes need (`cmd/dispatch/connection_ceiling_test.go`).
 
@@ -8127,7 +8129,10 @@ The reasons, which `asof.AbsentFields` gives for each member:
   So where the anchor of the item's newest event at the cut names no block, the record next after the cut decides: the item's first state event after the cut, or its row where no such event follows (`asof.CommentAnchorBlocksNotGivenStatement`, `asof.AskAnchorBlocksNotGivenStatement`).
   Where that record names a block, the anchor's `block_id` is left out at the cut, and so is the `anchor_block` that the read of one comment or one ask gives, which depends on it.
   Where it names none, the answer keeps the unpinned anchor from the event at the cut.
-  A `block_id` that the newest event at the cut names is given as that event holds it, and no answer at a cut reads the id from the row.
+  An anchor refresh, an upload's among them, also takes a block id off an anchor, and records the id it took as `cleared_block_id` on its `comment.anchor_refreshed` or `ask.anchor_refreshed` event and under the same key on the row's anchor, and the backfill passes by a row whose anchor holds that key.
+  So where a clear is recorded at or before the cut and no state event names a block between that clear and the cut, the anchor named no block at the cut: the answer keeps the unpinned anchor from the event at the cut, whatever the record after the cut names.
+  Where the item's first state event after the cut is the refresh that cleared the block id, the anchor named the cleared block just before that event, so that record names a block, its `cleared_block_id`, and the `block_id` is left out.
+  A `block_id` that the newest event at the cut names is given as that event holds it, also where a refresh after the cut cleared it, and no answer at a cut reads the id from the row.
   An event log's events keep the anchor that each event wrote, which is each event's own record.
 
 - The boot fill of review hashes (`docs.FillReviewContentHashes`) writes `content_sha256`, and `content_sha256_source` as `backfill`, into a review written before reviews held the hash of the bytes they approve, with no event.

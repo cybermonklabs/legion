@@ -124,8 +124,10 @@ var CommentAnchorsOrphanedNotGivenStatement = `select c.id::text from public.com
 //   - where it names none, the anchor named none at the cut either, so the answer keeps the
 //     unpinned anchor from s, though the backfill may have written the row after n.
 //
-// An anchor refresh also takes a block id off a row whose block the document no longer holds, and
-// records the id it took on its own event (docs' refreshAnchors, cleared_block_id). That makes s
+// An anchor refresh also takes a block id off a row whose block it can no longer name - one no
+// block of the document holds, one its found mark's block does not carry first, one a write or an
+// upload left no standing block for - and records the id it took on its own event (docs'
+// refreshAnchors, cleared_block_id). That makes s
 // name no block for an orphan whose block is gone, so a later event naming a block again - the
 // refresh that found its mark - would read as the backfill's undated write. Where a clear is
 // recorded (c), the answer keeps s as it is: the backfill takes no row that holds the key, so no

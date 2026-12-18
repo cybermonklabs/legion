@@ -13,8 +13,8 @@ import (
 
 // fillLoop is what one boot fill names of its own for the loop that makes its pass, a pass the
 // boot starts in the background (cmd/dispatch/startup_store_loops.go) and that is over for good once the fill's
-// record reads done. runEmbeddingProjectKeyFillOn, runSearchItemsFillOn and
-// runMeaningVectorsFillOn each build one and hand it to runLeasedFill with its lease;
+// record reads done. runEmbeddingProjectKeyFillOn, runSearchItemsFillOn, runMeaningVectorsFillOn
+// and RunAnchorArtifactSpellingFill each build one and hand it to runLeasedFill with its lease;
 // runUnleasedFill builds its own from a store.CursorFill and takes no lease.
 type fillLoop struct {
 	// fill makes the pass and answers how much of it its own batches did, the count the loop's
@@ -42,8 +42,8 @@ type fillLoop struct {
 
 // runLeasedFill makes fill's pass under lease, and keeps trying for that lease until the pass
 // reads done, whichever process finishes it, the progress row is gone, or ctx ends. Its wait
-// between two tries runs on c. The embeddings project_key, search items and meaning
-// vector fills make their passes through it.
+// between two tries runs on c. The embeddings project_key, search items, meaning vector and
+// anchor artifact spelling fills make their passes through it.
 //
 // Why it tries again rather than making one attempt. duty.Exclusive makes exactly one: a
 // process that finds the lease held logs duty's own "leased pass skipped" line and is done with
@@ -141,13 +141,15 @@ func (fill fillLoop) waitThenDone(ctx context.Context, c clock.Clock) bool {
 // writes the line that says so (fill.goneLine, with the error and the fill's progress table as
 // progress_table) instead of the failure's own line. Both loops call it on a failed pass, and
 // waitThenDone calls it on a failed completion read; the loop stops when it answers true.
-// What each absence means is the store's to say, in one sentinel, rather than in a SQLSTATE this
-// package would have to match for itself. The store wraps an error in the sentinel only on the
-// statements it passes through its own progressRowGone, and there it wraps the progress row gone
-// (no row), any table gone (undefined_table) and any function gone (undefined_function), whichever
-// object the error names. Which statements those are, and which absences a fill instead logs and
-// tries again after, each sentinel's comment says (store.ErrSearchItemsFillGone,
-// store.ErrMeaningVectorsFillProgressGone).
+// What each absence means is the store's to say, or docs' for the anchor artifact spelling fill,
+// in one sentinel, rather than in a SQLSTATE this package would have to match for itself. The
+// store wraps an error in the sentinel only on the statements it passes through its own
+// progressRowGone, and there it wraps the progress row gone (no row), any table gone
+// (undefined_table) and any function gone (undefined_function), whichever object the error names;
+// docs wraps the anchor artifact spelling fill's record row gone and its table gone. Which
+// statements those are, and which absences a fill instead logs and tries again after, each
+// sentinel's comment says (store.ErrSearchItemsFillGone, store.ErrMeaningVectorsFillProgressGone,
+// docs.ErrAnchorArtifactSpellingFillGone).
 //
 // It is a reason to stop rather than to try again. Nothing in this release deletes these
 // records, or the tables and functions their fills use: migrations create each table and insert
@@ -155,7 +157,8 @@ func (fill fillLoop) waitThenDone(ctx context.Context, c clock.Clock) bool {
 // embeddings_project_key_backfill (20261109120100), search_items_fill (20261201082431),
 // meaning_vectors_fill (20261212052520), priority_members_fill (20261203101734),
 // issue_resolved_fill (20261205103102), priority_members_fields_fill (20261206010102),
-// priority_members_order_fill (20261206095644). No statement outside the tests removes
+// priority_members_order_fill (20261206095644), anchor_artifact_spelling_fill (20261218172019).
+// No statement outside the tests removes
 // them. So a database without one is one somebody repaired by hand, one restored from a dump taken
 // before that migration, or one somebody is in the middle of moving; it is not a binary newer than
 // its database, since the boot migrates before it serves (cmd/dispatch/startup_database.go). Waiting does not
@@ -169,8 +172,10 @@ func (fill fillLoop) waitThenDone(ctx context.Context, c clock.Clock) bool {
 // (priorityMembersFilled), or by the fields from issues (priorityMembersFieldsFilled), a page of one
 // priority's issues by the listing's text (priorityMembersOrderFilled), and the
 // listings that read issue_resolved by the walk (issueResolvedFilled), as each does whenever a read
-// of its fill's record fails (fillRecordRead.done); and a search of the present reads
-// search_items only once it reads the search items fill's record done (searchItemsReady).
+// of its fill's record fails (fillRecordRead.done); a search of the present reads
+// search_items only once it reads the search items fill's record done (searchItemsReady); and
+// every reader of a document's anchors passes by a row whose anchor spells its document in a
+// legacy form, as it does until the anchor artifact spelling fill rewrites that row.
 func (fill fillLoop) progressRowGone(err error) bool {
 	if !errors.Is(err, fill.gone) {
 		return false

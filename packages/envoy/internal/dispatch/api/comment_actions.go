@@ -543,15 +543,15 @@ func recordOrphanedCommentAnchor(ledger *docs.Ledger, comment *model.Comment) er
 // orphaned (asof.CommentAnchorsOrphanedNotGivenStatement). The route publishes the event after
 // its commit.
 //
-// orphanedBefore is the flag the route read on the row before it recorded the orphaning, which
-// the event carries as a refresh carries the flag it read: this write is the one that sets it,
-// so a read at a cut before the event answers with that flag.
-func (s *server) queueOrphanedAnchorEvent(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, comment model.Comment, actor model.Actor, orphanedBefore bool) (*model.Event, error) {
+// The event carries orphaned_before as false, as a refresh's event carries the flag it read on
+// the row: the route queues it only for an anchor that was not orphaned, and this write is the one
+// that sets the flag, so a read at a cut before the event answers that the anchor was not orphaned.
+func (s *server) queueOrphanedAnchorEvent(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, comment model.Comment, actor model.Actor) (*model.Event, error) {
 	build, err := s.commentAnchorRefreshEvent(ctx, tx, comment, actor, true)
 	if err != nil {
 		return nil, err
 	}
-	event, err := build(docs.AnchorRefresh{Anchor: *comment.Anchor, OrphanedBefore: orphanedBefore})
+	event, err := build(docs.AnchorRefresh{Anchor: *comment.Anchor, OrphanedBefore: false})
 	if err != nil {
 		return nil, err
 	}
@@ -708,8 +708,7 @@ func (s *server) commentActionAs(w http.ResponseWriter, r *http.Request, actor m
 					return
 				}
 				// An anchor already orphaned changes nothing, and appends no event, as a refresh
-				// that changes nothing appends none. The flag the route read is what the event
-				// carries as the one the write found (orphaned_before).
+				// that changes nothing appends none.
 				orphanedBefore := comment.Anchor.Orphaned
 				if err := recordOrphanedCommentAnchor(ledger, &comment); err != nil {
 					s.writeHandlerError(w, r, err)
@@ -717,7 +716,7 @@ func (s *server) commentActionAs(w http.ResponseWriter, r *http.Request, actor m
 				}
 				var orphaned *model.Event
 				if !orphanedBefore {
-					if orphaned, err = s.queueOrphanedAnchorEvent(r.Context(), tx, ledger, comment, actor, orphanedBefore); err != nil {
+					if orphaned, err = s.queueOrphanedAnchorEvent(r.Context(), tx, ledger, comment, actor); err != nil {
 						s.writeHandlerError(w, r, err)
 						return
 					}
