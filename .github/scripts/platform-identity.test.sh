@@ -2,12 +2,15 @@
 # Tests for platform-identity.sh, over this machine's Debian package database: it prints one line
 # LEGION_PLATFORM=<64 hex digits>, the same on a second run; with --manifest the digest is the
 # sha256 of the files.txt it writes, which holds no file of /etc, packages.txt names libc6 with its
-# files, and programs.txt resolves bash; a program the search path finds that no package owns is
-# hashed by its own bytes, so a changed byte of it changes the digest (the control); a package
-# this machine does not have is a line of its own, not the end of the script, which is what the
-# browser image's legs need; a dpkg database it cannot read gives no digest, exit 1 and dpkg's own
-# words, whether the status file cannot be read, an installed package's files list is lost, or a
-# query of the gcc closure fails; and an unknown argument is a usage error.
+# files, and programs.txt resolves bash and names libpq.so.5, the library python3 loads through
+# ctypes, resolved or absent; a program the search path finds that no package owns is hashed by
+# its own bytes, so a changed byte of it changes the digest (the control); a search directory of
+# gcc's that no package owns is a line whether it is missing or empty, and a header placed there,
+# and a changed byte of it, change the digest; a package this machine does not have is a line of
+# its own, not the end of the script, which is what the browser image's legs need; a dpkg database
+# it cannot read gives no digest, exit 1 and dpkg's own words, whether the status file cannot be
+# read, an installed package's files list is lost, or a query of the gcc closure fails; and an
+# unknown argument is a usage error.
 set -euo pipefail
 here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=.github/scripts/test-lib.sh
@@ -23,6 +26,7 @@ check "the same on a second run, without a manifest" "$(is "$(identity)" "$first
 check "the digest is the sha256 of files.txt" "$(is "LEGION_PLATFORM=$(sha256sum < "$work/m/files.txt" | cut -c1-64)" "$first")"
 check "packages.txt names libc6 with its files" "$(contains "$(cat "$work/m/packages.txt")" '^libc6\(:[a-z0-9]*\)\? [^ ]* [1-9][0-9]* [0-9a-f]\{64\}$')"
 check "programs.txt resolves bash" "$(contains "$(cat "$work/m/programs.txt")" '^bash /')"
+check "programs.txt names libpq.so.5, resolved or absent" "$(contains "$(cat "$work/m/programs.txt")" '^\(libpq\.so\.5 /\|absent libpq\.so\.5$\)')"
 check "no file of /etc is hashed" "$(is "$(grep -c '  /etc/' "$work/m/files.txt" || true)" 0)"
 
 echo "case: a program no package owns is keyed by its bytes (the control)"
@@ -36,6 +40,40 @@ check "and is hashed by its path" "$(contains "$(cat "$work/planted/files.txt")"
 printf '#!/bin/sh\necho two\n' > "$work/bin/jq"
 after=$(LEGION_PLATFORM_PATH=$path identity)
 check "a changed byte of it changes the digest again" "$(is "$([ "$after" != "$before" ] && echo changed)" changed)"
+
+echo "case: a header in a search directory of gcc's that no package owns changes the digest"
+# A gcc first on the search path that answers -E -v as gcc does, with one more directory searched
+# ahead of /usr/include, $work/include: listed when it exists, and `ignoring nonexistent directory`
+# when it does not. Every run below uses this gcc, so only that directory tells their digests apart.
+mkdir -p "$work/gccbin"
+cat > "$work/gccbin/gcc" << PLANTED
+#!/bin/sh
+if [ -d "$work/include" ]; then
+  listed=" $work/include"
+else
+  echo 'ignoring nonexistent directory "$work/include"' >&2
+  listed=
+fi
+echo '#include <...> search starts here:' >&2
+if [ -n "\$listed" ]; then echo "\$listed" >&2; fi
+echo ' /usr/include' >&2
+echo 'End of search list.' >&2
+PLANTED
+chmod +x "$work/gccbin/gcc"
+gccpath="$work/gccbin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+missing=$(LEGION_PLATFORM_PATH=$gccpath identity --manifest "$work/gcc-missing")
+check "a missing search directory is a line of files.txt" "$(contains "$(cat "$work/gcc-missing/files.txt")" "^missing-dir  $work/include\$")"
+mkdir "$work/include"
+empty=$(LEGION_PLATFORM_PATH=$gccpath identity --manifest "$work/gcc-empty")
+check "an empty one is another line" "$(contains "$(cat "$work/gcc-empty/files.txt")" "^search-dir  $work/include\$")"
+check "and another digest" "$(is "$([ "$empty" != "$missing" ] && echo changed)" changed)"
+printf '#define LEGION_PLANTED 1\n' > "$work/include/stdio.h"
+planted=$(LEGION_PLATFORM_PATH=$gccpath identity --manifest "$work/gcc-planted")
+check "a header placed there changes the digest" "$(is "$([ "$planted" != "$empty" ] && echo changed)" changed)"
+check "and is hashed by its path" "$(contains "$(cat "$work/gcc-planted/files.txt")" "^[0-9a-f]\{64\}  $work/include/stdio.h\$")"
+printf '#define LEGION_PLANTED 2\n' > "$work/include/stdio.h"
+changed=$(LEGION_PLATFORM_PATH=$gccpath identity)
+check "a changed byte of it changes the digest again" "$(is "$([ "$changed" != "$planted" ] && echo changed)" changed)"
 
 echo "case: a package this machine does not have is a line of its own"
 # The browser image holds fewer packages than a host runner: before this case the script ended

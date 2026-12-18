@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
+load("//bazel/go:defs.bzl", "anchored", "go_binary", "go_library", "go_test", "go_test_part")
 load("//bazel/go:export_data.bzl", "go_export_data")
 load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 
@@ -619,4 +619,49 @@ go_export_data(
         "//packages/daemon/internal/intake",
         "//packages/daemon/internal/workflow",
     ],
+)
+
+# The ids of this package's contract entries, one file each, contract_<id>_<slug>.go (contracts.go),
+# in id order: the order a build with no stamp gives its entries (api.NumberedEntries), which
+# cmd/legion's releaseStamp writes as a stamp. Only this package's BUILD file can glob them, so the
+# two `legion` builds below, whose stamps hold them, are declared here.
+_ENTRY_FILES = glob(
+    ["contract_*.go"],
+    exclude = ["contract_*_test.go"],
+)
+
+_ENTRY_IDS = sorted([name.split("_")[1] for name in _ENTRY_FILES])
+
+# The `legion` cmd/legion's tests read as a release (main_test.go releaseBuild): cmd/legion linked
+# as release-build-legion.sh links a release, with its commit (releaseCommit), its version
+# (releaseVersion) and the contract-order stamp of its own entries (releaseStamp), and no plugin
+# pair. Built once by Bazel rather than at each run of those tests, whose go build compiled
+# legion's closure from the test's own empty Go build cache. TestVersionPrintsTheReleaseTheLinkerSets
+# reads its commit and version, and TestVersionContractsPrintsTheBuildsEntriesAndItsOrder its stamp,
+# so a value here that drifts from main_test.go's constants or from the entries fails them.
+# keep
+go_binary(
+    name = "legion_release",
+    testonly = True,
+    embed = ["//packages/daemon/cmd/legion:legion_lib"],
+    visibility = ["//packages/daemon/cmd/legion:__pkg__"],
+    x_defs = {
+        "github.com/sjawhar/legion/daemon/internal/api.contractOrder": "v1:" + ",".join(_ENTRY_IDS),
+        "main.release": "v9.9.9",
+        "main.revision": "0123456789abcdef0123456789abcdef01234567",
+    },
+)
+
+# The same `legion` linked with a stamp that names an entry it does not register, 20990101000000
+# after its own, which TestVersionContractsPrintsTheBuildsEntriesAndItsOrder reads refused before it
+# runs a command.
+# keep
+go_binary(
+    name = "legion_stray_stamp",
+    testonly = True,
+    embed = ["//packages/daemon/cmd/legion:legion_lib"],
+    visibility = ["//packages/daemon/cmd/legion:__pkg__"],
+    x_defs = {
+        "github.com/sjawhar/legion/daemon/internal/api.contractOrder": "v1:" + ",".join(_ENTRY_IDS + ["20990101000000"]),
+    },
 )

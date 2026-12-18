@@ -33,6 +33,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/registry"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 	"github.com/sjawhar/legion/daemon/internal/runtime/workerbin"
+	"github.com/sjawhar/legion/daemon/internal/testbin"
 	"github.com/sjawhar/legion/daemon/internal/testnkeys"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -888,8 +889,13 @@ func releaseStamp() string {
 // stamp of its own entries (releaseStamp), but no plugin pair, of which `legion version` would
 // print a line. TestVersionPrintsTheReleaseTheLinkerSets reads its version and
 // TestVersionContractsPrintsTheBuildsEntriesAndItsOrder its contract, so one link of the package
-// serves both, each of which ran a link of its own: each is about 17 s of CPU (legionBuildProcs).
+// serves both. Under Bazel it is the build the target names in LEGION_TEST_BUILD_LEGION_RELEASE
+// (testbin.Built, //packages/daemon/internal/api:legion_release, whose x_defs link the same three
+// values), so the test runs no go build; under go test this binary links it.
 var releaseBuild = sync.OnceValues(func() (string, error) {
+	if built, named, err := testbin.Built("LEGION_TEST_BUILD_LEGION_RELEASE"); err != nil || named {
+		return built, err
+	}
 	binary := filepath.Join(legionBuildDir, "legion-release")
 	dir, err := testcheckout.Find()
 	if err != nil {
@@ -989,9 +995,17 @@ func TestVersionContractsPrintsTheBuildsEntriesAndItsOrder(t *testing.T) {
 	stamp := releaseStamp()
 	const stray = "20990101000000"
 	strayStamp := "v1:" + strings.Join(append(slices.Clone(ids), stray), ",")
-	refused := filepath.Join(t.TempDir(), "legion")
-	if err := goBuildLegion(testcheckout.Dir(t), refused, "-X github.com/sjawhar/legion/daemon/internal/api.contractOrder="+strayStamp); err != nil {
-		t.Fatalf("go build stamped %q: %v", strayStamp, err)
+	// Under Bazel the build the target names (//packages/daemon/internal/api:legion_stray_stamp, the
+	// same stamp in its x_defs); under go test this binary links it.
+	refused, named, err := testbin.Built("LEGION_TEST_BUILD_LEGION_STRAY_STAMP")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !named {
+		refused = filepath.Join(t.TempDir(), "legion")
+		if err := goBuildLegion(testcheckout.Dir(t), refused, "-X github.com/sjawhar/legion/daemon/internal/api.contractOrder="+strayStamp); err != nil {
+			t.Fatalf("go build stamped %q: %v", strayStamp, err)
+		}
 	}
 	stamped, err := releaseBuild()
 	if err != nil {
