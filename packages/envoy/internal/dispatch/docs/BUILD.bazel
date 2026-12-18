@@ -661,8 +661,9 @@ go_test_part(
         anchored(WALKS),
     ],
     race = "on",
+    # PLANT (scratch control for INFRA-6469, never merged): no merge-group-placement, so the
+    # pull_request route runs this group, which holds TestShutdownThatCutsASettlementShortLeavesItToTheNextLoad.
     tags = [
-        "merge-group-placement",
         "resources:memory:3700",
     ],
 )
