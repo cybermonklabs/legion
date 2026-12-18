@@ -9,7 +9,6 @@ import (
 	"math/rand/v2"
 	"slices"
 	"strings"
-	"sync/atomic"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -79,20 +78,16 @@ const coverageRecountTimeout = 80 * time.Second
 
 var (
 	// coverageFillTimeout bounds the whole fill (CountsDeps.fill); a fill that reaches it fails. It
-	// is a var for one writer, ShortenCoverageFillTimeoutForTest, which cmd/dispatch calls under a
-	// test's hook in a server process of its own, before the counts loop starts. No test of this
-	// package writes it.
+	// is a var for one writer, ShortenCoverageFillTimeoutForTest (testhooks build), which
+	// cmd/dispatch calls under a test's hook in a server process of its own, before the counts loop
+	// starts. No test of this package writes it.
 	coverageFillTimeout = 160 * time.Second
 	// coverageFirstBackoff is the first bound of the wait after a failed fill or recount, the
 	// backoff's base (CountsDeps.backoff), CoverageFirstBackoff unless a test shortened it. It is a
-	// var for one writer, ShortenCoverageBackoffForTest, which cmd/dispatch calls under a test's
-	// hook in a server process of its own, before the counts loop starts. No test of this package
-	// writes it.
+	// var for one writer, ShortenCoverageBackoffForTest (testhooks build), which cmd/dispatch calls
+	// under a test's hook in a server process of its own, before the counts loop starts. No test of
+	// this package writes it.
 	coverageFirstBackoff = CoverageFirstBackoff
-	// coverageFillFailures is how many fills from now on fail before their first statement
-	// (errFillMadeToFail): 0 but under cmd/dispatch's DISPATCH_TEST_COVERAGE_FILL_FAILURES
-	// (FailCoverageFillsForTest), which a test of a failed fill sets.
-	coverageFillFailures atomic.Int64
 )
 
 // recountSchedule is the recount's interval and jitter for T, the recount's deadline: the
@@ -237,9 +232,6 @@ const countsFilled = `select exists (select 1 from search_coverage_filled where 
 // errFillTimedOut is what a fill that reached its bound (coverageFillTimeout, or
 // CountsDeps.fillBound) answers, wrapped around the error of the statement the bound ended.
 var errFillTimedOut = errors.New("the search coverage counts fill ran past its timeout")
-
-// errFillMadeToFail is what a fill answers while coverageFillFailures is above 0.
-var errFillMadeToFail = errors.New("the search coverage counts fill was made to fail (DISPATCH_TEST_COVERAGE_FILL_FAILURES)")
 
 // countsTransaction runs fn in a transaction of its own whose statements each run under the time
 // left on c until deadline, the deadline of ctx that every caller sets on c (the recount's, the
@@ -420,8 +412,8 @@ func (d CountsDeps) fill(ctx context.Context) error {
 	fillCtx, cancel := c.WithDeadline(ctx, deadline)
 	defer cancel()
 	d.log().Info("dispatch embedqueue: coverage counts fill started", "timeout", bound)
-	if coverageFillFailures.Load() > 0 && coverageFillFailures.Add(-1) >= 0 {
-		return errFillMadeToFail
+	if err := fillMadeToFail(); err != nil {
+		return err
 	}
 	if err := recountGroups(fillCtx, c, deadline, d.Store, true); err != nil {
 		var pgErr *pgconn.PgError

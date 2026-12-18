@@ -140,12 +140,6 @@ var envoySupportList = []supportListEntry{
 		entry:  "internal/testnats/cmd/refillrig",
 		reason: "Seeds and recreates KV buckets on a fixture NATS server for the refill e2e rig.",
 	},
-	{
-		kind:   entryKeptImport,
-		entry:  "internal/dispatch/docs/testhooks.go",
-		target: "internal/dispatch/pmdoc/pmdoctest/crafted",
-		reason: "That file stays in the untagged build until the test-hook split, cybermonklabs/legion#6852, puts it behind the testhooks build tag.",
-	},
 }
 
 // envoyRequiredTestSupport lists the packages that rule 6 requires to be classified as test

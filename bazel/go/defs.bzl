@@ -72,7 +72,8 @@ of its own (the wrapper's args name the inner, which that reader reads).
   every process of the run: the inner ignores it (rules_go does when TEST_TIMEOUT is set) while
   the processes the test started stop, and an inner still running prints Go's goroutine dump at
   its alarm. KILL ends the run 30 s after the TERM.
-- tagged (go_test) or go_tagged_test's tag: the inner is compiled with gotags = [tag], and the
+- tagged (go_test) or go_tagged_test's tag: the inner is compiled with gotags = [tag] (and testhooks
+  in the envoy module, _module_gotags), and the
   public test runs only the tag's tests: //tools/bazelci/cmd/tagged-tests names them from the
   package's test files when the test runs, so nothing writes them into a BUILD file.
 - check: an executable the public test runs once the inner has passed, over the inner's output.
@@ -278,6 +279,30 @@ _PUBLIC_ATTRS = ["env", "env_inherit", "size", "timeout", "shard_count", "flaky"
 _SHARED_ATTRS = ["env", "visibility"]
 _TAGGED_TESTS = "//tools/bazelci/cmd/tagged-tests"
 
+# The build tag of each .bazelrc configuration of one (`build:<tag> --@rules_go//go/config:tags=<tag>`),
+# each matched by the config_setting //bazel/go:tags_<tag>.
+CONFIGURED_TAGS = ["basebuild", "e2e", "memory", "multiprocess", "natslive", "pulumilive", "serverchange", "smoke", "twobuild"]
+
+def _module_gotags(gotags):
+    """The gotags of a Go test declared in this package: gotags, with testhooks added in the envoy
+    module, packages/envoy and every package under it but packages/envoy/infra (a module of its own,
+    whose tests test Envoy's production build). The envoy module's test hooks build only under
+    testhooks, so each test of the module compiles with it, while the production build of each
+    binary passes no tag. rules_go builds a target that sets gotags with those tags in place of the
+    configured ones, so a test with no tags of its own takes testhooks beside the tag of the
+    configuration it is built in (--config=e2e and the others of .bazelrc), through a select() on
+    //bazel/go:tags_<tag>; a target that sets its own tags keeps only those, as before."""
+    package = native.package_name()
+    envoy = package == "packages/envoy" or package.startswith("packages/envoy/")
+    infra = package == "packages/envoy/infra" or package.startswith("packages/envoy/infra/")
+    if type(gotags) == "select" or not envoy or infra or "testhooks" in gotags:
+        return gotags
+    if gotags:
+        return gotags + ["testhooks"]
+    configured = {"//bazel/go:tags_" + tag: [tag, "testhooks"] for tag in CONFIGURED_TAGS}
+    configured["//conditions:default"] = ["testhooks"]
+    return select(configured)
+
 def _go_test_or_wrapper(name, data, tags, deadline, check, tagged, tools, cacheable, attrs, services = [], job_services = [], images = [], inherited = [], keep_inner_args = True):
     """Declare one public test; its inner Go test is never independently selected."""
     docker_images_check("go_test " + _label(name), tags, images, services)
@@ -305,6 +330,12 @@ def _go_test_or_wrapper(name, data, tags, deadline, check, tagged, tools, cachea
         )
     attrs["env"] = env
     attrs["env_inherit"] = env_inherit
+    gotags = attrs.get("gotags", [])
+    if tagged:
+        gotags = [tagged] + [tag for tag in gotags if tag != tagged]
+    gotags = _module_gotags(gotags)
+    if type(gotags) == "select" or gotags:
+        attrs["gotags"] = gotags
     if deadline == None and check == None and tagged == None and not tools and not services and not images:
         if not keep_inner_args:
             fail("%s: shared_inner keeps the args off a wrapper's inner, and this go_test has no wrapper: give it a deadline" % name)
@@ -319,8 +350,6 @@ def _go_test_or_wrapper(name, data, tags, deadline, check, tagged, tools, cachea
             if attr not in _SHARED_ATTRS:
                 attrs.pop(attr)
     public["env"] = dict(public.get("env") or {}, GO_TEST_RUN_FROM_BAZEL = "1")
-    if tagged:
-        attrs["gotags"] = [tagged] + [tag for tag in attrs.get("gotags", []) if tag != tagged]
     inner = name + "_inner"
     _go_test(name = inner, data = data, tags = ["ci-inner", "manual"], **(attrs if keep_inner_args else {key: value for key, value in attrs.items() if key != "args"}))
 
@@ -593,8 +622,9 @@ def _shared_part(name, of, public, build, args, data, deadline, cacheable, servi
 
 def go_tagged_test(name, of, tag, deadline = None, check = None, tools = [], cacheable = False, services = None, job_services = None, images = None, **attrs):
     """The tests of the build tag `tag` of the package of the go_test `of`, written before it in
-    this package: a wrapper whose inner is `of` compiled with gotags = [tag], and whose public test
-    runs only the tests in the package's files constrained by `//go:build <tag>` alone, which
+    this package: a wrapper whose inner is `of` compiled with gotags = [tag] (and testhooks in the
+    envoy module, _module_gotags), and whose public test runs only the tests in the package's files
+    constrained by `//go:build <tag>` alone or by `<tag> && testhooks`, which
     //tools/bazelci/cmd/tagged-tests names when the test runs (it refuses a constraint that names
     the tag in another shape, and a package with no such test). For a package each of whose test
     files carries the tag, give go_test `tagged` instead, which keeps the plain label.
@@ -639,7 +669,8 @@ def go_tagged_inner(name, of, tag):
     """Only the inner test of a tagged wrapper, for a wrapper macro of its own: the go_test name
     (`<its public test>_inner`), `of`'s sources, dependencies, embedded library, data, x_defs,
     gc_goopts and target_compatible_with (its inner's, for a wrapper) compiled with
-    gotags = [tag], tagged ci-inner and manual. The public test holds it in its data and carries
+    gotags = [tag] (and testhooks in the envoy module, _module_gotags), tagged ci-inner and manual.
+    The public test holds it in its data and carries
     every attribute of the run (bazel/test-inventory.sh names one left on the inner alone)."""
     _, build = _of(name, of)
     _go_test(
@@ -651,7 +682,7 @@ def go_tagged_inner(name, of, tag):
         data = build["data"],
         x_defs = build.get("x_defs", {}),
         gc_goopts = build.get("gc_goopts", []),
-        gotags = [tag],
+        gotags = _module_gotags([tag]),
         target_compatible_with = build.get("target_compatible_with", []),
         tags = ["ci-inner", "manual"],
     )

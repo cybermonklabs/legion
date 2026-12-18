@@ -17,6 +17,7 @@ go_library(
 go_test(
     name = "dashboard_test",
     srcs = [
+        "dashboard_hooks_test.go",
         "dashboard_test.go",
         "log_restore_test.go",
         "two_builds_test.go",

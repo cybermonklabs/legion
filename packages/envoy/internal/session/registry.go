@@ -485,10 +485,19 @@ type SessionRegistry struct {
 	ownDeletes map[string]int
 
 	// leaderSeam is a test-only, per-session override of the leader read StoredByWriter makes
-	// (bus.KeyValue.NewestFromLeader). Its zero value, the production value, overrides nothing, so
-	// every StoredByWriter reads the bucket's stream leader; a cmd/listener handler test installs
-	// overrides through SetStoredByWriterSeamForTest (testhooks.go).
+	// (bus.KeyValue.NewestFromLeader). Its zero value overrides nothing, so every StoredByWriter
+	// reads the bucket's stream leader; a cmd/listener handler test installs overrides through
+	// SetStoredByWriterSeamForTest (testhooks.go). The production build's storedByWriterSeam is
+	// empty and its lookup finds nothing (nohooks.go).
 	leaderSeam storedByWriterSeam
+}
+
+// storedByWriterResult is one session id's seamed answer: the (entry, written, error) triple
+// StoredByWriter returns for that id without reading the bucket.
+type storedByWriterResult struct {
+	entry   SessionEntry
+	written bool
+	err     error
 }
 
 // OnChange registers changed to be called with a session's id after each change to the session's

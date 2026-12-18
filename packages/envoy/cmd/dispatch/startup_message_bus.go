@@ -60,13 +60,14 @@ func (state *startupState) connectMessageBus() (closeStream, closeNATS func()) {
 	// The live agent conversation relay takes a connection of its own: a viewer's core
 	// subscription must not be lost to the publisher client replacing a shared one, and this
 	// connection never touches JetStream. With test hooks and no NATS it is an in-process
-	// source the e2e harness publishes into instead.
+	// source the e2e harness publishes into instead (testHookAgentStream, which the production
+	// build answers nil).
 	var agentStream agentstream.Source
 	if natsClient == nil {
 		if boot.TestHooksEnabled {
-			agentStream = agentstream.NewMemory()
-			slog.Info("dispatch: agent conversation relay served from the test hook")
-		} else {
+			agentStream = testHookAgentStream()
+		}
+		if agentStream == nil {
 			slog.Info("dispatch: agent conversation relay off: it needs NATS")
 		}
 	} else {

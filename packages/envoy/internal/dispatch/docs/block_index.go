@@ -1428,6 +1428,11 @@ func (s *Service) indexStoredVersion(ctx context.Context, tx pgx.Tx, owner artif
 	return published, nil
 }
 
+// versionPublicationForTest is the context key of the test control
+// StampLateReferencesWithVersionEventForTest, which builds only under testhooks: outside that
+// build no context holds it.
+type versionPublicationForTest struct{}
+
 // latePublicationSequence is the position a late pass gives the mentions it publishes:
 // graphstore.LatestEvent, the id of the references.published event it appends, or under the
 // test control StampLateReferencesWithVersionEventForTest the indexed version's own event.

@@ -217,7 +217,9 @@ func countedCommand(t *testing.T, what string, env []string, dir, binary string,
 }
 
 // buildCounted instruments every non-standard dependency in count mode. The command-line
-// -race=false overrides GOFLAGS, including when cgo is disabled.
+// -race=false overrides GOFLAGS, including when cgo is disabled. It selects the build tags this
+// test binary was built with (testcheckout.Tags), so the counted binary compiles the same files as
+// the plain one TestTheCountedBuildReadsEveryTextAsThePlainBuild compares it with.
 func buildCounted(t *testing.T) error {
 	t.Helper()
 	// go runs in the checkout's copy of this package: under Bazel the test's working directory is
@@ -226,7 +228,7 @@ func buildCounted(t *testing.T) error {
 	if err != nil {
 		return err
 	}
-	listed, err := countedCommand(t, "list the packages to count", nil, checkout, "go", "list", "-race=false", "-deps",
+	listed, err := countedCommand(t, "list the packages to count", nil, checkout, "go", "list", "-tags", testcheckout.Tags, "-race=false", "-deps",
 		"-f", "{{if not .Standard}}{{.ImportPath}} {{with .Module}}{{.Path}}{{end}}{{end}}", ".")
 	if err != nil {
 		return err
@@ -260,7 +262,7 @@ func buildCounted(t *testing.T) error {
 	}
 	countedBuild.dir = dir
 	countedBuild.binary = filepath.Join(dir, "pmdoc.test")
-	if _, err := countedCommand(t, "build the counted pmdoc test binary", nil, checkout, "go", "test", "-c", "-race=false",
+	if _, err := countedCommand(t, "build the counted pmdoc test binary", nil, checkout, "go", "test", "-c", "-tags", testcheckout.Tags, "-race=false",
 		"-cover", "-covermode=count", "-coverpkg="+strings.Join(packages, ","), "-o", countedBuild.binary, "."); err != nil {
 		return err
 	}

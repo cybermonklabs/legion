@@ -149,15 +149,21 @@ Run the Go commands from `packages/envoy`:
 
 ```bash
 go build ./cmd/dispatch ./cmd/listener
-go test -timeout 20m ./...
-go test -count=1 -run '^TestName$' ./internal/bus/
+go test -tags testhooks -timeout 20m ./...
+go test -tags testhooks -count=1 -run '^TestName$' ./internal/bus/
 gofmt -l .
+go vet -tags testhooks ./...
 go vet ./...
 ```
 
 `internal/dispatch/api` alone takes close to `go test`'s ten-minute default deadline, so a
 run that includes it passes `-timeout 20m` (`docs/testing.md` at the repository root, "Go's
 package deadline").
+
+The test hooks, and every test that uses one, build only under `testhooks`, so the tests run
+with it, as Bazel builds every test of this module. Without the tag, `go test` builds the
+production code and skips each test that uses a hook, and still prints `ok`; the untagged
+`go vet ./...` checks that the production build compiles.
 
 `./...` here does not build `infra/`, a Go module of its own that imports packages of this
 one (`internal/bus` and `internal/contracts` among them): after a change to one of them,

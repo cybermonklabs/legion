@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package session
 
 import "sync/atomic"
@@ -12,15 +14,7 @@ type storedByWriterSeam struct {
 	overrides atomic.Pointer[map[string]storedByWriterResult]
 }
 
-// storedByWriterResult is one session id's seamed answer: the (entry, written, error) triple
-// StoredByWriter returns for that id without reading the bucket.
-type storedByWriterResult struct {
-	entry   SessionEntry
-	written bool
-	err     error
-}
-
-// lookup returns sessionID's installed override and whether one is installed.
+// lookup answers sessionID's installed override and whether one is installed.
 func (s *storedByWriterSeam) lookup(sessionID string) (storedByWriterResult, bool) {
 	installed := s.overrides.Load()
 	if installed == nil {

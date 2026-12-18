@@ -253,11 +253,12 @@ jobs:
 
       # x86_64: build and start envoy's test binaries, running no test and needing no Postgres or
       # image, for the package objects of the test-x86_64 legs' command builds. No reader makes a
-      # natslive host build.
+      # natslive host build. With testhooks, as every test of the module builds, so the objects of
+      # the packages whose files differ under the tag match the legs' test builds.
       # why: .github/ci-notes/ci-caches.md#why-the-go-envoy-test-fill-starts-each-test-binary
       - name: Build and start the test binary of every package of the envoy module, running no test
         if: runner.arch == 'X64'
-        run: go test -count=1 -run '^$' ./...
+        run: go test -tags testhooks -count=1 -run '^$' ./...
         working-directory: packages/envoy
 
       # arm64: every package of the module in its plain build, no test binary: the test-arm64 legs'

@@ -16,9 +16,12 @@ import (
 // ErrNestedAcquire reports a second connection requested under a held mark.
 var ErrNestedAcquire = errors.New("this caller already holds a connection of the pool: a second one would deadlock it")
 
+// holding is a caller's mark. wrote records that a test's statement tracer saw the transaction
+// write (OpenXidWindow); only the testhooks build opens that window, and the production build's
+// xidWindowMark is empty.
 type holding struct {
 	connection atomic.Bool
-	wrote      atomic.Bool
+	wrote      xidWindowMark
 }
 type holdingKey struct{}
 
@@ -51,7 +54,7 @@ func Hold(ctx context.Context) func() {
 	state.connection.Store(true)
 	return sync.OnceFunc(func() {
 		state.connection.Store(false)
-		state.wrote.Store(false)
+		state.wrote.clear()
 	})
 }
 
@@ -73,22 +76,6 @@ func Check(ctx context.Context) error {
 		return ErrNestedAcquire
 	}
 	return nil
-}
-
-// InXidWindow reports whether a held mark has had its transaction ID window opened.
-func InXidWindow(ctx context.Context) bool {
-	state, ok := ctx.Value(holdingKey{}).(*holding)
-	return ok && state.connection.Load() && state.wrote.Load()
-}
-
-// OpenXidWindow marks a held connection's transaction ID window and reports whether it did so.
-func OpenXidWindow(ctx context.Context) bool {
-	state, ok := ctx.Value(holdingKey{}).(*holding)
-	if !ok || !state.connection.Load() {
-		return false
-	}
-	state.wrote.Store(true)
-	return true
 }
 
 var loggedSites sync.Map

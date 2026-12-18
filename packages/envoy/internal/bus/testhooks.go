@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package bus
 
 import "sync/atomic"
@@ -8,6 +10,15 @@ import "sync/atomic"
 // (connectInBackground). Only tests set it (HoldFirstConnectForTest); it is nil otherwise, and the
 // callback waits for nothing.
 var firstConnectGate atomic.Pointer[<-chan struct{}]
+
+// awaitFirstConnectGate waits, in the first-connect callback (connectInBackground), until the gate
+// HoldFirstConnectForTest installed is closed, and returns at once when none is installed. The
+// production build's twin does nothing.
+func awaitFirstConnectGate() {
+	if gate := firstConnectGate.Load(); gate != nil {
+		<-*gate
+	}
+}
 
 // HoldFirstConnectForTest makes the first-connect callback of every client that connects in the
 // background from here on wait until gate is closed, until the function it answers puts the gate
@@ -29,6 +40,15 @@ func (c *Client) AwaitingConnectionForTest() bool { return c.awaitingFirstConnec
 // calls nothing between the two.
 var severResetHook atomic.Pointer[func()]
 
+// afterSeverReset calls the hook AfterSeverResetForTest installed, if any: Sever calls it once it
+// has reset every socket of the connection and before it closes the connection. The production
+// build's twin does nothing.
+func afterSeverReset() {
+	if reset := severResetHook.Load(); reset != nil {
+		(*reset)()
+	}
+}
+
 // AfterSeverResetForTest makes every Sever from here on call reset once it has reset every socket
 // of the connection (severableDialer.sever) and before it closes the connection, until the
 // function it answers puts the hook it found back. reset runs on the caller of Sever, so it must
@@ -40,17 +60,13 @@ func AfterSeverResetForTest(reset func()) (restore func()) {
 	return func() { severResetHook.Store(previous) }
 }
 
-type streamReadStep uint8
-
-const (
-	beforeStreamJS streamReadStep = iota
-	beforeStreamAnswerWait
-	beforeStreamAnswerSent
-	streamAnswered
-	afterStreamReport
-	beforeConnectionChanged
-	beforeConnected
-)
+// streamReadStepForTest runs streamReadStepHook, when a test has set it, at step of the stream
+// read and the connection wait.
+func (c *Client) streamReadStepForTest(step streamReadStep) {
+	if hook := streamReadStepHook.Load(); hook != nil {
+		(*hook)(c, step)
+	}
+}
 
 // streamReadStepHook runs at the steps of the stream read and the connection wait (streamReadStep):
 // before the stream read and the connection wait take a lock, so a test can end a live context at

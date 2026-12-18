@@ -1,5 +1,16 @@
 load("//bazel/sh:defs.bzl", "harness_test")
+load(":defs.bzl", "CONFIGURED_TAGS")
 load(":sdk_command.bzl", "go_sdk_command")
+
+# One config_setting for each .bazelrc configuration of a Go build tag, which the select() of an
+# envoy module test's gotags reads (defs.bzl, _module_gotags) to keep that tag beside testhooks.
+[
+    config_setting(
+        name = "tags_" + tag,
+        flag_values = {"@rules_go//go/config:tags": tag},
+    )
+    for tag in CONFIGURED_TAGS
+]
 
 # Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).
 filegroup(

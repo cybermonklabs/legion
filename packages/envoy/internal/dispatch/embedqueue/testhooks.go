@@ -1,10 +1,32 @@
+//go:build testhooks
+
 package embedqueue
 
 import (
+	"errors"
+	"sync/atomic"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
+
+// coverageFillFailures is how many fills from now on fail before their first statement
+// (errFillMadeToFail): 0 but under cmd/dispatch's DISPATCH_TEST_COVERAGE_FILL_FAILURES
+// (FailCoverageFillsForTest), which a test of a failed fill sets.
+var coverageFillFailures atomic.Int64
+
+// errFillMadeToFail is what a fill answers while coverageFillFailures is above 0.
+var errFillMadeToFail = errors.New("the search coverage counts fill was made to fail (DISPATCH_TEST_COVERAGE_FILL_FAILURES)")
+
+// fillMadeToFail is errFillMadeToFail, taking one from coverageFillFailures, while that count is
+// above 0, and nil otherwise: CountsDeps.fill answers it before its first statement. The
+// production build's twin answers nil.
+func fillMadeToFail() error {
+	if coverageFillFailures.Load() > 0 && coverageFillFailures.Add(-1) >= 0 {
+		return errFillMadeToFail
+	}
+	return nil
+}
 
 // ShortenCoverageBoundForTest points the bound Coverage holds its statement to
 // (coverageStatementTimeout) at timeout until restore is called, rounded as a statement_timeout

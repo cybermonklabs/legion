@@ -19,7 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/files"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
-	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/schemanodes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/texttreefill"
@@ -75,13 +74,10 @@ func (startup *startupState) openDatabase() {
 	// serves (buildSearchIndexesAtBoot, store's searchIndexes say why no migration builds them).
 	searchIndexesInBackground := buildSearchIndexesAtBoot(ctx, database, boot.SearchIndexBackground)
 
-	// A test process told to creates the elements its manifest stages for the next version. The
-	// switch is set before the first install and is apart from the manifest, so no reinstall
-	// clears it.
-	if boot.CreateStaged {
-		pmdoc.CreateStagedForTest()
-		slog.Warn(createStagedLine, "setting", "DISPATCH_TEST_CREATE_STAGED=1")
-	}
+	// A test process told to creates the elements its manifest stages for the next version
+	// (applyStagedSetting, which the production build answers with nothing). The switch is set
+	// before the first install and is apart from the manifest, so no reinstall clears it.
+	applyStagedSetting(boot)
 	// A type is a node of the store, and the schema this process validates writes against and
 	// serves to an editor is built from those nodes (migration 20261109051232). The first
 	// install is here, beside the migration run: a process serving on a schema that is not the

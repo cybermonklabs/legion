@@ -25,9 +25,7 @@ func (c *Client) StreamExists(ctx context.Context) (bool, error) {
 	}
 	answer := make(chan error, 1)
 	go func() {
-		if hook := streamReadStepHook.Load(); hook != nil {
-			(*hook)(c, beforeStreamJS)
-		}
+		c.streamReadStepForTest(beforeStreamJS)
 		c.mu.Lock()
 		conn, js := c.Conn, c.js
 		c.mu.Unlock()
@@ -144,13 +142,20 @@ func (c *Client) streamReadAnswer(ctx context.Context, conn *nats.Conn, reports 
 	return err
 }
 
-// streamReadStepForTest runs streamReadStepHook, when a test has set it, at step of the stream
-// read's wait (streamReadWatch).
-func (c *Client) streamReadStepForTest(step streamReadStep) {
-	if hook := streamReadStepHook.Load(); hook != nil {
-		(*hook)(c, step)
-	}
-}
+// streamReadStep names a step of the stream read and the connection wait at which the testhooks
+// build runs a test's hook (streamReadStepForTest). The production build's streamReadStepForTest
+// does nothing.
+type streamReadStep uint8
+
+const (
+	beforeStreamJS streamReadStep = iota
+	beforeStreamAnswerWait
+	beforeStreamAnswerSent
+	streamAnswered
+	afterStreamReport
+	beforeConnectionChanged
+	beforeConnected
+)
 
 // AwaitConnected reports whether c becomes connected before ctx ends. It takes the change signal
 // before each status read, so a connection made between the read and the wait still wakes it.
@@ -163,16 +168,12 @@ func (c *Client) AwaitConnected(ctx context.Context) bool {
 	connected := make(chan struct{}, 1)
 	go func() {
 		for ctx.Err() == nil {
-			if hook := streamReadStepHook.Load(); hook != nil {
-				(*hook)(c, beforeConnectionChanged)
-			}
+			c.streamReadStepForTest(beforeConnectionChanged)
 			changed := c.ConnectionChanged()
 			if ctx.Err() != nil {
 				return
 			}
-			if hook := streamReadStepHook.Load(); hook != nil {
-				(*hook)(c, beforeConnected)
-			}
+			c.streamReadStepForTest(beforeConnected)
 			if c.Connected() {
 				connected <- struct{}{}
 				return

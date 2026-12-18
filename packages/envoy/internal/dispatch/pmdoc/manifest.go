@@ -566,7 +566,7 @@ func creatable(element Element) bool {
 // createsElement reports whether this build may write element now: one its manifest creates, or
 // one it stages while this test process creates what it stages (CreateStagedForTest).
 func createsElement(element Element) bool {
-	return creatable(element) || createStaged.Load()
+	return creatable(element) || createsStaged()
 }
 
 // bridgesMinutes reports whether this build writes element, a `minutes` attribute of a typed block
@@ -672,9 +672,9 @@ func unknownBeside(doc *Node, err error) error {
 // (refuseSetMinutes). A `minutes` value is judged first, on the block it stands on
 // (refuseSetMinutes): where this build creates the attribute, one the block may keep (heldMinutes)
 // is kept, and any other outside the bound is refused. That judgement runs in a test process told
-// to create what the manifest stages (CreateStagedForTest), which refuses no other element. held is
-// called only when nodes hold an element or a value to compare; the one that reads a document
-// (heldInFragment) reads it once.
+// to create what the manifest stages (CreateStagedForTest, in the testhooks build alone), which
+// refuses no other element. held is called only when nodes hold an element or a value to compare;
+// the one that reads a document (heldInFragment) reads it once.
 func refuseUncreatable(nodes []*Node, held func() *Node) error {
 	return refuseUncreatableIn(nodes, held, true)
 }
@@ -694,7 +694,7 @@ func refuseUncreatableIn(nodes []*Node, held func() *Node, whole bool) error {
 		return err
 	}
 	manifest := active.Load()
-	if len(manifest.uncreatable) == 0 || createStaged.Load() {
+	if len(manifest.uncreatable) == 0 || createsStaged() {
 		return nil
 	}
 	var made []Element
