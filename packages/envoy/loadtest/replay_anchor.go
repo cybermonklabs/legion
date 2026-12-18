@@ -542,9 +542,17 @@ func askBlockIDs(markdown string) []string {
 	return ids
 }
 
-// rewriteAskDirectives rewrites the attributes of the opener of a block of a type that waits on a
-// person (waitingOpener), an ask, only when rewrite, given the block's type and id, changes them.
+// rewriteAskDirectives rewrites the attributes of the opener of each question block in text (a
+// block of a type that waits on a person, whose id askBlockIDs reads), only when rewrite, given the
+// block's type and id, changes them. An opener whose id no question block holds, such as an
+// example of a block in indented or fenced code, is left as written; one that repeats a question
+// block's id is rewritten with it. A waiting block with no id is left too, and no stored text holds
+// one: every write stamps an id on each block (pmdoc.EnsureBlockIDs).
 func rewriteAskDirectives(text string, rewrite func(kind, id string, attrs *pmdoc.BlockValues) bool) string {
+	blocks := map[string]bool{}
+	for _, id := range askBlockIDs(text) {
+		blocks[id] = true
+	}
 	lines := strings.Split(text, "\n")
 	for i, line := range lines {
 		kind, attrs, opener, start, ok := waitingOpener(line)
@@ -552,6 +560,9 @@ func rewriteAskDirectives(text string, rewrite func(kind, id string, attrs *pmdo
 			continue
 		}
 		id, _ := attrs[pmdoc.BlockIDAttr].(string)
+		if !blocks[id] {
+			continue
+		}
 		if rewrite(kind, id, &attrs) {
 			brace := strings.IndexByte(opener, '{')
 			lines[i] = line[:start+brace+1] + pmdoc.RenderTypedDirectiveAttributes(kind, attrs) + "}" + line[start+len(opener):]
