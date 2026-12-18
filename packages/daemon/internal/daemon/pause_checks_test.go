@@ -501,8 +501,9 @@ func (r *pauseDaemonRig) runPacing(since, want int, made func(waveLaunch), read 
 	}
 }
 
-// k3: a pause holds across a restart. The project has role G in a turn, role H, an architect that
-// the listener reports a message to while the project is paused (a mark of its claim, no row),
+// k3: a pause holds across a restart. The project has role G in a turn, role H, a root's architect
+// that the listener reports a message to while the project is paused (a mark of its claim, and the
+// start a message to a root architect whose session ended queues, which the pause holds),
 // the worker S of an open phase that the pause stopped with nothing held for it, role T that
 // stopped with a task it did not finish (the phase's task the boot handed it, which no shim's
 // hello has let it read yet), and role R whose relaunch the pacing had parked at the pause. The
