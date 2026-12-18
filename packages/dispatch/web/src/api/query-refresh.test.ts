@@ -200,7 +200,9 @@ test("an older-page fetch does not lose a new comment announced during the first
 });
 
 // A refresh that arrives during a fetch is owed unless the fetch settles with a search timeout. A
-// search still busy at the scheduler's read is read once more, and no more.
+// search still busy at the scheduler's read is read once more, and no more: this one retries
+// nothing of its own (`retry: false`), where the app's search keeps its own retries
+// (`SearchPalette.test.tsx`).
 test("a refresh during a search timeout does not repeat the meaning statement", async () => {
   const starts: Record<string, readonly number[]> = {};
   const refused = (code: string) => () =>
@@ -915,6 +917,70 @@ test("a failed read the scheduler did not send leaves the debt both of the sched
     expect(owesRefresh(queryClient, queryOf(queryClient, INBOX))).toBe(false);
   } finally {
     read.stop();
+  }
+});
+
+// An answer the app treats as final pays the refresh as an answer does: a 404 says the record does
+// not exist, which only the event that creates it changes (`answeredNotFound`), and a 401, as each
+// outcome no read retries (`isRetryableQueryError`), answers the same again at once. The
+// scheduler reads neither again, and the failed fetch leaves the query marked stale.
+for (const { name, refusal } of [
+  { name: "404", refusal: new ApiError(404, { code: "NOT_FOUND", error: "no record" }) },
+  { name: "401", refusal: new ApiError(401, { code: "UNAUTHORIZED", error: "signed out" }) },
+]) {
+  test(`the scheduler's read answered ${name} pays the refresh and is not read again`, async () => {
+    const queryClient = newClient();
+    const read = servedQuery(queryClient, INBOX, 50, (fetch) =>
+      fetch === 1 ? fetch : Promise.reject(refusal)
+    );
+    try {
+      await advance(MIN_REFETCH_INTERVAL_MS);
+      refreshQueries(queryClient, [{ queryKey: INBOX }]);
+      await advance(60);
+      expect(queryOf(queryClient, INBOX).state.error).toBe(refusal);
+      expect(owesRefresh(queryClient, queryOf(queryClient, INBOX))).toBe(false);
+      await advance(5 * MIN_REFETCH_INTERVAL_MS);
+      expect(read.starts).toEqual([0, MIN_REFETCH_INTERVAL_MS]);
+      expect(queryOf(queryClient, INBOX).state.isInvalidated).toBe(true);
+    } finally {
+      read.stop();
+    }
+  });
+}
+
+// A query whose `retry` asks again after a failure has a failure rule of its own, the app's
+// (`queryRetry`) among them: once its retries fail, the scheduler adds no read to them, and the
+// failed fetch leaves the query marked stale.
+test("the scheduler's read of a query that retries on its own adds no read once its retries fail", async () => {
+  const origin = Date.now();
+  const queryClient = newClient();
+  const starts: number[] = [];
+  const retrying = new QueryObserver(queryClient, {
+    queryFn: () => {
+      starts.push(Date.now() - origin);
+      return starts.length === 1 ? Promise.resolve("answer") : Promise.reject(new Error("refused"));
+    },
+    queryKey: INBOX,
+    retry: 1,
+    retryDelay: 100,
+    staleTime: 30_000,
+  });
+  const unsubscribe = retrying.subscribe(() => {});
+  try {
+    await advance(MIN_REFETCH_INTERVAL_MS);
+    refreshQueries(queryClient, [{ queryKey: INBOX }]);
+    await advance(200);
+    expect(queryOf(queryClient, INBOX).state.status).toBe("error");
+    expect(owesRefresh(queryClient, queryOf(queryClient, INBOX))).toBe(false);
+    const failedAt = starts.length;
+    await advance(5 * MIN_REFETCH_INTERVAL_MS);
+    // The first load, the scheduler's read at the second and its one retry, and nothing after.
+    expect(failedAt).toBe(3);
+    expect(starts[1]).toBe(MIN_REFETCH_INTERVAL_MS);
+    expect(starts).toHaveLength(failedAt);
+    expect(queryOf(queryClient, INBOX).state.isInvalidated).toBe(true);
+  } finally {
+    unsubscribe();
   }
 });
 

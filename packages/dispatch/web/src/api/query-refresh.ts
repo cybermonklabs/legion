@@ -8,7 +8,7 @@ import {
 } from "@tanstack/react-query";
 
 import { queryScreenState } from "../features/shell/useQueriesOnScreen";
-import { ApiError } from "./client";
+import { ApiError, isRetryableQueryError } from "./client";
 import { heldAfterSearchTimeout } from "./query-client";
 
 /** Whether a query is owned by a live socket subscription (a delivery view) rather than refreshed
@@ -56,16 +56,19 @@ export function answeredNotFound(query: Pick<Query, "state">): boolean {
  * begins later - one this scheduler starts, a mount's, a mutation's, a reader's own - pays it once
  * its answer lands, and not before: such a fetch reads what was committed after the event, so its
  * answer settles the debt, whatever timer the interval holds, and one that fails or is cancelled
- * pays nothing, so the query is fetched again under these rules. Where two fetches this scheduler
- * started after the debt fail, it drops the debt rather than fetch on every second, and where one
- * of a query that only its owner reads fails, at once: TanStack marks a failed fetch stale, so the
- * next mount, focus or reader fetches the query. A later event, which raises the debt, starts that
- * count over. A read of an infinite query's next or previous page pays nothing either, even where
- * it cancels a fetch of the pages held (`fetchNextPage`, TanStack's `fetchMore`). That read does
- * not refresh pages already held. A new comment thread can precede the cursor while the
- * Conversation walks its pages (`features/conversation/conversation-comments.ts`), so only a fetch
- * from the first page can read it. The live-owned queries (`meta.live`, `api/live-socket.ts`) are
- * never touched: their subscription keeps them current.
+ * pays nothing, so the query is fetched again under these rules. Where a fetch this scheduler
+ * started fails, the debt stays for one more fetch, at the interval, only where that fetch brought
+ * no answer and nothing else fetches the query again (`owesAnotherRead`): an answer the app treats
+ * as final, a 404 among them, pays it, and a query with a failure rule of its own keeps that rule.
+ * Where the one more fetch fails too, the debt is dropped rather than fetched on every second, and
+ * a later event, which raises the debt, starts that count over. TanStack marks a failed fetch
+ * stale, so the next mount, focus or reader fetches a query whose debt was dropped. A read of an
+ * infinite query's next or previous page pays nothing either, even where it cancels a fetch of the
+ * pages held (`fetchNextPage`, TanStack's `fetchMore`). That read does not refresh pages already
+ * held. A new comment thread can precede the cursor while the Conversation walks its pages
+ * (`features/conversation/conversation-comments.ts`), so only a fetch from the first page can read
+ * it. The live-owned queries (`meta.live`, `api/live-socket.ts`) are never touched: their
+ * subscription keeps them current.
  */
 
 /** The shortest gap between the starts of two fetches of one query that this scheduler starts. */
@@ -312,14 +315,15 @@ function schedulerFor(queryClient: QueryClient): SchedulerState {
         since !== undefined &&
         driven > since
       ) {
-        // This scheduler's fetch, begun after the debt, failed: it is fetched once more, but not
-        // on every second while the failure lasts. A query nothing renders is not fetched again
-        // at all: `drive` drops its debt unless an owner holds it (`ownQuery`), and an owner's
-        // debt is its own read, not an event's refresh of a rendered read, which the owner asks
-        // again on its own terms. TanStack has marked the query stale, so the next mount, focus
-        // or reader still fetches it once the debt is dropped.
-        if (!query.isActive() || state.failed.get(hash) === since) forgive(state, hash);
-        else state.failed.set(hash, since);
+        // This scheduler's fetch, begun after the debt, failed: it is fetched once more where it
+        // owes another read, but not on every second while the failure lasts. TanStack has marked
+        // the query stale, so the next mount, focus or reader still fetches it once the debt is
+        // dropped.
+        if (state.failed.get(hash) !== since && owesAnotherRead(query)) {
+          state.failed.set(hash, since);
+        } else {
+          forgive(state, hash);
+        }
       }
     }
     if (action.type === "success" && action.manual === true) {
@@ -426,6 +430,27 @@ function owe(state: SchedulerState, query: Query, since: number): void {
   }
   const hash = query.queryHash;
   state.owed.set(hash, Math.max(state.owed.get(hash) ?? since, since));
+}
+
+/**
+ * Whether a fetch this scheduler started of `query`, which has just failed, leaves a debt that only
+ * this scheduler will read: the one more read exists so that a debt is not lost where a read
+ * brought no answer. An answer the app treats as final pays it, as any answer does: a 404, which
+ * only the event that creates the record changes (`answeredNotFound`), or an outcome no read
+ * retries (`isRetryableQueryError`). A query with a failure rule of its own keeps that rule, and is
+ * read no more often: one whose `retry` asks again (TanStack retries one that leaves it unset), the
+ * app's (`queryRetry`) among them, and one nothing renders, which `drive` reads only for its owner
+ * (`ownQuery`), whose debt is its own read and not an event's refresh, and who asks again on its
+ * own terms.
+ */
+function owesAnotherRead(query: Query): boolean {
+  const { retry } = query.options;
+  return (
+    query.isActive() &&
+    (retry === false || retry === 0) &&
+    !answeredNotFound(query) &&
+    isRetryableQueryError(query.state.error)
+  );
 }
 
 /** Starts the fetch a query owes, now or once the in-flight, interval and hidden-page rules allow
