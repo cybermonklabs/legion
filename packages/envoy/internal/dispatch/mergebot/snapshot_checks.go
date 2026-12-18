@@ -14,5 +14,6 @@ type SnapshotChecks struct {
 
 // SnapshotChecksOf is pr's checks at its ChecksHead.
 func SnapshotChecksOf(pr mergewindow.PullRequest) SnapshotChecks {
-	return SnapshotChecks{Head: pr.ChecksHead, Failed: pr.FailedChecks, Running: pr.RunningChecks, Successful: pr.SuccessfulChecks}
+	return SnapshotChecks{Head: pr.ChecksHead, Failed: pr.FailedChecks, Running: pr.RunningChecks, Successful: pr.SuccessfulChecks,
+		Statuses: pr.StatusContexts}
 }
