@@ -204,6 +204,10 @@ func coverageResumeCases() []coverageResumeCase {
 		{"missing descendant time", []string{"Q", "A", "LOST", "SEND"}},
 		{"empty descendant time", []string{"Q", "A", "LOST", "SEND"}},
 		{"only missing-time descendants", []string{"Q", "A", "SEND"}},
+		{"only empty-time descendants", nil},
+		{"string order against time order", []string{"Q", "A", "LOST", "SEND"}},
+		{"fork briefing below the last row", []string{"Q", "A", "SEND"}},
+		{"fork briefing newest off the chain", []string{"Q", "A", "SEND"}},
 		{"unreadable time off the chain", []string{"Q", "A", "LOST", "REPAIRED", "SEND"}},
 		{"checkpoint descent", []string{"Q", "A", "LOST", "REPAIRED", "SEND"}},
 		{"explicit checkpoint", []string{"Q", "A", "SEND"}},
@@ -240,7 +244,7 @@ func coverageResumeTranscript(run *coverageRun, name, prefix string) string {
 	t := run.t
 	t.Helper()
 	ids := map[string]string{}
-	for _, key := range []string{"Q", "A", "LOST", "REPAIRED", "LATER", "TIE", "SIDE", "MISSING", "GAP"} {
+	for _, key := range []string{"Q", "A", "LOST", "REPAIRED", "LATER", "TIE", "SIDE", "MISSING", "GAP", "FORK"} {
 		ids[key] = newCaptureUUID(t)
 	}
 	stamp := func(ms int) string {
@@ -329,6 +333,38 @@ func coverageResumeTranscript(run *coverageRun, name, prefix string) string {
 		// the only row below A, has no time, so that pass leaves it out and Claude Code resumes from A.
 		delete(lost, "timestamp")
 		rows = []map[string]any{q, row("TIE", "Q", "assistant", 5000), lost, a}
+	case "only empty-time descendants":
+		// Claude Code's loader starts the pass for the newest row below A from an empty time and
+		// takes each row whose time, compared as a string, is not below the newest so far: LOST, at
+		// "", is that row, and the resume goes from it, which has no time, and exits. Both copies
+		// leave a row with an empty time out of that pass and resume Q, A from A.
+		lost["timestamp"] = ""
+		rows = []map[string]any{q, row("TIE", "Q", "assistant", 5000), lost, a}
+	case "string order against time order":
+		// LOST, at 5 s written with no milliseconds, and TIE, 100 ms later, both rest on A, and both
+		// are newer than A, so the pass for the newest row below A runs. Claude Code's loader compares
+		// the times as strings, where "…05Z" sorts after "…05.100Z", so it takes LOST. Both copies
+		// compare parsed times, take TIE, and resume Q, A, TIE.
+		lost["timestamp"] = time.Date(2026, 12, 1, 0, 0, 5, 0, time.UTC).Format(time.RFC3339)
+		rows = []map[string]any{q, lost, row("TIE", "A", "assistant", 5100), a}
+	case "fork briefing below the last row":
+		// Claude Code's loader leaves a fork_briefing attachment out of its pass for the newest row,
+		// so A, the newest row left, is the last row and the resume goes from A. claude-envoy's copy
+		// counts FORK in that pass: FORK is then the newest row, the pass below A takes it, and the
+		// resume would go from LOST, which has no time, and exit.
+		delete(lost, "timestamp")
+		rows = []map[string]any{q, lost, {"type": "attachment", "uuid": ids["FORK"], "parentUuid": ids["LOST"], "isSidechain": false,
+			"timestamp": stamp(5000), "cwd": run.cwd, "sessionId": run.session, "userType": "external", "version": "2.1.311",
+			"attachment": map[string]any{"type": "fork_briefing", "text": prefix + "FORK"}}, a}
+	case "fork briefing newest off the chain":
+		// As above, the loader's pass for the newest row leaves FORK out, A is the newest row left
+		// and the last, and the resume goes from A. claude-envoy's copy counts FORK there: FORK is
+		// then the newest row, the pass below A runs and takes LOST, and the resume would hold Q, A,
+		// LOST.
+		lost["timestamp"] = stamp(50)
+		rows = []map[string]any{q, lost, {"type": "attachment", "uuid": ids["FORK"], "parentUuid": ids["Q"], "isSidechain": false,
+			"timestamp": stamp(9000), "cwd": run.cwd, "sessionId": run.session, "userType": "external", "version": "2.1.311",
+			"attachment": map[string]any{"type": "fork_briefing", "text": prefix + "FORK"}}, a}
 	case "unreadable time off the chain":
 		tie := row("TIE", "A", "assistant", 0)
 		tie["timestamp"] = "not-a-time"
@@ -462,7 +498,7 @@ func coverageMarkers(t *testing.T, run *coverageRun, prefix, name string) []stri
 			t.Error(`the resumed request's messages expose the gap row's "legion" label`)
 		}
 	}
-	got := regexp.MustCompile(regexp.QuoteMeta(prefix)+`(Q|A|LOST|REPAIRED|LATER|TIE|SIDE|SEND)\b`).FindAllString(string(fields.Messages), -1)
+	got := regexp.MustCompile(regexp.QuoteMeta(prefix)+`(Q|A|LOST|REPAIRED|LATER|TIE|SIDE|FORK|SEND)\b`).FindAllString(string(fields.Messages), -1)
 	for i := range got {
 		got[i] = strings.TrimPrefix(got[i], prefix)
 	}
