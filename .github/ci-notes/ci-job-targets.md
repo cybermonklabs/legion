@@ -275,7 +275,7 @@ The step fails on an attestation that does not verify, in gh's own words; on one
 Both archives of the pinned release, `v0.46.0-sami.20261209-063922`, carry an attestation that `.github/workflows/sami-build.yml` made on `refs/heads/sami`.
 The step reads `signer_workflow` and `source_ref` from the head, so a change that moves a jj pin and rewrites either field proves the build the change itself names: a reviewer checks by hand any change to those two fields.
 The step runs with the job's token in GH_TOKEN, since a Bazel test holds none, and a read that the token is refused fails the step.
-The checkout holds the base (fetch-main-history.sh) but no blobs, so the script's read of the base's manifest fetches that one blob from origin, and git's and the server's text from that fetch prints inside a stop-commands block.
+The checkout holds the base's commit (fetch-main-history.sh) and HEAD's files but no file of an older commit, so where the base's manifest differs from HEAD's, the script's read of it fetches that one blob from origin, and git's and the server's text from that fetch prints inside a stop-commands block.
 `.github/scripts/jj-pin-attestation.test.sh`, the target `//.github/scripts:jj_pin_attestation_test`, holds its seven cases with a stand-in gh that answers as gh 2.98.0 does, in what the real `gh attestation verify` answered for each shape: an unchanged pin, a verified attestation, one that does not verify, one another workflow or ref made, a row that names neither, gh's words that carry a carriage return, which the refusal quotes on its own line with each carriage return a space, and a release with no attestation; `.github/scripts/testdata/jj-pin-attestation/README.md` gives each command.
 
 ## The selection and the verdict

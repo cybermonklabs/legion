@@ -10,7 +10,8 @@
 # (--filter=blob:none), as the targets job's checkout is once fetch-main-history.sh has run, with a
 # base commit below the head whose .github/ci-tools.yaml holds the case's base rows, and runs the
 # real script and the real .github/scripts/ci-tools.sh from that checkout with the base's sha, as
-# the step does. So every case fetches the base's manifest blob from origin first. The rows'
+# the step does. So every case whose base rows differ from its head rows fetches the base's
+# manifest blob from origin first, and run_case refuses a clone that already holds it. The rows'
 # release archives are small tarballs this file builds, served over file://
 # through the helper's CI_TOOLS_GITHUB_BASE seam, and a stand-in curl first on PATH records each
 # address it is handed before it runs the real curl.
@@ -233,6 +234,15 @@ run_case() {
   git_fixture -C "$work/$name/author" commit -q -am head
   git_fixture -C "$work/$name/author" push -q "$origin" HEAD:refs/heads/main
   git_fixture clone -q --filter=blob:none --branch main "file://$origin" "$checkout"
+  # A clone the origin did not filter holds the base's manifest, and no case would read it from
+  # origin as CI does when a change edits the manifest: refuse the run rather than pass it.
+  local base_blob
+  base_blob=$(git_fixture -C "$checkout" rev-parse "$base:.github/ci-tools.yaml")
+  if [ "$base_blob" != "$(git_fixture -C "$checkout" rev-parse HEAD:.github/ci-tools.yaml)" ] &&
+    GIT_NO_LAZY_FETCH=1 git_fixture -C "$checkout" cat-file -e "$base_blob" 2> /dev/null; then
+    echo "harness: $name: the checkout already holds the base's manifest blob, so the clone is not partial and the case reads nothing from origin" >&2
+    exit 1
+  fi
   mkdir -p "$checkout/.github/scripts" "$work/$name/runner-temp"
   cp "$script_dir/jj-pin-attestation.sh" "$script_dir/ci-tools.sh" "$checkout/.github/scripts/"
   printf '%s\n' "$attestation" > "$work/stage/attestation"

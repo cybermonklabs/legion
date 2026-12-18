@@ -219,8 +219,8 @@ def images_targets():
     )
 
     # Job test-arm64: the targets job's step that verifies the attestation of a changed jj pin's
-    # archives (a fixture origin cloned one commit deep, and a stand-in gh that answers with gh's
-    # captured answers under testdata/jj-pin-attestation).
+    # archives (a fixture origin cloned with its history and no blobs, and a stand-in gh that
+    # answers with gh's captured answers under testdata/jj-pin-attestation).
     harness_test(
         name = "jj_pin_attestation_test",
         src = "jj-pin-attestation.test.sh",

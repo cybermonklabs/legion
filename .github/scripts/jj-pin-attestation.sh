@@ -38,10 +38,10 @@
 #
 # The base is the commit the run is measured against, the targets job's base.txt
 # (.github/ci-notes/ci-job-targets.md#the-comparison-base). That job has already fetched HEAD's
-# and main's history without files (fetch-main-history.sh), so the checkout holds the base, and
-# the manifest's one blob is fetched from origin when it is read. That read prints git's and the
-# server's text inside a stop-commands block (guarded), so a line the server sent is text to the
-# runner and never a workflow command.
+# and main's history without files (fetch-main-history.sh), so the checkout holds the base's
+# commit, and where the base's manifest differs from HEAD's, reading it fetches it from origin.
+# That read prints git's and the server's text inside a stop-commands block (guarded), so a line
+# the server sent is text to the runner and never a workflow command.
 # gh reads GH_TOKEN, the job's token, and a read that token is refused fails the step.
 # .github/scripts/testdata/jj-pin-attestation holds what gh answered for each shape this reads, with
 # the command that captured it, and .github/scripts/jj-pin-attestation.test.sh is its harness.
@@ -82,7 +82,8 @@ first_line() {
 
 scratch=$(mktemp -d)
 trap 'rm -rf -- "$scratch"' EXIT
-# The checkout holds no blobs, so git show fetches the manifest's blob from origin.
+# The checkout holds HEAD's files and no file of an older commit, so where the base's manifest
+# differs from HEAD's, git show fetches it from origin.
 guarded git show "$base:$manifest" > "$scratch/base-ci-tools.yaml"
 
 # github_repo <row>: the <owner>/<repo> of that row's release, from the first of the row's `primary`
