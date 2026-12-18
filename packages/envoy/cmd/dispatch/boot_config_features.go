@@ -351,7 +351,7 @@ func databaseGaugeChoice(env settingValues, file string) (dbgauge.Gauge, string,
 	case ok && file != "":
 		return nil, "", errors.New("DISPATCH_TEST_DATABASE_GAUGE_FILE stands in for the Cloud SQL gauge DISPATCH_DATABASE_GAUGE names; set one of them, not both")
 	case ok:
-		return cloud, "cloudsql:" + cloud.Project + ":" + cloud.Region + ":" + cloud.Instance, nil
+		return cloud, "cloudsql:" + cloud.ConnectionName(), nil
 	case file != "":
 		return dbgauge.Fixed{Path: file}, "fixed:" + file, nil
 	}

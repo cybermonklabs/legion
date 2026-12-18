@@ -52,8 +52,8 @@ var rebuildWrongBuilds = []wrongBuild{
 		"\tif false && index.predicate != \"\" {\n"}}},
 	// A partition's inserts count as its updates.
 	{"counts-inserts", []substitution{{upkeepCatalog,
-		"coalesce(s.n_tup_upd, 0), coalesce(s.n_tup_del, 0), coalesce(s.vacuum_count, 0),",
-		"coalesce(s.n_tup_upd + s.n_tup_ins, 0), coalesce(s.n_tup_del, 0), coalesce(s.vacuum_count, 0),"}}},
+		"coalesce(s.n_tup_upd, 0), coalesce(s.n_tup_del, 0),",
+		"coalesce(s.n_tup_upd + s.n_tup_ins, 0), coalesce(s.n_tup_del, 0),"}}},
 	// Every graph is due at first sight.
 	{"rebuild-new-graph", []substitution{{upkeepWorker,
 		"upd: t.upd, del: t.del, dueNow: row.firstSeenOff && !row.optionOwned}",

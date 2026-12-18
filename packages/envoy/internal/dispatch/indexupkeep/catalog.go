@@ -23,7 +23,6 @@ type catalogTable struct {
 	oid          uint32
 	option       string // vacuum_index_cleanup as the catalog holds it, "" where it is not set
 	upd, del     int64
-	vacuumCount  int64
 	partition    bool
 	graphs       []catalogIndex
 }
@@ -46,7 +45,7 @@ func (i catalogIndex) qualified() string { return i.schema + "." + i.name }
 const catalogTables = `select n.nspname, c.relname, c.oid,
 	coalesce((select o.option_value from pg_catalog.pg_options_to_table(c.reloptions) o
 		where o.option_name = 'vacuum_index_cleanup'), ''),
-	coalesce(s.n_tup_upd, 0), coalesce(s.n_tup_del, 0), coalesce(s.vacuum_count, 0),
+	coalesce(s.n_tup_upd, 0), coalesce(s.n_tup_del, 0),
 	exists (select from pg_catalog.pg_inherits i join pg_catalog.pg_class p on p.oid = i.inhparent
 		join pg_catalog.pg_namespace pn on pn.oid = p.relnamespace
 		where i.inhrelid = c.oid and pn.nspname = 'public' and p.relname = 'meaning_vectors')
@@ -90,7 +89,7 @@ func (u *Upkeep) readCatalog(ctx context.Context, q store.Queryer, recorded []st
 	}
 	read, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (*catalogTable, error) {
 		t := &catalogTable{}
-		err := row.Scan(&t.schema, &t.name, &t.oid, &t.option, &t.upd, &t.del, &t.vacuumCount, &t.partition)
+		err := row.Scan(&t.schema, &t.name, &t.oid, &t.option, &t.upd, &t.del, &t.partition)
 		return t, err
 	})
 	if err != nil {
