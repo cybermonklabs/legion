@@ -300,6 +300,9 @@ type typeTracer struct {
 	results map[*types.Func][]located
 	// asValues are the functions the source uses other than by calling them.
 	asValues map[*types.Func]bool
+	// literalParams are the parameters of every function literal, whose calls the census does not
+	// follow: a value that reaches one is a fault, even where the literal's body also stores in it.
+	literalParams map[*types.Var]bool
 	// following are the variables and functions being followed, which a cycle reaches again.
 	following map[types.Object]bool
 }
@@ -313,6 +316,7 @@ func newTypeTracer(graph *lockGraph) *typeTracer {
 		interfaceCalls: map[string][]placedCall{},
 		results:        map[*types.Func][]located{},
 		asValues:       map[*types.Func]bool{},
+		literalParams:  map[*types.Var]bool{},
 		following:      map[types.Object]bool{},
 	}
 	for fn := range graph.declared {
@@ -382,6 +386,14 @@ func (tr *typeTracer) index(source moduleSource) {
 			}
 			if n.Value != nil {
 				tr.store(n.Value, located{expr: n.X, source: source, kind: elementValue})
+			}
+		case *ast.FuncLit:
+			for _, field := range n.Type.Params.List {
+				for _, name := range field.Names {
+					if param, ok := info.Defs[name].(*types.Var); ok {
+						tr.literalParams[param] = true
+					}
+				}
 			}
 		case *ast.CompositeLit:
 			tr.indexLiteral(n, source)
@@ -582,6 +594,9 @@ func (tr *typeTracer) followObject(object types.Object, at string, into *traced)
 		return true
 	case *types.Var:
 		variable := named.Origin()
+		if tr.literalParams[variable] {
+			return false
+		}
 		place, isParam := tr.params[variable]
 		stored := tr.writes[variable]
 		if !isParam && len(stored) == 0 {
@@ -695,7 +710,7 @@ func (tr *typeTracer) followElements(ranged ast.Expr, source moduleSource, into 
 		}
 		variable = variable.Origin()
 		stored := tr.writes[variable]
-		if _, isParam := tr.params[variable]; isParam || len(stored) == 0 ||
+		if _, isParam := tr.params[variable]; isParam || tr.literalParams[variable] || len(stored) == 0 ||
 			slices.ContainsFunc(stored, func(value located) bool { return value.kind != plainValue }) {
 			break
 		}
