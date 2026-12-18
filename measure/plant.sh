@@ -2,7 +2,8 @@
 # The planted-defect proof of the search oracle, in a builds Job at the checked-out commit (main's
 # head; this script comes from the measurement branch through legion-remote-test.sh --second-ref).
 # It negates the status test of search_bm25.go, runs TestSearchAnswersMainsRowsOrderTotalAndReachable
-# uncached, then puts the file back and runs it again as the control. Never merged.
+# uncached, then puts the file back and runs it again as the control. The run pattern is the
+# anchored alternation the target's database-skips check reads. Never merged.
 #
 # Usage: bash "$RT_SECOND_ROOT/measure/plant.sh" <out dir>
 #   Exits 0 when the planted run fails and the control passes.
@@ -36,7 +37,7 @@ echo "patch $(sha256sum "$out/plant.patch" | cut -d' ' -f1)" | tee -a "$out/plan
 run() {
   local status=0
   "${bazel[@]}" test --config=ci --nocache_test_results --nozip_undeclared_test_outputs \
-    --test_arg='-test.run=^TestSearchAnswersMainsRowsOrderTotalAndReachable$' "$target" > "$out/$1.bazel.log" 2>&1 || status=$?
+    --test_arg='-test.run=^(TestSearchAnswersMainsRowsOrderTotalAndReachable)$' "$target" > "$out/$1.bazel.log" 2>&1 || status=$?
   cp "$("${bazel[@]}" info --config=ci bazel-testlogs)/packages/envoy/internal/dispatch/api/api_group2_test/test.log" "$out/$1.test.log"
   echo "$1 bazel exit $status; failed leaves $(grep -c -- '--- FAIL: TestSearchAnswersMainsRowsOrderTotalAndReachable/[^/]*/' "$out/$1.test.log" || true)" | tee -a "$out/plant.txt"
   return "$status"
