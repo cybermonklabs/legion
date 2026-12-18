@@ -754,7 +754,7 @@ func TestTheUnreachableClaimArchitectWakeIsRaisedOnlyWhereNoQueuedStartRelaunche
 			why:  "nothing the daemon has queued will relaunch the failed claim"},
 		{name: "a queued claim of a root waiting on a person", state: supervise.StateQueued,
 			awaiting: &record.Awaiting{Ask: "ask-q", Since: seqMark(10)},
-			why: "the answer to the wait sends the queued claim a start, which wakes it: no wake has failed"},
+			why:      "the answer to the wait sends the queued claim a start, which wakes it: no wake has failed"},
 		{name: "a failed claim of a root waiting on a person", state: supervise.StateFailed,
 			awaiting: &record.Awaiting{Ask: "ask-q", Since: seqMark(10)}, woken: true,
 			says: "The root waits on a person, and the daemon queues the next start of its architect when that wait is answered.",
