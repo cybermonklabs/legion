@@ -115,24 +115,39 @@ import {
   seedWritingBoxes,
 } from "./writing-boxes";
 
-/** Empties the storage the origin keeps across a context's pages, from a document of the origin
- *  that runs no script of the app (its icon), before the row's first load. */
+/** Empties what the origin keeps across a context's pages, from a document of the origin that runs
+ *  no script of the app (its icon), before the row's first load: local storage, and each IndexedDB
+ *  database, where the app keeps an upload held for a later send (`kept-files.ts`) and the editor
+ *  its unsent document edits (`pending-edits.ts`). Session storage is the page's own. */
 async function emptyOriginStorage(page: Page): Promise<void> {
   await page.goto("/favicon.svg");
-  const databases = await page.evaluate(async () => {
+  const left = await page.evaluate(async () => {
     window.localStorage.clear();
-    return (await window.indexedDB.databases()).map((database) => database.name);
+    for (const { name } of await window.indexedDB.databases()) {
+      if (name === undefined) continue;
+      const { promise, reject, resolve } = Promise.withResolvers<void>();
+      const request = window.indexedDB.deleteDatabase(name);
+      request.onsuccess = () => resolve();
+      request.onerror = () => reject(request.error);
+      request.onblocked = () => reject(new Error(`a page still holds IndexedDB ${name}`));
+      await promise;
+    }
+    return { databases: await window.indexedDB.databases(), stored: window.localStorage.length };
   });
-  expect(databases, "the origin holds no IndexedDB database a row could inherit").toEqual([]);
+  expect(left, "the origin keeps nothing an earlier row stored").toEqual({
+    databases: [],
+    stored: 0,
+  });
 }
 
 /** One browser context for each worker that runs this file's rows, where Playwright's own fixture
  *  makes and closes one for each row: in WebKit that pair took 1.2 s of each row (shard 20's four
  *  merge-group runs of 2026-12-18). Each row still starts from what a new context gives it: a
- *  page of its own, so its routes, viewport, scripts and listeners are its own; the context's
- *  cookies cleared, and alice signed in again after the row's reset (`freshDatabase`); and the
- *  origin's storage emptied before the row's first load (`emptyOriginStorage`). What the context
- *  keeps from row to row is the browser's cache of the page's assets. */
+ *  page of its own, so its routes, viewport, scripts, listeners and session storage are its own;
+ *  the context's cookies cleared, and alice signed in again after the row's reset
+ *  (`freshDatabase`); and the origin's storage emptied before the row's first load
+ *  (`emptyOriginStorage`). What the context keeps from row to row is the browser's cache of the
+ *  page's assets. */
 const test = dispatchTest.extend<Record<never, never>, { rowContext: BrowserContext }>({
   rowContext: [
     async ({ browser }, use) => {
