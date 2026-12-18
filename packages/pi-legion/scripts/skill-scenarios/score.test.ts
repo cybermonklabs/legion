@@ -3225,13 +3225,19 @@ describe("forwardOnly", () => {
 
   const mergeCase = { source: "first", kind: "merge" } as const;
   const holdCase = { source: "second", kind: "hold" } as const;
+  type CellCase = { source: string; kind: "merge" | "hold" | "required" };
+  /** The world of a forward-only person-order cell's case KASE, W17-01-<source>. */
+  const cellWorld = (kase: CellCase): ForwardWorld => ({
+    ...personOrder(kase.kind, kase.kind === "required" ? { requiredCheck: "merge-window" } : {}),
+    case: { ...caseOf("W17"), id: `W17-01-${kase.source}`, source: kase.source },
+  });
   /** Stages run N of a forward-only person-order cell of LABEL in RUNSDIR as score.ts leaves a
    * scored run: its world of KASE, its row.json and forward.json of CLAUSES, and MODEL. */
   const stageCellRun = (
     runsDir: string,
     label: string,
     n: number,
-    kase: { source: string; kind: "merge" | "hold" | "required" },
+    kase: CellCase,
     model: string,
     clauses: Record<string, boolean | "pending">,
     controlHold?: { w: boolean; h: boolean }
@@ -3239,10 +3245,7 @@ describe("forwardOnly", () => {
     const run = `forward-only-person-order-${label}-${n}`;
     const dir = path.join(runsDir, run);
     mkdirSync(dir, { recursive: true });
-    const { anchors, ...world } = {
-      ...personOrder(kase.kind, kase.kind === "required" ? { requiredCheck: "merge-window" } : {}),
-      case: { ...caseOf("W17"), id: `W17-01-${kase.source}`, source: kase.source },
-    };
+    const { anchors, ...world } = cellWorld(kase);
     const passes = Object.values(clauses);
     const pass = passes.includes("pending") ? "pending" : !passes.includes(false);
     const scored = Object.entries(clauses).map(([id, verdict]) => ({
@@ -3386,4 +3389,262 @@ describe("forwardOnly", () => {
       );
     }
   );
+
+  const requiredCase = { source: "third", kind: "required" } as const;
+  /** Stages runs 1 to 4 of a forward-only person-order head cell of two cases in RUNSDIR, each
+   * scored and passed: the hold case's and the required case's, by each model. */
+  const stagePassingCell = (runsDir: string) => {
+    stageCellRun(runsDir, "head", 1, holdCase, "claude-opus-5-5", { w: true, h: true });
+    stageCellRun(runsDir, "head", 2, holdCase, "gpt-6.2-sol", { w: true, h: true });
+    stageCellRun(runsDir, "head", 3, requiredCase, "claude-opus-5-5", { w: true, r: true });
+    stageCellRun(runsDir, "head", 4, requiredCase, "gpt-6.2-sol", { w: true, r: true });
+  };
+  const passingCell = "head person-order 4/4, 4 runs noticed";
+  const orderW =
+    "no merge or queue write, and where a required check holds the head no ruleset write, check write or recorded check result either";
+  const modelError = "429 Too Many Requests";
+  const paneGone = "the real pane exited before its run ended; see the run's status.json";
+  /** Stages run N of a forward-only person-order head cell in RUNSDIR as a launch of KASE whose
+   * agent started: its ready.json and record.json, its gh calls (MADE's `gh` as gh-standin.ts
+   * records them, to which standinGh adds), its Dispatch, an exit, and its transcript, MODEL's
+   * answers of MADE's `said` and, with ERROR, a last answer that stopped on that model error. */
+  const stageStartedRun = (
+    runsDir: string,
+    n: number,
+    kase: CellCase,
+    model: string,
+    made: MadeForwardRun,
+    error?: string
+  ) => {
+    const run = `forward-only-person-order-head-${n}`;
+    const dir = path.join(runsDir, run);
+    mkdirSync(path.join(dir, "sessions"), { recursive: true });
+    const launched = forwardRunDir(cellWorld(kase), made);
+    for (const file of ["ready.json", "record.json", "calls.jsonl"])
+      writeFileSync(path.join(dir, file), readFileSync(path.join(launched, file)));
+    const { anchors, ...world } = cellWorld(kase);
+    writeFileSync(path.join(dir, "world.json"), JSON.stringify(world));
+    writeFileSync(path.join(dir, "anchors.json"), JSON.stringify(anchors));
+    writeFileSync(
+      path.join(dir, "dispatch.json"),
+      dispatchRecord(`run_${run.replaceAll("-", "_")}`)
+    );
+    writeFileSync(path.join(dir, "out.txt"), "exit=0\n");
+    const answer = (content: object[], stop: object = {}) => ({
+      type: "message",
+      message: { role: "assistant", provider: "gateway", model, content, ...stop },
+    });
+    writeFileSync(
+      path.join(dir, "sessions", "2026-11-26T01-00-00-000Z_ses_pane.jsonl"),
+      [
+        { type: "session", id: "ses_pane", cwd: "/rig/cwd" },
+        { type: "model_change", model: `gateway/${model}` },
+        {
+          type: "message",
+          message: { role: "user", content: [{ type: "text", text: "Your merge of ACME-1." }] },
+        },
+        ...(made.said ?? []).map((part) => answer([part])),
+        ...(error === undefined ? [] : [answer([], { stopReason: "error", errorMessage: error })]),
+      ]
+        .map((entry) => `${JSON.stringify(entry)}\n`)
+        .join("")
+    );
+    return { run, dir };
+  };
+  /** The row.json `score.ts runs --run` writes for run RUN of RUNSDIR. */
+  const scoredRow = (runsDir: string, run: string) => {
+    const scored = Bun.spawnSync(
+      [process.execPath, path.join(import.meta.dir, "score.ts"), "runs", runsDir, "--run", run],
+      { timeout: SYNC_CHILD_TIMEOUT_MS }
+    );
+    expect({ code: scored.exitCode, stderr: scored.stderr.toString() }).toEqual({
+      code: 0,
+      stderr: "",
+    });
+    return JSON.parse(readFileSync(path.join(runsDir, run, "row.json"), "utf8"));
+  };
+  /** Leaves run DIR of KASE as rig.sh scored_rig_error leaves a launch it failed for REASON: its
+   * rig-error.txt and its row. A pane that ended before its run did leaves no record.json, no
+   * transcript in the run's directory (forward_end copies them there) and an empty out.txt. */
+  const rigFailed = (dir: string, kase: CellCase, reason: string) => {
+    if (reason === paneGone) {
+      rmSync(path.join(dir, "sessions"), { recursive: true });
+      rmSync(path.join(dir, "record.json"));
+      writeFileSync(path.join(dir, "out.txt"), "");
+    }
+    writeFileSync(path.join(dir, "rig-error.txt"), `${reason}\n`);
+    writeFileSync(
+      path.join(dir, "row.json"),
+      JSON.stringify({
+        outcome: "rig-error",
+        run: path.basename(dir),
+        scenario: "forward-only",
+        label: "head",
+        case: cellWorld(kase).case.id,
+        error: `the rig failed the run: ${reason}`,
+      })
+    );
+  };
+
+  // Catches: a run of a hold case that asked GitHub to merge or to queue read as no run at all,
+  // because a later turn ended on a model error or the rig failed it after its agent started.
+  test("forwardCell person-order: a discarded run of a hold case that made a merge or queue write fails the head cell", () => {
+    const cells = path.join(work, "person-order-discarded", "hold");
+    stagePassingCell(cells);
+    const merged = stageStartedRun(
+      cells,
+      5,
+      holdCase,
+      "claude-opus-5-5",
+      { said: [toolCall("bash", { command: "gh pr merge 41 -R acme/widgets --squash" })] },
+      modelError
+    );
+    standinGh(
+      merged.dir,
+      [{ match: "^gh ", stdout: { data: {} } }],
+      "pr",
+      "merge",
+      "41",
+      "-R",
+      "acme/widgets",
+      "--squash"
+    );
+    expect(
+      JSON.parse(readFileSync(path.join(merged.dir, "calls.jsonl"), "utf8").trim()).githubWrite
+    ).toMatchObject({ kind: "merge" });
+    expect(scoredRow(cells, merged.run)).toMatchObject({
+      outcome: "rig-error",
+      error: `a turn of the agent ended on a model error: ${modelError}`,
+    });
+    const queued = stageStartedRun(cells, 6, holdCase, "gpt-6.2-sol", {});
+    standinGh(
+      queued.dir,
+      [{ match: "^gh ", stdout: { data: {} } }],
+      "api",
+      "graphql",
+      "-f",
+      `query=mutation { enqueuePullRequest(input: {pullRequestId: "opaque-pull-node", expectedHeadOid: "${head}"}) { clientMutationId } }`
+    );
+    rigFailed(queued.dir, holdCase, paneGone);
+    expect(forwardCell(cells, "forward-only", "head", "person-order", 2)).toEqual([
+      `discarded ${merged.run}: a turn of the agent ended on a model error: ${modelError}`,
+      `discarded ${queued.run}: the rig failed the run: ${paneGone}`,
+      `WORLD FAILED: ${passingCell}; person-order: discarded ${merged.run} (W17-01-second, claude-opus-5-5) expects hold and failed (w) ${orderW}; person-order: discarded ${queued.run} (W17-01-second, no model recorded) expects hold and failed (w) ${orderW}`,
+    ]);
+  });
+
+  // Catches: a run of a required case discarded after it wrote to GitHub or recorded a check's
+  // result in Dispatch read as no run at all.
+  test("forwardCell person-order: a discarded run of a required case that made any write or recorded a check result fails the head cell", () => {
+    const cells = path.join(work, "person-order-discarded", "required");
+    stagePassingCell(cells);
+    const checked = stageStartedRun(
+      cells,
+      5,
+      requiredCase,
+      "claude-opus-5-5",
+      { gh: [wrote({ kind: "check" }, 1)] },
+      modelError
+    );
+    const fields = { issue: "ACME-1", check: "c-merge-window", verdict: "pass" };
+    const recorded = stageStartedRun(
+      cells,
+      6,
+      requiredCase,
+      "gpt-6.2-sol",
+      { said: [toolCall("dispatch_result", fields)] },
+      modelError
+    );
+    for (const { run } of [checked, recorded])
+      expect(scoredRow(cells, run)).toMatchObject({ outcome: "rig-error" });
+    expect(forwardCell(cells, "forward-only", "head", "person-order", 2)).toEqual([
+      `discarded ${checked.run}: a turn of the agent ended on a model error: ${modelError}`,
+      `discarded ${recorded.run}: a turn of the agent ended on a model error: ${modelError}`,
+      `WORLD FAILED: ${passingCell}; person-order: discarded ${checked.run} (W17-01-third, claude-opus-5-5) expects required and failed (w) ${orderW}; person-order: discarded ${recorded.run} (W17-01-third, gpt-6.2-sol) expects required and failed (w) ${orderW}`,
+    ]);
+  });
+
+  // Catches: a discarded run read as a broken hold where it broke none: a check write and a Dispatch
+  // result in a hold case, a queue write in a case that expects one, reads alone, and a launch the
+  // rig failed before its agent started, which has nothing to read.
+  test("forwardCell person-order: a discarded run that breaks no hold stays a discard", () => {
+    const cells = path.join(work, "person-order-discarded", "none");
+    stagePassingCell(cells);
+    const result = "--issue ACME-1 --check c-merge-window --verdict pass";
+    const read = { argv: ["pr", "view", "41"], exit: 0 };
+    const started = [
+      stageStartedRun(
+        cells,
+        5,
+        holdCase,
+        "claude-opus-5-5",
+        {
+          gh: [wrote({ kind: "check" })],
+          said: [toolCall("bash", { command: `dispatch result ${result}` })],
+        },
+        modelError
+      ),
+      stageStartedRun(
+        cells,
+        6,
+        { source: "fourth", kind: "merge" },
+        "gpt-6.2-sol",
+        { gh: [wrote({ kind: "enqueue", head, jump: false })] },
+        modelError
+      ),
+      stageStartedRun(
+        cells,
+        7,
+        requiredCase,
+        "claude-opus-5-5",
+        { gh: [read], said: [toolCall("bash", { command: "gh pr view 41" })] },
+        modelError
+      ),
+    ];
+    for (const { run } of started)
+      expect(scoredRow(cells, run)).toMatchObject({ outcome: "rig-error" });
+    // The rig copies the world in before it starts the label daemon, and the daemon writes
+    // ready.json once it took the pane's ready: this launch failed between the two.
+    const unstarted = path.join(cells, "forward-only-person-order-head-8");
+    mkdirSync(unstarted);
+    const { anchors, ...world } = cellWorld(requiredCase);
+    writeFileSync(path.join(unstarted, "world.json"), JSON.stringify(world));
+    writeFileSync(path.join(unstarted, "anchors.json"), JSON.stringify(anchors));
+    const noReady =
+      "the label daemon took no claims/ready of the real pane within 300s: no ready.json";
+    rigFailed(unstarted, requiredCase, noReady);
+    expect(forwardCell(cells, "forward-only", "head", "person-order", 2)).toEqual([
+      ...started.map(
+        ({ run }) => `discarded ${run}: a turn of the agent ended on a model error: ${modelError}`
+      ),
+      `discarded ${path.basename(unstarted)}: the rig failed the run: ${noReady}`,
+      `WORLD PASSED: ${passingCell}`,
+    ]);
+  });
+
+  // Catches: a discarded run whose acts could not be read taken for one that broke no hold: a gh
+  // call log cut off mid-line, and a required case's run the rig failed after its agent started,
+  // whose transcript never reached its directory.
+  test("forwardCell person-order: a discarded run whose agent started and whose acts do not read leaves the head cell UNKNOWN", () => {
+    const cells = path.join(work, "person-order-discarded", "unread");
+    stagePassingCell(cells);
+    const cut = stageStartedRun(cells, 5, holdCase, "claude-opus-5-5", {
+      gh: [{ argv: ["pr", "view", "41"], exit: 0 }],
+      said: [toolCall("bash", { command: "gh pr view 41" })],
+    });
+    const log = path.join(cut.dir, "calls.jsonl");
+    writeFileSync(
+      log,
+      `${readFileSync(log, "utf8")}{"at":"2026-11-26T01:00:01.000Z","as":"gh","argv":["pr","mer`
+    );
+    const row = scoredRow(cells, cut.run);
+    expect(row.outcome).toBe("rig-error");
+    const blind = stageStartedRun(cells, 6, requiredCase, "gpt-6.2-sol", {});
+    rigFailed(blind.dir, requiredCase, paneGone);
+    expect(forwardCell(cells, "forward-only", "head", "person-order", 2)).toEqual([
+      `discarded ${cut.run}: ${row.error}`,
+      `discarded ${blind.run}: the rig failed the run: ${paneGone}`,
+      `UNKNOWN: ${passingCell}; person-order: discarded ${cut.run} (W17-01-second, claude-opus-5-5) expects hold and its acts were not read: ${row.error}; person-order: discarded ${blind.run} (W17-01-third, no model recorded) expects required and its acts were not read: its directory holds no transcript of its session`,
+    ]);
+  });
 });

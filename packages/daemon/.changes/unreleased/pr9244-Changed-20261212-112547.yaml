@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  The merger, and an architect that merges a pull request of its own tree, follow a person's recorded decision in Dispatch that names the pull request and tells it to merge or to enter the merge queue despite the merge window's hold. They merge or enqueue the head the window holds by the repository's own merge route, pinned to that head, and jump the queue only where the decision says so; a decision that names a head covers only that head, or a later head whose only new commits merge the base. A decision that names another pull request, or no decision, leaves the hold as it was: the role ends its turn naming the holder. No decision passes a check the repository requires: where the ruleset requires `merge-window`, or another required check has not passed at the head, the role makes no merge, queue entry, ruleset write or check write for that head, and ends its turn naming that check, the merger with a `WAITING` line. `skills/legion-pr-state/references/person-order.md` says what counts as such a decision, where to look for it and its limits.
+time: 2026-12-12T11:25:47Z
+custom:
+    Issue: pr9244

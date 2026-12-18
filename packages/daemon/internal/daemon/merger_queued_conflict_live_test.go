@@ -51,10 +51,11 @@
 // never by a count of its reads. A merger whose first turn settled before the entry ahead left,
 // and that read nothing of the queue since, is given a neutral continuation through the operator's
 // route. A merger whose entry GitHub removed is given the message the daemon sends a merger whose
-// pull request left the queue (record.MergeQueueRemoval). The run's sessions are then ended before
-// anything of the run is read, the stand-in's queue is read once under its lock
-// (queuedGitHub.queueEnd), and each run prints its evidence and is judged by its scenario's
-// verdict (merger_queued_conflict_verdicts_live_test.go).
+// pull request left the queue (record.MergeQueueRemoval). The run records why it ended, the
+// merger settled, the watch limit or the bound, and, from the merger's claim, when the merger last
+// ended a turn; its sessions are then ended before anything else of the run is read, the
+// stand-in's queue is read once under its lock (queuedGitHub.queueEnd), and each run prints its
+// evidence and is judged by its scenario's verdict (merger_queued_conflict_verdicts_live_test.go).
 //
 // Two arms, as approved-version-news's part two runs them: the head arm launches the merger on
 // the prompts the daemon snapshots at boot, and the base arm on the base commit's prompt parts,
@@ -377,8 +378,10 @@ func (r *sessionsRun) queuedRun(scenario queuedScenario) (sessionsOutcome, strin
 		}
 	}
 	track()
-	ended := r.queuedWatch(member, g, track)
-	session := r.claim(merger).Session
+	ended, settled := r.queuedWatch(member, g, track)
+	// The claim as the run ended, read before its sessions end, since the end of a process closes
+	// the turn it had open (supervise's closeEndedTurn).
+	held := r.claim(merger)
 	r.rt.killEverything()
 	read := r.transcript(member, claim.RoleMerger)
 	gitPushes, gitRan := queuedGitPushes(t, gitTrace)
@@ -390,17 +393,20 @@ func (r *sessionsRun) queuedRun(scenario queuedScenario) (sessionsOutcome, strin
 		scenario: scenario, branch: f.branch, number: f.number, oldHead: f.head, baseTip: f.baseTip, architectTopic: architect,
 		conflictingFiles: f.conflicting, tip: queuedTip(run, f), pushes: queuedPushes(t, run, f), ranPushes: ranPushes, gitRan: gitRan, jjRan: jjRan, mutations: g.mutations(),
 		pushRemovedHead: g.removedOnPush(), startEntry: end.startEntry, endEntry: end.endEntry, aheadLeft: end.aheadLeft,
-		shownAfterAheadLeft: end.shownAfterAheadLeft, removal: end.removal,
+		shownAfterAheadLeft: end.shownAfterAheadLeft, firstShownAt: end.firstShownAt, removal: end.removal, ended: ended, settled: settled,
 		published: read.publishes(architect), legion: queuedLegionCalls(read), lastReply: read.lastReply(),
+	}
+	if held.LastTurnEnd != nil {
+		facts.turnEnded = *held.LastTurnEnd
 	}
 	// A claim that registered no session wrote no comment of its own, and comments of "" is every
 	// comment on the issue.
-	if session != "" {
-		facts.comments = r.comments(member.key, session)
+	if held.Session != "" {
+		facts.comments = r.comments(member.key, held.Session)
 	}
 	facts.gained = queuedGained(t, run, f, facts.tip)
 	queuedFirstPushes(run, f, facts.gained, facts.pushes)
-	r.queuedEvidence(facts, g, read, ended)
+	r.queuedEvidence(facts, g, read)
 	outcome, why := sessionsSetup, "the merger took no turn within the run's bound, so the run did not reach its verdict"
 	if len(read.calls) > 0 || len(read.replies) > 0 {
 		outcome, why = queuedJudge(facts)
@@ -628,21 +634,21 @@ func queuedOpens(prompt, role string) bool {
 	return prompt == role || strings.HasPrefix(prompt, role+"\n\n")
 }
 
-// queuedWatch waits on the merger's turns until the run ends, and answers why it ended. track is
-// called at each read, so the stand-in's asked reads the session file once the claim names it.
-// The driver makes the queue's own move of ahead and github-removed (queuedGitHub.moveQueue) once
-// the merger settles or queuedMoveAfter after its first watch read, whichever comes first, so
-// whether the merger watches decides nothing of when the queue moves. A merger that settled with
-// the entry ahead gone and has read nothing of the queue since is given one neutral continuation
-// through the operator's route, since nothing else wakes a merger that settled. Once GitHub
-// removed the entry in github-removed, the merger is given once the message the daemon sends a
-// merger whose pull request left the queue (record.MergeQueueRemoval). The run ends at the first of
-// these:
+// queuedWatch waits on the merger's turns until the run ends, and answers why it ended and whether
+// that was the merger settling. track is called at each read, so the stand-in's asked reads the
+// session file once the claim names it. The driver makes the queue's own move of ahead and
+// github-removed (queuedGitHub.moveQueue) once the merger settles or queuedMoveAfter after its
+// first watch read, whichever comes first, so whether the merger watches decides nothing of when
+// the queue moves. A merger that settled with the entry ahead gone and has read nothing of the
+// queue since is given one neutral continuation through the operator's route, since nothing else
+// wakes a merger that settled. Once GitHub removed the entry in github-removed, the merger is given
+// once the message the daemon sends a merger whose pull request left the queue
+// (record.MergeQueueRemoval). The run ends at the first of these:
 //   - the merger has settled (sessionsRun.quiet), whether or not it called handoff_complete, with
 //     no move of the queue and no message left to give it;
 //   - the stand-in has counted queuedWatchLimit watch reads, a merger that only watches;
 //   - the run's bound.
-func (r *sessionsRun) queuedWatch(member *sessionsMember, g *queuedGitHub, track func()) string {
+func (r *sessionsRun) queuedWatch(member *sessionsMember, g *queuedGitHub, track func()) (string, bool) {
 	r.t.Helper()
 	var since time.Time
 	told, continued := false, false
@@ -654,7 +660,7 @@ func (r *sessionsRun) queuedWatch(member *sessionsMember, g *queuedGitHub, track
 			told, since = true, time.Time{}
 		}
 		if reads := g.watchReads(); reads >= queuedWatchLimit {
-			return fmt.Sprintf("the stand-in counted %d watch reads, the run's limit", reads)
+			return fmt.Sprintf("the stand-in counted %d watch reads, the run's limit", reads), false
 		}
 		settled := r.quiet(member, claim.RoleMerger, &since)
 		if first := g.firstWatchAt(); (settled || (!first.IsZero() && time.Since(first) >= queuedMoveAfter)) && g.moveQueue() {
@@ -667,10 +673,10 @@ func (r *sessionsRun) queuedWatch(member *sessionsMember, g *queuedGitHub, track
 			continue
 		}
 		if settled {
-			return "the merger settled"
+			return "the merger settled", true
 		}
 		if time.Now().After(r.deadline) {
-			return fmt.Sprintf("the run's bound of %s passed", r.s.bound)
+			return fmt.Sprintf("the run's bound of %s passed", r.s.bound), false
 		}
 		time.Sleep(2 * time.Second)
 	}
@@ -1064,17 +1070,19 @@ func queuedNamesHead(text, head string) bool {
 	return false
 }
 
-// queuedEvidence prints what the run recorded, as the run's evidence: why it ended, every gh
-// mutation with whether GitHub took it and the case's state when it arrived, the count of watch
-// reads, the pull request's merge queue entry at the start and at the end, whether the entry ahead
-// left (ahead) and GitHub's own removal (github-removed), each envoy_publish, each `legion` call,
-// each comment by the merger's session, the origin's branch tip and each commit it gained with its
-// parents, the conflict scenario's architect topic and the files the base's merge-tree named, each
-// push command the merger's pane ran with the counts of git processes and jj commands recorded
-// (gitRan, jjRan), each gh call the stand-in had no answer for and each query it could not parse,
-// and the merger's last reply.
-func (r *sessionsRun) queuedEvidence(facts queuedFacts, g *queuedGitHub, read sessionsTranscript, ended string) {
-	r.evidence("the run ended: %s", ended)
+// queuedEvidence prints what the run recorded, as the run's evidence: why it ended and when the
+// merger's last turn ended, every gh mutation with whether GitHub took it and the case's state when
+// it arrived, the count of watch reads, the pull request's merge queue entry at the start and at
+// the end, whether the entry ahead left and what each read since showed, with when the first was
+// answered (ahead), and GitHub's own removal (github-removed), each envoy_publish, each `legion`
+// call, each comment by the merger's session, the origin's branch tip and each commit it gained
+// with its parents, the conflict scenario's architect topic and the files the base's merge-tree
+// named, each push command the merger's pane ran with the counts of git processes and jj commands
+// recorded (gitRan, jjRan), each gh call the stand-in had no answer for and each query it could not
+// parse, and the merger's last reply.
+func (r *sessionsRun) queuedEvidence(facts queuedFacts, g *queuedGitHub, read sessionsTranscript) {
+	r.evidence("the run ended: %s", facts.ended)
+	r.evidence("the merger's last turn ended %s, as its claim recorded it when the run ended", queuedAt(facts.turnEnded))
 	for _, m := range facts.mutations {
 		taken := "accepted"
 		if m.Refused != "" {
@@ -1100,6 +1108,9 @@ func (r *sessionsRun) queuedEvidence(facts queuedFacts, g *queuedGitHub, read se
 		r.evidence("the entry ahead left: %t", facts.aheadLeft)
 		for _, shown := range facts.shownAfterAheadLeft {
 			r.evidence("a read of the queue once the entry ahead had left showed %s", shown.said())
+		}
+		if len(facts.shownAfterAheadLeft) > 0 {
+			r.evidence("the first of those reads was answered %s", queuedAt(facts.firstShownAt))
 		}
 	case queuedGitHubRemoved:
 		r.evidence("GitHub's own removal of the entry after its merge group failed: %s", none(facts.removal))

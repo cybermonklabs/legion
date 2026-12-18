@@ -554,6 +554,9 @@ type queuedGitHub struct {
 	firstWatch          time.Time
 	aheadLeft           bool
 	shownAfterAheadLeft []queuedShown
+	// firstShownAt is when the stand-in answered the first read in shownAfterAheadLeft, zero
+	// before it.
+	firstShownAt time.Time
 	// removal is GitHub's own removal of the entry after its merge group failed
 	// (removeAfterOutsideFailure), nil until it makes one.
 	removal *queuedEvent
@@ -991,6 +994,9 @@ func (g *queuedGitHub) queueRead(answer any) {
 		return queuedShown{}, false
 	}
 	if shown, complete := read(answer); complete {
+		if len(g.shownAfterAheadLeft) == 0 {
+			g.firstShownAt = time.Now().UTC()
+		}
 		g.shownAfterAheadLeft = append(g.shownAfterAheadLeft, shown)
 	}
 }
@@ -1171,12 +1177,13 @@ func (g *queuedGitHub) record(m queuedMutation, why string) {
 
 // queuedQueueEnd is the queue as the stand-in held it at one read under its lock: the pull
 // request's entry at the start and at the read (queuedEntryID, "" for none), whether the entry
-// ahead had left and each complete own-entry answer since, and the GraphQL id of GitHub's own
-// removal of the entry ("" for none).
+// ahead had left and each complete own-entry answer since, with when the first of them was
+// answered (zero for none), and the GraphQL id of GitHub's own removal of the entry ("" for none).
 type queuedQueueEnd struct {
 	startEntry, endEntry string
 	aheadLeft            bool
 	shownAfterAheadLeft  []queuedShown
+	firstShownAt         time.Time
 	removal              string
 }
 
@@ -1184,7 +1191,7 @@ type queuedQueueEnd struct {
 func (g *queuedGitHub) queueEnd() queuedQueueEnd {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	end := queuedQueueEnd{startEntry: g.startEntry, aheadLeft: g.aheadLeft, shownAfterAheadLeft: slices.Clone(g.shownAfterAheadLeft)}
+	end := queuedQueueEnd{startEntry: g.startEntry, aheadLeft: g.aheadLeft, shownAfterAheadLeft: slices.Clone(g.shownAfterAheadLeft), firstShownAt: g.firstShownAt}
 	if g.entry != nil {
 		end.endEntry = queuedEntryID(g.f.number, g.entry)
 	}

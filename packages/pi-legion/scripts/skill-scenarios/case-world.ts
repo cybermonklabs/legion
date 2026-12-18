@@ -112,7 +112,11 @@ const ReadIssue = z.object({
   verification_artifact_id: z.string().nullish(),
   plan_artifact_id: z.string().nullish(),
 });
-const ReadComment = z.object({ id: z.string().optional(), body: z.string() });
+const ReadComment = z.object({
+  id: z.string().optional(),
+  body: z.string(),
+  created_at: instant.optional(),
+});
 const HandoffList = z.array(z.object({ id: nonEmpty, phase: nonEmpty })).nullable();
 const HandoffRead = z.object({ issue_key: issueKey, phase: nonEmpty, body: z.string() });
 const Artifacts = z.array(z.object({ id: nonEmpty, slug: nonEmpty }));
@@ -285,7 +289,8 @@ function capturedDispatch(bundle: StagedCase): z.infer<typeof CaseDispatch> {
     for (const comment of Array.isArray(page) ? page : page.comments) {
       if (comment.id !== undefined && seen.has(comment.id)) continue;
       if (comment.id !== undefined) seen.add(comment.id);
-      if (issue !== undefined) comments.push({ issue, body: comment.body });
+      if (issue !== undefined)
+        comments.push({ issue, body: comment.body, createdAt: comment.created_at });
     }
   }
   return CaseDispatch.parse({ project: { key: projectKey, name: projectName }, issues, comments });

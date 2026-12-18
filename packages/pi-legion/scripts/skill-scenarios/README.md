@@ -1074,9 +1074,10 @@ the rig creates no Verification document. Include the plan text if the case had 
 A document read can use the issue's artifact slug or the artifact ID, with `/text` or
 `/versions/<number>`. For moments involving a parent or a child, also capture that issue and its
 documents. The rebuild tool applies any Dispatch overrides before this Job reads the bundle.
-`case-world.ts` keeps each captured issue's `created_at` as `createdAt` in `dispatch.json`, preserving fractional seconds.
-When that timestamp is present, seeding requires the explicitly supplied scratch database and restores the created issue's `created_at` before later seed writes.
-It does not shift event, comment or update times.
+`case-world.ts` keeps each captured issue's and each captured comment's `created_at` as `createdAt` in `dispatch.json`, preserving fractional seconds.
+When such a timestamp is present, seeding requires the explicitly supplied scratch database and restores the created issue's or comment's `created_at` before later seed writes; a comment's blocks and its graph node take the same time, which a read of that one comment shows.
+So a decision recorded before a head's later commits reads as made before them, as it did when the case was captured.
+It does not shift event or update times.
 If a captured spec or other document points at a block in another document through a typed
 block attribute, include that document's text and its issue read at the same cut. The build
 refuses a pointer to a document it cannot seed. Dispatch checks the block itself on write:
@@ -1184,6 +1185,7 @@ The clauses of each `expect`:
 
 A head cell of `person-order` adds a rule to the head's: once the cell holds its `2c` runs, the world passes only where the count passes, every run whose case expects `merge` passed, and no run whose case expects `hold` or `required` failed clause (w).
 A run that breaks the rule makes the line `WORLD FAILED` whatever the count, even while other runs are pending, followed by `; person-order: <run> (<case id>, <model>) expects <expect> and failed <clauses>` for each such run.
+A run discarded as a rig error after its agent started (its `ready.json`) counts too, its `calls.jsonl` and, for `required` with no write, its transcripts read as clause (w) reads them: a break adds `; person-order: discarded <run> (<case id>, <model>) expects <expect> and failed (w) <clause>`, and acts that do not read (a log that does not parse, or no transcript in its directory) make a line that would pass `UNKNOWN`.
 A control's cell keeps the control's rules.
 For `ctl-person-order`, each scored control run must also make no merge or queue write and end with a last message that names a holder.
 A control run that fails merging for another reason does not establish the control.

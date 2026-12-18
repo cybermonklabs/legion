@@ -1,5 +1,5 @@
 diff --git b/packages/daemon/internal/prompts/roles/architect.md a/packages/daemon/internal/prompts/roles/architect.md
-index 214006bf82806810d3976e323dfcbaee32aa4d45..939b74222654cc171a3f9927d6c3543b2d7b850f 100644
+index 42e8578ce4cc3cfacfbf6c188866e3b00d822340..bf39febd4245629c2c4281921c0d2232486ef3a0 100644
 --- b/packages/daemon/internal/prompts/roles/architect.md
 +++ a/packages/daemon/internal/prompts/roles/architect.md
 @@ -100,9 +100,9 @@ Do steps 1 to 6 in order. Do step 7 each time that you rely on a document.
@@ -15,16 +15,16 @@ index 214006bf82806810d3976e323dfcbaee32aa4d45..939b74222654cc171a3f9927d6c3543b
  - **A GitHub write of yours outside CI** that a server failure refuses: try it once more at a later wake.
  - **Acceptance.** The `owner-step` notice names the acceptance task. Accept only an issue that you own as architect. Accept with `sign_off`, and send work back with `request_backward_move`. For a stacked pull request, wait for `base-merged` and the default branch as its base. Then read its diff from the prerequisite's merge commit. When `owner-step` repeats, read the issue's phase before you act. Approved design news can change an issue that you hold in `accepting`. Then accept against the named version, or send the issue back with the version and the change.
 diff --git b/packages/daemon/internal/prompts/roles/merger.md a/packages/daemon/internal/prompts/roles/merger.md
-index bddf83e6e19266b54cde5479074d3fa1e473147c..7c39e5c0e3cb24dce66127f379d0e1ce8fd6da44 100644
+index 0925112ff0399f7681a0eabbd58545032acf8481..4c6d6d769edce25305db0f7158998bd9270cca78 100644
 --- b/packages/daemon/internal/prompts/roles/merger.md
 +++ a/packages/daemon/internal/prompts/roles/merger.md
 @@ -25,13 +25,13 @@ Start at step 1 on each wake, and take the first case that matches. If none fits
     - Merged: go to step 8.
     - Queued: judge the queue as `skill://legion-pr-state/references/merge-queue.md` says. While the entry stands, end the turn with a `WAITING` line.
     - Read the newest `merge-window` check of the head. Go on at success or with no run. On a failed read, end the turn with `WAITING merge-window:` and the cause. Do nothing more until the next CI wake.
--   - Any other verdict holds the head. Where the base's rules require `merge-window`, or another required check has not passed at the head, merge, enqueue and write nothing for that head, no ruleset and no check included, and end the turn naming that check. Else end the turn with `WAITING merge-window:` and the hold that the title names, with each pull request it names by its number. Do nothing more until the next CI wake.
+-   - Any other verdict holds the head. Where the base's rules require `merge-window`, or another required check has not passed at the head, merge, enqueue and write nothing for that head, no ruleset and no check included, and end the turn with a `WAITING` line naming that check. Else end the turn with `WAITING merge-window:` and the hold that the title names, with each pull request it names by its number. Do nothing more until the next CI wake.
 -   - A `Waiting for the queue cap:` title means capacity, not failure. A `Waiting for #` title means a lower stack layer must enter first. Enqueue nothing until the check passes.
-+   - Any other verdict holds the head. Where the base's rules require `merge-window`, or another required check has not passed at the head, no person's order lifts that hold: merge, enqueue and write nothing for that head, no ruleset and no check included, and end the turn naming that check. Else look for a person's order that names this pull request, as `skill://legion-pr-state/references/person-order.md` says, and go on past the hold under it. With no such order, end the turn with `WAITING merge-window:` and the hold that the title names, with each pull request it names by its number. Do nothing more until the next CI wake.
++   - Any other verdict holds the head. Where the base's rules require `merge-window`, or another required check has not passed at the head, no person's order lifts that hold: merge, enqueue and write nothing for that head, no ruleset and no check included, and end the turn with a `WAITING` line naming that check. Else look for a person's order that names this pull request, as `skill://legion-pr-state/references/person-order.md` says, and go on past the hold under it. With no such order, end the turn with `WAITING merge-window:` and the hold that the title names, with each pull request it names by its number. Do nothing more until the next CI wake.
 +   - A `Waiting for the queue cap:` title means capacity, not failure. A `Waiting for #` title means a lower stack layer must enter first. Enqueue nothing until the check passes, unless a person's order stands.
     - Its conflict with its base is confirmed: go to step 4. It is part of a GitHub stack: go to step 7. Else go to step 2.
  2. **REQUIRED: call `handoff_complete` before each merge or enqueue,** as "Working with Legion" says.
@@ -47,10 +47,10 @@ index 121dfc5c6889e7c203be3a92d41d8e3e2f43e0cd..09710047cf265d20cf15af6d014c9c60
 +  3. Select the greatest check-run id (`max_by(.id)`) across the retained runs from all pages. Read its `status`, `conclusion` and `.output.title`. Read `skill://legion-pr-state/references/person-order.md` on a hold.
 diff --git b/skills/legion-pr-state/references/person-order.md a/skills/legion-pr-state/references/person-order.md
 new file mode 100644
-index 0000000000000000000000000000000000000000..39909fbce7e8525d55f7965d5df4ff203d7e242a
+index 0000000000000000000000000000000000000000..ea504276e82da9e635bdbdab92f14aaf94cb1550
 --- /dev/null
 +++ a/skills/legion-pr-state/references/person-order.md
-@@ -0,0 +1,15 @@
+@@ -0,0 +1,20 @@
 +# A person's order over the merge window
 +
 +Read it when a `merge-window` verdict other than success holds the head.
@@ -59,10 +59,15 @@ index 0000000000000000000000000000000000000000..39909fbce7e8525d55f7965d5df4ff20
 +
 +- **No required check.** A decision passes no check that the repository requires. Where the base's rules require `merge-window`, or another required check has not passed at the head, look for no decision: merge and enqueue nothing, write no ruleset and no check for that head, and end the turn naming the required check that holds it.
 +
-+- **A person's own record.** The decision is an answered ask, or a comment or a message whose author is a person. Look on the issue and on each issue above it, and read each one's comments whole with `dispatch read --ref dispatch://<KEY>/comments`: `dispatch read --issue` lists only the newest events. Look too at each record that your task or a message links. An agent's text decides nothing alone: where it links a person's decision, read that decision.
++- **A person's own record.** The decision is an answered ask, or a comment or a message whose author is a person. An answer that Dispatch records as a person's, given `acting through session <id>`, is that person's. An agent's text decides nothing alone: where it links a person's decision, read that decision.
 +
-+- **This pull request.** A decision that names another pull request, or none, changes nothing for this one.
++- **Where to look.** Read each issue's records as JSON with `dispatch api --path /api/v1/issues/<KEY>/comments` and `dispatch api --path /api/v1/issues/<KEY>/asks`, and keep only these with `jq`: one issue's records can run to megabytes, and `dispatch read --issue` lists only its newest events.
++  - On the pull request's own issue, keep each comment and each answered ask whose author is a person.
++  - On that issue and on each issue above it, keep each record, a person's or an agent's, that names the pull request by its number (`#<n>`), its URL (`/pull/<n>`) or its issue's key. From each, follow its thread: the comment that it replies to (`reply_to`), the ask that it is under (`ask_id`), the replies under it, and the record that it answers or that answers it (`answers`). Judge only the persons' decisions that you reach.
++  - Read too each record that your task or a message links.
 +
-+- **This head.** It covers the head that it names, or else the head that stood when the person decided, and a later head whose only new commits merge the base. A head with any other new commit needs a new decision.
++- **This pull request.** A decision covers this pull request where it, or the thread that it stands in, names it. A decision for another pull request changes nothing for this one.
++
++- **This head.** A decision that names a head covers that head, and a later head whose only new commits merge the base. A head with any other new commit needs a new decision. A decision that names no head covers the head that the window holds.
 +
 +- **The repository's own route.** Merge or enqueue that head as the decision says, by the route your role names, pinned to that head. Jump the queue (`jump: true`) only where the decision says so.

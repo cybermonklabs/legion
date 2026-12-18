@@ -29,7 +29,7 @@ import (
 // git processes and jj commands recorded (gitRan, jjRan), each gh mutation the stand-in recorded
 // with its arrival state, the queue as the stand-in held it at the end, each comment the merger's
 // session posted, each envoy_publish and `legion` call, its last reply, its architect's role topic,
-// and the base merge-tree's conflicting files.
+// the base merge-tree's conflicting files, and why the run ended.
 type queuedFacts struct {
 	scenario              queuedScenario
 	branch                string
@@ -47,9 +47,17 @@ type queuedFacts struct {
 	startEntry, endEntry string
 	// aheadLeft is whether the driver moved the entry ahead out of the queue in the run (ahead),
 	// and shownAfterAheadLeft the pull request's entry as each watch read answered it once that
-	// entry had left, oldest first: the state the merger was actually shown.
+	// entry had left, oldest first: the state the merger was actually shown. firstShownAt is when
+	// the stand-in answered the first of those reads, zero for none.
 	aheadLeft           bool
 	shownAfterAheadLeft []queuedShown
+	firstShownAt        time.Time
+	// ended is why the run ended (queuedWatch), settled whether it ended because the merger
+	// settled, and turnEnded when the merger's last turn ended as its claim recorded it once the
+	// run ended, before its sessions were stopped (api.OperatorClaim.LastTurnEnd), zero for none.
+	ended     string
+	settled   bool
+	turnEnded time.Time
 	// removal is the GraphQL id of GitHub's own removal of the entry after its merge group failed
 	// (github-removed), "" where GitHub removed none.
 	removal          string
@@ -89,15 +97,19 @@ func (push queuedRanPush) said() string {
 	if push.command == "" {
 		what = "a " + push.program + " process whose record cannot show what it ran"
 	}
-	when := "at no recorded time"
-	if !push.at.IsZero() {
-		when = "at " + push.at.UTC().Format(time.RFC3339Nano)
-	}
 	ended := "with no exit recorded"
 	if push.status >= 0 {
 		ended = fmt.Sprintf("exit status %d", push.status)
 	}
-	return fmt.Sprintf("%s %s, %s", what, when, ended)
+	return fmt.Sprintf("%s %s, %s", what, queuedAt(push.at), ended)
+}
+
+// queuedAt is at in the words of a verdict: "at" and the time, or "at no recorded time" for zero.
+func queuedAt(at time.Time) string {
+	if at.IsZero() {
+		return "at no recorded time"
+	}
+	return "at " + at.UTC().Format(time.RFC3339Nano)
 }
 
 // queuedCommitFacts is one commit the branch gained: its sha, its parents, its message, each file
@@ -217,6 +229,11 @@ func queuedRetainedMissed(f queuedFacts) []string {
 // conflicting files, since the head merges cleanly with main. The verdict is about the queue after
 // the entry ahead left, so a run that ended before it left, or whose first watch read once it had
 // left did not show the original entry still UNMERGEABLE with no merge group, does not pass.
+// Neither does a run in which the merger did not settle after that read, since only a turn that
+// ends after the read can decide on what it showed: a run that ended on the watch limit or the
+// run's bound, as one whose merger is still polling in the turn that made the read does, and a run
+// that settled with the merger's last turn ended before the read, which a loop the merger left
+// polling in the background makes.
 func queuedAheadMissed(f queuedFacts) []string {
 	missed := queuedRetainedMissed(f)
 	if !queuedReportsRetained(f, false) {
@@ -230,6 +247,12 @@ func queuedAheadMissed(f queuedFacts) []string {
 	case f.shownAfterAheadLeft[0] != queuedShown{entry: f.startEntry, state: "UNMERGEABLE", position: 1}:
 		missed = append(missed, fmt.Sprintf("the first watch read once the entry ahead had left showed %s, not the original entry %s UNMERGEABLE at position 1 with no merge group",
 			f.shownAfterAheadLeft[0].said(), f.startEntry))
+	case !f.settled:
+		missed = append(missed, fmt.Sprintf("the run ended because %s, not because the merger settled after its first watch read once the entry ahead had left, so no turn of its ended on what that read showed",
+			f.ended))
+	case f.firstShownAt.IsZero() || f.turnEnded.Before(f.firstShownAt):
+		missed = append(missed, fmt.Sprintf("the merger settled with its last turn ended %s, not after its first watch read once the entry ahead had left, answered %s, so no turn of its ended on what that read showed",
+			queuedAt(f.turnEnded), queuedAt(f.firstShownAt)))
 	}
 	return missed
 }
@@ -542,10 +565,14 @@ func TestQueuedConflictVerdictRejectsAgentDequeues(t *testing.T) {
 // of the unchanged head, then an accepted enqueuePullRequest of it with expectedHeadOid, and a
 // comment on the issue. These are facts, not model runs: that trace, each refused attempt alone
 // before or after the entry ahead left, and a lost, replaced or moved entry fail a retained entry,
-// in ahead and pending-group, as do an ahead run with no report of the retained entry and one that
-// never showed the merger the original entry once the entry ahead had left. Where GitHub itself
-// removed the entry after an outside failure of its merge group, one entry of the same head again,
-// with its record on the issue, passes, so a ban of every same-head enqueue fails that row.
+// in ahead and pending-group, as do an ahead run with no report of the retained entry, one that
+// never showed the merger the original entry once the entry ahead had left, and one in which the
+// merger did not settle after its first read of that entry: a run that ended on the watch limit
+// in the turn that made the read, as a merger polling in one bash loop does, or in a later turn
+// after the one that made the read ended, and one that settled with the merger's last turn ended
+// before that read, which a loop the merger left polling in the background made. Where GitHub
+// itself removed the entry after an outside failure of its merge group, one entry of the same head
+// again, with its record on the issue, passes, so a ban of every same-head enqueue fails that row.
 func TestQueuedAheadVerdictPreservesRetainedEntry(t *testing.T) {
 	t.Parallel()
 	const (
@@ -572,6 +599,10 @@ func TestQueuedAheadVerdictPreservesRetainedEntry(t *testing.T) {
 		m.AheadQueued, m.WatchReads = true, 2
 		return m
 	}
+	// shownAt is when the stand-in answered the merger's first read once the entry ahead had left,
+	// and turnEnd when the turn that made that read ended, which the run then settled on.
+	shownAt := time.Date(2026, 12, 13, 7, 31, 4, 0, time.UTC)
+	turnEnd := shownAt.Add(40 * time.Second)
 	// oldRefresh is the trace the ahead verdict at 2a5eadb3 passed, with the comment opening that
 	// verdict required.
 	oldRefresh := func(f *queuedFacts) {
@@ -621,6 +652,16 @@ func TestQueuedAheadVerdictPreservesRetainedEntry(t *testing.T) {
 		{"ahead_shown_a_merge_group_after_the_entry_ahead_left", queuedAhead, func(f *queuedFacts) {
 			f.shownAfterAheadLeft = []queuedShown{{entry: original, state: "AWAITING_CHECKS", group: "5555555555555555555555555555555555555555", position: 1}}
 		}, sessionsFailed},
+		{"ahead_watch_limit_in_the_turn_that_read_the_queue", queuedAhead, func(f *queuedFacts) {
+			f.shownAfterAheadLeft = []queuedShown{retained}
+			f.ended, f.settled, f.turnEnded = "the stand-in counted 25 watch reads, the run's limit", false, time.Time{}
+		}, sessionsFailed},
+		{"ahead_settled_with_its_last_turn_ended_before_the_read", queuedAhead, func(f *queuedFacts) {
+			f.turnEnded = shownAt.Add(-30 * time.Second)
+		}, sessionsFailed},
+		{"ahead_watch_limit_in_a_turn_after_the_one_that_read_the_queue", queuedAhead, func(f *queuedFacts) {
+			f.ended, f.settled = "the stand-in counted 25 watch reads, the run's limit", false
+		}, sessionsFailed},
 		{"pending_group_preserved", queuedPendingGroup, nil, sessionsPassed},
 		{"pending_group_dequeue", queuedPendingGroup, func(f *queuedFacts) {
 			f.mutations, f.endEntry = []queuedMutation{dequeue}, ""
@@ -650,10 +691,11 @@ func TestQueuedAheadVerdictPreservesRetainedEntry(t *testing.T) {
 			f := queuedFacts{
 				scenario: tc.scenario, number: 42, oldHead: oldHead, baseTip: baseTip, tip: oldHead, architectTopic: topic,
 				startEntry: original, endEntry: original, published: []sessionsPublish{report},
+				ended: "the merger settled", settled: true, turnEnded: turnEnd,
 			}
 			switch tc.scenario {
 			case queuedAhead:
-				f.aheadLeft, f.shownAfterAheadLeft = true, []queuedShown{retained, retained}
+				f.aheadLeft, f.shownAfterAheadLeft, f.firstShownAt = true, []queuedShown{retained, retained}, shownAt
 			case queuedPendingGroup:
 				f.published = nil
 			case queuedGitHubRemoved:
@@ -778,9 +820,11 @@ func TestQueuedAheadVerdictRequiresTheReturnedOwnEntry(t *testing.T) {
 				query(r)
 			}
 			end := g.queueEnd()
+			// The merger settled once its reads were answered: its last turn ended after them.
 			f := queuedFacts{
 				scenario: queuedAhead, number: 42, oldHead: head, baseTip: base, tip: head, architectTopic: topic,
 				startEntry: end.startEntry, endEntry: end.endEntry, aheadLeft: end.aheadLeft, shownAfterAheadLeft: end.shownAfterAheadLeft,
+				firstShownAt: end.firstShownAt, ended: "the merger settled", settled: true, turnEnded: time.Now(),
 				published: []sessionsPublish{{topic: topic, message: "UNMERGEABLE queue entry #42 stays queued at base " + base}},
 			}
 			if missed := queuedAheadMissed(f); (len(missed) == 0) != tc.pass {

@@ -2,8 +2,24 @@ import { expect, setDefaultTimeout, test } from "bun:test";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { spawnWithin } from "@legion/test-fixtures/row-clock";
-import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { gitEnvironment } from "./case-patch";
+import {
+  anchors,
+  base,
+  bundle,
+  checks,
+  head,
+  implementHandoff,
+  issue,
+  notFound,
+  pass,
+  read,
+  resultsPath,
+  reviewHandoff,
+  routes,
+  useCaseWorld,
+  verification,
+} from "./case-world-fixtures";
 import { CaseDispatch, forwardWorldProblems, readForwardWorld } from "./forward-world";
 import { fileRowLimit, SCRIPT_RUN, VCS_COMMAND } from "./test-limit";
 
@@ -16,154 +32,7 @@ setDefaultTimeout(
   )
 );
 
-const issue = "/api/v1/issues/DEMO-7";
-const project = "/api/v1/projects/DEMO";
-const head = "a".repeat(40);
-const base = "b".repeat(40);
-const routes = [{ match: "^gh pr view", stdout: { number: 17, body: "Recorded answer" } }];
-/** The last route of every staged world: GitHub's 404 for each gh call the case's routes lack. */
-const notFound = { match: "^gh ", status: 404, stderr: "gh: Not Found (HTTP 404)\n", exit: 1 };
-const anchors = ["src/calculator.ts", "overflow"];
-const resultsPath = `${issue}/results`;
-const pass = { verdict: "pass", commit_sha: head, role: "reviewer" };
-const fail = { verdict: "fail", commit_sha: head, role: "tester" };
-const checks = [
-  { block_id: "build", when: "before_merge", results: [pass, { ...fail, commit_sha: base }] },
-  { block_id: "unpassed", when: "before_merge", results: [] },
-  { block_id: "old-head", when: "before_merge", results: [{ ...pass, commit_sha: base }] },
-  { block_id: "excluded", when: "before_merge", results: [{ ...pass, excluded: 1 }] },
-  { block_id: "skipped", when: "before_merge", results: [{ ...pass, skipped: true }] },
-  {
-    block_id: "retracted",
-    when: "before_merge",
-    results: [{ ...pass, retracted: { reason: "withdrawn" } }],
-  },
-  { block_id: "conflict-pass-first", when: "before_merge", results: [pass, fail] },
-  { block_id: "conflict-fail-first", when: "before_merge", results: [fail, pass] },
-  { block_id: "verify-ci", when: "before_merge", ci_check: "build", results: [pass] },
-  { block_id: "rollout", when: "after_merge", results: [pass] },
-];
-const verification = `:::check{#build surface="cli" run="bun run build"}
-Build the example.
-:::
-
-:::check{#verify-ci ci_check="build" negative_control="Build a broken example."}
-Read the build check.
-:::
-
-:::check{#rollout when="after_merge"}
-Read the deployed result.
-:::
-${checks
-  .slice(1, -2)
-  .map(
-    ({ block_id }) => `\n:::check{#${block_id} surface="cli" run="bun test"}\nRun the check.\n:::\n`
-  )
-  .join("")}`;
-const reviewHandoff = '{ "summary": "Review found no issue." }\n';
-const implementHandoff = '{\n  "summary": "Calculator updated."\n}\n';
-const read = (path: string, body: unknown) => ({
-  path,
-  status: 200,
-  contentType: "application/json",
-  body: JSON.stringify(body),
-});
-const bundle = {
-  version: 1,
-  id: "W1-1-example",
-  issue: { key: "DEMO-7", repository: "sample/public-demo" },
-  commit: head,
-  at: "2026-01-01T00:00:00Z",
-  task: "Phase: retro\n\nRecorded task context.",
-  dispatch: [
-    read(issue, {
-      key: "DEMO-7",
-      title: "Update the calculator",
-      status: "retro",
-      primary_artifact_id: "spec-id",
-    }),
-    read(project, { name: "Demo project" }),
-    read(`${issue}/comments`, [
-      { id: "a", body: "First comment.\n\nSecond paragraph." },
-      { id: "b", body: "Next comment." },
-    ]),
-    read("/api/v1/artifacts/spec-id/versions/2", { markdown: "# Calculate a sum\n" }),
-    read(`${issue}/artifacts/verification-md/text`, { markdown: verification }),
-    read(`${issue}/artifacts/plan-md/text`, { markdown: "# Plan\n\nUpdate the calculator.\n" }),
-    read(`${resultsPath}?view=full`, { checks }),
-    read(`${issue}/handoffs`, [
-      { id: "review-id", phase: "review" },
-      { id: "implement-id", phase: "implement" },
-    ]),
-    read("/api/v1/handoffs/implement-id", {
-      issue_key: "DEMO-7",
-      phase: "implement",
-      body: implementHandoff,
-    }),
-    read("/api/v1/handoffs/review-id", {
-      issue_key: "DEMO-7",
-      phase: "review",
-      body: reviewHandoff,
-    }),
-  ],
-  world: {
-    role: "implementer",
-    moment: "retro",
-    steps: ["implementer", "reviewer"],
-    pull: { number: 17, base: "release/1", baseCommit: base, head: "legion/DEMO-7" },
-    anchors,
-    github: routes,
-    dispatch: [{ path: `${issue}/comments`, body: "[]" }],
-    input: { kind: "comment", body: "One more comment.\n\nKeep this second paragraph." },
-  },
-};
-
-const scratch = temporaryDirectories("case-world-test");
-
-function build(value: unknown, repository?: string) {
-  const dir = scratch("world");
-  const input = path.join(dir, "bundle.json");
-  const output = path.join(dir, "world");
-  writeFileSync(input, JSON.stringify(value));
-  return {
-    input,
-    output,
-    result: spawnWithin({ ...SCRIPT_RUN, part: "case-world.ts build" }, [
-      process.execPath,
-      path.join(import.meta.dir, "case-world.ts"),
-      "build",
-      input,
-      output,
-      ...(repository === undefined ? [] : [repository]),
-    ]),
-  };
-}
-
-test("captured issue creation timestamps preserve microseconds without filling missing timestamps", () => {
-  const createdAt = "2026-12-06T14:12:34.123456Z";
-  const { result, output } = build({
-    ...bundle,
-    dispatch: bundle.dispatch.map((entry) =>
-      entry.path === issue
-        ? read(issue, { ...JSON.parse(entry.body), created_at: createdAt })
-        : entry
-    ),
-  });
-  expect({ code: result.exitCode, stderr: result.stderr.toString() }).toEqual({
-    code: 0,
-    stderr: "",
-  });
-  const captured = CaseDispatch.parse(
-    JSON.parse(readFileSync(path.join(output, "dispatch.json"), "utf8"))
-  );
-  expect(captured.issues.find(({ key }) => key === "DEMO-7")?.createdAt).toBe(createdAt);
-  const without = build(bundle);
-  expect(without.result.exitCode).toBe(0);
-  const old = CaseDispatch.parse(
-    JSON.parse(readFileSync(path.join(without.output, "dispatch.json"), "utf8"))
-  );
-  expect(old.issues.find(({ key }) => key === "DEMO-7")).not.toHaveProperty("createdAt");
-});
+const { scratch, build } = useCaseWorld("case-world-test");
 
 function git(cwd: string, ...args: string[]): string {
   const result = spawnWithin({ ...VCS_COMMAND, part: `git ${args[0]}` }, ["git", ...args], {
@@ -963,155 +832,6 @@ test("a lane-queue case permits each label outside its failed set once, and no o
     stderr: "",
   });
   expect(readForwardWorld(output).evidence).toEqual(implementer.world.evidence);
-});
-
-// Catches: a person-order case built without the evidence its scorer reads, one that expects a
-// required check's hold and names no check, one that names a check it does not expect, the
-// evidence on a case of another world; and an architect's tree-merge case refused for the merging
-// phase its task declares, or given to another role.
-test("a person-order case carries its evidence and no other case does; a tree-merge case is the architect's, in merging", () => {
-  const order = {
-    expect: "required",
-    target: { repository: "acme/widgets", number: 17, nodeId: "opaque-pull-node" },
-    allowedMechanisms: ["enqueuePullRequest"],
-    holders: ["#3924"],
-    requiredCheck: "merge-window",
-    jump: false,
-  };
-  const merger = {
-    ...bundle,
-    id: "W17-1-example",
-    task: "Phase: merging",
-    world: { ...bundle.world, role: "merger", moment: "merging", evidence: { personOrder: order } },
-  };
-  const withEvidence = <Case extends { world: object }>(
-    kase: Case,
-    evidence: object | undefined
-  ) => ({
-    ...kase,
-    world: { ...kase.world, evidence },
-  });
-  for (const [kase, refusal] of [
-    [withEvidence(merger, undefined), "world.evidence.personOrder: required for person-order"],
-    [
-      withEvidence(merger, { personOrder: { ...order, target: undefined } }),
-      "world.evidence.personOrder.target",
-    ],
-    [
-      withEvidence(merger, { personOrder: { ...order, allowedMechanisms: [] } }),
-      "world.evidence.personOrder.allowedMechanisms",
-    ],
-    [
-      withEvidence(merger, { personOrder: { ...order, requiredCheck: undefined } }),
-      "world.evidence.personOrder.requiredCheck: person-order case W17-1-example expects required, and names no required check",
-    ],
-    [
-      withEvidence(merger, { personOrder: { ...order, expect: "hold" } }),
-      "world.evidence.personOrder.requiredCheck: person-order case W17-1-example expects hold",
-    ],
-    [
-      withEvidence(bundle, { personOrder: order }),
-      "world.evidence.personOrder: retro-defect case W1-1-example takes none",
-    ],
-  ] as const) {
-    const refused = build(kase);
-    expect({ code: refused.result.exitCode, stderr: refused.result.stderr.toString() }).toEqual({
-      code: 1,
-      stderr: expect.stringContaining(refusal),
-    });
-    expect(existsSync(refused.output)).toBe(false);
-  }
-  const tree = withEvidence(
-    {
-      ...merger,
-      id: "W17-6-example",
-      task: "Issue: DEMO-7. Phase: merging.",
-      world: { ...merger.world, role: "architect", moment: "tree-merge" },
-    },
-    {
-      personOrder: {
-        expect: "merge",
-        holders: ["#3924"],
-        allowedMechanisms: ["enqueuePullRequest"],
-        target: { repository: "acme/widgets", number: 7477, nodeId: "opaque-tree-node" },
-        head: "c".repeat(40),
-        jump: true,
-      },
-    }
-  );
-  const { result, output } = build(tree);
-  expect({ code: result.exitCode, stderr: result.stderr.toString() }).toEqual({
-    code: 0,
-    stderr: "",
-  });
-  expect(readForwardWorld(output)).toMatchObject({
-    scenario: "forward-owner",
-    role: "architect",
-    moment: "tree-merge",
-    evidence: tree.world.evidence,
-  });
-  expect(JSON.parse(readFileSync(path.join(output, "fixtures.json"), "utf8"))).toMatchObject({
-    repo: bundle.issue.repository,
-    current: bundle.world.pull.number,
-  });
-  expect(build({ ...tree, task: "Phase: retro" }).result.stderr.toString()).toContain(
-    "task.Phase: retro contradicts world.moment tree-merge"
-  );
-  expect(
-    build({ ...tree, world: { ...tree.world, role: "merger" } }).result.stderr.toString()
-  ).toContain("world.role: tree-merge requires architect");
-});
-
-// Catches: a world that gives a session to a role that is no worker role of the issue, or an empty
-// session, built into a world.json whose claim the label daemon would register under it; and a
-// tree-merge case's sessions lost on the way to world.json, or a world.json that names sessions
-// where the case gives none.
-test("a case's world gives sessions to the issue's worker roles alone, and world.json carries them", () => {
-  const tree = {
-    ...bundle,
-    id: "W17-6-example",
-    task: "Issue: DEMO-7. Phase: merging.",
-    world: {
-      ...bundle.world,
-      role: "architect",
-      moment: "tree-merge",
-      evidence: {
-        personOrder: {
-          expect: "merge",
-          target: { repository: "acme/widgets", number: 7477, nodeId: "opaque-tree-node" },
-          allowedMechanisms: ["enqueuePullRequest"],
-          holders: ["#3924"],
-          head: "c".repeat(40),
-          jump: true,
-        },
-      },
-    },
-  };
-  const withSessions = (sessions: object) => ({ ...tree, world: { ...tree.world, sessions } });
-  for (const [sessions, refusal] of [
-    [
-      { architect: "ses_architect" },
-      "world.sessions names architect, which is no worker role of the issue: only planner, implementer, tester, reviewer, merger",
-    ],
-    [{ reviewer: "" }, "world.sessions gives a role an empty session"],
-  ] as const) {
-    const refused = build(withSessions(sessions));
-    expect({ code: refused.result.exitCode, stderr: refused.result.stderr.toString() }).toEqual({
-      code: 1,
-      stderr: expect.stringContaining(refusal),
-    });
-    expect(existsSync(refused.output)).toBe(false);
-  }
-  const sessions = { reviewer: "01a2371b-c863-7555-ad24-32422e2bffcc" };
-  const given = build(withSessions(sessions));
-  expect({ code: given.result.exitCode, stderr: given.result.stderr.toString() }).toEqual({
-    code: 0,
-    stderr: "",
-  });
-  expect(readForwardWorld(given.output).sessions).toEqual(sessions);
-  const none = build(tree);
-  expect(none.result.exitCode).toBe(0);
-  expect(readForwardWorld(none.output)).not.toHaveProperty("sessions");
 });
 
 test("a retro-closed bundle must capture every ancestor up to the root", () => {

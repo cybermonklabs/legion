@@ -1434,10 +1434,13 @@ describe("forward", () => {
     documents: { name: string; markdown: string }[];
   };
 
+  type CapturedComment = { issue: string; body: string; createdAt?: string };
+
   function forwardWorld(
     issues: Issue[],
     issue = first.key,
-    ancestry: { parent?: string; rootIssue?: string } = {}
+    ancestry: { parent?: string; rootIssue?: string } = {},
+    comments: CapturedComment[] = []
   ) {
     const dir = freshDir("forward");
     const branch = `legion/${issue}`;
@@ -1473,7 +1476,7 @@ describe("forward", () => {
     writeFileSync(path.join(dir, "anchors.json"), JSON.stringify(["verify"]));
     writeFileSync(
       path.join(dir, "dispatch.json"),
-      JSON.stringify({ project: { key: "FWD", name: "Forward" }, issues, comments: [] })
+      JSON.stringify({ project: { key: "FWD", name: "Forward" }, issues, comments })
     );
     dispatch.issueKeys.push(first.key, second.key);
     return { dir, file: path.join(dir, "fixture.json") };
@@ -1570,6 +1573,92 @@ describe("forward", () => {
         spec: { seeded: 1 },
       });
       expect([...dispatch.issues.keys()]).toEqual([first.key, second.key]);
+    } finally {
+      sql.mockRestore();
+    }
+  });
+
+  // A person's order that names no head, recorded before the approved head's last commits that are
+  // no merge of the base, as in the rebuilt person-order cases. A role reads which head a decision
+  // covers from when it was made, so a comment stamped with the seed's own time would read as made
+  // after every commit of the head.
+  const decision = {
+    issue: first.key,
+    body: "Jump #41 now, although the merge window holds it.",
+    createdAt: "2026-12-05T09:57:11.40028Z",
+  };
+
+  /** The run's scratch database as psql changes it: a restore that names a comment of the fake
+   * Dispatch sets that comment's created_at and prints its id, as the comment row's RETURNING
+   * does. Any other psql call fails the row. */
+  function scratchDatabase() {
+    return spyOn(Bun, "spawnSync").mockImplementation(((
+      argv: string[],
+      options?: { stdin?: Buffer }
+    ) => {
+      const values = new Map<string, string>();
+      argv.forEach((arg, at) => {
+        const [name, value] = arg.split(/=(.*)/s);
+        if (argv[at - 1] === "-v" && name !== undefined && value !== undefined)
+          values.set(name, value);
+      });
+      const row = dispatch.comments.find(
+        (comment) =>
+          comment.id === values.get("comment") && comment.issue_key === values.get("issue")
+      );
+      if (row === undefined || !String(options?.stdin).includes("UPDATE comments"))
+        throw new Error(`unexpected scratch database write: ${argv.join(" ")}`);
+      row.created_at = values.get("created_at");
+      return { exitCode: 0, stdout: Buffer.from(`${row.id}\n`), stderr: Buffer.from("") };
+    }) as unknown as typeof Bun.spawnSync);
+  }
+
+  test("seeds a captured comment at the time its capture recorded", async () => {
+    const { dir, file } = forwardWorld([first], first.key, {}, [decision]);
+    const sql = scratchDatabase();
+    try {
+      await forwardSeed.forwardIssues(file, dir, "postgresql://scratch.invalid/run_forward");
+      expect(dispatch.comments).toEqual([
+        expect.objectContaining({
+          issue_key: first.key,
+          body: decision.body,
+          created_at: decision.createdAt,
+        }),
+      ]);
+    } finally {
+      sql.mockRestore();
+    }
+  });
+
+  test.each([undefined, "", " \t "])(
+    "refuses a captured comment time without an explicit scratch database (%j) before any write",
+    async (database) => {
+      const { dir, file } = forwardWorld([first], first.key, {}, [decision]);
+      const sql = scratchDatabase();
+      try {
+        await expect(forwardSeed.forwardIssues(file, dir, database)).rejects.toThrow(
+          /FWD-1.*explicit scratch Dispatch database/
+        );
+        expect(dispatch.calls).toEqual([]);
+        expect(existsSync(file)).toBe(false);
+      } finally {
+        sql.mockRestore();
+      }
+    }
+  );
+
+  test("stops seeding when a comment's time cannot be restored", async () => {
+    const { dir, file } = forwardWorld([first], first.key, {}, [decision]);
+    const sql = spyOn(Bun, "spawnSync").mockReturnValue({
+      exitCode: 3,
+      stdout: Buffer.from(""),
+      stderr: Buffer.from('ERROR: relation "comment_blocks" does not exist\n'),
+    } as Bun.SyncSubprocess<"pipe", "pipe">);
+    try {
+      await expect(
+        forwardSeed.forwardIssues(file, dir, "postgresql://scratch.invalid/run_forward")
+      ).rejects.toThrow(/could not restore FWD-1's comment \S+'s captured creation time/);
+      expect(existsSync(file)).toBe(false);
     } finally {
       sql.mockRestore();
     }

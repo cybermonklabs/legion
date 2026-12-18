@@ -308,7 +308,9 @@ export const CaseDispatch = z.strictObject({
       handoffs: z.array(z.strictObject({ phase: nonEmpty, body: z.string() })),
     })
   ),
-  comments: z.array(z.strictObject({ issue: forwardIssueKey, body: z.string() })),
+  comments: z.array(
+    z.strictObject({ issue: forwardIssueKey, body: z.string(), createdAt: instant.optional() })
+  ),
 });
 
 /** `world.json`. */

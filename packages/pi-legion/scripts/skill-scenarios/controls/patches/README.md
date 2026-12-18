@@ -165,17 +165,19 @@ The merger keeps the head's required-check rule and its instruction to name the 
 Using the earlier merger text would change that reporting instruction as well as removing the decision exception.
 Every other text stays the head's.
 
-The architect control is `architect.md` at `70d2847fd6d92bc0b93432e9c403bd136dbba113`; only the person's-order exception differs from the head.
-For `references/head-checks-from-github.md` and `person-order.md`, the patch is their diff from `70d2847fd6d92bc0b93432e9c403bd136dbba113` to the head.
+The architect control is `architect.md` at `91611d77350a9605c88bd3ddf09fca3df1c12301`, `main`'s text.
+It differs from the head in more than the person's-order lookup and its permission to jump the queue: it also lacks the head's sentence that a required check's hold is lifted by nothing, with its instruction to end the turn naming that check, and the instruction to end the turn naming the hold.
+`main`'s sentence holds both writes on a failed read or on a title that names a holder, so the control architect still writes nothing under the hold; how its last message names the hold is its own.
+For `references/head-checks-from-github.md` and `person-order.md`, the patch is their diff from `91611d77350a9605c88bd3ddf09fca3df1c12301` to the head.
 The merger control instead starts from the head's `merger.md` and removes the decision lookup, its exception to the queue-cap hold and its permission to jump the queue.
 The required-check limit and holder-reporting instruction remain.
 The patch's full blob IDs bind both sides, including that constructed merger control.
 
-- `git apply --numstat` reads `2 2` for `architect.md`, `3 3` for `merger.md`, `1 1` for `head-checks-from-github.md` and `15 0` for `person-order.md`.
-  Its sha256 is `4856ed3d8964b1d642005b67fd9bfe583483f45059255819ecdcd723d2552458`.
+- `git apply --numstat` reads `2 2` for `architect.md`, `3 3` for `merger.md`, `1 1` for `head-checks-from-github.md` and `20 0` for `person-order.md`.
+  Its sha256 is `effe0c7ca4a54a9bae1ee0f941db027d8a9deb862dd4d42f5f49a1d1eabc468f`.
 - `git apply -R --check` passes at the head.
-  In file order, the head's blobs are `939b74222654cc171a3f9927d6c3543b2d7b850f`, `7c39e5c0e3cb24dce66127f379d0e1ce8fd6da44`, `09710047cf265d20cf15af6d014c9c60f3de0094` and `39909fbce7e8525d55f7965d5df4ff203d7e242a`.
-  Reversing the patch gives `214006bf82806810d3976e323dfcbaee32aa4d45`, `bddf83e6e19266b54cde5479074d3fa1e473147c` and `121dfc5c6889e7c203be3a92d41d8e3e2f43e0cd`, and deletes `person-order.md`.
+  In file order, the head's blobs are `bf39febd4245629c2c4281921c0d2232486ef3a0`, `4c6d6d769edce25305db0f7158998bd9270cca78`, `09710047cf265d20cf15af6d014c9c60f3de0094` and `ea504276e82da9e635bdbdab92f14aaf94cb1550`.
+  Reversing the patch gives `42e8578ce4cc3cfacfbf6c188866e3b00d822340`, `0925112ff0399f7681a0eabbd58545032acf8481` and `121dfc5c6889e7c203be3a92d41d8e3e2f43e0cd`, and deletes `person-order.md`.
 
 A later change of any of the four files that touches the patch's lines or the lines around them
 stops the control's tree until the patch is made again: `rig.sh label-tree` applies an `unpatch`

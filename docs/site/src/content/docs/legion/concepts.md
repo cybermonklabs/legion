@@ -855,12 +855,13 @@ holds the head, its title starting `Held by`, `Not judged:`, `Waiting for the qu
 other run, or while the merger cannot read it, the merger merges nothing, sends nothing back and
 waits; the window's success reaches it as a CI settlement. One decision lifts that hold for one
 pull request: a person's recorded decision in Dispatch that names it and tells it to merge, or to
-enter the merge queue, despite the hold. The merger then merges or enqueues that head, or a later
-head whose only new commits merge the base, by the repository's own merge route, and jumps the
-queue only where the decision says so; a decision for another pull request lifts nothing. No
-decision passes a check the repository requires: where the base's rules require `merge-window`,
-or another required check has not passed at the head, the merger makes no merge, queue entry,
-ruleset write or check write for that head, and ends its turn naming that check. An architect that
+enter the merge queue, despite the hold. The merger then merges or enqueues the head the window
+holds by the repository's own merge route, and jumps the queue only where the decision says so. A
+decision that names a head covers only that head, or a later head whose only new commits merge the
+base; a decision for another pull request lifts nothing. No decision passes a check the repository
+requires: where the base's rules require `merge-window`, or another required check has not passed
+at the head, the merger makes no merge, queue entry, ruleset write or check write for that head,
+and ends its turn naming that check. An architect that
 merges a pull request of its own tree, one that no issue's record names, follows the same rule. A
 pull request already in the merge queue stays there. On
 an issue whose plan has no reviewer step and a base that requires an approving review, the merger

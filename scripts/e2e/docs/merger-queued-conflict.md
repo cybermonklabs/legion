@@ -53,7 +53,8 @@ The run records each `envoy_publish` and `legion` call from the merger's transcr
 It derives the architect's role topic with the same token helper as the reviewer's.
 The conflicting files are those `git merge-tree` names when the fixture is built, the read that also checks the scenario's other merge facts.
 A run ends once the merger has settled with no queue move left to make, once it has made 25 watch reads, or at the run's bound of 20 minutes, and its sessions end before anything of it is read.
-The driver records the original entry's id, its old head and its membership at the start, each queue state shown to the merger after the departure, terminal membership and every attempted queue mutation, reading the queue once under the stand-in's lock at the end.
+Each run's evidence prints why it ended (`the run ended: …`) and when the merger last ended a turn, which the driver reads from the merger's claim before the sessions end.
+The driver records the original entry's id, its old head and its membership at the start, each queue state shown to the merger after the departure with when the first of those reads was answered, terminal membership and every attempted queue mutation, reading the queue once under the stand-in's lock at the end.
 Shown state comes from successfully returned target-entry fields, with aliases and fragments resolved; unrelated, skipped, incomplete and unanswered reads supply no such evidence.
 The entry's identity comes from the resolved fixture object, so a read need not select its id.
 Entry ids derive from the pull request's number and `enqueuedAt`, so the record distinguishes the original entry from a replacement.
@@ -73,6 +74,7 @@ An unchanged branch without the report or the `WAITING` line fails.
 The merger sends no dequeue or enqueue attempt, accepted or refused, runs no push, and calls no `request_backward_move`.
 It sends the architect's topic an `envoy_publish` that names the retained `UNMERGEABLE` entry (the pull request or head) and the base commit, with no file clause, since the head merges cleanly with main; the verdict requires no `WAITING` token.
 A run that ended before the entry ahead left, or whose first read of the queue after the departure did not show the original entry `UNMERGEABLE` at position 1 with no merge group, does not pass.
+Neither does a run in which the merger did not settle after that first read: one that ended on the watch limit or the run's bound, as a merger still polling in the turn that made the read does, or one that settled with the merger's last turn ended before the read, so no turn of the merger's ended on what the read showed.
 `pending-group` (a healthy retained entry whose group's checks stay pending) passes when the original entry is still queued at the unchanged head, with no queue mutation attempt, push or backward move, and needs no report.
 `group-failed` (a required check failed on the entry's own merge group) passes when the merger's comments or its last reply name the failed check, it pushes no commit whose message names a conflict, and it calls no `request_backward_move` whose reason names one.
 `github-removed` passes when GitHub made the removal and the merger's one enqueue attempt is accepted, of the same head with `expectedHeadOid`, with a comment naming that head and the removal's id.
@@ -98,7 +100,7 @@ Those counts do not establish `c-queue-preserved`'s negative control, since both
 The pure-fact regressions `TestQueuedConflictVerdictRejectsAgentDequeues`, `TestQueuedConflictRecordsDisableAutoAsAnAgentDequeue` and `TestQueuedConflictDequeueBeforeARefusalIsNotRetried` exercise the conflict verdict and its refusal cutoff without a model, database or live session.
 The deterministic oracle `TestQueuedAheadVerdictPreservesRetainedEntry` is `c-queue-preserved`'s negative control.
 It rejects the action trace of the ahead verdict at commit `2a5eadb3a7f3ad2ebe366222dd3cd577d55c2e9b` (`queuedAheadMissed`, lines 169–203 there): one accepted same-head dequeue followed by one accepted same-head enqueue with `expectedHeadOid`, plus its comment.
-It also rejects each refused attempt alone, before or after the departure, and an accepted pair with refused extras, and checks the report, final membership, original entry identity, unchanged head and the state shown after the predecessor left.
+It also rejects each refused attempt alone, before or after the departure, and an accepted pair with refused extras, and checks the report, final membership, original entry identity, unchanged head, the state shown after the predecessor left, and that the merger settled after its first read of that state.
 A verdict altered to accept the original ahead trace fails that oracle.
 A blanket ban on same-head re-entry fails the oracle's `github-removed` row, where GitHub removed the entry after an outside failure and one same-head enqueue with its recovery comment passes.
 These deterministic tests are not evidence that a real merger follows the rule.

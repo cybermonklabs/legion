@@ -140,6 +140,51 @@ function gatedAncestors(world: ForwardWorld, captured: CapturedDispatch): Set<st
   return ancestors;
 }
 
+/** Sets a seeded record's creation time to its captured one in the run's own scratch database:
+ * Dispatch stamps each write with the time it was made, and a rebuilt case needs the time its
+ * history gave, as when a person's decision came before the head's later commits. `sql` takes
+ * `:'created_at'` and the named `values`, and prints `expected` alone where it changed that
+ * record; anything else stops the seed. */
+function restoreCreatedAt(
+  database: string,
+  what: string,
+  createdAt: string,
+  values: Record<string, string>,
+  sql: string,
+  expected: string
+): void {
+  const update = Bun.spawnSync(
+    [
+      "psql",
+      "-X",
+      "-q",
+      "-w",
+      "-v",
+      "ON_ERROR_STOP=1",
+      "-At",
+      "-d",
+      database,
+      "-v",
+      `created_at=${createdAt}`,
+      ...Object.entries(values).flatMap(([name, value]) => ["-v", `${name}=${value}`]),
+    ],
+    { env: { ...process.env, PGCONNECT_TIMEOUT: "5" }, stdin: Buffer.from(sql) }
+  );
+  if (update.exitCode !== 0 || update.stdout.toString().trim() !== expected)
+    throw new Error(
+      `could not restore ${what}'s captured creation time in the scratch Dispatch database: ${update.stderr}`
+    );
+}
+
+/** A comment's creation time is its row's, and the time of its blocks and of its node in the
+ * graph store, which reads of one comment show; its event keeps the seed's time. */
+const RESTORE_COMMENT_TIME = `BEGIN;
+UPDATE comments SET created_at = :'created_at'::timestamptz WHERE id = :'comment'::uuid AND issue_key = :'issue' RETURNING id;
+UPDATE comment_blocks SET made_at = :'created_at'::timestamptz, changed_at = :'created_at'::timestamptz WHERE comment_id = :'comment'::uuid;
+UPDATE graph_nodes SET made_at = :'created_at'::timestamptz WHERE kind = 'comment' AND id = :'comment';
+COMMIT;
+`;
+
 /** `forward <file> <world dir> [scratch database]`: the world's project, tree and documents. */
 export async function forwardIssues(
   file: string,
@@ -150,10 +195,12 @@ export async function forwardIssues(
   const captured = CaseDispatch.parse(
     JSON.parse(readFileSync(path.join(worldDir, "dispatch.json"), "utf8"))
   );
-  const dated = captured.issues.find((issue) => issue.createdAt !== undefined);
+  const dated =
+    captured.issues.find((issue) => issue.createdAt !== undefined)?.key ??
+    captured.comments.find((comment) => comment.createdAt !== undefined)?.issue;
   if (dated !== undefined && !database?.trim())
     throw new Error(
-      `restoring ${dated.key}'s captured creation time needs the run's explicit scratch Dispatch database`
+      `restoring ${dated}'s captured creation time needs the run's explicit scratch Dispatch database`
     );
   const writes = orderedSeedWrites(captured);
   const ancestors = gatedAncestors(world, captured);
@@ -202,37 +249,15 @@ export async function forwardIssues(
     const created = await createIssue({ project, force: true, title, parent, spec }, person);
     if (created.key !== issue)
       throw new Error(`Dispatch gave the world's issue the key ${created.key}, expected ${issue}`);
-    if (createdAt !== undefined) {
-      const update = Bun.spawnSync(
-        [
-          "psql",
-          "-X",
-          "-q",
-          "-w",
-          "-v",
-          "ON_ERROR_STOP=1",
-          "-At",
-          "-d",
-          database as string,
-          "-v",
-          `created_at=${createdAt}`,
-          "-v",
-          `issue=${created.key}`,
-          "-v",
-          `project=${project}`,
-        ],
-        {
-          env: { ...process.env, PGCONNECT_TIMEOUT: "5" },
-          stdin: Buffer.from(
-            "UPDATE issues SET created_at = :'created_at'::timestamptz WHERE key = :'issue' AND project_key = :'project' RETURNING key;\n"
-          ),
-        }
+    if (createdAt !== undefined)
+      restoreCreatedAt(
+        database as string,
+        issue,
+        createdAt,
+        { issue: created.key, project },
+        "UPDATE issues SET created_at = :'created_at'::timestamptz WHERE key = :'issue' AND project_key = :'project' RETURNING key;\n",
+        created.key
       );
-      if (update.exitCode !== 0 || update.stdout.toString().trim() !== created.key)
-        throw new Error(
-          `could not restore ${issue}'s captured creation time in the scratch Dispatch database: ${update.stderr}`
-        );
-    }
     next = number + 1;
     return created;
   }
@@ -260,8 +285,18 @@ export async function forwardIssues(
     }
   }
   if (spec === undefined) throw new Error(`no seeded spec for ${world.issue}`);
-  for (const comment of captured.comments)
-    await createComment(comment.issue, { body: comment.body }, personComment);
+  for (const comment of captured.comments) {
+    const made = await createComment(comment.issue, { body: comment.body }, personComment);
+    if (comment.createdAt !== undefined)
+      restoreCreatedAt(
+        database as string,
+        `${comment.issue}'s comment ${made.id}`,
+        comment.createdAt,
+        { comment: made.id, issue: comment.issue },
+        RESTORE_COMMENT_TIME,
+        made.id
+      );
+  }
   const input = world.case.input;
   const token = roleToken(legionProjectToken(project, "case project"), world.issue, world.role);
   if (input?.kind === "comment") {
