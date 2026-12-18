@@ -645,6 +645,80 @@ test("a reader of the heard debts is told as an arrival records one and as its b
   expect(told).toBe(2);
 });
 
+/** The one query `queryKey` names exactly. */
+function queryOf(queryClient: QueryClient, queryKey: QueryKey) {
+  const query = queryClient.getQueryCache().find({ exact: true, queryKey });
+  if (query === undefined) throw new Error(`no query ${JSON.stringify(queryKey)}`);
+  return query;
+}
+
+// An answer is as old as the read that brought it: one whose read began before the feed heard an
+// event was composed before that event, whenever it lands, and the batch's refresh still sends the
+// read after it, a second after the read before.
+test("a read begun before an event the feed heard lands owed that event's refresh, and the batch's refresh reads it again a second after it began", async () => {
+  const queryClient = newClient();
+  const key = ["block-readiness", "artifact-1", "ship_it"];
+  const read = servedQuery(queryClient, key, 50);
+  try {
+    await advance(10);
+    hearRefresh(queryClient, [{ queryKey: ["block-readiness", "artifact-1"] }]);
+    await advance(50);
+    expect(queryOf(queryClient, key).state.fetchStatus).toBe("idle");
+    expect(owesRefresh(queryClient, queryOf(queryClient, key), true)).toBe(true);
+    refreshQueries(queryClient, [{ queryKey: ["block-readiness", "artifact-1"] }]);
+    settleHeardRefreshes(queryClient);
+    expect(owesRefresh(queryClient, queryOf(queryClient, key))).toBe(true);
+    await advance(2_000);
+    expect(read.starts).toEqual([0, MIN_REFETCH_INTERVAL_MS]);
+  } finally {
+    read.stop();
+  }
+});
+
+// A read begun after the feed heard an event reads what was committed after it: its answer settles
+// that event's debt as it lands, so the batch's refresh then marks it stale for nothing and sends
+// no read of it.
+test("a read begun after an event the feed heard settles that event's debt as it lands, and the batch's refresh then marks and reads nothing of it", async () => {
+  const queryClient = newClient();
+  const key = ["block-readiness", "artifact-1", "ship_it"];
+  const read = servedQuery(queryClient, key, 50);
+  try {
+    await advance(60);
+    hearRefresh(queryClient, [{ queryKey: ["block-readiness", "artifact-1"] }]);
+    expect(owesRefresh(queryClient, queryOf(queryClient, key), true)).toBe(true);
+    void queryOf(queryClient, key).fetch(undefined, { cancelRefetch: false });
+    await advance(60);
+    expect(owesRefresh(queryClient, queryOf(queryClient, key), true)).toBe(false);
+    refreshQueries(queryClient, [{ queryKey: ["block-readiness", "artifact-1"] }]);
+    settleHeardRefreshes(queryClient);
+    expect(queryOf(queryClient, key).state.isInvalidated).toBe(false);
+    await advance(2_000);
+    expect(read.starts).toEqual([0, 60]);
+  } finally {
+    read.stop();
+  }
+});
+
+// So does a read begun after the scheduler took the debt over, while the second since the read
+// before holds the scheduler's own: the debt is paid as its answer lands, not when that second ends.
+test("a read begun after an event's refresh was asked settles that refresh as it lands, before the interval's timer", async () => {
+  const queryClient = newClient();
+  const key = ["block-readiness", "artifact-1", "ship_it"];
+  const read = servedQuery(queryClient, key, 50);
+  try {
+    await advance(60);
+    refreshQueries(queryClient, [{ queryKey: ["block-readiness", "artifact-1"] }]);
+    expect(owesRefresh(queryClient, queryOf(queryClient, key))).toBe(true);
+    void queryOf(queryClient, key).fetch(undefined, { cancelRefetch: false });
+    await advance(60);
+    expect(owesRefresh(queryClient, queryOf(queryClient, key))).toBe(false);
+    await advance(2_000);
+    expect(read.starts).toEqual([0, 60]);
+  } finally {
+    read.stop();
+  }
+});
+
 test("whole-cache refresh leaves GitHub answers fresh but refreshes Dispatch answers", async () => {
   const client = newClient();
   const github = (queryKey: QueryKey) => servedQuery(client, queryKey, 10, undefined, GITHUB.meta);
