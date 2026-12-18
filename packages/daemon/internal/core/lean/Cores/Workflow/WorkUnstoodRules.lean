@@ -16,7 +16,7 @@ half of the rule, a report at any time stands its work (`report` writes its comp
 
 - `pass_rejoins_unstood`: one pass of the settle rejoins each such attester of its input, its join asked.
 - `settle_rejoins_unstood`: the whole settle asks the join of each whose join the rerun of the done attesters, the first
-  step of each pass, leaves ready (the rerun can take an input of it).
+  step of each pass, leaves ready (the rerun can take a need of it: `StaleEvidence.settle_waits_on_rerun_need`).
 - `settle_leaves_no_unstood`: after the settle, no attester that implements nothing, its own work not on main, waits
   ready for its attestation where its work does not stand.
 -/
@@ -53,9 +53,9 @@ theorem rejoined_not_waiting {s : State} {T : Task} (h : T = Rejoined T) (hw : W
 
 /-- The whole settle of the attestations asks the join of every such attester of its input whose join the rerun of the
 done attesters leaves ready: its attesting step runs again. Each pass of the settle is the rerun, then `settlePass`
-(`settlePassDone`, LEGION 2026-12-18 15:08Z), and the rerun can take an input of the attester (a done attester holding
-stale evidence), whose join is then not ready: the pass skips it, and the input runs and waits for its join for the rest
-of the settle (`RerunDone.rerun_stays`). -/
+(`settlePassDone`, LEGION 2026-12-18 15:08Z), and the rerun can take a need of the attester (a done tester holding stale
+evidence), whose join is then not ready: the pass skips it. `StaleEvidence.settle_waits_on_rerun_need` states that case:
+the settle leaves the need running and waiting for its join, and the attester waiting on it. -/
 theorem settle_rejoins_unstood (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) (ha : st.s.attests = true)
     (hlin : st.s.lingers = false) :
     ∃ m, (settleAttestations st).effects = st.effects ++ m ∧ ∀ j, j < st.s.tasks.length →

@@ -491,18 +491,21 @@ theorem whole_mergeAttested (st : Stepping) (ti : Nat) : Whole st (mergeAttested
   unfold mergeAttested
   simp only [Id.run_bind]
   split
-  · rename_i r heq
-    revert heq
-    refine forIn_inv' (fun x : Option (Bool × Stepping) × Unit => x.1 = some r → Whole st r.2) _ ?_ _ _ ?_
-    · intro _ x _
-      split
-      · refine ⟨_, Or.inr rfl, fun h => ?_⟩
-        cases h
-        exact (whole_finishAttested st).trans (same_queue _ _ _).whole
-      · exact ⟨_, Or.inl rfl, fun h => by cases h⟩
-    · intro h
-      cases h
   · exact (whole_finishAttested st).trans (same_queue _ _ _).whole
+  · simp only [Id.run_bind]
+    split
+    · rename_i r heq
+      revert heq
+      refine forIn_inv' (fun x : Option (Bool × Stepping) × Unit => x.1 = some r → Whole st r.2) _ ?_ _ _ ?_
+      · intro _ x _
+        split
+        · refine ⟨_, Or.inr rfl, fun h => ?_⟩
+          cases h
+          exact (whole_finishAttested st).trans (same_queue _ _ _).whole
+        · exact ⟨_, Or.inl rfl, fun h => by cases h⟩
+      · intro h
+        cases h
+    · exact (whole_finishAttested st).trans (same_queue _ _ _).whole
 
 /-! ### `passAttested`: the pass recorded, then the merge's gate -/
 

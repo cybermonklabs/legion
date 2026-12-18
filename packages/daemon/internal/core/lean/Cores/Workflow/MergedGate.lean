@@ -55,9 +55,10 @@ def StandsMergedAtGate (gate : Stepping → Nat → Bool × Stepping) : Prop :=
       inputDone u = true) →
     (gate st ti).1 = true
 
-/-- The copy's gate lets a task whose own pull request merged to main through. -/
-theorem mergeAttested_stands : StandsMergedAtGate mergeAttested := fun st ti hm ho =>
-  (gate_iff st ti).2 (by unfold GateOpensAt GateOpen; exact ⟨ho, Or.inl (onMain_of_own hm)⟩)
+/-- The copy's gate lets a task whose own pull request merged to main through (and since LEGION's decision of
+2026-12-18 15:49Z whatever the other tasks: `MainGateRules.mergeAttested_on_main`). -/
+theorem mergeAttested_stands : StandsMergedAtGate mergeAttested := fun st ti hm _ =>
+  (gate_iff st ti).2 (by unfold GateOpensAt GateOpen; exact Or.inl (onMain_of_own hm))
 
 /-- Every other case of the gate is as it was: for a task whose own pull request did not merge to main (it is open,
 closed, or merged into another issue's branch), the gate opens exactly where each other task is done or stands as on
@@ -124,9 +125,7 @@ theorem merged_never_waits (x : Stepping) (j : Nat) (c : Handoff) (n : Notice) (
   obtain ⟨hid, hpull⟩ := finishAttested_pull x j
   have hg : GateOpensAt x j := by
     unfold GateOpensAt GateOpen
-    refine ⟨?_, Or.inl (onMain_of_own (hpull.trans hm))⟩
-    rw [hid]
-    exact finishAttested_others x _ ho
+    exact Or.inl (onMain_of_own (hpull.trans hm))
   have hf : (passAttested x j).1 = false := by
     cases h : (passAttested x j).1
     · rfl
