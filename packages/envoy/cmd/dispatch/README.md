@@ -5533,6 +5533,13 @@ Only the settler inserts such a mark; a mark `check_states_owe` inserts is due a
 Its own migration, so the transaction holds `check_states_owed`'s `SHARE ROW EXCLUSIVE` alone, for its catalog write.
 The release before this one runs its pass each second beside this one, and reads once more on each notification the trigger sends.
 
+Migration `20261218051747_project_default_repo_ids` creates `project_default_repo_ids`, one row a project: the default repository the ids were read for, and GitHub's ids of that repository and of the account that owns it.
+A read takes the row only where its repository is still the project's default repository.
+A set of the default repository reads both ids through Dispatch's GitHub App and writes the row in its transaction; a project with no row, every project after the migration among them, gets one at the results route's first write of a CI job's GitHub Actions token, read once through the same App (`specresults.FillDefaultRepositoryIDs`).
+The results route holds each such token's `repository_id` and `repository_owner_id` to the row, so a repository another account registers under the same name writes no result.
+A table of its own, not columns of `projects`, whose `ALTER` would take `ACCESS EXCLUSIVE` on a relation long reads hold; it has no foreign key to `projects`, whose creation would take `SHARE ROW EXCLUSIVE` there, and a project is never deleted.
+The migration reads no GitHub, writes no row and takes no lock on an existing relation, and the release before this one neither reads nor writes the table.
+
 Migration `20261206162945_handoffs_check_states_serial` adds `handoffs.check_states_serial`, a nullable `bigint` with no default, and its check (`>= 0`) as a statement of its own, added `not valid`, so the alter neither writes nor reads a row and the check still refuses every row written after it.
 A `test` handoff of a release that appends `check.state_changed` stores there the issue's check states serial it was written after (`POST /api/v1/issues/{key}/handoffs/{phase}` in the [HTTP API v1 reference](https://cybermonklabs.github.io/legion/dispatch/reference/api-v1/)); this release appends none, so every handoff it writes holds null, as every other handoff and every handoff the release before the migration writes does, and a read leaves it out.
 

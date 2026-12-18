@@ -303,6 +303,38 @@ func (c *Client) DefaultBranch(ctx context.Context, token, owner, repo string) (
 	return repository.DefaultBranch, nil
 }
 
+// RepositoryIDs are GitHub's ids of a repository and of the account that owns it. A rename keeps
+// both, and a repository another account later registers under the same `owner/name` has others.
+type RepositoryIDs struct {
+	ID, OwnerID int64
+}
+
+// RepositoryIDs is GitHub's ids of owner/repo and of its owner (`GET /repos/{owner}/{repo}`, `id`
+// and `owner.id`). A 403 or 404 is ErrRepositoryUnreadable, and an answer that names no positive id
+// of either is an error.
+func (c *Client) RepositoryIDs(ctx context.Context, token, owner, repo string) (RepositoryIDs, error) {
+	if c == nil {
+		return RepositoryIDs{}, ErrNoAppKey
+	}
+	body, _, err := c.readRepositoryJSON(ctx, token, RepoPath(owner, repo), owner+"/"+repo)
+	if err != nil {
+		return RepositoryIDs{}, err
+	}
+	var repository struct {
+		ID    int64 `json:"id"`
+		Owner struct {
+			ID int64 `json:"id"`
+		} `json:"owner"`
+	}
+	if err := json.Unmarshal(body, &repository); err != nil {
+		return RepositoryIDs{}, fmt.Errorf("decode %s/%s: %w", owner, repo, ShownErr(err))
+	}
+	if repository.ID <= 0 || repository.Owner.ID <= 0 {
+		return RepositoryIDs{}, fmt.Errorf("%s/%s: GitHub named no id of the repository or of its owner", owner, repo)
+	}
+	return RepositoryIDs{ID: repository.ID, OwnerID: repository.Owner.ID}, nil
+}
+
 // RepoPath is the API path of owner/repo, each part escaped as CommitOnBranch escapes its own.
 func RepoPath(owner, repo string) string {
 	return "/repos/" + url.PathEscape(owner) + "/" + url.PathEscape(repo)

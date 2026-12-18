@@ -955,6 +955,15 @@ var (
 	// whose workflow_ref is not its repository's .github/workflows/ci.yaml at the run's own ref, or
 	// whose job_workflow_ref is no workflow file of its repository at that ref.
 	WorkflowNotCI = v1Only("WORKFLOW_NOT_CI", http.StatusForbidden)
+	// RepositoryIDNotTheProjects refuses a GitHub Actions token whose repository_id or
+	// repository_owner_id is not the id Dispatch recorded of its project's default repository or
+	// of that repository's owner, when the default was set or at the first write for a project
+	// with none: a repository another account registered under the same name.
+	RepositoryIDNotTheProjects = v1Only("REPOSITORY_ID_NOT_THE_PROJECTS", http.StatusForbidden)
+	// DefaultRepositoryIDsNotRecorded refuses a GitHub Actions token of a project that holds no
+	// GitHub ids of its default repository and whose ids Dispatch's GitHub App could not read at
+	// this write: a set of the same default repository while GitHub answers records them by hand.
+	DefaultRepositoryIDsNotRecorded = v1Only("DEFAULT_REPOSITORY_IDS_NOT_RECORDED", http.StatusConflict)
 	// PullRequestBaseNotDefault refuses a GitHub Actions token of a pull_request run whose base_ref
 	// is not its repository's default branch, an empty one among them: such a run tests the pull
 	// request's head merged into code the default branch does not hold, so its result would stand

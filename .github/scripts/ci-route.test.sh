@@ -972,6 +972,17 @@ class Shape(unittest.TestCase):
             self.assertEqual(document["jobs"][job]["strategy"]["matrix"],
                              {"leg": f"${{{{ fromJSON(needs.targets.outputs.legs)['{job}'] }}}}"}, job)
 
+    def test_the_leg_limits_hold_the_results_step(self):
+        """targets.py adds the results step's own timeout-minutes to the limit of each leg of a job
+        that ends with that step, so the jobs and minutes it names are the step's in ci.yaml."""
+        module = targets_module()
+        document = load(CI_TEXT)
+        steps = {job: [step for step in document["jobs"][job]["steps"]
+                       if str(step.get("uses", "")) == "./.github/actions/dispatch-results"] for job in TEST_JOBS}
+        self.assertEqual({job for job, found in steps.items() if found}, set(module.RESULTS_JOBS))
+        for job in module.RESULTS_JOBS:
+            self.assertEqual([step.get("timeout-minutes") for step in steps[job]], [module.RESULTS_STEP_MINUTES], job)
+
     def test_ci_ok_needs_every_other_job_and_no_job_writes_checks(self):
         # private-names is needed too: the merge bot reads ci-ok alone, so its staging dispatch's
         # verdict requires the public scan (rule 13); every other run's verdict reads none of it.

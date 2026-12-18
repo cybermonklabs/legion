@@ -180,7 +180,15 @@ const actionsResultWorkflow = ".github/workflows/ci.yaml"
 //     repository, both at the run's own ref (403 WORKFLOW_NOT_CI), so a job of a file ci.yaml
 //     calls at the run's ref is admitted, and the path of the job's file is read here, never
 //     taken as a branch's (oauthwire.WorkflowPath, not JobWorkflowPath);
-//   - the run's repository is the project's default repository (403 REPOSITORY_NOT_THE_PROJECTS);
+//   - the run's repository is the project's default repository (403 REPOSITORY_NOT_THE_PROJECTS),
+//     and the token's repository_id and repository_owner_id are the ids Dispatch recorded of that
+//     repository and its owner (403 REPOSITORY_ID_NOT_THE_PROJECTS naming both ids): recorded when
+//     a person set the default, or, for a project with none, read once through Dispatch's own
+//     GitHub App, the identity it reads pull requests with, at this first write and stored
+//     (fillDefaultRepositoryIDs; 409 DEFAULT_REPOSITORY_IDS_NOT_RECORDED where that read fails,
+//     naming the command that records them by hand). A token's own claims never supply them, and
+//     once recorded they are never read of GitHub again, so a repository another account later
+//     registers under the same name writes no result (project_default_repository.go);
 //   - on pull_request, the token's base_ref is the repository's default branch, which Dispatch
 //     reads of GitHub (403 PULL_REQUEST_BASE_NOT_DEFAULT, an empty base_ref among them; 403
 //     DEFAULT_BRANCH_NOT_SHOWN or 503 DEFAULT_BRANCH_UNREADABLE where GitHub refuses that read or
@@ -235,6 +243,23 @@ func (s *server) recordActionsTokenResult(w http.ResponseWriter, r *http.Request
 	if !isDefault {
 		writeError(w, r, apicode.RepositoryNotTheProjects, fmt.Sprintf(
 			"%s, the repository of this token's run, is not the default repository of project %s", token.Repository, project))
+		return
+	}
+	recorded, err := specresults.DefaultRepositoryIDs(ctx, s.deps.Store.Pool, project)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	if recorded == nil {
+		if recorded, err = s.fillDefaultRepositoryIDs(ctx, project, token.Repository); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+	}
+	if token.RepositoryID != recorded.ID || token.RepositoryOwnerID != recorded.OwnerID {
+		writeError(w, r, apicode.RepositoryIDNotTheProjects, fmt.Sprintf(
+			"this token's run is of the repository %d owned by %d, and the default repository of project %s, %s, is the repository %d owned by %d, as Dispatch recorded it",
+			token.RepositoryID, token.RepositoryOwnerID, project, token.Repository, recorded.ID, recorded.OwnerID))
 		return
 	}
 	reader := specresults.NewRepository(s.deps.GitHub, token.Repository)

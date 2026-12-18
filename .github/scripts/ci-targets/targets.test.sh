@@ -1294,11 +1294,13 @@ class Legs(unittest.TestCase):
             self.assertTrue(self.leg_of(graph, "test-browser", label)["playwright"], label)
         self.assertFalse(self.leg_of(graph, "test-browser", control)["playwright"], control)
 
-    def expected_minutes(self, leg, setup=15, deadline_seconds=0):
+    def expected_minutes(self, leg, job, setup=15, deadline_seconds=0):
         """The limit targets.py gives a leg the table names none for: its setup, twice its estimated
-        work and 15 minutes for its builds, or its longest deadline plus setup where that is longer."""
+        work and 15 minutes for its builds, or its longest deadline plus setup where that is longer,
+        and 5 minutes more, the results step's own, on a leg of test-arm64 or test-x86_64."""
         work = setup + math.ceil(2 * leg["predicted_test_seconds"] / 60) + 15
-        return max(work, math.ceil(deadline_seconds / 60) + setup if deadline_seconds else 0)
+        base = max(work, math.ceil(deadline_seconds / 60) + setup if deadline_seconds else 0)
+        return base + (5 if job in ("test-arm64", "test-x86_64") else 0)
 
     def test_time_limits(self):
         graph = Graph()
@@ -1309,7 +1311,7 @@ class Legs(unittest.TestCase):
         for job, legs in graph.selection()["legs"].items():
             for n, leg in legs.items():
                 deadline = 3600 if "//a:arm2_test" in leg["labels"] else 0
-                self.assertEqual(timeouts[f"{job}-{n}"], self.expected_minutes(leg, deadline_seconds=deadline), f"{job}-{n}")
+                self.assertEqual(timeouts[f"{job}-{n}"], self.expected_minutes(leg, job, deadline_seconds=deadline), f"{job}-{n}")
                 self.assertLess(timeouts[f"{job}-{n}"], 360, f"{job}-{n}")
         table = Partition().table(**{"//a:api_test": {"uncached_seconds": 700}})
         graph = Graph(table=table)
@@ -1317,23 +1319,23 @@ class Legs(unittest.TestCase):
         timeouts = graph.timeouts()
         long_leg = next(n for n, leg in graph.selection()["legs"]["test-arm64"].items() if "//a:arm2_test" in leg["labels"])
         # The table names test-arm64's: its deadline of 3,600 s and the family's setup of 10 give 70
-        # minutes over the ordinary 40.
-        self.assertEqual(timeouts[f"test-arm64-{long_leg}"], 70)
-        self.assertEqual({n: timeouts[f"test-arm64-{n}"] for n in graph.leg_numbers()["test-arm64"]}, {1: 40, 2: 70})
+        # minutes over the ordinary 40, and each takes the results step's 5 more.
+        self.assertEqual(timeouts[f"test-arm64-{long_leg}"], 75)
+        self.assertEqual({n: timeouts[f"test-arm64-{n}"] for n in graph.leg_numbers()["test-arm64"]}, {1: 45, 2: 75})
         # It names none for test-x86_64: each leg's, the image leg's too, comes from its estimated work.
         for n, leg in graph.selection()["legs"]["test-x86_64"].items():
-            self.assertEqual(timeouts[f"test-x86_64-{n}"], self.expected_minutes(leg), n)
+            self.assertEqual(timeouts[f"test-x86_64-{n}"], self.expected_minutes(leg, "test-x86_64"), n)
         for event, ref in (("schedule", "refs/heads/main"), ("workflow_dispatch", "refs/heads/feature")):
             with self.subTest(event=event):
                 pair = Graph(table=table)
                 self.assertEqual(pair.select("full", event=event, ref=ref, daily_pair="true").returncode, 0, pair.stderr)
                 self.assertEqual(sorted({pair.timeouts()[f"test-arm64-{n}"] for n in pair.leg_numbers()["test-arm64"]}),
-                                 [70])
+                                 [75])
         ordinary = Graph(table=table)
         self.assertEqual(ordinary.select("full", event="schedule", ref="refs/heads/main",
                                          daily_pair="false").returncode, 0, ordinary.stderr)
         self.assertEqual(sorted({ordinary.timeouts()[f"test-arm64-{n}"] for n in ordinary.leg_numbers()["test-arm64"]}),
-                         [40, 70])
+                         [45, 75])
         refused = Graph(table=table)
         self.assertEqual(refused.select("full", event="schedule", daily_pair="yes").returncode, 1)
         self.assertIn("CI_DAILY_PAIR is 'yes'; want true, false or empty", refused.stderr)
@@ -1341,8 +1343,9 @@ class Legs(unittest.TestCase):
 
     def test_a_stalled_leg_is_cut_at_its_limit(self):
         # A leg of 600 s of estimated work, its class's setup of 15 minutes: 15 + 20 + 15 = 50
-        # minutes, the timeout-minutes its job reads (ci_route_test), after which GitHub cancels it
-        # and ci-ok fails the run. A leg that hangs is cut at 50 minutes, not after 360.
+        # minutes, and the results step's 5: 55, the timeout-minutes its job reads (ci_route_test),
+        # after which GitHub cancels it and ci-ok fails the run. A leg that hangs is cut at 55
+        # minutes, not after 360.
         table = Partition().table(**{label: {"uncached_seconds": 600 if label == "//x:x86_test" else 1}
                                      for label in X86 + IMAGE + ["//x:x86_slow_test"]})
         graph = Graph(table=table)
@@ -1351,8 +1354,8 @@ class Legs(unittest.TestCase):
         n, leg = next((n, leg) for n, leg in legs.items() if "//x:x86_test" in leg["labels"])
         self.assertGreaterEqual(leg["predicted_test_seconds"], 600)
         limit = graph.timeouts()[f"test-x86_64-{n}"]
-        self.assertEqual(limit, self.expected_minutes(leg))
-        self.assertLessEqual(limit, 15 + math.ceil(2 * leg["predicted_test_seconds"] / 60) + 15)
+        self.assertEqual(limit, self.expected_minutes(leg, "test-x86_64"))
+        self.assertLessEqual(limit, 15 + math.ceil(2 * leg["predicted_test_seconds"] / 60) + 15 + 5)
         # A leg still running at that limit is over it: its run of 60 minutes would be cut.
         self.assertLess(limit, 60)
 

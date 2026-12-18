@@ -149,8 +149,8 @@ presents it as `Bearer <token>`, and Dispatch's results route takes it for a `pu
 `merge_group` or a `schedule` run of `ci.yaml`: it holds the result to the token's check run, its
 `head_sha` the result's
 commit, and to the checks whose job that check run's name maps to.
-In this repository the legs of `ci.yaml`'s Bazel test jobs (`test-arm64`, `test-x86_64` and
-`test-browser`) run it as their last step, on the spec reports their evidence step writes
+In this repository the legs of `ci.yaml`'s Bazel test jobs `test-arm64` and `test-x86_64` run it
+as their last step, on the spec reports their evidence step writes
 (`.github/scripts/leg-evidence.sh`), one file for each Bazel label the leg's runs hold.
 A failed Tailscale join prints a notice and still runs the reporter against the configured URL.
 The action's own description says what it reads and when it joins no network and writes nothing.

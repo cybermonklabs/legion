@@ -416,8 +416,10 @@ jobs:
       matrix:
         leg: ${{ fromJSON(needs.targets.outputs.legs)['test-arm64'] }}
     # id-token: write and checks: read are for the leg's results step, which asks GitHub for the
-    # job's own token and reads the job's check run. ci-leg.sh and setup-bazel unset the token's
-    # request variables before any Bazel command, whose build events record its environment.
+    # job's own token and reads the job's check run; test-browser, whose container cannot join the
+    # tailnet and whose class holds no Go or models target, has no results step and neither grant.
+    # ci-leg.sh and setup-bazel unset the token's request variables before any Bazel command, whose
+    # build events record its environment.
     permissions: &leg-permissions
       contents: read
       checks: read
@@ -948,7 +950,8 @@ jobs:
       fail-fast: false
       matrix:
         leg: ${{ fromJSON(needs.targets.outputs.legs)['test-browser'] }}
-    permissions: *leg-permissions
+    permissions:
+      contents: read
     env:
       GOPROXY: https://proxy.golang.org|direct
       # The container's image and options, which every test of this class runs in: the service step
@@ -981,7 +984,6 @@ jobs:
         with: *upload-with
       - *verdict
       - *failed-targets
-      - *results
 
   daily-report:
     needs: [targets, test-arm64, test-x86_64, test-browser]

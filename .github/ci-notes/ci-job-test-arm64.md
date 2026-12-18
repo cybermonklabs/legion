@@ -56,8 +56,9 @@ A Go result is a `go_test`'s, or a wrapper's whose data holds its ci-inner `go_t
 A leg that runs no `bazel test` writes no ledger, and the daily pair's run from nothing keeps its own under `fresh/go-test-events/`.
 `evidence` also writes the leg's spec reports under `$RUNNER_TEMP/spec-report/`, one file for each label the run's BEP holds, named for the label: the test2json events of each Go result, executed or reused, and each go test report the BEP names in a result's test outputs (a formal model's `formal-models.jsonl`, `forced-order.sh`'s `forced-order-*.jsonl`).
 Where the leg runs the daily pair, its run from nothing writes them again: a label that run executed takes that run's events, unless its ordinary result failed and the run from nothing passed it, so a reused pass the run from nothing disproved is reported as its failure.
-The leg's last step, "Report the results of this leg's spec checks", hands them to `.github/actions/dispatch-results`, which writes the results of the checks of `.dispatch/spec` that name the leg's job to Dispatch with the job's own GitHub OIDC token (`id-token: write`); it runs unless the run was cancelled, and a failed write fails no leg (`continue-on-error: true`).
+On `test-arm64` and `test-x86_64`, the leg's last step, "Report the results of this leg's spec checks", hands them to `.github/actions/dispatch-results`, which writes the results of the checks of `.dispatch/spec` that name the leg's job to Dispatch with the job's own GitHub OIDC token (`id-token: write`); it runs unless the run was cancelled, and a failed write fails no leg (`continue-on-error: true`).
 A test that two labels' files hold gets no result, and the step fails naming both files.
+`test-browser` has no results step and neither grant: its container (uid 1001, no `NET_ADMIN`, no `/dev/net/tun`, no `sudo`) cannot start `tailscaled`, and its class holds no Go or models target today.
 
 `verdict` reads `bazel-cache verdict --command test --requested <part>` as JSON, not its exit status alone: PASS, FAIL and INCOMPLETE all return status 0 from that reader.
 Only a complete PASS for every requested label succeeds.

@@ -26,11 +26,13 @@ import (
 // GitHub names them: workflow_ref is the workflow file the run entered through, at the commit
 // workflow_sha, and job_workflow_ref the file the job is written in, at job_workflow_sha, which
 // differ for a job of a called workflow; base_ref is the base branch of the pull request of a
-// pull_request or pull_request_target run, and empty on a pull_request_review run (run
-// 47834167184) as on a merge_group and a schedule run. Every one is a string, the run's three
-// numbers among them, as GitHub writes them.
+// pull_request or pull_request_target run, and empty on a merge_group and a schedule run;
+// repository_id and repository_owner_id are GitHub's ids of the run's repository and of its owner.
+// Every one is a string, the run's five numbers among them, as GitHub writes them.
 type actionsTokenClaims struct {
 	Repository        string `json:"repository"`
+	RepositoryID      string `json:"repository_id"`
+	RepositoryOwnerID string `json:"repository_owner_id"`
 	WorkflowRef       string `json:"workflow_ref"`
 	WorkflowSHA       string `json:"workflow_sha"`
 	JobWorkflowRef    string `json:"job_workflow_ref"`
@@ -95,16 +97,15 @@ func (s *server) actionsTokenActor(r *http.Request, token string) (model.Actor, 
 // refuses them naming the claim that is not in its form, as "<claim> claim is not <form>": the
 // repository, the workflow_ref, the job_workflow_ref, the ref, the event and the runner
 // environment set; the commit, the commit of the run's workflow file and the commit of the job's
-// workflow file each 40 lowercase hex digits; and the run, the attempt and the check run each a
-// positive decimal number a signed 64-bit integer holds, with no sign and no leading zero, as
-// GitHub writes them. These are the forms oauthwire.ParseCIRun holds a broker's run to, but for
-// the job_workflow_ref, which it takes only at a branch (oauthwire.JobWorkflowPath): a pull
-// request's run names refs/pull/<n>/merge, and the results route reads both workflow refs at the
-// run's own ref, whatever kind of ref that is. The base_ref has no form to refuse: GitHub writes
-// it on a pull_request and a pull_request_target run and leaves it empty on a
-// pull_request_review run (run 47834167184), a merge_group run and a schedule run, and the
-// results route holds a pull request's base to the repository's default branch, so it is taken as
-// it is, empty included.
+// workflow file each 40 lowercase hex digits; and the run, the attempt, the check run, the
+// repository's id and its owner's id each a positive decimal number a signed 64-bit integer holds,
+// with no sign and no leading zero, as GitHub writes them. These are the forms oauthwire.ParseCIRun
+// holds a broker's run to, but for the job_workflow_ref, which it takes only at a branch
+// (oauthwire.JobWorkflowPath): a pull request's run names refs/pull/<n>/merge, and the results
+// route reads both workflow refs at the run's own ref, whatever kind of ref that is. The base_ref
+// has no form to refuse: GitHub writes it on a pull_request and a pull_request_target run and
+// leaves it empty on a merge_group run and a schedule run, and the results route holds a pull
+// request's base to the repository's default branch, so it is taken as it is, empty included.
 func actionsRunOf(claims actionsTokenClaims) (model.ActionsRun, error) {
 	for _, field := range []struct{ claim, value string }{
 		{"repository", claims.Repository}, {"workflow_ref", claims.WorkflowRef}, {"job_workflow_ref", claims.JobWorkflowRef},
@@ -130,6 +131,7 @@ func actionsRunOf(claims actionsTokenClaims) (model.ActionsRun, error) {
 	}{
 		{"run_id", claims.RunID, &run.ID}, {"run_attempt", claims.RunAttempt, &run.Attempt},
 		{"check_run_id", claims.CheckRunID, &run.CheckRun},
+		{"repository_id", claims.RepositoryID, &run.RepositoryID}, {"repository_owner_id", claims.RepositoryOwnerID, &run.RepositoryOwnerID},
 	} {
 		number, ok := oauthwire.PositiveDecimal(field.value)
 		if !ok {

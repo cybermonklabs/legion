@@ -519,21 +519,68 @@ func TestActionsTokenWritesOneResultForEachCheckOfARunAttempt(t *testing.T) {
 
 // TestActionsTokenReadsTheDefaultBranchOnceAWindow: the route keeps the default branch it read for
 // a window (specresults.Reads.DefaultBranch), so two results of a pull request's run written in
-// one window read the repository of GitHub once. Where the window changed between the test's
-// first look at the clock and its last, the two writes may have fallen in two windows, and two
-// reads are right too.
+// one window read the repository of GitHub once, beside the rig's set of the default repository,
+// which reads its ids. Where the window changed between the test's first look at the clock and its
+// last, the two writes may have fallen in two windows, and two reads are right too.
 func TestActionsTokenReadsTheDefaultBranchOnceAWindow(t *testing.T) {
 	t.Parallel()
 	rig := newActionsResultsRig(t)
+	rig.github.mu.Lock()
+	before := rig.github.repositoryReads
+	rig.github.mu.Unlock()
 	window := func() time.Time { return time.Now().Truncate(5 * time.Minute) }
 	first := window()
 	stored201(t, rig.postBearer(t, actionsProject, rig.actionsToken(t, actionsProbeOwnClaims, workflowRefs(actionsCIWorkflowPath)), actionsPassOf(actionsGoChecksCheck, actionsPullHead)))
 	stored201(t, rig.postBearer(t, actionsProject, rig.actionsToken(t, actionsProbeCalledClaims, workflowRefs(actionsCalledWorkflowPath)), actionsPassOf(actionsEnvoyGoCheck, actionsPullHead)))
 	rig.github.mu.Lock()
 	defer rig.github.mu.Unlock()
-	if reads := rig.github.repositoryReads; reads != 1 && (window().Equal(first) || reads != 2) {
+	if reads := rig.github.repositoryReads - before; reads != 1 && (window().Equal(first) || reads != 2) {
 		t.Fatalf("two results read the repository %d times, want 1, or 2 where the window changed during the test", reads)
 	}
+}
+
+// forgetDefaultRepositoryIDs deletes the recorded GitHub ids of project LEGION's default
+// repository, as every project held none after the migration that added them.
+func forgetDefaultRepositoryIDs(t *testing.T, rig *actionsResultsRig) {
+	t.Helper()
+	if _, err := rig.database.Pool.Exec(t.Context(), `delete from project_default_repo_ids where project = $1`, actionsProject); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestActionsTokenFillsAProjectsMissingRepositoryIDsOnce: a project that holds no GitHub ids of its
+// default repository, as every project did after the migration that added them, gets them at its
+// first GitHub Actions write from Dispatch's own App, never from the token, and the write is
+// stored. Once recorded they are not read again: with GitHub's answer changed to another
+// repository's ids, as after a re-registration of the name, a token of the recorded ids still
+// writes, and a token of the new ids is refused.
+func TestActionsTokenFillsAProjectsMissingRepositoryIDsOnce(t *testing.T) {
+	t.Parallel()
+	rig := newActionsResultsRig(t)
+	forgetDefaultRepositoryIDs(t, rig)
+	stored201(t, rig.postBearer(t, actionsProject, rig.actionsToken(t, actionsProbeOwnClaims, workflowRefs(actionsCIWorkflowPath)), actionsPassOf(actionsGoChecksCheck, actionsPullHead)))
+	var repo string
+	var id, ownerID int64
+	if err := rig.database.Pool.QueryRow(t.Context(), `select repo, repo_id, owner_id from project_default_repo_ids where project = $1`, actionsProject).Scan(&repo, &id, &ownerID); err != nil {
+		t.Fatalf("project %s holds no recorded ids after the write: %v", actionsProject, err)
+	}
+	if repo != actionsRepository || id != specGitHubRepositoryID || ownerID != specGitHubOwnerID {
+		t.Fatalf("project %s holds the ids %d and %d of %s after the write, want %d and %d of %s, the ids the App read", actionsProject, id, ownerID, repo, specGitHubRepositoryID, specGitHubOwnerID, actionsRepository)
+	}
+	rig.github.mu.Lock()
+	rig.github.repositoryID, rig.github.ownerID = specGitHubRepositoryID+1, specGitHubOwnerID+1
+	rig.github.mu.Unlock()
+	stored201(t, rig.postBearer(t, actionsProject, rig.actionsToken(t, actionsProbeCalledClaims, workflowRefs(actionsCalledWorkflowPath)), actionsPassOf(actionsEnvoyGoCheck, actionsPullHead)))
+	set := func(claim, value string) func(map[string]any) {
+		return func(claims map[string]any) { claims[claim] = value }
+	}
+	newer := rig.actionsToken(t, actionsProbeOwnClaims, workflowRefs(actionsCIWorkflowPath),
+		set("repository_id", strconv.Itoa(specGitHubRepositoryID+1)), set("repository_owner_id", strconv.Itoa(specGitHubOwnerID+1)))
+	refused := rig.postBearer(t, actionsProject, newer, actionsPassOf(actionsGoChecksCheck, actionsPullHead))
+	if refusal := decodeBody[refusalAnswer](t, refused); refused.Code != http.StatusForbidden || refusal.Code != "REPOSITORY_ID_NOT_THE_PROJECTS" {
+		t.Fatalf("a token of the ids GitHub answers now got %d %+v, want 403 REPOSITORY_ID_NOT_THE_PROJECTS", refused.Code, refusal)
+	}
+	rig.holds(t, 2)
 }
 
 // TestActionsTokenIsRefusedByEachCheck: each check of a result written with a GitHub Actions token
@@ -545,7 +592,12 @@ func TestActionsTokenReadsTheDefaultBranchOnceAWindow(t *testing.T) {
 // own, in its order: a run of another event than the three, push, workflow_dispatch and the
 // pull_request_review run 47834167184 with GitHub's own claims; a workflow_ref that is not
 // ci.yaml, and a job_workflow_ref at another ref than the run's; a run of another repository than
-// the project's default; a pull request into another branch than the repository's default branch,
+// the project's default, a run of the default repository's name whose repository_id or
+// repository_owner_id is not the one Dispatch recorded when the default was set, as a repository
+// another account registers under that name has, and, for a project with no recorded ids, a run
+// whose repository_id is not the one Dispatch's App reads and stores, and a run whose repository
+// the App cannot read, whose refusal names the set that records the ids by hand; a pull request
+// into another branch than the repository's default branch,
 // a pull_request token with an empty base_ref, and a pull request whose repository GitHub refuses
 // Dispatch for good or does not answer for, so its default branch is not read; a result for
 // another commit than the head_sha of the token's check run, the merge commit the pull request's
@@ -564,6 +616,7 @@ func TestActionsTokenIsRefusedByEachCheck(t *testing.T) {
 		changes       []func(map[string]any)
 		otherIssuer   bool
 		github        func(*specGitHub)
+		before        func(*testing.T, *actionsResultsRig)
 		check, commit string
 		status        int
 		code, says    string
@@ -594,6 +647,23 @@ func TestActionsTokenIsRefusedByEachCheck(t *testing.T) {
 			check:   actionsGoChecksCheck, commit: actionsPullHead, status: http.StatusForbidden, code: "WORKFLOW_NOT_CI"},
 		{name: "a run of another repository", base: actionsProbeOwnClaims, changes: []func(map[string]any){set("repository", "cybermonklabs/legion-fork"), pullRequest},
 			check: actionsGoChecksCheck, commit: actionsPullHead, status: http.StatusForbidden, code: "REPOSITORY_NOT_THE_PROJECTS"},
+		{name: "a run of the default repository's name whose repository_id is another repository's", base: actionsProbeOwnClaims,
+			changes: []func(map[string]any){pullRequest, set("repository_id", "1146927991")},
+			check:   actionsGoChecksCheck, commit: actionsPullHead, status: http.StatusForbidden, code: "REPOSITORY_ID_NOT_THE_PROJECTS",
+			says: "this token's run is of the repository 1146927991 owned by 351170127, and the default repository of project LEGION, " + actionsRepository + ", is the repository 1146927990 owned by 351170127"},
+		{name: "a run of the default repository's name whose repository_owner_id is another account's", base: actionsProbeOwnClaims,
+			changes: []func(map[string]any){pullRequest, set("repository_owner_id", "351170128")},
+			check:   actionsGoChecksCheck, commit: actionsPullHead, status: http.StatusForbidden, code: "REPOSITORY_ID_NOT_THE_PROJECTS",
+			says: "this token's run is of the repository 1146927990 owned by 351170128"},
+		{name: "a run of a project with no recorded ids whose repository_id is not the one the App reads", base: actionsProbeOwnClaims,
+			changes: []func(map[string]any){pullRequest, set("repository_id", "1146927991")},
+			before:  forgetDefaultRepositoryIDs,
+			check:   actionsGoChecksCheck, commit: actionsPullHead, status: http.StatusForbidden, code: "REPOSITORY_ID_NOT_THE_PROJECTS",
+			says: "this token's run is of the repository 1146927991 owned by 351170127, and the default repository of project LEGION, " + actionsRepository + ", is the repository 1146927990 owned by 351170127"},
+		{name: "a run of a project with no recorded ids whose repository the App cannot read", base: actionsProbeOwnClaims, changes: []func(map[string]any){pullRequest},
+			before: forgetDefaultRepositoryIDs, github: func(g *specGitHub) { g.repositoryStatus = http.StatusNotFound },
+			check: actionsGoChecksCheck, commit: actionsPullHead, status: http.StatusConflict, code: "DEFAULT_REPOSITORY_IDS_NOT_RECORDED",
+			says: `record them by hand with a set of the same default repository while GitHub answers: dispatch api --method PUT --path /api/v1/projects/LEGION/default-repository --body '{"repo":"` + actionsRepository + `"}'`},
 		{name: "a pull request into another branch than the default branch", base: actionsProbeOwnClaims, changes: []func(map[string]any){pullRequest, set("base_ref", "feature")},
 			check: actionsGoChecksCheck, commit: actionsPullHead, status: http.StatusForbidden, code: "PULL_REQUEST_BASE_NOT_DEFAULT",
 			says: `this token's pull request is into the branch "feature", and the default branch of ` + actionsRepository + ` is "main"`},
@@ -637,6 +707,9 @@ func TestActionsTokenIsRefusedByEachCheck(t *testing.T) {
 				rig.github.mu.Lock()
 				row.github(rig.github)
 				rig.github.mu.Unlock()
+			}
+			if row.before != nil {
+				row.before(t, rig)
 			}
 			token := rig.actionsToken(t, row.base, row.changes...)
 			if row.otherIssuer {

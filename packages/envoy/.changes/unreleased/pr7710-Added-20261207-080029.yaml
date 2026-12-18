@@ -5,7 +5,11 @@ body: |-
   (`DISPATCH_SERVER_URL` or envoy.json's `dispatch.serverUrl`) or any `DISPATCH_SERVED_ORIGINS`
   entry, never a `DISPATCH_FORMER_ORIGINS` entry. With no canonical URL or served origin,
   no such token is taken. Dispatch checks GitHub's issuer and keys, one of these audiences and
-  the token's expiry, and holds the result to a run of the project's default repository: a
+  the token's expiry, and holds the result to a run of the project's default repository, by its
+  name and by the GitHub ids of the repository and its owner (the token's `repository_id` and
+  `repository_owner_id`), which Dispatch records when the default repository is set and, for a
+  project with none, as every project has after this release's migration, reads once through its
+  own GitHub App at the first write and stores: a
   `pull_request`, `merge_group` or `schedule` run of `.github/workflows/ci.yaml`; a pull
   request's run only where the token's `base_ref` is the repository's default branch; its commit
   the `head_sha` of the job's check run (for a pull request, the pull request's head), and its
@@ -15,7 +19,10 @@ body: |-
   refusals are
   `ACTIONS_TOKEN_AUDIENCE`, `ACTIONS_TOKEN_EXPIRED`, `ACTIONS_TOKEN_INVALID`,
   `ACTIONS_ISSUER_UNAVAILABLE`, `RUN_EVENT_REFUSED` (a run of any other event, a
-  `pull_request_review` run among them), `WORKFLOW_NOT_CI`,
+  `pull_request_review` run among them), `WORKFLOW_NOT_CI`, `REPOSITORY_ID_NOT_THE_PROJECTS`
+  (which names both ids), `DEFAULT_REPOSITORY_IDS_NOT_RECORDED` (the App could not read the ids;
+  its message names the set of the same default repository that records them by hand,
+  `dispatch api --method PUT --path /api/v1/projects/<KEY>/default-repository --body '{"repo":"<owner>/<name>"}'`),
   `PULL_REQUEST_BASE_NOT_DEFAULT` (which names the base and the default branch, an empty
   `base_ref` of a `pull_request` token among them, with `DEFAULT_BRANCH_NOT_SHOWN` and
   `DEFAULT_BRANCH_UNREADABLE` where GitHub refuses or does not answer the read of the default
@@ -60,8 +67,8 @@ body: |-
   `.dispatch/spec`; once it has read its token, it prints one notice that names the run the token
   names. It makes
   one error annotation for each check whose call did not store its result, naming the check and
-  why. The legs of `.github/workflows/ci.yaml`'s Bazel test jobs, `test-arm64`, `test-x86_64` and
-  `test-browser`, run it as their last step with `id-token: write` and `checks: read`, on the spec
+  why. The legs of `.github/workflows/ci.yaml`'s Bazel test jobs `test-arm64` and `test-x86_64`
+  run it as their last step with `id-token: write` and `checks: read`, on the spec
   reports their evidence step writes, one go test -json file for each Bazel label the leg's runs
   hold, executed or reused, with each go test report a target leaves in its outputs; on a run
   that owes the daily pair, a reused pass the run from nothing disproved is reported as its

@@ -713,6 +713,78 @@ func IsProjectsDefaultRepository(ctx context.Context, q store.Queryer, project, 
 	return isDefault, nil
 }
 
+// DefaultRepositoryIDs is GitHub's ids of the default repository of project and of its owner, as
+// Dispatch recorded them in project_default_repo_ids: when a person set the default (package api's
+// project_default_repository.go, RecordDefaultRepositoryIDs), or at the results route's first write
+// for a project that had none (FillDefaultRepositoryIDs). It is nil where no row is recorded for
+// the repository the project defaults to now. The results route holds a GitHub Actions token's
+// repository_id and repository_owner_id to them.
+func DefaultRepositoryIDs(ctx context.Context, q store.Queryer, project string) (*githubapp.RepositoryIDs, error) {
+	return recordedIDs(ctx, q, project, "")
+}
+
+// recordedIDs is the project's recorded ids where their row's repository is the project's default
+// repository now, and, where repository is not empty, that repository too; nil otherwise.
+func recordedIDs(ctx context.Context, q store.Queryer, project, repository string) (*githubapp.RepositoryIDs, error) {
+	var ids githubapp.RepositoryIDs
+	err := q.QueryRow(ctx, `
+		select i.repo_id, i.owner_id from project_default_repo_ids i join projects p on p.key = i.project
+		where i.project = $1 and lower(i.repo) = lower(p.default_repo) and ($2 = '' or lower(i.repo) = lower($2))
+	`, project, repository).Scan(&ids.ID, &ids.OwnerID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("read the GitHub ids of the default repository of %s: %w", project, err)
+	}
+	return &ids, nil
+}
+
+// RecordDefaultRepositoryIDs writes ids, GitHub's ids of repository and of its owner, as the
+// project's row of project_default_repo_ids, in place of the one it holds: a person's set of the
+// default repository, in its transaction q.
+func RecordDefaultRepositoryIDs(ctx context.Context, q store.Queryer, project, repository string, ids githubapp.RepositoryIDs) error {
+	var written string
+	err := q.QueryRow(ctx, `
+		insert into project_default_repo_ids (project, repo, repo_id, owner_id) values ($1, $2, $3, $4)
+		on conflict (project) do update set repo = excluded.repo, repo_id = excluded.repo_id, owner_id = excluded.owner_id
+		where (project_default_repo_ids.repo, project_default_repo_ids.repo_id, project_default_repo_ids.owner_id)
+			is distinct from (excluded.repo, excluded.repo_id, excluded.owner_id)
+		returning project
+	`, project, repository, ids.ID, ids.OwnerID).Scan(&written)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return fmt.Errorf("record the GitHub ids of the default repository of %s: %w", project, err)
+	}
+	return nil
+}
+
+// FillDefaultRepositoryIDs records ids, GitHub's ids of repository and of its owner as Dispatch's
+// own GitHub App read them, for project, where the project defaults to repository and holds no
+// row for it (none at all, or one of an earlier default), and answers the ids the project holds
+// for repository after the write: these ids, or those a concurrent set or fill recorded first, or
+// nil where the project no longer defaults to repository. A project's ids are filled once: a later
+// fill finds them recorded and writes nothing, so a repository another account later registers
+// under the same name never replaces them.
+func FillDefaultRepositoryIDs(ctx context.Context, q store.Queryer, project, repository string, ids githubapp.RepositoryIDs) (*githubapp.RepositoryIDs, error) {
+	var filled githubapp.RepositoryIDs
+	err := q.QueryRow(ctx, `
+		insert into project_default_repo_ids (project, repo, repo_id, owner_id)
+		select p.key, p.default_repo, $3, $4 from projects p where p.key = $1 and `+defaultRepositoryIs("$2")+`
+		on conflict (project) do update set repo = excluded.repo, repo_id = excluded.repo_id, owner_id = excluded.owner_id
+		where lower(project_default_repo_ids.repo) <> lower(excluded.repo)
+		returning repo_id, owner_id
+	`, project, repository, ids.ID, ids.OwnerID).Scan(&filled.ID, &filled.OwnerID)
+	if err == nil {
+		return &filled, nil
+	}
+	if !errors.Is(err, pgx.ErrNoRows) {
+		return nil, fmt.Errorf("record the GitHub ids of the default repository of %s: %w", project, err)
+	}
+	// No row was written: a set or fill recorded the ids of repository first, or the project no
+	// longer defaults to it.
+	return recordedIDs(ctx, q, project, repository)
+}
+
 // defaultRepositoryIs is the SQL test that a row of projects defaults to the repository the
 // parameter repository names: the stored default and the repository as GitHub names it, each
 // lowercased (IsProjectsDefaultRepository).

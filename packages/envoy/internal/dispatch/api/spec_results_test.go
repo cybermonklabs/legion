@@ -227,18 +227,30 @@ type specCheckRunAnswer struct {
 	name, headSHA string
 }
 
+// specGitHubRepositoryID and specGitHubOwnerID are the ids GitHub names for
+// cybermonklabs/legion and its owner, the repository_id and repository_owner_id of the probe's
+// claims, which specGitHub answers for every repository.
+const (
+	specGitHubRepositoryID = 1146927990
+	specGitHubOwnerID      = 351170127
+)
+
 // specGitHub is the GitHub the route reads: the installation of the repository, the repository
-// with its default branch, defaultBranch, its check runs by id, the tree and blobs of
-// .dispatch/spec at a commit, and workflow files by commit and path. A status set in
-// repositoryStatus, checkRunStatus, filesStatus or workflowStatus answers every read of that kind
-// with it. truncated marks each tree listing truncated, as GitHub marks one past its own bounds,
-// and padding lists that many entries beside the files that are no spec files (nested
-// directories). It counts each read of the repository, of a check run, of a tree and of a blob,
-// so a test can see a cached read made once, and a read that never happened, and keeps each
-// workflow file asked for as "<commit> <path>".
+// with its default branch, defaultBranch, and its id and its owner's, those of the probe's
+// cybermonklabs/legion (specGitHubRepositoryID, specGitHubOwnerID) for whatever repository is
+// asked, or repositoryID and ownerID where a test sets them, as after the name is registered again,
+// its check runs by id, the tree and blobs of .dispatch/spec at a commit, and workflow files by
+// commit and path. A status set in repositoryStatus, checkRunStatus, filesStatus or workflowStatus
+// answers every read of that kind with it. truncated marks each tree listing truncated, as GitHub
+// marks one past its own bounds, and padding lists that many entries beside the files that are no
+// spec files (nested directories). It counts each read of the repository, of a check run, of a
+// tree and of a blob, so a test can see a cached read made once, and a read that never happened,
+// and keeps each workflow file asked for as "<commit> <path>".
 type specGitHub struct {
 	mu               sync.Mutex
 	defaultBranch    string
+	repositoryID     int64
+	ownerID          int64
 	checkRuns        map[int64]specCheckRunAnswer
 	files            map[string]map[string]string
 	workflows        map[string]map[string]string
@@ -283,7 +295,12 @@ func (g *specGitHub) serve(t *testing.T) string {
 		if specGitHubRefusal(w, g.repositoryStatus) {
 			return
 		}
-		fmt.Fprintf(w, `{"full_name":%q,"default_branch":%q}`, r.PathValue("owner")+"/"+r.PathValue("repo"), g.defaultBranch)
+		repositoryID, ownerID := int64(specGitHubRepositoryID), int64(specGitHubOwnerID)
+		if g.repositoryID != 0 {
+			repositoryID, ownerID = g.repositoryID, g.ownerID
+		}
+		fmt.Fprintf(w, `{"full_name":%q,"default_branch":%q,"id":%d,"owner":{"id":%d}}`,
+			r.PathValue("owner")+"/"+r.PathValue("repo"), g.defaultBranch, repositoryID, ownerID)
 	})
 	mux.HandleFunc("GET /repos/{owner}/{repo}/check-runs/{id}", func(w http.ResponseWriter, r *http.Request) {
 		g.mu.Lock()

@@ -189,6 +189,12 @@ DEFAULT_SETUP_MINUTES = 15
 # so a leg that stalls is cut within about an hour, not after GitHub's 360 minutes.
 LEG_WORK_FACTOR = 2
 LEG_BUILD_MINUTES = 15
+# The jobs whose legs end with ci.yaml's step "Report the results of this leg's spec checks", and
+# that step's own timeout-minutes: a leg's limit takes it on top of the rest, since a job that
+# reaches its own limit fails whatever the step's continue-on-error says, and the step runs once a
+# check names the job (.github/actions/dispatch-results/README.md, "The step's time bound").
+RESULTS_JOBS = ("test-arm64", "test-x86_64")
+RESULTS_STEP_MINUTES = 5
 # How many wrappers deep a test's data is followed for bun_checkout and playwright (a filegroup's
 # srcs count as its data: query_xml).
 DATA_DEPTH = 4
@@ -754,6 +760,8 @@ def select(args):
             deadlines = [deadline_of(label, tests[label]["tags"]) or 0 for label in part]
             minutes = max([leg_minutes(limit, setup, predicted[number - 1])]
                           + [math.ceil(seconds / 60) + setup for seconds in deadlines if seconds])
+            if job in RESULTS_JOBS:
+                minutes += RESULTS_STEP_MINUTES
             if minutes > MAX_MINUTES:
                 print(f"::warning::{job} leg {number} would need {minutes} minutes, above the {MAX_MINUTES} a hosted "
                       f"runner gives a job; it gets {MAX_MINUTES}", file=sys.stderr)

@@ -3,7 +3,8 @@
 This composite action writes a CI job's results of the checks of `.dispatch/spec` to Dispatch.
 It is the one action that does so.
 It writes one result for each check whose `test.job` is the job that the job's check run maps to (`checkrunjob.JobOf`, R5 of the spec), with the job's own GitHub Actions OIDC token.
-The legs of `ci.yaml`'s Bazel test jobs, `test-arm64`, `test-x86_64` and `test-browser`, run it as their last step.
+The legs of `ci.yaml`'s Bazel test jobs `test-arm64` and `test-x86_64` run it as their last step.
+`test-browser` does not: its container cannot start `tailscaled`, and its class holds no Go or models target today.
 
 This file uses semantic line breaks: one sentence per line, and a long sentence may break after a clause.
 A blank line separates list items.
@@ -15,6 +16,14 @@ Add a new item next to the item it belongs with, never at the end of a list unle
 The action asks GitHub for a token of the job with GitHub's default audience, since it reads only the token's claims, and reads the job's check run.
 It reads the workflow file at the token's `job_workflow_sha`, and where the check run's `head_sha` holds `.dispatch/spec`, the spec files there, then lists the checks of the job with `packages/envoy/cmd/spec-check`.
 Dispatch accepts a result only for that mapped job and that check run's `head_sha`.
+It also holds the token to the project's default repository by the GitHub ids of the repository and its owner, the token's `repository_id` and `repository_owner_id`, so a repository another account registers under the same name writes nothing.
+Dispatch records those ids when the default repository is set, and for a project that holds none, as every project does after the release that adds them, reads them once through its own GitHub App at the job's first write.
+Where that read fails, each write is refused with `DEFAULT_REPOSITORY_IDS_NOT_RECORDED`, and a set of the same default repository while GitHub answers records the ids by hand:
+
+```sh
+dispatch api --method PUT --path /api/v1/projects/<KEY>/default-repository --body '{"repo":"<owner>/<name>"}'
+```
+
 The action then checks `config`, installs Bun and the workspace with `--ignore-scripts`, since the dispatch command needs no lifecycle script's output, tries to join the tailnet, asks GitHub for a new token of the job for `config`'s `audience`, and runs `packages/envoy/cmd/ci-report`, which writes one result for each check through the dispatch command with that token.
 A token lives five minutes, and a job's calls can outlast it, so the action gives `ci-report` `config`'s `audience` in `DISPATCH_RESULTS_AUDIENCE`.
 Before each call that the token it holds would not outlast by a call's bound and a margin, `ci-report` asks GitHub's token endpoint for a new token of that audience and writes `::add-mask::<token>` on its standard error before any call presents it, since the runner reads a workflow command on either stream, as it read the action's own mask of the first token.
@@ -97,7 +106,7 @@ The action takes `report` or `outcomes`, exactly one.
 The step runs after the job's test steps, as the job's last step.
 The job names its `go test -json` files in `report`, and the action reads each file a pattern matches and no other.
 Which files hold the job's results is the concern of the steps that write them, the job's producers of `go test -json` events: where a producer keeps the results a build tool reused from its cache apart from those it executed, the job names both in `report`, since such a reuse counts as a run of its test at the commit.
-The legs of `.github/workflows/ci.yaml`'s Bazel test jobs (`test-arm64`, `test-x86_64`, `test-browser`) call it.
+The legs of `.github/workflows/ci.yaml`'s Bazel test jobs `test-arm64` and `test-x86_64` call it.
 Their evidence steps (`.github/scripts/leg-evidence.sh`) write one spec report for each label the leg's runs hold, executed or reused, to `$RUNNER_TEMP/spec-report/`, and on a run that owes the daily pair, a pass the run from nothing disproved is reported as its failure:
 
 ```yaml
@@ -145,8 +154,8 @@ Each further check that names the job adds 105 s, so the step of a job that two 
 `TestTheResultsActionWritesTheChecksOfItsCheckRunsJob` (`packages/envoy/internal/dispatch/api`) holds each step to at least 5 minutes, and the step of a job that checks name to the minutes those checks take, counting each check that a program runs, whose runner is `go` or `models`.
 A job that no check names stops in the first step, within its first minute.
 A step that reaches its bound ends as failed, and `continue-on-error` keeps its job going.
-Each calling job's `timeout-minutes` holds its slowest whole run in runs 48768618271, 48751106000, 48100652686, 48093092750, 48090141828, 48025534996, 49077581312, 49229496302, 48952209070, 49283526911 and 49256431579, and 5 minutes more.
-Some jobs' limits are the sum of their steps' own bounds, with no room for this one: there the step's bound holds only while the other steps end well within theirs, as they did in every run read.
+Each leg's `timeout-minutes`, which `.github/scripts/ci-targets/targets.py` writes, takes the step's own minutes on top of the rest of the leg's limit (`RESULTS_JOBS`, `RESULTS_STEP_MINUTES`), still at most the 360 a hosted runner gives a job, so a leg near its limit is not cut while the step runs.
+`.github/scripts/ci-route.test.sh` holds those jobs and minutes to the step in `ci.yaml`.
 
 ## Run go test without -v
 
