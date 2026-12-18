@@ -3435,6 +3435,13 @@ const (
 	identifierRoomIdleSweep   = 30 * time.Second
 )
 
+// identifierRoomEvictionSlack is how long past the latest moment of a room's eviction its
+// compaction may still land: one sweep evicts the idle rooms it finds one after another, each once
+// its persistence worker has exited (evictIdleRoom waits for persistDone, idle_sweep.go:243-245),
+// and that exit compacts the room (maybeCompact, persistence.go:694-704), so a room's fold waits on
+// the folds of the rooms the same sweep evicted before it, each a fold of a few rows.
+const identifierRoomEvictionSlack = 5 * time.Second
+
 // identifierCompactionDueIn is how long until Dispatch's compaction queue is due to compact a
 // document, read from the ages of its rows after its first, oldest first, of which it needs the
 // identifierCompactMinRows oldest: due once the oldest has stood identifierCompactMaxTailAge, or
@@ -3457,16 +3464,19 @@ func identifierCompactionDueIn(ages []time.Duration) (dueIn time.Duration, ok bo
 // rows since it registered, how long ago it wrote the oldest of them, and when and how long ago it
 // wrote its newest row of the document; whether two of the document's rows were created a tail
 // before that newest write plus identifierRoomIdleTimeout, so the eviction of its room folds them
-// (EvictionFolds); and whether that process has logged since its newest write that a compaction
-// found the rows do not fold (identifierUnfoldableRooms).
+// whenever it comes (EvictionFolds), or a tail before that write plus identifierRoomIdleTimeout and
+// identifierRoomIdleSweep, so it folds them if it comes late enough (EvictionMayFold); and whether
+// that process has logged since its newest write that a compaction found the rows do not fold
+// (identifierUnfoldableRooms).
 type identifierCompactionDoc struct {
-	DueIn          time.Duration
-	Written        bool
-	FirstWritten   time.Duration
-	LastWritten    time.Time
-	LastWrittenAgo time.Duration
-	EvictionFolds  bool
-	Unfoldable     bool
+	DueIn           time.Duration
+	Written         bool
+	FirstWritten    time.Duration
+	LastWritten     time.Time
+	LastWrittenAgo  time.Duration
+	EvictionFolds   bool
+	EvictionMayFold bool
+	Unfoldable      bool
 }
 
 // identifierNextCompaction is the next compaction the serving process makes of doc, by docs' rules
@@ -3496,9 +3506,13 @@ type identifierCompactionDoc struct {
 // compaction.go:23 and :40-52) without waiting for the room's lock. Server.CompactEvery
 // (service.go:1281 at B and H, :1230 at W) compacts only on ygo's coalescing path, which Dispatch
 // disables. That compaction lands identifierRoomIdleTimeout to that plus identifierRoomIdleSweep
-// after the last write, and writes only where two rows are a tail old by the earliest of those
-// moments (EvictionFolds); it is the next one where it may come before the queue's. Past its latest
-// moment plus identifierCompactionGrace the room has gone, and only the queue is left.
+// after the last write, and writes where two rows are a tail old at the moment the sweep evicts the
+// room; it is the next one where it may come before the queue's. Where two are a tail old by the
+// earliest of those moments it writes whenever it comes (EvictionFolds), and past its latest moment
+// plus identifierCompactionGrace the room has gone, and only the queue is left. Where two are a tail
+// old only by the latest moment it writes only if the sweep comes late enough (EvictionMayFold), and
+// a room the sweep evicted sooner folded nothing and leaves no trace, so that compaction is owed
+// until identifierRoomEvictionSlack past the latest moment, by which the sweep has evicted the room.
 //
 // A room whose rows do not fold is compacted by neither (compactUnfoldable, compaction.go:159; the
 // queue's step ends at compaction_queue.go:194-195 and :214-215, and settle drops the room at :410)
@@ -3509,8 +3523,13 @@ func identifierNextCompaction(doc identifierCompactionDoc) (in, early time.Durat
 	}
 	in = max(doc.DueIn, identifierCompactTail-doc.FirstWritten)
 	evicted := identifierRoomIdleTimeout + identifierRoomIdleSweep - doc.LastWrittenAgo
-	if doc.EvictionFolds && evicted+identifierCompactionGrace+identifierCompactionSlack >= 0 && evicted-identifierRoomIdleSweep < in {
-		return evicted, identifierRoomIdleSweep, true
+	if evicted-identifierRoomIdleSweep < in {
+		switch {
+		case doc.EvictionFolds && evicted+identifierCompactionGrace+identifierCompactionSlack >= 0:
+			return evicted, identifierRoomIdleSweep, true
+		case doc.EvictionMayFold && evicted+identifierRoomEvictionSlack >= 0:
+			return evicted, identifierRoomIdleSweep, true
+		}
 	}
 	return in, 0, true
 }
@@ -3541,8 +3560,11 @@ func identifierCompactionOwed(doc identifierCompactionDoc, lead time.Duration) b
 // sweep compacts, is not owed however overdue, nor is one the serving process found does not fold.
 // Where the serving process wrote its first row after older ones, the queue's first check, the tail
 // after that write, is when it compacts. A document it wrote again 50s ago, whose room's eviction
-// folds two rows, is owed, since that eviction may come 10s from now; written again 20s ago, or with
-// nothing for the eviction to fold, or 3m ago, its room gone, it is not.
+// folds two rows, is owed, since that eviction may come 10s from now, and so is one written again
+// 100s ago, its eviction held to the grace; written again 20s ago, or with nothing for the eviction
+// to fold, or 3m ago, its room gone, it is not. One whose eviction folds two rows only if the sweep
+// comes late is owed alike written again 50s ago, and 93s ago, its latest moment 3s past and inside
+// identifierRoomEvictionSlack, but not 100s ago, by when the sweep has evicted the room.
 func TestIdentifierCompactionSettleWaitsOutADueCompaction(t *testing.T) {
 	t.Parallel()
 	const lead = 20 * time.Second
@@ -3558,6 +3580,11 @@ func TestIdentifierCompactionSettleWaitsOutADueCompaction(t *testing.T) {
 	writtenAgain := func(ago time.Duration, folds bool) identifierCompactionDoc {
 		doc := written([]time.Duration{10 * time.Minute, ago}, 10*time.Minute)
 		doc.LastWrittenAgo, doc.EvictionFolds = ago, folds
+		return doc
+	}
+	writtenLate := func(ago time.Duration) identifierCompactionDoc {
+		doc := written([]time.Duration{10 * time.Minute, ago}, 10*time.Minute)
+		doc.LastWrittenAgo, doc.EvictionMayFold = ago, true
 		return doc
 	}
 	unfoldable := written(rows(1, 20*time.Minute), 20*time.Minute)
@@ -3580,8 +3607,12 @@ func TestIdentifierCompactionSettleWaitsOutADueCompaction(t *testing.T) {
 		{"an earlier process's row due 5m ago and a row written 30s ago", written([]time.Duration{20 * time.Minute, 30 * time.Second}, 30*time.Second), false},
 		{"written again 50s ago, its room's eviction folding two rows", writtenAgain(50*time.Second, true), true},
 		{"written again 20s ago, its room's eviction folding two rows", writtenAgain(20*time.Second, true), false},
+		{"written again 100s ago, its room's eviction folding two rows", writtenAgain(100*time.Second, true), true},
 		{"written again 50s ago, its room's eviction folding nothing", writtenAgain(50*time.Second, false), false},
 		{"written again 3m ago, its room gone", writtenAgain(3*time.Minute, true), false},
+		{"written again 50s ago, its room's eviction folding two rows only if it comes late", writtenLate(50 * time.Second), true},
+		{"written again 93s ago, its room's eviction folding two rows only if it comes late", writtenLate(93 * time.Second), true},
+		{"written again 100s ago, its room's eviction folding two rows only if it came late", writtenLate(100 * time.Second), false},
 		{"no row after the first", identifierCompactionDoc{}, false},
 	} {
 		t.Run(c.name, func(t *testing.T) {

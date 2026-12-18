@@ -3486,18 +3486,107 @@ func (s *identifierRoleStack) sessionBucket(t *testing.T) natsgo.KeyValue {
 	return kv
 }
 
+// identifierLapse is what a lapse of a session took (lapseListenerSession): the wait for its
+// consumer to stand after its registration, the reap's wait from the rewrite, and the deletes of its
+// consumer its relay made before the reap's own.
+type identifierLapse struct {
+	consumerWait, reapWait time.Duration
+	restarts               int
+}
+
+// identifierConsumerRestartBound bounds the wait for a registered session's consumer to stand
+// (identifierAwaitConsumer). The registration creates the consumer before it answers
+// (registerPass, cmd/listener/api.go:3828 at W 6cece6d2, :4037 at B b8d58194) and then
+// hands the session to its relay (:4228 at W, :4442 at B), whose restart deletes a consumer holding
+// unacknowledged frames and creates it again (RestartAtFloor, internal/bus/session_consumers.go:683
+// then :702 at W, :766 then :785 at B) within one call budget of 5 s (relayRestartCallBudget,
+// cmd/listener/session_relay.go:1339 at W, :1485 at B; sessionConsumerCallTimeout,
+// session_delivery.go:88 at W, :89 at B). The fixture's sessions answer no frame, so their consumers
+// hold such frames. A read can fall just after the delete, so the bound is twice that budget.
+const identifierConsumerRestartBound = 10 * time.Second
+
+// identifierAwaitConsumer waits until read finds a registered session's consumer standing, reading
+// again at each create advisory of that consumer on created, for at most bound, and answers how
+// long it waited. A session whose record read finds none is no registration to wait on, and fails at
+// once.
+func identifierAwaitConsumer(read func() identifierSessionReapReading, created <-chan *natsgo.Msg, bound time.Duration) (time.Duration, error) {
+	began := time.Now()
+	timer := time.NewTimer(bound)
+	defer timer.Stop()
+	for {
+		reading := read()
+		switch {
+		case !reading.record:
+			return time.Since(began), errors.New("the session to lapse holds no record")
+		case reading.consumer:
+			return time.Since(began), nil
+		}
+		select {
+		case <-created:
+		case <-timer.C:
+			return time.Since(began), fmt.Errorf("the session to lapse held no consumer within %s of its registration", bound)
+		}
+	}
+}
+
+// identifierReapEvent is one event a wait for a session's reap reads (identifierReapWatch).
+type identifierReapEvent int
+
+const (
+	identifierReapRecordDeleted identifierReapEvent = iota
+	identifierReapFloor
+	identifierReapConsumerDeleted
+)
+
+// identifierReapWatch is what a wait for a lapsed session's reap has observed. The reaper deletes
+// the record (internal/session/reaper.go:239 at W 6cece6d2, :245 at B b8d58194) and then, in the
+// same pass and under the session's lock (cmd/listener/session_consumer_delete.go:168 at W, :329 at
+// B), records the consumer's resume floor before it deletes the consumer
+// (internal/bus/session_consumers.go:849 then :854 at W, :963 then :968 at B). The session's relay
+// deletes that consumer and creates it again under the same lock each time it restarts one holding
+// unacknowledged frames (RestartAtFloor, :683 then :702 at W, :766 then :785 at B): at a registration
+// that wakes it, and after each pause, 2 s doubling to 30 s, that follows a frame unanswered for 3 s
+// (cmd/listener/session_relay.go:78,96-97 at W and B). So a delete advisory before the floor is a
+// restart's, and the consumer counts as deleted only where a read made at the floor or at a delete
+// advisory after it finds none: the reaper's delete drops the start a restart would create the
+// consumer at (:853 at W, :967 at B), so no restart brings it back after the floor.
+type identifierReapWatch struct {
+	deleted, floored, removed bool
+	restarts                  int
+}
+
+// observe takes in event, reading whether the consumer stands (stands) where event can settle it.
+func (w *identifierReapWatch) observe(event identifierReapEvent, stands func() bool) {
+	switch event {
+	case identifierReapRecordDeleted:
+		w.deleted = true
+		return
+	case identifierReapFloor:
+		w.floored = true
+	case identifierReapConsumerDeleted:
+		if !w.floored {
+			w.restarts++
+			return
+		}
+	}
+	if !w.removed {
+		w.removed = !stands()
+	}
+}
+
+// done reports whether the reap's record delete, floor and consumer delete have all been observed.
+func (w identifierReapWatch) done() bool { return w.deleted && w.floored && w.removed }
+
 // lapseListenerSession has the stack's listener reap sessionID as it reaps a session left
-// unrenewed past its gone horizon, and answers how long the reap took from the rewrite below. It
-// rewrites the session's record at its current revision with only updated_at changed, moved a
-// minute past the gone horizon the listener runs with (listenerSessionWindows), and reads that
-// revision back. The listener's own reaper then deletes the record (internal/session/reaper.go:239
-// at W 6cece6d2, :245 at B b8d58194), and that delete records the consumer's resume floor and
-// deletes the consumer (cmd/listener/main.go:2292-2294 at W, :2443-2445 at B), at the reaper's own
-// interval. The wait ends once the record's delete, the floor's publish and the consumer delete's
-// advisory have each come, for at most reapBound, and then reads each state back. It fails t,
-// naming the stack, where the session holds no record or no consumer, its revision moved before
-// the rewrite, the rewrite reads back other than written, or the reap does not end in time.
-func (s *identifierRoleStack) lapseListenerSession(t *testing.T, sessionID string) time.Duration {
+// unrenewed past its gone horizon. It waits for the session's consumer to stand
+// (identifierAwaitConsumer), rewrites the session's record at its current revision with only
+// updated_at changed, moved a minute past the gone horizon the listener runs with
+// (listenerSessionWindows), and reads that revision back. It then waits, for at most reapBound from
+// the rewrite, until the listener's own reaper has deleted the record, written the resume floor and
+// deleted the consumer (identifierReapWatch), and reads each state back. It fails t, naming the
+// stack, where the session holds no record, its consumer does not stand in time, its revision moved
+// before the rewrite, the rewrite reads back other than written, or the reap does not end in time.
+func (s *identifierRoleStack) lapseListenerSession(t *testing.T, sessionID string) identifierLapse {
 	t.Helper()
 	windows := s.listenerSessionWindows(t)
 	kv := s.sessionBucket(t)
@@ -3505,18 +3594,26 @@ func (s *identifierRoleStack) lapseListenerSession(t *testing.T, sessionID strin
 	if kv == nil || !named {
 		t.Fatalf("%s: the session to lapse has no session bucket or no consumer name", s.Role)
 	}
-	if reading := s.readSessionReap(t, kv, sessionID); !reading.record || !reading.consumer {
-		t.Fatalf("%s: the session to lapse holds record=%t consumer=%t, want both", s.Role, reading.record, reading.consumer)
-	}
 	nc := s.Probes.NATSConn
-	floors := make(chan *natsgo.Msg, 8)
-	floorSub, err := nc.ChanSubscribe(bus.SessionResumeSubject(sessionID), floors)
+	advisory := func(kind string) string {
+		return "$JS.EVENT.ADVISORY.CONSUMER." + kind + "." + bus.Stream + "." + consumer
+	}
+	created := make(chan *natsgo.Msg, 8)
+	createSub, err := nc.ChanSubscribe(advisory("CREATED"), created)
+	if err != nil {
+		t.Fatalf("%s: subscribe to the session consumer's create advisory: %v", s.Role, err)
+	}
+	defer func() { _ = createSub.Unsubscribe() }()
+	// One channel takes the floor and the delete advisories, so they reach identifierReapWatch in the
+	// order the server sent them on this connection.
+	floorSubject := bus.SessionResumeSubject(sessionID)
+	reaped := make(chan *natsgo.Msg, 16)
+	floorSub, err := nc.ChanSubscribe(floorSubject, reaped)
 	if err != nil {
 		t.Fatalf("%s: subscribe to the session's resume floor: %v", s.Role, err)
 	}
 	defer func() { _ = floorSub.Unsubscribe() }()
-	deletes := make(chan *natsgo.Msg, 8)
-	deleteSub, err := nc.ChanSubscribe("$JS.EVENT.ADVISORY.CONSUMER.DELETED."+bus.Stream+"."+consumer, deletes)
+	deleteSub, err := nc.ChanSubscribe(advisory("DELETED"), reaped)
 	if err != nil {
 		t.Fatalf("%s: subscribe to the session consumer's delete advisory: %v", s.Role, err)
 	}
@@ -3524,6 +3621,13 @@ func (s *identifierRoleStack) lapseListenerSession(t *testing.T, sessionID strin
 	if err := nc.Flush(); err != nil {
 		t.Fatalf("%s: flush the reap's subscriptions: %v", s.Role, err)
 	}
+	read := func() identifierSessionReapReading { return s.readSessionReap(t, kv, sessionID) }
+	var lapse identifierLapse
+	if lapse.consumerWait, err = identifierAwaitConsumer(read, created, identifierConsumerRestartBound); err != nil {
+		t.Fatalf("%s: %v", s.Role, err)
+	}
+	// The relay's later creates would fill a channel nobody reads any more.
+	_ = createSub.Unsubscribe()
 	watcher, err := kv.Watch(sessionID, natsgo.UpdatesOnly())
 	if err != nil {
 		t.Fatalf("%s: watch the session record: %v", s.Role, err)
@@ -3558,8 +3662,9 @@ func (s *identifierRoleStack) lapseListenerSession(t *testing.T, sessionID strin
 	}
 	timer := time.NewTimer(windows.reapBound())
 	defer timer.Stop()
-	var deleted, floored, removed bool
-	for !deleted || !floored || !removed {
+	stands := func() bool { return read().consumer }
+	var watch identifierReapWatch
+	for !watch.done() {
 		select {
 		case entry := <-watcher.Updates():
 			if entry == nil || entry.Revision() <= revision {
@@ -3568,25 +3673,27 @@ func (s *identifierRoleStack) lapseListenerSession(t *testing.T, sessionID strin
 			if entry.Operation() == natsgo.KeyValuePut {
 				t.Fatalf("%s: the lapsed session's record was written again before its reap", s.Role)
 			}
-			deleted = true
-		case <-floors:
-			floored = true
-		case <-deletes:
-			removed = true
+			watch.observe(identifierReapRecordDeleted, stands)
+		case msg := <-reaped:
+			event := identifierReapConsumerDeleted
+			if msg.Subject == floorSubject {
+				event = identifierReapFloor
+			}
+			watch.observe(event, stands)
 		case <-timer.C:
-			t.Fatalf("%s's listener did not reap the lapsed session within %s (record deleted %t, resume floor written %t, consumer deleted %t)",
-				s.Role, windows.reapBound(), deleted, floored, removed)
+			t.Fatalf("%s's listener did not reap the lapsed session within %s (record deleted %t, resume floor written %t, consumer deleted after it %t, relay restarts before it %d)",
+				s.Role, windows.reapBound(), watch.deleted, watch.floored, watch.removed, watch.restarts)
 		}
 	}
-	waited := time.Since(began)
-	if reading := s.readSessionReap(t, kv, sessionID); reading.record || reading.consumer {
+	lapse.reapWait, lapse.restarts = time.Since(began), watch.restarts
+	if reading := read(); reading.record || reading.consumer {
 		t.Fatalf("%s: the reaped session still holds record=%t consumer=%t", s.Role, reading.record, reading.consumer)
 	}
-	floor, err := s.Probes.NATSJetStream.GetLastMsg(bus.Stream, bus.SessionResumeSubject(sessionID))
+	floor, err := s.Probes.NATSJetStream.GetLastMsg(bus.Stream, floorSubject)
 	if err != nil || floor.Sequence <= info.State.LastSeq {
 		t.Fatalf("%s: the stream holds no resume floor of the reaped session written after its rewrite (%v)", s.Role, err)
 	}
-	return waited
+	return lapse
 }
 
 // identifierUpdatedAtSpan is where the digits of a session record's one updated_at member stand in
@@ -3651,6 +3758,80 @@ func TestIdentifierSessionReapOwedDecision(t *testing.T) {
 				t.Errorf("owed=%v, want %v", got, c.owed)
 			}
 		})
+	}
+}
+
+// TestIdentifierReapWatchEndsOnTheReapersOwnConsumerDelete replays the events a lapse's wait reads
+// (identifierReapWatch) where the session's relay restarted its consumer before the reap: the
+// restart's delete advisory, the record's delete, and the floor, read while the reaper's consumer
+// delete is still to come. None of them ends the wait; the delete advisory after the floor whose
+// read finds the consumer gone does. A delete before the floor reads nothing and counts as a
+// restart, a floor whose read finds the consumer gone already ends the wait, and no consumer delete
+// ends it without the record's.
+func TestIdentifierReapWatchEndsOnTheReapersOwnConsumerDelete(t *testing.T) {
+	t.Parallel()
+	stands, reads := true, 0
+	read := func() bool { reads++; return stands }
+	var live identifierReapWatch
+	live.observe(identifierReapConsumerDeleted, read)
+	live.observe(identifierReapRecordDeleted, read)
+	live.observe(identifierReapFloor, read)
+	if live.done() || live.restarts != 1 || reads != 1 {
+		t.Fatalf("a restart's delete, the record's delete and a floor whose read finds the consumer standing: %+v after %d reads, want the wait going on after the floor's one read", live, reads)
+	}
+	stands = false
+	live.observe(identifierReapConsumerDeleted, read)
+	if !live.done() || live.restarts != 1 {
+		t.Fatalf("the delete after the floor whose read finds the consumer gone: %+v, want the wait ended", live)
+	}
+
+	unread := func() bool { t.Fatal("a delete before the floor read the consumer"); return false }
+	var restarted identifierReapWatch
+	restarted.observe(identifierReapRecordDeleted, unread)
+	restarted.observe(identifierReapConsumerDeleted, unread)
+	if restarted.done() || restarted.restarts != 1 {
+		t.Fatalf("a restart's delete after the record's: %+v, want one restart and the wait going on", restarted)
+	}
+
+	gone := func() bool { return false }
+	var dropped identifierReapWatch
+	dropped.observe(identifierReapRecordDeleted, gone)
+	dropped.observe(identifierReapFloor, gone)
+	if !dropped.done() {
+		t.Fatalf("a floor whose read finds the consumer gone already: %+v, want the wait ended", dropped)
+	}
+
+	var kept identifierReapWatch
+	kept.observe(identifierReapFloor, gone)
+	kept.observe(identifierReapConsumerDeleted, gone)
+	if kept.done() {
+		t.Fatalf("a floor and a consumer delete with the record never deleted: %+v, want the wait going on", kept)
+	}
+}
+
+// TestIdentifierAwaitConsumerWaitsOutARelayRestart holds the wait for a registered session's
+// consumer (identifierAwaitConsumer) to a read at each create advisory: a read that falls between a
+// relay restart's delete and its create waits for the create rather than failing, a session with no
+// record fails at once, and a consumer no create brings back fails once the bound passes.
+func TestIdentifierAwaitConsumerWaitsOutARelayRestart(t *testing.T) {
+	t.Parallel()
+	readings := []identifierSessionReapReading{{record: true}, {record: true, consumer: true}}
+	read := func() identifierSessionReapReading {
+		reading := readings[0]
+		readings = readings[1:]
+		return reading
+	}
+	created := make(chan *natsgo.Msg, 1)
+	created <- &natsgo.Msg{}
+	if _, err := identifierAwaitConsumer(read, created, time.Minute); err != nil || len(readings) != 0 {
+		t.Fatalf("a read in a restart's gap, then a create: err=%v with %d readings left, want the second read's consumer", err, len(readings))
+	}
+	if _, err := identifierAwaitConsumer(func() identifierSessionReapReading { return identifierSessionReapReading{consumer: true} }, nil, time.Minute); err == nil || !strings.Contains(err.Error(), "holds no record") {
+		t.Fatalf("a session with no record: err=%v, want it failing at once", err)
+	}
+	missing := func() identifierSessionReapReading { return identifierSessionReapReading{record: true} }
+	if _, err := identifierAwaitConsumer(missing, make(chan *natsgo.Msg), 10*time.Millisecond); err == nil || !strings.Contains(err.Error(), "held no consumer within 10ms") {
+		t.Fatalf("a consumer no create brings back: err=%v, want it failing at the bound", err)
 	}
 }
 
@@ -5752,14 +5933,16 @@ func runIdentifierSweepHoldFamily(t *testing.T, h *identifierRefusalsHarness) {
 // serving process registered (servingSince), and so are that process's writes, its newest write of
 // the document the one that left its room resident; and how many rows were created a tail before
 // that newest write plus identifierRoomIdleTimeout, the earliest moment its room's eviction
-// compacts it (identifierNextCompaction).
+// compacts it, and how many a tail before that write plus identifierRoomIdleTimeout and
+// identifierRoomIdleSweep, the latest (identifierNextCompaction).
 func (s *identifierRoleStack) compactionsDue(ctx context.Context, serving time.Time) (map[string]identifierCompactionDoc, error) {
 	rows, err := s.Pool.Query(ctx, `
 		SELECT artifact_id::text, array_agg(age ORDER BY age_rank) FILTER (WHERE later AND age_rank <= $1),
 			extract(epoch FROM now() - min(created_at) FILTER (WHERE later AND created_at >= $2))::float8,
 			max(created_at) FILTER (WHERE created_at >= $2),
 			extract(epoch FROM now() - max(created_at) FILTER (WHERE created_at >= $2))::float8,
-			count(*) FILTER (WHERE created_at < written_last + make_interval(secs => $3))
+			count(*) FILTER (WHERE created_at < written_last + make_interval(secs => $3)),
+			count(*) FILTER (WHERE created_at < written_last + make_interval(secs => $4))
 		FROM (
 			SELECT artifact_id, created_at, later, extract(epoch FROM now() - created_at)::float8 AS age,
 				row_number() OVER (PARTITION BY artifact_id, later ORDER BY created_at, version) AS age_rank,
@@ -5775,7 +5958,8 @@ func (s *identifierRoleStack) compactionsDue(ctx context.Context, serving time.T
 			) stored
 		) ranked
 		GROUP BY artifact_id
-		HAVING bool_or(later)`, identifierCompactMinRows, serving, (identifierRoomIdleTimeout - identifierCompactTail).Seconds())
+		HAVING bool_or(later)`, identifierCompactMinRows, serving, (identifierRoomIdleTimeout - identifierCompactTail).Seconds(),
+		(identifierRoomIdleTimeout + identifierRoomIdleSweep - identifierCompactTail).Seconds())
 	if err != nil {
 		return nil, err
 	}
@@ -5786,8 +5970,8 @@ func (s *identifierRoleStack) compactionsDue(ctx context.Context, serving time.T
 		var seconds []float64
 		var firstWritten, lastWrittenAgo *float64
 		var lastWritten *time.Time
-		var evictionRows int64
-		if err := rows.Scan(&artifact, &seconds, &firstWritten, &lastWritten, &lastWrittenAgo, &evictionRows); err != nil {
+		var evictionRows, lateEvictionRows int64
+		if err := rows.Scan(&artifact, &seconds, &firstWritten, &lastWritten, &lastWrittenAgo, &evictionRows, &lateEvictionRows); err != nil {
 			return nil, err
 		}
 		ages := make([]time.Duration, len(seconds))
@@ -5802,7 +5986,7 @@ func (s *identifierRoleStack) compactionsDue(ctx context.Context, serving time.T
 		if firstWritten != nil && lastWritten != nil && lastWrittenAgo != nil {
 			doc.Written, doc.FirstWritten = true, time.Duration(*firstWritten*float64(time.Second))
 			doc.LastWritten, doc.LastWrittenAgo = *lastWritten, time.Duration(*lastWrittenAgo*float64(time.Second))
-			doc.EvictionFolds = evictionRows >= 2
+			doc.EvictionFolds, doc.EvictionMayFold = evictionRows >= 2, lateEvictionRows >= 2
 		}
 		docs[artifact] = doc
 	}
@@ -9067,13 +9251,13 @@ func (s *identifierRoleStack) awaitOwedWakes(ctx context.Context, mark identifie
 }
 
 // identifierWakesUnacked is how many of the agent wakes owed, by target, no acknowledged publish of
-// wakes answers: one on the shared wake subject of an agent report of the target's session, which
-// both builds publish (publishWakeReport, cmd/listener/wake.go:220-233 at W, storeWakeCopies
-// :428-433 at B).
+// wakes answers: one on the shared wake subject of an agent report (identifierAgentWakeKind) of the
+// target's session, which both builds publish (publishWakeReport, cmd/listener/wake.go:220-233 at W,
+// storeWakeCopies :428-433 at B).
 func identifierWakesUnacked(owed map[string]int, wakes []identifierWakePublish) int {
 	acked := map[string]int{}
 	for _, wake := range wakes {
-		if wake.Subject == bus.LegionWakeTopic && wake.Kind == "agent" && wake.acked() {
+		if wake.Subject == bus.LegionWakeTopic && wake.Kind == identifierAgentWakeKind && wake.acked() {
 			acked[wake.Session]++
 		}
 	}
@@ -9082,6 +9266,37 @@ func identifierWakesUnacked(owed map[string]int, wakes []identifierWakePublish) 
 		missing += max(n-acked[session], 0)
 	}
 	return missing
+}
+
+// TestIdentifierWakesUnackedCountsTheBuildsAgentReport holds the owed-wake count
+// (identifierWakesUnacked) to the agent report each build publishes: an acknowledged report of
+// identifierAgentWakeKind on the shared wake subject answers its target's owed wake, as a duplicate
+// too, and a report of the kind agent, which no build publishes, one of another kind, one the stream
+// did not acknowledge, one it refused and one of another session answer none.
+func TestIdentifierWakesUnackedCountsTheBuildsAgentReport(t *testing.T) {
+	t.Parallel()
+	acked := identifierWakePublish{Subject: bus.LegionWakeTopic, Kind: identifierAgentWakeKind, Session: "sess-a", Replied: true, Stream: bus.Stream, Seq: 7}
+	for _, c := range []struct {
+		name    string
+		change  func(*identifierWakePublish)
+		missing int
+	}{
+		{"an acknowledged agent report", func(*identifierWakePublish) {}, 0},
+		{"a duplicate of a stored agent report", func(w *identifierWakePublish) { w.Duplicate = true }, 0},
+		{"a report of the kind agent", func(w *identifierWakePublish) { w.Kind = "agent" }, 1},
+		{"a followed topic's report", func(w *identifierWakePublish) { w.Kind = "followed_topic" }, 1},
+		{"a report with no reply", func(w *identifierWakePublish) { w.Replied, w.Stream, w.Seq = false, "", 0 }, 1},
+		{"a refused report", func(w *identifierWakePublish) { w.Stream, w.Seq, w.Error = "", 0, "refused" }, 1},
+		{"another session's report", func(w *identifierWakePublish) { w.Session = "sess-b" }, 1},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			wake := acked
+			c.change(&wake)
+			if missing := identifierWakesUnacked(map[string]int{"sess-a": 1}, []identifierWakePublish{wake}); missing != c.missing {
+				t.Errorf("missing=%d, want %d", missing, c.missing)
+			}
+		})
+	}
 }
 
 // storedAgentWakes is each message the notification stream holds at or below head on the shared
