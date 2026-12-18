@@ -284,7 +284,7 @@ func (r *Runtime) Resume(ctx context.Context, prev *runtime.Locator, spec runtim
 // deletes it with its kept volume, it hands the daemon what it took (Options.LaunchTook), which
 // tells the issue's architect. A replacement that keeps the issue's kept volume and its Sandbox
 // takes no disk and is handed nothing.
-func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runtime.SpawnSpec) (runtime.Locator, error) {
+func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runtime.SpawnSpec) (locator runtime.Locator, failed error) {
 	ctx = launching(ctx)
 	l, err := r.prepare(spec)
 	if err != nil {
@@ -304,24 +304,37 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 	defer cancel()
 	// A try that fails with its pod's gateway-class mark still due (markDue) tells the daemon before
 	// it fails (Options.LaunchMarkRefused), on a bound of its own, since the try's bound or the
-	// caller's end may be what failed it, but where step 3 told it already (markDue.told).
+	// caller's end may be what failed it, and once for the try (markDue.told), whether step 3 told
+	// it (setLaunchRunning), a step's own failure did, or this try's return does.
 	// lostCreate is the uid of the Sandbox a read by its name found after a create whose answer was
 	// lost (takeLostCreate), until the write of the pod template, the fresh write of the mark that
 	// create's line promised, has landed: a step that fails before it ends the try with the mark due
-	// on that Sandbox, so the daemon's row makes that write instead.
+	// on that Sandbox, so the daemon's row makes that write instead. lostCreateDue is that same
+	// debt where the step that made the find then failed (ensureSandbox decoding the Sandbox,
+	// finding it another project's, or waiting out a delete), so this try never read its uid: the
+	// row then reads the Sandbox by its name. The return consumes the find whatever happens, so no
+	// later try of the same name takes a debt that is not its own.
 	var lostCreate types.UID
+	var lostCreateDue bool
 	tellDue := func(err error) error {
 		var due *markDue
-		if lostCreate != "" && !errors.As(err, &due) {
+		if (lostCreate != "" || lostCreateDue) && !errors.As(err, &due) {
 			err = dueMark(l, lostCreate, err)
 		}
 		if errors.As(err, &due) && !due.told && r.launchMarkRefused != nil {
 			telling, cancel := call(context.WithoutCancel(ctx))
 			r.launchMarkRefused(telling, due.target)
 			cancel()
+			due.told = true
 		}
 		return err
 	}
+	defer func() {
+		if failed != nil && r.takeLostCreate(l.name) {
+			lostCreateDue = true
+		}
+		failed = tellDue(failed)
+	}()
 	fail := func(step string, err error) (runtime.Locator, error) {
 		return runtime.Locator{}, fmt.Errorf("launch %s: %s: %w", spec.Claim, step, boundRanOut(ctx, bounded, tryBound, tellDue(err)))
 	}
@@ -2323,7 +2336,11 @@ func (r *Runtime) setLaunchRunning(ctx context.Context, l launch, last *sandbox,
 			case markGoneAtPatch:
 				return nil, err
 			case markFenced:
-				if !told && r.launchMarkRefused != nil {
+				// Each refused write-back's line says a fresh write follows, so each tells the
+				// daemon: a row queued for the first may finish before the second is refused, and
+				// the drainer merges the words of one target that are still waiting
+				// (launchMarks.refused), so a word that adds nothing costs a map write.
+				if r.launchMarkRefused != nil {
 					telling, cancel := call(context.WithoutCancel(ctx))
 					r.launchMarkRefused(telling, launchTarget(l, read.UID))
 					cancel()

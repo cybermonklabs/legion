@@ -599,8 +599,11 @@ func TestALaunchWhoseMarkWriteIsRefusedLeavesTheMarkDue(t *testing.T) {
 			if err := l.wait(t); err == nil {
 				t.Fatal("the launch succeeded, want its try to end at the refusal")
 			}
-			if calls, want := l.refused.all(), l.target(launchUID); len(calls) != 1 || calls[0] != want {
-				t.Errorf("the refused-mark callback was called with %+v, want once with %+v", calls, want)
+			// Each refused write-back's line promises a fresh write, so each tells the daemon: a row
+			// queued for the first may finish before the second is refused, and the drainer merges
+			// the words still waiting for one target.
+			if calls, want := l.refused.all(), l.target(launchUID); len(calls) != max(tc.answers, 1) || calls[0] != want || calls[len(calls)-1] != want {
+				t.Errorf("the refused-mark callback was called with %+v, want %d times with %+v", calls, max(tc.answers, 1), want)
 			}
 			l.wantNoPodStarted(t)
 			if got := l.store.launchReadCount(); got != tc.reads {
@@ -742,7 +745,11 @@ func TestACreateWhoseAnswerWasLostEndsWithItsLine(t *testing.T) {
 			// provisionFails fails the launch's first write of its launcher Secrets, a step after
 			// the found Sandbox and before the pod template's write.
 			provisionFails bool
-			lines          []string
+			// found is set where a read by the Sandbox's name finds the Sandbox of a create whose
+			// answer was lost: the try must consume that find whatever becomes of it, so no later
+			// try of the same name takes a debt that is not its own (relaunch, takeLostCreate).
+			found bool
+			lines []string
 		}{
 			"applied and answered a connection error": {
 				answer: func(t *testing.T, g *rig, nth int, a k8stesting.Action, _ context.CancelFunc) (bool, error) {
@@ -775,7 +782,7 @@ func TestACreateWhoseAnswerWasLostEndsWithItsLine(t *testing.T) {
 					g.applyCreate(t, a)
 					return true, lost
 				},
-				ends: true, provisionFails: true, lines: []string{markLostLine},
+				ends: true, provisionFails: true, found: true, lines: []string{markLostLine},
 			},
 			"refused with a 403": {
 				answer: func(t *testing.T, _ *rig, _ int, _ k8stesting.Action, _ context.CancelFunc) (bool, error) {
@@ -793,6 +800,20 @@ func TestACreateWhoseAnswerWasLostEndsWithItsLine(t *testing.T) {
 					return true, lost
 				},
 				ends: true, lines: []string{markLostLine},
+			},
+			"applied, and the Sandbox its name reads is another project's, so the find's own step fails": {
+				answer: func(t *testing.T, g *rig, nth int, a k8stesting.Action, _ context.CancelFunc) (bool, error) {
+					if nth != 1 {
+						return false, nil
+					}
+					// The read by the name records the find, and the step that made it fails there,
+					// on a Sandbox of another project: this try never reads the uid of the Sandbox
+					// its create made, so the word it leaves carries none.
+					g.applyCreate(t, a)
+					g.relabelProject(t, SandboxName(rootToken), "another-project")
+					return true, lost
+				},
+				ends: true, found: true, lines: []string{markLostLine},
 			},
 		} {
 			t.Run(caller+", "+name, func(t *testing.T) {
@@ -852,6 +873,11 @@ func TestACreateWhoseAnswerWasLostEndsWithItsLine(t *testing.T) {
 					}
 					if calls := l.refused.all(); len(calls) != 1 || calls[0] != want {
 						t.Errorf("the refused-mark callback was called with %+v, want once with %+v", calls, want)
+					}
+					// The try consumes the find whatever becomes of it, so no later try of the same
+					// name takes a debt that is not its own.
+					if tc.found && l.g.r.takeLostCreate(l.name) {
+						t.Error("the runtime still holds the find of the lost create's Sandbox after the try ended, so a later try of the same name would take it")
 					}
 					return
 				}
@@ -1242,6 +1268,27 @@ func (g *rig) applyCreate(t *testing.T, a k8stesting.Action) {
 	g.record(a)
 	if _, _, err := k8stesting.ObjectReaction(g.dyn.Tracker())(a); err != nil {
 		t.Errorf("apply the create: %v", err)
+	}
+}
+
+// relabelProject gives the Sandbox name another project's label, as a name a Sandbox of another
+// project holds reads: a launch that reads it fails on the step that read it.
+func (g *rig) relabelProject(t *testing.T, name, project string) {
+	t.Helper()
+	object, err := g.dyn.Tracker().Get(sandboxGVR, testNamespace, name)
+	if err != nil {
+		t.Fatalf("read the Sandbox %s to relabel its project: %v", name, err)
+	}
+	relabelled := object.(*unstructured.Unstructured).DeepCopy()
+	labels := relabelled.GetLabels()
+	if labels == nil {
+		labels = map[string]string{}
+	}
+	labels[labelProject] = project
+	relabelled.SetLabels(labels)
+	relabelled.SetResourceVersion(nextRigVersion())
+	if err := g.dyn.Tracker().Update(sandboxGVR, relabelled, testNamespace); err != nil {
+		t.Fatalf("relabel the project of the Sandbox %s: %v", name, err)
 	}
 }
 
