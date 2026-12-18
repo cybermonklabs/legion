@@ -158,6 +158,7 @@ go_library(
         "leased_fill.go",
         "legion_board.go",
         "legion_board_json.go",
+        "legion_fence.go",
         "legion_issue.go",
         "legion_observations.go",
         "lens_read.go",
@@ -707,6 +708,8 @@ go_library(
         "route_api_v2_projects_{key}_legion_daemon+delete.go",
         "route_api_v2_projects_{key}_legion_daemon+get.go",
         "route_api_v2_projects_{key}_legion_daemon+put.go",
+        "route_api_v2_projects_{key}_legion_fence+get.go",
+        "route_api_v2_projects_{key}_legion_fence+put.go",
         "route_api_v2_projects_{key}_legion_observations+get.go",
         "route_api_v2_projects_{key}_near-copy-checks+get.go",
         "route_api_v2_projects_{key}_plans+get.go",
@@ -757,6 +760,7 @@ go_library(
         "server_comments_state.go",
         "server_delivery_state.go",
         "server_events_state.go",
+        "server_fence_state.go",
         "server_issue_maps_state.go",
         "server_live_state.go",
         "server_priorities_state.go",
@@ -1453,6 +1457,9 @@ go_test(
         "legion_board_revision_test.go",
         "legion_board_test.go",
         "legion_board_tree_test.go",
+        "legion_fence_guard_test.go",
+        "legion_fence_routes_test.go",
+        "legion_fence_test.go",
         "legion_issue_capture_test.go",
         "legion_issue_live_test.go",
         "legion_issue_socket_test.go",
@@ -1808,6 +1815,7 @@ go_test(
         "routes_v2_tour_github_account_test.go",
         "routes_v2_tour_index_test.go",
         "routes_v2_tour_issues_test.go",
+        "routes_v2_tour_legion_fence_test.go",
         "routes_v2_tour_lenses_test.go",
         "routes_v2_tour_logs_test.go",
         "routes_v2_tour_me_test.go",
@@ -2060,6 +2068,12 @@ go_test(
         # manifests, Bun version, patches); the bun_checkout tool publishes node_modules.
         "//packages/contracts:srcs",  # keep
         "//packages/contracts:testdata/approval-readers.json",  # keep
+        # daemonClientWriteRoutes parses the daemon's client (daemonClientSource) for the write
+        # routes it calls: TestEveryWriteRouteIsBehindTheFence and
+        # TestARaiseRefusesEachDaemonRouteBeforeItCommits run here (api_group1_test and
+        # api_group2_test inherit this data), TestNoDaemonRouteWritesOutsideAFencedTransaction in
+        # api_source_guards_test.
+        "//packages/daemon/internal/dispatch:client.go",  # keep
         "//packages/dispatch:e2e/fixtures/acme-1098-premortem.json",  # keep
         "//packages/dispatch:web/src/features/refs/ReferencedBy.tsx",  # keep
         # The Go source the tests read: the cipher-refgen below parses the broker's packages,
@@ -2556,6 +2570,7 @@ go_test_part(
             "TestEveryKeyedWriteCommitsInsideATransactionTheMarkHooks",
             "TestEveryReviewReadOrdersByReviewOrder",
             "TestEveryRouteThatTakesABodyRefusesADecisionBlock",
+            "TestNoDaemonRouteWritesOutsideAFencedTransaction",
             "TestNoForUpdateOnOwnerTables",
             "TestNoServerPackageImportsTheFixtureWriters",
             "TestNoV2HandlerReadsTheRawQuery",
@@ -2566,6 +2581,7 @@ go_test_part(
             "TestOnlyTheFormGateOpensOrAnswersAPersonsApproval",
             "TestOnlyTheIssuePatchWritesTheRoute",
             "TestOnlyTheJudgedWritersWriteAnIssuesStatusLabelsOrParent",
+            "TestOnlyTheRaiseWritesTheFence",
             "TestTheCrossOwnerReviewOrderExceptionIsNamedAndOrdered",
             "TestTheDecisionBlockGuardSeesWhatItGuards",
             "TestTheGuardReadsABodyStringOffARequestType",
@@ -2582,6 +2598,11 @@ go_test_part(
     data = [
         ":commands_go_srcs",
         "//packages/contracts:testdata/approval-readers.json",
+        # daemonClientWriteRoutes parses the daemon's client (daemonClientSource) for the write
+        # routes it calls: TestNoDaemonRouteWritesOutsideAFencedTransaction runs here,
+        # TestEveryWriteRouteIsBehindTheFence and TestARaiseRefusesEachDaemonRouteBeforeItCommits in
+        # api_test.
+        "//packages/daemon/internal/dispatch:client.go",
         "//packages/envoy:tree",
     ],
     deadline = 900,

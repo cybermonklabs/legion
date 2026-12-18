@@ -1,0 +1,12 @@
+# read-before-gate: a step that reads the fence before the gate is granted compares an older write with the fence a raise then replaces, which violates noOlderCommitAfterRaise.
+--- a/tests/models/dispatch-fence/fence.qnt
++++ b/tests/models/dispatch-fence/fence.qnt
+@@ -63,7 +63,7 @@ module fence {
+   // The step's second statement reads the committed fence, after the gate.
+   action readFence(w: int): bool = all {
+     writes.get(w).phase == "open",
+-    writes.get(w).gated,
++    not(writes.get(w).gated),
+     writes.get(w).seen == UNREAD,
+     writes' = writes.setBy(w, x => { ...x, seen: fence }),
+     fence' = fence,
