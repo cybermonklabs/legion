@@ -846,17 +846,20 @@ func TestARewriteReadsTheWritersAnswerOnlyWithinItsWait(t *testing.T) {
 }
 
 // A writer session the listener reads unresponsive gets no side question, though its host
-// advertises btw: the run calls the model once and finishes at the model's speed, with no wait for
-// an answer.
+// advertises btw: the run calls the model once and ends with its rewrite, with no wait for an
+// answer. The server's clock, which a side question's wait runs on, never moves here, so a run
+// that waited for an answer would never end.
 func TestARewriteAsksNoUnresponsiveSession(t *testing.T) {
 	t.Parallel()
-	const delay = 2 * time.Second
-	rig := newRewriteRig(t, []string{"btw", "steer"},
-		modeltest.Rule{Contains: rewriteMarker, Reply: modeltest.Reply{Text: keptRewrite(t), Delay: delay}})
+	logged, logger := serverLog()
+	rig := newRewriteRigWith(t, []string{"btw", "steer"}, rewriteRigOptions{clock: clocktest.New(fakeClockEpoch), logger: logger})
 	rig.listener.setState("unresponsive")
 	id := rig.ask(rewriteQuestion)
 	rig.rewrite(id)
 	rig.waitRewrite(id, model.RewriteRewritten)
+	if record := awaitRunRecord(t, logged, rig.runRow(id).run); record["outcome"] != "rewritten" || record["refined_ms"] != "0" {
+		t.Fatalf("the run's record is %v, want a rewrite with no refine", record)
+	}
 	if frames := rig.listener.frames(); len(frames) != 0 {
 		t.Fatalf("the listener was sent %+v, want no side question", frames)
 	}
@@ -865,10 +868,6 @@ func TestARewriteAsksNoUnresponsiveSession(t *testing.T) {
 	}
 	if requests := len(rig.rewriteRequests()); requests != 1 {
 		t.Fatalf("the stand-in got %d rewrite requests, want one", requests)
-	}
-	row := rig.runRow(id)
-	if row.finishedAt == nil || row.finishedAt.Sub(row.startedAt) < delay || row.finishedAt.Sub(row.startedAt) >= delay+time.Second {
-		t.Fatalf("the run started at %s and finished at %v, want within 1 s past the stand-in's %s", row.startedAt, row.finishedAt, delay)
 	}
 }
 
