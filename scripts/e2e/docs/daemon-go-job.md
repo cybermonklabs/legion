@@ -6,8 +6,10 @@ CI's Bazel targets with `services = ["postgres"]`, which hold these packages' te
 The Job runs `.github/workflows/ci.yaml`'s Postgres service image beside the tests instead, with that server's settings: the command line that `.github/scripts/postgres-service-settings.sh --command` prints, the `en_US.utf8` locale the image makes its database with, and the password verifier at one SCRAM iteration.
 It also has the service's password and a 1 GiB `/dev/shm`.
 Two differences remain:
-- the image is PostgreSQL 18.6, not 18.7;
-- the sidecars keep dynamic shared memory in `/dev/shm` (`posix`), where `pg_server.sh` sets `dynamic_shared_memory_type=mmap`.
+
+- The image is PostgreSQL 18.6, not 18.7.
+
+- The sidecars keep dynamic shared memory in `/dev/shm` (`posix`), where `pg_server.sh` sets `dynamic_shared_memory_type=mmap`.
 
 Before the first step, the Job reads each setting back and checks that the role is a superuser.
 A setting with another value stops the Job before any verdict.
