@@ -48,7 +48,7 @@ func (r *rig) scripted(mutate func(*workflow.State), effects ...workflow.Effect)
 		}
 		return next, emitted
 	}
-	return workflowcore.ScriptedRunner(r.pool, r.adapter(), step).WithClock(r.clock)
+	return workflowcore.ScriptedRunner(r.facts, r.adapter(), step).WithClock(r.clock)
 }
 
 // opens is the Open the core emits right after owing o (stepping.owe): o's step obligation, under

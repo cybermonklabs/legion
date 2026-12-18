@@ -53,7 +53,7 @@ theorem adjacent_reject : Valid rejectHeadGap reviewHeadGapReport ∧ ¬ LateRev
 theorem refutes_reject : ¬ ValidReportAdvances brokenReject := by
   intro h
   obtain ⟨hv, hnl, hr, hN, hat, hne, hst, hw⟩ := adjacent_reject
-  obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, h27⟩ :=
+  obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, h27, _⟩ :=
     h.at rejectHeadGap 200 reviewHeadGapReport
   obtain ⟨pre, _, _, _, _, _, hNT, _, hSF⟩ := h27 hv rfl hnl hr
   have hout : brokenReject rejectHeadGap (NewReport 200 reviewHeadGapReport) =

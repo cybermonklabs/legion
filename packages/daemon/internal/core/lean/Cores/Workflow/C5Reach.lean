@@ -737,6 +737,7 @@ theorem waits_settleRound {st : Stepping} {ti : Nat} {row : Row} {before : Round
     | with_reducible exact waits_returnWork (by rw [hrt]; exact h) (hs.same hrt)
     | with_reducible exact waits_moveOn (by rw [hat]; exact h) (hs.same hat)
     | with_reducible exact waits_tellStuckMergeState h
+    | (rw [tellRejection_tasks, hrt]; exact h)
     | (rw [hrt]; exact h)
     | (rw [hat]; exact h)
     | waits_close
@@ -904,6 +905,7 @@ theorem ids_settleRound (st : Stepping) (ti : Nat) (row : Row) (before : Round) 
     | (rw [ids_returnWork _ _ _ _ _ _ _ (by rw [hrt]; exact hN) (by rw [hrt]; exact hti), hrt])
     | (rw [ids_moveOn _ _ _ _ _ (by rw [hat]; exact hN) (by rw [hat]; exact hti), hat])
     | (rw [tellStuckMergeState_tasks])
+    | (rw [tellRejection_tasks, hrt])
     | (rw [hrt])
     | (rw [hat])
     | rfl

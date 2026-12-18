@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
@@ -124,7 +125,7 @@ func entryEngine(t *testing.T) *workflow.Engine {
 // (workflow.Engine.StartPromotedWorker), in a transaction of its own that settles the runs its
 // start ends, as a fact's does (workflow.Engine.OpenFact).
 func startPromoted(ctx context.Context, db store.TxPool, engine *workflow.Engine, issue record.Issue, role claim.Role) error {
-	ctx = engine.OpenFact(ctx)
+	ctx = engine.OpenFact(pg.InClass(ctx, pg.ClassFacts))
 	return store.Transact(ctx, db, func(ctx context.Context, tx pgx.Tx) error {
 		s, err := engine.PromotedScope(ctx, tx, issue, role)
 		if err != nil {
@@ -816,11 +817,11 @@ func TestAClaimWorkingAnEarlierEntryIsSentItsRowsEntryOnceThatTaskIsRetired(t *t
 	sweeper := &workflowRuntime{pool: rig.pool, records: records, admission: admission,
 		handlers: []intake.Handler{engine, admission}, dispatchProject: "LEGION", bootID: "test-boot", log: quietLogger()}
 	// Production runs every sweep on the one hold mark workflowRuntime.run gives the sweep loop
-	// (store.ForConcurrentWorker(running)), reused from one sweep to the next. Each sweep here takes
+	// (pg.Worker(running, pg.ClassSupervise)), reused from one sweep to the next. Each sweep here takes
 	// a fresh mark of its own, which the pool's guard reads the same way, since a sweep gives back
 	// every connection it took before it returns: either way the guard sees the sweep as in
 	// production, rather than refusing nothing on an unmarked context (INFRA-3169).
-	sweeper.applyEntrySweep(store.ForConcurrentWorker(ctx), time.Now())
+	sweeper.applyEntrySweep(pg.Worker(ctx, pg.ClassSupervise), time.Now())
 	if again := testerStart(2); again.row.ID != owed.row.ID {
 		t.Fatalf("the sweep wrote the tester row %d while its worker works entry 1's task, want only the refusal's row %d", again.row.ID, owed.row.ID)
 	}
@@ -828,7 +829,7 @@ func TestAClaimWorkingAnEarlierEntryIsSentItsRowsEntryOnceThatTaskIsRetired(t *t
 	if got := machine.Claim(); got.Pending != nil || got.GivenEntry != 1 || got.ServedEntry != 1 {
 		t.Fatalf("the claim after the turn = %+v, want its delivery retired, entry 1 given and entry 1 served", got)
 	}
-	sweeper.applyEntrySweep(store.ForConcurrentWorker(ctx), time.Now().Add(time.Second))
+	sweeper.applyEntrySweep(pg.Worker(ctx, pg.ClassSupervise), time.Now().Add(time.Second))
 	if again := testerStart(2); again.row.ID != owed.row.ID {
 		t.Fatalf("the sweep after the turn wrote the tester row %d, want only the refusal's row %d", again.row.ID, owed.row.ID)
 	}

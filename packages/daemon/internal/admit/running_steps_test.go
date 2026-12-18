@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -35,7 +36,7 @@ func storedTaskID(t *testing.T, tx pgx.Tx, records record.Store, issue string, g
 // scope and settle (Admission.OpenFact, Admission.SettleFact).
 func promoteMembers(t *testing.T, pool *pgxpool.Pool, admission *Admission, root record.Issue) {
 	t.Helper()
-	if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
+	if err := store.Transact(pg.InClass(context.Background(), pg.ClassFacts), countedFixturePool(pool), func(ctx context.Context, tx pgx.Tx) error {
 		ctx = admission.OpenFact(ctx)
 		issues, _, _, err := admission.reread(ctx, tx)
 		if err != nil {

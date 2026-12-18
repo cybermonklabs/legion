@@ -768,6 +768,23 @@ func TestNoMeaningStatementOfThePresentReadsAWindowButThroughItsOwner(t *testing
 		}
 		return append(bound, documentSearchSeen()...)
 	}
+	// boundFor is argumentsFor read once for each binding of each set: the forms that share a
+	// binding (meaningScoped and meaningJoined, their several forms, the related-item check's
+	// scoped pairs) bind the same BM25 read and the same values. Its memo is keyed by the binding
+	// and the set as their own types, so no other pair of numbers can name an entry.
+	type boundKey struct {
+		binding presentMeaningBinding
+		set     searchKinds
+	}
+	read := map[boundKey][]any{}
+	boundFor := func(binding presentMeaningBinding, set searchKinds) []any {
+		key := boundKey{binding: binding, set: set}
+		if arguments, done := read[key]; done {
+			return arguments
+		}
+		read[key] = argumentsFor(binding, set)
+		return read[key]
+	}
 	// owns is the window kinds a statement must read through their owners: those of the document
 	// and comment kinds its set ranks.
 	ownsOf := func(set searchKinds) []string {
@@ -790,7 +807,7 @@ func TestNoMeaningStatementOfThePresentReadsAWindowButThroughItsOwner(t *testing
 				t.Fatalf("%s reads own windows %t for the kinds %v, and its candidates are not %q", statement.name,
 					strings.Contains(statement.text, "ranked_legs as ("), owns, searchOwnWindowCandidates)
 			}
-			for _, plan := range searchStatementPlans(t, connection, fmt.Sprintf("present_meaning_reads_%d", index), statement.text, argumentsFor(statement.binding, statement.set)) {
+			for _, plan := range searchStatementPlans(t, connection, fmt.Sprintf("present_meaning_reads_%d", index), statement.text, boundFor(statement.binding, statement.set)) {
 				problems, _, owned := presentMeaningReadProblems(t, newSearchPlanTree(t, plan.plan), catalog)
 				for _, problem := range problems {
 					t.Errorf("%s, %s plan: %s", statement.name, plan.mode, problem)
@@ -810,7 +827,7 @@ func TestNoMeaningStatementOfThePresentReadsAWindowButThroughItsOwner(t *testing
 		args       []any
 	}{
 		{"main's meaningEvery at 497581c7", mainAt4975Statements(0).meaningEvery, controlArguments},
-		{"this build's meaningEvery reading every window of each kind", ownWindowScanControl(searchKinds(0).statements().meaningEvery), argumentsFor(presentMeaningEvery, 0)},
+		{"this build's meaningEvery reading every window of each kind", ownWindowScanControl(searchKinds(0).statements().meaningEvery), boundFor(presentMeaningEvery, 0)},
 	}
 	for index, control := range controls {
 		for _, plan := range searchStatementPlans(t, connection, fmt.Sprintf("present_meaning_reads_control_%d", index), control.text, control.args) {

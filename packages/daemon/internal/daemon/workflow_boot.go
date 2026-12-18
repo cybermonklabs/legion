@@ -8,12 +8,14 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/core"
 	coredaemon "github.com/sjawhar/legion/daemon/internal/core/daemon"
 	coreworkflow "github.com/sjawhar/legion/daemon/internal/core/workflow"
 	"github.com/sjawhar/legion/daemon/internal/corerun/workflowcore"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -99,7 +101,7 @@ func (w *workflowRuntime) stampRecordedBoot() {
 // admitted.
 //
 // Each budget counts from the moment its transaction holds a connection of the pool, and the wait
-// for that connection has replayAcquire of its own (store.BoundAfterAcquire). A budget counted
+// for that connection has replayAcquire of its own (pg.BoundAfterAcquire). A budget counted
 // before that wait would also bound the pool queue: live failures of restored claims apply beside
 // the replay on connections of their own, so the replay could spend its budget waiting for one of
 // the pool's few connections before its read began.
@@ -113,7 +115,7 @@ func (w *workflowRuntime) replayTerminal(ctx context.Context, claims []supervise
 		terminal = append(terminal, c)
 		ids = append(ids, terminalEventID(c, c.State))
 	}
-	read, cancel := store.BoundAfterAcquire(ctx, replayAcquire, budget)
+	read, cancel := pg.BoundAfterAcquire(ctx, replayAcquire, budget)
 	applied, err := intake.Applied(read, w.pool, terminalSource, ids)
 	cancel()
 	if err != nil {
@@ -129,7 +131,7 @@ func (w *workflowRuntime) replayTerminal(ctx context.Context, claims []supervise
 		w.log.Info("legion daemon is replaying the terminal facts no daemon applied", "count", len(unapplied), "terminalClaims", len(terminal))
 	}
 	for _, c := range unapplied {
-		fact, cancel := store.BoundAfterAcquire(ctx, replayAcquire, budget)
+		fact, cancel := pg.BoundAfterAcquire(ctx, replayAcquire, budget)
 		err := w.applyTerminal(fact, c, c.State)
 		cancel()
 		if err != nil {
@@ -369,7 +371,7 @@ func (w *workflowRuntime) repairCutoverMergers(ctx context.Context) error {
 // zero included, how many issues stand on a sign-off the backfill could not prove
 // (record.Store.UnprovedSignOffs); the start each owes is named when it is written with no mark.
 func (w *workflowRuntime) openUncountedRuns(ctx context.Context) error {
-	if err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
+	if err := store.Transact(pg.InClass(ctx, pg.ClassFacts), w.pool, func(ctx context.Context, tx pgx.Tx) error {
 		if err := intake.SerializeFacts(ctx, tx); err != nil {
 			return fmt.Errorf("serialize the open of the uncounted runs with every fact: %w", err)
 		}
@@ -378,13 +380,13 @@ func (w *workflowRuntime) openUncountedRuns(ctx context.Context) error {
 			return err
 		}
 		if opened != 0 {
-			store.OnCommit(ctx, func() { w.log.Info("opened the runs a start of an earlier release began", "count", opened) })
+			pg.OnCommit(ctx, func() { w.log.Info("opened the runs a start of an earlier release began", "count", opened) })
 		}
 		unproved, err := w.records.UnprovedSignOffs(ctx, tx, w.dispatchProject)
 		if err != nil {
 			return err
 		}
-		store.OnCommit(ctx, func() { w.log.Info(unprovedSignOffsLine, "count", unproved) })
+		pg.OnCommit(ctx, func() { w.log.Info(unprovedSignOffsLine, "count", unproved) })
 		return nil
 	}); err != nil {
 		return fmt.Errorf("open the runs of %s no start of this release counted: %w", w.dispatchProject, err)
@@ -412,7 +414,7 @@ const unprovedSignOffsLine = "sign-offs an earlier release made that the records
 // not known (a boot before the release was recorded, or none), or where this build names no
 // release.
 func (w *workflowRuntime) repairOpenChecks(ctx context.Context) error {
-	if err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
+	if err := store.Transact(pg.InClass(ctx, pg.ClassFacts), w.pool, func(ctx context.Context, tx pgx.Tx) error {
 		if err := intake.SerializeFacts(ctx, tx); err != nil {
 			return fmt.Errorf("serialize the repair of the open production checks with every fact: %w", err)
 		}
@@ -421,7 +423,7 @@ func (w *workflowRuntime) repairOpenChecks(ctx context.Context) error {
 			return err
 		}
 		if known && w.release != "" && before == w.release {
-			store.OnCommit(ctx, func() {
+			pg.OnCommit(ctx, func() {
 				w.log.Info("the boot ran the release the project's last boot ran, so it repaired no open production check", "release", w.release)
 			})
 			return nil
@@ -431,7 +433,7 @@ func (w *workflowRuntime) repairOpenChecks(ctx context.Context) error {
 			return err
 		}
 		if looks != 0 || generations != 0 {
-			store.OnCommit(ctx, func() {
+			pg.OnCommit(ctx, func() {
 				w.log.Info("gave open production check looks a look id and a new task, and open checks the generation they opened at",
 					"looks", looks, "generations", generations)
 			})

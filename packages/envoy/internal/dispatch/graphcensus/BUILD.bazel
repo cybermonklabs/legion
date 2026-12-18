@@ -1,5 +1,4 @@
 load("//bazel/go:defs.bzl", "go_library", "go_test")
-load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 
 go_library(
     name = "graphcensus",
@@ -111,16 +110,21 @@ go_test(
         "writers_rig_test.go",
     ],
     data = [
-        ":commands_go_srcs",  # keep
+        "//packages/envoy/cmd/dispatch-seed",  # keep
         "//packages/envoy/internal/dispatch/store:files_migrations_any",  # keep
     ],
     embed = [":graphcensus"],
-    # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
-    tags = [
-        "native-envoy-go",
-        "no-sandbox",
-        "requires-network",
-    ],  # keep
+    # store_drives_test.go runs the seed (cmd/dispatch-seed) that Bazel built, not a host go build
+    # of it (cmdtest's ENVOY_TEST_BINARIES).
+    env = {"ENVOY_TEST_BINARIES": json.encode({
+        "command": "dispatch-seed",
+        "binaries": [{
+            "flags": [],
+            "path": "$(rlocationpath //packages/envoy/cmd/dispatch-seed)",
+        }],
+    })},  # keep
+    # Its tests use the Postgres server its services start (DISPATCH_TEST_DATABASE_URL).
+    services = ["postgres"],  # keep
     deps = [
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/clock/clocktest",
@@ -160,16 +164,5 @@ go_test(
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_reearth_ygo//crdt",
-    ],
-)
-
-# The command store_drives_test.go builds with the host go (cmd/dispatch-seed, through
-# cmdtest.BuildCommand), as its sources (bazel/go:srcs.bzl): no test runs a binary Bazel built, so
-# a run of graphcensus_test compiles nothing of it.
-# keep
-go_srcs(
-    name = "commands_go_srcs",
-    deps = [
-        "//packages/envoy/cmd/dispatch-seed",
     ],
 )

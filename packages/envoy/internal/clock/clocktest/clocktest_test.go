@@ -54,6 +54,62 @@ func TestArmsCountsTimersThatFireAsTheyAreArmed(t *testing.T) {
 	}
 }
 
+// A fake that moves at each arm ends each wait on it as the wait is armed, one after another, and
+// stands at the deadline of the last: a read's tries, which wait 1 s and then 2 s between them,
+// take no time of the machine's, and the fake reads the 3 s they waited.
+func TestAFakeThatMovesAtEachArmEndsEachWaitAtItsArm(t *testing.T) {
+	c := clocktest.New(epoch)
+	c.MoveAtEachArm(t)
+	testwait.Returns(t, "two sleeps on a fake that moves at each arm", func() {
+		for _, wait := range []time.Duration{time.Second, 2 * time.Second} {
+			if err := c.Sleep(context.Background(), wait); err != nil {
+				t.Errorf("Sleep(%v) = %v, want nil", wait, err)
+			}
+		}
+	})
+	if got, want := c.Now(), epoch.Add(3*time.Second); !got.Equal(want) {
+		t.Errorf("Now() = %v after the two sleeps, want %v", got, want)
+	}
+	if armed := c.Armed(); len(armed) != 0 {
+		t.Errorf("Armed() = %v after the two sleeps, want none pending", armed)
+	}
+}
+
+// A fake that moves at each arm stops at the test's cleanup though a timer keeps it moving: one
+// whose function arms the timer again each time it runs, with the cleanup that stops the timer
+// registered before the fake's, so the fake's cleanup runs first; and one whose function holds
+// until the test lets it go, which the test does only after the subtest's cleanups. Each subtest's
+// cleanups return, and nothing panics.
+func TestAFakeThatMovesAtEachArmStopsAtTheCleanup(t *testing.T) {
+	t.Run("a timer that arms itself again", func(t *testing.T) {
+		c := clocktest.New(epoch)
+		fired := make(chan struct{}, 1)
+		var timer clock.Timer
+		timer = c.AfterFunc(time.Second, func() {
+			select {
+			case fired <- struct{}{}:
+			default:
+			}
+			timer.Reset(time.Second)
+		})
+		t.Cleanup(func() { timer.Stop() })
+		c.MoveAtEachArm(t)
+		testwait.Receive(t, "the timer that arms itself again to fire", fired)
+	})
+	release := make(chan struct{})
+	t.Run("a timer whose function holds", func(t *testing.T) {
+		c := clocktest.New(epoch)
+		entered := make(chan struct{})
+		c.AfterFunc(time.Second, func() {
+			close(entered)
+			<-release
+		})
+		c.MoveAtEachArm(t)
+		testwait.Receive(t, "the timer whose function holds to fire", entered)
+	})
+	close(release)
+}
+
 // A move waits for each AfterFunc's function to return before it returns: the function here holds
 // until the test lets it go, and the move is still in progress while it holds, however long the
 // machine takes, and returns once it is let go.

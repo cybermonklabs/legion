@@ -83,7 +83,9 @@ chmod -R u+w "$root"
 # Each binary at once, as go test runs packages at once; a TestLean_ test's lake build waits on
 # another's lock in the one project copy. The run's own environment, but for the runfiles root the
 # binary changes to its package's directory of (TEST_SRCDIR, as Bazel runs it), and no report of
-# its own (XML_OUTPUT_FILE: the target's test.xml is this script's).
+# its own (XML_OUTPUT_FILE: the target's test.xml is this script's). LEGION_LEAN_EXPECTED=1 tells
+# each binary that this run expects its Lean copy (leanlink.Expected), so a comparison in a binary
+# linked without it fails instead of skipping.
 events=$TEST_TMPDIR/events
 mkdir -p "$events"
 remaining=$((deadline - ($(date +%s) - start)))
@@ -96,7 +98,7 @@ run_binary() { # <binary> <index of the binary of its package> <output name> <ar
   shift 3
   (
     cd "$root/_main/${packages[$index]}"
-    env -u XML_OUTPUT_FILE -u RUNFILES_MANIFEST_FILE TEST_SRCDIR="$root" RUNFILES_DIR="$root" \
+    env -u XML_OUTPUT_FILE -u RUNFILES_MANIFEST_FILE TEST_SRCDIR="$root" RUNFILES_DIR="$root" LEGION_LEAN_EXPECTED=1 \
       GO_TEST_RUN_FROM_BAZEL=1 GO_TEST_WRAP=0 "${run_env[@]}" "$TEST_SRCDIR/$binary" \
       -test.timeout="${remaining}s" "$@" > "$events/$name.out" 2>&1
   ) || status=$?

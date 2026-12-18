@@ -852,15 +852,15 @@ func applyVersion(t *testing.T, store *Store, version int) {
 	}
 }
 
-// claimStartObligationVersion is the version of 20261216082506_claim_start_obligation, which adds
+// claimStartObligationVersion is the version of 20261217002206_claim_start_obligation, which adds
 // claims.start_obligation: the store's read and write of a claim name it, so a fixture below it
 // that reads or writes a claim through the store applies it first (applyVersion).
-const claimStartObligationVersion = 20261216082506
+const claimStartObligationVersion = 20261217002206
 
-// coreAgentWaitVersion is the version of 20261216082508_core_agent_wait, which adds
+// coreAgentWaitVersion is the version of 20261217002207_core_agent_wait, which adds
 // plan_tasks.agent_wait_effect: record's reads of a plan's tasks and of an issue's running steps
 // name it, so a fixture below it that reads through record applies it first (applyVersion).
-const coreAgentWaitVersion = 20261216082508
+const coreAgentWaitVersion = 20261217002207
 
 // startFreshVersion is the version of 20261218021809_start_fresh, which adds plan_tasks.start_fresh:
 // record's reads of a plan's tasks name it, so a fixture below it that reads through record applies

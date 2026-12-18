@@ -21,8 +21,7 @@ import (
 // The fault it catches is a carry that copies the wait and its kept start into the new generation
 // (its control: CarryPlan without the update that ends a carried wait for an agent), under which p's
 // row of generation 2 waits for k on a wait no obligation of the core holds: the stale mark the loader
-// skips, so p waits for k forever. That row was the source of the waits the deleted adoptWaits took
-// onto the core's wait; the test of that adoption it replaces seeded such a row by hand.
+// skips, so p waits for k forever.
 func TestACarriedPlanKeepsNoWaitForAnAgent(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)

@@ -14,8 +14,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/classify"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
 // NoRecordedPullRequestLine is the line that names a checks settlement dropped because no pull
@@ -145,7 +145,7 @@ func (e *Engine) logUnappliedSettlement(ctx context.Context, fact intake.PullReq
 func (e *Engine) logDroppedSettlement(ctx context.Context, fact intake.PullRequestChecks, msg string, args ...any) {
 	identity := fact.Identity()
 	args = append(identity.Attributes(), args...)
-	store.OnCommit(ctx, func() {
+	pg.OnCommit(ctx, func() {
 		if e.droppedSettlements.Add(identity) {
 			e.log.Info(msg, args...)
 		}
@@ -2002,7 +2002,7 @@ func (e *Engine) askMergeState(ctx context.Context, tx pgx.Tx, fact intake.Fact)
 		}
 		if owed {
 			read := keyOf(prs[at])
-			store.OnCommit(ctx, func() { e.cfg.ReadMergeState(read) })
+			pg.OnCommit(ctx, func() { e.cfg.ReadMergeState(read) })
 		}
 	}
 	return nil
@@ -2169,8 +2169,7 @@ func (e *Engine) recordPass(ctx context.Context, tx pgx.Tx, s TaskScope, from, t
 	counts.Pass++
 	// A return into the phase it leaves, where no hook can name that move (phase.IsMovePair), such as
 	// a task's one implementation step sent back to itself, counts the pass alone. Every other pair
-	// is counted as it stands. (main's rule, #9982, which the workflow core's returns to the same
-	// place reach too: LEGION's Q8 of INFRA-3570 S6.)
+	// is counted as it stands.
 	if openMergeForHead(pr) || from == to && !phase.IsMovePair(from, to) {
 		return e.store.PutReturnCounts(ctx, tx, issue.Key, issue.Generation, task, counts)
 	}

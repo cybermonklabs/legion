@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
@@ -25,18 +26,18 @@ import (
 // of the migrations it goes past newest first.
 const reviewedHeadMigration = 20261116234034
 
-// coreRunnerMigration is the version of 20261216082503_core_runner, the oldest migration of the
+// coreRunnerMigration is the version of 20261217002203_core_runner, the oldest migration of the
 // composed workflow core. Its way back drops the runner's tables and takes the owedEffect,
 // obligation and obligationGeneration keys off every queued supervise start, which the release
 // before refuses to decode (SuperviseRequest.OwedEffect, Obligation and ObligationGeneration).
-const coreRunnerMigration = 20261216082503
+const coreRunnerMigration = 20261217002203
 
-// handoffReportMigration is the version of 20261215183025_phase_handoff_report. Its way back
+// handoffReportMigration is the version of 20261217002202_phase_handoff_report. Its way back
 // re-adds phases.last_handoff and drops the two report columns, so the release before reads the
 // record it left. A rollback past the phase entry runs the ways back of the newer migrations first
 // (newest first); of those this fixture runs noRoundCountMigration's, which re-adds the round
 // counts the release before reads, then coreRunnerMigration's, then handoffReportMigration's.
-const handoffReportMigration = 20261215183025
+const handoffReportMigration = 20261217002202
 
 // headerWayBack is the way back the header of migration version carries (migrations.WayBack): the
 // header's last paragraph, the one transaction an operator runs, read from the embedded migration,
@@ -418,8 +419,8 @@ func upgradeRollForwardSweepsTheLostTask(t *testing.T, st *store.Store, w *workf
 	}
 	before := elsewhere()
 	// On a hold mark of its own, as workflowRuntime.run starts the sweep
-	// (store.ForConcurrentWorker(running)), so the pool's guard sees it as in production (INFRA-3169).
-	w.applyEntrySweep(store.ForConcurrentWorker(ctx), time.Now().Add(time.Hour))
+	// (pg.Worker(running, pg.ClassSupervise)), so the pool's guard sees it as in production.
+	w.applyEntrySweep(pg.Worker(ctx, pg.ClassSupervise), time.Now().Add(time.Hour))
 	starts := sweptStarts(t, pool, key)
 	if len(starts) != 1 {
 		t.Fatalf("the sweep after the roll-forward sent %s %+v, want the one start of entry 1: a role whose task that daemon lost is what the re-arm exists to send again",

@@ -194,7 +194,9 @@ theorem settleRound_doneSince {s : State} {x : Stepping} {ti : Nat} {row : Row} 
   by_cases c1 : (rr.outcome == RoundOutcome.roundRejected) = true
   · rw [ite_eq_left c1]
     by_cases c2 : (!R.1) = true
-    · rw [ite_eq_left c2]; exact hR.doneSince
+    · rw [ite_eq_left c2]
+      obtain ⟨⟨told, last, hs⟩, -, -⟩ := tellRejection_shape R.2 (x.s.tasks.getD ti default) row rr.other
+      exact (NoNew.same hR (by simp only [Id.run_pure, hs]) (by simp only [Id.run_pure, hs])).doneSince
     · rw [ite_eq_right c2]; exact hR.keeps (KeepsDone.returnWork hR.toKeeps hti')
   · rw [ite_eq_right c1]
     by_cases c3 : (rr.outcome == RoundOutcome.roundApproved) = true

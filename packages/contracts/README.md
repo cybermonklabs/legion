@@ -37,8 +37,8 @@ Change the source and regenerate; never edit these by hand.
   In `packages/envoy`, `go run ./cmd/dispatch openapi` updates those entries.
   `go run ./cmd/dispatch openapi --check` refuses a changed, missing or extra entry.
   A conflict in an entry resolves by running `go run ./cmd/dispatch openapi` in
-  `packages/envoy` after the sources merge and build, never by hand, and CI's `envoy-go-build`
-  job checks both trees with `--check`.
+  `packages/envoy` after the sources merge and build, never by hand, and CI's
+  `//packages/envoy/cmd/dispatch:openapi_check` checks both trees with `--check`.
   The default developer root postinstall and `bun run gen:api` assemble the ignored
   `schemas/dispatch-openapi.json` and `schemas/dispatch-openapi-v2.json` from them.
   The assembled bytes match the Go emitter.
@@ -151,12 +151,12 @@ Dispatch then invalidates every repository.
 Events can only end authority.
 A `publicized` event does not grant public source.
 
-The type `github_repository.invalidated` is the browser event that would tell a page a repository event ended authority; the current Dispatch release appends none, because the release a rollback reaches does not know the type.
+The Dispatch browser stream carries `github_repository.invalidated` in the transaction that applies a repository or installation event that names repositories, or every repository.
 Its payload is `{repository_ids: string[], every_repository: boolean}`.
 The ids are numeric GitHub ids as decimal strings, matching `X-Dispatch-Snippet-Repository-ID`.
 When `every_repository` is true, the array is empty and every repository is affected.
 This ownerless event wakes no agent, changes no document and grants no access.
-Older readers ignore the new event type.
+A page built before the type existed reads it as an unknown event and offers a reload.
 `GitHubRepositoryInvalidatedPayloadSchema` accepts additional fields for rolling releases.
 
 ### CI check settlement

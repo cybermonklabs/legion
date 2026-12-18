@@ -1029,7 +1029,7 @@ func (s *server) tellReleaseWait(w http.ResponseWriter, r *http.Request, grant c
 		return true
 	}
 	// The notice is its own transaction, so it owns the commit hook its write registers (the
-	// daemon's projectRecords, store.OnCommit), as ApplyFact does for a fact's rows.
+	// daemon's projectRecords, pg.OnCommit), as ApplyFact does for a fact's rows.
 	if err := store.Transact(r.Context(), s.pool, func(ctx context.Context, tx pgx.Tx) error {
 		row, err := record.NewOutboxRow(grant.Issue, record.Notice{Kind: "child-release-stalled", Role: claim.RoleArchitect, Reason: reason}, time.Now().UTC())
 		if err != nil {
@@ -1085,7 +1085,7 @@ func (s *server) scheduleChildReleaseRetry(w http.ResponseWriter, r *http.Reques
 	var retry record.ReleaseRetry
 	var exhausted, told, backoff bool
 	// The retry is its own transaction, so it owns the commit hook the stalled notice's write
-	// registers (the daemon's projectRecords, store.OnCommit), as ApplyFact does for a fact's rows.
+	// registers (the daemon's projectRecords, pg.OnCommit), as ApplyFact does for a fact's rows.
 	if err := store.Transact(r.Context(), s.pool, func(ctx context.Context, tx pgx.Tx) error {
 		current, err := s.records.ReleaseRetry(ctx, tx, child.Key)
 		if err != nil {
@@ -2433,10 +2433,10 @@ var (
 // shows read's status: an event that kept the status, a message, leaves the write to make. A write
 // that sent nothing because another status write's row holds its reading (an *intake.OwnWriteHeld)
 // waits on that write no further: writeAtRead fences the held write (intake.FenceOwnWrite), so that
-// it has landed before the fence or never will, and reads again as for ISSUE_CHANGED; a held row
-// that names no issue names nothing to fence. It answers the issue as Dispatch answered the write
-// and the last read. It answers errStatusMoved, with the read that shows another status, where
-// someone moved the issue since, which no write here lands over;
+// it has landed before the fence or never will, and reads again as for ISSUE_CHANGED. It answers
+// the issue as Dispatch answered the write and the last read. It answers errStatusMoved, with the
+// read that shows another status, where someone moved the issue since, which no write here lands
+// over;
 // errChangedUnderEachRead after statusWriteAttempts refusals; errRereadFailed where a fresh read
 // after ISSUE_CHANGED fails, and errRereadAfterHeld where one after a held reading fails, the
 // read's error kept as text alone, so that no caller takes a code of the read (a 404, a 503) for

@@ -546,6 +546,8 @@ theorem pullRequest_keeps_of
   split
   · exact hc _ rfl rfl rfl rfl rfl
   split
+  · exact hc _ rfl rfl rfl rfl rfl
+  split
   · split
     · exact hmove _ _ _ _ _ hti (hc _ rfl rfl rfl rfl rfl)
     · exact hc _ rfl rfl rfl rfl rfl

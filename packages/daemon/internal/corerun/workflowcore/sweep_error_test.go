@@ -34,7 +34,7 @@ func TestSweepReportsCommittedPointsBeforeACarrierFailure(t *testing.T) {
 	r.clock.Advance(3880 * time.Second)
 	records := record.NewStore()
 	flow := engine.New(records, engine.Config{Project: "LEGION", Clock: func() time.Time { return epoch }}, slog.New(slog.DiscardHandler))
-	runner := r.daemonOf(workflowcore.Runner(r.pool, workflowcore.New(failingStartFailureStore{Store: records}, flow)), rigProject, r.clock)
+	runner := r.daemonOf(workflowcore.Runner(r.facts, workflowcore.New(failingStartFailureStore{Store: records}, flow)), rigProject, r.clock)
 	if n, err := runner.Sweep(t.Context()); n != 1 || !errors.Is(err, errStartFailureRead) {
 		t.Fatalf("Sweep = %d, %v; want the committed work point and the start-error reader's failure", n, err)
 	}

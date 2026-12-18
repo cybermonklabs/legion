@@ -415,7 +415,7 @@ def settleRound (st : Stepping) (ti : Nat) (row : Row) (before : Round) («at» 
     let (returns, st') := rejectedAttestation st t row
     st := st'
     if !returns then
-      return st
+      return tellRejection st t row r.other
     return returnWork st ti 0 carried r.body ended worked
   else if r.outcome == .roundApproved then
     let (approves, st') := approveAttestation st t row
@@ -459,7 +459,10 @@ def settleAttestations (st : Stepping) : Stepping := Id.run do
   for t in settled.tasks do
     let (ti, _) := taskIndex st.s.tasks t.id
     let (_, ready) := joinInputs settled.tasks t
-    if !implements t && ready && (t.state == TaskPassed || t.state == TaskRunning && t.wait == "" && !t.joinBlocked) &&
+    -- A task whose own pull request merged to main stands as on main: a stale join does not rejoin it (LEGION
+    -- 2026-12-17 22:52Z, INFRA-3570: no step changes such a task except to close it).
+    if !implements t && !onMainByOwnPullRequest t && ready &&
+        (t.state == TaskPassed || t.state == TaskRunning && t.wait == "" && !t.joinBlocked) &&
         !joinedCurrent settled.tasks t then
       st := rejoinAttester st ti
       continue
@@ -472,10 +475,12 @@ def settleAttestations (st : Stepping) : Stepping := Id.run do
     if row.completed == 0 && (row.decision.state != DecisionApproved || row.decision.person) then
       continue
     let rejected := row.verdict == VerdictFail || row.decision.state == DecisionChangesRequested
-    if !implements t && (rejected || !joinedCurrent settled.tasks t) then
+    if !implements t && !onMainByOwnPullRequest t && (rejected || !joinedCurrent settled.tasks t) then
       st := rejoinAttester st ti
       continue
-    if step.phase == Reviewing && !(row.decision.state == DecisionApproved && row.decision.head == t.pullHead) then
+    -- A merged task's wait is not held for its review either: it moves on, and its gate opens on its own merge.
+    if step.phase == Reviewing && !onMainByOwnPullRequest t &&
+        !(row.decision.state == DecisionApproved && row.decision.head == t.pullHead) then
       continue
     let (word, writer) := handoffOf step.phase
     let word := if writer != row.role then "" else word
@@ -494,6 +499,10 @@ def pullRequestEvent (s : State) («at» : Core.Time) (p : PullRequestEvent) : S
   if !found || standing (s.tasks.getD ti default) != Implementing then
     return (st.s, [])
   let t := s.tasks.getD ti default
+  -- A passed task whose own pull request merged to main stands as on main: its own pull request's event moves nothing
+  -- (LEGION 2026-12-17 22:52Z, INFRA-3570: no step changes such a task except to close it).
+  if onMainByOwnPullRequest t && stepsPassed t then
+    return (st.s, [])
   let row := rowAt s.rows t.id (rolePlace t Implementer) Implementer
   if row.commit == "" && row.record == "" then
     return (st.s, [])
