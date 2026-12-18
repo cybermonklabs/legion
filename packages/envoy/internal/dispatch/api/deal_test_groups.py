@@ -131,7 +131,8 @@ def main():
     build = (HERE / "BUILD.bazel").read_text()
     no_database = sorted(set(bzl_names(groups_file.read_text(), "NO_DATABASE", r"\n\]")))
     apart = set(no_database) | set(bzl_names(build, "REPOSITORY_WALKS", r"\]")) | set(
-        bzl_names(build, "MODULE_SOURCE_GUARDS", r"\]"))
+        bzl_names(build, "MODULE_SOURCE_GUARDS", r"\]")) | set(
+        bzl_names(build, "CORPUS_MEASUREMENTS", r"\]"))
     every = listed(args.list)
     if missing := [name for name in no_database if name not in every]:
         raise SystemExit(f"NO_DATABASE names no test of the list: {missing}")
