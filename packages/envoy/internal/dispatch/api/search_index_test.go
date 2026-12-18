@@ -9,6 +9,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -1155,8 +1156,10 @@ func statementTypes(t *testing.T, connection *pgxpool.Conn, statement string) []
 // method it is built with (hnsw, gin, btree) and the predicate of a partial index, each index read
 // once: a Bitmap Index Scan names its index and no relation, what kind of read an index scan is
 // depends on its index, and a scan of a partial index carries no condition its predicate implies.
+// Subtests that run side by side share one, so its reads are under mu.
 type planIndexCatalog struct {
 	database *store.Store
+	mu       sync.Mutex
 	read     map[string][3]string
 }
 
@@ -1179,6 +1182,8 @@ func (c *planIndexCatalog) predicate(t *testing.T, index string) string {
 
 func (c *planIndexCatalog) index(t *testing.T, index string) [3]string {
 	t.Helper()
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	if known, ok := c.read[index]; ok {
 		return known
 	}
@@ -1583,98 +1588,114 @@ func TestEverySearchStatementReadsEachGrowingTableThroughAnIndex(t *testing.T) {
 				})
 		}
 	}
+	// Each kind set's statements are planned beside the other sets', on a connection of the set's
+	// own: every name a set prepares is the set's own (growing_reads_<set>_<n>), and each set's
+	// maps are its own. A set holds its connection and asks the pool for one more at a time (its
+	// BM25 reads, its arguments, the catalog), so at most half the pool's worth of sets run at once,
+	// and no set waits on a connection another set holds while it waits too.
+	sets := make(chan struct{}, max(1, int(fixture.database.Pool.Config().MaxConns)/2))
 	for set := range searchKinds(len(searchStatementsByKinds)) {
-		// The kinds whose meaning arm the set's statements hold: each the set ranks but the ones
-		// the present leaves out.
-		var ranked []string
-		for _, kind := range searchKindsAsked(set | searchMeaningUnindexedKinds) {
-			ranked = append(ranked, searchMeaningArmKinds[kind])
-		}
-		number := 0
-		// operatorArguments are the arguments of the meaning statements for each project and
-		// operator query, keyed by both: the statements of one project bind the same BM25 read.
-		operatorArguments := map[[2]string][]any{}
-		// bm25Read is each project whose BM25 read for documentSearchWord has been planned and
-		// checked: every statement of one project binds that one read, so it is checked once, as
-		// each operator query's read is below. genericRead is each text whose generic plan has
-		// been read: the generic plan of a text is one plan whatever values the text is executed
-		// with, so the keyword text's two project forms share it.
-		bm25Read, genericRead := map[string]bool{}, map[string]bool{}
-		run := func(field searchStatementField, form, project string, meaning bool) {
-			name := searchSetStatementName(set, field.name) + form
-			parameters := searchParameters{text: documentSearchWord, project: project, limit: searchDefaultLimit, kinds: set, viewer: everyProjectViewer}
-			arguments := searchQueryArguments(ctx, parameters)
-			if meaning {
-				arguments = searchMeaningQueryArguments(ctx, parameters, queryVector(), fixture.embedder.Identity())
+		t.Run(fmt.Sprintf("set %d", set), func(t *testing.T) {
+			t.Parallel()
+			sets <- struct{}{}
+			defer func() { <-sets }()
+			connection, err := fixture.database.Pool.Acquire(ctx)
+			if err != nil {
+				t.Fatalf("acquire a connection for set %d's plans: %v", set, err)
 			}
-			arguments = presentSearchArguments(t, ctx, fixture.database, parameters, arguments)
-			t.Run(name, func(t *testing.T) {
-				if !bm25Read[project] {
-					bm25Read[project] = true
-					read := bm25ReadPlan(t, ctx, fixture.database, parameters, searchPlanSettings...)
-					requireKeyed(t, name+", its bm25 read", "with values", read, true)
-					requireBM25ReadThroughItsIndexes(t, name, read, set.candidateKinds())
+			defer connection.Release()
+			// The kinds whose meaning arm the set's statements hold: each the set ranks but the ones
+			// the present leaves out.
+			var ranked []string
+			for _, kind := range searchKindsAsked(set | searchMeaningUnindexedKinds) {
+				ranked = append(ranked, searchMeaningArmKinds[kind])
+			}
+			number := 0
+			// operatorArguments are the arguments of the meaning statements for each project and
+			// operator query, keyed by both: the statements of one project bind the same BM25 read.
+			operatorArguments := map[[2]string][]any{}
+			// bm25Read is each project whose BM25 read for documentSearchWord has been planned and
+			// checked: every statement of one project binds that one read, so it is checked once, as
+			// each operator query's read is below. genericRead is each text whose generic plan has
+			// been read: the generic plan of a text is one plan whatever values the text is executed
+			// with, so the keyword text's two project forms share it.
+			bm25Read, genericRead := map[string]bool{}, map[string]bool{}
+			run := func(field searchStatementField, form, project string, meaning bool) {
+				name := searchSetStatementName(set, field.name) + form
+				parameters := searchParameters{text: documentSearchWord, project: project, limit: searchDefaultLimit, kinds: set, viewer: everyProjectViewer}
+				arguments := searchQueryArguments(ctx, parameters)
+				if meaning {
+					arguments = searchMeaningQueryArguments(ctx, parameters, queryVector(), fixture.embedder.Identity())
 				}
-				prepared := fmt.Sprintf("growing_reads_%d_%d", set, number)
-				var plans []searchStatementPlan
-				if genericRead[field.text] {
-					plans = []searchStatementPlan{{"with values", searchStatementPlanWithValues(t, connection, field.text, arguments)}}
-				} else {
-					genericRead[field.text] = true
-					plans = searchStatementPlans(t, connection, prepared, field.text, arguments)
-				}
-				for _, plan := range plans {
-					tree := requireKeyed(t, name, plan.mode, plan.plan, false)
-					requireSearchItemsReadThroughTheCount(t, name+", "+plan.mode+" plan", plan.plan)
-					if !meaning {
-						continue
+				arguments = presentSearchArguments(t, ctx, fixture.database, parameters, arguments)
+				t.Run(name, func(t *testing.T) {
+					if !bm25Read[project] {
+						bm25Read[project] = true
+						read := bm25ReadPlan(t, ctx, fixture.database, parameters, searchPlanSettings...)
+						requireKeyed(t, name+", its bm25 read", "with values", read, true)
+						requireBM25ReadThroughItsIndexes(t, name, read, set.candidateKinds())
 					}
-					missing, arms := missingArms(t, tree, ranked)
-					if len(missing) > 0 {
-						t.Fatalf("%s, %s plan: found the meaning arms %v in the kinds CTE and none of %v, which the set ranks:\n%s",
-							name, plan.mode, slices.Sorted(maps.Keys(arms)), missing, tree.describe(explaintest.Subtree(tree.nodes, 0)))
+					prepared := fmt.Sprintf("growing_reads_%d_%d", set, number)
+					var plans []searchStatementPlan
+					if genericRead[field.text] {
+						plans = []searchStatementPlan{{"with values", searchStatementPlanWithValues(t, connection, field.text, arguments)}}
+					} else {
+						genericRead[field.text] = true
+						plans = searchStatementPlans(t, connection, prepared, field.text, arguments)
 					}
-					for _, kind := range slices.Sorted(maps.Keys(arms)) {
-						if tree.reads(t, arms[kind], "artifact_versions", catalog) {
-							t.Errorf("%s, %s plan: the meaning arm of %s reads artifact_versions:\n%s",
-								name, plan.mode, kind, tree.describe(arms[kind]))
+					for _, plan := range plans {
+						tree := requireKeyed(t, name, plan.mode, plan.plan, false)
+						requireSearchItemsReadThroughTheCount(t, name+", "+plan.mode+" plan", plan.plan)
+						if !meaning {
+							continue
+						}
+						missing, arms := missingArms(t, tree, ranked)
+						if len(missing) > 0 {
+							t.Fatalf("%s, %s plan: found the meaning arms %v in the kinds CTE and none of %v, which the set ranks:\n%s",
+								name, plan.mode, slices.Sorted(maps.Keys(arms)), missing, tree.describe(explaintest.Subtree(tree.nodes, 0)))
+						}
+						for _, kind := range slices.Sorted(maps.Keys(arms)) {
+							if tree.reads(t, arms[kind], "artifact_versions", catalog) {
+								t.Errorf("%s, %s plan: the meaning arm of %s reads artifact_versions:\n%s",
+									name, plan.mode, kind, tree.describe(arms[kind]))
+							}
 						}
 					}
-				}
-				if !meaning {
-					return
-				}
-				for _, query := range searchOperatorQueries {
-					operator := parameters
-					operator.text = query
-					mode := fmt.Sprintf("with values for %s", query)
-					arguments, cached := operatorArguments[[2]string{project, query}]
-					if !cached {
-						read := bm25ReadPlan(t, ctx, fixture.database, operator, searchPlanSettings...)
-						requireKeyed(t, name+", its bm25 read", mode, read, true)
-						requireBM25ReadThroughItsIndexes(t, name+" for "+query, read, set.candidateKinds())
-						arguments = presentSearchArguments(t, ctx, fixture.database, operator,
-							searchMeaningQueryArguments(ctx, operator, queryVector(), fixture.embedder.Identity()))
-						operatorArguments[[2]string{project, query}] = arguments
+					if !meaning {
+						return
 					}
-					plan := searchStatementPlanWithValues(t, connection, field.text, arguments)
-					requireKeyed(t, name, mode, plan, false)
-					requireSearchItemsReadThroughTheCount(t, name+", "+mode+" plan", plan)
-				}
-			})
-			number++
-		}
-		for _, field := range set.statements().fields() {
-			switch {
-			case field.name == searchKeywordField:
-				run(field, ", every project", "", false)
-				run(field, ", one project", fixture.project, false)
-			case field.name == searchMeaningEveryField:
-				run(field, "", "", true)
-			default:
-				run(field, "", fixture.project, true)
+					for _, query := range searchOperatorQueries {
+						operator := parameters
+						operator.text = query
+						mode := fmt.Sprintf("with values for %s", query)
+						arguments, cached := operatorArguments[[2]string{project, query}]
+						if !cached {
+							read := bm25ReadPlan(t, ctx, fixture.database, operator, searchPlanSettings...)
+							requireKeyed(t, name+", its bm25 read", mode, read, true)
+							requireBM25ReadThroughItsIndexes(t, name+" for "+query, read, set.candidateKinds())
+							arguments = presentSearchArguments(t, ctx, fixture.database, operator,
+								searchMeaningQueryArguments(ctx, operator, queryVector(), fixture.embedder.Identity()))
+							operatorArguments[[2]string{project, query}] = arguments
+						}
+						plan := searchStatementPlanWithValues(t, connection, field.text, arguments)
+						requireKeyed(t, name, mode, plan, false)
+						requireSearchItemsReadThroughTheCount(t, name+", "+mode+" plan", plan)
+					}
+				})
+				number++
 			}
-		}
+			for _, field := range set.statements().fields() {
+				switch {
+				case field.name == searchKeywordField:
+					run(field, ", every project", "", false)
+					run(field, ", one project", fixture.project, false)
+				case field.name == searchMeaningEveryField:
+					run(field, "", "", true)
+				default:
+					run(field, "", fixture.project, true)
+				}
+			}
+		})
 	}
 }
 
