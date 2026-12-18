@@ -575,10 +575,9 @@ export async function loadRetryingNetworkChange(
 /** Puts the pointer on a point of the page that holds no link, chosen in the document drawn now,
  *  and fails when no candidate point is free of one. A state is acted on with the pointer, which
  *  would otherwise rest where it clicked through every later load and width: a reference link
- *  drawn under it opens the hover card (`RefPreview.tsx`), whose prefetch the next load cuts off,
- *  so the recording keeps an answer with no body, and the reading measures the card with the
- *  page. It moves the pointer only at a load, so a state's reading keeps the pointer where the
- *  state's own action left it. */
+ *  drawn under it opens the hover card (`RefPreview.tsx`) and sends its prefetch, and the reading
+ *  measures the card with the page. It moves the pointer only at a load, so a state's reading
+ *  keeps the pointer where the state's own action left it. */
 async function parkPointer(page: Page): Promise<void> {
   // One read of the document as drawn now is enough: the load before it has settled, and nothing
   // moves a link under a corner or an edge until the next load or the state's own action.
