@@ -118,6 +118,9 @@ _ALONE = [
 # tests/build-inputs.test.ts holds the bundles' reads to paths inside the repository's root: the
 # store is inside the copy (store_in_copy), as in bun_test_build_inputs below. The runner's Docker
 # daemon is outside the sandbox's mounts, so the target runs outside it.
+# Every Bun test target of this package fails a run that leaves anything in its TMPDIR
+# (tmpdir_left_empty): a row whose write lands after it removed its directory, or that never
+# removes it, fails where it is, rather than passing while the runner deletes what it left.
 bun_test(
     name = "bun_test",
     timeout = "long",
@@ -135,6 +138,7 @@ bun_test(
         "no-sandbox",
         "requires-network",
     ],
+    tmpdir_left_empty = True,
 )
 
 # Job test-arm64: the test script's second command (`bun run test:alone`): the files of _ALONE one
@@ -169,6 +173,7 @@ bun_test(
         "no-sandbox",
         "requires-network",
     ],
+    tmpdir_left_empty = True,
     tools = [
         "claude",
         "codex",
@@ -189,6 +194,7 @@ bun_test(
     data = _BUILD_DATA + ["//packages/test-fixtures:srcs"],
     script = None,
     store_in_copy = True,
+    tmpdir_left_empty = True,
 )
 
 # Job test-arm64: the release's two packs, the Claude Code plugin and the Codex plugin
@@ -237,6 +243,7 @@ bun_test(
         "no-sandbox",
         "requires-network",
     ],
+    tmpdir_left_empty = True,
 )
 
 # The sources pi-shared's daemon-client.test.ts walks, holding the daemon answer reads to the
