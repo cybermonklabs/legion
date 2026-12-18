@@ -987,7 +987,7 @@ func execInOneTransaction(t *testing.T, database *store.Store, issue string, sta
 	if err != nil {
 		t.Fatalf("begin the transaction of %q: %v", statements, err)
 	}
-	defer tx.Rollback(ctx)
+	defer func() { _ = tx.Rollback(ctx) }()
 	for _, statement := range statements {
 		if _, err := tx.Exec(ctx, statement, issue); err != nil {
 			t.Fatalf("%s, with $1 %s: %v", strings.TrimSpace(statement), issue, err)
@@ -1011,7 +1011,7 @@ func seedRoleHoldersBeforeTheTriggers(t *testing.T, database *store.Store, issue
 	if err != nil {
 		t.Fatalf("begin the seed of %s: %v", issue, err)
 	}
-	defer tx.Rollback(ctx)
+	defer func() { _ = tx.Rollback(ctx) }()
 	if _, err := tx.Exec(ctx, `alter table issue_role_holders disable trigger issue_role_holders_revise_insert`); err != nil {
 		t.Fatalf("turn the revision trigger of issue_role_holders off: %v", err)
 	}
@@ -1268,7 +1268,7 @@ func TestTheRoleHolderRevisionFollowsEveryChangeOfTheSet(t *testing.T) {
 				if err != nil {
 					t.Fatalf("begin the transaction that holds the issue's owner lock: %v", err)
 				}
-				defer holding.Rollback(ctx)
+				defer func() { _ = holding.Rollback(ctx) }()
 				if err := store.LockOwner(ctx, holding, store.IssueOwner(issue)); err != nil {
 					t.Fatalf("take the issue's owner lock: %v", err)
 				}

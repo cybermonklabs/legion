@@ -552,14 +552,15 @@ func describeAnswer(answer any) string {
 	return fmt.Sprint(answer)
 }
 
-// requireSQLState fails unless err is a refusal of Postgres with SQLSTATE state.
-func requireSQLState(t *testing.T, what string, err error, state string) *pgconn.PgError {
+// requireSQLState fails unless err is a refusal of Postgres with SQLSTATE state, and answers that
+// refusal's message.
+func requireSQLState(t *testing.T, what string, err error, state string) string {
 	t.Helper()
 	var refusal *pgconn.PgError
 	if !errors.As(err, &refusal) || refusal.Code != state {
 		t.Fatalf("%s: %v, want SQLSTATE %s", what, err, state)
 	}
-	return refusal
+	return refusal.Message
 }
 
 // ageHeartbeat sets the heartbeat of instance's row of server_processes back by age, as the
@@ -950,8 +951,8 @@ func TestNoEarlierBuildRegistersOnceAFenceStands(t *testing.T) {
 
 	requireFenceAnswer(t, "the raise to 1", rig.serve(rig.raiseBy(t, "v1", fenceTestProject, 1)), fenceTestProject, 1)
 	_, err = rig.database.Pool.Exec(ctx, earlierBuildAdmit, uuid.NewString())
-	if refusal := requireSQLState(t, "a new registration with no fence protocol beside a fence", err, legion.SQLStateActivationBesideAFence); !strings.Contains(refusal.Message, fenceTestProject) {
-		t.Errorf("the refusal %q does not name the fence of %s", refusal.Message, fenceTestProject)
+	if message := requireSQLState(t, "a new registration with no fence protocol beside a fence", err, legion.SQLStateActivationBesideAFence); !strings.Contains(message, fenceTestProject) {
+		t.Errorf("the refusal %q does not name the fence of %s", message, fenceTestProject)
 	}
 	_, err = rig.database.Pool.Exec(ctx, earlierBuildAdmit, pruned)
 	requireSQLState(t, "the re-admission of a pruned instance with no fence protocol beside a fence", err, legion.SQLStateActivationBesideAFence)

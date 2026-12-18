@@ -950,7 +950,7 @@ func TestACommitRefusedBeforeItsCOMMITLeavesItsRoomAsItWas(t *testing.T) {
 				if err != nil {
 					t.Fatalf("begin the write: %v", err)
 				}
-				defer plain.Rollback(ctx)
+				defer func() { _ = plain.Rollback(ctx) }()
 				tx = refusedCommitTx{Tx: plain}
 			} else {
 				tx = beginRefusedAtItsStep(t, service)
