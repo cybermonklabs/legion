@@ -26,7 +26,9 @@
 # writes a manifest, the test jobs the conditions start are exactly the manifest's `started` jobs
 # (ci-targets/targets.py's started_jobs), which the readers of a run's evidence owe artifacts by.
 # Pull-request fixtures also hold the quality producer and its setup, wait and artifact to the
-# quality job, which ci-ok does not need, and pr-title to its text check alone.
+# quality job, which ci-ok does not need, and pr-title to its text check alone. Each variable a
+# test job's step gives a pull request a value no merge group gives it is in ci-targets/targets.py's
+# PULL_REQUEST_VALUES, whose readers a change to what a run executes selects on the pull request.
 set -euo pipefail
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 PYTHONDONTWRITEBYTECODE=1 python3 - "$script_dir" <<'PY'
@@ -44,8 +46,8 @@ import yaml
 
 SCRIPTS = Path(sys.argv[1])
 sys.path.insert(0, str(SCRIPTS))
-from workflow_expressions import (Evaluator, evaluated_env, expression_of, interpolate, resolved_matrix,  # noqa: E402
-                                  runs, truthy)
+from workflow_expressions import (Evaluator, Refused, evaluated_env, expression_of, interpolate,  # noqa: E402
+                                  resolved_matrix, runs, truthy)
 
 REPO = SCRIPTS.parent.parent
 CI_PATH = REPO / ".github/workflows/ci.yaml"
@@ -1366,6 +1368,48 @@ class DailyPair(unittest.TestCase):
         case = next(case for case in CASES if case.name == "train with daily-comparison")
         self.assertTrue(self.spellings(broken, case, "failure", failure=True)["the daily step"])
 
+
+class PullRequestValues(unittest.TestCase):
+    """Every variable a test step of the three test jobs gives one value on a pull request and
+    another in a merge group is in targets.py's PULL_REQUEST_VALUES: a change to what a run
+    executes selects that variable's readers on the pull request, since the merge group runs them
+    with its own value (ci-targets/targets.py's select). A dispatch's own inputs (fresh), which
+    neither event has, are no such value."""
+
+    def values(self, document, case):
+        evaluator = Evaluator(case.context(document))
+        values = {}
+        for job in TEST_JOBS:
+            for step in document["jobs"][job]["steps"]:
+                for name, text in (step.get("env") or {}).items():
+                    try:
+                        values[(job, step.get("name"), str(name))] = interpolate(text, evaluator)
+                    except Refused:
+                        # A value that reads what only the running job holds (its workflow sha) is
+                        # the same mechanism on every event, unless it reads the event too.
+                        self.assertNotIn("event_name", str(text), (job, step.get("name"), name))
+        return values
+
+    def apart(self, document):
+        pull = next(case for case in CASES if case.name == "pull request")
+        pulled = self.values(document, pull)
+        names = set()
+        for case in CASES:
+            if case.event == "merge_group" and not case.refusal:
+                grouped = self.values(document, case)
+                names |= {key[2] for key in pulled.keys() | grouped.keys() if pulled.get(key) != grouped.get(key)}
+        return names
+
+    def test_every_value_a_pull_request_spells_apart_is_listed(self):
+        listed = set(targets_module().PULL_REQUEST_VALUES)
+        apart = self.apart(load(CI_TEXT))
+        self.assertEqual(apart, {"LEGION_KEPT_PROPERTY_RUNS", "LEGION_RUN_FUZZ_ITERS"})
+        self.assertLessEqual(apart, listed)
+        # The control: a test step that comes to give a pull request a value of its own is seen.
+        broken = mutate(("          CI_LEG_FRESH: ${{ inputs.fresh }}\n",
+                         "          CI_LEG_FRESH: ${{ inputs.fresh }}\n"
+                         "          LEGION_PR_ONLY: ${{ github.event_name == 'pull_request' && '1' || '' }}\n"))
+        self.assertEqual(self.apart(broken) - listed, {"LEGION_PR_ONLY"})
 
 
 class MergeBotDispatch(unittest.TestCase):
