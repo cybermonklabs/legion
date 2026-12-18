@@ -199,11 +199,12 @@ func (r *recordingRunner) Run(ctx context.Context, command Command) (Result, err
 	if isClone(actual.Argv) {
 		actual.Argv[len(actual.Argv)-2] = r.remote
 	}
-	// A fetch into the repository cache's bare clone or an issue pod's clone, and its read of
-	// GitHub's HEAD, name GitHub in their argv, too.
+	// A fetch into the repository cache's bare clone or an issue pod's clone, and a read of
+	// GitHub's HEAD, which each clone makes before it is made, name GitHub in their argv, too: the
+	// fixture remote stands for each acme repository, as it does for a Jujutsu clone.
 	if len(actual.Argv) > 2 && actual.Argv[0] == "git" && (slices.Contains(actual.Argv, "fetch") || slices.Contains(actual.Argv, "ls-remote")) {
 		for i, arg := range actual.Argv {
-			if arg == "https://github.com/acme/widgets" {
+			if strings.HasPrefix(arg, "https://github.com/acme/") {
 				actual.Argv[i] = "file://" + r.remote
 			}
 		}
