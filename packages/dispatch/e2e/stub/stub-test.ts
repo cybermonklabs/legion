@@ -199,8 +199,9 @@ export function stubbed<Scene>(seed: () => Promise<Scene>) {
         });
         // After the HAR router, deliberately: Playwright runs the last registered handler
         // first (`page.route` unshifts, playwright-core 1.64.1 coreBundle.js:63255), and the
-        // HAR router with `notFound: "abort"` never falls through. Registered before it, this
-        // handler would never run and the build poll would be aborted rather than answered.
+        // HAR router answers every request its recording holds. Registered before it, this
+        // handler would see only a build poll the recording lacks, and the page would be told
+        // the recorded build rather than the build under test.
         await answerTheBuildPoll(page);
         // After the HAR router too, for the same reason: a read of several records the page
         // batched another way than the recording did is answered from the recording's members
@@ -230,7 +231,10 @@ export function stubbed<Scene>(seed: () => Promise<Scene>) {
         ) {
           throw new Error(
             `${har} answers none of these requests, which ${test.project.name} made and the ` +
-              `replay aborted: record the row again in this project with \`bun run e2e:stub:record\`.\n  ` +
+              `replay aborted: record the row again in this project with \`bun run e2e:stub:record\`. ` +
+              "A request whose URL changes from run to run has no recording that answers it: make " +
+              "that read the same in every run, or keep the row out of the WebKit and Firefox " +
+              "projects.\n  " +
               unanswered.join("\n  ")
           );
         }

@@ -1,7 +1,7 @@
 /** The stubbed layer in WebKit and Firefox: `stub-webkit`, `stub-webkit-iphone` and
  *  `stub-firefox` (e2e/playwright.config.ts) each run the rows their real-stack twin's `grep`
- *  selects, an `@engine-only` row runs in no Chromium project, a run of the twins alone is a
- *  stubbed run, and each twin records and replays its own rows.
+ *  selects, an `@engine-only` row runs in a twin and in no Chromium project, a run of the twins
+ *  alone is a stubbed run, and each twin records and replays its own rows.
  *
  *  The listing names two specs: `e2e/stub-engines.stub.e2e.ts`, whose first row carries `@webkit`
  *  and `@firefox` and whose other three are `@engine-only`, and `e2e/nav.stub.e2e.ts`, whose rows
@@ -9,8 +9,16 @@
  *  `stub-phone` run every row of those but the `@engine-only` ones, so a project that took every
  *  stub row, or none, lists other rows than its own. */
 import { expect, test } from "bun:test";
+import { readdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 
-import { rowsOfListing, stubProjectNames } from "../configurations";
+import {
+  chromiumStubProjectNames,
+  rowsOfListing,
+  stubProjectNames,
+  stubSpecs,
+} from "../configurations";
 import realConfig from "../playwright.config";
 import { recordingFor } from "../stub/recordings";
 import { stubOnlyVariable, stubSelection } from "../stub/selection";
@@ -56,6 +64,50 @@ test(
       expect(
         (await rowsIn(project)).filter((row) => row.includes("@engine-only")),
         project
+      ).toEqual([]);
+    }
+  },
+  rowLimit("listing")
+);
+
+/** Each `test(...)` or `test.describe(...)` title a stubbed spec gives ` @engine-only`, with its
+ *  file: no listing shows such a row when no project selects it, so the source is read. */
+function engineOnlyTitles(): { file: string; title: string }[] {
+  const e2e = fileURLToPath(new URL("..", import.meta.url));
+  return readdirSync(e2e)
+    .filter((file) => stubSpecs.test(file))
+    .flatMap((file) =>
+      [
+        ...readFileSync(join(e2e, file), "utf8").matchAll(
+          /\btest(?:\.\w+)?\(\s*(["`])([^"`\n]*\s@engine-only(?=[\s"`])[^"`\n]*)\1/g
+        ),
+      ].map((match) => ({ file, title: match[2] ?? "" }))
+    );
+}
+
+test(
+  "every @engine-only row of a stubbed spec runs in a twin and in no Chromium project",
+  async () => {
+    const tagged = engineOnlyTitles();
+    // Three at this head: none would mean the scan read nothing, and the check would pass blind.
+    expect(tagged.length).toBeGreaterThan(0);
+    const listed = rowsOfListing(
+      await listing(import.meta.url, "e2e/playwright.config.ts", {}, [
+        ...projectArguments(stubProjectNames),
+        ...[...new Set(tagged.map((row) => row.file))].map((file) => `e2e/${file}`),
+      ])
+    );
+    for (const { file, title } of tagged) {
+      const projects = listed
+        .filter((row) => row.file === file && row.title.includes(title))
+        .map((row) => row.project);
+      expect(
+        projects.filter((project) => engineProjects.includes(project)),
+        `${file} › ${title}: no twin runs it`
+      ).not.toEqual([]);
+      expect(
+        projects.filter((project) => chromiumStubProjectNames.includes(project)),
+        `${file} › ${title}`
       ).toEqual([]);
     }
   },
