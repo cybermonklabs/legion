@@ -5,7 +5,12 @@
 // The test runs the proxy of the tailscale.com module this go.mod requires. Against upstream
 // v1.104.7 it fails: the proxy asks the backend for gzip on behalf of a client that sent no
 // Accept-Encoding, decodes the answer and keeps the gzip coding's ETag. frontdoor-tailscale.Dockerfile
-// runs it against the patched source (go mod edit -replace) before it builds tailscaled.
+// runs it against the patched source (go mod edit -replace) before it builds tailscaled, and again
+// with the tailscaled it built.
+//
+// By default the front door is a tsnet node of that module. With SERVETEST_TAILSCALED set to the
+// path of a tailscaled binary, the front door is that binary, run as its own process in userspace
+// networking, as the image runs it.
 //
 // By default the backend is a model of Dispatch's document route. With SERVETEST_ORIGIN set to the
 // base URL of a running Dispatch server, such as http://127.0.0.1:8766, the proxy forwards to that
@@ -19,16 +24,20 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"tailscale.com/client/local"
 	"tailscale.com/ipn"
 	"tailscale.com/ipn/store/mem"
 	"tailscale.com/net/netns"
@@ -158,6 +167,76 @@ func read(ctx context.Context, t *testing.T, transport *http.Transport, url, hos
 	}, nil
 }
 
+// startTailscaled runs the tailscaled binary as the front door: its own process in userspace
+// networking, with its state and LocalAPI socket in a directory of the test, logged in to the
+// test's control server. It returns the client of that LocalAPI.
+func startTailscaled(ctx context.Context, t *testing.T, binary, controlURL string) *local.Client {
+	t.Helper()
+	dir := t.TempDir()
+	socket := filepath.Join(dir, "tailscaled.sock")
+	logPath := filepath.Join(dir, "tailscaled.log")
+	logFile, err := os.Create(logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(binary, "--tun=userspace-networking", "--statedir="+dir, "--socket="+socket, "--port=0")
+	// No log upload, no port mapping, and no proxy between tailscaled and the local control server.
+	cmd.Env = append(os.Environ(), "TS_NO_LOGS_NO_SUPPORT=true", "TS_DISABLE_PORTMAPPER=1", "TS_ASSUME_NETWORK_UP_FOR_TEST=1",
+		"TS_NETCHECK_GENERATE_204_URL="+controlURL+"/generate_204",
+		"HTTP_PROXY=", "HTTPS_PROXY=", "http_proxy=", "https_proxy=")
+	cmd.Stdout, cmd.Stderr = logFile, logFile
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		cmd.Process.Kill()
+		cmd.Wait()
+		logFile.Close()
+		if t.Failed() {
+			if out, err := os.ReadFile(logPath); err == nil {
+				t.Logf("output of %s:\n%s", binary, out)
+			}
+		}
+	})
+
+	lc := &local.Client{Socket: socket, UseSocketOnly: true}
+	deadline := time.Now().Add(time.Minute)
+	wait := func(what string, err error) {
+		t.Helper()
+		if time.Now().After(deadline) {
+			t.Fatalf("tailscaled: %s: %v", what, err)
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+	for {
+		_, err := lc.StatusWithoutPeers(ctx)
+		if err == nil {
+			break
+		}
+		wait("its LocalAPI never answered", err)
+	}
+	prefs := ipn.NewPrefs()
+	prefs.ControlURL = controlURL
+	prefs.WantRunning = true
+	prefs.Hostname = "frontdoor"
+	if err := lc.Start(ctx, ipn.Options{UpdatePrefs: prefs}); err != nil {
+		t.Fatal(err)
+	}
+	for {
+		status, err := lc.StatusWithoutPeers(ctx)
+		if err == nil && status.BackendState == ipn.Running.String() && len(status.TailscaleIPs) > 0 {
+			return lc
+		}
+		if err == nil && status.BackendState == ipn.NeedsLogin.String() {
+			err = lc.StartLoginInteractive(ctx)
+		}
+		if err == nil {
+			err = errors.New("backend state " + status.BackendState)
+		}
+		wait("it never reached Running", err)
+	}
+}
+
 // TestServeProxyKeepsEachRepresentation starts two tailnet nodes on Tailscale's own test control
 // server and DERP, gives one of them a Serve config whose web handler proxies to the backend, and
 // reads the backend through that node's proxy from the other with a client that sends only the
@@ -199,11 +278,16 @@ func TestServeProxyKeepsEachRepresentation(t *testing.T) {
 		}
 		return s
 	}
-	door, client := node("frontdoor"), node("client")
-	lc, err := door.LocalClient()
-	if err != nil {
-		t.Fatal(err)
+	var lc *local.Client
+	if binary := os.Getenv("SERVETEST_TAILSCALED"); binary != "" {
+		lc = startTailscaled(ctx, t, binary, control.HTTPTestServer.URL)
+	} else {
+		var err error
+		if lc, err = node("frontdoor").LocalClient(); err != nil {
+			t.Fatal(err)
+		}
 	}
+	client := node("client")
 	status, err := lc.StatusWithoutPeers(ctx)
 	if err != nil {
 		t.Fatal(err)

@@ -12,7 +12,8 @@
 # wrong 304 or 200. The patch sets DisableCompression on both of the proxy's transports, so the
 # client's own Accept-Encoding reaches the backend and its answer passes through unchanged.
 # servetest/serve_test.go reads the representations through that proxy; it fails against the
-# unpatched source, and this build runs it against the patched one before it builds tailscaled.
+# unpatched source. This build runs it against the patched source before it builds tailscaled, and
+# then with that tailscaled as the front door.
 #
 # Rebuild it at each Tailscale upgrade until a Tailscale release carries the fix: move both FROMs
 # of upstream's image (and its .github/ci-images.yaml row), the servetest module's tailscale.com
@@ -66,6 +67,9 @@ RUN go mod edit -replace tailscale.com=../tailscale \
 RUN go -C /src/tailscale build -trimpath -tags ts_kube,ts_package_container \
       -ldflags "-X tailscale.com/version.longStamp=1.104.7-tcbc74fe48 -X tailscale.com/version.shortStamp=1.104.7 -X tailscale.com/version.gitCommitStamp=cbc74fe48ef1b1649f69a4d9a602319427e25102" \
       -o /out/tailscaled ./cmd/tailscaled
+
+# The same test with the tailscaled just built as the front door, run as its own process.
+RUN SERVETEST_TAILSCALED=/out/tailscaled go test -count=1 ./...
 
 # The build fails unless the patched tailscaled reports upstream's Go version line, which names
 # the Go release and the tailscale/go revision it was built with.
