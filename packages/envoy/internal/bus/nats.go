@@ -2061,7 +2061,7 @@ const RepairGrace = time.Minute
 // connection event overtook), so a caller can read a stall with no error behind it, which
 // cmd/listener's /healthz reports as the stall alone. That handler is a reader, as
 // reportHookFailure is, so this takes the client's state under mu and touches no connection, as
-// Connected and SubOK do.
+// Connected and SubOKForTest do.
 func (c *Client) HookStall() (time.Duration, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -2432,15 +2432,6 @@ func (c *Client) endBind(subscription *recoverableSubscription, sub *nats.Subscr
 	return nil
 }
 
-// SubOK reports whether the client's JetStream subscription, the registration Subscribe makes, is
-// active on a live connection: the client holds a valid handle for it, on a connection that is not
-// closed. No listener makes that registration, so a listener's client reports false. No deployed
-// program reads it: the tests of this package and of Dispatch's intakes, which make that
-// registration, read it to see the subscription the client holds, which no other call shows.
-func (c *Client) SubOK() bool {
-	return c.subscriptionOK(jetStreamSubscription)
-}
-
 // CoreSubOK reports whether the client's core subscription is active on a live connection and the
 // server has not refused it. It reads the subscription the client holds now, not the handle
 // SubscribeCore returned: a recovery onto a connection dialed to replace a closed one binds a
@@ -2701,8 +2692,8 @@ func (c *Client) subscriptionOK(transport subscriptionTransport) bool {
 // connOpen reports whether the client holds a connection nats.go has not closed. It reads the
 // connection under the client's lock and its status with that lock released: the status read
 // waits for nats.go's connection lock, which a reconnect's handshake holds, and no lock of the
-// client's is held across it. CoreSubOK reads it for the listener's /healthz answer, SubOK for the
-// tests that read the JetStream subscription, and a recovery reads it each pass
+// client's is held across it. CoreSubOK reads it for the listener's /healthz answer, SubOKForTest
+// for the tests that read the JetStream subscription, and a recovery reads it each pass
 // (subscriptionsHealthy).
 func (c *Client) connOpen() bool {
 	conn := c.Connection()
@@ -2808,23 +2799,6 @@ func readSubscriptionRefusal(err error) (subscriptionRefusalText, bool) {
 		}
 	}
 	return subscriptionRefusalText{subject: subject, queue: queue, revoked: match[2] == "" && match[3] != ""}, true
-}
-
-// SubSubject is the subject the subscription this client holds on the JetStream transport actually
-// delivers on. A nats.Bind registration may name a filter subject, while the subscription nats.go
-// returns carries the consumer's configured DeliverSubject — measured against
-// a real server, sub.Subject equals info.Config.DeliverSubject for a nats.Bind push subscription.
-// The empty string is the honest answer while the client is replacing the subscription it holds.
-// No deployed program reads it: a test of Dispatch's Legion intake reads it, as SubOK, to see the
-// subscription its client holds.
-func (c *Client) SubSubject() string {
-	c.subscriptionsMu.Lock()
-	defer c.subscriptionsMu.Unlock()
-	active := c.subscriptions[jetStreamSubscription].active
-	if active == nil || !active.IsValid() {
-		return ""
-	}
-	return active.Subject
 }
 
 // ErrSubscriptionHeld is what Subscribe and SubscribeCore return for a registration on another

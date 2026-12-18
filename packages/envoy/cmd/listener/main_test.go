@@ -740,7 +740,7 @@ func TestPublishHandler_RoleMessageReachesTheCurrentHolderWithoutTheRoleLane(t *
 	if err := harness.client.Conn.Flush(); err != nil {
 		t.Fatalf("flush role subscriptions: %v", err)
 	}
-	if harness.client.SubOK() {
+	if harness.client.SubOKForTest() {
 		t.Fatal("role lane should not create a JetStream consumer")
 	}
 

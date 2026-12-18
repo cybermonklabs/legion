@@ -977,10 +977,10 @@ func TestAReplacedConnectionKeepsTheCountsAndTheCallOfTheSubscriptionItBindsAgai
 	replaced.Close()
 	testwait.Until(t, "the intake's client to bind its subscription again on a new connection, at the same deliver subject", func() (string, bool) {
 		info := rig.consumerInfo()
-		bound := rig.client.Connection() != replaced && rig.client.SubOK() && rig.client.SubSubject() == rig.subject &&
+		bound := rig.client.Connection() != replaced && rig.client.SubOKForTest() && rig.client.SubSubjectForTest() == rig.subject &&
 			info.PushBound && info.Config.DeliverSubject == rig.subject
 		return fmt.Sprintf("the client's subscription delivers on %q (ok %t), the durable is bound %t to %q, want %q",
-			rig.client.SubSubject(), rig.client.SubOK(), info.PushBound, info.Config.DeliverSubject, rig.subject), bound
+			rig.client.SubSubjectForTest(), rig.client.SubOKForTest(), info.PushBound, info.Config.DeliverSubject, rig.subject), bound
 	})
 	// The wait above can pass before the server has read the new connection's SUB: the server keeps
 	// the replaced connection's subscription until its read loop meets the closed socket (nats-server
