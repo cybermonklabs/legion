@@ -9,7 +9,46 @@ import (
 )
 
 // The scratch-repository operations handover uses beside the guard in scratch_repository.go: the
-// queue read and opening a pull request.
+// merge-queue ruleset read, the queue read and opening a pull request.
+
+// scratchMergeQueueRuleset reads the scratch repository's one merge-queue ruleset, refused unless it
+// is active and check passes it. It answers what it found, also with an error, so a record keeps it.
+func (c *apiClient) scratchMergeQueueRuleset(ctx context.Context, repo string, check func(ruleset) result) (ruleset, error) {
+	var found ruleset
+	summaries, err := pageList[struct {
+		ID int64 `json:"id"`
+	}](ctx, c, "/repos/"+repo+"/rulesets", "")
+	if err != nil {
+		return found, err
+	}
+	for _, summary := range summaries {
+		var rules ruleset
+		if err := c.get(ctx, fmt.Sprintf("/repos/%s/rulesets/%d", repo, summary.ID), &rules); err != nil {
+			return found, err
+		}
+		for _, rule := range rules.Rules {
+			if rule.Type != "merge_queue" {
+				continue
+			}
+			if found.ID != 0 {
+				return found, fmt.Errorf("scratch repository has multiple merge queue rulesets")
+			}
+			found = rules
+			var settings result
+			checkScratchEnforcement(rules, &settings)
+			more := check(rules)
+			settings.unknown = append(settings.unknown, more.unknown...)
+			settings.failures = append(settings.failures, more.failures...)
+			if len(settings.unknown) > 0 || len(settings.failures) > 0 {
+				return found, fmt.Errorf("scratch merge queue: %s", strings.Join(append(settings.unknown, settings.failures...), "; "))
+			}
+		}
+	}
+	if found.ID == 0 {
+		return found, fmt.Errorf("scratch repository has no merge queue ruleset")
+	}
+	return found, nil
+}
 
 // openScratchPull commits entries (git tree entries) on base and its tree baseTree, pushes the
 // commit to branch, and opens a pull request of it against the branch target (main, or the layer
