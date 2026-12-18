@@ -1,0 +1,15 @@
+kind: Fixed
+body: |-
+  Dispatch follows GitHub's pagination links and reads larger App token responses. A pagination
+  link whose page or cursor Dispatch cannot read fails the listing, a commit's pull requests are
+  read past their first page, and the merged pull request search names at most 2,000 repositories
+  in one query.
+  The dashboard's GitHub proxy returns `404 GITHUB_APP_NOT_INSTALLED` for a missing or suspended
+  installation and remembers either result for one minute. The error text says when the
+  installation is suspended.
+  A GitHub `5xx` is answered `502 GITHUB_UPSTREAM` with GitHub's status, and a read with no
+  answer, such as a timeout or dropped connection, `502 GITHUB_UPSTREAM` with `GitHub read
+  failed`; each logs a warning with the path.
+time: 2026-12-03T10:31:52Z
+custom:
+    Issue: INFRA-7397

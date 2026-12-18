@@ -78,7 +78,7 @@ func seedRankedWindowPair(t *testing.T, ctx context.Context, pool *store.Pool, h
 // approval there and the checks there into the window's facts, but #40's head row stands at
 // head-40, which no write of those facts moves (writePull). ReadWindow starts from the head row,
 // so the window judges #40 at a head it no longer has: its state is unread (FactsHead is not
-// Head, approvalReadiness), it holds nothing, and #41, which conflicts with it and ranks below
+// Head, ApprovalReadiness), it holds nothing, and #41, which conflicts with it and ranks below
 // it, is judged on nothing. No later pass repairs that by itself, since the row is open and read
 // (ListStalePullRequestHeads passes over it) and the facts agree with GitHub already.
 //

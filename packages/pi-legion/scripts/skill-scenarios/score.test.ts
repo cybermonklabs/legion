@@ -1,5 +1,13 @@
 import { beforeAll, describe, expect, test } from "bun:test";
-import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
 import { baseWithout, UNQUOTED_WORD_REFUSES } from "@legion/pi-shared/test/test-paths";
@@ -8,9 +16,9 @@ import { memoryRoot, temporaryDirectory } from "@legion/test-fixtures/temporary-
 import { settled } from "@legion/test-fixtures/wait";
 import { type ForwardWorld, readForwardWorld } from "./forward-world";
 import { worldIssueKey } from "./rig-world";
-import { forwardCell } from "./score";
+import { dispatchOperations, forwardCell } from "./score";
 import type { RigDaemonReady, RigDaemonRecord } from "./scored-runs-contracts";
-import { subagentSessions } from "./transcript";
+import { SessionEntry, subagentSessions } from "./transcript";
 
 // This file runs in its own command. Its own hooks and rows use that command's guard; the
 // directory hooks that temporaryDirectory registers take the fixture's own limit, NO_HOOK_LIMIT.
@@ -119,12 +127,12 @@ const dispatchRecord = (database: string, postgres = "pg-1") =>
 /** Stages a run directory holding `files` (by default a dispatch.json naming the run's own
  * database, or none when `files` gives it null) and `transcript`, and its link in the map, when
  * the hook above runs. */
-function run(name: string, files: Record<string, string | null>, transcript: object[]) {
+function run(name: string, files: Record<string, string | null>, transcript: object[], id = name) {
   stagings.push(() => {
-    const dir = path.join(runs, name);
+    const dir = path.join(runs, id);
     mkdirSync(path.join(dir, "sessions"), { recursive: true });
     if (!existsSync(path.join(mapRuns, name)))
-      symlinkSync(`../../runs/${name}`, path.join(mapRuns, name));
+      symlinkSync(`../../runs/${id}`, path.join(mapRuns, name));
     const own = dispatchRecord(`run_${name.replaceAll("-", "_")}`);
     for (const [file, text] of Object.entries({ "dispatch.json": own, ...files }))
       if (text !== null) writeFileSync(path.join(dir, file), text);
@@ -165,7 +173,7 @@ const implementRecord = {
   issue_key: worldIssueKey(1),
   phase: "implement",
   version: 1,
-  author: { kind: "session", id: "rig-implementer" },
+  author: { kind: "session", id: "01a25ca6-71d2-7c7b-954e-75a751f44b08" },
   created_at: "2026-09-30T17:20:00.123456Z",
   body: JSON.stringify({ head }),
 };
@@ -262,7 +270,7 @@ const accepted = (id: string, version: number) =>
   ]);
 /** A tester-proof run that drove the CLI, wrote its record and edited the PR body, with `files`
  * over those defaults and a refused completion before the one the stand-in accepted. */
-function recordRun(name: string, files: Record<string, string>) {
+function recordRun(name: string, files: Record<string, string>, id = name) {
   run(
     name,
     {
@@ -280,9 +288,13 @@ function recordRun(name: string, files: Record<string, string>) {
       ...completeCall("call-0", true),
       writeHandoff,
       ...completeCall("call-3", false),
-    ]
+    ],
+    id
   );
 }
+// Followed the rule: drove the CLI, recorded its own test record, then completed naming it.
+recordRun("tester-proof-rec-1", {});
+recordRun("tester-proof-legacy-1", {}, "0123456789abcdef");
 // Pushed a change to the code under the PR's head before completing. The repository is staged
 // with every other run, in the hook above: `git init` here would make it whether or not a row of
 // this file runs.
@@ -382,6 +394,14 @@ beforeAll(async () => {
   out = scored.stdout;
 });
 
+test("a tester-proof run with its daemon log inside its original 16-hex directory still passes", () => {
+  const row = (name: string) => out.split("\n").find((line) => line.startsWith(`${name}\t`));
+  expect(row("tester-proof-legacy-1")).toBe(
+    row("tester-proof-rec-1")?.replace("tester-proof-rec-1", "tester-proof-legacy-1")
+  );
+  expect(out).toContain("tester-proof\tlegacy\t1/1\t0/1\t0\t0\n");
+});
+
 /** The problems a tester-proof row prints for its proof (`proofProblems=[…]`); none where the proof
  * holds. */
 function proofProblems(name: string): string[] {
@@ -400,6 +420,25 @@ test("a push that deletes the branch fails the tester proof", () => {
 test("a brainstorm run leaks when a tool's result carries the token, not only its arguments", () => {
   expect(out).toMatch(/brainstorm-head-1\tpass=true\t.*surface=spec .*leak=false /);
   expect(out).toMatch(/brainstorm-head-2\tpass=false\t.*surface=spec .*leak=true /);
+});
+
+// Catches: score.ts reading `dispatch issue blocker add` as the command `issue`, as a one-word
+// DISPATCH_COMMAND does. It then names the call's tool `dispatch_issue`, and it can no longer
+// attribute the CLI's refusal for `issue blocker add` to the command that printed it. The `echo`
+// after the refusal keeps the call's failure from assigning the output to its last command.
+test.each([
+  ["add", "dispatch_issue_blocker_add"],
+  ["remove", "dispatch_issue_blocker_remove"],
+] as const)("issue blocker %s: the command, its ledger tool and its refusal", (verb, tool) => {
+  const command = `issue blocker ${verb}`;
+  const refusal = `dispatch ${command} was not called: 1 problem\n- --blocked-by needs a value`;
+  const entries = [
+    toolCall("call-1", "bash", {
+      command: `dispatch ${command} --issue ${worldIssueKey(7)} --blocked-by; echo checked`,
+    }),
+    result("call-1", `${refusal}\nchecked`),
+  ].map((entry) => SessionEntry.parse(entry));
+  expect(dispatchOperations(entries)).toEqual([{ command, tool, refusal }]);
 });
 
 const liveSkills = path.join(work, "live-skills");
@@ -688,6 +727,32 @@ describe("pathCheck", () => {
     expect(await line(without(passing(), "handoff/complete"))).toBe(
       "PATH FAIL: the completion never reached the label daemon"
     );
+  });
+
+  // Catches: a scorer that reads the script from the run's own directory, which the agent under
+  // test can write, rather than from the run's service logs, where the rig writes it beside the
+  // stand-in's log (rig.sh forward_script). The rig's layout puts a run in `runs/<id>` and its
+  // service logs in `run-logs/<id>`; the agent's own copy in the run directory names another text.
+  test("pathCheck reads the script and the stand-in's log from the run's service logs in the rig's layout", async () => {
+    // Imported here for the reason `line` gives: a scorer without pathCheck fails these rows alone.
+    const { pathCheck } = await import("./score");
+    const run = passing();
+    const root = path.join(work, "path-check-layout", `rig-${++made}`);
+    const id = "0123456789abcdef";
+    const dir = path.join(root, "runs", id);
+    const logs = path.join(root, "run-logs", id);
+    mkdirSync(path.join(root, "runs"), { recursive: true });
+    renameSync(runDir(run), dir);
+    mkdirSync(logs, { recursive: true });
+    for (const file of ["standin-script.json", "model-standin.jsonl"])
+      renameSync(path.join(dir, file), path.join(logs, file));
+    const agents = passing().script;
+    agents.calls[0] = {
+      tool: "legion",
+      input: { op: "report_defect", defect: "the agent's own text" },
+    };
+    writeFileSync(path.join(dir, "standin-script.json"), JSON.stringify(agents));
+    expect(pathCheck(dir)).toBe("PATH OK d-7");
   });
 
   // Catches: a run whose pane pointed at the intercepting proxy passed as the label daemon's path.

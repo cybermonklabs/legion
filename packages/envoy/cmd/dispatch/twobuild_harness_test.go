@@ -1,33 +1,51 @@
-//go:build twobuild
-
 // Two builds of Dispatch serving one Postgres and one NATS at once, which is what a rolling release
 // runs: the build that serves now (the previous build) and the build that rolls in beside it (this
 // tree). Each row starts one envoy-dispatch of each build, on one database at this tree's schema
-// that the builds migrated in production's order (laneDatabase: the previous build boots on it,
-// which is the SQL half of the rule in cmd/dispatch/README.md) and one NATS server, with one
+// that the builds migrated in production's order over rows the previous build wrote through its
+// own API between its migrations and this tree's (laneDatabase, seedThroughTheEarlierBuild in
+// twobuild_seed_test.go: the previous build boots on it, which is the SQL half of the rule in
+// cmd/dispatch/README.md), or on one the previous build alone migrated, where this tree's first
+// process runs this tree's migrations (previousOnlyDatabase), and one NATS server, with one
 // signing key, and drives the surface the other build's clients use: the CLI
 // (twobuild_cli_test.go), the stored documents and the document
 // socket (twobuild_documents_test.go), the messages and subscription settings on the bus
 // (twobuild_messages_test.go), what the page admission does while the previous build's process
 // is live and once it has left the registry (twobuild_transition_test.go), what the previous
 // build does with a read-only personal token this tree mints (twobuild_read_token_test.go), the
-// routes a personal token holding p0 keeps on each build (twobuild_p0_token_test.go), and every
-// version each build stored read back through the other, the versions of a database the previous
-// build alone migrated among them (twobuild_versions_test.go, on previousOnlyDatabase). This
-// file is the harness every twobuild_*_test.go starts its builds with.
+// routes a personal token holding p0 keeps on each build (twobuild_p0_token_test.go), the block
+// rows each build writes for a comment or a message whose body starts with U+FEFF
+// (twobuild_item_blocks_test.go), and every version each build stored read back through the other,
+// the versions of a database the previous build alone migrated among them
+// (twobuild_versions_test.go, on previousOnlyDatabase). This file is the harness every
+// twobuild_*_test.go starts its builds with.
 //
 // The previous build is a directory packages/envoy/scripts/build-dispatch-build.sh writes, named by
 // DISPATCH_PREVIOUS_BUILD. The suite skips only when that variable is unset; a directory it names
 // that lacks a part fails the suite, naming the parts it lacks. One row of the transition file
 // runs another earlier build instead, the first-rollout build named by
 // DISPATCH_FIRST_ROLLOUT_BUILD, on the same terms, and fails when that build is of another commit
-// than firstRolloutRelease. The current side is this tree: its server from cmdtest.Build, its CLI
-// run as `bun packages/envoy-client/bin/dispatch.ts`, its corpus read from the working tree.
+// than firstRolloutRelease. The current side is this tree: its server from cmdtest.BuildStamped,
+// or from cmdtest.Build where the earlier build is this checkout's commit (newTwoBuildsOf), its CLI
+// bundled by build-dispatch-cli.sh, its corpus read from the working tree.
 //
-// Its own build tag and its own CI job, dispatch-two-builds in .github/workflows/ci.yaml, for the
-// reason the multiprocess suite has its own: a row waits for durable hand-overs and settings
-// polls, tens of seconds each. That job builds the previous release and the first-rollout release
-// with build-dispatch-build.sh, caches each build by its commit, and runs this suite against them.
+// The suite has its own build tag, twobuild, and its own CI targets,
+// dispatch_twobuild_previous_test and dispatch_twobuild_same_test (BUILD.bazel), for the reason
+// the multiprocess suite has its own: a row waits for durable hand-overs and settings polls, tens
+// of seconds each. Each target prepares its earlier builds itself
+// (packages/envoy/scripts/dispatch-build-prepare.sh), from a verified cache entry of the commit
+// where the leg restored one, and runs this suite against them. This file carries no tag: the
+// task progress rollout rows (twobuild_task_progress_test.go, under the tag taskprogressroll)
+// start their two builds with the same harness, so every build of the package's tests compiles
+// it, the untagged one with no caller,
+// as block_index_lease_test.go is compiled for its two tags. A constraint naming both tags would
+// keep it out of that build, but the CI planner's filter for a tag (TaggedFilter in
+// tools/bazelci/configurations/tagged.go) takes a tag only in its bare form and refuses a file
+// whose constraint names it any other way. It holds no test, so it adds none to any tag's filter.
+//
+// Rows normally call t.Parallel first. They resolve every shared database template before
+// reserving with dispatchSlots.reserve the maximum number of Dispatch processes they run at
+// once, and reserve before the first such process starts. A row that runs only one process at
+// a time needs no reservation. A row with a documented reason to run alone keeps that ordering.
 
 package main
 
@@ -44,9 +62,9 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // ───── the previous build ───────────────────────────────────────────────────
@@ -65,8 +83,10 @@ const firstRolloutBuildVariable = "DISPATCH_FIRST_ROLLOUT_BUILD"
 // to register its schema numbers in (cybermonklabs/legion#2461): a process of it reads as version
 // 0 in the fleet, which is the first rollout of those numbers. The tag is lightweight, and a
 // lightweight tag can be moved, so the pin is the commit. Two other places hold the same commit:
-// FIRST_ROLLOUT_COMMIT in ci.yaml's dispatch-two-builds job, and DISPATCH_E2E_FIRST_ROLLOUT_COMMIT,
-// which that job gives the browser run against the first-rollout build.
+// FIRST_ROLLOUT_COMMIT in packages/envoy/scripts/dispatch-build-pins.txt, which
+// packages/dispatch/e2e/cross-build-run.sh gives the browser run against the first-rollout build
+// as DISPATCH_E2E_FIRST_ROLLOUT_COMMIT, and the pin of
+// packages/dispatch/e2e/__tests__/first-rollout.test.ts.
 const firstRolloutRelease = "edb69e0d7588ec037847182e74a04a343a0664c9"
 
 // previousBuildParts is every part of a previous build's directory a row reads, as
@@ -87,8 +107,9 @@ var previousBuildParts = []struct {
 
 // previousBuild is the directory of the previous build and the commit it was built from.
 type previousBuild struct {
-	dir    string
-	commit string
+	dir      string
+	commit   string
+	variable string
 }
 
 // openPreviousBuild reads DISPATCH_PREVIOUS_BUILD, and openFirstRolloutBuild
@@ -146,7 +167,7 @@ func openBuild(t *testing.T, variable, buildArguments string) previousBuild {
 	if err != nil {
 		t.Fatalf("read the previous build's COMMIT: %v", err)
 	}
-	return previousBuild{dir: dir, commit: strings.TrimSpace(string(commit))}
+	return previousBuild{dir: dir, commit: strings.TrimSpace(string(commit)), variable: variable}
 }
 
 func (b previousBuild) path(parts ...string) string {
@@ -160,8 +181,10 @@ func (b previousBuild) path(parts ...string) string {
 type twoBuilds struct {
 	*dispatchPair
 	build previousBuild
-	// binary is this tree's envoy-dispatch, built once so a restart runs the same binary.
-	binary string
+	// executable is this tree's server: the stamped ordinary build, or, where build is this
+	// checkout's commit, the unstamped same-source control (newTwoBuildsOf). Lane setup uses its
+	// own unstamped migration-order control.
+	executable twoBuildExecutable
 }
 
 // newTwoBuilds opens the previous build, the database and the NATS server, and starts nothing.
@@ -179,8 +202,7 @@ func newFirstRolloutBuilds(t *testing.T) *twoBuilds {
 // newTwoBuildsOf's pair runs on the lane's database for build (laneDatabaseAfter, twoBuildsOn).
 func newTwoBuildsOf(t *testing.T, build previousBuild) *twoBuilds {
 	t.Helper()
-	binary := cmdtest.Build(t, "envoy-dispatch")
-	return twoBuildsOn(t, build, binary, laneDatabaseAfter(t, build, binary))
+	return twoBuildsOn(t, build, laneDatabaseAfter(t, build))
 }
 
 // newTwoBuildsOnThePreviousSchema is newTwoBuilds on a database the previous build alone migrated
@@ -190,14 +212,26 @@ func newTwoBuildsOf(t *testing.T, build previousBuild) *twoBuilds {
 func newTwoBuildsOnThePreviousSchema(t *testing.T) *twoBuilds {
 	t.Helper()
 	build := openPreviousBuild(t)
-	return twoBuildsOn(t, build, cmdtest.Build(t, "envoy-dispatch"), previousOnlyDatabase(t, build))
+	return twoBuildsOn(t, build, previousOnlyDatabase(t, build))
 }
 
-// twoBuildsOn is the pair of build and binary, this tree's envoy-dispatch, on database, and fails
-// the test unless build booted on database first (requireEarlierBuildFirst).
-func twoBuildsOn(t *testing.T, build previousBuild, binary string, database *store.Store) *twoBuilds {
+// twoBuildsOn is the pair of build and this tree's server on database, and fails the test unless
+// build booted on database first (requireEarlierBuildFirst). This tree's server carries the
+// checkout's commit unless build is that commit, as in dispatch_twobuild_same_test: stamped, both
+// servers would register one commit, each would count the other as its own build (docs'
+// tick.AnotherBuild compares those commits), and the pair would run none of the paths only a roll
+// reaches. There it is the unstamped same-source control, whose empty commit keeps the two servers
+// two builds; its binary keeps its current-build receipt, and its records name the control.
+func twoBuildsOn(t *testing.T, build previousBuild, database *store.Store) *twoBuilds {
 	t.Helper()
-	b := &twoBuilds{dispatchPair: newPairOn(t, database), build: build, binary: binary}
+	var current twoBuildExecutable
+	if build.commit != defectsCheckoutCommit(t) {
+		current = currentTwoBuildExecutable(t)
+	} else {
+		current = unstampedTwoBuildExecutable(t, "same-source-pair")
+		keepTwoBuildCurrentBuild(t, "envoy-dispatch", current.path, "cmdtest.Build", current.input.Directory, current.input.CheckoutCommit)
+	}
+	b := &twoBuilds{dispatchPair: newPairOn(t, database), build: build, executable: current}
 	requireEarlierBuildFirst(t, b)
 	return b
 }
@@ -208,32 +242,40 @@ func twoBuildsOn(t *testing.T, build previousBuild, binary string, database *sto
 // when this tree's first process starts.
 func previousOnlyDatabase(t *testing.T, build previousBuild) *store.Store {
 	t.Helper()
-	return laneDatabase(t, "the previous build alone after "+build.dir, build.path("envoy-dispatch"))
+	return laneDatabase(t, "the previous build alone after "+build.dir, build.executable())
 }
 
-// laneDatabaseAfter is the lane's database for build, the earlier side, and current, this tree's
-// envoy-dispatch: what each row of build and its owner lock probe run on.
-func laneDatabaseAfter(t *testing.T, build previousBuild, current string) *store.Store {
+// laneDatabaseAfter keeps this tree's migration-order control unstamped: the lane page must
+// distinguish an earlier-first boot even when the earlier build is this checkout's own build.
+func laneDatabaseAfter(t *testing.T, build previousBuild) *store.Store {
 	t.Helper()
-	return laneDatabase(t, "two builds after "+build.dir, build.path("envoy-dispatch"), current)
+	return laneDatabase(t, "two builds after "+build.dir, build.executable(),
+		unstampedTwoBuildExecutable(t, "migration-order"))
 }
 
 // laneDatabase is the database a row's builds share: a clone of a template made once per key in
 // the test binary, in production's order. The first of binaries, the earlier build, migrates the
-// empty database, as the release before this tree migrated production's, and each after it then
-// migrates it forward, as a rollout does (migrateInOrder), so the earlier build boots on what
-// production would hold. A database the later build migrated from empty, as storetest.Open's is
-// for this tree, records the later build's text of every migration as applied, which an earlier
-// build that judges the applied text refuses wherever the later one edits a migration it holds:
-// the lane would be red for every pull request that edits a shipped migration, its replaces line
-// in place
+// empty database, as the release before this tree migrated production's. Where builds follow it,
+// the earlier build writes rows through its own API (seedThroughTheEarlierBuild) and each after it
+// then migrates the database forward over those rows, as a rollout does
+// (migrateInOrderOverSeededRows), so the earlier build boots on what production would hold, and
+// every row on a database of more than one build runs over the seeded rows; a database of the
+// earlier build alone holds no seeded row, only what its boot writes (migrateInOrder). A database
+// the later build migrated from empty, as storetest.Open's is for this tree, records the later
+// build's text of every migration as applied, which an earlier build that judges the applied text
+// refuses wherever the later one edits a migration it holds: the lane would be red for every pull
+// request that edits a shipped migration, its replaces line in place
 // (TestTheReleaseBeforeBootsOverTheLaneDatabaseOfAPullRequestThatEditsAShippedMigration, which runs
 // this function with such a pair). The arrival mark a boot of a build before the owner lock stamps
 // (owner_lock_legacy_mark) is cleared after the boots, as every test database starts without one.
-func laneDatabase(t *testing.T, key string, binaries ...string) *store.Store {
+func laneDatabase(t *testing.T, key string, binaries ...twoBuildExecutable) *store.Store {
 	t.Helper()
 	return storetest.OpenFrom(t, key, func(url string) error {
-		migrateInOrder(t, url, binaries...)
+		if len(binaries) > 1 {
+			migrateInOrderOverSeededRows(t, url, binaries[0], binaries[1:]...)
+		} else {
+			migrateInOrder(t, url, binaries...)
+		}
 		ctx := context.Background()
 		config, err := store.ConnConfig(url)
 		if err != nil {
@@ -243,37 +285,64 @@ func laneDatabase(t *testing.T, key string, binaries ...string) *store.Store {
 		if err != nil {
 			return err
 		}
-		defer conn.Close(ctx)
+		defer func() { _ = conn.Close(ctx) }()
 		_, err = conn.Exec(ctx, "delete from owner_lock_legacy_mark")
 		return err
 	})
 }
 
-// lanePageEntry is the entry chunk of lanePage, the dashboard every process migrateInOrder boots
+// lanePageEntry is the entry chunk of lanePage, the dashboard every process laneBoots starts
 // serves.
 const lanePageEntry = "/assets/index-twobuild-lane.js"
 
-// migrateInOrder boots each of binaries in turn alone on the database url names, with a NATS
-// server of its own, and stops it as a deploy does once it serves: the first migrates the empty
-// database, as a release before this one migrated production's, and each after it migrates the
-// database forward, as each rollout does. Each process deregisters as it stops, so none counts in
-// a later process's fleet. Each serves one dashboard, lanePage, and publishes it at boot, as every
-// release's process does: the database's row of that page (dashboard_builds) keeps the commit of
-// the process that published it first, since a later publish of the same page renews only its last
-// start (requireEarlierBuildFirst reads it). The page is no build a row starts, so no row's process
-// serves it and no row reads it.
-func migrateInOrder(t *testing.T, url string, binaries ...string) {
+// migrateInOrder boots each of binaries in turn alone on the database url names (laneBoots), and
+// stops it as a deploy does once it serves: the first migrates the empty database, as a release
+// before this one migrated production's, and each after it migrates the database forward, as each
+// rollout does. It writes no row of its own, so the database holds only what the binaries' boots
+// write; the lane's database of more than one build is migrateInOrderOverSeededRows', which
+// carries the earlier build's seeded rows.
+func migrateInOrder(t *testing.T, url string, binaries ...twoBuildExecutable) {
 	t.Helper()
-	_, nats := multiprocessNATS(t)
-	page := lanePage(t)
+	boot := laneBoots(t, url)
 	for _, binary := range binaries {
-		p := startDispatchProcessWith(t, url, dispatchOptions{NATSURL: nats, SigningKey: multiprocessSigningKey, Binary: binary, WebDist: page})
-		p.waitHealthy(t)
-		stop(t, p)
+		stop(t, boot(binary))
 	}
 }
 
-// lanePage writes the web dist migrateInOrder's processes serve: an index.html that names
+// migrateInOrderOverSeededRows is migrateInOrder of earlier and then each of later, with the
+// earlier build writing rows through its own API before it stops (seedThroughTheEarlierBuild): the
+// later builds' migrations then run over those rows, as a rollout's run over what production holds.
+func migrateInOrderOverSeededRows(t *testing.T, url string, earlier twoBuildExecutable, later ...twoBuildExecutable) {
+	t.Helper()
+	boot := laneBoots(t, url)
+	process := boot(earlier)
+	seedThroughTheEarlierBuild(t, process, url)
+	stop(t, process)
+	for _, binary := range later {
+		stop(t, boot(binary))
+	}
+}
+
+// laneBoots answers a start of one binary alone on the database url names, which returns once the
+// process serves; every process it starts shares one NATS server of its own and one signing key.
+// Each process deregisters as it stops, so none counts in a later process's fleet. Each serves one
+// dashboard, lanePage, and publishes it at boot, as every release's process does: the database's
+// row of that page (dashboard_builds) keeps the commit of the process that published it first,
+// since a later publish of the same page renews only its last start (requireEarlierBuildFirst
+// reads it). The page is no build a row starts, so no row's process serves it and no row reads it.
+func laneBoots(t *testing.T, url string) func(binary twoBuildExecutable) *dispatchProcess {
+	t.Helper()
+	_, nats := multiprocessNATS(t)
+	page := lanePage(t)
+	return func(binary twoBuildExecutable) *dispatchProcess {
+		t.Helper()
+		p := binary.start(t, url, dispatchOptions{NATSURL: nats, SkipProvision: true, SigningKey: multiprocessSigningKey, WebDist: page})
+		waitTwoBuildHealthy(t, p)
+		return p
+	}
+}
+
+// lanePage writes the web dist laneBoots' processes serve: an index.html that names
 // lanePageEntry, and that file.
 func lanePage(t *testing.T) string {
 	t.Helper()
@@ -294,7 +363,7 @@ func lanePage(t *testing.T) string {
 
 // requireEarlierBuildFirst fails the test unless b's earlier build booted first on b's database,
 // before this tree did, which is production's order. The database's row of lanePage keeps the
-// commit of the first process that published it (migrateInOrder), and of the two only the earlier
+// commit of the first process that published it (laneBoots), and of the two only the earlier
 // build's binary carries a commit (build-dispatch-build.sh stamps it; cmdtest.Build stamps none).
 // A database the earlier build never booted on, as storetest.Open's, holds no such row, and one
 // this tree booted first names the empty commit.
@@ -313,7 +382,7 @@ func requireEarlierBuildFirst(t *testing.T, b *twoBuilds) {
 
 // options is what both builds' processes start with: the pair's NATS, the one signing key, and env.
 func (b *twoBuilds) options(env map[string]string) dispatchOptions {
-	return dispatchOptions{NATSURL: b.nats, SigningKey: multiprocessSigningKey, Env: env}
+	return dispatchOptions{NATSURL: b.nats, SkipProvision: true, SigningKey: multiprocessSigningKey, Env: env}
 }
 
 // startPrevious starts a process of the previous build, its own web app served, and returns once it
@@ -324,19 +393,17 @@ func (b *twoBuilds) options(env map[string]string) dispatchOptions {
 func (b *twoBuilds) startPrevious(t *testing.T, env map[string]string) *dispatchProcess {
 	t.Helper()
 	options := b.options(env)
-	options.Binary, options.WebDist = b.build.path("envoy-dispatch"), b.build.path("web")
-	b.a = startDispatchProcessWith(t, b.databaseURL(t), options)
-	b.a.waitHealthy(t)
+	options.WebDist = b.build.path("web")
+	b.a = b.build.executable().start(t, b.databaseURL(t), options)
+	waitTwoBuildHealthy(t, b.a)
 	return b.a
 }
 
 // startCurrent starts a process of this tree and returns once it answers /healthz.
 func (b *twoBuilds) startCurrent(t *testing.T, env map[string]string) *dispatchProcess {
 	t.Helper()
-	options := b.options(env)
-	options.Binary = b.binary
-	b.b = startDispatchProcessWith(t, b.databaseURL(t), options)
-	b.b.waitHealthy(t)
+	b.b = b.executable.start(t, b.databaseURL(t), b.options(env))
+	waitTwoBuildHealthy(t, b.b)
 	return b.b
 }
 
@@ -365,13 +432,6 @@ func shortCommit(commit string) string {
 	return commit
 }
 
-// stop stops p as a deploy does, SIGTERM and its graceful shutdown, and waits for it to exit.
-func stop(t *testing.T, p *dispatchProcess) {
-	t.Helper()
-	p.Terminate(t)
-	p.WaitExit(t, "SIGTERM")
-}
-
 // getJSON reads path from p as the test's login and decodes it into into.
 func getJSON(t *testing.T, p *dispatchProcess, path string, into any) []byte {
 	t.Helper()
@@ -396,17 +456,16 @@ func jsonBody(t *testing.T, value any) string {
 
 // ───── the previous build's owner lock protocol ─────────────────────────────
 
-// registeredOwnerLockProtocol waits up to within for the one server process database's registry
+// registeredOwnerLockProtocol waits for the one server process database's registry
 // holds (server_processes) and answers the owner lock protocol it registered with
 // (owner_lock_protocol: store.OwnerLockProtocol for this tree, 0, the column's default, for a build
 // before the owner lock, which writes no such column). process is that process, and name what a
 // failure calls it. The read polls, since a build may serve a moment before its registration
 // commits. It fails the test when the registry holds more than one process, when process exits
-// before its row reads, or when within passes first.
-func registeredOwnerLockProtocol(t *testing.T, database *store.Store, process *dispatchProcess, name string, within time.Duration) int {
+// before its row reads, or when the wait gives up.
+func registeredOwnerLockProtocol(t *testing.T, database *store.Store, process *dispatchProcess, name string) int {
 	t.Helper()
-	deadline := time.Now().Add(within)
-	for {
+	registered := testwait.Until(t, "the "+name+" to register its server process", func() (withOutput[[]int], bool) {
 		rows, err := database.Pool.Query(context.Background(), `select owner_lock_protocol from server_processes`)
 		if err != nil {
 			t.Fatalf("read the registered server processes: %v", err)
@@ -415,22 +474,21 @@ func registeredOwnerLockProtocol(t *testing.T, database *store.Store, process *d
 		if err != nil {
 			t.Fatalf("read the registered server processes: %v", err)
 		}
-		switch {
-		case len(protocols) == 1:
-			return protocols[0]
-		case len(protocols) > 1:
+		if len(protocols) > 1 {
 			t.Fatalf("the registry holds %d server processes, at owner lock protocols %v, where the %s's should be its only one",
 				len(protocols), protocols, name)
 		}
-		if time.Now().After(deadline) {
-			t.Fatalf("the %s registered no server process within %s:\n%s", name, within, process.Output.String())
+		one := len(protocols) == 1
+		if !one {
+			select {
+			case <-process.Exited:
+				t.Fatalf("the %s exited before it registered:\n%s", name, process.Output.String())
+			default:
+			}
 		}
-		select {
-		case <-process.Exited:
-			t.Fatalf("the %s exited before it registered:\n%s", name, process.Output.String())
-		case <-time.After(50 * time.Millisecond):
-		}
-	}
+		return readWith(protocols, process.Output), one
+	})
+	return registered.read[0]
 }
 
 // probedOwnerLockProtocols is the owner lock protocol each previous build registered when
@@ -460,11 +518,12 @@ func previousBuildOwnerLockProtocol(t *testing.T, build previousBuild) int {
 		return protocol
 	}
 	name := "probe of the previous build (" + shortCommit(build.commit) + ")"
-	database := laneDatabaseAfter(t, build, cmdtest.Build(t, "envoy-dispatch"))
+	database := laneDatabaseAfter(t, build)
 	_, nats := multiprocessNATS(t)
-	probe := startDispatchProcessWith(t, databaseURLOf(t, database),
-		dispatchOptions{NATSURL: nats, SigningKey: multiprocessSigningKey, Binary: build.path("envoy-dispatch")})
-	protocol := registeredOwnerLockProtocol(t, database, probe, name, 60*time.Second)
+	probe := build.executable().start(t, databaseURLOf(t, database),
+		dispatchOptions{NATSURL: nats, SkipProvision: true, SigningKey: multiprocessSigningKey})
+	protocol := registeredOwnerLockProtocol(t, database, probe, name)
+	waitTwoBuildHealthy(t, probe)
 	if err := probe.Cmd.Process.Kill(); err != nil {
 		t.Fatalf("kill the %s: %v", name, err)
 	}

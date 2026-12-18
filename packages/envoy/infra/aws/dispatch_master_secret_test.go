@@ -2,8 +2,10 @@ package aws_test
 
 import (
 	"encoding/json"
+	"sync/atomic"
 	"testing"
 
+	"github.com/pulumi/pulumi/sdk/v3/go/common/resource"
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
 	"github.com/stretchr/testify/require"
 
@@ -128,6 +130,29 @@ func TestDispatchMasterSecretKeepsTheDeployerAnAdministrator(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			policy := inputsOf(t, children, name)["policy"].(string)
 			require.Contains(t, policy, deployer, "the deployer can administer the policy")
+		})
+	}
+}
+
+// With no administrators named, the identity applying the stack administers the master key and
+// secret policies, read from the one caller-identity lookup the component makes.
+func TestDispatchMasterSecretDefaultsToTheApplyingIdentity(t *testing.T) {
+	m := defaultDispatchMocks(t)
+	call := m.CallResult
+	var lookups atomic.Int32
+	m.CallResult = func(args pulumi.MockCallArgs) (resource.PropertyMap, error) {
+		if args.Token == "aws:index/getCallerIdentity:getCallerIdentity" {
+			lookups.Add(1)
+		}
+		return call(args)
+	}
+	require.NoError(t, runDispatch(t, m, minimalDispatchArgs(), false))
+	require.Equal(t, int32(1), lookups.Load(), "caller-identity lookups")
+	children := componentChildren(t, m)
+	for _, name := range []string{"dispatch-database-master-key", "dispatch-database-master-secret-policy"} {
+		t.Run(name, func(t *testing.T) {
+			policy := inputsOf(t, children, name)["policy"].(string)
+			require.Contains(t, policy, "arn:aws:iam::000000000000:user/example-deployer", "the applying identity administers the policy")
 		})
 	}
 }

@@ -22,10 +22,6 @@ import (
 // TestAQueryOfConditionsAloneReadsEachKindsNewestMatchesAndStops holds it to.
 const searchConditionsReadBound = 2
 
-// searchItemsKindWrittenAtIndex is the btree index of each kind's items newest first that the body
-// list of a query of conditions alone reads (searchBM25NewestSQL, store's searchIndexes).
-const searchItemsKindWrittenAtIndex = "search_items_kind_written_at"
-
 // A query of conditions alone, whose words hold no lexeme BM25 could rank by (`the -ferry` is
 // !'ferri'), takes as its body list each asked kind's newest contracts.SearchKindDepth items that
 // meet its conditions, newest first and then by id (searchBM25NewestSQL), and reads search_items
@@ -107,7 +103,7 @@ func TestAQueryOfConditionsAloneReadsEachKindsNewestMatchesAndStops(t *testing.T
 
 		plan := explainBM25Read(t, ctx, database, "explain (analyze, buffers, format json) ", bm25ReadOf(parameters), parameters)
 		requireConditionsReadBounded(t, name, plan, len(read.ids))
-		control := numberedNewestPlan(t, ctx, database, parameters, "drop index "+searchItemsKindWrittenAtIndex)
+		control := numberedNewestPlan(t, ctx, database, parameters, "drop index "+searchBM25NewestIndex)
 		explaintest.RequireControlFails(t, name+" through the numbered-newest read", "the control",
 			"a read that stops at each kind's depth from one that reads every item that meets the conditions", control,
 			func(tb testing.TB) {
@@ -154,9 +150,7 @@ func requireConditionsReadBounded(tb testing.TB, name string, plan json.RawMessa
 // asked kind that met the conditions and every narrowing of the search, by kind and newest first,
 // and kept each kind's first contracts.SearchKindDepth. For such a query that read answered this
 // list and nothing else, its scans of the bm25 indexes being gated on a word of the query, so this
-// list in the read's order is that read's answer. The viewer follows the name query in
-// searchBM25ReadArguments, so the control binds both and uses the non-null name argument to
-// retain the same positional numbering under pgx's simple protocol.
+// list in the read's order is that read's answer.
 func numberedNewestRead(parameters searchParameters, engine searchEngine) (string, []any) {
 	window := searchSince
 	if parameters.until != nil {
@@ -164,14 +158,14 @@ func numberedNewestRead(parameters searchParameters, engine searchEngine) (strin
 	}
 	params := searchBM25ReadParams(window)
 	filters := searchBM25Filters(parameters.projectScope(), parameters.kinds.candidateKinds(), params)
-	arguments := searchBM25ReadArguments(parameters, engine)
+	arguments := searchBM25ReadArguments(parameters, engine, false)
 	return fmt.Sprintf(`select list, kind, id, written_at
   from (select %[1]s as list, s.kind, s.id, s.written_at,
                row_number() over (partition by s.kind order by s.written_at desc, s.id) as at
           from search_items s
-         where numnode(plainto_tsquery('english', $1)) = 0 and $3 <> '' and %[4]s::text is not null%[2]s) newest
+         where numnode(plainto_tsquery('english', $1)) = 0 and $3 <> ''%[2]s) newest
  where at <= %[3]d
- order by list, written_at desc, kind, id`, store.QuoteLiteral(searchListKeyword), filters, contracts.SearchKindDepth, searchBM25NameQuery(params)),
+ order by list, written_at desc, kind, id`, store.QuoteLiteral(searchListKeyword), filters, contracts.SearchKindDepth),
 		arguments
 }
 

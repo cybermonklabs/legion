@@ -303,7 +303,8 @@ func visitTypedBlocks(tree *pmdoc.Node, blockType string, texts map[string]strin
 		seen[id] = struct{}{}
 		var blockTree typedBlockTree
 		if trees {
-			source := blockTreeSource{labels: pmdoc.CalledFootnoteLabels(node)}
+			// A typed block's content never stands at its document's start, so it is a piece.
+			source := blockTreeSource{labels: pmdoc.CalledFootnoteLabels(node), piece: true}
 			var content string
 			if whole, held := texts[id]; held {
 				content = blockTextContent(whole, true, fencePrefix(whole))

@@ -116,7 +116,7 @@ function commandMenu(page: Page): Locator {
 async function openComposer(page: Page): Promise<Locator> {
   await page.goto(`/agents/${COMPLETION_ID}/live`);
   const input = composer(page);
-  await expect(input).toHaveAttribute("placeholder", /\/ for commands/);
+  await expect(input).toHaveAccessibleName(/\/ for commands/);
   await input.click();
   return input;
 }
@@ -223,7 +223,7 @@ test("Tab at the start of a message completes the command, and Send runs it as o
     await input.press("Enter");
     await expect
       .poll(async () => (await getSentMessages()).map((sent) => sent.message))
-      .toEqual([`/${SKILL}`, "please read asd-ste100"]);
+      .toEqual([`/${SKILL}`, "please read asd-ste100 "]);
   } finally {
     await context.close();
   }

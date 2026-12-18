@@ -1213,7 +1213,7 @@ func TestEachBuildReadsEveryVersionTheOtherWrites(t *testing.T) {
 		otherWritten *servedDocument
 	}{
 		{builds.previousCLI(), currentSide, own[currentSide]},
-		{currentCLI(t), previousSide, own[previousSide]},
+		{builds.currentCLI(t), previousSide, own[previousSide]},
 	} {
 		home := t.TempDir()
 		read := func(document *servedDocument, number int) string {

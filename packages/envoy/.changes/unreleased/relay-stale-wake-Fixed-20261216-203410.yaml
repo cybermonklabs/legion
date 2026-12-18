@@ -1,0 +1,5 @@
+kind: Fixed
+body: When a session moves to another listener of its machine, the listener it leaves no longer restarts the session's relay at once after the new listener restarts the session's consumer; it waits out its retry backoff, as it does after any other failed pull. Restarting at once, it could pull the consumer the new listener had just created, and send the session its messages itself, or leave the new listener to send them again out of stream order. A relay no longer restarts for the wake of a registration its last restart already read, and a relay that lost the session during its restart sends no pull request.
+time: 2026-12-16T20:34:10.156699229Z
+custom:
+    Issue: relay-stale-wake

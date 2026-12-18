@@ -93,12 +93,12 @@ func (c *Counter) Add(delta int64, labels ...[2]string) {
 	c.entry(labels).value.Add(delta)
 }
 
-// Declare creates the series of the given label set at 0 where it does not stand yet, so every
-// scrape from now on writes its sample line, 0 until the first Add. A series that appears only at
-// its first increment is absent from every scrape before it, so a reader of its increase over a
-// window loses that increment: the series' first sample already holds it, with no 0 to rise from,
-// and after a restart that is each new process's first increment. Add drops a delta of 0, so
-// Add(0) declares nothing. A nil counter declares nothing, as it counts nothing (Add).
+// Declare creates the series of the given label set at 0 where the counter has none, and moves
+// no series that has one, so a scrape shows a series that has not risen yet as 0 rather than not
+// at all: a reader of a rate, or of a rise from the counter's start, then reads the series from
+// the moment it was declared, not from its first rise. Add creates no series for a delta of 0 or
+// less, so this is the one call that makes a series at 0. A nil counter declares nothing, as it
+// counts nothing (Add).
 func (c *Counter) Declare(labels ...[2]string) {
 	if c == nil {
 		return
@@ -106,7 +106,7 @@ func (c *Counter) Declare(labels ...[2]string) {
 	c.entry(labels)
 }
 
-// entry is the series of the label set, created at 0 where it does not stand yet.
+// entry is the counter's series of labels, created at 0 where it has none.
 func (c *Counter) entry(labels [][2]string) *counterEntry {
 	key := labelKey(labels)
 	c.mu.Lock()

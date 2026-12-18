@@ -1,8 +1,6 @@
 package api
 
 import (
-	"log/slog"
-
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/metrics"
 )
@@ -73,7 +71,7 @@ func registerDocumentRepairs(registry *metrics.Registry) *metrics.Counter {
 // time.
 func (s *server) noteUnguardedReplacement(artifact model.Artifact) {
 	s.unguardedReplacements.Inc()
-	slog.Info(unguardedReplacementMessage, "kind", "replacement", "artifact", artifact.ID, "document", artifact.RefKey)
+	s.log().Info(unguardedReplacementMessage, "kind", "replacement", "artifact", artifact.ID, "document", artifact.RefKey)
 }
 
 // noteDocumentRepair counts a committed upload that repaired artifact, a document outside the
@@ -81,7 +79,7 @@ func (s *server) noteUnguardedReplacement(artifact model.Artifact) {
 // noteUnguardedReplacement does.
 func (s *server) noteDocumentRepair(artifact model.Artifact) {
 	s.documentRepairs.Inc()
-	slog.Info(documentRepairMessage, "kind", "repair", "artifact", artifact.ID, "document", artifact.RefKey)
+	s.log().Info(documentRepairMessage, "kind", "repair", "artifact", artifact.ID, "document", artifact.RefKey)
 }
 
 // A file's or a picture's upload over one that already exists names the token of the version it
@@ -114,5 +112,5 @@ func registerUnguardedFileReplacements(registry *metrics.Registry) *metrics.Coun
 // noteUnguardedReplacement does.
 func (s *server) noteUnguardedFileReplacement(artifact model.Artifact) {
 	s.unguardedFileReplacements.Inc()
-	slog.Info(unguardedFileReplacementMessage, "artifact", artifact.ID, "file", artifact.RefKey)
+	s.log().Info(unguardedFileReplacementMessage, "artifact", artifact.ID, "file", artifact.RefKey)
 }

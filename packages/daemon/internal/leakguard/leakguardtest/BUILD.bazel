@@ -11,5 +11,8 @@ go_library(
     ],
     importpath = "github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest",
     visibility = ["//packages/daemon:__subpackages__"],
-    deps = ["//packages/daemon/internal/execfile"],
+    deps = [
+        "//packages/daemon/internal/execfile",
+        "//packages/daemon/internal/runtime/shellprefix",
+    ],
 )
