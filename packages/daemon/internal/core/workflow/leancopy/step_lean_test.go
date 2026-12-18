@@ -913,10 +913,11 @@ func (g *stepGen) start() workflow.State {
 	}
 	slices.SortFunc(g.s.Owed, func(x, y workflow.Owed) int { return cmp.Compare(x.Effect, y.Effect) })
 	for _, t := range g.s.Tasks {
-		if t.State == workflow.TaskVerifying && r.IntN(5) != 0 {
-			g.s.MergerOwed = true
+		if (t.State == workflow.TaskVerifying || t.State == workflow.TaskDone) && r.IntN(5) != 0 {
+			g.s.MergerOwed = append(g.s.MergerOwed, t.ID)
 		}
 	}
+	slices.Sort(g.s.MergerOwed)
 	slices.SortFunc(g.s.Runs, func(x, y workflow.Run) int {
 		return cmp.Or(cmp.Compare(x.Task, y.Task), cmp.Compare(x.Place, y.Place), cmp.Compare(x.Role, y.Role),
 			cmp.Compare(x.Entry, y.Entry))
@@ -2618,7 +2619,7 @@ func reached(seen map[string]bool) func(workflow.State, workflow.Event, workflow
 					seen["an accepting task moves on after its sign-off"] = true
 				}
 			}
-			if before.MergerOwed && !after.MergerOwed {
+			if len(after.MergerOwed) < len(before.MergerOwed) {
 				seen["taken, merger no longer owed"] = true
 			}
 			// isHead (reviewedHead): a commit GitHub never spells as a head, since a head is 40 hex
@@ -2839,7 +2840,7 @@ func caseAttesting() workflow.State {
 func caseVerifying() workflow.State {
 	s := caseAt(6, false)
 	s.Tasks[0].State = workflow.TaskVerifying
-	s.MergerOwed = true
+	s.MergerOwed = []string{s.Tasks[0].ID}
 	s.PullRequest.State = workflow.PullRequestMerged
 	s.Runs[4].Entry = 2
 	s.Rows = append(s.Rows, workflow.Row{Task: "a", Place: 4, Role: workflow.Reviewer, Claim: genClaim(workflow.Reviewer), Commit: "h2",
@@ -3104,7 +3105,7 @@ func stepCases() []stepCase {
 			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
 				wantKinds(t, "the merger's completion at verifying", effects[0], workflow.EffectClose, workflow.EffectJudgeClose)
 				want := []workflow.MergerReceipt{{Claim: genClaim(workflow.Merger), Commit: "m1", Generation: 3, Entry: 1}}
-				if s := states[0]; s.MergerOwed || !reflect.DeepEqual(s.Receipts, want) || effects[1] != nil || !reflect.DeepEqual(states[1], s) {
+				if s := states[0]; len(s.MergerOwed) != 0 || !reflect.DeepEqual(s.Receipts, want) || effects[1] != nil || !reflect.DeepEqual(states[1], s) {
 					t.Fatalf("the completion left MergerOwed %v and receipts %+v, and its repeat answered %v; want the merger no longer owed, %+v kept, and the repeat changing nothing",
 						s.MergerOwed, s.Receipts, kinds(effects[1]), want)
 				}

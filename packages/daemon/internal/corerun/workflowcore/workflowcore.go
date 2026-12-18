@@ -56,10 +56,9 @@ type Engine interface {
 	// PutTaskStanding writes the issue where its tasks put it once a task moved, with the status of
 	// the phase it entered.
 	PutTaskStanding(ctx context.Context, tx pgx.Tx, issue record.Issue, task string) error
-	// StartReady starts, as the engine's move of a task past its last step does after it, each
-	// task of the issue's plan that waits and whose needs are done, task having passed its last
-	// step, a step of role.
-	StartReady(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, role claim.Role) error
+	// FirstStartReason is the reason the first start of task names, a task that waited for its needs
+	// at no act: kept, the reason its row kept there, and the defects the generation carries for it.
+	FirstStartReason(ctx context.Context, tx pgx.Tx, issue record.Issue, task, kept string) (string, error)
 	// RecordPass counts a move of task back from one phase to another as the engine counts one, its
 	// pair among it, and fires the deployment's hooks that count it, unless its start waits.
 	RecordPass(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, from, to phase.Phase, waiting bool) error
@@ -151,15 +150,13 @@ func (c Core) OpenFact(ctx context.Context) context.Context {
 	return withStarts(c.flow.OpenFact(ctx), true)
 }
 
-// SettleFact runs the starts still queued, then starts each task a move past a task's last step
-// made ready (runReady), and then settles the engine's fact where the apply opened it, after its
-// last carrier (corerun.Settler). A fact a handler opened is settled by that fact.
+// SettleFact runs the starts still queued, and then settles the engine's fact where the apply
+// opened it, after its last carrier (corerun.Settler); that settle ends in the workflow core's own
+// settle of each issue the fact wrote, whose last pass starts each task its needs let start. A fact
+// a handler opened is settled by that fact.
 func (c Core) SettleFact(ctx context.Context, tx pgx.Tx) error {
 	q, err := c.runStarts(ctx, tx)
-	if err != nil {
-		return err
-	}
-	if err := c.runReady(ctx, tx); err != nil || !q.owns {
+	if err != nil || !q.owns {
 		return err
 	}
 	return c.flow.SettleFact(ctx, tx)

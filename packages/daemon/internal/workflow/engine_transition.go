@@ -339,16 +339,13 @@ func (e *Engine) transitionReporting(ctx context.Context, tx pgx.Tx, s TaskScope
 	// The issue leaves the workflow where its tasks put it in done (putScope): the move of the
 	// one task of an issue to done, and of the last task of a plan of several, whose others are
 	// each done. A task that does not merge is done at its last step while another task waits or
-	// runs, and the issue goes on: each task whose needs that move made done starts, on the plan the
-	// move's write read (startReady). The merge's move to done, where the close waits for nothing,
-	// is the first: the task that merges is the last task of its plan to be done. A merge already
-	// made enters merging, never done, so the move that takes it (startMove, closeMerged) is the end
-	// of its move.
+	// runs, and the issue goes on: each task whose needs that move let start starts at the fact's
+	// settle, the workflow core's move (the settle's startReady, R7). The merge's move to done,
+	// where the close waits for nothing, is the first: the task that merges is the last task of its
+	// plan to be done. A merge already made enters merging, never done, so the move that takes it
+	// (startMove, closeMerged) is the end of its move.
 	if written.Phase == phase.Done {
 		return e.leave(ctx, tx, written, "done", "Legion (at its merge)")
-	}
-	if w.State.StepsPassed() {
-		return e.startReady(ctx, tx, written, s.plan, trigger, fmt.Sprintf("task %s passed its last step", w.Task))
 	}
 	return nil
 }

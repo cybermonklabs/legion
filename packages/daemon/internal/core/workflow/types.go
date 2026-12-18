@@ -69,7 +69,7 @@ type State struct {
 	Generation  int64
 	Owner       string
 	Lingers     bool
-	MergerOwed  bool
+	MergerOwed  []string
 	Receipts    []MergerReceipt
 	Attests     bool
 	Evidence    []Attestation
@@ -444,6 +444,12 @@ const EffectReadMergeState EffectKind = "read_merge_state"
 // EffectTakeMerge has the runner take, at the move into merging, a merge GitHub already made of the
 // task's pull request as the issue's own: no merger starts, and the issue enters verifying.
 const EffectTakeMerge EffectKind = "take_merge"
+
+// EffectStartTask asks the runner to prepare Step's task, which waited for its needs, for its first
+// step (its branch, as the engine's start of a ready task gives it), before the entry of that step,
+// which the same step makes (the settle's startReady; R7, LEGION's rule of 2026-12-17 23:11Z, item
+// 2). Step names the task, place 1, and its first step's role and claim.
+const EffectStartTask EffectKind = "start_task"
 
 // PullRequestKey names a pull request by its repository and number, as workflow.PullRequestKey does
 // for the engine's Config.ReadMergeState.

@@ -481,7 +481,15 @@ func (e *Engine) startAtFirstStep(ctx context.Context, tx pgx.Tx, s TaskScope, r
 			return err
 		}
 	}
-	if !needsDone(s.plan, s.plan.MergingSet(), row) {
+	from, first := s.standsAt(), steps[0]
+	if from == phase.Merging {
+		if err := e.endRetroAtReturn(ctx, tx, issue, s.walk.Task); err != nil {
+			return err
+		}
+	}
+	// A task that needs a task waits at no act: the workflow core's settle, which ends this fact,
+	// starts it once each need lets it start (R7), naming the reason it keeps there.
+	if len(row.Needs) > 0 {
 		if _, err := e.waitAtNoAct(ctx, tx, &s, reason); err != nil {
 			return err
 		}
@@ -491,12 +499,6 @@ func (e *Engine) startAtFirstStep(ctx context.Context, tx pgx.Tx, s TaskScope, r
 	}
 	if err := e.startTaskCopy(ctx, tx, &s); err != nil {
 		return err
-	}
-	from, first := s.standsAt(), steps[0]
-	if from == phase.Merging {
-		if err := e.endRetroAtReturn(ctx, tx, issue, s.walk.Task); err != nil {
-			return err
-		}
 	}
 	pull, err := e.startPull(ctx, tx, s, taskPull{})
 	if err != nil {

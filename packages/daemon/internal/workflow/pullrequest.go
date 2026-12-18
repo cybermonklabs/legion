@@ -1702,9 +1702,9 @@ func otherMergesLeft(s TaskScope) bool {
 // to make (otherMergesLeft): the merge ends the merge step, passed, and the task is done at it,
 // the merge row's own place, as the move into verifying makes it done (transition); the issue is
 // written where its tasks put it (putScope), so it stands at the steps of the tasks that still run
-// and enters neither verifying nor done, whose close waits for the last merge; and each task that
-// waited for this merge, or for this task's done, starts (startReady, R7). It keeps the slot
-// binding and the merge forward of the issue, whose work goes on.
+// and enters neither verifying nor done, whose close waits for the last merge. Each task that
+// waited for this merge starts at the fact's settle, the workflow core's move (R7). It keeps the
+// slot binding and the merge forward of the issue, whose work goes on.
 func (e *Engine) endTaskAtMerge(ctx context.Context, tx pgx.Tx, s TaskScope, pr *record.PullRequest) error {
 	row, ok := s.walk.row(phase.Merging, TriggerPullRequestMerged, record.TaskPlace{}, Snapshot{Phase: phase.Merging})
 	if !ok {
@@ -1729,7 +1729,7 @@ func (e *Engine) endTaskAtMerge(ctx context.Context, tx pgx.Tx, s TaskScope, pr 
 	}
 	e.logOnCommit(ctx, "workflow: a task's merge before the last of its plan's merges ends the task and not the issue", "issue", issue.Key,
 		"task", s.walk.Task, "pullRequest", pr.Number, "phase", issue.Phase)
-	return e.startReady(ctx, tx, issue, stored, TriggerPullRequestMerged, fmt.Sprintf("task %s merged", s.walk.Task))
+	return nil
 }
 
 // moveDependentsOntoBase queues, for each task of stored that needs merged, a task that merges by

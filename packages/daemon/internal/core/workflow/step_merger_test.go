@@ -70,7 +70,7 @@ func mergedOnce() State {
 		s.Applied = []Applied{{Key: "merger"}}
 		s.Rows = append(s.Rows, Row{Task: "a", Place: 6, Role: Merger, Claim: cMerger, Commit: "m1", Summary: "merged", Completed: 200})
 		s.MovedAt = 200
-		s.MergerOwed = false
+		s.MergerOwed = nil
 		s.Receipts = []MergerReceipt{{Claim: cMerger, Commit: "m1", Generation: 3, Entry: 1}}
 		s.LastEffect = 1
 	})
@@ -115,13 +115,15 @@ func mergerSequences() []sequence {
 	// completion is owed again, and generation 3's receipt is the only one kept.
 	reverified := with(mergedOnce(), func(s *State) {
 		s.Generation = 4
-		s.MergerOwed = true
+		s.MergerOwed = []string{"a"}
 	})
 	const testerHolds = "the task this claim holds (LEG-7/tester/t-2) is the reviewing phase's, and LEG-7 is in testing"
 	noRunTester := testerReport(func(r *Report) {
 		r.Serving, r.Write, r.Record, r.Version, r.ClaimHolds = 0, WriteNone, "", 0, testerHolds
 	})
 	closed := with(mergedOnce(), func(s *State) { s.Tasks[0].State = TaskDone })
+	// backAtRetro is the task of mergedOnce standing at its retro again, past no merge.
+	backAtRetro := with(mergedOnce(), func(s *State) { s.Tasks[0].At, s.Tasks[0].State = 5, TaskRunning })
 	remerged := with(mergedOnce(), func(s *State) {
 		s.Generation = 4
 		s.Receipts = append(s.Receipts, MergerReceipt{Claim: cMerger, Commit: "m1", Generation: 4, Entry: 2})
@@ -146,7 +148,7 @@ func mergerSequences() []sequence {
 					s.Applied = []Applied{{Key: "merger-no-entry"}}
 					s.Rows = append(s.Rows, Row{Task: "a", Place: 6, Role: Merger, Claim: cMerger, Commit: "m1", Summary: "merged", Completed: 200})
 					s.MovedAt = 200
-					s.MergerOwed = false
+					s.MergerOwed = nil
 					s.Receipts = []MergerReceipt{{Claim: cMerger, Commit: "m1", Generation: 3, Entry: 2}}
 					s.LastEffect = 1
 				}), []Effect{judgeClose(1)}},
@@ -196,12 +198,20 @@ func mergerSequences() []sequence {
 			},
 		},
 		{
-			name:    "the merger's completion sent again after its task left verifying is refused for no run",
-			control: "the receipt answers whatever the task stands at (the verifying test removed)",
+			name:    "the merger's completion sent again once its merge ended its task, done, is already recorded",
+			control: "the receipt answers only a task in verifying, so a merge before the last refuses its merger's repeat (INFRA-3570's R22)",
 			start:   closed,
 			steps: []step{
-				{NewReport(300, mergerRepeat(3, "m1", holdsNoTask(3, Done))), refused(closed, 2),
-					[]Effect{refuse(2, 409, "HANDOFF_NO_RUN", noRunAnswer(holdsNoTask(3, Done), 3, Done))}},
+				{NewReport(300, mergerRepeat(3, "m1", holdsNoTask(3, Done))), closed, nil},
+			},
+		},
+		{
+			name:    "the merger's completion sent again after its task left its merge is refused for no run",
+			control: "the receipt answers whatever the task stands at (the merged test removed)",
+			start:   backAtRetro,
+			steps: []step{
+				{NewReport(300, mergerRepeat(3, "m1", holdsNoTask(3, Retro))), refused(backAtRetro, 2),
+					[]Effect{refuse(2, 409, "HANDOFF_NO_RUN", noRunAnswer(holdsNoTask(3, Retro), 3, Retro))}},
 			},
 		},
 		{

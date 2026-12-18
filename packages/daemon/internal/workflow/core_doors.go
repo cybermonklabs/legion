@@ -222,6 +222,16 @@ func (e *Engine) EnterStep(ctx context.Context, tx pgx.Tx, issue record.Issue, i
 	left, standing := standingStep(s)
 	at := runAt{issue: issue.Key, generation: issue.Generation, place: left.place}
 	named, wasNamed := runs.ends[at]
+	// A first start: the task waited for its needs at no act and the workflow core's settle started
+	// it (its startReady). It names the reason and the person's re-admission its row kept there, and
+	// the defects the generation carries for it, as the engine's start of a ready task named them.
+	var readmission *record.Readmission
+	if row, ok := s.plan.TaskOf(id); ok && row.State == record.TaskWaiting {
+		if reason, err = e.FirstStartReason(ctx, tx, issue, id, row.StartReason); err != nil {
+			return false, err
+		}
+		readmission = row.Readmission
+	}
 	from, _, err := e.arrive(ctx, tx, &s, coreTrigger(handoff, movedBack), to, place, nil, handoff, pr, reason)
 	if err != nil {
 		return false, err
@@ -242,7 +252,7 @@ func (e *Engine) EnterStep(ctx context.Context, tx pgx.Tx, issue record.Issue, i
 	move := moveStart{into: to, role: s.walk.endingRole(to), pull: pull, owedEffect: m.owedEffect, obligation: m.obligation,
 		obligationGeneration: m.obligationGeneration,
 		start: record.WaitedStart{StartReport: startReport(issue, handoff, priorReportsOf(s.walk)), StartReason: reason, StepWaitFrom: from, StartMovedBack: movedBack,
-			AgentWaitEffect: agentWaitEffectOf(owed)}}
+			Readmission: readmission, AgentWaitEffect: agentWaitEffectOf(owed)}}
 	return true, e.startMove(ctx, tx, s, pr, move)
 }
 
@@ -318,20 +328,16 @@ func (e *Engine) PutTaskStanding(ctx context.Context, tx pgx.Tx, issue record.Is
 	return err
 }
 
-// StartReady starts each task of issue's plan that waits and whose needs are done (startReady),
-// once the workflow core moved task past its last step, a step of role: the start the engine's own
-// move of a task past its last step makes after it (transition), on the trigger a completion of
-// role's would be (coreTrigger), naming task as what made the tasks ready. An issue the move put in
-// done starts nothing, since that move leaves the workflow instead.
-func (e *Engine) StartReady(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, role claim.Role) error {
-	if issue.Phase == phase.Done {
-		return nil
-	}
-	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
+// FirstStartReason is the reason the first start of task of issue names, a task that waited for its
+// needs at no act: kept, the reason its row kept there (waitAtNoAct), and the reported defects the
+// generation carries for the task from a return (carriedForTask, withCarried), as the engine's start
+// of a ready task named them before the workflow core started such a task (the settle's startReady).
+func (e *Engine) FirstStartReason(ctx context.Context, tx pgx.Tx, issue record.Issue, task, kept string) (string, error) {
+	open, err := e.store.OpenDefects(ctx, tx, issue.Key)
 	if err != nil {
-		return err
+		return "", err
 	}
-	return e.startReady(ctx, tx, issue, stored, coreTrigger(record.PhaseRow{Role: role}, false), fmt.Sprintf("task %s passed its last step", task))
+	return withCarried(kept, carriedForTask(open, issue, task)), nil
 }
 
 // NameStepEnd names how the run of the step at place of issue ended, which the fact's settle, or

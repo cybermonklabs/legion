@@ -3,6 +3,7 @@ package workflow
 import (
 	"cmp"
 	"fmt"
+	"slices"
 )
 
 // MergerReceipt is the receipt of a merger's completion taken in verifying while its issue owed it:
@@ -41,11 +42,19 @@ func (st *stepping) servesNoRun(t Task, r Report) (State, []Effect) {
 }
 
 // recoversByReceipt says whether r, a merger's report that serves no run, repeats the completion its
-// newest receipt says was taken in this generation while its task still waits in verifying.
+// newest receipt says was taken in this generation while its task still waits in verifying, or
+// stands done at its merge: a merge before the last ends its task, not the issue (LEGION's rule of
+// 2026-12-17 23:11Z, INFRA-3570's R22).
 func recoversByReceipt(s State, r Report) bool {
 	ti, found := taskIndex(s.Tasks, r.Task)
+	if !found {
+		return false
+	}
+	t := s.Tasks[ti]
+	merged := standing(t) == Verifying ||
+		standing(t) == Done && slices.ContainsFunc(t.Line, func(step LineStep) bool { return step.Phase == Merging })
 	g := newestReceipt(s.Receipts, r.Claim, r.Commit).Generation
-	return r.Serving == 0 && r.Role == Merger && found && standing(s.Tasks[ti]) == Verifying && g != 0 && g == s.Generation
+	return r.Serving == 0 && r.Role == Merger && merged && g != 0 && g == s.Generation
 }
 
 // newestReceipt is the receipt of claim's completion at commit of the highest generation, then the

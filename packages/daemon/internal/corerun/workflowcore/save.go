@@ -82,7 +82,9 @@ func (c Core) Save(ctx context.Context, tx pgx.Tx, subject string, was, next wor
 			return err
 		}
 	}
-	completed := was.MergerOwed && !next.MergerOwed
+	// The issue's mark says a merger's completion is still owed (record.Issue.MergerCompletionOwed):
+	// it clears once no task's is.
+	completed := len(was.MergerOwed) > 0 && len(next.MergerOwed) == 0
 	if completed {
 		issue.MergerCompletionOwed = false
 	}
@@ -195,8 +197,13 @@ func (c Core) saveTasks(ctx context.Context, tx pgx.Tx, issue record.Issue, line
 			}
 		}
 		// A task waiting for its needs (record.TaskWaiting) reads as running; the step that starts it
-		// at its place, waiting for its join or not, writes it running there first.
+		// at its place, waiting for its join or not, writes it running there first. A first start
+		// (the core settle's startReady) keeps for the apply's carriers what the task kept at no act,
+		// which the move clears.
 		starts := l.task.State == record.TaskWaiting && task.State == workflow.TaskRunning && (task.Wait != before.Wait || task.At != before.At)
+		if starts && before.At == 0 {
+			noteFirstStart(ctx, issue.Key, task.ID, firstStart{reason: l.task.StartReason, readmission: l.task.Readmission})
+		}
 		waitEnded := false
 		if task.At != before.At || task.State != before.State || starts {
 			var err error
@@ -226,17 +233,6 @@ func (c Core) saveTasks(ctx context.Context, tx pgx.Tx, issue record.Issue, line
 				awaiting = true
 			case standing == "" && !deferredMove(ctx, task.ID):
 				standing = task.ID
-			}
-			// A move past the task's last step starts, at the apply's settle, each task of the plan
-			// that move made ready, as the engine's move past a task's last step starts them after it.
-			if passedSteps(task.State) && !passedSteps(before.State) {
-				role := ""
-				if before.At >= 1 && before.At <= int64(len(before.Line)) {
-					role = before.Line[before.At-1].Role
-				}
-				if err := queueReady(ctx, issue.Key, task.ID, claim.Role(role)); err != nil {
-					return "", err
-				}
 			}
 		}
 		if err := c.saveRetroHeld(ctx, tx, issue, l, before, task); err != nil {

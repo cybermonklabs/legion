@@ -207,6 +207,56 @@ func onMainByOwnPullRequest(t Task) bool {
 	return t.PullState == PullRequestMerged
 }
 
+// attestsInput says whether a step of w attests the task of id id (attestedInputs).
+func attestsInput(s State, w Task, id string) bool {
+	for p := int64(1); p <= int64(len(w.Line)); p++ {
+		if slices.Contains(attestedInputs(s, w, p), id) {
+			return true
+		}
+	}
+	return false
+}
+
+// lastStepPassed says whether n, a task that merges by itself, passed its last step: its steps passed
+// (passed, verifying or done); it stands past its steps, at its retro or its merge; or it waits at its
+// merge's gate (gatedPassed, LEGION's decisions of 2026-12-18 02:08Z and 03:12Z).
+func lastStepPassed(n Task) bool {
+	_, ok := stepAt(n, n.At)
+	return stepsPassed(n) || ok && !isStepPlace(n, n.At) || gatedPassed(n)
+}
+
+// needReady says whether the need n lets w start (R7; LEGION's rule of 2026-12-17 23:11Z, item 2:
+// "Legion starts a task when each task that it needs passed its last step. Where a task that it needs
+// merges by itself, a task that attests that task starts then too, and any other task starts when
+// that merge is on main"). A need that merges by itself and that w does not attest is ready once its
+// work is on main; one that w attests, once it passed its last step (lastStepPassed); any other need
+// once it is done, or passed on a plan that attests.
+func needReady(s State, w, n Task) bool {
+	switch {
+	case merges(n) && !attestsInput(s, w, n.ID):
+		return onMainByOwnPullRequest(n)
+	case merges(n):
+		return lastStepPassed(n)
+	}
+	return isDone(n) || s.Attests && n.State == TaskPassed
+}
+
+// startsReady says whether t waits for its needs and may start: it stands before its first step,
+// running and waiting for nothing, with a line and at least one need, and each need is a task of the
+// plan that lets it start (needReady). A task with no need starts at the plan's gate, which the
+// engine opens.
+func startsReady(s State, t Task) bool {
+	if t.At != 0 || t.State != TaskRunning || t.Wait != "" || len(t.Line) == 0 || len(t.Needs) == 0 {
+		return false
+	}
+	for _, id := range t.Needs {
+		if n, ok := taskOf(s.Tasks, id); !ok || !needReady(s, t, n) {
+			return false
+		}
+	}
+	return true
+}
+
 // revocable says whether a failure sends input t back to its last implementation step: it passed
 // its steps as an input (inputPassed), a task at its merge's gate among them, and its work is not on
 // main by its own pull request.
@@ -918,9 +968,11 @@ func tasksWaitingOn(tasks []Task, task string) []string {
 
 // settleAttestations settles an attesting plan once a report, or a fact of the engine (the settle,
 // EventSettle), wrote the issue's record: tasks whose attestation is complete are done
-// (finishAttested); a task that only attests and whose join is no longer current reads its inputs
-// again (rejoinAttester); and a task that waits for attestation at a step whose work stands passes
-// it.
+// (finishAttested); a task that only attests, past its first step, and whose join is no longer
+// current reads its inputs again (rejoinAttester); and a task that waits for attestation at a step
+// whose work stands passes it. A task before its first step (place 0) waits for its needs: its first
+// start is the settle's start pass (startReady), a start and not a return (LEGION's decision with
+// CHECK, 2026-12-18 15:28Z; the copy's Faults/FirstStartRejoin).
 //
 // Obligations (C5): it opens, closes and withdraws only what the moves it makes do. A task sent back
 // (rejoinAttester) has each task still owed for it withdrawn as entry superseded. A task moved on
@@ -937,7 +989,7 @@ func (st *stepping) settleAttestations() {
 		ti, _ := taskIndex(st.s.Tasks, t.ID)
 		_, ready := joinInputs(settled.Tasks, t)
 		if !implements(t) && ready && (t.State == TaskPassed || t.State == TaskRunning && t.Wait == "" && !t.JoinBlocked) &&
-			!joinedCurrent(settled.Tasks, t) {
+			!joinedCurrent(settled.Tasks, t) && t.At != 0 {
 			st.rejoinAttester(ti)
 			continue
 		}

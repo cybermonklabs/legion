@@ -95,61 +95,6 @@ func TestAMergeBeforeTheLastEndsItsTaskAndNotTheIssue(t *testing.T) {
 	}
 }
 
-// A task that needs a task that merges by itself starts once that merge is on main (R7, CHECK's
-// statement (2), Attest.lean's needReady on infra-6532/several-merges): b, which needs a, waits
-// while a, which says it merges, has only passed its steps, and starts once a is done at its merge.
-// A task that attests that input starts once the input's last step passed (lastStepPassed): its
-// steps passed, or it stands past them at its retro or its merge, or it waits for attestation at its
-// last step's place, where a task that merges waits at its merge's gate. t runs `tester` alone and
-// needs a, so it attests a. A need that merges by nothing of its own lets a task start once it
-// passed its steps, as before.
-//
-// Its control: needsDone of the release before, under which b starts once a passed its steps and t
-// never starts while a waits at its gate or stands at its retro or merge.
-func TestATaskThatNeedsAnInputThatMergesByItselfStartsOnceThatMergeIsOnMain(t *testing.T) {
-	t.Parallel()
-	implementer := []record.PlanStep{{Role: "implementer", Type: "implementation", Position: 1}}
-	tester := []record.PlanStep{{Role: "tester", Type: "testing", Position: 1}}
-	planOf := func(a record.PlanTask) *record.StoredPlan {
-		a.Task = "a"
-		return &record.StoredPlan{TaskAttestations: true, Tasks: []record.PlanTask{
-			a,
-			{Task: "b", Needs: []string{"a"}, State: record.TaskWaiting},
-			{Task: "t", Needs: []string{"a"}, State: record.TaskWaiting},
-		}, Steps: map[string][]record.PlanStep{"a": implementer, "b": implementer, "t": tester}}
-	}
-	running := func(place record.TaskPlace, wait record.StepWait) record.PlanTask {
-		return record.PlanTask{Merges: true, State: record.TaskRunning, Place: place, StepWait: wait}
-	}
-	lastStep := record.TaskPlace{Kind: record.PlaceStep, Position: 1}
-	for _, tc := range []struct {
-		name            string
-		a               record.PlanTask
-		bStarts, tStart bool
-	}{
-		{name: "a merges by itself and passed its steps", a: record.PlanTask{Merges: true, State: record.TaskPassed}, bStarts: false, tStart: true},
-		{name: "a merges by itself and waits at its merge's gate", a: running(lastStep, record.StepWaitAttestation), bStarts: false, tStart: true},
-		{name: "a merges by itself and stands at its retro", a: running(record.TaskPlace{Kind: record.PlaceRetro}, record.StepWaitNone), bStarts: false, tStart: true},
-		{name: "a merges by itself and stands at its merge", a: running(record.TaskPlace{Kind: record.PlaceMerge}, record.StepWaitNone), bStarts: false, tStart: true},
-		{name: "a merges by itself and is done at its merge", a: record.PlanTask{Merges: true, State: record.TaskDone}, bStarts: true, tStart: true},
-		{name: "a merges by nothing of its own and passed its steps", a: record.PlanTask{State: record.TaskPassed}, bStarts: true, tStart: true},
-		{name: "a merges by itself and still runs its last step", a: running(lastStep, record.StepWaitNone)},
-		{name: "a merges by itself and waits for attestation at no step", a: running(record.TaskPlace{}, record.StepWaitAttestation)},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			stored := planOf(tc.a)
-			b, _ := stored.TaskOf("b")
-			tt, _ := stored.TaskOf("t")
-			if got := needsDone(stored, stored.MergingSet(), b); got != tc.bStarts {
-				t.Errorf("needsDone(b) = %t, want %t", got, tc.bStarts)
-			}
-			if got := needsDone(stored, stored.MergingSet(), tt); got != tc.tStart {
-				t.Errorf("needsDone(t), which attests a, = %t, want %t", got, tc.tStart)
-			}
-		})
-	}
-}
-
 // Each merge of a plan's tasks that merge by themselves has a production check of its own (R22):
 // a and b each stand at their merge, a's own pull request #42 and b's #45. a's merge ends a and
 // leaves the issue running, so it opens no check while b still works; b's merge, the last, moves the

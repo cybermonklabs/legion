@@ -213,8 +213,8 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 		st.keepAttestations(ti, r, kept)
 	}
 	if !current {
-		if r.Role == Merger && stands == Verifying && s.MergerOwed {
-			st.s.MergerOwed = false
+		if r.Role == Merger && (stands == Verifying || stands == Done) && slices.Contains(s.MergerOwed, t.ID) {
+			st.s.MergerOwed = without(s.MergerOwed, t.ID)
 			st.mergerCompleted(r, entry)
 		}
 		if row.Record != "" {
@@ -497,12 +497,18 @@ func takesMergeAtMove(s State) bool {
 }
 
 // takeMerge takes, at t's move into its merge, the merge GitHub already made: no merger is owed, t
-// stands in verifying at its merge, the merger's completion is owed only where a run of the merger
-// given its task stands there (the engine's mergedEntry), and the runner takes the merge after the
-// owner is told of the step the move ended.
+// stands in verifying at its merge, the merger's completion is owed for t alone where a run of the
+// merger given its task stands there (the engine's mergedEntry), else t's is owed no more, and the
+// runner takes the merge after the owner is told of the step the move ended. Each merging task has
+// its own merge, so MergerOwed holds the id of each task whose merger's completion is owed (LEGION's
+// rule of 2026-12-17 23:11Z, INFRA-3570's R12 and R22).
 func (st *stepping) takeMerge(t Task, step LineStep, claim string, ended Notice) {
 	entry, ran := entryRun(st.s.Runs, t.ID, t.At, step.Role)
-	st.s.MergerOwed = ran && entry.Given
+	owed := without(st.s.MergerOwed, t.ID)
+	if ran && entry.Given {
+		owed = put(owed, t.ID, strings.Compare)
+	}
+	st.s.MergerOwed = owed
 	ti, _ := taskIndex(st.s.Tasks, t.ID)
 	t.State = TaskVerifying
 	st.s.Tasks = putTask(st.s.Tasks, ti, t)
@@ -720,7 +726,7 @@ func ranUnreported(row Row, entry Run, claim string) bool {
 
 func leftItsPhase(s State, t Task, row Row, entry Run, r Report) bool {
 	at := stoodAt(t)
-	if r.Role == Merger && at == Verifying && s.MergerOwed {
+	if r.Role == Merger && (at == Verifying || at == Done) && slices.Contains(s.MergerOwed, t.ID) {
 		return ranUnreported(row, entry, r.Claim)
 	}
 	if at == Admitted {
@@ -940,4 +946,13 @@ func put[T any](list []T, v T, compare func(T, T) int) []T {
 		return out
 	}
 	return slices.Insert(out, i, v)
+}
+
+// without is ids without id, nil where none is left; the slice the step was given stays as it was.
+func without(ids []string, id string) []string {
+	out := slices.DeleteFunc(slices.Clone(ids), func(x string) bool { return x == id })
+	if len(out) == 0 {
+		return nil
+	}
+	return out
 }

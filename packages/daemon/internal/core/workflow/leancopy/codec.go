@@ -97,7 +97,7 @@ func PutState(w *leancodec.Writer, s workflow.State) {
 	w.Int64(s.Generation)
 	w.String(s.Owner)
 	w.Bool(s.Lingers)
-	w.Bool(s.MergerOwed)
+	leancodec.List(w, s.MergerOwed, (*leancodec.Writer).String)
 	leancodec.List(w, s.Receipts, PutMergerReceipt)
 	w.Bool(s.Attests)
 	leancodec.List(w, s.Evidence, PutAttestation)
@@ -132,7 +132,7 @@ func PutState(w *leancodec.Writer, s workflow.State) {
 
 func GetState(r *leancodec.Reader) workflow.State {
 	return workflow.State{Issue: r.String(), Tree: r.String(), Generation: r.Int64(), Owner: r.String(),
-		Lingers: r.Bool(), MergerOwed: r.Bool(), Receipts: leancodec.ReadList(r, GetMergerReceipt),
+		Lingers: r.Bool(), MergerOwed: leancodec.ReadList(r, (*leancodec.Reader).String), Receipts: leancodec.ReadList(r, GetMergerReceipt),
 		Attests: r.Bool(), Evidence: leancodec.ReadList(r, GetAttestation), Told: leancodec.ReadList(r, GetTold),
 		PullRequest: GetPullRequest(r), Implementer: r.String(), MovedAt: core.Time(r.Int64()),
 		Tasks: leancodec.ReadList(r, GetTask), Runs: leancodec.ReadList(r, GetRun),
@@ -151,7 +151,7 @@ func GetState(r *leancodec.Reader) workflow.State {
 func MarkState(at int64, s workflow.State) workflow.State {
 	return workflow.State{Issue: leancodec.MarkString(at+1, s.Issue), Tree: leancodec.MarkString(at+2, s.Tree),
 		Generation: leancodec.MarkInt64(at+3, s.Generation), Owner: leancodec.MarkString(at+4, s.Owner),
-		Lingers: leancodec.MarkBool(at+5, s.Lingers), MergerOwed: leancodec.MarkBool(at+6, s.MergerOwed),
+		Lingers: leancodec.MarkBool(at+5, s.Lingers), MergerOwed: leancodec.MarkList(at+6, s.MergerOwed, leancodec.MarkString),
 		Receipts: leancodec.MarkList(at+7, s.Receipts, MarkMergerReceipt),
 		Attests:  leancodec.MarkBool(at+8, s.Attests), Evidence: leancodec.MarkList(at+9, s.Evidence, MarkAttestation),
 		Told: leancodec.MarkList(at+10, s.Told, MarkTold), PullRequest: MarkPullRequest(at+11, s.PullRequest),

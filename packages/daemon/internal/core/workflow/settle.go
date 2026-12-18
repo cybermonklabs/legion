@@ -28,9 +28,10 @@ type OpenRun struct {
 // settle is the settle pass over the issue's own state once a fact of the engine decided it
 // (EventSettle), in order: the attestation settle, the end of the issue's own runs that are over,
 // the release of its own retro held for its children, the join of its own tasks whose join wait a
-// re-admission carried, and the return of each task whose own head's read lacks an input
-// (returnLacking). The engine's settle of a fact (SettleFact) reads the other issues of the tree
-// too; what it decides of them stays the engine's.
+// re-admission carried, the return of each task whose own head's read lacks an input
+// (returnLacking), and the start of each task that waits for its needs and may start
+// (startReady). The engine's settle of a fact (SettleFact) reads the other issues of the tree too;
+// what it decides of them stays the engine's.
 func settle(s State, at core.Time) (State, []Effect) {
 	st := &stepping{s: s, at: at}
 	st.settleAttestations()
@@ -38,7 +39,43 @@ func settle(s State, at core.Time) (State, []Effect) {
 	st.releaseHeldRetro()
 	st.joinCarried()
 	st.returnLacking()
+	st.startReady()
 	return st.s, st.effects
+}
+
+// startReady is the settle's last pass: each task of the state the pass begins with that waits for
+// its needs and may start (startsReady) starts at its first place (startOne). Nothing starts while
+// the issue is out of the workflow or its tree lingers. The start is the core's move, not the
+// engine's (R7; LEGION's rule of 2026-12-17 23:11Z, item 2; plan p-several-merges, v98 of
+// 2026-12-18 01:54Z): a task with no need starts at the plan's gate, which the engine opens.
+//
+// Obligations (C5): each start's entry opens what any entry opens (the step obligation of the task
+// it owes, or the start obligation of a busy agent's held start, or none for a join it waits for);
+// it closes and withdraws none.
+func (st *stepping) startReady() {
+	if st.s.OutOfWorkflow || st.s.Lingers {
+		return
+	}
+	s0 := st.s
+	for _, t := range s0.Tasks {
+		st.startOne(s0, t)
+	}
+}
+
+// startOne starts t where it may start in s0, the state the pass began with (startsReady): the runner
+// is asked to prepare it (start_task, its first place's role and claim read in s0), and its task as
+// the step holds it moves into its first place, which it enters as a move's next place is entered.
+func (st *stepping) startOne(s0 State, t Task) {
+	ti, ok := taskIndex(st.s.Tasks, t.ID)
+	if !ok || !startsReady(s0, t) {
+		return
+	}
+	first, _ := stepAt(t, 1)
+	st.emit(Effect{Kind: EffectStartTask, Step: StepRecord{Task: t.ID, Place: 1, Role: first.Role, Claim: claimOf(s0, t, 1)}})
+	u := st.s.Tasks[ti]
+	u.At = 1
+	st.s.Tasks = putTask(st.s.Tasks, ti, u)
+	st.enter(u, false, Handoff{}, "", Notice{})
 }
 
 // returnsLacking says whether the settle's last pass returns task t of s: the plan attests and the

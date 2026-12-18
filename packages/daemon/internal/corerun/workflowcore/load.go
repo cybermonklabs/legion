@@ -79,7 +79,7 @@ func (c Core) Load(ctx context.Context, tx pgx.Tx, subject string, e workflow.Ev
 		return workflow.State{}, err
 	}
 	s := workflow.State{Issue: issue.Key, Tree: issue.Tree, Generation: int64(issue.Generation), Owner: string(owner),
-		Lingers: lingers, MergerOwed: issue.MergerCompletionOwed, Attests: stored != nil && stored.TaskAttestations,
+		Lingers: lingers, Attests: stored != nil && stored.TaskAttestations,
 		MovedAt: TimeOf(issue.MovedAt), Owed: owed, LastEffect: kept.Minted, PlanRoles: planRolesOf(stored),
 		OutOfWorkflow: !record.InWorkflow(*issue), OwnArchitect: string(own), ChildrenWait: childrenWaitOf(issue.ChildrenWait)}
 	if issue.ChildrenWaitedAt != nil {
@@ -111,6 +111,7 @@ func (c Core) Load(ctx context.Context, tx pgx.Tx, subject string, e workflow.Ev
 	if s.Runs, err = c.runs(ctx, tx, *issue, lines, s.Tasks, e.Report.Claim); err != nil {
 		return workflow.State{}, err
 	}
+	s.MergerOwed = mergerOwedOf(*issue, s, stored != nil)
 	if s.Entries, err = c.entries(ctx, tx, issue.Key); err != nil {
 		return workflow.State{}, err
 	}
@@ -225,6 +226,42 @@ func (c Core) task(ctx context.Context, tx pgx.Tx, issue record.Issue, l line) (
 		return workflow.Task{}, err
 	}
 	return t, nil
+}
+
+// mergerOwedOf is the id of each task of s whose merger's completion is owed, in id order, as the
+// record holds it: a task whose line merges, past its merge (done, or verifying at the last merge),
+// on a run of the merger given its task there whose row is not completed — the rule by which the
+// engine wrote the issue's mark (Engine's mergedEntry, record.Issue.MergerCompletionOwed). Each task
+// that merges by itself has its own merge (INFRA-3570's R12 and R22), so each has its own. The task
+// of a run with no plan rows, which holds no plan row, reads the issue's mark.
+func mergerOwedOf(issue record.Issue, s workflow.State, planned bool) []string {
+	var owed []string
+	for _, t := range s.Tasks {
+		if !planned {
+			if issue.MergerCompletionOwed {
+				owed = append(owed, t.ID)
+			}
+			continue
+		}
+		if (t.State != workflow.TaskDone && t.State != workflow.TaskVerifying) || t.At < 1 || t.At > int64(len(t.Line)) ||
+			t.Line[t.At-1].Phase != workflow.Merging {
+			continue
+		}
+		var latest workflow.Run
+		for _, run := range s.Runs {
+			if run.Task == t.ID && run.Place == t.At && run.Role == workflow.Merger && run.Entry >= latest.Entry {
+				latest = run
+			}
+		}
+		completed := slices.ContainsFunc(s.Rows, func(row workflow.Row) bool {
+			return row.Task == t.ID && row.Place == t.At && row.Role == workflow.Merger && row.Completed != 0
+		})
+		if latest.Given && !completed {
+			owed = append(owed, t.ID)
+		}
+	}
+	slices.Sort(owed)
+	return owed
 }
 
 // retroHeldCodes are the holds of a retro (the engine's acceptance holds), whose telling the

@@ -93,7 +93,7 @@ func TestFailedAttestedInputReturnsOnceToItsLastImplementationAndRejoins(t *test
 	tasks := tasksOf(t, pool, engine, root.Key)
 	assertTask(t, tasks, "a", record.TaskRunning, stepPlace(2))
 	assertTask(t, tasks, "b", record.TaskPassed, stepPlace(1))
-	if tasks["c"].StepWait != record.StepWaitAttestation || tasks["a"].Counts.Pass != 1 || tasks["a"].PassedHead != "head-a" {
+	if tasks["c"].StepWait != record.StepWaitReturned || tasks["a"].Counts.Pass != 1 || tasks["a"].PassedHead != "head-a" {
 		t.Fatalf("the return lost the pass or wait: %+v", tasks)
 	}
 	returned := startsOfTask(t, pool, root.Key, claim.RoleImplementer, "a")
@@ -520,7 +520,7 @@ func TestReviewRejectionAndCompletionKeepTheReportInEitherOrder(t *testing.T) {
 				mustTake(t, "the report before the event", f.complete("c", claim.RoleReviewer, "rev-c", "", "review-report", "a"))
 			}
 			mustTake(t, "the rejection event", apply("rejection", rejection))
-			if tasks := tasksOf(t, f.pool, f.engine, f.issue.Key); tasks["a"].Counts.Pass != 1 || tasks["c"].StepWait != record.StepWaitAttestation {
+			if tasks := tasksOf(t, f.pool, f.engine, f.issue.Key); tasks["a"].Counts.Pass != 1 || tasks["c"].StepWait != record.StepWaitReturned {
 				t.Fatalf("the rejection did not return A once and preserve C's wait: %+v", tasks)
 			}
 			start := startsOfTask(t, f.pool, f.issue.Key, claim.RoleImplementer, "a")[0]

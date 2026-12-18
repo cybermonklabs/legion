@@ -11,57 +11,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// needsDone says whether each need of task lets it start (R7, CHECK's statement (2), Attest.lean's
-// needReady), on stored, whose tasks that merge by themselves are merging
-// (record.StoredPlan.MergingSet, which the caller reads once): a need that merges by itself and
-// that task does not attest once that merge is on main, the need done at it; one that task attests
-// once its last step passed (lastStepPassed); any other need once it finished its own steps. Runs
-// admitted before attestation retain the earlier rule, which requires final done.
-func needsDone(stored *record.StoredPlan, merging map[string]bool, task record.PlanTask) bool {
-	for _, need := range task.Needs {
-		row, ok := stored.TaskOf(need)
-		switch {
-		case !ok:
-			return false
-		case row.State == record.TaskDone:
-		case !stored.TaskAttestations:
-			return false
-		case merging[need]:
-			if !attestsNeed(stored, task.Task, need) || !lastStepPassed(stored, row) {
-				return false
-			}
-		case row.State != record.TaskPassed:
-			return false
-		}
-	}
-	return true
-}
-
-// lastStepPassed says whether row, a task of stored that merges by itself, passed its last step
-// (Attest.lean's lastStepPassed): its steps passed; or it stands past them, at its retro or its
-// merge; or it waits for attestation at its last step's place, where a task that merges waits at
-// its merge's gate once that step passed, the workflow core setting that wait only on the step's
-// pass (mergeAttested).
-func lastStepPassed(stored *record.StoredPlan, row record.PlanTask) bool {
-	switch {
-	case row.State == record.TaskPassed:
-		return true
-	case !row.State.RunningOrHeld():
-		return false
-	case row.Place.Kind == record.PlaceRetro || row.Place.Kind == record.PlaceMerge:
-		return true
-	}
-	return row.StepWait == record.StepWaitAttestation && row.Place.Kind == record.PlaceStep &&
-		row.Place.Position == len(stored.Steps[row.Task])
-}
-
-// attestsNeed says whether a step of task, a task of stored, attests need, a task it needs (R24): a
-// step that attests (record.AttestingStep) of a task with no step of the type implementation, and a
-// need that has one.
-func attestsNeed(stored *record.StoredPlan, task, need string) bool {
-	return !stored.Implements(task) && stored.Implements(need) && slices.ContainsFunc(stored.Steps[task], record.AttestingStep)
-}
-
 // tasksWaitingOn is each task of stored, the plan of a run, that needs task, directly or through
 // other tasks, and is neither done nor left, in task id order: the tasks a stop of task holds,
 // while each other task goes on (taskStopped). None for no plan.
@@ -87,16 +36,16 @@ func tasksWaitingOn(stored *record.StoredPlan, task string) []string {
 	return waiting
 }
 
-// startReady is the one place a task of a plan starts at its first step, whatever the plan's count
-// of tasks, in the caller's transaction, on stored, the plan of issue's run as the caller read it
-// (nil for none, which starts nothing). It starts each task that waits and each of whose needs is
-// done, in task id order. It runs at the gate's opening (gateOpened, trigger TriggerGateOpened), at
-// each move of a task to done (transition, on that move's trigger, and StartReady, after the
-// workflow core's move of a task past its last step), and after each version of the
-// plan taken once the work started (afterVersion, on none). cause is what made the tasks ready, as
-// a start that open children hold names it (childrenHold.Cause): the task that passed its last
-// step, or the version. No setting bounds how many tasks run at one time: the plan bounds it with
-// each task's needs, so tasks that need nothing of each other start in one transaction.
+// startReady starts each task of a plan that waits and needs no task, at its first step, in task id
+// order, in the caller's transaction, on stored, the plan of issue's run as the caller read it (nil
+// for none, which starts nothing): the plan's gate. It runs at the gate's opening (gateOpened,
+// trigger TriggerGateOpened) and after each version of the plan taken once the work started
+// (afterVersion, on none), which may add a task that needs none. A task that needs a task the
+// engine does not start: the workflow core's settle starts it once each need lets it start, as its
+// own move (the settle's startReady, with start_task; R7, LEGION's rule of 2026-12-17 23:11Z, item
+// 2), and every fact of the engine ends in that settle (SettleFact). cause is what made the tasks
+// ready, as a start that open children hold names it (childrenHold.Cause). No setting bounds how
+// many tasks run at one time.
 //
 // Each start gives its task its branch first (startTaskCopy), and then does what the move out of
 // admitted does (transition): the task arrives at its first step, running (arrive: the Dispatch
@@ -138,9 +87,8 @@ func (e *Engine) startReady(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 		return nil
 	}
 	var ready []string
-	merging := stored.MergingSet()
 	for _, row := range stored.Tasks {
-		if row.State == record.TaskWaiting && needsDone(stored, merging, row) {
+		if row.State == record.TaskWaiting && len(row.Needs) == 0 {
 			ready = append(ready, row.Task)
 		}
 	}
