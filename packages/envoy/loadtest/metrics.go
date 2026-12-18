@@ -375,7 +375,7 @@ func summarizeMetrics(ss []sample, answered int) metricsSummary {
 
 // --- the judge's per-process sampler (Part D of dispatch://INFRA-7159's plan) --------------------
 //
-// The judge reads the four series envoy_dispatch_* (not the load test's own dispatch_*) from each
+// The judge reads the five series envoy_dispatch_* (not the load test's own dispatch_*) from each
 // Dispatch process's API port over the measured window. cluster.sh adds a headless Service whose
 // addresses are the processes; the sampler resolves it on each scrape and scrapes every address,
 // each process identified by its address and its first scrape. A counter that goes down is a new
@@ -402,7 +402,7 @@ type processScrape struct {
 	Series map[string]float64
 }
 
-// finalMetrics is a process's final metrics log, read from its pod's log once it ended: the four
+// finalMetrics is a process's final metrics log, read from its pod's log once it ended: the five
 // series its shutdown wrote (DISPATCH_FINAL_METRICS_LOG=1) and whether the end line said complete.
 // A process that ended but whose log carries no complete end line (a kill) has none, which marks
 // the measures it feeds unmeasured.
@@ -636,7 +636,7 @@ func (h seriesHist) interpolatedPercentile(p float64) (float64, bool) {
 	return lowerBound, true
 }
 
-// scrapeEnvoyMetrics keeps the judge's four envoy_dispatch_* series (a process the scrape did not
+// scrapeEnvoyMetrics keeps the judge's five envoy_dispatch_* series (a process the scrape did not
 // reach holds none).
 func scrapeEnvoyMetrics(base string) (map[string]float64, error) {
 	return scrapeMetricsPrefix(base, envoyMetricsPrefix)
@@ -652,7 +652,7 @@ const (
 	finalMetricsEndMessage = "dispatch: final metrics end"
 )
 
-// readFinalMetricsLog reads a process's final metrics log from r: its four series from the
+// readFinalMetricsLog reads a process's final metrics log from r: its five series from the
 // exposition lines each finalMetricsLinePrefix line carries, whether the end line was read with
 // its count of lines matching and complete=true (a process whose end is whole), and the last
 // unstamped total. A log with no end line (a kill) gives complete=false. It parses slog's text

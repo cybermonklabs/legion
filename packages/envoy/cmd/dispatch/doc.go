@@ -310,7 +310,7 @@
 // with no label, are the process's cache of parsed question blocks: the document versions it holds
 // and an estimate of their bytes (refs.QuestionBlocksCache.Stats, read at each scrape).
 //
-// It also serves the four series of the load test and production's reads of the server
+// It also serves the five series of the load test and production's reads of the server
 // (README.md, "The load test's series").
 //
 // The process serves metrics before the dashboard router. Anyone who can reach the HTTP port can

@@ -73,7 +73,7 @@ commands:
                    (loadtest-file <run> <name> begin/<i>/<n>/end); runs in the Job
   job-files-fetch  read a Job pod's framed file lines back from Cloud Logging and reassemble each file,
                    refusing a file with a missing chunk, a wrong byte count or a wrong sha256; runs in the issue pod
-  judge            read a run's four series from each Dispatch process, the scratch copy's CPU and the
+  judge            read a run's five series from each Dispatch process, the scratch copy's CPU and the
                    probe report, and write report.json and REPORT.md; exit 0 pass, 1 fail, 2 unmeasured
                    (-job reads the Job's files from its log and the scratch copy's CPU, the run's second step)
   effects          judge a run's six effects from the step's effects.json (no lost or doubled write,

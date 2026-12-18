@@ -169,6 +169,8 @@ type recorder struct {
 	streaming bool
 	lastWrite time.Time
 	observed  bool
+	// priorities holds the form the handler chose, if it chose one (NotePrioritiesForm).
+	priorities prioritiesLabels
 	// logger is where the request's line and its closed-by-client line go (HandlerOn), through
 	// log: nil is the default logger as it is when the line is written.
 	logger *slog.Logger
@@ -392,7 +394,7 @@ func (rec *recorder) observeNow() {
 		return
 	}
 	rec.observed = true
-	rec.observer.observe(rec.method, rec.route, cmp.Or(rec.status, http.StatusOK), rec.clock.Now().Sub(rec.start))
+	rec.observer.observe(rec.method, rec.route, cmp.Or(rec.status, http.StatusOK), rec.clock.Now().Sub(rec.start), rec.priorities)
 }
 
 // Unwrap gives http.ResponseController the server's own writer, so a handler that moves its
@@ -675,6 +677,15 @@ func NoteCut(ctx context.Context, source CutSource) {
 	rec.mu.Unlock()
 }
 
+// NotePrioritiesForm records the form the handler chose before running the read, so a failed
+// read is timed under the form it tried. Call it on the handler's goroutine before any write.
+func NotePrioritiesForm(ctx context.Context, api prioritiesAPI, form PrioritiesForm) {
+	rec, _ := ctx.Value(callerKey{}).(*recorder)
+	if rec != nil {
+		rec.priorities = prioritiesLabels{api, form}
+	}
+}
+
 // NoteInboxDismissed records how many Inbox threads its request dismissed, as inbox_dismissed; 0
 // is written, and a later call replaces the earlier. The line names it only on a signed-in
 // person's successful request.
@@ -891,7 +902,7 @@ func (rec *recorder) write(r *http.Request, address string, elapsed time.Duratio
 		if aborted {
 			observed = http.StatusInternalServerError
 		}
-		rec.observer.observe(rec.method, rec.route, observed, end.Sub(rec.start))
+		rec.observer.observe(rec.method, rec.route, observed, end.Sub(rec.start), rec.priorities)
 	}
 	// The four timings come right after bytes and before every field a line may leave out, on
 	// every line: a production look reads user_agent, status, elapsed_ms and bytes as one run of

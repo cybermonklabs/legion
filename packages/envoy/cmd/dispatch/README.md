@@ -7860,7 +7860,7 @@ Random vectors spread the HNSW graph unlike production's embeddings, so that is 
 
 ## The load test's series
 
-Four series of `/metrics` serve the load test's judge (`packages/envoy/loadtest`) and production's reads of the server, under these names.
+Five series of `/metrics` serve the load test's judge (`packages/envoy/loadtest`) and production's reads of the server, under these names.
 Each latency histogram has one list of bounds, `metrics.LimitBuckets`: 0.005 to 60 s, every response-time limit among them.
 A series exists only once what it counts has happened.
 
@@ -7872,6 +7872,12 @@ A series exists only once what it counts has happened.
   `route` is the pattern the request line names, `unmatched` and `refused` included.
   `method` is one the router mounts (`HEAD` beside `GET`) or `other`.
   `code` is the status class (`1xx` to `5xx`), a client's close (the line's `499`) being `4xx` and a panic `5xx`.
+
+- `envoy_dispatch_priorities_request_duration_seconds{api,form,code}` is the same observation as the request series', for a priorities read whose handler noted its form (`accesslog.NotePrioritiesForm`) before it read, a read that failed included: the same time, at the same moment, from `accesslog.Observer`.
+  `api` is `v1` or `v2`.
+  `form` is `summary` for v1 with `summary=true` and for v2 with `limit=0` and no `fault_issues` in `include`, and `full` otherwise.
+  `code` is the request series' status class.
+  A request whose handler noted no form adds nothing to it.
 
 - `envoy_dispatch_db_pool_acquire_seconds{pool}` is every wait for a connection of each of the store's pools, a failed one included, on any context (`store.Pool.ObserveAcquires`).
   `pool` is `shared`, or the name a separate pool is opened with: `document rooms`, `document room appends`, `health probe`, `listener`, `loop leases`, `events outbox`, `document compaction`, `display tree fill` or `event horizon`.
@@ -7899,9 +7905,9 @@ Each is set only with `DISPATCH_TEST_HOOKS=1` and refused for a route the API ta
 - `DISPATCH_TEST_PLANT_ITEM=<METHOD> <pattern>=<issue key>`: each 2xx JSON answer of that route holds the issue's `GET /api/v1/issues/{key}` answer as the server's own viewer reads it, whoever asked.
   The item is a member `planted` of an object answer, or one element more of an array answer.
 
-With `DISPATCH_FINAL_METRICS_LOG=1`, which the load test's copy sets and production does not, the shutdown ends with the four series in the log.
+With `DISPATCH_FINAL_METRICS_LOG=1`, which the load test's copy sets and production does not, the shutdown ends with the five series in the log.
 Once every request is answered, every live socket's handler has returned, the intakes have stopped and the outbox has stopped or reached its budget, it waits up to 2 s for the stamps its waiting deliveries need.
-It observes each delivery still waiting in `+Inf`, and writes one `dispatch: final metrics <line>` per line of the four series' text.
+It observes each delivery still waiting in `+Inf`, and writes one `dispatch: final metrics <line>` per line of the five series' text.
 Then it writes `dispatch: final metrics end` with `lines` and `complete`, which is `false` when the database stopped answering or the outbox missed its stop budget.
 
 ## Dispatch topics

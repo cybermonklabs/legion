@@ -36,7 +36,7 @@ var (
 var mixTestFixtures = []string{
 	"key-hole", "issue-read", "question-map", "events-304", "answers-poll", "ws-live", "ws-doc",
 	"status-5xx", "status-499", "write-post", "search", "unmatched", "priorities-summary",
-	"priorities-full", "issue-create", "host-service", "host-tailnet",
+	"priorities-full", "issue-create", "host-service", "host-tailnet", "priorities-commit",
 }
 
 // fakeLogging is Cloud Logging's entries:list over the entries it holds: it reads the filter's
@@ -282,6 +282,7 @@ func TestMixFetchParsesEveryLineShape(t *testing.T) {
 		"issue-create":       {"POST", "/api/v1/issues", "/api/v1/issues", "session", service, 201, 6912, 812, cli, "21.41.1", "shared-token", ""},
 		"host-service":       {"GET", "/api/v1/issues/{key}", "/api/v1/issues/FIXT-1", "shared-token", service, 200, 927, 21974, cli, "21.41.1", "", ""},
 		"host-tailnet":       {"GET", "/api/v1/issues/{key}", "/api/v1/issues/FIXT-1", "token", tailnet, 200, 64, 7530, cli, "21.39.0", "", ""},
+		"priorities-commit":  {"GET", "/api/v1/priorities", "/api/v1/priorities", "user", tailnet, 200, 419, 20751, "Chrome", "158", "", ""},
 	}
 	if len(wants) != len(mixTestFixtures) {
 		t.Fatalf("the test reads %d fixtures and expects %d", len(mixTestFixtures), len(wants))
@@ -321,9 +322,9 @@ func TestMixFetchParsesEveryLineShape(t *testing.T) {
 	if sum, _ := mixCanonicalSHA256(doc); sum != doc.Source.SHA256 {
 		t.Errorf("the document's sha256 is %s, its canonical JSON's %s", doc.Source.SHA256, sum)
 	}
-	// 17 lines, each in a sampled window, at the sample's weight of 15.
-	if doc.Source.Sample.Weight != 15 || doc.Totals.RequestLines != 17*15 {
-		t.Errorf("weight %g, request lines %g; want 15 and 255", doc.Source.Sample.Weight, doc.Totals.RequestLines)
+	// 18 lines, each in a sampled window, at the sample's weight of 15.
+	if doc.Source.Sample.Weight != 15 || doc.Totals.RequestLines != 18*15 {
+		t.Errorf("weight %g, request lines %g; want 15 and 270", doc.Source.Sample.Weight, doc.Totals.RequestLines)
 	}
 	if doc.Totals.LogEntries != 24*mixTestLogEntries || doc.Totals.LogEntriesMetric != "logging.googleapis.com/log_entry_count" {
 		t.Errorf("log entries %d of %q; want %d", doc.Totals.LogEntries, doc.Totals.LogEntriesMetric, 24*mixTestLogEntries)
@@ -358,7 +359,7 @@ func TestMixFetchParsesEveryLineShape(t *testing.T) {
 		{"POST", "/api/v1/issues/{key}/comments", familyComments, 1, mixBasisExact, map[string]float64{"2xx": 1}, 0},
 		{"GET", "/api/v1/search", familySearch, 1, mixBasisExact, map[string]float64{"2xx": 1}, 0},
 		{"GET", "unmatched", familyNone, 15, mixBasisSample, map[string]float64{"4xx": 15}, 0},
-		{"GET", "/api/v1/priorities", familyOther, 2, mixBasisExact, map[string]float64{"2xx": 2}, 0},
+		{"GET", "/api/v1/priorities", familyOther, 3, mixBasisExact, map[string]float64{"2xx": 3}, 0},
 		{"POST", "/api/v1/issues", familyOther, 1, mixBasisExact, map[string]float64{"2xx": 1}, 0},
 	} {
 		r := run.route(t, w.method, w.route)

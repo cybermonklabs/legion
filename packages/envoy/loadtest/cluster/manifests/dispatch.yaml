@@ -180,7 +180,7 @@ spec:
               value: "6060"
             - name: DISPATCH_METRICS_ADDR
               value: 0.0.0.0:6062
-            # The copy's Dispatch writes its four series to its log on a clean shutdown, which the
+            # The copy's Dispatch writes its five series to its log on a clean shutdown, which the
             # replay-mix sampler follows and the judge reads; production sets this nowhere
             # (cmd/dispatch/settings.go). cluster.sh runs it only on the copy.
             - name: DISPATCH_FINAL_METRICS_LOG

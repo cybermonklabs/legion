@@ -112,7 +112,7 @@ same step before and after its change, and compares the two rows.
 | `routes-spec-loop-2026-11-03.txt` | The spec loop's route mix: the seven routes of its driver's reads (Route mix, below) |
 | `routes-spec-loop-sensitivity-2026-11-07.txt` | That mix with its two meaning searches served by the proposal's own comment listing, for INFRA-988's report (The sensitivity mix, below) |
 | `routes-polls.txt` | The polls run's route mix: the question map and the answers poll at ten times production's mean rates (The polls run, below) |
-| `testdata/request-lines-production.txt`, `testdata/request-lines-stack.txt` | Dispatch's request lines as production's log and a stack's `dispatch.log` wrote them, each with the command that captured it on its first lines, which `server_latency_test.go` reads |
+| `testdata/request-lines-production.txt`, `testdata/request-lines-stack.txt` | Dispatch's request lines as production's log and a stack's `dispatch.log` wrote them, each with the command that captured it on its first lines, and production's with one line written as a build stamped with its commit writes it (`commit`), which `server_latency_test.go` reads |
 | `testdata/summary-polls.json` | The `requests.routes` and `set_aside` of the polls capture step's `summary.json`, with the command that captured it, which `server_latency_test.go` reads |
 | `stack.sh` | The local stack: `setup`, `start`, `seed`, `reset` (and `reset --replay`), `restart-dispatch`, `stop`, `status`, `build-info`, `loadgen`, `replay-seed-patch-check`, `replay-seed`, which seeds the LINUX replay, runs `replay-check-seed` and dumps the database only when it passed, and the replay's `replay-manifest`, `replay-get` and `replay-prepare` |
 | `replay.sh` | The LINUX replay's `stack.sh` commands, sourced by it: `replay-seed-patch-check`, `replay-seed`, `replay-manifest`, `replay-get`, `replay-prepare` and the `reset --replay` that resets from a prepared template |
@@ -932,8 +932,10 @@ most 1,000 ms, and 1,000 × 5xx at most the count.
 `server_latency_test.go` holds it to two captured logs: `testdata/request-lines-production.txt`
 (production's request log) and `testdata/request-lines-stack.txt` (a stack's `dispatch.log`), each
 with the command that captured it on its first lines and with `host`, `address` and `peer` replaced
-by documentation values; and to `testdata/summary-polls.json`, the schedule of the polls capture
-step (two minutes at 101.58 requests a second, the head's `loadgen` against the base's server).
+by documentation values, production's with one answers poll written as a build stamped with its
+commit writes it (`commit` after `roster_wait_ms`); and to `testdata/summary-polls.json`, the
+schedule of the polls capture step (two minutes at 101.58 requests a second, the head's `loadgen`
+against the base's server).
 
 ## The document-room steps
 
@@ -1080,9 +1082,10 @@ more for the references (2,232 s for the whole seed on 2026-10-29). It does thes
    still owed the backfill would give every step about 100 s of it in its window: Dispatch indexes
    20 documents every 2 s. Then it waits until Dispatch's search-items fill has recorded itself
    done and `search_items_queue` is empty (at most 900 s; skipped on a build older than migration
-   20261201082431), and until Dispatch's priority-members fill (`priority_members_fill`) has
-   recorded itself done (at most 900 s; skipped on a build older than migration 20261203101734).
-   Then it deletes the idempotency keys of the reference writes
+   20261201082431), and until each of Dispatch's projection fills (`priority_members_fill`,
+   `issue_resolved_fill`, `priority_members_fields_fill` and `priority_members_chain_fill`) has
+   recorded itself done (at most 900 s each; each skipped on a build older than the migration that
+   creates its progress row). Then it deletes the idempotency keys of the reference writes
    (`request_keys`, a build older than migration 0137 has none), which protect retries during the
    seed only, and checks that none is left. Left in the template, Dispatch's sweep of keys older
    than a day would delete about 19,800 rows inside the window of every step on a seed older than
@@ -5321,7 +5324,20 @@ with the mix's requests a day, so a route with no call is named.
 **The run.** `cluster.sh replay-mix` replays the saved mix against the copy inside the run's Job: it
 runs `loadgen run -source mix` at the rate and session multiples, with `-probe one|both` for Part
 E's access probe, while `loadgen scrape-processes` scrapes each Dispatch process's `/metrics` and
-`loadgen pg-statements` reads the statements and the lock waits over the window. Its arms drive a
+`loadgen pg-statements` reads the statements and the lock waits over the window. Before its window,
+`loadgen run -source mix` refuses a copy on which the fills of `priority_members`
+(`priority_members_fill`, `priority_members_fields_fill` and `priority_members_chain_fill`) have
+not all recorded themselves done, naming each that has not, since until then the priorities reads
+it sends walk the issues, or take the stored values from issues, rather than read that table alone;
+a fill whose progress table the copy does not hold, on a copy a build older than that fill
+migrated, is owed nothing. Then it takes the census of the copy's `priority_members` against its
+walk (`graphcensus.CensusPriorityMembers`: the pairs, the issue values each row stores and, on a
+build that stores them, each row's chain of projects), and refuses a copy where they differ, or
+whose census cannot be read. Each refusal says how to write the table again (with no writer on the
+copy, empty `priority_members`, set the progress rows of its fills back to their start, start a
+Dispatch server of this build on the copy, whose boot fills write every row again, and wait for
+them as `loadgen seed-finish` does), and the refusal of a copy that differs prints the census after
+it. Its arms drive a
 fault (`--fault-delay`, `--fault-plant`), a kill (`--kill-at`), a rollout (`--rollout-at`), a fleet
 of builds (`--fleet`) and a post-run migration rollback (`--rollback-after-ddl`); `cluster.sh`'s
 header gives each. After the window `cluster.sh replay-mix` runs `loadgen fleet-peers` for
@@ -5336,9 +5352,15 @@ from a manifest the role that needs the run posts on the issue, until
 [INFRA-939](dispatch://INFRA-939) moves INFRA's pods to the worker login. In the issue pod,
 `loadgen job-files-fetch` reassembles each file from the Job's log (refusing a missing chunk, a
 wrong byte count or a wrong sha256), `loadgen judge -job` reads the scratch copy's CPU and the run's
-four series and writes `report.json` and `REPORT.md`, `loadgen effects` judges the run's six write
+five series and writes `report.json` and `REPORT.md`, `loadgen effects` judges the run's six write
 effects, and `loadgen prod-latency` reads a route family's p95 from production beside the same
-hour's request lines.
+hour's request lines. Beside its verdicts per family and per route, the judge holds each form of
+the priorities read that an entry of the replay offered (`GET /api/v1/priorities`, with and
+without `summary=true`, and `GET /api/v2/priorities`, a summary with `limit=0` and no
+`fault_issues` in `include`, full otherwise) to the read limits, from
+`envoy_dispatch_priorities_request_duration_seconds`: `priorities.<api>.<form>.p95` at most
+0.3 s, `.p99` at most 1 s and `.5xx_rate` at most 1 in 1,000, unmeasured where the window is or
+where no request of the form reached the server.
 
 ## What this harness does not do
 

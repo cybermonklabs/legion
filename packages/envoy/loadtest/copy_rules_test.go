@@ -487,7 +487,9 @@ func TestCopyResetsTheSearchItemsFillSoTheServerRebuildsIt(t *testing.T) {
 // multiple 3 leaves priority_members equal to the recursive walk (graphcensus.CensusPriorityMembers)
 // and gives each replica of the root its own row (own true) and each replica of the child and
 // grandchild its inherited row (inherited true), matching the source's counts times 3, while
-// keeping the priority_members_fill singleton row intact.
+// keeping the priority_members_fill singleton row intact. The source's chain fill has recorded
+// itself done, as on a clone whose production ran it, so the census compares each replica row's
+// chain of projects with its walk's.
 func TestCopyKeepsPriorityMembersAcrossReplicas(t *testing.T) {
 	database := storetest.Open(t)
 	ctx := context.Background()
@@ -547,6 +549,10 @@ func TestCopyKeepsPriorityMembersAcrossReplicas(t *testing.T) {
 		t.Fatalf("source priority_members counts = (total=%d, own=%d, inherited=%d), want (3, 1, 2)",
 			srcTotal, srcOwn, srcInherited)
 	}
+	// The triggers wrote each source row with its chain, so the fill has none to write.
+	if _, err := database.Pool.Exec(ctx, `update public.priority_members_chain_fill set done = true`); err != nil {
+		t.Fatalf("record the source's chain fill done: %v", err)
+	}
 
 	const multiple = 3
 	if _, err := copyDatabase(ctx, newStoreTestCopyTarget(t, database), copyOptions{
@@ -562,10 +568,13 @@ func TestCopyKeepsPriorityMembersAcrossReplicas(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CensusPriorityMembers: %v", err)
 	}
+	var census bytes.Buffer
+	report.Write(&census)
+	if !strings.Contains(census.String(), "census: priority_members chains_differing=") {
+		t.Errorf("the census compared no chain after the copy:\n%s", census.String())
+	}
 	if !report.Equal() {
-		var buf bytes.Buffer
-		report.Write(&buf)
-		t.Errorf("priority_members disagrees with the walk after copy:\n%s", buf.String())
+		t.Errorf("priority_members disagrees with the walk after copy:\n%s", census.String())
 	}
 
 	gotTotal, gotOwn, gotInherited := countMembers()
