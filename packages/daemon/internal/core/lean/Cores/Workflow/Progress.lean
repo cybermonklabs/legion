@@ -457,8 +457,11 @@ the second the starts it gives. -/
 inductive EngineWrite : State → State → List (String × Int64) → List (String × Int64) → Prop
   /-- The answer of a read the core asked (`read_attestations`): the task's joined inputs, with any content. The outbox
   reads GitHub and the engine writes `head:<task>` into the joined inputs (`daemon/outbox_task_attestations.go:24-136`,
-  `workflow/attestation.go:486-545` `attestationJoined`); the issue write makes the fact settle. -/
-  | readAnswer (s : State) (i : Nat) (inputs : List Input) :
+  `workflow/attestation.go:486-545` `attestationJoined`); the issue write makes the fact settle. The core asks the read
+  only where it is due (`queueAttestationRead`, `Attest.lean:673-681`), so the answer is of a task whose read is due.
+  Known limit: a read asked while due and answered after a need of the task was returned is outside this write. -/
+  | readAnswer (s : State) (i : Nat) (inputs : List Input) : i < s.tasks.length →
+      Attesting (s.tasks.getD i default) → ReadDue s (s.tasks.getD i default) →
       EngineWrite s (withTask s i { (s.tasks.getD i default) with joinedInputs := inputs }) [] []
   /-- The answer of a join the core asked (`join`): the task's joined head and inputs, its wait for the join ended, and
   its start given in the same fact (`workflow/task_copy.go:65-140` `taskJoined`: `SetJoinedHeads`, `SetJoinResult`,
