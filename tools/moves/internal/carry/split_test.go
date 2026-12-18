@@ -1318,6 +1318,61 @@ func TestCarrySplitWholePatchConflict(t *testing.T) {
 	}
 }
 
+// A patched map's whole-file merge takes the merge base's own whole file as its base where the
+// map's patches_base is a later commit of main: generating the kind transform of patches_base for
+// the patch preimages records no whole file over the merge base's. Main changes line X of the
+// shared file between the merge base B and patches_base C1, outside the patch and every other
+// edit, and the branch forks at B and leaves X as B has it; the carried file keeps main's X.
+func TestCarrySplitWholePatchMergesOverTheMergeBaseNotPatchesBase(t *testing.T) {
+	testrepo.Isolate(t)
+	ctx := context.Background()
+	m := joinedGuideMap()
+	mainLine := edited(t, wholeGuide, "  value 2c\n", "  value 2c on main\n")
+	patched := edited(t, mainLine, "  value 3b\n", "  value 3b from patch\n")
+	target := edited(t, patched, "  value 1\n", "  value 1\nentry alpha-two\n")
+	head := edited(t, wholeGuide, "  value 1c\n", "  value 1c by the branch\n")
+
+	dir := testrepo.Init(t, map[string]string{splitShared: wholeGuide, "README.md": "readme\n"})
+	r := openRepo(t, dir)
+	s := split{dir: dir, base: testrepo.Git(t, dir, "rev-parse", "HEAD")}
+	patchesBase := testrepo.Commit(t, dir, map[string]string{splitShared: mainLine}, nil, "main edits the guide before the move")
+	moved := splittest.MoveCommit(t, r, patchesBase, m)
+	diff, err := r.Run(ctx, nil, "diff", "--full-index", "--no-ext-diff",
+		splitTreeOf(t, r, moved, m, mainLine), splitTreeOf(t, r, moved, m, patched))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, side := range []string{wholeGuide, head} {
+		if applied, err := r.ApplyPatch(ctx, splitTreeOf(t, r, moved, m, side), diff); err != nil || !applied.Clean {
+			t.Fatalf("fixture: the patch must apply clean to the split of\n%s\ngot %+v, %v", side, applied, err)
+		}
+	}
+	if s.upstream, err = r.CommitTree(ctx, nil, splitTreeOf(t, r, moved, m, target), []string{moved}, "main edits the split files\n"); err != nil {
+		t.Fatal(err)
+	}
+	testrepo.Git(t, dir, "checkout", "-q", "--detach")
+	testrepo.Git(t, dir, "update-ref", "refs/heads/main", s.upstream)
+	testrepo.Git(t, dir, "checkout", "-q", "-b", "branch", s.base)
+	s.head = testrepo.Commit(t, dir, map[string]string{splitShared: head}, nil, "branch work")
+	m.Patches, m.PatchesBase = []string{"change.diff"}, patchesBase
+	data, err := json.Marshal(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	registry := manifest.RegistryDir + "/" + m.ID + "/"
+	onMain(t, &s, map[string]string{registry + "manifest.json": string(data), registry + "change.diff": string(diff)}, nil, nil)
+
+	o := runCarry(t, carry.Options{Dir: s.dir, Target: "main"})
+	if o.err != nil || o.code != 0 {
+		t.Fatalf("the carry did not merge clean:\n%s", o)
+	}
+	testrepo.Contains(t, "the carry's report", o.stdout, "legion-carry: MERGED WHOLE [clean]: map "+splitID+": "+splitShared+": base lines 5-10\n")
+	if got, _ := splitShow(r, "HEAD", entryPath("beta")); !strings.Contains(got, "  value 2c on main\n") {
+		t.Fatalf("the carried entry beta is %q: the whole-file merge undid main's edit made before patches_base", got)
+	}
+	checkSplitOf(t, s, "HEAD", m, edited(t, target, "  value 1c\n", "  value 1c by the branch\n"))
+}
+
 func checkWholePatchMarkers(t *testing.T, path, content, first, last string) {
 	t.Helper()
 	a := strings.Index(content, "<<<<<<< ")

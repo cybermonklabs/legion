@@ -137,7 +137,7 @@ A tools-only fix must release a new legion version so `worker_image_release` nam
 No check verifies that `LEGION_VERSION_ARGS` covers the carry's source files.
 When the carry build gains an input, add it to that list by hand.
 `.github/ci-notes/ci-job-worker-image.md`, "Why the worker image reads the tools module", records the exclusions, what is not an input, the checks of the image target and release push paths, and the carry's dependency and embed reading.
-The native carry check also reads the root Bazel files (.bazelrc, .bazelversion, BUILD.bazel, MODULE.bazel, MODULE.bazel.lock and REPO.bazel) and the bazel/ directory, the four workspace modules' files, and the Bun repository rules' .bun-version and .github/ci-tools.yaml.
+The native carry check also reads the root Bazel files (.bazelrc, .bazelversion, BUILD.bazel, MODULE.bazel, MODULE.bazel.lock and REPO.bazel), the bazel/ directory, the patches/ directory whose patches `MODULE.bazel` applies, the four workspace modules' files, and the Bun repository rules' .bun-version and .github/ci-tools.yaml.
 The push paths include all these inputs so the image build and its native check run.
 On a matching main push, `worker_image` uses `if: always() && (needs.legion_build.result == 'success' || needs.legion_build.result == 'skipped')`, which does not require a version to be cut.
 The paths that only the check reads stay out of the version arguments, so changing only them builds and checks the image without cutting a Legion version.
