@@ -534,7 +534,9 @@ func TestALaunchTheGateMeetsWhilePausedRunsNothingAndStopsTheClaimWithALaunchOwe
 // second takeover of holdSuspension, which sets the hold's word to the taker's) and where the
 // pause's gate builds the stop itself (pauseStopDue). Each row restarts the machine before any
 // suspension is sent or held, as that test's rows do (restartCountingHolds), so the clean stop asks the
-// store first.
+// store first. The restart leaves the working claim's task confirmed with no result recorded, in
+// doubt (restoredDoubtStands), so the pause's held stop waits past the turn's end for the prompt's
+// result (stopWaitsForResult), which the restarted machine's harness does not send for it.
 func TestBootBudgetASuspensionSentWithSessionNotHeldLeavesAPausesStopAskingTheHoldAndStopping(t *testing.T) {
 	t.Parallel()
 	// sessionStopsPaused is pauseHarness whose Envoy clean stops are recorded, as sessionStops
@@ -563,7 +565,16 @@ func TestBootBudgetASuspensionSentWithSessionNotHeldLeavesAPausesStopAskingTheHo
 			t.Fatalf("the held suspension names pause %d (held %v), want pause 7 to have taken the release over", pause, held)
 		}
 
-		h.must(StreamTurnEnd{Claim: h.token})
+		task := h.pending().ID
+		h.mustQuiet(StreamTurnEnd{Claim: h.token})
+
+		h.wantState(StateIdle)
+		if n := asks(); n != 0 || len(*stopped) != 0 {
+			t.Fatalf("the turn's end asked the store a hold %d times and sent clean stops %v, want neither before the prompt's result", n, *stopped)
+		}
+		stops.wantStops(t)
+
+		h.must(StreamPromptResult{Claim: h.token, DeliveryID: task, AgentInvoked: true})
 
 		h.wantState(StateSuspended)
 		wantHoldAskedAndStop(t, asks(), *stopped)
