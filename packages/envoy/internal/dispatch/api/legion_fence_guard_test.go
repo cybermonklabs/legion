@@ -137,14 +137,8 @@ var fenceGuardStops = map[string]string{
 // fenceGuardAllowed are the bare writes of the store's pool a daemon route may make outside a
 // transaction, each with the reason it is no change of the write's own that a raise must order
 // (what can follow a raise is not the write's own change: the display and version trees of a
-// document version, and a read mark, sent outside a transaction to complete a write that
-// committed).
+// document version, sent outside a transaction to complete a write that committed).
 var fenceGuardAllowed = map[string]string{
-	// A read mark: the head rows of the pull requests whose links a committed issue write changed,
-	// left unread for the delivery reconcile's next pass (api's leaveRelinkedHeadsUnread), after
-	// that write's own transaction committed, whose step judged it. It changes no row the write
-	// owns, is idempotent, and a failure is only logged.
-	"delivery.Attributor.LeaveLinkedHeadsUnread": "a read mark of the pull request heads of the links a committed issue write changed, after its fenced commit",
 	// The display trees of a text a committed write stored, written after that write's fenced
 	// transaction committed (api's storeDisplayTrees, docs' storeVersionTrees), and the trees a
 	// read made for itself, written after its answer (api's displayTreeReader): the reading of a
