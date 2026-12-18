@@ -529,22 +529,13 @@ type claimAnswer struct {
 // predicate with (writeAdvice, write_advice.go).
 const claimWalkTimeout = 500 * time.Millisecond
 
-// postgresMilliseconds is d in whole milliseconds, rounded up, as statement_timeout and
-// lock_timeout take it. Postgres counts both in whole milliseconds and reads 0 as no timeout at
-// all, so a bound under a millisecond truncated to 0 would let what it was set to cut off run to
-// its end; rounded up, every bound stays a bound, at most a millisecond longer. A unit finer than
-// ms does not help: the server rounds a '500us' to the nearest millisecond, which is 0 again.
-func postgresMilliseconds(d time.Duration) int64 {
-	return int64((d + time.Millisecond - 1) / time.Millisecond)
-}
-
 // boundClaimWalk is the statement the claim's walk opens its savepoint with: the walk is bounded
 // by claimWalkTimeout, unless a test set a bound of its own (server.claimWalkBound), rounded up to
-// whole milliseconds (postgresMilliseconds). claimWalkTimeout is whole milliseconds, so it is
-// written exactly.
+// whole milliseconds (store.AtLeastMilliseconds). claimWalkTimeout is whole milliseconds, so it is
+// written exactly, the text xid_window_test's advisoryStatement reads.
 func (s *server) boundClaimWalk() string {
 	bound := cmp.Or(s.claimWalkBound, claimWalkTimeout)
-	return fmt.Sprintf("set local statement_timeout = '%dms'", postgresMilliseconds(bound))
+	return fmt.Sprintf("set local statement_timeout = '%dms'", store.AtLeastMilliseconds(bound))
 }
 
 // claimLegionManagedStatus answers whether Legion owns key's status for a claim answer, or nil

@@ -36,13 +36,13 @@ const searchIndexSyncLimit = 64 << 20
 // pauses of the migration runner's poll for its key (store.KeyPollFirstPause,
 // store.NextKeyPollPause). A read or a build that fails leaves them to the background task, logged,
 // rather than stop the boot: everything serves without them, and a search of the present reads
-// around the ones that are not built (api's searchIndexesMissing). builds says whether this
-// process's roles run that task (jobSearchIndexBuild); each line that leaves the indexes to the
-// background names a worker process as their builder where they do not.
-func buildSearchIndexesAtBoot(ctx context.Context, database *store.Store, forceBackground, builds bool) bool {
-	background, backgroundLine := "building them in the background", searchIndexesBackgroundLine
-	if !builds {
-		background, backgroundLine = "a worker process builds them in the background", searchIndexesWorkerBuildsLine
+// around the ones that are not built (api's searchIndexesMissing). Where runner's roles do not run
+// that task (jobSearchIndexBuild), each line that leaves the indexes to the background names a
+// worker process as their builder.
+func buildSearchIndexesAtBoot(ctx context.Context, database *store.Store, runner *jobRunner, forceBackground bool) bool {
+	background, backgroundLine := "building the search indexes in the background", searchIndexesBackgroundLine
+	if !runner.allows(jobSearchIndexBuild) {
+		background, backgroundLine = "a worker process builds the search indexes in the background", searchIndexesWorkerBuildsLine
 	}
 	ready, err := database.SearchIndexesReady(ctx)
 	if err != nil {

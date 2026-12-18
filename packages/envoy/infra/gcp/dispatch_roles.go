@@ -111,8 +111,6 @@ func newDispatchRoles(entries []DispatchRoleArgs, s dispatchSettings) ([]dispatc
 			return nil, refuse("set exactly one of replicas or autoscaler")
 		}
 		covered |= mask
-		// Kubernetes holds a replica count and a surge in 32 bits, so a larger value could only fail
-		// at apply; the bound also keeps dispatchPodCounts.total exact.
 		var limit string
 		if a := entry.Autoscaler; a != nil {
 			switch {
@@ -120,29 +118,30 @@ func newDispatchRoles(entries []DispatchRoleArgs, s dispatchSettings) ([]dispatc
 				return nil, refuse("autoscaler.minReplicas %d must be at least %d", a.MinReplicas, minDispatchReplicas)
 			case a.MaxReplicas < a.MinReplicas:
 				return nil, refuse("autoscaler.maxReplicas %d must be at least minReplicas (%d)", a.MaxReplicas, a.MinReplicas)
-			case a.MaxReplicas > math.MaxInt32:
-				return nil, refuse("autoscaler.maxReplicas %d exceeds the maximum of %d", a.MaxReplicas, math.MaxInt32)
 			case a.TargetCpuUtilization < 1 || a.TargetCpuUtilization > 100:
 				return nil, refuse("autoscaler.targetCpuUtilization %d must be from 1 to 100", a.TargetCpuUtilization)
+			}
+			if err := refuseAboveInt32(refuse, "autoscaler.maxReplicas", a.MaxReplicas); err != nil {
+				return nil, err
 			}
 			r.strategyReplicas = a.MinReplicas
 			limit = "autoscaler.minReplicas"
 		} else {
-			switch replicas := *entry.Replicas; {
-			case replicas < minDispatchReplicas:
-				return nil, refuse("replicas %d must be at least %d", replicas, minDispatchReplicas)
-			case replicas > math.MaxInt32:
-				return nil, refuse("replicas %d exceeds the maximum of %d", replicas, math.MaxInt32)
+			if *entry.Replicas < minDispatchReplicas {
+				return nil, refuse("replicas %d must be at least %d", *entry.Replicas, minDispatchReplicas)
+			}
+			if err := refuseAboveInt32(refuse, "replicas", *entry.Replicas); err != nil {
+				return nil, err
 			}
 			r.strategyReplicas = *entry.Replicas
 			limit = "replicas"
 		}
 		if surge := entry.MaxSurge; surge != nil {
-			switch {
-			case *surge < 1:
+			if *surge < 1 {
 				return nil, refuse("maxSurge %d must be at least 1", *surge)
-			case *surge > math.MaxInt32:
-				return nil, refuse("maxSurge %d exceeds the maximum of %d", *surge, math.MaxInt32)
+			}
+			if err := refuseAboveInt32(refuse, "maxSurge", *surge); err != nil {
+				return nil, err
 			}
 			r.maxSurge = *surge
 		}
@@ -259,11 +258,21 @@ func dispatchPoolSizes(mask roles.Set, sizes *DispatchPoolSizesArgs, refuse func
 		if *size < floor {
 			return refuse("pool %s (%s) size %d is below its floor of %d", row.name, row.setting, *size, floor)
 		}
-		if *size > math.MaxInt32 {
-			return refuse("pool %s (%s) size %d exceeds the maximum of %d", row.name, row.setting, *size, math.MaxInt32)
+		if err := refuseAboveInt32(refuse, fmt.Sprintf("pool %s (%s) size", row.name, row.setting), *size); err != nil {
+			return err
 		}
 	}
 	return nil
+}
+
+// refuseAboveInt32 refuses value, which field names, above math.MaxInt32: what takes it downstream
+// holds it in 32 bits (a Deployment's replicas and maxSurge, an HPA's maxReplicas, pgxpool's
+// MaxConns), so a larger value could only fail at apply or at the server's boot.
+func refuseAboveInt32(refuse func(string, ...any) error, field string, value int) error {
+	if value <= math.MaxInt32 {
+		return nil
+	}
+	return refuse("%s %d exceeds the maximum of %d", field, value, math.MaxInt32)
 }
 
 func dispatchRoleDemand(mask roles.Set, sizes *DispatchPoolSizesArgs) int {
@@ -312,7 +321,7 @@ func (p dispatchPodCounts) total() uint64 {
 		return replicas
 	}
 	// The legacy app's surge is 1, so even twice the largest int plus it fits in uint64; a roles
-	// entry's replicas and surge are each at most math.MaxInt32 (newDispatchRoles).
+	// entry's replicas and surge are each at most math.MaxInt32 (refuseAboveInt32).
 	return 2*replicas + uint64(p.rolling.maxSurge)
 }
 

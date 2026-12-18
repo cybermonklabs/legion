@@ -383,13 +383,13 @@ func defineFailure(failed *reviewer.ModelError) string {
 // answers a context's end by closing the connection (pgconn's DeadlineContextWatcherHandler), and
 // Postgres runs a statement on until it next reads that connection: an insert a lock or a trigger
 // holds would go on holding what it took. The timeout is rounded up to whole milliseconds
-// (postgresMilliseconds).
+// (store.AtLeastMilliseconds).
 func (s *server) boundDefineStatements(ctx context.Context, tx pgx.Tx, deadline time.Time) error {
 	left := deadline.Sub(s.clock().Now())
 	if left <= 0 {
 		return fmt.Errorf("bound a Define's statements: %w", context.DeadlineExceeded)
 	}
-	_, err := tx.Exec(ctx, fmt.Sprintf("set local statement_timeout = '%dms'", postgresMilliseconds(left)))
+	_, err := tx.Exec(ctx, fmt.Sprintf("set local statement_timeout = '%dms'", store.AtLeastMilliseconds(left)))
 	return err
 }
 

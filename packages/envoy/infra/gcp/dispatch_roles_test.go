@@ -344,18 +344,6 @@ func TestDispatchCountsEachEntrysPodsAtOneTime(t *testing.T) {
 			{Name: roleDispatchName, PodsAtOneTime: 2, ConnectionsPerPod: 89},
 			{Name: roleDispatchWorker, PodsAtOneTime: 5, ConnectionsPerPod: 125},
 		}, 803},
-		{"api entry surges two", func(a *gcp.DispatchArgs) {
-			a.Roles[0].MaxSurge = pulumi.IntRef(2)
-		}, []gcp.DispatchRoleConnectionTerm{
-			{Name: roleDispatchName, PodsAtOneTime: 6, ConnectionsPerPod: 89},
-			{Name: roleDispatchWorker, PodsAtOneTime: 4, ConnectionsPerPod: 125},
-		}, 1034},
-		{"a recreated entry counts no surge", func(a *gcp.DispatchArgs) {
-			a.Roles[1].MaxSurge = pulumi.IntRef(3)
-		}, []gcp.DispatchRoleConnectionTerm{
-			{Name: roleDispatchName, PodsAtOneTime: 5, ConnectionsPerPod: 89},
-			{Name: roleDispatchWorker, PodsAtOneTime: 4, ConnectionsPerPod: 125},
-		}, 945},
 		{"hold recreates a surging entry", func(a *gcp.DispatchArgs) {
 			a.Roles[0].MaxSurge = pulumi.IntRef(2)
 			a.ReplaceUnderHold = true

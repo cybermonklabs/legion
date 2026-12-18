@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/poolguard"
 )
 
@@ -711,7 +712,7 @@ func (t *settlementTx) before(ctx context.Context) error {
 	}
 	// Rounded up, so each bound fires at or after the cutoff, where settlementBoundHit reads it as
 	// the cutoff (sweepStopped).
-	ms := strconv.FormatInt(postgresMilliseconds(left), 10)
+	ms := strconv.FormatInt(store.AtLeastMilliseconds(left), 10)
 	// set_config(..., true) is SET LOCAL: these settings disappear at commit or rollback.
 	if _, err := t.Tx.Exec(ctx, `select set_config('lock_timeout', $1, true), set_config('statement_timeout', $1, true)`, ms); err != nil {
 		return err

@@ -75,8 +75,7 @@ func (startup *startupState) openDatabase() {
 	// The indexes a search of the present reads on search_items are built here, after the
 	// migrations, where the table is small, and otherwise by a background task once the process
 	// serves (buildSearchIndexesAtBoot, store's searchIndexes say why no migration builds them).
-	builder := jobRunner{roles: boot.Roles}
-	searchIndexesInBackground := buildSearchIndexesAtBoot(ctx, database, boot.SearchIndexBackground, builder.allows(jobSearchIndexBuild))
+	searchIndexesInBackground := buildSearchIndexesAtBoot(ctx, database, &startup.runner, boot.SearchIndexBackground)
 
 	// A test process told to creates the elements its manifest stages for the next version. The
 	// switch is set before the first install and is apart from the manifest, so no reinstall

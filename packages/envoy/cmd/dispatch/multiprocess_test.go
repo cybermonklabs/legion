@@ -3924,8 +3924,24 @@ func readDurableBinding(t *testing.T, pair *dispatchPair, js natsgo.JetStreamCon
 // second process delivering from a durable is a second connection here, whatever either wrote.
 func natsSubscribers(t *testing.T, server *testnats.Server, subject string) []string {
 	t.Helper()
+	endpoint := server.MonitorURL() + "/connz?subs=1&limit=4096"
+	response, err := (&http.Client{Timeout: 10 * time.Second}).Get(endpoint)
+	if err != nil {
+		t.Fatalf("GET %s: %v", endpoint, err)
+	}
+	defer response.Body.Close()
+	var listing struct {
+		Connections []struct {
+			Cid           uint64   `json:"cid"`
+			Name          string   `json:"name"`
+			Subscriptions []string `json:"subscriptions_list"`
+		} `json:"connections"`
+	}
+	if err := json.NewDecoder(response.Body).Decode(&listing); err != nil {
+		t.Fatalf("decode %s: %v", endpoint, err)
+	}
 	var subscribers []string
-	for _, connection := range natsConnections(t, server.MonitorURL(), "subs=1&limit=4096") {
+	for _, connection := range listing.Connections {
 		if slices.Contains(connection.Subscriptions, subject) {
 			subscribers = append(subscribers, fmt.Sprintf("%s (cid %d)", connection.Name, connection.Cid))
 		}

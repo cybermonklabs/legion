@@ -373,27 +373,18 @@ func TestAProcessThatReservesACallerItsRolesDoNotDeclareRefusesToStart(t *testin
 				t.Errorf("reserved caller names = %s, want %q", reserved, want)
 			}
 			// Closed connections matter too: the process has already exited. Every client of the
-			// server is named dispatch (bus.WithName), and the harness's own, such as
-			// bustest-provision, are not. A count taken before the boot would not do: a client the
-			// harness just closed can be in neither of /connz's lists for a moment.
-			if names := dispatchNATSConnections(t, server.MonitorURL()); len(names) > 0 {
+			// server is named dispatch, and none of the harness's own is.
+			var names []string
+			for _, connection := range server.Connections(t) {
+				if strings.HasPrefix(connection.Name, "dispatch") {
+					names = append(names, connection.Name)
+				}
+			}
+			if len(names) > 0 {
 				t.Errorf("NATS recorded the server's connections %q after the refused boot: the boot connected", names)
 			}
 		})
 	}
-}
-
-// dispatchNATSConnections names the connections, open or closed, whose name starts with dispatch,
-// that the NATS server whose monitor is at monitorURL has recorded.
-func dispatchNATSConnections(t *testing.T, monitorURL string) []string {
-	t.Helper()
-	var names []string
-	for _, connection := range natsConnections(t, monitorURL, "state=any") {
-		if strings.HasPrefix(connection.Name, "dispatch") {
-			names = append(names, connection.Name)
-		}
-	}
-	return names
 }
 
 func requireRoleBootRefused(t *testing.T, p *dispatchProcess, database *store.Store) {
