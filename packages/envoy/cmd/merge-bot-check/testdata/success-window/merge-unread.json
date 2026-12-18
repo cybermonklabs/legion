@@ -10,12 +10,43 @@
     "id": 5341240,
     "slug": "legion-implementer"
   },
+  "current_user_can_bypass": "never",
+  "main_rules": [
+    {
+      "type": "pull_request",
+      "ruleset_id": 1,
+      "parameters": {
+        "allowed_merge_methods": ["squash"],
+        "strict_required_status_checks_policy": false
+      }
+    },
+    {
+      "type": "required_linear_history",
+      "ruleset_id": 1,
+      "parameters": {
+        "strict_required_status_checks_policy": false
+      }
+    },
+    {
+      "type": "required_status_checks",
+      "ruleset_id": 1,
+      "parameters": {
+        "required_status_checks": [
+          {
+            "context": "merge-bot",
+            "integration_id": 5341240
+          }
+        ],
+        "strict_required_status_checks_policy": false
+      }
+    }
+  ],
   "new_head": null,
   "no_success": {
     "pull": {
       "number": 1,
       "head": "commit-3",
-      "branch": "success-window-73eca90ca47d393f/no-success",
+      "branch": "success-window-4ddf14cee5c5bcf6/no-success",
       "merged_at": null
     },
     "main_before": "main-0",
@@ -25,15 +56,15 @@
         "number": 1,
         "sha": "commit-3",
         "checks": [],
-        "called_at": "2026-12-18T09:11:24.038402871Z",
-        "answered_at": "2026-12-18T09:11:24.038482796Z",
+        "called_at": "2026-12-18T21:02:03.513425067Z",
+        "answered_at": "2026-12-18T21:02:03.513498168Z",
         "http_status": 405,
         "merged": false,
         "message": "Repository rule violations found\n\nRequired status check \"merge-bot\" is expected.\n\n",
         "after": {
           "number": 1,
           "head": "commit-3",
-          "branch": "success-window-73eca90ca47d393f/no-success",
+          "branch": "success-window-4ddf14cee5c5bcf6/no-success",
           "merged_at": null
         }
       }
@@ -44,20 +75,20 @@
     "pull": {
       "number": 2,
       "head": "commit-5",
-      "branch": "success-window-73eca90ca47d393f/plain-limit",
+      "branch": "success-window-4ddf14cee5c5bcf6/plain-limit",
       "merged_at": null
     },
     "main_before": "main-0",
     "posts": [
       {
         "number": 2,
-        "posted_at": "2026-12-18T09:11:24.039248865Z",
+        "posted_at": "2026-12-18T21:02:03.514730987Z",
         "check": {
           "id": 6,
           "name": "merge-bot",
           "status": "completed",
           "conclusion": "success",
-          "completed_at": "2026-12-18T09:11:24.039249004Z",
+          "completed_at": "2026-12-18T21:02:03.514731342Z",
           "head_sha": "commit-5",
           "app": {
             "id": 5341240,
@@ -76,7 +107,7 @@
             "name": "merge-bot",
             "status": "completed",
             "conclusion": "success",
-            "completed_at": "2026-12-18T09:11:24.039249004Z",
+            "completed_at": "2026-12-18T21:02:03.514731342Z",
             "head_sha": "commit-5",
             "app": {
               "id": 5341240,
@@ -84,8 +115,8 @@
             }
           }
         ],
-        "called_at": "2026-12-18T09:11:24.039415589Z",
-        "answered_at": "2026-12-18T09:11:24.039512389Z",
+        "called_at": "2026-12-18T21:02:03.514995068Z",
+        "answered_at": "2026-12-18T21:02:03.515105945Z",
         "http_status": 502,
         "merged": false,
         "after": null
@@ -103,28 +134,14 @@
       {
         "type": "pull_request",
         "parameters": {
-          "required_status_checks": null,
           "allowed_merge_methods": ["squash"],
-          "max_entries_to_build": null,
-          "max_entries_to_merge": null,
-          "grouping_strategy": null,
-          "merge_method": null,
-          "min_entries_to_merge": null,
-          "min_entries_to_merge_wait_minutes": null,
-          "check_response_timeout_minutes": null
+          "strict_required_status_checks_policy": false
         }
       },
       {
         "type": "required_linear_history",
         "parameters": {
-          "required_status_checks": null,
-          "max_entries_to_build": null,
-          "max_entries_to_merge": null,
-          "grouping_strategy": null,
-          "merge_method": null,
-          "min_entries_to_merge": null,
-          "min_entries_to_merge_wait_minutes": null,
-          "check_response_timeout_minutes": null
+          "strict_required_status_checks_policy": false
         }
       },
       {
@@ -136,13 +153,7 @@
               "integration_id": 5341240
             }
           ],
-          "max_entries_to_build": null,
-          "max_entries_to_merge": null,
-          "grouping_strategy": null,
-          "merge_method": null,
-          "min_entries_to_merge": null,
-          "min_entries_to_merge_wait_minutes": null,
-          "check_response_timeout_minutes": null
+          "strict_required_status_checks_policy": false
         }
       }
     ]
@@ -151,13 +162,13 @@
   "sweep": [
     {
       "number": 2,
-      "posted_at": "2026-12-18T09:11:24.039716164Z",
+      "posted_at": "2026-12-18T21:02:03.515607792Z",
       "check": {
         "id": 7,
         "name": "merge-bot",
         "status": "completed",
         "conclusion": "failure",
-        "completed_at": "2026-12-18T09:11:24.039716364Z",
+        "completed_at": "2026-12-18T21:02:03.515607865Z",
         "head_sha": "commit-5",
         "app": {
           "id": 5341240,

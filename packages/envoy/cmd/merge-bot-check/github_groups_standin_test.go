@@ -43,6 +43,11 @@ type groupsStandIn struct {
 	ruleset       map[string]any // the ruleset that requires merge-bot
 	queueRuleset  bool           // a second ruleset holds a merge_queue rule
 	twoMergeBot   bool           // a second ruleset requires merge-bot too
+	// bypass is current_user_can_bypass on the ruleset as the bot's token reads it, left out when
+	// empty; notMain makes the ruleset target something other than main, so GitHub applies none of
+	// its rules to main.
+	bypass  string
+	notMain bool
 
 	workflowsMissing  bool          // main starts without the checker's workflows
 	workflowsDiffer   bool          // main starts with the staging workflow's text changed
@@ -99,7 +104,7 @@ type standinPull struct {
 }
 
 func newGroupsStandIn(t *testing.T) *groupsStandIn {
-	return &groupsStandIn{t: t, appID: queueWriterAppID, ruleset: standinRuleset(), titleAfter: map[int]int{}, titleApp: githubActionsAppID, newerFailed: map[int]bool{}, foreign: map[int]bool{}, trees: map[string]map[string]string{}, commits: map[string]standinCommit{}, refs: map[string]string{}, runReads: map[int64]int{}, jobs: map[int64]map[string]any{}, checks: map[string][]map[string]any{}, titleReads: map[int]int{}}
+	return &groupsStandIn{t: t, appID: queueWriterAppID, ruleset: standinRuleset(), bypass: "never", titleAfter: map[int]int{}, titleApp: githubActionsAppID, newerFailed: map[int]bool{}, foreign: map[int]bool{}, trees: map[string]map[string]string{}, commits: map[string]standinCommit{}, refs: map[string]string{}, runReads: map[int64]int{}, jobs: map[int64]map[string]any{}, checks: map[string][]map[string]any{}, titleReads: map[int]int{}}
 }
 
 // standinRuleset is a scratch ruleset as the check names it: linear history, squash alone, no
@@ -361,7 +366,27 @@ func (s *groupsStandIn) handler() http.HandlerFunc {
 			}
 			reply(http.StatusOK, list)
 		case path == "/rulesets/12331919":
-			reply(http.StatusOK, s.ruleset)
+			answer := maps.Clone(s.ruleset)
+			answer["target"], answer["conditions"] = "branch", map[string]any{"ref_name": map[string]any{"include": []any{"~DEFAULT_BRANCH"}, "exclude": []any{}}}
+			if s.notMain {
+				answer["target"], answer["conditions"] = "tag", map[string]any{"ref_name": map[string]any{"include": []any{"refs/heads/not-main"}, "exclude": []any{}}}
+			}
+			if s.bypass != "" {
+				answer["current_user_can_bypass"] = s.bypass
+			}
+			reply(http.StatusOK, answer)
+		case path == "/rules/branches/main":
+			// GitHub applies an active ruleset's rules to main when its target and conditions name
+			// main, each with the ruleset it comes from.
+			applied := []any{}
+			if !s.notMain && s.ruleset["enforcement"] == "active" {
+				for _, rule := range s.ruleset["rules"].([]any) {
+					rule := maps.Clone(rule.(map[string]any))
+					rule["ruleset_source_type"], rule["ruleset_source"], rule["ruleset_id"] = "Repository", "acme/spike", 12331919
+					applied = append(applied, rule)
+				}
+			}
+			reply(http.StatusOK, applied)
 		case path == "/rulesets/4242" && s.queueRuleset:
 			reply(http.StatusOK, map[string]any{"id": 4242, "enforcement": "active", "rules": []any{map[string]any{"type": "merge_queue", "parameters": map[string]any{"merge_method": "SQUASH"}}}})
 		case path == "/rulesets/4243" && s.twoMergeBot:
