@@ -49,10 +49,17 @@
 -- row, then the cascade into the texts). The drop alone would lock pull_request_texts first and
 -- pull_request_heads second, as it removes the foreign key's action triggers there, and a head
 -- write in flight would then close a deadlock cycle with it, which the runner does not retry. It
--- reads no row, so it holds both for the catalog write alone, each wait bounded by
--- pgmigrate.LockTimeout and tried again within the run's budget. pull_request_heads is not among
--- the tables that long reads hold (store.TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation,
--- which holds this migration to exactly those two locks). The function drops lock no table.
+-- reads no row, so it holds both for the catalog write alone. While its request for
+-- pull_request_heads waits for a reader or writer in flight, every later statement on that table
+-- queues behind it, the release before's among them where two builds serve at once; lock_timeout
+-- bounds that wait, and so the stall each attempt can give them, to 500 ms, and the runner then
+-- pauses and tries again within its three-minute budget (pgmigrate.LockTimeoutRetryBudget). A boot
+-- whose budget runs out exits, and the next start tries again while the older processes go on
+-- serving. pull_request_heads is not among the tables that long reads hold
+-- (store.TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation, which holds this
+-- migration to exactly those two locks). The function drops lock no table.
+set local lock_timeout = '500ms';
+
 lock table public.pull_request_heads, public.pull_request_texts in access exclusive mode;
 
 -- squawk-ignore ban-drop-table
