@@ -588,9 +588,6 @@ export async function openPendingEdits(
  * unsent edit of a page with no IndexedDB. */
 const memoryRows = new Map<string, PendingRow[]>();
 
-/** The edits, as `editText` names them, whose row in `memoryRows` `keepInMemory` made: only such a
- *  copy names an edit IndexedDB may hold too, since a refusal keeps one only where its store is of
- *  IndexedDB, so only a Discard of such an edit waits for IndexedDB (`discardPendingEdits`). */
 const copiesOfStored = new Set<string>();
 
 function sameKey(row: PendingRow, [storedId, clientId, seq]: PendingKey): boolean {
@@ -901,8 +898,7 @@ export async function readKeptRows(
  *  row deletes the new-form row of its edit. A copy a refusal kept of an edit IndexedDB may hold
  *  (`copiesOfStored`) goes only once IndexedDB has deleted the rows: while its stored row may stay,
  *  the copy is what keeps the next admission of this tab from sending it, so a Discard of such an
- *  edit whose delete or open the browser refuses removes nothing and rejects. Every other row in
- *  memory was never in IndexedDB, and goes whether or not IndexedDB opens. */
+ *  edit whose delete or open the browser refuses removes nothing and rejects. */
 export function discardPendingEdits(keys: readonly PendingKey[]): Promise<void> {
   const documents = new Set(keys.map(([storedId]) => documentOf(storedId)));
   const named = new Set(keys.map(editText));
