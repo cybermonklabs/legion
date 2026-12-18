@@ -1008,7 +1008,7 @@ func (l Locking) takeFirstLocks(ctx context.Context, tx pgx.Tx, migration Migrat
 	if len(tables) == 0 {
 		return nil
 	}
-	firstTimeout := FirstLockTimeout
+	firstTimeout := min(l.timeout(), FirstLockTimeout)
 	changedTimeout := firstTimeout != l.timeout()
 	if changedTimeout {
 		set, args := setConfig(true, []setting{{"lock_timeout", millisecondsSetting(firstTimeout)}})
