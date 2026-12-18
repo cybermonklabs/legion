@@ -138,7 +138,7 @@ func TreeByKey(members []Issue) map[string]Issue {
 }
 
 // ClaimEnded is whether a claim in state will not hold its role again: the daemon does not
-// supervise it (""), or it failed or retired. A child's own architect that failed does start again,
+// supervise it (""), or it failed. A child's own architect that failed does start again,
 // at its child's next phase start (workflow's reviveArchitect); a notice for an ended claim waits
 // while a start that brings it work is queued (internal/daemon's architectComing). A queued claim
 // has not ended: the workflow's next start of its role starts it again on its recorded session,

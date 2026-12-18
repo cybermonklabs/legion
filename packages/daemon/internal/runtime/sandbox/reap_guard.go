@@ -52,7 +52,7 @@ func (r *Runtime) sessionVolumeKind(s *sandbox) (podKind, bool) {
 }
 
 // sessionVolumeClaims reads the claims whose file sessions could be on s's
-// volume, in any state, since a retired claim's session can stay there until
+// volume, in any state, since a claim's session stays there whatever its state, queued included, until
 // the volume is reaped: for an issue Sandbox, the claims of the exact issue key
 // its pod template's workspace-init names (provisionedIssue), read by that key
 // (Store.IssueClaims); for the controller's, the controller's claim by its
