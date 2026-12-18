@@ -1,12 +1,11 @@
 # A Go test's time and CPU profile
 
-For a test target's time, read the build events that each test leg of `ci.yaml` keeps.
+For a test target's time, read the build events that the test legs of `ci.yaml` keep.
 For a CPU profile, run the test by hand with Go's own profiling flag.
-Do not add profiling to a required job.
 
 ## A test target's time
 
-Each test leg uploads `bazel-bep-<job>-<leg>`, such as `bazel-bep-test-arm64-9`, whose `ordinary/` directory holds the leg's `bep.json` and `test-results.jsonl`.
+The `bazel-bep-<job>-<leg>` artifact of a test leg that ran tests, such as `bazel-bep-test-arm64-9`, holds the leg's `bep.json` and `test-results.jsonl` in its `ordinary/` directory.
 [Which tests a CI job ran](which-tests-a-ci-job-ran.md) says what else the artifact holds and which leg ran a target.
 Download one leg's artifact:
 
@@ -17,10 +16,11 @@ gh run download <run id> -R cybermonklabs/legion -n bazel-bep-<job>-<leg> -D <di
 Print each result's time beside its execution:
 
 ```sh
-jq -c -n --slurpfile results <directory>/ordinary/test-results.jsonl '
+jq -c -n -R --slurpfile results <directory>/ordinary/test-results.jsonl '
   def key: [.label, .configuration.id, .run, .shard, .attempt] | tojson;
   (reduce $results[] as $r ({}; .[$r.id | key] = $r.execution)) as $execution
   | inputs
+  | fromjson?
   | select(.id.testResult)
   | .id.testResult as $id
   | {target: $id.label, run: $id.run, shard: $id.shard, attempt: $id.attempt,
@@ -28,6 +28,7 @@ jq -c -n --slurpfile results <directory>/ordinary/test-results.jsonl '
      testAttemptDurationMillis: .testResult.testAttemptDurationMillis}' <directory>/ordinary/bep.json
 ```
 
+The command reads `bep.json` line by line and skips a line that is not whole JSON, such as the last line of a run that was cut, as `.github/scripts/leg-evidence.sh` does.
 A target's time is the `testAttemptDurationMillis` of its result in `bep.json`, in milliseconds, which Bazel writes as a string.
 `test-results.jsonl` gives each result's `execution`: `executed`, `reused-local` or `reused-remote`.
 Only an `executed` result's time is work that this leg did.
@@ -43,18 +44,17 @@ Run one package by hand, on a development machine or another runner, and select 
 Run it in the package's Go module, such as `packages/daemon` or `packages/envoy`, and start each service the test needs.
 In CI, a test target that names `services = ["postgres"]` gets one server through `LEGION_TEST_PG_DSN`, `DISPATCH_TEST_DATABASE_URL` and `BROKER_TEST_DATABASE_URL` (`bazel/go/services.bzl`), so set all three to one server.
 [The server `LEGION_TEST_PG_DSN` names](the-server-legion_test_pg_dsn-names.md) says how to start that server on a development machine.
-The session client's owned-server proofs start their own Postgres servers and read none of the three.
 
 ```sh
 work=$(mktemp -d "${TMPDIR:-/tmp}/go-profile.XXXXXX")
-go -C <module> test ./<package> -run '^<TestName>$' -v -count=1 \
+go -C <module> test ./<package> -run '^<TestName>$' -v \
   -cpuprofile="$work/cpu.pprof" -o "$work/package.test"
 go tool pprof -top "$work/package.test" "$work/cpu.pprof"
 ```
 
 Read the test's own `PASS` line to confirm that the pattern selected it and that it did not skip.
-`-count=1` turns off Go's test-result cache for this run.
+Go caches no run that sets `-cpuprofile`, so each run executes the test.
 `-cpuprofile` records the samples of the test process alone, not of a process that it starts or of a database server.
 The profile carries the symbols that `-top` prints.
-`-o` keeps the test binary for `pprof`'s `-disasm` view, which reads the binary's instructions.
+`-cpuprofile` keeps the test binary, as `-c` would, and `-o` puts it in `$work` beside the profile, for `pprof`'s `-disasm` view, which reads the binary's instructions.
 A profiled run costs more than an unprofiled one, so compare no profiled time with a time from CI.
