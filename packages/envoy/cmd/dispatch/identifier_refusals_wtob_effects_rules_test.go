@@ -1465,17 +1465,17 @@ func wtobFxTestWB13(t *testing.T) {
 }
 
 func wtobFxTestWB14c(t *testing.T) {
-	const doc = "0195d1a0-3242-7000-8000-0000000000d1"
+	const doc, wDoc = "0195d1a0-3242-7000-8000-0000000000d1", "0195d1a0-3242-7000-8000-0000000000e1"
 	actor := map[string]any{"kind": "session", "id": "sess-a"}
 	removed := wtobFxRow("id=7", "added", nil, map[string]any{"id": wtobFxNum(7), "artifact_id": doc, "type": "artifact.removed", "actor": actor})
 	wRows := map[string][]r4TableRow{
-		"artifacts":   {wtobFxRow("id="+doc, "deleted", map[string]any{"id": doc, "name": "Plan", "ref_key": "plan-ref"}, nil)},
-		"doc_updates": {wtobFxRow("artifact_id="+doc+",version=1", "deleted", map[string]any{"artifact_id": doc, "version": wtobFxNum(1)}, nil)},
+		"artifacts":   {wtobFxRow("id="+wDoc, "deleted", map[string]any{"id": wDoc, "name": "Plan", "ref_key": "plan-ref"}, nil)},
+		"doc_updates": {wtobFxRow("artifact_id="+wDoc+",version=1", "deleted", map[string]any{"artifact_id": wDoc, "version": wtobFxNum(1)}, nil)},
 		"graph_nodes": {wtobFxRow("kind=artifact,id=plan-ref", "changed", map[string]any{"kind": "artifact", "id": "plan-ref", "state": "live"}, map[string]any{"kind": "artifact", "id": "plan-ref", "state": "gone"})},
 		"graph_tuples": {wtobFxRow("seq=4", "added", nil, map[string]any{"seq": wtobFxNum(4), "from_kind": "artifact", "from_id": "plan-ref", "kind": "state",
 			"to_kind": "value", "to_id": "gone", "source_event": wtobFxNum(7)})},
 		"search_coverage_counts":      {wtobFxRow("kind=document_version", "changed", map[string]any{"kind": "document_version", "items": wtobFxNum(5)}, map[string]any{"kind": "document_version", "items": wtobFxNum(4)})},
-		"artifact_versions":           {wtobFxRow("artifact_id="+doc+",number=1", "deleted", map[string]any{"artifact_id": doc, "number": wtobFxNum(1), "renderer_version": wtobFxNum(9)}, nil)},
+		"artifact_versions":           {wtobFxRow("artifact_id="+wDoc+",number=1", "deleted", map[string]any{"artifact_id": wDoc, "number": wtobFxNum(1), "renderer_version": wtobFxNum(9)}, nil)},
 		"events":                      {removed},
 		"question_document_revisions": {},
 	}
@@ -1499,7 +1499,8 @@ func wtobFxTestWB14c(t *testing.T) {
 			}
 		}
 		return identifierWToBCase{Mode: compareWToB,
-			W:       wtobFxAnswer(http.MethodDelete, http.StatusNoContent, "", nil, wtobFxDelta(wtobFxLWin, w, nil, nil), nil),
+			W: wtobFxAnswer(http.MethodDelete, http.StatusNoContent, "", nil, wtobFxDelta(wtobFxLWin, w, nil, nil),
+				&identifierSentRequest{Method: http.MethodDelete, Pattern: "/api/v1/artifacts/{id}", Path: "/api/v1/artifacts/" + wDoc}),
 			B:       wtobFxAnswer(http.MethodDelete, http.StatusNoContent, "", nil, wtobFxDelta(wtobFxRWin, b, nil, nil), nil),
 			Request: identifierWToBRequest{Method: http.MethodDelete, Pattern: "/api/v1/artifacts/{id}", Path: "/api/v1/artifacts/" + doc}}
 	}
@@ -1508,16 +1509,16 @@ func wtobFxTestWB14c(t *testing.T) {
 	wtobFxExpect(t, "W's removed rows, B's mark and its revision row", true, wtobFxEffects(compareWToB, good, wtobWB14cAnswer))
 	wtobFxExpect(t, "the same rules in B-to-H", false, wtobFxEffects(compareBToH, good, wtobWB14cAnswer))
 	wtobFxExpect(t, "a W-only row in an unnamed table", false, wtobFxEffects(compareWToB,
-		build(map[string][]r4TableRow{"comments": {wtobFxRow("id=c1", "deleted", map[string]any{"id": "c1", "artifact_id": doc}, nil)}}, []r4TableRow{mark(1, inWindow, actor)}, nil), wtobWB14cAnswer))
+		build(map[string][]r4TableRow{"comments": {wtobFxRow("id=c1", "deleted", map[string]any{"id": "c1", "artifact_id": wDoc}, nil)}}, []r4TableRow{mark(1, inWindow, actor)}, nil), wtobWB14cAnswer))
 	wtobFxExpect(t, "a W row naming the document outside its table's owner column", false, wtobFxEffects(compareWToB,
-		build(map[string][]r4TableRow{"search_items": {wtobFxRow("kind=comment,id=c1", "deleted", map[string]any{"kind": "comment", "id": "c1", "node_id": doc}, nil)}}, []r4TableRow{mark(1, inWindow, actor)}, nil), wtobWB14cAnswer))
+		build(map[string][]r4TableRow{"search_items": {wtobFxRow("kind=comment,id=c1", "deleted", map[string]any{"kind": "comment", "id": "c1", "node_id": wDoc}, nil)}}, []r4TableRow{mark(1, inWindow, actor)}, nil), wtobWB14cAnswer))
 	wtobFxExpect(t, "a graph node addressed by the document's id rather than its ref_key", false, wtobFxEffects(compareWToB,
-		build(map[string][]r4TableRow{"graph_nodes": {wtobFxRow("kind=artifact,id="+doc, "changed", map[string]any{"kind": "artifact", "id": doc, "state": "live"}, map[string]any{"kind": "artifact", "id": doc, "state": "gone"})}},
+		build(map[string][]r4TableRow{"graph_nodes": {wtobFxRow("kind=artifact,id="+wDoc, "changed", map[string]any{"kind": "artifact", "id": wDoc, "state": "live"}, map[string]any{"kind": "artifact", "id": wDoc, "state": "gone"})}},
 			[]r4TableRow{mark(1, inWindow, actor)}, nil), wtobWB14cAnswer))
 	queue := func(artifact string) map[string][]r4TableRow {
 		return map[string][]r4TableRow{"search_term_queue": {wtobFxRow("id=9", "deleted", map[string]any{"id": wtobFxNum(9), "kind": "comment", "artifact_id": artifact}, nil)}}
 	}
-	wtobFxExpect(t, "a deleted search_term_queue row of the document, of another kind", true, wtobFxEffects(compareWToB, build(queue(doc), []r4TableRow{mark(1, inWindow, actor)}, nil), wtobWB14cAnswer))
+	wtobFxExpect(t, "a deleted search_term_queue row of the document, of another kind", true, wtobFxEffects(compareWToB, build(queue(wDoc), []r4TableRow{mark(1, inWindow, actor)}, nil), wtobWB14cAnswer))
 	wtobFxExpect(t, "a deleted search_term_queue row of another document", false, wtobFxEffects(compareWToB, build(queue("other"), []r4TableRow{mark(1, inWindow, actor)}, nil), wtobWB14cAnswer))
 	second := mark(1, inWindow, actor)
 	second.Key = "artifact_id=other"
@@ -1528,10 +1529,56 @@ func wtobFxTestWB14c(t *testing.T) {
 	wtobFxExpect(t, "a mark's deleted_by other than the delete's actor", false, wtobFxEffects(compareWToB, build(nil, []r4TableRow{mark(1, inWindow, map[string]any{"kind": "session", "id": "sess-b"})}, nil), wtobWB14cAnswer))
 	wtobFxExpect(t, "a mark's deleted_at outside the window", false, wtobFxEffects(compareWToB, build(nil, []r4TableRow{mark(1, wtobFxLWin.Start, actor)}, nil), wtobWB14cAnswer))
 	wtobFxExpect(t, "a first mark whose count is not 1", false, wtobFxEffects(compareWToB, build(nil, []r4TableRow{mark(2, inWindow, actor)}, nil), wtobWB14cAnswer))
-	keptVersions := build(map[string][]r4TableRow{"artifact_versions": {wtobFxRow("artifact_id="+doc+",number=1", "changed",
-		map[string]any{"artifact_id": doc, "number": wtobFxNum(1), "renderer_version": wtobFxNum(9)}, map[string]any{"artifact_id": doc, "number": wtobFxNum(1), "renderer_version": wtobFxNum(10)})}},
+	keptVersions := build(map[string][]r4TableRow{"artifact_versions": {wtobFxRow("artifact_id="+wDoc+",number=1", "changed",
+		map[string]any{"artifact_id": wDoc, "number": wtobFxNum(1), "renderer_version": wtobFxNum(9)}, map[string]any{"artifact_id": wDoc, "number": wtobFxNum(1), "renderer_version": wtobFxNum(10)})}},
 		[]r4TableRow{mark(1, inWindow, actor)}, nil)
 	wtobFxExpect(t, "a W version row the delete changed rather than removed", false, wtobFxEffects(compareWToB, keptVersions, wtobWB14cAnswer))
+	wtobFxExpect(t, "a W row of B's document rather than of the one W deleted", false, wtobFxEffects(compareWToB,
+		build(map[string][]r4TableRow{"doc_updates": {wtobFxRow("artifact_id="+doc+",version=1", "deleted", map[string]any{"artifact_id": doc, "version": wtobFxNum(1)}, nil)}},
+			[]r4TableRow{mark(1, inWindow, actor)}, nil), wtobWB14cAnswer))
+	unsent := build(nil, []r4TableRow{mark(1, inWindow, actor)}, nil)
+	unsent.W.Sent = nil
+	wtobFxExpect(t, "W's removed rows where W's answer records no request", false, wtobFxEffects(compareWToB, unsent, wtobWB14cAnswer))
+	versionRevision := func(key, op, artifact string, weight int64) r4TableRow {
+		image := map[string]any{"artifact_id": artifact, "number": wtobFxNum(1), "weight": wtobFxNum(weight), "xid": "900"}
+		if op == "deleted" {
+			return wtobFxRow(key, op, image, nil)
+		}
+		return wtobFxRow(key, op, nil, image)
+	}
+	versionFold := func(rows ...r4TableRow) map[string][]r4TableRow {
+		return map[string][]r4TableRow{"question_version_revisions": rows}
+	}
+	wtobFxExpect(t, "W's version revisions of its document, one added and one deleted", true, wtobFxEffects(compareWToB,
+		build(versionFold(versionRevision("qv-old", "deleted", wDoc, 1), versionRevision("qv-new", "added", wDoc, 2)), []r4TableRow{mark(1, inWindow, actor)}, nil), wtobWB14cAnswer))
+	wtobFxExpect(t, "an added version revision of another document", false, wtobFxEffects(compareWToB,
+		build(versionFold(versionRevision("qv-old", "deleted", wDoc, 1), versionRevision("qv-new", "added", "other", 2)), []r4TableRow{mark(1, inWindow, actor)}, nil), wtobWB14cAnswer))
+	wtobFxExpect(t, "a version revision of the document W changed rather than added or deleted", false, wtobFxEffects(compareWToB,
+		build(versionFold(wtobFxRow("qv-old", "changed", map[string]any{"artifact_id": wDoc, "number": wtobFxNum(1), "weight": wtobFxNum(1)},
+			map[string]any{"artifact_id": wDoc, "number": wtobFxNum(1), "weight": wtobFxNum(2)})), []r4TableRow{mark(1, inWindow, actor)}, nil), wtobWB14cAnswer))
+	revisionTakenOut := func(c identifierWToBCase) bool {
+		t.Helper()
+		rules, errs := wtobFxRules(c, wtobWB14cAnswer)
+		if len(errs) > 0 {
+			t.Fatalf("WB-14c failed: %v", errs)
+		}
+		return slices.ContainsFunc(rules.TakeOuts, func(o identifierWToBTakeOut) bool { return o.Side == 1 && o.Table == "question_document_revisions" })
+	}
+	wFold := map[string][]r4TableRow{"question_document_revisions": {wtobFxRow("q-w", "added", nil, map[string]any{"artifact_id": wDoc, "weight": wtobFxNum(2)})}}
+	if !revisionTakenOut(good) {
+		t.Error("B's revision row must be taken out where W's window added no revision row of its document")
+	}
+	if revisionTakenOut(build(wFold, []r4TableRow{mark(1, inWindow, actor)}, nil)) {
+		t.Error("B's revision row must be compared with W's where W's window added a revision row of its document")
+	}
+	otherFold := map[string][]r4TableRow{"question_document_revisions": {wtobFxRow("q-w", "added", nil, map[string]any{"artifact_id": "other", "weight": wtobFxNum(2)})}}
+	if !revisionTakenOut(build(otherFold, []r4TableRow{mark(1, inWindow, actor)}, nil)) {
+		t.Error("a W revision row of another document must leave B's revision row taken out")
+	}
+	wtobFxExpect(t, "W's added revision row beside B's that differs from it", false, wtobFxEffects(compareWToB,
+		build(wFold, []r4TableRow{mark(1, inWindow, actor)}, nil), wtobWB14cAnswer))
+	wtobFxExpect(t, "a W revision row of another document", false, wtobFxEffects(compareWToB,
+		build(otherFold, []r4TableRow{mark(1, inWindow, actor)}, nil), wtobWB14cAnswer))
 	const issue = "K-1"
 	issueEvent := func(key, carried, kind string) r4TableRow {
 		return wtobFxRow("id=7", "added", nil, map[string]any{"id": wtobFxNum(7), "issue_key": key, "artifact_id": nil, "type": kind, "actor": actor,
@@ -1625,9 +1672,9 @@ func wtobFxTestWB15DeliveryRetry(t *testing.T) {
 	receipt := wtobFxOutboxNote(1, 9, receiptSubject, receiptSubject, `{"id":9,"type":"message.delivery"}`)
 	// B's window opens at stream head 40, so its one notification is sequence 41.
 	bReceipt := wtobFxOutboxNote(41, 9, receiptSubject, receiptSubject, `{"id":9,"type":"message.delivery"}`)
-	wWake := func(seq int64, event, target string) map[string]any {
+	wWake := func(seq int64, event, kind, target string) map[string]any {
 		return wtobFxNote(seq, bus.LegionWakeTopic, map[string]any{"event_id": event, "source": "listener", "source_event_id": event, "topic": bus.LegionWakeTopic,
-			"dedupe_key": "legion.wake." + event, "trace_id": "trace-1", "payload": fmt.Sprintf(`{"kind":"agent","session":%q,"at":1765972800000}`, target)}, nil)
+			"dedupe_key": "legion.wake." + event, "trace_id": "trace-1", "payload": fmt.Sprintf(`{"kind":%q,"session":%q,"at":1765972800000}`, kind, target)}, nil)
 	}
 	messages := map[string][]r4TableRow{"message_deliveries": {wtobFxRow("message_id=msg-1,attempt=2", "added", nil,
 		map[string]any{"message_id": "msg-1", "attempt": wtobFxNum(2), "delivery": "steer", "session_id": session, "state": "queued"})}}
@@ -1647,7 +1694,7 @@ func wtobFxTestWB15DeliveryRetry(t *testing.T) {
 		return identifierWToBCase{Mode: compareWToB, W: wtobFxNeutral(w, nil), B: wtobFxNeutral(b, nil), RightAfter: mentions,
 			Request: identifierWToBRequest{Method: http.MethodPost, Pattern: pattern, Path: strings.Replace(pattern, "{id}", "x-1", 1)}}
 	}
-	one := []map[string]any{wWake(2, wEvent, session)}
+	one := []map[string]any{wWake(2, wEvent, identifierAgentWakeKind, session)}
 	message := build("/api/v2/messages/{id}/deliveries", messages, one, stored(37, messageKey))
 	wtobFxExpect(t, "a message delivery's Retry whose wake B's stream stored before the window", true, wtobFxEffects(compareWToB, message, wtobWB15Answer))
 	wtobFxExpect(t, "a comment delivery's Retry keyed by the mode the comment recorded on its mention", true,
@@ -1661,9 +1708,13 @@ func wtobFxTestWB15DeliveryRetry(t *testing.T) {
 	wtobFxExpect(t, "a copy keyed by the attempt's mode rather than the mention's", false,
 		wtobFxEffects(compareWToB, build("/api/v2/comments/{id}/deliveries", comments, one, stored(37, "legion.wake.agent.sess-a.agent.sess-a.cmt-1:session:sess-a:steer")), wtobWB15Answer))
 	wtobFxExpect(t, "a W wake for another session", false, wtobFxEffects(compareWToB,
-		build("/api/v2/messages/{id}/deliveries", messages, []map[string]any{wWake(2, wEvent, "sess-b")}, stored(37, messageKey)), wtobWB15Answer))
+		build("/api/v2/messages/{id}/deliveries", messages, []map[string]any{wWake(2, wEvent, identifierAgentWakeKind, "sess-b")}, stored(37, messageKey)), wtobWB15Answer))
+	wtobFxExpect(t, "a W wake of another kind for the target, a followed topic's", false, wtobFxEffects(compareWToB,
+		build("/api/v2/messages/{id}/deliveries", messages, []map[string]any{wWake(2, wEvent, "followed_topic", session)}, stored(37, messageKey)), wtobWB15Answer))
+	wtobFxExpect(t, "a W wake of the kind agent, which no build publishes", false, wtobFxEffects(compareWToB,
+		build("/api/v2/messages/{id}/deliveries", messages, []map[string]any{wWake(2, wEvent, "agent", session)}, stored(37, messageKey)), wtobWB15Answer))
 	wtobFxExpect(t, "two W wakes", false, wtobFxEffects(compareWToB,
-		build("/api/v2/messages/{id}/deliveries", messages, []map[string]any{wWake(2, wEvent, session), wWake(3, wEvent2, session)}, stored(37, messageKey)), wtobWB15Answer))
+		build("/api/v2/messages/{id}/deliveries", messages, []map[string]any{wWake(2, wEvent, identifierAgentWakeKind, session), wWake(3, wEvent2, identifierAgentWakeKind, session)}, stored(37, messageKey)), wtobWB15Answer))
 	wtobFxExpect(t, "the rule on a v1 deliveries route", false, wtobFxEffects(compareWToB, build("/api/v1/messages/{id}/deliveries", messages, one, stored(37, messageKey)), wtobWB15Answer))
 }
 
