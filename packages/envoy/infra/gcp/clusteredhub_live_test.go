@@ -1413,57 +1413,84 @@ func TestClusteredNatsHubCluster(t *testing.T) {
 	var firstAnswer atomic.Value
 	var secondDuplicate atomic.Bool
 	ctx := testwait.Context(t)
-	go func() {
-		for i := 1; i <= messages; i++ {
-			id := strconv.Itoa(i)
-			if i == pauseAt+1 {
-				msg := natsgo.NewMsg("live.r3")
-				msg.Data = []byte(id)
-				first, err := pubJS.PublishMsgAsync(msg, natsgo.MsgId(id))
-				if err != nil {
-					published <- fmt.Errorf("message %s could not be sent ahead of the kill: %w", id, err)
-					return
-				}
-				close(outstanding)
-				select {
-				case <-resume:
-				case <-ctx.Done():
-					published <- fmt.Errorf("the publisher was never released past message %d", pauseAt)
-					return
-				}
-				select {
-				case <-first.Ok():
-					firstAnswer.Store("acknowledged")
-				case err := <-first.Err():
-					firstAnswer.Store("refused: " + err.Error())
-				default:
-					firstAnswer.Store("unanswered")
-				}
+	// publish sends message id until the stream acknowledges it, and returns the acknowledgement,
+	// or an error once this binary's waits have run out.
+	publish := func(id string) (*natsgo.PubAck, error) {
+		for {
+			msg := natsgo.NewMsg("live.r3")
+			msg.Data = []byte(id)
+			ack, err := pubJS.PublishMsg(msg, natsgo.MsgId(id), natsgo.AckWait(2*time.Second))
+			if err == nil {
+				return ack, nil
 			}
-			for {
-				msg := natsgo.NewMsg("live.r3")
-				msg.Data = []byte(id)
-				ack, err := pubJS.PublishMsg(msg, natsgo.MsgId(id), natsgo.AckWait(2*time.Second))
-				if err == nil {
-					if i == pauseAt+1 {
-						secondDuplicate.Store(ack.Duplicate)
-					}
-					break
-				}
-				if ctx.Err() != nil {
-					published <- fmt.Errorf("message %s was unacknowledged when this binary ran out of time: %w", id, err)
-					return
-				}
-				retries.Add(1)
-				// The pace of this publisher's own retries, as a producer under a hub outage
-				// retries, not a wait for a fact.
-				time.Sleep(50 * time.Millisecond)
+			if ctx.Err() != nil {
+				return nil, fmt.Errorf("message %s was unacknowledged when this binary ran out of time: %w", id, err)
 			}
-			acked.Store(int64(i))
-			// The spacing of the run's load, about 6 ms a message.
-			time.Sleep(5 * time.Millisecond)
+			retries.Add(1)
+			// The pace of this publisher's own retries, as a producer under a hub outage
+			// retries, not a wait for a fact.
+			time.Sleep(50 * time.Millisecond)
 		}
-		published <- nil
+	}
+	// acknowledged records message i as acknowledged and spaces the run's load, about 6 ms a
+	// message.
+	acknowledged := func(i int) {
+		acked.Store(int64(i))
+		time.Sleep(5 * time.Millisecond)
+	}
+	// paced publishes messages from to through, each once acknowledged.
+	paced := func(from, through int) error {
+		for i := from; i <= through; i++ {
+			if _, err := publish(strconv.Itoa(i)); err != nil {
+				return err
+			}
+			acknowledged(i)
+		}
+		return nil
+	}
+	// outstandingThenAgain sends message pauseAt+1 without waiting for its acknowledgement,
+	// closes outstanding and holds until resume, records how that first send was answered by
+	// then, and publishes the message again with the same MsgId, recording whether the stream
+	// answered the second send as a duplicate.
+	outstandingThenAgain := func() error {
+		id := strconv.Itoa(pauseAt + 1)
+		msg := natsgo.NewMsg("live.r3")
+		msg.Data = []byte(id)
+		first, err := pubJS.PublishMsgAsync(msg, natsgo.MsgId(id))
+		if err != nil {
+			return fmt.Errorf("message %s could not be sent ahead of the kill: %w", id, err)
+		}
+		close(outstanding)
+		select {
+		case <-resume:
+		case <-ctx.Done():
+			return fmt.Errorf("the publisher was never released past message %d", pauseAt)
+		}
+		select {
+		case <-first.Ok():
+			firstAnswer.Store("acknowledged")
+		case err := <-first.Err():
+			firstAnswer.Store("refused: " + err.Error())
+		default:
+			firstAnswer.Store("unanswered")
+		}
+		ack, err := publish(id)
+		if err != nil {
+			return err
+		}
+		secondDuplicate.Store(ack.Duplicate)
+		acknowledged(pauseAt + 1)
+		return nil
+	}
+	go func() {
+		err := paced(1, pauseAt)
+		if err == nil {
+			err = outstandingThenAgain()
+		}
+		if err == nil {
+			err = paced(pauseAt+2, messages)
+		}
+		published <- err
 	}()
 	select {
 	case <-outstanding:

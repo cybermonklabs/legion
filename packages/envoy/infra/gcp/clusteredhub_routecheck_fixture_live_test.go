@@ -503,38 +503,48 @@ type poolPeer struct {
 	reload  func(t *testing.T, poolSize int)
 }
 
-// startPoolPeer starts a peer as startPeer does, but from a config file, whose reload onto a route
-// pool of another size waits until the peer applied the change (its own "Reloaded: cluster" line,
-// reload.go:470, and its "Reloaded server configuration"). A reload that changes a server's pool
-// size closes every pooled route it holds (nats-server 2.15.1 server/reload.go:2711-2715,
-// :2733-2735), those the hub's servers dialed to it among them, and a server whose implicit route
-// it dialed closes dials that route again (client.go:6474, :6529; route.go:2894-2910): so the hub
-// dials the peer anew at a moment the test chooses. Servers of different pool sizes route to each
-// other (route.go:2170-2173).
+// startPoolPeer starts a peer from a config file, through startFirstTime as startRoutePeer does, so
+// a port another process took between its reservation and the bind is drawn again. Its reload onto
+// a route pool of another size waits until the peer applied the change (its own "Reloaded:
+// cluster" line, reload.go:470, and its "Reloaded server configuration"). A reload that changes a
+// server's pool size closes every pooled route it holds (nats-server 2.15.1
+// server/reload.go:2711-2715, :2733-2735), those the hub's servers dialed to it among them, and a
+// server whose implicit route it dialed closes dials that route again (client.go:6474, :6529;
+// route.go:2894-2910): so the hub dials the peer anew at a moment the test chooses. Servers of
+// different pool sizes route to each other (route.go:2170-2173).
 func startPoolPeer(t *testing.T, natsServer, name, routeHost string, routeTo []int) poolPeer {
 	t.Helper()
 	host := testport.LoopbackIP().String()
-	drawn := reservePortsOn(t, host, 2)
-	route := reservePorts(t, 1)[0]
 	var urls []string
 	for _, port := range routeTo {
 		urls = append(urls, strconv.Quote(fmt.Sprintf("nats://127.0.0.1:%d", port)))
 	}
-	listen := net.JoinHostPort(routeHost, strconv.Itoa(route))
 	conf := filepath.Join(t.TempDir(), name+".conf")
+	var (
+		drawn []int
+		route int
+		p     *cmdtest.Process
+	)
 	// Every option is in the file: nats-server takes a reload's file over its flags but refuses one
 	// that would change the server's name, which a name given only as a flag does, the file
-	// naming none ("config reload not supported for ServerName").
+	// naming none ("config reload not supported for ServerName"). It reads the ports the attempt
+	// that started the peer drew.
 	write := func(t *testing.T, poolSize int) {
 		t.Helper()
+		listen := net.JoinHostPort(routeHost, strconv.Itoa(route))
 		body := fmt.Sprintf("server_name: %q\nlisten: %q\nhttp: %q\ncluster {\n  name: envoy-nats\n  listen: %q\n  advertise: %q\n  routes: [%s]\n  pool_size: %d\n}\n",
 			name, net.JoinHostPort(host, strconv.Itoa(drawn[0])), net.JoinHostPort(host, strconv.Itoa(drawn[1])),
 			listen, listen, strings.Join(urls, ", "), poolSize)
 		require.NoError(t, os.WriteFile(conf, []byte(body), 0o600))
 	}
-	write(t, 3)
-	p, err := startReady(t, name, exec.Command(natsServer, "-c", conf), listeningForRoutesOn(routeHost, route))
-	require.NoError(t, err)
+	startFirstTime(t, name, func() ([]*cmdtest.Process, error) {
+		drawn = reservePortsOn(t, host, 2)
+		route = reservePorts(t, 1)[0]
+		write(t, 3)
+		var err error
+		p, err = startReady(t, name, exec.Command(natsServer, "-c", conf), listeningForRoutesOn(routeHost, route))
+		return []*cmdtest.Process{p}, err
+	})
 	reload := func(t *testing.T, poolSize int) {
 		t.Helper()
 		seen := p.Output.Len()

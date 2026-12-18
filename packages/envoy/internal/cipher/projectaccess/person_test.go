@@ -280,13 +280,9 @@ func TestConcurrentAsksForOnePersonShareOneCall(t *testing.T) {
 			errs <- err
 		})
 	}
-	// No clock decides it: the stand-in holds the first call until the other seven asks have
-	// joined it (SetJoined), or until a second call reaches Dispatch, which only asks that do not
-	// share make, and answers only then.
-	testwait.Until(t, "the other 7 asks to join the one in flight, or a second call to reach Dispatch", func() (string, bool) {
-		joinedAsks, made := joined.Load(), calls()
-		return fmt.Sprintf("%d of 7 asks joined, %d calls to Dispatch", joinedAsks, made), joinedAsks == 7 || made > 1
-	})
+	// The stand-in holds the first call until the other seven asks have joined it, or until a
+	// second call reaches Dispatch, which only asks that do not share make.
+	awaitJoined(t, &joined, calls, 7)
 	free()
 	wg.Wait()
 	close(errs)
@@ -339,13 +335,9 @@ func TestACallerThatStopsWaitingLeavesTheSharedAskRunning(t *testing.T) {
 		}
 		second <- err
 	}()
-	// No clock decides it: the stand-in holds the shared call until the second caller has joined
-	// it (SetJoined), or until a second call reaches Dispatch, which a caller makes only when the
-	// first caller's end ended the ask, and answers only then.
-	testwait.Until(t, "the second caller to join the ask in flight, or a second call to reach Dispatch", func() (string, bool) {
-		joinedAsks, made := joined.Load(), calls()
-		return fmt.Sprintf("%d callers joined, %d calls to Dispatch", joinedAsks, made), joinedAsks == 1 || made > 1
-	})
+	// The stand-in holds the shared call until the second caller has joined it, or until a second
+	// call reaches Dispatch, which a caller makes only when the first caller's end ended the ask.
+	awaitJoined(t, &joined, calls, 1)
 	free()
 	if err := <-second; err != nil {
 		t.Fatalf("the second caller = %v, want ada's answer, held", err)

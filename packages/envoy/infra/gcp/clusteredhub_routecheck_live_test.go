@@ -59,9 +59,10 @@ import (
 //     not PasswordRead. Control: the hub is Clean before it.
 //   - A bare connection held open while the log is read: one connection from 127.0.0.9 that sends
 //     nothing, opened as the check reads that server's log and held while it does, makes the check
-//     Unknown, exit 2, naming it still open, not PasswordRead. Controls: the log the check read
-//     has no close line for it; and the server closes it at the auth timeout, after which the
-//     check names it a connection whose close line names no server.
+//     Unknown, exit 2, naming it still open, not PasswordRead. The log the check read holds no
+//     close line for it by construction: it is cut just after the connection's created line.
+//     Control: the server closes it at the auth timeout, after which the check names it a
+//     connection whose close line names no server.
 //   - Lines a client writes: a client's -ERR texts end as a route connection's line, a failed
 //     reload's, a URL with a password and the start line, and the check stays Clean; a log rotated
 //     to begin at the forged start line is PasswordRead. Control: the same cut at an ordinary
