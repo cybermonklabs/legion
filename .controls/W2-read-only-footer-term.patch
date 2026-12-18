@@ -1,0 +1,11 @@
+--- a/packages/dispatch/web/src/features/doc/ask-block-footer.ts
++++ b/packages/dispatch/web/src/features/doc/ask-block-footer.ts
+@@ -90,7 +90,7 @@
+   if (facts.malformedReason !== undefined) {
+     return { kind: "malformed", reason: facts.malformedReason };
+   }
+-  if (!readOnly && ask !== undefined) {
++  if (ask !== undefined) {
+     return { ask, kind: "card" };
+   }
+   if (rowResolution && facts.state === "resolved" && ask?.state === "resolved") {
