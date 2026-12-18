@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -74,7 +75,7 @@ func newDurationRig(t *testing.T) durationRig {
 		return accesslog.WithObserver(context.Background(), observer)
 	}
 	server.Start()
-	t.Cleanup(server.Close)
+	testcleanup.Add(t, server.Close)
 	return durationRig{handler: handler, observer: observer, registry: registry, clock: clock, url: server.URL}
 }
 
@@ -219,10 +220,15 @@ func TestEveryRouteThatCanStreamIsTimedByItsResponse(t *testing.T) {
 				t.Fatalf("upgrade %s as alice: %v", route, err)
 			}
 			defer func() { _ = conn.Close() }()
-			testwait.Until(t, "the upgrade of "+route+" to be observed at its 101 while its socket is open", func() (int64, bool) {
-				upgraded, _ := rig.series(t, route, "1xx")
-				return upgraded, upgraded == 1
-			})
+			// The server observes an upgrade before its 101 leaves: at the Hijack the upgrader
+			// makes before it writes the 101, or at a WriteHeader(101), which returns to the
+			// handler before anything sends it. So Dial, which returned once it read the 101,
+			// follows the observation, and the series holds it now, with the socket open. A build
+			// that observes an upgrade only once its handler returns, when the socket closes, fails
+			// here at once and does not wait for the server to end the socket.
+			if upgraded, _ := rig.series(t, route, "1xx"); upgraded != 1 {
+				t.Fatalf("the upgrade of %s holds %d observations under 1xx once its 101 was read, want 1 observed at its 101", route, upgraded)
+			}
 		}
 	}
 	cases := map[string]streamingCase{
