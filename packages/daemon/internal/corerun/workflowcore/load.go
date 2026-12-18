@@ -652,14 +652,16 @@ func (c Core) pullRequestRow(ctx context.Context, tx pgx.Tx, issue string, store
 // pullRequestOf is pr as the core reads it: its state, head and draft flag, its name, task and
 // branch, the working copy a task names for it, whether it merged into another issue's branch, its
 // merge forward, its pushes, GitHub's last reads of its merge state with the evidence beside them,
-// the check runs on its head, and the review decision it holds of its own.
+// the check runs on its head, the review decision it holds of its own, and since S3 its base, the
+// newest deciding review it consumed (record.PullRequest.ReviewSeen) and its approval.
 func (c Core) pullRequestOf(issue record.Issue, pr record.PullRequest) workflow.PullRequest {
 	read := workflow.PullRequest{State: string(pr.State), Head: pr.HeadSHA, Draft: pr.Draft, Repo: pr.Repo, Number: int64(pr.Number),
 		Task: pr.Task, Branch: pr.Branch, MergedIntoIssueBase: pr.MergedIntoIssueBase, WorkingCopy: c.flow.WorkingCopyArg(issue, pr.Branch),
 		MergeForward: mergeForwardOf(pr.MergeForward), MergeState: string(pr.MergeState), Mergeability: string(pr.Mergeability),
 		HeadChecks: string(pr.HeadChecks), Checks: c.flow.HeadChecks(pr), NullMergeableReads: int64(pr.NullMergeableReads),
 		NullMergeableSince: TimeOf(pr.NullMergeableSince), StateReadAt: TimeOf(pr.StateReadAt), EvidenceReadAt: TimeOf(pr.EvidenceReadAt),
-		ConflictingHead: pr.ConflictingHead, Decision: decisionOf(pr.ReviewDecision)}
+		ConflictingHead: pr.ConflictingHead, Decision: decisionOf(pr.ReviewDecision),
+		Base: pr.Base, SeenAt: TimeOf(pr.ReviewSeen.SubmittedAt), SeenID: pr.ReviewSeen.ID, Approval: approvalOf(pr.Approval)}
 	for _, push := range pr.Pushes {
 		read.Pushes = append(read.Pushes, workflow.Push{Before: push.Before, SHA: push.SHA})
 	}
@@ -690,7 +692,8 @@ func decisionOf(d *record.ReviewDecision) workflow.ReviewDecision {
 		return workflow.ReviewDecision{}
 	}
 	read := workflow.ReviewDecision{State: d.State, Head: d.Head, Body: d.Body, Person: d.Person, Refused: d.Refused,
-		ToldHead: d.ToldStuckHead, ToldState: string(d.ToldStuckState)}
+		ToldHead: d.ToldStuckHead, ToldState: string(d.ToldStuckState), Review: d.Review, Entry: d.Entry, Base: d.Base,
+		Stuck: slices.Clone(d.Stuck)}
 	if deferred := d.DeferredStuck; deferred != nil {
 		read.Deferred = workflow.DeferredStuck{Repo: deferred.Repo, Number: int64(deferred.Number), Head: deferred.Head,
 			Record: deferred.HandoffRecord, Version: int64(deferred.HandoffVersion)}
@@ -699,6 +702,16 @@ func decisionOf(d *record.ReviewDecision) workflow.ReviewDecision {
 		read.Told = append(read.Told, workflow.StuckTold{State: string(told.State), Hold: string(told.Hold)})
 	}
 	return read
+}
+
+// approvalOf is a as the core reads the approval of a task's own pull request, the zero approval
+// for none.
+func approvalOf(a *record.Approval) workflow.Approval {
+	if a == nil {
+		return workflow.Approval{}
+	}
+	return workflow.Approval{Head: a.Head, Base: a.Base, Review: a.Review, Approver: a.Approver, Person: a.Person, Entry: a.Entry,
+		State: a.State, At: a.At, Why: a.Why, Asked: a.Asked, Told: a.Told}
 }
 
 // reviewsOf is each claim's review read of a phases row, by claim; nil for none.

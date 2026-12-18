@@ -76,8 +76,11 @@ type Engine interface {
 	ReadMergeStateOnCommit(ctx context.Context, repo string, number int)
 	// LinkedPullRequests is each open linked pull request the issue's roles work beside own.
 	LinkedPullRequests(ctx context.Context, tx pgx.Tx, issue record.Issue, own *record.PullRequest) ([]record.PullRequest, error)
-	// PutLinkedDecision writes the review decision a linked pull request holds of its own.
-	PutLinkedDecision(ctx context.Context, tx pgx.Tx, repo string, number int, decision *record.ReviewDecision) error
+	// PutPullRequestReview writes the review record the core keeps of the pull request repo#number
+	// (INFRA-3570 S3): the decision it holds of its own (nil for none), the newest deciding review it
+	// consumed, and its approval as the task's own (nil for none).
+	PutPullRequestReview(ctx context.Context, tx pgx.Tx, repo string, number int, seen record.ReviewOrder, decision *record.ReviewDecision,
+		approval *record.Approval) error
 	// HeadChecks is the line of each check run GitHub reported on a pull request's head.
 	HeadChecks(pr record.PullRequest) string
 	// ProvenReview is the head a run proves a review read, "" for none.

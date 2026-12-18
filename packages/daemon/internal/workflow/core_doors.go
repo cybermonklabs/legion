@@ -393,15 +393,17 @@ func (e *Engine) LinkedPullRequests(ctx context.Context, tx pgx.Tx, issue record
 	return pulls.scoped, err
 }
 
-// PutLinkedDecision writes decision, nil for none, as the review decision the linked pull request
-// repo#number holds of its own, as the reviewer's start clears it (clearLinkedDecisions) and a stuck
-// round's told mark writes it.
-func (e *Engine) PutLinkedDecision(ctx context.Context, tx pgx.Tx, repo string, number int, decision *record.ReviewDecision) error {
+// PutPullRequestReview writes the review record the workflow core keeps of the pull request
+// repo#number (INFRA-3570 S3, LEGION's Q5): decision, nil for none, as the review decision it holds
+// of its own, seen as the newest deciding review it consumed, and approval, nil for none, as its
+// approval as the task's own. The core alone writes these; no fact handler does.
+func (e *Engine) PutPullRequestReview(ctx context.Context, tx pgx.Tx, repo string, number int, seen record.ReviewOrder,
+	decision *record.ReviewDecision, approval *record.Approval) error {
 	pr, err := e.pullRequest(ctx, tx, repo, number)
 	if err != nil || pr == nil {
 		return err
 	}
-	pr.ReviewDecision = decision
+	pr.ReviewDecision, pr.ReviewSeen, pr.Approval = decision, seen, approval
 	return e.putPullRequest(ctx, tx, *pr)
 }
 
