@@ -1,0 +1,24 @@
+kind: Added
+body: |-
+  The merge bot can chain groups (`DISPATCH_MERGE_BOT_CHAIN_DEPTHS`, and the
+  infrastructure component's `mergeBotChainDepths`; a repository with no entry
+  has depth 1). At depth D up to D groups of a repository are unmerged at once:
+  a follower is built on the staging commit of the group ahead while that
+  group's run is still going, from the ready pull requests no group ahead holds
+  (left out of the group as `in_group_ahead`). A follower's run is judged only
+  once its group ahead passed. A group ahead that ends any way but passed in
+  land mode, or that passed and ended in stage or drain without landing,
+  discards its followers in that step; each discarded member is told the group
+  ahead and its run (departure reason `discarded`, which blames nothing), and a
+  discarded follower keeps its chain slot until its run ends, then ends
+  `discarded` with no recovery, cancel count or cooldown. Only the chain's head
+  enters the merge queue and posts head checks; a follower goes on once its
+  group ahead landed and main has that group's tested tree, and is rebuilt on
+  main otherwise. A split half runs only on main, and a one-unit follower that
+  fails with an unknown cause runs again alone on main before any hold. The
+  staging route's departure reasons now name `not_ready` and `discarded`. The
+  migration replaces the unique index that allowed one unended staging per
+  repository; set a depth above 1 only once every server runs this release.
+time: 2026-12-17T23:57:39Z
+custom:
+  Issue: pr10260
