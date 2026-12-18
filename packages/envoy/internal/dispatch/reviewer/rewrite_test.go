@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/agentloop"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -42,7 +43,10 @@ func TestARewriteReadsTheWritersAnswerWhenOneCame(t *testing.T) {
 		t.Fatalf("calls = %+v, want the rewrite's call to the rewriter, served by rewriter-2026-11-01", rewritten.Calls)
 	}
 	got := rewritten.Calls[0]
-	got.Elapsed = 0
+	if got.FirstPiece.IsZero() {
+		t.Error("the call holds no moment for the first piece of its reply")
+	}
+	got.Elapsed, got.FirstPiece = 0, time.Time{}
 	if got != (Call{Purpose: PurposeRewrite, Deployment: "rewriter", Attempts: 1, Served: "rewriter-2026-11-01", Usage: got.Usage}) {
 		t.Errorf("call = %+v, want the rewrite's call to the rewriter, served by rewriter-2026-11-01", got)
 	}

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -140,13 +141,16 @@ func TestARewriteStreamIsRefusedToACallerWhoCannotReadTheAsk(t *testing.T) {
 }
 
 // A Rewrite records when its first words were stored for the page: its first draft's time, which
-// comes before the whole rewrite while the model still writes it.
+// comes before the whole rewrite while the model still writes it. Its run record says when the
+// model's own first piece came, at or before those first words, so a reader of the records sees
+// which of the two the wait went to.
 func TestARewriteRecordsWhenItsFirstWordsWereStored(t *testing.T) {
 	t.Parallel()
 	const every = 300 * time.Millisecond
-	rig := newRewriteRig(t, []string{"steer"}, modeltest.Rule{
+	logged, logger := serverLog()
+	rig := newRewriteRigWith(t, []string{"steer"}, rewriteRigOptions{logger: logger, rules: []modeltest.Rule{{
 		Contains: rewriteMarker, Reply: modeltest.Reply{Text: keptRewrite(t), ChunkDelay: every},
-	})
+	}}})
 	id := rig.ask(rewriteQuestion)
 	rig.rewrite(id)
 	rig.waitRewrite(id, model.RewriteRewritten)
@@ -156,6 +160,24 @@ func TestARewriteRecordsWhenItsFirstWordsWereStored(t *testing.T) {
 		t.Fatalf("the run started at %v, stored its first words at %v and its rewrite at %v, want the first words at least %s before the rewrite",
 			row.startedAt, row.firstTextAt, row.finishedAt, every)
 	}
+	records := runRecords(t, logged, "rewrite")
+	if len(records) != 1 {
+		t.Fatalf("the Rewrite logged %d run records, want one: %v", len(records), records)
+	}
+	piece, text := recordMS(t, records[0], "first_piece_ms"), recordMS(t, records[0], "first_text_ms")
+	if piece <= 0 || piece > text {
+		t.Fatalf("the run record is %v, want the model's first piece after the start and at or before the first words at %d ms", records[0], text)
+	}
+}
+
+// recordMS is the whole milliseconds a run record's field holds.
+func recordMS(t *testing.T, record map[string]string, field string) int64 {
+	t.Helper()
+	ms, err := strconv.ParseInt(record[field], 10, 64)
+	if err != nil {
+		t.Fatalf("the run record's %s is %q: %v", field, record[field], err)
+	}
+	return ms
 }
 
 // A process that stops right after a Rewrite's commit runs nothing of it, and the heartbeat the

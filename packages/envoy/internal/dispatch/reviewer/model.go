@@ -65,8 +65,8 @@ func (m Model) deployment() string {
 // Call is one model call the component made: what it was for, the deployment its request named,
 // the tries it made (Attempts), the model id the provider says served its last reply ("" where
 // no reply came), what its tries used and cost together, how long they waited for the pacer
-// (Queued) and how long their model runs took (Elapsed), and the fault its last try ended on, if
-// any.
+// (Queued) and how long their model runs took (Elapsed), when the first piece of a reply came
+// (FirstPiece, the zero time where none did), and the fault its last try ended on, if any.
 type Call struct {
 	Purpose    string          `json:"purpose"`
 	Deployment string          `json:"deployment"`
@@ -75,6 +75,7 @@ type Call struct {
 	Usage      agentloop.Usage `json:"usage"`
 	Queued     time.Duration   `json:"queued"`
 	Elapsed    time.Duration   `json:"elapsed"`
+	FirstPiece time.Time       `json:"first_piece"`
 	Fault      agentloop.Fault `json:"fault,omitempty"`
 }
 
@@ -200,12 +201,12 @@ func drafting[T, D any](draft func(D), read func(T) (D, bool)) streaming {
 
 // try makes one try of c, which must end by deadline: it waits for the pacer, runs the model and
 // reads the object its reply must be, handing the reply on as it streams (s), and adds to c what
-// the try used, its wait and its run's time, its served model and its fault. It settles the try's
-// reservation to the usage the provider reported, and keeps the whole charge where the provider
-// reported none, as after a stream that broke, since what the try used is then unknown. made is
-// false where no try was made, because the pacer could not serve it inside the call's bound or
-// the bound was spent; the error then says so, and a reservation the pacer served for a try never
-// sent is settled to nothing.
+// the try used, its wait and its run's time, when the first piece of its reply came, its served
+// model and its fault. It settles the try's reservation to the usage the provider reported, and
+// keeps the whole charge where the provider reported none, as after a stream that broke, since
+// what the try used is then unknown. made is false where no try was made, because the pacer could
+// not serve it inside the call's bound or the bound was spent; the error then says so, and a
+// reservation the pacer served for a try never sent is settled to nothing.
 func (m Model) try(ctx context.Context, deadline time.Time, c *Call, p prepared, schema json.RawMessage, s streaming) (value json.RawMessage, made bool, err error) {
 	output := DefaultOutputTokens
 	var reservation *modelpace.Reservation
@@ -235,16 +236,32 @@ func (m Model) try(ctx context.Context, deadline time.Time, c *Call, p prepared,
 	if s.begin != nil {
 		s.begin()
 	}
+	// agentloop calls OnPartial on a goroutine of its own and waits for it before Run returns, so
+	// the moment this writes is the one read below.
+	var piece time.Time
 	result, err := agentloop.Run(ctx, agentloop.Request{
-		Model:     m.Model,
-		System:    p.system,
-		History:   history,
-		Input:     input,
-		Bounds:    agentloop.Bounds{Time: left, Calls: 1, OutputTokens: output},
-		Final:     schema,
-		OnPartial: s.snapshot,
-		Clock:     clk,
+		Model:   m.Model,
+		System:  p.system,
+		History: history,
+		Input:   input,
+		Bounds:  agentloop.Bounds{Time: left, Calls: 1, OutputTokens: output},
+		Final:   schema,
+		OnPartial: func(call int, snapshot json.RawMessage) error {
+			if piece.IsZero() {
+				piece = clk.Now()
+			}
+			if s.snapshot == nil {
+				return nil
+			}
+			return s.snapshot(call, snapshot)
+		},
+		Clock: clk,
 	})
+	// A try of its own that got a piece says when the words began; a try that got none leaves the
+	// try before it, so a retry after a malformed reply does not lose the first piece's moment.
+	if !piece.IsZero() {
+		c.FirstPiece = piece
+	}
 	c.Elapsed += clk.Now().Sub(started)
 	if reservation != nil && result.Usage.Metered {
 		u := result.Usage

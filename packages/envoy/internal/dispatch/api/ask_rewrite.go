@@ -395,8 +395,8 @@ func (s *server) runAskRewrite(ctx context.Context, run askRewriteRun) {
 		drafts  = s.newAskRewriteDrafts(run)
 	)
 	defer func() {
-		record := s.modelAidRecord("rewrite", run.run, calls)
-		record.Outcome, record.Started = outcome, run.started
+		record := s.modelAidRecord("rewrite", run.run, run.started, calls)
+		record.Outcome = outcome
 		// An applied rewrite's first words are its first draft's, or, with no draft, the rewrite's.
 		if !applied.at.IsZero() {
 			record.Whole = applied.at.Sub(run.started)

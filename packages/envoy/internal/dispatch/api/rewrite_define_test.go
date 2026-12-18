@@ -2046,12 +2046,16 @@ func TestADefinitionKeepsTheAgentsAnswerWithNoMessageAndNoEvent(t *testing.T) {
 }
 
 // A call's record keeps how long its tries waited for the pacer and how long their model runs took,
-// in whole milliseconds, and the run's record sums the queue time of every call the run made.
+// in whole milliseconds, and the run's record sums the queue time of every call the run made and
+// takes its first piece from the first call that got one.
 func TestACallsRecordKeepsItsQueueAndModelTimes(t *testing.T) {
 	t.Parallel()
+	started := time.Date(2026, time.December, 17, 9, 0, 0, 0, time.UTC)
 	calls := []reviewer.Call{
-		{Purpose: reviewer.PurposeRewrite, Queued: 1_500*time.Millisecond + 400*time.Microsecond, Elapsed: 2_000 * time.Millisecond},
-		{Purpose: reviewer.PurposeRewrite, Queued: 250 * time.Millisecond, Elapsed: 3_100 * time.Millisecond},
+		{Purpose: reviewer.PurposeRewrite, Queued: 1_500*time.Millisecond + 400*time.Microsecond, Elapsed: 2_000 * time.Millisecond,
+			FirstPiece: started.Add(1_700 * time.Millisecond)},
+		{Purpose: reviewer.PurposeRewrite, Queued: 250 * time.Millisecond, Elapsed: 3_100 * time.Millisecond,
+			FirstPiece: started.Add(6_000 * time.Millisecond)},
 	}
 	encoded, err := json.Marshal(callsOf(calls))
 	if err != nil {
@@ -2069,8 +2073,12 @@ func TestACallsRecordKeepsItsQueueAndModelTimes(t *testing.T) {
 			t.Errorf("call %d's record %s, want queued_ms %d and elapsed_ms %d", i+1, encoded, want[0], want[1])
 		}
 	}
-	if record := (&server{}).modelAidRecord("rewrite", "run-1", calls); record.Queued != calls[0].Queued+calls[1].Queued {
+	record := (&server{}).modelAidRecord("rewrite", "run-1", started, calls)
+	if record.Queued != calls[0].Queued+calls[1].Queued {
 		t.Errorf("the run record's queue time is %s, want the calls' %s", record.Queued, calls[0].Queued+calls[1].Queued)
+	}
+	if record.FirstPiece != 1_700*time.Millisecond {
+		t.Errorf("the run record's first piece is %s, want the first call's 1.7s", record.FirstPiece)
 	}
 }
 

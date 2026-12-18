@@ -253,8 +253,8 @@ func (s *server) createDefinition(w http.ResponseWriter, r *http.Request) {
 	// Every way the Define ends from here logs its one run record: failed, with no words' time,
 	// unless its definition commits.
 	id := uuid.NewString()
-	run := s.modelAidRecord("define", id, defined.Calls)
-	run.Outcome, run.Started = "failed", started
+	run := s.modelAidRecord("define", id, started, defined.Calls)
+	run.Outcome = "failed"
 	defer func() { modelrun.Log(s.log(), run) }()
 	failure := ""
 	var failed *reviewer.ModelError

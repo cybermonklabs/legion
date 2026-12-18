@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/agentloop"
 	"github.com/sjawhar/envoy/internal/dispatch/modeltest"
@@ -67,7 +68,7 @@ func TestDefineAsksForTheWordsBeforeTheirMeaning(t *testing.T) {
 			stand := modeltest.New(t, modeltest.Rule{Reply: modeltest.Reply{
 				Text: `{"definitions":[{"words":"store","meaning":"The database that keeps the rows.","links":[]}]}`,
 			}})
-			if _, err := Define(t.Context(), newModel(stand.URL, "definer"), DefaultRules, askRecord(), []string{"store"}, Answer{}); err != nil {
+			if _, err := Define(t.Context(), newModel(stand.URL, "definer"), DefaultRules, askRecord(), []string{"store"}, Answer{}, nil); err != nil {
 				t.Fatal(err)
 			}
 			schema := sentSchema(t, stand.Requests()[0])
@@ -137,7 +138,7 @@ func TestDefineRejectsBlankDefinitions(t *testing.T) {
 					t.Fatalf("calls = %+v, want the retained blank reply's call %+v", defined.Calls, want)
 				}
 				got := defined.Calls[0]
-				got.Elapsed = 0
+				got.Elapsed, got.FirstPiece = 0, time.Time{}
 				if got != want {
 					t.Errorf("call = %+v, want the retained blank reply's call %+v", got, want)
 				}

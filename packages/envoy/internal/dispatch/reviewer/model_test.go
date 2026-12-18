@@ -57,7 +57,11 @@ func TestAMalformedReplyIsAskedAgainAndEachTryIsRecorded(t *testing.T) {
 	}
 	got := rewritten.Calls[0]
 	cost := got.Usage.CostUSD
-	got.Usage.CostUSD, got.Elapsed = 0, 0
+	// The first try's reply is no JSON, so it gave no piece; the try that answered did.
+	if got.FirstPiece.IsZero() {
+		t.Error("the call holds no moment for the first piece of a reply")
+	}
+	got.Usage.CostUSD, got.Elapsed, got.FirstPiece = 0, 0, time.Time{}
 	if got != want {
 		t.Errorf("call = %+v, want %+v", got, want)
 	}
