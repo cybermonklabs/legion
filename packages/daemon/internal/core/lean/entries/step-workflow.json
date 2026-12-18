@@ -5450,6 +5450,16 @@
       "test": "TestLean_Faults_OnMainOutside_facts"
     },
     {
+      "name": "Workflow.Faults.LateReportTaken.attestCode_takes_late",
+      "module": "Cores.Workflow.Faults.LateReportTaken",
+      "test": "TestLean_Faults_LateReportTaken_attestCode_takes_late"
+    },
+    {
+      "name": "Workflow.Faults.LateReportTaken.facts",
+      "module": "Cores.Workflow.Faults.LateReportTaken",
+      "test": "TestLean_Faults_LateReportTaken_facts"
+    },
+    {
       "name": "Workflow.Faults.MergedSentBack.outside_fires",
       "module": "Cores.Workflow.Faults.MergedSentBack",
       "test": "TestLean_Faults_MergedSentBack_outside_fires"
@@ -7217,6 +7227,16 @@
       "test": "TestLean_Faults_MergedSentBack_outside_refuted",
       "valid": "Workflow.Faults.MergedSentBack.control",
       "valid_test": "TestLean_Faults_MergedSentBack_control"
+    },
+    {
+      "id": "late-report-of-merged-work-refused",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.LateReportTaken",
+      "refutes": "Workflow.Faults.LateReportTaken.attestCode_takes_late",
+      "witness": "Workflow.Faults.LateReportTaken.refutes",
+      "test": "TestLean_Faults_LateReportTaken_refutes",
+      "valid": "Workflow.Faults.LateReportTaken.controls",
+      "valid_test": "TestLean_Faults_LateReportTaken_controls"
     }
   ]
 }

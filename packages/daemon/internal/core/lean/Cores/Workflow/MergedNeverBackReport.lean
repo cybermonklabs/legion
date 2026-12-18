@@ -469,10 +469,11 @@ theorem mout_pullRequestEvent (s : State) (t : Core.Time) (p : PullRequestEvent)
     | exact (pr_facts hc ‹_› ‹_›).2.2.1
     | exact (pr_facts hc ‹_› ‹_›).2.2.2
 
-/-- R7's refusal in the copy: a current report it judges, whose failure names only tasks on main, is refused (the fixed
-`attestationOf`: `onMainFailure` on the names `attestationReport` settles on, LEGION 2026-12-17 22:48Z). -/
+/-- R7's refusal in the copy: a current report it judges, which is not a late review, whose failure names only tasks on
+main, is refused (the fixed `attestationOf`: `onMainFailure` on the names `attestationReport` settles on, LEGION
+2026-12-17 22:48Z, narrowed to a report that is not late on 2026-12-18 17:14Z). -/
 theorem report_refuses_main {s : State} {t : Core.Time} {r : Report} (hJ : Workflow.Judged s r)
-    (hC : Workflow.Current s r) (hn : failureNames s r ≠ [])
+    (hC : Workflow.Current s r) (hl : Case.late s r = false) (hn : failureNames s r ≠ [])
     (hall : ∀ id ∈ failureNames s r, onMain (taskOf s.tasks id).1 = true) :
     Refusal s r (report s t r) := by
   have hRL : RefusedLater s r := by
@@ -491,6 +492,8 @@ theorem report_refuses_main {s : State} {t : Core.Time} {r : Report} (hJ : Workf
     have hall' : AttestRules.AllOnMain s
         (AttestRules.Names (attestedInputs s (Case.task s r) (Case.task s r).«at») (Case.row s r) r) := by
       rw [← hnames]; exact ⟨hn, hall⟩
+    have hM : Case.late s r = false ∧ AttestRules.AllOnMain s
+        (AttestRules.Names (attestedInputs s (Case.task s r) (Case.task s r).«at») (Case.row s r) r) := ⟨hl, hall'⟩
     show AttestRules.attestCode s (Case.task s r) (Case.row s r) (Case.entry s r) r (Case.current s r)
       (Case.late s r) ≠ ""
     unfold AttestRules.attestCode
@@ -499,6 +502,7 @@ theorem report_refuses_main {s : State} {t : Core.Time} {r : Report} (hJ : Workf
     all_goals first
       | decide
       | assumption
+      | exact absurd hM ‹_›
       | exact absurd hall' ‹_›
       | exact absurd hthird ‹_›
       | simp_all
