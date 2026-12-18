@@ -373,8 +373,22 @@ func (w *workflowRuntime) closeNATS() {
 	}
 }
 
-// stop ends the boot's own runner of the gateway-class lane, where the boot started one, and waits
-// for it to return (startGatewayClassLane), then stamps the boot the runtime still answers for
+// stopGatewayClassMarks ends the boot's own runner of the gateway-class lane, where the boot started
+// one, and waits for it to return, the row it runs settled first (startGatewayClassLane): its write
+// is bounded (sandbox's markRowBound) and its finish too (settleContext), so the wait is. run calls
+// it before supervision's stop on every path that ends the daemon, whose wait has no bound, and
+// once more before the store closes, so no write of the mark runs once the daemon has begun to
+// stop, nor after the store closes when run's wait for supervision gives up. It may be called more
+// than once (the lane's stop is a sync.OnceFunc), and on a nil workflow.
+func (w *workflowRuntime) stopGatewayClassMarks() {
+	if w == nil || w.stopGatewayClassLane == nil {
+		return
+	}
+	w.stopGatewayClassLane()
+}
+
+// stop ends the boot's own runner of the gateway-class lane, where it still runs
+// (stopGatewayClassMarks), then stamps the boot the runtime still answers for
 // (stampRecordedBoot), a boot that returns before it is ready, while the store is still open, then
 // closes the workflow's connections (closeNATS) and ends every token_command its token manager
 // still runs (appauth.Manager.Close), waiting for each to exit, so a command waiting on a person's
@@ -384,9 +398,7 @@ func (w *workflowRuntime) stop() {
 	if w == nil {
 		return
 	}
-	if w.stopGatewayClassLane != nil {
-		w.stopGatewayClassLane()
-	}
+	w.stopGatewayClassMarks()
 	w.stampRecordedBoot()
 	w.closeNATS()
 	if closer, ok := w.tokens.(interface{ Close() }); ok {

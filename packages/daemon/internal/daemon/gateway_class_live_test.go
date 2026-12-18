@@ -1318,15 +1318,20 @@ func (r *markLive) publish(t *testing.T, key string, event map[string]any) time.
 	return sent
 }
 
-// nextSeq is key's next Dispatch sequence: 2 for an issue the run has sent no event of, as a
-// Dispatch issue's first event after its creation is, and one past the last otherwise.
+// nextSeq is key's next Dispatch sequence, as Dispatch numbers each event of an issue after the one
+// before it, whoever wrote it: 2 for an issue the run has sent no event of, as a Dispatch issue's
+// first event after its creation is, else one past the run's last, and in each case past the
+// newest the board answers (liveDispatch.nextSeq), which the daemon's own status writes and posts
+// move on (appendEvent). An event numbered at or below that would read as one the daemon had
+// already read where a catch-up after case 7's restart took the board's sequence for the issue's.
 func (r *markLive) nextSeq(key string) int {
 	r.mu.Lock()
-	defer r.mu.Unlock()
+	own := r.seq[key] + 1
 	if r.seq[key] == 0 {
-		return 2
+		own = 2
 	}
-	return r.seq[key] + 1
+	r.mu.Unlock()
+	return max(own, int(r.board.nextSeq(key)))
 }
 
 // setClass keeps that key's record is at seq and resolves to P0 where high is.

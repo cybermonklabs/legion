@@ -56,6 +56,13 @@ const (
 	markPodLine      = "sandbox runtime: a pod's gateway-class label differs from its Sandbox template's; the daemon writes no pod, and Agent Sandbox copies the template's label onto it"
 )
 
+// markRowAttemptBound is how long one row's write of the mark may take, its reads, its raise and
+// its patches together (WriteGatewayClass, Runtime.markRowBound): short enough that a write whose
+// request hangs answers refused, and the row's follow-up after gatewayClassPace (5 s, the daemon's
+// outbox) reads and writes again, within the 30 seconds within which a mark follows its record;
+// and long enough for a write that a failed test or an overloaded answer sends again a few times.
+const markRowAttemptBound = 20 * time.Second
+
 // templateMark is the gateway-class mark a Sandbox's pod template carries, as read: its label's
 // value where it has the label, and its counter annotation as written (seqText, which a patch's
 // test names) and as a number. A template with no counter, or one whose value is no number, reads
@@ -562,11 +569,14 @@ func (r *Runtime) controllerSandboxName() string {
 // at once, reading the Sandbox, by the uid read, and the record again; one whose read shows the
 // Sandbox as it was before the patch (its uid, resourceVersion and mark) was refused for a reason of
 // its own, and answers refused. An overloaded answer is a fresh write after resend's backoff for it
-// (Options.BusyBackoff). Both are bounded as resend bounds a launch's request: the boot timeout from
-// the write's start, or ctx's deadline where that comes first; past it, the write answers refused,
-// its last line having said that a fresh write follows, which is then the caller's follow-up. Any
-// other refusal, or a lost answer, answers refused at once. So does a read of the Sandbox that
-// Kubernetes refused or whose answer was lost, after one Warn line naming the target and the
+// (Options.BusyBackoff). The whole write, its reads, its raise and its patches with those fresh
+// writes, is bounded by markRowBound from its start, or by ctx's deadline where that comes first:
+// past it, the write answers refused, its last line having said that a fresh write follows, which
+// is then the caller's follow-up at its own pace. So a request that hangs costs a row no more than
+// that bound, and a target that keeps answering overloaded holds the queue its row shares with the
+// controller's and other Sandboxes' rows (GatewayClassKey) no longer either. Any other refusal, or
+// a lost answer, answers refused at once. So does a read of the Sandbox that Kubernetes refused or
+// whose answer was lost, the bound's end included, after one Warn line naming the target and the
 // answer (markReadFailedLine), so the caller's follow-up comes at its own pace and not at a backoff
 // that climbs past the 30 seconds within which a mark follows its record; a read that ctx ended is
 // the write's error.
@@ -585,15 +595,14 @@ func (r *Runtime) WriteGatewayClass(ctx context.Context, target runtime.GatewayC
 		}
 		name = named
 	}
-	deadline := time.Now().Add(r.bootTimeout)
-	if bound, ok := ctx.Deadline(); ok && bound.Before(deadline) {
-		deadline = bound
-	}
+	bounded, cancel := context.WithTimeout(ctx, r.markRowBound)
+	defer cancel()
+	deadline, _ := bounded.Deadline()
 	overloaded := 0
 	// fenced is the read whose patch failed its test, until the next read.
 	var fenced *sandbox
 	for {
-		s, found, err := r.readMarkSandbox(ctx, name)
+		s, found, err := r.readMarkSandbox(bounded, name)
 		if err != nil {
 			if ctx.Err() != nil {
 				return runtime.GatewayClassWrite{}, fmt.Errorf("sandbox runtime: read the Sandbox %s for its gateway-class mark: %w", name, err)
@@ -612,11 +621,11 @@ func (r *Runtime) WriteGatewayClass(ctx context.Context, target runtime.GatewayC
 		if fenced != nil && unmoved(fenced, s) {
 			return refused, nil
 		}
-		want, err := r.markWantOf(ctx, target, s)
+		want, err := r.markWantOf(bounded, target, s)
 		if err != nil {
 			return runtime.GatewayClassWrite{}, err
 		}
-		attempt, err := r.writeMark(ctx, s, want)
+		attempt, err := r.writeMark(bounded, s, want)
 		if err != nil {
 			return runtime.GatewayClassWrite{}, err
 		}

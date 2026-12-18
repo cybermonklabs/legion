@@ -15,7 +15,9 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -817,6 +819,116 @@ func TestAMarkWriteIsSentOnceThroughTheRealClient(t *testing.T) {
 	}
 	if m := markOf(mustDecode(t, stored)); m.labelled || m.seqText != "3" {
 		t.Errorf("the server holds the template mark %+v, want no label at counter 3", m)
+	}
+}
+
+// A row's write is bounded (Runtime.markRowBound), through the runtime's real client-go REST
+// client against an httptest server standing for the API server: a read of the Sandbox that hangs
+// answers refused once the bound ends, with the one Warn line of the failed read and no patch; and
+// a target whose every patch is answered 504 answers refused within the bound too, its first line
+// the overloaded answer's, so it holds the queue its row shares with the controller's no longer
+// than that; its last line is the overloaded answer's or, where the bound ends in the backoff's
+// next read or patch, the failed read's or the lost answer's, each saying a fresh write follows.
+// The runtime's boot timeout is a minute, so neither write can end within the bound on it. The next
+// write of each lands.
+func TestARowWriteEndsWithinItsBound(t *testing.T) {
+	t.Parallel()
+	const uid = "uid-sandbox-bounded"
+	const bound = 300 * time.Millisecond
+	for name, tc := range map[string]struct {
+		hang, overload bool
+		first          string
+		last           []string
+	}{
+		"a read of the Sandbox that hangs": {hang: true, first: markReadFailedLine, last: []string{markReadFailedLine}},
+		"every patch answered overloaded": {overload: true, first: markOverloadedLine,
+			last: []string{markOverloadedLine, markReadFailedLine, markLostLine}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			var logs testlog.Buffer
+			key, sandboxName, labels := markTargetOf(t, "issue")
+			stored := markSandbox(t, sandboxName, uid, modeSuspended, labels, "", "")
+			inner := newFakeStore()
+			inner.setGatewayClass(key, p0(2))
+			var failing atomic.Bool
+			failing.Store(true)
+			var mu sync.Mutex
+			patches := 0
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+				if !strings.HasSuffix(req.URL.Path, "/namespaces/"+testNamespace+"/sandboxes/"+sandboxName) {
+					http.Error(w, "unexpected "+req.URL.Path, http.StatusNotFound)
+					return
+				}
+				switch req.Method {
+				case http.MethodGet:
+					if tc.hang && failing.Load() {
+						<-req.Context().Done()
+						return
+					}
+					mu.Lock()
+					raw, _ := stored.MarshalJSON()
+					mu.Unlock()
+					w.Header().Set("Content-Type", "application/json")
+					_, _ = w.Write(raw)
+				case http.MethodPatch:
+					body := requestBody(t, req)
+					mu.Lock()
+					defer mu.Unlock()
+					patches++
+					if tc.overload && failing.Load() {
+						status := apierrors.NewTimeoutError("the request did not complete in time", 1).Status()
+						status.Kind, status.APIVersion = "Status", "v1"
+						raw, _ := json.Marshal(status)
+						w.Header().Set("Content-Type", "application/json")
+						w.WriteHeader(http.StatusGatewayTimeout)
+						_, _ = w.Write(raw)
+						return
+					}
+					if err := applyMarkOps(stored, body); err != nil {
+						http.Error(w, err.Error(), http.StatusInternalServerError)
+						return
+					}
+					raw, _ := stored.MarshalJSON()
+					w.Header().Set("Content-Type", "application/json")
+					_, _ = w.Write(raw)
+				default:
+					http.Error(w, "unexpected "+req.Method, http.StatusMethodNotAllowed)
+				}
+			}))
+			t.Cleanup(server.Close)
+			client, err := markClient(requestConfig(&rest.Config{Host: server.URL}))
+			if err != nil {
+				t.Fatal(err)
+			}
+			g := newRig(t, nil, withoutController(), withJSONLog(&logs), withOptions(func(o *Options) {
+				o.MarkClient = client
+				o.Store = inner
+				o.BootTimeout = time.Minute
+			}))
+			g.r.markRowBound = bound
+			target := runtime.GatewayClassTarget{Issue: key, SandboxUID: uid}
+			started := time.Now()
+			got := writeMarkOf(t, g, target)
+			took := time.Since(started)
+			if got != (runtime.GatewayClassWrite{Outcome: runtime.GatewayClassRefused, SandboxUID: uid}) || took > bound+2*time.Second {
+				t.Fatalf("the write answered %+v after %s, want refused for %s within its bound of %s", got, took, uid, bound)
+			}
+			lines := markLines(t, &logs)
+			if len(lines) == 0 || lines[0].msg() != tc.first || !slices.Contains(tc.last, lines[len(lines)-1].msg()) || lines[len(lines)-1].level() != "WARN" {
+				t.Fatalf("the write logged %v, want its first line %q and its last one of %q at WARN", lines, tc.first, tc.last)
+			}
+			mu.Lock()
+			sent := patches
+			mu.Unlock()
+			if tc.hang && sent != 0 {
+				t.Errorf("the write sent %d patches after a read that hung, want none", sent)
+			}
+			failing.Store(false)
+			if again := writeMarkOf(t, g, target); again.Outcome != runtime.GatewayClassWritten {
+				t.Fatalf("the next write answered %+v, want written", again)
+			}
+		})
 	}
 }
 

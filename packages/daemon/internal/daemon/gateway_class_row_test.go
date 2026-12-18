@@ -773,3 +773,40 @@ func TestAGatewayClassRowIsKeyedSoItsProjectsOutboxRunsIt(t *testing.T) {
 		t.Fatalf("the boot's lines are %v, want one naming its %d rows at boot 41", lines, len(boot))
 	}
 }
+
+// The boot's own runner of the gateway-class lane (startGatewayClassLane) writes a row it is woken
+// for, and once stopGatewayClassMarks returns it takes no row: a row queued and woken after the stop
+// stays queued, and the runtime is asked no write of it. run calls that stop before supervision's
+// stop, whose wait has no bound, and before the store closes, so no write of the mark runs once
+// the daemon has begun to stop. A second call returns at once.
+func TestTheGatewayClassLaneTakesNoRowOnceItsStopReturns(t *testing.T) {
+	t.Parallel()
+	pool := isolatedOutboxPool(t)
+	logs := &syncBuffer{}
+	log := slog.New(slog.NewJSONHandler(logs, nil))
+	rt := fake.NewRuntime()
+	w := &workflowRuntime{pool: pool, dispatchProject: "LEGION", projectID: "legion", log: log, bootRecord: 41, outboxSweep: time.Hour}
+	w.records = projectRecords{Store: record.NewStore(), project: "LEGION", wake: w.wakeOutbox, log: log}
+	if err := w.startGatewayClassLane(t.Context(), rt); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.enqueueGatewayClass(t.Context(), runtime.GatewayClassTarget{Controller: true, SandboxUID: "uid-controller"}); err != nil {
+		t.Fatal(err)
+	}
+	testwait.Eventually(t, "the lane to write the row queued while it runs", func() bool {
+		return len(rt.CallsOf("WriteGatewayClass")) == 1 && len(gatewayRows(t, pool)) == 0
+	})
+	w.stopGatewayClassMarks()
+	w.stopGatewayClassMarks()
+	if err := w.enqueueGatewayClass(t.Context(), runtime.GatewayClassTarget{Issue: "LEGION-208", SandboxUID: "uid-issue"}); err != nil {
+		t.Fatal(err)
+	}
+	// A lane that still ran would take the woken row within milliseconds, as it took the first.
+	time.Sleep(time.Second)
+	if calls := rt.CallsOf("WriteGatewayClass"); len(calls) != 1 {
+		t.Fatalf("the runtime was asked %d writes, want only the one before the stop: %+v", len(calls), calls)
+	}
+	if rows := gatewayRows(t, pool); len(rows) != 1 {
+		t.Fatalf("the outbox holds %+v after the stop, want the row queued after it, untaken", rows)
+	}
+}

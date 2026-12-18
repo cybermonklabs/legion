@@ -959,6 +959,14 @@ func (b *liveDispatch) lastSeq(key string) int64 {
 	return seq
 }
 
+// nextSeq is the sequence Dispatch gives key's next event: the one after the newest every reader
+// answers (lastSeq), the daemon's own status writes and posts included (appendEvent).
+func (b *liveDispatch) nextSeq(key string) int64 {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.lastSeq(key) + 1
+}
+
 // appendEvent is Dispatch's append of one event of kind by actor to key, which the board holds: a
 // status write it takes or a message posted on it. The issue moves to the sequence after its newest
 // (lastSeq), which every reader answers from then on, and each event log the board serves of key

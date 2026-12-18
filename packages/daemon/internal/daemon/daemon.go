@@ -840,6 +840,8 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 			cancelRepair()
 		}
 		if err != nil {
+			// The mark's lane stops first: supervision's stop has no bound (stopGatewayClassMarks).
+			workflow.stopGatewayClassMarks()
 			s.stop()
 			listener.Close()
 			workflow.stop()
@@ -959,6 +961,8 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 			s.halt(err)
 			listener.Close()
 		}
+		// The mark's lane stops first: supervision's stop has no bound (stopGatewayClassMarks).
+		workflow.stopGatewayClassMarks()
 		s.stop()
 		workflow.stop()
 		lived <- err
@@ -979,6 +983,10 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 	// when the goroutine later reaches workflowRuntime.stop, because closing the connection is
 	// idempotent.
 	closeWorkflowNATS(workflow, log)
+	// awaitStop's deadline arm can leave the goroutine above inside supervision's stop, before it
+	// stopped the mark's lane, so the lane is stopped here too before the store closes; its wait is
+	// bounded, and a second call returns at once.
+	workflow.stopGatewayClassMarks()
 
 	stopErr := stampBoot(ctx, st, bootID)
 	closeStore(st, log)
