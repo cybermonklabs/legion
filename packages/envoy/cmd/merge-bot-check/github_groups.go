@@ -110,26 +110,15 @@ func collectGithubGroups(ctx context.Context, c *apiClient, o options, r *github
 		return err
 	}
 	var err error
-	if r.Ruleset, err = c.scratchNoQueueRuleset(ctx, o.repo, checkNoQueueRuleset); err != nil {
+	if r.Ruleset, r.RulesetBypass, r.MainRules, err = c.scratchNoQueueRules(ctx, o.repo); err != nil {
 		return err
-	}
-	if r.RulesetBypass, r.MainRules, err = c.scratchNoQueueMain(ctx, o.repo, r.Ruleset.ID); err != nil {
-		return err
-	}
-	if held := checkNoQueueMain(r.Ruleset.ID, r.RulesetBypass, r.MainRules); len(held.unknown) > 0 {
-		return fmt.Errorf("scratch ruleset on main: %s", strings.Join(held.unknown, "; "))
 	}
 	var nonce [8]byte
 	if _, err := rand.Read(nonce[:]); err != nil {
 		return err
 	}
 	group := "github-groups-" + hex.EncodeToString(nonce[:])
-	g := &groupsRun{c: c, repo: o.repo}
-	for _, rule := range r.Ruleset.Rules {
-		if rule.Type == "required_status_checks" {
-			g.required = append(g.required, rule.Parameters.RequiredChecks...)
-		}
-	}
+	g := &groupsRun{c: c, repo: o.repo, required: rulesetRequiredChecks(r.Ruleset)}
 	// No success of the bot stands unmerged after the run, also after an error or a cancelled run.
 	defer func() {
 		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)

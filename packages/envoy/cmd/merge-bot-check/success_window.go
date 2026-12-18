@@ -14,7 +14,6 @@ import (
 	"net/url"
 	"os"
 	"slices"
-	"strings"
 	"time"
 )
 
@@ -94,14 +93,8 @@ func collectSuccessWindow(ctx context.Context, bot *apiClient, o options, r *suc
 		}
 	}
 	var err error
-	if r.Ruleset, err = bot.scratchNoQueueRuleset(ctx, o.repo, checkNoQueueRuleset); err != nil {
+	if r.Ruleset, r.RulesetBypass, r.MainRules, err = bot.scratchNoQueueRules(ctx, o.repo); err != nil {
 		return err
-	}
-	if r.RulesetBypass, r.MainRules, err = bot.scratchNoQueueMain(ctx, o.repo, r.Ruleset.ID); err != nil {
-		return err
-	}
-	if held := checkNoQueueMain(r.Ruleset.ID, r.RulesetBypass, r.MainRules); len(held.unknown) > 0 {
-		return fmt.Errorf("scratch ruleset on main: %s", strings.Join(held.unknown, "; "))
 	}
 	w := &windowRun{bot: bot, agent: agent, repo: o.repo, fault: r.Fault, r: r}
 	if w.expected, err = w.readMain(ctx); err != nil {
@@ -505,13 +498,7 @@ func (w *windowRun) ready(ctx context.Context, pulls ...windowPull) error {
 	for i, p := range pulls {
 		prs[i] = pullRequest{Number: p.Number, Head: p.Head}
 	}
-	var required []requiredCheck
-	for _, rule := range w.r.Ruleset.Rules {
-		if rule.Type == "required_status_checks" {
-			required = append(required, rule.Parameters.RequiredChecks...)
-		}
-	}
-	return w.bot.awaitRequiredChecks(ctx, w.repo, required, prs)
+	return w.bot.awaitRequiredChecks(ctx, w.repo, rulesetRequiredChecks(w.r.Ruleset), prs)
 }
 
 // postAfterRead has the bot read main, which must be the commit the run's own merges left, and only
