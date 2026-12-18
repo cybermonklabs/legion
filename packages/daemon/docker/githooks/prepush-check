@@ -109,7 +109,9 @@ kill_session() {
   case $sid in
     '' | *[!0-9]*) return ;;
   esac
-  pkill -TERM -s "$sid"
+  # One SIGTERM a process: under gVisor procps can list a pid twice (google/gvisor#15504), and
+  # pkill would signal it again.
+  for pid in $(pgrep -s "$sid" | sort -un); do kill -TERM "$pid" 2>/dev/null; done
   # shellcheck disable=SC2016 # $1 is the session's id, the argument of sh -c's own program
   seconds=$(budget "$each") &&
     timeout -k "$kill" "$seconds" sh -c 'while pgrep -s "$1" -r R,S,D,T,t >/dev/null; do sleep 0.1; done' sh "$sid"

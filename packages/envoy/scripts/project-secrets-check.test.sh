@@ -543,8 +543,9 @@ RUN_LEFT=0
 
 # Every process a run starts — the fake stack, the two helpers, the metadata stand-in and each
 # fake the driver calls — runs from a path under this test's directory, and nothing else does, so
-# the processes of the run are the ones whose command line names it.
-run_processes() { pgrep -f -- "$temporary_dir/"; }
+# the processes of the run are the ones whose command line names it. sort -un names each once:
+# under gVisor procps can list a pid twice (google/gvisor#15504); pipefail keeps pgrep's status.
+run_processes() { pgrep -f -- "$temporary_dir/" | sort -un; }
 
 # gone_by waits until no process of the run is left or the clock reaches the second deadline (of
 # $SECONDS), and answers whether none is left. The deadline is the clock's, not a count of polls,

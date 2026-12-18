@@ -164,10 +164,12 @@ kill_and_restart() {
 # root's lock instead of measuring on alone. SIGTERM goes to `loadgen run`, not to run-step.sh, so
 # the step renders its tables, stops Dispatch and releases the lock as it does for any failed run.
 end_step() {
-  local rc=$?
+  local rc=$? pid
   if ((rc != 0)) && [ -n "${step:-}" ] && kill -0 "$step" 2>/dev/null; then
     note "ending the step: this script failed with $rc"
-    pkill -TERM -f "loadgen run -name $name -out $out" || true
+    # One SIGTERM a process: under gVisor procps can list a pid twice (google/gvisor#15504), and
+    # pkill would signal it again.
+    for pid in $(pgrep -f "loadgen run -name $name -out $out" | sort -un); do kill -TERM "$pid" 2>/dev/null || true; done
     wait "$step" || true
   fi
 }

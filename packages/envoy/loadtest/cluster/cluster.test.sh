@@ -277,7 +277,7 @@ own_steps() {
   while read -r pid; do
     grep -qzxF -- "FAKE_DIR=$fake" "/proc/$pid/environ" 2>/dev/null || continue
     printf '%s %s\n' "$pid" "$(tr '\0' ' ' <"/proc/$pid/cmdline" 2>/dev/null)"
-  done < <(pgrep -f -- "$cluster step --namespace $ns ")
+  done < <(pgrep -f -- "$cluster step --namespace $ns " | sort -un)
 }
 
 # Expand the glob before grep forks so grep is not among the processes it reads. The glob sorts,
@@ -4941,7 +4941,7 @@ done
 # The two subshells the SIGKILL leaves behind: the disk watcher, and the wait on the runner job
 # in its command substitution. Each ends at its own next poll, and the assertions below wait for
 # exactly these pids, so no clock decides how long a loaded box may take to reach that poll.
-mapfile -t kill_kids < <(pgrep -P "$kill_step")
+mapfile -t kill_kids < <(pgrep -P "$kill_step" | sort -un)
 ((${#kill_kids[@]} >= 2)) ||
   fail "the step shell has ${#kill_kids[@]} children, not its disk watcher and its wait on the runner job: $(cat "$tmp/out")"
 kill -KILL "$kill_step"
