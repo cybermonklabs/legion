@@ -28,8 +28,10 @@ import {
   alignTokens,
   alignTokensBanded,
   type ChildOrigins,
+  COLLECTED,
   explainLogged,
   type HiddenRun,
+  type Member,
   type Origins,
   type Refusal,
   type TargetToken,
@@ -192,6 +194,17 @@ export interface DeletionLog {
   characters(unitBlockId: string): readonly LoggedCharacter[];
   /** Whether `id` is a character the page's Undo put back where it had deleted a logged one. */
   restored(id: ItemId): boolean;
+  /**
+   * The format items the page's own transactions removed from the textblock with `unitBlockId`
+   * while it held a logged character, by item as `client:clock`.
+   */
+  removedFormats(unitBlockId: string): ReadonlyMap<string, RemovedFormat>;
+}
+
+/** A format item the page removed: its key and the value it set. */
+export interface RemovedFormat {
+  readonly key: string;
+  readonly value: unknown;
 }
 
 /** A character of a unit as it stood before a cut: its item, its UTF-16 length, and what it is. */
@@ -262,6 +275,13 @@ export function resetCarryWork(): void {
   carryWork.scanned = 0;
   carryWork.walked = 0;
 }
+
+/**
+ * For tests: for each run `planCarry` carried, in the order of the plan's runs, the page's own
+ * items the run carries, in the run's order. It is kept only where a test sets `carried` to a
+ * list, so a page in use builds none.
+ */
+export const carryRecord = { carried: undefined as ItemId[][] | undefined };
 
 /** The unwritten deletes of a page that has none. */
 const NOTHING_UNWRITTEN: readonly ItemRange[] = [];
@@ -470,18 +490,22 @@ interface AlignmentInput {
   readonly order: UnitOrder;
 }
 
-/** A replaced unit and its alignment. */
-interface AlignedUnit extends AlignmentInput {
+/** A replaced unit and its alignment, before the page's logged deletes in it are explained. */
+interface MatchedUnit extends AlignmentInput {
   /** For each unit token, the index of the target token it is matched to, or -1. */
   readonly matches: Int32Array;
   /** The copy's clock: the highest clock of the replacer that makes up the copy of this unit. */
   readonly copyClock: number;
+  /** For a unit that took the fallback, its tokens and its target's: its matches are then none. */
+  readonly fallback: readonly [number, number] | undefined;
+}
+
+/** A replaced unit, its alignment, and what the page's logged deletes in it explain. */
+interface AlignedUnit extends MatchedUnit {
   /** The replacer's characters the page's logged deletes in the unit explain, to delete. */
   readonly deletes: readonly CarryDelete[];
   /** Each logged character that explains one of `deletes`, to follow it into the target. */
   readonly moves: readonly CharacterMove[];
-  /** For a unit that took the fallback, its tokens and its target's: its matches are then none. */
-  readonly fallback: readonly [number, number] | undefined;
 }
 
 /** A unit a paste of this transaction brings back, with the pending record it takes. */
@@ -489,7 +513,7 @@ interface Paste extends AlignedUnit {
   readonly record: PendingMoveRecord;
 }
 
-/** An item of an own client `client` at `clock` that the replacer held from `replacerClock` on. */
+/** An item of a client `client` at `clock` that the replacer held from `replacerClock` on. */
 interface Evidence {
   readonly replacerClock: number;
   readonly client: number;
@@ -508,10 +532,16 @@ class Carry {
   private writeList: Write[] | undefined;
   private written: Map<string, Y.XmlElement> | undefined;
   private deletedPasteSet: Set<Y.XmlElement> | undefined;
+  private collectedArrival: boolean | undefined;
   private readonly holdsUnloggedCache = new Map<Y.XmlElement, boolean>();
   private readonly documents = new Map<Y.XmlFragment, Map<string, Y.XmlElement>>();
   private readonly liveIds = new Map<Y.XmlFragment, Set<string>>();
   private readonly evidence = new Map<number, Evidence[]>();
+  /**
+   * The same evidence of every other writer's items, which only the pairing by order reads
+   * (`explainLogged`): kept apart, so each own token's boundary walks the page's evidence alone.
+   */
+  private readonly otherEvidence = new Map<number, Evidence[]>();
 
   constructor(
     private readonly transaction: Y.Transaction,
@@ -534,10 +564,12 @@ class Carry {
     }
     inputs.push(...this.pasteInputs());
     // Each unit is aligned on its own, or takes the fallback on its own: the other units of the
-    // transaction align as ever, and every unit's matches count as evidence.
-    const aligned = inputs.map((input) => this.align(input));
+    // transaction align as ever, and every unit's matches count as evidence, which the
+    // explanation of each unit's logged deletes then reads.
+    const matched = inputs.map((input) => this.align(input));
+    this.gatherEvidence(matched, holders, blocks);
+    const aligned = matched.map((unit) => this.explain(unit));
     const pastes = aligned.filter((unit): unit is Paste => unit.record !== undefined);
-    this.gatherEvidence(aligned, holders, blocks, pastes);
     const plan: CarryPlan = {
       attributes: [...this.attributes(holders, aligned), ...this.pastedAttributes(pastes)],
       blocks: this.blocks(blocks, aligned),
@@ -805,8 +837,8 @@ class Carry {
     logged: readonly LoggedCharacter[],
     order: UnitOrder
   ): AlignmentInput {
-    const targetTokens = this.targetTokens(target);
     const replacer = this.replacer(target);
+    const targetTokens = this.targetTokens(target, replacer);
     return {
       element,
       logged,
@@ -821,24 +853,21 @@ class Carry {
   }
 
   /**
-   * The alignment of a unit's characters as they stood before it was replaced with its target's,
-   * then of the page's logged deletes in the unit with the replacer's characters the first
-   * alignment left over. A unit whose whole table holds at most `ALIGNMENT_BOUND` entries is
-   * aligned by that table (`alignTokens`). Above the bound, a band of the table's diagonals
-   * (`alignTokensBanded`) aligns it, with the whole table's matches, and the cells it computes
-   * over all its widths are held to the same bound.
+   * The alignment of a unit's characters as they stood before it was replaced with its target's.
+   * A unit whose whole table holds at most `ALIGNMENT_BOUND` entries is aligned by that table
+   * (`alignTokens`). Above the bound, a band of the table's diagonals (`alignTokensBanded`)
+   * aligns it, with the whole table's matches, and the cells it computes over all its widths are
+   * held to the same bound.
    *
    * A unit the band cannot align within that bound, or whose table or band the platform cannot
    * allocate, takes the fallback: it matches nothing, so no pair the alignment did not make counts
    * as evidence. Its copy's clock is then the replacer's own clocks on the target, its evidence
    * what needs no table, the origins of the replacer's items and the other units' matches, and
    * `lostRuns` carries the page's own characters above that boundary at the target's start, where
-   * a character the copy also holds reads twice. A fallback explains no logged delete: with no
-   * match, a logged delete could explain only within a gap that spans the whole unit, where
-   * nothing places it and another writer's equal character would go in its stead.
+   * a character the copy also holds reads twice.
    */
-  private align(input: AlignmentInput): AlignedUnit {
-    const { logged, replacer, target, targetTokens, tokens } = input;
+  private align(input: AlignmentInput): MatchedUnit {
+    const { replacer, target, targetTokens, tokens } = input;
     let matches: Int32Array | undefined;
     try {
       if (tokens.length === 0 || targetTokens.length === 0) {
@@ -863,17 +892,46 @@ class Carry {
         copyClock = Math.max(copyClock, matched.clock + matched.length - 1);
       }
     }
-    const explained = fallback
-      ? []
-      : explainLogged(
-          tokens,
-          targetTokens,
-          matches,
-          replacer,
-          logged,
-          input.order,
-          carryWork.refused
-        );
+    return {
+      ...input,
+      copyClock,
+      fallback: fallback ? [tokens.length, targetTokens.length] : undefined,
+      matches,
+    };
+  }
+
+  /**
+   * The page's logged deletes in an aligned unit, aligned with the replacer's characters the first
+   * alignment left over (`explainLogged`), once every unit's evidence is read. A fallback explains
+   * no logged delete: with no match, a logged delete could explain only within a gap that spans
+   * the whole unit, where nothing places it and another writer's equal character would go in its
+   * stead.
+   */
+  private explain(input: MatchedUnit): AlignedUnit {
+    const { copyClock, fallback, logged, matches, replacer, target, targetTokens, tokens } = input;
+    const held = (client: number): number =>
+      this.boundary(
+        replacer,
+        copyClock,
+        client,
+        this.own.has(client) ? this.evidence : this.otherEvidence
+      );
+    const explained =
+      fallback !== undefined || logged.length === 0 || replacer === undefined
+        ? []
+        : explainLogged(
+            tokens,
+            targetTokens,
+            matches,
+            replacer,
+            logged,
+            input.order,
+            input.element === undefined || this.collectedArrived()
+              ? undefined
+              : this.members(input.element, input.targetBlockId, logged, replacer),
+            held,
+            carryWork.refused
+          );
     carryWork.explained?.push(...explained.map(({ logged: entry }) => entry.id));
     const deletes = explained.map(
       ({ range: { id, length } }): CarryDelete => ({ id, kind: "fresh-character", length })
@@ -893,14 +951,149 @@ class Carry {
               unitBlockId: input.targetBlockId,
             })
           );
-    return {
-      ...input,
-      copyClock,
-      deletes,
-      fallback: fallback ? [tokens.length, targetTokens.length] : undefined,
-      matches,
-      moves,
+    return { ...input, deletes, moves };
+  }
+
+  /**
+   * Whether this transaction brought a struct the sender's document had already collected: what
+   * it held, which a copy may hold, never reaches the page, so no reading of a replaced element
+   * shows every item a copy of it came from.
+   */
+  private collectedArrived(): boolean {
+    if (this.collectedArrival === undefined) {
+      let found = false;
+      scanNewStructs(this.transaction, (struct) => {
+        found = !(struct instanceof Y.Item);
+        return found;
+      });
+      this.collectedArrival = found;
+    }
+    return this.collectedArrival;
+  }
+
+  /**
+   * `element`'s characters and inline nodes on the page, in Yjs order, as members a copy of it can
+   * hold: those visible before the transaction, those deleted earlier, those the transaction
+   * inserted before it replaced `element`, and each child Yjs collected whole, whose content is
+   * gone (`COLLECTED`). Undefined where one is unreadable: a block, or content neither text nor an
+   * element.
+   */
+  private members(
+    element: Y.XmlElement,
+    blockId: string,
+    logged: readonly LoggedCharacter[],
+    replacer: number
+  ): Member[] | undefined {
+    const entries = new Map(logged.map((entry) => [`${entry.id.client}:${entry.id.clock}`, entry]));
+    const formats = this.log.removedFormats(blockId);
+    const members: Member[] = [];
+    for (let child = element._start; child !== null; child = child.right) {
+      carryWork.walked += 1;
+      if (child.content instanceof Y.ContentDeleted) {
+        const { client, clock } = child.id;
+        members.push({ client, clock, key: COLLECTED, marks: undefined });
+        continue;
+      }
+      if (!(child.content instanceof Y.ContentType)) return undefined;
+      const type = child.content.type;
+      if (type instanceof Y.XmlText) {
+        if (!this.textMembers(type, entries, formats, replacer, members)) return undefined;
+      } else if (type instanceof Y.XmlElement && this.blockIdBefore(type) === undefined) {
+        const attributes = this.visibleBefore(child)
+          ? this.elementBefore(type).attributes
+          : entriesOf(type, false);
+        const { client, clock } = child.id;
+        members.push({
+          client,
+          clock,
+          key: inlineKey(type.nodeName, attributes),
+          marks: undefined,
+        });
+      } else {
+        return undefined;
+      }
+    }
+    return members;
+  }
+
+  /**
+   * Appends `text`'s characters to `members`, live and deleted alike, each with its look from the
+   * format items before it: one visible before the transaction, inserted by it, or removed by the
+   * page and still in `formats`. A format item's key is certain only where it is the replacer's
+   * and stood there before the transaction, or the page removed it: she had it when she copied.
+   * The page's own, which it may have set unseen, any other writer's, one the transaction
+   * inserted, which her own later edit may have removed before she copied, and one deleted earlier
+   * that `formats` does not name leave that key uncertain. A collected item takes its content from
+   * the log: a format item from `formats`, a character from its entry; any other is a character
+   * wildcard, after which, since it may have been a format item, every key of the text is
+   * uncertain. Answers false for other content.
+   */
+  private textMembers(
+    text: Y.XmlText,
+    entries: ReadonlyMap<string, LoggedCharacter>,
+    formats: ReadonlyMap<string, RemovedFormat>,
+    replacer: number,
+    members: Member[]
+  ): boolean {
+    const keys = new Map<string, { readonly value: unknown; readonly certain: boolean }>();
+    let open = false;
+    let look: Pick<Member, "marks" | "unknown"> | undefined;
+    const set = (key: string, value: unknown, certain: boolean) => {
+      keys.set(key, { certain, value });
+      look = undefined;
     };
+    const lookHere = (): Pick<Member, "marks" | "unknown"> => {
+      if (open) return { marks: undefined };
+      if (look !== undefined) return look;
+      const marks: Record<string, unknown> = {};
+      const unknown: string[] = [];
+      for (const [key, { certain, value }] of keys) {
+        if (!certain) unknown.push(key);
+        else if (value !== null) marks[key] = value;
+      }
+      look = { marks: marksKey(marks), unknown: unknown.length === 0 ? undefined : unknown };
+      return look;
+    };
+    for (let item = text._start; item !== null; item = item.right) {
+      carryWork.walked += 1;
+      const { content } = item;
+      const { client, clock } = item.id;
+      if (content instanceof Y.ContentFormat) {
+        const counted = this.visibleBefore(item) || formats.has(`${client}:${clock}`);
+        set(content.key, content.value, counted && client === replacer);
+      } else if (content instanceof Y.ContentString) {
+        const earlier = !this.fresh(item) && !this.visibleBefore(item);
+        let offset = 0;
+        for (const character of content.str) {
+          const at = clock + offset;
+          const unlogged = earlier && !entries.has(`${client}:${at}`);
+          members.push({
+            client,
+            clock: at,
+            key: character,
+            ...lookHere(),
+            ...(unlogged ? { unlogged } : {}),
+          });
+          offset += character.length;
+        }
+      } else if (content instanceof Y.ContentDeleted) {
+        for (let at = clock; at < clock + content.len; at++) {
+          const format = formats.get(`${client}:${at}`);
+          const entry = entries.get(`${client}:${at}`);
+          if (format !== undefined) {
+            set(format.key, format.value, client === replacer);
+          } else if (entry !== undefined) {
+            members.push({ client, clock: at, key: entry.content, ...lookHere() });
+          } else {
+            members.push({ client, clock: at, key: WILDCARD, marks: undefined });
+            open = true;
+          }
+        }
+      } else {
+        return false;
+      }
+    }
+    return true;
   }
 
   /**
@@ -1286,7 +1479,7 @@ class Carry {
    * transaction inserted and deleted, which its writer copied and then removed: with their content
    * where the frame kept it, and as wildcards where they arrived as a collected tombstone.
    */
-  private targetTokens(target: Y.XmlElement): TargetToken[] {
+  private targetTokens(target: Y.XmlElement, replacer: number | undefined): TargetToken[] {
     const tokens: TargetToken[] = [];
     let offset = 0;
     for (let child = target._start; child !== null; child = child.right) {
@@ -1295,7 +1488,7 @@ class Carry {
       if ((child.deleted && !fresh) || !(child.content instanceof Y.ContentType)) continue;
       const type = child.content.type;
       if (type instanceof Y.XmlText) {
-        offset = this.targetText(type, offset, tokens);
+        offset = this.targetText(type, offset, tokens, replacer);
       } else if (type instanceof Y.XmlElement) {
         const live = !child.deleted;
         tokens.push({
@@ -1315,12 +1508,36 @@ class Carry {
 
   /**
    * Appends `text`'s characters to `tokens`, each with the marks the live format items before it
-   * give it, read as `YText.toDelta` reads formatting.
+   * give it, read as `YText.toDelta` reads formatting, and its marks as the copy wrote them: from
+   * the format items there before the transaction and the replacer's own that were not written
+   * later, readable even where a later edit deleted them, so a format item written later, or one
+   * of another writer than `replacer`, which sets marks by place, never stands for the copy's.
+   * After one of the replacer's fresh items that came in collected, which may have been her
+   * format item of any key, a key no readable format item of hers sets again takes its live value:
+   * her later edit wrote it there in place of the one that came collected.
    */
-  private targetText(text: Y.XmlText, from: number, tokens: TargetToken[]): number {
+  private targetText(
+    text: Y.XmlText,
+    from: number,
+    tokens: TargetToken[],
+    replacer: number | undefined
+  ): number {
     let offset = from;
     const current = new Map<string, unknown>();
     let marks = marksKey({});
+    const own = new Map<string, unknown>();
+    let readable: Set<string> | undefined;
+    let copyMarks: string | undefined;
+    const copyLook = (): string => {
+      if (copyMarks !== undefined) return copyMarks;
+      const values: Record<string, unknown> = {};
+      for (const key of new Set([...own.keys(), ...current.keys()])) {
+        const value = readable === undefined || readable.has(key) ? own.get(key) : current.get(key);
+        if (value !== undefined && value !== null) values[key] = value;
+      }
+      copyMarks = marksKey(values);
+      return copyMarks;
+    };
     for (let item = text._start; item !== null; item = item.right) {
       carryWork.walked += 1;
       const content = item.content;
@@ -1328,15 +1545,20 @@ class Carry {
       const live = !item.deleted;
       if (!live && !fresh) continue;
       const { client, clock } = item.id;
+      const copied = !fresh || (client === replacer && !writtenLater(item));
       if (content instanceof Y.ContentFormat) {
-        if (!live) continue;
         const value: unknown = content.value;
+        if (copied) {
+          own.set(content.key, value);
+          readable?.add(content.key);
+        }
+        copyMarks = undefined;
+        if (!live) continue;
         if (value === null) current.delete(content.key);
         else current.set(content.key, value);
         marks = marksKey(Object.fromEntries(current));
       } else if (content instanceof Y.ContentString) {
-        const right = item.rightOrigin;
-        const later = right !== null && right.client === client && right.clock < clock;
+        const later = writtenLater(item);
         let at = 0;
         for (const character of content.str) {
           tokens.push({
@@ -1349,11 +1571,16 @@ class Carry {
             live,
             marks,
             offset,
+            ...(copied ? { copyMarks: copyLook() } : {}),
           });
           at += character.length;
           if (live) offset += character.length;
         }
       } else if (content instanceof Y.ContentDeleted) {
+        if (fresh && client === replacer) {
+          readable = new Set();
+          copyMarks = undefined;
+        }
         for (let at = 0; at < content.len; at++) {
           tokens.push({ client, clock: clock + at, fresh, key: WILDCARD, length: 1, live, offset });
         }
@@ -1363,20 +1590,21 @@ class Carry {
   }
 
   /**
-   * Records what each replacer had seen of the page's own clients: an own character an alignment
-   * matched to a character the replacer inserted, and an own item an item of the replacer this
-   * transaction added names as its origin or right origin (yjs `Item.js`, `integrate`).
+   * Records what each replacer had seen of each client: a character an alignment matched to a
+   * character the replacer inserted, and an item an item of the replacer this transaction added
+   * names as its origin or right origin (yjs `Item.js`, `integrate`). The page's own clients' go to
+   * `evidence`, every other writer's to `otherEvidence`.
    */
   private gatherEvidence(
-    aligned: readonly AlignedUnit[],
+    aligned: readonly MatchedUnit[],
     holders: ReadonlySet<Y.XmlElement>,
-    blocks: ReadonlySet<Y.XmlElement>,
-    pastes: readonly Paste[]
+    blocks: ReadonlySet<Y.XmlElement>
   ): void {
     const replacers = new Set<number>();
     const note = (replacer: number, evidence: Evidence): void => {
-      const known = this.evidence.get(replacer);
-      if (known === undefined) this.evidence.set(replacer, [evidence]);
+      const store = this.own.has(evidence.client) ? this.evidence : this.otherEvidence;
+      const known = store.get(replacer);
+      if (known === undefined) store.set(replacer, [evidence]);
       else known.push(evidence);
     };
     for (const unit of aligned) {
@@ -1384,7 +1612,7 @@ class Carry {
       unit.matches.forEach((index, at) => {
         const token = unit.tokens[at];
         const matched = index < 0 ? undefined : unit.targetTokens[index];
-        if (matched === undefined || !token.own || !matched.fresh) return;
+        if (matched === undefined || !matched.fresh) return;
         note(matched.client, {
           client: token.client,
           clock: token.clock + token.length - 1,
@@ -1401,8 +1629,8 @@ class Carry {
       const replacer = twin === undefined ? undefined : this.replacer(twin);
       if (replacer !== undefined) replacers.add(replacer);
     }
-    for (const { record, target } of pastes) {
-      for (const { blockId } of record.attributes) {
+    for (const { record, target } of aligned) {
+      for (const { blockId } of record?.attributes ?? []) {
         const twin = this.twin(blockId, target);
         const replacer = twin === undefined ? undefined : this.replacer(twin);
         if (replacer !== undefined) replacers.add(replacer);
@@ -1413,7 +1641,7 @@ class Carry {
       (struct) => {
         if (!(struct instanceof Y.Item)) return false;
         for (const named of [struct.origin, struct.rightOrigin]) {
-          if (named !== null && this.own.has(named.client)) {
+          if (named !== null) {
             note(struct.id.client, {
               client: named.client,
               clock: named.clock,
@@ -1428,13 +1656,18 @@ class Carry {
   }
 
   /**
-   * b(U, p): the highest clock of own client `client` that `replacer` is shown to have held by
-   * `copyClock`. Evidence from the replacer's items above the copy's clock does not count. -1
-   * where nothing shows it.
+   * b(U, p): the highest clock of client `client` that `replacer` is shown to have held by
+   * `copyClock`, read from `store`, the page's own clients' evidence unless named. Evidence from
+   * the replacer's items above the copy's clock does not count. -1 where nothing shows it.
    */
-  private boundary(replacer: number | undefined, copyClock: number, client: number): number {
+  private boundary(
+    replacer: number | undefined,
+    copyClock: number,
+    client: number,
+    store: ReadonlyMap<number, readonly Evidence[]> = this.evidence
+  ): number {
     let boundary = -1;
-    for (const evidence of replacer === undefined ? [] : (this.evidence.get(replacer) ?? [])) {
+    for (const evidence of replacer === undefined ? [] : (store.get(replacer) ?? [])) {
       if (evidence.client === client && evidence.replacerClock <= copyClock) {
         boundary = Math.max(boundary, evidence.clock);
       }
@@ -1479,6 +1712,7 @@ class Carry {
    */
   private lostRuns(unit: AlignedUnit): CarryRun[] {
     const runs: { offset: number; content: CarriedNode[] }[] = [];
+    const sources = carryRecord.carried === undefined ? undefined : ([] as ItemId[][]);
     let anchor = 0;
     let spare: Set<number> | undefined;
     let unlike: Set<number> | undefined;
@@ -1535,10 +1769,13 @@ class Carry {
       if (run?.offset !== anchor) {
         run = { content: [], offset: anchor };
         runs.push(run);
+        sources?.push([]);
       }
+      sources?.at(-1)?.push({ client: token.client, clock: token.clock });
       if (node.kind === "text") appendNode(run.content, node.text, node.marks);
       else run.content.push(node);
     });
+    if (sources !== undefined) carryRecord.carried?.push(...sources);
     return runs;
   }
 
@@ -1743,6 +1980,14 @@ function pastFormats(doc: Y.Doc, id: Y.ID | null, step: -1 | 1): ItemId | null {
     client: item.id.client,
     clock: step < 0 ? item.id.clock + item.length - 1 : item.id.clock,
   };
+}
+
+/**
+ * Whether `item`'s writer wrote it before an item of its own already there, its right origin
+ * naming one of a lower clock: after its copy, where the replacer typed into the copy it wrote.
+ */
+function writtenLater({ id, rightOrigin }: Y.Item): boolean {
+  return rightOrigin !== null && rightOrigin.client === id.client && rightOrigin.clock < id.clock;
 }
 
 /**

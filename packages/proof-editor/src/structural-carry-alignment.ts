@@ -18,6 +18,12 @@ import type { ItemId, ItemRange } from "./item-ranges";
  */
 export const WILDCARD = "";
 
+/**
+ * The key of a member that is a child of the replaced element Yjs collected whole: a text whose
+ * characters are gone, or an inline node. No character's or inline node's key is this one.
+ */
+export const COLLECTED = "\u0000";
+
 /** Whether `key` is an inline node's rather than a character's. */
 function isInlineKey(key: string): boolean {
   return key.length > 2 && key.startsWith("<");
@@ -64,6 +70,29 @@ export interface TargetToken {
    * the replacer typed into the copy it had written.
    */
   readonly later?: boolean;
+  /**
+   * Its marks as the copy wrote them, as the planner reads them, where they can differ from
+   * `marks`: a format item written later, or by another writer, sets marks on the copy by place.
+   */
+  readonly copyMarks?: string;
+}
+
+/**
+ * An item of the replaced element on the page, in Yjs order, that a copy can hold: a character
+ * or an inline node visible before the transaction, deleted earlier, or inserted by the
+ * transaction before it replaced the element. `key` is its content, `WILDCARD` for a character
+ * whose content Yjs collected and no log entry holds. A character's `marks` hold the keys certain
+ * in the replacer's view and `unknown` the others; undefined `marks` match any marks. `unlogged`
+ * marks a character deleted earlier that the page's log does not hold: a writer the page cannot
+ * name deleted it, so a copy may hold it or not.
+ */
+export interface Member {
+  readonly key: string;
+  readonly marks: string | undefined;
+  readonly unknown?: readonly string[];
+  readonly client: number;
+  readonly clock: number;
+  readonly unlogged?: boolean;
 }
 
 /**
@@ -82,11 +111,12 @@ export interface LoggedPlace {
 
 /**
  * A placed logged character that explained nothing, by its item, and the rule that refused it:
- * an equal character around its place, or its window's count.
+ * an equal character around its place, its window's count, or a window the copy's order does not
+ * decide (`pairsInOrder`).
  */
 export interface Refusal {
   readonly id: ItemId;
-  readonly rule: "around" | "count";
+  readonly rule: "around" | "count" | "order";
 }
 
 /**
@@ -157,8 +187,22 @@ export interface UnitOrder {
  * lacks the logged character leaves nothing over to explain. Answers each explained character
  * with the logged one that explains it and
  * its index in `target`, and puts in `refused`, where given, each placed logged character that
- * explains nothing because a character around its place equals it, or because its window's
- * candidates number otherwise than the logged characters sharing it.
+ * explains nothing because a character around its place equals it, because its window's
+ * candidates number otherwise than the logged characters sharing it, or because the copy's order
+ * does not decide its window.
+ * A candidate's marks are compared, exactly, as the copy wrote them (`TargetToken.copyMarks`).
+ * Where a character of the replacer's own among the `members` between the window's matched
+ * characters equals the logged one and follows an equal character, or one whose content is gone,
+ * y-prosemirror's diff may have set her look on the copy of the logged character, so the window
+ * pairs the copy's equal characters with the members' in order (`pairsInOrder`) instead of
+ * comparing looks, and explains nothing where the order does not decide and the window holds
+ * more such copies than logged characters. `held` answers, for a client, the highest clock of it
+ * the replacer is shown to have held when she copied, or -1.
+ * Where the copy embeds into the replaced element's `members` in exactly one way
+ * (`uniqueEmbedding`), and that way pairs each of the page's own characters as the alignment
+ * does, a logged character whose item is a member is placed by it instead: it explains the copy
+ * token the embedding pairs its item with, and nothing where it pairs it with none or with a
+ * token the copy already deleted.
  */
 export function explainLogged<Logged extends LoggedPlace>(
   unit: readonly UnitToken[],
@@ -167,6 +211,8 @@ export function explainLogged<Logged extends LoggedPlace>(
   replacer: number | undefined,
   logged: readonly Logged[],
   order: UnitOrder,
+  members: readonly Member[] | undefined,
+  held: (client: number) => number,
   refused?: Refusal[]
 ): { readonly logged: Logged; readonly at: number; readonly range: ItemRange }[] {
   if (logged.length === 0 || replacer === undefined) return [];
@@ -176,17 +222,42 @@ export function explainLogged<Logged extends LoggedPlace>(
   );
   const used = new Uint8Array(target.length);
   for (const matched of matches) if (matched >= 0) used[matched] = 1;
-  // For each gap between unit characters, the counterpart of the nearest matched character
-  // before it, and of the nearest one after it.
-  const before = new Int32Array(count + 1).fill(-1);
+  const explained: { logged: Logged; at: number; range: ItemRange }[] = [];
+  const explain = (character: Logged, at: number) => {
+    const token = target[at];
+    used[at] = 1;
+    const range = { id: { client: token.client, clock: token.clock }, length: token.length };
+    explained.push({ at, logged: character, range });
+  };
+  let rest = logged;
+  let embedding = members === undefined ? undefined : uniqueEmbedding(target, replacer, members);
+  // A page's own character the embedding pairs otherwise than the alignment, whose matches carry
+  // the page's own characters, leaves one of the two wrong: the embedding then decides nothing.
+  for (const [at, { client, clock, own }] of unit.entries()) {
+    if (embedding === undefined) break;
+    const paired = own ? embedding.get(key(client, clock)) : undefined;
+    if (paired !== undefined && paired !== matches[at]) embedding = undefined;
+  }
+  if (embedding !== undefined) {
+    const decided = embedding;
+    rest = logged.filter((character) => {
+      const at = decided.get(key(character.id.client, character.id.clock));
+      if (at === undefined) return true;
+      if (at >= 0 && target[at].live) explain(character, at);
+      return false;
+    });
+  }
+  // For each gap between unit characters, the nearest matched character before it, or -1, and the
+  // nearest one after it, or `count`.
+  const left = new Int32Array(count + 1).fill(-1);
   for (let gap = 1; gap <= count; gap++) {
-    before[gap] = matches[gap - 1] >= 0 ? matches[gap - 1] : before[gap - 1];
+    left[gap] = matches[gap - 1] >= 0 ? gap - 1 : left[gap - 1];
   }
-  const after = new Int32Array(count + 1).fill(target.length);
+  const right = new Int32Array(count + 1).fill(count);
   for (let gap = count - 1; gap >= 0; gap--) {
-    after[gap] = matches[gap] >= 0 ? matches[gap] : after[gap + 1];
+    right[gap] = matches[gap] >= 0 ? gap : right[gap + 1];
   }
-  const placed = logged
+  const placed = rest
     .flatMap((character, rank) => {
       const gap = ownGap(character, index, count, order);
       if (gap !== undefined) return [{ character, gap, hi: gap, lo: gap - 1, rank }];
@@ -200,46 +271,287 @@ export function explainLogged<Logged extends LoggedPlace>(
   // no sign of which one copies a logged character, so one the replacer typed beside its copy of
   // it leaves the window to explain nothing. So does a character around the place equal to the
   // logged one in content and marks: the alignment may have paired it with the copy of the logged
-  // character, and the equal character it leaves over may be another's.
+  // character, and the equal character it leaves over may be another's. And so does one equal in
+  // content that the alignment paired with a character in other marks: y-prosemirror's diff sets
+  // looks by place, so the equal character it leaves over, in the logged look, may be its copy.
   const windows = new Map<
     string,
-    { from: number; to: number; content: string; marks: string; logged: Logged[] }
+    {
+      from: number;
+      to: number;
+      left: number;
+      right: number;
+      content: string;
+      marks: string;
+      logged: Logged[];
+    }
   >();
+  // How many logged characters of each content each window holds, whatever their marks.
+  const placedIn = new Map<string, number>();
   for (const { character, gap, hi, lo } of placed) {
     const { content, marks } = character;
-    const around = unit.slice(Math.max(lo, 0), hi + 1);
-    if (around.some((token) => token.key === content && token.marks === marks)) {
+    const start = Math.max(lo, 0);
+    const around = unit.slice(start, hi + 1);
+    const uncertain = around.some(
+      (token, at) =>
+        token.key === content &&
+        (token.marks === marks ||
+          (matches[start + at] >= 0 && target[matches[start + at]].marks !== token.marks))
+    );
+    if (uncertain) {
       refused?.push({ id: character.id, rule: "around" });
       continue;
     }
-    const from = before[gap] + 1;
-    const to = after[gap];
+    const from = left[gap] < 0 ? 0 : matches[left[gap]] + 1;
+    const to = right[gap] === count ? target.length : matches[right[gap]];
     const id = `${from} ${to} ${content} ${marks}`;
-    const window = windows.get(id) ?? { content, from, logged: [], marks, to };
+    const window = windows.get(id) ?? {
+      content,
+      from,
+      left: left[gap],
+      logged: [],
+      marks,
+      right: right[gap],
+      to,
+    };
     window.logged.push(character);
     windows.set(id, window);
+    const place = `${from} ${to} ${content}`;
+    placedIn.set(place, (placedIn.get(place) ?? 0) + 1);
   }
-  const explained: { logged: Logged; at: number; range: ItemRange }[] = [];
-  for (const { content, from, logged: sharing, marks, to } of windows.values()) {
+  const memberAt =
+    members === undefined
+      ? undefined
+      : new Map(members.map(({ client, clock }, at): [string, number] => [key(client, clock), at]));
+  const loggedIds = new Set(logged.map(({ id }) => key(id.client, id.clock)));
+  for (const window of windows.values()) {
+    const { content, from, logged: sharing, marks, to } = window;
+    // y-prosemirror's diff writes a letter typed before a run of letters equal to it after the
+    // run, and sets the run's looks by place: the run's first letter takes the typed look, and the
+    // typed letter's item that of the run's last. So where a letter of the replacer's own, equal
+    // to the logged one, follows an equal letter, or one whose content is gone, between the same
+    // matched characters, her copy of the logged letter can wear her look and her letter's copy
+    // the logged one: the copy's order decides which copies the logged letter, not its looks.
+    // Where the order cannot, and the window holds more copies of that content than logged
+    // letters, nothing tells which, and the logged letters explain nothing.
+    const span =
+      members === undefined || memberAt === undefined
+        ? undefined
+        : between(members, memberAt, unit, window.left, window.right);
+    let hers = false;
+    if (members !== undefined && span !== undefined) {
+      for (let at = span.start + 1; at < span.end && !hers; at++) {
+        const { client, clock, key: each } = members[at];
+        if (client !== replacer || each !== content || loggedIds.has(key(client, clock))) continue;
+        const previous = members[at - 1]?.key;
+        hers = previous === content || previous === WILDCARD || previous === COLLECTED;
+      }
+    }
+    if (hers && members !== undefined && span !== undefined) {
+      const range = members.slice(span.start + 1, span.end);
+      const paired = pairsInOrder(target, replacer, held, range, from, to, content);
+      let equal = 0;
+      for (let at = from; paired === undefined && at < to; at++) {
+        const token = target[at];
+        if (!token.live || !token.fresh || token.client !== replacer) continue;
+        if (token.later !== true && token.key === content) equal++;
+      }
+      if (paired !== undefined || equal > (placedIn.get(`${from} ${to} ${content}`) ?? 0)) {
+        for (const character of sharing) {
+          const at = paired?.get(key(character.id.client, character.id.clock));
+          if (at === undefined) refused?.push({ id: character.id, rule: "order" });
+          else if (target[at].live && used[at] === 0) explain(character, at);
+        }
+        continue;
+      }
+    }
     const candidates: number[] = [];
     for (let at = from; at < to; at++) {
       const token = target[at];
       if (used[at] === 1 || !token.live || !token.fresh || token.client !== replacer) continue;
-      if (token.later === true) continue;
-      if (token.key === content && token.marks === marks) candidates.push(at);
+      if (token.later === true || token.key !== content) continue;
+      if ((token.copyMarks ?? token.marks) === marks) candidates.push(at);
     }
     if (candidates.length !== sharing.length) {
       for (const { id } of sharing) refused?.push({ id, rule: "count" });
       continue;
     }
-    for (const [rank, at] of candidates.entries()) {
-      const token = target[at];
-      used[at] = 1;
-      const range = { id: { client: token.client, clock: token.clock }, length: token.length };
-      explained.push({ at, logged: sharing[rank], range });
-    }
+    for (const [rank, at] of candidates.entries()) explain(sharing[rank], at);
   }
   return explained;
+}
+
+/**
+ * Where the members between unit tokens `left` and `right` lie: after index `start` and before
+ * `end`, -1 and the unit's length standing for its start and end. Undefined where either token is
+ * no member.
+ */
+function between(
+  members: readonly Member[],
+  memberAt: ReadonlyMap<string, number>,
+  unit: readonly UnitToken[],
+  left: number,
+  right: number
+): { readonly start: number; readonly end: number } | undefined {
+  const start = left < 0 ? -1 : memberAt.get(key(unit[left].client, unit[left].clock));
+  const end =
+    right >= unit.length
+      ? members.length
+      : memberAt.get(key(unit[right].client, unit[right].clock));
+  if (start === undefined || end === undefined || end <= start) return undefined;
+  return { end, start };
+}
+
+/**
+ * Each member of `range` with content `content`, by its id, paired in order with the copy's
+ * tokens of `target` from `from` to `to` that hold it: the replacer's fresh tokens that are not
+ * `later`, live or ghosts, the copy keeping the order of what it copied. Undefined where the
+ * order does not decide: the two counts differ, since the copy lacks a member or holds what the
+ * range does not, or a member or a copy token is a wildcard, which may hold that content. Also
+ * where an equal member is uncertain in the replacer's view: one deleted earlier that the page's
+ * log does not hold (`Member.unlogged`), which she may have deleted before she copied, or another
+ * writer's that she is not shown to have held (`held`). Such a member and a copy token of a letter
+ * the page never received, a third writer's she saw, would balance the counts and shift every
+ * pairing after them. With every equal member one she held and kept, a token of such a letter
+ * leaves the copy one over.
+ */
+function pairsInOrder(
+  target: readonly TargetToken[],
+  replacer: number,
+  held: (client: number) => number,
+  range: readonly Member[],
+  from: number,
+  to: number,
+  content: string
+): ReadonlyMap<string, number> | undefined {
+  const equal: Member[] = [];
+  for (const member of range) {
+    if (member.key === WILDCARD || member.key === COLLECTED) return undefined;
+    if (member.key !== content) continue;
+    if (member.unlogged === true) return undefined;
+    if (member.client !== replacer && member.clock > held(member.client)) return undefined;
+    equal.push(member);
+  }
+  const copy: number[] = [];
+  for (let at = from; at < to; at++) {
+    const token = target[at];
+    if (!token.fresh || token.client !== replacer || token.later === true) continue;
+    if (token.key === WILDCARD) return undefined;
+    if (token.key === content) copy.push(at);
+  }
+  if (copy.length !== equal.length) return undefined;
+  return new Map(
+    equal.map(({ client, clock }, rank): [string, number] => [key(client, clock), copy[rank]])
+  );
+}
+
+/**
+ * Whether `token`'s marks as the copy wrote them (`TargetToken.copyMarks`) equal `marks`, every
+ * format key holding the same value but those `unknown` names. Undefined `marks` match any.
+ * `read` parses a marks string, as often as the caller lets it.
+ */
+function sameLook(
+  token: TargetToken,
+  marks: string | undefined,
+  unknown: readonly string[] | undefined,
+  read: (marks: string) => Readonly<Record<string, unknown>>
+): boolean {
+  if (marks === undefined) return true;
+  const copied = token.copyMarks ?? token.marks ?? "{}";
+  if (unknown === undefined) return copied === marks;
+  const ours = read(copied);
+  const theirs = read(marks);
+  for (const name of new Set([...Object.keys(ours), ...Object.keys(theirs)])) {
+    if (unknown.includes(name)) continue;
+    if (JSON.stringify(ours[name]) !== JSON.stringify(theirs[name])) return false;
+  }
+  return true;
+}
+
+/**
+ * Where the copy, the replacer's fresh tokens of `target` that are not `later`, in order, embeds
+ * into the replaced element's `members` in exactly one way: each copy token paired, in order, with
+ * a member of equal content whose look `sameLook` matches, any member free to pair with none.
+ * Answers each member's paired target index, or -1, by its id. Undefined where the copy embeds in
+ * no way or in more than one, or where its table would pass `ALIGNMENT_BOUND`.
+ * Unknown keys only add ways, so one way alone stays a proof. A wildcard never pairs, so it is
+ * never what makes a way the only one: a copy character may pair with none where a wildcard
+ * stands after the members its earlier tokens took, since it may copy what the wildcard held, and
+ * so may a token no member could pair with, which may copy a letter the page never had.
+ */
+function uniqueEmbedding(
+  target: readonly TargetToken[],
+  replacer: number,
+  members: readonly Member[]
+): ReadonlyMap<string, number> | undefined {
+  const copy: number[] = [];
+  const parsed = new Map<string, Readonly<Record<string, unknown>>>();
+  const read = (marks: string) => {
+    let value = parsed.get(marks);
+    if (value === undefined) {
+      value = JSON.parse(marks) as Record<string, unknown>;
+      parsed.set(marks, value);
+    }
+    return value;
+  };
+  for (const [at, token] of target.entries()) {
+    if (token.fresh && token.client === replacer && token.later !== true) copy.push(at);
+  }
+  const n = copy.length;
+  const m = members.length;
+  const width = m + 1;
+  if ((n + 1) * width > ALIGNMENT_BOUND) return undefined;
+  const isWildcard = (member: Member) => member.key === WILDCARD || member.key === COLLECTED;
+  const pairs = (i: number, j: number): boolean => {
+    const token = target[copy[i]];
+    const member = members[j];
+    if (isWildcard(member) || token.key === WILDCARD) return false;
+    if (isInlineKey(token.key) || isInlineKey(member.key)) return token.key === member.key;
+    return token.key === member.key && sameLook(token, member.marks, member.unknown, read);
+  };
+  // For each place after `L` members, as `L + 1`: whether a wildcard stands later, one that held
+  // characters, and one that may have held an inline node.
+  const characterLater = new Uint8Array(width);
+  const nodeLater = new Uint8Array(width);
+  for (let j = m - 1; j >= 0; j--) {
+    characterLater[j] = characterLater[j + 1] | (isWildcard(members[j]) ? 1 : 0);
+    nodeLater[j] = nodeLater[j + 1] | (members[j].key === COLLECTED ? 1 : 0);
+  }
+  const unpaired = new Uint8Array(n);
+  for (let i = 0; i < n; i++) {
+    let partner = false;
+    for (let j = 0; j < m && !partner; j++) partner = pairs(i, j);
+    unpaired[i] = partner ? 0 : 1;
+  }
+  const free = (i: number, place: number): boolean =>
+    unpaired[i] === 1 ||
+    (isInlineKey(target[copy[i]].key) ? nodeLater[place] === 1 : characterLater[place] === 1);
+  // ways[i * width + place]: in how many ways, counted up to two, the copy's tokens from i on
+  // embed into the members after the first `place`.
+  const ways = new Uint8Array((n + 1) * width);
+  for (let place = 0; place < width; place++) ways[n * width + place] = 1;
+  for (let i = n - 1; i >= 0; i--) {
+    let later = 0;
+    for (let place = m; place >= 0; place--) {
+      if (place < m && pairs(i, place))
+        later = Math.min(2, later + ways[(i + 1) * width + place + 1]);
+      const skipped = free(i, place) ? ways[(i + 1) * width + place] : 0;
+      ways[i * width + place] = Math.min(2, skipped + later);
+    }
+  }
+  if (ways[0] !== 1) return undefined;
+  const embedding = new Map<string, number>(
+    members.map(({ client, clock }) => [key(client, clock), -1])
+  );
+  let place = 0;
+  for (let i = 0; i < n; i++) {
+    if (free(i, place) && ways[(i + 1) * width + place] === 1) continue;
+    let j = place;
+    while (!(pairs(i, j) && ways[(i + 1) * width + j + 1] === 1)) j++;
+    embedding.set(key(members[j].client, members[j].clock), copy[i]);
+    place = j + 1;
+  }
+  return embedding;
 }
 
 function key(client: number, clock: number): string {

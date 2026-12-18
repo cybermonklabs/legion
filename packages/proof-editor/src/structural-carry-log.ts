@@ -33,6 +33,7 @@ import {
   marksKey,
   type PendingMoveRecord,
   type PendingMoves,
+  type RemovedFormat,
   rootOf,
   writtenBlockId,
 } from "./structural-carry";
@@ -84,14 +85,15 @@ interface Restored {
 
 /**
  * What one transaction did to one textblock it kept: the characters it deleted that a rewrite may
- * pair, those it inserted, and every token of the textblock in order, with the visible token
- * before and after each (`-1` and the count past the ends).
+ * pair, those it inserted, the format items it deleted, and every token of the textblock in
+ * order, with the visible token before and after each (`-1` and the count past the ends).
  */
 interface UnitReading {
   readonly blockId: string;
   readonly unit: ItemId;
   readonly deleted: Deleted[];
   readonly restored: Restored[];
+  readonly formats: readonly (RemovedFormat & { readonly id: ItemId })[];
   readonly tokens: readonly Token[];
   readonly previous: Int32Array;
   readonly next: Int32Array;
@@ -99,6 +101,7 @@ interface UnitReading {
 
 const START = "start";
 const END = "end";
+const NO_FORMATS: ReadonlyMap<string, RemovedFormat> = new Map();
 
 function idKey({ client, clock }: ItemId): string {
   return `${client}:${clock}`;
@@ -131,6 +134,16 @@ export class DeliberateDeleteLog implements DeletionLog {
    * when, oldest first: `restored` answers them within 60 s.
    */
   private readonly restoredItems = new Map<string, number>();
+  /**
+   * The format items the page's own transactions removed from a textblock that holds a logged
+   * character, by item, with that textblock's block id and when, oldest first; and by block id:
+   * `removedFormats` answers them within 60 s, at most `DELETION_LOG_BOUND` of them.
+   */
+  private readonly formatTimes = new Map<
+    string,
+    { readonly blockId: string; readonly at: number }
+  >();
+  private readonly formats = new Map<string, Map<string, RemovedFormat>>();
 
   constructor(private readonly now: () => number) {}
 
@@ -166,6 +179,11 @@ export class DeliberateDeleteLog implements DeletionLog {
     return this.restoredItems.has(idKey(id));
   }
 
+  removedFormats(unitBlockId: string): ReadonlyMap<string, RemovedFormat> {
+    this.prune();
+    return this.formats.get(unitBlockId) ?? NO_FORMATS;
+  }
+
   /** Ends every entry past its 60 s, without a line. */
   prune(): void {
     const now = this.now();
@@ -177,6 +195,20 @@ export class DeliberateDeleteLog implements DeletionLog {
       if (now - at < DELETION_LOG_WINDOW_MS) break;
       this.restoredItems.delete(key);
     }
+    for (const [key, { at }] of this.formatTimes) {
+      if (now - at < DELETION_LOG_WINDOW_MS) break;
+      this.dropFormat(key);
+    }
+  }
+
+  /** Drops the record of the removed format item `key`. */
+  private dropFormat(key: string): void {
+    const record = this.formatTimes.get(key);
+    if (record === undefined) return;
+    this.formatTimes.delete(key);
+    const formats = this.formats.get(record.blockId);
+    formats?.delete(key);
+    if (formats?.size === 0) this.formats.delete(record.blockId);
   }
 
   /**
@@ -202,6 +234,11 @@ export class DeliberateDeleteLog implements DeletionLog {
    * A textblock where the transaction only inserted is read only where a local transaction may
    * restore a logged character in it, so typing costs no read of its paragraph, and a remote
    * transaction costs nothing while the log holds no character.
+   *
+   * Of a local transaction, it also keeps, in each textblock it read that holds a logged character
+   * then, the format items the transaction deleted, which Yjs removes beside a deleted character
+   * where they set nothing any more (`removedFormats`): a planner that finds them collected
+   * reads them as format items rather than as characters it cannot name.
    */
   record(
     transaction: Y.Transaction,
@@ -251,6 +288,18 @@ export class DeliberateDeleteLog implements DeletionLog {
           value: { after, at, before, content, id, marks, unit, unitBlockId: blockId },
         });
       }
+      if (!this.characterEntries.has(blockId)) continue;
+      for (const { id, key, value } of reading.formats) {
+        const formats = this.formats.get(blockId) ?? new Map<string, RemovedFormat>();
+        formats.set(idKey(id), { key, value });
+        this.formats.set(blockId, formats);
+        this.formatTimes.delete(idKey(id));
+        this.formatTimes.set(idKey(id), { at, blockId });
+      }
+    }
+    for (const [key] of this.formatTimes) {
+      if (this.formatTimes.size <= DELETION_LOG_BOUND) break;
+      this.dropFormat(key);
     }
     let dropped = 0;
     for (const [number] of this.entries) {
@@ -584,7 +633,7 @@ type Token =
 /**
  * Every token of `textblock` after `transaction`, the characters it deleted that a rewrite may
  * pair and those it inserted, each with the neighbours that stayed visible around it: the visible
- * characters and inline nodes before and after it.
+ * characters and inline nodes before and after it; and the format items it deleted.
  */
 function readTextblock(
   transaction: Y.Transaction,
@@ -598,6 +647,7 @@ function readTextblock(
   const { deleteSet } = transaction;
   const tokens: Token[] = [];
   const pairable = new Set<number>();
+  const formats: (RemovedFormat & { readonly id: ItemId })[] = [];
   for (let child = textblock._start; child !== null; child = child.right) {
     if (!(child.content instanceof Y.ContentType)) continue;
     const type = child.content.type;
@@ -621,10 +671,15 @@ function readTextblock(
       const inserted = addedBy(transaction, item);
       const deletedHere = !inserted && item.deleted && Y.isDeleted(deleteSet, item.id);
       if (item.content instanceof Y.ContentFormat) {
-        if (inserted || (item.deleted && !deletedHere)) continue;
+        const { client, clock } = item.id;
+        const { key: name } = item.content;
         const value: unknown = item.content.value;
-        if (value === null) current.delete(item.content.key);
-        else current.set(item.content.key, value);
+        if (item.deleted && Y.isDeleted(deleteSet, item.id) && !excluded.has(client, clock)) {
+          formats.push({ id: { client, clock }, key: name, value });
+        }
+        if (inserted || (item.deleted && !deletedHere)) continue;
+        if (value === null) current.delete(name);
+        else current.set(name, value);
         marks = marksKey(Object.fromEntries(current));
         continue;
       }
@@ -693,7 +748,7 @@ function readTextblock(
     for (const { content, id } of run) restored.push({ after, before, content, id, window });
     at = last;
   }
-  return { blockId, deleted, next, previous, restored, tokens, unit };
+  return { blockId, deleted, formats, next, previous, restored, tokens, unit };
 }
 
 /**
