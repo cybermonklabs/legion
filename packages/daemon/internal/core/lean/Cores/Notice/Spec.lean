@@ -123,19 +123,22 @@ def Sends (y : Notice) (effs : List Effect) : Prop :=
 instance (y : Notice) (effs : List Effect) : Decidable (Sends y effs) := by
   unfold Sends; split <;> infer_instance
 
-/-- Event `e` tells that a session took `x` (design row 22): Envoy's answer that a session took its
-current publish, or Envoy's receipt that a session took its kept copy, which the core reads as
-`reached` (LEGION, 2026-12-18 08:25Z). -/
+/-- Event `e` tells that a session took `x` (design row 22): Envoy's take receipt, which Envoy sends
+only once the holder's session consumer acknowledged the frame (LEGION, 2026-12-18 08:25Z; for
+#10420, 15:35Z and 15:58Z: "a take receipt means delivered"; "Reached comes only from a take
+receipt"). No publish answer does: a publish answered 200 `holder` (`Outcome.stored`) owes the
+receipt. Restated from "Envoy's answer `reached` to its current publish, or the receipt": that
+answer is the 200 `holder` answer, which the holder can lose before it acknowledges, so each
+statement that names a take, as an escape or as a conclusion, now asks for the receipt. -/
 def ReachedBy (e : Event) (x : Notice) : Prop :=
   match e with
-  | .result n a .reached _ => n = x.id ∧ a = x.attempts
   | .taken n _ _ => n = x.id
   | _ => False
 
 instance (e : Event) (x : Notice) : Decidable (ReachedBy e x) := by
   unfold ReachedBy; split <;> infer_instance
 
-/-- At event `m` of the run, a session took notice `n`: its current publish, or its kept copy. -/
+/-- At event `m` of the run, Envoy's receipt tells that a session took notice `n`. -/
 def ReachedAt (step : StepFn) (l : Limits) (evs : List Event) (m : Nat) (n : Id) : Prop :=
   match evs[m]?, heldAt step l evs m n with
   | some e, some x => ReachedBy e x
@@ -221,9 +224,9 @@ instance (step : StepFn) (l : Limits) (evs : List Event) (R : Time) :
   unfold AnswersWithin; infer_instance
 
 /-- How held notice `x` may leave the core at event `e` with effects `effs` (R14: "No path refuses
-a notice or drops it on its own"): a session took it (its current publish, or its kept copy by
-Envoy's receipt), or the step writes it where R42 puts it, a plain notice into the outage item, an
-upgrade notice on its issue with its alert. -/
+a notice or drops it on its own"): Envoy's receipt tells that a session took it, or the step writes
+it where R42 puts it, a plain notice into the outage item, an upgrade notice on its issue with its
+alert. A publish answered 200 `holder` is no such end (LEGION for #10420, 2026-12-18 15:35Z). -/
 def Ends (x : Notice) (e : Event) (effs : List Effect) : Prop :=
   ReachedBy e x ∨ (x.kind = .plain ∧ Effect.outage x.id ∈ effs) ∨
     (x.kind = .upgrade ∧ Effect.issue x.id ∈ effs ∧ Effect.alert x.id ∈ effs)
@@ -355,10 +358,12 @@ def ControllerOnlyWhenDue (step : StepFn) : Prop :=
 
 /-- `no_notice_dropped` (INFRA-6532 R14: "No path refuses a notice or drops it on its own").
 
-1. A step removes a held notice only as `Ends` allows: at Envoy's answer that a session took its
-   current publish, at Envoy's receipt that a session took its kept copy, or with the effect that
-   writes it where R42 puts it (a plain notice into the outage item, an upgrade notice on its issue
-   with its alert). Going to the controller keeps it held until one of these.
+1. A step removes a held notice only as `Ends` allows: at Envoy's receipt that a session took it, or
+   with the effect that writes it where R42 puts it (a plain notice into the outage item, an upgrade
+   notice on its issue with its alert). Going to the controller keeps it held until one of these, and
+   so does a publish answered 200 `holder`: the notice reaches no one if the core drops it there and
+   the holder loses the role before it acknowledges. Restated from "at Envoy's answer that a session
+   took its current publish, or at its receipt": that answer is the 200 `holder` answer.
 2. A raise of an id the core does not hold leaves the notice held, or ends it in that step the
    same way. -/
 def NoNoticeDropped (step : StepFn) : Prop :=
@@ -473,32 +478,41 @@ def publishOf (n : Id) (a : Nat) : Target → Effect
   | .role r => .deliver n r a
   | .controller => .escalate n a
 
-/-- At event `j`, a session of target `t` takes notice `n`: Envoy hands it the copy of a publish `a`
-that the core made to `t` at an event `p` from `i` on, and the run records the take as Envoy's
-`reached` answer to that publish, whether or not the core still waits on that publish; or Envoy's
-receipt that a session of `t` took its kept copy (LEGION, 2026-12-18 08:25Z). -/
+/-- At event `j`, Envoy hands a frame of notice `n` to a session of target `t`: its 200 `holder`
+answer (`Outcome.stored`) to a publish `a` the core made to `t` at an event `p` from `i` on, which
+says the stream stored the frame on the holder's agent subject, whether or not the core still
+waits on that publish; or its receipt that a session of `t` took `n`, which Envoy sends once the
+session's consumer acknowledged the frame (LEGION, 2026-12-18 08:25Z; for #10420, 15:35Z and
+15:58Z). Only the receipt says a session took the notice (`ReachedBy`); the exactly-one statements
+forbid both after a move on a dead letter or at the bound, so neither a frame on a holder's subject
+nor a take follows such a move. The first disjunct is the earlier `reached` answer's, under its
+name for #10420; the statements that use `TakeAt` cover the same events as before. -/
 def TakeAt (step : StepFn) (l : Limits) (evs : List Event) (i j : Nat) (n : Id) (t : Target) :
     Prop :=
-  (∃ a tk p, evs[j]? = some (.result n a .reached tk) ∧ i ≤ p ∧ p < j ∧
+  (∃ a tk p, evs[j]? = some (.result n a .stored tk) ∧ i ≤ p ∧ p < j ∧
     publishOf n a t ∈ effectsAt step l evs p) ∨
   ∃ tk, evs[j]? = some (.taken n t tk)
 
 /-- Envoy's contract for the copy of notice `n` it keeps for target `t`, published from event `i` on,
 from time `tb`, whose end the daemon sees at time `d` (`packages/envoy/cmd/listener` on #10289's
-head `2d385593`):
+head `2d385593`). The copy is each frame of the publish Envoy holds for `t`: on the holder's agent
+subject (a publish answered `stored`), on the role's kept lane, or a takeover's copy of a frame the
+holder did not acknowledge before it lost the role.
 
-1. A session of `t` takes the copy only before its end, and the daemon hears of the take before it:
-   a walk forwards a copy only inside its keep window (`keptCopyExpired`, `role_keep.go:78-84`), the
-   drop's claim on the lane's cursor ends its forwards (`endKeptCopyWithPublish`,
-   `role_keep.go:2621-2680`), and Envoy's receipt of a take reaches the daemon inside the lag
-   (LEGION's NoticeCore lane builds the receipt; today's listener sends none, `role_keep.go:1631`).
+1. Envoy hands a frame of the copy to a session of `t` only before its end, and the daemon hears of
+   it before then. A walk forwards a copy only inside its keep window (`keptCopyExpired`,
+   `role_keep.go:78-84`), the drop's claim on the lane's cursor ends its forwards
+   (`endKeptCopyWithPublish`, `role_keep.go:2621-2680`), a publish's answer comes within its request
+   (`requestTimeout`), and Envoy's receipt of a take reaches the daemon inside the lag (LEGION's
+   NoticeCore lane builds the receipt; today's listener sends none, `role_keep.go:1631`).
 2. Its dead letter comes no earlier than its end: the drop's claim is written before the dead
    letter is published (`role_keep.go:2655-2658`), and the daemon receives it after that.
 3. A refused publish leaves Envoy no copy a session takes: a role send the holder's delivery mode
    refuses stores nothing (`confirmed.go:807-809`, `:846-859`).
 4. The lag bound: the copy ends by `tb` plus Envoy's keep plus its longest expiry lag
    (`Limits.lag`, which the code does not bound; see `State.lean`). A republish after a failed one
-   asks Envoy for no more than the keep left, so it ends by the same time. -/
+   asks Envoy for no more than the keep left, and a takeover's copy keeps no longer than the frame
+   it copies, so each ends by the same time. -/
 def EnvoyKeeps (step : StepFn) (l : Limits) (evs : List Event) (i : Nat) (n : Id) (t : Target)
     (tb d : Time) : Prop :=
   (∀ j e, i ≤ j → TakeAt step l evs i j n t → evs[j]? = some e → e.time < d) ∧
@@ -564,10 +578,10 @@ def ExactlyOneAtController (step : StepFn) : Prop :=
 
 /-- `no_escalation_after_take` (LEGION, 2026-12-18 08:25Z: "Envoy tells the sender when a later
 holder takes a kept copy, and the core treats that as reached, so the controller gets no second
-copy").
+copy"; for #10420, 15:35Z and 15:58Z: "a take receipt means delivered").
 
-1. A step at Envoy's receipt that a session took notice `n`'s kept copy leaves the core holding no
-   notice `n`, and names `n` in no effect.
+1. A step at Envoy's receipt that a session took notice `n` leaves the core holding no notice `n`,
+   and names `n` in no effect.
 2. In a run, from such a receipt on, until a producer raises the id afresh, no step publishes `n` to
    the controller or writes it into the outage item. -/
 def NoEscalationAfterTake (step : StepFn) : Prop :=

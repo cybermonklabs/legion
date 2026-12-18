@@ -42,7 +42,7 @@ theorem evolve_class (l : Limits) (s : State) (e : Event) (x : Notice) (hr : ¬ 
   · have hne := result_not_holder x.id x.attempts o tm
     have hans : AnswerOf (.result x.id x.attempts o tm) x := ⟨rfl, rfl⟩
     cases o with
-    | reached => exact absurd ⟨rfl, rfl⟩ hr
+    | stored => exact Or.inr ⟨hne, Or.inl ⟨hans, by rw [he]; rfl⟩⟩
     | held => exact Or.inr ⟨hne, Or.inl ⟨hans, by rw [he]; rfl⟩⟩
     | refused w => exact Or.inr ⟨hne, Or.inr (Or.inl ⟨⟨rfl, rfl⟩, he⟩)⟩
     | failed =>
@@ -292,7 +292,7 @@ theorem outage_none_evolve {l : Limits} {s : State} {e : Event} {x : Notice} {m 
     rw [he] at h ⊢
   · simp at h
   · cases o with
-    | reached => rfl
+    | stored => simp [onResult] at h
     | held => simp [onResult] at h
     | refused _ => exact outage_none_moveOn (l := l) h
     | failed =>

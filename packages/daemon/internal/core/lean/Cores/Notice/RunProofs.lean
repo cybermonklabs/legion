@@ -135,7 +135,9 @@ theorem evolve_await {l : Limits} {s : State} {e : Event} {x z : Notice}
           onResult l (clocked s (.result x.id x.attempts o tm)) x o := by simp [evolve]
       rw [he'] at he
       cases o with
-      | reached => simp [onResult] at he
+      | stored =>
+        have := congrArg (fun p => (p.1.map Notice.awaiting)) he
+        simp [onResult, answered, ha] at this
       | held =>
         have := congrArg (fun p => (p.1.map Notice.awaiting)) he
         simp [onResult, answered, ha] at this
@@ -155,7 +157,7 @@ theorem evolve_await {l : Limits} {s : State} {e : Event} {x z : Notice}
     | _ => exact hans.elim
   · rw [he] at hz ⊢
     cases o with
-    | reached => simp [onResult] at hz
+    | stored => simp [onResult] at hz; subst hz; simp [answered] at ha
     | held => simp [onResult] at hz; subst hz; simp [answered] at ha
     | refused w => exact Or.inl (moveOn_await hz)
     | failed =>

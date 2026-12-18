@@ -161,7 +161,7 @@ theorem clause_later_at_once (l : Limits) (s : State) (e : Event) (n : Id) (x : 
         MovesOn x.id x.target x.kind (step l s (.result x.id x.attempts o tm)).2 :=
       fun h => h.mono (fun g hg => step_effects_of_mid (hge g hg))
     cases o with
-    | reached => exact absurd ⟨rfl, rfl⟩ hr
+    | stored => exact kept (answered x) (by rw [hev]; rfl) rfl rfl rfl
     | held => exact kept (answered x) (by rw [hev]; rfl) rfl rfl rfl
     | refused w => exact Or.inl (fromEvolve (by rw [hev]; exact moveOn_movesOn l _ x))
     | failed =>

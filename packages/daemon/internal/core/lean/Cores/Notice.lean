@@ -47,6 +47,7 @@ import Cores.Notice.Faults.E3ExpiredTwice
 import Cores.Notice.Faults.E4ControllerKeepClock
 import Cores.Notice.Faults.T1TakeIgnored
 import Cores.Notice.Faults.A1MoveWhileAwaiting
+import Cores.Notice.Faults.H1HolderReached
 import Cores.Notice.Wire
 import Cores.Notice.Link
 
@@ -55,7 +56,8 @@ import Cores.Notice.Link
 
 `lake build Cores.Notice` builds every module of the notice core (INFRA-6532 R14, as LEGION aligned
 it on 2026-12-17 22:36Z; INFRA-3570 R42, spec v107; LEGION's rules of 2026-12-18 04:39Z and 08:25Z
-on Envoy's dead letter and take receipt; #10368's rule that a notice awaiting its answer stays put):
+on Envoy's dead letter and take receipt, and for #10420 at 15:35Z and 15:58Z on a publish answered
+200 `holder`; #10368's rule that a notice awaiting its answer stays put):
 its state, events and effects (`Cores.Notice.State`), its step (`Cores.Notice.Step`), the statements
 of its guarantees (`Cores.Notice.Spec`), their proofs over every step and every run
 (`Cores.Notice.Proofs`, resting on `Lemmas`, `Frame`, `Track`, `PerNotice`, `StepFacts`,
@@ -71,9 +73,10 @@ nineteen of today's behaviours on daemon-cutover `8ddf85a2` (F1 to F12, C1 to C3
 `notices-read.md`), one design LEGION decided against, the obligation table's notice row
 (`ObligationControllerPoint`), two readings the spec forbids, so that every statement is seen to
 fail on some step (`StartIneligible` for `no_start_for_ineligible`, `RaiseTwice` for `ids_unique`),
-and six against the rules of 2026-12-18: the core's own clock at the keep (`E1KeepClock`), a bound
-short of the keep plus Envoy's expiry lag (`E2ShortBound`), a dead letter escalated twice
+and seven against the rules of 2026-12-18: the core's own clock at the keep (`E1KeepClock`), a
+bound short of the keep plus Envoy's expiry lag (`E2ShortBound`), a dead letter escalated twice
 (`E3ExpiredTwice`), the controller stage on the core's own clock (`E4ControllerKeepClock`), a take
-of a kept copy the core is not told of (`T1TakeIgnored`) and a move while a publish awaits its
-answer (`A1MoveWhileAwaiting`). It imports nothing of the other cores' copies.
+of a kept copy the core is not told of (`T1TakeIgnored`), a move while a publish awaits its answer
+(`A1MoveWhileAwaiting`) and a publish answered 200 `holder` read as taken (`H1HolderReached`). It
+imports nothing of the other cores' copies.
 -/
