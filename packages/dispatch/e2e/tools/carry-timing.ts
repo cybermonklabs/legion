@@ -15,23 +15,30 @@
  *  `Bun.build`.
  *
  *  Who runs it: a builds-linux Job of the class its gates are set for (gVisor, 4 CPUs requested
- *  and 8 as the limit, 8 GiB, an e2-standard node, the Chromium of `@playwright/test` 1.64,
- *  156.0.8078.4), or the same Job on a c2d-highcpu node, where every gate is scaled by
- *  `C2D_GATE_SCALE`. Never CI or an issue pod: the load other work puts on those machines would
- *  read as the carry's. The Job hands its pod's node name in as `CARRY_TIMING_NODE`, from
- *  `spec.nodeName` through the downward API, since the spot class it runs in also makes other
- *  types of node and no node selector that admission takes tells them apart. On a node of another
- *  type, or with no name, it times nothing: it prints `CARRY-TIMING not run: …` on stderr and
- *  exits 2.
+ *  and 8 as the limit, 8 GiB, the Chromium of `@playwright/test` 1.64, 156.0.8078.4), on an
+ *  e2-standard or a c2d-highcpu node. Never CI or an issue pod: the load other work puts on those
+ *  machines would read as the carry's. The Job hands its pod's node name in as
+ *  `CARRY_TIMING_NODE`, from `spec.nodeName` through the downward API, since the spot class it
+ *  runs in also makes other types of node and no node selector that admission takes tells them
+ *  apart. On a node of another type, or with no name, it times nothing: it prints
+ *  `CARRY-TIMING not run: …` on stderr and exits 2.
  *
- *  It prints one line, `CARRY-TIMING <json>`: each case with its sizes, each run's time, the
- *  median and the slowest, in milliseconds, and its gates; the node's name and type; the gates it
- *  used (`gates`: the node's scale, c2d-highcpu's scale and case ratios, and the scaled gates); the
- *  browser and its version; `navigator.hardwareConcurrency`; and the user agent. It exits 1,
- *  naming on stderr each case whose median is over its gate (50 ms for each alignment, band and
- *  embedding case, 1,000 ms for each whole `planCarry`, each times the node's scale) or whose
- *  slowest run is over 1.5 times it, and 0 otherwise. A page that throws, as it does for a case
- *  that did not run as the row needs, fails the run before the line. It writes nothing.
+ *  On e2-standard it times the page once and holds each case to Verification's gates: 50 ms for
+ *  the median of each alignment, band and embedding case and 1,000 ms for each whole
+ *  `planCarry`'s, and 1.5 times that for the slowest run. The spot class seldom makes that node.
+ *  On c2d-highcpu it also times c04d7c22's page, the file `CARRY_TIMING_BASELINE` names in that
+ *  commit's tree, in `PASSES` passes that each time both pages in turn, and scales each case's
+ *  gates by c04d7c22's median there over its median on e2-standard (`judge`): the head passes
+ *  where its time, against c04d7c22's on the same node, fits the margin c04d7c22 had on
+ *  e2-standard. Where that variable names no file it times nothing and exits 2.
+ *
+ *  It prints one line, `CARRY-TIMING <json>`: each case with its sizes, its gates and its ratio,
+ *  c04d7c22's medians on the node and on e2-standard, and each of the head's passes with its runs,
+ *  its median and its slowest run, in milliseconds; c04d7c22's runs on the node; the order of the
+ *  passes; the node's name and type; the browser and its version; `navigator.hardwareConcurrency`;
+ *  and the user agent. It exits 1, naming on stderr each gate a case is over, and 0 otherwise. A
+ *  page that throws, as it does for a case that did not run as the row needs, fails the run
+ *  before the line. It writes nothing.
  */
 import { CARRY_TIMING_PAGE, type CarryTimingPage } from "@legion/proof-editor/testing";
 import { chromium } from "@playwright/test";
@@ -73,69 +80,71 @@ export const CASES: readonly { readonly name: string; readonly gate: "alignment"
 ];
 export const CASE_NAMES: readonly string[] = CASES.map(({ name }) => name);
 
-/** The most a case's median run may take, in milliseconds: the carry's own speed. */
+/** The most a case's median run may take on e2-standard, in milliseconds: the carry's own speed. */
 export const ALIGNMENT_GATE_MS = 50;
 export const PLAN_GATE_MS = 1_000;
 
 /** The most a case's slowest run may take, as a multiple of its gate: a few runs that other load
  *  on the node slowed pass while the median holds, and none of them may pass 1.5 times the gate. */
-const SLOWEST_PER_GATE = 1.5;
+export const SLOWEST_PER_GATE = 1.5;
 
 /** The node type the gates are set for, as `nodeType` reads it. */
 export const BASE_NODE_TYPE = "e2-standard";
-/** The other node type the tool times on, with every gate scaled by `C2D_GATE_SCALE`. */
+/** The other node type the tool times on, where c04d7c22's times on the node scale each gate. */
 export const C2D_NODE_TYPE = "c2d-highcpu";
 
-/** `measured`, a ratio for each case, in the order of `CASE_NAMES`; it throws where a case has no
- *  ratio or a ratio names no case, since the smallest ratio is the scale of every gate and a case
- *  left out of it could have a gate wider than its own ratio allows. */
-export function caseRatios(measured: Readonly<Record<string, number>>): Record<string, number> {
-  const missing = CASE_NAMES.filter((name) => !Object.hasOwn(measured, name));
-  const unknown = Object.keys(measured).filter((name) => !CASE_NAMES.includes(name));
+/** The passes on c2d-highcpu, each timing c04d7c22's page and the head's in turn, c04d7c22's
+ *  first on odd passes: an odd count, so the middle pass's median is the median of them. */
+export const PASSES = 5;
+
+/** The most a c2d-highcpu ratio may be: the budget is e2-standard's, and a ratio above 1 means a
+ *  loaded node, where the run counts only if the head passes the unscaled gate. */
+export const RATIO_CAP = 1;
+
+/** `values`, a figure for each case, in the order of `CASE_NAMES`; it throws, naming `what`,
+ *  where a case has none, a figure names no case, or a figure is not a positive number, so that
+ *  no case goes ungated and no gate is scaled by nothing. */
+export function caseRecord(
+  what: string,
+  values: Readonly<Record<string, number>>
+): Record<string, number> {
+  const missing = CASE_NAMES.filter((name) => !Object.hasOwn(values, name));
+  const unknown = Object.keys(values).filter((name) => !CASE_NAMES.includes(name));
   if (missing.length > 0 || unknown.length > 0) {
     throw new Error(
-      `C2D_CASE_RATIOS: no ratio for ${JSON.stringify(missing)}, no case for ${JSON.stringify(unknown)}`
+      `${what}: no figure for ${JSON.stringify(missing)}, no case for ${JSON.stringify(unknown)}`
     );
   }
-  return Object.fromEntries(CASE_NAMES.map((name) => [name, measured[name]]));
+  const unusable = CASE_NAMES.filter(
+    (name) => !(Number.isFinite(values[name]) && values[name] > 0)
+  );
+  if (unusable.length > 0) {
+    throw new Error(`${what}: no positive figure for ${JSON.stringify(unusable)}`);
+  }
+  return Object.fromEntries(CASE_NAMES.map((name) => [name, values[name]]));
 }
 
-/** Each case's median on a c2d-highcpu node over its median on an e2-standard node, all measured
- *  with c04d7c22's pages in builds-linux Jobs of this class: on c2d-highcpu every case in Job
- *  l3417-bt-ab-c2d-de60-4-hjxzx (3 alternating rounds on one node, 45 runs of each alignment,
- *  band and embedding case and 21 of each whole `planCarry`); on e2-standard the two fallbacks in
- *  Job l3417-bt-fallback-ab-s-1-9m9zp (21 alternating runs each on one node) and the other cases
- *  in Job l3417-bt-c04d-timing-1-2p8xd. The gates were set on e2-standard, which the spot class
- *  ranks last of its machine families and so seldom makes. */
-export const C2D_CASE_RATIOS: Readonly<Record<string, number>> = caseRatios({
-  "full 999 by 999": 13.3 / 21.1,
-  "full 9 by 99999": 21.5 / 38.2,
-  "band 1000 by 1000": 14.6 / 25.3,
-  "band 600 by 1800": 10.1 / 17.1,
-  "embedding 999 by 999": 14.1 / 23.1,
-  "evidence 998 by 999": 46.8 / 80.6,
-  fallback: 295.4 / 492.0,
-  "fallback with 1000 authored letters": 450.7 / 479.5,
+/** Each case's gate on e2-standard: Verification's bound on its median. */
+export const E2_GATES: Readonly<Record<string, number>> = caseRecord(
+  "E2_GATES",
+  Object.fromEntries(
+    CASES.map(({ gate, name }) => [name, gate === "alignment" ? ALIGNMENT_GATE_MS : PLAN_GATE_MS])
+  )
+);
+
+/** c04d7c22's median of each case on e2-standard, the strict side of every c2d-highcpu ratio
+ *  (Verification v40): its tool's one run in Job l3417-bt-c04d-timing-1-2p8xd, whose results the
+ *  issue's evidence keeps. A later measurement never replaces it. */
+export const C04D_E2_MEDIANS: Readonly<Record<string, number>> = caseRecord("C04D_E2_MEDIANS", {
+  "full 999 by 999": 21.1,
+  "full 9 by 99999": 38.2,
+  "band 1000 by 1000": 25.3,
+  "band 600 by 1800": 17.1,
+  "embedding 999 by 999": 23.1,
+  "evidence 998 by 999": 80.6,
+  fallback: 796.6,
+  "fallback with 1000 authored letters": 883.6,
 });
-
-/** The one scale of every gate on c2d-highcpu, medians and slowest runs alike: the smallest case
- *  ratio, so that no case's gate is wider than its own measured ratio makes it. */
-export const C2D_GATE_SCALE = Math.min(...Object.values(C2D_CASE_RATIOS));
-
-/** The gates on a node of `type`, as the line records them, or undefined where the tool does not
- *  time. */
-export function nodeGates(type: string | undefined) {
-  const scale = type === BASE_NODE_TYPE ? 1 : type === C2D_NODE_TYPE ? C2D_GATE_SCALE : undefined;
-  if (scale === undefined) return undefined;
-  return {
-    alignment_gate_ms: ALIGNMENT_GATE_MS * scale,
-    c2d_case_ratios: C2D_CASE_RATIOS,
-    c2d_scale: C2D_GATE_SCALE,
-    plan_gate_ms: PLAN_GATE_MS * scale,
-    scale,
-    slowest_per_gate: SLOWEST_PER_GATE,
-  };
-}
 
 /** The machine type a GKE node's name holds, as far as the name keeps it: GKE names a node of a
  *  node pool it made itself `gk3-<cluster>-nap-<machine type>-<hash>-<suffix>`, the machine type
@@ -145,169 +154,352 @@ export function nodeType(node: string): string | undefined {
   return /-nap-([a-z][a-z0-9]*-[a-z]+)-/.exec(node)?.[1];
 }
 
-/** A statistic of a case that is over its bound: the median or the slowest run, its time
- *  unrounded, and the bound. */
-export interface Over {
-  readonly run: "median" | "slowest";
-  readonly ms: number;
-  readonly bound_ms: number;
-}
-
-/** One case as the line records it, its times to a hundredth of a millisecond. */
-export interface CaseTiming {
-  readonly name: string;
-  readonly sizes: Readonly<Record<string, number>>;
-  readonly times_ms: readonly number[];
-  readonly median_ms: number;
-  readonly slowest_ms: number;
-  readonly gate_ms: number;
-  readonly slowest_gate_ms: number;
-  readonly over: readonly Over[];
-}
-
-/** `times`, an odd count of runs, as the line records them, judged against `gate`. */
-export function caseTiming(
-  name: string,
-  sizes: Readonly<Record<string, number>>,
-  gate: number,
-  times: readonly number[]
-): CaseTiming {
-  if (times.length % 2 === 0) {
-    throw new Error(`${name}: ${times.length} runs, not an odd count with a middle run`);
-  }
-  const round = (time: number) => Math.round(time * 100) / 100;
-  const sorted = [...times].sort((a, b) => a - b);
-  const median = sorted[Math.floor(sorted.length / 2)];
-  const slowest = sorted[sorted.length - 1];
-  const slowestGate = gate * SLOWEST_PER_GATE;
-  const over: Over[] = [];
-  if (median > gate) over.push({ bound_ms: gate, ms: median, run: "median" });
-  if (slowest > slowestGate) over.push({ bound_ms: slowestGate, ms: slowest, run: "slowest" });
-  return {
-    gate_ms: gate,
-    median_ms: round(median),
-    name,
-    over,
-    sizes,
-    slowest_gate_ms: slowestGate,
-    slowest_ms: round(slowest),
-    times_ms: times.map(round),
-  };
-}
-
-/** One case as the page measured it: its sizes and each timed run. */
+/** One case as one pass of a page measured it: its sizes and each timed run. */
 export interface Measured {
   readonly sizes: Readonly<Record<string, number>>;
   readonly times: readonly number[];
 }
 
-/** Each case of `CASES`, in order, judged against its gate of `gates`. */
-export function judgeCases(
-  gates: { readonly alignment_gate_ms: number; readonly plan_gate_ms: number },
-  measured: ReadonlyMap<string, Measured>
-): CaseTiming[] {
-  return CASES.map(({ gate, name }) => {
-    const run = measured.get(name);
-    if (run === undefined) throw new Error(`${name}: not measured`);
-    const ms = gate === "alignment" ? gates.alignment_gate_ms : gates.plan_gate_ms;
-    return caseTiming(name, run.sizes, ms, run.times);
+/** One pass of a page: every case it timed, by name. */
+export type Pass = ReadonlyMap<string, Measured>;
+
+/** The middle of `figures`, an odd count; it throws, naming `what`, for an even count. */
+function middle(what: string, figures: readonly number[]): number {
+  if (figures.length % 2 === 0) {
+    throw new Error(`${what}: ${figures.length} figures, not an odd count with a middle one`);
+  }
+  return [...figures].sort((a, b) => a - b)[Math.floor(figures.length / 2)];
+}
+
+/** Each case's runs in `pass`, in the order of `CASES`; it throws, naming `what`, where the pass
+ *  misses a case or holds a name no case has, so that no case goes unjudged. */
+function caseRuns(what: string, pass: Pass): Measured[] {
+  const unknown = [...pass.keys()].filter((name) => !CASE_NAMES.includes(name));
+  if (unknown.length > 0) throw new Error(`${what}: no case for ${JSON.stringify(unknown)}`);
+  return CASES.map(({ name }) => {
+    const measured = pass.get(name);
+    if (measured === undefined) throw new Error(`${what}: ${name} not measured`);
+    return measured;
   });
 }
 
-if (import.meta.main) {
-  const nodeName = process.env.CARRY_TIMING_NODE ?? "";
-  const node = { name: nodeName, type: nodeType(nodeName) ?? null };
-  const gates = nodeGates(node.type ?? undefined);
-  if (gates === undefined) {
-    console.error(
-      `CARRY-TIMING not run: node "${nodeName}" is of type ${node.type ?? "unknown"}, not ${BASE_NODE_TYPE} or ${C2D_NODE_TYPE}`
+/** Each case's median in `pass`, by name: what a c2d-highcpu pass of c04d7c22's page gives
+ *  `judge`. */
+export function passMedians(pass: Pass): Record<string, number> {
+  const runs = caseRuns("c04d7c22's pass", pass);
+  return Object.fromEntries(
+    CASES.map(({ name }, at) => [name, middle(`${name} in c04d7c22's pass`, runs[at].times)])
+  );
+}
+
+/** A statistic of a case that is over its bound: the median, or the slowest run of a pass, its
+ *  time unrounded, and the bound. */
+export interface Over {
+  readonly run: "median" | "slowest";
+  readonly ms: number;
+  readonly bound_ms: number;
+  readonly pass?: number;
+}
+
+/** One of the head's passes of a case as the line records it, its times to a hundredth of a
+ *  millisecond, with c04d7c22's median in the same pass and the ratio and slowest gate it gives. */
+export interface PassTiming {
+  readonly times_ms: readonly number[];
+  readonly median_ms: number;
+  readonly slowest_ms: number;
+  readonly c04d_median_ms: number | null;
+  readonly ratio: number;
+  readonly slowest_gate_ms: number;
+}
+
+/** One case as the line records it. */
+export interface CaseTiming {
+  readonly name: string;
+  readonly sizes: Readonly<Record<string, number>>;
+  readonly c04d_e2_median_ms: number;
+  readonly c04d_median_ms: number | null;
+  readonly ratio: number;
+  readonly gate_ms: number;
+  readonly median_ms: number;
+  readonly slowest_ms: number;
+  readonly passes: readonly PassTiming[];
+  readonly over: readonly Over[];
+}
+
+/**
+ * Each case of `CASES` judged on one run. Without a baseline (e2-standard) a case's median and
+ * slowest run are held to its gate of `e2Gates` and `SLOWEST_PER_GATE` times it. With one
+ * (c2d-highcpu), `baseline[i]` holds c04d7c22's median of each case in the head's pass i: the
+ * head's median of its per-pass medians is held to the e2 gate times c04d7c22's median of its
+ * per-pass medians over its e2-standard median (`c04dE2`), and each pass's slowest run to the e2
+ * slowest gate times that pass's own ratio, so a pass that load slowed, which slows c04d7c22 too,
+ * gets its own gate. Every ratio is at most `cap`. It throws where a pass misses a case or names
+ * one the tool lacks, where the baseline's passes are not the head's, or where a count of runs or
+ * of passes has no middle.
+ */
+export function judge(input: {
+  readonly baseline: readonly Readonly<Record<string, number>>[] | undefined;
+  readonly c04dE2: Readonly<Record<string, number>>;
+  readonly cap: number;
+  readonly e2Gates: Readonly<Record<string, number>>;
+  readonly head: readonly Pass[];
+}): CaseTiming[] {
+  const c04dE2 = caseRecord("c04dE2", input.c04dE2);
+  const e2Gates = caseRecord("e2Gates", input.e2Gates);
+  const baseline = input.baseline?.map((medians, at) =>
+    caseRecord(`c04d7c22's pass ${at + 1}`, medians)
+  );
+  if (baseline !== undefined && baseline.length !== input.head.length) {
+    throw new Error(
+      `${baseline.length} passes of c04d7c22's page for ${input.head.length} of the head's`
     );
-    process.exit(2);
   }
-  // Bun.build rejects, with the bundler's messages, where the page does not bundle. It defines
-  // NODE_ENV as the app's build does: a module that reads it would find no `process` in a browser.
-  // The bundle is an IIFE, since the page adds it as a classic script.
-  const build = await Bun.build({
-    define: { "process.env.NODE_ENV": JSON.stringify("production") },
-    entrypoints: [CARRY_TIMING_PAGE],
-    format: "iife",
-    target: "browser",
-  });
-  const script = await build.outputs[0].text();
-  const browser = await chromium.launch();
-  const measured = new Map<string, Measured>();
-  let cases: readonly CaseTiming[] = [];
-  try {
-    const page = await browser.newPage();
-    await page.addScriptTag({ content: script });
-    for (const { alignment, m, n, name } of ALIGNMENTS) {
-      // One answer is the row: the page times every run inside the call and keeps nothing after.
-      const times = await page.evaluate(
-        (input) => {
-          const { carryTiming } = globalThis as unknown as CarryTimingPage;
-          return carryTiming[input.alignment](input.m, input.n, input.runs);
-        },
-        { alignment, m, n, runs: ALIGNMENT_RUNS }
-      );
-      measured.set(name, { sizes: { entries: (m + 1) * (n + 1), target: n, unit: m }, times });
-    }
-    const letters = EVIDENCE_LETTERS;
-    const evidenceSizes = {
-      embedding_entries: (letters + 1) * (letters + 1),
-      entries: letters * (letters + 1),
-      members: letters,
-      target: letters,
-      unit: letters - 1,
-    };
-    const embedding = await page.evaluate(
-      (input) => {
-        const { carryTiming } = globalThis as unknown as CarryTimingPage;
-        return carryTiming.embedding(input.letters, input.runs);
-      },
-      { letters, runs: ALIGNMENT_RUNS }
-    );
-    measured.set(EMBEDDING_NAME, { sizes: evidenceSizes, times: embedding });
-    const evidence = await page.evaluate(
-      (input) => {
-        const { carryTiming } = globalThis as unknown as CarryTimingPage;
-        return carryTiming.evidence(input.letters, input.runs);
-      },
-      { letters, runs: PLAN_RUNS }
-    );
-    measured.set(EVIDENCE_NAME, { sizes: evidenceSizes, times: evidence });
-    for (const { authored, name } of FALLBACKS) {
-      // One answer is the row: the page times every run inside the call and keeps nothing after.
-      const { times, tokens } = await page.evaluate(
-        (input) => {
-          const { carryTiming } = globalThis as unknown as CarryTimingPage;
-          return carryTiming.fallback(input.characters, input.runs, input.authored);
-        },
-        { authored, characters: FALLBACK_CHARACTERS, runs: PLAN_RUNS }
-      );
-      const sizes = {
-        ...(authored === undefined ? {} : { authored }),
-        characters: FALLBACK_CHARACTERS,
-        target: tokens[1],
-        unit: tokens[0],
+  const runs = input.head.map((pass, at) => caseRuns(`the head's pass ${at + 1}`, pass));
+  const round = (time: number) => Math.round(time * 100) / 100;
+  const ratioOf = (c04d: number, name: string) => Math.min(input.cap, c04d / c04dE2[name]);
+  return CASES.map(({ name }, at) => {
+    const passes = runs.map((pass, p) => {
+      const { times } = pass[at];
+      const c04d = baseline?.[p][name];
+      const ratio = c04d === undefined ? 1 : ratioOf(c04d, name);
+      return {
+        c04d,
+        median: middle(`${name} in the head's pass ${p + 1}`, times),
+        ratio,
+        slowest: Math.max(...times),
+        slowestGate: e2Gates[name] * SLOWEST_PER_GATE * ratio,
+        times,
       };
-      measured.set(name, { sizes, times });
+    });
+    const c04dMedian =
+      baseline === undefined
+        ? undefined
+        : middle(
+            `${name} over c04d7c22's passes`,
+            baseline.map((medians) => medians[name])
+          );
+    const ratio = c04dMedian === undefined ? 1 : ratioOf(c04dMedian, name);
+    const gate = e2Gates[name] * ratio;
+    const median = middle(
+      `${name} over the head's passes`,
+      passes.map((pass) => pass.median)
+    );
+    const over: Over[] = [];
+    if (median > gate) over.push({ bound_ms: gate, ms: median, run: "median" });
+    for (const [p, { slowest, slowestGate }] of passes.entries()) {
+      if (slowest <= slowestGate) continue;
+      const pass = baseline === undefined ? {} : { pass: p + 1 };
+      over.push({ bound_ms: slowestGate, ms: slowest, run: "slowest", ...pass });
     }
-    cases = judgeCases(gates, measured);
-    const machine = await page.evaluate(() => ({
-      hardwareConcurrency: navigator.hardwareConcurrency,
-      userAgent: navigator.userAgent,
-    }));
-    const line = { browser: `chromium ${browser.version()}`, ...machine, cases, gates, node };
-    console.log(`CARRY-TIMING ${JSON.stringify(line)}`);
-  } finally {
-    await browser.close();
+    return {
+      c04d_e2_median_ms: c04dE2[name],
+      c04d_median_ms: c04dMedian ?? null,
+      gate_ms: gate,
+      median_ms: round(median),
+      name,
+      over,
+      passes: passes.map((pass) => ({
+        c04d_median_ms: pass.c04d ?? null,
+        median_ms: round(pass.median),
+        ratio: pass.ratio,
+        slowest_gate_ms: pass.slowestGate,
+        slowest_ms: round(pass.slowest),
+        times_ms: pass.times.map(round),
+      })),
+      ratio,
+      sizes: runs[0][at].sizes,
+      slowest_ms: round(Math.max(...passes.map((pass) => pass.slowest))),
+    };
+  });
+}
+
+/** What one pass of a page in Chromium measured: every case's sizes and times, the browser and
+ *  the machine. */
+export interface Measurement {
+  readonly pass: Pass;
+  readonly browser: string;
+  readonly machine: Readonly<Record<string, unknown>>;
+}
+
+/** How a run times a pass of the head's page, and of c04d7c22's where it has its tree. */
+export interface Measurers {
+  readonly head: () => Promise<Measurement>;
+  readonly baseline: (() => Promise<Measurement>) | undefined;
+}
+
+/**
+ * The run on the node named `nodeName`. Where its type has no gates, or it is c2d-highcpu and
+ * there is no c04d7c22 page to time, it times nothing and is refused (exit 2). On e2-standard it
+ * times the head's page once; on c2d-highcpu `PASSES` times, each pass timing c04d7c22's page and
+ * the head's in turn, c04d7c22's first on odd passes. It judges the head (`judge`, capped at
+ * `RATIO_CAP`) and answers the line, each gate a case is over, and the exit status. The main
+ * block is this with Chromium as the measurers, so a row reaches every choice the tool makes.
+ */
+export async function run(
+  nodeName: string,
+  measure: Measurers
+): Promise<{ readonly code: 0 | 1 | 2; readonly stdout: string[]; readonly stderr: string[] }> {
+  const node = { name: nodeName, type: nodeType(nodeName) ?? null };
+  const refuse = (why: string) => ({
+    code: 2 as const,
+    stderr: [`CARRY-TIMING not run: node "${nodeName}" is of type ${why}`],
+    stdout: [],
+  });
+  if (node.type !== BASE_NODE_TYPE && node.type !== C2D_NODE_TYPE) {
+    return refuse(`${node.type ?? "unknown"}, not ${BASE_NODE_TYPE} or ${C2D_NODE_TYPE}`);
   }
-  for (const timing of cases) {
-    for (const { bound_ms, ms, run } of timing.over) {
-      console.error(
-        `CARRY-TIMING ${timing.name} is over its gate: ${run} ${ms} ms, bound ${bound_ms} ms`
+  const measureBaseline = node.type === C2D_NODE_TYPE ? measure.baseline : undefined;
+  if (node.type === C2D_NODE_TYPE && measureBaseline === undefined) {
+    return refuse(
+      `${C2D_NODE_TYPE}, whose gates need c04d7c22's page, and CARRY_TIMING_BASELINE names none`
+    );
+  }
+  const order: string[] = [];
+  const head: Measurement[] = [];
+  const baseline: Measurement[] = [];
+  const timeHead = async () => {
+    order.push("head");
+    head.push(await measure.head());
+  };
+  if (measureBaseline === undefined) {
+    await timeHead();
+  } else {
+    const timeBaseline = async () => {
+      order.push("c04d7c22");
+      baseline.push(await measureBaseline());
+    };
+    for (let pass = 1; pass <= PASSES; pass++) {
+      for (const time of pass % 2 === 1 ? [timeBaseline, timeHead] : [timeHead, timeBaseline]) {
+        await time();
+      }
+    }
+  }
+  const cases = judge({
+    baseline:
+      measureBaseline === undefined ? undefined : baseline.map(({ pass }) => passMedians(pass)),
+    c04dE2: C04D_E2_MEDIANS,
+    cap: RATIO_CAP,
+    e2Gates: E2_GATES,
+    head: head.map(({ pass }) => pass),
+  });
+  const over = cases.flatMap((timing) =>
+    timing.over.map(
+      ({ bound_ms, ms, pass, run }) =>
+        `CARRY-TIMING ${timing.name} is over its gate: ${run} ${ms} ms, bound ${bound_ms} ms${pass === undefined ? "" : ` (pass ${pass})`}`
+    )
+  );
+  const round = (time: number) => Math.round(time * 100) / 100;
+  const c04dTimes =
+    baseline.length === 0
+      ? {}
+      : {
+          c04d7c22_times_ms: Object.fromEntries(
+            CASE_NAMES.map((name) => [
+              name,
+              baseline.map(({ pass }) => (pass.get(name)?.times ?? []).map(round)),
+            ])
+          ),
+        };
+  const { browser, machine } = head[0];
+  const line = { browser, ...machine, cases, ...c04dTimes, node, passes: order };
+  return {
+    code: over.length > 0 ? 1 : 0,
+    stderr: over,
+    stdout: [`CARRY-TIMING ${JSON.stringify(line)}`],
+  };
+}
+
+/** A pass of the page at `page` in headless Chromium: every case of `CASES` timed in one page of
+ *  a fresh browser, with the calls, order and counts of c04d7c22's tool. It bundles the page at
+ *  its first pass. */
+function inChromium(page: string): () => Promise<Measurement> {
+  let script: Promise<string> | undefined;
+  return async () => {
+    // Bun.build rejects, with the bundler's messages, where the page does not bundle. It defines
+    // NODE_ENV as the app's build does: a module that reads it would find no `process` in a
+    // browser. The bundle is an IIFE, since the page adds it as a classic script.
+    script ??= Bun.build({
+      define: { "process.env.NODE_ENV": JSON.stringify("production") },
+      entrypoints: [page],
+      format: "iife",
+      target: "browser",
+    }).then((build) => build.outputs[0].text());
+    const content = await script;
+    const browser = await chromium.launch();
+    const pass = new Map<string, Measured>();
+    try {
+      const tab = await browser.newPage();
+      await tab.addScriptTag({ content });
+      for (const { alignment, m, n, name } of ALIGNMENTS) {
+        // One answer is the row: the page times every run inside the call and keeps nothing after.
+        const times = await tab.evaluate(
+          (input) => {
+            const { carryTiming } = globalThis as unknown as CarryTimingPage;
+            return carryTiming[input.alignment](input.m, input.n, input.runs);
+          },
+          { alignment, m, n, runs: ALIGNMENT_RUNS }
+        );
+        pass.set(name, { sizes: { entries: (m + 1) * (n + 1), target: n, unit: m }, times });
+      }
+      const letters = EVIDENCE_LETTERS;
+      const evidenceSizes = {
+        embedding_entries: (letters + 1) * (letters + 1),
+        entries: letters * (letters + 1),
+        members: letters,
+        target: letters,
+        unit: letters - 1,
+      };
+      const embedding = await tab.evaluate(
+        (input) => {
+          const { carryTiming } = globalThis as unknown as CarryTimingPage;
+          return carryTiming.embedding(input.letters, input.runs);
+        },
+        { letters, runs: ALIGNMENT_RUNS }
       );
+      pass.set(EMBEDDING_NAME, { sizes: evidenceSizes, times: embedding });
+      const evidence = await tab.evaluate(
+        (input) => {
+          const { carryTiming } = globalThis as unknown as CarryTimingPage;
+          return carryTiming.evidence(input.letters, input.runs);
+        },
+        { letters, runs: PLAN_RUNS }
+      );
+      pass.set(EVIDENCE_NAME, { sizes: evidenceSizes, times: evidence });
+      for (const { authored, name } of FALLBACKS) {
+        // One answer is the row: the page times every run inside the call and keeps nothing after.
+        const { times, tokens } = await tab.evaluate(
+          (input) => {
+            const { carryTiming } = globalThis as unknown as CarryTimingPage;
+            return carryTiming.fallback(input.characters, input.runs, input.authored);
+          },
+          { authored, characters: FALLBACK_CHARACTERS, runs: PLAN_RUNS }
+        );
+        const sizes = {
+          ...(authored === undefined ? {} : { authored }),
+          characters: FALLBACK_CHARACTERS,
+          target: tokens[1],
+          unit: tokens[0],
+        };
+        pass.set(name, { sizes, times });
+      }
+      const machine = await tab.evaluate(() => ({
+        hardwareConcurrency: navigator.hardwareConcurrency,
+        userAgent: navigator.userAgent,
+      }));
+      return { browser: `chromium ${browser.version()}`, machine, pass };
+    } finally {
+      await browser.close();
     }
-  }
-  process.exit(cases.some((timing) => timing.over.length > 0) ? 1 : 0);
+  };
+}
+
+if (import.meta.main) {
+  const baseline = process.env.CARRY_TIMING_BASELINE;
+  const { code, stderr, stdout } = await run(process.env.CARRY_TIMING_NODE ?? "", {
+    baseline: baseline ? inChromium(baseline) : undefined,
+    head: inChromium(CARRY_TIMING_PAGE),
+  });
+  for (const line of stdout) console.log(line);
+  for (const line of stderr) console.error(line);
+  process.exit(code);
 }
