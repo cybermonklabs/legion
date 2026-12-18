@@ -89,7 +89,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"An empty role instead says recorded with no role of the issue. It names neither session nor issue key. " +
 			"The public pull-request line permits only whole words made of visible letters, decimal digits and this punctuation: " + resultLinePunctuation + ". " +
 			"Other characters, including markup, Unicode punctuation and invisible characters, remove the whole word. The stored observation retains the complete text. " +
-			"Words containing ://, a host below or ending in .internal, a Tailscale MagicDNS host, this Dispatch's host or a known-project issue key are removed. " +
+			"Words containing ://, a host below or ending in .internal, this Dispatch's host or a known-project issue key are removed. " +
 			"Dispatch checks both the original and NFKC-normalized word. A public www. link can remain. Even .internal hosts allowed by the public source check are removed here. " +
 			"Issue keys match without case at a word's start or after a non-alphanumeric character, ending with their number. " +
 			"A decimal version such as kernel-6.8 is not an issue key. UTF-8, SHA-256 and TEST-1 are not keys unless their project exists. " +
