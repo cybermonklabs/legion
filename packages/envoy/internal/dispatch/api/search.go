@@ -977,17 +977,21 @@ type searchStatements struct {
 	meaningJoinedUntil        string
 	meaningSeveralJoinedUntil string
 	// bm25Read and its several and Until forms are the bm25 read each statement of the present
-	// takes its keyword candidates from (searchBM25ReadSQL), run before it in its transaction.
-	bm25Read             string
-	bm25ReadSeveral      string
-	bm25ReadUntil        string
-	bm25ReadSeveralUntil string
-	// bm25ReadNames says the generated reads use the optional name-query argument.
-	bm25ReadNames bool
+	// takes its keyword candidates from (searchBM25ReadSQL), run before it in its transaction, one
+	// of each for each path a read takes (searchBM25Path).
+	bm25Read             [searchBM25Paths]string
+	bm25ReadSeveral      [searchBM25Paths]string
+	bm25ReadUntil        [searchBM25Paths]string
+	bm25ReadSeveralUntil [searchBM25Paths]string
+	// bm25ReadNames says whether the reads of each path bind the optional name-query argument
+	// (searchBM25ReadSQL's names), one flag a path: the wide read scans a kind whose own index is
+	// missing and the narrow read does not, so one search's two paths can differ.
+	bm25ReadNames [searchBM25Paths]bool
 	// bm25Count and its several and Until forms are the capped count each statement of the present
 	// binds the answer of (searchBM25CountSQL), run after the read in its transaction
 	// (countBM25), and "" where the count's GIN index is missing and the statement counts inside
-	// itself (searchBM25Totals).
+	// itself (searchBM25Totals). The count reads the GIN index whatever path the read took, so it
+	// has one form a scope and window.
 	bm25Count             string
 	bm25CountSeveral      string
 	bm25CountUntil        string
@@ -1045,20 +1049,6 @@ func (p searchParameters) statements() *searchStatements {
 	return p.kinds.statementsAround(p.missingIndexes)
 }
 
-// bm25For is the bm25 read (readBM25) and the capped count (countBM25) a search of parameters
-// runs from s: the forms of its project scope and of its date window.
-func (s *searchStatements) bm25For(parameters searchParameters) (read, count string) {
-	switch several, until := parameters.projectScope() == searchSeveralProjects, parameters.until != nil; {
-	case several && until:
-		return s.bm25ReadSeveralUntil, s.bm25CountSeveralUntil
-	case several:
-		return s.bm25ReadSeveral, s.bm25CountSeveral
-	case until:
-		return s.bm25ReadUntil, s.bm25CountUntil
-	}
-	return s.bm25Read, s.bm25Count
-}
-
 // build writes every statement of the set k, read around the search indexes missing.
 func (pair *searchStatements) build(k searchKinds, missing store.SearchIndexSet) {
 	exclude := k.exclusion()
@@ -1071,10 +1061,12 @@ func (pair *searchStatements) build(k searchKinds, missing store.SearchIndexSet)
 	pair.keywordSeveral = keyword(searchSeveralProjects, searchSince, searchSeenParam)
 	pair.keywordUntil = keyword(searchOneProject, searchUntil, searchSeenParamUntil)
 	pair.keywordSeveralUntil = keyword(searchSeveralProjects, searchUntil, searchSeenParamUntil)
-	pair.bm25Read, pair.bm25ReadNames = searchBM25ReadSQL(searchOneProject, searchSince, k, missing)
-	pair.bm25ReadSeveral, _ = searchBM25ReadSQL(searchSeveralProjects, searchSince, k, missing)
-	pair.bm25ReadUntil, _ = searchBM25ReadSQL(searchOneProject, searchUntil, k, missing)
-	pair.bm25ReadSeveralUntil, _ = searchBM25ReadSQL(searchSeveralProjects, searchUntil, k, missing)
+	for path := range searchBM25Paths {
+		pair.bm25Read[path], pair.bm25ReadNames[path] = searchBM25ReadSQL(searchOneProject, searchSince, k, missing, path, searchBM25RescoreDepth)
+		pair.bm25ReadSeveral[path], _ = searchBM25ReadSQL(searchSeveralProjects, searchSince, k, missing, path, searchBM25RescoreDepth)
+		pair.bm25ReadUntil[path], _ = searchBM25ReadSQL(searchOneProject, searchUntil, k, missing, path, searchBM25RescoreDepth)
+		pair.bm25ReadSeveralUntil[path], _ = searchBM25ReadSQL(searchSeveralProjects, searchUntil, k, missing, path, searchBM25RescoreDepth)
+	}
 	count := func(projects searchProjectScope, window searchWindow) string {
 		if missing.Has(searchBM25CountIndex) {
 			return ""
@@ -3258,7 +3250,7 @@ func (s *server) runKeywordSearch(ctx context.Context, parameters searchParamete
 	if parameters.versions == nil {
 		step := searchTraceOf(ctx).startBM25()
 		read, err := readBM25(ctx, tx, parameters, bound)
-		step.finishBM25(ctx, searchFailed(ctx, searchEndedAt(err, bound)))
+		step.finishBM25(ctx, searchFailed(ctx, searchEndedAt(err, bound)), read.path)
 		if err != nil {
 			return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
 		}
@@ -3376,7 +3368,7 @@ func (s *server) runMeaningSearch(ctx context.Context, parameters searchParamete
 	if parameters.versions == nil {
 		step := searchTraceOf(ctx).startBM25()
 		read, err = readBM25(ctx, tx, parameters, bound)
-		step.finishBM25(ctx, searchFailed(ctx, searchEndedAt(err, bound)))
+		step.finishBM25(ctx, searchFailed(ctx, searchEndedAt(err, bound)), read.path)
 		if err != nil {
 			return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
 		}

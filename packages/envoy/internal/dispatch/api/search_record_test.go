@@ -846,19 +846,21 @@ func TestTheWorstSearchRecordRowFitsNineThousandBytes(t *testing.T) {
 	trace.take(origin, parameters)
 	// Every other column at the largest value it takes, though no one search reaches all of them at
 	// once, so the measure bounds every row: each step a search records, the embedding's with the
-	// longest fallback reason and its time, the longest shape, a vector set beside it, a route's
-	// status and the whole time.
+	// longest fallback reason and its time, the candidate read's with the longer path name, the
+	// longest shape, a vector set beside it, a route's status and the whole time.
 	for _, step := range []string{searchStepIndexes, searchStepKeys, searchStepNumnode, searchStepMeaningSlot, searchStepEmbed, searchStepBM25Read, searchStepEmbedWait, searchStepStatement, searchStepKeywordFallback,
 		searchStepPostMarks, searchStepAsksAtCut, searchStepDisplay} {
-		if step == searchStepIndexes {
+		switch step {
+		case searchStepIndexes:
 			trace.start(step).end(contracts.SearchDegradedIndexesBuilding)
-			continue
-		}
-		if step == searchStepEmbed {
+		case searchStepEmbed:
 			trace.start(step).endEmbedding(searchFallbackEmbedCancelled)
-			continue
+		case searchStepBM25Read:
+			trace.start(step).end(searchOutcomeTimedOut)
+			trace.steps[len(trace.steps)-1].Path = searchBM25Narrow.String()
+		default:
+			trace.start(step).end(searchOutcomeTimedOut)
 		}
-		trace.start(step).end(searchOutcomeTimedOut)
 	}
 	trace.noteShape(searchShapeMeaningAsOfScoped)
 	trace.noteVectorSet(embed.BedrockModel)
@@ -1620,17 +1622,18 @@ func TestOnlyAMeaningSearchNamesItsVectorSet(t *testing.T) {
 	}
 }
 
-// A failed candidate read is recorded as such; the page statement did not run.
+// A failed candidate read is recorded as such, with the path it chose before it failed; the page
+// statement did not run.
 func TestFailedBM25ReadDoesNotRecordAStatement(t *testing.T) {
 	t.Parallel()
 	trace := newSearchTrace()
 	trace.startStatement(searchStepStatement)
 	step := trace.startBM25()
 	err := errors.New("candidate read failed")
-	step.finishBM25(context.Background(), err)
+	step.finishBM25(context.Background(), err, searchBM25Narrow.String())
 	trace.endStatement(context.Background(), err)
-	if len(trace.steps) != 1 || trace.steps[0].Name != "bm25_read" || trace.steps[0].Outcome != searchOutcomeFailed {
-		t.Fatalf("steps after the failed candidate read: %+v; want only a failed bm25_read", trace.steps)
+	if len(trace.steps) != 1 || trace.steps[0].Name != "bm25_read" || trace.steps[0].Outcome != searchOutcomeFailed || trace.steps[0].Path != "narrow" {
+		t.Fatalf("steps after the failed candidate read: %+v; want only a failed bm25_read on the narrow path", trace.steps)
 	}
 	t.Logf("control: failed BM25 read recorded no page statement")
 }
@@ -1650,9 +1653,9 @@ func TestBM25ReadTimeLeavesTheStatementStep(t *testing.T) {
 	step := trace.startBM25()
 	step.started = step.started.Add(-read)
 	opened := trace.statement.started
-	step.finishBM25(ctx, nil)
-	if len(trace.steps) != 1 || trace.steps[0].Name != searchStepBM25Read || trace.steps[0].Outcome != searchOutcomeOK {
-		t.Fatalf("steps after the candidate read: %+v; want one bm25_read that answered", trace.steps)
+	step.finishBM25(ctx, nil, searchBM25Wide.String())
+	if len(trace.steps) != 1 || trace.steps[0].Name != searchStepBM25Read || trace.steps[0].Outcome != searchOutcomeOK || trace.steps[0].Path != "wide" {
+		t.Fatalf("steps after the candidate read: %+v; want one bm25_read on the wide path that answered", trace.steps)
 	}
 	took := time.Duration(trace.steps[0].US) * time.Microsecond
 	if took < read {
@@ -1745,6 +1748,56 @@ func TestASearchRecordListsEachStepThatRan(t *testing.T) {
 				t.Errorf("a search that made no embedding records embed_us %d", *record.EmbedUS)
 			}
 			requireStepsWithinTotal(t, row.name, record)
+		})
+	}
+}
+
+// A search's record names, on its bm25_read step, the path its candidate read took
+// (searchBM25Path): wide for a search of every project, and narrow for one narrowed by an author or
+// by a query's condition (searchBM25PathFor). No other step names a path. The steps are read as
+// the column stores them, JSON, so a step that names no path is one whose stored object has none.
+func TestASearchRecordNamesItsCandidateReadsPath(t *testing.T) {
+	t.Parallel()
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{})
+	createInteractionIssue(t, handler, "PATHS", "Lighthouse keeper roster", "The keeper logs the tide at dawn.")
+	awaitBackgroundWrites(t, served)
+	for _, row := range []struct {
+		name  string
+		query url.Values
+		want  string
+	}{
+		{"every project", url.Values{"q": {"lighthouse"}, "keywords_only": {"true"}}, "wide"},
+		{"every project, by an author", url.Values{"q": {"lighthouse"}, "keywords_only": {"true"}, "author": {"alice"}}, "narrow"},
+		{"every project, a query with a condition", url.Values{"q": {"lighthouse -ferry"}, "keywords_only": {"true"}}, "narrow"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			response := serveSearch(handler, searchAs("/api/v1/search?"+row.query.Encode(), "alice", "dispatch/1.4.0 (read-path)"))
+			id := searchIDOf(t, row.name, response)
+			served.detached.Wait()
+			var raw []byte
+			if err := database.Pool.QueryRow(context.Background(), "select steps from search_records where id = $1::uuid", id).Scan(&raw); err != nil {
+				t.Fatalf("read the record's steps: %v", err)
+			}
+			var steps []map[string]any
+			if err := json.Unmarshal(raw, &steps); err != nil {
+				t.Fatalf("decode the record's steps %s: %v", raw, err)
+			}
+			read := 0
+			for _, step := range steps {
+				path, named := step["path"]
+				switch {
+				case step["name"] != searchStepBM25Read && named:
+					t.Errorf("the step %v names the path %v, want only the bm25_read step to name one", step["name"], path)
+				case step["name"] == searchStepBM25Read:
+					read++
+					if path != row.want {
+						t.Errorf("the bm25_read step is %s, want it to name the path %q", raw, row.want)
+					}
+				}
+			}
+			if read != 1 {
+				t.Errorf("the record's steps %s hold %d bm25_read steps, want one", raw, read)
+			}
 		})
 	}
 }

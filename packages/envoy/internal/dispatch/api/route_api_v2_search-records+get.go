@@ -32,7 +32,12 @@ var _ = declareRow(func(s *server) routeRow {
 			"meaning_timeout, its meaning statement ended at its bound and the one keyword read after it ran, " +
 			"whether that read found hits or none; null where its meaning half did not fall back), the vector " +
 			"set its meaning statement read (embedder and text_version, both null where it read none or fell " +
-			"back), each step that ran in the order it began {name, us, outcome}, total_us, embed_us (the time " +
+			"back), each step that ran in the order it began {name, us, outcome}, the bm25_read step with path besides (wide, " +
+			"each kind's keyword candidates read from the index over every kind and scored by that scan, the first " +
+			strconv.Itoa(searchBM25RescoreDepth) + " of each kind in its order again from their text, or narrow, " +
+			"read from each kind's own index and scored from their text, or by that scan while the index over every " +
+			"kind is missing; absent where the read failed before it " +
+			"chose one, and in a record an older build stored), total_us, embed_us (the time " +
 			"of the query embedding it waited for, null where none ran or where it ended before collecting it; a " +
 			"search of the present embeds beside its bm25_read step, so the two overlap, and its embed_wait step " +
 			"is how long it then waited for the embedding), " +

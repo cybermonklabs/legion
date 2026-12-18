@@ -1855,6 +1855,7 @@ go_test(
         "search_bm25_count_label_test.go",
         "search_bm25_label_test.go",
         "search_bm25_newest_test.go",
+        "search_bm25_path_test.go",
         "search_bm25_score_test.go",
         "search_bm25_test.go",
         "search_bm25_titles_test.go",

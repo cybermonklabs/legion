@@ -64,8 +64,10 @@ const (
 func searchStatementNames(kinds searchKinds) map[string]string {
 	statements := kinds.statements()
 	names := map[string]string{}
-	for _, read := range []string{statements.bm25Read, statements.bm25ReadSeveral, statements.bm25ReadUntil, statements.bm25ReadSeveralUntil} {
-		names[read] = searchReadName
+	for path := range searchBM25Paths {
+		for _, read := range []string{statements.bm25Read[path], statements.bm25ReadSeveral[path], statements.bm25ReadUntil[path], statements.bm25ReadSeveralUntil[path]} {
+			names[read] = searchReadName
+		}
 	}
 	for _, count := range []string{statements.bm25Count, statements.bm25CountSeveral, statements.bm25CountUntil, statements.bm25CountSeveralUntil} {
 		if count != "" {
