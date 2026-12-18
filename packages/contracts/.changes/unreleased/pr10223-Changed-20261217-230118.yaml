@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  `dispatch comment --help` no longer lists a correction among the replies an answered or resolved
+  ask's thread takes. It says to post no correction of your earlier words that nobody would act on
+  wrongly now, and to fix that comment with `dispatch edit-comment` instead.
+time: 2026-12-17T23:01:18Z
+custom:
+    Issue: pr10223
