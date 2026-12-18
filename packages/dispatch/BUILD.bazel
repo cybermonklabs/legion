@@ -1612,3 +1612,8 @@ exports_files(
 # After every target: loading fails when a target that takes :e2e_harness_data does not declare a
 # spec it runs (e2e-data-consumers.bzl).
 check_e2e_data_consumers()
+
+sh_binary(
+    name = "scratch_strace",
+    srcs = ["scratch-strace-run.sh"],
+)
