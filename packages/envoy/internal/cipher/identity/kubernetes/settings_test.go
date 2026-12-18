@@ -380,8 +380,11 @@ func TestLoadMarksIssueCreatePods(t *testing.T) {
 		}
 	}
 
+	// The pairs mark their pods whatever the old setting names: with it naming worker, which no
+	// pair names, worker's entry still holds no pod.
 	e := base()
 	e["BROKER_EXCHANGE_ISSUE_CREATE_PODS"] = " " + accountA + "=" + podA + "\n\t" + accountB + "=" + podB + " "
+	e["BROKER_EXCHANGE_ISSUE_CREATE_ACCOUNTS"] = worker
 	c, err := kubernetes.LoadConfig(getenv(e))
 	if err != nil {
 		t.Fatalf("LoadConfig with valid BROKER_EXCHANGE_ISSUE_CREATE_PODS: %v", err)
