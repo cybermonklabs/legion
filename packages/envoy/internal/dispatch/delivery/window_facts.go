@@ -70,7 +70,9 @@ type PullRequestReview struct {
 // which can also include neutral and skipped runs.
 // approvalCheck is the reconcile's last read of the approval check, and approvalCheckAnswered
 // is the greatest run id of that check a read has answered. windowApprovalCheck reads them with
-// checkRuns, the check runs of the view ChecksHead's checks are read from.
+// checkRuns, the check runs of the view ChecksHead's checks are read from. ReviewDecision is
+// GitHub's review decision as the reconcile's last read answered it at the head row's head, ""
+// where no read at that head answered it.
 type WindowFacts struct {
 	HeadSHA               string
 	Draft                 *bool
@@ -88,6 +90,7 @@ type WindowFacts struct {
 	Unread                []string
 	Mergeable             string
 	MergeableReadAt       time.Time
+	ReviewDecision        string
 	approvalCheck         *windowApprovalCheckRead
 	approvalCheckAnswered int64
 	checkRuns             []cistore.CheckRunRef
@@ -101,12 +104,14 @@ type windowApprovalCheckRead struct {
 
 // WindowRepository is a repository's row of merge_window_repositories: its default branch and
 // that branch's head, the names its rulesets require (status-check contexts and code-scanning
-// tools), what their pull_request rules require of reviews, and when the reconcile's last complete
-// read of it began.
+// tools), what their pull_request rules require of reviews, whether a complete read of this
+// release wrote those (ReviewsRead: false on a row an older release wrote, whose review rules the
+// columns' defaults hold), and when the reconcile's last complete read of it began.
 type WindowRepository struct {
 	Repo, DefaultBranch, BaseSHA string
 	RequiredChecks               []string
 	Reviews                      mergewindow.ReviewRules
+	ReviewsRead                  bool
 	ReadAt                       time.Time
 }
 
@@ -644,10 +649,12 @@ func readWindow(ctx context.Context, q store.Queryer, pulls, repo string, check 
 	var repository WindowRepository
 	err := q.QueryRow(ctx, `
 		select repo, default_branch, base_sha, required_checks, read_at,
-			required_approving_review_count, require_code_owner_review, require_last_push_approval, required_review_thread_resolution
+			required_approving_review_count, require_code_owner_review, require_last_push_approval, required_review_thread_resolution,
+			required_reviewers, reviews_read
 		from merge_window_repositories where repo = $1`, repo).
 		Scan(&repository.Repo, &repository.DefaultBranch, &repository.BaseSHA, &repository.RequiredChecks, &repository.ReadAt,
-			&repository.Reviews.Approvals, &repository.Reviews.CodeOwners, &repository.Reviews.LastPushApproval, &repository.Reviews.ThreadResolution)
+			&repository.Reviews.Approvals, &repository.Reviews.CodeOwners, &repository.Reviews.LastPushApproval, &repository.Reviews.ThreadResolution,
+			&repository.Reviews.RequiredReviewers, &repository.ReviewsRead)
 	switch {
 	case err == nil:
 		read.Repository = &repository
@@ -842,16 +849,17 @@ func windowApprovalCheckOvertaken(f *WindowFacts, head, name string, run *mergew
 	})
 }
 
-// unconfirmedReview is the SQL test that the review row r is an approval no writers-only read has
-// returned (pull_request_reviews.write_access): one a review event recorded, a writer's later
-// approval over the one a read returned or the approval of an account that cannot write, which
-// counts for nothing until a writers-only read returns it. A writers-only read the reconcile writes
-// ends it either way, since that write replaces every opinion of the pull request with those the
-// read returned (WindowReconcile.writePull): it returns the approval with write access, or leaves
-// it out, a non-writer's among them. Until then the pull request's reviews are unread, in what
-// ReadWindow answers (readWindowPullRequests) and in the mark a stopped refresh leaves
-// (unconfirmedApproval), so the window judges it unknown rather than as one no writer approved.
-const unconfirmedReview = `r.state = 'APPROVED' and not r.write_access`
+// unconfirmedReview is the SQL test that the review row r is an approval or a request for changes
+// no writers-only read has returned (pull_request_reviews.write_access): one a review event
+// recorded, a writer's later opinion over the one a read returned or the opinion of an account that
+// cannot write, which counts for nothing until a writers-only read returns it. A writers-only read
+// the reconcile writes ends it either way, since that write replaces every opinion of the pull
+// request with those the read returned (WindowReconcile.writePull): it returns the opinion with
+// write access, or leaves it out, a non-writer's among them. Until then the pull request's reviews
+// are unread, in what ReadWindow answers (readWindowPullRequests) and in the mark a stopped refresh
+// leaves (unconfirmedApproval), so the window judges it unknown rather than as one no writer
+// approved, or as one no writer asked changes of.
+const unconfirmedReview = `r.state in ('APPROVED', 'CHANGES_REQUESTED') and not r.write_access`
 
 // unconfirmedApproval is the SQL test that the pull request of the facts row f holds an approval
 // no writers-only read has returned (unconfirmedReview), which WindowReconcile.markApprovalsUnread
@@ -898,7 +906,7 @@ func readWindowPullRequests(ctx context.Context, q store.Queryer, pulls, repo st
 			&f.queueStay,
 			&f.StackHead, &f.StackBase, &f.StackNumber, &f.StackBaseRef, &f.Unread, &p.cross, &p.closedRead, &f.Mergeable, &mergeableReadAt,
 			&checksHead, &settlement, &checksUnread, &p.linkedFrom,
-			&checkHead, &checkName, &checkRun, &checkApp, &checkConclusion, &checkCompleted, &f.approvalCheckAnswered); err != nil {
+			&checkHead, &checkName, &checkRun, &checkApp, &checkConclusion, &checkCompleted, &f.approvalCheckAnswered, &f.ReviewDecision); err != nil {
 			return p, err
 		}
 		if factsHead == nil {
@@ -1010,7 +1018,8 @@ func windowPullRequestsQuery(linkedFrom string) string {
 			` + linkedFrom + `,
 			f.approval_check_head, f.approval_check_name, f.approval_check_run_id, f.approval_check_app_id,
 			f.approval_check_conclusion, f.approval_check_completed_at,
-			coalesce(f.approval_check_answered, 0)
+			coalesce(f.approval_check_answered, 0),
+			case when f.review_decision_head = h.head_sha then coalesce(f.review_decision, '') else '' end
 		from pull_request_heads h
 		left join pull_request_window_facts f on f.repo = $1 and f.number = h.number
 		left join merge_window_repositories w on w.repo = f.repo
