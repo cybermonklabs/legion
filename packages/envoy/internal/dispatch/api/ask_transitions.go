@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"slices"
 	"strconv"
@@ -397,21 +398,16 @@ func answerPartiesOf(answer string, origins text.Origins) []string {
 	return parties.targets
 }
 
-// answerPartiesReached is named, the routes an answer's text names, less each Legion role that
-// actor, who answers the ask askID names, may not reach (roleReach) by the rule a message or a
-// mention to a role is held to, the answer read as a post where the ask is: on its issue or its
-// document. It reads the ask once, before the answer's transaction, with nothing held, and only
-// where named holds a role. An ask the read does not find, or a read that fails, is a post in no
-// project, so a role is reached only where actor sees its project; the answer's own transaction
-// then refuses an ask it does not find.
+// answerPartiesReached is named, the routes an answer's text names, less each Legion role, and each
+// session that holds one, that actor, who answers the ask askID names, may not reach
+// (routeReached) by the rule a message or a mention is held to, the answer read as a post where the
+// ask is: on its issue or its document. It reads the ask once, before the answer's transaction,
+// with nothing held. An ask the read does not find, or a read that fails, is a post in no project,
+// so a role is reached only where actor sees its project; the answer's own transaction then refuses
+// an ask it does not find. A party whose reach cannot be read is left out: the answer still stands,
+// and its text reaches no agent it may not reach.
 func (s *server) answerPartiesReached(ctx context.Context, actor model.Actor, askID string, named []string) []string {
-	roles := false
-	for _, target := range named {
-		if route, err := model.ParseRoute(target); err == nil && route.Kind == "role" {
-			roles = true
-		}
-	}
-	if !roles {
+	if len(named) == 0 {
 		return named
 	}
 	writer := postWriter{author: actor}
@@ -420,10 +416,13 @@ func (s *server) answerPartiesReached(ctx context.Context, actor model.Actor, as
 	}
 	reached := slices.DeleteFunc(named, func(target string) bool {
 		route, err := model.ParseRoute(target)
-		if err != nil || route.Kind != "role" {
+		if err != nil {
 			return false
 		}
-		_, _, reached := s.roleReach(ctx, writer, route.ID)
+		reached, err := s.routeReached(ctx, writer, route)
+		if err != nil {
+			slog.Warn("dispatch: read whether an answer's party is one its answerer may reach", "party", target, "error", err)
+		}
 		return !reached
 	})
 	if len(reached) == 0 {

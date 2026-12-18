@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -366,6 +367,104 @@ func (s *server) sessionReach(ctx context.Context, writer postWriter, roles []st
 		}
 	}
 	return true
+}
+
+// routeReached reports whether writer may reach route, a route a write stores rather than sends
+// to - an issue's route, or a party an answer names - by the rule a send is held to: a Legion
+// role it may reach (roleReach), and a session whose listener record holds no role it may not
+// reach (sessionReach). A writer that sees every project (seesEveryProject) reaches every route,
+// and no read is made for it. A session the listener holds no record of names no role, and is
+// reached; a listener read that fails is err, which the caller refuses.
+func (s *server) routeReached(ctx context.Context, writer postWriter, route model.Route) (bool, error) {
+	if route.Kind == "role" {
+		_, _, reached := s.roleReach(ctx, writer, route.ID)
+		return reached, nil
+	}
+	if route.Kind != "session" || s.deps.Envoy == nil {
+		return true, nil
+	}
+	viewer, err := access.RecordedViewer(ctx, s.deps.Store.Pool, writer.author)
+	if err != nil {
+		return false, err
+	}
+	if seesEveryProject(viewer) {
+		return true, nil
+	}
+	session, err := s.deps.Envoy.SessionIncludingStopped(ctx, route.ID)
+	if errors.Is(err, dispatchenvoy.ErrNotFound) {
+		return true, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return s.sessionReach(ctx, writer, session.Roles), nil
+}
+
+// seesEveryProject is whether viewer reads every project Dispatch holds: the server's own read, and
+// a viewer that is no restricted member's while the deployment holds no private project.
+func seesEveryProject(viewer model.Viewer) bool {
+	return viewer.All || (viewer.Open && !viewer.AnyPrivate)
+}
+
+// hiddenSessions is the ids of the sessions of listed that hold a Legion role of a project
+// Dispatch holds and viewer does not read, which no read answers viewer with: a list of agents,
+// a page of their states and an issue's route reach each leave such a session out, so viewer
+// learns nothing of the project's agents. A role's project is its issue's, or for a project
+// controller the project whose daemon reports its token (legion.ControllerProject). Nil where
+// viewer sees every project, with no read made; otherwise one read of the held projects, and one
+// for each controller's token named. A read that fails is err.
+func (s *server) hiddenSessions(ctx context.Context, viewer model.Viewer, listed []dispatchenvoy.Session) (map[string]bool, error) {
+	if seesEveryProject(viewer) {
+		return nil, nil
+	}
+	byProject := map[string][]string{}
+	controllers := map[string]string{}
+	for _, session := range listed {
+		for _, token := range session.Roles {
+			role, ok := cutLegionRole(token)
+			if !ok {
+				continue
+			}
+			if role.issue == "" {
+				project, read := controllers[role.project]
+				if !read {
+					found, held, err := legion.ControllerProject(ctx, s.deps.Store.Pool, role.project)
+					if err != nil {
+						return nil, err
+					}
+					if held {
+						project = found
+					}
+					controllers[role.project] = project
+				}
+				if project != "" && !viewerReads(viewer, project) {
+					byProject[project] = append(byProject[project], session.SessionID)
+				}
+				continue
+			}
+			if project, ok := contracts.IssueProject(role.issue); ok && !viewerReads(viewer, project) {
+				byProject[project] = append(byProject[project], session.SessionID)
+			}
+		}
+	}
+	if len(byProject) == 0 {
+		return nil, nil
+	}
+	rows, err := s.deps.Store.Pool.Query(ctx, `select key from projects where key = any($1)`, slices.Collect(maps.Keys(byProject)))
+	if err != nil {
+		return nil, fmt.Errorf("read the projects of the sessions' Legion roles: %w", err)
+	}
+	held, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, fmt.Errorf("read the projects of the sessions' Legion roles: %w", err)
+	}
+	hidden := map[string]bool{}
+	for _, project := range held {
+		for _, id := range byProject[project] {
+			hidden[id] = true
+		}
+	}
+	return hidden, nil
 }
 
 // legionRole is a role token of a Legion role's shape, as cutLegionRole cut it: the Legion project

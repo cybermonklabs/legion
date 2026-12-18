@@ -10,7 +10,7 @@ var _ = declareRoute(routeDecl{
 	Method:  http.MethodGet,
 	Pattern: "/api/v1/asks/{id}",
 	Auth:    authAny,
-	Description: "Read one ask with its replies, edit history, answers and followers, plus claimant (the session holding its issue's claim) and route (its issue's route), whom a person's answer and replies also reach, and route_holder (the live session that route reaches now: the session itself or the role's holder); each is null when absent, route_holder also when nobody holds the route or the Envoy listener did not answer, and all are null on a project document's ask." +
+	Description: "Read one ask with its replies, edit history, answers and followers, plus claimant (the session holding its issue's claim) and route (its issue's route), whom a person's answer and replies also reach, and route_holder (the live session that route reaches now: the session itself or the role's holder); each is null when absent, route_holder also when nobody holds the route, when its holder holds a Legion role of a project the caller does not see, or when the Envoy listener did not answer, and all are null on a project document's ask." +
 		" answers lists user-authored answers in write order, oldest first.",
 	Handler:   (*server).getAsk,
 	Successor: successorIs(http.MethodGet, "/asks/{id}"),

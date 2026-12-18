@@ -7,6 +7,7 @@ import (
 	"net/http/httputil"
 	"net/url"
 	"slices"
+	"strings"
 	"sync/atomic"
 	"testing"
 
@@ -217,19 +218,22 @@ func seedRestrictedCarol(t *testing.T, handler http.Handler, database *store.Sto
 	}
 }
 
-// An ask's answer is sent to each agent and role its text names (named_targets), and a Legion role
-// is among them only where the answerer may reach it, by the rule a message or a mention is held
-// to (writerSeesProject): the answerer sees the role's project, or the ask is in it. Carol,
-// restricted and listed on TEST alone, answers an ask of TEST-1 with a text that names the reviewer
-// of TEST-1 and the reviewer of PRIV-1, a private project she does not see. The answer is taken,
-// and records only the role of TEST, so the outbox sends her text to no agent of PRIV. The role of
-// TEST, recorded beside it, is the control.
+// An ask's answer is sent to each agent and role its text names (named_targets), and a Legion role,
+// or a session that holds one, is among them only where the answerer may reach it, by the rule a
+// message or a mention is held to (roleReach, sessionReach): the answerer sees the role's project,
+// or the ask is in it. Carol, restricted and listed on TEST alone, answers an ask of TEST-1 with a
+// text that names the reviewers of TEST-1 and of PRIV-1, a private project she does not see, and the
+// live session that holds each. The answer is taken, and records only the role and the session of
+// TEST, so the outbox sends her text to no agent of PRIV. Those of TEST, recorded beside them, are
+// the control.
 func TestAnAnswerNamesNoRoleOfAProjectItsAnswererMayNotReach(t *testing.T) {
 	t.Parallel()
-	handler, database, deps, _ := newRegisteredTestServer(t, testServerOptions{})
+	listener := newQueueingListener(t, privateAndPublicHolders())
+	handler, database, deps, _ := newRegisteredTestServer(t, testServerOptions{envoyURL: listener.url})
 	seedRestrictedCarol(t, handler, database, deps)
 	ask := createChangeableAsk(t, handler, "TEST-1")
-	text := "Ship it. [@Reviewer](dispatch://role/legion-test-test-1-reviewer) and [@Private](dispatch://role/legion-priv-priv-1-reviewer) confirm."
+	text := "Ship it. [@Reviewer](dispatch://role/legion-test-test-1-reviewer) and [@Private](dispatch://role/legion-priv-priv-1-reviewer) confirm, " +
+		"and so do [@Held](dispatch://agent/test-held-session) and [@PrivateHeld](dispatch://agent/priv-held-session)."
 	answered := dispatchRequest(t, handler, http.MethodPost, "/api/v1/asks/"+ask.ID+"/answer", map[string]any{
 		"selected": []string{"Ship"}, "text": text, "expected_answer_at": nil,
 	}, restrictedCarol)
@@ -237,8 +241,137 @@ func TestAnAnswerNamesNoRoleOfAProjectItsAnswererMayNotReach(t *testing.T) {
 		t.Fatalf("carol's answer: status=%d body=%s, want 200", answered.Code, answered.Body.String())
 	}
 	recorded := answeredParties(t, database, ask.ID)
-	if want := []string{"role:legion-test-test-1-reviewer"}; len(recorded) != 1 || !slices.Equal(recorded[0].targets, want) {
-		t.Fatalf("carol's answer records named_targets %+v, want %v: the role of TEST she sees, and none of PRIV", recorded, want)
+	want := []string{"role:legion-test-test-1-reviewer", "session:test-held-session"}
+	if len(recorded) != 1 || !slices.Equal(slices.Sorted(slices.Values(recorded[0].targets)), want) {
+		t.Fatalf("carol's answer records named_targets %+v, want %v: the role and the session of TEST she sees, and none of PRIV", recorded, want)
+	}
+}
+
+// privateAndPublicHolders is a listener's registry of two live sessions: priv-held-session, the
+// holder of the reviewer of PRIV-1, and test-held-session, the holder of the reviewer of TEST-1.
+func privateAndPublicHolders() map[string]fakeSession {
+	capabilities := []string{"aside", "btw", "steer"}
+	return map[string]fakeSession{
+		"priv-held-session": {title: "reviewer of PRIV-1", capabilities: capabilities, roles: []string{"legion-priv-priv-1-reviewer"}},
+		"test-held-session": {title: "reviewer of TEST-1", capabilities: capabilities, roles: []string{"legion-test-test-1-reviewer"}},
+	}
+}
+
+// issueRoute is the route GET /api/v1/issues/<key> answers, read as alice.
+func issueRoute(t *testing.T, handler http.Handler, key string) *string {
+	t.Helper()
+	read := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+key, nil, "alice")
+	if read.Code != http.StatusOK {
+		t.Fatalf("read %s: status=%d body=%s", key, read.Code, read.Body.String())
+	}
+	return decodeBody[struct {
+		Route *string `json:"route"`
+	}](t, read).Route
+}
+
+// An issue's route is held to the rule a message is: a writer may route an issue to a Legion role,
+// or to a session that holds one, only of a project the writer may reach, the issue being the post
+// (roleReach, sessionReach). Carol, restricted and listed on TEST alone, routes TEST-1 to the
+// reviewer of PRIV-1, a private project she does not see, and to priv-held-session, the live
+// session that holds that role. Each write is refused as a route that names nobody is, and the
+// issue keeps no route, since the outbox would send every notify event of TEST-1 to that agent.
+// The controls in the same run are bob's two same writes, which bob, PRIV's owner, may make.
+func TestARestrictedMembersRouteWriteToAPrivateProjectsRoleOrSessionIsRefused(t *testing.T) {
+	t.Parallel()
+	listener := newQueueingListener(t, privateAndPublicHolders())
+	handler, database, deps, _ := newRegisteredTestServer(t, testServerOptions{envoyURL: listener.url})
+	seedRestrictedCarol(t, handler, database, deps)
+	targets := []string{"role:legion-priv-priv-1-reviewer", "session:priv-held-session"}
+
+	for _, target := range targets {
+		patched := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/TEST-1", map[string]any{"route": target}, restrictedCarol)
+		if patched.Code != http.StatusBadRequest || !strings.Contains(patched.Body.String(), "ROUTE_INVALID") {
+			t.Fatalf("carol's route write %s: status=%d body=%s, want 400 ROUTE_INVALID", target, patched.Code, patched.Body.String())
+		}
+		if route := issueRoute(t, handler, "TEST-1"); route != nil {
+			t.Fatalf("after carol's refused route write %s TEST-1's route is %q, want none", target, *route)
+		}
+	}
+	for _, target := range targets {
+		patched := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/TEST-1", map[string]any{"route": target}, "bob")
+		if patched.Code != http.StatusOK {
+			t.Fatalf("bob's route write %s: status=%d body=%s, want 200", target, patched.Code, patched.Body.String())
+		}
+		if route := issueRoute(t, handler, "TEST-1"); route == nil || *route != target {
+			t.Fatalf("after bob's route write %s TEST-1's route is %v, want it", target, route)
+		}
+	}
+}
+
+// The reads of the listener's sessions name no session that holds a Legion role of a project the
+// caller does not see: GET /api/v1/agents, GET /api/v2/agents/states, and the route reach of an
+// issue read, which reads no holder for such a session. Bob, PRIV's owner, routes TEST-1 to the
+// reviewer of PRIV-1, whose holder priv-held-session is live. Carol, restricted and listed on
+// TEST alone, reads test-held-session, the holder of TEST-1's reviewer, and not priv-held-session,
+// and TEST-1's route as reaching nobody. Bob's same reads, the controls, name both sessions and
+// the route's live holder.
+func TestARestrictedMembersReadsNameNoSessionThatHoldsAPrivateProjectsRole(t *testing.T) {
+	t.Parallel()
+	listener := newQueueingListener(t, privateAndPublicHolders())
+	handler, database, deps, _ := newRegisteredTestServer(t, testServerOptions{envoyURL: listener.url})
+	seedRestrictedCarol(t, handler, database, deps)
+	if patched := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/TEST-1",
+		map[string]any{"route": "role:legion-priv-priv-1-reviewer"}, "bob"); patched.Code != http.StatusOK {
+		t.Fatalf("bob's route write: status=%d body=%s", patched.Code, patched.Body.String())
+	}
+	read := func(path, reader string) *httptest.ResponseRecorder {
+		t.Helper()
+		response := dispatchRequest(t, handler, http.MethodGet, path, nil, reader)
+		if response.Code != http.StatusOK {
+			t.Fatalf("%s reads %s: status=%d body=%s", reader, path, response.Code, response.Body.String())
+		}
+		return response
+	}
+	agents := func(reader string) []string {
+		t.Helper()
+		var ids []string
+		for _, row := range decodeBody[[]struct {
+			SessionID string `json:"session_id"`
+		}](t, read("/api/v1/agents", reader)) {
+			ids = append(ids, row.SessionID)
+		}
+		slices.Sort(ids)
+		return ids
+	}
+	states := func(reader string) []string {
+		t.Helper()
+		return decodeBody[statesAnswer](t, read("/api/v2/agents/states?id=priv-held-session&id=test-held-session", reader)).sessionIDs()
+	}
+	reach := func(reader string) model.IssueRouteReach {
+		t.Helper()
+		answer := decodeBody[struct {
+			Reach *model.IssueRouteReach `json:"reach"`
+		}](t, read("/api/v2/issues/TEST-1?include=reach", reader))
+		if answer.Reach == nil {
+			t.Fatalf("%s's read of TEST-1 with its reach carries none", reader)
+		}
+		return *answer.Reach
+	}
+	both := []string{"priv-held-session", "test-held-session"}
+
+	if got := agents("bob"); !slices.Equal(got, both) {
+		t.Fatalf("bob's agents list is %v, want %v", got, both)
+	}
+	if got := states("bob"); !slices.Equal(got, both) {
+		t.Fatalf("bob's agent states are %v, want %v", got, both)
+	}
+	if got := reach("bob"); deref(got.RouteStatus) != model.RouteLive || deref(got.RouteHolder) != "priv-held-session" {
+		t.Fatalf("bob reads TEST-1's route as %s held by %q, want live held by priv-held-session", deref(got.RouteStatus), deref(got.RouteHolder))
+	}
+
+	if got := agents(restrictedCarol); !slices.Equal(got, []string{"test-held-session"}) {
+		t.Errorf("carol's agents list is %v, want test-held-session alone", got)
+	}
+	if got := states(restrictedCarol); !slices.Equal(got, []string{"test-held-session"}) {
+		t.Errorf("carol's agent states are %v, want test-held-session alone", got)
+	}
+	if got := reach(restrictedCarol); deref(got.RouteStatus) != model.RouteNoHolder || got.RouteHolder != nil {
+		t.Errorf("carol reads TEST-1's route as %s held by %q, want no_holder held by nobody", deref(got.RouteStatus), deref(got.RouteHolder))
 	}
 }
 

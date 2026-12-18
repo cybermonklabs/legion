@@ -17,7 +17,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"one the answer has moved past 409 ASK_ANSWER_CHANGED, an approval's 409 ASK_APPROVAL_REVIEW). The answer's " +
 			"ask.answered event also reaches each agent and role its text names, recorded on the event as named_targets: " +
 			"a reference inside code names nobody, a named person is not told, a Legion role of a project the answerer " +
-			"may not reach is left out, and nothing the text names refuses the " +
+			"may not reach, and a session that holds one, are left out, and nothing the text names refuses the " +
 			"answer; an approve-only token's answer names nobody. state: resolved " +
 			"or retracted closes it without an answer, a bearer naming its session in actor: an approval request only by " +
 			"the session that asked for it or a credential holding the person scope (any other session is 403 NOT_AUTHOR), " +

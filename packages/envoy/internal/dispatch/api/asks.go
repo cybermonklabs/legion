@@ -1237,7 +1237,7 @@ func (s *server) getAsk(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	reaches, err := s.loadAskReaches(r.Context(), []string{ask.ID})
+	reaches, err := s.loadAskReaches(r.Context(), who, []string{ask.ID})
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return

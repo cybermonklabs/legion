@@ -530,9 +530,16 @@ it: the attempt names no session, no title and no holder state. A Legion role of
 Dispatch does not hold is no project's role, so it goes to the listener. A send to a session by
 its id is held to the same rule by the roles the listener's record of the session names: a
 session that holds a role the writer may not reach fails with `no live session <id>`, naming no
-session, and nothing is sent or queued for it. An answer to an ask is sent to no role its text
-names that the answerer may not reach: the answer is taken, and such a role is left out of its
-`named_targets`.
+session, and nothing is sent or queued for it. An answer to an ask is sent to no role, and no
+session that holds one, that its text names and the answerer may not reach: the answer is taken,
+and such a party is left out of its `named_targets`. An issue's route is held to the same rule,
+the issue being the post: a route to such a role or session is refused `400 ROUTE_INVALID`, as a
+route that does not parse is, so the outbox sends no event of the issue to that agent.
+
+The reads of the listener's sessions answer each caller with no session that holds a Legion role
+of a project the caller does not see: `GET /api/v1/agents`, `GET /api/v2/agents` and
+`GET /api/v2/agents/states` leave such a session out, and an issue's or an ask's route reach reads
+its holder as no holder (`route_status` `no_holder`, `route_holder` null).
 
 After a session's `404` with `handoff`, Dispatch sends to that session through the listener,
 whatever the delivery mode, and the attempt records the listener's answer: `sent` to that session
