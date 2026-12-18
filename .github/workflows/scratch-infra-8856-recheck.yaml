@@ -1,0 +1,77 @@
+name: scratch INFRA-8856 c-key recheck
+on:
+  push:
+    branches: ["scratch/infra-8856-*"]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  # c-key: the fixed reader over the traced runs of run 50379018632, on a runner of the same image.
+  recheck-host:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Read the traced runs again
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -uo pipefail
+          echo "image: ${ImageOS:-} ${ImageVersion:-}"
+          gh run download 50379018632 --repo "$GITHUB_REPOSITORY" -n scratch-trace-host-1 -D "$RUNNER_TEMP/trace"
+          base=/home/runner/.cache/bazel/_bazel_runner/b3e0e13666350cf6864386d17a941f92
+          status=0
+          mkdir -p "$RUNNER_TEMP/recheck"
+          for target in e2e_embedder e2e_ask_card; do
+            echo "=== $target"
+            python3 scratch/trace-check.py --log "$RUNNER_TEMP/trace/strace-$target.log" --mode host \
+              --output-base "$base" --runner "$RUNNER_TEMP/trace/runner.json" --identity "$RUNNER_TEMP/run-identity.env" \
+              --host-runtime "$RUNNER_TEMP/trace/host-runtime.json" \
+              --host-runtime "$RUNNER_TEMP/trace/harness-host-runtime.json" \
+              --tree /etc/fonts --tree /usr/share/fontconfig --tree /usr/share/fonts --tree /usr/local/share/fonts \
+              --tree /usr/lib/locale --tree /etc/vulkan \
+              | tee "$RUNNER_TEMP/recheck/trace-$target.txt" || status=1
+          done
+          exit "$status"
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: always()
+        with:
+          name: scratch-recheck-host-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/recheck
+
+  # c-key's changed inputs, in one job, for one host target.
+  key-host:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up Bazel
+        uses: ./.github/actions/setup-bazel
+        with:
+          cache-r2-endpoint: ${{ secrets.LEGION_CACHE_R2_ENDPOINT }}
+          cache-r2-bucket: ${{ secrets.LEGION_CACHE_R2_BUCKET }}
+          cache-r2-access-key-id: ${{ secrets.LEGION_CACHE_R2_ACCESS_KEY_ID }}
+          cache-r2-secret-access-key: ${{ secrets.LEGION_CACHE_R2_SECRET_ACCESS_KEY }}
+      - name: Build the data
+        run: bazel build --config=ci //packages/dispatch:e2e_harness_data
+      - name: Change each input and compare the key
+        env:
+          LEGION_BROWSER_IDENTITY_FILE: ${{ runner.temp }}/run-identity.env
+        run: bash scratch/ckey-host.sh
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: always()
+        with:
+          name: scratch-key-host-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/ckey/summary.txt
+            ${{ runner.temp }}/ckey/*/diff.txt
+            ${{ runner.temp }}/ckey/*/ran.txt
+            ${{ runner.temp }}/ckey/*/test.log
+            ${{ runner.temp }}/ckey/*/playwright-report.json
+            ${{ runner.temp }}/ckey/before/bep.json
+            ${{ runner.temp }}/ckey/before/execution-log.binpb.zst
+
