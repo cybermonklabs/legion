@@ -456,13 +456,14 @@ func withDecisionsPartBlocks(children, blocks []*pmdoc.Node, pointer func(*pmdoc
 // the second shape, or where the spec never held it, the block as the decisions document holds it
 // (moved) - where that block reads back as the wording the ask's row holds (askBlock.asks), so
 // the restore returns what the person read (R7); and otherwise the ask's question and options as
-// its row holds them. Either way it takes urgency and multiple from the row and shows no answer,
-// which its node holds (R6): its opening line keeps the row's state, answerer and time, as every
-// version on a fleet of one build - the one the phase runs on - keeps them for the release before's
-// readers (keptAskState), and none of the other server-owned attributes. Its `shaped` pointers are
-// the block's own and the spec blocks the sections that restate it link (restoredPointers), and it
-// holds the readings the block of the decisions document held and the ones the conversion writes.
-// It reads back as the row's wording, or is refused.
+// its row holds them. Either way it is a block of the moved block's type (restoredBlockType),
+// takes urgency and multiple from the row and shows no answer, which its node holds (R6): its
+// opening line keeps the row's state, answerer and time, as every version on a fleet of one build -
+// the one the phase runs on - keeps them for the release before's readers (keptAskState), and none
+// of the other server-owned attributes. Its `shaped` pointers are the block's own and the spec
+// blocks the sections that restate it link (restoredPointers), and it holds the readings the block
+// of the decisions document held and the ones the conversion writes. It reads back as the row's
+// wording, or is refused.
 //
 // kept for one release: decisions-step
 func (r *issueRestore) restoredAskBlock(ctx context.Context, restore *restoredBlock, nodes map[string]askNodeAnswer) (*pmdoc.Node, error) {
@@ -493,11 +494,15 @@ func (r *issueRestore) restoredAskBlock(ctx context.Context, restore *restoredBl
 	if restore.work.Shape == graphcensus.RestoreMoves || source == nil {
 		source = restore.moved
 	}
+	typ, err := restoredBlockType(restore.row.ID, source)
+	if err != nil {
+		return nil, err
+	}
 	if source != nil {
 		content, _ := pmdoc.TypedContent(source)
 		// A block whose bytes the parse refuses, or that asks other words than the row's, is
 		// built from the row below instead.
-		if block, asks, err := askBlockFrom(attrs, content, readings, decided); err == nil && asks {
+		if block, asks, err := askBlockFrom(typ, attrs, content, readings, decided); err == nil && asks {
 			return kept(block), nil
 		}
 	}
@@ -511,7 +516,7 @@ func (r *issueRestore) restoredAskBlock(ctx context.Context, restore *restoredBl
 	} else if list != nil {
 		content = append(content, list)
 	}
-	block, asks, err := askBlockFrom(attrs, content, readings, decided)
+	block, asks, err := askBlockFrom(typ, attrs, content, readings, decided)
 	if err != nil {
 		return nil, fmt.Errorf("write the block of ask %s: %w", restore.row.ID, err)
 	}
@@ -521,15 +526,33 @@ func (r *issueRestore) restoredAskBlock(ctx context.Context, restore *restoredBl
 	return kept(block), nil
 }
 
-// askBlockFrom is the ask block of attrs holding content and then readings, as the document's own
+// restoredBlockType is the type the restore writes the block of ask with: the type of source, the
+// block the restore moves or the spec last held, so that a type the installed manifest makes wait
+// other than ask stays a working question through the spec's later settlements, which collect only
+// the blocks of a waiting type. A block the restore builds from its row alone has no source, and
+// the manifest names no canonical waiting type, so it is an ask block while ask waits; otherwise
+// its type is unresolved, and the error leaves the issue's restore unapplied.
+//
+// kept for one release: decisions-step
+func restoredBlockType(ask string, source *pmdoc.Node) (string, error) {
+	if source != nil {
+		return source.Type, nil
+	}
+	if !pmdoc.TypeWaitsOnPerson("ask") {
+		return "", fmt.Errorf("the restore of ask %s holds no block of it to take its type from, and ask, the type a block built from its row alone takes, does not wait on a person under the installed manifest: the type of its block is unresolved", ask)
+	}
+	return "ask", nil
+}
+
+// askBlockFrom is the block of typ, attrs holding content and then readings, as the document's own
 // markdown pipeline makes it (parsedTypedBlock), and whether it asks what decided does
 // (askBlock.asks).
 //
 // kept for one release: decisions-step
-func askBlockFrom(attrs pmdoc.Attrs, content, readings []*pmdoc.Node, decided model.AskEditPrevious) (*pmdoc.Node, bool, error) {
+func askBlockFrom(typ string, attrs pmdoc.Attrs, content, readings []*pmdoc.Node, decided model.AskEditPrevious) (*pmdoc.Node, bool, error) {
 	children := append(slices.Clone(content), readings...)
 	attrs.Block = maps.Clone(attrs.Block)
-	block, err := parsedTypedBlock(&pmdoc.Node{Type: "ask", Attrs: attrs, Children: children}, "ask")
+	block, err := parsedTypedBlock(&pmdoc.Node{Type: typ, Attrs: attrs, Children: children}, typ)
 	if err != nil {
 		return nil, false, err
 	}
@@ -682,29 +705,29 @@ func (r *issueRestore) blockPointer(address string) (string, bool) {
 }
 
 // movedBlockOf is the block the restore writes into the spec for restore, a block of the decisions
-// document no row names: the block as that document's live tree holds it, under the id it takes,
-// its `shaped` pointers each as it reads once the pass is written (movedPointers), read back as
-// the document's own markdown pipeline makes it. It holds what a version of the spec on a fleet of
-// one build - the one the phase runs on - stores of it, as the spec's settlement and a version of
-// the spec read the ask of the block once it stands there (readBlockAsks). A copy of an ask another
-// document of the issue holds takes the form a version keeps of its source - the state where that
-// is not open, the answerer and time, and copied_from and copied_from_document - as the source's
-// node holds it when the step runs (keptFromItsNode), and holds no answer's words or selection and
-// no open state (keptAskState). The copy's own attributes are not that form: they show the source
-// as the copy's last settlement read it, and an answer or a resolution of the source arms the
-// copy's next settlement for after its commit (SettleCopiesOf), which the step can run before. A
-// block the spec's own row names loses the answer's words and selection and an open state
-// (withoutUnkeptAskAttributes). A block that is neither loses every attribute a version can store
-// (withoutStoredAskAttributes, R10): no ask's state stands behind them, and the settlement after
-// the write opens its ask and writes that state. No row holds its question to build it from, and
-// none names it to rebind.
+// document no row names: the block as that document's live tree holds it, of its type, under the
+// id it takes, its `shaped` pointers each as it reads once the pass is written (movedPointers),
+// read back as the document's own markdown pipeline makes it. It holds what a version of the spec
+// on a fleet of one build - the one the phase runs on - stores of it, as the spec's settlement and
+// a version of the spec read the ask of the block once it stands there (readBlockAsks). A copy of
+// an ask another document of the issue holds takes the form a version keeps of its source - the
+// state where that is not open, the answerer and time, and copied_from and copied_from_document -
+// as the source's node holds it when the step runs (keptFromItsNode), and holds no answer's words
+// or selection and no open state (keptAskState). The copy's own attributes are not that form: they
+// show the source as the copy's last settlement read it, and an answer or a resolution of the
+// source arms the copy's next settlement for after its commit (SettleCopiesOf), which the step can
+// run before. A block the spec's own row names loses the answer's words and selection and an open
+// state (withoutUnkeptAskAttributes). A block that is neither loses every attribute a version can
+// store (withoutStoredAskAttributes, R10): no ask's state stands behind them, and the settlement
+// after the write opens its ask and writes that state. No row holds its question to build it from,
+// and none names it to rebind.
 //
 // kept for one release: decisions-step
 func (r *issueRestore) movedBlockOf(ctx context.Context, restore *restoredBlock) (*pmdoc.Node, error) {
 	attrs := restore.moved.Attrs
 	attrs.Block = maps.Clone(attrs.Block)
 	attrs.BlockID = pmdoc.Some(restore.id)
-	node := &pmdoc.Node{Type: "ask", Attrs: attrs, Children: restore.moved.Children}
+	node := &pmdoc.Node{Type: restore.moved.Type, Attrs: attrs, Children: restore.moved.Children}
 	if held := shapedPointersOf(restore.moved); len(held) > 0 {
 		pointers, err := r.movedPointers(ctx, held)
 		if err != nil {
@@ -750,7 +773,7 @@ func (r *issueRestore) movedBlockOf(ctx context.Context, restore *restoredBlock)
 //
 // kept for one release: decisions-step
 func movedAskBlock(node *pmdoc.Node, restore *restoredBlock) (*pmdoc.Node, error) {
-	block, err := parsedTypedBlock(node, "ask")
+	block, err := parsedTypedBlock(node, node.Type)
 	if err != nil {
 		return nil, fmt.Errorf("write the ask block %s of the decisions document, which no row names, into the spec: %w", restore.work.BlockID, err)
 	}

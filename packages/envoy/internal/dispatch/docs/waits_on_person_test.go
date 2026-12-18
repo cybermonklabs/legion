@@ -2,6 +2,7 @@ package docs
 
 import (
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -155,5 +156,54 @@ func TestTheRestoreReadsTheBlocksOfATypeThatWaitsOnAPersonByTheStoresManifest(t 
 	}
 	if held := r.askBlocks[artifactID]; !held["q1"] || held["a1"] || len(held) != 1 {
 		t.Errorf("the read holds the ask blocks %v of the document, want q1, the inquiry block, alone", held)
+	}
+}
+
+// The decisions step's restore writes a block of a type the store's manifest makes wait on a
+// person, other than ask, into the spec with its own type, so the spec's next settlement still
+// collects it and keeps its question open: with `inquiry` waiting and `ask` cleared, the decisions
+// document's inquiry block q1 moves into the spec as an inquiry block, and once the spec settles
+// the ask of q1 is open on the spec's block q1, with its ask id unchanged. Written as an ask block,
+// the settlement would collect no block of it and retract its open ask.
+func TestTheRestoreKeepsTheTypeOfABlockThatWaitsOnAPerson(t *testing.T) {
+	// Not parallel: installs pmdoc's process-wide block schema through schemanodes.InstallFromStore.
+	pmdoctest.UseBlockSchema(t, installedSchema(t))
+	issue := newRestoreIssue(t, "# Spec\n\n:::requirement{#r1}\nThe store holds the corpus.\n:::\n")
+	useInquiryAsTheWaitingType(t, issue.database)
+	decisions := issue.document("decisions-md", "decisions.md", false, "decisions", "# Decisions\n\n"+inquiryBlock)
+	held := blockAskOn(t, issue.service, decisions, "q1").ID
+
+	if result := issue.run(false); len(result.Restored) != 1 || result.Restored[0].Ask != held {
+		t.Fatalf("the restore did %+v, want the ask %s of q1 restored", result, held)
+	}
+	markdown := issue.latest(issue.spec)
+	if !strings.Contains(markdown, ":::inquiry{#q1 ") || strings.Contains(markdown, ":::ask{#q1 ") {
+		t.Fatalf("the spec's newest version holds q1 as another type than inquiry:\n%s", markdown)
+	}
+	settleCurrentGeneration(t, issue.service, issue.spec)
+	if rows := askRowsOn(t, issue.service, issue.spec); len(rows) != 1 || rows[0].ID != held || blockOf(rows[0]) != "q1" || rows[0].State != "open" {
+		t.Errorf("after the spec's settlement its asks are %s, want the ask %s open on q1", askRowSummaries(rows), held)
+	}
+}
+
+// A block the restore builds from its ask's row alone holds no type of its own: it is an ask block
+// while the installed manifest makes ask wait on a person, and otherwise its type is unresolved and
+// the restore refuses it, naming ask, rather than writing a block no settlement would collect.
+func TestARestoredBlockWithNoSourceIsAnAskOnlyWhileAskWaits(t *testing.T) {
+	// Not parallel: installs pmdoc's process-wide block schema through schemanodes.InstallFromStore.
+	pmdoctest.UseBlockSchema(t, installedSchema(t))
+	if typ, err := restoredBlockType("ask-1", nil); err != nil || typ != "ask" {
+		t.Fatalf("with ask waiting, a block with no source is %q (%v), want an ask block", typ, err)
+	}
+	if typ, err := restoredBlockType("ask-1", &pmdoc.Node{Type: "ask"}); err != nil || typ != "ask" {
+		t.Fatalf("a block whose source is an ask block is %q (%v), want an ask block", typ, err)
+	}
+	useInquiryAsTheWaitingType(t, storetest.Open(t))
+	if typ, err := restoredBlockType("ask-1", &pmdoc.Node{Type: "inquiry"}); err != nil || typ != "inquiry" {
+		t.Fatalf("a block whose source is an inquiry block is %q (%v), want an inquiry block", typ, err)
+	}
+	typ, err := restoredBlockType("ask-1", nil)
+	if err == nil || typ != "" || !strings.Contains(err.Error(), "ask-1") || !strings.Contains(err.Error(), "unresolved") {
+		t.Fatalf("with ask not waiting, a block with no source is %q (%v), want a refusal naming ask-1 and its unresolved type", typ, err)
 	}
 }
