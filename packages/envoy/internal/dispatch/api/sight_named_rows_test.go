@@ -832,13 +832,13 @@ func TestAResultOfASeenIssueResolvesNoHiddenAncestorsCheck(t *testing.T) {
 // SEEN, a full member's, renames OPEN's issue by its list. The same restricted token's question of
 // OPEN to the answerer (POST /api/v2/going-requests) is answered as a question of a project nobody
 // holds, one 404, where its question of SEEN and the full member's token's question of OPEN are
-// each recorded. Its create in TWO is answered as a create in a project nobody holds, one 404 that
-// writes nothing, where its create in SEEN is made. And sightOutsider's token, whose person
-// does not see HIDDEN, is told no more of HIDDEN's rows by its write's own holds than of rows
-// nobody holds (the gate's read of its viewer, holdToSight): a rank neighbour naming HIDDEN's issue
-// answers as a key nobody holds; HIDDEN's check as a pointer's far end answers as an address
-// nobody holds; and the 409 of an approval request for a SEEN spec under HIDDEN's root names
-// neither the root nor HIDDEN.
+// each recorded. Its creates, in TWO and in SEEN alike, are each answered 403 RESTRICTED_MEMBER
+// and write nothing: an issue create names no row in its path (sightOpenOnly). And
+// sightOutsider's token, whose person does not see HIDDEN, is told no more of HIDDEN's rows by its
+// write's own holds than of rows nobody holds (the gate's read of its viewer, holdToSight): a rank
+// neighbour naming HIDDEN's issue answers as a key nobody holds; HIDDEN's check as a pointer's far
+// end answers as an address nobody holds; and the 409 of an approval request for a SEEN spec under
+// HIDDEN's root names neither the root nor HIDDEN.
 // sightControl's token naming HIDDEN, which its person is listed on, writes SEEN's rows by its list
 // and sees HIDDEN: it is told the other project, reaches the store's rule of projects and is named
 // the root, so each answer above could show a leak. (A token naming SEEN does not see HIDDEN,
@@ -853,8 +853,8 @@ func TestAProjectScopedTokensWriteMeetsEveryHoldOfWhatItsPersonReads(t *testing.
 		terms := uploadFormDocument(t, f.rig.handler, f.hidden.issue, "terms.md", termsMd(termLine("gale", "A strong wind.")))
 		approveFormDocument(t, f.rig.handler, terms.ID)
 		open = seedProject(t, f.rig, "OPEN", "Open")
-		// TWO is public and its list names sightRestricted too, so its person sees TWO: only the
-		// token's list, SEEN alone, holds that token's create to SEEN.
+		// TWO is public and its list names sightRestricted too, so its person sees TWO, and the
+		// token, which lists SEEN alone, would reach TWO were it read by its person's projects.
 		two = seedProject(t, f.rig, "TWO", "Two")
 		seedMember(t, f.rig.database, f.rig.deps, sightRestricted, "restricted", two.key)
 	})
@@ -912,22 +912,19 @@ func TestAProjectScopedTokensWriteMeetsEveryHoldOfWhatItsPersonReads(t *testing.
 		}
 	})
 
-	t.Run("a restricted member's token creates in the projects it lists alone", func(t *testing.T) {
+	t.Run("a restricted member's token creates nothing", func(t *testing.T) {
+		// An issue create names no row in its path (sightOpenOnly), so the gate refuses every
+		// restricted member, whatever project the body names. Behind it, the handler holds that
+		// project to the token's list (access.Credential.Restricted) and to what the token sees.
 		const title = "Filed by SEEN's restricted token"
-		create := func(project string) *httptest.ResponseRecorder {
-			return send(restricted, http.MethodPost, "/api/v1/issues", map[string]any{"project": project, "title": title, "force": true})
-		}
-		listed, missing := create(two.key), create("NOBODY")
-		if listed.Code != http.StatusNotFound || listed.Code != missing.Code ||
-			strings.ReplaceAll(listed.Body.String(), two.key, "<key>") != strings.ReplaceAll(missing.Body.String(), "NOBODY", "<key>") {
-			t.Errorf("%s creates in TWO, a public project its person is listed on and it does not list: %d %s, and in a project nobody holds %d %s; want one 404",
-				restricted, listed.Code, listed.Body.String(), missing.Code, missing.Body.String())
+		for _, project := range []string{two.key, sightSeen} {
+			created := send(restricted, http.MethodPost, "/api/v1/issues", map[string]any{"project": project, "title": title, "force": true})
+			if code, _ := refusalOf(t, created); created.Code != http.StatusForbidden || code != apicode.RestrictedMember.Name() {
+				t.Errorf("%s creates in %s: %d %s, want 403 %s", restricted, project, created.Code, created.Body.String(), apicode.RestrictedMember.Name())
+			}
 		}
 		if made := f.lookup(`select count(*)::text from issues where title = $1`, title); made != "0" {
 			t.Errorf("%s's refused creates left %s issues titled %q, want none", restricted, made, title)
-		}
-		if own := create(sightSeen); own.Code != http.StatusCreated {
-			t.Errorf("%s creates in SEEN, the project it lists: %d %s, want it created", restricted, own.Code, own.Body.String())
 		}
 	})
 

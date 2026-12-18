@@ -162,7 +162,9 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 	// this point. A credential that names one project cannot create in a private project it does
 	// not name, whose visibility one statement reads here (projectVisibility), and a restricted
 	// member's cannot create in any project it does not name (access.Credential.Restricted, from
-	// the request's one read of what its caller sees, callerViewer). Such a caller gets here the
+	// the request's one read of what its caller sees, callerViewer); the sight gate refuses every
+	// restricted member this route before it runs (sightOpenOnly), so that hold decides once
+	// restricted members may create. Such a caller gets here the
 	// 404 NOT_FOUND of a project that does not exist (pgx.ErrNoRows) for that project and for a
 	// project that no row holds. The checks before this one read no project, so the two get one
 	// answer whatever else the body holds, and the caller cannot tell them apart. It is refused
