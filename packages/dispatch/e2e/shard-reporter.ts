@@ -63,8 +63,8 @@ function parallelModeOf(suite: Suite): ParallelMode {
  *  `chromium-alone`, which the shard lane does not run, they are one unit; and each block that
  *  calls `seedOncePerBlock` (e2e/block-seed.ts) runs in `default` mode, so its rows are one unit
  *  in each project that runs them (e2e/accessibility.e2e.ts's). Every other row of the config is
- *  its own unit today; e2e/__tests__/shard-split.test.ts lists a fixture config that holds the
- *  other shapes. */
+ *  its own unit today. e2e/__tests__/shard-split.test.ts holds these rules on a fixture config
+ *  that has every shape, and places the real config's listing by the units `unitsOf` builds. */
 function groupOf(test: TestCase): { holder: TestCase | Suite; kind: UnitKind } {
   let insideParallel = false;
   let outermostSequential: Suite | undefined;
@@ -131,6 +131,46 @@ export function rowOf(projectSuite: Suite, fileSuite: Suite, test: TestCase): Ro
     runs: test.expectedStatus !== "skipped",
     title: titlesBelowFile(test).join(titleSeparator),
   };
+}
+
+/** A unit `preprocess` places: its key, its rows as `rowOf` builds them, and their tests, which a
+ *  leg keeps or excludes together. */
+export type HeldUnit = Unit & { readonly rows: Row[]; readonly tests: TestCase[] };
+
+/** The units `preprocess` places `suite`'s rows in: one for each holder `groupOf` names, each
+ *  carrying its own rows, over every project but the setup projects `setups` names. A leg's rows
+ *  are read off the units placed on it and never looked up by a key two units can share.
+ *  e2e/__tests__/shard-split.test.ts places the real config's listing by these units, which
+ *  `fixtures/unit-keys.reporter.ts` writes, and holds each leg's listing to that placement. */
+export function unitsOf(suite: Suite, setups: ReadonlySet<string>): HeldUnit[] {
+  const units = new Map<TestCase | Suite, HeldUnit>();
+  for (const projectSuite of suite.suites) {
+    if (setups.has(projectOf(projectSuite))) continue;
+    for (const fileSuite of projectSuite.suites) {
+      for (const test of fileSuite.allTests()) {
+        const row = rowOf(projectSuite, fileSuite, test);
+        const { holder, kind } = groupOf(test);
+        let unit = units.get(holder);
+        if (unit === undefined) {
+          unit = {
+            key: unitKey(
+              kind,
+              row.project,
+              row.file,
+              test.repeatEachIndex,
+              titlesBelowFile(holder)
+            ),
+            rows: [],
+            tests: [],
+          };
+          units.set(holder, unit);
+        }
+        unit.rows.push(row);
+        unit.tests.push(test);
+      }
+    }
+  }
+  return [...units.values()];
 }
 
 /** Places a sharded run's rows on its legs by measured row time (`e2e/shard-split.ts` says why
@@ -208,38 +248,10 @@ export default class ShardReporter implements Reporter {
     }
     if (shard.total === 1) return;
     const weights = JSON.parse(readFileSync(weightsFile, "utf8")) as ShardWeights;
-    // One unit for each holder `groupOf` names, each carrying its own rows, so the rows a leg
-    // keeps are read off the units placed on it and never looked up by a key two units can share.
-    const units = new Map<TestCase | Suite, Unit & { rows: Row[]; tests: TestCase[] }>();
-    const fileSuites: Suite[] = [];
-    for (const projectSuite of suite.suites) {
-      if (setups.has(projectOf(projectSuite))) continue;
-      for (const fileSuite of projectSuite.suites) {
-        fileSuites.push(fileSuite);
-        for (const test of fileSuite.allTests()) {
-          const row = rowOf(projectSuite, fileSuite, test);
-          const { holder, kind } = groupOf(test);
-          let unit = units.get(holder);
-          if (unit === undefined) {
-            unit = {
-              key: unitKey(
-                kind,
-                row.project,
-                row.file,
-                test.repeatEachIndex,
-                titlesBelowFile(holder)
-              ),
-              rows: [],
-              tests: [],
-            };
-            units.set(holder, unit);
-          }
-          unit.rows.push(row);
-          unit.tests.push(test);
-        }
-      }
-    }
-    const { loads, placed } = placeUnits([...units.values()], weights, shard.total);
+    const fileSuites = suite.suites
+      .filter((projectSuite) => !setups.has(projectOf(projectSuite)))
+      .flatMap((projectSuite) => projectSuite.suites);
+    const { loads, placed } = placeUnits(unitsOf(suite, setups), weights, shard.total);
     const mine = placed.filter((unit) => unit.shard === shard.current);
     const kept = new Set(mine.flatMap((unit) => unit.tests));
     const isMine = (test: TestCase) => kept.has(test);
