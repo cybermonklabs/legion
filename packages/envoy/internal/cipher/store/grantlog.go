@@ -7,8 +7,6 @@ import (
 	"fmt"
 	"log/slog"
 	"time"
-
-	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 // GrantLogSession is the session an audit row was written under, read from the row's own
@@ -187,9 +185,13 @@ const readGrantLog = `select a.id, a.at, a.kind, a.actor,
 // row's ID, and has read the period whole when a page comes back short. A limit of zero or less
 // is refused (ErrGrantLogLimit): a quarter's audit rows are more than one answer should hold, so
 // the size of the page is the caller's to state and not this read's to guess.
-func ReadGrantLog(ctx context.Context, pool *pgxpool.Pool, q GrantLogQuery) ([]GrantLogEvent, error) {
+func ReadGrantLog(ctx context.Context, st *Store, q GrantLogQuery) ([]GrantLogEvent, error) {
 	if q.Limit <= 0 {
 		return nil, fmt.Errorf("%w: %d", ErrGrantLogLimit, q.Limit)
+	}
+	pool, err := st.WorkPool(ctx)
+	if err != nil {
+		return nil, err
 	}
 	rows, err := pool.Query(ctx, readGrantLog, q.Since, q.Until, q.After, q.Limit)
 	if err != nil {

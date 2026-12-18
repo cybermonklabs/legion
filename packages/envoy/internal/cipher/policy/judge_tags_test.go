@@ -94,9 +94,12 @@ func TestAJudgeTagOutsideOneToNineHundredIsRefusedNamingTheKey(t *testing.T) {
 		t.Errorf("served %+v with JudgeSeconds(JUDGE_900) = %d, %v; want the 900-second key alone, judged for 900", set.Secrets, seconds, judged)
 	}
 
-	if _, err := policy.NewCurrent(t.Context(), loader, time.Hour); err != nil {
+	cur, err := policy.NewCurrent(t.Context(), loader, time.Hour)
+	if err != nil {
 		t.Fatalf("NewCurrent: %v", err)
 	}
+	policytest.WaitEffects(t, cur)
+	t.Cleanup(func() { policytest.WaitEffects(t, cur) })
 	var lines strings.Builder
 	for _, id := range slices.Sorted(maps.Keys(want)) {
 		lines.WriteString(refusedLine(id, policy.ReasonJudgeOutOfRange, owner, true, ""))

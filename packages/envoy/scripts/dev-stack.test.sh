@@ -272,6 +272,14 @@ ISSUER
     cipherd)
       cat >"$target" <<'BROKER'
 #!/usr/bin/env bash
+if [[ "${1:-}" == migrate && $# -eq 1 ]]; then
+  printf '%s\n' "${BROKER_DATABASE_URL:?}" >"$0.migrated"
+  printf '%s\n' "$*" >"$0.migrate-argv"
+  echo "fake broker migration: completed" >&2
+  exit 0
+fi
+[[ -f "$0.migrated" && $# -eq 0 ]] || exit 1
+printf '%s\n' "${BROKER_DATABASE_URL:?}" >"$0.serving-database-url"
 echo "fake broker: environ=$(tr '\0' '\n' </proc/$$/environ | sed 's/=.*//' | sort | tr '\n' ' ')" >&2
 echo "fake broker: cmdline=$(tr '\0' ' ' </proc/$$/cmdline)" >&2
 printf '{"time":"2026-01-01T00:00:00Z","severity":"INFO","message":"broker listening","addr":"127.0.0.1:%s"}\n' "$$" >&2
@@ -447,7 +455,8 @@ wait_for_exit() {
     instance_pid=""
     fail "instance 1 was still running ${bound} s after it was meant to stop: ${left_running:-no process listed}"
   fi
-  wait "$pid" 2>/dev/null || true
+  exited_status=0
+  wait "$pid" 2>/dev/null || exited_status=$?
   instance_pid=""
 }
 
@@ -474,6 +483,15 @@ assert_instance_ready() {
   fi
   work_dir="$(work_dir_of "$log_file")"
   [[ -n "$work_dir" && -d "$work_dir" ]] || fail "$label named no work directory"
+  local migrated serving
+  migrated="$(cat "${work_dir}/bin/broker.migrated")"
+  serving="$(cat "${work_dir}/bin/broker.serving-database-url")"
+  [[ "$(cat "${work_dir}/bin/broker.migrate-argv")" == migrate ]] ||
+    fail "$label did not pass only migrate in the migration's arguments"
+  [[ "$migrated" == "postgres://tester:s3cret@127.0.0.1:5999/dev_stack_broker_"*"?sslmode=disable" &&
+    "$serving" == "$migrated&pool_max_conns="* ]] ||
+    fail "$label did not migrate its own non-pool database URL before serving"
+  printf 'PASS: %s migrates its broker database before serving, with the non-pool URL in the environment alone\n' "$label"
   # The records file this run's helper keeps its sessions in, under this run's own work
   # directory: a named session's record holds that session's signing key, and the helper keeps
   # its records beside its machine login by default, so a run that exported only a socket would
@@ -549,6 +567,30 @@ printf 'PASS: instance 1 started its broker, listener and Dispatch with exactly 
 
 kill -TERM "$instance_pid"
 wait_for_exit
+
+# A migration error stops every process and drops only this run's databases.
+migration_failure_broker="${temporary_dir}/migration-failure-broker"
+cat >"$migration_failure_broker" <<'BROKER'
+#!/usr/bin/env bash
+if [[ "${1:-}" == migrate && $# -eq 1 && -n "${BROKER_DATABASE_URL:-}" ]]; then
+  echo "fake migration: deliberate failure" >&2
+  exit 23
+fi
+echo "fake migration: serving was attempted" >&2
+exit 24
+BROKER
+chmod +x "$migration_failure_broker"
+DEV_STACK_TEST_ARGV_FILE="$argv1" run_instance "$log1" "$psql_calls1" --broker-bin "$migration_failure_broker"
+wait_for_exit
+if [[ "$exited_status" -eq 0 ]] \
+  || ! grep -qF "fake migration: deliberate failure" "$log1" \
+  || ! grep -qF "dev-stack: database migration failed; broker was not started" "$log1" \
+  || grep -qE 'starting broker|serving was attempted|dev-stack: ready' "$log1" \
+  || [[ "$(grep -c 'drop database if exists dev_stack_' "$psql_calls1")" -ne 2 ]]; then
+  cat "$log1" >&2
+  fail "a failed explicit migration must exit nonzero before serving and drop both owned databases (exit $exited_status)"
+fi
+printf 'PASS: a failed explicit migration exits nonzero before serving and drops both owned databases\n'
 
 log_callout="${temporary_dir}/callout.log"
 psql_calls_callout="${temporary_dir}/psql-calls-callout"

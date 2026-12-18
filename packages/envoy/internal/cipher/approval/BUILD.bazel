@@ -43,6 +43,7 @@ go_test(
         "groups_test.go",
         "held_test.go",
         "judge_page_test.go",
+        "page_test.go",
         "policy_read_page_test.go",
         "profile_page_test.go",
         "project_page_test.go",

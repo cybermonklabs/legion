@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/internal/cipher/store/advisory"
 )
 
 // An address is held by one account of the identity provider at a time, and Dispatch decides
@@ -53,8 +54,7 @@ func (a IssuerSubject) Recorded() bool { return a.Subject != "" }
 // broker's transactions run under READ COMMITTED, so a reader that waited for a revoke sees what
 // that revoke committed.
 func LockPerson(ctx context.Context, tx pgx.Tx, person string) error {
-	_, err := tx.Exec(ctx, `select pg_advisory_xact_lock(hashtextextended('person-subject:' || $1, 0))`, person)
-	return err
+	return advisory.Xact(ctx, tx, advisory.PersonSubject(person))
 }
 
 // ErrSubjectReplaced is a sign-in trade (RecordPersonSignIn), an approval-page sign-in

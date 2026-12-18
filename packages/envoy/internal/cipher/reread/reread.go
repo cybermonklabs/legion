@@ -6,11 +6,9 @@
 // who may have a secret is therefore enforced fleet-wide within seconds rather than at each pod's
 // next five-minute reload.
 //
-// The two halves are deliberately apart: Notifier is the sending half, which cmd/cipherd hands the
-// HTTP layer, and Listener is the receiving half, which cmd/cipherd runs for the life of the
-// process. Neither imports internal/cipher/api or internal/cipher/policy; the caller wires a
-// reread function in, so this package can be tested against a real database with no secret store
-// anywhere near it.
+// Notifier sends, and Register attaches the receiving worker to the process's shared
+// pglisten.Hub. The worker rereads secrets in order without holding up that Hub's other
+// channels. Neither half imports the API or policy; the caller supplies the reread function.
 package reread
 
 import (
@@ -18,9 +16,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"sync"
 	"time"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/pglisten"
@@ -32,12 +30,9 @@ import (
 // read from a database, a request or the environment, which would be a statement a caller wrote.
 const Channel = "broker_secret_reread"
 
-// refreshTimeout bounds the reread one notification drives. OnNotify runs on the listener's one
-// goroutine and the notifications behind it wait, so the reread cannot be left to run for as
-// long as the process does: a store that accepts the connection and never answers would stop the
-// fan-out for this pod entirely. Thirty seconds is long enough for a reread that waits out a full
-// policy reload holding the writer lock and then reads one secret, and a reread that needs more
-// than that is one the pod's own five-minute reload is the backstop for.
+// refreshTimeout bounds the reread one notification drives, so a store that never answers
+// cannot hold every queued secret indefinitely. The five-minute reload remains the
+// backstop for a reread that cannot finish within this bound.
 const refreshTimeout = 30 * time.Second
 
 // ReadMessage is the line a pod logs once it has run the reread of a secret a peer fanned out to
@@ -48,7 +43,7 @@ const refreshTimeout = 30 * time.Second
 // and neither the route nor the reload logs a line for a read that ran, so this line is what tells
 // a reader which of a pod's reads a peer fanned out to it. It is written for every Refresh that
 // answers nil (notified), a name the policy refuses included. Nothing but the cause is new: the
-// read itself is the Listener's Refresh.
+// read itself is the worker's Refresh.
 const (
 	ReadMessage = "broker: reread a secret a peer fanned out"
 	CauseFanOut = "fan-out"
@@ -111,86 +106,107 @@ func Notifier(db Execer, sender string) func(ctx context.Context, name string) e
 	}
 }
 
-// Listener is the receiving half: one LISTEN connection of its own on Channel, which rereads
-// every secret another pod announces.
-type Listener struct {
-	// Sender is this process's own sender id, the one its Notifier stamps on what it sends.
-	// Postgres delivers a notification to every session listening on the channel, the one this
-	// process holds included - the LISTEN connection is not the connection that ran pg_notify -
-	// so a notification this id sent is this pod's own reread coming back, and is dropped.
-	Sender string
-	// Dial opens the LISTEN connection: cmd/cipherd passes (*store.Store).Listener, which hands
-	// over a connection of its own.
-	Dial func(ctx context.Context) (*pgx.Conn, error)
-	// Refresh rereads one secret. It is (*policy.Current).RefreshOne without its Lookup, kept a
-	// plain function field so this package imports no policy: the fan-out decides nothing about
-	// a secret, it only says which name to read again.
-	//
-	// A reread this drives never notifies. The fan-out is one hop by construction - only a
-	// caller of the HTTP reread sends, and a notification's reread sends nothing - so no
-	// notification can come back round, and nothing here needs to recognize or break a cycle.
-	Refresh func(ctx context.Context, name string) error
-	// OnConnected, when set, runs on the listener's own goroutine after every successful LISTEN,
-	// the first one included, beside the line onConnected logs. It is how a caller learns that
-	// this process is listening on Channel rather than merely about to be, which a hook on the
-	// dial could not say: pglisten.Listener runs its LISTEN statement after Dial has returned.
-	// cmd/cipherd waits on it before it binds, so that a pod the load balancer can reach is one
-	// a peer's reread can reach, and this package's own test uses it to know its listener's
-	// session is listening before it sends the notification that session must not miss. Slow
-	// work in it delays the notifications behind it, as slow work in OnNotify does.
-	OnConnected func()
+// Worker runs one secret reread at a time, coalescing names still queued in their
+// first-pending order. A notification received during a reread queues one further pass:
+// that hint may describe a write the current pass did not see.
+type Worker struct {
+	hub     *pglisten.Hub
+	sender  string
+	refresh func(context.Context, string) error
+	wake    chan struct{}
+
+	mu      sync.Mutex
+	queue   []notification
+	pending map[string]struct{}
+	stopped bool
 }
 
-// Run listens until ctx ends, redialing on every failure (pglisten.Listener).
-func (l *Listener) Run(ctx context.Context) {
-	listener := &pglisten.Listener{
-		Owner:       "broker",
-		Dial:        l.Dial,
-		Channels:    []string{Channel},
-		OnConnected: l.onConnected,
-		OnNotify:    func(_, payload string) { l.notified(ctx, payload) },
+// Register attaches the secret channel to hub before Run. Its callback only decodes
+// and queues names; it never reads the store. Own-sender hints are suppressed here so
+// they cannot displace a peer's pending reread. A peer refresh never notifies again.
+// Register every other channel and readiness hook before calling the returned Run.
+func Register(hub *pglisten.Hub, sender string, refresh func(context.Context, string) error) *Worker {
+	w := &Worker{
+		hub: hub, sender: sender, refresh: refresh,
+		wake: make(chan struct{}, 1), pending: make(map[string]struct{}),
 	}
-	listener.Run(ctx)
+	hub.Handle(Channel, w.enqueue)
+	hub.OnConnected(func() {
+		// Reconnect catches nothing up: the five-minute reload covers lost secret hints.
+		slog.Info("broker: listening for the other pods' secret rereads", "channel", Channel)
+	})
+	return w
 }
 
-// onConnected logs that the listener has its connection, and deliberately catches nothing up.
-// A notification sent while this pod had no connection is lost, and that is the trade this
-// design makes: the catch-up available here is a full policy refresh, which would cost every pod
-// a whole-namespace read of the secret store on every redial - a backoff that reaches thirty
-// seconds means a database outage ends in a burst of them - and would buy nothing the pod's own
-// five-minute reload does not already give. So the promise the fan-out is documented as keeping
-// is "within seconds, except while a pod's listener is redialing, where that reload is the
-// backstop".
-func (l *Listener) onConnected() {
-	slog.Info("broker: listening for the other pods' secret rereads", "channel", Channel)
-	if l.OnConnected != nil {
-		l.OnConnected()
-	}
+// Run runs the shared Hub beside the ordered worker until ctx ends, then waits for
+// the current reread to return. Queued names are released on shutdown, not run.
+func (w *Worker) Run(ctx context.Context) {
+	done := make(chan struct{})
+	go func() { defer close(done); w.run(ctx) }()
+	w.hub.Run(ctx)
+	<-done
 }
 
-// notified rereads the secret one notification names, on the listener's goroutine. A payload this
-// build cannot read, and a Refresh that fails, are each dropped with one WARN and nothing else: a
-// notification is a hint to read a secret again, so there is nothing to retry and nobody to
-// answer. A Refresh that answers nil is a reread that ran, and writes one ReadMessage line naming
-// the secret, the sender and CauseFanOut. A name the policy refuses is such a reread: RefreshOne
-// answers it with a Lookup carrying the reason and a nil error, and the Refresh this package is
-// given (cmd/cipherd's peerReread) discards the Lookup and answers nil, so the policy's own refusal
-// line records the refusal and ReadMessage the read. Neither WARN line carries the payload's own
-// text, which an unreadable payload makes arbitrary bytes, and each names the fan-out rather than
-// repeating the HTTP reread's own "broker: reread secret failed", so a reader filtering on that
-// line still reads one pod's own request path alone.
-func (l *Listener) notified(ctx context.Context, payload string) {
+func (w *Worker) enqueue(payload string) {
 	note, err := parse(payload)
 	if err != nil {
 		slog.Warn("broker: dropped an unreadable secret-reread notification", "error", err, "payload_bytes", len(payload))
 		return
 	}
-	if note.Sender == l.Sender {
+	if note.Sender == w.sender {
 		return
 	}
+	w.mu.Lock()
+	if !w.stopped {
+		if _, queued := w.pending[note.Name]; !queued {
+			w.pending[note.Name] = struct{}{}
+			w.queue = append(w.queue, note)
+		}
+	}
+	w.mu.Unlock()
+	select {
+	case w.wake <- struct{}{}:
+	default:
+	}
+}
+
+func (w *Worker) run(ctx context.Context) {
+	defer func() {
+		w.mu.Lock()
+		defer w.mu.Unlock()
+		w.stopped = true
+		w.queue, w.pending = nil, nil
+	}()
+	for {
+		w.mu.Lock()
+		if ctx.Err() != nil {
+			w.mu.Unlock()
+			return
+		}
+		if len(w.queue) == 0 {
+			w.mu.Unlock()
+			select {
+			case <-ctx.Done():
+				return
+			case <-w.wake:
+			}
+			continue
+		}
+		note := w.queue[0]
+		w.queue[0] = notification{}
+		w.queue = w.queue[1:]
+		delete(w.pending, note.Name)
+		w.mu.Unlock()
+		w.notified(ctx, note)
+	}
+}
+
+// notified preserves the fan-out's WARN and INFO lines. Neither warning includes raw
+// payload text. A policy refusal that Refresh reports with nil is still a read that ran.
+func (w *Worker) notified(ctx context.Context, note notification) {
 	refresh, cancel := context.WithTimeout(ctx, refreshTimeout)
 	defer cancel()
-	if err := l.Refresh(refresh, note.Name); err != nil {
+	if err := w.refresh(refresh, note.Name); err != nil {
 		slog.Warn("broker: a notification's reread of a secret did not run", "secret", note.Name, "sender", note.Sender, "error", err)
 		return
 	}

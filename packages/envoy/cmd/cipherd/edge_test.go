@@ -281,6 +281,12 @@ func TestTheEdgeDrainsBesideTheAPI(t *testing.T) {
 // state LISTEN. It fails t when it can read neither the descriptors nor the tables, so an empty
 // answer is a process listening on nothing and never one this could not see.
 func listeningPorts(t *testing.T, pid int) []int {
+	return processTCPPorts(t, pid, "0A")
+}
+
+// processTCPPorts reads only sockets owned by pid, in the requested kernel TCP
+// state. Established client ports identify an owned broker's database sessions.
+func processTCPPorts(t *testing.T, pid int, state string) []int {
 	t.Helper()
 	fds, err := os.ReadDir(fmt.Sprintf("/proc/%d/fd", pid))
 	if err != nil {
@@ -305,7 +311,7 @@ func listeningPorts(t *testing.T, pid int) []int {
 		for line := range strings.Lines(string(data)) {
 			fields := strings.Fields(line)
 			// sl local_address rem_address st tx_queue:rx_queue tr:tm->when retrnsmt uid timeout inode
-			if len(fields) < 10 || fields[3] != "0A" || !sockets[fields[9]] {
+			if len(fields) < 10 || fields[3] != state || !sockets[fields[9]] {
 				continue
 			}
 			_, hexPort, _ := strings.Cut(fields[1], ":")

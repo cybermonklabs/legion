@@ -78,6 +78,38 @@ function renderSection(
   );
 }
 
+test("the complete relayed list retains all 251 requests", async () => {
+  const pending = Array.from({ length: 251 }, (_, i) =>
+    pendingSecretRow({
+      record_id: `complete-${i}`,
+      identifiers: [`SECRET_${i}`],
+      approve_url: `https://broker.example.com/approve/complete-${i}`,
+    })
+  );
+  const read = spyOn(api, "getCredentialPending").mockResolvedValue({ pending });
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const view = render(
+    <MemoryRouter>
+      <QueryClientProvider client={client}>
+        <ListedSection />
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  try {
+    await waitFor(() =>
+      expect(screen.getAllByRole("link", { name: /Secret request/s })).toHaveLength(251)
+    );
+    expect(
+      screen
+        .getAllByRole("link", { name: /Secret request/s })
+        .map((link) => link.getAttribute("href"))
+    ).toEqual(pending.map((row) => row.approve_url ?? null));
+  } finally {
+    view.unmount();
+    read.mockRestore();
+  }
+});
+
 // The machine row links to `/credentials/machine` only where this deployment serves that page,
 // which the credential capabilities say (`useMachineCodePage`, GET
 // /api/v1/credentials/capabilities), so the row's link is there once that answer is in.

@@ -1,0 +1,449 @@
+//go:build multiprocess
+
+package main
+
+import (
+	"encoding/binary"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/internal/cipher/ciphertest/pgrelay"
+	"github.com/sjawhar/envoy/internal/pgmigrate"
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+// closedStatement is one statement of a builder's statement-level record (pgrelay), as the
+// closed-set judgments read it. Version names the closed file a build, cleanup or version record
+// belongs to; Granted is a mixed-key try's answer, nil when none came.
+type closedStatement struct {
+	Conn       int       `json:"conn"`
+	PID        uint32    `json:"pid"`
+	SQL        string    `json:"sql"`
+	Start      time.Time `json:"start"`
+	End        time.Time `json:"end"`
+	Code       string    `json:"sqlstate,omitempty"`
+	Version    int       `json:"closed_version,omitempty"`
+	Change     bool      `json:"build_cleanup_or_version_record,omitempty"`
+	Build      bool      `json:"build,omitempty"`
+	Committed  bool      `json:"version_record_commit,omitempty"`
+	MixedTry   bool      `json:"try_8330002,omitempty"`
+	MixedHold  bool      `json:"blocking_lock_8330002,omitempty"`
+	Granted    *bool     `json:"granted,omitempty"`
+	Unlock     bool      `json:"unlock_8330002,omitempty"`
+	Recorded61 bool      `json:"read_0061_recorded,omitempty"`
+}
+
+func (s closedStatement) refused() bool { return s.MixedTry && s.Granted != nil && !*s.Granted }
+
+// mixedAttempt is any statement that asks for 8330002: an idle try or a blocking lock.
+func (s closedStatement) mixedAttempt() bool { return s.MixedTry || s.MixedHold }
+
+func closedStatements(r *pgrelay.Relay, indexes []closedIndex) []closedStatement {
+	return classifyClosedStatements(r.Statements(), indexes)
+}
+
+// classifyClosedStatements reads a statement record connection by connection. A version-table
+// insert belongs to the closed file the connection last built or cleaned up, and its COMMIT is that
+// file's record; the version-table preparation that opens each transactional step, or a ROLLBACK,
+// ends that belonging. The predecessor sends its mixed-key try and unlock with the key bound as
+// $1, which the record does not keep: they are its only statements of that text.
+func classifyClosedStatements(sent []pgrelay.Statement, indexes []closedIndex) []closedStatement {
+	var result []closedStatement
+	built, recording := map[int]int{}, map[int]int{}
+	for _, s := range sent {
+		q := strings.Join(strings.Fields(strings.ReplaceAll(strings.ToLower(s.SQL), `"`, "")), " ")
+		o := closedStatement{Conn: s.Conn, PID: s.PID, SQL: s.SQL, Start: s.Start, End: s.End, Code: s.Code}
+		build, cleanup := strings.Contains(q, "create index concurrently"), strings.Contains(q, "drop index concurrently")
+		for _, index := range indexes {
+			if (build || cleanup) && strings.Contains(q, index.index) {
+				o.Version, o.Change, o.Build = index.Version, true, build
+				built[s.Conn] = index.Version
+			}
+		}
+		switch {
+		case strings.Contains(q, "create table if not exists broker_schema_migrations"):
+			delete(built, s.Conn)
+		case strings.HasPrefix(q, "insert into broker_schema_migrations") && built[s.Conn] != 0:
+			o.Version, o.Change = built[s.Conn], true
+			recording[s.Conn] = built[s.Conn]
+		case q == "commit" && recording[s.Conn] != 0:
+			o.Version, o.Committed = recording[s.Conn], s.Code == ""
+			delete(recording, s.Conn)
+			delete(built, s.Conn)
+		case q == "rollback":
+			delete(recording, s.Conn)
+		}
+		o.MixedTry = q == "select pg_try_advisory_lock(8330002)" || q == "select pg_try_advisory_lock($1)"
+		o.MixedHold = q == "select pg_advisory_lock(8330002)"
+		o.Unlock = q == "select pg_advisory_unlock(8330002)" || q == "select pg_advisory_unlock($1)"
+		if o.MixedTry && s.Code == "" && !s.End.IsZero() && len(s.Heads) == 1 {
+			if value, ok := firstColumn(s.Heads[0]); ok && len(value) == 1 {
+				granted := value[0] == 't' || value[0] == 1
+				o.Granted = &granted
+			}
+		}
+		if strings.HasPrefix(q, "select version") && strings.Contains(q, "from broker_schema_migrations") && s.Code == "" {
+			for _, head := range s.Heads {
+				o.Recorded61 = o.Recorded61 || versionColumn(head, s.Formats) == 61
+			}
+		}
+		result = append(result, o)
+	}
+	return result
+}
+
+// firstColumn is the first column of a DataRow payload's head: its column count, then that column's
+// length and bytes. A NULL or a column the head cut short answers false.
+func firstColumn(head []byte) ([]byte, bool) {
+	if len(head) < 6 || binary.BigEndian.Uint16(head) == 0 {
+		return nil, false
+	}
+	n := int32(binary.BigEndian.Uint32(head[2:6]))
+	if n < 0 || int(n) > len(head)-6 {
+		return nil, false
+	}
+	return head[6 : 6+n], true
+}
+
+// versionColumn reads a version-table row's first column in the format its Bind asked for, -1 when
+// it cannot.
+func versionColumn(head []byte, formats []int16) int64 {
+	value, ok := firstColumn(head)
+	if !ok {
+		return -1
+	}
+	if len(formats) > 0 && formats[0] == 1 {
+		switch len(value) {
+		case 8:
+			return int64(binary.BigEndian.Uint64(value))
+		case 4:
+			return int64(int32(binary.BigEndian.Uint32(value)))
+		}
+		return -1
+	}
+	version, err := strconv.ParseInt(string(value), 10, 64)
+	if err != nil {
+		return -1
+	}
+	return version
+}
+
+// closedBuildWindow is a record's first CREATE INDEX CONCURRENTLY of version, from its start to its
+// answer (zero while it runs), and that file's committed version record.
+func closedBuildWindow(statements []closedStatement, version int) (start, end, record time.Time) {
+	for _, s := range statements {
+		if s.Version != version {
+			continue
+		}
+		if s.Build && start.IsZero() {
+			start, end = s.Start, s.End
+		}
+		if s.Committed && record.IsZero() {
+			record = s.End
+		}
+	}
+	return start, end, record
+}
+
+// closedChanges counts version's build, cleanup and version-record statements that start in
+// [from, until); a zero until has no end.
+func closedChanges(statements []closedStatement, version int, from, until time.Time) int {
+	n := 0
+	for _, s := range statements {
+		if s.Version == version && s.Change && !s.Start.Before(from) && (until.IsZero() || s.Start.Before(until)) {
+			n++
+		}
+	}
+	return n
+}
+
+// closedRefused counts refused tries that start at or after from and are answered by until.
+func closedRefused(statements []closedStatement, from, until time.Time) int {
+	n := 0
+	for _, s := range statements {
+		if s.refused() && !s.Start.Before(from) && (until.IsZero() || !s.End.After(until)) {
+			n++
+		}
+	}
+	return n
+}
+
+func closedMixedAttempts(statements []closedStatement) int {
+	n := 0
+	for _, s := range statements {
+		if s.mixedAttempt() {
+			n++
+		}
+	}
+	return n
+}
+
+// closedMixedHold is the hold of 8330002 around version's build on that build's connection: from
+// the granted try before the build to the unlock after it, zero where either is missing.
+func closedMixedHold(statements []closedStatement, version int) (acquired, released time.Time) {
+	conn, build := 0, time.Time{}
+	for _, s := range statements {
+		if s.Version == version && s.Build {
+			conn, build = s.Conn, s.Start
+			break
+		}
+	}
+	if build.IsZero() {
+		return time.Time{}, time.Time{}
+	}
+	for _, s := range statements {
+		if s.Conn != conn {
+			continue
+		}
+		if s.MixedTry && s.Granted != nil && *s.Granted && s.Start.Before(build) {
+			acquired = s.Start
+		}
+		if s.Unlock && s.Start.After(build) && released.IsZero() {
+			released = s.End
+		}
+	}
+	if acquired.IsZero() {
+		return time.Time{}, time.Time{}
+	}
+	return acquired, released
+}
+
+// closedRecheckCauses judges closed-set-recheck from explicit migrate's and the head boot's
+// statement records alone.
+func closedRecheckCauses(explicit, boot []closedStatement, completed bool) (failed, unknown []string, summary map[string]any) {
+	acquired, released := closedMixedHold(explicit, 61)
+	_, _, record := closedBuildWindow(explicit, 61)
+	refused := closedRefused(boot, acquired, released)
+	during := closedChanges(boot, 61, acquired, released)
+	after := 0
+	if !record.IsZero() {
+		after = closedChanges(boot, 61, record, time.Time{})
+	}
+	if during > 0 {
+		failed = append(failed, "the head boot sends a 0061 build, cleanup or version statement while explicit migrate holds 8330002")
+	}
+	if after > 0 {
+		failed = append(failed, "the head boot sends a 0061 build, cleanup or version statement after explicit migrate's version record")
+	}
+	if !record.IsZero() && !released.IsZero() && !record.Before(released) {
+		failed = append(failed, "explicit migrate released 8330002 before its 0061 version record committed")
+	}
+	if acquired.IsZero() || released.IsZero() || record.IsZero() {
+		unknown = append(unknown, "explicit migrate's record shows no complete 8330002 hold around a recorded 0061 build")
+	}
+	if refused == 0 {
+		unknown = append(unknown, "the head boot's record shows no refused try of 8330002 while explicit migrate holds it")
+	}
+	if !completed && len(failed) == 0 {
+		unknown = append(unknown, "the processes did not complete the observation")
+	}
+	return failed, unknown, map[string]any{"explicit_holds_8330002_from": acquired, "explicit_releases_8330002_at": released, "explicit_0061_record_at": record,
+		"boot_refused_tries_during_hold": refused, "boot_0061_statements_during_hold": during, "boot_0061_statements_after_record": after}
+}
+
+// closedExclusionCauses judges one start order of closed-set-builder-exclusion: the second
+// builder's 0061 statements while the first builder's 0061 build runs, and, once that build ends,
+// whether the second finds 0061 recorded. found is the second builder's read of a 0061 record
+// after the first recorded it, or nil where that order does not read it.
+func closedExclusionCauses(first, second []closedStatement, completed bool, found *bool) (failed, unknown []string, summary map[string]any) {
+	start, end, record := closedBuildWindow(first, 61)
+	overlap := 0
+	if !start.IsZero() {
+		overlap = closedChanges(second, 61, start, end)
+	}
+	if overlap > 0 {
+		failed = append(failed, "a builder sends a 0061 build, cleanup or version statement while the other builder's 0061 build is active")
+	}
+	if start.IsZero() || end.IsZero() {
+		unknown = append(unknown, "the first builder's record shows no complete 0061 build")
+	}
+	if len(failed) == 0 {
+		if record.IsZero() || !completed {
+			unknown = append(unknown, "the builders did not complete the recorded-file witness")
+		} else if found != nil && !*found {
+			unknown = append(unknown, "the second builder's record shows no read of the recorded 0061")
+		}
+	}
+	return failed, unknown, map[string]any{"first_0061_build_start": start, "first_0061_build_end": end, "first_0061_record": record, "second_0061_statements_during_build": overlap}
+}
+
+func awaitClosedProgress(t *testing.T, db *pgx.Conn, exited <-chan struct{}, app, index string) closedSession {
+	t.Helper()
+	return testwait.Until(t, "a progress row for "+app+"'s held "+index, func() (closedSession, bool) {
+		s := readClosedSession(t, db, app, index)
+		var progress bool
+		if s.Build {
+			if err := db.QueryRow(testwait.Context(t), "select exists(select from pg_stat_progress_create_index where pid=$1)", s.PID).Scan(&progress); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if progress {
+			return s, true
+		}
+		select {
+		case <-exited:
+			return s, true
+		default:
+			return s, false
+		}
+	})
+}
+
+// awaitClosedAttempt waits for the second refused try of 8330002 in r's record, a 0061 statement
+// there, a wait on that key that waiting reports, or exited.
+func awaitClosedAttempt(t *testing.T, exited <-chan struct{}, r *pgrelay.Relay, indexes []closedIndex, waiting func() bool) {
+	t.Helper()
+	testwait.Until(t, "a refused try of 8330002, a wait on it or a competing 0061 statement", func() (bool, bool) {
+		statements := closedStatements(r, indexes)
+		if closedRefused(statements, time.Time{}, time.Time{}) >= 2 || closedChanges(statements, 61, time.Time{}, time.Time{}) > 0 || waiting() {
+			return true, true
+		}
+		select {
+		case <-exited:
+			return false, true
+		default:
+			return false, false
+		}
+	})
+}
+
+// closedHealth waits for p's listening line and its first /healthz 200, and answers when that
+// answer came, zero when p exited first.
+func closedHealth(t *testing.T, p *brokerProcess) time.Time {
+	t.Helper()
+	ctx := testwait.Context(t)
+	if listenedWithin(ctx, p) && healthWithin(ctx, p.Addr) {
+		return time.Now()
+	}
+	return time.Time{}
+}
+
+func stopClosedBoot(t *testing.T, p *brokerProcess) {
+	t.Helper()
+	select {
+	case <-p.Exited:
+	default:
+		p.Terminate(t)
+	}
+	p.WaitExit(t, "the closed-set serving boot")
+}
+
+func TestClosedStatementsReadEachBuildersOwnClosedSetWork(t *testing.T) {
+	t.Parallel()
+	at := time.Unix(2000, 0)
+	tick := func(ms int) time.Time { return at.Add(time.Duration(ms) * time.Millisecond) }
+	indexes := []closedIndex{
+		{Migration: pgmigrate.Migration{Version: 61}, index: "oauth_access_tokens_signin"},
+		{Migration: pgmigrate.Migration{Version: 62}, index: "launcher_credentials_thumbprint"},
+	}
+	row := func(value []byte) [][]byte { return [][]byte{pgrelay.EncodeDataRow([][]byte{value})} }
+	sent := []pgrelay.Statement{
+		{Conn: 1, SQL: "select pg_try_advisory_lock($1)", Start: tick(0), End: tick(1), Heads: row([]byte("f"))},
+		{Conn: 2, SQL: "select pg_try_advisory_lock(8330002)", Start: tick(2), End: tick(3), Formats: []int16{1}, Heads: row([]byte{1})},
+		{Conn: 2, SQL: "-- pgmigrate:non-transactional\ncreate index concurrently if not exists oauth_access_tokens_signin on oauth_access_tokens (person_id)", Start: tick(4), End: tick(40)},
+		{Conn: 2, SQL: `insert into "broker_schema_migrations" (version, name, checksum, applied_checksum) values ($1::bigint, $2, $3, $4)`, Start: tick(41), End: tick(42)},
+		{Conn: 2, SQL: "commit", Start: tick(43), End: tick(44)},
+		{Conn: 2, SQL: "select pg_advisory_unlock(8330002)", Start: tick(45), End: tick(46)},
+		{Conn: 2, SQL: "create table if not exists broker_schema_migrations (version bigint primary key)", Start: tick(47), End: tick(48)},
+		{Conn: 2, SQL: `insert into "broker_schema_migrations" (version, name, checksum, applied_checksum) values ($1::bigint, $2, $3, $4)`, Start: tick(49), End: tick(50)},
+		{Conn: 2, SQL: "commit", Start: tick(51), End: tick(52)},
+		{Conn: 1, SQL: `select version, name, checksum, applied_checksum from "broker_schema_migrations" order by version`, Start: tick(53), End: tick(54), Heads: row([]byte("61"))},
+		{Conn: 1, SQL: `drop index concurrently if exists "public"."oauth_access_tokens_signin"`, Start: tick(55), End: tick(56)},
+		{Conn: 3, SQL: "select pg_advisory_lock(8330002)", Start: tick(57)},
+	}
+	got := classifyClosedStatements(sent, indexes)
+	if !got[0].refused() || got[1].refused() || got[1].Granted == nil || !*got[1].Granted {
+		t.Errorf("the predecessor's text 'f' try must read refused and head's binary true try granted; got %+v and %+v", got[0], got[1])
+	}
+	if !got[2].Build || got[2].Version != 61 || !got[3].Change || got[3].Version != 61 || !got[4].Committed || got[4].Version != 61 || !got[5].Unlock {
+		t.Errorf("the 0061 build, its version insert, its commit and the unlock are misread: %+v", got[2:6])
+	}
+	if got[7].Change || got[8].Committed {
+		t.Errorf("a transactional step's insert after the version-table preparation belongs to no closed file: %+v", got[7:9])
+	}
+	if !got[9].Recorded61 || got[10].Version != 61 || !got[10].Change || got[10].Build {
+		t.Errorf("a read of the recorded 0061 and its cleanup are misread: %+v", got[9:11])
+	}
+	if !got[11].MixedHold || !got[11].mixedAttempt() {
+		t.Errorf("a blocking 8330002 lock is an attempt of that key: %+v", got[11])
+	}
+	if start, end, record := closedBuildWindow(got, 61); !start.Equal(tick(4)) || !end.Equal(tick(40)) || !record.Equal(tick(44)) {
+		t.Errorf("0061's build window = %v..%v recorded %v", start, end, record)
+	}
+	if acquired, released := closedMixedHold(got, 61); !acquired.Equal(tick(2)) || !released.Equal(tick(46)) {
+		t.Errorf("0061's mixed-key hold = %v..%v", acquired, released)
+	}
+}
+
+func TestClosedRecheckIsDecidedByTheBootsStatementRecord(t *testing.T) {
+	t.Parallel()
+	at := time.Unix(3000, 0)
+	tick := func(ms int) time.Time { return at.Add(time.Duration(ms) * time.Millisecond) }
+	granted, refused := true, false
+	explicit := []closedStatement{
+		{Conn: 1, MixedTry: true, Granted: &granted, Start: tick(0), End: tick(1)},
+		{Conn: 1, Version: 61, Change: true, Build: true, Start: tick(2), End: tick(100)},
+		{Conn: 1, Version: 61, Change: true, Start: tick(101), End: tick(102)},
+		{Conn: 1, Version: 61, Committed: true, Start: tick(103), End: tick(104)},
+		{Conn: 1, Unlock: true, Start: tick(105), End: tick(106)},
+	}
+	wait := closedStatement{Conn: 2, MixedTry: true, Granted: &refused, Start: tick(50), End: tick(51)}
+	for _, c := range []struct {
+		name     string
+		explicit []closedStatement
+		boot     []closedStatement
+		done     bool
+		want     auditStatus
+	}{
+		{"waits and skips", explicit, []closedStatement{wait}, true, auditPass},
+		{"rebuilds after the record", explicit, []closedStatement{wait, {Conn: 2, Version: 61, Change: true, Build: true, Start: tick(120)}}, true, auditFail},
+		{"rebuilds after the record and exits nonzero", explicit, []closedStatement{wait, {Conn: 2, Version: 61, Change: true, Build: true, Start: tick(120)}}, false, auditFail},
+		{"builds during the hold", explicit, []closedStatement{wait, {Conn: 2, Version: 61, Change: true, Build: true, Start: tick(60)}}, true, auditFail},
+		{"no refused try", explicit, nil, true, auditUnknown},
+		{"explicit releases before recording", []closedStatement{explicit[0], explicit[1], {Conn: 1, Unlock: true, Start: tick(101), End: tick(102)}, {Conn: 1, Version: 61, Committed: true, Start: tick(103), End: tick(104)}}, []closedStatement{wait}, true, auditFail},
+		{"process failure alone", explicit, []closedStatement{wait}, false, auditUnknown},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			failed, unknown, _ := closedRecheckCauses(c.explicit, c.boot, c.done)
+			if got := raceVerdict(failed, unknown); got != c.want {
+				t.Errorf("closed-set-recheck = %s, want %s; failed %q unknown %q", got, c.want, failed, unknown)
+			}
+		})
+	}
+}
+
+func TestClosedExclusionIsDecidedByTheSecondBuildersStatementRecord(t *testing.T) {
+	t.Parallel()
+	at := time.Unix(4000, 0)
+	tick := func(ms int) time.Time { return at.Add(time.Duration(ms) * time.Millisecond) }
+	first := []closedStatement{
+		{Conn: 1, Version: 61, Change: true, Build: true, Start: tick(0), End: tick(100)},
+		{Conn: 1, Version: 61, Committed: true, Start: tick(101), End: tick(102)},
+	}
+	yes, no := true, false
+	for _, c := range []struct {
+		name   string
+		second []closedStatement
+		done   bool
+		found  *bool
+		want   auditStatus
+	}{
+		{"waits then finds 0061 recorded", nil, true, &yes, auditPass},
+		{"boot-first order reads nothing it needs", nil, true, nil, auditPass},
+		{"never reads the record", nil, true, &no, auditUnknown},
+		{"builds beside the first", []closedStatement{{Version: 61, Change: true, Build: true, Start: tick(50)}}, false, &no, auditFail},
+		{"cleans up beside the first", []closedStatement{{Version: 61, Change: true, Start: tick(50)}}, true, &yes, auditFail},
+		{"builds after the first build", []closedStatement{{Version: 61, Change: true, Build: true, Start: tick(150)}}, true, &yes, auditPass},
+		{"process failure alone", nil, false, &yes, auditUnknown},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			failed, unknown, _ := closedExclusionCauses(first, c.second, c.done, c.found)
+			if got := raceVerdict(failed, unknown); got != c.want {
+				t.Errorf("closed-set-builder-exclusion = %s, want %s; failed %q unknown %q", got, c.want, failed, unknown)
+			}
+		})
+	}
+}

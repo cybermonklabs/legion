@@ -4,11 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -83,7 +85,7 @@ func TestPendingSendsBearerApproverAndBothStates(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Pending: %v", err)
 	}
-	if want := "/v1/pending?approver=sjawhar&state=pending&state=expired"; captured.Method != http.MethodGet || captured.Path != want {
+	if want := "/v1/pending?approver=sjawhar&limit=100&state=pending&state=expired"; captured.Method != http.MethodGet || captured.Path != want {
 		t.Fatalf("request = %s %s, want GET %s", captured.Method, captured.Path, want)
 	}
 	if captured.Auth != "Bearer account-token" {
@@ -94,6 +96,106 @@ func TestPendingSendsBearerApproverAndBothStates(t *testing.T) {
 	}
 	if string(body) != `{"requests":[]}` {
 		t.Fatalf("body = %s, want the broker's response relayed verbatim", body)
+	}
+}
+
+func TestPendingTraversesEveryPageAndFailsTheWholeReadOnPageFailure(t *testing.T) {
+	t.Parallel()
+	entries := make([]map[string]any, 251)
+	ids := make([]string, len(entries))
+	for i := range entries {
+		ids[i] = fmt.Sprintf("record-%03d", i)
+		entries[i] = map[string]any{"record_id": ids[i], "approve_url": "https://broker.example/approve/" + ids[i], "future_field": i}
+	}
+	for _, name := range []string{"new_new_new", "old_complete", "new_then_old_complete", "full_terminal_100", "later_failure", "caller_cancellation"} {
+		t.Run(name, func(t *testing.T) {
+			calls := 0
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				page := calls
+				calls++
+				q := r.URL.Query()
+				wantAfter := ""
+				if page > 0 {
+					wantAfter = fmt.Sprintf("cursor-%d", page)
+				}
+				if q.Get("approver") != "person@example.com" || q.Get("limit") != "100" ||
+					!slices.Equal(q["state"], []string{"pending", "expired"}) || q.Get("after") != wantAfter ||
+					r.Header.Get("Authorization") != "Bearer account-token" {
+					t.Errorf("page %d scope/auth = %s %q", page, r.URL, r.Header)
+				}
+				if name == "later_failure" && page == 1 {
+					w.WriteHeader(http.StatusServiceUnavailable)
+					_, _ = w.Write([]byte(`{"code":"INTERNAL","error":"later page failed"}`))
+					return
+				}
+				if name == "caller_cancellation" && page == 1 {
+					cancel()
+					<-r.Context().Done()
+					return
+				}
+				if name == "old_complete" || name == "new_then_old_complete" && page == 1 {
+					_ = json.NewEncoder(w).Encode(map[string]any{"pending": entries})
+					return
+				}
+				if name == "full_terminal_100" {
+					_ = json.NewEncoder(w).Encode(map[string]any{"pending": entries[:100], "next_after": ""})
+					return
+				}
+				start, end := page*100, min((page+1)*100, len(entries))
+				if start >= len(entries) {
+					t.Errorf("unexpected page after terminal: %d", page)
+					w.WriteHeader(http.StatusBadRequest)
+					return
+				}
+				next := ""
+				if end < len(entries) {
+					next = fmt.Sprintf("cursor-%d", page+1)
+				}
+				_ = json.NewEncoder(w).Encode(map[string]any{"pending": entries[start:end], "next_after": next})
+			}))
+			defer server.Close()
+			body, err := New(server.URL, tokenFile(t, "account-token")).Pending(ctx, "person@example.com")
+			if name == "later_failure" || name == "caller_cancellation" {
+				if err == nil || body != nil || calls != 2 {
+					t.Fatalf("Pending = %s, %v, calls=%d; want whole-read failure on page two", body, err, calls)
+				}
+				if name == "caller_cancellation" && !errors.Is(err, context.Canceled) {
+					t.Fatalf("cancellation = %v", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			var answer struct {
+				Pending []map[string]any `json:"pending"`
+			}
+			if err := json.Unmarshal(body, &answer); err != nil {
+				t.Fatal(err)
+			}
+			want := ids
+			wantCalls := 3
+			switch name {
+			case "old_complete":
+				wantCalls = 1
+			case "new_then_old_complete":
+				wantCalls = 2
+			case "full_terminal_100":
+				want, wantCalls = ids[:100], 1
+			}
+			got := make([]string, len(answer.Pending))
+			for i, entry := range answer.Pending {
+				got[i], _ = entry["record_id"].(string)
+				if entry["approve_url"] != "https://broker.example/approve/"+got[i] || entry["future_field"] != float64(i) {
+					t.Errorf("entry %d lost fields: %v", i, entry)
+				}
+			}
+			if !slices.Equal(got, want) || calls != wantCalls {
+				t.Fatalf("ids=%v calls=%d; want %d exact ids, %d calls", got, calls, len(want), wantCalls)
+			}
+		})
 	}
 }
 

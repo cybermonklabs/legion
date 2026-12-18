@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 
 go_library(
     name = "requests",
@@ -10,6 +10,7 @@ go_library(
         "machine_read.go",
         "machine_state.go",
         "minted.go",
+        "pending_page.go",
         "profile_check.go",
         "project_access.go",
         "project_repositories.go",
@@ -42,6 +43,7 @@ go_library(
         "//packages/envoy/internal/cipher/secrets",
         "//packages/envoy/internal/cipher/secretstore",
         "//packages/envoy/internal/cipher/store",
+        "//packages/envoy/internal/cipher/store/advisory",
         "//packages/envoy/internal/cipher/wire",
         "//packages/envoy/internal/clock",
         "//packages/envoy/internal/fold",
@@ -51,6 +53,7 @@ go_library(
         "//packages/envoy/internal/ratelimit",
         "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgtype",
         "@org_golang_x_sync//errgroup",
     ],
 )
@@ -70,6 +73,7 @@ go_test(
         "airlock_variables_test.go",
         "approvers_test.go",
         "azurelogin_test.go",
+        "baseline_queries_test.go",
         "both_credentials_read_test.go",
         "bounded_reads_test.go",
         "broker_moved_log_test.go",
@@ -80,6 +84,7 @@ go_test(
         "edge_audience_test.go",
         "expired_listed_test.go",
         "export_give_back_test.go",
+        "frozen_corpus_test.go",
         "github_app_project_test.go",
         "give_back_panic_test.go",
         "google_scopes_test.go",
@@ -123,16 +128,19 @@ go_test(
         "machine_requester_test.go",
         "machine_test.go",
         "may_see_answer_test.go",
+        "membership_writers_test.go",
         "mint_deadline_test.go",
         "mint_line_test.go",
         "minted_installations_test.go",
         "moved_session_test.go",
+        "page_accounting_test.go",
         "page_session_test.go",
         "parallel_rule_test.go",
         "person_pod_owner_test.go",
         "person_pod_projects_test.go",
         "person_pod_responsible_test.go",
         "person_pod_test.go",
+        "plan_test.go",
         "pod_project_record_test.go",
         "profile_check_project_test.go",
         "profile_check_test.go",
@@ -144,6 +152,8 @@ go_test(
         "project_repositories_test.go",
         "project_visibility_test.go",
         "proxy_enrollment_test.go",
+        "read_collection_controls_test.go",
+        "read_collection_test.go",
         "reason_cap_test.go",
         "reason_fan_out_test.go",
         "reason_test.go",
@@ -161,6 +171,7 @@ go_test(
         "restricted_member_test.go",
         "result_entry_test.go",
         "reuse_lookup_test.go",
+        "reuse_plan_test.go",
         "revoke_lock_wait_test.go",
         "revoke_race_test.go",
         "revoke_withhold_session_test.go",
@@ -183,11 +194,25 @@ go_test(
         "withheld_race_test.go",
         "withheld_test.go",
     ],
+    # The no-index block comparison runs in requests_read_comparison_test below, on a server of its
+    # own.
+    args = [
+        "-test.skip",
+        anchored(["TestChangedReadsWithoutNewIndexesReadNoMoreBlocksThanTheMergeBase"]),
+    ],  # keep
     # After its tests pass, the database-skip count over this run's log.
     check = "//packages/envoy/scripts:database_skips_check",  # keep
-    data = glob(["testdata/**"]),
+    # The migrations the fixtures apply, the head's query definitions (baselineReadQueries reads
+    # machine_read.go) and the change base's (@cipher_requests_query_base, bazel/change_base.bzl).
+    data = [
+        "machine_read.go",  # keep
+        "//packages/envoy/internal/cipher/store:files_migrations_any",  # keep
+        "@cipher_requests_query_base//:base",  # keep
+    ] + glob(["testdata/**"]),
     deadline = 3600,  # keep
     embed = [":requests"],
+    # baselineReadQueries reads the change base's query files from this state file's repository.
+    env = {"CIPHER_QUERY_BASE": "$(rlocationpath @cipher_requests_query_base//:base)"},  # keep
     # Its tests use the Postgres server its services start (BROKER_TEST_DATABASE_URL).
     services = ["postgres"],
     deps = [
@@ -220,6 +245,7 @@ go_test(
         "//packages/envoy/internal/cipher/secretstore/memory",
         "//packages/envoy/internal/cipher/secretstore/secretstoretest",
         "//packages/envoy/internal/cipher/store",
+        "//packages/envoy/internal/cipher/store/advisory",
         "//packages/envoy/internal/cipher/store/storetest",
         "//packages/envoy/internal/cipher/wire",
         "//packages/envoy/internal/clock/clocktest",
@@ -228,7 +254,9 @@ go_test(
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/oidc",
+        "//packages/envoy/internal/pgmigrate",
         "//packages/envoy/internal/ratelimit",
+        "//packages/envoy/internal/testpg/testdb",
         "//packages/envoy/internal/testport",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/testparallel",
@@ -239,4 +267,24 @@ go_test(
         "@org_golang_x_oauth2//:oauth2",
         "@org_golang_x_sync//errgroup",
     ],
+)
+
+# TestChangedReadsWithoutNewIndexesReadNoMoreBlocksThanTheMergeBase compares the shared blocks each
+# changed read and its change-base counterpart read on one warmed connection. Beside the package's
+# other tests, their load on the same server can make repeated runs of one statement read
+# different blocks, so it runs alone, in a part of its own, on a server only it reaches
+# (HOT_READS_COMPARISON_DATABASE_URL, the URL of this part's own Postgres server).
+# keep
+go_test_part(
+    name = "requests_read_comparison_test",
+    of = "requests_test",
+    args = [
+        "-test.run",
+        anchored(["TestChangedReadsWithoutNewIndexesReadNoMoreBlocksThanTheMergeBase"]),
+    ],
+    check = "//packages/envoy/scripts:database_skips_check",
+    env = {
+        "CIPHER_QUERY_BASE": "$(rlocationpath @cipher_requests_query_base//:base)",
+        "HOT_READS_COMPARISON_DATABASE_URL": "postgres://postgres:ci@127.0.0.1:$${@@//bazel/postgres:server}/postgres?sslmode=disable",
+    },
 )

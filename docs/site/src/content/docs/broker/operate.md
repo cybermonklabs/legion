@@ -1785,16 +1785,18 @@ of the Workspace or out of `BROKER_SIGNIN_DOMAIN` first.
 
 ### Running a subcommand
 
-The broker takes four subcommands, `end-sessions`, `versions` ([A migration recorded under
+The broker takes five subcommands, `end-sessions`, `versions` ([A migration recorded under
 another file](#a-migration-recorded-under-another-file)), `revoke-dispatch-signins` (step 3 of
-rolling `BROKER_DISPATCH_SIGNIN` back, above) and `profiles check`, which reads the
-file `BROKER_PROFILES_FILE` names and needs no setting; the removed `airlock-check` is refused
-naming `profiles check`, anything else is refused with a usage line, and `envoy-broker` with no
-argument serves. The first three read the broker's database, sign in to it as the server does,
-and bind no listener. `end-sessions` and `versions` read the broker's settings, so either runs in
-any one-off process of the image that has what the serving broker has, all three items below.
-`revoke-dispatch-signins` reads no broker setting but `BROKER_DATABASE_URL`, so it needs the first
-item alone, signing in by RDS IAM token or by password as that item says:
+rolling `BROKER_DISPATCH_SIGNIN` back, above), `migrate`, which applies every pending database
+migration, the concurrent index builds the serving boot leaves to it included, and
+`profiles check`, which reads the file `BROKER_PROFILES_FILE` names and needs no setting; the
+removed `airlock-check` is refused naming `profiles check`, anything else is refused with a usage
+line, and `envoy-broker` with no argument serves. The first four read the broker's database, sign
+in to it as the server does, and bind no listener. `end-sessions` and `versions` read the broker's
+settings, so either runs in any one-off process of the image that has what the serving broker has,
+all three items below. `revoke-dispatch-signins` and `migrate` read no broker setting but
+`BROKER_DATABASE_URL`, so each needs the first item alone, signing in by RDS IAM token or by
+password as that item says:
 
 - a route to the broker's database, such as any proxy the broker's pods reach it through, and the
   serving broker's `BROKER_DATABASE_URL`, with whatever else it signs in to the database with:
@@ -1815,9 +1817,47 @@ Take those from wherever your deployment keeps them, and run the subcommand wher
 run a one-off process of the image: an exec into a broker pod,
 `kubectl -n <namespace> exec <broker pod> -- envoy-broker end-sessions ada@example.com`, or a
 one-off pod, job or container of the image with those settings in its environment. `end-sessions`
-writes through that login, and `revoke-dispatch-signins` through the broker itself; `versions`
-writes nothing. Run `end-sessions` and `revoke-dispatch-signins` with the image that serves now,
-and `versions` with the image you mean to roll out.
+writes through that login, and `revoke-dispatch-signins` through the broker itself; `migrate`
+writes the schema and the pending list's membership as the login `BROKER_DATABASE_URL` names, and `versions` writes nothing.
+Run `end-sessions` and `revoke-dispatch-signins` with the image that serves now, and `versions` and `migrate` with the image you mean to roll out.
+
+`migrate` applies every migration of its image that the database has not applied, in version order, then makes the pending list's membership generation ready, and exits.
+Run it before serving a release with a timestamped concurrent-index migration.
+Serving boot leaves the first pending timestamped file marked `-- pgmigrate:non-transactional` and every later pending file for this command; it never builds a timestamped concurrent index.
+The closed numbered concurrent files `0061_person_signin_tokens.up.sql` and `0062_person_signin_credentials.up.sql` are the exception: an unmigrated serving boot builds them before continuing to later transactional files.
+The migrate step records them first when they are pending, so serving pods need not build them.
+These two indexes provide the sign-in revoke lookups; do not omit the migration-before-rollout step for timestamped concurrent migrations or assume serving boot completes those migrations.
+At the first pending timestamped concurrent file, boot logs `broker: pending migrations require envoy-broker migrate; boot leaves this file and every later pending file unapplied` at WARN with `migration=<file>`, and serves.
+Boot never initializes the membership generation.
+The canonical advisory registry preserves the deployed classes.
+Explicit migrate takes `MigrationRunner()` for the whole command, then takes `MixedMigration()` (`8330002`) only through each `0061`/`0062` check, build and version record.
+It releases that compatibility key before unrelated work; serving boot uses only that key for those two files and rechecks their recorded state after acquiring it.
+Both paths retry the key while idle, with no transaction, snapshot or advisory waiter, and no granted `8330001` lock of any kind survives a poll or a build.
+PostgreSQL must acknowledge each unlock before the connection is reset; an uncertain acquisition or unlock discards the backend.
+`migrate` builds each index on its owned connection, without holding the lock a serving boot migrates under, so pods go on starting and serving while it runs.
+Two `migrate` runs on one database take turns, and the second holds no lock, statement or transaction while it waits.
+It then makes ready the membership generation that explicit pages of `GET /v1/pending` read.
+The first membership migration, which serving boot applies too, creates that generation's incomplete marker and both relations, and installs no trigger: `pending_memberships`, one permanent serialization anchor per record, and `pending_membership_entries`, the active entries pages select candidates from.
+After every pending migration and grant has committed, `migrate` installs active-entry maintenance, also on a database whose source tracking is already on and before it reports a generation that is already ready.
+This phase uses the same runner connection and command deadline, after releasing `MixedMigration()` and before whole-command cleanup.
+It seeds record identities into the anchors in batches of 1,000, turns on source tracking, then computes the anchors in batches of 1,000.
+Each computed anchor INSERT or UPDATE invokes the same database trigger, which keeps `pending_membership_entries` current in that transaction.
+The active relation holds exactly the anchors with at least one stored non-empty interval, including future judge-held intervals, and no all-empty anchor.
+Ending the final interval deletes only the active entry; rollback restores the source, anchor and active entry together.
+The phase checks source coverage, anchor derivation and active-entry equality in both directions in one read-only snapshot.
+It checks the six anchor indexes and five active indexes for validity and readiness, and requires the active indexes' exact table and definition, before it commits the generation ready.
+A ready earlier generation keeps source tracking on but never makes a later generation's reader active.
+Keep both relations, their maintenance and their indexes while any broker that reads them can run.
+On success it prints `migrate: all migrations applied`, then the `migrate: pending membership …` lines that read back the generation's stages, ending `completion ready=true` and `failing_stage=none`, and exits 0, also when nothing was left to do.
+It exits 1, with the error on standard error, when it cannot reach the database or a migration or a stage fails.
+A failed stage also prints those lines, with `failing_stage` naming it: `active_maintenance`, `seed`, `cutover`, `backfill`, `reconciliation` or `index_validity`.
+Run it again: it keeps the work already committed, and an index build that failed recorded no version and is built again.
+A missing or malformed `BROKER_DATABASE_URL`, or any argument, exits 2.
+SIGINT or SIGTERM cancels its database work, which exits 1.
+Cancellation or failure never marks an unfinished generation ready.
+Run it before the image's pods roll out, as for any release that adds such a migration.
+Pods that start first serve, and until a run commits the generation ready they answer explicit pages with the complete list ([Request bounds](#request-bounds)).
+A later release whose migration changes how membership is derived starts a new generation, which is unready until `migrate` runs again.
 
 ### A broker that signs nobody in
 
@@ -1935,7 +1975,7 @@ to start while the removed `BROKER_DATABASE_PASSWORD` is set or the URL names it
 
 | Dependency | What the broker needs from it |
 | --- | --- |
-| Postgres | A database the broker owns (`BROKER_DATABASE_URL`). The broker applies its own migrations at startup; they only move forward, so never run an older broker against a database a newer one has migrated. Each process also holds one connection outside its pool, for as long as it runs, to hear what the other processes reread ([Running more than one pod](#running-more-than-one-pod)). On Amazon RDS it can sign in by IAM token instead of a password ([Signing in to RDS by IAM token](#signing-in-to-rds-by-iam-token)). |
+| Postgres | A database the broker owns (`BROKER_DATABASE_URL`). At startup the broker applies pending transactional migrations and builds only the closed numbered concurrent files `0061` and `0062`, under the registry's `MixedMigration()` key. At the first pending timestamped file marked `-- pgmigrate:non-transactional`, it logs `broker: pending migrations require envoy-broker migrate` naming that file and leaves it and every later file pending. `envoy-broker migrate` ([Running a subcommand](#running-a-subcommand)) applies every pending migration, the concurrent builds included, then initializes pending-list membership, so run it before rolling out a release with timestamped concurrent files. Migrations only move forward, so never run an older broker against a database a newer one has migrated. Each serving process has its listener connection, held for as long as it runs to hear what the other processes reread, plus a work pool of up to four connections and, when the NATS auth service runs with `BROKER_NATS_HOLD_READ=true`, the hold read's pool. All are outside `pool_max_conns` ([Running more than one pod](#running-more-than-one-pod) gives the count). On Amazon RDS it can sign in by IAM token instead of a password ([Signing in to RDS by IAM token](#signing-in-to-rds-by-iam-token)). |
 | Rolling back | Once any secret carries `type`, never roll the broker back past the first release that reads it, the first whose `GET /v1/settings` answers `secret_type_tag: true`: that release is the rollback floor. Every broker from legion-envoy-v16.0.0 to the release before the floor reads only the old `kind` tag, and serves a secret that carries `type` alone as a stored secret, releasing its stored GitHub App key or refresh token to every grant as its value. The `mint-service-account: type-secret` tag `agent-secrets secret` writes beside every type does not stop such a broker: only the brokers from legion-envoy-v13.19.0 to the release before v16.0.0 read it, and refuse the secret as `mint-target-malformed`, while every broker from v16.0.0 to the release before the floor ignores it and one older than legion-envoy-v13.19.0 reads no such tag. A rolling deploy to the floor leaves the same hole while a pod of an earlier release still serves, so write no type until every pod runs the floor or later. To go back past the floor anyway, first disable every type secret's versions. |
 | Rolling back past the project tags | Never roll back past the release that reads `dispatch-project` and `project-channels` while any secret carries either tag without its rollback guard ([Rolling back past the project tags](#rolling-back-past-the-project-tags)). |
 | The secret store | The agent secrets: every secret whose name starts with `BROKER_SECRETS_PREFIX`, carrying `owner` and `tier` (AWS tags, Secret Manager annotations, or the fields of a 1Password item's `cipher` section), encrypted with the agent-secrets key (on 1Password, the vault's own), and holding a current value. A `type` tag makes the broker mint a release from that value. [Concepts](/legion/broker/concepts/#owner-and-tier-who-may-have-which-secret) describes the tags, the name each secret is asked for by, and how often the broker rereads them. `BROKER_SECRETS_STORE` names which store, and the rows below say what each needs. |
@@ -2274,7 +2314,7 @@ gets one until the broker is rolled forward again.
     budget, before it ends its reread listener and closes its database pools, so a reread it
     answered `202` for still reaches the other pods. The reread run after a `202` writes these
     lines:
-    - `broker: reread secret failed`, at ERROR, when the store or the writer lock fails it: the
+    - `broker: reread secret failed`, at ERROR, when the store fails it: the
       line that reports that failure to whoever reads the broker's ERROR lines;
     - `broker: reread panicked` and `broker: peer notice panicked`, at ERROR with the panic and
       its stack, when the reread or its notice to the other pods panics, which the broker
@@ -2293,12 +2333,24 @@ gets one until the broker is rolled forward again.
     accept is `401` `PROOF_INVALID`, whatever the name.
   A name no secret can carry is `400` `SECRET_NAME_INVALID` to every caller, a check of its shape
   alone. Neither route releases a value.
+  A reread shares no lock with a full policy refresh, including publication.
+  It can publish while the refresh waits for a listing, a recent name's metadata or a value.
+  Single-name observations are protected from overlapping listings in either registration order.
+  A listing supersedes an earlier Describe result only when it starts more than the store's
+  listing lag after that result returned; newer single-name registrations remain protected
+  even when the listing outlives that lag.
+  Only changed answers add future re-describes within that window.
+  Policy changes publish as coherent immutable snapshots.
+  One on-demand worker writes state-change lines and registers full-load group interest in
+  publication order, without blocking either publisher on a log sink or group reader.
+  Startup crosses that effect barrier before its bounded first-group-read wait and again
+  after the LISTEN catch-up before binding.
   Rereads are limited twice, by limits each pod derives rather than by settings
   (`RereadOverallFor` and `RereadLimitFor` in
   `packages/envoy/internal/cipher/api/limits.go`): the broker as a whole takes one reread every
   `N² × 250 ms` on the default store, burst 10, however many addresses the rereads come from —
-  each one takes the policy's writer lock while it reads the secret, so that lock, not the
-  caller, is what this limit bounds — and each source address gets a burst of 30, refilled one
+  each reread performs independent store reads and fans out to the other pods, so the limit
+  bounds that work across callers — and each source address gets a burst of 30, refilled one
   every twice that. `N` is how many broker pods the pod serving the call counted at its last
   beat, never fewer than two, so a two-pod fleet allows one reread a second and an address one
   every 2 seconds, a three-pod fleet one every 2.25 seconds and an address one every 4.5, and a
@@ -2888,6 +2940,7 @@ alert reads a metric where one holds the condition ([What to alert on](#what-to-
 | `an approver's list leaves out a row whose responsible person is someone else, since Dispatch could not be asked whether the row belongs there too; it belongs there only where that person may not see it list=pending record=… responsible=<email> error=…` | At WARN: a pending request whose responsible person is someone else, read to see whether it waits on this list because that person may not see it, could not be read, since Dispatch did not answer. `responsible` names that person. While Dispatch does not answer, a request that person may not see waits on no list, so these lines name the requests to look up. Written at most once every 30 seconds for each request. |
 | `an approver's list leaves out, unread, rows whose responsible person is someone else, since its time for reading them ran out; each belongs there only where that person may not see it list=pending reader=<email> rows=<n> bound=2s error=…` | At WARN, once for a list: its two seconds for other people's requests ran out before it read `rows` of them, so it left them out unread. Each belongs on it only where its responsible person may not see it. The reader's own rows are never cut by this clock. Written at most once every 30 seconds for each reader. |
 | `an approver's list leaves out every row it holds the person as an approver of, a secret request, a grant or a service's machine login, since Dispatch could not say whether the person is a restricted member; they are listed again once Dispatch answers list=<pending or grants> person=<email> error=…` | At WARN: a person's Inbox or Live grants left out every row it holds them as an approver of, every grant of a session that does not act for them, and every service's machine login an older broker opened, because Dispatch did not answer what kind of member the person is, refused the broker's own account, or answered a kind this broker does not know (`error` says which). A restricted member is no approver of any of them, so the list fails closed for that read alone; the person's own machine logins and own sessions' grants stay on it. Written at most once every 30 seconds for each person, however often the list is read. |
+| `broker: pending membership generation is not ready; returning the legacy complete list generation=<n>` | At WARN, once for each request of `GET /v1/pending` that sends `limit` while the database's pending-membership generation `generation` is not ready, because no `envoy-broker migrate` run has committed it ready yet ([Running a subcommand](#running-a-subcommand)). The broker answers that request with the complete legacy list and no `next_after`, as a broker from before explicit pages does, so a caller that follows `next_after` takes that list in place of any rows it already read ([Request bounds](#request-bounds)). `broker_pending_generation_unready_total` counts each such answer ([Metrics](#metrics)). The first such request after a run commits the generation ready is served as an explicit page and writes no line, with no restart. To end these lines, run `migrate` with the image that serves. |
 | `broker: a revoke as the grant's approver goes ahead though Dispatch could not say whether the person is a restricted member; a revoke only takes access away person=<email> error=…` | At WARN: a person ended a grant that names them as its approver while Dispatch did not answer what kind of member they are (a timeout, the 2 seconds the broker waits for it included, a failed connection, a `408` or a `429` whatever its body names, a gateway's `502`, `503` or `504`, Dispatch's own `DATABASE_UNAVAILABLE` or `OIDC_ISSUER_UNAVAILABLE`, or a `500` that names no code or names `INTERNAL`, which is how Dispatch answers while its database fails). On no answer only the grant's named approver ends it through the broker as an approver: a revoke only takes access away, so it goes ahead. The revoke's `grant.revoked` audit row carries `member_kind_unchecked: true`, which no other revoke's row carries, so an access review reads the same from `GET /v1/grant-log`. Every revoke through a group or as anyone then, whatever session holds the grant, and every revoke while Dispatch answers what the broker cannot read (a refused account, a kind this broker does not know, a `500` naming another code, another status or code, a body that does not decode, a certificate that does not verify, a name that does not resolve), is refused `503 MEMBER_KIND_UNCHECKABLE` instead and writes no line; so is a revoke whose caller hung up while the broker asked, and one whose caller hung up after it is `503 REQUEST_ENDED`, also with no line. A grant on a person's session is still ended by that person as its operator, asking Dispatch nothing. A grant on a session that acts for no person (a service's pod, a person's pod `BROKER_POD_OPERATORS` no longer maps, or a machine's own session) nobody but its named approver ends through the broker until Dispatch answers; what remains meanwhile is cluster access: delete the pod. A run of these lines for a person Dispatch calls a restricted member means they ended grants that name them, which they would be refused once Dispatch answers. |
 | `broker: a machine-login route holds the person to their own logins, since Dispatch could not say whether the person is a restricted member route=<list or revoke> person=<email> error=…` | At WARN, at most once a minute for each person: Dispatch's machine-login page listed, or revoked, a machine login while Dispatch did not answer what kind of member the person is, or answered what the broker cannot read. The broker then holds the person to their own machines' and pods' logins, as it holds a restricted member: they still list and end those, and a service's login is off their list and `404 NOT_FOUND` to their revoke until Dispatch answers. What remains meanwhile for a service's login is cluster access: delete the service's pods, or remove its account from `BROKER_SERVICE_LOGINS` and redeploy the broker. |
 | `approval page: Dispatch could not say whether the person may decide secret requests login=<email> error=…` | At WARN: the broker's approval page answered `503`, showing no request, because Dispatch did not say what kind of member the signed-in person is within the 2 seconds the page waits for it. It shows requests again once Dispatch answers. |
@@ -2936,6 +2989,18 @@ API port. The reread a call with no proof is answered `202` for runs after that 
 own 45 seconds. A caller whose own timeout is shorter than its route's bound still gives up
 first: its request ends as its leaving, writes no line and is counted `cancelled`, as every
 request whose caller went away is.
+
+The pending-list bound applies to each explicit broker page, not to a new traversal-wide deadline.
+Each explicit page reads one batch of at most `limit` + 1 candidate records and leaves out each one the list would not show that approver, so a page can hold fewer than `limit` rows, or none, and still carry a nonempty `next_after`.
+A caller goes on while `next_after` is nonempty; an empty `next_after` ends the list, even after a full page.
+Dispatch follows every nonempty `next_after` with the same scope and the existing five-second per-call timeout.
+It returns one complete answer to Envoy and web clients; a later-page error fails that whole read.
+Deploy the broker's explicit-page support before cursor clients, and retain missing-field compatibility during rollback: an old broker's complete answer replaces any accumulated prefix.
+Until an `envoy-broker migrate` run commits the database's pending-membership generation ready ([Running a subcommand](#running-a-subcommand)), the broker answers an explicit page request as an old broker does, with the complete legacy list and no `next_after`.
+Each such answer logs `broker: pending membership generation is not ready; returning the legacy complete list` at WARN ([Health and logs](#health-and-logs)) and counts one in `broker_pending_generation_unready_total{generation="<n>"}` ([Metrics](#metrics)).
+Each page request reads the generation's readiness afresh, so the first one after the commit is served as an explicit page, with no restart.
+Unmarked broker reads and the in-process approval page remain complete.
+The [local paging procedure](/legion/broker/guides/approve-a-request/#without-dispatch) explains explicit limits, cursor scope and terminal responses.
 
 Each read of Dispatch a route makes under its bound ends at a limit of its own, or early enough to
 leave the rest of the request its reserve, whichever comes first. A read cut short is one Dispatch
@@ -3481,10 +3546,12 @@ own listing.
 | `broker_scope_token_checks_total` | counter | `result` | Each check of a scope's token after GitHub answered 401 to a call the proxy carried with it, one `GET /installation/repositories?per_page=1` to GitHub each, which no proxy call line records. `result` is `live` (GitHub honours the token), `ended` (GitHub refused it too, and the broker dropped it) or `error` (any other answer, or none). |
 | `broker_unservable_secrets` | gauge | `secret`, `reason`, `owner` | One series of value 1 for each secret the broker refuses to serve now. `secret` is the secret's whole name in the store, or `profile:<NAME>` for a refused profile, as the `agent secret policy refused` line names it, `reason` is that line's reason, and `owner` its owner tag, empty for `owner-tag-missing` and `owner-tag-malformed`. A secret that becomes servable, or leaves the store, is gone from the next scrape, and a reread of a name nobody created adds no series. Nor does a secret waiting for its value in the ten minutes after its creation (`agent secret policy waiting for a value`), which is no refusal, nor a source served only through its profiles. |
 | `broker_policy_store_reads_total` | counter | `read` | Each call the policy makes to the secret store, a failed one too: `list` for a load of the whole namespace, `describe` for one secret's reread, and `value` for one type secret's value ([the value read](#the-value-read)). It is how to see that this pod read the store: the broker logs no line for a load, or for a reread asked of this pod, whose secrets it serves. A reread another pod fanned out to this one writes `broker: reread a secret a peer fanned out` once it has run, whatever it found ([Health and logs](#health-and-logs)), and counts as a `describe` here as the pod's own rereads do. On Secret Manager each of them spends the project's read quota. A `list` is one `ListSecrets` for each page and one `GetSecretVersion` for each secret, and a `describe` is one `GetSecret` and one `GetSecretVersion`. A `value` is one `GetSecret`, or none when this pod read that secret in the 30 seconds before, and then the `AccessSecretVersion` that reads the value, which counts against Secret Manager's separate access quota. |
+| `broker_db_pool_max_connections` | gauge | `pool` | The most connections each of the broker's database pools may hold, read once at startup. `pool="request"` is the pool requests run on, which `pool_max_conns` in `BROKER_DATABASE_URL` sizes, and `pool="work"` is the work pool, four. The listener's connection and the hold read's pool are in neither ([Running more than one pod](#running-more-than-one-pod)). |
 | `broker_nats_callout_decisions_total` | counter | `kind`, `outcome`, `reason` | Each NATS connection the auth service answered, where the broker runs it. `kind` is the credential the connection presented: `session`, `service` or `none`. `outcome` is `admitted` or `refused`, and `reason` is a refusal's one fixed word (empty when admitted), such as `waiting_bound` for one refused at once because the replica already held 1024 requests waiting for a decision, or `hold_unknown` for a client other than the operator refused while the NATS writer hold's row cannot be read (`BROKER_NATS_HOLD_READ` true only). |
 | `broker_nats_callout_seconds` | histogram | | How long the auth service took to answer one connection, from the request reaching the replica. Its buckets straddle the decision's 1.5-second budget and the two seconds the hub waits for an answer. |
 | `broker_nats_callout_dropped_total` | counter | `reason` | Each authorization request the auth service answered not at all; the hub refuses that client at its own timeout. `reason` is `past_bounds` (the replica already held 1024 requests waiting and 1024 being refused), `hub_gave_up` (the hub had stopped waiting for the answer, read from the hub's own clock, so no skew between the broker's clock and the hub's counts here), `unopened` (not sealed to the service's curve key), `not_a_request`, or `pending_limit` (dropped by the NATS client on arrival, past the subscription's pending limits). The count moves every second whether or not the log takes writes. The broker logs the first drop in a minute, at WARN, `natscallout: dropped authorization requests unanswered` with each reason's count since the last such line and each reason's first drop (`<reason>_first`); a replica that stops logs what it counted since its last line. |
 | `broker_nats_callout_hold_unknown` | gauge | | 1 while the auth service's last reading of the NATS writer hold's row was unknown: no row, a row no key of `BROKER_NATS_HOLD_SIGNING_KEYS` signed, a gen below the one this replica already read, a phase outside `released`, `prepare` and `held`, or a failed read. Every client but the operator is then refused `hold_unknown`, so it alerts. 0 otherwise, and 0 on a broker whose `BROKER_NATS_HOLD_READ` is false, which reads no row. |
+| `broker_pending_generation_unready_total` | counter | `generation` | Each explicit page request of `GET /v1/pending`, one that sends `limit`, that the broker answered with the complete legacy list and no `next_after` because the database's pending-membership generation is not ready: no `envoy-broker migrate` run has committed it ready yet ([Running a subcommand](#running-a-subcommand)). `generation` is that generation's number. Each such answer also writes `broker: pending membership generation is not ready; returning the legacy complete list` at WARN ([Health and logs](#health-and-logs)). The series appears at the first such answer and stops rising once a run commits the generation ready, from the next page request on, with no restart. A count that keeps rising means `migrate` has not run, or has not finished, since the release that brought the generation. |
 
 Each pod counts its own answers, attempts and reads, from zero at its start.
 [Run the broker locally](/legion/broker/guides/run-locally/#read-the-log-and-the-metrics) shows a
@@ -3570,13 +3637,17 @@ address answers on the pod alone), every five seconds with three failures before
 the `/livez` of `envoy-dispatch` and `envoy-listener`, which answer `204` reading nothing, this one
 reads the service's own heartbeat, which a decision that never ends stops.
 
-**One more Postgres connection per pod, on a session-mode path.** The fan-out below listens on a
+**More Postgres connections per pod, and a session-mode path.** The fan-out below listens on a
 connection of its own, held for as long as the process runs and outside whatever `pool_max_conns`
-sizes, since a `LISTEN` ends when a pooled connection is recycled. Count one extra connection per
-pod against the database's connection limit, and give the broker a session-mode path to Postgres:
-a transaction pooler (pgbouncer in transaction mode, RDS Proxy) hands each transaction whichever
-backend is free and carries no long-lived `LISTEN`. A pod that cannot hold the connection still
-boots and still serves; its listener redials for as long as it runs.
+sizes, since a `LISTEN` ends when a pooled connection is recycled. Each serving pod also opens a
+work pool of up to four connections, and, when the NATS auth service runs with
+`BROKER_NATS_HOLD_READ=true`, the hold read's pool of `BROKER_NATS_HOLD_POOL_SIZE` (default 2),
+neither of which `pool_max_conns` sizes. Count up to five connections per pod beyond
+`pool_max_conns`, and the hold read's on top, against the database's
+connection limit, and give the broker a session-mode path to Postgres: a transaction pooler
+(pgbouncer in transaction mode, RDS Proxy) hands each transaction whichever backend is free and
+carries no long-lived `LISTEN`. A pod that cannot hold the listener's connection still boots and
+still serves; its listener redials for as long as it runs.
 
 **A reread that reaches every pod, draining ones included.** `POST /v1/secrets/{name}/reread`
 rereads the secret on the pod the load balancer picked and then, once that pod has put the tags it
@@ -3611,8 +3682,8 @@ pod whose count changed logs `broker reread rate` and moves both of its buckets 
 emptying or refilling either ([Health and logs](#health-and-logs)).
 Their **burst** is not divided at all and stays at ten, because a burst is a
 depth and what it admits is one person's write burst, which the replica count does not change,
-while what it guards is a transient on each pod's own writer lock — latency, spent once, and
-re-bounded by the rate. A burst momentarily lets the fleet accept `replicas × burst` rereads and
+while its cost is a transient burst of independent store reads and publication work, bounded
+in frequency by the rate. A burst momentarily lets the fleet accept `replicas × burst` rereads and
 each costs a read on every pod, so the store sees `replicas² × burst`: 40, 90 and 160 reads at
 two, three and four pods, twice that in metadata reads under Secret Manager (80, 180, 320), which
 is 8, 18 and 32 seconds of its 600 a minute — transients, re-bounded immediately by the rate.

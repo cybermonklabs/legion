@@ -1,0 +1,16 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "requestwake",
+    srcs = ["registry.go"],
+    importpath = "github.com/sjawhar/envoy/internal/cipher/requestwake",
+    visibility = ["//packages/envoy:__subpackages__"],
+)
+
+go_test(
+    name = "requestwake_test",
+    srcs = ["registry_test.go"],
+    # After its tests pass, the database-skip count over this run's log.
+    check = "//packages/envoy/scripts:database_skips_check",  # keep
+    embed = [":requestwake"],
+)

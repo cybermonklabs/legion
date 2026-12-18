@@ -680,7 +680,7 @@ func TestGrantLogPagesByPrimaryKey(t *testing.T) {
 		if pages > inside/grantLogPage+2 {
 			t.Fatalf("paging the period did not end after %d pages", pages)
 		}
-		events, err := store.ReadGrantLog(ctx, traced.Pool, store.GrantLogQuery{
+		events, err := store.ReadGrantLog(ctx, traced, store.GrantLogQuery{
 			Since: period.since, Until: period.until, After: after, Limit: grantLogPage,
 		})
 		if err != nil {

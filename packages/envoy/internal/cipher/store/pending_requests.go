@@ -6,6 +6,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/cipher/requestwake"
 )
 
 // PendingScope selects the pending requests EndPendingRequests ends, by comparing one column with
@@ -91,5 +93,28 @@ func EndPendingRequests(ctx context.Context, tx pgx.Tx, scope PendingScope, arg 
 	if err != nil {
 		return nil, err
 	}
-	return pgx.CollectRows(rows, pgx.RowToStructByPos[EndedRequest])
+	ended, err := pgx.CollectRows(rows, pgx.RowToStructByPos[EndedRequest])
+	if err != nil {
+		return nil, err
+	}
+	ids := make([]string, len(ended))
+	for i, request := range ended {
+		ids[i] = request.ID
+	}
+	// CollectRows closes the result before the next statement uses this transaction.
+	if err := NotifyRequestDecided(ctx, tx, ids...); err != nil {
+		return nil, err
+	}
+	return ended, nil
+}
+
+// NotifyRequestDecided sends a hint for each actual request transition inside tx.
+// Postgres delivers only after commit, so request state, audit, events and hints roll
+// back together. Distinct ids remain distinct even in a large ending batch.
+func NotifyRequestDecided(ctx context.Context, tx pgx.Tx, ids ...string) error {
+	if len(ids) == 0 {
+		return nil
+	}
+	_, err := tx.Exec(ctx, `select pg_notify($1, id) from unnest($2::text[]) as id`, requestwake.Channel, ids)
+	return err
 }

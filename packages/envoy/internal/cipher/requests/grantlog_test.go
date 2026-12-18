@@ -76,7 +76,7 @@ const grantLogPage = 100
 // readGrantLog is the grant-log route's read of everything the test has written.
 func readGrantLog(t *testing.T, m *Machine, since time.Time) []store.GrantLogEvent {
 	t.Helper()
-	events, err := store.ReadGrantLog(context.Background(), m.Store.Pool, store.GrantLogQuery{
+	events, err := store.ReadGrantLog(context.Background(), m.Store, store.GrantLogQuery{
 		Since: since, Until: time.Now().Add(time.Hour), Limit: grantLogPage,
 	})
 	if err != nil {
@@ -429,7 +429,7 @@ func TestGrantLogLogsOneLinePerAuditRowAndNotOnePerTransaction(t *testing.T) {
 }
 
 // TestACancelByAnotherEnrollmentOfTheOwnerNamesTheRequestsEnrollment: any enrollment of the
-// owner that made a request cancels it (OwnerAndState), and the request.cancelled audit row names the
+// owner that made a request cancels it (Machine.owner), and the request.cancelled audit row names the
 // enrollment the request hangs off. The grant-log line carries the ids that row names, so it names
 // that enrollment too, not the caller's, while the actor on both is the caller's session; and the
 // request's detail says another session of the owner cancelled it. The request's own session's

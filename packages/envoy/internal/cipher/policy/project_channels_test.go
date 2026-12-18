@@ -126,6 +126,7 @@ func TestAProjectChannelsSecretOutsideTheAirlockIsDeniedToAPrivateProject(t *tes
 	if err != nil {
 		t.Fatalf("policy.NewCurrent with a proxy string: %v", err)
 	}
+	t.Cleanup(func() { policytest.WaitEffects(t, current) })
 	behind := current.Get()
 	tagged := projectLoader(memory.New(policytest.Proxied(channelsSecret("SLACK_TOKEN", policy.OwnerShared, policy.TierAgent, policy.ProjectChannelsSlack), "slack")))
 	tagged.Profiles = policytest.Profiles(t, policytest.KindsFile(), projectSvc)

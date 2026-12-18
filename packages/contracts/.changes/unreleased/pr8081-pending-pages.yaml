@@ -1,0 +1,7 @@
+kind: Added
+custom:
+  Issue: pr8081
+body: |-
+  Describe the broker's optional string pending continuation and pending-page input
+  refusals. Dispatch's v1 credential list remains complete and its v2 list retains
+  pagination over that complete answer.

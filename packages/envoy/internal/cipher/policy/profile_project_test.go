@@ -36,6 +36,7 @@ func loadProfiled(t *testing.T, stored ...memory.Secret) *policy.Set {
 	if err != nil {
 		t.Fatalf("policy.NewCurrent: %v", err)
 	}
+	t.Cleanup(func() { policytest.WaitEffects(t, current) })
 	return current.Get()
 }
 

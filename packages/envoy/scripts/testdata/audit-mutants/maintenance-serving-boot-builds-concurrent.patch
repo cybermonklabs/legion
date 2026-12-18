@@ -1,0 +1,15 @@
+# check: c-maintenance-prerequisite
+# must fail: serving-boot-skips-concurrent
+--- a/packages/envoy/internal/cipher/store/store.go
++++ b/packages/envoy/internal/cipher/store/store.go
+@@ -282,6 +282,10 @@
+ 		return fmt.Errorf("migrations refused, none applied: %w", err)
+ 	}
+ 	pending, err := s.migrateServing(ctx, fsys, migrations)
++	if err == nil && pending != nil {
++		_, err := s.migrateAll(ctx, fsys)
++		return err
++	}
+ 	if err == nil && pending != nil {
+ 		slog.Warn("broker: pending migrations require envoy-broker migrate; boot leaves this file and every later pending file unapplied",
+ 			"migration", pending.Name)

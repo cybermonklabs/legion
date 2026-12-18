@@ -5,6 +5,7 @@ go_library(
     srcs = [
         "containers.go",
         "current.go",
+        "current_effects.go",
         "evaluate.go",
         "githubaccess.go",
         "groups.go",
@@ -39,6 +40,7 @@ go_test(
     srcs = [
         "basegrid_test.go",
         "containers_test.go",
+        "current_effects_test.go",
         "current_test.go",
         "deployment_kinds_test.go",
         "duplicate_name_test.go",
@@ -94,6 +96,7 @@ go_test(
         "//packages/envoy/internal/cipher/secretstore",
         "//packages/envoy/internal/cipher/secretstore/memory",
         "//packages/envoy/internal/cipher/secretstore/secretstoretest",
+        "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/testwait",
     ],

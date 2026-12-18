@@ -1,0 +1,9 @@
+kind: Added
+custom:
+  Issue: pr8081
+body: |-
+  The local broker harness can use a synthetic loopback AWS SDK endpoint and a complete
+  prebuilt binary directory. An opt-in process driver verifies authenticated reread completion
+  during the real policy ticker's blocked List, Describe and value reads, then checks that
+  obsolete work cannot undo newer served, absent or refused state. Captures include source
+  and binary identities and causal-control outcomes without credentials or secret values.

@@ -1,0 +1,5 @@
+{"Time":"2026-12-06T16:48:30.427251619Z","Action":"start","Package":"audit-fixture"}
+{"Time":"2026-12-06T16:48:30.449893478Z","Action":"output","Package":"audit-fixture","Output":"testing: warning: no tests to run\n"}
+{"Time":"2026-12-06T16:48:30.450300387Z","Action":"output","Package":"audit-fixture","Output":"PASS\n","OutputType":"frame"}
+{"Time":"2026-12-06T16:48:30.451006408Z","Action":"output","Package":"audit-fixture","Output":"ok  \taudit-fixture\t0.022s [no tests to run]\n"}
+{"Time":"2026-12-06T16:48:30.451041197Z","Action":"pass","Package":"audit-fixture","Elapsed":0.024}

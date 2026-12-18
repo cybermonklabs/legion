@@ -13,6 +13,10 @@ The three share one module, which pins their dependency versions, and one image;
   WhatsApp comes in through the MCP bridge (`cmd/mcp`) from an MCP server, not through a listener webhook.
 
 - The secrets broker (`cmd/cipherd`) is a product of its own; `agent-secrets` (`cmd/cipher`) is its client.
+  Serving boot applies transactional prefixes and the canonical closed numbered concurrent files under `MixedMigration()`, then stops before the first pending timestamped concurrent file.
+  The explicit `envoy-broker migrate` command holds `MigrationRunner()` for the whole run and takes `MixedMigration()` only around each shared file's check, build and record.
+  After every file commits and that compatibility key is released, it initializes pending-list membership on the same owned connection, under the command's original deadline and before cleanup.
+  Serving boot never initializes membership; explicit pages use the complete answer until that phase commits readiness.
 
 ### The Dispatch server
 

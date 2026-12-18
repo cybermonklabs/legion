@@ -1,0 +1,66 @@
+kind: Added
+custom:
+  Issue: pr8081
+body: |-
+  The broker serves opt-in keyset pages of GET /v1/pending through limit, after and
+  next_after. Each page reads one batch of at most limit+1 candidates from active membership
+  entries that database triggers keep equal to the permanent anchors' non-empty intervals.
+  Future judge-held intervals stay active. A page can be short or empty and still carry a
+  nonempty next_after; an empty next_after ends the list, even after a full page.
+  Serving boot's transactional migrations create the anchors, the active entries and the
+  incomplete current generation, and install no trigger. envoy-broker migrate builds the
+  indexes concurrently, installs active maintenance only after every pending grant migration,
+  also where source tracking is already on, and initializes the generation without blocking
+  serving boot. It reconciles source coverage and active entries in both directions before
+  activation. The permanent anchors' primary key serializes writers, and their uncomputed
+  index drives initialization. The four anchor-family indexes remain in the schema;
+  supported rollback binaries do not read them.
+  Until a run commits the current generation ready,
+  explicit pages answer the complete legacy list without next_after, log a WARN and count
+  broker_pending_generation_unready_total; the first request after the commit is served as
+  a page, with no restart. Unmarked and in-process reads remain complete. Dispatch follows
+  every continuation and gives its clients one complete list, takes a complete answer from
+  an older or unready broker in place of any pages already read, and fails the whole read
+  when a later page fails. The approval page keeps its 100-decision bound and exact count of
+  unshown requests.
+
+  Serving boot retains the canonical closed-numbered concurrent-index exception
+  and stops before timestamped concurrent files. The explicit migration command
+  initializes membership on its same owned connection after every file commits
+  and the shared compatibility key is released, before whole-command cleanup.
+
+  Local rig banner readers decode exports without readonly-variable errors when
+  the caller keeps a readonly log binding.
+
+  The retained-process hot-reads wrapper starts no control executable until its head
+  finishes with valid passing evidence. A failed or incomplete head ends that mode
+  with its original FAIL or UNKNOWN verdict. The first uncaught or incomplete control
+  stops the remaining controls in that mode. Completed evidence is retained; missing
+  or unrun controls remain unproven, never passed. A passing head followed by caught
+  controls still runs the full declared inventory.
+
+  The pending-page accounting fixture sets autovacuum_enabled=false on the audit
+  table's heap and TOAST before its first write without making audit a declared
+  measured-read dependency. Its read observer lists, once at start, every table of
+  the fixture schema with its heap and TOAST options, apart from the relations it
+  protects. The observer records ANALYZE progress beside VACUUM progress as
+  refusal evidence only: an ANALYZE in an unknown database invalidates the
+  collection with an ambiguous-database reason, while an ANALYZE in the fixture
+  database invalidates it with a reason for a protected relation, a system
+  catalog, an unresolved relation, or any other relation, and no progress row or
+  empty progress view accepts a backend.
+
+  Page accounting enforces S<457, H<=44*C, C<=101 and T<=4900, including
+  outside-root serialization once and no loading at C=0. CI retains the full
+  one-times matrix and every one-times control as a parallel test. The actual-process
+  proof retains both history scales and compares independently derived candidate-key
+  and visible lists. Its changed_tenfold_stream control adds one eligible record in
+  its disposable tenfold arm and requires that exact cross-scale mismatch.
+  Its dropped_membership_indexes control retains the actual broker page and requires
+  selection-budget failure in every replay mode and physical state at both scales.
+  These fixture and index controls reuse the head executables.
+  Package, step and job deadlines are unchanged.
+
+  The hot-reads wrapper no longer has a reread mode. Its all report includes only
+  the six modes it runs. The direct reread-process proof is documented separately;
+  the wrapper adds no reread-specific runtime record. The held mode is unchanged.

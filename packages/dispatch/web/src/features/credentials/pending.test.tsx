@@ -5,6 +5,7 @@ import type { ReactNode } from "react";
 
 import { api } from "../../api/client";
 import type { CredentialPendingResponse } from "../../api/types";
+import { needsYou } from "../inbox/BlockedOnYou";
 import { credentialPendingQuery, useCredentialRequests } from "./pending";
 
 function renderPending() {
@@ -74,5 +75,29 @@ test("a poll that fails after a list already loaded keeps showing that list, not
   } finally {
     view.unmount();
     getCredentialPending.mockRestore();
+  }
+});
+
+test("the complete relayed list retains all 251 requests", async () => {
+  const pending = Array.from({ length: 251 }, (_, i) => ({
+    dispatch_scopes: null,
+    identifiers: [`SECRET_${i}`],
+    kind: "agent_secret",
+    reason: "",
+    record_id: `complete-${i}`,
+    requested_at: "2026-09-27T00:00:00Z",
+    session: { enrollment: null, request: null },
+    approve_url: `https://broker.example.com/approve/complete-${i}`,
+  }));
+  const read = spyOn(api, "getCredentialPending").mockResolvedValue({ pending });
+  const { view } = renderPending();
+  try {
+    await waitFor(() => expect(view.result.current.status).toBe("listed"));
+    expect(view.result.current.requests).toEqual(pending);
+    expect(view.result.current.requests).toHaveLength(251);
+    expect(needsYou([], view.result.current.requests, "alice").count).toBe(251);
+  } finally {
+    view.unmount();
+    read.mockRestore();
   }
 });

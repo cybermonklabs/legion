@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"crypto/ecdsa"
 	"encoding/json"
 	"io"
@@ -52,17 +53,8 @@ type requestReply struct {
 // logIn logs service in with a token for account and returns its launcher credential.
 func (b podBroker) logIn(service, account string) launcher {
 	b.t.Helper()
-	key := proofKey(b.t)
-	loginRequest, err := record.Sign(key, b.base, []record.AuthorizationDetail{
-		{Type: record.KindLauncherCredential, Identifier: "example-host-" + service, Service: service},
-	}, "", "", nil, time.Now())
-	if err != nil {
-		b.t.Fatal(err)
-	}
-	status, answer := b.post("/v1/launcher-credentials/token", nil, map[string]any{
-		"token":   b.issuer.Mint(b.t, b.key, b.issuer.Claims(account, b.audience)),
-		"request": loginRequest,
-	})
+	key, body := b.loginBody(service, account)
+	status, answer := b.post("/v1/launcher-credentials/token", nil, body)
 	var login struct {
 		CredentialID string `json:"credential_id"`
 	}
@@ -73,6 +65,23 @@ func (b podBroker) logIn(service, account string) launcher {
 	return launcher{key: key, credentialID: login.CredentialID}
 }
 
+// loginBody is service's token login as account: the key its launcher credential is held by, and
+// the body POST /v1/launcher-credentials/token takes.
+func (b podBroker) loginBody(service, account string) (*ecdsa.PrivateKey, map[string]any) {
+	b.t.Helper()
+	key := proofKey(b.t)
+	loginRequest, err := record.Sign(key, b.base, []record.AuthorizationDetail{
+		{Type: record.KindLauncherCredential, Identifier: "example-host-" + service, Service: service},
+	}, "", "", nil, time.Now())
+	if err != nil {
+		b.t.Fatal(err)
+	}
+	return key, map[string]any{
+		"token":   b.issuer.Mint(b.t, b.key, b.issuer.Claims(account, b.audience)),
+		"request": loginRequest,
+	}
+}
+
 // enrolPod has by's credential enrol the pod runtimeID, proving with its projected token that it
 // runs as account, under the session name sessionID, "" for none: the request's session_id is a
 // pointer, so an empty name and no name differ, and "" sends no name at all. A name the pod states
@@ -81,6 +90,21 @@ func (b podBroker) logIn(service, account string) launcher {
 // broker named on a 201, beside the broker's status and body, so a caller drives the refusal as
 // well as the enrollment.
 func (b podBroker) enrolPod(by launcher, runtimeID, account, sessionID string) (pod, int, []byte) {
+	b.t.Helper()
+	key, auth, body := b.podEnrolment(by, runtimeID, account, sessionID)
+	status, answer := b.post("/v1/enrollments", auth, body)
+	var enrolled struct {
+		EnrollmentID string `json:"enrollment_id"`
+	}
+	if status == http.StatusCreated {
+		b.decode(answer, &enrolled)
+	}
+	return pod{runtimeID: runtimeID, key: key, enrollmentID: enrolled.EnrollmentID}, status, answer
+}
+
+// podEnrolment is by's enrollment of the pod runtimeID as account under sessionID, as enrolPod
+// sends it: the pod's key, and the launcher proof and body POST /v1/enrollments takes.
+func (b podBroker) podEnrolment(by launcher, runtimeID, account, sessionID string) (*ecdsa.PrivateKey, map[string]string, map[string]any) {
 	b.t.Helper()
 	key := proofKey(b.t)
 	thumbprint, err := proof.Thumbprint(&key.PublicKey)
@@ -99,14 +123,7 @@ func (b podBroker) enrolPod(by launcher, runtimeID, account, sessionID string) (
 	if sessionID != "" {
 		body["session_id"] = sessionID
 	}
-	status, answer := b.post("/v1/enrollments", map[string]string{"Proof": signed}, body)
-	var enrolled struct {
-		EnrollmentID string `json:"enrollment_id"`
-	}
-	if status == http.StatusCreated {
-		b.decode(answer, &enrolled)
-	}
-	return pod{runtimeID: runtimeID, key: key, enrollmentID: enrolled.EnrollmentID}, status, answer
+	return key, map[string]string{"Proof": signed}, body
 }
 
 // enroll is enrolPod held to the answer a pod must get: 201 and an enrollment its own key signs
@@ -124,13 +141,19 @@ func (b podBroker) enroll(by launcher, runtimeID, account, sessionID string) pod
 // for a caller proving that a session whose enrollment has ended reaches no secret at all.
 func (b podBroker) askRaw(p pod, secretName string) (int, []byte) {
 	b.t.Helper()
+	return b.signed(p, "/v1/requests", b.secretRequest(p, secretName))
+}
+
+// secretRequest is p's request for the agent secret secretName: the body POST /v1/requests takes.
+func (b podBroker) secretRequest(p pod, secretName string) map[string]any {
+	b.t.Helper()
 	request, err := record.Sign(p.key, b.base, []record.AuthorizationDetail{
 		{Type: record.KindAgentSecret, Identifier: secretName, Actions: []string{"inject"}},
 	}, p.runtimeID+" needs "+secretName, "", nil, time.Now())
 	if err != nil {
 		b.t.Fatal(err)
 	}
-	return b.signed(p, "/v1/requests", map[string]any{"request": request, "session_id": nil})
+	return map[string]any{"request": request, "session_id": nil}
 }
 
 // ask has p request the agent secret secretName and returns the broker's reply.
@@ -162,16 +185,34 @@ func (b podBroker) values(p pod, grantID string) map[string]string {
 // signed POSTs body to path with p's proof of its enrollment.
 func (b podBroker) signed(p pod, path string, body any) (int, []byte) {
 	b.t.Helper()
+	return b.post(path, b.enrolmentProof(p, path), body)
+}
+
+// enrolmentProof is the Proof header of p's enrollment for a POST to path.
+func (b podBroker) enrolmentProof(p pod, path string) map[string]string {
+	b.t.Helper()
 	proofHeader, err := proof.Sign(p.key, p.enrollmentID, http.MethodPost, b.base+path, time.Now())
 	if err != nil {
 		b.t.Fatal(err)
 	}
-	return b.post(path, map[string]string{"Proof": proofHeader}, body)
+	return map[string]string{"Proof": proofHeader}
 }
 
-// post POSTs body as JSON to path with the auth headers, logs the exchange and returns the
-// status and response body.
+// post POSTs body as JSON to path with the auth headers, bounded by t's wait (testwait.Context),
+// logs the exchange and returns the status and response body. A request that gets no whole answer
+// fails t.
 func (b podBroker) post(path string, auth map[string]string, body any) (int, []byte) {
+	b.t.Helper()
+	status, answer, err := b.send(testwait.Context(b.t), path, auth, body)
+	if err != nil {
+		b.t.Fatalf("POST %s: %v", path, err)
+	}
+	return status, answer
+}
+
+// send is post bounded by ctx. A request that gets no whole answer, because ctx ended or the
+// connection failed, answers that error rather than failing t, for a caller that judges it.
+func (b podBroker) send(ctx context.Context, path string, auth map[string]string, body any) (int, []byte, error) {
 	b.t.Helper()
 	var payload []byte
 	if body != nil {
@@ -180,7 +221,7 @@ func (b podBroker) post(path string, auth map[string]string, body any) (int, []b
 			b.t.Fatal(err)
 		}
 	}
-	request, err := http.NewRequestWithContext(testwait.Context(b.t), http.MethodPost, b.base+path, bytes.NewReader(payload))
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, b.base+path, bytes.NewReader(payload))
 	if err != nil {
 		b.t.Fatal(err)
 	}
@@ -190,15 +231,15 @@ func (b podBroker) post(path string, auth map[string]string, body any) (int, []b
 	}
 	response, err := brokerHTTP.Do(request)
 	if err != nil {
-		b.t.Fatalf("POST %s: %v", path, err)
+		return 0, nil, err
 	}
 	defer response.Body.Close()
 	answer, err := io.ReadAll(response.Body)
 	if err != nil {
-		b.t.Fatal(err)
+		return response.StatusCode, nil, err
 	}
 	b.t.Logf("> POST %s\n< %d %s", path, response.StatusCode, bytes.TrimSpace(answer))
-	return response.StatusCode, answer
+	return response.StatusCode, answer, nil
 }
 
 // decode unmarshals the JSON answer into into, failing t if it is not.

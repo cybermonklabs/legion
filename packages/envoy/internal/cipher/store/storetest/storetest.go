@@ -7,7 +7,7 @@
 // Each test's database is a file copy of a template migrated once per login and migration set on
 // the server (template), so a test pays one create database, not the broker's whole migration set.
 // A database of its own also gives each test its own copy of the broker's database-wide advisory
-// locks: Migrate's lock (store.go's lockAndPin) and the serving beat's (enroll's servingLock). In
+// locks: advisory.Migrate and the serving beat's advisory.Serving class. In
 // one shared database, every test's migration, every broker's boot and every beat waited for those
 // of every other test of every package of the run, and the tests of a package could not run at
 // once.
@@ -29,7 +29,7 @@
 //     CI gives each job a server of its own. A server that outlives runs (a dev box's) keeps one
 //     template per login and migration set, which drop database reclaims when no run is using it.
 //     The name comes from the embedded migration files (store.MigrationsDigest) and the login
-//     alone, so a change to how Migrate applies them that leaves the files as they are reuses the
+//     alone, so a change to how MigrateAll applies them that leaves the files as they are reuses the
 //     template the earlier code built; drop it there to build it again.
 //   - A test drops its own database in its own cleanup and waits for the drop's checkpoint, where
 //     Dispatch's drops run in the background and its TestMain waits for them: no package of the
@@ -42,6 +42,10 @@
 // A test binary that -timeout ends leaves the databases of the tests it was running behind
 // (broker_test_<hex>), as every harness here does on a kill; on a long-lived server they are
 // dropped by hand when no run is going (docs/testing.md, "A database a Go test creates").
+//
+// For a test that must run on a server other than the DatabaseURLEnv one, OpenOn opens a store on
+// a migrated database of a server the test names, made as URL makes one on the DatabaseURLEnv
+// server.
 //
 // It also writes the rows only a database writer other than the broker could (Exec,
 // ForgeRequestSignature, CopyAsOtherKind), for the tests that pin what a release or an
@@ -58,6 +62,7 @@ import (
 	"fmt"
 	"net/url"
 	"os"
+	"os/exec"
 	"strings"
 	"sync"
 	"testing"
@@ -69,6 +74,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/cipher/store"
+	"github.com/sjawhar/envoy/internal/cipher/store/advisory"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testservicetiming"
@@ -187,7 +193,7 @@ func loginKey(login string) string {
 // answers its name. It has no t: template calls it once per server URL (templates) for every test
 // that asks, so it answers what failed as an error, which template fails its test with, the
 // give-up of its wait for templateLockKey (takeTemplateLock) among them.
-func makeTemplate(raw string) (string, error) {
+func makeTemplate(raw string) (_ string, resultErr error) {
 	digest, err := store.MigrationsDigest()
 	if err != nil {
 		return "", err
@@ -236,12 +242,19 @@ func makeTemplate(raw string) (string, error) {
 	if found, err := find(); err != nil || found != "" {
 		return found, err
 	}
-	if err := takeTemplateLock(conn); err != nil {
+	release, err := takeTemplateLock(conn)
+	if err != nil {
 		return "", err
 	}
-	// The lock is the connection's: closing the connection releases it whatever happens below.
-	// Another process of the login may have finished the template between the look above and the
-	// lock.
+	defer func() {
+		cleanup, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if err := release(cleanup); err != nil {
+			resultErr = errors.Join(resultErr, fmt.Errorf("release the template lock: %w", err))
+		}
+	}()
+	// Another process of the login may have finished the template between the
+	// look above and the lock. The deferred unlock runs before conn closes.
 	if found, err := find(); err != nil || found != "" {
 		return found, err
 	}
@@ -343,8 +356,8 @@ func finishFailure(ctx context.Context, conn *pgx.Conn, build string, failure er
 var templateLockWait = fmt.Sprintf("the template lock (session advisory lock hashtext('%s') on the server's %s database)", templateLockKey, lockDatabase)
 
 // takeTemplateLock takes templateLockKey on conn, makeTemplate's connection to the server's
-// lockDatabase, which then holds it until it closes. makeTemplate has no t, so the wait for the
-// lock goes through the shared wait's form for a helper with none (testwait.ReceiveInHelper),
+// lockDatabase. makeTemplate releases it before closing conn. It has no t, so the
+// lock wait uses the shared form for a helper with none (testwait.ReceiveInHelper),
 // whose one bound is the test binary's deadline less the margin: the lock statement runs on a
 // goroutine of its own, and when the wait gives up the statement is cancelled, and its goroutine
 // has returned, before the wait's give-up is returned. That text names the lock, so the failure of
@@ -354,26 +367,30 @@ var templateLockWait = fmt.Sprintf("the template lock (session advisory lock has
 // wait on the cancel request pgx sends from a goroutine of its own once the statement has
 // returned, so a process that exits at once can leave its backend waiting on the server until the
 // holder lets the lock go.
-func takeTemplateLock(conn *pgx.Conn) error {
+func takeTemplateLock(conn *pgx.Conn) (func(context.Context) error, error) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	taken := make(chan error, 1)
+	type result struct {
+		release func(context.Context) error
+		err     error
+	}
+	taken := make(chan result, 1)
 	go func() {
-		_, err := conn.Exec(ctx, "select pg_advisory_lock(hashtext($1))", templateLockKey)
-		taken <- err
+		release, err := advisory.Hold(ctx, conn, advisory.StoretestTemplate())
+		taken <- result{release, err}
 	}()
-	err, gaveUp := testwait.ReceiveInHelper("storetest", templateLockWait, taken)
+	got, gaveUp := testwait.ReceiveInHelper("storetest", templateLockWait, taken)
 	if gaveUp != nil {
-		// A cancelled statement returns at once: pgx stops reading and closes conn, so this
-		// receive waits on nothing the server holds.
+		// Cancellation closes this owned connection. No ambiguous acquisition
+		// can return a possibly locked backend to a pool.
 		cancel()
 		<-taken
-		return gaveUp
+		return nil, gaveUp
 	}
-	if err != nil {
-		return fmt.Errorf("take the template lock: %w", err)
+	if got.err != nil {
+		return nil, fmt.Errorf("take the template lock: %w", got.err)
 	}
-	return nil
+	return got.release, nil
 }
 
 // migrateTemplate makes testSchema in the database build and migrates it there, closing every
@@ -393,7 +410,7 @@ func migrateTemplate(ctx context.Context, server *url.URL, build string) error {
 		return fmt.Errorf("open the template build: %w", err)
 	}
 	defer st.Close()
-	if err := st.Migrate(ctx); err != nil {
+	if _, err := st.MigrateAll(ctx); err != nil {
 		return fmt.Errorf("migrate the template build: %w", err)
 	}
 	return nil
@@ -421,12 +438,249 @@ func URL(t testing.TB, params ...string) string {
 // Open is store.Open on a fresh URL(t, params...), closed when t ends.
 func Open(t testing.TB, params ...string) *store.Store {
 	t.Helper()
-	st, err := store.Open(testwait.Context(t), URL(t, params...))
+	return openStore(t, URL(t, params...))
+}
+
+// OpenOn is Open on server, a Postgres server the test names, rather than the DatabaseURLEnv one:
+// store.Open on a database of the test's own there, made as URL makes one, a file copy of the
+// migrated template of server's login and migration set (template) with JIT off
+// (testdb.WithoutJIT), dropped when t ends, whose connections use its migrated schema. The store
+// is closed when t ends. It makes the database through an admin pool of its own for server, which
+// is closed when t ends, after the database's drop. It reads no DatabaseURLEnv, so it skips
+// nothing; the server's login needs CREATEDB. Every connect to server waits until the test
+// binary's deadline (testdb.WithConnectDeadline), as one to serverURL's does.
+func OpenOn(t testing.TB, server url.URL) *store.Store {
+	t.Helper()
+	raw := testdb.WithConnectDeadline(t, server.String())
+	name := template(t, raw)
+	admin, err := testdb.OpenAdminPool(raw)
+	if err != nil {
+		t.Fatalf("open the admin pool of the test's server: %v", err)
+	}
+	// Registered before the database's drop, so it runs after it: cleanups run last in, first out.
+	t.Cleanup(admin.Close)
+	return openStore(t, admin.DatabaseOn(t, name, "broker_test", "search_path="+testSchema))
+}
+
+// openStore is store.Open on databaseURL, closed when t ends.
+func openStore(t testing.TB, databaseURL string) *store.Store {
+	t.Helper()
+	st, err := store.Open(testwait.Context(t), databaseURL)
 	if err != nil {
 		t.Fatalf("open test store: %v", err)
 	}
 	t.Cleanup(st.Close)
 	return st
+}
+
+// SetupStages logs ordered fixture work as it happens. A start without a matching
+// done or failed line identifies interrupted work. Scopes and names must be fixed
+// literals, never SQL, bound values or other fixture data.
+type SetupStages struct {
+	t               testing.TB
+	scope           string
+	seq             int
+	checkpoint      func(string) error
+	checkpointLimit time.Duration
+}
+
+// NewSetupStages starts a sequence local to one fixture operation.
+func NewSetupStages(t testing.TB, scope string) *SetupStages {
+	s := &SetupStages{t: t, scope: scope, checkpointLimit: 90 * time.Second}
+	if executable := os.Getenv("SETUP_STAGE_CHECKPOINT"); executable != "" {
+		s.checkpoint = func(line string) error {
+			ctx, cancel := context.WithTimeout(context.Background(), s.checkpointLimit)
+			defer cancel()
+			cmd := exec.CommandContext(ctx, executable)
+			cmd.Stdin = strings.NewReader(line)
+			// Nil stdout and stderr discard the executable's output.
+			err := cmd.Run()
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			return err
+		}
+	}
+	return s
+}
+
+type setupExecer interface {
+	Exec(context.Context, string, ...any) (pgconn.CommandTag, error)
+}
+
+// Exec logs a statement's elapsed time, command tag and affected row count.
+func (s *SetupStages) Exec(name string, q setupExecer, sql string, args ...any) error {
+	return s.execRows(name, -1, q, sql, args...)
+}
+
+// execRows reports input keys for derivation, which can leave anchors unchanged.
+// A negative rows value instead reports the command tag's affected row count.
+func (s *SetupStages) execRows(name string, rows int64, q setupExecer, sql string, args ...any) error {
+	return s.run(name, true, rows, func() (pgconn.CommandTag, error) {
+		return q.Exec(s.t.Context(), sql, args...)
+	})
+}
+
+// Run times work with no command tag. It logs no completion if run does not return.
+func (s *SetupStages) Run(name string, run func() error) error {
+	return s.run(name, false, 0, func() (pgconn.CommandTag, error) {
+		return pgconn.CommandTag{}, run()
+	})
+}
+
+func (s *SetupStages) run(name string, tagged bool, rows int64, run func() (pgconn.CommandTag, error)) error {
+	s.seq++
+	seq := s.seq
+	log := func(checkpoint bool, format string, args ...any) {
+		if s.checkpoint == nil || !checkpoint {
+			s.t.Logf(format, args...)
+			return
+		}
+		line := fmt.Sprintf(format, args...)
+		s.t.Logf("%s", line)
+		if err := s.checkpoint(line); err != nil {
+			reason := "start"
+			var exit *exec.ExitError
+			switch {
+			case errors.Is(err, context.DeadlineExceeded):
+				reason = "timeout"
+			case errors.As(err, &exit):
+				reason = "signal"
+				if code := exit.ExitCode(); code >= 0 {
+					reason = fmt.Sprintf("exit_code=%d", code)
+				}
+			}
+			s.t.Logf("setup_stage event=checkpoint_failed scope=%s seq=%d name=%s at=%s reason=%s",
+				s.scope, seq, name, time.Now().UTC().Format(time.RFC3339Nano), reason)
+			// Fatalf ends the calling goroutine, so the stage's own error return
+			// is not reached. A failed start checkpoint prevents execution;
+			// a failed done/failed checkpoint occurs after the stage has run.
+			s.t.Fatalf("setup stage checkpoint failed")
+		}
+	}
+	start := time.Now()
+	log(name != "derive_batch", "setup_stage event=start scope=%s seq=%d name=%s at=%s", s.scope, seq, name, start.UTC().Format(time.RFC3339Nano))
+	timing := "instrumented_end_to_end"
+	if tagged {
+		// SQL elapsed excludes its own start checkpoint; Run includes nested instrumentation.
+		timing = "operation"
+		start = time.Now()
+	}
+	tag, err := run()
+	end := time.Now()
+	if err != nil {
+		sqlstate := "none"
+		var postgres *pgconn.PgError
+		if errors.As(err, &postgres) && postgres.Code != "" {
+			sqlstate = postgres.Code
+		}
+		log(true, "setup_stage event=failed scope=%s seq=%d name=%s at=%s elapsed=%s timing=%s sqlstate=%s",
+			s.scope, seq, name, end.UTC().Format(time.RFC3339Nano), end.Sub(start), timing, sqlstate)
+		return err
+	}
+	if tagged {
+		if rows < 0 {
+			rows = tag.RowsAffected()
+		}
+		log(true, "setup_stage event=done scope=%s seq=%d name=%s at=%s elapsed=%s timing=%s rows=%d tag=%s",
+			s.scope, seq, name, end.UTC().Format(time.RFC3339Nano), end.Sub(start), timing, rows, tag.String())
+	} else {
+		log(true, "setup_stage event=done scope=%s seq=%d name=%s at=%s elapsed=%s timing=%s",
+			s.scope, seq, name, end.UTC().Format(time.RFC3339Nano), end.Sub(start), timing)
+	}
+	return nil
+}
+
+// BulkFixture loads source rows on a disposable fixture database with no serving processes.
+// Only the four membership maintenance triggers are suspended; the transaction rolls their
+// state and the fixture back together on failure. load must insert every touched source key,
+// including deleted keys, into bulk_fixture_affected(record_id), with conflicts ignored.
+// Only those anchors are derived in bounded batches, without rewriting unchanged anchors.
+// Their computed INSERT and UPDATE fire the ordinary active-entry trigger, which stays enabled.
+// Source statistics precede derivation, then anchor and active-entry statistics precede the actual
+// migrate phase, which must reconcile both relations and validate their indexes before marking ready.
+func BulkFixture(t testing.TB, st *store.Store, load func(pgx.Tx) error) {
+	t.Helper()
+	ctx := t.Context()
+	stages := NewSetupStages(t, "bulk_fixture")
+	err := pgx.BeginTxFunc(ctx, st.Pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
+		if err := stages.Exec("disable_triggers", tx, `alter table credential_requests disable trigger pending_membership_record;
+			alter table requests disable trigger pending_membership_request;
+			alter table credential_request_events disable trigger pending_membership_event;
+			alter table credential_request_dismissals disable trigger pending_membership_dismissal`); err != nil {
+			return fmt.Errorf("disable fixture membership maintenance: %w", err)
+		}
+		if err := stages.Exec("create_affected_keys", tx, `create temporary table bulk_fixture_affected(record_id text primary key) on commit drop`); err != nil {
+			return fmt.Errorf("create bulk fixture affected keys: %w", err)
+		}
+		if err := stages.Run("load", func() error { return load(tx) }); err != nil {
+			return fmt.Errorf("load bulk fixture: %w", err)
+		}
+		if err := stages.Exec("analyze_sources", tx, `analyze credential_requests,requests,credential_request_events,credential_request_dismissals`); err != nil {
+			return fmt.Errorf("analyze bulk fixture sources: %w", err)
+		}
+		pageSQL := `select record_id from bulk_fixture_affected order by record_id limit 50000`
+		var pageArgs []any
+		for {
+			rows, err := tx.Query(ctx, pageSQL, pageArgs...)
+			if err != nil {
+				return fmt.Errorf("read bulk fixture affected keys: %w", err)
+			}
+			ids, err := pgx.CollectRows(rows, pgx.RowTo[string])
+			if err != nil {
+				return fmt.Errorf("collect bulk fixture affected keys: %w", err)
+			}
+			if len(ids) == 0 {
+				break
+			}
+			if err := stages.execRows("derive_batch", int64(len(ids)), tx, `insert into pending_memberships as anchor
+				(record_id,approver,created_at,stored_pending,pending,expired,dismissed,computed,revision)
+				select d.record_id,coalesce(cr.approver,a.approver),coalesce(cr.created_at,a.created_at),
+					d.stored_pending,d.pending,d.expired,d.dismissed,true,1
+				from pending_membership_derive($1::text[]) d
+				left join credential_requests cr on cr.id=d.record_id
+				left join pending_memberships a on a.record_id=d.record_id
+				on conflict(record_id) do update set approver=excluded.approver,created_at=excluded.created_at,
+					stored_pending=excluded.stored_pending,pending=excluded.pending,expired=excluded.expired,
+					dismissed=excluded.dismissed,computed=true,revision=anchor.revision+1
+				where (anchor.approver,anchor.created_at,anchor.stored_pending,anchor.pending,anchor.expired,anchor.dismissed)
+					is distinct from (excluded.approver,excluded.created_at,excluded.stored_pending,excluded.pending,excluded.expired,excluded.dismissed)
+					or not anchor.computed`, ids); err != nil {
+				return fmt.Errorf("derive bulk fixture membership: %w", err)
+			}
+			if len(ids) < 50000 {
+				break
+			}
+			pageSQL = `select record_id from bulk_fixture_affected where record_id>$1 order by record_id limit 50000`
+			pageArgs = []any{ids[len(ids)-1]}
+		}
+		if err := stages.Exec("analyze_membership", tx, `analyze pending_memberships,pending_membership_entries`); err != nil {
+			return fmt.Errorf("analyze bulk fixture membership: %w", err)
+		}
+		if err := stages.Exec("restore_triggers", tx, `update pending_membership_generations set ready=false,completed_at=null,reconciled=false
+			where generation=pending_membership_version();
+			alter table credential_requests enable trigger pending_membership_record;
+			alter table requests enable trigger pending_membership_request;
+			alter table credential_request_events enable trigger pending_membership_event;
+			alter table credential_request_dismissals enable trigger pending_membership_dismissal`); err != nil {
+			return fmt.Errorf("restore fixture membership maintenance: %w", err)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var report store.PendingMembershipReport
+	err = stages.Run("migrate_all", func() error {
+		var err error
+		report, err = st.MigrateAll(ctx)
+		return err
+	})
+	if err != nil || !report.Ready {
+		var readback strings.Builder
+		report.Write(&readback)
+		t.Fatalf("complete bulk fixture membership: %v\n%s", err, readback.String())
+	}
 }
 
 // RepeatableReadByDefault opens a second pool on st's database whose connections begin every

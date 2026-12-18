@@ -4,9 +4,9 @@ package api
 // the credential requests waiting on the caller and the state route their approve, deny and
 // dismiss become, the machine-login lookup, the grants and the machine logins the caller
 // may revoke, and the caller's own sign-ins, each a relay to the secrets broker.
-// A broker list, which the broker does
-// not page, is sliced by Dispatch into the envelope. A revoke is a DELETE (the route map's J5),
-// answering 204, or 200 tokens_ended for a sign-in. A refusal the broker answers is named
+// The broker client assembles its pending pages before Dispatch slices the
+// complete answer into the envelope. Other broker lists are complete already.
+// A revoke is a DELETE, answering 204, or 200 tokens_ended for a sign-in. A refusal the broker answers is named
 // under the code the route declares for it, with the broker's message
 // and the members the broker's refusal carries beside it (brokerRefusalV2), where /api/v1 relays
 // the broker's bytes: the broker's own code at the broker's own status, but its refusals of
@@ -94,6 +94,7 @@ var (
 	brokerServiceLogsInWithTokenRefusal   = apicode.Refusal{Condition: apicode.BrokerServiceLogsInWithToken, Code: apicode.ServiceLogsInWithToken}
 	brokerSigninIDInputRefusal            = apicode.Refusal{Condition: apicode.BrokerSigninIDInput, Code: apicode.SigninIDInput}
 	brokerStateInputRefusal               = apicode.Refusal{Condition: apicode.BrokerStateInput, Code: apicode.StateInput}
+	brokerPageInvalidRefusal              = apicode.Refusal{Condition: apicode.BrokerPageInvalid, Code: apicode.PageInvalid}
 )
 
 // brokerAccountRefusal is a refusal the broker answers Dispatch's own call with before the route
@@ -191,7 +192,7 @@ var (
 		Routes: []string{"GET /v1/pending"},
 		Refusals: []apicode.Refusal{
 			brokerApproverIsGroupRefusal, brokerApproverRequiredRefusal, brokerInternalRefusal, brokerRequestEndedRefusal,
-			brokerStateInputRefusal,
+			brokerStateInputRefusal, brokerPageInvalidRefusal,
 		},
 	}
 	// brokerDecisionCall is Client.Approve and Client.Deny, whose routes answer alike.
@@ -317,8 +318,8 @@ const brokerRelayText = "404 FEATURE_OFF without a configured secrets broker, 50
 	"code or at a status that is not listed is 502 AGENT_SECRETS_REFUSAL_UNDECLARED, naming the broker's status, " +
 	"code and message"
 
-// brokerPageText is what a credential list says of its page: the broker does not page, so
-// Dispatch slices what it answers.
+// brokerPageText is what a credential list says of its page: Dispatch slices
+// the complete broker answer, after following its pending continuations.
 const brokerPageText = "limit 1 to 200 (default 50) and offset over what the broker answers, which Dispatch slices"
 
 // brokerListV2Query is the query of a credential list: one page of what the broker answers.

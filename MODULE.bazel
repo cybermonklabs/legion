@@ -611,12 +611,22 @@ deb_package(
 
 # The bytes a test compares at the change base, LEGION_BASE_SHA, read in a repository keyed on it
 # (bazel/change_base.bzl), so the test reads them in the sandbox and its key holds them: the
-# clone baseline that //packages/dispatch:check_clones's ratchet holds the head's to.
+# clone baseline that //packages/dispatch:check_clones's ratchet holds the head's to, and the
+# broker's query definitions that //packages/envoy/internal/cipher/requests's query comparisons
+# evaluate at the base (baselineReadQueries).
 change_base = use_repo_rule("//bazel:change_base.bzl", "change_base")
 
 change_base(
     name = "dispatch_clone_base",
     paths = ["packages/dispatch/web/scripts/jscpd-baseline.json"],
+)
+
+change_base(
+    name = "cipher_requests_query_base",
+    paths = [
+        "packages/envoy/internal/cipher/requests/machine_read.go",
+        "packages/envoy/internal/cipher/requests/pending_page.go",
+    ],
 )
 
 # tmux, Ubuntu 24.04's build that the runner images install, with the libevent and libutempter it
