@@ -2453,9 +2453,11 @@ const (
 // it, and when Envoy kept it and dropped it, in UTC. It ends with the message's key
 // (keptCopyKey) and tells the sender to send the message again as a new message under a new key:
 // a send under the same key is the same request, which Envoy can answer as it answered the first
-// one without sending the message to any session.
+// one without sending the message to any session. source_dedupe_key carries that key too, so the
+// sender maps the letter to the message it published without reading the text.
 func keptRoleDeadLetter(role string, stored bus.StoredMessage, item contracts.Envelope, dropped time.Time, drop keptRoleDrop) (contracts.Envelope, string) {
 	key := deadLetterKeyPrefix + role + "." + strconv.FormatUint(stored.Sequence, 10)
+	senderKey := keptCopyKey(item, stored.MsgID, role)
 	text := strings.Join([]string{
 		"Envoy dropped a message that you published to role " + role + ".",
 		"The event ID of the message is " + item.EventID + ".",
@@ -2463,18 +2465,19 @@ func keptRoleDeadLetter(role string, stored bus.StoredMessage, item contracts.En
 		"Envoy kept the message at " + stored.Time.UTC().Format(time.RFC3339) +
 			". Envoy dropped the message at " + dropped.UTC().Format(time.RFC3339) + ".",
 		drop.explanation(),
-		"The key of the message is " + keptCopyKey(item, stored.MsgID, role) + ". " + deadLetterNewKey,
+		"The key of the message is " + senderKey + ". " + deadLetterNewKey,
 	}, "\n")
 	return contracts.Envelope{
-		EventID:        keyedEventID(key),
-		Source:         "envoy",
-		SourceEventID:  item.EventID,
-		Topic:          contracts.LegacyAgentSubject(item.SourceSession),
-		DedupeKey:      key,
-		IssuedAt:       dropped.UnixMilli(),
-		PayloadSummary: "Envoy dropped your message to role " + role + ": " + drop.summary() + ".",
-		Payload:        text,
-		TraceID:        id.New(),
+		EventID:         keyedEventID(key),
+		Source:          "envoy",
+		SourceEventID:   item.EventID,
+		SourceDedupeKey: senderKey,
+		Topic:           contracts.LegacyAgentSubject(item.SourceSession),
+		DedupeKey:       key,
+		IssuedAt:        dropped.UnixMilli(),
+		PayloadSummary:  "Envoy dropped your message to role " + role + ": " + drop.summary() + ".",
+		Payload:         text,
+		TraceID:         id.New(),
 	}, key
 }
 
@@ -2490,27 +2493,29 @@ const deadLetterNewKey = "If you send the message again with the same key, Envoy
 // receipt for each copy however many walks and listeners send it, and its event id is that key's
 // (keyedEventID). Its text names the session that took the message, the role, the copy's event id,
 // the message (keptCopyNamed), when Envoy kept it and when the session took it, in UTC, and the
-// message's key (keptCopyKey).
+// message's key (keptCopyKey), which source_dedupe_key carries too.
 func keptRoleReceipt(role string, stored bus.StoredMessage, item contracts.Envelope, holder string, took time.Time) (contracts.Envelope, string) {
 	key := receiptKeyPrefix + role + "." + strconv.FormatUint(stored.Sequence, 10)
+	senderKey := keptCopyKey(item, stored.MsgID, role)
 	text := strings.Join([]string{
 		"Session " + holder + ", which holds role " + role + ", took a message that you published to the role.",
 		"The event ID of the message is " + item.EventID + ".",
 		keptCopyNamed(item),
 		"Envoy kept the message at " + stored.Time.UTC().Format(time.RFC3339) +
 			". Session " + holder + " took the message at " + took.UTC().Format(time.RFC3339) + ".",
-		"The key of the message is " + keptCopyKey(item, stored.MsgID, role) + ".",
+		"The key of the message is " + senderKey + ".",
 	}, "\n")
 	return contracts.Envelope{
-		EventID:        keyedEventID(key),
-		Source:         "envoy",
-		SourceEventID:  item.EventID,
-		Topic:          contracts.LegacyAgentSubject(item.SourceSession),
-		DedupeKey:      key,
-		IssuedAt:       took.UnixMilli(),
-		PayloadSummary: "Session " + holder + " took your message to role " + role + ".",
-		Payload:        text,
-		TraceID:        id.New(),
+		EventID:         keyedEventID(key),
+		Source:          "envoy",
+		SourceEventID:   item.EventID,
+		SourceDedupeKey: senderKey,
+		Topic:           contracts.LegacyAgentSubject(item.SourceSession),
+		DedupeKey:       key,
+		IssuedAt:        took.UnixMilli(),
+		PayloadSummary:  "Session " + holder + " took your message to role " + role + ".",
+		Payload:         text,
+		TraceID:         id.New(),
 	}, key
 }
 

@@ -390,8 +390,9 @@ listener sends the sender's session a receipt, when the publish named that sessi
 message on the session's agent subject, under the key `envoy.receipt.<role>.<sequence>`, that
 names the session that took the message, the role, the message's event id, its first line, and
 when Envoy kept it and when the session took it. A dead letter's key opens with
-`envoy.dead-letter.`, so a sender tells the two apart. A copy that Dispatch answers for sends
-neither. A publish that repeats a dedupe key while
+`envoy.dead-letter.`, so a sender tells the two apart, and each carries the key the sender gave the
+message in `source_dedupe_key`. A copy that Dispatch answers for sends neither. A publish that
+repeats a dedupe key while
 its first copy is still kept stores nothing new, and is answered with that first copy.
 While a kept message has at least 20 minutes of its hour left and no live session holds the
 role, the listener raises the role's wake report again every five minutes, so a released Legion

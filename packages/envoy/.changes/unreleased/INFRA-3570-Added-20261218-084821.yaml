@@ -4,7 +4,8 @@ body: |-
   from Envoy on the sender's agent subject that names the message and the session that took it, one
   per kept copy. A sender learns that its message was taken, as a dead letter tells it that it was
   not, so a Legion daemon's notice core sends the controller no copy of a notice the recipient took.
-  A copy that names no sender session sends no receipt.
+  A copy that names no sender session, or that Dispatch answers for, sends no receipt. The dead
+  letter and the receipt both carry the key the sender gave the message in `source_dedupe_key`.
 time: 2026-12-18T08:48:21Z
 custom:
     Issue: INFRA-3570

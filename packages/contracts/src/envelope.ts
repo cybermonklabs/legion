@@ -40,6 +40,15 @@ export const EnvelopeSchema = z.object({
   ]),
   source_event_id: z.string().min(1),
   source_session: z.string().optional(),
+  /**
+   * The dedupe key a sender gave the message this one reports on, set only by Envoy on its own
+   * report of a kept role copy to the copy's sender: the dead letter of a copy no session took, and
+   * the receipt of a copy a later holder of the role took. `source_event_id` names that message's
+   * event, which the listener assigned; this names it by the key the sender chose, so the sender
+   * finds the message it published without reading the report's text. A Legion daemon's notice
+   * core maps each report to its notice by it.
+   */
+  source_dedupe_key: z.string().min(1).optional(),
   topic: z.custom<string>(isSubject, { message: "topic must be a non-empty subject" }),
   dedupe_key: z.string().min(1),
   issued_at: z.number().int(),

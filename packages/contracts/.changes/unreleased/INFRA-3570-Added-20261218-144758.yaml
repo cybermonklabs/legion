@@ -1,0 +1,10 @@
+kind: Added
+body: |-
+  The envelope gains an optional `source_dedupe_key`: the dedupe key a sender gave the message an
+  Envoy report is about. Envoy sets it on the dead letter of a kept role copy and on the receipt of
+  one a later holder took, so a sender maps either report to the message it published by a field,
+  not by the report's text. Every reader of a delivered envelope takes a field it does not know, so
+  an older plugin or daemon reads these reports as before.
+time: 2026-12-18T14:47:58Z
+custom:
+    Issue: INFRA-3570
