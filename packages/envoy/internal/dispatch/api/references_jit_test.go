@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -55,10 +56,13 @@ func TestTheIssueReferencesReadRunsWithJITOff(t *testing.T) {
 // its statement over graph_edges, and on the ?to= read its read of the excerpts stored on document
 // mentions - run in one transaction, whose first statement after its begin is the list read's set
 // local jit = off, before any other statement of the list; and after the read the same session
-// reads jit on, so the setting was the transaction's alone. The negative controls:
-// inReferencesListRead without its set local jit = off, under which the transaction's first
-// statement after its begin is the statement over graph_edges; and the route reading refs.Edges
-// on the pool, under which that statement runs in no transaction.
+// reads jit on, so the setting was the transaction's alone. A page of the cited issue's Referenced
+// by list and its count (listReferenceRowsV2, getReferenceRowCountV2), which run the list read's
+// statement over graph_edges, run their own statements so too, each answering the comment's
+// mention. The negative controls: inReferencesListRead without its set local jit = off, under
+// which the transaction's first statement after its begin is the statement over graph_edges; and
+// the route reading refs.Edges on the pool, under which that statement runs in no transaction; and
+// a page or a count read on the pool, under which its statements run in no transaction.
 func TestTheReferencesListReadRunsWithJITOff(t *testing.T) {
 	t.Parallel()
 	handler, database, deps := newTestServer(t, testServerOptions{})
@@ -85,6 +89,30 @@ func TestTheReferencesListReadRunsWithJITOff(t *testing.T) {
 				t.Fatalf("GET /api/v1/references?%s lists no edge, want the comment's mention: body=%s", read.query.Encode(), response.Body.String())
 			}
 			requireSessionJITOn(t, jitOn, jitOffTransactionBackend(t, sent.all()[before:], listJITOff))
+		})
+	}
+	listed := url.Values{"to": {"dispatch://" + cited.Key}, "surface": {"header"}, "kind": {"mentions"}, "node_kind": {"block"}}.Encode()
+	for _, read := range []struct {
+		name, target string
+		jitOff       jitOffRead
+	}{
+		{"a page of the Referenced by list", "/api/v2/reference-rows?" + listed, pageJITOff},
+		{"the Referenced by list's count", "/api/v2/reference-row-count?" + listed, countJITOff},
+	} {
+		t.Run(read.name, func(t *testing.T) {
+			before := len(sent.all())
+			response := dispatchRequest(t, routes, http.MethodGet, read.target, nil, "alice")
+			if response.Code != http.StatusOK {
+				t.Fatalf("GET %s on a session that starts at jit = on: status=%d body=%s, want 200", read.target, response.Code, response.Body.String())
+			}
+			answer := decodeBody[struct {
+				Items []json.RawMessage `json:"items"`
+				Count int               `json:"count"`
+			}](t, response)
+			if len(answer.Items)+answer.Count != 1 {
+				t.Fatalf("GET %s answers %s, want the comment's mention as its one row", read.target, response.Body.String())
+			}
+			requireSessionJITOn(t, jitOn, jitOffTransactionBackend(t, sent.all()[before:], read.jitOff))
 		})
 	}
 }
@@ -165,6 +193,31 @@ var listJITOff = jitOffRead{
 		return strings.HasPrefix(sql, "select kind, other_kind, other_id, created_at, source_seq, at_block from (") ||
 			strings.HasPrefix(strings.TrimSpace(sql), "select r.from_id, coalesce(r.excerpt_block_id, ''), r.excerpt_text from refs r")
 	},
+}
+
+// pageJITOff is a page of an issue's Referenced by list (listReferenceRowsV2), found by the heads
+// of its two statements of its own over the links into the issue: the candidate read
+// (refs.candidatesStatement) and the whole read's statement over graph_edges, which checks the
+// candidates, each written again here since refs does not export them.
+var pageJITOff = jitOffRead{
+	name:    "the page",
+	none:    "neither its candidate read nor its statement over graph_edges",
+	jitOff:  "set local jit = off",
+	outside: "the route read the page outside listReferenceRowsV2's transaction",
+	statement: func(sql string) bool {
+		return strings.HasPrefix(sql, "select kind, from_kind, from_id, ref_key from (") ||
+			strings.HasPrefix(sql, "select kind, other_kind, other_id, created_at, source_seq, at_block from (")
+	},
+}
+
+// countJITOff is the count of an issue's Referenced by list (getReferenceRowCountV2): the whole
+// read's statement over graph_edges counting the rows.
+var countJITOff = jitOffRead{
+	name:      "the count",
+	none:      "its statement over graph_edges",
+	jitOff:    "set local jit = off",
+	outside:   "the route counted the list outside getReferenceRowCountV2's transaction",
+	statement: func(sql string) bool { return strings.HasPrefix(sql, "select count(*) from (") },
 }
 
 // jitOffTransactionBackend requires of sent, every statement a pool's connections sent in order,
