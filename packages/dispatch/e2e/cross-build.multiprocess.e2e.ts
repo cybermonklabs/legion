@@ -201,6 +201,10 @@ import { holdDocumentLock, type StoreGate } from "./witness/store-gate";
  * and the page then reads the same rows from the full list (`GET /api/v1/agents`), which every
  * build serves. B stores the comment with both mentions, each in the mode its party advertises.
  *
+ * The safe delete rows ("safe delete: ") hold a page of an earlier build, which cannot see a
+ * document's delete, to keeping its saved rows while this tree refuses its out-of-date writes, and
+ * an edit to crossing processes only once Postgres stores it; the comments above them say how.
+ *
  * Each seed call names the process it runs on (`process` in e2e/api.ts, which pins its sign-in
  * there too), so the build that wrote a row and the build that reads it back are both known.
  */
@@ -3763,7 +3767,6 @@ async function returningTab(browser: Browser, restored: boolean): Promise<void> 
     // read on its return, which the deleted-document case judges.
     await older.waitForTimeout(Math.max(0, loadedAt + 31_000 - Date.now()));
     const returnedAt = Date.now();
-    const readsBefore = (await proxiedRequests()).length;
     olderDown.end();
     await contexts.b.setOffline(false);
     await olderTransport.release();
@@ -3778,21 +3781,6 @@ async function returningTab(browser: Browser, restored: boolean): Promise<void> 
         timeout: 60_000,
       })
       .toContain("409 EARLIER_PAGE_REFUSED");
-    if (!restored) {
-      // What the deleted-document case judges is the page's own read of the text after it came
-      // back online: without one, its rows would stay whatever the server answered.
-      await expect
-        .poll(
-          async () =>
-            (await proxiedRequests())
-              .slice(readsBefore)
-              .filter((request) => request.method === "GET" && request.path.startsWith(textPath))
-              .length,
-          { message: `${builds.b}'s reads of the text after it came back online`, timeout: 30_000 }
-        )
-        .toBeGreaterThan(0);
-    }
-    await rowsStay(older, document.id, olderRows, "the saved rows stay");
     const editRefusal = restored ? "409 EARLIER_PAGE_REFUSED" : "410 ARTIFACT_DELETED";
     await expect
       .poll(() => answered(olderEdits), {
@@ -3801,17 +3789,22 @@ async function returningTab(browser: Browser, restored: boolean): Promise<void> 
       })
       .toContain(editRefusal);
     if (!restored) {
+      // The page's own read of the text once it came back online: its open editor reads it again
+      // on the focus above. A page of these builds reads a document's text by its id only from an
+      // open editor once its lists no longer name the document.
       await expect
-        .poll(() => answered(olderReads), {
-          message: `${builds.b}'s text read on its return`,
+        .poll(() => answered(olderReads).length, {
+          message: `${builds.b}'s reads of the text after it came back online`,
           timeout: 30_000,
         })
-        .toContain("410 ARTIFACT_DELETED");
+        .toBeGreaterThan(1);
     }
-    expect(
-      await missingRows(older, document.id, olderRows),
-      `the rows ${builds.b}'s tab saved, once its edit was refused`
-    ).toEqual([]);
+    await rowsStay(older, document.id, olderRows, "the saved rows stay");
+    if (!restored) {
+      expect(answered(olderReads).slice(1), `${builds.b}'s text read on its return`).toContain(
+        "410 ARTIFACT_DELETED"
+      );
+    }
 
     if (newer !== undefined && contexts.a !== undefined && newerDown !== undefined) {
       newerDown.end();
@@ -4030,13 +4023,13 @@ test("safe delete: unknown event type: a page of this tree's build draws an even
     await page.goto(`/issues/${issue.key}/activity`);
     const activity = page.getByRole("list", { name: "Issue activity" });
     await expect(activity.or(failedRegion(page)).first()).toBeVisible();
-    await expect(named(activity), "the Activity tab's line of the event").toBeVisible();
+    await expect(named(activity), "a readable line that names the type, in Activity").toBeVisible();
     await page.getByRole("tab", { exact: true, name: "Pinned" }).click();
     const pin = page
       .locator("article")
       .filter({ has: page.getByRole("button", { name: "Unpin" }) })
       .filter({ hasText: type });
-    await expect(pin, "the margin's Pinned line of the event").toBeVisible();
+    await expect(pin, "a readable line that names the type, in the margin's Pinned").toBeVisible();
     await expect(failedRegion(page), "today's issue page").toHaveCount(0);
   } finally {
     await today.close();
@@ -4050,10 +4043,10 @@ test("safe delete: unknown event type: a page of this tree's build draws an even
     await page.goto(`/issues/${issue.key}/activity`);
     const history = page.getByRole("list", { name: "Issue activity" });
     await expect(history.or(failedRegion(page)).first()).toBeVisible();
-    await expect(named(history), "the History's line of the event").toBeVisible();
+    await expect(named(history), "a readable line that names the type, in History").toBeVisible();
     await expect(
       named(page.locator(`[data-pin="event:${eventId}"]`)),
-      "the Pinned panel's line of the event"
+      "a readable line that names the type, in the Pinned panel"
     ).toBeVisible();
     await expect(failedRegion(page), "the new issue page").toHaveCount(0);
   } finally {
