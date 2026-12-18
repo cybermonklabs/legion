@@ -29,6 +29,14 @@ func seedSupertags(t *testing.T, ctx context.Context, database *store.Store, nam
 	}
 }
 
+// unheldTestType is the type TestAWriteTakesANodeOnlyOfATypeTheStoreHolds writes a node of once the
+// store holds it, and unheldTestAttributes what that node carries: no attribute.
+const unheldTestType = "graphstore_type_unheld"
+
+type unheldTestAttributes struct{}
+
+func (unheldTestAttributes) HasSupertag(name string) bool { return name == unheldTestType }
+
 // TestAWriteTakesANodeOnlyOfATypeTheStoreHolds holds every node write to the types the store
 // holds (spec requirement r-lens-catalogue): a node whose supertag has no `supertag`
 // row, or one that is gone, refuses the whole write with ErrSupertagNotHeld, a
@@ -42,7 +50,7 @@ func TestAWriteTakesANodeOnlyOfATypeTheStoreHolds(t *testing.T) {
 	ctx := context.Background()
 	at := time.Date(2026, 11, 16, 0, 0, 0, 0, time.UTC)
 	who := model.Actor{Kind: "user", ID: "alice"}
-	const unheld, alsoUnheld = "graphstore_type_unheld", "graphstore_type_also_unheld"
+	const unheld, alsoUnheld = unheldTestType, "graphstore_type_also_unheld"
 	node := func(supertag, id string) Node {
 		return Node{
 			Kind: supertag, ID: id, Supertag: supertag, Visibility: VisibilityProject, State: StateLive,
@@ -92,7 +100,7 @@ func TestAWriteTakesANodeOnlyOfATypeTheStoreHolds(t *testing.T) {
 	seedSupertags(t, ctx, database, unheld)
 	refused(t, []Node{held, typed, other}, alsoUnheld)
 	writeNode(t, ctx, database, typed)
-	if stored, found, err := ReadNode(ctx, database.Pool, typed.Kind, typed.ID); err != nil || !found || stored.Supertag != unheld {
+	if stored, found, err := ReadNode[unheldTestAttributes](ctx, database.Pool, typed.Kind, typed.ID); err != nil || !found || stored.Supertag != unheld {
 		t.Fatalf("the node of the type now held reads %+v (found %t, %v), want it written", stored, found, err)
 	}
 

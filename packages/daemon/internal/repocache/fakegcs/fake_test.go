@@ -37,8 +37,10 @@ import (
 	"google.golang.org/api/googleapi"
 	"google.golang.org/api/iterator"
 
-	"github.com/sjawhar/legion/daemon/internal/testnats"
+	"github.com/sjawhar/legion/daemon/internal/testport"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
+
+	"github.com/sjawhar/envoy/testcheckout"
 )
 
 // testBucket is the bucket the tests' objects live in: the placeholder bucket the fixtures name.
@@ -455,18 +457,19 @@ func TestCloudStorageResponseFixtures(t *testing.T) {
 // own published answers, so that the double cannot agree with a producer that has the scheme wrong:
 // each row of the pinned Storage module's V4 conformance file that signs a path-style GET of an
 // object over the host header alone, the "Simple GET" row first, with the inactive dummy key that
-// module publishes beside it, read from the module's own directory (no copy of the key is kept
-// here). For each, the canonical request and the string to sign the verifier builds are the row's,
-// and a verifier at the row's time takes the row's address. Then it refuses the Simple GET address
-// with one query value changed, a parameter added, the path or the host changed, other signed
-// headers, a wrong scope, another signer, no signature, and at a clock past its expiry; it takes an
-// address the pinned client signs with the dummy key now. Last, the double's own signer: an address
-// storage.SignedURL makes through the double's signBlob downloads the object's exact bytes with no
-// Authorization header, and altered, expired and foreign addresses are refused.
+// module publishes beside it, from declared runfiles under Bazel and the module's directory under
+// native Go (no copy of either fixture is kept here). For each, the canonical request and the
+// string to sign the verifier builds are the row's, and a verifier at the row's time takes the
+// row's address. Then it refuses the Simple GET address with one query value changed, a parameter
+// added, the path or the host changed, other signed headers, a wrong scope, another signer, no
+// signature, and at a clock past its expiry; it takes an address the pinned client signs with the
+// dummy key now. Last, the double's own signer: an address storage.SignedURL makes through the
+// double's signBlob downloads the object's exact bytes with no Authorization header, and altered,
+// expired and foreign addresses are refused.
 func TestCloudStorageV4Conformance(t *testing.T) {
-	module := storageModuleDir(t)
-	rows := readVectors(t, filepath.Join(module, "internal", "test", "conformance", "v4_signatures.json"))
-	dummy := readDummyAccount(t, filepath.Join(module, "internal", "test", "conformance", "service-account"))
+	vectors, account := storageConformanceFiles(t)
+	rows := readVectors(t, vectors)
+	dummy := readDummyAccount(t, account)
 	known := Verifier{Signers: map[string]*rsa.PublicKey{dummy.email: &dummy.key.PublicKey}}
 	simple, ok := rows["Simple GET"]
 	if !ok {
@@ -645,7 +648,7 @@ func TestCloudStorageV4Conformance(t *testing.T) {
 }
 
 // startDouble makes a double over a directory of the test's, serves it on a loopback address of
-// its own (testnats.ListenLoopback, the module's listener for a fake a client dials), and stops it
+// its own (testport.ListenLoopback, the module's listener for a fake a client dials), and stops it
 // when the test ends.
 func startDouble(t *testing.T, opts Options) (*Server, *Running) {
 	t.Helper()
@@ -656,7 +659,7 @@ func startDouble(t *testing.T, opts Options) (*Server, *Running) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	listener, err := testnats.ListenLoopback()
+	listener, err := testport.ListenLoopback()
 	if err != nil {
 		t.Fatalf("listen for the double: %v", err)
 	}
@@ -1032,7 +1035,7 @@ type dummyAccount struct {
 	key   *rsa.PrivateKey
 }
 
-// readDummyAccount reads the dummy service account's key file from the module's directory.
+// readDummyAccount reads the dummy service account's key file the Storage module publishes.
 func readDummyAccount(t *testing.T, path string) dummyAccount {
 	t.Helper()
 	var file struct {
@@ -1064,20 +1067,31 @@ func fixtureAt(t *testing.T, path string) []byte {
 	return data
 }
 
-// storageModuleDir is the directory of the cloud.google.com/go/storage module this module pins, as
-// go list reads it from the module cache, run in this package's directory.
-func storageModuleDir(t *testing.T) string {
+// storageConformanceFiles names the pinned Storage module's signing vectors and dummy account.
+// Under Bazel, the target supplies their declared runfile paths; a missing or invalid input fails
+// without looking in the host's module cache. Native go test keeps its module lookup.
+func storageConformanceFiles(t *testing.T) (vectors, account string) {
 	t.Helper()
+	if srcdir := os.Getenv("TEST_SRCDIR"); srcdir != "" || os.Getenv("TEST_TARGET") != "" {
+		if !filepath.IsAbs(srcdir) {
+			t.Fatalf("Bazel's TEST_SRCDIR must be absolute, got %q", srcdir)
+		}
+		resolve := func(name string) string {
+			t.Helper()
+			path := os.Getenv(name)
+			if !filepath.IsLocal(path) {
+				t.Fatalf("%s must name a declared Storage fixture runfile, got %q", name, path)
+			}
+			return filepath.Join(srcdir, path)
+		}
+		return resolve("LEGION_STORAGE_V4_SIGNATURES"), resolve("LEGION_STORAGE_SERVICE_ACCOUNT")
+	}
 	goTool, err := exec.LookPath("go")
 	if err != nil {
 		t.Fatalf("find the go command, which reads where the pinned Storage module is: %v", err)
 	}
-	dir, err := os.Getwd()
-	if err != nil {
-		t.Fatal(err)
-	}
 	list := exec.Command(goTool, "list", "-m", "-f", "{{.Dir}}", "cloud.google.com/go/storage")
-	list.Dir = dir
+	list.Dir = testcheckout.Dir(t)
 	out, err := list.Output()
 	var exit *exec.ExitError
 	if errors.As(err, &exit) {
@@ -1087,7 +1101,8 @@ func storageModuleDir(t *testing.T) string {
 	if err != nil || module == "" {
 		t.Fatalf("go list names no directory of the pinned Storage module (%v): is it in the module cache?", err)
 	}
-	return module
+	conformance := filepath.Join(module, "internal", "test", "conformance")
+	return filepath.Join(conformance, "v4_signatures.json"), filepath.Join(conformance, "service-account")
 }
 
 // requireKnownAnswer fails the test unless the canonical request and the string to sign the

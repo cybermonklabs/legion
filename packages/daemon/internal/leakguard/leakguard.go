@@ -16,8 +16,9 @@
 //
 // A call site reaches the guard through one of three entry points — Push, GhCall and Text — and
 // reads one of three answers from a refused write: a *Refusal, which is about the text the write
-// carries; a *SetupFailure, which is the check missing, the check failing, the engine failing, a
-// rule file that cannot be used, or a destination whose visibility cannot be read; and a
+// carries or a source ref that moved; a *SetupFailure, which is the check missing, the check
+// failing, the engine failing, a source ref or rule file that cannot be read, or a destination
+// whose visibility cannot be read; and a
 // *NotFound, which is a destination GitHub answers 404 for. All three refuse the write; they are
 // three types so that a call site can say which one it met, the way the shared check itself keeps
 // "LEAK CHECK: refusing" apart from "LEAK CHECK SETUP ERROR". A write with no repository behind
@@ -45,11 +46,8 @@
 // one commit the entries of its files with a zero byte git is still to be asked about, never their
 // blobs, and with one merge the paths its diff against its first parent lists.
 //
-// The guard sets neither PUBLIC_LEAK_CHECK_REPO_NAMES nor PUBLIC_LEAK_CHECK_INTERNAL for the
-// shared check. That is a decision of this issue's approved spec, not an omission: with those two
-// switches on, the shared check refuses a dispatch:// link, and 786 tracked files of this
-// repository hold one, so every write of this repository that the guard checks would be refused.
-// A later reader who wants either switch is changing that decision, not filling a gap.
+// A pre-push hook calls RecheckPushRefs once, after Push and any push step, and refuses a push
+// whose source moved; a source may still move after that read and before the transport sends it.
 package leakguard
 
 import (
@@ -143,16 +141,17 @@ type Options struct {
 	OnTLSTimeout func(host string, event tlstimeout.Event)
 	// Env is the environment the guard's children start from: the shared check, the visibility
 	// reads, the read of what a push's destination holds, and the git commands that read the
-	// push's records. Nil means this process's own environment (os.Environ()). Five children
-	// filter it: the anonymous Git reads for visibility and the fork parent (anonymousGit) use
-	// lsRemoteInherits, the curl read (Guard.CurlGet) uses TokenChildKeeps, the destination read
-	// (Guard.advertised) uses heldReadInherits, the read of the push's configuration
-	// (Guard.pushConfiguration) keeps all of it but GIT_CONFIG (withoutConfigFile), and the read of
-	// git's own exec path (Guard.ownExecPath) keeps all of it but GIT_EXEC_PATH (withoutExecPath);
-	// and a gh read GhRead answers runs with that answer's environment alone. The guard adds the
-	// names that make a credential prompt fail closed (promptsNothing), blanks RunByRealGhVar, and
-	// adds each child's own names on top of those. Env is also where the guard reads RulesFileVar
-	// (Guard.rules).
+	// push's records. Nil means this process's own environment (os.Environ()).
+	// Five children filter it. The anonymous Git reads for visibility and the fork parent
+	// (anonymousGit) use lsRemoteInherits. The curl read (Guard.CurlGet) uses TokenChildKeeps.
+	// The destination read (Guard.advertised) uses heldReadInherits for its transport policy and
+	// its GIT_DIR and GIT_CONFIG* exclusions. The read of the push's configuration
+	// (Guard.pushConfiguration) keeps all of it but GIT_CONFIG (withoutConfigFile).
+	// The read of git's own exec path (Guard.ownExecPath) keeps all of it but GIT_EXEC_PATH
+	// (withoutExecPath). A gh read GhRead answers runs with that answer's environment alone.
+	// The guard adds the names that make a credential prompt fail closed
+	// (promptsNothing), blanks RunByRealGhVar, and adds each child's own names on top of those. Env
+	// is also where the guard reads RulesFileVar (Guard.rules).
 	Env []string
 	// Curl is the curl the guard's reads through curl run (Guard.CurlGet). Empty is the ordinary
 	// case, curlProgram: the system's own curl at a fixed path, never the first curl on the
@@ -160,18 +159,16 @@ type Options struct {
 	// it with a stand-in of its own: no shipped binary sets it, and cmd/legion's test binary sets
 	// the value it passes from LEGION_CMD_TEST_CURL (its TestMain).
 	Curl string
-	// BeforeCurl runs at CurlGet's request boundary, after its local checks and before curl
-	// starts. path is the REST path without its leading slash. An error refuses the read
-	// without starting curl or calling finish. Otherwise, a non-nil finish runs once with the
-	// actual output and process error, even after cancellation. A response with Exit -1 means
-	// curl never started; Status 0 means it printed no HTTP answer. A hook can reserve before
-	// the request and finish or refund that reservation afterward. Nil changes nothing.
-	BeforeCurl func(ctx context.Context, path string) (finish func(CurlResponse, error), err error)
+	// OnCurl runs once for each read through curl that passes CurlGet's local checks, when curl
+	// has ended, even after cancellation. path is the REST path without its leading slash, and
+	// response is curl's actual output: Exit -1 means curl never started, and Status 0 means it
+	// printed no HTTP answer. Nil changes nothing.
+	OnCurl func(path string, response CurlResponse)
 	// Stderr receives Guard.Push's diagnostics about a fork parent it could not read or a
 	// scratch repository it could not remove (Guard.parentLine). Nil means os.Stderr.
 	Stderr io.Writer
 	// RoleState is the role's own state volume base directory where private and internal
-	// repository visibility answers are kept for privateVisibilityBound. Empty takes
+	// repository visibility answers are kept for PrivateVisibilityBound. Empty takes
 	// roleStateBase (RoleStateBase in the binary, and a temporary directory in this package's
 	// tests).
 	RoleState string
@@ -185,10 +182,8 @@ type Options struct {
 	PrivateCopyBase string
 }
 
-// Guard runs the two checks. It holds no answer of an earlier call: every call site builds a
-// guard of its own for the one write it is about to make (cmd/legion's gh and leak-check), and
-// each entry point reads a destination's visibility at most once, so there is nothing a shared
-// answer would spare.
+// Guard runs the two checks. Each call site builds a guard for one write; visibility answers can
+// also be reused across guards through the role's local keep and the daemon's project-wide keep.
 type Guard struct {
 	opts Options
 	// noAnswer is the askpass program the children are pointed at, resolved once from the base
@@ -211,6 +206,15 @@ type Guard struct {
 	// it is written (Guard.readOutput) and what that child's Wait answered. This package's own
 	// tests set it, to see which error a child's exit gave the read's end (readEndDelay).
 	onWait func(argv []string, waitErr error)
+	// heldReadBound, ghReadBound, curlReserve and lsRemoteBound, where one is not 0, stand in for
+	// the package's bound of the same name in this guard's reads alone (ownBound, and
+	// Guard.ghReadContext for curlReserve). processTempDir, where it is not empty, stands in for
+	// os.TempDir() as the directory of the fork parent's scratch repository when Env names no
+	// TMPDIR (Guard.parentScratch). This package's own tests set them, so that a test that shortens
+	// a bound or moves the process's temporary directory does so for its own guard and not for the
+	// tests that run beside it.
+	heldReadBound, ghReadBound, curlReserve, lsRemoteBound time.Duration
+	processTempDir                                         string
 	// blobBound is the largest text file the read of a commit's files takes (Guard.fileLines),
 	// the commit's own or the one it is compared with: 32 MiB, which New sets and a test lowers.
 	// A text file above it refuses the push: a file passed over, or read in part, would publish

@@ -112,6 +112,11 @@ func TestWorkerTokenIsRepositoryContentsReadOnly(t *testing.T) {
 			if r.Header.Get("Authorization") != "Bearer ghs_read_only" || r.URL.Query().Get("per_page") != "2" {
 				t.Error("repository verification must use the scoped token and a bounded request")
 			}
+			w.Header().Set("X-RateLimit-Resource", "core")
+			w.Header().Set("X-RateLimit-Limit", "5000")
+			w.Header().Set("X-RateLimit-Remaining", "4990")
+			w.Header().Set("X-RateLimit-Used", "10")
+			w.Header().Set("X-RateLimit-Reset", "1765000000")
 			fmt.Fprint(w, `{"total_count":1,"repositories":[{"id":11,"full_name":"acme/web"}]}`)
 			return
 		}
@@ -138,7 +143,13 @@ func TestWorkerTokenIsRepositoryContentsReadOnly(t *testing.T) {
 	if sent := fake.last(t); sent.path != "/installation/repositories" {
 		t.Fatalf("the listed repository scope was not read: %+v", sent)
 	}
-	if want := (RequestAnswer{Method: http.MethodGet, PathTemplate: "/installation/repositories", Installation: 7, Answer: http.StatusOK}); verification != want {
+	// The scoped token's first request is counted under its installation, with the rate-limit
+	// headers GitHub answered it with.
+	want := RequestAnswer{Method: http.MethodGet, PathTemplate: "/installation/repositories", Installation: 7, Answer: http.StatusOK, Rate: RateHeaders{
+		Resource: "core", Limit: 5000, Remaining: 4990, Used: 10, Reset: 1765000000,
+		HasResource: true, HasLimit: true, HasRemaining: true, HasUsed: true, HasReset: true,
+	}}
+	if verification != want {
 		t.Fatalf("scoped token's first request = %+v, want %+v", verification, want)
 	}
 	if scope := client.TokenScope(token); scope != InstallationScope(7) {
@@ -289,5 +300,51 @@ func TestScopedMintRefusesAnotherRepository(t *testing.T) {
 				t.Fatalf("another repository was returned or registered: token returned=%v, expires=%v, err=%v", token != "", expires, err)
 			}
 		})
+	}
+}
+
+func TestRepositoryContentsWriteTokenAsksForContentsWriteAlone(t *testing.T) {
+	client, _ := startPollGitHub(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/repos/acme/web/installation":
+			_, _ = fmt.Fprint(w, `{"id":7,"permissions":{"contents":"write","checks":"write","actions":"write","metadata":"read"}}`)
+		case "/repos/acme/web":
+			_, _ = fmt.Fprint(w, `{"id":11,"full_name":"acme/web"}`)
+		case "/app/installations/7/access_tokens":
+			permissions, scoped := scopedMintRequest(t, w, r)
+			if !scoped {
+				return
+			}
+			if len(permissions) != 1 || permissions["contents"] != "write" {
+				t.Errorf("staging token grant = %v, want Contents write alone", permissions)
+			}
+			w.WriteHeader(http.StatusCreated)
+			_, _ = fmt.Fprintf(w, `{"token":"ghs_staging","expires_at":%q,"permissions":{"contents":"write","metadata":"read"},"repositories":[{"id":11,"full_name":"acme/web"}]}`, time.Now().Add(time.Hour).Format(time.RFC3339))
+		default:
+			t.Errorf("unexpected GitHub path: %s", r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+		}
+	})
+	token, expires, err := client.RepositoryContentsWriteToken(t.Context(), "acme", "web")
+	if err != nil || token != "ghs_staging" || expires.IsZero() {
+		t.Fatalf("staging token = %q, %v, %v", token, expires, err)
+	}
+}
+
+func TestRepositoryContentsWriteTokenRefusesAnInstallationWithoutContentsWrite(t *testing.T) {
+	client, fake := startPollGitHub(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/repos/acme/web/installation" {
+			t.Errorf("read-only installation reached %s, want no mint", r.URL.Path)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		_, _ = fmt.Fprint(w, `{"id":7,"permissions":{"contents":"read","metadata":"read"}}`)
+	})
+	token, expires, err := client.RepositoryContentsWriteToken(t.Context(), "acme", "web")
+	if !errors.Is(err, ErrNoContentsWrite) || token != "" || !expires.IsZero() {
+		t.Fatalf("read-only installation's staging token = %q, %v, %v", token, expires, err)
+	}
+	if fake.last(t).path != "/repos/acme/web/installation" {
+		t.Fatal("a write token was minted without Contents write")
 	}
 }

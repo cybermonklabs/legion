@@ -13,6 +13,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/fileowner"
@@ -170,6 +171,10 @@ func (f *MachineFile) save(path string, write func(*os.File, []byte) (int, error
 	return nil
 }
 
+// machineTempPattern is the os.CreateTemp pattern of a save's temporary file (replaceFile), which
+// RemoveLeftoverMachineTemps matches.
+const machineTempPattern = ".machine-*.json.tmp"
+
 // replaceFile is save's write of data over path, through a fresh temporary file beside it that a
 // failure removes; its error is the os call's own, for save to print through fileError.
 func replaceFile(path string, data []byte, write func(*os.File, []byte) (int, error)) (err error) {
@@ -177,7 +182,7 @@ func replaceFile(path string, data []byte, write func(*os.File, []byte) (int, er
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
-	out, err := os.CreateTemp(dir, ".machine-*.json.tmp")
+	out, err := os.CreateTemp(dir, machineTempPattern)
 	if err != nil {
 		return err
 	}
@@ -217,17 +222,18 @@ func RemoveMachineFile(path string) error {
 
 // RemoveLeftoverMachineTemps deletes the temporary files a save interrupted between creating and
 // renaming them left in path's directory (.machine-*.json.tmp, each holding a key and a refresh
-// token). Nothing else there is touched, and a directory that is not there is nothing to do. Its
-// error names the directory as the one MachineFileNamed is in, never by its path.
+// token). Nothing else there is touched, and a missing or unreadable directory is nothing to do.
+// Its error names the directory as the one MachineFileNamed is in, never by its path.
 func RemoveLeftoverMachineTemps(path string) error {
-	temps, err := filepath.Glob(filepath.Join(filepath.Dir(path), ".machine-*.json.tmp"))
-	if err != nil {
-		return fileError("list the temporary files a save left beside", MachineFileNamed, err)
-	}
+	dir := filepath.Dir(path)
+	entries, _ := os.ReadDir(dir)
+	prefix, suffix, _ := strings.Cut(machineTempPattern, "*")
 	var errs []error
-	for _, temp := range temps {
-		if err := os.Remove(temp); err != nil && !errors.Is(err, os.ErrNotExist) {
-			errs = append(errs, fileError("remove a temporary file a save left beside", MachineFileNamed, err))
+	for _, entry := range entries {
+		if name := entry.Name(); strings.HasPrefix(name, prefix) && strings.HasSuffix(name, suffix) {
+			if err := os.Remove(filepath.Join(dir, name)); err != nil && !errors.Is(err, os.ErrNotExist) {
+				errs = append(errs, fileError("remove a temporary file a save left beside", MachineFileNamed, err))
+			}
 		}
 	}
 	return errors.Join(errs...)

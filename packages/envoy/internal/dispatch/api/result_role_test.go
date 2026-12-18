@@ -1,8 +1,6 @@
 package api
 
 import (
-	"bytes"
-	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -10,9 +8,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
@@ -24,10 +22,10 @@ import (
 // roleAnswer is the answer of POST /api/v1/issues/{key}/results with the members that say what
 // became of a named role.
 type roleAnswer struct {
-	Result       model.CheckResult `json:"result"`
-	Line         string            `json:"line"`
-	RoleNotice   string            `json:"role_notice"`
-	RoleNotTaken string            `json:"role_not_taken"`
+	Result       displaymodel.CheckResult `json:"result"`
+	Line         string                   `json:"line"`
+	RoleNotice   string                   `json:"role_notice"`
+	RoleNotTaken string                   `json:"role_not_taken"`
 }
 
 // roleIssue makes project ACME and one issue in it whose Verification document is twoChecks,
@@ -115,11 +113,10 @@ func TestTheStoredRoleIsTheRoleTheSessionHolds(t *testing.T) {
 // roles arrive. Dispatch counts and logs each write that named a role, by whether it was held.
 // This is not the refusal of a named role, which a later change of dispatch://INFRA-3994 makes.
 func TestANamedRoleThatTheSessionDoesNotHoldIsNotTaken(t *testing.T) {
-	// Not parallel: it swaps the default logger (logtest.SetDefault).
-	logs := &bytes.Buffer{}
-	logtest.SetDefault(t, slog.NewTextHandler(logs, nil))
+	t.Parallel()
+	logs, logger := serverLog()
 	registry := metrics.New()
-	handler, _, _ := newTestServer(t, testServerOptions{metrics: registry})
+	handler, _, _ := newTestServer(t, testServerOptions{metrics: registry, logger: logger})
 	issue := roleIssue(t, handler, []issueRoleHolder{
 		{Role: "implementer", Session: "ses-impl"},
 		{Role: "tester", Session: "ses-tester"},
@@ -293,8 +290,8 @@ func TestAPassOfASessionWithNoRoleStandsAndNamesNoRole(t *testing.T) {
 	t.Parallel()
 	const first, second = "f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1", "f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2"
 	moved := false
-	pass := func(id, role, commit string) model.CheckResult {
-		return model.CheckResult{ID: id, Verdict: "pass", CommitSHA: commit, Role: role,
+	pass := func(id, role, commit string) displaymodel.CheckResult {
+		return displaymodel.CheckResult{ID: id, Verdict: "pass", CommitSHA: commit, Role: role,
 			CommitStands: &model.ResultCommitStands{Answer: model.CommitAtBasis}, CheckWordsMoved: &moved,
 			CreatedAt: time.Date(2026, 11, 28, 0, 0, 0, 0, time.UTC)}
 	}
@@ -306,15 +303,15 @@ func TestAPassOfASessionWithNoRoleStandsAndNamesNoRole(t *testing.T) {
 	compared := comparison{bases: []model.CheckBasis{heads[0].basis, heads[1].basis}, subjects: heads}
 	for _, each := range []struct {
 		name    string
-		results []model.CheckResult
+		results []displaymodel.CheckResult
 		roles   []string
 		noRole  bool
 	}{
-		{name: "no role at both heads", results: []model.CheckResult{pass("a", "", first), pass("b", "", second)}, noRole: true},
-		{name: "tester and no role at both heads", results: []model.CheckResult{pass("a", "", first), pass("b", "tester", first), pass("c", "tester", second), pass("d", "", second)}, roles: []string{"tester"}, noRole: true},
-		{name: "no role at one head only", results: []model.CheckResult{pass("a", "", first), pass("b", "tester", second)}},
+		{name: "no role at both heads", results: []displaymodel.CheckResult{pass("a", "", first), pass("b", "", second)}, noRole: true},
+		{name: "tester and no role at both heads", results: []displaymodel.CheckResult{pass("a", "", first), pass("b", "tester", first), pass("c", "tester", second), pass("d", "", second)}, roles: []string{"tester"}, noRole: true},
+		{name: "no role at one head only", results: []displaymodel.CheckResult{pass("a", "", first), pass("b", "tester", second)}},
 	} {
-		stands := passStandsOf(model.CheckBlock{BlockID: "k1", When: docs.CheckWhenBeforeMerge, Results: each.results}, compared)
+		stands := passStandsOf(displaymodel.CheckBlock{BlockID: "k1", When: docs.CheckWhenBeforeMerge, Results: each.results}, compared)
 		if stands.Answer != model.PassStandsYes || !slices.Equal(stands.Roles, each.roles) || stands.NoRole != each.noRole {
 			t.Errorf("%s: %+v, want yes with roles %v and no_role %v", each.name, stands, each.roles, each.noRole)
 		}
@@ -325,7 +322,7 @@ func TestAPassOfASessionWithNoRoleStandsAndNamesNoRole(t *testing.T) {
 		}
 	}
 	at := comparison{bases: []model.CheckBasis{{Kind: model.CheckBasisNamed, Commit: first}}}
-	if stands := passStandsOf(model.CheckBlock{BlockID: "k1", When: docs.CheckWhenBeforeMerge, Results: []model.CheckResult{pass("a", "", first)}}, at); stands.Answer != model.PassStandsYes || !stands.NoRole || len(stands.Roles) != 0 {
+	if stands := passStandsOf(displaymodel.CheckBlock{BlockID: "k1", When: docs.CheckWhenBeforeMerge, Results: []displaymodel.CheckResult{pass("a", "", first)}}, at); stands.Answer != model.PassStandsYes || !stands.NoRole || len(stands.Roles) != 0 {
 		t.Errorf("at one basis: %+v, want yes with no_role and no roles", stands)
 	}
 }
@@ -359,9 +356,9 @@ func TestHoldRoleKeepsTheOtherRolesOfTheIssue(t *testing.T) {
 }
 
 // On a project whose proven-sessions setting is on, a result takes a session's role only from a
-// credential that proves that session, as the other reads of a held role take it
-// (refuseNewChildP0WithoutScope, judgeSpecWriter). The shared token, which proves no session, names
-// the tester's session: the record and its dry run take no role, and the answer says why. The
+// credential that proves that session, as the P0 check of a new child takes an architect's
+// (refuseNewChildP0WithoutScope). The shared token, which proves no session, names the tester's
+// session: the record and its dry run take no role, and the answer says why. The
 // tester's own broker token records as tester. Control: before the setting is on, the same
 // shared-token call records as tester, which is the gap the airlock closes.
 func TestAProvenSessionsProjectTakesARoleOnlyFromACredentialThatProvesTheSession(t *testing.T) {

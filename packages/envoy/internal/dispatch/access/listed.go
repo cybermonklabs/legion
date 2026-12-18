@@ -5,6 +5,7 @@ import (
 	"fmt"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // PersonDirectlyListedSQL is true when some project names the person personParam binds directly:
@@ -18,7 +19,7 @@ func PersonDirectlyListedSQL(personParam string) string {
 
 // Listed reports whether some project names email directly, compared in its stored form: trimmed
 // and lowercase. Its error, as MemberKind's, never names the email.
-func Listed(ctx context.Context, q Querier, email string) (bool, error) {
+func Listed(ctx context.Context, q store.Queryer, email string) (bool, error) {
 	var listed bool
 	login := model.CanonicalLogin(email)
 	if err := q.QueryRow(ctx, `select `+PersonDirectlyListedSQL("$1"), login).Scan(&listed); err != nil {

@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -26,7 +27,7 @@ func appendOutOfOrder(t *testing.T, database *store.Store, broker *events.Broker
 	if err != nil {
 		t.Fatalf("begin the lower id's transaction: %v", err)
 	}
-	t.Cleanup(func() { _ = open.Rollback(context.Background()) })
+	testcleanup.Add(t, func() { _ = open.Rollback(context.Background()) })
 	lowEvent, err := broker.Append(ctx, open, model.Event{
 		IssueKey: new(first),
 		Type:     "test.concurrent",
@@ -105,7 +106,9 @@ func holdClusterTransactionID(t *testing.T) (release func()) {
 // before anything else of its test is undone. A row whose wait hangs without failing holds it until
 // that wait gives up, at the test binary's deadline less testwait's margin: no failure is known
 // before then, and no release fits that ends the hold sooner without a clock of its own. release
-// returns once end has run.
+// returns once end has run. t's cleanup also waits for the watch to return, so no read of t.Failed
+// comes after the test's cleanups: testing marks t done after them without a lock, and the race
+// detector reports a read beside that write as a race in every test running at that moment.
 func endHold(t *testing.T, end func()) (release func()) {
 	var once sync.Once
 	released := make(chan struct{})
@@ -115,7 +118,9 @@ func endHold(t *testing.T, end func()) (release func()) {
 			end()
 		})
 	}
+	watched := make(chan struct{})
 	go func() {
+		defer close(watched)
 		poll := time.NewTicker(testwait.Poll)
 		defer poll.Stop()
 		for {
@@ -133,7 +138,10 @@ func endHold(t *testing.T, end func()) (release func()) {
 			}
 		}
 	}()
-	t.Cleanup(release)
+	testcleanup.Add(t, func() {
+		release()
+		<-watched
+	})
 	return release
 }
 
@@ -170,7 +178,7 @@ func holdTransactionIDWithoutAnEvent(t *testing.T, database *store.Store) {
 	if err != nil {
 		t.Fatalf("begin the transaction that writes no event: %v", err)
 	}
-	t.Cleanup(func() { _ = tx.Rollback(context.Background()) })
+	testcleanup.Add(t, func() { _ = tx.Rollback(context.Background()) })
 	for _, statement := range []string{
 		`select pg_current_xact_id()`,
 		`create temporary table no_event (id int) on commit drop`,

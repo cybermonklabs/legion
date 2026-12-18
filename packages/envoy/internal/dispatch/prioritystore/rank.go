@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/rank"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // The order a priority holds is a fractional key, written as the issue board's rank is
@@ -21,13 +22,14 @@ import (
 // as bytes, which is the order rank.Between builds a key in. The `collate "C"` is there because
 // the key is read out of `attributes`, a jsonb column, and text taken out of jsonb carries no
 // collation of its own, so a comparison or an `order by` on it falls to the database's default
-// collation — ICU en-US on this deployment's server and on its test databases, where `a` sorts
-// before `Z`. Left to that collation, lastRank answers `Z` once the seventh key (`a`, the one
-// rank.Between writes after `Z`) is written, so the eighth create and every create after it
-// takes `a` again and the listing's order is not the key's. The issue board's own key needs no
-// clause of this kind only because its column is declared with one (`issues.rank`,
-// store/migrations/0049_issue_rank_c_collation.up.sql). Take the clause out and the duplicate
-// keys come back: TestEveryPriorityAppendedTakesADistinctKeyAndTheListingFollowsIt reads them.
+// collation — glibc's en_US (en_US.UTF8) on this deployment's server and on CI's and the pod's
+// test servers, where `a` sorts before `Z`. Left to that collation, lastRank answers `Z` once the
+// seventh key (`a`, the one rank.Between writes after `Z`) is written, so the eighth create and
+// every create after it takes `a` again and the listing's order is not the key's. The issue
+// board's own key needs no clause of this kind only because its column is declared with one
+// (`issues.rank`, store/migrations/0049_issue_rank_c_collation.up.sql). Take the clause out and the
+// duplicate keys come back: TestEveryPriorityAppendedTakesADistinctKeyAndTheListingFollowsIt reads
+// them.
 const rankKey = `attributes->>'` + AttributeRank + `' collate "C"`
 
 // RankAt answers the order key one priority takes between two of its neighbours, and takes the
@@ -86,13 +88,13 @@ func Move(ctx context.Context, tx pgx.Tx, id, before, after string, actor model.
 	if err != nil {
 		return "", err
 	}
-	if err := SetAttributes(ctx, tx, id, map[string]string{AttributeRank: key}, actor, at); err != nil {
+	if err := SetAttributes(ctx, tx, id, AttributesPatch{Rank: &key}, actor, at); err != nil {
 		return "", err
 	}
 	return key, nil
 }
 
-// lockRankAllocation serialises the whole order, as lockProjectRankAllocation serialises one
+// lockRankAllocation serialises the whole order, as boardrank.Lock serialises one
 // project's board. There is one lock and not one per project, because a priority is in no
 // project: every move reads the same neighbourhood.
 func lockRankAllocation(ctx context.Context, tx pgx.Tx) error {
@@ -104,7 +106,7 @@ func lockRankAllocation(ctx context.Context, tx pgx.Tx) error {
 
 // nextRank is the key of the first priority after previous, bounded above by next where the
 // caller named one: the upper bound of the gap the move lands in.
-func nextRank(ctx context.Context, q Queryer, id, previous, next string) (string, error) {
+func nextRank(ctx context.Context, q store.Queryer, id, previous, next string) (string, error) {
 	var key string
 	err := q.QueryRow(ctx, `
 		select `+rankKey+` from priority_nodes
@@ -125,7 +127,7 @@ func nextRank(ctx context.Context, q Queryer, id, previous, next string) (string
 
 // previousRank is the key of the last priority before next: the lower bound of the gap, empty
 // where next is the first priority of the order.
-func previousRank(ctx context.Context, q Queryer, id, next string) (string, error) {
+func previousRank(ctx context.Context, q store.Queryer, id, next string) (string, error) {
 	var key string
 	err := q.QueryRow(ctx, `
 		select `+rankKey+` from priority_nodes
@@ -145,7 +147,7 @@ func previousRank(ctx context.Context, q Queryer, id, next string) (string, erro
 
 // lastRank is the key of the last priority of the order, empty where the store holds no other:
 // the lower bound of a move that names no neighbour, which lands at the end.
-func lastRank(ctx context.Context, q Queryer, id string) (string, error) {
+func lastRank(ctx context.Context, q store.Queryer, id string) (string, error) {
 	var key string
 	err := q.QueryRow(ctx, `
 		select `+rankKey+` from priority_nodes
@@ -172,7 +174,7 @@ func lastRank(ctx context.Context, q Queryer, id string) (string, error) {
 // readers above keep reading every row, gone ones included: a deleted priority's key still sits
 // in the order's byte range, and a gap that ignored it would hand out a key equal to one already
 // written.
-func rankBoundary(ctx context.Context, q Queryer, id, neighbor string) (string, error) {
+func rankBoundary(ctx context.Context, q store.Queryer, id, neighbor string) (string, error) {
 	if neighbor == id {
 		return "", fmt.Errorf("%w: %s must name another priority", ErrRankNeighbor, neighbor)
 	}

@@ -35,9 +35,9 @@ const (
 // task: the record over a database of its own with the issue's plan, the workflow engine that
 // composes the task under the directory the runtime gives the record's repository
 // (engineWorkspaceDir), the outbox runner that runs the start it writes, and a claim supervisor
-// whose Deps.WorkingCopy is the daemon's own answer (workflowRuntime.workingCopy), as daemon.go
-// wires it, and whose every launch is built from the issue's record as it stands at that launch,
-// as the daemon's own spec builder builds one (recordSpecs).
+// whose Deps.WorkingCopy is the daemon's own answer (workflowRuntime.workingCopy), as
+// daemon_supervision.go wires it, and whose every launch is built from the issue's record as it
+// stands at that launch, as the daemon's own spec builder builds one (recordSpecs).
 type workingCopyRig struct {
 	t        *testing.T
 	ctx      context.Context
@@ -69,10 +69,13 @@ func newWorkingCopyRig(t *testing.T, runtimeName string) *workingCopyRig {
 			{Issue: issue.Key, Generation: 1, Task: "a", Position: 1, Role: "implementer", Type: "implementation"},
 			{Issue: issue.Key, Generation: 1, Task: "a", Position: 2, Role: "reviewer", Type: "review"},
 		}
-		if err := records.PutIssue(ctx, tx, issue); err != nil {
+		// The plan first, then the issue standing in implementing on it (seedIssueAt), its task
+		// running at its implementer's step.
+		if err := records.PutPlan(ctx, tx, version, []record.PlanTask{task}, steps); err != nil {
 			return err
 		}
-		return records.PutPlan(ctx, tx, version, []record.PlanTask{task}, steps)
+		_, err := seedIssueAt(ctx, tx, records, issue, phase.Implementing)
+		return err
 	}); err != nil {
 		t.Fatalf("seed %s with its plan: %v", issue.Key, err)
 	}
@@ -90,9 +93,9 @@ func newWorkingCopyRig(t *testing.T, runtimeName string) *workingCopyRig {
 		token: token, runtime: runtimeName, stateDir: stateDir,
 		runner: &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup,
 			tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(),
-			provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
+			acts: outboxActs{provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
 				return workspace.Workspace{Dir: t.TempDir(), Bookmark: claim.IssueBranch(workingCopyIssue)}, nil
-			},
+			}},
 		},
 	}
 }
