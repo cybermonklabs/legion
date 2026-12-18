@@ -1,7 +1,5 @@
 package api
 
-//ci:reads .dispatch/architecture/*.md TestTheHeadsNotesImportWithTheirKinds imports every note in the checkout
-
 import (
 	"errors"
 	"fmt"
@@ -87,7 +85,7 @@ func headArchitectureNotes(t *testing.T) (map[string]string, map[string]map[stri
 	t.Helper()
 	paths, err := filepath.Glob(filepath.Join(repositoryRoot(t), ".dispatch", "architecture", "*.md"))
 	if err != nil || len(paths) == 0 {
-		t.Fatalf("list the checkout's notes: %d found, %v", len(paths), err)
+		t.Fatalf("list the checkout's notes (under Bazel, the target's //:dispatch_architecture data): %d found, %v", len(paths), err)
 	}
 	files := map[string]string{}
 	edges := map[string]map[string]string{}

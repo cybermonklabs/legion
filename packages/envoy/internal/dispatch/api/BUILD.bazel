@@ -945,6 +945,12 @@ REPOSITORY_WALKS = [
 # api_test skips it, and a group part whose group holds it leaves it out of its -test.run.
 DISPATCH_CLI = ["TestAReadingIsAChildNodeOfTheDecisionItReads"]
 
+# The test that imports every architecture note of the checkout (headArchitectureNotes reads
+# .dispatch/architecture/*.md under repositoryRoot, the runfiles' root under Bazel). It runs in
+# api_architecture_notes_test alone, whose data is //:dispatch_architecture: api_test skips it, so
+# an edit to a note reaches that part and no other part of api_test.
+ARCHITECTURE_NOTES = ["TestTheHeadsNotesImportWithTheirKinds"]
+
 # The access-plan check (search_project_access_plan_test.go), which compares the shared buffers
 # each search statement reads with and without its access tests. While another database on the
 # same server created, indexed and dropped a temporary table in a loop, as the other tests of a
@@ -2024,7 +2030,7 @@ go_test(
     # command's test and the access-plan check, each a part of its own below.
     args = [
         "-test.skip",
-        anchored(GROUPS[0] + GROUPS[1] + REPOSITORY_WALKS + MODULE_SOURCE_GUARDS + NO_DATABASE + DISPATCH_CLI + ACCESS_PLAN),
+        anchored(GROUPS[0] + GROUPS[1] + REPOSITORY_WALKS + MODULE_SOURCE_GUARDS + NO_DATABASE + DISPATCH_CLI + ACCESS_PLAN + ARCHITECTURE_NOTES),
     ],  # keep
     # After its tests pass, the database-skip count over this run's log.
     check = "//packages/envoy/scripts:database_skips_check",  # keep
@@ -2386,6 +2392,27 @@ go_test_part(
         "bun_checkout",
         "source_tree",
     ],
+)
+
+# The architecture notes' test (ARCHITECTURE_NOTES) in the race build, on api_test's Postgres. Its
+# data is the notes alone, so an edit to a note reaches this part and no other part of api_test;
+# api_test's env names the cipher-refgen that api_test's data holds, so this part gives an env of
+# its own. It gives api_test's tags without slow (_API_PART_TAGS): its one test reads the notes
+# and imports them into one database.
+# keep
+go_test_part(
+    name = "api_architecture_notes_test",
+    of = "api_test",
+    args = [
+        "-test.run",
+        anchored(ARCHITECTURE_NOTES),
+    ],
+    check = "//packages/envoy/scripts:database_skips_check",  # keep
+    data = ["//:dispatch_architecture"],
+    deadline = 900,
+    env = {},
+    race = "on",
+    tags = _API_PART_TAGS,
 )
 
 # The tests that open no database, run no command and read no checkout (NO_DATABASE,
