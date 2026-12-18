@@ -385,24 +385,32 @@ func TestAComputerCallHasTheFieldsOfOpenAIsSchema(t *testing.T) {
 }
 
 // TestTheCacheKeysOnThePrefixTheProviderReads holds the stand-in's prompt cache to the prefix each
-// provider caches. Anthropic hashes the tools, then the system prompt, then the messages, and a
-// change to the tools invalidates the whole cache
+// provider caches. Anthropic hashes the tools, then the system prompt, then the messages, a change
+// to the tools invalidates the whole cache, and it writes and reads the cache only at a breakpoint,
+// so a breakpoint on a block that changes reads nothing
 // (https://platform.claude.com/docs/en/build-with-claude/prompt-caching); OpenAI caches the tools
 // and the structured-output format with the messages, so each must be the same for a hit
 // (https://platform.openai.com/docs/guides/prompt-caching). On each API the same request again
 // reads cached tokens, and one that changes only its tools reads none; on the two OpenAI APIs, one
-// that changes only its output format reads none.
+// that changes only its output format reads none; on Anthropic, one whose marked system block
+// changes reads none.
 func TestTheCacheKeysOnThePrefixTheProviderReads(t *testing.T) {
 	const system = "You read the repository's notes with the read_note tool."
 	user := map[string]any{"role": "user", "content": "Read the note NOTES.md."}
-	request := func(api modelfake.API, tool, format string) []byte {
+	request := func(api modelfake.API, tool, format, now string) []byte {
 		var r map[string]any
 		switch api {
 		case modelfake.Anthropic:
+			// Written by hand so the block's cache_control follows its text, as Anthropic's SDKs
+			// write it: the mark then covers the text.
+			block, err := json.Marshal(system + " It is now " + now + ".")
+			if err != nil {
+				t.Fatal(err)
+			}
 			r = map[string]any{
 				"model": "claude-sonnet-5-5", "max_tokens": 64, "stream": true,
 				"tools":    []any{map[string]any{"name": tool, "description": "Read one note.", "input_schema": map[string]any{"type": "object"}}},
-				"system":   []any{map[string]any{"type": "text", "text": system, "cache_control": map[string]any{"type": "ephemeral"}}},
+				"system":   json.RawMessage(`[{"type":"text","text":` + string(block) + `,"cache_control":{"type":"ephemeral"}}]`),
 				"messages": []any{user},
 			}
 		case modelfake.Responses:
@@ -429,21 +437,25 @@ func TestTheCacheKeysOnThePrefixTheProviderReads(t *testing.T) {
 	for _, api := range []modelfake.API{modelfake.Anthropic, modelfake.Responses, modelfake.Chat} {
 		t.Run(string(api), func(t *testing.T) {
 			for _, leg := range []struct {
-				name, tool, format string
-				reads              bool
+				name, tool, format, now string
+				reads                   bool
 			}{
-				{"the same request", "read_note", "text", true},
-				{"another tool", "read_file", "text", false},
-				{"another output format", "read_note", "json_object", false},
+				{"the same request", "read_note", "text", "09:00", true},
+				{"another tool", "read_file", "text", "09:00", false},
+				{"another output format", "read_note", "json_object", "09:00", false},
+				{"a mark on a block that changes", "read_note", "text", "09:01", false},
 			} {
-				if api == modelfake.Anthropic && leg.format != "text" {
+				switch {
+				case api == modelfake.Anthropic && leg.format != "text":
 					continue // the request's format is no part of Anthropic's prefix here
+				case api != modelfake.Anthropic && leg.now != "09:00":
+					continue // the OpenAI APIs set no mark
 				}
 				t.Run(leg.name, func(t *testing.T) {
 					fake := modelfake.Start(t, modelfake.Options{Keys: map[modelfake.API]string{api: contractKey}})
 					fake.Script(modelfake.Rule{API: api, Turn: modelfake.Turn{Text: "plum"}})
-					first := cachedTokens(t, api, send(t, fake, api, contractKey, apiPath(api), request(api, "read_note", "text")))
-					second := cachedTokens(t, api, send(t, fake, api, contractKey, apiPath(api), request(api, leg.tool, leg.format)))
+					first := cachedTokens(t, api, send(t, fake, api, contractKey, apiPath(api), request(api, "read_note", "text", "09:00")))
+					second := cachedTokens(t, api, send(t, fake, api, contractKey, apiPath(api), request(api, leg.tool, leg.format, leg.now)))
 					if first != 0 || (second > 0) != leg.reads {
 						t.Errorf("the first request read %d cached tokens and the second %d; want none, then some: %v", first, second, leg.reads)
 					}
