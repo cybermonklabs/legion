@@ -23,17 +23,20 @@
 // build's registration or the return of its lapsed row, takes the owner lock gate (migration
 // 20261115200014). It records too whether the process takes the Legion daemons' observations from
 // their state events (LegionStateIntake, migration 20261118212431), which the Legion intake reads
-// before it takes a project's starting point (EarlierLegionIntake). Three registration tables hold
+// before it takes a project's starting point (EarlierLegionIntake). Four registration tables hold
 // facts whose migrations take no lock on server_processes: server_process_keyword_spec_vectors
 // records whether the process reads an issue version that stores its spec's vector once whole
 // (KeywordSpecVectors, migration 20261202072449), which the keyword pass reads before it narrows
 // one (EarlierKeywordSpecVectors) or restores one whole (NarrowingKeywordVersions);
 // server_process_excerpts_owed_by_document records whether it reads the excerpts a document owes
 // from the document's owed row (Process.ExcerptsOwedByDocument, migration 20261205112557), which a
-// version write that owes its document reads (ExcerptsOwedByRow); and
-// server_process_version_forms records the highest version form the process reads (VersionForms,
-// migration 20261203203222). admit writes each in the statement that writes the process's
-// server_processes row, and deregister and prune delete each in the statement that deletes it.
+// version write that owes its document reads (ExcerptsOwedByRow); server_process_rank_lock_order
+// records whether it takes the owner locks of an issue write before it tries the board rank keys
+// (RankLockOrder, migration 20261217112819), which a board move between equal neighbours reads
+// before it takes any lock (EarlierRankLockOrder); and server_process_version_forms records the
+// highest version form the process reads (VersionForms, migration 20261203203222). admit writes
+// each in the statement that writes the process's server_processes row, and deregister and prune
+// delete each in the statement that deletes it.
 package processes
 
 import (
@@ -261,6 +264,34 @@ func earlierInFleet(ctx context.Context, db store.Queryer, query, what string) (
 	var earlier bool
 	if err := db.QueryRow(ctx, query, store.OwnerLockLegacyWindow.Seconds()).Scan(&earlier); err != nil {
 		return false, fmt.Errorf("%s: %w", what, err)
+	}
+	return earlier, nil
+}
+
+// RankLockOrder is the rank lock order this build registers in server_process_rank_lock_order
+// (migration 20261217112819; admit): 1, a move between equal neighbours takes the owner locks
+// first and then only tries the board rank keys. A process with no registration row, or a row at
+// 0, is of an earlier build, which takes its project's rank lock before the owner locks.
+const RankLockOrder = 1
+
+// selectEarlierRankLockOrder finds a server_processes row whose heartbeat is within $1 seconds of
+// the database's now() and whose rank registration is missing or holds 0.
+const selectEarlierRankLockOrder = `
+	select exists (
+		select from server_processes
+		where heartbeat_at > now() - make_interval(secs => $1)
+			and coalesce((select r.rank_lock_order from server_process_rank_lock_order r where r.instance = server_processes.instance), 0) = 0)`
+
+// EarlierRankLockOrder reports whether a live process of a build before RankLockOrder serves: a
+// server_processes row with no rank registration, or one at 0, whose heartbeat is within
+// LiveWindow of the database's now(), as Live counts a process. A row whose heartbeat has lapsed
+// does not count, so the refusal it drives (boardrank.ProbeOlderRelease) ends with the roll rather
+// than with the prune. It is a rollout refusal and no lock-safety rule: an earlier process can
+// register after the read, or serve on with a lapsed heartbeat.
+func EarlierRankLockOrder(ctx context.Context, db store.Queryer) (bool, error) {
+	var earlier bool
+	if err := db.QueryRow(ctx, selectEarlierRankLockOrder, LiveWindow.Seconds()).Scan(&earlier); err != nil {
+		return false, fmt.Errorf("read whether a live Dispatch process records no rank lock order: %w", err)
 	}
 	return earlier, nil
 }
@@ -530,12 +561,13 @@ func tryRegister(ctx context.Context, pool *pgxpool.Pool, id string, instance In
 // build must never do. It names this build's Legion state intake, LegionStateIntake, as well: the
 // column's default, 0, is an earlier build's, which legion's startBlocked reads
 // (EarlierLegionIntake). In the same statement, fed by the registry row, it writes the process's
-// feature rows in server_process_keyword_spec_vectors, server_process_excerpts_owed_by_document
-// and, for a print-enabled Instance, server_process_mergeable_barriers, and its row in
-// server_process_version_forms with this build's VersionForms, over the row that is there already,
-// so a process admitted again after its heartbeat lapsed registers this build's. A process with no
-// keyword row reads as 0; one with no excerpt row reads refs alone; one with no barrier row
-// requires no mergeability cutoff; one with no version forms row reads as an earlier build.
+// feature rows in server_process_rank_lock_order, server_process_keyword_spec_vectors,
+// server_process_excerpts_owed_by_document and, for a print-enabled Instance,
+// server_process_mergeable_barriers, and its row in server_process_version_forms with this build's
+// VersionForms, over the row that is there already, so a process admitted again after its
+// heartbeat lapsed registers this build's. A process with no rank row records no rank lock order;
+// one with no keyword row reads as 0; one with no excerpt row reads refs alone; one with no barrier
+// row requires no mergeability cutoff; one with no version forms row reads as an earlier build.
 // Feature tables avoid locking the registry that every page reads.
 func admit(ctx context.Context, tx pgx.Tx, id string, instance Instance) (refusal error, err error) {
 	live, err := Live(ctx, tx)
@@ -563,6 +595,10 @@ func admit(ctx context.Context, tx pgx.Tx, id string, instance Instance) (refusa
 			values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
 			on conflict (instance) do update set heartbeat_at = now()
 			returning instance
+		), ranks as (
+			insert into server_process_rank_lock_order (instance, rank_lock_order)
+			select instance, $14::integer from registered
+			on conflict (instance) do nothing
 		), keywords as (
 			insert into server_process_keyword_spec_vectors (instance, keyword_spec_vectors)
 			select instance, $11::integer from registered
@@ -581,7 +617,7 @@ func admit(ctx context.Context, tx pgx.Tx, id string, instance Instance) (refusa
 		on conflict (instance) do update set read_since = excluded.read_since`,
 		id, instance.Commit, instance.DashboardBuild, instance.SigningKeys,
 		instance.SchemaVersion, instance.SchemaCreatable, instance.EmbedderIdentity, instance.FileStore,
-		store.OwnerLockProtocol, LegionStateIntake, KeywordSpecVectors, VersionForms, mergeableReadSince); err != nil {
+		store.OwnerLockProtocol, LegionStateIntake, KeywordSpecVectors, VersionForms, mergeableReadSince, RankLockOrder); err != nil {
 		return nil, err
 	}
 	return nil, nil
@@ -797,6 +833,8 @@ const deregisterStatement = `
 	with removed as (
 		delete from server_processes where instance = $1
 		returning instance
+	), ranks as (
+		delete from server_process_rank_lock_order r using removed where r.instance = removed.instance
 	), keywords as (
 		delete from server_process_keyword_spec_vectors k using removed where k.instance = removed.instance
 	), forms as (
@@ -831,6 +869,8 @@ const pruneStatement = `
 	with pruned as (
 		delete from server_processes where heartbeat_at < now() - make_interval(secs => $1)
 		returning instance
+	), ranks as (
+		delete from server_process_rank_lock_order r using pruned where r.instance = pruned.instance
 	), keywords as (
 		delete from server_process_keyword_spec_vectors k using pruned where k.instance = pruned.instance
 	), forms as (
