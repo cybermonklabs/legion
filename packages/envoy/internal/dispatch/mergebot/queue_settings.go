@@ -13,11 +13,7 @@ func (q QueueSettings) read() bool {
 	return q.Build > 0 && q.Merge > 0
 }
 
-// room is how many pull requests a group of maximum size n holds under q: the smallest of n and
-// both settings, and none while either setting is unread.
-func (q QueueSettings) room(n int) int {
-	if !q.read() {
-		return 0
-	}
-	return min(n, q.Build, q.Merge)
+// smaller is the most pull requests any group holds under q: the smaller of the two settings.
+func (q QueueSettings) smaller() int {
+	return min(q.Build, q.Merge)
 }
