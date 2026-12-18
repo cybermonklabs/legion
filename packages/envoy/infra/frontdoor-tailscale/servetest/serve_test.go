@@ -378,9 +378,10 @@ func TestServeProxyKeepsEachRepresentation(t *testing.T) {
 				if c.notModified {
 					wantStatus, wantCoding, wantBody = http.StatusNotModified, "", nil
 				}
-				if want.status != wantStatus || want.etag != rep.own.etag || want.coding != wantCoding || !bytes.Equal(want.body, wantBody) {
-					t.Fatalf("read directly, the backend answers %d with ETag %s, Content-Encoding %q and %d bytes, want %d with %s, %q and %d bytes",
-						want.status, want.etag, want.coding, len(want.body), wantStatus, rep.own.etag, wantCoding, len(wantBody))
+				if want.status != wantStatus || want.etag != rep.own.etag || want.coding != wantCoding || !bytes.Equal(want.body, wantBody) ||
+					want.cacheControl != cacheControl || want.link != serviceDesc {
+					t.Fatalf("read directly, the backend answers %d with ETag %s, Content-Encoding %q, Cache-Control %q, Link %q and %d bytes, want %d with %s, %q, %q, %q and %d bytes",
+						want.status, want.etag, want.coding, want.cacheControl, want.link, len(want.body), wantStatus, rep.own.etag, wantCoding, cacheControl, serviceDesc, len(wantBody))
 				}
 				got := readProxied(t, rep.acceptEncoding, c.ifNoneMatch)
 				if model != nil {

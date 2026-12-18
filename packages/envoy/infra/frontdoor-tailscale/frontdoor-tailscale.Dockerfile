@@ -35,6 +35,9 @@ FROM ghcr.io/cybermonklabs/legion/ci@sha256:f59abe656b692d901e184be3445e08478660
 ARG TAILSCALE_GO_SHA256=366968d5a7a240585533149572b8becc9bac8d9e6ff2712a4865a21c16b9f814
 ENV PATH=/opt/tailscale-go/bin:$PATH GOTOOLCHAIN=local CGO_ENABLED=0
 
+# The build stage's apk packages carry no version pin: Alpine's archive serves only a branch's
+# current version, so a pinned one stops resolving at its next update. The base digest is the pin,
+# and neither package reaches the final image.
 # hadolint ignore=DL3018
 RUN apk add --no-cache curl patch
 
