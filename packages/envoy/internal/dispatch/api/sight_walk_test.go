@@ -328,6 +328,8 @@ var sightBlindExempt = map[string]string{
 		"403 PROJECT_REPOSITORY_READER_REQUIRED before anything is read",
 	"GET /api/v2/ci-verification": "its statement binds the viewer to the issue, but it answers 404 for HIDDEN's issue and EMPTY's alike " +
 		"unless that issue's repository and a CI record of the head match, which no seed writes",
+	"GET /api/v1/ci-verification": "its statement binds the viewer to the issue, but it answers 404 for HIDDEN's issue and EMPTY's alike " +
+		"unless that issue's repository and a CI record of the head match, which no seed writes",
 }
 
 // seedEmptyProject builds EMPTY, a public project with one issue and one project document, their
