@@ -150,7 +150,13 @@ func TestAHeadProcessAppliesAMainProcesssOutOfSchemaUpdateAsStored(t *testing.T)
 // folded row, and when a page sends P it refuses U, keeps the page open and removes U's client
 // from the store.
 func TestAMainProcessLoadsWhatTheHeadStoredWithAMarker(t *testing.T) {
+	t.Parallel()
 	b := newTwoBuilds(t)
+	// Reserved after the lane's template, which can wait on another test's build, so no slot is
+	// held while it waits. The row runs one process at a time and starts three in turn: the
+	// reserved slot lets each later start begin at once instead of queueing again behind the
+	// reservations of the rows beside it.
+	dispatchSlots.reserve(t, 1)
 	current := b.startCurrent(t, checkedPageSettleEnv)
 	t.Logf("the earlier build is commit %s", b.build.commit)
 	checkedPageLogBuild(t, b.currentName(), current)
