@@ -565,36 +565,43 @@ access_log() {
     '(textPayload:"msg=\"dispatch: request\"" OR jsonPayload.message="dispatch: request")' "$@"
 }
 
-# access_lines: the jq program that reads the entries of $work/log (access_log) as the access log's
-# lines, each the object of its members by name: a JSON line's own members, a number kept a number,
-# and each `key=value` field of a text line, its value text, read whole where slog quoted it (a
-# value that holds a space, a quote or an equals sign), so a field a quoted user agent seems to
-# hold is never one of the line's. An entry that is no line of `dispatch: request` is left out.
+# access_members: the jq definitions that read an access log line by its members' names.
+# `text_members` is each `key=value` field of a text line, its value text, read whole where slog
+# quoted it (a value that holds a space, a quote or an equals sign), so a field a quoted user agent
+# seems to hold is never one of the line's. `request_line` is the object of a line's members by
+# name, from the JSON object the server writes (its own members, a number kept a number) or from
+# slog's text line (`text_members`), and nothing for a line that is no line of `dispatch: request`.
+# `fields` is the members `$ARGS.positional` names, each as text, empty for a member the line
+# lacks, joined by the unit separator (0x1f).
 # shellcheck disable=SC2016 # the jq program names jq variables, not shell ones
-readonly access_lines='
+readonly access_members='
   def text_members:
     [match("(?:^| )([^ =]+)=(\"(?:[^\"\\\\]|\\\\.)*\"|[^ ]*)"; "g")
       | .captures[1].string as $value
       | {key: .captures[0].string, value: (if $value | startswith("\"") then ($value | try fromjson catch $value) else $value end)}]
     | from_entries;
-  .[]?
-  | if (.jsonPayload | type) == "object" then .jsonPayload | select(.message == "dispatch: request")
-    elif (.textPayload | type) == "string" then .textPayload | text_members | select(.msg == "dispatch: request")
-    else empty end'
+  def request_line:
+    if type == "object" then select(.message == "dispatch: request")
+    elif type == "string" then text_members | select(.msg == "dispatch: request")
+    else empty end;
+  def fields: [$ARGS.positional[] as $name | .[$name] // "" | tostring] | join("\u001f");
+'
 
-# access_fields MEMBER...: for each access log line of $work/log (access_lines), its MEMBERs in that
-# order, each as text, empty for a member the line lacks, separated by the unit separator (0x1f)
-# and one line each, into $work/fields. A log jq cannot read ends the look, which cannot measure.
-# shellcheck disable=SC2016 # the jq program names jq variables, not shell ones
+# access_fields MEMBER...: for each access log line of $work/log (access_log), the line an entry
+# holds as its jsonPayload or its textPayload, its MEMBERs in that order (`access_members`'
+# `fields`), one line each, into $work/fields. A log jq cannot read ends the look, which cannot
+# measure.
 access_fields() {
-  jq -r "$access_lines"' | [$ARGS.positional[] as $name | .[$name] // "" | tostring] | join("\u001f")' \
+  jq -r "$access_members"'
+    .[]? | (if (.jsonPayload | type) == "object" then .jsonPayload else .textPayload end)
+    | request_line | fields' \
     "$work/log" --args "$@" >"$work/fields" 2>"$work/jq" ||
     cannot_measure "the log read holds no entries jq reads: $(head -c 300 "$work/jq" | tr '\n' ' ')"
 }
 
 # request_numbers WHOSE STATUS ELAPSED_MS: sets `status` and `elapsed` to STATUS and ELAPSED_MS, the
-# `status` and `elapsed_ms` access_fields read of a request's line, as numbers. A line that lacks
-# either ends the look, which cannot measure, on `WHOSE holds no status` or `WHOSE holds no
+# `status` and `elapsed_ms` members of a request's line (`access_members`), as numbers. A line that
+# lacks either ends the run, which cannot measure, on `WHOSE holds no status` or `WHOSE holds no
 # elapsed_ms`.
 # shellcheck disable=SC2034 # $status and $elapsed are this function's answer, read by its caller
 request_numbers() {
@@ -602,18 +609,6 @@ request_numbers() {
   status=$((10#$2))
   [[ "$3" =~ ^[0-9]+$ ]] || cannot_measure "$1 holds no elapsed_ms"
   elapsed=$((10#$3))
-}
-
-# request_fields LINE WHOSE: sets `status` and `elapsed`, the status and the elapsed_ms LINE holds,
-# an access log line of a request with a space before and after it. A line that lacks either ends
-# the run, which cannot measure, on `WHOSE holds no status:LINE` or `WHOSE holds no
-# elapsed_ms:LINE`.
-# shellcheck disable=SC2034 # $status and $elapsed are this function's answer, read by its caller
-request_fields() {
-  [[ "$1" =~ \ status=([0-9]+)\  ]] || cannot_measure "$2 holds no status:$1"
-  status=$((10#${BASH_REMATCH[1]}))
-  [[ "$1" =~ \ elapsed_ms=([0-9]+)\  ]] || cannot_measure "$2 holds no elapsed_ms:$1"
-  elapsed=$((10#${BASH_REMATCH[1]}))
 }
 
 # announcement: the server's newest announcement of a build in production's container logs over
@@ -1089,6 +1084,30 @@ paged_line() {
     printf 'paged: %d of %d loads sent no first-page read with a limit of at most %d that answered 200\n' \
       "$1" "$2" "$most_rows"
   fi
+}
+
+# lab_reads LOG: the access log lines of the issue list reads the lab check sent, those of GET
+# /api/v1/issues whose user agent starts with `<agent_prefix>/`, from LOG, the lab server's own
+# stderr, into `$work/reads` as `<agent> <status> <elapsed_ms>`, one a line, in the order the
+# server wrote them, which `load_reads` reads. The server writes each such line as one JSON object
+# (logging.NewCloudHandler) among its other lines, which stay slog text, and a build before it,
+# which a rollback runs, writes it as a text line: each is read by its members' names
+# (`access_members`). A line of such a read that holds no status or elapsed_ms cannot be measured
+# (exit 2). It is kept here, as held_whole_read_line is, so the driver's step runs in a bounded
+# subprocess without its database or server.
+# shellcheck disable=SC2154 # agent_prefix is set by the check that sources this file
+lab_reads() {
+  local at method route agent status elapsed
+  jq -rR "$access_members"'(fromjson? // .) | request_line | fields' "$1" \
+    --args time method route user_agent status elapsed_ms >"$work/fields" 2>"$work/jq" ||
+    cannot_measure "jq read no lines of $1: $(head -c 300 "$work/jq" | tr '\n' ' ')"
+  : >"$work/reads"
+  while IFS=$'\x1f' read -r at method route agent status elapsed; do
+    [[ "$method" == GET && "$route" == /api/v1/issues && "$agent" == "$agent_prefix/"* ]] ||
+      continue
+    request_numbers "the access log line at ${at:-unknown}" "$status" "$elapsed"
+    printf '%s %s %s\n' "$agent" "$status" "$elapsed" >>"$work/reads"
+  done <"$work/fields"
 }
 
 # load_reads LOAD: the reads load LOAD of the browser run sent (`$work/load.json`'s `sent`, in the
