@@ -151,7 +151,10 @@ func TestDispatchAppliesTheEventStoreAtBoot(t *testing.T) {
 	read := time.Since(appeared).Round(time.Second)
 	store.Settle(t)
 	jobs.Check(t, store)
-	if later := storeCount(t, store, "SELECT uptime()"); later <= uptime {
+	// uptime() counts whole seconds, so a read within the second it was taken answers the same
+	// count; a server that restarted answers fewer.
+	later := storeCount(t, store, "SELECT uptime()")
+	if later < uptime {
 		t.Errorf("step 3: ClickHouse's uptime went from %d s to %d s: the server restarted", uptime, later)
 	}
 	select {
@@ -159,7 +162,7 @@ func TestDispatchAppliesTheEventStoreAtBoot(t *testing.T) {
 		t.Fatalf("step 3: Dispatch exited (%s) while the CI stream appeared:\n%s", first.Cmd.ProcessState, first.Output)
 	default:
 	}
-	t.Logf("step 3: a CI publish before the stream existed got no stream response; the reader read the CI case %s after the stream appeared, ClickHouse's uptime grew past %d s and Dispatch kept pid %d", read, uptime, pid)
+	t.Logf("step 3: a CI publish before the stream existed got no stream response; the reader read the CI case %s after the stream appeared, ClickHouse's uptime went from %d s to %d s and Dispatch kept pid %d", read, uptime, later, pid)
 
 	// Step 4.
 	recorded := store.Query(t, telemetrytest.Admin, "SELECT version, checksum, applied_at FROM events.legion_schema_versions FINAL ORDER BY version")

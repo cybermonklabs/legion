@@ -468,7 +468,10 @@ func (l *listenerSender) requireGitHubRedelivery(t *testing.T) {
 // requireIdempotencyControl is the control of the daemon's route: the daemon's state message,
 // sent with an idempotency_key in place of its dedupe key, is stored once, and its second send is
 // answered duplicate, with the first send's envelope, and stores nothing; the case's rows do not
-// change, since both are the case's events again.
+// change, since both are the case's events again. The key has the shape the shared transport mints
+// (32 hex digits, id.New), the one under which the route's publish.<key> names the message
+// (contracts.MintedDedupeKeyPattern); a key of another shape gets the envelope's event_id as its
+// message id, and is stored at each send.
 func (l *listenerSender) requireIdempotencyControl(t *testing.T, store *telemetrytest.Store) {
 	t.Helper()
 	loaded, err := telemetrytest.LoadCase(filepath.Join(eventStoreCases, "daemon-state"))
@@ -476,7 +479,7 @@ func (l *listenerSender) requireIdempotencyControl(t *testing.T, store *telemetr
 		t.Fatal(err)
 	}
 	publish := loaded.Publishes[0]
-	body := publishRequest(t, publish, "event-store-control-"+id.New())
+	body := publishRequest(t, publish, id.New())
 	subjects := []string{publish.Topic}
 	var answered []listenerwire.PublishResponse
 	var stored []uint64
