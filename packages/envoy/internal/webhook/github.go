@@ -61,6 +61,11 @@ type CIRecorder interface {
 // each text an envelope copies from it is capped (contracts' maxEnvelopeTextRunes).
 const githubMaxBody = 25 << 20
 
+// githubPublishAction names a GitHub delivery's publish in its failure line (failureLine): the
+// listener's `publish-failure` and `webhook-refused` alarms take `github publish` as the source and
+// verb of the lines they count, the CI lane's publish included.
+const githubPublishAction = "github publish"
+
 // githubRoomWait is the most a GitHub delivery waits, in all, for room in the listener's body
 // budget (BodyBudget) before it is answered 503: half the 10 s GitHub waits for an answer, so a
 // delivery that gets room late still has the other half to be read and answered. A delivery that
@@ -107,8 +112,9 @@ var (
 // does not cover them, and one signed suite can reach the listener through several Apps' webhooks
 // or a repository's, so the webhook that delivered it cannot say whose suite it is. Each handler
 // remembers the failed deliveries it has logged (failedDeliveries).
-func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publisher, ci CIRecorder, bodies *BodyBudget) http.HandlerFunc {
+func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publisher, ci CIRecorder, bodies *BodyBudget, opts ...GitHubOption) http.HandlerFunc {
 	failures := newFailedDeliveries(githubFailuresKept, githubFailureAge)
+	options := githubHandlerOptions(opts)
 	return func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
 			w.WriteHeader(http.StatusOK)
@@ -172,6 +178,10 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 		// Records and publishes end with the request and at its write deadline (extendDeadlines).
 		answer, cancelAnswer := context.WithDeadline(r.Context(), start.Add(githubBodyDeadline+githubHandleDeadline))
 		defer cancelAnswer()
+		laneStored := event == contracts.GithubWorkflowJob && options.ciLane != nil
+		if laneStored && !options.publishCILane(answer, w, failures, delivery, action, payload, body) {
+			return
+		}
 		// A pull request's CI events only update durable state. The summary loop publishes one
 		// settled checks envelope for each commit whose suites and check runs are done. A finished
 		// Actions job on the default branch, of a run with no pull request, records nothing and is
@@ -251,12 +261,12 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 					delivery, event, action, topic, item.DedupeKey, targetID, publishResult(duplicate, resent), resent, group)
 			})
 			if err != nil {
-				failures.deliveryFailed(w, delivery, "github publish", err)
+				failures.deliveryFailed(w, delivery, githubPublishAction, err)
 				return
 			}
 		}
 		effect := "ignored"
-		if len(items) > 0 {
+		if len(items) > 0 || laneStored {
 			effect = "published"
 		}
 		log.Printf("github delivery outcome delivery=%q target_id=%q effect=%q", delivery, targetID, effect)

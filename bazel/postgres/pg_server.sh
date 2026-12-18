@@ -5,19 +5,30 @@
 # Its settings match CI's job services (.github/scripts/postgres-service-settings.sh) and their
 # image's defaults, except that the locale data comes from pinned runfiles: superuser postgres with
 # the password ci, scram-sha-256 over TCP, UTF8 with en_US.utf8, no fsync, full-page writes or
-# synchronous commit, 1039 connections, 10 prepared transactions, pg_textsearch preloaded and
+# synchronous commit, 1055 connections, 10 prepared transactions, pg_textsearch preloaded and
 # pg_textsearch.compress_segments=off. One more differs: initdb stores the password's SCRAM
 # verifier at SCRAM_ITERATIONS iterations, one unless the service sets it (the default is 4096), so
 # every connection still authenticates by SCRAM, and a wrong password is still refused, but a
 # client's key derivation is one HMAC rather than 4096: under the race detector those cost a test
 # package's connections about 40 s of CPU (server-auth.test.sh holds all three). Bun 1.4.4's SQL
 # client refuses a verifier of fewer than 4,096 iterations (src/sql_jsc/postgres/PostgresSQLConnection.rs
-# at bun-v1.4.4), so the service of a Bun target, //bazel/postgres:server_bun, sets 4096. The last
+# at bun-v1.4.4), so the service of a target whose tests hand its URL to Bun's SQL client, such as
+# the pinned Oh My Pi, //bazel/postgres:server_bun, sets 4096. The last
 # setting above is production's Cloud SQL flag too:
 # pg_textsearch 1.5.1, the archive's, cannot read a compressed posting block near a segment's end,
 # and an index holding one refuses every read until REINDEX (timescale/pg_textsearch#584, fixed in
 # 1.6.0). The server listens on no Unix socket: a socket's path must fit in 108 bytes, and Bazel's
 # $TEST_TMPDIR is longer than that inside a sandbox.
+#
+# The cluster keeps its dynamic shared memory, the segments of parallel workers among them, in files
+# of its own directory (dynamic_shared_memory_type=mmap) rather than in /dev/shm (the default,
+# posix): initdb runs with the setting and writes it into postgresql.conf, which the server reads,
+# though initdb's log still names the posix it would have chosen. /dev/shm is the host's, and a
+# Kubernetes container's is 64 MiB: a parallel HNSW build at the default maintenance_work_mem asks
+# for one segment of 61 MiB, which fits beside an idle server's own segments (1.2 MiB) with 1.5 MiB
+# to spare, and fails with "could not resize shared memory segment" (SQLSTATE 53100) once the
+# server holds more there. CI's services keep posix, with a 1 GiB /dev/shm
+# (postgres-service-settings.sh). server-dsm.test.sh holds the setting and such a build.
 #
 # Usage: PORT=<port> POSTGRES=<runfiles path of bin/postgres> LOCALE_CTYPE=<runfiles path> [SCRAM_ITERATIONS=<n>] pg_server.sh [option...]
 #   Each option goes on postgres' command line after the settings above, and a later -c wins
@@ -115,8 +126,8 @@ rm -rf -- "$data" "$data.started" "$data.timed"
 printf 'ci\n' >"$data.pwfile"
 began=$(now_us)
 if ! "$bin/initdb" -D "$data" -U postgres --pwfile="$data.pwfile" --auth-local=trust \
-  --auth-host=scram-sha-256 -c scram_iterations="$scram_iterations" -E UTF8 --locale=en_US.utf8 --no-sync \
-  --no-instructions >>"$log" 2>&1; then
+  --auth-host=scram-sha-256 -c scram_iterations="$scram_iterations" -c dynamic_shared_memory_type=mmap \
+  -E UTF8 --locale=en_US.utf8 --no-sync --no-instructions >>"$log" 2>&1; then
   echo "pg_server.sh: initdb failed; its output is above, or in $log" >&2
   if [ "$log" != /dev/stderr ]; then
     tail -n 20 -- "$log" >&2
@@ -131,6 +142,6 @@ printf '%s %s\n' "$server" "$started" >"$data.started"
 exec "$bin/postgres" -D "$data" -p "$PORT" \
   -c listen_addresses=127.0.0.1 -c unix_socket_directories= \
   -c fsync=off -c full_page_writes=off -c synchronous_commit=off \
-  -c max_connections=1039 -c max_prepared_transactions=10 -c shared_preload_libraries=pg_textsearch \
+  -c max_connections=1055 -c max_prepared_transactions=10 -c shared_preload_libraries=pg_textsearch \
   -c pg_textsearch.compress_segments=off \
   "$@" >>"$log" 2>&1

@@ -1765,7 +1765,7 @@ async function cardTakeView(configDir: string, turns: string, isPane: boolean) {
     session: claude,
     sessionId: () => SESSION,
     state,
-    taken: () => undefined,
+    taken: async () => undefined,
     warn: () => undefined,
     ...(isPane ? { inbox: async () => "taken" as const } : {}),
   })

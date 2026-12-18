@@ -22,11 +22,15 @@ import (
 // The worker's bounds. Every wait is a due time a pass persists (Wait),
 // measured from the event's receipt or from the start of the read before it, never a tick.
 const (
-	// askingEvery is how long after the start of a read that did not list the asking run the next
-	// read is due, and askingBound how long after the receipt the last read may start: reads at 0,
-	// 15, 30 s and on, at most 13 through the three minutes, then a hand-off to CI's own act.
-	askingEvery = 15 * time.Second
-	askingBound = 3 * time.Minute
+	// askingEvery is how long after the start of a look that did not find the asking run the next
+	// look is due, askingListAfter how long after the receipt the first look that also lists the
+	// asking run from GitHub starts at the earliest, and askingBound how long after the receipt the
+	// last look may be due, its pass starting up to passGap later: looks at 0, 15, 30 s and on, at
+	// most 13 through the three minutes, the first at or after 30 s and the last of them listing
+	// GitHub too, then a hand-off to CI's own act.
+	askingEvery     = 15 * time.Second
+	askingListAfter = 30 * time.Second
+	askingBound     = 3 * time.Minute
 	// refEvery is how long after the start of a read that found the removed branch still at the
 	// destroyed head the next read is due, and refBound how long after the receipt the branch may
 	// keep naming that head before the runs are kept: GitHub sends destroyed before it deletes the
@@ -104,12 +108,16 @@ var errShutdown = errors.New("the process is stopping")
 // worker releases every event it left waiting (Run); a worker that stops with no release leaves
 // each to another worker once its claim and request deadline have passed.
 //
-// A checks_requested event finds its own merge_group run by its branch and head, lists the
-// unfinished merge-group runs and the unfinished replacement dispatches on queue branches, and
-// hands them to mergegroupcancel.DecideStarted; a destroyed event reads the removed branch and its
-// base twice, ten seconds apart, once the branch no longer names the destroyed head, lists the
-// runs of that head, compares each unfinished head with the base, and hands them to
-// mergegroupcancel.DecideRemoval. The decision is the shared one, never a rule of the worker's
+// A checks_requested event finds its own merge_group run by its branch and head, and hands it,
+// the unfinished merge-group runs and the unfinished replacement dispatches on queue branches to
+// mergegroupcancel.DecideStarted; a destroyed event reads the removed branch and its base twice,
+// ten seconds apart, once the branch no longer names the destroyed head, finds the runs of that
+// head, compares each unfinished head with the base, and hands them to
+// mergegroupcancel.DecideRemoval. Each finds its runs among those the intake recorded from their
+// workflow_run deliveries (RecordRun), reading each by its ID, so the decision judges each as
+// GitHub answers it, and lists them from GitHub only where no delivery was recorded: at the
+// asking run's first look 30 s or more after the receipt and at its last look, and for a
+// destroyed head of no recorded run. The decision is the shared one, never a rule of the worker's
 // own. Each force-cancel the decision gives is recorded attempting before its POST, a
 // compare-and-set on the run's row as the pass read it (RecordAttempt), and its answer after it
 // (RecordAnswer): a 202 or a 409 is never asked again.
@@ -257,8 +265,6 @@ func (w *Worker) listed(e Event) bool {
 	return slices.Contains(w.Entries, Entry{Repo: e.Repo, Workflow: e.Workflow})
 }
 
-// purgeRetained deletes the events and calls past Retention (Purge), at most once per purgeEvery
-// in this process.
 func (w *Worker) purgeRetained(ctx context.Context, now time.Time) {
 	w.mu.Lock()
 	due := !now.Before(w.purgeAt)
@@ -269,12 +275,13 @@ func (w *Worker) purgeRetained(ctx context.Context, now time.Time) {
 	if !due {
 		return
 	}
-	events, calls, err := Purge(ctx, w.DB, now)
+	events, calls, runs, err := Purge(ctx, w.DB, now)
 	switch {
 	case err != nil && ctx.Err() == nil:
 		w.log().Error("dispatch: merge group cancel: purge the events and calls past their retention", "retention", Retention, "error", err)
-	case events > 0 || calls > 0:
-		w.log().Info("dispatch: merge group cancel: purged the events and calls past their retention", "retention", Retention, "events", events, "calls", calls)
+	case events > 0 || calls > 0 || runs > 0:
+		w.log().Info("dispatch: merge group cancel: purged the events and calls past their retention", "retention", Retention,
+			"events", events, "calls", calls, "runs", runs)
 	}
 }
 
@@ -356,6 +363,7 @@ type result struct {
 	first, second, last *RefSnapshot
 	asking              *runSeen
 	answers             []string
+	runsFrom            string
 }
 
 // runSeen is the asking run as the outcome line names it.
@@ -501,6 +509,9 @@ func (p *pass) outcomeLine(r result, outcome, why string) {
 		"first_snapshot", snapshotAttr(r.first), "second_snapshot", snapshotAttr(r.second), "last_read", snapshotAttr(r.last)}
 	if r.asking != nil {
 		attrs = append(attrs, "asking_run_id", r.asking.ID, "asking_run_created_at", r.asking.CreatedAt)
+	}
+	if r.runsFrom != "" {
+		attrs = append(attrs, "runs_read_from", r.runsFrom)
 	}
 	p.log.Info("dispatch: merge group cancel outcome", attrs...)
 }
