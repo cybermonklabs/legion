@@ -849,16 +849,16 @@ function reaches(rows: ReadonlyMap<string, NativeRow>, from: NativeRow, to: stri
   return false
 }
 
-/** How `left` compares with `right` in Claude Code's passes for the newest row: a time that does not
- *  parse ranks above every time, a time that parses by the time, and a missing time below every
- *  time. */
+/** How `left` compares with `right`, each holding a time, in Claude Code's passes for the newest
+ *  row: a time that does not parse ranks above every time that does, and those by the time. A row
+ *  with no time, or an empty one, takes part in neither pass. */
 function compareRank(left: NativeRow, right: NativeRow): number {
-  const tier = (row: NativeRow) => (row.time !== undefined ? 1 : row.timeUnparsed === true ? 2 : 0)
+  const tier = (row: NativeRow) => (row.time === undefined ? 1 : 0)
   return tier(left) - tier(right) || (left.time ?? 0) - (right.time ?? 0)
 }
 
-/** Of the rows other than `of` whose parent links reach it, the newest by `compareRank`, the later
- *  in the file of two that rank alike; `of` where no row reaches it. */
+/** Of the rows other than `of` whose parent links reach it and that hold a time, the newest by
+ *  `compareRank`, the later in the file of two that rank alike; `of` where no such row reaches it. */
 function newestDescendant(rows: ReadonlyMap<string, NativeRow>, of: NativeRow): NativeRow {
   const known = new Map<string, boolean>([[of.uuid, true]])
   const descends = (row: NativeRow): boolean => {
@@ -879,16 +879,19 @@ function newestDescendant(rows: ReadonlyMap<string, NativeRow>, of: NativeRow): 
   }
   let newest: NativeRow | undefined
   for (const row of rows.values()) {
-    if (row.uuid === of.uuid || (newest !== undefined && compareRank(row, newest) < 0)) continue
+    if (row.uuid === of.uuid || (row.time === undefined && row.timeUnparsed !== true)) continue
+    if (newest !== undefined && compareRank(row, newest) < 0) continue
     if (descends(row)) newest = row
   }
   return newest ?? of
 }
 
-/** The newest row by `compareRank`, the earlier in the file of two that rank alike. */
+/** Of the rows that hold a time, the newest by `compareRank`, the earlier in the file of two that
+ *  rank alike. */
 function newestRow(rows: ReadonlyMap<string, NativeRow>): NativeRow | undefined {
   let newest: NativeRow | undefined
   for (const row of rows.values()) {
+    if (row.time === undefined && row.timeUnparsed !== true) continue
     if (newest === undefined || compareRank(row, newest) > 0) newest = row
   }
   return newest

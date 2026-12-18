@@ -203,7 +203,7 @@ func coverageResumeCases() []coverageResumeCase {
 		{"unreadable descendant time", nil},
 		{"missing descendant time", []string{"Q", "A", "LOST", "SEND"}},
 		{"empty descendant time", []string{"Q", "A", "LOST", "SEND"}},
-		{"only missing-time descendants", nil},
+		{"only missing-time descendants", []string{"Q", "A", "SEND"}},
 		{"unreadable time off the chain", []string{"Q", "A", "LOST", "REPAIRED", "SEND"}},
 		{"checkpoint descent", []string{"Q", "A", "LOST", "REPAIRED", "SEND"}},
 		{"explicit checkpoint", []string{"Q", "A", "SEND"}},
@@ -325,9 +325,8 @@ func coverageResumeTranscript(run *coverageRun, name, prefix string) string {
 		repaired["timestamp"] = ""
 		rows = []map[string]any{q, lost, repaired, a}
 	case "only missing-time descendants":
-		// TIE, newer than A and not below it, makes the pass for the newest row below A run. Ranked
-		// below every time, LOST is the only row below A, and Claude Code exits, as it has no time;
-		// left out of that pass, no row below A counts, and Claude Code resumes Q, A from A.
+		// TIE, newer than A and not below it, makes the pass for the newest row below A run. LOST,
+		// the only row below A, has no time, so that pass leaves it out and Claude Code resumes from A.
 		delete(lost, "timestamp")
 		rows = []map[string]any{q, row("TIE", "Q", "assistant", 5000), lost, a}
 	case "unreadable time off the chain":

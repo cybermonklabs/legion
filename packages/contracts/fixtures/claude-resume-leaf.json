@@ -596,7 +596,42 @@
       "chain": ["lost-send", "later-send"]
     },
     {
-      "name": "no last-prompt row and a row below the file's last row with no time at all: it ranks below every time, so from the newest row with one",
+      "name": "a row on the chain whose time does not parse names a parent the transcript lacks: the walk finds no row to step back to and stops there",
+      "measured_on": ["2.1.310", "2.1.311"],
+      "rows": [
+        {
+          "type": "user",
+          "uuid": "question",
+          "parentUuid": null,
+          "timestamp": "2026-01-01T00:00:00.000Z"
+        },
+        {
+          "type": "assistant",
+          "uuid": "answer",
+          "parentUuid": "question",
+          "timestamp": "2026-01-01T00:00:00.100Z"
+        },
+        {
+          "type": "user",
+          "uuid": "lost-send",
+          "parentUuid": "closing-row",
+          "timestamp": "not-a-time",
+          "legion": { "parent": "observed", "repair": "lost_row", "row": "echo" }
+        },
+        {
+          "type": "user",
+          "uuid": "later-send",
+          "parentUuid": "lost-send",
+          "timestamp": "2026-01-01T00:00:09.900Z"
+        },
+        { "type": "last-prompt", "leafUuid": "later-send" }
+      ],
+      "outcome": "resumes",
+      "leaf": "later-send",
+      "chain": ["lost-send", "later-send"]
+    },
+    {
+      "name": "no last-prompt row and a row below the file's last row with no time at all: it is left out, so from the newest row with one",
       "measured_on": ["2.1.310", "2.1.311"],
       "rows": [
         {
@@ -628,6 +663,74 @@
       "outcome": "resumes",
       "leaf": "lost-send",
       "chain": ["question", "answer", "lost-send"]
+    },
+    {
+      "name": "no last-prompt row and a row below the file's last row with an empty time: it is left out, as a missing one is",
+      "measured_on": ["2.1.310", "2.1.311"],
+      "rows": [
+        {
+          "type": "user",
+          "uuid": "question",
+          "parentUuid": null,
+          "timestamp": "2026-01-01T00:00:00.000Z"
+        },
+        {
+          "type": "user",
+          "uuid": "lost-send",
+          "parentUuid": "answer",
+          "timestamp": "2026-01-01T00:00:05.000Z",
+          "legion": { "parent": "observed", "repair": "lost_row", "row": "echo" }
+        },
+        {
+          "type": "assistant",
+          "uuid": "repaired-answer",
+          "parentUuid": "lost-send",
+          "timestamp": "",
+          "legion": { "parent": "observed", "repair": "lost_row", "row": "assistant" }
+        },
+        {
+          "type": "assistant",
+          "uuid": "answer",
+          "parentUuid": "question",
+          "timestamp": "2026-01-01T00:00:00.100Z"
+        }
+      ],
+      "outcome": "resumes",
+      "leaf": "lost-send",
+      "chain": ["question", "answer", "lost-send"]
+    },
+    {
+      "name": "no last-prompt row, a newer row off the last row's chain, and only a row with no time below the last row: no row below it counts, so from the last row",
+      "measured_on": ["2.1.310", "2.1.311"],
+      "rows": [
+        {
+          "type": "user",
+          "uuid": "question",
+          "parentUuid": null,
+          "timestamp": "2026-01-01T00:00:00.000Z"
+        },
+        {
+          "type": "assistant",
+          "uuid": "tie",
+          "parentUuid": "question",
+          "timestamp": "2026-01-01T00:00:05.000Z"
+        },
+        {
+          "type": "user",
+          "uuid": "lost-send",
+          "parentUuid": "answer",
+          "legion": { "parent": "observed", "repair": "lost_row", "row": "echo" }
+        },
+        {
+          "type": "assistant",
+          "uuid": "answer",
+          "parentUuid": "question",
+          "timestamp": "2026-01-01T00:00:00.100Z"
+        }
+      ],
+      "outcome": "resumes",
+      "leaf": "answer",
+      "chain": ["question", "answer"]
     },
     {
       "name": "a parent with no time on the chain: the walk takes it, with no step past it",

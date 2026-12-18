@@ -345,6 +345,36 @@ func TestTheStartLeavesAResumeThatStopsAtARowWithNoTime(t *testing.T) {
 	requireDone(t, r, dispatchUUID, observedAnswer)
 }
 
+// Claude Code's later Send rests on the answer the start writes back and holds no time, and a newer
+// answer of Claude Code's own, with no parent, ends the file. Written back, the answer is
+// the file's last row, and Claude Code resumes from it: the pass for the newest row below it leaves
+// the later Send out, as it has no time. So the start writes the turn and no last-prompt row; a
+// repair that counted the later Send in that pass would read Claude Code's resume as an exit from
+// it and name the answer in a last-prompt row of its own.
+func TestTheStartLeavesOutARowWithNoTimeBelowTheRepairedTurn(t *testing.T) {
+	later := `{"parentUuid":"` + observedAnswer + `","isSidechain":false,"userType":"external","cwd":"/work/repo","sessionId":"` + sessionID +
+		`","gitBranch":"main","type":"user","message":{"role":"user","content":[{"type":"text","text":"the later Send"}]},"uuid":"` + laterSend + `"}` + "\n"
+	newer := `{"parentUuid":null,"isSidechain":false,"userType":"external","cwd":"/work/repo","sessionId":"` + sessionID +
+		`","gitBranch":"main","type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"a newer answer"}]},"uuid":"f9000000-0000-4000-8000-000000000002","timestamp":"` + laterPastStep + `"}` + "\n"
+	r := lostRig(t, nil, observedSeed(t), func(config string) {
+		writeRestored(t, restoredTranscript(config), claudeRow(repairParent, "")+later+newer)
+	})
+	startedOn(r)
+	repairedTurn(t, lostRowsAt(t, rigTranscript(r)), 3, r.log.String())
+	lines := linesAt(t, rigTranscript(r))
+	if gaps, leaves := gapLines(lines), leafLines(lines); len(gaps) != 0 || len(leaves) != 0 {
+		t.Fatalf("the start wrote gap rows %+v and last-prompt rows %+v; the bridge logged:\n%s", gaps, leaves, r.log)
+	}
+	data, err := os.ReadFile(rigTranscript(r))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if leaf, outcome := resumeOf(t, string(data)).leaf(); leaf != observedAnswer || outcome != resumesRows {
+		t.Fatalf("a resume of the repaired file resumes from %q with outcome %d, want the answer written back, %s; the bridge logged:\n%s", leaf, outcome, observedAnswer, r.log)
+	}
+	requireDone(t, r, dispatchUUID, observedAnswer)
+}
+
 // A crash after the start wrote the turn back with its gap row or its last-prompt row, before the
 // repair's record was durable, or within the gap row, leaves the next start to finish the repair
 // from the file: it writes no row the file holds again, writes the gap row cut short whole on a
