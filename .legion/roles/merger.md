@@ -21,11 +21,14 @@
   On each wake, once step 1 has read the pull request and it is not merged, read the head's required checks and reviews and the issue's comments (`dispatch read --ref dispatch://<issue>/comments`).
   The bot takes no head whose required check other than `merge-bot` failed or whose required review is missing, and no head that left one of its stagings for its own cause; it writes each departure on the issue in a comment that starts `#<number> at <first 12 characters of the head> left merge bot staging` and holds a `Reason:` line.
   A failed required check other than `merge-bot` goes to step 6, and a missing required review goes to the reviewer, or to the architect where only a person can give it.
-  A departure of this head for a failed test, for a staging that held only it and failed, or for an unknown cause that holds it until a new head goes to step 6, with the run that the comment names.
-  A departure of this head for a conflict goes to step 4 once `git merge-tree` of the head onto `main`'s tip shows the conflict; if it shows none and no staging still holds the pull requests before it, tell the architect, with the comment.
-  A departure of this head because it does not include its current lower layer gets a merge of that layer, its base, into it, as step 4 says.
-  A departure for any other reason needs nothing: the bot tests the same head again.
-  Otherwise take step 1's cases, with this in place of steps 2 and 3: end each turn with the line `WAITING: Dispatch's merge bot merges <head>` until GitHub reports the pull request merged, then go to step 8 and call `handoff_complete` with the merged head.
+  A departure of this head with `Reason: the failed test reads a file that this pull request changes`, with a `Reason:` that starts `its staging held only it`, or with the line `This unit is held until a new head.` goes to step 6, with the run that the comment names.
+  Rerun no job of a staging run: it is the bot's.
+  Where step 6 shows that the change is not the cause, tell the architect, with the comment.
+  A departure of this head with `Reason: it conflicts with main` goes to step 4 once `git merge-tree` of the head onto `main`'s tip shows the conflict; if it shows none and no staging still holds the pull requests before it, tell the architect, with the comment.
+  A departure of this head with `Reason: this stacked pull request does not include its current lower layer` gets a merge of that layer, its base, into it, as step 4 says.
+  A departure with any other `Reason:`, such as `the staging work was cancelled 3 times`, needs nothing: the bot tests the same head again.
+  Otherwise take step 1's cases, with this in place of steps 2 and 3: end each turn with the line `WAITING: Dispatch's merge bot merges <head>` until GitHub reports the pull request merged.
+  When step 1 reads the pull request merged, go to step 8, then call `handoff_complete` with the merged head.
   The wait ends with the merge, not with a run of the `merge-bot` check, and the phase reminder, which comes until that completion, is the wake that reads the comments again.
 
 - **Heavy runs outside the pod and CI** use the deployment repository's `legion/remote-test/legion-remote-test.sh` at a pushed commit.
