@@ -57,14 +57,9 @@ func (c composedCore) project(ctx context.Context, tx pgx.Tx, subject string) (s
 
 // LockComposition takes the project row before the runner locks its subject. A project with no
 // row gets one whose table mints its effects, and so its points, above every point id the runner
-// spent for the project, and numbers its outage items above every item an outage point of the
-// project joined. The runner's spent keys outlive the table (the way back of 20261217002204 drops
-// the table alone). A point is applied once by its key (point:<project>:<id>), so a table started
-// at 0 would ask points whose keys are already spent, which then fire nothing. Dispatch keeps each
-// outage item by its project and number, and refuses a join to an item that has ended, so a table
-// whose items started at 0 again would never open its first outage. An outage join comes only from
-// an outage point's event, which the runner spends under its point key with its effects; a point
-// event with no effects stores JSON null.
+// spent for the project: a point is applied once by its key (point:<project>:<id>), and the
+// runner's spent keys outlive the table (the way back of 20261217002204 drops the table alone), so
+// a table started at 0 would ask points whose keys are already spent, which then fire nothing.
 func (c composedCore) LockComposition(ctx context.Context, tx pgx.Tx, subject string) (core.Time, error) {
 	if err := intake.SerializeFacts(ctx, tx); err != nil {
 		return 0, fmt.Errorf("serialize the composed fact: %w", err)
@@ -80,14 +75,8 @@ func (c composedCore) LockComposition(ctx context.Context, tx pgx.Tx, subject st
 	if !held {
 		prefix := "point:" + project + ":"
 		if _, err := tx.Exec(ctx, `insert into core_obligation_tables (core, project, state)
-			select $1, $2, jsonb_build_object('Table', jsonb_build_object(
-				'LastEffect', coalesce(max(substr(e.key, length($3) + 1)::bigint), 0),
-				'LastOutage', coalesce(max(o.item), 0)))
-			from core_events e
-			left join lateral (select max((x->'Table'->>'Item')::bigint) as item
-				from jsonb_array_elements(case jsonb_typeof(e.effects) when 'array' then e.effects else '[]'::jsonb end) x
-				where x->>'Part' = 'table' and x->'Table'->>'Kind' = 'outage_join') o on true
-			where e.core = $1 and left(e.key, length($3)) = $3 and substr(e.key, length($3) + 1) ~ '^[0-9]+$'
+			select $1, $2, jsonb_build_object('Table', jsonb_build_object('LastEffect', coalesce(max(substr(key, length($3) + 1)::bigint), 0)))
+			from core_events where core = $1 and left(key, length($3)) = $3 and substr(key, length($3) + 1) ~ '^[0-9]+$'
 			on conflict (core, project) do nothing`, Name, project, prefix); err != nil {
 			return 0, fmt.Errorf("create the project obligation table: %w", err)
 		}
