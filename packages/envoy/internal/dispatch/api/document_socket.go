@@ -9,7 +9,6 @@ package api
 import (
 	"context"
 	"net/http"
-	"sync/atomic"
 
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
@@ -32,11 +31,6 @@ const docSocketCredentialRefusal = "the document socket takes a sign-in, or an a
 //   - the access-log line, which names the caller the layers inside it decided;
 //   - the process name (nameDocumentSocketProcess), set before any layer inside it answers, so
 //     every answer the api package writes for the socket names the process that wrote it;
-//   - the token's holder (holdTokenSocketCaller), outside the heartbeat so the heartbeat's copy
-//     of the request shares it;
-//   - the heartbeat (whileCallerResolves), which asks on each StreamHeartbeat whether the
-//     credential that admitted the socket still resolves and still reads the project of the
-//     socket's room (documentSocketStillResolves);
 //   - the broker token's decision (decideBrokerToken), made once for the request, since its
 //     proof is single use;
 //   - the store's transaction tracking (trackTransactions);
@@ -44,7 +38,12 @@ const docSocketCredentialRefusal = "the document socket takes a sign-in, or an a
 //   - the parameter check (refuseUnstorableParameters), so no room Postgres refuses as text
 //     reaches a read;
 //   - the write decision (decideDocumentSocketWrite), which reads the room's project for a token
-//     that names one, hands the document service the token's caller, and fills the holder;
+//     that names one and hands the document service the token's caller;
+//   - the heartbeat (whileCallerResolves), which asks on each StreamHeartbeat whether the
+//     credential that admitted the socket still resolves and still reads the project of the
+//     socket's room (documentSocketStillResolves). It sits inside the credential rule and the
+//     write decision, so the request it copies carries the caller they decided
+//     (documentSocketReaderKey);
 //   - the project check (seenDocumentSocket), which hands the socket to the document service
 //     only where the credential reads the room's project.
 //
@@ -56,41 +55,10 @@ func (s *server) documentSocketHandler(socket documentSocket) http.Handler {
 	if named, ok := socket.(interface{ ProcessName() string }); ok {
 		process = named.ProcessName()
 	}
-	return accesslog.HandlerOn(documentSocketPattern, nameDocumentSocketProcess(process, holdTokenSocketCaller(
-		s.whileCallerResolves(s.documentSocketStillResolves, s.decideBrokerToken(trackTransactions(
-			s.refuseDocumentSocketCredential(s.refuseUnstorableParameters(documentSocketPattern,
-				s.decideDocumentSocketWrite(s.seenDocumentSocket(socket))))))))), s.clock(), s.deps.Logger)
-}
-
-// tokenSocketCaller holds the caller a broker-issued token's document socket was admitted as: the
-// caller the upgrade decided for the token (optionalActor), with the token's credential and its
-// list, which the socket's heartbeat asks again whether it still reads the socket's room
-// (documentSocketStillResolves). The heartbeat's copy of the request is made outside
-// decideBrokerToken, so it carries no decided caller (resolvedCallerKey), and resolving the token
-// on it again would present the proof the upgrade spent: the caller is held here instead. The
-// write decision (decideDocumentSocketWrite) fills it on the goroutine that serves the socket and
-// the heartbeat reads it on its own, so it is an atomic pointer. It stays empty for a sign-in's
-// socket, whose heartbeat reads its person off the sign-in (signInStillReadsRoom), and until the
-// write decision has run.
-type tokenSocketCaller struct {
-	caller atomic.Pointer[model.Actor]
-}
-
-type tokenSocketCallerKey struct{}
-
-// holdTokenSocketCaller puts one empty tokenSocketCaller on the context of a request that presents
-// a broker-issued token, for next: the holder decideDocumentSocketWrite fills and
-// documentSocketStillResolves reads, which share it because the heartbeat's copy of the request is
-// made inside this. A request that presents no token gets none, since both take their sign-in
-// branch for it.
-func holdTokenSocketCaller(next http.HandlerFunc) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		if _, presented := ciphertoken.Presented(r); !presented {
-			next(w, r)
-			return
-		}
-		next(w, r.WithContext(context.WithValue(r.Context(), tokenSocketCallerKey{}, &tokenSocketCaller{})))
-	}
+	return accesslog.HandlerOn(documentSocketPattern, nameDocumentSocketProcess(process, s.decideBrokerToken(
+		trackTransactions(s.refuseDocumentSocketCredential(s.refuseUnstorableParameters(documentSocketPattern,
+			s.decideDocumentSocketWrite(s.whileCallerResolves(s.documentSocketStillResolves,
+				s.seenDocumentSocket(socket)))))))), s.clock(), s.deps.Logger)
 }
 
 // documentSocketReaderKey carries, on a document socket's request, the caller whose sight decides
@@ -107,10 +75,12 @@ func withDocumentSocketCaller(ctx context.Context, caller docs.SocketCaller, rea
 //
 //   - A broker-issued token (ciphertoken.Presented) is asked what the live socket's heartbeat asks
 //     of one (brokerTokenHeartbeat), the one check both sockets call, so a check added to it holds
-//     here too. Then the token's caller as the upgrade decided it (tokenSocketCaller) is asked
-//     whether it still reads the project of the socket's room (roomReadBy), the rule the socket was
-//     opened by (seenDocumentSocket): a room it no longer reads closes the socket as a sign-in's
-//     socket is closed then, with no close frame.
+//     here too. Then the token's caller as the upgrade decided it (documentSocketReaderKey, which
+//     the write decision put on the request the heartbeat copies) is asked whether it still reads
+//     the project of the socket's room (roomReadBy), the rule the socket was opened by
+//     (seenDocumentSocket): a room it no longer reads closes the socket as a sign-in's socket is
+//     closed then, with no close frame. A token request that reaches the heartbeat with no
+//     decided caller, which the mounted chain never sends, closes the same way.
 //   - Any other request was admitted by its sign-in (refuseDocumentSocketCredential), which is
 //     asked again, with whether the person it names still reads the room's project
 //     (signInStillReadsRoom). A bearer sent beside the cookie is never read, so it never keeps the
@@ -122,12 +92,9 @@ func (s *server) documentSocketStillResolves(r *http.Request) error {
 	if err := s.brokerTokenHeartbeat(r); err != nil {
 		return err
 	}
-	held, _ := r.Context().Value(tokenSocketCallerKey{}).(*tokenSocketCaller)
-	if held == nil {
-		return nil
-	}
-	if caller := held.caller.Load(); caller != nil && !s.roomReadBy(r, *caller) {
-		return errorf(apicode.ArtifactNotFound, "the token's session %s no longer reads the project of document %s", caller.ID, r.PathValue("room"))
+	reader, judged := r.Context().Value(documentSocketReaderKey{}).(model.Actor)
+	if !judged || !s.roomReadBy(r, reader) {
+		return errorf(apicode.ArtifactNotFound, "the token's session %s no longer reads the project of document %s", reader.ID, r.PathValue("room"))
 	}
 	return nil
 }
@@ -219,9 +186,8 @@ func (s *server) refuseDocumentSocketCredential(next http.HandlerFunc) http.Hand
 // The project check reads the room's project under the token's caller as optionalActor decided
 // it, with the token's credential and its list, for every token, one that names no person
 // included, and never under the browser of the token's person: the recorded actor carries no
-// credential, so it cannot stand in for it. The same caller goes into the socket's holder
-// (tokenSocketCaller), from which the heartbeat asks whether the socket still reads its room
-// (documentSocketStillResolves).
+// credential, so it cannot stand in for it. The same caller is the one the heartbeat inside this
+// asks again whether the socket still reads its room (documentSocketStillResolves).
 //
 // The connection may write only where the same token may write the document through POST
 // /api/v1/artifacts/{id}/edits (documentWritable), and a token that names no person writes
@@ -258,9 +224,6 @@ func (s *server) decideDocumentSocketWrite(next http.HandlerFunc) http.HandlerFu
 				s.writeHandlerError(w, r, err)
 				return
 			}
-		}
-		if held, holds := r.Context().Value(tokenSocketCallerKey{}).(*tokenSocketCaller); holds {
-			held.caller.Store(&caller)
 		}
 		next(w, r.WithContext(withDocumentSocketCaller(r.Context(), docs.SocketCaller{Actor: recorded, MayWrite: mayWrite}, caller)))
 	}
