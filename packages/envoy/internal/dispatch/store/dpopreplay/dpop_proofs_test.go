@@ -1,4 +1,4 @@
-package store
+package dpopreplay
 
 import (
 	"context"
@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -15,7 +16,7 @@ import (
 // for the store to judge at (judgeAt), is dated on that clock rather than this process's.
 func proofFixture(t *testing.T) (*DPoPProofs, time.Time) {
 	t.Helper()
-	database := openMigratedTestStore(t, latestVersion)
+	database := storetest.Open(t)
 	return NewDPoPProofs(database.Pool), databaseNow(t, database.Pool)
 }
 

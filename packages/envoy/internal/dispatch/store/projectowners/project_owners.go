@@ -1,4 +1,5 @@
-package store
+// Package projectowners holds the boot to "every project has an owner" (EnsureProjectOwners).
+package projectowners
 
 import (
 	"context"
@@ -6,11 +7,13 @@ import (
 	"strings"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // OwnerGiver gives project key to owner in tx, when the project still has no owner under its owner
-// lock, and records the grant as an operator's grant is recorded: access.GiveOwnerless, which this
-// package cannot import, since access imports it.
+// lock, and records the grant as an operator's grant is recorded: access.GiveOwnerless, which
+// cmd/dispatch hands in (giveOwnerlessProject) with the actor and event broker the grant names.
 type OwnerGiver func(ctx context.Context, tx pgx.Tx, key, owner string) error
 
 // EnsureProjectOwners holds the boot to "every project has an owner" (R1). The migration that added
@@ -29,7 +32,7 @@ type OwnerGiver func(ctx context.Context, tx pgx.Tx, key, owner string) error
 // An insert stores an owner whatever it names, and no write clears one (projects_owner_kept), so a
 // project can only leave the set the read answers, never join it; give reads it again under the
 // project's lock.
-func EnsureProjectOwners(ctx context.Context, pool *Pool, fallback string, give OwnerGiver) error {
+func EnsureProjectOwners(ctx context.Context, pool *store.Pool, fallback string, give OwnerGiver) error {
 	if fallback != "" {
 		var full bool
 		if err := pool.QueryRow(ctx, `select exists (select 1 from people where email = $1 and member_kind = 'full')`, fallback).Scan(&full); err != nil {
@@ -64,7 +67,7 @@ func EnsureProjectOwners(ctx context.Context, pool *Pool, fallback string, give 
 		len(stranded), because, strings.Join(stranded, ", "))
 }
 
-func ownerlessProjects(ctx context.Context, pool *Pool) ([]string, error) {
+func ownerlessProjects(ctx context.Context, pool *store.Pool) ([]string, error) {
 	rows, err := pool.Query(ctx, `select key from projects where owner is null order by key`)
 	if err != nil {
 		return nil, fmt.Errorf("read the projects with no owner: %w", err)
