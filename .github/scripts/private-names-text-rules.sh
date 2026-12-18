@@ -6,7 +6,10 @@
 # On such an edit pr-title.yaml's job applies the title rule and rules 1 to 3 of
 # check-private-names.sh, with the copies of pr-title.yaml, check-pr-text.sh,
 # check-private-names.sh and gh-read.sh in the pull request's merge commit. So the list alone is
-# enough only where those copies are main's and that job runs for the edit:
+# enough only where the edit changes no base, those copies are main's and that job runs for the edit:
+#   * the edit changes the title or the body and not the base: an edit that also changes the base
+#     into main runs every rule, since a stacked pull request meets main's rules first when it is
+#     retargeted to main;
 #   * the pull request changes none of the four against its merge base with main: each path's git
 #     tree entry, its mode and its blob, is the same at the head as at the merge base. A head
 #     behind main that changes none of them passes, since its merge commit takes main's copy of
@@ -55,6 +58,10 @@ decide() {
   echo "list_only=$1" >> "$output"
   exit 0
 }
+
+if jq -e '.changes.base' "$event" > /dev/null; then
+  decide no "the edit of #$number changes its base"
+fi
 
 if ! merge_base=$(gh api "repos/$repository/compare/$main_sha...$head?per_page=1" \
   --jq '.merge_base_commit.sha' 2> "$work/error") || ! [[ $merge_base =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]]; then

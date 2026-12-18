@@ -777,6 +777,13 @@ check "reads GitHub's compare of main's commit with the event's head" \
   "$(contains "$(< "$rules_dir/calls")" "^api repos/example/repo/compare/$(rules_git -C "$rules_src" rev-parse main)\.\.\.$rules_head")"
 check "reads #7's mergeable state" "$(contains "$(< "$rules_dir/calls")" '^api graphql .*number=7')"
 check "says the text step applies the list alone" "$(contains "$out" 'the text step applies the list alone$')"
+# A stacked pull request retargeted to main and retitled in one edit.
+jq '.changes = {base: {ref: {from: "feature"}}, title: {from: "fix: the old title"}}' "$rules_dir/event.json" \
+  > "$rules_dir/event-base.json"
+mv "$rules_dir/event-base.json" "$rules_dir/event.json"
+run_text_rules
+check "an edit that changes the base beside the title: every rule, naming the base, and nothing is read" \
+  "$(is "$status:$decision:$(contains "$out" 'changes its base')::$(cat "$rules_dir/calls")" "0:no:true::")"
 for path in "${rules_paths[@]}"; do
   rules_case main "fix: change the check" "printf 'weaker\n' >> $path"
   run_text_rules
