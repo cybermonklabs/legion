@@ -4,6 +4,7 @@ import (
 	"context"
 	"math"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -513,8 +514,16 @@ func TestABootOfThisBuildAfterARevertRefusesAndLeavesTheRevertServing(t *testing
 		t.Errorf("text_trees is of kind %q after this build's migrations, want the plain table r the revert left", kind)
 	}
 	err := CheckTextTreesPartitioned(ctx, store.Pool)
-	if err == nil || !strings.Contains(err.Error(), TextTreesRollbackVersionsDelete) || !strings.Contains(err.Error(), "20261217203931") {
+	if err == nil || !strings.Contains(err.Error(), TextTreesRollbackVersionsDelete) {
 		t.Errorf("the boot's check after a revert answered %v, want a refusal naming the state and %q", err, TextTreesRollbackVersionsDelete)
+	} else {
+		// The state the refusal names, outside the remedy, which names the versions too.
+		stated := strings.Replace(err.Error(), TextTreesRollbackVersionsDelete, "", 1)
+		for _, version := range []int{textTreesLegacyCheckVersion, textTreesLegacyValidateVersion, textTreesPartitionedVersion} {
+			if !strings.Contains(stated, strconv.Itoa(version)) {
+				t.Errorf("the boot's refusal names the state without version %d: %v", version, err)
+			}
+		}
 	}
 
 	if err := store.migrate(ctx, revert); err != nil {

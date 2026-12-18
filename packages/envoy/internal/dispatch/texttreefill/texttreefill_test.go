@@ -680,55 +680,39 @@ func TestTheRetentionBoundReadsEachPartitionThroughItsVersionIndex(t *testing.T)
 	}
 	seed(t, database, `analyze public.text_trees`)
 	plan := func(settings ...string) json.RawMessage {
-		t.Helper()
-		tx, err := fill.Begin(ctx)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer func() { _ = tx.Rollback(ctx) }()
-		for _, setting := range settings {
-			if _, err := tx.Exec(ctx, `set local `+setting); err != nil {
-				t.Fatal(err)
-			}
-		}
-		var raw []byte
-		if err := tx.QueryRow(ctx, `explain (format json) `+retainBoundQuery, now, "current", store.OwnerLockLegacyWindow.Seconds()).Scan(&raw); err != nil {
-			t.Fatalf("explain the retention bound: %v", err)
-		}
-		return explaintest.OnePlan(t, raw)
+		return explaintest.AnalyzedPlanUnder(t, ctx, fill, retainBoundQuery, settings, now, "current", store.OwnerLockLegacyWindow.Seconds())
 	}
-	// readsByIndex is the reason a plan fails the check, or "" where every read of a partition is an
-	// Index Only Scan under no Seq Scan or Sort, and there is at least one.
-	readsByIndex := func(plan json.RawMessage) string {
-		nodes := explaintest.Nodes(t, plan)
-		partition := func(node explaintest.Node) bool { return strings.HasPrefix(node.Relation, "text_trees_") }
-		reads := 0
-		for index, node := range nodes {
-			if partition(node) {
-				if node.Type != "Index Only Scan" {
-					return fmt.Sprintf("%s reads %s", node.Type, node.Relation)
-				}
-				reads++
+	control := plan(`set local enable_indexonlyscan = off`, `set local enable_indexscan = off`, `set local enable_bitmapscan = off`)
+	explaintest.RequireControlFails(t, "the retention bound planned with index scans off", "the control",
+		"a bound that reads each partition through its version index from one that reads its heap", control,
+		func(tb testing.TB) { requireBoundReadsPartitionsByIndex(tb, control) })
+	requireBoundReadsPartitionsByIndex(t, plan())
+}
+
+// requireBoundReadsPartitionsByIndex fails tb unless plan reads at least one partition of
+// text_trees and reads each with an Index Only Scan, under no Seq Scan or Sort.
+func requireBoundReadsPartitionsByIndex(tb testing.TB, plan json.RawMessage) {
+	tb.Helper()
+	nodes := explaintest.Nodes(tb, plan)
+	partition := func(node explaintest.Node) bool { return strings.HasPrefix(node.Relation, "text_trees_") }
+	reads := 0
+	for index, node := range nodes {
+		if partition(node) {
+			if node.Type != "Index Only Scan" {
+				tb.Errorf("the retention bound's plan reads %s with a %s:\n%s", node.Relation, node.Type, explaintest.Outline(tb, plan))
 			}
-			if node.Type != "Sort" && node.Type != "Seq Scan" {
-				continue
-			}
+			reads++
+		}
+		if node.Type == "Sort" || node.Type == "Seq Scan" {
 			for _, under := range explaintest.Subtree(nodes, index) {
 				if partition(nodes[under]) {
-					return fmt.Sprintf("a %s reads %s", node.Type, nodes[under].Relation)
+					tb.Errorf("a %s of the retention bound's plan reads %s:\n%s", node.Type, nodes[under].Relation, explaintest.Outline(tb, plan))
 				}
 			}
 		}
-		if reads == 0 {
-			return "the plan reads no partition of text_trees"
-		}
-		return ""
 	}
-	if control := plan(`enable_indexonlyscan = off`, `enable_indexscan = off`, `enable_bitmapscan = off`); readsByIndex(control) == "" {
-		t.Fatalf("control: with index scans off the plan still passes the check:\n%s", explaintest.Outline(t, control))
-	}
-	if bound := plan(); readsByIndex(bound) != "" {
-		t.Errorf("the retention bound's plan fails the check (%s):\n%s", readsByIndex(bound), explaintest.Outline(t, bound))
+	if reads == 0 {
+		tb.Errorf("the retention bound's plan reads no partition of text_trees:\n%s", explaintest.Outline(tb, plan))
 	}
 }
 
