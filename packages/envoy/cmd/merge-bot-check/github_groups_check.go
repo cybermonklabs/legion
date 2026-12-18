@@ -10,13 +10,18 @@ import (
 	"github.com/sjawhar/envoy/cievidence"
 )
 
-// runPassed and runFailed class a check run's conclusion by cievidence's one table.
+// runPassed classes a check run's conclusion by cievidence's one table.
 func runPassed(run checkRun) bool {
 	return cievidence.Conclusion(run.Conclusion).Class() == cievidence.ClassPass
 }
 
-func runFailed(run checkRun) bool {
-	return cievidence.Conclusion(run.Conclusion).Class() == cievidence.ClassFail
+// lets is whether a merge-bot conclusion lets GitHub merge where merge-bot is required: GitHub reads
+// a required check run as passing on success, neutral or skipped, cievidence's pass and no-result
+// classes, and blocks on any other, cancelled among them. A post that lets GitHub merge is the bot's
+// success; any other revokes it. github-groups and handover share it.
+func lets(conclusion string) bool {
+	class := cievidence.Conclusion(conclusion).Class()
+	return class == cievidence.ClassPass || class == cievidence.ClassNoResult
 }
 
 // passToLastMerge bounds the time from a group's pass to its last merge (spec, "The 5-minute
@@ -185,9 +190,9 @@ func checkGroupsSteps(g *groupsLanding, out *result) {
 				out.fail("#%d: the merge call at %s came before its post at %s", s.Number, s.Merge.At.Format(time.RFC3339Nano), s.PostAt.Format(time.RFC3339Nano))
 			}
 			if !s.Merge.Merged && !slices.ContainsFunc(g.Stops, func(run checkRun) bool {
-				return run.Name == "merge-bot" && runFailed(run) && run.HeadSHA == s.Head && run.App.ID == queueWriterAppID && !run.CompletedAt.Before(s.Post.CompletedAt)
+				return run.Name == "merge-bot" && !lets(run.Conclusion) && run.HeadSHA == s.Head && run.App.ID == queueWriterAppID && !run.CompletedAt.Before(s.Post.CompletedAt)
 			}) {
-				out.fail("#%d: the bot's merge-bot success stands on head %s unmerged, with no failure of the bot posted after it", s.Number, s.Head)
+				out.fail("#%d: the bot's merge-bot success stands on head %s unmerged, with no later post of the bot that blocks the merge", s.Number, s.Head)
 			}
 		}
 		if s.Merge.Method != "squash" {
