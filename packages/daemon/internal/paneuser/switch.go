@@ -456,9 +456,9 @@ func (s *commandSwitch) Host(ctx context.Context, op string, request any, answer
 	// of its input, and ended where it does not (finish). Whatever the caller holds for the act,
 	// a repository's store lock among them, it lets go of once this call has answered.
 	closeInput()
-	// A helper that answered all it had to exits on its own time, which a loaded machine makes
-	// longer than any stop's delay: finish waits for that exit until the op's bound. One whose
-	// answer failed is told to stop, and gets the delay alone.
+	// A helper none of whose lines the answer function refused (answerErr == nil) exits on its own
+	// time, which a loaded machine makes longer than any stop's delay: finish waits for that exit
+	// until the op's bound. One whose answer failed is told to stop, and gets the delay alone.
 	ownTime := ctx.Done()
 	if answerErr != nil {
 		ownTime = alreadyDone
@@ -552,14 +552,14 @@ func Unanswered(err error) bool {
 // finish is the stop, the end and the reap of the helper of op that Host started as cmd, once
 // Host has told it to stop by the close of its input, under the stop's grace and delay Host read
 // as it started (stop). It waits for the helper to exit until ownTime closes — the op's bound,
-// for a helper that answered all it had to, whose exit is its own to time — and then no longer
-// than whatever still holds a pipe of its own gets (delay): a helper that answered and went as
-// its own deadline passed is a helper that ended, so what the wait says outranks the end of that
-// span wherever the two come together. A helper still there then is ended with every process of
-// its session (end). It answers nil for a helper that exited when told to, with status 0, and
-// otherwise how the helper went: the status it exited with, followed by the first line of what
-// it said on its standard error, the end of its session (errEnded), or why it could not be ended
-// (unendedError).
+// for a helper none of whose lines the answer refused, whose exit is its own to time — and then
+// no longer than whatever still holds a pipe of its own gets (delay): a helper that answered and
+// went as its own deadline passed is a helper that ended, so what the wait says outranks the end
+// of that span wherever the two come together. A helper still there then is ended with every
+// process of its session (end). It answers nil for a helper that exited when told to, with
+// status 0, and otherwise how the helper went: the status it exited with, followed by the first
+// line of what it said on its standard error, the end of its session (errEnded), or why it could
+// not be ended (unendedError).
 //
 // The process Host started — sudo, or the helper where this switch has no sudo — is the daemon's
 // own child, which the daemon's user may signal, unlike the pane user's processes under it. So

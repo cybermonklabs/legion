@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -256,11 +257,13 @@ func TestHostOneHeldRunsHeldWhileTheHelperRunsAndReleasesItWithOneReply(t *testi
 	}
 }
 
-// A released helper's exit is the pane user's to time: on a loaded machine a shell's exit, after
-// the daemon's reply released it and its input closed, took longer than procgroup's delay, a
-// second in the product, and the op then answered that it had ended the helper (INFRA-7852). The
-// self-test it was came back unanswered, so the boot went on unproven and no pane started until a
-// probe passed. The op waits for a released helper's own exit until the op's bound.
+// A released helper's exit is the pane user's to time. Its answer is read whole once its output
+// closes, and the op then waited for the helper's exit no longer than procgroup's delay, a second
+// in the product: a helper still running then was answered as ended (INFRA-7852). The real
+// self-test helper exits on the reply and sudo holds the output until its command exits, so in
+// the product only the daemon's lag in seeing that exit is exposed; this stand-in closes its
+// output and then takes three seconds to exit, which holds that gap open. The op waits for a
+// released helper's own exit until the op's bound.
 func TestHostOneHeldWaitsForAReleasedHelpersSlowExit(t *testing.T) {
 	t.Parallel()
 	host := switchTo(t, paneusertest.AnswersItsOwnPID(paneuser.SelfTestAnswer{},
@@ -281,25 +284,36 @@ func TestHostOneHeldWaitsForAReleasedHelpersSlowExit(t *testing.T) {
 // delay, a second in the product.
 const slowExit = 3
 
-// The control of the row above: a released helper that does not exit is still ended, at its op's
-// bound, and reaped, so the wait for a released helper's own exit holds no act past that bound.
+// The control of the row above, and of the fix's bound: a released helper that does not exit is
+// still ended at its op's bound and reaped, so the wait for a released helper's own exit holds no
+// act past that bound. The bound is long enough that, at a switch that waits only procgroup's
+// delay, the helper is ended before it and the error names the end, not the bound. The row fails
+// where the helper did not answer within the bound, which reaches no released helper.
 //
 // Not parallel: it gives the self-test a bound of its own (paneusertest.Bound).
 func TestHostOneHeldEndsAReleasedHelperThatDoesNotExitAtItsBound(t *testing.T) {
-	paneusertest.Bound(t, paneuser.OpSelfTest, 3*paneusertest.RowBound)
+	paneusertest.Bound(t, paneuser.OpSelfTest, releasedBound)
 	helper := paneusertest.StandIn(t, paneuser.Account{Name: "pane", UID: os.Getuid() + 1, GID: os.Getgid(), Home: t.TempDir()},
 		paneusertest.AnswersItsOwnPID(paneuser.SelfTestAnswer{},
 			"read -r reply || exit 3\n"+
 				"exec >&-\n"+
 				"trap '' TERM\n"+
 				"exec sleep 86400\n"))
+	var released atomic.Bool
 	err := paneusertest.Ended(t, paneuser.OpSelfTest, func() error {
-		_, err := paneuser.HostOneHeld(context.Background(), helper.Switch, paneuser.OpSelfTest, nil, func(paneuser.SelfTestAnswer) {})
+		_, err := paneuser.HostOneHeld(context.Background(), helper.Switch, paneuser.OpSelfTest, nil, func(paneuser.SelfTestAnswer) { released.Store(true) })
 		return err
 	})
+	if !released.Load() {
+		t.Fatalf("the helper did not answer within the bound of %s, so the row reached no released helper: %v", releasedBound, err)
+	}
 	paneusertest.NamesTheBound(t, err, paneuser.OpSelfTest)
 	helper.Reaped(t)
 }
+
+// releasedBound is the self-test's bound in the control: long past procgroup's delay and the
+// end a switch that waits only that delay runs, so such a switch answers before it.
+const releasedBound = 30 * time.Second
 
 // lifeOf is a FIFO this test binary holds open for writing until t ends or the binary does, by
 // its cleanup or by the kernel's close of a dead process's files: a helper that has it open gets
