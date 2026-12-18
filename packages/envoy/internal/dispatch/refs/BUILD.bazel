@@ -18,6 +18,7 @@ go_library(
         "decision_nodes.go",
         "decisions_document.go",
         "documents.go",
+        "edge_rows_statement.go",
         "excerpts.go",
         "external_ref.go",
         "graph.go",
@@ -36,6 +37,7 @@ go_library(
         "question_map.go",
         "reasoning_nodes.go",
         "rebuild.go",
+        "referenced_by.go",
         "refs.go",
         "reply_blocks.go",
         "repos.go",
@@ -43,6 +45,7 @@ go_library(
         "result_nodes.go",
         "retired_document.go",
         "scope.go",
+        "source_access.go",
         "stale_lenses.go",
         "target_prefixes.go",
         "target_texts.go",
@@ -120,13 +123,16 @@ go_test(
         "item_windows_marker_test.go",
         "item_windows_owed_test.go",
         "moment_seams_test.go",
+        "node_link_index_test.go",
         "one_hop_fixture_test.go",
         "owner_lock_test.go",
         "parallel_rule_test.go",
         "prefix_test.go",
+        "preview_tuple_count_test.go",
         "project_repositories_test.go",
         "question_blocks_cache_test.go",
         "rebuild_race_test.go",
+        "referenced_by_test.go",
         "refs_decisions_forms_owed_test.go",
         "refs_forms_owed_test.go",
         "refs_grammar_owed_test.go",
@@ -139,6 +145,7 @@ go_test(
         "restated_block_state_test.go",
         "scope_sources_seed_test.go",
         "scope_test.go",
+        "source_access_test.go",
         "statement_reads_test.go",
         "statement_timing_test.go",
         "store_arm_kinds_test.go",
@@ -161,6 +168,7 @@ go_test(
     deps = [
         "//packages/envoy/internal/clock/clocktest",
         "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/dispatch/access",
         "//packages/envoy/internal/dispatch/asks",
         "//packages/envoy/internal/dispatch/asof",
         "//packages/envoy/internal/dispatch/benchtime",
@@ -195,4 +203,14 @@ filegroup(
     name = "reads_contracts",
     srcs = ["testdata/github-repository-names.json"],
     visibility = ["//packages/contracts:__pkg__"],
+)
+
+# The shapes of production's links that web/src/features/refs/referenced-by-source-keys.test.ts and
+# e2e/__tests__/preview-links-seed.test.ts and referenced-by-reading.test.ts of //packages/dispatch
+# read.
+# keep
+filegroup(
+    name = "reads_dispatch",
+    srcs = ["testdata/referenced-by-source-shapes.json"],
+    visibility = ["//packages/dispatch:__pkg__"],
 )
