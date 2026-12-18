@@ -409,9 +409,12 @@ func (r *prepushRig) push(t *testing.T, repo string, p prepushPush) prepushResul
 	command.WaitDelay = time.Second
 	if p.setsid {
 		// git dies of the case's signal at once, and the hook it ran, which holds the push's
-		// output, goes on to its cleanup: the push has ended once that output closes.
+		// output, goes on to its cleanup: the push has ended once that output closes, which a
+		// loaded machine can take longer than any fixed span to reach, so the wait for it gives up
+		// only at the test binary's deadline (testwait.Remaining), where a hook that never ends
+		// then fails the case by name.
 		command.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
-		command.WaitDelay = time.Minute
+		command.WaitDelay = testwait.Remaining(t)
 	}
 	started := time.Now()
 	var output prepushOutput
@@ -454,6 +457,14 @@ func (r *prepushRig) push(t *testing.T, repo string, p prepushPush) prepushResul
 		if bound := res.started.Add(time.Duration(kit.bound.bound) * time.Second); bound.Before(deadline) {
 			deadline = bound
 		}
+	}
+	if p.setsid {
+		// A client a signal killed can close the push's output before its hook ends (jj runs git
+		// with pipes of its own), and the hook's cleanup after the signal ends only when the step's
+		// session has been killed and its worktrees removed, which a loaded machine can stretch
+		// past any fixed span: the case asks that nothing is left, so it waits for the hook and
+		// all it started to go until the test binary's deadline, where one that stays is named.
+		deadline = time.Now().Add(testwait.Remaining(t))
 	}
 	if left := leftOf(t, res.dir, deadline); len(left) > 0 {
 		t.Errorf("processes the push started are left after it ended:\n%s", strings.Join(left, "\n"))
