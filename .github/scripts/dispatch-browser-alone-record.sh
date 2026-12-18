@@ -5,9 +5,8 @@
 #
 # Who runs it: the step "What the run left behind" of .github/workflows/dispatch-browser.yaml's
 # alone job, on every leg and not on a failed one alone: a green leg's server logs are worth
-# keeping. It takes
-# no argument: $RUNNER_TEMP is where the browser step before it wrote the run directory and the
-# sampler's two files.
+# keeping. It takes no argument: $RUNNER_TEMP is where the browser step before it wrote the run
+# directory and the sampler's two files.
 # The runner sets $RUNNER_TEMP for every step.
 #
 # An alone target that RUNNER_TEMP does not reach writes both under its own $TEST_TMPDIR instead,

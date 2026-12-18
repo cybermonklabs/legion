@@ -51,6 +51,8 @@ on:
         required: false
         default: ""
 
+# A dispatch keys on its run id, so the dispatch `release-push.sh restart` starts waits for no
+# push and is replaced by none; a push keys on its ref, where the newest waiting push wins.
 concurrency:
   group: release-envoy-listener-${{ github.event_name == 'workflow_dispatch' && github.run_id || github.ref }}
   cancel-in-progress: false

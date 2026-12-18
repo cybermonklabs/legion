@@ -88,6 +88,8 @@ jobs:
     if: ${{ inputs.attest_digest == '' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
+    # One group per commit, never cancelled: dispatch-worker-image.sh finds the run of a commit,
+    # and a cancelled build would leave it reading a run that pushed no image.
     concurrency:
       group: worker-image-${{ github.sha }}
       cancel-in-progress: false

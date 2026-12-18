@@ -29,7 +29,7 @@ run-name: ${{ inputs.request_id && format('{0} · {1}', github.workflow, inputs.
 # command that runs it again. A stop that comes after Bun has ended, while the tool writes its
 # report, is named there beside every result Bun wrote. A cancel of the run, or a step that
 # reaches its budget, reaches the tool as a SIGINT and is named the same way when the tool's
-# report comes before the runner's kill 10 s after it; the notes say when it does not. A worker or
+# report comes before the runner's kill 10 s after it. A worker or
 # Bun's test process killed from outside, as the out-of-memory killer kills one, is named by the
 # file and the row it was in.
 #
@@ -71,7 +71,7 @@ run-name: ${{ inputs.request_id && format('{0} · {1}', github.workflow, inputs.
 # run loaded, so reruns are warm and buy nothing here: each leg runs the lane once, and each
 # round's own seed is what varies which rows run first.
 #
-# The measured legs, and the budgets measured from them.
+# The measured legs, and the budgets measured from them, are in the matrix below.
 #
 # What a red run does, and what it does not. The leg fails, and its report and its artifact stay
 # on the run. GitHub's "Events that trigger workflows" page says: "Notifications for scheduled
@@ -94,8 +94,8 @@ run-name: ${{ inputs.request_id && format('{0} · {1}', github.workflow, inputs.
 # page (https://docs.github.com/en/actions/concepts/billing-and-usage, which the runner pricing
 # reference, https://docs.github.com/en/billing/reference/actions-runner-pricing, links) says:
 # "GitHub Actions usage is free for standard GitHub-hosted runners in public repositories". In
-# runner minutes, each leg's job rounded up to a whole minute as GitHub bills it, the 31 runs that
-# the notes' measurement reads took 115 to 242 minutes each, and $0, since those minutes are free
+# runner minutes, each leg's job rounded up to a whole minute as GitHub bills it, the 31 measured
+# runs took 115 to 242 minutes each, and $0, since those minutes are free
 # here.
 
 on:
@@ -142,12 +142,12 @@ jobs:
         # Three legs a lane, each under a seed of its own. The head says why three.
         round: [1, 2, 3]
         # Each lane's reruns; its slowest test step and its slowest other steps, each the largest
-        # reading over the 31 runs the notes list, with the run and round that gave it (the harness
+        # reading over 31 measured runs, with the run and round that gave it (the harness
         # slowest leaves out the legs of branches that add harness rows of their own, #4236's and
-        # #4790's, as the notes say); and the deadline, the test step's budget and the job's budget
+        # #4790's); and the deadline, the test step's budget and the job's budget
         # set from them, with a margin of twice the slowest, each line's arithmetic beside it. The
         # job takes the other steps twice too, where dispatch-browser.yaml's rule takes them once:
-        # a margin of this file's own, which the notes measure. The step's 60 s of slack, for the
+        # a margin of this file's own. The step's 60 s of slack, for the
         # step's own start around `timeout`, rests on no reading: it sits behind the deadline and
         # the kill-after, so it decides nothing. A budget is a hang guard only, and decides no
         # verdict. The head says why a web or harness leg runs 20 times and a web-cold leg once.
@@ -168,7 +168,7 @@ jobs:
             job_minutes: 10 # 8 + 2 x 44 s = 88 s, up to the next whole minute, 2
           - lane: harness
             reruns: 20
-            slowest_seconds: 3882 # run 44963607247, round 3, stopped at 3,300 s and estimated (the notes)
+            slowest_seconds: 3882 # run 44963607247, round 3, stopped at 3,300 s and estimated
             other_steps_seconds: 229 # run 44709413418, round 1, whose zsh install is most of it
             deadline_seconds: 7800 # 2 x 3,882 = 7,764 s, up to the next whole minute
             step_minutes: 132 # 7,800 + 60 s kill-after + 60 s of slack = 7,920 s

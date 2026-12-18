@@ -16,6 +16,8 @@ concurrency:
 permissions: {}
 
 jobs:
+  # A fork's pull request is skipped: its author would otherwise read the secret term list one
+  # guess at a time from this job's verdict, and checkout refuses a fork's head here anyway.
   private-names:
     name: ${{ github.event.pull_request.head.repo.id == github.event.pull_request.base.repo.id && 'private-names' || 'private-names (fork)' }}
     if: github.event.pull_request.head.repo.id == github.event.pull_request.base.repo.id

@@ -1,5 +1,7 @@
 name: Workflow files
 
+# The workflow-file check lives here, in a file small enough that GitHub always reads it: a
+# ci.yaml above GitHub's size cap starts no run at all, so a leg of ci.yaml could not report it.
 on:
   pull_request:
     paths:

@@ -17,8 +17,8 @@ import (
 //     its label objects. It is reduced with
 //     `jq '{event_name, ref, sha, selects_as_pull_request, pull_request: (.pull_request | {number, draft, labels}), merge_group, inputs}'`,
 //     because the pull request's title and body name this deployment's issue keys, which the
-//     repository may not hold; each label object is kept whole, its description without the
-//     pointer to a deleted file that GitHub's label then ended in.
+//     repository may not hold; each label object is kept whole, and its description holds the
+//     words GitHub's label holds, which name no file.
 //   - legacy-pull-request-48861162274.json: pull-request run 48861162274 of #8908 before #8936,
 //     whose producer recorded the label names alone.
 //   - legacy-selected-dispatch-48952913656.json: dispatch run 48952913656 of a branch whose

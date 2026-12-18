@@ -3,10 +3,11 @@
 # each must have failed in its own time rather than being ended by the runner at its
 # `timeout-minutes`, which leaves the same outcome behind.
 #
-# Who runs it: the step "Check all nine installs with nowhere to go failed, and failed in their
-# own time" of .github/workflows/tool-fallback.yaml's tool-fallback job. A runner that ends an
-# install at its `timeout-minutes` leaves the same outcome behind, so the clock is read too.
-# It takes no argument and reads the eighteen variables the
+# Who runs it: the step "Check all nine installs with nowhere to go failed, and failed in their own
+# time" of .github/workflows/tool-fallback.yaml's tool-fallback job. Each of those installs carries
+# `continue-on-error`, so a hung one the runner ends at its `timeout-minutes` leaves the job green
+# with the same outcome a refusal leaves: that is why the clock is read as well. It takes no
+# argument and reads the eighteen variables the
 # step's `env:` map sets: CRANE, CHANGIE, GOTESTSUM, JJ, BUN, ELAN, UV, PULUMI_DOCKER and
 # PULUMI_CLI, the `outcome` of each install with nowhere to go, and the same names with `_AT`
 # appended, the whole number of seconds each mark step wrote. The job checks out this repository

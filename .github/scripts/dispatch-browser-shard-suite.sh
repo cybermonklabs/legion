@@ -17,9 +17,6 @@
 # targets split; a whole group runs as `--shard=1/1`. The specs are the group's files, relative
 # to packages/dispatch, and nothing else runs.
 #
-# They are arguments rather than keys of the step's `env:`, which the job's shell rule keeps for
-# its token alone.
-#
 # The Bazel target sets the working directory to packages/dispatch, the root the Playwright
 # config and reporter paths below are read from, and bounds the target's execution.
 #

@@ -232,9 +232,8 @@
 #            message names the release, with a type that bumps no version. It
 #            needs no key and no GITHUB_SHA, and pushes nothing, so whoever opens
 #            or updates the release-pin pull request compares the branch's head
-#            with it. A tag this
-#            clone lacks, and a file with no single PREVIOUS_RELEASE_COMMIT line,
-#            are each an ::error::.
+#            with it. A tag this clone lacks, and a file with no single
+#            PREVIOUS_RELEASE_COMMIT line, are each an ::error::.
 # check-built: check <tar>, a build of the Claude Envoy plugin, for what
 #            extract-built and the plugin's release accept, holding no
 #            credential and writing nothing.

@@ -192,7 +192,7 @@ The wrapper resolves `LEGION_TOOL_PATH`, `LEGION_TOOL_FILES` and `LEGION_TOOL_DI
 Tool declaration alone does not install or start a service.
 Under `--config=ci` a test's `PATH` is one constant, `/opt/legion-undeclared-tools` and then the runner image's system directories, so a test whose result may be reused runs a declared tool's program (node, gh, yq, go, jj, bun, tar, patch, psql...) only as that declared tool, keyed by its pin: a host test leg fills that first directory with compiled programs that refuse every such name but jq.
 The image's other programs a test runs (bash, coreutils, python3, jq, git, the C toolchain go's cgo runs, and their libraries) are in `LEGION_PLATFORM`, the digest of their Debian packages' bytes that `setup-bazel` exports (`.github/scripts/platform-identity.sh`), which every test's key holds; an `external` test inherits the job's `PATH`.
-`bazel/rc/ci-test-env.bazelrc`'s `ci` config forwards `LEGION_SERVICE_IMAGES` and `LEGION_SERVICE_SETTINGS` as test inputs, in the versioned canonical encoding `.github/scripts/ci-leg.sh` writes.
+`bazel/rc/ci-test-env.bazelrc`'s `ci` config forwards `LEGION_SERVICE_IMAGES` and `LEGION_SERVICE_SETTINGS` as test inputs, in the versioned canonical encoding `//tools/bazelci/inputidentity`'s `Canonical` defines and `tools/bazelci/cmd/runtime-inputs` writes.
 The test leg's service step writes them for a container job's own container (test-browser's image and options), and for no job service, into a frozen runtime rc file.
 Both ordinary and fresh test invocations read that file's `test:ci --test_env=NAME=value` lines with `--config=ci`.
 A target whose `env_inherit` names a service key takes the client's value over the file's, so targets must not inherit those keys.

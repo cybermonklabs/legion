@@ -117,8 +117,8 @@ jobs:
         # No apt in this step at all. Playwright's `chromium` entry in its ubuntu24.04-x64 table
         # adds no package this GitHub ubuntu-24.04 image lacks, so `--with-deps` installed only
         # Playwright's `tools` list: the CJK, Thai and Cyrillic font packages and xvfb. Measured
-        # for that same install in job 127214381394, that
-        # was `0 upgraded, 9 newly installed`, `Need to get 21.1 MB of archives`, plus 12.8 MB of
+        # for that same install in job 127214381394, it was `0 upgraded, 9 newly installed`,
+        # `Need to get 21.1 MB of archives`, plus 12.8 MB of
         # package indexes in `apt-get update`. The shots want none of it: they are taken in a
         # headless Chromium (`docs/site/media/shots.ts#chromium.launch()` and
         # `docs/site/media/walkthrough.ts#chromium.launch()` call

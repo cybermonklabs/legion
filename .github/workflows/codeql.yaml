@@ -1,7 +1,8 @@
 name: CodeQL
 
 # CodeQL scans the published main branch on pushes and on the weekly schedule.
-# Pull requests and merge groups run no analysis. Findings arrive after merge.
+# Pull requests and merge groups run no analysis, so no analysis holds a change: findings arrive
+# after merge. GitHub's default CodeQL setup stays off, since it refuses this workflow's uploads.
 #
 # Shell and SQL have no analyzer here.
 on:

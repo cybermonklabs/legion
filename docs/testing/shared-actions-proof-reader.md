@@ -12,14 +12,14 @@ A prepared workflow is not an executed proof: standing use requires its merge in
 | Profile | Fixed source | Status |
 | --- | --- | --- |
 | `kept-go-v9` | Unchanged `kept.py` version 9, embedded here | Implemented for executed base/head Go reports. |
-| `race-api-976` | The leg helper and group dealer of `.github/scripts/` at `976cd88e15921d426577d38402f347fe4b63d36b`, their pointers to deleted CI notes left out, embedded here from `tools/bazelci/cmd/ci-test-results/pinned/` | Implemented for the exact-head API model, three groups and parallelism eight. |
+| `race-api-976` | The leg helper and group dealer of `.github/scripts/` at `976cd88e15921d426577d38402f347fe4b63d36b`, their citations of files this repository no longer holds left out, embedded here from `tools/bazelci/cmd/ci-test-results/pinned/` | Implemented for the exact-head API model, three groups and parallelism eight. |
 | `same-suite-v1` | This command's own comparison, identified by the recorded provider SHA | Implemented: each moved test passes at the head in the suite that ran it at the base, for Bazel units with the same race setting and tags, and for native reports as a `DECLARED` row naming each side's producing step. |
 | `runs-recorded-v1` | This command's own comparison, identified by the recorded provider SHA | Implemented: the pull request's current head and merge base, and each bound run's claimed commit, event, route, selection, inputs, counted jobs' checked-out trees and executed reports. |
 | `ci-reading-v18` | `ci-reading.py` version 18, its Dispatch citations written as markers and its issue keys as `ACME-<n>`, embedded here | Implemented for one merge-relative window, as below. |
 | `ci-reading-v23` | `ci-reading.py` version 23, its Dispatch citations written as markers and its issue keys as `ACME-<n>`, embedded here | Implemented for one merge-relative window, with the train lines the private adapter reduces, as below. |
 
 Run `ci-test-results profiles` to print the implemented profiles and exact reader hashes.
-The executable embeds only the public kept source unchanged, the race sources changed only in their pointers to deleted CI notes, and the two readings changed only in their Dispatch citations and issue keys, not a second implementation of their algorithms.
+The executable embeds only the public kept source unchanged, the race sources changed only in the citations named above, and the two readings changed only in their Dispatch citations and issue keys, not a second implementation of their algorithms.
 No earlier reader computes the same-suite or run-provenance checks, so those two profiles are this command's own code.
 `.github/scripts/ci_run_reading.py`, the reading of one or two runs and of one commit, loads the version 23 copy, refuses it unless its hash is the pin below, and reads GitHub through that copy's own functions, so the copy stays while that script reads through it.
 `kept.py` version 10 is beside version 9 in `tools/bazelci/cmd/ci-test-results/pinned/`, for a reader who runs the comparator itself over two runs' reports.

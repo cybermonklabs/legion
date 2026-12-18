@@ -36,9 +36,8 @@ set -euo pipefail
 : "${DISPATCH_E2E_PG_CONNECTIONS:?run the target command, which starts with dispatch-browser-built-inputs.sh}"
 
 # The run's directory holds everything this step writes, the run directory of the stack
-# e2e/visual-run.sh starts among it. TMPDIR and that stack's Postgres image are
-# exported on the command line, not in this step's `env:`, which the job's shell rule keeps for
-# its token alone.
+# e2e/visual-run.sh starts among it. TMPDIR and that stack's Postgres image are exported on the
+# command line.
 if [ -n "${RUNNER_TEMP:-}" ]; then
   work=$RUNNER_TEMP
 else

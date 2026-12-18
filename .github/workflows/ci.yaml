@@ -5,7 +5,8 @@ name: CI
 # among them, keeps the title GitHub gives it.
 run-name: "${{ inputs.merge-bot-intent && format('merge-bot check {0}', inputs.merge-bot-intent) || inputs.request_id && format('CI · {0}', inputs.request_id) || '' }}"
 
-# What a run tests and where, and ALL, the event condition each job writes out in full:
+# Each job writes its own event condition out in full, so one job's route can be read where it
+# stands and changed without touching another's.
 
 on:
   pull_request:

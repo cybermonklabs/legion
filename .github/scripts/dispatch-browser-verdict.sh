@@ -18,9 +18,6 @@
 # runs only where a shard or an alone leg ran, and reading one fails a leg that owed a blob report
 # and uploaded none.
 #
-# They are arguments rather than keys of the step's `env:`, which the job's shell rule keeps for
-# its token alone.
-#
 # It reads $RUNNER_TEMP/report.json, the report the merge step wrote, for the failed rows of the
 # run. The third of the job's failures, a leg that owed a blob report and uploaded none, is
 # reading one's, where it is found.

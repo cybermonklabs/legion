@@ -19,9 +19,6 @@
 # the read of this run's jobs. It is never an argument: an argument is on the process's command
 # line, which every process of the runner can read in /proc while the step runs.
 #
-# The conclusions and the job are arguments rather than keys of the step's `env:`, which the
-# job's shell rule keeps for its token alone, as said above.
-#
 # It reads $RUNNER_TEMP/selected-blobs. Each alone leg has a blob report and a row count named for
 # the leg. Each shard leg has a manifest, rows/shard-<k>.targets, naming the group targets it ran,
 # one identity (<lane>-shard-<n>) a line, and each group has a blob report, a row count and its
@@ -58,8 +55,7 @@ counts="$RUNNER_TEMP/selected-blobs/rows"
 report="$RUNNER_TEMP/report.json"
 jobs="$RUNNER_TEMP/jobs.json"
 # What the steps "Download every leg's blob report" and "Take the newest attempt of each leg's
-# blob report" concluded. They are read here, in the body, rather than in a step `env:` block,
-# which the job's shell rule keeps for the step's `GH_TOKEN`, a key of ENV_ALLOWED.
+# blob report" concluded, read here in the body rather than in a step `env:` block.
 #
 # This reading reads only what the selection wrote. The selection runs only after a download
 # that succeeded, and the step "Merge the legs' blob reports into one report" only after the

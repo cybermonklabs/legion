@@ -2,6 +2,9 @@ name: Dispatch browser suite
 
 # The full browser lane, which .github/workflows/dispatch-browser-nightly.yaml runs on main's tip
 # every night. ci.yaml runs the same Bazel targets in its test legs.
+# A job's budget is the sum of its steps' measured maxima plus 15 per cent, rounded up to the next
+# whole minute; a shard or alone job pins no `defaults.run.shell`, so a `run:` with no `shell:`
+# here runs under `sh -e` and must stay POSIX.
 on:
   workflow_call:
     inputs:
@@ -23,6 +26,8 @@ jobs:
     container:
       image: &browser_image ghcr.io:443/cybermonklabs/legion/ci@sha256:00afad01cb4d021602e558d1bc83bdfd3565a2289014e4adbb01333df01a67e4
       options: &browser_options --user 1001 --ipc=host --init --security-opt seccomp=unconfined --security-opt apparmor=linux-sandbox --security-opt systempaths=unconfined
+    # 56 minutes: the measured steps sum to 47 min 12 s, leaving 528 s for the two steps no
+    # census has read.
     timeout-minutes: 56
     strategy:
       fail-fast: false
@@ -94,6 +99,7 @@ jobs:
     container:
       image: ghcr.io:443/cybermonklabs/legion/ci@sha256:00afad01cb4d021602e558d1bc83bdfd3565a2289014e4adbb01333df01a67e4
       options: --user 1001 --ipc=host --init --security-opt seccomp=unconfined --security-opt apparmor=linux-sandbox --security-opt systempaths=unconfined
+    # 22 minutes: 47 s above the sum of this job's measured maxima.
     timeout-minutes: 22
     strategy:
       fail-fast: false

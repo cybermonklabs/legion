@@ -1099,8 +1099,10 @@ jobs:
     needs: legion_build
     if: always() && needs.legion_build.result == 'success'
     uses: ./.github/workflows/worker-image.yaml
+    # The call must grant every scope worker-image.yaml declares, the `attest` job's id-token and
+    # attestations: write among them, or GitHub refuses the run; a caller may grant more.
     # No `secrets:`: the called workflow reads only GITHUB_TOKEN, and `inherit` would hand every
-    # secret to a job that builds a pull request's Dockerfile.
+    # secret to a job that builds a Dockerfile a pull request wrote.
     permissions:
       contents: read
       packages: write
