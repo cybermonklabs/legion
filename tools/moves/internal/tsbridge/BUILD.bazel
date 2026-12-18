@@ -1,5 +1,15 @@
 load("//bazel/go:defs.bzl", "go_library", "go_test")
 
+# The bridge's own project, which //bazel/bun:no_user_config_test installs from the declared cache
+# of this lock (carry_typescript) as the repository rules install it.
+exports_files(
+    [
+        "bun.lock",
+        "package.json",
+    ],
+    visibility = ["//bazel/bun:__pkg__"],
+)
+
 go_library(
     name = "tsbridge",
     srcs = [
