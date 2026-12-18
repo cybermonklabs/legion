@@ -37,8 +37,9 @@ import { ApiError, api } from "../../api/client";
 import { useEventFeed } from "../../api/event-feed";
 import { eventRefreshTargets } from "../../api/event-refresh";
 import { whoAmIQuery } from "../../api/queries";
-import { refreshQueries } from "../../api/query-refresh";
+import { MIN_REFETCH_INTERVAL_MS, refreshQueries } from "../../api/query-refresh";
 import type {
+  DispatchEvent,
   DisplayTree,
   IssueReferenceSummary,
   Project,
@@ -442,6 +443,11 @@ function EventFeed(): ReactNode {
 // leaves its hits on screen: a post's correction writes its own facts into every answer the cache
 // holds (`markCorrectedPost`). The post's hit carries the edited mark once its author edits it,
 // and once they delete it the deleted line, with no word of its snippet, in both tiers' answers.
+// These searches retry nothing of their own and the refusal is no final answer, so each
+// correction's refresh reads each search twice, the scheduler's read and its one more a second
+// later (`owesAnotherRead`), and both are refused. No read is out as a correction arrives, and
+// each read after it was asked after it, so none lands words from before the delete: the marks
+// stand after the second refusal too.
 test("a post's hit whose refetch fails after its edit and delete carries the edited mark, then the deleted line", async () => {
   // Each snippet is Markdown (`MarkdownPreview`), empty until the lazy engine loads, and a wait on
   // this row's held clock can spend its budget in fake time before the engine has loaded, so the
@@ -475,16 +481,34 @@ test("a post's hit whose refetch fails after its edit and delete carries the edi
     await waitFor(() => expect(option(hit)?.textContent).toContain("recalibrated"));
     feed.start();
     failing = true;
+    const failures = () =>
+      queryClient
+        .getQueryCache()
+        .findAll({ queryKey: ["search"] })
+        .filter((query) => query.isActive())
+        .map((query) => query.state.errorUpdateCount);
+    const deliver = async (event: DispatchEvent) => {
+      const before = failures();
+      expect(before).toHaveLength(2);
+      expect(queryClient.isFetching()).toBe(0);
+      feed.receive(event);
+      await tick(3 * MIN_REFETCH_INTERVAL_MS);
+      await waitFor(() => expect(failures()).toEqual(before.map((count) => count + 2)));
+      await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+    };
 
-    await feed.deliver(correction("comment", id, true), [["search"]]);
+    await deliver(correction("comment", id, true));
     expect(option(hit)?.textContent).toContain("comment · edited");
 
-    await feed.deliver(correction("comment", id, false), [["search"]]);
+    await deliver(correction("comment", id, false));
     expect(option(hit)?.querySelector("[data-post-deleted]")?.textContent).toContain(
       "Deleted by alice"
     );
     expect(option(hit)?.textContent).not.toContain("recalibrated");
     expect(option(standing)?.textContent).toContain("Discuss the astrolabe diagram.");
+    await tick(5 * MIN_REFETCH_INTERVAL_MS);
+    expect(failures()).toEqual([4, 4]);
+    expect(option(hit)?.textContent).not.toContain("recalibrated");
   } finally {
     search.mockRestore();
     view.unmount();
