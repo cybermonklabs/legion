@@ -3,6 +3,7 @@
 package testnatsstream_test
 
 import (
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -16,6 +17,16 @@ import (
 	"github.com/sjawhar/envoy/topology"
 )
 
+// startLargeFileStore runs a NATS server with JetStream whose file store limit nats-server takes
+// as given (testnats.LargeFileStoreLimit, as main's CI lane tests give their hubs), and returns its
+// client URL: ProvisionCI's stream reserves the topology row's byte limit, past what a CI runner's
+// free disk gives a server that reads its limit from the disk.
+func startLargeFileStore(t *testing.T) string {
+	t.Helper()
+	_, url := testnats.StartConfig(t, fmt.Sprintf("jetstream { max_file_store: %d }\n", int64(testnats.LargeFileStoreLimit)), []string{"-js"}, true)
+	return url
+}
+
 // ProvisionNotifications makes the notification stream as Provision does and ProvisionCI the CI
 // stream on the CI lane alone, with the two ClickHouse durables and their filters and limits.
 // Carried is the filters the notification stream captures, which a publish shows: a publish on a
@@ -23,7 +34,7 @@ import (
 // starts both streams from empty, and SetAckWait changes one durable's acknowledgement wait.
 func TestProvisionMakesTheStreamsAndTheClickHouseDurables(t *testing.T) {
 	t.Parallel()
-	_, url := testnats.Start(t)
+	url := startLargeFileStore(t)
 	settings := testnatsstream.Settings{Environment: testnats.SeedOnly("")}
 	provision := func() testnatsstream.EventStore {
 		t.Helper()
@@ -114,7 +125,7 @@ func TestDurableOf(t *testing.T) {
 // CIDurable on it over the row's subject, the durable the event store's reader reads.
 func TestProvisionCIMakesTheStreamTheTopologyRowDeclares(t *testing.T) {
 	t.Parallel()
-	_, url := testnats.Start(t)
+	url := startLargeFileStore(t)
 	settings := testnatsstream.Settings{Environment: testnats.SeedOnly("")}
 	_, err := testnatsstream.ProvisionNotifications([]string{url}, settings)
 	require.NoError(t, err)

@@ -270,6 +270,13 @@ const (
 	natsMemory         = 256 << 20
 )
 
+// natsConfig is the store's NATS configuration: a JetStream file store limit nats-server takes as
+// given, with no read of the disk (testnats.LargeFileStoreLimit, as main's CI lane tests give
+// their hubs). The CI stream reserves the topology row's byte limit, 101,265 MiB, in the store,
+// without writing it; a server with no limit takes 75% of its store directory's free disk, less
+// than that on a CI runner, and refuses the stream for insufficient storage resources.
+var natsConfig = fmt.Sprintf("jetstream { max_file_store: %d }\n", int64(testnats.LargeFileStoreLimit))
+
 // limited is a host configuration modifier that sets a container's CPU and memory limits.
 func limited(nanoCPUs, memory int64) func(*container.HostConfig) {
 	return func(host *container.HostConfig) {
@@ -296,6 +303,7 @@ func startContainers(t testing.TB, clickHouseImage, natsImage string) servers {
 		t.Fatalf("make the store's network: %v", err)
 	}
 	natsContainer, err := tcnats.Run(ctx, natsImage, network.WithNetwork([]string{natsAlias}, bridge),
+		tcnats.WithConfigFile(strings.NewReader(natsConfig)),
 		testcontainers.WithHostConfigModifier(limited(natsNanoCPUs, natsMemory)))
 	testcontainers.CleanupContainer(t, natsContainer)
 	if err != nil {
