@@ -546,6 +546,14 @@ func (l *holdingLimits) Wait(_ context.Context, scope string) (time.Duration, ti
 	return 0, time.Time{}, nil
 }
 
+// Held answers the limit Wait answers on held, the REST transport's read (heldLimit).
+func (l *holdingLimits) Held(_ context.Context, scope string) ([]ratelimit.Limit, error) {
+	if scope == l.held {
+		return []ratelimit.Limit{{Scope: scope, Until: time.Now().Add(30 * time.Minute), Wait: 30 * time.Minute}}, nil
+	}
+	return nil, nil
+}
+
 func (l *holdingLimits) Record(_ context.Context, scope string, wait time.Duration) error {
 	l.mu.Lock()
 	defer l.mu.Unlock()

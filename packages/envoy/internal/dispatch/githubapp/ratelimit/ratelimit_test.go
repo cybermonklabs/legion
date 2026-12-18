@@ -2,6 +2,8 @@ package ratelimit
 
 import (
 	"os"
+	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -174,5 +176,84 @@ func TestPreviewStrikeReadsTheResetAndWritesNothing(t *testing.T) {
 	}
 	if stored.Strikes != 2 {
 		t.Fatalf("the preview wrote the row: it holds %d strikes, want the 2 it held before", stored.Strikes)
+	}
+}
+
+// windowScope is githubapp.WindowScope's form, installation:<id>/<resource>/<reset epoch>, which
+// this package cannot import (githubapp imports it).
+func windowScope(installation int, reset time.Time) string {
+	return "installation:" + strconv.Itoa(installation) + "/core/" + strconv.FormatInt(reset.Unix(), 10)
+}
+
+// heldScopes is the scope of each limit Held answers for scope, in its order.
+func heldScopes(t *testing.T, store *Store, scope string) []string {
+	t.Helper()
+	limits, err := store.Held(t.Context(), scope)
+	if err != nil {
+		t.Fatalf("Held(%s): %v", scope, err)
+	}
+	scopes := []string{}
+	for _, limit := range limits {
+		if limit.Recorded().IsZero() || limit.Wait <= 0 {
+			t.Fatalf("Held(%s) answered %+v, recorded at %s; want a limit in force with the time it was recorded", scope, limit, limit.Recorded())
+		}
+		scopes = append(scopes, limit.Scope)
+	}
+	return scopes
+}
+
+// A window row is a row of its own scope (I5): Held answers the limits in force on a scope and on
+// its windows, the latest-ending first, and nothing of another scope that merely starts with the
+// same letters (installation:77, the cancel App's app:<id>). A window row ends at its own end, and
+// a Record of any scope deletes the window rows that ended a day ago, and no other row.
+func TestAWindowHoldEndsAtItsResetAndIsPrunedADayLater(t *testing.T) {
+	database := storetest.Open(t)
+	store := New(database.Pool)
+	ctx := t.Context()
+	reset := time.Now().Add(30 * time.Minute)
+	window, other := windowScope(7, reset), windowScope(77, reset)
+	record := func(scope string, wait time.Duration) {
+		t.Helper()
+		if err := store.Record(ctx, scope, wait); err != nil {
+			t.Fatalf("record %s: %v", scope, err)
+		}
+	}
+	want := func(scope string, want ...string) {
+		t.Helper()
+		if got := heldScopes(t, store, scope); strings.Join(got, ",") != strings.Join(want, ",") {
+			t.Fatalf("Held(%s) = %v, want %v", scope, got, want)
+		}
+	}
+	until := func(scope, at string) {
+		t.Helper()
+		if _, err := database.Pool.Exec(ctx, `update github_rate_limits set until = now() - `+at+` where scope = $1`, scope); err != nil {
+			t.Fatalf("move the end of %s: %v", scope, err)
+		}
+	}
+
+	record(window, time.Minute)
+	record(other, time.Minute)
+	want("installation:7", window)
+	want("installation:77", other)
+	record("app:5341240", time.Minute)
+	want("app")
+
+	record("installation:7", 2*time.Minute)
+	want("installation:7", "installation:7", window)
+
+	until(window, "interval '1 minute'")
+	want("installation:7", "installation:7")
+
+	until(window, "interval '2 days'")
+	until("app:5341240", "interval '2 days'")
+	record("redelivery", time.Minute)
+	if _, found, err := store.Get(ctx, window); err != nil || found {
+		t.Fatalf("the window row that ended two days ago is still there after a Record: found=%v err=%v", found, err)
+	}
+	if _, found, err := store.Get(ctx, "app:5341240"); err != nil || !found {
+		t.Fatalf("a row of a scope that is no window, ended two days ago, was deleted: found=%v err=%v", found, err)
+	}
+	if _, found, err := store.Get(ctx, other); err != nil || !found {
+		t.Fatalf("a window row still in force was deleted: found=%v err=%v", found, err)
 	}
 }

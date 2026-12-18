@@ -685,6 +685,13 @@ func (l *stallingLimits) Wait(ctx context.Context, _ string) (time.Duration, tim
 	}
 }
 
+// Held is Wait's read for the REST transport: it answers at once until stall is set, then holds
+// as Wait does.
+func (l *stallingLimits) Held(ctx context.Context, scope string) ([]ratelimit.Limit, error) {
+	_, _, err := l.Wait(ctx, scope)
+	return nil, err
+}
+
 func (*stallingLimits) Record(context.Context, string, time.Duration) error { return nil }
 
 func (*stallingLimits) Strike(context.Context, string, time.Duration) (ratelimit.Limit, error) {
