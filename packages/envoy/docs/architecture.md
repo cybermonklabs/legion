@@ -538,6 +538,12 @@ write outside that budget: it comes last, on a bound of its own of one second, s
 answers within 4.5 s (`knownRecordWriteTimeout`, `answerRegistration`), but for two gaps: each
 read of the connection's state made once a bound has ended can add up to 100 ms (`ConnLockWait`),
 and a send or subscribe that meets a handshake begun just after its read waits for that attempt.
+A first attempt that no answer settled, one that ran out of its second or lost its connection, is
+sent again within what is left of the budget and that second after it, after 100 ms, then twice
+the pause before, up to 400 ms, and each retry's write ends 250 ms before that window does, so
+the read of the bucket's leader after it has time of its own. A retry is the same
+compare-and-swap at the admission's revision, so a record written since is never written over;
+one that finds the record its own lost-answer attempt wrote answers 200 with the record's WARN.
 A session holds a role exactly when the role's claim in `envoy_roles` names it, so a claim's
 rollback and its old holder's topic cleanup are best-effort tidying of interest topics within the
 same budget: a claim that landed answers 200 whatever the cleanup did, and a topic left behind
@@ -578,6 +584,20 @@ been made by the meta leader (`bus.ErrConsumerWriteUnconfirmed`): a registration
 on any attempt, settles the session consumer's filter against the bucket's row as for a call whose
 answer was lost, whatever a later call answered. A registration whose budget ends first is refused
 as before, `503 consumer_error`.
+
+In the fixed naming mode a registration does not wait for as long as the hub takes over the create
+of a missing consumer (`sendCreate`). Its start and gap are fixed under the session's lock
+(`bus.SessionConsumers.Prepare`), the create is sent on its own 5 s bound, and the registration
+waits for it at most 500 ms, or what is left of its budget. A create that ends in that time is
+answered as before; one still in flight is answered 200 with the start and gap it was fixed at and
+lands at exactly that start. While it is in flight, a registration of the same session answers
+with that start and gap and sends no create, a relay restart pauses, and a delete waits for the
+create within its bound before it reads the bucket. The landing repairs the consumer under the
+session's lock, as a registration's confirm does, and then starts the relay, unless the session
+was deleted meanwhile (`land`). A create that fails after its answer is logged at WARN, and the
+session's next registration creates the consumer at the answered start, reporting a gap if that
+start aged out and warning of the failure (`keptCreate`). The fresh naming mode creates
+synchronously.
 
 ## Request body limits
 
