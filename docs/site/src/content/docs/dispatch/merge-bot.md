@@ -540,7 +540,7 @@ staging departure. A stored notice claim likewise does not prove comment deliver
 
 ## Operator checks
 
-`merge-bot-check --help` lists its six subcommands. Each subcommand's `--help` describes its
+`merge-bot-check --help` lists its seven subcommands. Each subcommand's `--help` describes its
 inputs, evidence and refusal rules. Exit statuses are 0 PASS, 1 FAIL, 2 invalid arguments and
 3 UNKNOWN for unreadable or empty evidence. `--from-file` reads recorded JSON and `--record`
 retains the collected evidence, including an unsuccessful check.
@@ -551,8 +551,6 @@ retains the collected evidence, including an unsuccessful check.
   protection requires a check on `main`, and that `ci.yaml` on `main`, bound to its git blob hash,
   has no `merge_group` trigger.
 - `staging` checks the bound ref/SHA, attempt-1 jobs, required work and shared-cache evidence.
-- `github-groups` changes a separately named scratch repository to test merge-group behavior.
-  It refuses the production repository. Never use this check as a read-only production query.
 - `writer` compares queue entry/removal evidence with the journal, and checks the bypass list as
   `required-set` does.
 - `goal` checks group timing, cancellations and new failures on exact landed trees.

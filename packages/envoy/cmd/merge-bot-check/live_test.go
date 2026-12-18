@@ -304,15 +304,6 @@ func TestGoalLiveSelectsHistoricalExactTreeEvidence(t *testing.T) {
 	}
 }
 
-func TestGithubGroupsRefusesProductionBeforeAnyWrite(t *testing.T) {
-	for _, args := range [][]string{{"github-groups"}, {"github-groups", "--repo", "cybermonklabs/legion"}, {"github-groups", "--repo", "CybermonkLabs/Legion"}} {
-		var stdout, stderr bytes.Buffer
-		if code := run(t.Context(), args, &stdout, &stderr); code != 2 {
-			t.Fatalf("args=%v exit=%d: %s", args, code, &stderr)
-		}
-	}
-}
-
 func TestWriterLiveTimelineReadsEveryPage(t *testing.T) {
 	for _, tc := range []struct {
 		name, message string

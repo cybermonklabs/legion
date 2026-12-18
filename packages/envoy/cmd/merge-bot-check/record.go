@@ -160,41 +160,6 @@ type pullRequest struct {
 	CreatedAt      time.Time  `json:"created_at"`
 	MergedAt       *time.Time `json:"merged_at"`
 	MergeCommitSHA string     `json:"merge_commit_sha"`
-	EnqueueCheck   *checkRun  `json:"enqueue_check,omitempty"`
-}
-
-type checkRun struct {
-	ID          int64     `json:"id"`
-	Name        string    `json:"name"`
-	Status      string    `json:"status,omitempty"`
-	Conclusion  string    `json:"conclusion"`
-	CompletedAt time.Time `json:"completed_at"`
-	HeadSHA     string    `json:"head_sha"`
-	App         struct {
-		ID int64 `json:"id"`
-	} `json:"app"`
-}
-
-type measuredGroup struct {
-	HeadSHA         string     `json:"head_sha"`
-	Tree            string     `json:"tree"`
-	Members         []int      `json:"members"`
-	CheckConclusion string     `json:"check_conclusion"`
-	CheckAt         time.Time  `json:"check_at"`
-	Checks          []checkRun `json:"checks"`
-}
-
-type githubGroupsRecord struct {
-	Repo             string          `json:"repo"`
-	Entries          int             `json:"entries"`
-	LastGroupDiffers bool            `json:"last_group_differs"`
-	TestedTree       string          `json:"tested_tree"`
-	PullRequests     []pullRequest   `json:"pull_requests"`
-	Groups           []measuredGroup `json:"groups"`
-	// FinalQueue is the last successfully read queue's pull requests. Nil means unread.
-	FinalQueue []int        `json:"final_queue"`
-	Timeline   []queueEvent `json:"timeline"`
-	Ruleset    ruleset      `json:"ruleset"`
 }
 
 type groupRecord struct {
