@@ -99,22 +99,22 @@ import {
 /** A block of a model request's conversation: role, block type and words. */
 type Block = [unknown, unknown, string];
 
-/** What a bytes line holds besides bytes.strip()'s whitespace. */
+/** A character other than ASCII whitespace: a line that holds one is not blank. */
 const BYTE_TEXT = /[^ \t\n\r\v\f]/;
 
-/** [json.loads(line) for line in data.splitlines() if line.strip()]. */
+/** The JSON value of each line of data that holds more than ASCII whitespace. */
 function jsonLines(data: Buffer | null): Rec[] {
   return splitlines(data ?? Buffer.alloc(0))
     .filter((line) => BYTE_TEXT.test(line.toString("latin1")))
     .map((line) => loads(line));
 }
 
-/** uuid.uuid4().hex. */
+/** A random UUID as 32 hex digits, its dashes left out. */
 function hex(): string {
   return randomUUID().replaceAll("-", "");
 }
 
-/** uuid.uuid5(namespace, name), RFC 4122 §4.3. */
+/** The name-based UUID of name in namespace, version 5 with SHA-1 (RFC 4122 §4.3). */
 function uuid5(namespace: string, name: string): string {
   const hash = createHash("sha1")
     .update(Buffer.from(namespace.replaceAll("-", ""), "hex"))
@@ -127,7 +127,7 @@ function uuid5(namespace: string, name: string): string {
   return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20)}`;
 }
 
-/** str(value), as an f-string prints it. */
+/** value as the reasons print it: a string as it stands, anything else as repr writes it. */
 function str(value: unknown): string {
   return typeof value === "string" ? value : repr(value);
 }
@@ -138,18 +138,18 @@ function floatStr(value: number): string {
   return Number.isInteger(value) ? value.toFixed(1) : repr(value);
 }
 
-/** text[start:end] counted in code points, so an excerpt never splits a pair of surrogates. */
+/** The code points of text from start to end, so an excerpt never splits a pair of surrogates. */
 function cut(text: string, start: number, end?: number): string {
   if (!/[\uD800-\uDFFF]/.test(text)) return text.slice(start, end);
   return Array.from(text).slice(start, end).join("");
 }
 
-/** round(value, digits). */
+/** value rounded to digits decimal places. */
 function round(value: number, digits: number): number {
   return Number(value.toFixed(digits));
 }
 
-/** round(value): the nearest integer, a tie to the even one. */
+/** The nearest integer to value, a tie to the even one. */
 function roundEven(value: number): number {
   const floor = Math.floor(value);
   const rest = value - floor;
@@ -157,7 +157,7 @@ function roundEven(value: number): number {
   return floor % 2 === 0 ? floor : floor + 1;
 }
 
-/** str.count(part): the occurrences of part in text that do not overlap. */
+/** The occurrences of part in text that do not overlap. */
 function count(text: string, part: string): number {
   return text.split(part).length - 1;
 }
@@ -174,14 +174,14 @@ function indexesOf(items: readonly unknown[], item: unknown): number[] {
   return items.flatMap((x, i) => (same(x, item) ? [i] : []));
 }
 
-/** list.index(item). */
+/** The index of the first item deep-equal to item; where there is none it throws. */
 function indexOf(items: readonly unknown[], item: unknown): number {
   const at = items.findIndex((x) => same(x, item));
   if (at < 0) throw new RangeError(`ValueError: ${repr(item)} is not in list`);
   return at;
 }
 
-/** items[-1]. */
+/** The last item; an empty list throws. */
 function last<T>(items: readonly T[]): T {
   if (items.length === 0) throw new RangeError("IndexError: list index out of range");
   return items[items.length - 1] as T;
@@ -191,13 +191,13 @@ function sorted(numbers: readonly number[]): number[] {
   return [...numbers].sort((a, b) => a - b);
 }
 
-/** min(values), which an empty sequence fails. */
+/** The least of values; an empty list throws. */
 function minOf(values: readonly number[]): number {
   if (values.length === 0) throw new RangeError("ValueError: min() arg is an empty sequence");
   return Math.min(...values);
 }
 
-/** max(values), which an empty sequence fails. */
+/** The greatest of values; an empty list throws. */
 function maxOf(values: readonly number[]): number {
   if (values.length === 0) throw new RangeError("ValueError: max() arg is an empty sequence");
   return Math.max(...values);
@@ -210,7 +210,8 @@ function present<T>(value: T | null, what: string): T {
   return value;
 }
 
-/** What `except (socket.timeout, OSError)` catches of a Wire's errors. */
+/** Whether a Wire's error is a timeout or a system error: a TimeoutError, an OSError, or an error
+ * with a code, as Node's system errors carry. */
 function osError(error: unknown): boolean {
   return (
     error instanceof TimeoutError ||
@@ -248,7 +249,7 @@ function readFrom(path: string, offset: number): Buffer {
   }
 }
 
-/** data.split(b'\n'). */
+/** data cut at each \n, the newlines dropped: the last part is what follows the last \n. */
 function splitNewlines(data: Buffer): Buffer[] {
   const parts: Buffer[] = [];
   let start = 0;
@@ -317,7 +318,7 @@ function resultsOf(row: Rec): Rec[] {
 /** How a row of the lost write comes back, if the repair brings it: 'fold', a queued_command
  * attachment of a target, under a uuid of Legion's own; 'cut', the result Claude Code writes for a
  * call a kill cut, under a uuid of Legion's own; 'row', a conversation row under its own uuid; or
- * None, a row Claude Code never shows on its stdout. */
+ * null, a row Claude Code never shows on its stdout. */
 function rowKind(row: Rec, targets: Set<unknown>): string | null {
   const attachment = row.attachment || {};
   if (
@@ -413,7 +414,7 @@ async function ownedLive(c: Case, frames: Rec[], answers: Rec[]): Promise<[Rec, 
 
 /** The kind of a row Claude Code writes and never prints on its stdout, as its own failed write
  * gave it: a hook's non-blocking error or the token reminder (attachments), a turn's closing
- * stop_hook_summary, or the answer Claude Code makes up as it resumes a cut turn. None for any
+ * stop_hook_summary, or the answer Claude Code makes up as it resumes a cut turn. null for any
  * other row. */
 function neverPrinted(row: Rec): string | null {
   const attachment = row.attachment?.type;
@@ -2387,7 +2388,8 @@ async function dequeueSeen(c: Case, offset: number): Promise<Rec> {
       try {
         row = loads(line);
       } catch (error) {
-        // json.loads's ValueError: text that is no JSON, or bytes that are no UTF-8.
+        // loads throws a SyntaxError for text that is no JSON and a TypeError for bytes that are
+        // no UTF-8.
         if (error instanceof SyntaxError || error instanceof TypeError) continue;
         throw error;
       }

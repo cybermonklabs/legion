@@ -67,7 +67,7 @@ function hex(): string {
   return randomUUID().replaceAll("-", "");
 }
 
-/** round(value, digits) for the evidence's figures. */
+/** value rounded to digits decimal places, for the evidence's figures. */
 function round(value: number, digits: number): number {
   const scale = 10 ** digits;
   return Math.round(value * scale) / scale;
@@ -161,7 +161,7 @@ export async function takeCut(
     c.event("take_append_held", { added: event.added });
     durable = await c.crash(undefined, undefined, true);
   }
-  // bytes.strip() leaves a line of ASCII whitespace empty.
+  // A line of ASCII whitespace alone holds no record.
   const rows: Rec[] = splitlines(durable)
     .filter((line) => /[^\t\n\v\f\r ]/.test(line.toString("latin1")))
     .map((line) => loads(line));
@@ -1452,8 +1452,7 @@ export function loseWrites(c: Case, method: string): Rec {
   if (method === "devfull") {
     target = "/dev/full";
   } else {
-    // Bun's statfs carries f_frsize, the unit of f_blocks that os.statvfs gives, which node's
-    // types leave out.
+    // Bun's statfs carries f_frsize, the unit of f_blocks, which node's types leave out.
     const stat = statfsSync(SHM) as StatsFs & { frsize: number };
     const total = stat.blocks * stat.frsize;
     setup(total > 0 && total <= 1 << 30, `${SHM} is no tmpfs of a bounded size: ${total} bytes`);

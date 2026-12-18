@@ -6,10 +6,11 @@
  * judges what the bridge and Claude Code did; it decides no recovery itself.
  * scripts/e2e/docs/claude-crash-recovery.md says what each row and control claims.
  *
- * The rows' checks and reasons follow Python's rules for truthiness, dict.get, json.dumps text,
- * repr and Path order, and the docs, the controls and summarize read the reasons and the evidence
- * word for word, so the helpers below keep those rules where a row's output or reason depends on
- * them.
+ * The docs, the controls and summarize read the rows' reasons and evidence word for word, so the
+ * helpers below fix how a row tests and prints a value: an empty {} or [] counts as absent
+ * (truthy), a key a record lacks reads as a fallback (get), JSON text has ", " and ": " between
+ * items and escapes every character past ASCII (dumps), a value prints in one fixed form (repr),
+ * and paths sort by their parts (sortedPaths).
  */
 
 import { dlopen, FFIType, ptr, read as readPointer } from "bun:ffi";
@@ -49,7 +50,7 @@ import { PINS } from "./fetch-claude.ts";
 
 // biome-ignore lint/suspicious/noExplicitAny: the rows read the bridge's journal records, Claude Code's transcript rows, inbox answers and model requests field by field; a typed record per kind would restate the schemas the rows exist to observe.
 export type Rec = Record<string, any>;
-/** A parsed JSON value of any shape, as json.loads answers one. */
+/** A parsed JSON value of any shape. */
 export type Json = Rec[string];
 
 export const SECOND_BLOCK = "CF_SECOND_BLOCK\n\u2603";
@@ -124,7 +125,7 @@ export function prctl(option: number, arg2 = 0, arg3 = 0, arg4 = 0, arg5 = 0): n
   return libc.prctl(option, arg2, arg3, arg4, arg5);
 }
 
-/** os.pipe: two descriptors no child inherits. */
+/** A new pipe's read and write descriptors, which no child inherits. */
 export function pipe(): [number, number] {
   return pipe2(O_CLOEXEC);
 }
@@ -156,12 +157,12 @@ function clockNs(clock: number): bigint {
   return (timespec[0] ?? 0n) * 1_000_000_000n + (timespec[1] ?? 0n);
 }
 
-/** time.monotonic_ns: CLOCK_MONOTONIC, the clock of the timeline's mono_ns. */
+/** CLOCK_MONOTONIC in nanoseconds, the clock of the timeline's mono_ns. */
 export function monotonicNs(): bigint {
   return clockNs(1);
 }
 
-/** time.time_ns: CLOCK_REALTIME, the clock of the timeline's wall_ns. */
+/** CLOCK_REALTIME in nanoseconds, the clock of the timeline's wall_ns. */
 export function timeNs(): bigint {
   return clockNs(0);
 }
@@ -186,12 +187,12 @@ export class TimeoutError extends Error {
   name = "TimeoutError";
 }
 
-/** next()'s error on an empty iterator with no fallback. */
+/** What next throws on an empty iterable given no fallback. */
 export class StopIteration extends Error {
   name = "StopIteration";
 }
 
-/** subprocess.TimeoutExpired, which a wait or run past its timeout raises. */
+/** What Child.wait and run throw once their timeout passes. */
 export class TimeoutExpired extends Error {
   name = "TimeoutExpired";
 }
@@ -221,19 +222,19 @@ export function setup(condition: unknown, reason: string): void {
   if (!truthy(condition)) throw new SetupError(reason);
 }
 
-/** dict.get: the value at key, or fallback where the key is absent (a present null stays null). */
+/** The value at key, or fallback where the key is absent (a present null stays null). */
 export function get(record: Rec, key: string, fallback: Json = null): Json {
   return Object.hasOwn(record, key) ? record[key] : fallback;
 }
 
-/** next(iterator[, default]): the first item, or fallback, or StopIteration with none. */
+/** The first item, or fallback where there is none; with no fallback, StopIteration. */
 export function next<T, F = never>(items: Iterable<T>, ...fallback: [F] | []): T | F {
   for (const item of items) return item;
   if (fallback.length > 0) return fallback[0] as F;
   throw new StopIteration("");
 }
 
-/** os.environ[key]. */
+/** The environment's value of key; a key it lacks throws. */
 export function environ(key: string): string {
   const value = process.env[key];
   if (value === undefined) throw new Error(`KeyError: ${repr(key)}`);
@@ -368,9 +369,10 @@ function reprBytes(data: Uint8Array): string {
   return out + quote;
 }
 
-/** A str, number, bool, None, bytes, list, dict or set as Python's repr writes it: the reasons
- * print values so, and the docs, the controls and summarize read them word for word. A whole
- * number prints as an int. */
+/** A value as the reasons print it: null as None, a boolean as True or False, a string in single
+ * quotes, or double where it holds a single quote and no double, a whole number with no point,
+ * bytes as b'…', an array as [a, b], a Set as {a, b} or set() and an object or Map as {key: value}.
+ * The docs, the controls and summarize read them word for word. */
 export function repr(value: unknown): string {
   if (value === null || value === undefined) return "None";
   if (typeof value === "boolean") return value ? "True" : "False";
@@ -389,7 +391,7 @@ export function repr(value: unknown): string {
   return String(value);
 }
 
-/** The repr of a list of Paths, as an f-string prints one: [PosixPath('…'), …]. */
+/** A list of paths as the reasons print one: [PosixPath('…'), …]. */
 export function reprPaths(paths: readonly string[]): string {
   return `[${paths.map((path) => `PosixPath(${reprString(path)})`).join(", ")}]`;
 }
@@ -407,8 +409,8 @@ const STR_BREAKS = new Set([
   "\u2029",
 ]);
 
-/** str.splitlines and bytes.splitlines: a str breaks at every Unicode line boundary, bytes at
- * \n, \r and \r\n alone. */
+/** The lines of data, each with its end where keepends: a string breaks at every Unicode line
+ * boundary, bytes at \n, \r and \r\n alone, and a last line end starts no empty line. */
 export function splitlines(data: string, keepends?: boolean): string[];
 export function splitlines(data: Uint8Array, keepends?: boolean): Buffer[];
 export function splitlines(data: string | Uint8Array, keepends = false): (string | Buffer)[] {
@@ -458,12 +460,12 @@ function statOrNull(path: string): Stats | null {
   }
 }
 
-/** Path.is_file: follows a symlink; false where nothing is there. */
+/** Whether a file is at path, a symlink followed; false where nothing is there. */
 export function isFile(path: string): boolean {
   return statOrNull(path)?.isFile() ?? false;
 }
 
-/** Path.is_dir: follows a symlink; false where nothing is there. */
+/** Whether a directory is at path, a symlink followed; false where nothing is there. */
 export function isDir(path: string): boolean {
   return statOrNull(path)?.isDirectory() ?? false;
 }
@@ -479,7 +481,7 @@ function comparePaths(a: string, b: string): number {
   return left.length - right.length;
 }
 
-/** sorted() of Paths: by their parts, not by their text, so `a/b` comes before `a-b`. */
+/** paths sorted by their parts, not by their text, so `a/b` comes before `a-b`. */
 export function sortedPaths(paths: Iterable<string>): string[] {
   return [...paths].sort(comparePaths);
 }
@@ -548,7 +550,8 @@ function select(dir: string, parts: readonly string[], at: number, found: Set<st
   }
 }
 
-/** Path(root).glob(pattern), in sorted(Path) order; nothing where root is no directory. */
+/** The paths under root whose parts match pattern's, `*`, `?` and `[…]` within a part and `**`
+ * any depth of directories, sorted as sortedPaths sorts; nothing where root is no directory. */
 export function glob(root: string, pattern: string): string[] {
   if (!isDir(root)) return [];
   const found = new Set<string>();
@@ -561,7 +564,7 @@ export function glob(root: string, pattern: string): string[] {
   return sortedPaths(found);
 }
 
-/** Path(root).rglob(pattern), in sorted(Path) order. */
+/** The paths at any depth under root that match pattern, sorted as sortedPaths sorts. */
 export function rglob(root: string, pattern: string): string[] {
   return glob(root, `**/${pattern}`);
 }
@@ -577,8 +580,9 @@ function copy2(source: string, dest: string): void {
   copystat(source, dest);
 }
 
-/** shutil.copytree(src, dst, ignore=…, dirs_exist_ok=…): symlinks followed, each file copied with
- * its mode and times; every failure is collected and thrown at the end, as shutil.Error is. */
+/** Copies the tree at source to dest, less the names ignore gives for each directory, and refuses
+ * a dest that exists unless dirsExistOk: symlinks followed, each file copied with its mode and
+ * times; every failure is collected and thrown at the end as one error. */
 export function copytree(
   source: string,
   dest: string,
@@ -608,7 +612,8 @@ export function copytree(
   return dest;
 }
 
-/** shlex.quote. */
+/** text as one word of a POSIX shell: as it is where it holds no character the shell reads
+ * specially, and otherwise in single quotes. */
 export function shellQuote(text: string): string {
   if (text === "") return "''";
   if (!/[^\w@%+=:,./-]/.test(text)) return text;
@@ -655,15 +660,14 @@ async function pause<T>(
 
 const never = new Promise<never>(() => {});
 
-/** time.sleep. */
+/** Waits seconds; inside a row whose alarm fires it throws at once (pause). */
 export async function sleep(seconds: number): Promise<void> {
   await pause(never, seconds);
 }
 
 /**
  * Runs body as a row: once seconds pass, alarm throws a TimeoutError of reason at once, and the
- * row's own next wait throws it too, so the row stops where it waited, as a SIGALRM handler that
- * raises does.
+ * row's own next wait throws it too, so the row stops where it waited.
  */
 export async function alarm<T>(
   seconds: number,
@@ -687,7 +691,7 @@ export async function alarm<T>(
   }
 }
 
-/** threading.Event. wait answers whether it was set, false once seconds pass. */
+/** A flag to wait on: wait answers whether it was set, false once seconds pass. */
 export class Gate {
   private flag = false;
   private readonly waiters = new Set<() => void>();
@@ -718,8 +722,8 @@ export class Gate {
   }
 }
 
-/** subprocess.Popen's handle on a child Bun.spawn started: returncode is null until it exits,
- * then its exit status, or minus the signal that killed it. */
+/** The handle on a child Bun.spawn started: returncode is null until it exits, then its exit
+ * status, or minus the signal that killed it. */
 export class Child {
   returncode: number | null = null;
   readonly exited: Promise<number>;
@@ -740,7 +744,7 @@ export class Child {
     return this.returncode;
   }
 
-  /** Popen.kill: SIGKILL, unless the child has already been reaped. */
+  /** SIGKILL, unless the child has already been reaped. */
   kill(): void {
     if (this.returncode === null) this.proc.kill("SIGKILL");
   }
@@ -762,8 +766,8 @@ export interface Completed {
   stderr: Buffer;
 }
 
-/** subprocess.run(argv, env=…, cwd=…, capture_output=True, timeout=…): past its timeout the child
- * is killed and TimeoutExpired thrown. */
+/** Runs argv to its exit, its stdout and stderr captured whole: past its timeout the child is
+ * killed and TimeoutExpired thrown. */
 export async function run(
   argv: string[],
   options: { env?: Record<string, string>; cwd?: string; timeout?: number | null } = {}

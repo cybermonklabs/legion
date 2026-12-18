@@ -271,9 +271,9 @@ type Config struct {
 	answeringStop func()
 }
 
-// Clock hands out the bridge's stop timers: After answers a channel that receives once d has
-// passed on the clock. Now is the clock's time, which the bridge reads only to log how long a wait
-// took.
+// Clock hands out the bridge's timers: After answers a channel that receives once d has passed on
+// the clock. Now is the clock's time, by which the bridge dates the start of a wait it bounds and
+// works out what is left of that bound.
 type Clock interface {
 	After(d time.Duration) <-chan time.Time
 	Now() time.Time

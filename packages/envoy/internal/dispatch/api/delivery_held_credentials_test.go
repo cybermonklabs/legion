@@ -84,7 +84,7 @@ func heldRefusal(t *testing.T, response *httptest.ResponseRecorder) string {
 
 // In a pod the broker's token proves the session; a token the broker no longer holds live, as it
 // answers for an expired one ({"active": false}), and a live token of another session change
-// nothing (M5). The other session's token is refused 403 ACTOR_SESSION_MISMATCH under the bridge's
+// nothing. The other session's token is refused 403 ACTOR_SESSION_MISMATCH under the bridge's
 // own body, which names the attempt's session, and 403 HELD_FORBIDDEN under a body that names its
 // own session. The project records no proven sessions, so only the token decides; the live token of
 // the session is taken first, so the refusals are the token's.
@@ -133,11 +133,12 @@ func TestAnExpiredOrAnotherSessionsBrokerTokenChangesNoHold(t *testing.T) {
 
 // With proven sessions off, the held-report route takes an attempt's report under exactly the
 // credentials and session ties under which the accept route takes the plugin's accept of that
-// attempt (M5, under tmux): each credential naming the attempt's session, the session tied to the
-// project by each way Dispatch's held rule reads (refuseUnprovenHeldReport) and by none, is taken
-// by both; a credential naming another session, another session's broker token and a person's
-// browser sign-in are refused by both. The report is posted first, so the accept that follows is
-// made beside a hold, which M1 shows changes no decision.
+// attempt, as a tmux pane's bridge reports under the credential its plugin accepts under: each
+// credential naming the attempt's session, the session tied to the project by each way Dispatch's
+// held rule reads (refuseUnprovenHeldReport) and by none, is taken by both; a credential naming
+// another session, another session's broker token and a person's browser sign-in are refused by
+// both. The report is posted first, so the accept that follows is made beside a hold, which
+// changes no accept's answer (TestAnUnprovenHeldReportChangesNoDeliveryOrResume).
 func TestTheHeldRouteTakesACredentialWhereTheAcceptRouteDoes(t *testing.T) {
 	t.Parallel()
 	for _, tie := range []string{"session history", "listener registration", "published role", "none"} {
@@ -196,8 +197,8 @@ func TestTheHeldRouteTakesACredentialWhereTheAcceptRouteDoes(t *testing.T) {
 // session - a person's own token and a Kubernetes service-account token, beside the shared agent
 // token TestHeldReportsRequireProofWhereTheProjectRecordsProvenSessions reads - is refused 403
 // HELD_NOT_PROVEN and changes nothing: no attempt hold, no session count and no event, and the
-// session's read of the message shows no held line (M5-proven). With the rule off the same
-// credential is taken, so the refusal is the rule's.
+// session's read of the message shows no held line. With the rule off the same credential is
+// taken, so the refusal is the rule's.
 func TestAPersonalOrServiceAccountTokenProvesNoSessionToHeldReports(t *testing.T) {
 	t.Parallel()
 	for _, source := range []string{"message issue", "session history", "listener registration", "published role"} {

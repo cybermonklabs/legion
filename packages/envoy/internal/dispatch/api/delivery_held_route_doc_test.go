@@ -13,7 +13,7 @@ var heldAttemptReasons = []string{"awaiting_take", "record_unsaved", "behind_und
 
 // The attempt held-report route's description, in the route table and in both committed OpenAPI
 // documents' path entries for it, names every reason the route takes: awaiting_take beside
-// record_unsaved, behind_undecided and undecided_input (Route-doc). The committed entries are what
+// record_unsaved, behind_undecided and undecided_input. The committed entries are what
 // a regeneration writes (TestTheCommittedOpenAPIDocumentIsWhatTheEmitterWrites), so a description
 // that dropped a reason would stay dropped through a regeneration.
 func TestTheAttemptHeldReportRouteNamesEveryReasonItTakes(t *testing.T) {

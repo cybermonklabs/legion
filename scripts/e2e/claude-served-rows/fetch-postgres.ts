@@ -15,8 +15,7 @@ const ARCHIVES = new Map<string, [string, string[]]>([
   ["ubuntu", ["http://archive.ubuntu.com/ubuntu", ["main", "universe"]]],
 ]);
 const WANTED = ["postgresql-16", "pgbouncer"];
-// str.splitlines()'s line boundaries.
-// biome-ignore lint/suspicious/noControlCharactersInRegex: splitlines() also breaks at \x1c-\x1e.
+// biome-ignore lint/suspicious/noControlCharactersInRegex: \x1c-\x1e end a line too.
 const LINE_BREAK = /\r\n|[\n\v\f\r\x1c-\x1e\x85\u2028\u2029]/;
 
 type Stanza = Map<string, string>;

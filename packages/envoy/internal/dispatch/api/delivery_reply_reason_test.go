@@ -441,8 +441,8 @@ func TestACannotTellReplyReplacesNoOtherSessionsMovedReply(t *testing.T) {
 
 // After a transcript_unread reply, the v2 state write of the attempt's acceptance, PUT
 // .../deliveries/{attempt}/state, answers the coded attempt answered, as the v1 accept and the
-// recovery do, so a plugin that writes its acceptance again hands nothing over again
-// (Coded-accept). Before the coded reply the same write answers the attempt unanswered.
+// recovery do, so a plugin that writes its acceptance again hands nothing over again. Before the
+// coded reply the same write answers the attempt unanswered.
 func TestTheStateWriteAnswersACodedAttemptAnswered(t *testing.T) {
 	t.Parallel()
 	world := newWriteReceiptWorld(t)
@@ -473,9 +473,8 @@ func TestTheStateWriteAnswersACodedAttemptAnswered(t *testing.T) {
 
 // A body reply after a transcript_unread reply moves the attempt: the reply route's settled test
 // reads the coded attempt unsettled, so the body is stored as the attempt's reply, which settles
-// it, clears its hold and drops the reason (Coded-reply's route part), as a reply does after no
-// coded reply. A reply route that read the coded attempt settled would answer it as it stands and
-// store nothing.
+// it, clears its hold and drops the reason, as a reply does after no coded reply. A reply route
+// that read the coded attempt settled would answer it as it stands and store nothing.
 func TestABodyReplyAfterACodedReplyMovesTheAttempt(t *testing.T) {
 	t.Parallel()
 	for _, version := range []string{"v1", "v2"} {

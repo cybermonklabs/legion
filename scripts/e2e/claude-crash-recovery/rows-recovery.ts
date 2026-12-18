@@ -65,7 +65,7 @@ function jsonRows(data: Buffer): Rec[] {
   return splitlines(data).map((line) => loads(line));
 }
 
-/** A line bytes.strip() leaves empty: ASCII whitespace alone. */
+/** Whether line holds ASCII whitespace alone. */
 function blank(line: Buffer): boolean {
   return !/[^\t\n\v\f\r ]/.test(line.toString("latin1"));
 }
@@ -74,7 +74,7 @@ function count<T>(list: T[], item: T): number {
   return list.filter((x) => x === item).length;
 }
 
-/** bytes.count(part): the occurrences of part in data that do not overlap. */
+/** The occurrences of part in data that do not overlap. */
 function occurrences(data: Buffer, part: Buffer): number {
   let found = 0;
   for (let at = data.indexOf(part); at >= 0; at = data.indexOf(part, at + part.length)) found++;
@@ -978,8 +978,8 @@ export async function throughCapture(
     },
     signal: AbortSignal.timeout(30_000),
   });
-  // urlopen raises on an error status, so such an answer ends the row as an error, not a setup
-  // fault.
+  // An error status throws here, before the setup check below, so it ends the row as an error,
+  // not a setup fault.
   if (reply.status >= 400) throw new Error(`HTTP Error ${reply.status}: ${reply.statusText}`);
   const payload = Buffer.from(await reply.arrayBuffer());
   const status = reply.status;

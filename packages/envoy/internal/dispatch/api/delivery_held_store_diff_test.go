@@ -50,14 +50,13 @@ func eventTypesAfter(t *testing.T, world *writeReceiptWorld, id int64) []string 
 	return types
 }
 
-// Every table of the database is fingerprinted before and after each held report, and only the
-// stores M2 names change: the target attempt's held_reason and held_at, the reporting session's own
-// session_holds row (its count and reason, the held-message count under output_and_messages among
-// them), and the one event the change appends. Every other row of message_deliveries,
-// session_holds and events is compared whole. Another session's hold and another message's held
-// attempt stand beside the target, so a write that reaches past its target is seen. A report that
-// changes nothing, and an attempt report of a session-only reason, which is refused 400 HELD_INPUT,
-// change no table at all.
+// Every table of the database is fingerprinted before and after each held report, and only these
+// change: the target attempt's held_reason and held_at, the reporting session's own session_holds
+// row (its count and reason, the held-message count under output_and_messages among them), and the
+// one event the change appends. Every other row of message_deliveries, session_holds and events is
+// compared whole. Another session's hold and another message's held attempt stand beside the
+// target, so a write that reaches past its target is seen. A report that changes nothing, and an
+// attempt report of a session-only reason, which is refused 400 HELD_INPUT, change no table at all.
 func TestAHeldReportWritesOnlyItsTargetsHeldFields(t *testing.T) {
 	t.Parallel()
 	world := newWriteReceiptWorld(t)

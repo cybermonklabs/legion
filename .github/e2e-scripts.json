@@ -1019,15 +1019,15 @@
     },
     {
       "script": "claude-crash-recovery.sh",
-      "needs": "Linux on x86-64 with go, git, python3, sha256sum, HTTPS to registry.npmjs.org, from which it fetches Claude Code 2.1.310 and 2.1.311, and an absolute, writable TMPDIR of 36 characters at most; it builds the daemon's internal/claudebridge test binary from the checkout and runs it as the bridge over real Claude Code and a local stand-in for the Messages API, with no model key, daemon, Envoy or database"
+      "needs": "Linux on x86-64 with go, git, bun, sha256sum, curl, HTTPS to registry.npmjs.org, from which it fetches Claude Code 2.1.310 and 2.1.311, an absolute, writable TMPDIR of 36 characters at most, and the PostgreSQL and NATS servers a build Job's sidecars serve (LEGION_TEST_PG_DSN, LEGION_TEST_NATS_URL); it builds legion, the daemon's internal/claudebridge and internal/launcher test binaries, the Envoy listener and the claude-envoy plugin from the checkout, starts the listener on that NATS server, and runs the fixture's rows under real Claude Code and a local stand-in for the Messages API, with no model key, daemon or Dispatch"
     },
     {
       "script": "held-in-flight-limit.sh",
-      "needs": "a build Job, never CI: it builds the whole stack (the daemon, Dispatch with its web app, the Envoy listener and natsd) from the checkout, fetches the pinned Claude Code native build (HELD_LIMIT_PIN, 2.1.310 or 2.1.311) and, for HELD_LIMIT_PLUGIN=release, the pinned claude-envoy release held to its sha256, and drives Chromium (Playwright's own, or HELD_LIMIT_CHROMIUM) on the live view; it needs tmux or tmux sources (HELD_LIMIT_TMUX_SRC), Go, Bun with the checkout's node_modules, a writable TMPDIR and a loopback PostgreSQL with pgvector whose login creates databases (LEGION_TEST_PG_DSN)"
+      "needs": "a build Job, never CI: it builds the whole stack (the daemon, Dispatch with its web app, the Envoy listener and natsd) from the checkout, fetches the pinned Claude Code native build (HELD_LIMIT_PIN, 2.1.310 or 2.1.311) and, for HELD_LIMIT_PLUGIN=release, the pinned claude-envoy release held to its sha256, and drives Chromium (Playwright's own, or HELD_LIMIT_CHROMIUM) on the live view; it needs bun with the checkout's node_modules, go, jq, curl, psql, python3, tar, sha256sum, od, tmux or tmux sources (HELD_LIMIT_TMUX_SRC), a writable TMPDIR and a loopback PostgreSQL with pgvector whose login creates databases (LEGION_TEST_PG_DSN)"
     },
     {
       "script": "claude-served-load.sh",
-      "needs": "a build Job, never CI: it fetches PostgreSQL 16 and pgbouncer as PGDG packages from apt.postgresql.org and the release's own archive (Debian or Ubuntu, unpacked with dpkg-deb, no root), starts them itself, and builds the daemon's internal/claudebridge test binary with its harness; it needs Go, python3, dpkg-deb, dpkg-query, jq, a writable TMPDIR, a descriptor limit above the copies it runs, and the --base count of the day's live sessions"
+      "needs": "a build Job, never CI: it fetches PostgreSQL 16 and pgbouncer as PGDG packages over HTTPS from apt.postgresql.org and the release's own archive (Debian or Ubuntu, unpacked with dpkg-deb, no root), starts them itself, and builds the daemon's internal/claudebridge test binary with its harness; it needs Linux on x86-64 with go, bun, xz, dpkg-deb, dpkg-query, jq, a writable TMPDIR, a descriptor limit above the copies it runs, and the --base count of the day's live sessions"
     },
     {
       "script": "claude-served-rows.sh",

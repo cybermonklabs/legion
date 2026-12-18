@@ -17,11 +17,11 @@ import { join } from "node:path";
 type Json = null | boolean | number | string | Json[] | { [key: string]: Json };
 type Dict = { [key: string]: Json };
 
-// str.strip()'s whitespace and str.splitlines()'s line boundaries.
+// What lastLine trims from the ends of an error, and where it breaks the error into lines.
 const SPACE =
   "[\\t-\\r\\x1c-\\x20\\x85\\xa0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]";
 const STRIP = new RegExp(`^${SPACE}+|${SPACE}+$`, "g");
-// biome-ignore lint/suspicious/noControlCharactersInRegex: splitlines() also breaks at \x1c-\x1e.
+// biome-ignore lint/suspicious/noControlCharactersInRegex: \x1c-\x1e end a line too.
 const LINE_BREAK = /\r\n|[\n\v\f\r\x1c-\x1e\x85\u2028\u2029]/;
 
 function print(...words: string[]): void {
@@ -37,20 +37,20 @@ function dict(value: Json): Dict {
   return value;
 }
 
-/** value.get(key, fallback). */
+/** The object's value at key, or fallback where the key is absent. */
 function get(value: Json, key: string, fallback: Json = null): Json {
   const object = dict(value);
   return Object.hasOwn(object, key) ? object[key] : fallback;
 }
 
-/** value[key]. */
+/** The object's value at key; a key it lacks ends the run. */
 function item(value: Json, key: string): Json {
   const object = dict(value);
   if (!Object.hasOwn(object, key)) throw new Error(`KeyError: ${repr(key)}`);
   return object[key];
 }
 
-/** What `for x in value` walks. */
+/** The items of an array, the characters of a string or the keys of an object. */
 function list(value: Json): Json[] {
   if (Array.isArray(value)) return value;
   if (typeof value === "string") return Array.from(value);
@@ -69,7 +69,7 @@ function truthy(value: Json): boolean {
   return Boolean(value);
 }
 
-/** a or b. */
+/** a where truthy counts it present, else b. */
 function or(a: Json, b: Json): Json {
   return truthy(a) ? a : b;
 }
@@ -108,7 +108,8 @@ function repr(value: Json): string {
   return str(value);
 }
 
-/** str(value), as print shows it. */
+/** value as summary.txt prints it: a string or a number as it stands, null, true and false as
+ * None, True and False, and anything else as repr writes it. */
 function str(value: Json): string {
   if (value === null) return "None";
   if (value === true) return "True";
@@ -125,7 +126,7 @@ function quote(value: string): string {
   );
 }
 
-/** json.dumps(value, sort_keys=True). */
+/** value as JSON text: ASCII alone, with sorted keys and ", " and ": " between items. */
 function dumps(value: Json): string {
   if (typeof value === "string") return quote(value);
   if (Array.isArray(value)) return `[${value.map(dumps).join(", ")}]`;
@@ -143,7 +144,7 @@ function short(value: Json, limit = 400): string {
   return out.length <= limit ? out : `${out.slice(0, limit)}...`;
 }
 
-/** value.strip().splitlines()[-1]. */
+/** The last line of an error's text, its ends trimmed; text of whitespace alone ends the run. */
 function lastLine(value: Json): string {
   const stripped = text(value).replace(STRIP, "");
   if (stripped === "") throw new RangeError("the error holds only whitespace");
@@ -155,7 +156,7 @@ function load(path: string): Json {
   return JSON.parse(readFileSync(path, "utf8"));
 }
 
-/** The names in dir, none where it cannot be read, as Path.glob finds none there. */
+/** The names in dir, none where it cannot be read. */
 function names(dir: string): string[] {
   try {
     return readdirSync(dir);
@@ -191,7 +192,7 @@ function generation(g: Json): void {
     "gone",
     str(get(g, "native_gone_before_next"))
   );
-  // line[-220:] counts code points, not UTF-16 units.
+  // Each restart line's last 220 characters, counted by code point, not by UTF-16 unit.
   for (const line of list(get(g, "restart_log", []))) {
     print("    restart:", Array.from(text(line)).slice(-220).join(""));
   }
