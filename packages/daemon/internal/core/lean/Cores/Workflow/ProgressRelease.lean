@@ -37,7 +37,9 @@ then has its open run: its case is M3 (its report is owed, or taken). -/
 theorem owed_releases (s : State) (o : Owed) (t : Task) («at» : Core.Time) (ht : t ∈ s.tasks) (_ho : o ∈ s.owed)
     (hot : o.task = t.id) (hop : o.place = t.«at»)
     (hS : ∀ u ∈ s.tasks, u.id = o.task → u.«at» = o.place →
-      u.state = TaskRunning ∧ u.wait = "" ∧ (stepAt u u.«at»).2 = true) :
+      u.state = TaskRunning ∧ u.wait = "" ∧ (stepAt u u.«at»).2 = true ∧
+        (phaseAt u = Merging → s.pullRequest.state = PullRequestMerged →
+          s.pullRequest.mergedIntoIssueBase = true ∨ s.closeHeld = true)) :
     EngineWrite s { s with openRuns := s.openRuns ++ [startedRun s o] } [] [(o.task, o.place)] ∧
       t ∈ (step { s with openRuns := s.openRuns ++ [startedRun s o] } (NewDelivered «at» o.effect)).1.tasks ∧
       OpenRunAt (step { s with openRuns := s.openRuns ++ [startedRun s o] } (NewDelivered «at» o.effect)).1 t ∧
