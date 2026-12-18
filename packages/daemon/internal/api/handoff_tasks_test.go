@@ -161,6 +161,7 @@ func seedReviewedTasks(t *testing.T, h *harness, key string, mReviews bool) {
 // its own task's (its control: the route's read of the plan's one task, which a plan of two
 // refuses, and the issue's phase in the key).
 func TestACompletionsKeyNamesItsTasksPhase(t *testing.T) {
+	t.Parallel()
 	h, facts := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)
 	const key = "LEGION-211"
 	seedTwoTasks(t, h, key)
@@ -201,6 +202,7 @@ func TestACompletionsKeyNamesItsTasksPhase(t *testing.T) {
 // with no plan rows is (its control: the route's refusal of a completion of no task removed, under
 // which the completion is applied naming no task).
 func TestACompletionOfNoTaskOfItsPlanIsRefusedAndRecordsNothing(t *testing.T) {
+	t.Parallel()
 	h, facts := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)
 	const key = "LEGION-224"
 	ctx, records := context.Background(), record.NewStore()
@@ -258,6 +260,7 @@ func TestACompletionOfNoTaskOfItsPlanIsRefusedAndRecordsNothing(t *testing.T) {
 // task the implementer's phases row names rather than the one that completed (its control: the
 // route telling the hook no task).
 func TestTheCompletionHookIsToldTheCompletingTask(t *testing.T) {
+	t.Parallel()
 	h, facts := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)
 	const several, one = "LEGION-211", "LEGION-213"
 	seedTwoTasks(t, h, several)
@@ -287,6 +290,7 @@ func TestTheCompletionHookIsToldTheCompletingTask(t *testing.T) {
 // name none and the read judges its task by the implementer's phases row (its control: the route
 // naming no task for a plan of one task).
 func TestACompletionOfAPlanOfOneTaskNamesItsTask(t *testing.T) {
+	t.Parallel()
 	h, facts := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)
 	const delivered, waiting = "LEGION-213", "LEGION-214"
 	for _, key := range []string{delivered, waiting} {
@@ -362,6 +366,7 @@ func ranStep(t *testing.T, h *harness, key, task string, place int, token claim.
 // The faults are reading only the running step, which loses the ended run, and selecting the
 // latest run of the role rather than the actual claim, which confuses the two reviewers.
 func TestALateCompletionIsOfTheTaskOfItsClaimsLatestRun(t *testing.T) {
+	t.Parallel()
 	h, facts := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)
 	const one, several, reviewed, reviewedTwice = "LEGION-212", "LEGION-211", "LEGION-227", "LEGION-228"
 	ctx, records := context.Background(), record.NewStore()
@@ -441,6 +446,7 @@ func TestALateCompletionIsOfTheTaskOfItsClaimsLatestRun(t *testing.T) {
 // handoffPosition leaving pos.issue the issue itself for a plan of several tasks, in place of
 // record.StandingOfTask, under which the completion is keyed implementing).
 func TestACompletionOfATaskWhoseAgentRunsNoStepIsKeyedWhereThatTaskStands(t *testing.T) {
+	t.Parallel()
 	h, facts := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)
 	const key = "LEGION-219"
 	ctx, records := context.Background(), record.NewStore()
@@ -517,6 +523,7 @@ func TestACompletionOfATaskWhoseAgentRunsNoStepIsKeyedWhereThatTaskStands(t *tes
 // that the issue is done while it runs (its control: the route's done refusal reading the task's
 // standing again).
 func TestACompletionOfADoneTaskWhileItsIssueRunsIsRefusedNamingTheTask(t *testing.T) {
+	t.Parallel()
 	h, facts := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)
 	const key = "LEGION-223"
 	ctx, records := context.Background(), record.NewStore()
@@ -582,6 +589,7 @@ func TestACompletionOfADoneTaskWhileItsIssueRunsIsRefusedNamingTheTask(t *testin
 // its phase checks leave the issue's (its control: the route reading the task's phase with no rule
 // of a plan of one task and none of a wait on children).
 func TestACompletionOfAPlanOfOneTaskIsKeyedWhereItsIssueStands(t *testing.T) {
+	t.Parallel()
 	h, facts := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)
 	const key = "LEGION-220"
 	seedTaskPlan(t, h, key, taskStanding{task: "a", state: record.TaskRunning, place: 2, pass: 2})
@@ -622,6 +630,7 @@ func TestACompletionOfAPlanOfOneTaskIsKeyedWhereItsIssueStands(t *testing.T) {
 // The fault it catches is the move of a plan of one task read as no task's, so its fact names none
 // (its control: the route reading no task for a plan of one task).
 func TestAWorkersMoveBackOfAPlanOfOneTaskNamesItsTask(t *testing.T) {
+	t.Parallel()
 	h, facts, _ := newArchitectHarness(t, nil, nil)
 	const one = "LEGION-216"
 	seedTaskPlan(t, h, one, taskStanding{task: "a", state: record.TaskRunning, place: 2})
@@ -650,6 +659,7 @@ func TestAWorkersMoveBackOfAPlanOfOneTaskNamesItsTask(t *testing.T) {
 // The fault it catches is a refusal that tells one task's pass as the issue's, so the worker reading
 // it cannot say whose pass it was (its control: the task left out of the refusal's words).
 func TestACompletionSentAgainIsRefusedNamingItsTask(t *testing.T) {
+	t.Parallel()
 	h, _ := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)
 	const several, one = "LEGION-211", "LEGION-222"
 	seedTwoTasks(t, h, several)
@@ -691,6 +701,7 @@ func TestACompletionSentAgainIsRefusedNamingItsTask(t *testing.T) {
 // control: answerCompletion's key naming the task as `task-a` rather than `a`, its counted, under
 // which the completion is answered 200 and applied).
 func TestACompletionRecordedBeforeTheReleaseIsAnsweredAlreadyRecorded(t *testing.T) {
+	t.Parallel()
 	h, facts := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)
 	const key = "LEGION-226"
 	seedTaskPlan(t, h, key, taskStanding{task: "a", state: record.TaskRunning, place: 2, pass: 1})

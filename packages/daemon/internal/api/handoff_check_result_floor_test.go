@@ -71,6 +71,7 @@ func seedReassessment(t *testing.T, h *harness, key string, last bool) {
 // without changing the open check. A pass still closes it as recorded, an earlier pending ends
 // only the look and names its next wake, and an ordinary check's last pending closes it as not_run.
 func TestADispatchOutageRefusesOnlyCheckReportsThatNeedItsCursor(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name         string
 		reassessment bool
@@ -149,6 +150,7 @@ func TestADispatchOutageRefusesOnlyCheckReportsThatNeedItsCursor(t *testing.T) {
 // position 0, which would carry the unknown floor of an older fact. The same report sent again
 // once Dispatch answers is recorded with the position it then reads.
 func TestAClosingCheckReportWithNoDispatchPositionRecordsNothing(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name  string
 		fault func(*statusRecorder)
@@ -202,6 +204,7 @@ func TestAClosingCheckReportWithNoDispatchPositionRecordsNothing(t *testing.T) {
 // refuses the resumed report of the earlier look (CHECK_LOOK_NOT_OPEN), and the check keeps its
 // new look, open, with no floor and no outcome.
 func TestACheckReportWhoseLookMovedDuringItsReadIsRefusedWhenItApplies(t *testing.T) {
+	t.Parallel()
 	h := newWorkflowHandoffHarness(t, newHandoffGitHub(t), io.Discard)
 	seedIssueAt(t, h, "LEGION-208", phase.Done)
 	seedCheck(t, h, "LEGION-208", claim.RoleTester, false, false)

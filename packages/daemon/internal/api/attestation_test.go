@@ -22,6 +22,7 @@ import (
 )
 
 func TestAmbiguousAttestationFailureRecordsNothingAndCorrectedReportApplies(t *testing.T) {
+	t.Parallel()
 	for _, role := range []claim.Role{claim.RoleTester, claim.RoleReviewer} {
 		t.Run(string(role), func(t *testing.T) { testAmbiguousAttestationRole(t, role) })
 	}
@@ -130,6 +131,7 @@ func testAmbiguousAttestationRole(t *testing.T, role claim.Role) {
 
 // A later joined member attests its own run's step, not the join's leading standing.
 func TestJoinedReviewerAttestationNamesItsOwnStep(t *testing.T) {
+	t.Parallel()
 	h, facts, reviewer, req := attestationHandoffFixtureWithJoin(t, claim.RoleReviewer, nil, true)
 	req.GrantID, req.FailedTasks = reviewer.grant(t), []string{"a"}
 	completion(t, h.complete(req))
@@ -151,6 +153,7 @@ func TestJoinedReviewerAttestationNamesItsOwnStep(t *testing.T) {
 // The reviewer's first handoff can arrive after its rejection put the joined task into
 // attestation wait. It records the rejection without asking GitHub to prove the old head again.
 func TestLateJoinedReviewerAttestationHandoffDuringInputWait(t *testing.T) {
+	t.Parallel()
 	tokens := &attestationTokenCalls{}
 	h, facts, reviewer, req := attestationHandoffFixtureWithJoin(t, claim.RoleReviewer, func(o *Options) { o.Tokens = tokens }, true)
 	if err := store.Transact(t.Context(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
@@ -182,6 +185,7 @@ func (c *attestationTokenCalls) Token(ctx context.Context, role appauth.AppRole,
 }
 
 func TestAttestationFormAndReplayAreDecidedBeforeGitHub(t *testing.T) {
+	t.Parallel()
 	tokens := &attestationTokenCalls{}
 	h, facts, tester, req := attestationHandoffFixture(t, claim.RoleTester, func(o *Options) { o.Tokens = tokens })
 	req.Verdict, req.FailedTasks = "pass", nil

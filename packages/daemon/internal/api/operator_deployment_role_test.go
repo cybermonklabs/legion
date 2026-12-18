@@ -52,6 +52,7 @@ func failedChecker(t *testing.T, handler intake.Handler) (*harness, claim.Token)
 // phase of Legion's, and answers 202 with the claim as it is until that start runs, asking the
 // runtime nothing itself.
 func TestTheOperatorRetriesADeploymentRolesClaim(t *testing.T) {
+	t.Parallel()
 	facts := &phaseRestarter{}
 	h, token := failedChecker(t, facts)
 	calls := len(h.runtime.Calls())
@@ -75,6 +76,7 @@ func TestTheOperatorRetriesADeploymentRolesClaim(t *testing.T) {
 // back in a new session with nothing to do; the controller's fresh_session answers it with no
 // phase it could not restart.
 func TestAFreshSessionOfADeploymentRolesClaimRestartsItsStep(t *testing.T) {
+	t.Parallel()
 	facts := &phaseRestarter{}
 	h := newHarness(t)
 	h.handler = NewServer("127.0.0.1", 8437, Options{
@@ -115,6 +117,7 @@ func TestAFreshSessionOfADeploymentRolesClaimRestartsItsStep(t *testing.T) {
 // The roles a claim can be on are Legion's six and each role the deployment defines: the
 // controller's fresh_session and compact say so when they refuse the role controller.
 func TestTheRoleListNamesARoleOfTheDeployment(t *testing.T) {
+	t.Parallel()
 	const roles = "role must be one of architect, planner, implementer, tester, reviewer, merger, or a role of this deployment; the project's controller is none of them, "
 	for _, tc := range []struct {
 		route, ending string
