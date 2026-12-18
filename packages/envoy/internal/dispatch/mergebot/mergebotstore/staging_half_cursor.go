@@ -15,8 +15,6 @@ type halfCursor struct {
 	ordinal *int
 }
 
-// readHalfCursor reads the repository's place in the walk of pending halves from its staging
-// claim's row of merge_bot_marks.
 func (s *Store) readHalfCursor(ctx context.Context, repo string) (halfCursor, error) {
 	var cursor halfCursor
 	err := s.pool.QueryRow(ctx, `select half_cursor_at,half_cursor_id,half_cursor_ordinal from merge_bot_marks where repo=$1 and kind='staging_claim'`, repo).Scan(&cursor.at, &cursor.id, &cursor.ordinal)

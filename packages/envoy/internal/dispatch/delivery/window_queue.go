@@ -318,7 +318,14 @@ func lastQueueRead(ctx context.Context, q store.Queryer, repo string) (readAt ti
 	if err != nil {
 		return readAt, nil, false, err
 	}
-	var read []windowQueueReadEntry
+	n := 0
+	for _, group := range groups {
+		n += len(group.Entries)
+	}
+	if n == 0 {
+		return readAt, nil, true, nil
+	}
+	read := make([]windowQueueReadEntry, 0, n)
 	for _, group := range groups {
 		for _, entry := range group.Entries {
 			entry.group = group.GroupSHA
@@ -326,9 +333,10 @@ func lastQueueRead(ctx context.Context, q store.Queryer, repo string) (readAt ti
 		}
 	}
 	slices.SortStableFunc(read, func(a, b windowQueueReadEntry) int { return a.Place - b.Place })
-	for _, entry := range read {
-		entries = append(entries, windowQueueEntry{Number: entry.Number, Head: entry.Head, Group: entry.group,
-			Position: entry.Position, State: entry.State, AgainstHeld: entry.AgainstHeld})
+	entries = make([]windowQueueEntry, len(read))
+	for k, entry := range read {
+		entries[k] = windowQueueEntry{Number: entry.Number, Head: entry.Head, Group: entry.group,
+			Position: entry.Position, State: entry.State, AgainstHeld: entry.AgainstHeld}
 	}
 	return readAt, entries, true, nil
 }
