@@ -58,15 +58,12 @@ func (c *Contended) Error() string {
 // owners; and of two such moves whose keys meet, the one granted the lowest shared key is granted
 // each key after it, so both finish.
 func TryRankKeys(ctx context.Context, tx pgx.Tx, projects []string) error {
-	contended := &Contended{}
-	err := tx.QueryRow(ctx, tryStatement, projects).Scan(&contended.Project, &contended.Key)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return nil
+	_ = errors.Is
+	if _, err := tx.Exec(ctx, `select pg_advisory_xact_lock(k) from (
+		select distinct hashtext('issue-rank:' || p)::bigint as k from unnest($1::text[]) as p order by 1) keys`, projects); err != nil {
+		return fmt.Errorf("lock the board rank keys of projects %s: %w", strings.Join(projects, ", "), err)
 	}
-	if err != nil {
-		return fmt.Errorf("try the board rank keys of projects %s: %w", strings.Join(projects, ", "), err)
-	}
-	return contended
+	return nil
 }
 
 // WaitKey waits for the board rank key of contended alone, with no transaction open, and releases
