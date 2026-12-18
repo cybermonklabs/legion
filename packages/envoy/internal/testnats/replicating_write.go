@@ -80,7 +80,11 @@ func (c *Cluster) MoveStreamLeader(t testing.TB, stream string, i int) {
 // (MoveStreamLeader), and a read waits too, since any copy may be the one that answers a direct get
 // (a Create that lost reads the key back, and that read can wait out its JetStream MaxWait). The
 // hold returns only once the leader answers a write of subject with 10164, so the next write meets
-// the held one.
+// the held one. A follower that hears no heartbeat while the routes are frozen campaigns, and the
+// stream's lead then changes: the hold fails the test by name when its probe or its release sees
+// a copy of the stream's Raft group at a later term than the one the hold began at (leaderChange),
+// whether or not the held write was answered, rather than let a test read the answer of a race
+// that is no longer the one it set up.
 func (c *Cluster) HoldReplicatingWrite(t testing.TB, stream, subject string) func() {
 	t.Helper()
 	info := AwaitSettledStream(t, c.JetStream(t), stream)
@@ -101,7 +105,23 @@ func (c *Cluster) HoldReplicatingWrite(t testing.TB, stream, subject string) fun
 	if err != nil {
 		t.Fatalf("read the last message of %s in %s: %v", subject, stream, err)
 	}
-
+	// The term the leader leads the stream's Raft group at as the hold begins. A follower that
+	// hears no heartbeat for its election timeout, 4 to 9 s in nats-server v2.15.4
+	// (minElectionTimeoutDefault, maxElectionTimeoutDefault), campaigns at a later term, and the
+	// routes this hold freezes carry the heartbeats; a loaded machine can keep them frozen that
+	// long. The leader then steps down once the routes thaw, and the held write it had proposed
+	// may be lost or answered by the new leader. Either way the race the hold set up is not the
+	// one the test reads, so the hold fails by name (leaderChange) rather than leaving a test to
+	// read whatever answer that leaves.
+	group := info.Cluster.RaftGroup
+	led := c.raftGroup(leader, group)
+	if led == nil {
+		t.Fatalf("member %s, which leads stream %s, lists no Raft group %s", info.Cluster.Leader, stream, group)
+	}
+	term := led.Term
+	moved := func(change string) string {
+		return fmt.Sprintf("the lead of stream %s changed while the hold of %s froze the cluster's routes: %s, past term %d, at which %s led it as the hold began; a follower campaigned, so the held write may be lost, and the race the hold set up is not the one the test reads", stream, subject, change, term, info.Cluster.Leader)
+	}
 	thaws := make([]func(), 0, len(c.routes))
 	for _, route := range c.routes {
 		thaws = append(thaws, route.freeze())
@@ -134,6 +154,7 @@ func (c *Cluster) HoldReplicatingWrite(t testing.TB, stream, subject string) fun
 		once.Do(func() {
 			thaw()
 			var refused error
+			var change string
 			until(t, boundOf(t), fmt.Sprintf("the held write of %s in %s to be answered once released", subject, stream), func() (string, bool) {
 				select {
 				case <-ack.Ok():
@@ -141,14 +162,24 @@ func (c *Cluster) HoldReplicatingWrite(t testing.TB, stream, subject string) fun
 				case refused = <-ack.Err():
 					return fmt.Sprintf("refused: %v", refused), true
 				default:
-					return "no answer yet", false
 				}
+				if change = c.leaderChange(group, term); change != "" {
+					return "the lead changed: " + change, true
+				}
+				return "no answer yet", false
 			})
+			if change == "" {
+				change = c.leaderChange(group, term)
+			}
+			if change != "" {
+				t.Errorf("%s", moved(change))
+				return
+			}
 			if refused != nil {
 				t.Errorf("the held write of %s in %s did not land: %v", subject, stream, refused)
 				return
 			}
-			c.awaitApplied(t, stream, info.Cluster.RaftGroup, leader)
+			c.awaitApplied(t, stream, group, leader)
 		})
 	}
 	t.Cleanup(release)
@@ -159,6 +190,9 @@ func (c *Cluster) HoldReplicatingWrite(t testing.TB, stream, subject string) fun
 	// server's own fact (until, testDeadline). A hold whose wait reaches that end is released by the
 	// cleanup registered above.
 	until(t, boundOf(t), fmt.Sprintf("the leader of %s to hold the write of %s in process (a probe answered 10164)", stream, subject), func() (error, bool) {
+		if change := c.leaderChange(group, term); change != "" {
+			t.Fatalf("%s", moved(change))
+		}
 		_, err := js.Publish(subject, last.Data, natsgo.ExpectLastSequencePerSubject(last.Sequence+1), natsgo.AckWait(readWait))
 		return err, errors.Is(err, wrongLastSequenceReplicated)
 	})
@@ -203,22 +237,7 @@ func (c *Cluster) AwaitReplicated(t testing.TB, stream string) {
 // stream (Server.Raftz).
 func (c *Cluster) awaitApplied(t testing.TB, stream, group string, leader int) {
 	t.Helper()
-	raft := func(i int) *natsserver.RaftzGroup {
-		srv := c.Servers[i].natsServer()
-		if srv == nil {
-			return nil
-		}
-		status := srv.Raftz(&natsserver.RaftzOptions{AccountFilter: natsserver.DEFAULT_GLOBAL_ACCOUNT, GroupFilter: group})
-		if status == nil {
-			return nil
-		}
-		for _, groups := range *status {
-			if g, ok := groups[group]; ok {
-				return &g
-			}
-		}
-		return nil
-	}
+	raft := func(i int) *natsserver.RaftzGroup { return c.raftGroup(i, group) }
 	led := raft(leader)
 	if led == nil {
 		t.Errorf("member %s holds no Raft group %s of stream %s", c.Name(leader), group, stream)
@@ -235,6 +254,38 @@ func (c *Cluster) awaitApplied(t testing.TB, stream, group string, leader int) {
 			return reading, c.Servers[i].natsServer() == nil || g != nil && g.Applied >= led.Committed
 		})
 	}
+}
+
+// raftGroup is member i's copy of the Raft group named group of a stream of the global account,
+// as the member lists it (Server.Raftz), or nil for a member that is not running or lists no such
+// group.
+func (c *Cluster) raftGroup(i int, group string) *natsserver.RaftzGroup {
+	srv := c.Servers[i].natsServer()
+	if srv == nil {
+		return nil
+	}
+	status := srv.Raftz(&natsserver.RaftzOptions{AccountFilter: natsserver.DEFAULT_GLOBAL_ACCOUNT, GroupFilter: group})
+	if status == nil {
+		return nil
+	}
+	for _, groups := range *status {
+		if g, ok := groups[group]; ok {
+			return &g
+		}
+	}
+	return nil
+}
+
+// leaderChange says how the lead of the Raft group named group has changed since a leader led it
+// at term: "member <name> lists it at term <n>, led by <leader>" for the first running member
+// whose copy is at a later term, a candidate's included, or "" while none is.
+func (c *Cluster) leaderChange(group string, term uint64) string {
+	for i := range c.Servers {
+		if g := c.raftGroup(i, group); g != nil && g.Term > term {
+			return fmt.Sprintf("member %s lists it at term %d, led by %q", c.Name(i), g.Term, g.Leader)
+		}
+	}
+	return ""
 }
 
 // RacedKeyValue is a handle of a bucket of more than one copy on a cluster whose next conditional
