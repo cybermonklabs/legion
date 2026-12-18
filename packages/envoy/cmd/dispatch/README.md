@@ -3739,6 +3739,12 @@ CI lints each added migration with Squawk, and the runner keeps its lock timeout
 Transactional migrations also run under a five-minute statement timeout.
 The rule in brief is `internal/dispatch/store/README.md`, beside the migrations directory rather than in it, since the loader below refuses a set holding a file named anything else.
 
+**Chained merge-bot stagings.**
+Migration `20261217225040_merge_bot_staging_chain` adds `merge_bot_stagings.ahead`, nullable, the staging a follower is built on, and replaces the unique index `merge_bot_stagings_in_flight`, which allowed one unended staging per repository, with the plain index `merge_bot_stagings_unended`.
+The drop ships in the release that adds the column, as `asks`' index drop below does: no build reads an index as a shape, and the release before still starts one staging at a time, since its `StartStaging` reads the repository's unended rows under the same per-repository advisory lock and refuses a second before it inserts.
+The bound is now the repository's chain depth (`DISPATCH_MERGE_BOT_CHAIN_DEPTHS`), which `StartStaging` holds under that lock, because the depth is a setting and no constraint can read it.
+A depth above 1 is set only once every server runs this release: the release before reads no `ahead`, and would take a follower for the head of the chain.
+
 **Keyed answers and recipient negotiation.**
 Migration `20261212234329_request_key_wire_answers` adds a function and a trigger, with no table, column or constraint change.
 It repairs rows marked `Dispatch-Canonical-Write-Value`, moving their `write_recipients` JSON into the existing private header namespace `successor value write recipients`.
