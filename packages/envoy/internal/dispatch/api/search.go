@@ -1009,6 +1009,14 @@ type searchStatements struct {
 	bm25CountSeveral      string
 	bm25CountUntil        string
 	bm25CountSeveralUntil string
+	// bm25Own and its several and Until forms are the count of the read's own candidates a keyword
+	// statement binds in place of the capped count after a complete read or the capped read
+	// (searchBM25OwnCountSQL, countBM25), and "" where the count's GIN index is missing and the
+	// keyword statement counts inside itself (searchBM25KeywordCount).
+	bm25Own             string
+	bm25OwnSeveral      string
+	bm25OwnUntil        string
+	bm25OwnSeveralUntil string
 }
 
 var searchStatementsByKinds [int(searchNoKind) + 1]searchStatements
@@ -1076,6 +1084,20 @@ func (s *searchStatements) bm25For(parameters searchParameters) (read, count str
 	return s.bm25Read, s.bm25Count
 }
 
+// bm25OwnFor is the count of the read's own candidates (countBM25) a search of parameters runs
+// from s: the form of its project scope and of its date window.
+func (s *searchStatements) bm25OwnFor(parameters searchParameters) string {
+	switch several, until := parameters.projectScope() == searchSeveralProjects, parameters.until != nil; {
+	case several && until:
+		return s.bm25OwnSeveralUntil
+	case several:
+		return s.bm25OwnSeveral
+	case until:
+		return s.bm25OwnUntil
+	}
+	return s.bm25Own
+}
+
 // build writes every statement of the set k, read around the search indexes missing.
 func (pair *searchStatements) build(k searchKinds, missing store.SearchIndexSet) {
 	exclude := k.exclusion()
@@ -1096,16 +1118,17 @@ func (pair *searchStatements) build(k searchKinds, missing store.SearchIndexSet)
 	pair.bm25CappedSeveral, _, _ = searchBM25CappedReadSQL(searchSeveralProjects, searchSince, k, missing)
 	pair.bm25CappedUntil, _, _ = searchBM25CappedReadSQL(searchOneProject, searchUntil, k, missing)
 	pair.bm25CappedSeveralUntil, _, _ = searchBM25CappedReadSQL(searchSeveralProjects, searchUntil, k, missing)
-	count := func(projects searchProjectScope, window searchWindow) string {
+	count := func(projects searchProjectScope, window searchWindow) (string, string) {
 		if missing.Has(searchBM25CountIndex) {
-			return ""
+			return "", ""
 		}
-		return searchBM25CountSQL(projects, k, searchBM25ReadParams(window))
+		p := searchBM25ReadParams(window)
+		return searchBM25CountSQL(projects, k, p), searchBM25OwnCountSQL(projects, k, p)
 	}
-	pair.bm25Count = count(searchOneProject, searchSince)
-	pair.bm25CountSeveral = count(searchSeveralProjects, searchSince)
-	pair.bm25CountUntil = count(searchOneProject, searchUntil)
-	pair.bm25CountSeveralUntil = count(searchSeveralProjects, searchUntil)
+	pair.bm25Count, pair.bm25Own = count(searchOneProject, searchSince)
+	pair.bm25CountSeveral, pair.bm25OwnSeveral = count(searchSeveralProjects, searchSince)
+	pair.bm25CountUntil, pair.bm25OwnUntil = count(searchOneProject, searchUntil)
+	pair.bm25CountSeveralUntil, pair.bm25OwnSeveralUntil = count(searchSeveralProjects, searchUntil)
 	meaning := func(projects searchProjectScope, window searchWindow, seen int, scope meaningProjectScope) string {
 		meaningKinds := k | searchMeaningUnindexedKinds
 		return searchQOpenerIn(12, window, true, projects) + searchMeaningArms(seen, scope, window, meaningKinds, searchMeaningWalkOfThePresent) +
@@ -3558,7 +3581,7 @@ func (s *server) runKeywordPass(ctx context.Context, parameters searchParameters
 				return searchEndedAt(err, bound)
 			}
 			// The keyword statement counts every match only after an exact read that is not
-			// complete (searchBM25KeywordCount), so only then does the count statement run.
+			// complete, and the read's own candidates after any other (searchBM25KeywordTotals).
 			if answer, err = countBM25(ctx, tx, parameters, answer, deadline, answer.exact && !answer.complete); err != nil {
 				return searchEndedAt(err, bound)
 			}

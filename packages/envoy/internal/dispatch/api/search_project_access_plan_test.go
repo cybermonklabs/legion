@@ -192,6 +192,14 @@ func planCorpusStatements(t *testing.T, f projectAccessFixture, viewer model.Vie
 		}
 		return planCorpusStatement{name: name, sql: sql, arguments: searchBM25CountArguments(p, engine), scan: p.countScan()}
 	}
+	// own is a count of the read's own candidates (countBM25), bound to the read's values and to the
+	// keys of two of the corpus' issues as the read's candidates.
+	own := func(name, sql string, scope func(*searchParameters)) planCorpusStatement {
+		statement := count(name, sql, scope)
+		statement.arguments = append(statement.arguments, []string{"issue", "issue"}, []string{"OPEN-2", "OPEN-3"})
+		statement.scan = nil
+		return statement
+	}
 	whole := func(p *searchParameters) { p.status = "triage" }
 	related := func(name, sql, project string, meaning, excluding bool) planCorpusStatement {
 		arguments := []any{"'" + projectAccessWord + "'", project, suggestionSearchDepth, projectAccessWord, headlineOptions, 0, contracts.SearchKindDepth, searchFusionK}
@@ -222,6 +230,11 @@ func planCorpusStatements(t *testing.T, f projectAccessFixture, viewer model.Vie
 		count("bm25CountSeveral", statements.bm25CountSeveral, several),
 		count("bm25CountUntil", statements.bm25CountUntil, until),
 		count("bm25CountSeveralUntil", statements.bm25CountSeveralUntil, severalUntil),
+		own("bm25Own", statements.bm25Own, nil),
+		own("bm25OwnOne", statements.bm25Own, one),
+		own("bm25OwnSeveral", statements.bm25OwnSeveral, several),
+		own("bm25OwnUntil", statements.bm25OwnUntil, until),
+		own("bm25OwnSeveralUntil", statements.bm25OwnSeveralUntil, severalUntil),
 		search("keyword", statements.keyword, nil, false, true),
 		search("keywordOne", statements.keyword, one, false, true),
 		search("keywordSeveral", statements.keywordSeveral, several, false, true),

@@ -167,10 +167,10 @@ func searchTransactionAt(seen []backendStatement, mark int) int {
 // search, keyword and meaning, runs through its runner on a pool whose tracer records every
 // statement, a batch's too (backendStatements), and the work_mem each statement ran at is read from
 // the `set local` statements before it (countWorkMemFaults). A keyword read of these two issues
-// holds every match, a complete read, after which the keyword statement counts the read's own
-// candidates (searchBM25KeywordCount), so the runner's keyword search runs no count statement. The
-// control plants #10155's scope, 16 MB for the whole transaction with the count inside the page
-// statement, and both readings must see it.
+// holds every match, a complete read, after which the runner's keyword search runs the count of the
+// read's own candidates (searchBM25OwnCountSQL), which reads them by key at the server's default,
+// in place of the capped count. The control plants #10155's scope, 16 MB for the whole transaction
+// with the count inside the page statement, and both readings must see it.
 func TestOnlyTheCappedCountOfAScopedSearchReadsAtSixteenMegabytesOfWorkMem(t *testing.T) {
 	t.Parallel()
 	for _, setting := range []string{searchCountWorkMem, searchCountWorkMemReset} {

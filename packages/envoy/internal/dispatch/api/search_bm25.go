@@ -878,12 +878,13 @@ func searchBM25Unmatched(p searchBM25Params) string {
 // only rows that searchBM25Counted keeps, the row's own project label first, read in the
 // transaction's one snapshot: so it holds no item hidden from the reader, whom a count of such items
 // would tell they exist, and every write the page shows. What it counts depends on the read
-// (keyword_read, searchBM25KeywordCount):
+// (countBM25, searchBM25KeywordCount):
 //
-//   - After an exact read that is not complete, the matches' count (searchBM25MatchCount), the
-//     capped count statement's answer, exact to searchTotalCap and marked past it. A count its bound
-//     ends falls back to the capped read (runKeywordSearch).
-//   - After a complete read, which holds every match, the rows of its own candidates, exact.
+//   - After an exact read that is not complete, the matches' count (searchBM25CountSQL), exact to
+//     searchTotalCap and marked past it. A count its bound ends falls back to the capped read
+//     (runKeywordSearch).
+//   - After a complete read, which holds every match, the rows of its own candidates
+//     (searchBM25OwnCountSQL), exact.
 //   - After the capped read, which a search reads only where the exact one ran out or its query
 //     writes a phrase, the rows of its own candidates too, always marked as a lower bound, since
 //     that read stops at its slice and leaves the matches past it.
@@ -902,16 +903,24 @@ totals as (
 `
 }
 
-// searchBM25KeywordCount is the keyword statement's count (searchBM25KeywordTotals). After an exact
-// read that is not complete (keyword_read) it is the matches' count (searchBM25MatchCount). After
-// any other read it counts the rows of the read's own candidates, by key, that searchBM25Counted
-// keeps, so it reads no other match's row and tests each row as the matches' count does. The test of
-// keyword_read is a constant of the statement, so the branch the read does not choose reads no row,
-// and the count statement runs only where this count reads its answer (runKeywordPass).
+// searchBM25KeywordCount is the keyword statement's count (searchBM25KeywordTotals): the answer of
+// the count statement countBM25 ran after the read, which the statement binds (p.count), the
+// matches' count after an exact read that is not complete and the count of the read's own
+// candidates after any other. While the count's GIN index is missing no count statement runs, and
+// the statement counts inside itself, in one count that tests each row once: the rows, by key, of
+// the fused hits after an exact read that is not complete (keyword_read), as searchBM25MatchCount
+// counts them, and of the read's own candidates after any other, that searchBM25Counted keeps. The
+// test of keyword_read is a constant of the statement, so the arm the read does not choose reads no
+// row.
 func searchBM25KeywordCount(projects searchProjectScope, kinds searchKinds, p searchBM25Params, missing store.SearchIndexSet) string {
+	if !missing.Has(searchBM25CountIndex) {
+		return searchParam(p.count) + `::bigint`
+	}
 	const everyMatch = `(select r.exact and not r.complete from keyword_read r)`
-	own := searchBM25CountOf("search_items s", `(s.kind, s.id) in (select t.kind, t.id from keyword_top t) and `+searchBM25Counted(projects, kinds, p))
-	return `(case when ` + everyMatch + ` then ` + searchBM25MatchCount(projects, kinds, p, missing) + ` else ` + own + ` end)`
+	keys := `(s.kind, s.id) in (select f.kind, f.id from fused f where ` + everyMatch + `
+                       union all
+                       select t.kind, t.id from keyword_top t where not ` + everyMatch + `)`
+	return searchBM25CountOf("search_items s", keys+` and `+searchBM25Counted(projects, kinds, p))
 }
 
 // searchBM25Matches tests a search_items row s against the words a search of the present ranks by
@@ -942,15 +951,31 @@ func searchBM25CountSQL(projects searchProjectScope, kinds searchKinds, p search
    limit ` + strconv.Itoa(searchTotalCap+1) + `) matched`
 }
 
-// countBM25 runs the capped count of a search of the present (searchBM25CountSQL) in tx, after the
-// search's bm25 read, where the statement after it counts every match (everyMatch: a meaning
-// statement, and a keyword statement after an exact read that is not complete,
-// searchBM25KeywordCount), and answers read with the count's answer on it (matched), which the page
-// statement binds (searchBM25StatementArguments). The count is a statement of its own so that it
-// alone reads at a work_mem of its own: for a search that names a project or several, it runs
-// between searchCountWorkMem and searchCountWorkMemReset, so its bitmap of the GIN index stays exact
-// and nothing after it in the transaction runs at that size. A search of every project counts at the
-// server's default. The three go in one batch, one round trip.
+// searchBM25OwnCountSQL is the count of the bm25 read's own candidates, a statement of its own: the
+// search_items rows of the candidates' keys that searchBM25Counted keeps, counted to one past
+// searchTotalCap. It numbers its parameters as the count statement does (searchBM25ReadParams), and
+// binds the read's candidate kinds and ids after the viewer, in the read's order, as two arrays
+// (countBM25). It reads each candidate's row by the table's key, so it reads no other match's row,
+// and tests each as the matches' count does.
+func searchBM25OwnCountSQL(projects searchProjectScope, kinds searchKinds, p searchBM25Params) string {
+	return `select count(*) from (select 1 from search_items s
+   where (s.kind, s.id) in (select * from unnest(` + searchParam(p.viewer+1) + `::text[], ` + searchParam(p.viewer+2) + `::text[]))
+     and ` + searchBM25Counted(projects, kinds, p) + `
+   limit ` + strconv.Itoa(searchTotalCap+1) + `) matched`
+}
+
+// countBM25 runs the count a statement of the present binds in tx, after the search's bm25 read, and
+// answers read with the count's answer on it (matched), which the page statement binds
+// (searchBM25StatementArguments). Where the statement after it counts every match (everyMatch: a
+// meaning statement, and a keyword statement after an exact read that is not complete), it is the
+// capped count of the matches (searchBM25CountSQL); after any other read, which only a keyword
+// statement follows, it is the count of the read's own candidates (searchBM25OwnCountSQL). The
+// count is a statement of its own so that the capped count alone reads at a work_mem of its own:
+// for a search that names a project or several, it runs between searchCountWorkMem and
+// searchCountWorkMemReset, so its bitmap of the GIN index stays exact and nothing after it in the
+// transaction runs at that size. A search of every project counts at the server's default, and the
+// count of the read's own candidates, which reads by key, at the default too. The settings and the
+// count go in one batch, one round trip.
 //
 // The count runs under what the read left of the search's bound (endBM25Read), and countBM25 then
 // sets what the count left of it, until deadline, for the page statement, so the read, the count and
@@ -958,26 +983,28 @@ func searchBM25CountSQL(projects searchProjectScope, kinds searchKinds, p search
 // so it cannot go in the batch, and costs one round trip more. The count reads the snapshot the read
 // and the page statement read (beginSearchScan).
 //
-// A keyword statement after any other read counts the read's own candidates and leaves the count's
-// place unread, so countBM25 runs nothing and binds 0 there. While the count's GIN index is missing
-// the page statement counts inside itself and binds no count: countBM25 runs nothing and answers
-// read as it came.
+// While the count's GIN index is missing the page statement counts inside itself and binds no count:
+// countBM25 runs nothing and answers read as it came.
 func countBM25(ctx context.Context, tx pgx.Tx, parameters searchParameters, read searchBM25Read, deadline time.Time, everyMatch bool) (searchBM25Read, error) {
-	_, statement := parameters.statements().bm25For(parameters)
+	statements := parameters.statements()
+	_, statement := statements.bm25For(parameters)
 	if statement == "" {
 		return read, nil
 	}
-	if !everyMatch {
-		read.matched = new(int64)
-		return read, nil
+	arguments := searchBM25CountArguments(parameters, read.engine)
+	var scan []string
+	if everyMatch {
+		scan = parameters.countScan()
+	} else {
+		statement = statements.bm25OwnFor(parameters)
+		arguments = append(arguments, read.kinds, read.ids)
 	}
-	scan := parameters.countScan()
 	batch := &pgx.Batch{}
 	for _, setting := range scan {
 		store.QueueExec(batch, "set the capped count's settings", setting)
 	}
 	var matched int64
-	batch.Queue(statement, searchBM25CountArguments(parameters, read.engine)...).QueryRow(func(row pgx.Row) error {
+	batch.Queue(statement, arguments...).QueryRow(func(row pgx.Row) error {
 		return row.Scan(&matched)
 	})
 	if len(scan) > 0 {

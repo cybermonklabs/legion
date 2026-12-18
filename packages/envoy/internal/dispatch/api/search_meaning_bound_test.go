@@ -1060,10 +1060,10 @@ func searchKindsAsked(set searchKinds) []string {
 // the first of those fields: 128 fields and 122 texts. Every text and each BM25 read and count
 // must run inside its bounded transaction in one of its searches.
 //
-// Each search is also held to the statement it names, the read and, where it runs one, the count
-// before it, and the number of times it runs each, and to the answer that says which shape it was
-// (degraded), so a fixture that stopped reaching a shape fails rather than passing on statements it
-// never ran.
+// Each search is also held to the statement it names, the read and the count before it (the
+// capped count, or for a search by keywords here the count of the read's own candidates), and the
+// number of times it runs each, and to the answer that says which shape it was (degraded), so a
+// fixture that stopped reaching a shape fails rather than passing on statements it never ran.
 func TestEverySearchStatementRunsInsideItsBoundedTransaction(t *testing.T) {
 	t.Parallel()
 	// The second word matches nothing; BM25 must find the first in one pass.
@@ -1130,6 +1130,22 @@ func TestEverySearchStatementRunsInsideItsBoundedTransaction(t *testing.T) {
 	if len(counts) != sets-1 || counts[""] != "" {
 		t.Fatalf("the %d sets of kinds build %d distinct counts (%v), want %d: every set's but searchNoKind's, which is set 0's, none empty",
 			sets, len(counts), slices.Collect(maps.Values(counts)), sets-1)
+	}
+	// owns names every set's count of the read's own candidates, which a search by keywords runs
+	// in place of the capped count after a complete read or the capped read (countBM25), as counts
+	// names the capped counts, and ownOf is the one it runs after each read.
+	owns, ownOf := map[string]string{}, map[string]string{}
+	for set := range searchKinds(sets) {
+		own := set.statements()
+		ownOf[own.bm25Read] = own.bm25Own
+		if owns[own.bm25Own] == "" {
+			owns[own.bm25Own] = searchSetStatementName(set, "bm25Own")
+		}
+	}
+	ownOf[searchKinds(0).statements().bm25Capped] = searchKinds(0).statements().bm25Own
+	if len(owns) != sets-1 || owns[""] != "" {
+		t.Fatalf("the %d sets of kinds build %d distinct counts of the read's own candidates (%v), want %d", sets, len(owns),
+			slices.Collect(maps.Values(owns)), sets-1)
 	}
 
 	// over is a search the route serves, on path with query, as alice. direct is a search of
@@ -1242,9 +1258,9 @@ func TestEverySearchStatementRunsInsideItsBoundedTransaction(t *testing.T) {
 			// search by meaning runs under the statement bound, and its bm25 read under the keyword
 			// half's (searchReadScan), the same 4.5 s on every server the deployment builds. Each runs
 			// in a transaction its transaction_timeout ends within 5 s (searchTransactionBoundSettings).
-			// A search by keywords runs no count here: its exact read of the fixture's two items holds
-			// every match, and its capped read is not exact, so its statement counts the read's own
-			// candidates (searchBM25KeywordCount).
+			// A search by keywords runs the count of its read's own candidates in place of the capped
+			// count: its exact read of the fixture's two items holds every match, and its capped read
+			// is not exact (countBM25).
 			keywords := strings.HasSuffix(texts[shape.statement], " "+searchKeywordField)
 			bounds := append([]string{searchBoundSetting, searchClientConnectionCheck, searchKeywordBoundSetting}, searchTransactionBoundSettings...)
 			if keywords {
@@ -1266,6 +1282,8 @@ func TestEverySearchStatementRunsInsideItsBoundedTransaction(t *testing.T) {
 						readAt = at
 					} else if name, ok = counts[seen[at].sql]; ok {
 						countAt = at
+					} else if name, ok = owns[seen[at].sql]; ok {
+						countAt = at
 					} else {
 						continue
 					}
@@ -1278,9 +1296,7 @@ func TestEverySearchStatementRunsInsideItsBoundedTransaction(t *testing.T) {
 				}
 				var why string
 				switch {
-				case counts[seen[at].sql] != "":
-					why = boundLeftBetween(seen, readAt, at, searchReadName)
-				case seen[at].sql == shape.statement && keywords:
+				case counts[seen[at].sql] != "" || owns[seen[at].sql] != "":
 					why = boundLeftBetween(seen, readAt, at, searchReadName)
 				case seen[at].sql == shape.statement:
 					why = boundLeftBetween(seen, countAt, at, searchCountName)
@@ -1296,9 +1312,9 @@ func TestEverySearchStatementRunsInsideItsBoundedTransaction(t *testing.T) {
 			if shape.read == every.bm25Capped && shape.statement == every.keyword {
 				readRuns = 2
 			}
-			want := map[string]int{texts[shape.statement]: 1, reads[shape.read]: readRuns}
-			if !keywords {
-				want[counts[countOf[shape.read]]] = 1
+			want := map[string]int{texts[shape.statement]: 1, reads[shape.read]: readRuns, counts[countOf[shape.read]]: 1}
+			if keywords {
+				want = map[string]int{texts[shape.statement]: 1, reads[shape.read]: readRuns, owns[ownOf[shape.read]]: 1}
 			}
 			if !maps.Equal(ran, want) {
 				t.Fatalf("the search ran %v of search's %d statements, %d reads and %d counts, want %v", ran, len(texts), len(reads), len(counts), want)
@@ -1313,7 +1329,7 @@ func TestEverySearchStatementRunsInsideItsBoundedTransaction(t *testing.T) {
 			}
 		}
 	}
-	for _, name := range slices.Concat(slices.Collect(maps.Values(reads)), slices.Collect(maps.Values(counts))) {
+	for _, name := range slices.Concat(slices.Collect(maps.Values(reads)), slices.Collect(maps.Values(counts)), slices.Collect(maps.Values(owns))) {
 		if !covered[name] {
 			t.Errorf("%s ran inside its bounded transaction in none of this test's searches, so nothing here holds it to its bound", name)
 		}
@@ -1324,12 +1340,11 @@ func TestEverySearchStatementRunsInsideItsBoundedTransaction(t *testing.T) {
 // count or page statement, was not bounded by what the bound had left after the statement before
 // it at from, which from names, on the same backend, and is empty when it was: one `set local
 // statement_timeout` between the two, below SearchStatementBound. The count is held to what the
-// bm25 read left (readBM25), and the page statement to what the count left (countBM25), or where
-// the search ran no count to what the read left, so the read, the count and the page statement
-// together run within the one bound. from is -1 where no such statement ran before this one: every
-// search of the present runs its read, then any count, before its page statement, which takes
-// their answers as its arguments, so a statement with none before it is refused. Each setting is
-// the bound less the time spent, in whole milliseconds
+// bm25 read left (readBM25), and the page statement to what the count left (countBM25), so the
+// read, the count and the page statement together run within the one bound. from is -1 where no
+// such statement ran before this one: every search of the present runs its read, then its count,
+// before its page statement, which takes both answers as its arguments, so a statement with none
+// before it is refused. Each setting is the bound less the time spent, in whole milliseconds
 // (store.StatementTimeoutSetting), and the statement before took time, so it is at most the bound
 // less 1 ms: a setting of the whole bound is a fresh bound, which leaves that time unpaid.
 func boundLeftBetween(seen []backendStatement, fromAt, at int, from string) string {
