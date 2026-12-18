@@ -1206,6 +1206,9 @@ const referencedByMissingUUID = "00000000-0000-4000-8000-000000000404"
 //   - a block of a document its delete marked, in refs, which loadBlockNodes leaves out;
 //   - the issue's own comment, ask and message, each in its own text, which the new page leaves
 //     out, and a comment of the issue in its own text reserved for alice;
+//   - a document's two blocks, one of them reserved for alice, which loadBlockNodes leaves out
+//     while the statement lists it: the statement's gate spares the predicate of a document's
+//     block, a kind the store reserves for nobody;
 //   - ACME-2's ask and message in their own text, and a comment in its own text on a project
 //     document, which belongs to no issue.
 func newReferencedByCountFixture(t *testing.T) referencedByCountFixture {
@@ -1297,6 +1300,11 @@ func newReferencedByCountFixture(t *testing.T) referencedByCountFixture {
 	reserved := seed.comment("ACME-1", nil, seed.at(12))
 	seed.mention("comment", reserved, "ACME-1", next())
 	reserveForAuthor(t, seed.tx, "comment", reserved)
+	notes, _ := seed.document("", "notes-md", seed.at(17))
+	seed.indexedBlockLinks(notes, 1, next(), "A note on dispatch://ACME-1.\n", "A reserved note on dispatch://ACME-1.\n")
+	reservedBlock := scanFixture(t, seed.tx, "read the reserved note's block", `
+		select node_id from document_blocks where artifact_id = $1::uuid and block_id = 'b2'`, notes)
+	reserveForAuthor(t, seed.tx, BlockNodeKind, reservedBlock)
 
 	otherAsk := seed.ask("ACME-2", seed.at(13))
 	seed.mention("ask", otherAsk, "ACME-1", next())
