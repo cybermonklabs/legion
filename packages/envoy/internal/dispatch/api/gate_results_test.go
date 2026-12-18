@@ -2,6 +2,7 @@ package api
 
 import (
 	"fmt"
+	"maps"
 	"net/http"
 	"slices"
 	"testing"
@@ -36,10 +37,16 @@ type gateRig struct {
 	evidence   mergebot.SnapshotChecks
 }
 
-func newGateRig(t *testing.T, verification string) gateRig {
+// newGateRig is the gate's rig of an issue of acme/widgets whose Verification document is
+// verification; the App's installation covers acme/widgets and each of more.
+func newGateRig(t *testing.T, verification string, more ...string) gateRig {
 	t.Helper()
 	github := newCIEachHeadGitHub()
-	handler, database, served := resultsGitHubServed(t, map[string]bool{"acme/widgets": true}, nil, "main",
+	repos := map[string]bool{"acme/widgets": true}
+	for _, repo := range more {
+		repos[repo] = true
+	}
+	handler, database, served := resultsGitHubServed(t, repos, nil, "main",
 		func(string, string) (int, string) { return http.StatusOK, "diverged" }, github.serve)
 	issue := issueInRepository(t, handler, "GATE", "acme/widgets", "The gate's answer at a head")
 	uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", verification)
@@ -98,7 +105,9 @@ func TestTheGateAnswerAtAHead(t *testing.T) {
 		name, verification, head string
 		// arrange records the results of the case.
 		arrange func(t *testing.T, r gateRig)
-		ready   bool
+		// evidence is the snapshot's checks of the pull request at head (gateRig.evidence).
+		evidence mergebot.SnapshotChecks
+		ready    bool
 	}{
 		{name: "a pass at the current head", verification: gateCheck, head: headCommit, ready: true,
 			arrange: func(t *testing.T, r gateRig) { r.pass(t, "k1", headCommit) }},
@@ -120,6 +129,7 @@ func TestTheGateAnswerAtAHead(t *testing.T) {
 				uploadDocument(t, r.handler, "/api/v1/issues/"+r.issue, "verification.md", gateCheckReworded)
 			}},
 		{name: "a check CI proves, whose run passed at the head", verification: ciEachHeadVerification, head: headCommit, ready: true,
+			evidence: mergebot.SnapshotChecks{Head: headCommit, Successful: []string{mergebot.CIOKCheck, "go-checks"}},
 			arrange: func(t *testing.T, r gateRig) {
 				r.github.set("acme/widgets", headCommit, completedRun(81, "go-checks", "success"))
 			}},
@@ -127,6 +137,7 @@ func TestTheGateAnswerAtAHead(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			r := newGateRig(t, row.verification)
+			r.evidence = row.evidence
 			row.arrange(t, r)
 			results, readiness := r.readinessAt(t, row.head, 70)
 			if row.ready {
@@ -177,6 +188,44 @@ func TestTheGateAtAHeadReadsTheChecksOfItsBranches(t *testing.T) {
 	r.head(t, 70, partBranch, headCommit, &merged)
 	if results, readiness := r.readinessAt(t, newHeadCommit, 71); !readiness.Ready || len(results.Failing) != 0 {
 		t.Errorf("at the whole issue's head after the part merged the gate answers %+v and the bot reads %+v; want w1 passing and p1 not required", results, readiness)
+	}
+}
+
+// TestTheGatesBranchReadStillListsEveryOpenHead holds the gate's ordinary read, the read naming no
+// commit that places the checks of an issue whose checks name branches, to its listing: p1 and
+// c1, a check CI proves, both name the part's branch, so #70, open on it, is a part and c1's one
+// subject; #71 is open on the whole issue's branch and #72 on another. Each head's go-checks run
+// passed, and p1 passed at #70's head. Asked at #70's head with the snapshot's checks there, the
+// gate answers no failing check, as for any part, and only the ordinary read lists GitHub, at c1's
+// subject: #70 once, #71 and #72 not at all. A read at the head that lists every open head lists
+// #70 twice, and #71 and #72 once each.
+func TestTheGatesBranchReadStillListsEveryOpenHead(t *testing.T) {
+	// Not parallel: it swaps pmdoc's schema manifest for the whole process (useTheNextReleasesManifest, pmdoc.UseManifestForTest).
+	useTheNextReleasesManifest(t)
+	const partBranch, wholeBranch, otherBranch = "legion/GATE-1-p1", "legion/GATE-1", "legion/GATE-1-other"
+	r := newGateRig(t, ":::check{#p1 surface=\"cli\" run=\"go test ./...\" branches=\""+partBranch+"\"}\nThe part passes at its own head.\n:::\n\n"+
+		":::check{#c1 negative_control=\"A build whose server does not build.\" ci_check=\"go-checks\" branches=\""+partBranch+"\"}\n"+
+		"The part's server builds at its head.\n:::\n")
+	heads := map[int]string{70: headCommit, 71: newHeadCommit, 72: ciEachHeadH3}
+	r.head(t, 70, partBranch, headCommit, nil)
+	r.head(t, 71, wholeBranch, newHeadCommit, nil)
+	r.head(t, 72, otherBranch, ciEachHeadH3, nil)
+	for number, head := range heads {
+		r.github.set(r.repo, head, completedRun(int64(number), "go-checks", "success"))
+	}
+	r.pass(t, "p1", headCommit)
+
+	got, err := r.gate.ResultsAt(t.Context(), r.issue, headCommit, r.repo, r.base, 70,
+		mergebot.SnapshotChecks{Head: headCommit, Successful: []string{mergebot.CIOKCheck, "go-checks"}})
+	if err != nil || !got.Read || len(got.Failing) != 0 {
+		t.Errorf("at the part's head the gate answers %+v (%v); want p1 and c1 passing", got, err)
+	}
+	listed := map[int]int{}
+	for number, head := range heads {
+		listed[number] = r.github.requests(r.repo, head)
+	}
+	if want := map[int]int{70: 1, 71: 0, 72: 0}; !maps.Equal(listed, want) {
+		t.Errorf("the gate listed GitHub's check runs %v times, by pull request; want %v: c1's subject once, by the ordinary read alone", listed, want)
 	}
 }
 

@@ -26,12 +26,14 @@ CHECKOUT_BUILDS = [
     "TestLegionObservationsProcess",
 ]
 
-# The whole-process staging proof (merge_bot_runtime_test.go): it builds the server and the merge
-# window worker with -overlay in the checkout, stamps the server with the checkout's HEAD, and runs
-# the checkout's dispatch command under bun and its merge-group script; its next-poll recovery case
-# runs the same harness alone (not parallel). dispatch_merge_bot_runtime_test runs both.
+# The whole-process merge bot proofs (merge_bot_runtime_test.go and
+# merge_bot_results_runtime_test.go): each builds the server and the merge window worker with
+# -overlay in the checkout, stamps the server with the checkout's HEAD, and runs the checkout's
+# dispatch command under bun and its merge-group script; the staging proof's next-poll recovery
+# case runs the same harness alone (not parallel). dispatch_merge_bot_runtime_test runs them all.
 # keep
 MERGE_BOT_RUNTIME = [
+    "TestMergeBotResultsReadsRuntime",
     "TestMergeBotStagingRuntime",
     "TestMergeBotStagingRuntimeRecoveryOnTheNextPoll",
 ]

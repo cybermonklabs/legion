@@ -473,7 +473,7 @@ func (h *mergeBotRuntime) githubAnswer(w http.ResponseWriter, r *http.Request, b
 			if h.scenario.Failure == "stale" {
 				head = strings.Repeat("f", 40)
 			}
-			return encode(map[string]any{"number": number, "title": fmt.Sprintf("ACME-%d: Runtime member", number), "body": "", "state": "open", "user": map[string]any{"login": "octocat"}, "changed_files": len(p.Files), "head": map[string]any{"sha": head, "ref": fmt.Sprintf("feature-%d", number), "repo": map[string]any{"full_name": runtimeRepo}}, "base": map[string]any{"ref": p.BaseRef, "repo": map[string]any{"full_name": runtimeRepo, "archived": false}}})
+			return encode(map[string]any{"number": number, "title": h.pullTitle(number), "body": "", "state": "open", "user": map[string]any{"login": "octocat"}, "changed_files": len(p.Files), "head": map[string]any{"sha": head, "ref": fmt.Sprintf("feature-%d", number), "repo": map[string]any{"full_name": runtimeRepo}}, "base": map[string]any{"ref": p.BaseRef, "repo": map[string]any{"full_name": runtimeRepo, "archived": false}}})
 		}
 	}
 	return 0, nil

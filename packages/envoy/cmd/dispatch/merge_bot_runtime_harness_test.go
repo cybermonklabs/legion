@@ -8,6 +8,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"os"
 	"os/exec"
@@ -107,6 +108,18 @@ type runtimeScenario struct {
 	MissingPrivate            int
 	Stacked                   bool
 	DispatchCI                bool // dispatch CI mode for a scenario whose name does not say it
+	// Pulls is how many pull requests the scenario opens, 3 where it is 0: the first three edit
+	// pkg/one.go, pkg/two.go and pkg/three.go, and each later one pkg/p<number>.go, which the
+	// base commit adds for it.
+	Pulls int
+	// OneIssue titles every pull request for ACME-1, so all of them are that issue's.
+	OneIssue bool
+	// Verification is ACME-1's Verification document, which the real CLI writes once the server
+	// is healthy and before any pull request is published; none where it is "".
+	Verification string
+	// ExtraChecks are, by pull request number, more check names and their conclusions in that
+	// pull request's CI record at its head.
+	ExtraChecks map[int]map[string]string
 }
 type mergeBotRuntime struct {
 	t                                                                      *testing.T
@@ -208,9 +221,13 @@ func runtimeZip(name string, data []byte) []byte {
 func startMergeBotRuntime(t *testing.T, mode string, scenario runtimeScenario, fast bool) *mergeBotRuntime {
 	t.Helper()
 	h := &mergeBotRuntime{t: t, root: runtimeSource(t), mode: mode, scenario: scenario, fast: fast, runs: map[int64]runtimeRun{}, runByRef: map[string]int64{}, nextCheck: 5000, ciComplete: !scenario.HoldCI, ready: make(chan struct{})}
+	pulls := scenario.Pulls
+	if pulls == 0 {
+		pulls = 3
+	}
 	h.visible = scenario.Members
 	if h.visible == 0 {
-		h.visible = 3
+		h.visible = pulls
 	}
 	jobBytes, err := os.ReadFile(filepath.Join(h.root, "packages/envoy/cmd/dispatch/testdata/merge-bot-runtime/jobs.json"))
 	if err != nil {
@@ -255,9 +272,17 @@ func startMergeBotRuntime(t *testing.T, mode string, scenario runtimeScenario, f
 	if err := os.Symlink(filepath.Join(serverRoot, "o", "r.git"), h.bare); err != nil {
 		t.Fatal(err)
 	}
-	h.base = h.origin.Commit(t, h.work, h.origin.SHA("main"), "runtime base", map[string]string{"pkg/one.go": "one\n", "pkg/two.go": "two\n", "pkg/three.go": "three\n", "pkg/unrelated.go": "unchanged\n", "pkg/BUILD.bazel": "# fixture package\n"})
+	baseFiles := map[string]string{"pkg/one.go": "one\n", "pkg/two.go": "two\n", "pkg/three.go": "three\n", "pkg/unrelated.go": "unchanged\n", "pkg/BUILD.bazel": "# fixture package\n"}
+	for number := 4; number <= pulls; number++ {
+		baseFiles[fmt.Sprintf("pkg/p%d.go", number)] = fmt.Sprintf("p%d\n", number)
+	}
+	h.base = h.origin.Commit(t, h.work, h.origin.SHA("main"), "runtime base", baseFiles)
 	h.origin.Git(t, h.bare, "update-ref", "refs/heads/main", h.base)
-	for i, file := range []string{"pkg/one.go", "pkg/two.go", "pkg/three.go"} {
+	for i := range pulls {
+		file := fmt.Sprintf("pkg/p%d.go", i+1)
+		if i < 3 {
+			file = []string{"pkg/one.go", "pkg/two.go", "pkg/three.go"}[i]
+		}
 		parent, baseRef := h.base, "main"
 		if scenario.Stacked && i == 1 {
 			parent, baseRef = h.pulls[0].Head, "feature-1"
@@ -287,8 +312,15 @@ func startMergeBotRuntime(t *testing.T, mode string, scenario runtimeScenario, f
 		if p.BaseRef == "main" && p.Number != scenario.MissingPrivate {
 			checks = append(checks, "private-names")
 		}
+		for _, name := range slices.Sorted(maps.Keys(scenario.ExtraChecks[p.Number])) {
+			checks = append(checks, name)
+		}
 		for i, check := range checks {
-			if err := ci.Record(t.Context(), contracts.CIObservation{Owner: runtimeOwner, Repo: runtimeName, Number: strconv.Itoa(p.Number), SHA: p.Head, CheckName: check, CheckRunID: uint64(p.Number*10 + i), Status: "completed", Conclusion: "success", ObservedAt: time.Now().UTC().Format(time.RFC3339Nano)}); err != nil {
+			conclusion := "success"
+			if extra, held := scenario.ExtraChecks[p.Number][check]; held {
+				conclusion = extra
+			}
+			if err := ci.Record(t.Context(), contracts.CIObservation{Owner: runtimeOwner, Repo: runtimeName, Number: strconv.Itoa(p.Number), SHA: p.Head, CheckName: check, CheckRunID: uint64(p.Number*10 + i), Status: "completed", Conclusion: conclusion, ObservedAt: time.Now().UTC().Format(time.RFC3339Nano)}); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -365,6 +397,9 @@ func startMergeBotRuntime(t *testing.T, mode string, scenario runtimeScenario, f
 		t.Fatal(err)
 	}
 	h.startServer()
+	if scenario.Verification != "" {
+		h.cli("artifact", "--issue", "ACME-1", "--name", "verification.md", "--content", scenario.Verification)
+	}
 	publisher, err := bus.Connect([]string{h.nats})
 	if err != nil {
 		t.Fatal(err)
@@ -521,7 +556,28 @@ func (h *mergeBotRuntime) publishPullAction(p runtimePull, action string) {
 			break
 		}
 	}
-	h.publish("pull_request", map[string]any{"action": action, "number": p.Number, "repository": repo, "pull_request": map[string]any{"number": p.Number, "state": "open", "title": fmt.Sprintf("ACME-%d: Runtime member", p.Number), "body": "", "user": map[string]any{"login": "octocat"}, "head": map[string]any{"sha": p.Head, "ref": fmt.Sprintf("feature-%d", p.Number), "repo": repo}, "base": map[string]any{"ref": p.BaseRef, "sha": base, "repo": repo}}})
+	h.publish("pull_request", map[string]any{"action": action, "number": p.Number, "repository": repo, "pull_request": map[string]any{"number": p.Number, "state": "open", "title": h.pullTitle(p.Number), "body": "", "user": map[string]any{"login": "octocat"}, "head": map[string]any{"sha": p.Head, "ref": fmt.Sprintf("feature-%d", p.Number), "repo": repo}, "base": map[string]any{"ref": p.BaseRef, "sha": base, "repo": repo}}})
+}
+
+// pullTitle is the title of pull request number, which attributes it to its issue: ACME-<number>,
+// or ACME-1 where the scenario opens every pull request for one issue (runtimeScenario.OneIssue).
+func (h *mergeBotRuntime) pullTitle(number int) string {
+	if h.scenario.OneIssue {
+		return fmt.Sprintf("ACME-1: Runtime member %d", number)
+	}
+	return fmt.Sprintf("ACME-%d: Runtime member", number)
+}
+
+// listings is how many times the GitHub stand-in was asked to list a commit's check runs, the read
+// a results read of a check CI proves makes at each head it lists (githubapp.CommitCheckRuns).
+func (h *mergeBotRuntime) listings() int {
+	listed := 0
+	for _, request := range h.recorder.all() {
+		if request.Method == http.MethodGet && strings.Contains(request.URL, "/check-runs?filter=all") {
+			listed++
+		}
+	}
+	return listed
 }
 func (h *mergeBotRuntime) publish(event string, body map[string]any) {
 	h.sequence++

@@ -2,6 +2,7 @@ package delivery
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"log/slog"
 	"reflect"
@@ -126,6 +127,48 @@ func TestTheLoaderCarriesThePassedChecksAndGitHubsMergeableAnswer(t *testing.T) 
 		}
 		if got := windowSnapshotPull(t, t.Context(), r.pool, 8).Mergeable; got != mergewindow.MergeableYes {
 			t.Fatalf("upper layer's MERGEABLE answer after its lower head moved = %q, want MERGEABLE", got)
+		}
+	})
+}
+
+// The snapshot carries the contexts of the commit statuses at the head its checks were read at,
+// sorted, beside the lists that merge them with the check runs of the same name: the merge bot's
+// gate reads them to tell a check CI proves that a status shares its name. A head with no status
+// carries none, and the snapshot's JSON, which the window's fingerprint hashes, then holds no
+// trace of the field, so a release that adds it judges no input again for it.
+func TestTheSnapshotCarriesTheStatusContextsAtTheHead(t *testing.T) {
+	t.Parallel()
+	t.Run("statuses at the head", func(t *testing.T) {
+		t.Parallel()
+		pool, ctx := deliveryTestPool(t)
+		seedWindowRepository(t, ctx, pool)
+		seedApprovedSeven(t, ctx, pool, "h1")
+		recordWindowSettlement(t, ctx, pool, windowSettlement("h1", 1, []windowSettledRun{{"go-checks", 100, "success"}},
+			cistore.StatusRef{Context: "deploy/preview", State: "success", CreatedAt: "2026-01-01T00:01:00Z"},
+			cistore.StatusRef{Context: "a-lint", State: "pending", CreatedAt: "2026-01-01T00:01:00Z"}))
+		if got, want := windowSnapshotPull(t, ctx, pool, 7).StatusContexts, []string{"a-lint", "deploy/preview"}; !slices.Equal(got, want) {
+			t.Fatalf("the status contexts of #7 at h1 = %v, want %v", got, want)
+		}
+	})
+	t.Run("no status at the head", func(t *testing.T) {
+		t.Parallel()
+		pool, ctx := deliveryTestPool(t)
+		seedWindowRepository(t, ctx, pool)
+		seedApprovedSeven(t, ctx, pool, "h1")
+		recordWindowSettlement(t, ctx, pool, windowSettlement("h1", 1, []windowSettledRun{{"go-checks", 100, "success"}}))
+		s, err := windowAttributor().LoadWindowSnapshot(ctx, pool, "acme/widgets", time.Now())
+		if err != nil {
+			t.Fatalf("LoadWindowSnapshot: %v", err)
+		}
+		if len(s.PullRequests) != 1 || s.PullRequests[0].ChecksHead != "h1" || s.PullRequests[0].StatusContexts != nil {
+			t.Fatalf("the snapshot's pull requests = %+v, want #7 read at h1 with no status context", s.PullRequests)
+		}
+		encoded, err := json.Marshal(s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(string(encoded), "StatusContexts") {
+			t.Fatalf("the snapshot of a head with no status encodes the field: %s", encoded)
 		}
 	})
 }
