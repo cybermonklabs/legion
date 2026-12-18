@@ -51,15 +51,19 @@ const (
 )
 
 // holdOptions are what a row changes of the rig: the session it registers, the copy's subject
-// when it is not the copy's topic (a role forward's copy), the slots the set starts with, a
-// handler put in front of the listener's that sees each delivery first, and the consumer-grant
-// answer the handler reads in place of the harness's (readsSessionConsumers).
+// when it is not the copy's topic (a role forward's copy), the headers the copy is stored with (a
+// forward's owed receipt), the slots the set starts with, a handler put in front of the listener's
+// that sees each delivery first, the consumer-grant answer the handler reads in place of the
+// harness's (readsSessionConsumers), and a seam over the publish of Envoy's reports to a sender
+// (listenerDeliveryHandlerConfig.publishDeadLetter).
 type holdOptions struct {
 	session holdSession
 	item    *contracts.Envelope
+	header  natsgo.Header
 	preload int
 	front   func(msg *natsgo.Msg, handler natsgo.MsgHandler)
 	grant   *consumerGrantAnswer
+	publish func(next func(ctx context.Context, subject string, item contracts.Envelope, msgID string) error) func(ctx context.Context, subject string, item contracts.Envelope, msgID string) error
 }
 
 // startHold registers target as opts says, stores the copy on target's agent subject and runs
@@ -103,6 +107,9 @@ func startHold(t *testing.T, target string, opts holdOptions) *holdRig {
 	if opts.grant != nil {
 		cfg.consumerGrant = opts.grant
 	}
+	if opts.publish != nil {
+		cfg.publishDeadLetter = opts.publish(cfg.publishDeadLetter)
+	}
 	handler := jetStreamDeliveryHandler(cfg)
 	if opts.front != nil {
 		listener := handler
@@ -112,7 +119,7 @@ func startHold(t *testing.T, target string, opts holdOptions) *holdRig {
 	if opts.item != nil {
 		item = *opts.item
 	}
-	rig.unplaceableDeliveryRun = startStoredDeliveryThrough(t, harness, handler, target, subject, item)
+	rig.unplaceableDeliveryRun = startStoredDeliveryThrough(t, harness, handler, target, subject, item, opts.header)
 	return rig
 }
 
@@ -263,7 +270,7 @@ func startDispatchGrantHold(t *testing.T, target string, live bool) *holdRig {
 	rig := &holdRig{target: target, consumers: consumers, name: start.Name, wakes: agentWakeProbe(t, harness),
 		acks: watchAcks(t, listenerURL), held: held, server: server}
 	rig.unplaceableDeliveryRun = startStoredDeliveryThrough(t, harness, jetStreamDeliveryHandler(cfg), target, subject,
-		listenerTestEnvelope(subject, "dispatch-grant-"+target))
+		listenerTestEnvelope(subject, "dispatch-grant-"+target), nil)
 	return rig
 }
 
@@ -585,7 +592,7 @@ func TestACopyLeftToItsSessionsConsumerIsHeldUntilTheConsumerTakesIt(t *testing.
 		cfg.deferredUnplaceable = held
 		rig := &holdRig{target: target, consumers: consumers, name: start.Name, wakes: agentWakeProbe(t, harness), acks: watchAcks(t, uri), held: held}
 		rig.unplaceableDeliveryRun = startStoredDeliveryThrough(t, harness, jetStreamDeliveryHandler(cfg), target, subject,
-			listenerTestEnvelope(subject, "hold-refused-report-"+target))
+			listenerTestEnvelope(subject, "hold-refused-report-"+target), nil)
 		first := rig.requireHeld(t, 1)
 		rig.acks.redeliverNow(t, first)
 		second := rig.acks.answer(t, rig.consumer, rig.seq, 2)

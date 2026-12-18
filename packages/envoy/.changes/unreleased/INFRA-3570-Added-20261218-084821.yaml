@@ -1,11 +1,12 @@
 kind: Added
 body: |-
-  A kept role message that a later holder of the role takes sends its sender a receipt: a message
-  from Envoy on the sender's agent subject that names the message and the session that took it, one
-  per kept copy. A sender learns that its message was taken, as a dead letter tells it that it was
-  not, so a Legion daemon's notice core sends the controller no copy of a notice the recipient took.
-  A copy that names no sender session, or that Dispatch answers for, sends no receipt. The dead
-  letter and the receipt both carry the key the sender gave the message in `source_dedupe_key`.
+  A Legion daemon's role publish under its own session gets a receipt once the holder's session
+  took the message: a message from Envoy on the daemon's agent subject that names the message and
+  the session, sent when the holder's session consumer acknowledged the frame, not when the stream
+  stored it. A holder that loses the role before it reads the message sends none, and the message
+  goes on to the role's next holder or to its dead letter. No other sender gets a receipt, and a
+  receipt wakes nobody. The dead letter and the receipt both carry the key the sender gave the
+  message in `source_dedupe_key`. `envoy_role_receipts_total{result}` counts the receipts.
 time: 2026-12-18T08:48:21Z
 custom:
     Issue: INFRA-3570

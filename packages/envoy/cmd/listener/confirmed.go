@@ -970,7 +970,16 @@ func sendToRole(ctx context.Context, w http.ResponseWriter, scope *edgeScope, re
 			// captures agent subjects, keeps one copy of it per message and recipient however
 			// many attempts this send makes.
 			attempt, msgID := past.forward(forwarded, send.holder, subject)
-			ack, err := d.delivery.forwardAndWait(subject, attempt, msgID, window, past.keep)
+			// A send whose sender Envoy tells of its end owes it a receipt once the holder's
+			// session consumer acknowledges the frame (owedReceipt, settleTakenCopy): the 200 this
+			// route answers says the frame is on the holder's subject, not that the session read
+			// it. A withdrawn frame's forward again carries the receipt its stored frame owed
+			// (past.keep), under the same id.
+			keep := past.keep
+			if past.msgID == "" && send.keep {
+				keep.Receipt = owedReceipt(role, msgID, sendersKey(item.DedupeKey), send.item, retention)
+			}
+			ack, err := d.delivery.forwardAndWait(subject, attempt, msgID, window, keep)
 			if err == nil {
 				send.record.charge.stored()
 				if send.answeredLateForward(ctx, resolvedAt, attempt, ack) {

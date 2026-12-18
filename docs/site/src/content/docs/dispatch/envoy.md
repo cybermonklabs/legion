@@ -385,15 +385,20 @@ named by its id and its `dispatch://` reference, where its event carries them, b
 can edit or delete it; any other message from Dispatch, such as an ask's, an issue's or a delivery
 receipt, is named by its event id alone. The listener also sends one when it drops a kept message
 inside its hour because the live holder does not take the message's delivery mode, and
-`envoy_role_dead_letters_total` counts both. When a later holder takes a kept message instead, the
-listener sends the sender's session a receipt, when the publish named that session: an Envoy
-message on the session's agent subject, under the key `envoy.receipt.<role>.<sequence>`, that
-names the session that took the message, the role, the message's event id, its first line, and
-when Envoy kept it and when the session took it. A dead letter's key opens with
-`envoy.dead-letter.`, so a sender tells the two apart, and each carries the key the sender gave the
-message in `source_dedupe_key`. A copy that Dispatch answers for sends neither. A publish that
-repeats a dedupe key while
-its first copy is still kept stores nothing new, and is answered with that first copy.
+`envoy_role_dead_letters_total` counts both. A kept message is dropped one hour after it was first
+kept, also when a takeover copied it from a holder that did not read it: the copy keeps that time.
+A Legion daemon's role publish under its own session also asks for a receipt: once the session
+consumer of the role's holder acknowledged the message, which is the message delivered into that
+session, the listener sends the daemon's session an Envoy message on its agent subject under the
+key `envoy.receipt.<role>.<forward id>`, naming the session that took the message, the role, the
+message's event id, its first line, and when Envoy kept it and when the session took it. The
+stream storing the message for the holder is no receipt: a holder that loses the role before it
+reads the message sends none, and the message goes on to the role's next holder or to its dead
+letter. No other sender gets a receipt. A dead letter's key opens with `envoy.dead-letter.`, so a
+sender tells the two apart, and each carries the key the sender gave the message in
+`source_dedupe_key`. A copy that Dispatch answers for sends neither. A publish that repeats a
+dedupe key while its first copy is still kept stores nothing new, and is answered with that first
+copy.
 While a kept message has at least 20 minutes of its hour left and no live session holds the
 role, the listener raises the role's wake report again every five minutes, so a released Legion
 role comes back to take it. A sender that keeps its own queue can send `keep: false`.
@@ -591,9 +596,10 @@ only what that process received. To check one message:
 - The listener's log holds the forward of that event id, `listener role forwarded` with
   `kept_at`, or the line that drops it,
   `listener dropped a kept role message older than the keep window`.
-- The sender's session holds the receipt that names that event id when a holder took the message,
-  or the dead letter that names it when none did, when the publish named that session and the
-  listener did not drop the message more than an hour late.
+- The sender's session holds the dead letter that names that event id when no session took the
+  message, when the publish named that session and the listener did not drop the message more
+  than an hour late. A Legion daemon's session holds the receipt that names it once the holder's
+  session took it.
 
 ## Messages a session missed
 

@@ -1946,8 +1946,11 @@ func publishHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 			// route's give-up (roleSend.noHolder) rather than to the envelope, which travels on to
 			// the holder and back in this route's own answer. No flag at all means keep, so every
 			// publisher that sets none is unchanged. The keep time travels on the frames and the
-			// kept copy the send stores, in headers, never on the envelope.
+			// kept copy the send stores, in headers, never on the envelope, and so does a Legion
+			// daemon's ask for receipts, which its publish under its own session alone makes
+			// (daemonSendsAsItself, bus.Keep.Receipts).
 			keep := bus.KeepFor(keepFor, item.DedupeKey)
+			keep.Receipts = daemonSendsAsItself(r, item)
 			sendToRole(ctx, w, edgeScopeOf(r, nil), record, d, item, senderOf(r, item), request, role, arrived, warnings, keep)
 			return
 		}

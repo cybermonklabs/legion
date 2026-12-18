@@ -846,20 +846,44 @@ which waits for the role's next live holder. The walk and the handover, the swee
 who holds the role from its claim record in the role bucket, never from the listener's copy of the
 claims: a walk reads the record before each copy and goes on only while it names the holder the walk
 forwards to, and a read that did not answer ends the walk as a failed one. Each forwarded copy
-carries `kept_at`, the Unix-millisecond time the listener kept it, so the holder can judge the
-message's age. A forwarded copy owed a dead letter (`bus.KeptCopySession`: the listener kept it and
-its publish named a sender session) sends that session a receipt once the stream stored the
-forward and before the walk confirms the copy (`keptRoleReceipt`): a stored envelope from source
-`envoy` on the sender's agent subject, with `source_event_id` naming the copy, `source_dedupe_key`
-the key the sender gave the message (`keptCopyKey`), and a dedupe key and message id of
-`envoy.receipt.<role>.<the copy's sequence>`, so the stream holds one receipt per copy however many
-walks send it. A copy that names no sender, or that Dispatch answers for, sends none. The sender
-learns that a session took the message, as a dead letter tells it that none did; the dead letter
-carries the sender's key in `source_dedupe_key` too, and a Legion daemon's notice core maps each to
-its notice by that key, so the controller gets no copy of a notice the recipient took. A receipt
-that failed for a reason that can pass releases the copy as forward-unconfirmed, and the next walk
-forwards it again, which the stream answers as a duplicate, and sends the receipt again; a receipt
-refused for good is logged at ERROR and not sent again.
+carries `kept_at`, the Unix-millisecond time its message was first kept, so the holder can judge
+the message's age, and the forward's headers carry the same time (`Envoy-Keep-Since`,
+`bus.Keep.Since`): a takeover's copy of the frame keeps it, and a copy's keep window counts from
+it, not from the copy's own store time (`keptCopyStart`), so a message moved from holder to holder
+ends, with its dead letter, one window after its publish.
+
+A receipt tells a sender that a session of the role took its message: that the holder's session
+consumer acknowledged the frame, which is the message delivered into that session. The stream's
+acknowledgement of a forward is not one: it says the frame is on the holder's subject, which a
+holder that loses the role before it reads the frame never takes. Only a sender that asked for
+receipts gets one: a Legion daemon's role publish under its own session, on the daemon's own broker
+token (`daemonSendsAsItself`), whose notice core reads them; the publish route marks its keep and
+its frames with `Envoy-Keep-Receipts`, and every later forward of the message, from a kept lane or
+of a takeover's copy, carries the mark. Each forward of such a message that Envoy tells its sender
+the end of (`bus.KeptCopySession`) - the publish route's own and the walk's - carries the receipt
+it owes in its headers (`owedReceipt`: `Envoy-Receipt-Id`, `-Key` and `-Role`): the id
+`envoy.receipt.<role>.<the forward's Nats-Msg-Id>`, which names the message and the holder, the
+key the sender gave the message, and the role. The listener that holds the frame for the
+holder's session consumer (`consumer_hold.go`) sends it once it reads that the consumer took the
+frame (`settleTakenCopy`, `sendOwedReceipt`), before it acknowledges the frame: a stored envelope
+from source `envoy` on the sender's agent subject, under that id as its dedupe key and message
+id, so the stream holds one receipt for each message and holder however many listeners send it,
+with `source_event_id` naming the message and `source_dedupe_key` the sender's key. The dead
+letter carries the sender's key in `source_dedupe_key` too, and a Legion daemon's notice core
+maps each to its notice by that key, so the controller gets no copy of a notice the recipient
+took. A holder whose session the frame never reached sends no receipt: its wake is reported as
+before, and the takeover copies the frame to the role's kept lane, where the next holder's
+forward owes a receipt of its own, or the copy ends with its dead letter. A receipt the stream
+would refuse for good is not published, as a dead letter is not (`deadLetterRefusal`: a sender
+that is not one subject token names another session's subject, or none), and one the stream
+refused for good is not sent again; either is logged at ERROR. A receipt that failed for a reason
+that can pass holds the frame again for the consumer, and the next delivery sends it again; at
+the stream's last delivery it is logged at WARN and the frame acknowledged.
+`envoy_role_receipts_total{result}` counts them: `stored`, `refused` and `not_stored`. A receipt
+itself wakes nobody: on the agent subject of a session with no record, or one whose consumer did
+not take it, it is acknowledged with no wake and no hand-off (`envoyReceipt`). A frame on the
+agent subject of a session whose record names no consumer delivery, or one the deferral cap left
+unheld, sends no receipt; its sender's notice core moves it on at its own bound.
 
 On shutdown, the listener cancels every handover of a kept role lane. It waits for them within
 the existing HTTP shutdown budget before draining the role lane or the main client. A wait whose

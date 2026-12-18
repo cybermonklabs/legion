@@ -2,65 +2,99 @@ package main
 
 import (
 	"encoding/json"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
 
+	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
-// TestAKeptCopyTakenByALaterHolderSendsItsSenderAReceipt: a copy the listener kept for a role
-// nobody held, and that a later holder of the role took, sends its sender one receipt on the
-// sender's agent subject: from Envoy, naming the copy by its event id (source_event_id), under a
-// key and a message id of its own, so the stream holds one receipt for each copy however many walks
-// forward it. A sender that kept a message for a role learns that a session took it, as it learns
-// from a dead letter that none did, so a Legion daemon's notice core sends no second copy to the
-// controller after the recipient took the first. The controls are a copy that names no sender, and
-// a copy Dispatch's outbox kept that names one (bus.KeptCopyOutbox): each is forwarded and sends
-// nothing, the first having nobody to tell and the second being Dispatch's, which an expiry notice
-// answers for and no receipt does.
-func TestAKeptCopyTakenByALaterHolderSendsItsSenderAReceipt(t *testing.T) {
+// keepAsking writes item to role's kept lane as the publish route keeps a Legion daemon's role
+// message sent under its own session (daemonSendsAsItself): under bus.KeptMsgID, with the header
+// that asks for receipts (receiptsWire). It returns the copy the stream holds for it.
+func (r *hourRig) keepAsking(role string, item contracts.Envelope) laneCopy {
+	r.t.Helper()
+	data, err := json.Marshal(item)
+	if err != nil {
+		r.t.Fatalf("encode event %s: %v", item.EventID, err)
+	}
+	msg := &natsgo.Msg{Subject: bus.KeptRoleSubject(role), Data: data, Header: natsgo.Header{}}
+	msg.Header.Set(natsgo.MsgIdHdr, bus.KeptMsgID(item.DedupeKey, role))
+	msg.Header.Set(receiptsWire, "true")
+	if _, err := r.client().JS().PublishMsg(msg); err != nil {
+		r.t.Fatalf("write event %s to role %s's kept lane asking for receipts: %v", item.EventID, role, err)
+	}
+	return r.copyOf(role, item.EventID)
+}
+
+// frameHeaders is the headers of each frame the stream holds on sessionID's agent subject, by the
+// event id of the message it carries, as the stream stores them.
+func (r *hourRig) frameHeaders(sessionID string) map[string]natsgo.Header {
+	r.t.Helper()
+	frames := map[string]natsgo.Header{}
+	for _, stored := range r.stored(contracts.LegacyAgentSubject(sessionID)) {
+		var item contracts.Envelope
+		if err := json.Unmarshal(stored.Data, &item); err != nil {
+			r.t.Fatalf("decode the frame at %d on %s's subject: %v", stored.Sequence, sessionID, err)
+		}
+		raw, err := r.client().JS().GetMsg(bus.Stream, stored.Sequence)
+		if err != nil {
+			r.t.Fatalf("read the frame at %d on %s's subject with its headers: %v", stored.Sequence, sessionID, err)
+		}
+		frames[item.EventID] = raw.Header
+	}
+	return frames
+}
+
+// TestAForwardOfAKeptCopyOwesAReceiptOnlyToASenderThatAskedForOne: a copy the listener kept for a
+// role nobody held, and that a later holder of the role takes, is forwarded with the receipt it
+// owes in its headers when its sender asked for receipts - a Legion daemon's role message under its
+// own session (daemonSendsAsItself) - and with none otherwise, and the walk sends the sender
+// nothing: the stream's acknowledgement of the forward says the frame is on the holder's subject,
+// not that its session read it, so the receipt is sent once the holder's consumer acknowledges the
+// frame (TestAFrameSendsTheReceiptItOwesOnlyOnceItsHoldersConsumerTookIt). The owed receipt names
+// the forward's own id, the sender's key and the role. The controls are a copy from an agent's
+// session, which asked for none and is told nothing; an outbox copy that carries the ask, which
+// Dispatch answers for with an expiry notice and no receipt; and a copy that names no sender.
+func TestAForwardOfAKeptCopyOwesAReceiptOnlyToASenderThatAskedForOne(t *testing.T) {
 	t.Parallel()
 	rig := newHourRig(t)
 	const (
 		role   = "receipt-later-holder"
 		holder = "ses_receipt_holder"
-		sender = "ses_receipt_sender"
+		agent  = "ses_receipt_agent"
 		author = "ses_receipt_outbox_author"
 	)
-	held := rig.keep(role, listenerCopy(role, sender, "a copy a later holder takes"))
-	rig.keep(role, outboxCopy(role, author, "an outbox copy a later holder takes"))
-	unnamed := rig.keep(role, listenerCopy(role, "", "a copy that names no sender"))
+	asked := rig.keepAsking(role, listenerCopy(role, receiptDaemon, "a daemon's copy a later holder takes"))
+	unasked := rig.keep(role, listenerCopy(role, agent, "an agent's copy a later holder takes"))
+	outbox := rig.keepAsking(role, outboxCopy(role, author, "an outbox copy that carries the ask"))
+	unnamed := rig.keepAsking(role, listenerCopy(role, "", "a copy that names no sender"))
 	startStandIn(t, rig.uri, holder)
 	rig.claim(rig.listeners[0], holder, role, liveRoleActEntry)
 	rig.waitPassed(role, unnamed.sequence)
 	rig.settle(role)
 
-	if forwarded := rig.envelopesOn(contracts.LegacyAgentSubject(holder)); len(forwarded) != 3 {
-		t.Fatalf("the holder's agent subject holds %d messages, want all three kept copies", len(forwarded))
+	frames := rig.frameHeaders(holder)
+	if len(frames) != 4 {
+		t.Fatalf("the holder's agent subject holds %d frames, want all four kept copies", len(frames))
 	}
-	if told := rig.envelopesOn(contracts.LegacyAgentSubject(author)); len(told) != 0 {
-		t.Fatalf("the outbox copy's author was sent %+v, want nothing: Dispatch answers for its copy", told)
+	owed := frames[asked.item.EventID]
+	wantID := "envoy.receipt." + role + "." + owed.Get(natsgo.MsgIdHdr)
+	wantKey := strings.TrimPrefix(asked.item.DedupeKey, bus.PublishDedupePrefix)
+	if owed.Get(receiptsWire) != "true" || owed.Get(receiptIDWire) != wantID || owed.Get(receiptKeyWire) != wantKey || owed.Get(receiptRoleWire) != role {
+		t.Fatalf("the daemon's frame carries %v, want the ask and the receipt %s for key %s of role %s", owed, wantID, wantKey, role)
 	}
-	letters := rig.envelopesOn(contracts.LegacyAgentSubject(sender))
-	if len(letters) != 1 {
-		t.Fatalf("the sender's agent subject holds %d messages, want its one receipt: %+v", len(letters), letters)
+	for what, eventID := range map[string]string{"the agent's copy": unasked.item.EventID, "the outbox copy": outbox.item.EventID, "the copy that names no sender": unnamed.item.EventID} {
+		if id := frames[eventID].Get(receiptIDWire); id != "" {
+			t.Errorf("%s's frame owes the receipt %s, want none", what, id)
+		}
 	}
-	receipt := letters[0]
-	wantKey := "envoy.receipt." + role + "." + strconv.FormatUint(held.sequence, 10)
-	if receipt.Source != "envoy" || receipt.SourceEventID != held.item.EventID || receipt.DedupeKey != wantKey || receipt.SourceSession != "" {
-		t.Fatalf("the receipt is %+v, want one from envoy naming event %s under key %s, with no source session", receipt, held.item.EventID, wantKey)
-	}
-	if !strings.Contains(receipt.Payload, holder) || !strings.Contains(receipt.PayloadSummary, role) {
-		t.Fatalf("the receipt's text %q (summary %q) names neither the session that took the copy nor the role", receipt.Payload, receipt.PayloadSummary)
-	}
-	if senderKey := strings.TrimPrefix(held.item.DedupeKey, bus.PublishDedupePrefix); receipt.SourceDedupeKey != senderKey {
-		t.Fatalf("the stored receipt's source_dedupe_key is %q, want the sender's key %q", receipt.SourceDedupeKey, senderKey)
-	}
-	if letters := rig.envoyLetters(); len(letters) != 0 {
-		t.Fatalf("the stream holds dead letters %+v, want none: both copies were taken", letters)
+	for _, sender := range []string{receiptDaemon, agent, author} {
+		if sent := rig.envelopesOn(contracts.LegacyAgentSubject(sender)); len(sent) != 0 {
+			t.Errorf("%s was sent %+v when the stream stored the forward, want nothing", sender, sent)
+		}
 	}
 }
 
@@ -72,10 +106,10 @@ func TestAKeptCopyTakenByALaterHolderSendsItsSenderAReceipt(t *testing.T) {
 // takeover's copy, whose own dedupe key is not the sender's and whose message id keeps it.
 func TestADeadLetterAndAReceiptCarryTheSendersKeyAsAField(t *testing.T) {
 	t.Parallel()
-	const role, sender, holder, idempotencyKey = "receipt-key-field", "ses_receipt_key_sender", "ses_receipt_key_holder", "legion-outbox:13"
-	stored := bus.StoredMessage{Sequence: 7, Time: time.Date(2026, 12, 18, 9, 0, 0, 0, time.UTC)}
+	const role, holder, idempotencyKey = "receipt-key-field", "ses_receipt_key_holder", "legion-outbox:13"
+	stored := bus.StoredMessage{Sequence: 7, Time: time.Date(2026, 12, 18, 9, 0, 0, 0, time.UTC), Keep: bus.Keep{Receipts: true}}
 	at := stored.Time.Add(time.Minute)
-	item := contracts.MessageEnvelope(contracts.Message{Source: "agent", SourceSession: sender, Text: "a kept message"},
+	item := contracts.MessageEnvelope(contracts.Message{Source: "agent", SourceSession: receiptDaemon, Text: "a kept message"},
 		contracts.RoleTopicPrefix+role, bus.PublishDedupePrefix+idempotencyKey)
 	const frameSeq = 3
 	copied := item
@@ -107,7 +141,8 @@ func TestADeadLetterAndAReceiptCarryTheSendersKeyAsAField(t *testing.T) {
 		if got := field(t, "dead letter", letter); got != idempotencyKey {
 			t.Errorf("%s: the dead letter's source_dedupe_key is %q, want the sender's key %q", tc.name, got, idempotencyKey)
 		}
-		receipt, _ := keptRoleReceipt(role, held, tc.item, holder, at)
+		owed := keptCopyReceipt(role, bus.ForwardMsgID(tc.item.DedupeKey, contracts.LegacyAgentSubject(holder)), held, tc.item)
+		receipt, _ := keptRoleReceipt(owed, tc.item, holder, at)
 		if got := field(t, "receipt", receipt); got != idempotencyKey {
 			t.Errorf("%s: the receipt's source_dedupe_key is %q, want the sender's key %q", tc.name, got, idempotencyKey)
 		}
