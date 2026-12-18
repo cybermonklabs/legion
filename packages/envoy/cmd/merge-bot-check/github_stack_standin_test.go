@@ -49,7 +49,7 @@ type stackStandIn struct {
 	conflictMovedHead  bool // answer a merge-async call whose sha is not the head 409, as PUT .../merge does
 	wrongTree          bool // land the group's top layer with a file the staging tree lacks
 	checksWait         time.Duration
-	reviewToken        string // GH_REVIEW_TOKEN for the run; newStackStandIn sets standReviewToken
+	reviewToken        string // GH_REVIEWER_TOKEN for the run; newStackStandIn sets standReviewToken
 	authorToken        string // GH_AUTHOR_TOKEN for the run; newStackStandIn sets standAuthorToken
 
 	commits   map[string]standCommit
@@ -429,7 +429,7 @@ func runStackAgainst(t *testing.T, s *stackStandIn, args ...string) (int, string
 	server := httptest.NewServer(s.handler())
 	defer server.Close()
 	t.Setenv("GH_TOKEN", standToken)
-	t.Setenv("GH_REVIEW_TOKEN", s.reviewToken)
+	t.Setenv("GH_REVIEWER_TOKEN", s.reviewToken)
 	t.Setenv("GH_AUTHOR_TOKEN", s.authorToken)
 	record := filepath.Join(t.TempDir(), "stack.json")
 	var stdout, stderr bytes.Buffer
@@ -611,7 +611,7 @@ func TestGithubStackStandIn(t *testing.T) {
 		s.reviewToken = ""
 		code, out, _ := runStackAgainst(t, s)
 		writes := slices.DeleteFunc(slices.Clone(s.requests), func(r string) bool { return strings.HasPrefix(r, "GET ") })
-		if code != 3 || len(writes) != 0 || !strings.Contains(out, "GH_REVIEW_TOKEN") {
+		if code != 3 || len(writes) != 0 || !strings.Contains(out, "GH_REVIEWER_TOKEN") {
 			t.Fatalf("live exit %d, writes %v: %s", code, writes, out)
 		}
 	})

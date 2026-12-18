@@ -255,6 +255,10 @@ func TestGithubStackFromChangedPass(t *testing.T) {
 			post := map[string]any{"number": 47, "posted_at": "2026-12-18T03:49:20.100Z", "check": map[string]any{"name": "merge-bot", "status": "completed", "conclusion": "success", "head_sha": "7fed8b6ea2479290fb43ad90b8d1e425b39bfdec", "app": map[string]any{"id": 5341240}}}
 			stackSet(r, append([]any{post}, stackValue(r, "negatives", 1, "posts").([]any)...), "negatives", 1, "posts")
 		}, nil, 3, []string{"lower-layer-unchecked did not test what it names"}},
+		{"lower-layer-unchecked with another App's merge-bot on its lower layer", func(r map[string]any) {
+			post := map[string]any{"number": 47, "posted_at": "2026-12-18T03:49:20.100Z", "check": map[string]any{"name": "merge-bot", "status": "completed", "conclusion": "success", "head_sha": "7fed8b6ea2479290fb43ad90b8d1e425b39bfdec", "app": map[string]any{"id": 15368}}}
+			stackSet(r, append([]any{post}, stackValue(r, "negatives", 1, "posts").([]any)...), "negatives", 1, "posts")
+		}, nil, 0, []string{"lower-layer-unchecked: GitHub refused it: " + probeRefusal}},
 		{"moved-head with no moved head", func(r map[string]any) { stackSet(r, "", "negatives", 2, "moved_head") }, nil, 3, []string{"moved-head did not test what it names"}},
 		{"moved-head called at its moved head", func(r map[string]any) { stackSet(r, "moved-head-of-41", "negatives", 2, "merge_async", "sha") }, nil, 3, []string{"moved-head did not test what it names"}},
 		{"moved-head with no post on the moved head", func(r map[string]any) {
@@ -501,14 +505,14 @@ func TestGithubStackHelpDescribesEvidenceBeforeFlags(t *testing.T) {
 			t.Errorf("help omits %s: %s", flag, text)
 		}
 	}
-	for _, flag := range []string{"-top-layer-only", "-main-moves", "-no-wait", "-last-group-differs", "-review-token", "-author-token"} {
+	for _, flag := range []string{"-top-layer-only", "-main-moves", "-no-wait", "-last-group-differs", "-review-token", "-reviewer-token", "-author-token"} {
 		if strings.Contains(text[flags:], flag) {
 			t.Errorf("help offers %s, which Verification v48's c-github-stack and the tokens' rule do not allow: %s", flag, text)
 		}
 	}
 	// The author's and the approver's tokens are read from the environment, never from a flag, so
 	// that they stay out of argv and of the record.
-	for _, name := range []string{"GH_TOKEN", "GH_REVIEW_TOKEN", "GH_AUTHOR_TOKEN"} {
+	for _, name := range []string{"GH_TOKEN", "GH_REVIEWER_TOKEN", "GH_AUTHOR_TOKEN"} {
 		if !strings.Contains(text[:flags], name) {
 			t.Errorf("help does not name %s before its flags: %s", name, text)
 		}
