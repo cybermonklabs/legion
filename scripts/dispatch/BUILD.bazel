@@ -21,10 +21,10 @@ _DATA = glob(
 bun_test(
     name = "bun_test",
     srcs = glob(["**/*.test.ts"]),
-    overlay = API_GENERATED,
     bun_args = ["scripts/dispatch"],
     data = _DATA,
     directory = "",
+    overlay = API_GENERATED,
     script = None,
 )
 
@@ -50,7 +50,6 @@ bun_script_test(
 # from the root), over the Dispatch API's generated types (API_GENERATED).
 bun_script_test(
     name = "typecheck",
-    overlay = API_GENERATED,
     command = [
         "bun",
         "x",
@@ -64,6 +63,7 @@ bun_script_test(
         "//packages/pi-shared:srcs",
     ],
     directory = "",
+    overlay = API_GENERATED,
 )
 
 # Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).

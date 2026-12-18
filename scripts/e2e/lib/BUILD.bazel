@@ -20,7 +20,6 @@ bun_test(
         ["**/*.test.ts"],
         exclude = ["worker-tar.test.ts"],
     ),
-    overlay = API_GENERATED,
     bun_args = ["--path-ignore-patterns=scripts/e2e/lib/worker-tar.test.ts"],
     data = glob(
         ["**"],
@@ -52,6 +51,7 @@ bun_test(
         "//scripts:e2e_files",
     ],
     directory = "",
+    overlay = API_GENERATED,
     script = "test:e2e-lib",
     tags = [
         "cpu:8",
@@ -84,7 +84,6 @@ bun_test(
 # scripts/e2e/lib` from the root), whose tsconfig.json includes the drivers of scripts/e2e.
 bun_script_test(
     name = "typecheck",
-    overlay = API_GENERATED,
     command = [
         "bun",
         "x",
@@ -110,6 +109,7 @@ bun_script_test(
         "//scripts:e2e_files",
     ],
     directory = "",
+    overlay = API_GENERATED,
 )
 
 # Job test-arm64: the gofmt check of this directory's standalone Go file

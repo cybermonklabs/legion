@@ -33,7 +33,6 @@ _GENERATED = [
 bun_test(
     name = "bun_test",
     srcs = glob(["**/*.test.ts"]),
-    overlay = API_GENERATED,
     data = glob(
         ["**"],
         exclude = ["**/*.test.ts"] + _GENERATED,
@@ -42,6 +41,7 @@ bun_test(
         # src/dispatch-tools.test.ts checks that the skill dispatch_issue's spec names exists.
         "//skills:tree",
     ],
+    overlay = API_GENERATED,
 )
 
 # What the typecheck reads: every file but the generated ones, which gen-api.ts writes again, and

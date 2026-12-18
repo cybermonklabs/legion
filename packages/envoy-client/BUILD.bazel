@@ -57,13 +57,13 @@ bun_test(
         exclude = _LONG,
     ),
     before = _SAME_TEST_SCRIPT,
-    overlay = API_GENERATED,
     data = _TEST_DATA + _LONG,
     env = {
         "LEGION_E2E": "1",
         "LEGION_TEST_NATS_IMAGE": IMAGE_TAGS["//bazel/images:ci_nats_2_10"],
     },
     images = ["//bazel/images:ci_nats_2_10"],
+    overlay = API_GENERATED,
     script = "test:main",
     tags = ["requires-docker"],
     tmpdir_left_empty = True,
@@ -78,8 +78,8 @@ bun_test(
     timeout = "long",
     srcs = _LONG,
     before = _SAME_TEST_SCRIPT,
-    overlay = API_GENERATED,
     data = _TEST_DATA,
+    overlay = API_GENERATED,
     script = "test:long",
     tmpdir_left_empty = True,
 )
@@ -194,7 +194,6 @@ bun_test(
         "src/__tests__/ci-report.live.test.ts",
         "src/__tests__/ci-report-long-output.live.test.ts",
     ],
-    overlay = API_GENERATED,
     bun_args = [
         "src/__tests__/ci-report.live.test.ts",
         "src/__tests__/ci-report-long-output.live.test.ts",
@@ -203,6 +202,7 @@ bun_test(
     deadline = 900,
     env = _STALL_ENV,
     env_inherit = ["LEGION_ENVOY_STACK_BIN"],
+    overlay = API_GENERATED,
     script = None,
     tags = _STALL_TAGS,
 )

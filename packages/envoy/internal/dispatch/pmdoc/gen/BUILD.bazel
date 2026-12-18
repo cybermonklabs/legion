@@ -27,7 +27,6 @@ bun_script_test(
 # packages/proof-editor/tests/live-paste.ts, which no entry exports, by its path.
 bun_script_test(
     name = "typecheck",
-    overlay = API_GENERATED,
     command = [
         "bun",
         "x",
@@ -43,6 +42,7 @@ bun_script_test(
     ],
     deadline = 600,
     directory = "packages/envoy",
+    overlay = API_GENERATED,
     tags = ["x86_64"],
 )
 

@@ -350,7 +350,6 @@ bun_test(
     timeout = "eternal",
     srcs = _GO_TESTS,
     before = _LANES_BEFORE + "\n",
-    overlay = API_GENERATED,
     bun_args = ["--update-timings"],
     check = "scripts/dispatch-stack-rows-check.py",
     data = _GO_DATA + _ROW_PROGRAMS.values(),
@@ -361,6 +360,7 @@ bun_test(
     ),
     git_index = True,
     output_files = ["test-timings.json"],
+    overlay = API_GENERATED,
     script = "test:main",
     services = [
         "nats",
@@ -383,12 +383,12 @@ bun_test(
     name = "bun_test_controller_p0",
     srcs = _CONTROLLER_P0_TESTS,
     before = _LANES_BEFORE + "\n",
-    overlay = API_GENERATED,
     bun_args = _CONTROLLER_P0_TESTS,
     data = _GO_DATA + _RIG_BINARIES.values(),
     deadline = 1200,
     env = _RIG_ENV,
     git_index = True,
+    overlay = API_GENERATED,
     script = None,
     services = [
         "nats_jetstream",
@@ -407,7 +407,6 @@ bun_test(
     name = "bun_test_replay",
     srcs = _REPLAY_TESTS,
     before = _LANES_BEFORE + "\n",
-    overlay = API_GENERATED,
     bun_args = ["--parallel=4"] + _REPLAY_TESTS,
     data = _RIG_DATA + [
         ":repository_parsers",
@@ -422,6 +421,7 @@ bun_test(
         "SKILL_SCENARIOS_SERVED_PARSERS": "$(rlocationpath :served_parsers)",
     },
     git_index = True,
+    overlay = API_GENERATED,
     script = None,
     tags = [
         "block-network",
@@ -436,11 +436,11 @@ bun_test(
     name = "bun_test_external",
     srcs = _EXTERNAL_TESTS,
     before = _LANES_BEFORE + "\n",
-    overlay = API_GENERATED,
     bun_args = _EXTERNAL_TESTS,
     data = _RIG_DATA,
     deadline = 1200,
     git_index = True,
+    overlay = API_GENERATED,
     script = None,
     tags = [
         "no-sandbox",

@@ -82,13 +82,13 @@ bun_test(
         exclude = ["web/src/app-sign-out.test.tsx"],
     ),
     before = _SAME_TEST_SCRIPT,
-    overlay = API_GENERATED,
     bun_args = [
         "web/src",
         "--path-ignore-patterns",
         "web/src/app-sign-out.test.tsx",
     ],
     data = _WEB_DATA,
+    overlay = API_GENERATED,
     script = "test:web",
     tags = ["cpu:8"],
 )
@@ -101,13 +101,13 @@ bun_test(
     timeout = "long",
     srcs = ["web/src/app-sign-out.test.tsx"],
     before = _SAME_TEST_SCRIPT,
-    overlay = API_GENERATED,
     bun_args = [
         "--timeout",
         "410000",
         "web/src/app-sign-out.test.tsx",
     ],
     data = _WEB_DATA,
+    overlay = API_GENERATED,
     script = "test:web",
 )
 
@@ -145,7 +145,6 @@ bun_test(
         exclude = _BLACKHOLE_TESTS,
     ),
     before = _SAME_TEST_SCRIPT + "cd packages/dispatch && bun run build:contracts\n",
-    overlay = API_GENERATED,
     bun_args = ["e2e/__tests__"],
     data = _LANE_DATA + glob([
         "web/**/*.test.ts",
@@ -172,6 +171,7 @@ bun_test(
     ],
     deadline = 1620,
     git_index = True,
+    overlay = API_GENERATED,
     script = "test:harness",
     tags = ["cpu:8"],
 )
@@ -271,7 +271,6 @@ chmod -R u+w .tsbuild
 # Job test-arm64: the app program, which references none.
 bun_script_test(
     name = "typecheck_app",
-    overlay = API_GENERATED,
     command = [
         "bun",
         "x",
@@ -282,13 +281,13 @@ bun_script_test(
         "--noEmit",
     ],
     data = _TYPECHECK_WEB_DATA,
+    overlay = API_GENERATED,
 )
 
 # Job test-arm64: the scripts program.
 bun_script_test(
     name = "typecheck_scripts",
     before = _WITH_DECLARATIONS,
-    overlay = API_GENERATED,
     command = [
         "bun",
         "x",
@@ -299,13 +298,13 @@ bun_script_test(
         "--noEmit",
     ],
     data = _TYPECHECK_WEB_DATA + [":typecheck_declarations"],
+    overlay = API_GENERATED,
 )
 
 # Job test-arm64: the unit tests' program.
 bun_script_test(
     name = "typecheck_test",
     before = _WITH_DECLARATIONS,
-    overlay = API_GENERATED,
     command = [
         "bun",
         "x",
@@ -316,13 +315,13 @@ bun_script_test(
         "--noEmit",
     ],
     data = _TYPECHECK_WEB_DATA + [":typecheck_declarations"],
+    overlay = API_GENERATED,
 )
 
 # Job test-arm64: the browser tests' program.
 bun_script_test(
     name = "typecheck_e2e",
     before = _WITH_DECLARATIONS,
-    overlay = API_GENERATED,
     command = [
         "bun",
         "x",
@@ -333,6 +332,7 @@ bun_script_test(
         "--noEmit",
     ],
     data = _TYPECHECK_DATA + [":typecheck_declarations"],
+    overlay = API_GENERATED,
 )
 
 # Job test-arm64: the census of the programs CI typechecks (`bun run check:programs`,
