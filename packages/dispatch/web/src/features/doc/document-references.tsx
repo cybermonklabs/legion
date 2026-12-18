@@ -2,6 +2,7 @@ import { mentionDrawn } from "@legion/contracts/dispatch-mentions";
 import type { EditorReferences, OfferedReference, ReferenceTarget } from "@legion/proof-editor";
 import { useQueryClient } from "@tanstack/react-query";
 import {
+  memo,
   type MouseEvent as ReactMouseEvent,
   type ReactNode,
   useCallback,
@@ -92,8 +93,10 @@ interface ReferenceName {
  *  ones every other surface reads a reference's title through, so a title the hover card has
  *  already read costs the editor nothing, and the words are the label every link to a reference
  *  shows (`useReferenceLabel`): a post's citation where its address is written, and its title
- *  where a `#id` names it; a deleted post's deleted line, an edited post's ` · edited`. */
-function ReferenceTitle({
+ *  where a `#id` names it; a deleted post's deleted line, an edited post's ` · edited`. A title
+ *  draws again only when its own props or reads change: a document can cite hundreds, and the
+ *  host draws again at each name any of them reports. */
+const ReferenceTitle = memo(function ReferenceTitle({
   onName,
   reference,
   route,
@@ -119,7 +122,7 @@ function ReferenceTitle({
   // A reference the text no longer holds takes its name with it.
   useEffect(() => () => onName(reference, undefined), [onName, reference]);
   return null;
-}
+});
 
 /** What the editor draws over `resolved`, or undefined while it draws nothing. An issue - its
  *  own address or a tab of its page (`issueOfRoute`) - reads as its status mark and its key, as a
@@ -159,7 +162,7 @@ function drawnTitle(
  * answers for, so a `#id` in the editor resolves exactly as it does in a rendered body
  * (`useTextReferences`). Text of no record resolves no `#id`.
  */
-export function DocumentReferences({
+export const DocumentReferences = memo(function DocumentReferences({
   editor,
   source,
 }: {
@@ -194,24 +197,45 @@ export function DocumentReferences({
         : [...keys]
     );
   }, []);
+  // The names reported since the last frame, handed to the editor together at the next one: the
+  // titles of a document's references answer one read at a time, and each handover redraws the
+  // titles over the whole document.
+  const reported = useRef(new Map<string, ReferenceName | undefined>());
+  const handover = useRef<number | undefined>(undefined);
+  useEffect(
+    () => () => {
+      if (handover.current !== undefined) cancelAnimationFrame(handover.current);
+    },
+    []
+  );
   const onName = useCallback((reference: string, name: ReferenceName | undefined) => {
-    setNames((current) => {
-      const now = current[reference];
-      if (
-        now?.title === name?.title &&
-        now?.pointer === name?.pointer &&
-        now?.status === name?.status &&
-        now?.known === name?.known
-      ) {
-        return current;
-      }
-      const next = { ...current };
-      if (name === undefined) {
-        delete next[reference];
-      } else {
-        next[reference] = name;
-      }
-      return next;
+    reported.current.set(reference, name);
+    if (handover.current !== undefined) return;
+    handover.current = requestAnimationFrame(() => {
+      handover.current = undefined;
+      const reports = reported.current;
+      reported.current = new Map();
+      setNames((current) => {
+        let changed: Record<string, ReferenceName> | undefined;
+        for (const [key, named] of reports) {
+          const now = (changed ?? current)[key];
+          if (
+            now?.title === named?.title &&
+            now?.pointer === named?.pointer &&
+            now?.status === named?.status &&
+            now?.known === named?.known
+          ) {
+            continue;
+          }
+          changed ??= { ...current };
+          if (named === undefined) {
+            delete changed[key];
+          } else {
+            changed[key] = named;
+          }
+        }
+        return changed ?? current;
+      });
     });
   }, []);
   // Every candidate the one reader finds, resolved or not: what a candidate resolves to is the
@@ -343,7 +367,7 @@ export function DocumentReferences({
       ))}
     </RecordIssue.Provider>
   );
-}
+});
 
 /** A rendered link mark's `dispatch://` target, if any. `@legion/proof-editor`'s Markdown
  * serializer sanitizes a `dispatch://` href to `""` (Milkdown's link sanitizer only allows

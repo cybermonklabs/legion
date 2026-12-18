@@ -298,9 +298,9 @@ function useDocumentAtBlock({
   const showsDocument = !failed && artifact !== undefined;
 
   // The editor draws its blocks after the socket syncs, and a diagram or a picture moves them
-  // again afterwards, so the placement runs on every change of the drawn document: the scroll
-  // for as long as the placement may still write the column (`pane-placement.ts`), and the bar
-  // whenever the blocks move.
+  // again afterwards, so the placement runs at the frame of every change of the drawn document:
+  // the scroll for as long as the placement may still write the column (`pane-placement.ts`),
+  // and the bar whenever the blocks move.
   useEffect(() => {
     setSectionBar(undefined);
     setSectionBlockId(undefined);
@@ -373,17 +373,27 @@ function useDocumentAtBlock({
     place();
     // The editor moves its blocks by more than it adds them: a picture or a diagram that draws
     // where a node view already stood changes no child of `drawn`, so attributes and text are
-    // watched beside them.
-    const drawing = new MutationObserver(place);
+    // watched beside them. A pass measures the column, which lays out the whole document, so the
+    // changes of one frame - a build's batch, every title the references' answers redraw - are
+    // placed by one pass at the frame, never by one in the task of each change.
+    let frame: number | undefined;
+    const placeAtFrame = () => {
+      frame ??= requestAnimationFrame(() => {
+        frame = undefined;
+        place();
+      });
+    };
+    const drawing = new MutationObserver(placeAtFrame);
     drawing.observe(drawn, {
       attributes: true,
       characterData: true,
       childList: true,
       subtree: true,
     });
-    const resizing = new ResizeObserver(place);
+    const resizing = new ResizeObserver(placeAtFrame);
     resizing.observe(drawn);
     return () => {
+      if (frame !== undefined) cancelAnimationFrame(frame);
       drawing.disconnect();
       resizing.disconnect();
     };
