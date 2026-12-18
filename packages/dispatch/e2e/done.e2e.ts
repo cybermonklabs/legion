@@ -274,13 +274,14 @@ const watchedPages = new WeakSet<Page>();
  *  walks once for each state of the list: after each document load, on its first `showDoneRow`,
  *  and after each action that changes which rows the list holds, such as a filter. An action
  *  that changes no row of the list (a pick, a press of Agree, a save the row then holds keeps
- *  the list's place and order) walks nothing. */
+ *  the list's place and order) walks nothing. Each walk is a step of the row, `walk Done's loaded
+ *  list`, so the row's blob report counts its walks. */
 async function walkDone(page: Page, expected?: number): Promise<string[]> {
   if (!watchedPages.has(page)) {
     watchedPages.add(page);
     page.on("load", () => walkedRows.delete(page));
   }
-  const ids = await loadedDoneIds(page, expected);
+  const ids = await test.step("walk Done's loaded list", () => loadedDoneIds(page, expected));
   walkedRows.set(page, ids);
   return ids;
 }
@@ -1124,7 +1125,7 @@ function censusOf(page: Page, seed: Census): CensusAction[] {
             .poll(loaded, { message: `Done drew the ${next} page` })
             .toBeGreaterThan(before);
         }
-        expect(await loadedDoneIds(page, seed.total)).toHaveLength(seed.total);
+        expect(await walkDone(page, seed.total)).toHaveLength(seed.total);
         await expect(showMore).toHaveCount(0);
       },
     },
