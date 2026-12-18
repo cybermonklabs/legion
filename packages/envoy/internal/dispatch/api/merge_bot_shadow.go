@@ -494,12 +494,13 @@ func mergeGroupMembers(reads []mergebot.QueueRead) mergeGroupReads {
 
 // add keeps each merge group at the earliest queue read that holds it: the entries up to and
 // including its last one in queue order (mergebot.CumulativeMembers), and the read's groups up to it.
-// A read that mergebot.QueueOrder gives no order holds no merge group.
+// A read that mergebot.QueueOrder gives no order holds no merge group: there, and only there,
+// a group with entries has no cumulative members.
 func (m mergeGroupReads) add(reads []mergebot.QueueRead) {
 	for _, read := range reads {
 		cumulative := mergebot.CumulativeMembers(read.Groups)
 		for i, group := range read.Groups {
-			if group.GroupSHA == "" || len(cumulative[i]) == 0 {
+			if group.GroupSHA == "" || len(group.Entries) > 0 && len(cumulative[i]) == 0 {
 				continue
 			}
 			if kept, ok := m.first[group.GroupSHA]; !ok || read.ReadAt.Before(kept.at) {
