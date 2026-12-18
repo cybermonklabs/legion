@@ -174,11 +174,27 @@ export async function codedGone(ctx: RowContext): Promise<void> {
   );
   const readable = session.unreadableTranscript();
   try {
+    // Dispatch's read of a message answers its whole thread, the root as `message`, so F, a
+    // message in M0's thread, is found among the thread's entries by its own id.
+    const attemptOf = async (id: string): Promise<Delivery | undefined> => {
+      const answer = await fetch(`${ctx.stack.dispatch}/api/v1/messages/${id}`, {
+        headers: { "X-Dispatch-User": PERSON },
+        signal: AbortSignal.timeout(10_000),
+      });
+      if (!answer.ok) throw new Error(`Dispatch answered ${answer.status} to the read of ${id}`);
+      const thread: unknown = await answer.json();
+      const replies = field(thread, "replies");
+      const entry = [field(thread, "message"), ...(Array.isArray(replies) ? replies : [])].find(
+        (each) => field(each, "id") === id
+      );
+      const deliveries = field(entry, "deliveries");
+      return Array.isArray(deliveries) ? (deliveries.at(-1) as Delivery | undefined) : undefined;
+    };
     const coded = (message: string) =>
       waitFor(
         "Dispatch to store the Send's cannot-be-told reply",
         async () => {
-          const attempt = await ctx.dispatch.latest(message);
+          const attempt = await attemptOf(message);
           return attempt?.reply_reason === "transcript_unread" ? attempt : undefined;
         },
         90_000,
@@ -225,7 +241,7 @@ export async function codedGone(ctx: RowContext): Promise<void> {
     check(
       codedF !== undefined && codedF.handed_over_at == null && handed.length === 0,
       "F, queued before any read of the transcript succeeded, gets the cannot-be-told reply with its reason code and is never handed over",
-      { attempt: codedF ?? (await ctx.dispatch.latest(sent.id)), handed }
+      { attempt: codedF ?? (await attemptOf(sent.id)), handed }
     );
     const row = await view
       .until(
@@ -275,7 +291,7 @@ export async function codedGone(ctx: RowContext): Promise<void> {
     const expired = await waitFor(
       "Dispatch's gone deadline to expire F",
       async () => {
-        const attempt = await ctx.dispatch.latest(sent.id);
+        const attempt = await attemptOf(sent.id);
         return attempt?.write_receipt_expired_at ? attempt : undefined;
       },
       horizonMs * 2 + 90_000,
@@ -286,7 +302,7 @@ export async function codedGone(ctx: RowContext): Promise<void> {
     check(
       expired !== undefined && expired.reply_reason === "transcript_unread",
       "Coded-gone: Dispatch's gone-deadline pass still reaches F after its coded reply: past the deadline it holds F's write_receipt_expired_at, with the reply's reason kept",
-      expired ?? (await ctx.dispatch.latest(sent.id))
+      expired ?? (await attemptOf(sent.id))
     );
     // The open pages read the expiry's receipt event; each surface is then read again as loaded.
     await sleep(10_000);
