@@ -2689,7 +2689,11 @@ func (t *watchQueryTracer) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, _ pgx
 // tick, whose reading observes the wait, and then to the cut, before the second tick. On the wall
 // clock, an attempt whose start is slow reaches the cut before any reading, and the cutting
 // reading, whose response is stalled, is then the first and the only one. Each subtest's context
-// is testwait.Context, for the reason TestARunsBudgetCutCancelsALockWait gives.
+// is testwait.Context, for the reason TestARunsBudgetCutCancelsALockWait gives. The first
+// subtest's lock_timeout is contextCutLockTimeout, not production's 5 s: Postgres enforces it on
+// the wall clock, and the watch's first dial and reading through the forwarder must come inside it,
+// which a starved database took longer than 5 s to do (Postgres then cancelled the migration before
+// the watch read). No verdict reads its length.
 //
 // Control: forget the observed wait when the cutting Scan fails (watch.run's read, the cancels
 // case), and the error names no wait and no diagnosis.
@@ -2697,7 +2701,7 @@ func TestACutNamesTheWaitWhenTheCuttingScanFails(t *testing.T) {
 	t.Parallel()
 	t.Run("cutting Scan fails after sending cancelWaitQuery", func(t *testing.T) {
 		t.Parallel()
-		const lockTimeout = 5 * time.Second
+		const lockTimeout = contextCutLockTimeout
 		interval := watchInterval(lockTimeout)
 		budget := interval + interval/2
 		ctx := testwait.Context(t)

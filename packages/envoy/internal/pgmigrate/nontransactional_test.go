@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/testpg"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -603,27 +604,29 @@ func TestExecNonTransactionalRebuildsAfterATimedOutBuild(t *testing.T) {
 // A concurrent build outwaits a transaction that holds an older snapshot for longer than
 // LockTimeout, as a serving pod's search statement, of up to 15 s, does: under the zero Locking's
 // build bound, IndexBuildLockTimeout, RetryLockTimeouts' first attempt waits the holder out and
-// returns nil, leaving the index VALID, after more than LockTimeout and not before the holder
-// ended. The holder is one statement that sleeps for holdFor, about 7 s, on a session of its own,
-// so it holds its snapshot all that time; the build starts once pg_stat_activity shows the holder
-// inside its sleep (wait_event PgSleep) with that snapshot (backend_xmin), and waits for it as a
-// ShareLock on the holder's virtualxid, as it would for a search. The control is a second row
-// under an IndexBuildTimeout of 5 s, LockTimeout's length and shorter than the holder's statement:
-// its first attempt gives up on that virtualxid wait, queued behind the holder, with a
-// *LockTimeoutError naming the index build's 5s, and leaves the build's INVALID index. Each row
-// gets one attempt: an attempt that fails cancels the retry's context, so the retry returns in its
-// pause rather than try again once the holder has ended, and the error that comes back is the
-// first attempt's. The rows run in parallel, each on a database of its own, since a build waits
-// for the older snapshots of its own database alone. Both run on the wall clock: the control's
-// lock watch reads every 200 ms, a 25th of 5 s, and sees the wait, while the first row's would
-// first read at 12 s, after the holder has ended.
+// returns nil, leaving the index VALID. The holder is one statement that sleeps on a session of
+// its own, holding its snapshot until the test cancels it; the build starts once pg_stat_activity
+// shows the holder inside its sleep (wait_event PgSleep) with that snapshot (backend_xmin), and
+// waits for it as a ShareLock on the holder's virtualxid, as it would for a search. The first row
+// lets the holder go only once pg_locks shows the build still waiting on that virtualxid for longer
+// than LockTimeout by the database's own clock (clock_timestamp() - waitstart), and with
+// RetryLockTimeouts not yet returned: so the build outwaited a snapshot held past LockTimeout, and
+// returned only after the holder ended. No verdict reads the test's clock: a holder that slept a
+// fixed span let a slow start of the build use up most of it, and the build then waited less than
+// LockTimeout with nothing wrong. The control is a second row under an IndexBuildTimeout of 5 s,
+// LockTimeout's length: its first attempt gives up on that virtualxid wait, queued behind the
+// holder, which the test lets go only after that, with a *LockTimeoutError naming the index
+// build's 5s, and leaves the build's INVALID index. Each row gets one attempt: an attempt that
+// fails cancels the retry's context, so the retry returns in its pause rather than try again, and
+// the error that comes back is the first attempt's. The rows run in parallel, each on a database of
+// its own, since a build waits for the older snapshots of its own database alone. Both run on the
+// wall clock: the control's lock watch reads every 200 ms, a 25th of 5 s, and sees the wait.
 func TestAConcurrentBuildOutwaitsASnapshotHeldPastLockTimeout(t *testing.T) {
 	t.Parallel()
-	const holdFor = 7 * time.Second
 	for _, row := range []struct {
 		name    string
 		locking Locking
-		// givesUp says the row's build bound is shorter than holdFor, so its attempt gives up.
+		// givesUp says the row's build bound ends before the test lets the holder go.
 		givesUp bool
 	}{
 		{"the zero Locking", Locking{}, false},
@@ -631,29 +634,39 @@ func TestAConcurrentBuildOutwaitsASnapshotHeldPastLockTimeout(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			ctx := context.Background()
+			ctx := testwait.Context(t)
 			url := testpg.URL(t)
 			conn := connect(t, ctx, url)
 			if _, err := conn.Exec(ctx, "create table things (kind text); insert into things values ('a'), ('b')"); err != nil {
 				t.Fatal(err)
 			}
+			observer := connect(t, ctx, url)
 			holder := connect(t, ctx, url)
 			holderPID := holder.PgConn().PID()
 			held := make(chan error, 1)
-			heldAt := time.Now()
 			go func() {
-				_, err := holder.Exec(context.Background(), "select pg_sleep($1)", holdFor.Seconds())
+				_, err := holder.Exec(context.Background(), "select pg_sleep(3600)")
 				held <- err
 			}()
-			// Registered after connect's, so it runs before the holder's connection closes.
+			release := func(ctx context.Context) error {
+				_, err := observer.Exec(ctx, "select pg_cancel_backend($1)", holderPID)
+				return err
+			}
+			// Registered after connect's, so it runs before the observer's and the holder's
+			// connections close; it lets go a holder the row did not let go itself.
 			t.Cleanup(func() {
-				if err := testwait.Receive(t, "the holder's statement to end", held); err != nil {
-					t.Errorf("the holder's statement: %v", err)
+				if err := release(context.Background()); err != nil {
+					t.Errorf("let the holder go: %v", err)
+				}
+				err := testwait.Receive(t, "the holder's statement to end once let go", held)
+				var pgErr *pgconn.PgError
+				if !errors.As(err, &pgErr) || pgErr.Code != queryCanceled {
+					t.Errorf("the holder's statement ended with %v, want SQLSTATE %s, the cancel that lets it go", err, queryCanceled)
 				}
 			})
 			testwait.Until(t, "the holder's statement to sleep holding its snapshot", func() (string, bool) {
 				var xmin *string
-				err := conn.QueryRow(ctx, "select backend_xmin::text from pg_stat_activity where pid = $1 and wait_event = 'PgSleep'", holderPID).Scan(&xmin)
+				err := observer.QueryRow(ctx, "select backend_xmin::text from pg_stat_activity where pid = $1 and wait_event = 'PgSleep'", holderPID).Scan(&xmin)
 				if err != nil {
 					return err.Error(), false
 				}
@@ -663,43 +676,71 @@ func TestAConcurrentBuildOutwaitsASnapshotHeldPastLockTimeout(t *testing.T) {
 				return *xmin, true
 			})
 			migration := indexMigration()
-			retryCtx, endRetry := context.WithCancel(ctx)
-			defer endRetry()
 			var attempts []error
 			started := time.Now()
-			err := row.locking.RetryLockTimeouts(retryCtx, migration.Name, func(ctx context.Context) error {
-				err := row.locking.ExecNonTransactional(ctx, conn, migration, nil)
-				attempts = append(attempts, err)
-				if err != nil {
-					endRetry()
-				}
-				return err
+			done := goUntilCleanup(t, ctx, func(ctx context.Context) error {
+				retryCtx, endRetry := context.WithCancel(ctx)
+				defer endRetry()
+				return row.locking.RetryLockTimeouts(retryCtx, migration.Name, func(ctx context.Context) error {
+					err := row.locking.ExecNonTransactional(ctx, conn, migration, nil)
+					attempts = append(attempts, err)
+					if err != nil {
+						endRetry()
+					}
+					return err
+				})
 			})
-			returned := time.Now()
-			waited := returned.Sub(started)
-			t.Logf("RetryLockTimeouts returned after %s, %s after the holder began: %v", waited.Round(time.Millisecond), returned.Sub(heldAt).Round(time.Millisecond), err)
+			if !row.givesUp {
+				buildPID := conn.PgConn().PID()
+				testwait.Until(t, fmt.Sprintf("the build to wait on the holder's snapshot for longer than LockTimeout (%v) by the database's clock", LockTimeout), func() (string, bool) {
+					select {
+					case err := <-done:
+						t.Fatalf("RetryLockTimeouts returned %v before the build had waited on the holder past LockTimeout", err)
+					default:
+					}
+					var waited string
+					var past bool
+					err := observer.QueryRow(ctx, `select coalesce(w::text, 'not waiting'), coalesce(w > $2 * interval '1 millisecond', false)
+						from (select (select clock_timestamp() - waitstart from pg_locks
+							where pid = $1 and not granted and locktype = 'virtualxid' limit 1) as w) as build`,
+						buildPID, LockTimeout.Milliseconds()).Scan(&waited, &past)
+					if err != nil {
+						t.Fatal(err)
+					}
+					return waited, past
+				})
+				select {
+				case err := <-done:
+					t.Fatalf("RetryLockTimeouts returned %v while the holder still held its snapshot", err)
+				default:
+				}
+				if err := release(ctx); err != nil {
+					t.Fatalf("let the holder go: %v", err)
+				}
+				err := testwait.Receive(t, "RetryLockTimeouts to return once the holder was let go", done)
+				t.Logf("RetryLockTimeouts returned %s after it began: %v", time.Since(started).Round(time.Millisecond), err)
+				if len(attempts) != 1 {
+					t.Fatalf("%d attempts ran, want 1: %v", len(attempts), attempts)
+				}
+				if err != nil {
+					t.Fatalf("RetryLockTimeouts = %v, want nil: a build under %v outwaits a snapshot held past LockTimeout", err, row.locking.indexBuildTimeout())
+				}
+				got := indexState(t, ctx, conn, "things_kind")
+				if want := (relation{OID: got.OID, Index: true, Valid: true, Table: "things"}); got != want {
+					t.Errorf("things_kind = %+v, want %+v", got, want)
+				}
+				return
+			}
+			err := testwait.Receive(t, "RetryLockTimeouts to give up on the holder's snapshot", done)
+			waited := time.Since(started)
+			t.Logf("RetryLockTimeouts returned after %s: %v", waited.Round(time.Millisecond), err)
 			if len(attempts) != 1 {
 				t.Fatalf("%d attempts ran, want 1: %v", len(attempts), attempts)
 			}
 			got := indexState(t, ctx, conn, "things_kind")
-			if !row.givesUp {
-				if err != nil {
-					t.Fatalf("RetryLockTimeouts = %v, want nil: a build under %v outwaits a snapshot held for %v", err, row.locking.indexBuildTimeout(), holdFor)
-				}
-				if want := (relation{OID: got.OID, Index: true, Valid: true, Table: "things"}); got != want {
-					t.Errorf("things_kind = %+v, want %+v", got, want)
-				}
-				if waited <= LockTimeout {
-					t.Errorf("the build returned after %s, want more than LockTimeout (%v): it did not wait for the holder's snapshot", waited, LockTimeout)
-				}
-				if since := returned.Sub(heldAt); since < holdFor {
-					t.Errorf("the build returned %s after the holder began its %v statement, before the holder ended", since, holdFor)
-				}
-				return
-			}
 			var timedOut *LockTimeoutError
 			if !errors.As(err, &timedOut) {
-				t.Fatalf("RetryLockTimeouts = %v, want a *LockTimeoutError: a build under %v gives up on a snapshot held for %v", err, row.locking.IndexBuildTimeout, holdFor)
+				t.Fatalf("RetryLockTimeouts = %v, want a *LockTimeoutError: a build under %v gives up on a snapshot held until after it", err, row.locking.IndexBuildTimeout)
 			}
 			if timedOut.Timeout != row.locking.IndexBuildTimeout || !timedOut.NonTransactional || timedOut.FirstLock {
 				t.Errorf("the error's Timeout is %v, NonTransactional %v and FirstLock %v, want %v, true and false", timedOut.Timeout, timedOut.NonTransactional, timedOut.FirstLock, row.locking.IndexBuildTimeout)
